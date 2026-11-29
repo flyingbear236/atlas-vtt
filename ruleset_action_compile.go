@@ -7,12 +7,14 @@ import (
 
 type compiledAction struct {
 	selector                  string
+	rangeLimit                *distancePlan
 	success                   *Expression
 	direct, onSuccess, onFail actionConsequences
 }
 
 type actionConsequences struct {
 	consume bool
+	area    *areaPlan
 	grant   *effectGrantPlan
 	message *actionMessage
 	apply   *actionApply
@@ -61,6 +63,13 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		owner := "action." + id
 		plan := compiledAction{success: c.programs[owner+".success"]}
 		plan.selector, _ = body["target"].(string)
+		if fields, ok := body["range"].(map[string]any); ok {
+			p, err := compileDistance(fields, c.programs[owner+".range.formula"])
+			if err != nil {
+				return nil, err
+			}
+			plan.rangeLimit = p
+		}
 		outcomes, _ := body["on"].(map[string]any)
 		pass, _ := outcomes["success"].(map[string]any)
 		fail, _ := outcomes["fail"].(map[string]any)
@@ -72,6 +81,13 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			{"", body, &plan.direct}, {"on.success.", pass, &plan.onSuccess}, {"on.fail.", fail, &plan.onFail},
 		} {
 			block.dest.consume = block.fields["consume"] == "source"
+			if fields, ok := block.fields["area"].(map[string]any); ok {
+				p, err := compileArea(fields, c.programs, owner+"."+block.prefix+"area.")
+				if err != nil {
+					return nil, err
+				}
+				block.dest.area = p
+			}
 			if g, ok := block.fields["grant"].(map[string]any); ok {
 				parts, _ := parseRulesetPath(g["effect"].(string))
 				block.dest.grant = &effectGrantPlan{rulesetPath(parts[1:]), c.programs[owner+"."+block.prefix+"grant.duration"]}

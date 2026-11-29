@@ -30,6 +30,7 @@ type actionJournalEntry struct {
 	Seq            uint64                `json:"seq"`
 	Digest         string                `json:"digest"`
 	Target         *ActionInstanceRef    `json:"target,omitempty"`
+	SpatialArea    bool                  `json:"spatialArea,omitempty"`
 	GMOnly         bool                  `json:"gmOnly,omitempty"`
 	MessageAccess  []actionMessageAccess `json:"messageAccess,omitempty"`
 	ObjectResponse *ObjectMessage        `json:"objectResponse,omitempty"`
@@ -191,6 +192,7 @@ type actionCommit struct {
 	previous        map[string]CharacterInstance
 	changed         map[string]bool
 	previousHistory []actionJournalEntry
+	previousAreas   []AreaEffect
 }
 
 // Bound both retained history and the last result retained for each command stream.
@@ -217,6 +219,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		s.diagnosticActionRejection(c, "actor or target unavailable")
 		return nil, errors.New("actor or target unavailable")
 	}
+	if err := a.validateSpatialRequest(req); err != nil {
+		return nil, err
+	}
 	var started time.Time
 	if s.diag.enabled(slog.LevelWarn) {
 		started = time.Now()
@@ -227,6 +232,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	if err != nil {
 		if !memberIsGM(p.member) {
+			if result.Errors != nil && result.Errors[0].Operation == "spatial" {
+				return nil, errors.New("Цель недоступна, вне дальности или масштаб не задан")
+			}
 			return nil, errors.New("action unavailable or calculation failed")
 		}
 		return nil, err
@@ -238,6 +246,12 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		}
 		for _, op := range plan.Operations {
 			ok := a.seesCharacter(op.Instance.CharacterID, true)
+			if op.Kind == "areaGrant" {
+				ok = true
+				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil && !memberIsGM(p.member) {
+					ok = areaPlayerWriteAllowed(session, tick)
+				}
+			}
 			if op.Kind == "grant" {
 				if result.Target != nil && op.Instance == *result.Target {
 					ok = a.seesCharacter(op.Instance.CharacterID, false)
@@ -248,6 +262,11 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			}
 			if !ok {
 				return nil, errors.New("action operation denied")
+			}
+		}
+		for _, area := range plan.areas {
+			if tick := session.Ruleset.Registry.mechanics.effects[area.EffectID].periodic; tick != nil && !memberIsGM(p.member) && !areaPlayerWriteAllowed(session, tick) {
+				return nil, errors.New("area operation denied")
 			}
 		}
 		for _, change := range plan.Changes {
@@ -321,6 +340,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		UserID: p.member.ID, AuthorName: p.member.Name, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: session.Ruleset.Registry.Actions[req.ActionID].Name,
 		Revision: session.ActionRevision + 1, Roll: result.Roll, Success: result.Success, Messages: result.Messages, Trace: result.Trace,
 	}, Details: encoded, Stream: stream, Seq: c.Seq, Digest: digest, Target: result.Target, MessageAccess: messageAccess(result)}
+	entry.SpatialArea = session.Ruleset.actionPlans[req.ActionID].selector == "select(point)"
 	player := &Member{}
 	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
 	if result.Target != nil && result.Target.ElementID != "" {
@@ -356,6 +376,17 @@ func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change Ac
 
 func (m *actionCommit) apply(session *Session) {
 	if m.plan != nil {
+		if len(m.plan.areas) > 0 {
+			session.areaModifiersDirty = true
+			scene := session.Scenes[m.plan.SceneID]
+			m.previousAreas = scene.Areas
+			scene.Areas = append(slices.Clone(scene.Areas), m.plan.areas...)
+			for i := range scene.Areas {
+				if scene.Areas[i].anchor.IsZero() {
+					scene.Areas[i].anchor = time.Now()
+				}
+			}
+		}
 		m.previous = make(map[string]CharacterInstance, len(m.plan.replacements))
 		m.changed = make(map[string]bool, len(m.plan.replacements))
 		for id, draft := range m.plan.replacements {
@@ -384,6 +415,9 @@ func (m *actionCommit) rollback(session *Session) {
 		session.trackTimedCharacter(id, time.Now())
 	}
 	if m.plan != nil {
+		if len(m.plan.areas) > 0 {
+			session.Scenes[m.plan.SceneID].Areas = m.previousAreas
+		}
 		session.CharacterRevision--
 	}
 	session.ActionHistory = m.previousHistory
@@ -392,6 +426,9 @@ func (m *actionCommit) rollback(session *Session) {
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
+	if m.plan != nil && len(m.plan.areas) > 0 {
+		s.publishAreaState(session, session.Scenes[m.plan.SceneID])
+	}
 	impacts := actionImpacts(m.plan, m.entry.Target, session.Ruleset.Registry.Stats)
 	for p := range s.peers {
 		if p.session != session.ID || p.sceneID != m.entry.SceneID {

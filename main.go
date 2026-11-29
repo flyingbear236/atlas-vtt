@@ -144,6 +144,7 @@ type Session struct {
 	RealIntervalMS       int64  `json:"realIntervalMs,omitempty"`
 	CombatSceneID        string `json:"combatSceneId,omitempty"`
 	timedRecipients      map[string]bool
+	areaModifiersDirty   bool
 	sheetArtworkRevision uint64
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`
 }

@@ -342,6 +342,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 			}
 			b.stage(c)
 		}
+		b.resetAreaAnchors(now)
 		ss.CombatSceneID = ""
 	case "interval":
 		if ss.CombatSceneID == "" {
@@ -356,8 +357,14 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		}
 		cid := scene.Tokens[old.Active].CharacterInstanceID
 		ms := old.RoundSpanMS
+		if err := b.reconcileAreaModifiers(false); err != nil {
+			return old, err
+		}
 		if cid != "" && !slices.Contains(old.Acted, cid) {
 			if err := b.advance(cid, now, ms, true, false, false); err != nil {
+				return old, err
+			}
+			if err := b.areaCombatTurn(scene, cid, ms); err != nil {
 				return old, err
 			}
 			next.Acted = append(slices.Clone(old.Acted), cid)
@@ -373,6 +380,10 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		}
 	}
 	if active && old.Round > 0 && next.Round > old.Round {
+		b.areaCombatRound(scene, old.RoundSpanMS)
+		if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
+			return old, err
+		}
 		next.ElapsedMS += old.RoundSpanMS
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 		next.Acted = nil

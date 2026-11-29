@@ -143,7 +143,7 @@ func parseRulesetPath(path string) ([]string, error) {
 var rulesetReservedFields = map[string][]string{
 	"stat":      {"name", "description", "type", "default", "resource"},
 	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant"},
+	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
@@ -154,6 +154,10 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 	switch kind + "." + key {
 	case "stat.default":
 		return table["formula"] != nil
+	case "action.range":
+		return table["formula"] != nil
+	case "action.area":
+		return table["radius"] != nil || table["shape"] != nil
 	case "action.grant":
 		return table["effect"] != nil || table["duration"] != nil
 	case "action.apply", "effect.apply":
@@ -690,6 +694,9 @@ func (s RulesetSnapshot) validateV04Apply(raw any, selector string) error {
 	if len(parts) < 2 || !slices.Contains([]string{"target", "actor", "source"}, parts[0]) {
 		return fmt.Errorf("apply.path %q must address a saved instance field", path)
 	}
+	if selector == "select(point)" && parts[0] == "target" {
+		return fmt.Errorf("point is not a writable instance")
+	}
 	if parts[1] != "stat" || objectWritePath(parts, selector) {
 		// The concrete instance and its custom fields are resolved at execution.
 		return nil
@@ -726,8 +733,13 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		if _, err = grantDurationExpression(g["duration"]); err != nil {
 			return err
 		}
-		if selector == "select(object)" || selector == "source" {
+		if selector == "select(object)" || selector == "select(point)" || selector == "source" {
 			return fmt.Errorf("grant requires a character recipient")
+		}
+	}
+	if raw, exists := fields["area"]; exists {
+		if err := s.validateArea(raw, selector); err != nil {
+			return err
 		}
 	}
 	if raw, exists := fields["apply"]; exists {
@@ -737,13 +749,13 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	if f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil {
+	if f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
 		return true
 	}
 	outcomes, _ := f["on"].(map[string]any)
 	for _, raw := range outcomes {
 		block, _ := raw.(map[string]any)
-		if block["grant"] != nil || block["consume"] != nil {
+		if block["grant"] != nil || block["consume"] != nil || block["area"] != nil {
 			return true
 		}
 	}
@@ -757,7 +769,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		if !hasExecutableChild {
 			return fmt.Errorf("requires roll, message, apply or an executable descendant")
 		}
-		for _, field := range []string{"target", "var", "success", "on"} {
+		for _, field := range []string{"target", "var", "success", "on", "range"} {
 			if _, exists := f[field]; exists {
 				return fmt.Errorf("group cannot define %s", field)
 			}
@@ -767,7 +779,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 	}
 	if raw, exists := f["target"]; exists {
 		switch raw {
-		case "select(character)", "select(object)", "self", "source":
+		case "select(character)", "select(object)", "select(point)", "self", "source":
 		default:
 			return fmt.Errorf("invalid target selector")
 		}
@@ -789,6 +801,14 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		}
 	}
 	selector, _ := f["target"].(string)
+	if raw, ok := f["range"]; ok {
+		if selector != "select(character)" && selector != "select(object)" && selector != "select(point)" {
+			return fmt.Errorf("range requires a spatial target")
+		}
+		if err := validateDistanceFormula(raw); err != nil {
+			return err
+		}
+	}
 	if err := s.validateV04Consequences(f, selector); err != nil {
 		return err
 	}
@@ -806,11 +826,11 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 				continue
 			}
 			fields, ok := raw.(map[string]any)
-			if !ok || (fields["message"] == nil && fields["apply"] == nil && fields["grant"] == nil && fields["consume"] == nil) {
+			if !ok || (fields["message"] == nil && fields["apply"] == nil && fields["grant"] == nil && fields["consume"] == nil && fields["area"] == nil) {
 				return fmt.Errorf("on.%s requires message, apply, grant or consume", outcome)
 			}
 			for _, key := range sortedDefinitionIDs(fields) {
-				if key != "message" && key != "apply" && key != "grant" && key != "consume" {
+				if key != "message" && key != "apply" && key != "grant" && key != "consume" && key != "area" {
 					return fmt.Errorf("unknown on.%s field %q", outcome, key)
 				}
 			}

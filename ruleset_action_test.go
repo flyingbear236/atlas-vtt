@@ -192,7 +192,7 @@ func TestRulesetActionRollEffectsAndConsequences(t *testing.T) {
 	} {
 		t.Run(tc.action+tc.msg, func(t *testing.T) {
 			rng := &deterministicDiceRNG{values: []int{tc.draw}, failAt: 1}
-			out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", tc.action, tc.source, tc.target}, rng)
+			out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", tc.action, tc.source, tc.target, "", "", nil}, rng)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,7 +236,7 @@ func TestRulesetActionOptionalTargetsAndSavedFields(t *testing.T) {
 	run := func(action, source string, target *ActionInstanceRef) (ActionExecutionResult, *deterministicDiceRNG) {
 		t.Helper()
 		rng := &deterministicDiceRNG{values: []int{5}, failAt: 1}
-		out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", action, source, target}, rng)
+		out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", action, source, target, "", "", nil}, rng)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestRulesetActionRejectsInvalidExecution(t *testing.T) {
 		{"inspect", "", "unavailable", &ActionInstanceRef{ElementID: "missing"}},
 		{"simple", "", "no target selector", &ActionInstanceRef{CharacterID: "hero"}},
 	} {
-		out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", tc.action, tc.source, tc.target}, nil)
+		out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", tc.action, tc.source, tc.target, "", "", nil}, nil)
 		if err == nil || !strings.Contains(err.Error(), tc.message) || len(out.Errors) != 1 || out.Plan != nil {
 			t.Errorf("%s: %+v %v", tc.action, out, err)
 		}
@@ -315,8 +315,8 @@ func TestRulesetActionRejectsInvalidExecution(t *testing.T) {
 	hidden.Hidden = true
 	scene.Tokens["t"] = hidden
 	for _, req := range []ActionExecutionRequest{
-		{"goblin", "simple", "", nil},
-		{"hero", "weapon.hit", "blade", &ActionInstanceRef{CharacterID: "goblin"}},
+		{"goblin", "simple", "", nil, "", "", nil},
+		{"hero", "weapon.hit", "blade", &ActionInstanceRef{CharacterID: "goblin"}, "", "", nil},
 	} {
 		forged := &Member{ID: member.ID, GM: true}
 		rng := &deterministicDiceRNG{failAt: 0}

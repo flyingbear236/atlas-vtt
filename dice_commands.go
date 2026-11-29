@@ -154,7 +154,12 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		if command.Type == "actionExecute" {
 			response["actionGeneration"] = session.ActionGeneration
 			if receipt.Error != "" && !memberIsGM(peer.member) {
-				response["error"] = "action rejected"
+				switch receipt.Error {
+				case "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна":
+					response["error"] = receipt.Error
+				default:
+					response["error"] = "action rejected"
+				}
 			}
 		}
 		if receipt.Action != nil {
@@ -182,7 +187,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 					}
 					response["objectReaction"] = reaction
 				}
-				if a.seesCharacter(e.CharacterID, true) && (e.Target == nil || e.Target.ElementID != "" && a.seesHistoricalTarget(*e.Target) || a.seesCharacter(e.Target.CharacterID, true)) {
+				if (!e.SpatialArea || memberIsGM(peer.member)) && a.seesCharacter(e.CharacterID, true) && (e.Target == nil || e.Target.ElementID != "" && a.seesHistoricalTarget(*e.Target) || a.seesCharacter(e.Target.CharacterID, true)) {
 					response["details"] = e.Details
 				}
 			}
@@ -232,6 +237,12 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 				s.send(peer, map[string]any{"type": "fatal", "message": "Поток занят незавершённой командой"})
 				return
 			}
+		}
+	}
+	if command.Type == "actionExecute" && command.Action != nil && session.areaModifiersDirty {
+		if err := s.flushAreaMembership(session, time.Now()); err != nil {
+			s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось обновить эффекты области"})
+			return
 		}
 	}
 	// Resolve deadlines on the actor and target before reading their stats.

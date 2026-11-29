@@ -130,6 +130,9 @@ func (mutation *characterMutation) setToken(sceneID string, scene *Scene, old To
 	scene.Revision++
 	scene.applyTokenRuntimeChange(old, true, next, true)
 	updateCharacterReference(mutation.session, sceneID, old, true, next, true)
+	if mutation.session.sceneHasAreaModifiers(scene) {
+		mutation.session.areaModifiersDirty = true
+	}
 }
 
 func (mutation *characterMutation) rollback() {
@@ -263,6 +266,9 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		i := slices.IndexFunc(c.TimedEffects, func(e TimedEffect) bool { return e.ID == command.TimedEffectID })
 		if i < 0 {
 			return errors.New("временный эффект не найден")
+		}
+		if c.TimedEffects[i].AreaID != "" {
+			return fmt.Errorf("Удалите область на карте")
 		}
 		c.TimedEffects = slices.Delete(c.TimedEffects, i, i+1)
 		mutation.setInstance(c)

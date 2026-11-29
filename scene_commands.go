@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,7 +13,7 @@ import (
 
 func sceneContentCommand(commandType string) bool {
 	switch commandType {
-	case "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
+	case "areaDelete", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
 		"transitionCreate", "transitionUpdate", "transitionDelete",
@@ -85,17 +86,47 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		issue = "Превышен лимит размера геометрической команды"
 		resyncOnIssue = true
 	}
-	if issue == "" && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate") && peer.playerPreview)) {
+	if issue == "" && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete") && peer.playerPreview)) {
 		issue = "Действие доступно ведущему"
 	}
 	if issue == "" {
 		switch command.Type {
+		case "areaDelete":
+			old := scene.Areas
+			i := slices.IndexFunc(old, func(a AreaEffect) bool { return a.ID == command.AreaID })
+			if i < 0 {
+				issue = "Область не найдена"
+				break
+			}
+			oldCharacter := session.CharacterRevision
+			clock.areaStage(scene, slices.Delete(slices.Clone(old), i, i+1))
+			if err := clock.reconcileAreaModifiers(true); err != nil {
+				clock.rollback()
+				issue = err.Error()
+				break
+			}
+			changed = true
+			if len(clock.changed) > 0 {
+				session.CharacterRevision++
+			}
+			restore = func() { clock.rollback(); session.CharacterRevision = oldCharacter }
 		case "mapToolsSet":
 			old := scene.MapTools
 			next, ok := patchMapTools(old, command.MapToolPatch)
 			if !ok {
 				issue = "Некорректные настройки масштаба или инструментов"
 				break
+			}
+			if len(scene.Areas) > 0 && next.Calibration != old.Calibration {
+				for _, a := range scene.Areas {
+					if next.Calibration.MetersPerUnit <= 0 || a.RadiusMeters/next.Calibration.MetersPerUnit > maxAreaWorldRadius {
+						issue = "Сначала удалите области воздействия"
+						break
+					}
+				}
+				if issue != "" {
+					break
+				}
 			}
 			if next != old {
 				scene.MapTools = next
@@ -275,6 +306,15 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			floor, ok := scene.Floors[command.Floor.ID]
 			if !ok || len(scene.Floors) <= 1 {
 				issue = "Нельзя удалить этот этаж"
+				break
+			}
+			for _, a := range scene.Areas {
+				if a.FloorID == floor.ID {
+					issue = "Сначала удалите области воздействия этажа"
+					break
+				}
+			}
+			if issue != "" {
 				break
 			}
 			for _, token := range scene.Tokens {
@@ -711,6 +751,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		s.dirty = true
 	}
 	if issue == "" && changed {
+		if command.Type != "initiativeUpdate" && command.Type != "areaDelete" && session.sceneHasAreaModifiers(scene) {
+			session.areaModifiersDirty = true
+		}
 		switch {
 		case command.Type == "initiativeUpdate":
 			clock.publish(s, time.Now())
@@ -726,8 +769,11 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			default:
 				s.publishMapState(session, scene)
 			}
+		case command.Type == "areaDelete":
+			clock.publish(s, time.Now())
 		case command.Type == "mapToolsSet":
 			s.publishMapState(session, scene)
+			s.publishAreaState(session, scene)
 		case elementExisted || elementExists:
 			s.publishElement(session, sceneID, oldElement, elementExisted, nextElement, elementExists, command.Type == "elementPreview")
 		case tokenExisted || tokenExists:

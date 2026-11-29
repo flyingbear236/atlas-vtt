@@ -1,0 +1,103 @@
+[stat.hp]
+name = "Здоровье"
+default = 30
+resource = true
+
+[stat.sight]
+name = "Зрение"
+default = true
+
+[stat.strength]
+name = "Сила"
+default = 10
+
+[effect.burning]
+name = "Горение"
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "value - source.damage" }
+
+[effect.blind]
+name = "Слепота"
+kind = "modifier"
+target = "stat.sight"
+formula = "false"
+stack = "unique"
+
+[action.molotov]
+name = "Бросить коктейль Молотова"
+target = "select(point)"
+consume = "source"
+range = { formula = "stat.strength * 2", unit = "m" }
+area.shape = "circle"
+area.radius = { formula = "source.blast_radius", unit = "m" }
+area.duration = 18
+area.effect = "effect.burning"
+area.color = "#FF5522"
+area.visible = true
+
+[object.molotov]
+name = "Коктейль Молотова"
+blast_radius = 4
+damage = 2
+actions = ["action.molotov"]
+
+[action.flashbang]
+name = "Бросить светошумовую гранату"
+target = "select(point)"
+consume = "source"
+range = { formula = "20", unit = "m" }
+area.shape = "circle"
+area.radius = { formula = "6", unit = "m" }
+area.mode = "instant"
+area.grant = { effect = "effect.blind", duration = 12 }
+area.color = "#FFFFDD"
+
+[object.flashbang]
+name = "Светошумовая граната"
+actions = ["action.flashbang"]
+
+[action.darkness]
+name = "Область тьмы"
+target = "select(point)"
+range = { formula = "20", unit = "m" }
+area.shape = "circle"
+area.radius = { formula = "4", unit = "m" }
+area.duration = -1
+area.effect = "effect.blind"
+area.color = "#445566"
+area.visible = false
+
+[action.attack]
+name = "Выстрел"
+target = "select(character)"
+range = { formula = "source.max_range", unit = "m" }
+roll = "1d20"
+apply = { path = "target.stat.hp.current", formula = "value - 1" }
+
+[object.rifle]
+name = "Винтовка"
+max_range = 30
+actions = ["action.attack"]
+
+[character.hero]
+name = "Герой"
+actions = ["action.darkness"]
+
+[[character.hero.inventory]]
+id = "fire-1"
+object = "object.molotov"
+equipped = true
+
+[[character.hero.inventory]]
+id = "flash-1"
+object = "object.flashbang"
+equipped = true
+
+[[character.hero.inventory]]
+id = "weapon-1"
+object = "object.rifle"
+equipped = true
+
+[character.other]
+name = "Дозорный"
+stat.hp.current = 30

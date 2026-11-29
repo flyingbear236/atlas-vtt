@@ -33,6 +33,12 @@ func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 
 func (ss *Session) rebuildTimedRecipients(now time.Time) {
 	ss.timedRecipients = nil
+	ss.areaModifiersDirty = true
+	for _, scene := range ss.Scenes {
+		for i := range scene.Areas {
+			scene.Areas[i].anchor = now
+		}
+	}
 	for id := range ss.CharacterInstances {
 		ss.trackTimedCharacter(id, now)
 	}
@@ -41,12 +47,15 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // One transaction per wakeup. The same draft is used by the initiative command,
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
-	ss         *Session
-	registry   EffectiveRegistry
-	before     map[string]CharacterInstance
-	changed    map[string]bool
-	mechanical map[string]bool
-	backlog    bool
+	ss                    *Session
+	registry              EffectiveRegistry
+	before                map[string]CharacterInstance
+	changed               map[string]bool
+	mechanical            map[string]bool
+	backlog               bool
+	areaBefore            map[*Scene][]AreaEffect
+	areaReconciled        bool
+	areaMembershipChanged bool
 }
 
 func (b *effectClockBatch) stage(c CharacterInstance) {
@@ -62,11 +71,23 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 }
 
 func (b *effectClockBatch) rollback() {
+	for scene, areas := range b.areaBefore {
+		scene.Areas = areas
+	}
+	if b.areaReconciled {
+		b.ss.areaModifiersDirty = true
+	}
 	for id, c := range b.before {
 		b.ss.CharacterInstances[id] = c
 	}
 }
 func (b *effectClockBatch) publish(s *Server, now time.Time) {
+	if b.areaReconciled {
+		b.ss.areaModifiersDirty = false
+	}
+	for scene := range b.areaBefore {
+		s.publishAreaState(b.ss, scene)
+	}
 	if len(b.changed) == 0 {
 		return
 	}
@@ -124,11 +145,13 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 		return fmt.Errorf("timed effects require compiled definitions")
 	}
 	ready := force || combat
+	hasPersonal := false
 	limit := end
 	for _, e := range original.TimedEffects {
-		if e.Paused {
+		if e.Paused || e.AreaID != "" {
 			continue
 		}
+		hasPersonal = true
 		def := mechanics.effects[e.EffectID]
 		if def == nil {
 			return fmt.Errorf("missing effect %s", e.EffectID)
@@ -153,7 +176,7 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 			}
 		}
 	}
-	if !ready {
+	if !ready || !hasPersonal {
 		return nil
 	}
 	c := cloneCharacterInstance(original)
@@ -175,7 +198,7 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 		var first time.Time
 		var tick bool
 		for i, e := range c.TimedEffects {
-			if e.Paused {
+			if e.Paused || e.AreaID != "" {
 				continue
 			}
 			def := mechanics.effects[e.EffectID]
@@ -230,7 +253,7 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 	}
 	for i := range c.TimedEffects {
 		e := &c.TimedEffects[i]
-		if !e.Paused {
+		if !e.Paused && e.AreaID == "" {
 			ms := max(int64(0), limit.Sub(e.anchor).Milliseconds())
 			debitEffect(e, ms, mechanics.effects[e.EffectID].periodic != nil)
 		}
@@ -250,6 +273,15 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 }
 
 func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
+	if err := b.reconcileAreaModifiers(false); err != nil {
+		return err
+	}
+	if err := b.advanceAreasReal(now, reset, force); err != nil {
+		return err
+	}
+	if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
+		return err
+	}
 	for id := range b.ss.timedRecipients {
 		if len(b.ss.CharacterInstances[id].TimedEffects) == 0 {
 			delete(b.ss.timedRecipients, id)
@@ -265,17 +297,25 @@ func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
 func (s *Server) processEffectClocks(now time.Time, force bool) error {
 	batches := []*effectClockBatch{}
 	for _, ss := range s.sessions {
-		if ss.CombatSceneID != "" || len(ss.timedRecipients) == 0 {
+		if len(ss.timedRecipients) == 0 && !ss.hasAreaWork() {
 			continue
 		}
 		b := &effectClockBatch{ss: ss}
-		if err := b.advanceReal(now, false, force); err != nil {
+		var err error
+		if ss.CombatSceneID != "" {
+			err = b.reconcileAreaModifiers(false)
+		} else {
+			err = b.advanceReal(now, false, force)
+		}
+		if err != nil {
 			b.rollback()
 			s.diagnostic(slog.LevelWarn, "effects.clock_failed", "error", err.Error())
 			continue
 		}
-		if len(b.changed) > 0 {
+		if b.hasChanges() {
 			batches = append(batches, b)
+		} else if b.areaReconciled {
+			ss.areaModifiersDirty = false
 		}
 	}
 	return s.commitClockBatches(now, batches)

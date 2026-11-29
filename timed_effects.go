@@ -42,6 +42,7 @@ func (f *capturedFields) UnmarshalJSON(data []byte) error {
 
 type TimedEffect struct {
 	ID           string            `json:"id" toml:"id"`
+	AreaID       string            `json:"areaId,omitempty" toml:"area_id,omitempty"`
 	EffectID     string            `json:"effectId" toml:"effect"`
 	Source       ActionInstanceRef `json:"source" toml:"source"`
 	Recipient    string            `json:"recipient" toml:"recipient"`
@@ -62,6 +63,9 @@ func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
 			(e.Source.ItemID != "" && validateID(e.Source.ItemID) != nil) || r.Effects[e.EffectID] == nil ||
 			e.RemainingMS < -1 || e.RemainingMS == 0 || e.RemainingMS > maxTimedMS || e.ProgressMS < 0 || e.ProgressMS >= 86400000 {
 			return fmt.Errorf("invalid timed effect %q", e.ID)
+		}
+		if e.AreaID != "" && (validateID(e.AreaID) != nil || e.RemainingMS != -1 || e.ProgressMS != 0 || (r.mechanics != nil && r.mechanics.effects[e.EffectID] != nil && r.mechanics.effects[e.EffectID].periodic != nil)) {
+			return fmt.Errorf("invalid area modifier")
 		}
 		if len(e.SourceFields) > maxExpressionSteps {
 			return fmt.Errorf("too many captured source fields")

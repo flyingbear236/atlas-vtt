@@ -19,6 +19,7 @@ type ActionChangePlan struct {
 	// Keep the validated copies for the atomic server commit. The
 	// public change list describes the declared writes in execution order.
 	replacements map[string]CharacterInstance
+	areas        []AreaEffect
 }
 
 type ActionChange struct {
@@ -224,7 +225,7 @@ func (r *actionExecution) validatePlan() error {
 		}
 	}
 	for _, op := range r.plan.Operations {
-		if op.Kind != "grant" {
+		if op.Kind != "grant" && op.Kind != "areaGrant" {
 			continue
 		}
 		def := r.registry.mechanics.effects[op.EffectID]

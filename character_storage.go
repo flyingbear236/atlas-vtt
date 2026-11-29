@@ -455,6 +455,9 @@ func validateSessionCharacterState(session *Session) error {
 	if session.RealIntervalMS != 0 && (session.RealIntervalMS < 1000 || session.RealIntervalMS > 86400000) || session.CombatSceneID != "" && session.Scenes[session.CombatSceneID] == nil {
 		return errors.New("invalid campaign effect clock")
 	}
+	if err := validateAreas(session); err != nil {
+		return err
+	}
 	if err := validateSessionResourceOverlays(session); err != nil {
 		return err
 	}

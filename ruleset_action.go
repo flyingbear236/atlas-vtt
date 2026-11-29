@@ -3,10 +3,13 @@ package main
 import "fmt"
 
 type ActionExecutionRequest struct {
-	CharacterID string             `json:"characterId"`
-	ActionID    string             `json:"actionId"`
-	SourceID    string             `json:"sourceId,omitempty"`
-	Target      *ActionInstanceRef `json:"target,omitempty"`
+	CharacterID   string             `json:"characterId"`
+	ActionID      string             `json:"actionId"`
+	SourceID      string             `json:"sourceId,omitempty"`
+	Target        *ActionInstanceRef `json:"target,omitempty"`
+	ActorTokenID  string             `json:"actorTokenId,omitempty"`
+	TargetTokenID string             `json:"targetTokenId,omitempty"`
+	Point         *ActionMapPoint    `json:"point,omitempty"`
 }
 
 // A selected scene object uses ElementID. CharacterID and ItemID identify
@@ -49,6 +52,7 @@ type ActionExecutionIssue struct {
 
 type actionExecution struct {
 	session               *Session
+	spatial               actionSpatialContext
 	initialCharacter      *CharacterInstance // state immediately before an autonomous write
 	registry              EffectiveRegistry
 	frame                 *ExpressionFrame
@@ -69,6 +73,9 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 		return run.failure("context", err)
 	}
 	action := session.Ruleset.actionPlans[req.ActionID]
+	if err := run.checkSpatial(action, req); err != nil {
+		return run.failure("spatial", err)
+	}
 	if program := run.frame.Locals["roll"]; program != nil && !run.skip("roll", program.UsesOptionalTarget) {
 		roll := &ActionExecutionRoll{}
 		modify := run.frame.modifyRoll
@@ -124,7 +131,7 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
-	if len(run.plan.replacements) > 0 {
+	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 {
 		run.result.Plan = &run.plan
 	}
 	run.collectVariables()
@@ -184,6 +191,11 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 			return prefix + "grant", err
 		}
 	}
+	if block.area != nil {
+		if err := r.createArea(block.area, prefix); err != nil {
+			return prefix + "area", err
+		}
+	}
 	if block.consume {
 		if err := r.consumeSource(prefix); err != nil {
 			return prefix + "consume", err
@@ -226,6 +238,18 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 			return fmt.Errorf("action group %q cannot be executed", req.ActionID)
 		}
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
+	}
+	if plan.spatial() || req.ActorTokenID != "" {
+		t, ok := scene.Tokens[req.ActorTokenID]
+		if !ok || t.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, t) {
+			return fmt.Errorf("actor token is unavailable")
+		}
+	}
+	if req.TargetTokenID != "" {
+		t, ok := scene.Tokens[req.TargetTokenID]
+		if !ok || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || t.Hidden && !memberIsGM(member) {
+			return fmt.Errorf("target token is unavailable")
+		}
 	}
 	r.result.diagnosticStage = "registry"
 	registry, err := rollRegistry(session)
@@ -290,6 +314,11 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 				return fmt.Errorf("action requires an item source")
 			}
 		}
+	case "select(point)":
+		if requested != nil {
+			return fmt.Errorf("point target requires map coordinates")
+		}
+		return nil
 	case "select(object)":
 		if requested == nil {
 			r.missingOptionalTarget = true

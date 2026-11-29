@@ -139,6 +139,7 @@ type FloorProperties struct {
 	ShowWalkableToPlayers      *bool    `json:"showWalkableToPlayers,omitempty"`
 }
 type Command struct {
+	AreaID                   string                     `json:"areaId,omitempty"`
 	MapToolPatch             *MapToolPatch              `json:"mapToolPatch,omitempty"`
 	InitiativeCommand        *InitiativeCommand         `json:"initiativeCommand,omitempty"`
 	MapEvent                 *MapEvent                  `json:"mapEvent,omitempty"`
@@ -585,6 +586,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			scene.Revision++
 			s.dirty = true
 			scene.applyTokenRuntimeChange(old, exists, t, kind != "delete")
+			if ss.sceneHasAreaModifiers(scene) && (!exists || kind == "delete" || old.X != t.X || old.Y != t.Y || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID) {
+				ss.areaModifiersDirty = true
+			}
 			updateCharacterReference(ss, sceneID, old, exists, t, kind != "delete")
 			characterWatchChanged = (old.CharacterInstanceID != "" || t.CharacterInstanceID != "") && (!exists || kind == "delete" || old.Hidden != t.Hidden || !slices.Equal(old.OwnerIDs, t.OwnerIDs))
 			if kind == "delete" && old.CharacterInstanceID != "" {
@@ -808,6 +812,10 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Завершите бой перед удалением сцены"
 			break
 		}
+		if len(scene.Areas) > 0 {
+			issue = "Сначала удалите области воздействия"
+			break
+		}
 		gcCandidates := map[string]struct{}{}
 		for _, token := range scene.Tokens {
 			if token.CharacterInstanceID != "" {
@@ -815,6 +823,9 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			}
 		}
 		delete(ss.Scenes, c.SceneID)
+		if len(scene.Areas) > 0 {
+			ss.areaModifiersDirty = true
+		}
 		for _, token := range scene.Tokens {
 			updateCharacterReference(ss, scene.ID, token, true, Token{}, false)
 		}

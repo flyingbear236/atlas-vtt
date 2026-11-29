@@ -138,6 +138,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.values["formula"], exprDynamic, targets...)
 				add("when", fields.values["when"], exprBool)
 			case "action":
+				if dist, ok := fields.values["range"].(map[string]any); ok {
+					add("range.formula", dist["formula"], exprNumber)
+				}
 				add("roll", fields.values["roll"], exprNumber)
 				add("success", fields.values["success"], exprBool)
 				vars, _ := fields.values["var"].(map[string]any)
@@ -149,6 +152,17 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					if block != "" {
 						outcomes, _ := body["on"].(map[string]any)
 						body, _ = outcomes[strings.Split(block, ".")[1]].(map[string]any)
+					}
+					if area, ok := body["area"].(map[string]any); ok {
+						add(block+"area.radius.formula", area["radius"].(map[string]any)["formula"], exprNumber)
+						if area["mode"] == "instant" {
+							g := area["grant"].(map[string]any)
+							expr, _ := grantDurationExpression(g["duration"])
+							add(block+"area.grant.duration", expr, exprNumber)
+						} else {
+							expr, _ := grantDurationExpression(area["duration"])
+							add(block+"area.duration", expr, exprNumber)
+						}
 					}
 					if g, ok := body["grant"].(map[string]any); ok {
 						expr, err := grantDurationExpression(g["duration"])
@@ -371,6 +385,9 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 		}
 		if site.kind == "stat" {
 			break
+		}
+		if site.selector == "select(point)" {
+			return "", fmt.Errorf("point target has no character or object fields")
 		}
 		if site.selector == "select(object)" {
 			if len(p) == 2 && (p[1] == "name" || p[1] == "id") {

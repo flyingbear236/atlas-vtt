@@ -26,7 +26,7 @@ export function appendStatFields(card,fields,description,baseInput){
 export class ActionTargetPicker {
   constructor(send,execute){
     this.send=send;this.execute=execute;this.seq=0;this.request=null;this.onChange=null;
-    this.targets=[];this.ready=false;this.pendingCharacter='';
+    this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';
     this.banner=document.createElement('section');
     this.banner.className='character-action-target-prompt';this.banner.hidden=true;
     this.banner.setAttribute('role','status');
@@ -40,8 +40,8 @@ export class ActionTargetPicker {
   open(sceneId,action,title,selector="select(character)"){
     this.close('replaced');
     this.selector=selector;this.request={type:'actionTargets',sceneId,action,seq:++this.seq};
-    this.targets=[];this.ready=false;this.pendingCharacter='';
-    this.status.textContent=selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';
+    this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.banner.hidden=false;this.onChange?.();
     if(!this.send(this.request)){
       diag('warn','action.target_request_failed',{scene:sceneId,reason:'send_failed'});this.close('send_failed');return false;
@@ -53,29 +53,33 @@ export class ActionTargetPicker {
     if(message.type!=='actionTargets')return false;
     if(!this.request||message.seq!==this.request.seq||message.sceneId!==this.request.sceneId)return true;
     if(message.error){diag('warn','action.target_request_failed',{scene:message.sceneId,server_reason:message.diagnosticReason||'unclassified_error'});this.status.textContent=message.error;this.targets=[];return true;}
-    this.ready=true;this.targets=message.targets||[];if(journal.enabled('debug','action'))diag('debug','action.targets_resolved',{scene:message.sceneId,count:this.targets.length});
-    if(this.pendingCharacter){const character=this.pendingCharacter;this.pendingCharacter='';this.choose(character);}
+    this.ready=true;this.spatial=!!message.spatial;this.rangeMeters=message.rangeMeters??null;this.radiusMeters=message.radiusMeters??null;this.areaColor=message.areaColor||'#FF5522';this.targets=message.targets||[];this.onChange?.();if(this.spatial)this.status.textContent=this.selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':'Выберите доступную цель. Esc — отмена.';if(journal.enabled('debug','action'))diag('debug','action.targets_resolved',{scene:message.sceneId,count:this.targets.length});
+    if(this.pendingCharacter){const choice=this.pendingCharacter;this.pendingCharacter='';this.choose(choice.characterId,choice.tokenId);}
     return true;
   }
 
   // A click on empty map space executes with the optional target omitted.
-  choose(characterId=''){
+  choose(characterId='',tokenId=''){
     if(!this.request)return false;
     if(!characterId){
+      if(!this.ready||this.spatial){this.status.textContent='Выберите доступную цель.';return true;}
       if(this.execute(this.request.sceneId,{...this.request.action}))this.close('submitted');
       return true;
     }
-    if(!this.ready){this.pendingCharacter=characterId;this.status.textContent='Проверяем доступность выбранной цели…';return true;}
-    const matches=this.targets.filter(target=>this.selector==='select(object)'?target.elementId===characterId:target.characterId===characterId);
+    if(!this.ready){this.pendingCharacter={characterId,tokenId};this.status.textContent='Проверяем доступность выбранной цели…';return true;}
+    const matches=this.targets.filter(target=>this.selector==='select(object)'?target.elementId===characterId:target.characterId===characterId&&(!this.spatial||target.tokenId===tokenId));
     if(matches.length!==1){diag('warn','action.target_unavailable',{scene:this.request.sceneId,reason:'target_not_selectable',count:matches.length});
       this.status.textContent='Эта цель недоступна. Выберите другую цель или пустое место карты.';
       return true;
     }
     const target=matches[0];
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:target.elementId}:{characterId:target.characterId}};
+    if(this.spatial&&target.tokenId)action.targetTokenId=target.tokenId;
     if(this.execute(this.request.sceneId,action))this.close('submitted');
     return true;
   }
 
-  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.targets=[];this.ready=false;this.pendingCharacter='';this.banner.hidden=true;this.onChange?.();}
+  choosePoint(point){if(!this.request||!this.ready||this.selector!=='select(point)')return false;if(this.execute(this.request.sceneId,{...this.request.action,point}))this.close('submitted');return true;}
+
+  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.banner.hidden=true;this.onChange?.();}
 }

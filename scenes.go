@@ -27,6 +27,7 @@ type Scene struct {
 	Tokens       map[string]Token        `json:"tokens"`
 	Transitions  map[string]Transition   `json:"transitions"`
 
+	Areas      []AreaEffect    `json:"areas,omitempty"`
 	MapTools   MapToolSettings `json:"mapTools,omitempty"`
 	Initiative InitiativeState `json:"initiative,omitempty"`
 	mapInk     map[string]*mapInkFloor
@@ -701,6 +702,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"scene":             metadata,
 		"revision":          scene.Revision,
 		"currentFloorId":    floorID,
+		"areas":             projectAreas(scene, playerProjection, floorID, region),
 		"mapTools":          normalizedMapTools(scene.MapTools),
 		"initiative":        projectInitiative(ss, scene, playerProjection),
 		"objectGlow":        normalizedObjectGlow(ss.ObjectGlow),
