@@ -730,6 +730,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	}
 	if !playerProjection && region == nil {
 		snapshot["tokenCatalog"] = gmTokenCatalog(ss, registry, scene)
+		snapshot["manualAreaOptions"] = manualAreaOptions(ss)
 	}
 	if !playerProjection && region == nil {
 		snapshot["elementCatalog"] = sceneElementCatalog(scene)

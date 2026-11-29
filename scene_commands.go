@@ -13,7 +13,7 @@ import (
 
 func sceneContentCommand(commandType string) bool {
 	switch commandType {
-	case "areaDelete", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
+	case "areaCreate", "areaDelete", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
 		"transitionCreate", "transitionUpdate", "transitionDelete",
@@ -86,11 +86,27 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		issue = "Превышен лимит размера геометрической команды"
 		resyncOnIssue = true
 	}
-	if issue == "" && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete") && peer.playerPreview)) {
+	if issue == "" && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate") && peer.playerPreview)) {
 		issue = "Действие доступно ведущему"
 	}
 	if issue == "" {
 		switch command.Type {
+		case "areaCreate":
+			if peer.sceneID != scene.ID {
+				issue = "Сцена изменилась"
+				break
+			}
+			oldCharacter := session.CharacterRevision
+			if err := clock.createManualArea(scene, command.ManualArea, currentFloorForPeer(peer, scene), time.Now()); err != nil {
+				clock.rollback()
+				issue = err.Error()
+				break
+			}
+			changed = true
+			if len(clock.changed) > 0 {
+				session.CharacterRevision++
+			}
+			restore = func() { clock.rollback(); session.CharacterRevision = oldCharacter }
 		case "areaDelete":
 			old := scene.Areas
 			i := slices.IndexFunc(old, func(a AreaEffect) bool { return a.ID == command.AreaID })
@@ -751,7 +767,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		s.dirty = true
 	}
 	if issue == "" && changed {
-		if command.Type != "initiativeUpdate" && command.Type != "areaDelete" && session.sceneHasAreaModifiers(scene) {
+		if command.Type != "initiativeUpdate" && command.Type != "areaDelete" && command.Type != "areaCreate" && session.sceneHasAreaModifiers(scene) {
 			session.areaModifiersDirty = true
 		}
 		switch {
@@ -769,7 +785,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			default:
 				s.publishMapState(session, scene)
 			}
-		case command.Type == "areaDelete":
+		case command.Type == "areaDelete" || command.Type == "areaCreate":
 			clock.publish(s, time.Now())
 		case command.Type == "mapToolsSet":
 			s.publishMapState(session, scene)

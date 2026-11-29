@@ -177,7 +177,7 @@ tokenCreateControls.innerHTML=`
   </section>`;
 $('tokens').before(tokenCreateControls);
 const characterIDToggle=document.createElement('button');characterIDToggle.id='characterIDToggle';characterIDToggle.className='subtle gm';characterIDToggle.type='button';characterIDToggle.title='Показывать короткие Character ID';characterIDToggle.textContent='ID';$('add').before(characterIDToggle);
-const CONTENT_COMMANDS=new Set(['move','final','combatMove','properties','create','delete','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','transitionCreate','transitionUpdate','transitionDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','mapToolsSet','initiativeUpdate','areaDelete']);
+const CONTENT_COMMANDS=new Set(['move','final','combatMove','properties','create','delete','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','transitionCreate','transitionUpdate','transitionDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','mapToolsSet','initiativeUpdate','areaCreate','areaDelete']);
 const UPLOAD_LIMIT_BYTES=256*1024*1024;
 // Mutable only so the isolated profiler can compare Canvas lifecycles. Normal
 // application code never replaces the surface in this iteration.
@@ -684,7 +684,7 @@ function connect(){
   if(msg.type==='storageError'){diag('error','storage.degraded',{server_reason:msg.diagnosticReason||'unclassified_error'});const wasDegraded=!!storageDegraded;storageDegraded=msg.message||'Сервер временно не может сохранять изменения на диск';updateCommandStatus();if(!wasDegraded)toast(storageDegraded);return;}
   if(msg.type==='storageRecovered'){diag('info','storage.recovered');storageDegraded='';updateCommandStatus();return;}
   if(characterWatch.receive(msg,(id,apply)=>actionVisualGate.defer(id,apply),id=>actionVisualGate.release(id)))return;
-  if(msg.type==='registryChanged'){objectEditor.refresh();resourceDefinitionRegistry=null;actionDefinitionRegistry=null;if(isGM(state?.you||campaign?.you)){if(characterMechanicsOpen)refreshResourceDefinitions();refreshCharacterCatalog();definitionsEditor.registryChanged().then(()=>{if(!definitionsEditor.backdrop.hidden)resourceOverlayEditor.setDefinitions(definitionsEditor.registry?.effective?.stats||{});});}return;}
+  if(msg.type==='registryChanged'){if(state&&isEditorView()){state.manualAreaOptions=msg.manualAreaOptions||[];mapTools.refreshUI();}objectEditor.refresh();resourceDefinitionRegistry=null;actionDefinitionRegistry=null;if(isGM(state?.you||campaign?.you)){if(characterMechanicsOpen)refreshResourceDefinitions();refreshCharacterCatalog();definitionsEditor.registryChanged().then(()=>{if(!definitionsEditor.backdrop.hidden)resourceOverlayEditor.setDefinitions(definitionsEditor.registry?.effective?.stats||{});});}return;}
   if(msg.type==='objectGlowChanged'){if(campaign){campaign.objectGlow=msg.objectGlow;campaign.campaignRevision=msg.campaignRevision;}if(state){state.objectGlow=msg.objectGlow;dirty=true;}syncObjectGlowControls();return;}
   if(objectPresentation.handle(msg))return;
   if(msg.type==='resourceOverlayConfigChanged'){if(campaign){campaign.resourceOverlays=msg.resourceOverlays||[];campaign.resourceOverlayDefinitions=msg.resourceOverlayDefinitions||{};}if(state){state.resourceOverlays=msg.resourceOverlays||[];state.resourceOverlayDefinitions=msg.resourceOverlayDefinitions||{};state.characterDisplays=msg.characterDisplays||{};dirty=true;}resourceOverlayEditor.onRemote(msg.resourceOverlays||[],msg.resourceOverlayDefinitions||{});return;}
@@ -745,7 +745,7 @@ function connect(){
    if(!msg.playerPreview&&isGM(msg.you))reconcileTransitions(msg,outbox?.data.queue,journal.enabled('debug')?cmd=>diag('debug','transition.pending_preserved',commandMetadata(cmd)):undefined);
    actionVisualGate.clear();objectReactionGate.clear();displayUpdateSeq.clear();
    if(objectPresentation.hovered?.startsWith('character:'))objectPresentation.pointer(null,0,0,false);
-	  const draggedFloor=drag?.type==='token'?state?.tokens?.[drag.id]?.floorId:'',priorCatalog=state?.elementCatalog,priorTokenCatalog=state?.tokenCatalog,priorCatalogVersion=state?._catalogVersion||0,wasPreview=!!state?.playerPreview;const initialRegion=msg.region==null;state=msg;if(isEditorView()&&!state.tokenCatalog)state.tokenCatalog=priorTokenCatalog||{};if(isGM(state.you)&&!state.playerPreview){if(state.elementCatalog)state._catalogVersion=priorCatalogVersion+1;else{state.elementCatalog=priorCatalog||{};state._catalogVersion=priorCatalogVersion;}}else{state.elementCatalog={};state._catalogVersion=0;}if(!initialRegion)regionInFlight=false;desiredSceneID=msg.scene.id;scenes.update(campaign);scenes.showScene(state.scene);retry=0;
+	  const draggedFloor=drag?.type==='token'?state?.tokens?.[drag.id]?.floorId:'',priorCatalog=state?.elementCatalog,priorTokenCatalog=state?.tokenCatalog,priorCatalogVersion=state?._catalogVersion||0,wasPreview=!!state?.playerPreview;const initialRegion=msg.region==null,priorAreaOptions=state?.id===msg.id?state.manualAreaOptions:[];state=msg;if(isEditorView()&&!Array.isArray(state.manualAreaOptions))state.manualAreaOptions=priorAreaOptions||[];if(isEditorView()&&!state.tokenCatalog)state.tokenCatalog=priorTokenCatalog||{};if(isGM(state.you)&&!state.playerPreview){if(state.elementCatalog)state._catalogVersion=priorCatalogVersion+1;else{state.elementCatalog=priorCatalog||{};state._catalogVersion=priorCatalogVersion;}}else{state.elementCatalog={};state._catalogVersion=0;}if(!initialRegion)regionInFlight=false;desiredSceneID=msg.scene.id;scenes.update(campaign);scenes.showScene(state.scene);retry=0;
    preferredPlayerPreview=!!state.playerPreview;if(wasPreview!==preferredPlayerPreview){actionTargetPicker.close();impactGate.clear();actionImpacts.clear();}if(previewSwitchPending&&previewSwitchPending.enabled===preferredPlayerPreview)previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;$('connection').textContent='В сети';$('connection').className='status connected';$('sessionTitle').textContent=msg.name;dice.setScene(msg.scene.id,msg.you.id);renderInteractionMode();
    const previousFloorID=confirmedFloorID;
    currentFloorID=msg.currentFloorId||orderedFloors(state)[0]?.id||'';
@@ -769,8 +769,8 @@ function connect(){
   if(msg.type==='actionHistoryPage'){if(acceptedTracePage)dice.addOlderActions(msg.actions);updateJournalHistoryButton();return;}
   if(msg.type==='actionTraceHistory'){dice.refreshPresentation();updateJournalHistoryButton();return;}
   if(msg.type==='rollHistory')updateJournalHistoryButton();
-  if(msg.type==='actionImpact'){
-   if(state?.scene?.id===msg.sceneId){const sceneId=msg.sceneId;impactGate.defer(msg.executionId,()=>{if(state?.scene?.id===sceneId&&actionImpacts.add(msg,state.tokens,performance.now()))dirty=true;});if(!msg.hasRoll&&!msg.hasMessage)impactGate.present(msg.executionId);}
+  if(msg.type==='actionImpact'||msg.type==='actionImpactBatch'){
+   if(state?.scene?.id===msg.sceneId){const sceneId=msg.sceneId,targets=msg.type==='actionImpactBatch'?(msg.targets||[]):[msg];impactGate.defer(msg.executionId,()=>{if(state?.scene?.id!==sceneId)return;if(actionImpacts.addBatch(targets.map(target=>({...target,executionId:msg.executionId})),state.tokens,performance.now()))dirty=true;});if(!msg.hasRoll&&!msg.hasMessage)impactGate.present(msg.executionId);}
    return;
   }
   if(dice.handle(msg))return;
@@ -1405,9 +1405,12 @@ function renderCharacterEffects(snapshot){
     row=document.createElement('div');row.className='character-effect-row';
     const label=document.createElement('strong');label.textContent=effect.name;
     const duration=document.createElement('span');
-    duration.textContent=[effect.paused?'Ошибка расчёта, таймер приостановлен':'',effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(effect.remainingMs/1000)} с`].filter(Boolean).join(' · ');
-    row.append(label,duration);
-    if(snapshot.permissions?.manage && isEditorView()){
+    duration.textContent=[effect.paused?'Ошибка расчёта, таймер приостановлен':'',effect.area?'Пока в области':effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(effect.remainingMs/1000)} с`].filter(Boolean).join(' · ');
+    const info=document.createElement('div');info.className='character-effect-row-info';info.append(label,duration);row.append(info);
+    if(effect.description){const description=document.createElement('span');description.textContent=effect.description;info.append(description);}
+    if(effect.mechanic&&!effect.nextTick?.length){const mechanic=document.createElement('span');mechanic.textContent=effect.mechanic;info.append(mechanic);}
+    if(effect.nextTick?.length){const tick=document.createElement('span');tick.textContent=`${state?.initiative?.inCombat?(effect.tickAtStart?'В начале хода':'В конце хода'):'За срабатывание'} (прогноз): ${effect.nextTick.map(change=>`${change.negative?'−':'+'}${String(change.delta).replace(/^[-+]/,'')} ${change.name}`).join(', ')}`;info.append(tick);}
+    if(!effect.area&&snapshot.permissions?.manage && isEditorView()){
      const remove=document.createElement('button');remove.type='button';remove.textContent='Снять';
      remove.setAttribute('aria-label',`Снять эффект «${effect.name}»`);
      remove.onclick=()=>queueCommand('characterTimedEffectRemove',{characterId:snapshot.characterId,timedEffectId:effect.id});

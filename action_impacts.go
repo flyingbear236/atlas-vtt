@@ -48,10 +48,119 @@ func actionImpacts(plan *ActionChangePlan, target *ActionInstanceRef, stats map[
 			if name == "" {
 				name = "stat." + id
 			}
+			if path[len(path)-1] == "base" && stats[id].IsResource() {
+				name += " (макс.)"
+			}
+			if stats[id].Movement && change.Before.Type() == StatTypeInteger {
+				delta = strconv.FormatFloat(float64(change.After.Integer()-change.Before.Integer())/1000, 'f', -1, 64)
+				name += " (м)"
+			}
 		}
 		impacts = append(impacts, actionImpact{Name: name, Delta: delta, Negative: negative})
 	}
 	return impacts
+}
+
+// Compare committed effective values, rather than only declared writes. This
+// covers equipment, modifiers, periodic effects and derived resource maxima.
+func effectiveStatImpacts(before, after CharacterInstance, registry EffectiveRegistry) []actionImpact {
+	if before.ID == "" || after.ID == "" {
+		return nil
+	}
+	old, err := characterStatsForRegistry(before, registry)
+	if err != nil {
+		return nil
+	}
+	next, err := characterStatsForRegistry(after, registry)
+	if err != nil {
+		return nil
+	}
+	ref := ActionInstanceRef{CharacterID: after.ID}
+	plan := &ActionChangePlan{}
+	for _, key := range sortedDefinitionIDs(next.Stats) {
+		if v, ok := old.Stats[key]; ok && v != next.Stats[key] {
+			plan.Changes = append(plan.Changes, ActionChange{Instance: ref, Field: "stat." + key + ".base", Before: v, After: next.Stats[key]})
+		}
+	}
+	for _, key := range sortedDefinitionIDs(next.Resources) {
+		if v, ok := old.Resources[key]; ok {
+			// Movement is a physical distance; don't expose internal millimetres
+			// as generic hit text or animate routine turn refills.
+			n := next.Resources[key]
+			if !registry.Stats[key].Movement && v.Current != n.Current {
+				plan.Changes = append(plan.Changes, ActionChange{Instance: ref, Field: "stat." + key + ".current", Before: v.Current, After: n.Current})
+			}
+			if v.Initial != n.Initial {
+				plan.Changes = append(plan.Changes, ActionChange{Instance: ref, Field: "stat." + key + ".base", Before: v.Initial, After: n.Initial})
+			}
+		}
+	}
+	return actionImpacts(plan, &ref, registry.Stats)
+}
+
+// Only send deltas for loaded, visible token representations. No source IDs
+// or coordinates of hidden areas are sent. A single event per character and
+// commit also coalesces multiple periodic writes and derived changes.
+type effectiveImpactTarget struct {
+	TargetID string         `json:"targetId"`
+	ActorID  string         `json:"actorId,omitempty"`
+	Changes  []actionImpact `json:"changes"`
+}
+
+func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actionImpact, executionID, actorID, selectedTarget string, action *actionJournalEntry) {
+	if len(changed) == 0 {
+		return
+	}
+	ids := sortedDefinitionIDs(changed)
+	for p := range s.peers {
+		if p.session != ss.ID || p.sceneID == "" || p.region == nil || action != nil && action.GMOnly && peerUsesPlayerProjection(p) {
+			continue
+		}
+		a := audienceForAction(ss, p)
+		if a.scene == nil {
+			continue
+		}
+		source, hasRoll, hasMessage := "", false, false
+		if action != nil && p.sceneID == action.SceneID {
+			if event, ok := a.project(action); ok {
+				hasRoll, hasMessage = event.Roll != nil, len(event.Messages) > 0
+				if actorID != "" && a.seesCharacter(actorID, false) {
+					source = actorID
+				}
+			}
+		}
+		var targets []effectiveImpactTarget
+		for _, cid := range ids {
+			changes := changed[cid]
+			if len(changes) == 0 || !a.seesCharacter(cid, false) {
+				continue
+			}
+			visible := false
+			for ref := range ss.characterReferences[cid] {
+				if ref.SceneID == p.sceneID {
+					if tok, ok := a.scene.Tokens[ref.TokenID]; ok && tokenLoadedForPeer(p, a.scene, tok) {
+						visible = true
+						break
+					}
+				}
+			}
+			if !visible {
+				continue
+			}
+			from := ""
+			if cid == selectedTarget {
+				from = source
+			}
+			// Animation is best effort, bounded independently of mechanics.
+			targets = append(targets, effectiveImpactTarget{cid, from, changes[:min(len(changes), 16)]})
+			if len(targets) >= 32 {
+				break
+			}
+		}
+		if len(targets) > 0 {
+			s.send(p, map[string]any{"type": "actionImpactBatch", "executionId": executionID, "sceneId": p.sceneID, "targets": targets, "hasRoll": hasRoll, "hasMessage": hasMessage})
+		}
+	}
 }
 
 // Include only names of referenced mechanics, not the entire ruleset registry.

@@ -137,6 +137,7 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 				for i := int64(0); i < ticks; i++ {
 					if err := b.areaTick(a, scene, ""); err != nil {
 						a.Paused = true
+						b.areaMembershipChanged = true
 						break
 					}
 				}
@@ -158,7 +159,7 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 			changed = true
 			if a.RemainingMS != 0 {
 				next = append(next, a)
-			} else if !periodic {
+			} else {
 				b.areaMembershipChanged = true
 			}
 		}
@@ -169,18 +170,23 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 	return nil
 }
 func (b *effectClockBatch) areaCombatTurn(scene *Scene, cid string, span int64) error {
+	return b.areaCombatTurnPhase(scene, cid, span, false)
+}
+
+func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span int64, start bool) error {
 	if span <= 0 {
 		return nil
 	}
 	var next []AreaEffect
 	for i, a := range scene.Areas {
 		def := b.ss.Ruleset.Registry.mechanics.effects[a.EffectID]
-		if !a.Paused && def != nil && def.periodic != nil && (a.RemainingMS < 0 || a.RemainingMS >= span) {
+		if !a.Paused && def != nil && def.periodic != nil && def.tickAtStart == start && (a.RemainingMS < 0 || a.RemainingMS >= span) {
 			if err := b.areaTick(a, scene, cid); err != nil {
 				if next == nil {
 					next = slices.Clone(scene.Areas)
 				}
 				next[i].Paused = true
+				b.areaMembershipChanged = true
 			}
 		}
 	}
@@ -261,7 +267,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		var next []AreaEffect
 		for i, a := range scene.Areas {
 			def := ss.Ruleset.Registry.mechanics.effects[a.EffectID]
-			if a.Paused || def == nil || def.periodic != nil {
+			if a.Paused || def == nil {
 				continue
 			}
 			recipients := a.recipients(scene)
@@ -305,6 +311,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 	}
 	if len(candidates) == 0 {
 		b.areaReconciled = true
+		b.areaMembershipChanged = false
 		return nil
 	}
 	r, err := b.areaRegistry()
@@ -354,6 +361,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		b.markMechanical(cid)
 	}
 	b.areaReconciled = true
+	b.areaMembershipChanged = false
 	return nil
 }
 func (ss *Session) hasAreaWork() bool {
@@ -388,7 +396,7 @@ func (ss *Session) sceneHasAreaModifiers(scene *Scene) bool {
 		return false
 	}
 	for _, a := range scene.Areas {
-		if d := ss.Ruleset.Registry.mechanics.effects[a.EffectID]; !a.Paused && d != nil && d.periodic == nil {
+		if d := ss.Ruleset.Registry.mechanics.effects[a.EffectID]; !a.Paused && d != nil {
 			return true
 		}
 	}

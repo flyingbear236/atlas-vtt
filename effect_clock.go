@@ -107,6 +107,15 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 		s.publishCharacterTokens(b.ss, renamed)
 	}
 	if len(b.mechanical) > 0 {
+		if b.registry.Stats != nil {
+			changes := map[string][]actionImpact{}
+			for cid := range b.mechanical {
+				if v := effectiveStatImpacts(b.before[cid], b.ss.CharacterInstances[cid], b.registry); len(v) > 0 {
+					changes[cid] = v
+				}
+			}
+			s.publishEffectiveImpacts(b.ss, changes, id(), "", "", nil)
+		}
 		s.publishCharacterDisplayChanged(b.ss, b.mechanical)
 	}
 	s.refreshCharacterWatches(b.ss, b.changed, false)
@@ -136,6 +145,10 @@ func debitEffect(e *TimedEffect, ms int64, periodic bool) {
 // Advance in chronological order. On a shared boundary all ticks read the
 // still-active modifiers before modifier expiry. Same-kind ties use grant order.
 func (b *effectClockBatch) advance(id string, end time.Time, interval int64, combat, reset, force bool) error {
+	return b.advancePhase(id, end, interval, combat, reset, force, false)
+}
+
+func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64, combat, reset, force, start bool) error {
 	original := b.ss.CharacterInstances[id]
 	if len(original.TimedEffects) == 0 {
 		return nil
@@ -144,11 +157,18 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 	if mechanics == nil {
 		return fmt.Errorf("timed effects require compiled definitions")
 	}
+	matchesPhase := func(e TimedEffect) bool {
+		if e.Paused || e.AreaID != "" {
+			return false
+		}
+		def := mechanics.effects[e.EffectID]
+		return !combat || def == nil || def.tickAtStart == start
+	}
 	ready := force || combat
 	hasPersonal := false
 	limit := end
 	for _, e := range original.TimedEffects {
-		if e.Paused || e.AreaID != "" {
+		if !matchesPhase(e) {
 			continue
 		}
 		hasPersonal = true
@@ -183,7 +203,9 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 	mechanical := false
 	if combat {
 		for i := range c.TimedEffects {
-			c.TimedEffects[i].anchor = end.Add(-time.Duration(interval) * time.Millisecond)
+			if matchesPhase(c.TimedEffects[i]) {
+				c.TimedEffects[i].anchor = end.Add(-time.Duration(interval) * time.Millisecond)
+			}
 		}
 	}
 	if b.registry.Stats == nil {
@@ -198,7 +220,7 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 		var first time.Time
 		var tick bool
 		for i, e := range c.TimedEffects {
-			if e.Paused || e.AreaID != "" {
+			if !matchesPhase(e) {
 				continue
 			}
 			def := mechanics.effects[e.EffectID]
@@ -253,7 +275,7 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 	}
 	for i := range c.TimedEffects {
 		e := &c.TimedEffects[i]
-		if !e.Paused && e.AreaID == "" {
+		if matchesPhase(*e) {
 			ms := max(int64(0), limit.Sub(e.anchor).Milliseconds())
 			debitEffect(e, ms, mechanics.effects[e.EffectID].periodic != nil)
 		}

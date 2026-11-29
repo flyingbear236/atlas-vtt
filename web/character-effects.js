@@ -34,7 +34,7 @@ export function effectMatches(effect,query='',filter='all'){
  if(filter==='active'&&state==='inactive'||filter==='inactive'&&state!=='inactive')return false;
  const needle=query.trim().toLocaleLowerCase();
  if(!needle)return true;
- return [effect.name,effect.id,effect.sourceName,effect.sourceId,effect.status,effect.formula,...(effect.targets||[])].join(' ').toLocaleLowerCase().includes(needle);
+ return [effect.name,effect.id,effect.sourceName,effect.sourceId,effect.status,effect.description,effect.mechanic,effect.formula,...(effect.targets||[])].join(' ').toLocaleLowerCase().includes(needle);
 }
 export function effectKey(effect){return `${effect.sourceKind}:${effect.sourceId}:${effect.id}`;}
 // Use the same names that the character sheet already receives. Match the

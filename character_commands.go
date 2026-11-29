@@ -801,6 +801,20 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		if derivedResourcesChanged || command.Type == "characterResourceCurrentSet" || command.Type == "characterResourceCurrentReset" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" || command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" {
 			s.publishCharacterDisplayChanged(session, mutation.changedCharacters)
 		}
+		// Committed equipment and explicit stat changes share the same feedback.
+		if !mutation.registryChanged && len(mutation.instances) > 0 {
+			if registry, err := rollRegistry(session); err == nil {
+				changes := map[string][]actionImpact{}
+				for cid, before := range mutation.instances {
+					if before.existed {
+						if v := effectiveStatImpacts(before.instance, session.CharacterInstances[cid], registry); len(v) > 0 {
+							changes[cid] = v
+						}
+					}
+				}
+				s.publishEffectiveImpacts(session, changes, id(), "", "", nil)
+			}
+		}
 		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged)
 	}
 	ack(session.Receipts[stream])

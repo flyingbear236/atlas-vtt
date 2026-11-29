@@ -104,3 +104,16 @@ test('wizard queues a single atomic settings patch only on successful Save; grid
  r.wizardLength.value='2';r.wizardUnit.value='m';r.updateWizardInput();r.wizardNextStep();assert.equal(queued.length,2);assert.equal(queued[1].payload.mapToolPatch.calibration.metersPerUnit,.01);assert.equal(queued[1].payload.mapToolPatch.calibration.cellSize,200);
  setGM(false);r.startWizard();assert.equal(r.wizard,null);assert.equal(queued.length,2);
 });
+
+test('manual area is queued only after a calibrated GM picks a point; Escape cancels',()=>{
+ const {r,queued,setGM}=wizardRuntime();
+ Object.assign(r,{areaPanel:{hidden:false},manualAreaSelect:{value:'burning'},manualAreaRadius:{value:'3'},manualAreaDuration:{value:'-1'},manualAreaColor:{value:'#FF5522'},manualAreaVisible:{checked:false},manualSourceInputs:[['source.damage',{value:'15'}]]});
+ r.startManualArea();assert.equal(r.mode,'');assert.equal(queued.length,0);
+ r.getState().mapTools={...settingsOf(null),calibration:{metersPerUnit:.1,cellSize:10,origin:{x:0,y:0}}};
+ setGM(false);r.startManualArea();assert.equal(r.mode,'');setGM(true);
+ r.startManualArea();assert.equal(r.mode,'area');assert.equal(r.escape({target:r.board}),true);assert.equal(r.manualAreaDraft,null);assert.equal(queued.length,0);
+ r.startManualArea();const event={clientX:12,clientY:34,pointerId:1,button:0,preventDefault(){}};
+ assert.equal(r.pointerDown(event),true);assert.equal(r.mode,'');assert.equal(queued.length,1);
+ assert.deepEqual(queued[0],{type:'areaCreate',payload:{manualArea:{effectId:'burning',radiusMeters:3,durationMs:-1,color:'#FF5522',visible:false,sourceFields:{'source.damage':15},center:{x:12,y:34},floorId:'f'}}});
+ assert.equal(r.pointerDown(event),false);assert.equal(queued.length,1);
+});

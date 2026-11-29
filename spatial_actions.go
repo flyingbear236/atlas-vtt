@@ -24,10 +24,10 @@ type distancePlan struct {
 	unit    string
 }
 type areaPlan struct {
-	radius           *distancePlan
-	duration         *Expression
-	effectID, color  string
-	visible, instant bool
+	radius                      *distancePlan
+	duration                    *Expression
+	effectID, color             string
+	visible, instant, immediate bool
 }
 type actionSpatialContext struct {
 	scene    *Scene
@@ -90,9 +90,20 @@ func (s RulesetSnapshot) validateArea(raw any, selector string) error {
 	}
 	var ref string
 	if f["mode"] == "instant" {
+		if f["grant"] == nil && f["duration"] == nil {
+			ref, _ = f["effect"].(string)
+			if err := s.validateV04Reference("effect", ref); err != nil {
+				return err
+			}
+			parts, _ := parseRulesetPath(ref)
+			if s.Registry.Effects[rulesetPath(parts[1:])].values["kind"] != "periodic" {
+				return fmt.Errorf("instant area.effect requires a periodic apply definition")
+			}
+			return nil
+		}
 		g, ok := f["grant"].(map[string]any)
 		if !ok || len(g) != 2 || f["effect"] != nil || f["duration"] != nil {
-			return fmt.Errorf("instant area requires grant.effect and grant.duration")
+			return fmt.Errorf("instant area requires either effect, or grant.effect and grant.duration")
 		}
 		ref, _ = g["effect"].(string)
 		if _, err := grantDurationExpression(g["duration"]); err != nil {
@@ -132,6 +143,12 @@ func compileArea(f map[string]any, programs map[string]*Expression, prefix strin
 	}
 	ref, _ := f["effect"].(string)
 	a.duration = programs[prefix+"duration"]
+	if a.instant && f["grant"] == nil {
+		parts, _ := parseRulesetPath(ref)
+		a.effectID = rulesetPath(parts[1:])
+		a.immediate = true
+		return a, nil
+	}
 	if a.instant {
 		ref = f["grant"].(map[string]any)["effect"].(string)
 		a.duration = programs[prefix+"grant.duration"]
@@ -224,6 +241,7 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 // Physical radius is independent of grid and camera. Each scene owns a bounded
 // collection; source reads survive consumption of the inventory item.
 type AreaEffect struct {
+	Manual       bool              `json:"manual,omitempty"`
 	ID           string            `json:"id"`
 	FloorID      string            `json:"floorId"`
 	Center       ScenePoint        `json:"center"`
@@ -291,13 +309,16 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 	if radius/scene.MapTools.Calibration.MetersPerUnit > maxAreaWorldRadius {
 		return fmt.Errorf("area exceeds radius limit")
 	}
-	value, err := r.frame.Evaluate(p.duration)
-	if err != nil {
-		return err
-	}
-	ms, err := durationMS(value)
-	if err != nil {
-		return err
+	var ms int64
+	if !p.immediate {
+		value, err := r.frame.Evaluate(p.duration)
+		if err != nil {
+			return err
+		}
+		ms, err = durationMS(value)
+		if err != nil {
+			return err
+		}
 	}
 	def := r.registry.mechanics.effects[p.effectID]
 	if def == nil {
@@ -315,31 +336,48 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 		source = *r.result.Source
 	}
 	a := AreaEffect{ID: id(), FloorID: r.spatial.point.FloorID, Center: r.spatial.point.ScenePoint, RadiusMeters: radius, EffectID: p.effectID, Source: source, SourceFields: fields, RemainingMS: ms, Color: p.color, Visible: p.visible}
-	if p.instant || def.periodic == nil {
-		recipients := a.recipients(scene)
-		if len(recipients) > maxAreaRecipients {
-			return fmt.Errorf("too many recipients in area")
+	if p.immediate && def.periodic == nil {
+		return fmt.Errorf("instant area.effect requires a periodic apply definition")
+	}
+	recipients := a.recipients(scene)
+	if len(recipients) > maxAreaRecipients {
+		return fmt.Errorf("too many recipients in area")
+	}
+	for _, cid := range recipients {
+		c := r.draft(cid)
+		if c.ID == "" {
+			continue
 		}
-		for _, cid := range recipients {
-			c := r.draft(cid)
-			if c.ID == "" {
-				continue
+		if p.immediate {
+			next, changes, err := periodicWriteChanges(r.session, r.registry, c, a.timed(cid, -1), def.periodic)
+			if err != nil {
+				return err
 			}
-			if len(c.TimedEffects) >= maxTimedEffects {
-				return fmt.Errorf("timed effect limit reached")
+			r.plan.replacements[cid] = next
+			for _, change := range changes {
+				if r.plan.areaWrites == nil {
+					r.plan.areaWrites = map[int]bool{}
+				}
+				r.plan.areaWrites[len(r.plan.Changes)] = true
+				r.plan.Changes = append(r.plan.Changes, change)
 			}
-			e := a.timed(cid, ms)
-			if !p.instant {
-				e.AreaID = a.ID
-				e.RemainingMS = -1
-			}
-			c.TimedEffects = append(c.TimedEffects, e)
-			if r.plan.replacements == nil {
-				r.plan.replacements = map[string]CharacterInstance{}
-			}
-			r.plan.replacements[cid] = c
-			r.plan.Operations = append(r.plan.Operations, ActionOperation{Kind: "areaGrant", Instance: ActionInstanceRef{CharacterID: cid}, EffectID: a.EffectID, TimedID: e.ID, DurationMS: ms})
+			r.plan.Operations = append(r.plan.Operations, ActionOperation{Kind: "areaApply", Instance: ActionInstanceRef{CharacterID: cid}, EffectID: a.EffectID})
+			continue
 		}
+		if len(c.TimedEffects) >= maxTimedEffects {
+			return fmt.Errorf("timed effect limit reached")
+		}
+		e := a.timed(cid, ms)
+		if !p.instant {
+			e.AreaID = a.ID
+			e.RemainingMS = -1
+		}
+		c.TimedEffects = append(c.TimedEffects, e)
+		if r.plan.replacements == nil {
+			r.plan.replacements = map[string]CharacterInstance{}
+		}
+		r.plan.replacements[cid] = c
+		r.plan.Operations = append(r.plan.Operations, ActionOperation{Kind: "areaGrant", Instance: ActionInstanceRef{CharacterID: cid}, EffectID: a.EffectID, TimedID: e.ID, DurationMS: ms})
 	}
 	if !p.instant {
 		total := len(r.plan.areas)
@@ -357,13 +395,122 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 		r.appendTraceStep(ActionTraceStep{Kind: "area", Name: prefix + "area", Result: "circle"})
 	}
 	// Public message deliberately contains neither coordinates nor hidden target IDs.
-	r.result.Messages = append(r.result.Messages, "Создан эффект области.")
+	message := "Создан эффект области."
+	if p.immediate {
+		message = "Мгновенное воздействие области применено."
+	}
+	r.result.Messages = append(r.result.Messages, message)
 	r.result.messageTemplates = append(r.result.messageTemplates, &actionMessage{})
 	return nil
 }
 func (a AreaEffect) timed(cid string, ms int64) TimedEffect {
 	return TimedEffect{ID: id(), EffectID: a.EffectID, Source: a.Source, Recipient: cid, RemainingMS: ms, SourceFields: a.SourceFields}
 }
+
+// The GM can place an area without an inventory provider. Required scalar
+// source fields for periodic effects are explicitly supplied at placement.
+type manualAreaRequest struct {
+	EffectID     string         `json:"effectId"`
+	FloorID      string         `json:"floorId"`
+	Center       ScenePoint     `json:"center"`
+	RadiusMeters float64        `json:"radiusMeters"`
+	DurationMS   int64          `json:"durationMs"`
+	Color        string         `json:"color"`
+	Visible      bool           `json:"visible"`
+	SourceFields capturedFields `json:"sourceFields,omitempty"`
+}
+
+type manualAreaOption struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	SourceKeys []string `json:"sourceKeys,omitempty"`
+}
+
+func manualAreaEffectKeys(def *compiledEffect) ([]string, bool) {
+	if def == nil || def.sourceScope || def.needsSource || def.periodic == nil && def.needsTarget {
+		return nil, false
+	}
+	var keys []string
+	if def.periodic != nil {
+		for _, key := range def.periodic.formula.Dependencies {
+			if strings.HasPrefix(key, "source.") {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys, true
+}
+
+func manualAreaOptions(ss *Session) []manualAreaOption {
+	out := make([]manualAreaOption, 0)
+	if ss.Ruleset.Registry.mechanics == nil {
+		return out
+	}
+	for _, eid := range sortedDefinitionIDs(ss.Ruleset.Registry.mechanics.effects) {
+		keys, ok := manualAreaEffectKeys(ss.Ruleset.Registry.mechanics.effects[eid])
+		if !ok {
+			continue
+		}
+		name, _ := ss.Ruleset.Registry.Effects[eid].values["name"].(string)
+		if name == "" {
+			name = eid
+		}
+		out = append(out, manualAreaOption{eid, name, keys})
+	}
+	return out
+}
+
+func (b *effectClockBatch) createManualArea(scene *Scene, req *manualAreaRequest, floor string, now time.Time) error {
+	if req == nil || req.FloorID != floor || scene.Floors[floor].ID == "" || !validMapPoint(req.Center) || !regionNumber(req.RadiusMeters) || req.RadiusMeters <= 0 || req.DurationMS < -1 || req.DurationMS == 0 || req.DurationMS > maxTimedMS || !areaColorPattern.MatchString(req.Color) {
+		return fmt.Errorf("Некорректные параметры области")
+	}
+	registry, err := b.areaRegistry()
+	if err != nil {
+		return err
+	}
+	if registry.mechanics == nil {
+		return fmt.Errorf("Нет скомпилированного рулсета")
+	}
+	keys, ok := manualAreaEffectKeys(registry.mechanics.effects[req.EffectID])
+	if !ok || len(req.SourceFields) != len(keys) {
+		return fmt.Errorf("Эффект недоступен для области или отсутствуют параметры источника")
+	}
+	for _, key := range keys {
+		raw, ok := req.SourceFields[key]
+		if !ok {
+			return fmt.Errorf("Отсутствует параметр %s", key)
+		}
+		if _, err := exprScalar(raw); err != nil {
+			return err
+		}
+		if str, ok := raw.(string); ok && len(str) > 1024 {
+			return fmt.Errorf("Слишком длинный параметр источника")
+		}
+	}
+	total := 0
+	for _, sc := range b.ss.Scenes {
+		total += len(sc.Areas)
+	}
+	if total >= maxCampaignAreas || len(scene.Areas) >= maxSceneAreas {
+		return fmt.Errorf("Превышен лимит областей")
+	}
+	a := AreaEffect{ID: id(), Manual: true, FloorID: floor, Center: req.Center, RadiusMeters: req.RadiusMeters, EffectID: req.EffectID, RemainingMS: req.DurationMS, Color: req.Color, Visible: req.Visible, SourceFields: req.SourceFields, anchor: now}
+	if !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) {
+		return fmt.Errorf("Задайте масштаб сцены и допустимый радиус")
+	}
+	if len(a.recipients(scene)) > maxAreaRecipients {
+		return fmt.Errorf("Слишком много целей в области")
+	}
+	b.areaStage(scene, append(slices.Clone(scene.Areas), a))
+	if err := b.reconcileAreaModifiers(true); err != nil {
+		return err
+	}
+	if scene.Areas[len(scene.Areas)-1].Paused {
+		return fmt.Errorf("Превышен лимит активных эффектов")
+	}
+	return nil
+}
+
 func validateAreas(ss *Session) error {
 	total := 0
 	for _, scene := range ss.Scenes {
@@ -373,7 +520,7 @@ func validateAreas(ss *Session) error {
 		}
 		seen := map[string]bool{}
 		for _, a := range scene.Areas {
-			if validateID(a.ID) != nil || seen[a.ID] || scene.Floors[a.FloorID].ID == "" || !validMapPoint(a.Center) || !regionNumber(a.RadiusMeters) || a.RadiusMeters <= 0 || !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) || validateID(a.Source.CharacterID) != nil || a.Source.ElementID != "" || (a.Source.ItemID != "" && validateID(a.Source.ItemID) != nil) || !areaColorPattern.MatchString(a.Color) || a.RemainingMS == 0 || a.RemainingMS < -1 || a.RemainingMS > maxTimedMS || a.ProgressMS < 0 || a.ProgressMS >= 86400000 || ss.Ruleset.Registry.Effects[a.EffectID] == nil || len(a.SourceFields) > maxExpressionSteps {
+			if validateID(a.ID) != nil || seen[a.ID] || scene.Floors[a.FloorID].ID == "" || !validMapPoint(a.Center) || !regionNumber(a.RadiusMeters) || a.RadiusMeters <= 0 || !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) || (!a.Manual && validateID(a.Source.CharacterID) != nil || a.Manual && (a.Source.CharacterID != "" || a.Source.ItemID != "")) || a.Source.ElementID != "" || (a.Source.ItemID != "" && validateID(a.Source.ItemID) != nil) || !areaColorPattern.MatchString(a.Color) || a.RemainingMS == 0 || a.RemainingMS < -1 || a.RemainingMS > maxTimedMS || a.ProgressMS < 0 || a.ProgressMS >= 86400000 || ss.Ruleset.Registry.Effects[a.EffectID] == nil || len(a.SourceFields) > maxExpressionSteps {
 				return fmt.Errorf("invalid area %s", a.ID)
 			}
 			seen[a.ID] = true

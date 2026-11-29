@@ -14,13 +14,19 @@ export class ActionImpacts{
  constructor(){this.entries=[];this.offsets=new Map();this.seen=new Set();}
  get active(){return this.entries.length>0;}
  clear(){this.entries.length=0;this.offsets.clear();this.seen.clear();}
- add(event,tokens,now){
-  if(!event.executionId||this.seen.has(event.executionId)||!Array.isArray(event.changes)||!event.changes.length)return false;
-  this.seen.add(event.executionId);if(this.seen.size>128)this.seen.delete(this.seen.values().next().value);
+ addBatch(events,tokens,now){
+  const byCharacter=new Map();
+  for(const token of Object.values(tokens||{})){const id=token.characterInstanceId;if(!id)continue;let list=byCharacter.get(id);if(!list){list=[];byCharacter.set(id,list);}list.push(token);}
+  let added=false;for(const event of events){if(this.add(event,tokens,now,byCharacter))added=true;}return added;
+ }
+ add(event,tokens,now,byCharacter){
+  const eventKey=event.executionId&&`${event.executionId}:${event.targetId}`;
+  if(!eventKey||this.seen.has(eventKey)||!Array.isArray(event.changes)||!event.changes.length)return false;
+  this.seen.add(eventKey);if(this.seen.size>128)this.seen.delete(this.seen.values().next().value);
   const changes=event.changes.filter(c=>typeof c.name==='string'&&typeof c.delta==='string'&&Number.isFinite(Number(c.delta))&&Number(c.delta)!==0).map(c=>({...c,label:impactLabel(c).slice(0,160)}));
   if(!changes.length)return false;
-  const actors=[],targets=[];
-  for(const token of Object.values(tokens||{})){
+  const actors=byCharacter?.get(event.actorId)||[],targets=byCharacter?.get(event.targetId)||[];
+  if(!byCharacter)for(const token of Object.values(tokens||{})){
    if(token.characterInstanceId===event.actorId)actors.push(token);
    if(token.characterInstanceId===event.targetId)targets.push(token);
   }

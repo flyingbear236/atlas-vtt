@@ -246,7 +246,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		}
 		for _, op := range plan.Operations {
 			ok := a.seesCharacter(op.Instance.CharacterID, true)
-			if op.Kind == "areaGrant" {
+			if op.Kind == "areaGrant" || op.Kind == "areaApply" {
 				ok = true
 				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil && !memberIsGM(p.member) {
 					ok = areaPlayerWriteAllowed(session, tick)
@@ -269,7 +269,10 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 				return nil, errors.New("area operation denied")
 			}
 		}
-		for _, change := range plan.Changes {
+		for i, change := range plan.Changes {
+			if plan.areaWrites[i] {
+				continue
+			} // authorized via areaApply above
 			if !canApplyActionChange(a, result.Target, change) {
 				s.diagnosticActionRejection(c, "action write denied")
 				return nil, errors.New("action write denied")
@@ -429,7 +432,6 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 	if m.plan != nil && len(m.plan.areas) > 0 {
 		s.publishAreaState(session, session.Scenes[m.plan.SceneID])
 	}
-	impacts := actionImpacts(m.plan, m.entry.Target, session.Ruleset.Registry.Stats)
 	for p := range s.peers {
 		if p.session != session.ID || p.sceneID != m.entry.SceneID {
 			continue
@@ -451,15 +453,34 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		for i, text := range messages {
 			s.send(p, map[string]any{"type": "actionMessage", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actionRevision": event.Revision, "index": i, "message": text, "event": event})
 		}
-		if len(impacts) > 0 {
-			s.send(p, map[string]any{"type": "actionImpact", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actorId": event.CharacterID, "targetId": m.entry.Target.CharacterID, "changes": impacts, "hasRoll": event.Roll != nil, "hasMessage": len(messages) > 0})
-		}
 		if trace != nil && peerCanReadTrace(p) {
 			event.Trace = trace
 			s.send(p, map[string]any{"type": "actionTrace", "event": event})
 		}
 	}
 	if len(m.changed) > 0 {
+		if registry, err := rollRegistry(session); err == nil {
+			changes := map[string][]actionImpact{}
+			for cid, before := range m.previous {
+				if v := effectiveStatImpacts(before, session.CharacterInstances[cid], registry); len(v) > 0 {
+					changes[cid] = v
+				}
+			}
+			target := ""
+			if m.entry.Target != nil {
+				target = m.entry.Target.CharacterID
+			}
+			if target != "" {
+				custom := &ActionChangePlan{}
+				for _, change := range m.plan.Changes {
+					if !strings.HasPrefix(change.Field, "stat.") {
+						custom.Changes = append(custom.Changes, change)
+					}
+				}
+				changes[target] = append(changes[target], actionImpacts(custom, m.entry.Target, registry.Stats)...)
+			}
+			s.publishEffectiveImpacts(session, changes, m.entry.ExecutionID, m.entry.CharacterID, target, &m.entry)
+		}
 		renamed := map[string]bool{}
 		for _, change := range m.plan.Changes {
 			if change.Instance.ItemID == "" && change.Field == "name" {

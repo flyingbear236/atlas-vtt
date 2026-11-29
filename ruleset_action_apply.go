@@ -20,6 +20,7 @@ type ActionChangePlan struct {
 	// public change list describes the declared writes in execution order.
 	replacements map[string]CharacterInstance
 	areas        []AreaEffect
+	areaWrites   map[int]bool
 }
 
 type ActionChange struct {

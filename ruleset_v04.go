@@ -142,7 +142,7 @@ func parseRulesetPath(path string) ([]string, error) {
 
 var rulesetReservedFields = map[string][]string{
 	"stat":      {"name", "description", "type", "default", "resource", "movement"},
-	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply"},
+	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at"},
 	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
@@ -549,6 +549,9 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 }
 
 func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
+	if v, ok := f["tick_at"]; ok && (f["kind"] != "periodic" || v != "turn_start" && v != "turn_end") {
+		return fmt.Errorf("tick_at requires a periodic effect and turn_start or turn_end")
+	}
 	switch f["kind"] {
 	case "periodic":
 		for _, key := range []string{"formula", "target", "when", "scope", "stack", "priority"} {

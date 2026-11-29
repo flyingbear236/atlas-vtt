@@ -171,3 +171,158 @@ func TestSpatialInstantAndCombatTicks(t *testing.T) {
 		t.Fatal("combat zone did not expire")
 	}
 }
+
+func TestSpatialImmediateWriteConsumesOnceWithoutTimedGrant(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := ParseRulesetTOML([]byte(strings.Replace(string(data), "area.duration = 18", `area.mode = "instant"`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "molotov", SourceID: "fire-1", ActorTokenID: "a", Point: &ActionMapPoint{FloorID: firstFloorID(sc), ScenePoint: ScenePoint{50, 0}}}
+	result, err := ExecuteRulesetAction(ss, sc.ID, m, req, nil)
+	if err != nil || result.Plan == nil {
+		t.Fatalf("instant apply: %v", err)
+	}
+	victim := result.Plan.replacements["other"]
+	if victim.ResourceCurrent["hp"].Integer() != 28 || len(victim.TimedEffects) != 0 || len(result.Plan.areas) != 0 || len(result.Plan.replacements["hero"].Inventory) != 2 {
+		t.Fatalf("wrong instantaneous result: %+v", victim)
+	}
+	if ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 30 || len(ss.CharacterInstances["hero"].Inventory) != 3 {
+		t.Fatal("uncommitted action mutated session")
+	}
+	if len(result.Plan.areaWrites) != 1 {
+		t.Fatal("expected exactly one area write across aliases")
+	}
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	impacts := effectiveStatImpacts(ss.CharacterInstances["other"], victim, reg)
+	if len(impacts) != 1 || impacts[0].Delta != "-2" {
+		t.Fatalf("wrong effective delta: %+v", impacts)
+	}
+}
+
+func TestPeriodicAreaMembershipAndStartPhase(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	ss.Ruleset.Registry.mechanics.effects["burning"].tickAtStart = true
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "molotov", SourceID: "fire-1", ActorTokenID: "a", Point: &ActionMapPoint{FloorID: firstFloorID(sc), ScenePoint: ScenePoint{50, 0}}}
+	result, err := ExecuteRulesetAction(ss, sc.ID, m, req, nil)
+	if err != nil || result.Plan == nil {
+		t.Fatalf("area: %v", err)
+	}
+	sc.Areas = result.Plan.areas
+	now := time.Now()
+	for cid, c := range result.Plan.replacements {
+		ss.CharacterInstances[cid] = c
+		ss.trackTimedCharacter(cid, now)
+	}
+	victim := ss.CharacterInstances["other"]
+	if len(victim.TimedEffects) != 1 || victim.TimedEffects[0].AreaID != sc.Areas[0].ID || victim.ResourceCurrent["hp"].Integer() != 30 {
+		t.Fatal("missing area membership or premature write")
+	}
+	b := effectClockBatch{ss: ss}
+	if err := b.advancePhase("other", now, 6000, true, false, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.areaCombatTurnPhase(sc, "other", 6000, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.advance("other", now, 6000, true, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.areaCombatTurn(sc, "other", 6000); err != nil {
+		t.Fatal(err)
+	}
+	if ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 28 {
+		t.Fatal("area membership ticked twice or missed start phase")
+	}
+	for _, tid := range []string{"t", "alias"} {
+		tok := sc.Tokens[tid]
+		tok.X = 1000
+		sc.Tokens[tid] = tok
+	}
+	sc.rebuildRuntime()
+	if err := b.reconcileAreaModifiers(true); err != nil {
+		t.Fatal(err)
+	}
+	if len(ss.CharacterInstances["other"].TimedEffects) != 0 || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 28 {
+		t.Fatal("exit must remove membership without undoing damage")
+	}
+}
+
+func TestGMManualAreaSourceAndRollback(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	now := time.Now()
+	b := effectClockBatch{ss: ss}
+	req := &manualAreaRequest{EffectID: "burning", FloorID: firstFloorID(sc), Center: ScenePoint{50, 0}, RadiusMeters: 4, DurationMS: -1, Color: "#FF5522", Visible: false, SourceFields: capturedFields{"source.damage": int64(3)}}
+	if err := b.createManualArea(sc, req, req.FloorID, now); err != nil {
+		t.Fatal(err)
+	}
+	c := ss.CharacterInstances["other"]
+	if len(sc.Areas) != 1 || !sc.Areas[0].Manual || len(c.TimedEffects) != 1 || c.TimedEffects[0].AreaID != sc.Areas[0].ID {
+		t.Fatal("manual membership missing")
+	}
+	if err := validateAreas(ss); err != nil {
+		t.Fatal(err)
+	}
+	view := timedEffectsForSheet(ss, c, b.registry, false)
+	if len(view) != 1 || !view[0].Area || len(view[0].NextTick) != 1 || view[0].NextTick[0].Delta != "-3" {
+		t.Fatalf("wrong area feedback: %+v", view)
+	}
+	if err := b.areaCombatTurn(sc, "other", 6000); err != nil {
+		t.Fatal(err)
+	}
+	if ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 27 {
+		t.Fatal("manual source value ignored")
+	}
+	b.rollback()
+	if len(sc.Areas) != 0 || len(ss.CharacterInstances["other"].TimedEffects) != 0 || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 30 {
+		t.Fatal("manual rollback incomplete")
+	}
+	req.SourceFields = nil
+	if err := b.createManualArea(sc, req, req.FloorID, now); err == nil {
+		t.Fatal("missing source accepted")
+	}
+}
+
+func TestStartPhaseOnInitiativeTransition(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	ss.Ruleset.Registry.mechanics.effects["burning"].tickAtStart = true
+	sc.Initiative = InitiativeState{Entries: []InitiativeEntry{{"a", 20}, {"t", 10}, {"alias", 5}}, RoundSeconds: 6}
+	now := time.Now()
+	turn := func(op string) {
+		t.Helper()
+		b := effectClockBatch{ss: ss}
+		v, err := b.initiative(sc, &InitiativeCommand{Operation: op}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.Initiative = v
+	}
+	turn("start")
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "molotov", SourceID: "fire-1", ActorTokenID: "a", Point: &ActionMapPoint{FloorID: firstFloorID(sc), ScenePoint: ScenePoint{50, 0}}}
+	result, err := ExecuteRulesetAction(ss, sc.ID, m, req, nil)
+	if err != nil || result.Plan == nil {
+		t.Fatalf("area: %v", err)
+	}
+	sc.Areas = result.Plan.areas
+	for cid, c := range result.Plan.replacements {
+		ss.CharacterInstances[cid] = c
+		ss.trackTimedCharacter(cid, now)
+	}
+	ss.areaModifiersDirty = true
+	turn("next")
+	if sc.Initiative.Active != "t" || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 28 {
+		t.Fatal("damage must occur at start of victim turn")
+	}
+	turn("next")
+	if sc.Initiative.Active != "alias" || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 28 {
+		t.Fatal("duplicate tick on alias or at turn end")
+	}
+}

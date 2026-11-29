@@ -141,6 +141,7 @@ type FloorProperties struct {
 type Command struct {
 	CombatMove               *CombatMove                `json:"combatMove,omitempty"`
 	AdministrativeMove       bool                       `json:"administrativeMove,omitempty"`
+	ManualArea               *manualAreaRequest         `json:"manualArea,omitempty"`
 	AreaID                   string                     `json:"areaId,omitempty"`
 	MapToolPatch             *MapToolPatch              `json:"mapToolPatch,omitempty"`
 	InitiativeCommand        *InitiativeCommand         `json:"initiativeCommand,omitempty"`

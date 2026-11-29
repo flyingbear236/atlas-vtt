@@ -24,3 +24,12 @@ test('effects and deduplication are bounded even during bursts',()=>{
  assert.equal(effects.entries.length,32);assert.equal(effects.seen.size,128);
  assert.equal(effects.add({...hit,executionId:'absent',targetId:'invisible'},tokens,0),false);
 });
+test('one committed action animates multiple recipients without duplicate delivery',()=>{
+ const effects=new ActionImpacts();
+ const extra={c:{id:'c',characterInstanceId:'another',floorId:'f',x:120,y:0}};
+ const batch=[hit,{...hit,targetId:'another'}];
+ assert.equal(effects.addBatch(batch,{...tokens,...extra},0),true);
+ assert.equal(effects.entries.length,2);
+ assert.equal(effects.addBatch(batch,{...tokens,...extra},10),false);
+ assert.equal(effects.entries.length,2);
+});

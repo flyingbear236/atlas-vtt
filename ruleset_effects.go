@@ -18,6 +18,7 @@ type EffectGrant struct {
 
 type compiledEffect struct {
 	periodic                                      *actionApply
+	tickAtStart                                   bool
 	id                                            string
 	targets                                       []string
 	priority                                      int64
@@ -36,6 +37,7 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		e := &compiledEffect{id: id, formula: s.expressions[prefix+"formula"], when: s.expressions[prefix+"when"],
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
 		if f["kind"] == "periodic" {
+			e.tickAtStart = f["tick_at"] == "turn_start"
 			path, _ := parseRulesetPath(f["apply"].(map[string]any)["path"].(string))
 			e.periodic = &actionApply{path, s.expressions[prefix+"apply.formula"]}
 			effects[id] = e

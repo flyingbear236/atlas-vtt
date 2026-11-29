@@ -407,6 +407,21 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 		next.Acted = nil
 	}
+	// A start-phase effect is charged once per character per round, before movement refill.
+	if ss.CombatSceneID == scene.ID && (cmd.Operation == "start" || cmd.Operation == "next") {
+		cid := scene.Tokens[next.Active].CharacterInstanceID
+		if cid != "" && !slices.Contains(next.Acted, cid) {
+			if err := b.advancePhase(cid, now, next.RoundSpanMS, true, false, false, true); err != nil {
+				return old, err
+			}
+			if err := b.areaCombatTurnPhase(scene, cid, next.RoundSpanMS, true); err != nil {
+				return old, err
+			}
+		}
+		if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
+			return old, err
+		}
+	}
 	if err := b.beginMovementTurn(scene, old, &next, cmd.Operation); err != nil {
 		return old, err
 	}

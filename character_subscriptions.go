@@ -285,20 +285,30 @@ type characterPermissions struct {
 }
 
 type timedEffectView struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	RemainingMS int64  `json:"remainingMs"`
-	Paused      bool   `json:"paused,omitempty"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Mechanic    string         `json:"mechanic,omitempty"`
+	Area        bool           `json:"area,omitempty"`
+	TickAtStart bool           `json:"tickAtStart,omitempty"`
+	NextTick    []actionImpact `json:"nextTick,omitempty"`
+	RemainingMS int64          `json:"remainingMs"`
+	Paused      bool           `json:"paused,omitempty"`
 }
 
-func timedEffectsForSheet(instance CharacterInstance, registry EffectiveRegistry, realtime bool) []timedEffectView {
+func timedEffectsForSheet(session *Session, instance CharacterInstance, registry EffectiveRegistry, realtime bool) []timedEffectView {
 	if len(instance.TimedEffects) == 0 {
 		return nil
 	}
 	now := time.Now()
 	var out []timedEffectView
 	for _, e := range instance.TimedEffects {
-		name, _ := registry.Effects[e.EffectID].values["name"].(string)
+		fields := registry.Effects[e.EffectID]
+		if fields == nil {
+			continue
+		}
+		name, _ := fields.values["name"].(string)
+		description, _ := fields.values["description"].(string)
 		if name == "" {
 			name = e.EffectID
 		}
@@ -306,9 +316,64 @@ func timedEffectsForSheet(instance CharacterInstance, registry EffectiveRegistry
 		if realtime && remaining > 0 && !e.Paused && !e.anchor.IsZero() {
 			remaining = max(int64(0), remaining-max(int64(0), now.Sub(e.anchor).Milliseconds()))
 		}
-		out = append(out, timedEffectView{e.ID, name, remaining, e.Paused})
+		view := timedEffectView{ID: e.ID, Name: name, Description: description, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused}
+		if registry.mechanics != nil {
+			if def := registry.mechanics.effects[e.EffectID]; def != nil && def.periodic != nil {
+				view.TickAtStart = def.tickAtStart
+				if raw, ok := fields.values["apply"].(map[string]any); ok {
+					if path, ok := raw["path"].(string); ok {
+						formula, _ := raw["formula"].(string)
+						view.Mechanic = fmt.Sprintf("%s: %s", timedEffectTargetName(registry, path), formula)
+					}
+				}
+				if !e.Paused && !def.periodic.formula.UsesRandom {
+					if _, changes, err := periodicWriteChanges(session, registry, instance, e, def.periodic); err == nil {
+						ref := ActionInstanceRef{CharacterID: instance.ID}
+						view.NextTick = actionImpacts(&ActionChangePlan{Changes: changes}, &ref, registry.Stats)
+					}
+				}
+			} else if def != nil {
+				names := make([]string, 0, len(def.targets))
+				for _, target := range def.targets {
+					names = append(names, timedEffectTargetName(registry, target))
+				}
+				if def.additiveEditable {
+					view.Mechanic = fmt.Sprintf("%s: %+d", strings.Join(names, ", "), def.additiveValue)
+				} else if formula, ok := fields.values["formula"].(string); ok {
+					view.Mechanic = strings.Join(names, ", ") + ": " + formula
+				}
+			}
+		}
+		out = append(out, view)
 	}
 	return out
+}
+
+// Use the nearest declared stat name; leave custom addresses readable.
+func timedEffectTargetName(registry EffectiveRegistry, raw string) string {
+	parts, err := parseRulesetPath(raw)
+	if err != nil {
+		return raw
+	}
+	if len(parts) > 0 && parts[0] == "target" {
+		parts = parts[1:]
+	}
+	if len(parts) < 2 || parts[0] != "stat" {
+		return raw
+	}
+	for i := len(parts); i >= 2; i-- {
+		if def, ok := registry.Stats[rulesetPath(parts[1:i])]; ok {
+			name := def.Name
+			if name == "" {
+				name = rulesetPath(parts[1:i])
+			}
+			if i < len(parts) && parts[i] != "current" && parts[i] != "base" {
+				name += " · " + strings.Join(parts[i:], ".")
+			}
+			return name
+		}
+	}
+	return raw
 }
 
 func sameTimedGrants(a, b []timedEffectView) bool {
@@ -378,7 +443,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	effective.Artwork = resolveCharacterArtwork(session, instance, preset, session.Ruleset)
 	effective.AvatarAssetID = effective.Artwork.AssetID
 	effective.HasAvatar = effective.Artwork.AssetID != ""
-	timed := timedEffectsForSheet(instance, registry, session.CombatSceneID == "")
+	timed := timedEffectsForSheet(session, instance, registry, session.CombatSceneID == "")
 	wireInstance := instance
 	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled
 	// Definitions and inventory presentation are independent of numeric values.

@@ -59,12 +59,12 @@ func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
 	}
 	seen := map[string]bool{}
 	for _, e := range c.TimedEffects {
-		if validateID(e.ID) != nil || seen[e.ID] || e.Recipient != c.ID || validateID(e.Source.CharacterID) != nil || e.Source.ElementID != "" ||
+		if validateID(e.ID) != nil || seen[e.ID] || e.Recipient != c.ID || (validateID(e.Source.CharacterID) != nil && !(e.AreaID != "" && e.Source.CharacterID == "" && e.Source.ItemID == "")) || e.Source.ElementID != "" ||
 			(e.Source.ItemID != "" && validateID(e.Source.ItemID) != nil) || r.Effects[e.EffectID] == nil ||
 			e.RemainingMS < -1 || e.RemainingMS == 0 || e.RemainingMS > maxTimedMS || e.ProgressMS < 0 || e.ProgressMS >= 86400000 {
 			return fmt.Errorf("invalid timed effect %q", e.ID)
 		}
-		if e.AreaID != "" && (validateID(e.AreaID) != nil || e.RemainingMS != -1 || e.ProgressMS != 0 || (r.mechanics != nil && r.mechanics.effects[e.EffectID] != nil && r.mechanics.effects[e.EffectID].periodic != nil)) {
+		if e.AreaID != "" && (validateID(e.AreaID) != nil || e.RemainingMS != -1 || e.ProgressMS != 0) {
 			return fmt.Errorf("invalid area modifier")
 		}
 		if len(e.SourceFields) > maxExpressionSteps {
@@ -186,6 +186,11 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 // A periodic write uses the same saved-field reader, type checks, copy-on-write
 // and resource preservation as a player action. Each invocation gets fresh locals.
 func periodicWrite(ss *Session, r EffectiveRegistry, c CharacterInstance, e TimedEffect, a *actionApply) (CharacterInstance, error) {
+	next, _, err := periodicWriteChanges(ss, r, c, e, a)
+	return next, err
+}
+
+func periodicWriteChanges(ss *Session, r EffectiveRegistry, c CharacterInstance, e TimedEffect, a *actionApply) (CharacterInstance, []ActionChange, error) {
 	bindings := map[string]any{"target": characterInstanceBindings(c), "actor": characterInstanceBindings(c)}
 	if e.SourceFields != nil {
 		maps.Copy(bindings, e.SourceFields)
@@ -194,7 +199,7 @@ func periodicWrite(ss *Session, r EffectiveRegistry, c CharacterInstance, e Time
 		if strings.HasPrefix(dep, "stat.") || strings.HasPrefix(dep, "actor.stat.") || strings.HasPrefix(dep, "target.stat.") {
 			state, err := characterStatsForRegistry(c, r)
 			if err != nil {
-				return c, err
+				return c, nil, err
 			}
 			for k, v := range state.StatValues {
 				bindings[k] = v
@@ -206,12 +211,12 @@ func periodicWrite(ss *Session, r EffectiveRegistry, c CharacterInstance, e Time
 	run := actionExecution{session: ss, initialCharacter: &c, registry: r, refs: map[string]ActionInstanceRef{"target": {CharacterID: c.ID}},
 		frame: &ExpressionFrame{Bindings: bindings}, plan: ActionChangePlan{replacements: map[string]CharacterInstance{c.ID: cloneCharacterInstance(c)}}}
 	if err := run.apply(a); err != nil {
-		return c, err
+		return c, nil, err
 	}
 	next := run.plan.replacements[c.ID]
 	if err := ValidateCharacterInstance(next, r); err != nil {
-		return c, err
+		return c, nil, err
 	}
 	next, _, err := preserveResourceCurrents(c, r, next, r, "")
-	return next, err
+	return next, run.plan.Changes, err
 }

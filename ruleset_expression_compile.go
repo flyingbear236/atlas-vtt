@@ -156,9 +156,10 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					if area, ok := body["area"].(map[string]any); ok {
 						add(block+"area.radius.formula", area["radius"].(map[string]any)["formula"], exprNumber)
 						if area["mode"] == "instant" {
-							g := area["grant"].(map[string]any)
-							expr, _ := grantDurationExpression(g["duration"])
-							add(block+"area.grant.duration", expr, exprNumber)
+							if g, ok := area["grant"].(map[string]any); ok {
+								expr, _ := grantDurationExpression(g["duration"])
+								add(block+"area.grant.duration", expr, exprNumber)
+							}
 						} else {
 							expr, _ := grantDurationExpression(area["duration"])
 							add(block+"area.duration", expr, exprNumber)

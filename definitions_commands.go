@@ -590,7 +590,11 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 func (s *Server) publishRegistryChanged(session *Session) {
 	for peer := range s.peers {
 		if peer.session == session.ID {
-			s.send(peer, map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision})
+			msg := map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision}
+			if !peerUsesPlayerProjection(peer) {
+				msg["manualAreaOptions"] = manualAreaOptions(session)
+			}
+			s.send(peer, msg)
 			if scene := session.Scenes[peer.sceneID]; sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
 				s.sendMapState(session, scene, peer)
 			}
