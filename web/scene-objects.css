@@ -26,3 +26,7 @@
 .scene-object-result-caption{max-width:min(80vw,900px);max-height:22vh;overflow:auto;padding:8px 14px;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);color:var(--text);border-radius:0 0 8px 8px}
 
 .scene-object-result-frame:has(.scene-object-result-caption) img{max-height:65dvh}
+
+.scene-object-tooltip{max-width:min(440px,calc(100vw - 16px));font-size:17px;line-height:1.55;padding:12px 14px;max-height:calc(100dvh - 16px);overflow:hidden}
+.scene-object-tooltip img{max-width:100%;max-height:min(300px,45dvh)}
+.scene-object-result-caption{font-size:18px;line-height:1.55}

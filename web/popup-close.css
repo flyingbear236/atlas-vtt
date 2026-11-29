@@ -1,0 +1,21 @@
+/* CSS strokes are independent of font metrics and therefore truly centered. */
+:is(.popup-close,.scene-object-result-close,.character-stat-catalog-close,.character-sheet-hint-close,.character-table-detail-close,.character-item-drawer-close,.character-trace-close,.action-trace-close,.action-reference-close,.item-create-close,[data-journal-close],[data-definition-close],.preset-editor-modal [data-close]) {
+ position:relative;display:grid!important;place-items:center;box-sizing:border-box;width:32px!important;min-width:32px!important;height:32px!important;min-height:32px!important;padding:0!important;font-size:0!important;line-height:1!important;flex:none;
+}
+:is(.popup-close,.scene-object-result-close,.character-stat-catalog-close,.character-sheet-hint-close,.character-table-detail-close,.character-item-drawer-close,.character-trace-close,.action-trace-close,.action-reference-close,.item-create-close,[data-journal-close],[data-definition-close],.preset-editor-modal [data-close])::before,
+:is(.popup-close,.scene-object-result-close,.character-stat-catalog-close,.character-sheet-hint-close,.character-table-detail-close,.character-item-drawer-close,.character-trace-close,.action-trace-close,.action-reference-close,.item-create-close,[data-journal-close],[data-definition-close],.preset-editor-modal [data-close])::after {
+ content:"";position:absolute;top:50%;left:50%;width:15px;height:2px;border-radius:1px;background:currentColor;transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;
+}
+:is(.popup-close,.scene-object-result-close,.character-stat-catalog-close,.character-sheet-hint-close,.character-table-detail-close,.character-item-drawer-close,.character-trace-close,.action-trace-close,.action-reference-close,.item-create-close,[data-journal-close],[data-definition-close],.preset-editor-modal [data-close])::after {transform:translate(-50%,-50%) rotate(-45deg)}
+:is(.popup-close-corner,.scene-object-result-close,.character-trace-close,.action-reference-close){position:absolute;right:8px;top:8px;z-index:3}
+:is(.character-artwork-dialog,.atlas-accent-dialog,.media-dialog,.action-dependencies-dialog,.lb-dialog,.token-create-panel,.token-catalog-picker):has(>.popup-close-corner){padding-top:44px}
+/* The close control belongs to the window corner, not the heading baseline. */
+.definitions-panel,.preset-editor-modal{position:relative}
+
+:is(.character-trace-close,.action-reference-close,[data-definition-close],[data-journal-close],.action-trace-close,.character-item-drawer-close,.character-stat-catalog-close,.item-create-close,.preset-editor-modal [data-close]){position:absolute;right:10px;top:10px;z-index:3}
+:is(.definitions-panel>header,.dice-journal-header,.action-trace-header,.character-item-drawer-top,.character-stat-catalog-head,.item-create-header,.preset-editor-modal>header){padding-right:52px}
+
+:is(.character-trace-card,.action-reference-card){padding-top:46px}
+.scene-object-dialog{position:relative}.scene-object-heading{padding-right:40px}.scene-object-heading>button:last-child{position:absolute;right:10px;top:10px}
+
+.scene-object-result-caption{font-size:22px;line-height:1.55}

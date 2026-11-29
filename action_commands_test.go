@@ -431,3 +431,61 @@ func TestActionHistoryPagesBoundedAndVisibilityFiltered(t *testing.T) {
 		}
 	}
 }
+
+func TestVisibleActionMessagesPublicWithoutTrace(t *testing.T) {
+	f := newActionFixture(t)
+	session := f.session
+	entry := actionJournalEntry{
+		ActionEvent: ActionEvent{
+			ExecutionID: "public-message", SceneID: f.sceneA.ID, CharacterID: "hero", Revision: 1,
+			UserID: "alice", Messages: []string{"Расход: 12, осталось 2", "Промах: 88/100, шанс 62%"},
+			Trace: &ActionTrace{RollFormula: "private formula"},
+		},
+		Target:         &ActionInstanceRef{CharacterID: "goblin"},
+		MessageAccess:  []actionMessageAccess{{Actor: true}, {Actor: true, Target: true}},
+		ObjectResponse: &ObjectMessage{Text: "private reaction"},
+	}
+	session.ActionHistory = []actionJournalEntry{entry}
+	for _, tc := range []struct {
+		id      string
+		preview bool
+		trace   bool
+	}{{"alice", false, false}, {"bob", false, false}, {"gm", true, false}, {"gm", false, true}} {
+		p := &peer{member: session.Members[tc.id], sceneID: f.sceneA.ID, playerPreview: tc.preview}
+		check := func(event ActionEvent) {
+			t.Helper()
+			if !reflect.DeepEqual(event.Messages, entry.Messages) || (event.Trace != nil) != tc.trace {
+				t.Fatalf("%s preview=%v: incorrect public result: %+v", tc.id, tc.preview, event)
+			}
+			if tc.id != "alice" && event.ObjectText != "" {
+				t.Fatalf("private reaction leaked to %s", tc.id)
+			}
+		}
+		live, ok := audienceForAction(session, p).project(&entry)
+		if !ok {
+			t.Fatalf("visible action filtered for %s", tc.id)
+		}
+		check(live)
+		history, _ := actionHistoryPageForPeer(session, p, 0)
+		if len(history) != 1 {
+			t.Fatalf("missing history for %s", tc.id)
+		}
+		check(history[0])
+	}
+	observer := &peer{member: session.Members["bob"], sceneID: f.sceneA.ID}
+	token := f.sceneA.Tokens["token-goblin"]
+	token.Hidden = true
+	f.sceneA.Tokens[token.ID] = token
+	if _, ok := audienceForAction(session, observer).project(&entry); ok {
+		t.Fatal("hidden target action leaked to observer")
+	}
+	if history, _ := actionHistoryPageForPeer(session, observer, 0); len(history) != 0 {
+		t.Fatal("hidden target action leaked in history")
+	}
+	token.Hidden = false
+	f.sceneA.Tokens[token.ID] = token
+	entry.GMOnly = true
+	if _, ok := audienceForAction(session, observer).project(&entry); ok {
+		t.Fatal("GM-only action leaked to observer")
+	}
+}

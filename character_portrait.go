@@ -95,7 +95,19 @@ func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 	if !ok {
 		return
 	}
-	response["text"] = instance.PortraitText
+	text := strings.TrimSpace(instance.PortraitText)
+	// The description of an NPC is public on the same visible token as its artwork.
+	token := ss.Scenes[p.sceneID].Tokens[c.TokenID]
+	kind := ss.Ruleset.Registry.Presets[instance.PresetID].Kind
+	if len(token.OwnerIDs) == 0 || kind == "npc" || kind == "monster" {
+		if description := strings.TrimSpace(characterDescription(instance)); description != "" && description != text {
+			if text != "" {
+				description += "\n\n" + text
+			}
+			text = description
+		}
+	}
+	response["text"] = text
 	if id := characterPortraitAsset(ss, instance); id != "" {
 		response["media"] = objectMediaPayload(ss, p.member, id)
 	}

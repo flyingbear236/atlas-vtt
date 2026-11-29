@@ -55,6 +55,7 @@ type actionExecution struct {
 	plan                  ActionChangePlan
 	result                ActionExecutionResult
 	statTraces            map[string]*statCalculationTrace
+	targetStatTraces      map[string]*statCalculationTrace
 }
 
 // ExecuteRulesetAction reads a consistent server snapshot. Callers holding a
@@ -106,6 +107,7 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 		if *run.result.Success {
 			prefix, block = "on.success.", action.onSuccess
 		}
+		run.appendTraceStep(ActionTraceStep{Kind: "branch", Name: prefix, Result: traceScalar(*run.result.Success)})
 		if op, err := run.consequences(prefix, block); err != nil {
 			return run.failure(op, err)
 		}
@@ -162,6 +164,7 @@ func (r *actionExecution) skip(op string, dependsOnTarget bool) bool {
 		return false
 	}
 	r.result.Skipped = append(r.result.Skipped, ActionExecutionIssue{op, "optional target is missing"})
+	r.appendTraceStep(ActionTraceStep{Kind: "skip", Name: op, Result: "optional target is missing"})
 	return true
 }
 
@@ -177,6 +180,7 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 			return prefix + "message", err
 		}
 		r.result.Messages = append(r.result.Messages, text)
+		r.appendTraceStep(ActionTraceStep{Kind: "message", Name: prefix + "message", Result: traceScalar(text)})
 		r.result.messageTemplates = append(r.result.messageTemplates, message)
 	}
 	return "", nil
@@ -237,6 +241,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		r.result.Trace.SuccessFormula, _ = def.V04.values["success"].(string)
 	}
 	r.frame.observeRead = r.appendTraceRead
+	r.frame.observeStep = r.appendTraceStep
 	r.frame.traceEffect = r.appendTraceEffect
 	r.frame.traceSkip = r.appendTraceSkip
 	r.plan = ActionChangePlan{
@@ -316,9 +321,12 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		}
 	} else {
 		state := actor
+		r.targetStatTraces = r.statTraces
 		if ref.CharacterID != actor.ID {
 			var err error
-			state, err = characterStatsForRegistry(instance, r.registry)
+			r.targetStatTraces = make(map[string]*statCalculationTrace)
+			preset := r.registry.Presets[instance.PresetID]
+			state, err = projectCharacterStatsWithTrace(instance, &preset, r.registry, nil, nil, false, r.targetStatTraces)
 			if err != nil {
 				return fmt.Errorf("target: %w", err)
 			}

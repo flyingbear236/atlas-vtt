@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -120,6 +121,8 @@ type ElementProperties struct {
 }
 
 type LayerProperties struct {
+	Slot    *int     `json:"slot,omitempty"`
+	FloorID *string  `json:"floorId,omitempty"`
 	Name    *string  `json:"name,omitempty"`
 	Order   *int     `json:"order,omitempty"`
 	Visible *bool    `json:"visible,omitempty"`
@@ -128,6 +131,7 @@ type LayerProperties struct {
 }
 
 type FloorProperties struct {
+	SwapWith                   *string  `json:"swapWith,omitempty"`
 	Name                       *string  `json:"name,omitempty"`
 	Order                      *int     `json:"order,omitempty"`
 	Opacity                    *float64 `json:"opacity,omitempty"`
@@ -156,6 +160,7 @@ type Command struct {
 	Layer                    Layer                      `json:"layer,omitempty"`
 	LayerProperties          LayerProperties            `json:"layerProperties,omitempty"`
 	CopyElementID            string                     `json:"copyElementId,omitempty"`
+	CopyElementZOrder        *int                       `json:"copyElementZOrder,omitempty"`
 	Element                  SceneElement               `json:"element,omitempty"`
 	ElementProperties        ElementProperties          `json:"elementProperties,omitempty"`
 	Transition               Transition                 `json:"transition,omitempty"`
@@ -852,6 +857,11 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		s.dirty = true
 	}
 	if issue == "" {
+		event := "scene.changed"
+		if c.Type == "memberUpdate" {
+			event = "campaign.member_changed"
+		}
+		s.diagnostics.event(ss.ID, slog.LevelInfo, event, slog.String("command", c.Type), slog.Uint64("revision", ss.CampaignRevision))
 		for peer := range s.peers {
 			if peer.session != ss.ID || peer.sceneID != changedSceneID {
 				continue
@@ -1040,6 +1050,7 @@ func (s *Server) flushPersistence() error {
 	}
 	if s.storageDegraded {
 		s.storageDegraded = false
+		s.diagnostics.event("", slog.LevelInfo, "storage.recovered")
 		for p := range s.peers {
 			s.send(p, map[string]string{"type": "storageRecovered"})
 		}

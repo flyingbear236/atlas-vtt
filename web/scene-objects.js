@@ -100,7 +100,7 @@ export class SceneObjectEditor {
   setMessage(message){const previous=this.message,changed=hasText(previous)!==hasText(message)||hasImage(previous)!==hasImage(message);const [id,branch]=this.active,i=this.model.element.interaction;if(id==='hover')i.hover=message;else{i.reactions[id]||={};i.reactions[id][branch]=message;}this.changed=true;if(changed)this.renderMatrix();}
   render(){
     this.avatarMedia.clear();this.cellMedia.clear();this.dialog.replaceChildren();const e=this.model.element;
-    const top=node('div','scene-object-heading');top.append(node('h2','', 'Настройки объекта'),button('×',()=>this.close(),'icon subtle'));this.dialog.append(top);
+    const top=node('div','scene-object-heading');top.append(node('h2','', 'Настройки объекта'),button('×',()=>this.close(),'icon subtle popup-close'));top.lastElementChild.setAttribute('aria-label','Закрыть');top.lastElementChild.title='Закрыть';this.dialog.append(top);
     const meta=node('div','scene-object-meta'),avatar=button('',()=>this.pickFile('avatar'),'scene-object-avatar subtle');avatar.title='Заменить изображение объекта';const img=node('img');img.alt='Изображение объекта';avatar.append(img);meta.append(avatar);this.avatarImg=img;
     const title=node('label','scene-object-name','Название'),input=node('input');input.maxLength=120;input.value=e.name||'';input.placeholder='Объект';input.oninput=()=>{e.name=input.value;this.changed=true;};title.append(input);meta.append(title);this.dialog.append(meta);
     const media=this.model.assets[e.assetId];if(media)this.avatarMedia.show({asset:media,editor:true},img,256,null,()=>{});
@@ -138,7 +138,7 @@ export class SceneObjectEditor {
 
 export class ObjectPresentation {
   constructor({send,context,fetchPart,toast,onHover}){
-    Object.assign(this,{send,context,toast,onHover});this.hoverMedia=new MediaView(fetchPart);this.resultMedia=new MediaView(fetchPart);this.hovered=null;this.alt=false;this.seq=0;this.openTimer=null;this.closeTimer=null;this.last=null;this.imageQueue=[];this.seenImages=new Set();
+    Object.assign(this,{send,context,toast,onHover});this.hoverMedia=new MediaView(fetchPart);this.resultMedia=new MediaView(fetchPart);this.hovered=null;this.alt=false;this.seq=0;this.openTimer=null;this.last=null;this.imageQueue=[];this.seenImages=new Set();
     this.tooltip=node('div','scene-object-tooltip');this.tooltip.hidden=true;document.body.append(this.tooltip);
     this.dialog=node('dialog','scene-object-image-dialog');this.dialog.setAttribute('aria-label','Изображение результата действия');document.body.append(this.dialog);
     this.dialog.addEventListener('click',e=>{if(e.target===this.dialog)this.closeImage();});this.dialog.addEventListener('cancel',e=>{e.preventDefault();this.closeImage();});
@@ -147,20 +147,19 @@ export class ObjectPresentation {
     const id=element?.id||'',scene=this.context(),previous=this.hovered;this.alt=alt;this.last={element,x,y};this.hovered=id;
     if(id!==previous)this.onHover?.(element?.characterTokenId?'':id);
     if(!alt){this.hideHover();return;}
-    if(!id){if(this.tooltip.hidden){this.hideHover();return;}clearTimeout(this.openTimer);this.openTimer=null;if(!this.tooltip.hidden&&!this.closeTimer)this.closeTimer=setTimeout(()=>this.hideHover(),500);return;}
-    clearTimeout(this.closeTimer);this.closeTimer=null;
+    if(!id){this.hideHover();return;}
     if(this.currentID===id&&this.currentScene===scene){if(!this.tooltip.hidden)this.position(x,y);return;}
     this.hideHover();this.currentID=id;this.currentScene=scene;const seq=++this.seq;
     this.openTimer=setTimeout(()=>{this.openTimer=null;if(this.alt&&this.hovered===id&&this.context()===scene)this.send(element?.characterTokenId?{type:'characterHover',sceneId:scene,seq,tokenId:element.characterTokenId}:{type:'objectHover',sceneId:scene,seq,element:{id}});},150);
   }
   setAlt(value){if(value===this.alt)return;if(!value){this.alt=false;this.hideHover();}else if(this.last)this.pointer(this.last.element,this.last.x,this.last.y,true);else this.alt=true;}
   position(x,y){const r=this.tooltip.getBoundingClientRect();let left=x+16,top=y+16;if(left+r.width>innerWidth-8)left=x-r.width-12;if(top+r.height>innerHeight-8)top=y-r.height-12;this.tooltip.style.left=`${Math.max(8,Math.min(left,innerWidth-r.width-8))}px`;this.tooltip.style.top=`${Math.max(8,Math.min(top,innerHeight-r.height-8))}px`;}
-  hideHover(){if(!this.currentID&&this.tooltip.hidden)return;clearTimeout(this.openTimer);clearTimeout(this.closeTimer);this.openTimer=this.closeTimer=null;this.currentID='';this.currentScene='';this.seq++;this.tooltip.hidden=true;this.tooltip.replaceChildren();this.hoverMedia.clear();}
+  hideHover(){if(!this.currentID&&this.tooltip.hidden)return;clearTimeout(this.openTimer);this.openTimer=null;this.currentID='';this.currentScene='';this.seq++;this.tooltip.hidden=true;this.tooltip.replaceChildren();this.hoverMedia.clear();}
   handle(msg){
     if(msg.type==='objectHover'){if(msg.sceneId!==this.context()||msg.seq!==this.seq||!this.alt||msg.id!==this.hovered)return true;if(!msg.text&&!msg.media)return true;this.tooltip.replaceChildren();if(msg.text)this.tooltip.append(node('div','scene-object-hover-text',msg.text));if(msg.media){const img=node('img');img.alt=msg.id.startsWith('character:')?'Артворк персонажа':'Описание объекта';this.tooltip.append(img);this.hoverMedia.show(msg.media,img,320,()=>{if(this.last)this.position(this.last.x,this.last.y);},()=>img.remove());}this.tooltip.hidden=false;if(this.last)this.position(this.last.x,this.last.y);return true;}
     if(msg.type==='objectImage'){if(msg.sceneId===this.context()&&!this.seenImages.has(msg.executionId)){if(msg.executionId){this.seenImages.add(msg.executionId);if(this.seenImages.size>128)this.seenImages.delete(this.seenImages.values().next().value);}if(this.dialog.open){if(this.imageQueue.length<8)this.imageQueue.push({...msg.media,reactionText:msg.text||''});}else this.showImage({...msg.media,reactionText:msg.text||''});}return true;}return false;
   }
-  showImage(media){this.dialog.replaceChildren();const frame=node('div','scene-object-result-frame'),img=node('img');img.alt='Изображение результата действия';const status=node('span','scene-object-image-status','Загрузка изображения…');frame.append(button('×',()=>this.closeImage(),'scene-object-result-close subtle'),status,img);if(media.reactionText)frame.append(node('div','scene-object-result-caption',media.reactionText));this.dialog.append(frame);this.dialog.showModal();this.resultMedia.show(media,img,1536,()=>status.remove(),e=>{status.textContent=e.message;});}
+  showImage(media){this.dialog.replaceChildren();const frame=node('div','scene-object-result-frame'),img=node('img');img.alt='Изображение результата действия';const status=node('span','scene-object-image-status','Загрузка изображения…');const close=button('×',()=>this.closeImage(),'scene-object-result-close subtle');close.setAttribute('aria-label','Закрыть');close.title='Закрыть';frame.append(close,status,img);if(media.reactionText)frame.append(node('div','scene-object-result-caption',media.reactionText));this.dialog.append(frame);this.dialog.showModal();this.resultMedia.show(media,img,1536,()=>status.remove(),e=>{status.textContent=e.message;});}
   closeImage(){this.resultMedia.clear();if(this.dialog.open)this.dialog.close();const next=this.imageQueue.shift();if(next)this.showImage(next);}
   reset(){this.alt=false;this.last=null;this.hovered=null;this.onHover?.('');this.hideHover();this.imageQueue=[];this.resultMedia.clear();if(this.dialog.open)this.dialog.close();}
 }

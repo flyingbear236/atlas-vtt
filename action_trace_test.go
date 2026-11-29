@@ -29,7 +29,7 @@ func TestActionTraceCapturesRollAndEffectsWithoutReroll(t *testing.T) {
 func TestActionTracePrivateToGM(t *testing.T) {
 	session, player := executorSession(t)
 	data := &actionJournalEntry{ActionEvent: ActionEvent{SceneID: "arena", CharacterID: "hero", ActionID: "simple", Trace: &ActionTrace{RollFormula: "1d20 + hidden"}}}
-	audience := audienceForAction(session, &peer{member: player, sceneID: "arena"})
+	audience := audienceForAction(session, &peer{member: player, sceneID: "arena", playerDetails: true})
 	projected, ok := audience.project(data)
 	if ok && projected.Trace != nil {
 		t.Fatalf("trace leaked to player: %v %+v", ok, projected)
@@ -44,5 +44,48 @@ func TestActionTracePrivateToGM(t *testing.T) {
 	projected, ok = audience.project(data)
 	if ok && projected.Trace != nil {
 		t.Fatal("GM player preview received debug data")
+	}
+}
+
+func TestActionTraceVariableDiceAndShortCircuit(t *testing.T) {
+	snapshot, err := ParseRulesetTOML([]byte(`
+[action.test]
+roll = "1d6"
+var.aim = "1d100"
+var.zone_roll = "1d100"
+var.zone = "floor((var.zone_roll + 100000 - 31) / 100000)"
+success = "var.aim <= 80 && var.zone >= 0"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := &deterministicDiceRNG{values: []int{9, 22}, failAt: 2}
+	frame := snapshot.actionExpressionFrame("test", nil, rng)
+	var steps []ActionTraceStep
+	frame.observeStep = func(step ActionTraceStep) { steps = append(steps, step) }
+	program := snapshot.expressions["action.test.success"]
+	v, err := frame.Evaluate(program)
+	if err != nil || !v.flag || rng.next != 2 {
+		t.Fatalf("result %v, RNG %d, error %v", v, rng.next, err)
+	}
+	if _, err := frame.Evaluate(program); err != nil || rng.next != 2 {
+		t.Fatal("cached expression re-evaluated")
+	}
+	if len(steps) != 4 || steps[0].Name != "var.aim" || steps[1].Name != "var.zone_roll" || steps[2].Name != "var.zone" || steps[3].Name != "success" {
+		t.Fatalf("dependency order: %+v", steps)
+	}
+	if steps[0].Dice[0].Results[0] != 10 || steps[1].Dice[0].Results[0] != 23 || steps[2].Inputs["var.zone_roll"] != "23" || steps[3].Result != "true" {
+		t.Fatalf("wrong trace values: %+v", steps)
+	}
+	if len(steps[3].Checks) != 2 {
+		t.Fatalf("missing comparisons: %+v", steps[3])
+	}
+	rng = &deterministicDiceRNG{values: []int{98}, failAt: 1}
+	frame = snapshot.actionExpressionFrame("test", nil, rng)
+	steps = nil
+	frame.observeStep = func(step ActionTraceStep) { steps = append(steps, step) }
+	v, err = frame.Evaluate(program)
+	if err != nil || v.flag || rng.next != 1 || len(steps) != 2 || len(steps[1].Checks) != 2 {
+		t.Fatalf("short circuit: %+v, %v, %v", steps, v, err)
 	}
 }

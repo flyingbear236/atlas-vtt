@@ -1,5 +1,5 @@
 // Ephemeral, server-confirmed action feedback. No map state is mutated.
-const FLIGHT=300,HIT=1050,MAX_ACTIVE=32,MAX_TARGETS=8;
+const FLIGHT=260,HIT=1350,MAX_ACTIVE=32,MAX_TARGETS=8;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const progress=(value,duration)=>clamp(value/duration,0,1);
 export function impactLabel(change){
@@ -57,21 +57,22 @@ export class ActionImpacts{
     const source=position(e.sourceId);if(!source)continue;
     const p=progress(elapsed,e.flight),tail=Math.max(0,p-.16),dx=target.x-source.x,dy=target.y-source.y;
     const x=source.x+dx*p,y=source.y+dy*p;
-    ctx.strokeStyle='#ff534b';ctx.lineWidth=3;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(source.x+dx*tail,source.y+dy*tail);ctx.lineTo(x,y);ctx.stroke();
-    const glow=ctx.createRadialGradient(x,y,0,x,y,10);glow.addColorStop(0,'#fff2c4');glow.addColorStop(.28,'#ff453d');glow.addColorStop(1,'#ff453d00');ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();continue;
+    ctx.strokeStyle=e.negative?'#ff534b':'#80efa0';ctx.lineWidth=3;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(source.x+dx*tail,source.y+dy*tail);ctx.lineTo(x,y);ctx.stroke();
+    const glow=ctx.createRadialGradient(x,y,0,x,y,10);glow.addColorStop(0,'#fff2c4');glow.addColorStop(.28,e.negative?'#ff453d':'#80efa0');glow.addColorStop(1,e.negative?'#ff453d00':'#80efa000');ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();continue;
    }
    if(target.x+target.r<0||target.y+target.r<0||target.x-target.r>viewport.w||target.y-target.r>viewport.h)continue;
-   const p=progress(hit,HIT),fade=1-progress(hit-650,HIT-650);
+   const p=progress(hit,HIT),fade=1-progress(hit-850,HIT-850);
+   const burst=progress(hit,330);if(burst<1){const radius=clamp(target.r,10,90)+8+24*burst;ctx.globalAlpha=alpha*target.alpha*(1-burst)*.85;ctx.strokeStyle=e.negative?'#ff6655':'#9af6b0';ctx.lineWidth=4*(1-burst)+1;ctx.beginPath();ctx.arc(target.x,target.y,radius,0,Math.PI*2);ctx.stroke();}
    if(e.positive){
     const radius=clamp(target.r,10,90)+8+16*p;
     ctx.fillStyle='#b9ffb9';ctx.globalAlpha=alpha*target.alpha*fade;
     for(let i=0;i<8;i++){const angle=i*Math.PI/4+p*.7,twinkle=.5+.5*Math.sin(i*2.7+hit*.018),x=target.x+Math.cos(angle)*radius,y=target.y+Math.sin(angle)*radius;
      const size=2+2*twinkle;ctx.beginPath();ctx.moveTo(x,y-size);ctx.lineTo(x+size*.65,y);ctx.lineTo(x,y+size);ctx.lineTo(x-size*.65,y);ctx.closePath();ctx.fill();}
    }
-   ctx.globalAlpha=alpha*target.alpha*fade;ctx.font='700 16px system-ui';ctx.textAlign='left';ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=3;ctx.strokeStyle='#14201e';
+   ctx.globalAlpha=alpha*target.alpha*fade;ctx.font=`800 ${Math.round(20+8*Math.sin(Math.PI*progress(hit,260)))}px system-ui`;ctx.textAlign='left';ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=4;ctx.strokeStyle='#14201e';
    const x=clamp(target.x+Math.min(target.r*.4,30)+8,6,Math.max(6,viewport.w-180));
-   const y=target.y-target.r-14-36*p;
-   e.changes.forEach((c,i)=>{ctx.fillStyle=c.negative?'#ff6861':'#80efa0';ctx.strokeText(c.label,x,y-i*19,Math.max(80,viewport.w-x-6));ctx.fillText(c.label,x,y-i*19,Math.max(80,viewport.w-x-6));});
+   const y=target.y-target.r-18-48*p;
+   e.changes.forEach((c,i)=>{ctx.fillStyle=c.negative?'#ff6861':'#80efa0';ctx.strokeText(c.label,x,y-i*27,Math.max(80,viewport.w-x-6));ctx.fillText(c.label,x,y-i*27,Math.max(80,viewport.w-x-6));});
   }
   ctx.restore();
  }

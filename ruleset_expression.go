@@ -264,6 +264,7 @@ func literalType(v any) exprType {
 
 type Expression struct {
 	root                           *exprNode
+	traceName, traceFormula        string
 	Type                           exprType
 	Dependencies                   []string
 	UsesRandom, UsesOptionalTarget bool
@@ -381,6 +382,8 @@ type ExpressionFrame struct {
 	traceSkip          func(*activeDefinition, string)
 	effectOverrides    map[string]map[string]int64
 	diceTrace          *[]DiceGroup
+	observeStep        func(ActionTraceStep)
+	activeStep         *ActionTraceStep
 	Bindings           map[string]any
 	RNG                DiceRNG
 	Locals             map[string]*Expression
@@ -407,13 +410,43 @@ func (f *ExpressionFrame) Evaluate(p *Expression) (exprValue, error) {
 	}
 	f.cache[p] = exprResult{err: fmt.Errorf("cyclic expression")}
 	f.depth++
+	previousStep := f.activeStep
+	if f.observeStep != nil {
+		f.activeStep = &ActionTraceStep{Kind: "calculation", Name: p.traceName, Formula: p.traceFormula}
+	}
 	v, err := f.evaluateOnce(p)
 	if err == nil && f.modifyRoll != nil && p == f.Locals["roll"] {
+		base := v
+		if f.activeStep != nil {
+			f.finishTraceExpression(base)
+			f.activeStep = nil
+		}
 		v, err = f.modifyRoll(v)
+		if err == nil && f.observeStep != nil && base.num.Cmp(v.num) != 0 {
+			f.observeStep(ActionTraceStep{Kind: "calculation", Name: "roll.total", Result: traceScalar(v.scalar())})
+		}
+	}
+	if f.observeStep != nil {
+		if err == nil && f.activeStep != nil {
+			f.finishTraceExpression(v)
+		}
+		f.activeStep = previousStep
 	}
 	f.depth--
 	f.cache[p] = exprResult{v, err}
 	return v, err
+}
+
+func (f *ExpressionFrame) finishTraceExpression(v exprValue) {
+	step := f.activeStep
+	step.Result = traceScalar(v.scalar())
+	if v.typ == exprBool {
+		step.Kind = "check"
+	}
+	if len(step.Dice) > 0 {
+		step.Kind = "roll"
+	}
+	f.observeStep(*step)
 }
 
 // Deterministic stat and effect formulas have no action locals. Their caller
@@ -444,6 +477,9 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 		if err == nil && !exprFits(v.typ, n.readType) {
 			return exprValue{}, fmt.Errorf("%s requires %s, got %s", n.address, n.readType, v.typ)
 		}
+		if err == nil && f.activeStep != nil {
+			f.activeStep.addInput(n.address, v)
+		}
 		return v, err
 	case "throw":
 		return f.throw(n.literal.(exprDice))
@@ -473,10 +509,16 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 		return f.throw(d)
 	case "&&", "and":
 		if !a.flag {
+			if f.activeStep != nil {
+				f.activeStep.addCheck("&&: false; right operand skipped")
+			}
 			return a, nil
 		}
 	case "||", "or":
 		if a.flag {
+			if f.activeStep != nil {
+				f.activeStep.addCheck("||: true; right operand skipped")
+			}
 			return a, nil
 		}
 	}
@@ -490,20 +532,31 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 	switch n.op {
 	case "&&", "and", "||", "or":
 		return b, nil
-	case "==", "!=":
-		same := a.text == b.text && a.flag == b.flag
-		if a.typ == exprNumber {
-			same = a.num.Cmp(b.num) == 0
+	case "==", "!=", "<", ">", "<=", ">=":
+		var result bool
+		if n.op == "==" || n.op == "!=" {
+			same := a.text == b.text && a.flag == b.flag
+			if a.typ == exprNumber {
+				same = a.num.Cmp(b.num) == 0
+			}
+			result = same == (n.op == "==")
+		} else {
+			cmp := a.num.Cmp(b.num)
+			switch n.op {
+			case "<":
+				result = cmp < 0
+			case ">":
+				result = cmp > 0
+			case "<=":
+				result = cmp <= 0
+			case ">=":
+				result = cmp >= 0
+			}
 		}
-		return exprBoolean(same == (n.op == "==")), nil
-	case "<":
-		return exprBoolean(a.num.Cmp(b.num) < 0), nil
-	case ">":
-		return exprBoolean(a.num.Cmp(b.num) > 0), nil
-	case "<=":
-		return exprBoolean(a.num.Cmp(b.num) <= 0), nil
-	case ">=":
-		return exprBoolean(a.num.Cmp(b.num) >= 0), nil
+		if f.activeStep != nil {
+			f.activeStep.addCheck(traceScalar(a.scalar()) + " " + n.op + " " + traceScalar(b.scalar()) + " = " + traceScalar(result))
+		}
+		return exprBoolean(result), nil
 	}
 	r := new(big.Rat)
 	switch n.op {
@@ -619,7 +672,7 @@ func (f *ExpressionFrame) throw(d exprDice) (exprValue, error) {
 	}
 	var sum int64
 	var values []int
-	if f.diceTrace != nil {
+	if f.diceTrace != nil || f.activeStep != nil {
 		values = make([]int, 0, d.count)
 	}
 	for i := 0; i < d.count; i++ {
@@ -637,6 +690,9 @@ func (f *ExpressionFrame) throw(d exprDice) (exprValue, error) {
 	}
 	if f.diceTrace != nil {
 		*f.diceTrace = append(*f.diceTrace, DiceGroup{Count: d.count, Sides: d.sides, Results: values})
+	}
+	if f.activeStep != nil {
+		f.activeStep.Dice = append(f.activeStep.Dice, DiceGroup{Count: d.count, Sides: d.sides, Results: values})
 	}
 	return exprInteger(sum), nil
 }

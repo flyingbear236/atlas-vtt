@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTraceJournal,actionTraceSummary} from './action-trace-journal.js';
+import {ActionTraceJournal,actionTraceSummary,traceExpression} from './action-trace-journal.js';
 
 test('Trace journal ignores actions without private trace',()=>{
  assert.equal(actionTraceSummary({executionId:'one',actionId:'hit'}),null);
@@ -30,16 +30,16 @@ test('GM history loads older records in bounded pages without losing the live st
  journal.loadMore();assert.equal(sent.length,1,'concurrent pagination must be deduplicated');
  journal.handle({type:'actionTrace',event:{...events(251,251)[0]}});
  journal.handle({type:'actionHistoryPage',sceneId:'scene',beforeActionRevision:151,actions:events(51,150),actionHistoryHasMore:true});
- assert.equal(journal.events.size,200);
+ assert.equal(journal.events.size,201);
  assert.equal(journal.historyCursor,51);
  assert.ok(journal.events.has('event-251'),'live action must survive insertion of older pages');
  journal.loadMore();
  journal.handle({type:'actionHistoryPage',sceneId:'scene',beforeActionRevision:51,actions:events(1,50),actionHistoryHasMore:false});
- assert.equal(journal.events.size,250);assert.equal(journal.hasMore,false);
+ assert.equal(journal.events.size,251);assert.equal(journal.hasMore,false);
  assert.equal(sent.length,2);
  journal.loadMore();assert.equal(sent.length,2);
  journal.handle({type:'rollHistory',sceneId:'other',actions:[],actionHistoryHasMore:false});
- assert.equal(journal.events.size,250,'other scene must not change the journal');
+ assert.equal(journal.events.size,251,'other scene must not change the journal');
 });
 
 
@@ -51,10 +51,14 @@ test('a new live trace advances the older-history cursor after the display limit
   sendPage:cmd=>{sent.push(cmd);return true;},render:()=>{}});
  const event=i=>({executionId:`e${i}`,sceneId:'s',actionRevision:i,trace:{}});
  journal.handle({type:'rollHistory',sceneId:'s',actions:Array.from({length:100},(_,i)=>event(i+1)),actionHistoryHasMore:false});
- journal.handle({type:'actionTrace',event:event(101)});
- assert.equal(journal.events.size,100);
+ for(let i=101;i<=501;i++)journal.handle({type:'actionTrace',event:event(i)});
+ assert.equal(journal.events.size,500);
  assert.equal(journal.historyCursor,2);
  assert.equal(journal.hasMore,true);
  journal.loadMore();
  assert.equal(sent[0].beforeActionRevision,2);
 });
+
+ test('trace substitutes exact identifiers without touching quoted text or similarly named variables',()=>{
+ assert.equal(traceExpression(`var.raw + var.raw_extra + stat.hp.current + 'var.raw'`,{'var.raw':'12','stat.hp.current':'80'}),`var.raw [12] + var.raw_extra + stat.hp.current [80] + 'var.raw'`);
+ });

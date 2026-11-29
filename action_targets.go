@@ -58,7 +58,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			continue
 		}
 		seen[id] = true
-		if !a.seesCharacter(id, false) {
+		if !a.seesActionTarget(ActionInstanceRef{CharacterID: id}) {
 			continue
 		}
 		instance, ok := session.CharacterInstances[id]

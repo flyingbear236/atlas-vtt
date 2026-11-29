@@ -289,10 +289,11 @@ function drawTransitionEndpoint(ctx,endpoint,label,camera,selected,ghost=false,n
   if(name){const fontSize=12/camera.scale,padX=6/camera.scale,padY=3/camera.scale,y=endpoint.position.y+18/camera.scale;ctx.save();ctx.font=`600 ${fontSize}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';const width=ctx.measureText(name).width+padX*2,height=fontSize+padY*2;ctx.fillStyle='#17221fe6';ctx.strokeStyle=selected?'#d7eab9':'#718c7b';ctx.lineWidth=1/camera.scale;ctx.beginPath();ctx.roundRect(endpoint.position.x-width/2,y-height/2,width,height,4/camera.scale);ctx.fill();ctx.stroke();ctx.fillStyle=selected?'#f1f8e8':'#d6e3d9';ctx.fillText(name,endpoint.position.x,y);ctx.restore();}
 }
 
-export function drawTransitionOverlay(ctx,state,currentFloorId,camera,{selectedId='',draft=null,cursor=null}={}){
+export function drawTransitionOverlay(ctx,state,currentFloorId,camera,{selectedId='',draft=null,cursor=null,drag=null}={}){
   const transitions=Object.values(state?.transitions||{});ctx.save();ctx.globalAlpha=1;
   for(const transition of transitions){
-    const selected=transition.id===selectedId,a=transition.endpointA,b=transition.endpointB;
+    const preview=drag?.id===transition.id?drag.preview:null;
+    const selected=transition.id===selectedId,a=preview&&drag.key==='endpointA'&&preview.floorId===transition.endpointA.floorId?preview:transition.endpointA,b=preview&&drag.key==='endpointB'&&preview.floorId===transition.endpointB.floorId?preview:transition.endpointB;
     if(selected&&(a.floorId===currentFloorId||b.floorId===currentFloorId)){ctx.save();ctx.strokeStyle='#b5c99a';ctx.fillStyle='#d8e8bd';ctx.lineWidth=1.5/camera.scale;ctx.setLineDash([7/camera.scale,6/camera.scale]);ctx.beginPath();ctx.moveTo(a.position.x,a.position.y);ctx.lineTo(b.position.x,b.position.y);ctx.stroke();ctx.setLineDash([]);ctx.font=`${15/camera.scale}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';const mark=transition.direction==='AToB'?'→':transition.direction==='BToA'?'←':'↔';ctx.fillText(mark,(a.position.x+b.position.x)/2,(a.position.y+b.position.y)/2);ctx.restore();}
     const name=transition.showName?(transition.name??''):'';
     if(a.floorId===currentFloorId)drawTransitionEndpoint(ctx,a,'A',camera,selected,false,name);else if(selected)drawTransitionEndpoint(ctx,a,'A',camera,false,true,name);

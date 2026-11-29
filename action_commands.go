@@ -83,7 +83,7 @@ func messageAccess(result ActionExecutionResult) []actionMessageAccess {
 }
 
 func peerCanReadTrace(p *peer) bool {
-	return !p.playerPreview && (memberIsGM(p.member) || p.playerDetails)
+	return !p.playerPreview && memberIsGM(p.member)
 }
 
 type actionAudience struct {
@@ -145,14 +145,9 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 	if e.GMOnly || !a.seesCharacter(e.CharacterID, false) || e.Target != nil && !a.seesHistoricalTarget(*e.Target) && !(e.Target.ElementID != "" && e.UserID == a.peer.member.ID) {
 		return ActionEvent{}, false
 	}
-	out.Messages = nil
-	for i, message := range e.Messages {
-		access := e.MessageAccess[i]
-		if access.Actor && !a.seesCharacter(e.CharacterID, true) || access.Target && (e.Target == nil || !a.seesHistoricalTarget(*e.Target) || e.Target.ElementID == "" && !a.seesCharacter(e.Target.CharacterID, true)) {
-			continue
-		}
-		out.Messages = append(out.Messages, message)
-	}
+	// Rendered ruleset messages are public results of an action visible to
+	// this peer. Ownership restricts character details, not the announcement.
+	// Keep MessageAccess in stored entries for journal format compatibility.
 	if e.ObjectResponse != nil && e.UserID == a.peer.member.ID && e.ObjectResponse.Text != "" {
 		out.ObjectText = e.ObjectResponse.Text
 	}
@@ -266,21 +261,24 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			if err != nil {
 				return nil, err
 			}
-			if len(raw) <= 8192 {
+			if len(raw) <= 16<<10 {
 				break
 			}
 			result.Trace.Truncated = true
 			switch {
-			case len(result.Trace.Reads) > 0:
-				result.Trace.Reads = result.Trace.Reads[:len(result.Trace.Reads)-1]
-			case len(result.Trace.Changes) > 0:
-				result.Trace.Changes = result.Trace.Changes[:len(result.Trace.Changes)-1]
 			case len(result.Trace.Variables) > 0:
 				result.Trace.Variables = nil
+			case len(result.Trace.Reads) > 0:
+				result.Trace.Reads = result.Trace.Reads[:len(result.Trace.Reads)/2]
+			case len(result.Trace.Changes) > 0:
+				result.Trace.Changes = result.Trace.Changes[:len(result.Trace.Changes)-1]
 			case len(result.Trace.Skipped) > 0:
 				result.Trace.Skipped = result.Trace.Skipped[:len(result.Trace.Skipped)-1]
 			case len(result.Trace.Effects) > 0:
 				result.Trace.Effects = result.Trace.Effects[:len(result.Trace.Effects)-1]
+			case len(result.Trace.Steps) > 0:
+				// Preserve a prefix of actual execution and the public result.
+				result.Trace.Steps = result.Trace.Steps[:len(result.Trace.Steps)*3/4]
 			default:
 				result.Trace = nil
 			}

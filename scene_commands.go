@@ -180,6 +180,26 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			old := floor
 			props := command.FloorProperties
+			if props.SwapWith != nil {
+				other, exists := scene.Floors[*props.SwapWith]
+				if !exists || other.ID == floor.ID {
+					issue = "Этаж не найден"
+					break
+				}
+				previousOther := other
+				floor.Order, other.Order = other.Order, floor.Order
+				if floor.Order == other.Order {
+					if floor.ID < other.ID {
+						floor.Order++
+					} else {
+						other.Order++
+					}
+				}
+				scene.Floors[floor.ID], scene.Floors[other.ID] = floor, other
+				changed, structural = true, true
+				restore = func() { scene.Floors[old.ID], scene.Floors[previousOther.ID] = old, previousOther }
+				break
+			}
 			if props.Name != nil {
 				name := strings.TrimSpace(*props.Name)
 				if name == "" || utf8.RuneCountInString(name) > 80 {
@@ -273,6 +293,17 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			old := layer
 			props := command.LayerProperties
+			if props.FloorID != nil {
+				if layer.Kind == layerKindTokens && *props.FloorID != layer.FloorID {
+					issue = "Слой персонажей привязан к этажу"
+					break
+				}
+				if scene.Floors[*props.FloorID].ID == "" {
+					issue = "Этаж не найден"
+					break
+				}
+				layer.FloorID = *props.FloorID
+			}
 			if props.Name != nil {
 				name := strings.TrimSpace(*props.Name)
 				if name == "" || utf8.RuneCountInString(name) > 80 {
@@ -301,10 +332,50 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 				layer.Opacity = *props.Opacity
 			}
-			if layer != old {
+			previousOrders := map[string]Layer{}
+			if props.Slot != nil {
+				// Slot is an index in descending visual order, excluding the moving layer.
+				others := orderedLayers(scene, layer.FloorID)
+				filtered := make([]Layer, 0, len(others))
+				for i := len(others) - 1; i >= 0; i-- {
+					if others[i].ID != layer.ID {
+						filtered = append(filtered, others[i])
+					}
+				}
+				slot := *props.Slot
+				if slot < 0 || slot > len(filtered) {
+					issue = "Некорректная позиция слоя"
+					break
+				}
+				for i, other := range filtered {
+					order := len(filtered) + 1 - i
+					if i >= slot {
+						order--
+					}
+					if other.Order != order {
+						previousOrders[other.ID] = other
+						other.Order = order
+						scene.Layers[other.ID] = other
+					}
+				}
+				layer.Order = len(filtered) + 1 - slot
+			}
+			if layer != old || len(previousOrders) != 0 {
 				scene.Layers[layer.ID] = layer
 				changed, structural = true, true
-				restore = func() { scene.Layers[old.ID] = old }
+				// Move contents with their layer in one durable mutation; preserve IDs and transforms.
+				if old.FloorID != layer.FloorID {
+					moveLayerContents(scene, layer.ID, layer.FloorID)
+				}
+				restore = func() {
+					scene.Layers[old.ID] = old
+					for id, previous := range previousOrders {
+						scene.Layers[id] = previous
+					}
+					if old.FloorID != layer.FloorID {
+						moveLayerContents(scene, old.ID, old.FloorID)
+					}
+				}
 			}
 		case "layerDelete":
 			layer, ok := scene.Layers[command.Layer.ID]
@@ -337,6 +408,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 				source.Transform = command.Element.Transform
 				source.Name = command.Element.Name
+				if command.CopyElementZOrder != nil {
+					source.ZOrder = *command.CopyElementZOrder
+				}
 				command.Element = source
 			}
 			asset, ok := session.Assets[command.Element.AssetID]
@@ -697,5 +771,15 @@ func (s *Server) publishElement(session *Session, sceneID string, old SceneEleme
 		peer.delivery++
 		message["delivery"] = peer.delivery
 		s.send(peer, message)
+	}
+}
+
+// Moving a layer changes only the floor association of its own contents.
+func moveLayerContents(scene *Scene, layerID, floorID string) {
+	for id, e := range scene.Elements {
+		if e.LayerID == layerID {
+			e.FloorID = floorID
+			scene.Elements[id] = e
+		}
 	}
 }

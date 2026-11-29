@@ -91,10 +91,19 @@ const diceIcons={
 };
 const diceIcon=sides=>`<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${diceIcons[sides]}</svg>`;
 
-export function createDicePanel(inspector=document.querySelector('.inspector')){
+export function createDicePanel(inspector=null){
+  const stage=inspector?null:document.getElementById('stage');inspector=inspector||document.querySelector('.inspector');
   const root=document.createElement('section');root.id='dicePanel';root.className='dice-panel';root.hidden=true;
-  root.innerHTML=`<div class="panel-heading">БЫСТРЫЙ БРОСОК</div><form class="dice-manual"><label class="dice-expression-label" for="diceExpression">Формула<input id="diceExpression" data-dice-expression value="1d20" maxlength="512" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="diceExpressionHint"></label><small id="diceExpressionHint" data-dice-error aria-live="polite">Например: 2d20 + 1d6 + 3 · максимум 100 кубиков</small><div class="dice-options" role="group" aria-label="Количество кубиков">${DICE_SIDES.map(sides=>`<div class="dice-pick" data-dice-pick="${sides}"><button class="dice-adjust" type="button" data-dice-plus="${sides}" aria-label="Добавить d${sides}">+</button><output data-dice-count="${sides}" aria-label="Количество d${sides}">0</output><span class="dice-option" aria-label="d${sides}">${diceIcon(sides)}<span>d${sides}</span></span><button class="dice-adjust" type="button" data-dice-minus="${sides}" aria-label="Убрать d${sides}">−</button></div>`).join('')}</div><button class="primary dice-submit" data-dice-submit type="submit">Бросить</button></form><div class="dice-last-result" data-dice-last hidden><small>Результат броска</small><strong data-dice-total></strong><span data-dice-values></span></div><div class="dice-last-result" data-action-last role="status" hidden></div><label class="dice-animation">Анимации<select data-roll-animation><option value="all">Все броски</option><option value="self">Только мои</option><option value="off">Выключены</option></select></label>`;
-  const note=inspector?.querySelector('.inspector-note');if(note)inspector.insertBefore(root,note);else inspector?.append(root);
+  root.innerHTML=`<form class="dice-manual"><label class="dice-expression-label" for="diceExpression"><input aria-label="Формула броска" id="diceExpression" data-dice-expression value="1d20" maxlength="512" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="diceExpressionHint"><svg class="dice-expression-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-.8L20 7.7 16.3 4 4.8 15.5 4 20Z"/></svg></label><small id="diceExpressionHint" data-dice-error aria-live="polite" hidden></small><div class="dice-options" role="group" aria-label="Количество кубиков">${DICE_SIDES.map(sides=>`<div class="dice-pick" data-dice-pick="${sides}"><button class="dice-adjust" type="button" data-dice-plus="${sides}" aria-label="Добавить d${sides}">+</button><span class="dice-option" aria-label="d${sides}"><output data-dice-count="${sides}" aria-label="Количество d${sides}">0</output>${diceIcon(sides)}<span>d${sides}</span></span><button class="dice-adjust" type="button" data-dice-minus="${sides}" aria-label="Убрать d${sides}">−</button></div>`).join('')}</div><button class="primary dice-submit" data-dice-submit type="submit">Бросить</button></form><div class="dice-last-result" data-dice-last hidden><small>Результат броска</small><strong data-dice-total></strong><span data-dice-values></span></div><div class="dice-last-result" data-action-last role="status" hidden></div><label class="dice-animation">Анимации<select data-roll-animation><option value="all">Все броски</option><option value="self">Только мои</option><option value="off">Выключены</option></select></label>`;
+  const quick=document.createElement('button');quick.type='button';quick.className='quick-d20';quick.hidden=true;quick.title='Быстрый бросок';quick.setAttribute('aria-label','Быстрый бросок');quick.setAttribute('aria-expanded','false');quick.innerHTML='<svg viewBox="0 0 64 64" aria-hidden="true"><path fill="#20372e" d="M32 3 57 17 61 43 32 61 3 43 7 17Z"/><path fill="#415d48" d="M19 20H45L32 47Z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M32 3 57 17 61 43 32 61 3 43 7 17ZM32 3 19 20 7 17M32 3 45 20 57 17M19 20H45L32 47ZM19 20 3 43 32 47 32 61M45 20 61 43 32 47"/><text x="32" y="32" fill="currentColor" font-size="12" font-weight="800" text-anchor="middle">20</text></svg>';
+  root.classList.add('quick-dice-popover');
+  const tools=stage?.querySelector('.canvas-tools');
+  if(tools){
+    const dock=document.createElement('div');dock.className='quick-dice-dock';
+    const controls=document.createElement('div');controls.className='quick-dice-controls';
+    tools.before(dock);controls.append(tools,quick);dock.append(root,controls);
+  }else (stage||inspector)?.append(root,quick);
+  const setQuick=open=>{root.hidden=!open;quick.setAttribute('aria-expanded',String(open));quick.classList.toggle('active',open);};quick.onclick=()=>setQuick(root.hidden);root.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();setQuick(false);quick.focus();}});
   const journal=document.createElement('section');journal.id='diceJournal';journal.className='dice-journal-popover';journal.hidden=true;
   journal.innerHTML='<div class="dice-journal-header"><strong>Журнал действий и бросков <span data-roll-count></span></strong><button type="button" class="subtle" data-journal-close aria-label="Закрыть журнал">×</button></div><div class="roll-entries" data-roll-entries aria-live="polite"></div>';
   document.body.append(journal);
@@ -102,7 +111,7 @@ export function createDicePanel(inspector=document.querySelector('.inspector')){
   const toggle=document.getElementById('diceJournalToggle');
   const setJournal=open=>{journal.hidden=!open;if(toggle){toggle.setAttribute('aria-expanded',String(open));toggle.classList.toggle('active',open);}if(open)journal.querySelector('[data-roll-entries]').scrollTop=0;};
   toggle?.addEventListener('click',()=>setJournal(journal.hidden));journal.querySelector('[data-journal-close]').onclick=()=>setJournal(false);
-  root.diceUI={journal,overlay,toggle,setJournal};return root;
+  root.diceUI={journal,overlay,toggle,setJournal,quick,setQuick};return root;
 }
 
 export function normalizeDiceCount(value){
@@ -209,8 +218,8 @@ export function numericRollFormula(event,preview=null){
 
 
 export class DiceRuntime {
-  constructor(root,{queue,getCharacterId=()=>'',toast=()=>{},onAnimate=()=>{},onActionPresented=()=>{},formatChangeField=field=>field,animator=null,storage=localStorage}={}){
-    this.root=root;this.queue=queue;this.getCharacterId=getCharacterId;this.toast=toast;this.onAnimate=onAnimate;this.onActionPresented=onActionPresented;this.formatChangeField=formatChangeField;this.animator=animator;this.storage=storage;
+  constructor(root,{queue,getCharacterId=()=>'',toast=()=>{},onAnimate=()=>{},onActionPresented=()=>{},formatChangeField=field=>field,openTrace=null,animator=null,storage=localStorage}={}){
+    this.root=root;this.queue=queue;this.getCharacterId=getCharacterId;this.toast=toast;this.onAnimate=onAnimate;this.onActionPresented=onActionPresented;this.formatChangeField=formatChangeField;this.openTrace=openTrace;this.animator=animator;this.storage=storage;
     this.sceneId='';this.userId='';this.events=[];this.eventIds=new Set();this.actionPreviews=new Map();this.liveActionRolls=new Set();this.liveActionNotices=new Set();this.overlayActionID='';this.groups=[{count:1,sides:20}];this.modifier=0;this.awaitingManual=false;this.awaitingRoll=false;this.overlayTimer=null;
     this.lastAction=root.querySelector('[data-action-last]');
     this.expression=root.querySelector('[data-dice-expression]');this.error=root.querySelector('[data-dice-error]');this.submit=root.querySelector('[data-dice-submit]');this.entries=root.diceUI.journal.querySelector('[data-roll-entries]');this.journalCount=root.diceUI.journal.querySelector('[data-roll-count]');this.animation=root.querySelector('[data-roll-animation]');this.last=root.querySelector('[data-dice-last]');this.overlay=root.diceUI.overlay;
@@ -225,8 +234,8 @@ export class DiceRuntime {
 
   setScene(sceneId,userId=''){
     sceneId=String(sceneId||'');
-    if(sceneId!==this.sceneId){this.sceneId=sceneId;this.events=[];this.eventIds.clear();this.actionPreviews.clear();this.liveActionRolls.clear();this.liveActionNotices.clear();this.overlayActionID='';this.entries.replaceChildren();this.awaitingManual=false;this.awaitingRoll=false;this.#setSending(false);this.last.hidden=true;this.lastAction.hidden=true;this.#updateCount();clearTimeout(this.overlayTimer);this.overlay.hidden=true;this.root.diceUI.setJournal(false);}
-    this.userId=String(userId||'');this.animator?.setContext(sceneId,this.userId);this.root.hidden=!sceneId;this.root.diceUI.toggle.hidden=!sceneId;if(sceneId&&this.animation.value!=='off')this.animator?.warmup();
+    if(sceneId!==this.sceneId){this.sceneId=sceneId;this.events=[];this.eventIds.clear();this.actionPreviews.clear();this.liveActionRolls.clear();this.liveActionNotices.clear();this.overlayActionID='';this.entries.replaceChildren();this.awaitingManual=false;this.awaitingRoll=false;this.#setSending(false);this.last.hidden=true;this.lastAction.hidden=true;this.#updateCount();clearTimeout(this.overlayTimer);this.overlay.hidden=true;this.root.diceUI.setJournal(false);this.root.diceUI.setQuick?.(false);}
+    this.userId=String(userId||'');this.animator?.setContext(sceneId,this.userId);if(this.root.diceUI.quick){this.root.diceUI.quick.hidden=!sceneId;if(!sceneId)this.root.diceUI.setQuick(false);}else this.root.hidden=!sceneId;this.root.diceUI.toggle.hidden=!sceneId;if(sceneId&&this.animation.value!=='off')this.animator?.warmup();
   }
 
   disconnect(){return this.animator?.cancel();}
@@ -378,6 +387,9 @@ export class DiceRuntime {
   }
 
   refreshPresentation(){this.#renderAll();}
+  receiveTraceAction(action){if(this.eventIds.has(action.executionId)){this.refreshTrace(action.executionId);return;}const event=this.#actionEvent(action);if(this.#remember(event))this.#append(event);}
+  refreshTrace(id){const event=this.events.find(row=>row.id===id);const row=this.entries.querySelector(`[data-event-id="${CSS.escape(id)}"]`);if(event&&row)row.replaceWith(this.#row(event));}
+  addOlderActions(actions){const merged=new Map(this.events.map(event=>[event.id,event]));for(const action of actions||[])if(action.executionId&&action.sceneId===this.sceneId&&!merged.has(action.executionId))merged.set(action.executionId,this.#actionEvent(action));this.events=[...merged.values()].sort((a,b)=>a.timestamp<b.timestamp?-1:a.timestamp>b.timestamp?1:0).slice(-MAX_ROLL_JOURNAL);this.eventIds=new Set(this.events.map(event=>event.id));this.#renderAll();}
 
   #renderAll(){
     const fragment=document.createDocumentFragment();
@@ -390,6 +402,8 @@ export class DiceRuntime {
     const heading=document.createElement('strong');heading.textContent=[event.authorName,event.characterName].filter(Boolean).join(' · ')||'Бросок';
     if(event.actionExecution){
       row.append(heading,...this.#actionLines(event));
+      if(this.openTrace?.available(event.id)){const detail=document.createElement('button');detail.type='button';detail.className='journal-trace-open';detail.textContent='Подробности';detail.onclick=e=>{e.stopPropagation();this.openTrace.open(event.id);};row.append(detail);row.classList.add('has-action-trace');row.onclick=()=>this.openTrace.open(event.id);}
+
       return row;
     }
     const source=document.createElement('span');source.className='roll-source';source.textContent='Ручной бросок';
@@ -466,7 +480,7 @@ export class DiceRuntime {
   #readExpression(){
     const parsed=parseDiceFormula(this.expression.value);
     const message=parsed.error||'';this.expression.setCustomValidity(message);
-    this.error.textContent=message||'Например: 2d20 + 1d6 + 3 · максимум 100 кубиков';
+    this.error.textContent=message||'';this.error.hidden=!message;
     this.error.classList.toggle('dice-error',!!message);
     const counts=new Map();if(!message){this.groups=parsed.groups;this.modifier=parsed.modifier;for(const group of parsed.groups)counts.set(group.sides,(counts.get(group.sides)||0)+group.count);this.#saveChoice();}
     const count=this.expression.value.trim()?this.groups.reduce((sum,group)=>sum+group.count,0):0;

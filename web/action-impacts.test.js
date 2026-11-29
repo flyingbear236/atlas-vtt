@@ -11,7 +11,7 @@ test('confirmed damage flies, shakes only the target, expires and deduplicates',
  assert.equal(effects.add(hit,tokens,0),false);
  effects.update(150);assert.equal(effects.offsets.size,0);
  effects.update(350);assert.notEqual(effects.offsets.get('b'),0);assert.equal(effects.offsets.has('a'),false);
- effects.update(1351);assert.equal(effects.active,false);assert.equal(effects.offsets.size,0);
+ effects.update(1611);assert.equal(effects.active,false);assert.equal(effects.offsets.size,0);
 });
 test('gain has a positive label, no shake, and no projectile for unloaded actor',()=>{
  const effects=new ActionImpacts(),gain={...hit,executionId:'gain',changes:[{name:'Сила',delta:'2',negative:false}]};

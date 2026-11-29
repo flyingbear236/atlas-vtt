@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -167,11 +168,58 @@ func (a actionAudience) seesHistoricalTarget(ref ActionInstanceRef) bool {
 	}
 	return a.seesCharacter(ref.CharacterID, ref.ItemID != "")
 }
+
+// Target visibility uses the same floor composition as the map. Render bounds
+// are tested against the entire token circle, so a partially clipped token
+// remains targetable. Raster occlusion is checked by the client at the click.
+func tokenIntersectsTargetBounds(token Token, bounds *Polygon) bool {
+	if bounds == nil || pointInPolygon(*bounds, ScenePoint{X: token.X, Y: token.Y}) {
+		return true
+	}
+	for i, a := range bounds.Outer {
+		b := bounds.Outer[(i+1)%len(bounds.Outer)]
+		dx, dy := b.X-a.X, b.Y-a.Y
+		length := dx*dx + dy*dy
+		if length == 0 {
+			continue
+		}
+		u := math.Max(0, math.Min(1, ((token.X-a.X)*dx+(token.Y-a.Y)*dy)/length))
+		if math.Hypot(token.X-a.X-u*dx, token.Y-a.Y-u*dy) < token.Size/2 {
+			return true
+		}
+	}
+	return false
+}
+
 func (a actionAudience) seesActionTarget(ref ActionInstanceRef) bool {
 	if ref.ElementID != "" {
 		return ref.CharacterID == "" && ref.ItemID == "" && a.seesObject(ref.ElementID)
 	}
-	return a.seesCharacter(ref.CharacterID, ref.ItemID != "")
+	if !a.seesCharacter(ref.CharacterID, ref.ItemID != "") {
+		return false
+	}
+	floors := visibleFloorSet(a.scene, currentFloorForPeer(a.peer, a.scene))
+	for link := range a.session.characterReferences[ref.CharacterID] {
+		if link.SceneID != a.scene.ID {
+			continue
+		}
+		t, ok := a.scene.Tokens[link.TokenID]
+		if !ok || t.CharacterInstanceID != ref.CharacterID || !tokenVisibleToPeer(a.peer, t) || t.Opacity <= 0 {
+			continue
+		}
+		floorID := tokenFloorID(a.scene, t)
+		if floors[floorID] <= 0 {
+			continue
+		}
+		if ref.ItemID != "" && !memberCanControlToken(a.peer.member, t) {
+			continue
+		}
+		if peerUsesPlayerProjection(a.peer) && !tokenIntersectsTargetBounds(t, a.scene.Floors[floorID].RenderBounds) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // Short-lived capabilities are signed by a process-local secret unknown to all

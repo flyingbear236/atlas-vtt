@@ -9,11 +9,16 @@ export class Outbox {
     this.inflight=false;
   }
   persist(){this.storage.setItem(this.key,JSON.stringify(this.data));}
-  enqueue(type,payload){
-    const cmd={type,...payload,client:this.data.client,seq:this.data.seq+1};
-    this.data.seq++;this.data.queue.push(cmd);
-    try{this.persist();}catch(e){this.data.seq--;this.data.queue.pop();throw e;}
-    this.changed();this.flush();return cmd;
+  enqueue(type,payload){return this.enqueueMany([{type,...payload}])[0];}
+  // Persist one user gesture as a single local queue update. Wire commands and
+  // acknowledgements remain individually ordered and idempotent.
+  enqueueMany(commands){
+    if(!commands.length)return [];
+    const seq=this.data.seq,length=this.data.queue.length;
+    const batch=commands.map((cmd,i)=>({...cmd,client:this.data.client,seq:seq+i+1}));
+    this.data.seq+=batch.length;for(const cmd of batch)this.data.queue.push(cmd);
+    try{this.persist();}catch(e){this.data.seq=seq;this.data.queue.length=length;throw e;}
+    this.changed();this.flush();return batch;
   }
   flush(){if(this.inflight||!this.data.queue.length)return;if(this.send(this.data.queue[0]))this.inflight=true;}
   reconnect(){this.inflight=false;this.flush();}

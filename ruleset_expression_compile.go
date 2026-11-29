@@ -303,6 +303,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 				p.UsesRandom = p.UsesRandom || local.UsesRandom
 			}
 		}
+		p.traceName, p.traceFormula = site.field, site.source
 		program = p
 	}
 	if len(wants) > 1 {

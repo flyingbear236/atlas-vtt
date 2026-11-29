@@ -63,6 +63,7 @@ func (r *actionExecution) apply(apply *actionApply) error {
 	}
 	r.plan.replacements[ref.CharacterID] = draft
 	r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesetPath(path), Before: before, After: after})
+	r.appendTraceStep(ActionTraceStep{Kind: "change", Name: address, Before: traceScalar(before.Interface()), Result: traceScalar(after.Interface())})
 	return nil
 }
 

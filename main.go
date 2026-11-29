@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -142,6 +143,8 @@ type Session struct {
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`
 }
 type peer struct {
+	diagnosticCommand string
+	diagnosticView    bool
 	conn              *websocket.Conn
 	member            *Member
 	session           string
@@ -161,6 +164,8 @@ type peer struct {
 	characterBaseline *characterSnapshot
 }
 type Server struct {
+	diagnostics         *diagnostics
+	diagnosticOperation diagnosticOperation
 	mu              sync.Mutex
 	sessions        map[string]*Session
 	peers           map[*peer]bool
@@ -358,6 +363,11 @@ func (s *Server) saveLocked() (saveErr error) {
 	if !s.dirty {
 		return nil
 	}
+	stage := "validate"
+	if s.diagnostics != nil {
+		start := time.Now()
+		defer func() { s.logSave(start, stage, saveErr) }()
+	}
 	sourcesBefore := map[*Session]map[string]CharacterTOMLSource{}
 	defer func() {
 		if saveErr != nil {
@@ -384,10 +394,12 @@ func (s *Server) saveLocked() (saveErr error) {
 			return fmt.Errorf("refuse to save invalid dice state in session %s: %w", sessionID, err)
 		}
 	}
+	stage = "encode"
 	b, e := json.Marshal(s.sessions)
 	if e != nil {
 		return e
 	}
+	stage = "write"
 	path := filepath.Join(s.root, "sessions.json")
 	f, e := os.OpenFile(path+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if e != nil {
@@ -403,6 +415,7 @@ func (s *Server) saveLocked() (saveErr error) {
 	if closeErr != nil {
 		return closeErr
 	}
+	stage = "replace"
 	if e = os.Rename(path+".tmp", path); e != nil {
 		return e
 	}
@@ -429,7 +442,11 @@ func (s *Server) auth(r *http.Request) (*Session, *Member) {
 func (s *Server) send(p *peer, v any) {
 	select {
 	case p.out <- v:
+		if s.diagnostics != nil {
+			s.logOutgoing(p, v)
+		}
 	default:
+		s.diagnostics.event(p.session, slog.LevelWarn, "websocket.queue_full")
 		p.conn.Close()
 	}
 }
@@ -447,7 +464,10 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sessions", s.create)
 	mux.HandleFunc("POST /api/join", s.join)
-	mux.HandleFunc("POST /api/upload", s.uploadAsset)
+	mux.HandleFunc("POST /api/upload", s.logMediaRequest("media.upload", s.uploadAsset))
+	mux.HandleFunc("GET /api/diagnostics", s.diagnosticsAPI)
+	mux.HandleFunc("POST /api/diagnostics", s.diagnosticsAPI)
+	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticsAPI)
 	mux.HandleFunc("GET /api/scene/object", s.readSceneObject)
 	mux.HandleFunc("POST /api/scene/object", s.saveSceneObject)
 	mux.HandleFunc("POST /api/scene/object/glow", s.setObjectGlow)
@@ -464,7 +484,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/definitions/ruleset/media/assets", s.listRulesetMediaAssets)
 	mux.HandleFunc("GET /api/definitions/ruleset/media/asset/{id}", s.readRulesetMediaImage)
 	mux.HandleFunc("GET /api/definitions/ruleset/media/path", s.suggestRulesetMediaPath)
-	mux.HandleFunc("POST /api/definitions/ruleset/media/upload", s.uploadRulesetMedia)
+	mux.HandleFunc("POST /api/definitions/ruleset/media/upload", s.logMediaRequest("media.ruleset_upload", s.uploadRulesetMedia))
 	mux.HandleFunc("POST /api/definitions/ruleset/media/attach", s.attachRulesetMedia)
 	mux.HandleFunc("GET /api/characters", s.readCharacterCatalog)
 	mux.HandleFunc("GET /api/library", s.readLibrary)
@@ -472,7 +492,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/media-library/available", s.playerMediaCatalog)
 	mux.HandleFunc("GET /api/media-library/image", s.readCampaignMediaImage)
 	mux.HandleFunc("POST /api/media-library/operation", s.operateCampaignMedia)
-	mux.HandleFunc("POST /api/media-library/import", s.importCampaignMedia)
+	mux.HandleFunc("POST /api/media-library/import", s.logMediaRequest("media.import", s.importCampaignMedia))
 	mux.HandleFunc("POST /api/media-library/place", s.placeCampaignMedia)
 	mux.HandleFunc("POST /api/media-library/prepare", s.prepareCampaignMediaUse)
 	mux.HandleFunc("POST /api/media-library/sheet-artwork", s.setSheetArtwork)
@@ -551,6 +571,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Unlock()
+	s.diagnostics.event(ss.ID, slog.LevelInfo, "campaign.created")
 	reply(w, map[string]any{"session": ss.ID, "key": m.Secret, "invite": ss.Invite})
 }
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
@@ -590,6 +611,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Unlock()
+	s.diagnostics.event(ss.ID, slog.LevelInfo, "campaign.member_joined")
 	reply(w, map[string]string{"session": ss.ID, "key": m.Secret})
 }
 
@@ -645,6 +667,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publishPresence(ss, m, true, p)
 	s.mu.Unlock()
+	s.diagnostics.event(ss.ID, slog.LevelInfo, "websocket.connected")
 	defer func() {
 		s.mu.Lock()
 		delete(s.previewPeers, p.previewAssetKey)
@@ -658,6 +681,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		}
 		s.publishPresence(ss, m, stillOnline, nil)
 		s.mu.Unlock()
+		s.diagnostics.event(ss.ID, slog.LevelInfo, "websocket.disconnected")
 	}()
 	done := make(chan struct{})
 	defer close(done)
@@ -669,11 +693,13 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			case v := <-p.out:
 				c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				if c.WriteJSON(v) != nil {
+					s.diagnostics.event(ss.ID, slog.LevelWarn, "websocket.write_failed")
 					c.Close()
 					return
 				}
 			case <-ticker.C:
 				if c.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)) != nil {
+					s.diagnostics.event(ss.ID, slog.LevelWarn, "websocket.ping_failed")
 					c.Close()
 					return
 				}
@@ -686,7 +712,11 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(60 * time.Second)) })
 	for {
 		var msg Command
-		if c.ReadJSON(&msg) != nil {
+		if err := c.ReadJSON(&msg); err != nil {
+			var networkError net.Error
+			if errors.As(err, &networkError) && networkError.Timeout() {
+				s.diagnostics.event(ss.ID, slog.LevelWarn, "websocket.read_timeout")
+			}
 			return
 		}
 		s.mu.Lock()
@@ -695,6 +725,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if msg.Type == "sync" {
+			s.diagnostics.event(ss.ID, slog.LevelDebug, "sync.requested")
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 			s.sendRollHistory(ss, p)
 		} else if msg.Type == "view" {
@@ -713,7 +744,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.floorID = currentFloorForPeer(p, scene)
 				region := *msg.Region
 				p.region = &region
+				p.diagnosticView = true
 				s.send(p, s.snapshotSceneForPeer(ss, p))
+				p.diagnosticView = false
 			}
 		} else if msg.Type == "playerPreview" {
 			if !memberIsGM(m) || msg.PreviewEnabled == nil {
@@ -781,6 +814,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.delivery = 0
 				s.send(p, s.snapshotSceneForPeer(ss, p))
 				s.sendRollHistory(ss, p)
+				s.diagnostics.event(ss.ID, slog.LevelInfo, "scene.opened", slog.Uint64("revision", scene.Revision))
 			}
 		} else if msg.Type == "playerDetails" {
 			if !memberIsGM(m) && p.sceneID != "" && msg.SceneID == p.sceneID && p.playerDetails != msg.PlayerDetails {
@@ -809,7 +843,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		} else if msg.Type == "characterUnwatch" {
 			s.unwatchCharacter(p, msg.CharacterID, msg.CharacterWatch)
 		} else {
-			s.command(ss, p, msg)
+			s.runCommand(ss, p, msg)
 		}
 		s.mu.Unlock()
 	}
@@ -1051,7 +1085,12 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "listen address")
 	root := flag.String("data", "data", "persistent storage directory")
 	rulesetPath := flag.String("ruleset", "", "default ruleset TOML for new sessions")
+	logLevel := flag.String("log-level", "warn", "diagnostic level: trace, debug, info, warn, error")
 	flag.Parse()
+	level, validLevel := diagnosticLevel(*logLevel)
+	if !validLevel {
+		log.Fatal("invalid -log-level: expected trace, debug, info, warn or error")
+	}
 	defaultRuleset := RulesetSnapshot{Registry: emptyRulesetRegistry()}
 	var err error
 	if *rulesetPath != "" {
@@ -1070,8 +1109,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	s.diagnostics = newDiagnostics(*root, level)
 	log.Printf("VTT: http://%s", *addr)
-	if err = s.serve(ctx, listener); err != nil {
+	s.diagnostics.event("", slog.LevelInfo, "server.started", slog.Int("campaigns", len(s.sessions)))
+	err = s.serve(ctx, listener)
+	if err != nil {
+		s.diagnostics.event("", slog.LevelError, "server.stopped_with_error")
+	} else {
+		s.diagnostics.event("", slog.LevelInfo, "server.stopped")
+	}
+	s.diagnostics.close()
+	if err != nil {
 		log.Fatal(err)
 	}
 }
