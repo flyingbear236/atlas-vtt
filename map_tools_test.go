@@ -21,6 +21,23 @@ func TestMapToolsCalibration(t *testing.T) {
 	if !ok || changed.Calibration != settings.Calibration {
 		t.Fatal("display unit changed world scale")
 	}
+	// Independently changing grid spacing, origin and visibility leaves the physical scale intact.
+	grid := c
+	grid.CellSize = 25
+	grid.Origin = ScenePoint{X: 40, Y: 15}
+	hidden := true
+	changed, ok = patchMapTools(settings, &MapToolPatch{Calibration: &grid, GridHidden: &hidden})
+	if !ok || !changed.GridHidden || changed.Calibration != grid {
+		t.Fatalf("grid update rejected: %+v", changed)
+	}
+	if d, ok := changed.Calibration.distanceMeters(ScenePoint{}, ScenePoint{X: 100}); !ok || math.Abs(d-1.524) > 1e-9 {
+		t.Fatal("grid change affected distance")
+	}
+	invalidGrid := grid
+	invalidGrid.CellSize = 0
+	if rejected, ok := patchMapTools(settings, &MapToolPatch{Calibration: &invalidGrid, GridHidden: &hidden}); ok || rejected != settings {
+		t.Fatal("invalid grid partially changed scene settings")
+	}
 	invalid := MapCalibration{MetersPerUnit: math.NaN(), CellSize: 100}
 	if _, ok := patchMapTools(settings, &MapToolPatch{Calibration: &invalid}); ok {
 		t.Fatal("accepted NaN")

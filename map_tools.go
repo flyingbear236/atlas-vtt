@@ -14,7 +14,8 @@ const (
 )
 
 // Calibration is expressed in scene coordinates, never viewport/device pixels.
-// A zero calibration means that no physical distance is known yet.
+// A zero calibration means that no physical distance is known yet. CellSize
+// is the independently chosen visual grid spacing in scene units.
 type MapCalibration struct {
 	MetersPerUnit float64    `json:"metersPerUnit"`
 	CellSize      float64    `json:"cellSize"`
@@ -36,6 +37,7 @@ type MapToolSettings struct {
 	Unit             string         `json:"unit"`
 	BlockDrawing     bool           `json:"blockDrawing"`
 	BlockLaser       bool           `json:"blockLaser"`
+	GridHidden       bool           `json:"gridHidden,omitempty"`
 	DefaultTokenSize float64        `json:"defaultTokenSize"`
 }
 
@@ -44,6 +46,7 @@ type MapToolPatch struct {
 	Unit             *string         `json:"unit,omitempty"`
 	BlockDrawing     *bool           `json:"blockDrawing,omitempty"`
 	BlockLaser       *bool           `json:"blockLaser,omitempty"`
+	GridHidden       *bool           `json:"gridHidden,omitempty"`
 	DefaultTokenSize *float64        `json:"defaultTokenSize,omitempty"`
 }
 
@@ -91,6 +94,9 @@ func patchMapTools(old MapToolSettings, p *MapToolPatch) (MapToolSettings, bool)
 	}
 	if p.BlockLaser != nil {
 		next.BlockLaser = *p.BlockLaser
+	}
+	if p.GridHidden != nil {
+		next.GridHidden = *p.GridHidden
 	}
 	if p.DefaultTokenSize != nil {
 		if *p.DefaultTokenSize == 0 {

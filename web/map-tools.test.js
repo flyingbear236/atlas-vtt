@@ -1,11 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MapToolsRuntime,calibrationFrom,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
+import {MapToolsRuntime,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
 test('calibration stores scene units; zoom and display-unit switches preserve the physical distance',()=>{
  const a={x:100,y:-50},b=orthogonalEnd(a,{x:300,y:-49});
  assert.deepEqual(b,{x:300,y:-50});
- const calibration=calibrationFrom(a,b,5,'ft');assert.ok(calibration);
+ const reference=calibrationFrom(a,b,5,'ft');assert.ok(reference);assert.equal(reference.cellSize,undefined);
+ const calibration=calibrationWithGrid(reference,5,'ft');assert.ok(calibration);
  const settings={...settingsOf(null),unit:'ft',calibration};
  assert.equal(physicalDistance(200,settings),5);
  const pointFromScreen=(camera,screen)=>({x:camera.x+screen.x/camera.scale,y:camera.y+screen.y/camera.scale});
@@ -24,6 +25,7 @@ test('uncalibrated, degenerate and invalid measurements are explicit',()=>{
  const a={x:0,y:0};assert.equal(physicalDistance(100,settingsOf(null)),null);assert.equal(worldSize(1,settingsOf(null)),null);
  assert.equal(calibrationFrom(a,a,1,'m'),null);assert.equal(calibrationFrom(a,{x:1,y:0},0,'m'),null);assert.equal(calibrationFrom(a,{x:1,y:0},Infinity,'m'),null);
  assert.deepEqual(orthogonalEnd(a,{x:1,y:-30}),{x:0,y:-30});
+ assert.match(rulerLabel(100,settingsOf(null),true),/«Масштаб»/);assert.match(rulerLabel(100,settingsOf(null),false),/ведущим/);
 });
 test('ink bounds include brush radius, even for dots and erasers',()=>{
  const dot=inkBounds({points:[{x:100,y:100}],width:20});assert.deepEqual(dot,{left:90,top:90,right:110,bottom:110});
@@ -49,4 +51,56 @@ test('stale floor events cannot change another floor and pointers expire',()=>{
  const {r,setFloor}=runtime();r.handle({...event({points:[{x:10,y:10}],width:4,color:'#f4f4f4'}),floorId:'other'});assert.equal(r.batches.length,0);
  r.remote.set('sender',{kind:'laser',b:{x:10,y:10},expires:200});r.tick(100);assert.equal(r.transientCanvas.width,150);r.tick(201);assert.equal(r.transientCanvas.width,1);
  setFloor('other');r.tick(300);assert.equal(r.inkCanvas.hidden,true);
+});
+
+
+test('reference in centimeters, independently sized and repositioned grid, and local visibility',()=>{
+ const reference=calibrationFrom({x:10,y:15},{x:310,y:15},300,'cm');
+ const half=calibrationWithGrid(reference,50,'cm',{x:7,y:8});
+ const foot=calibrationWithGrid(reference,1,'ft',{x:-3,y:6});
+ assert.ok(half&&foot);assert.deepEqual(gridSpec({calibration:half}),{step:50,x:7,y:8});
+ assert.ok(Math.abs(foot.cellSize-30.48)<1e-10);
+ for(const c of [half,foot])assert.equal(physicalDistance(300,{unit:'m',calibration:c}),3);
+ for(const invalid of [0,-1,Infinity,NaN,1e12,1e-20])assert.equal(calibrationWithGrid(reference,invalid,'m'),null);
+ assert.equal(calibrationWithGrid(reference,1,'m',{x:Infinity,y:0}),null);
+ const state={id:'c',scene:{id:'s'},mapTools:{...settingsOf(null),calibration:half,gridHidden:true}};
+ const base=gridPresentation(state,null,null);assert.equal(base.visible,false);
+ assert.equal(gridPresentation(state,null,{key:base.key,visible:true}).visible,true);
+ const wizard={step:3,calibration:reference,gridLength:'1',gridUnit:'m',origin:{x:12,y:14},gridVisible:true};
+ const preview=gridPresentation(state,wizard,null);assert.equal(preview.visible,true);assert.equal(preview.preview,true);assert.equal(gridSpec(preview.settings).step,100);
+ assert.equal(gridPresentation(state,{...wizard,gridLength:''},null).visible,false);
+ assert.equal(gridPresentation(state,null,null).visible,false);assert.equal(state.mapTools.calibration,half);
+});
+
+function wizardRuntime(){
+ const {r}=runtime(),queued=[];let reset=0,gm=true,accept=true;
+ const control=()=>({hidden:false,value:'',checked:false,disabled:false,textContent:'',classList:{remove(){}},focus(){},select(){}});
+ Object.assign(r,{isGM:()=>gm,beforeActivate:()=>true,changed(){},queue(type,payload){if(!accept)return false;queued.push({type,payload});return true;},resetGridPreference(){reset++;},buttons:{},root:{hidden:false,contains:()=>true},mode:'',wizard:null,config:control(),calibrate:control(),rulerHelp:control(),wizardPanel:control(),wizardProgress:control(),wizardTitle:control(),wizardText:control(),wizardFields:control(),wizardGridOptions:control(),wizardBack:control(),wizardNext:control(),wizardLengthLabel:control(),wizardLength:control(),wizardUnit:control(),wizardVisible:control(),wizardMessage:control(),refreshBrush(){}});
+ Object.assign(r.board,{style:{},focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
+ return {r,queued,reset:()=>reset,setGM:value=>gm=value,setAccept:value=>accept=value};
+}
+function pickReference(r){
+ const evt=(clientX,clientY)=>({clientX,clientY,pointerId:1,button:0,preventDefault(){}});
+ assert.equal(r.pointerDown(evt(10,20)),true);assert.equal(r.pointerUp(evt(310,21),true),true);assert.equal(r.wizard.step,2);
+ r.wizardLength.value='300';r.wizardUnit.value='cm';r.updateWizardInput();assert.equal(r.wizardNext.disabled,false);r.wizardNextStep();assert.equal(r.wizard.step,3);
+}
+test('wizard cancellation from every step (including Escape in input) sends no commands',()=>{
+ const {r,queued}=wizardRuntime();r.startWizard();assert.equal(r.wizard.step,1);assert.equal(r.escape({target:r.board}),true);assert.equal(r.wizard,null);
+ r.startWizard();pickReference(r);r.wizardBackStep();assert.equal(r.wizard.step,2);assert.equal(r.escape({target:r.wizardLength}),true);assert.equal(r.wizard,null);
+ r.startWizard();pickReference(r);r.wizardBackStep();assert.equal(r.wizard.step,2);r.wizardBackStep();assert.equal(r.wizard.step,1);
+ pickReference(r);r.wizardLength.value='50';r.wizardUnit.value='cm';r.wizardVisible.checked=false;r.updateWizardInput();
+ assert.equal(r.gridPresentation(null).visible,false);assert.equal(r.escape({target:r.wizardLength}),true);assert.equal(r.wizard,null);assert.equal(r.mode,'');assert.equal(r.wizardPanel.hidden,true);assert.equal(queued.length,0);assert.equal(r.getState().mapTools.calibration.metersPerUnit,0);
+});
+test('wizard queues a single atomic settings patch only on successful Save; grid-only mode preserves scale',()=>{
+ const {r,queued,reset,setGM,setAccept}=wizardRuntime();r.startWizard();pickReference(r);
+ r.wizardLength.value='0';r.updateWizardInput();r.wizardNextStep();assert.equal(queued.length,0);
+ r.wizardLength.value='50';r.wizardUnit.value='cm';r.wizardVisible.checked=false;r.updateWizardInput();
+ assert.equal(r.pointerDown({clientX:7,clientY:8,pointerId:1,button:0,preventDefault(){}}),true);
+ setAccept(false);r.wizardNextStep();assert.equal(r.wizard.step,3);assert.equal(queued.length,0);
+ setAccept(true);r.wizardNextStep();assert.equal(queued.length,1);assert.equal(reset(),1);assert.equal(r.wizard,null);
+ const patch=queued[0].payload.mapToolPatch;assert.deepEqual(queued[0],{type:'mapToolsSet',payload:{mapToolPatch:{calibration:{metersPerUnit:.01,cellSize:50,origin:{x:7,y:8}},gridHidden:true}}});
+ r.getState().mapTools={...settingsOf(null),...patch};r.startWizard(true);assert.equal(r.wizard.step,3);assert.equal(r.wizard.gridOnly,true);assert.equal(r.wizardBack.hidden,true);
+ r.wizardLength.value='3';r.updateWizardInput();assert.equal(r.escape({target:r.wizardLength}),true);assert.equal(queued.length,1);assert.equal(r.getState().mapTools.calibration.cellSize,50);r.startWizard(true);
+ r.wizardLength.value='2';r.wizardUnit.value='m';r.updateWizardInput();r.wizardNextStep();assert.equal(queued.length,2);assert.equal(queued[1].payload.mapToolPatch.calibration.metersPerUnit,.01);assert.equal(queued[1].payload.mapToolPatch.calibration.cellSize,200);
+ setGM(false);r.startWizard();assert.equal(r.wizard,null);assert.equal(queued.length,2);
 });
