@@ -523,7 +523,7 @@ func ensureSceneStructure(scene *Scene) bool {
 }
 
 func validateSceneStructure(scene *Scene, assets map[string]Asset, members map[string]*Member, characterSets ...map[string]CharacterInstance) bool {
-	if scene == nil || scene.ID == "" || strings.TrimSpace(scene.Name) == "" || scene.ModelVersion != sceneModelVersion || !validSceneBounds(scene.Bounds) || len(scene.Floors) == 0 || len(scene.Floors) > maxSceneFloors || scene.Tokens == nil || scene.Elements == nil || scene.Layers == nil || scene.Transitions == nil {
+	if scene == nil || !validMapTools(scene.MapTools) || !validInitiative(scene.Initiative) || scene.ID == "" || strings.TrimSpace(scene.Name) == "" || scene.ModelVersion != sceneModelVersion || !validSceneBounds(scene.Bounds) || len(scene.Floors) == 0 || len(scene.Floors) > maxSceneFloors || scene.Tokens == nil || scene.Elements == nil || scene.Layers == nil || scene.Transitions == nil {
 		return false
 	}
 	for floorID, floor := range scene.Floors {

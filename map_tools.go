@@ -1,0 +1,464 @@
+package main
+
+import (
+	"math"
+	"sort"
+	"time"
+)
+
+const (
+	maxMapInkPoints      = 12000 // Per floor, including eraser operations.
+	maxMapInkBatches     = 2048
+	maxMapInkBatchPoints = 48
+	maxInitiativeEntries = 128
+)
+
+// Calibration is expressed in scene coordinates, never viewport/device pixels.
+// A zero calibration means that no physical distance is known yet.
+type MapCalibration struct {
+	MetersPerUnit float64    `json:"metersPerUnit"`
+	CellSize      float64    `json:"cellSize"`
+	Origin        ScenePoint `json:"origin"`
+}
+
+// distanceMeters is the canonical server-side distance for future range and
+// movement rules. A missing scale is explicit instead of assuming grid units.
+func (c MapCalibration) distanceMeters(a, b ScenePoint) (float64, bool) {
+	if !(c.MetersPerUnit > 0) || !validMapPoint(a) || !validMapPoint(b) {
+		return 0, false
+	}
+	d := math.Hypot(b.X-a.X, b.Y-a.Y) * c.MetersPerUnit
+	return d, !math.IsInf(d, 0) && !math.IsNaN(d)
+}
+
+type MapToolSettings struct {
+	Calibration      MapCalibration `json:"calibration"`
+	Unit             string         `json:"unit"`
+	BlockDrawing     bool           `json:"blockDrawing"`
+	BlockLaser       bool           `json:"blockLaser"`
+	DefaultTokenSize float64        `json:"defaultTokenSize"`
+}
+
+type MapToolPatch struct {
+	Calibration      *MapCalibration `json:"calibration,omitempty"`
+	Unit             *string         `json:"unit,omitempty"`
+	BlockDrawing     *bool           `json:"blockDrawing,omitempty"`
+	BlockLaser       *bool           `json:"blockLaser,omitempty"`
+	DefaultTokenSize *float64        `json:"defaultTokenSize,omitempty"`
+}
+
+func normalizedMapTools(v MapToolSettings) MapToolSettings {
+	if v.Unit == "" {
+		v.Unit = "m"
+	}
+	if v.DefaultTokenSize == 0 {
+		v.DefaultTokenSize = 80
+	}
+	return v
+}
+
+func validMapTools(v MapToolSettings) bool {
+	v = normalizedMapTools(v)
+	c := v.Calibration
+	if v.Unit != "m" && v.Unit != "ft" && v.Unit != "cm" {
+		return false
+	}
+	if !regionNumber(v.DefaultTokenSize) || v.DefaultTokenSize < 16 || v.DefaultTokenSize > 1024 {
+		return false
+	}
+	if c == (MapCalibration{}) {
+		return true
+	}
+	return regionNumber(c.Origin.X) && regionNumber(c.Origin.Y) && regionNumber(c.CellSize) && c.CellSize >= .01 && c.CellSize <= 1e8 && c.MetersPerUnit >= 1e-12 && c.MetersPerUnit <= 1e8 && c.CellSize*c.MetersPerUnit <= 1e9
+}
+
+func patchMapTools(old MapToolSettings, p *MapToolPatch) (MapToolSettings, bool) {
+	if p == nil {
+		return old, false
+	}
+	next := normalizedMapTools(old)
+	if p.Calibration != nil {
+		next.Calibration = *p.Calibration
+	}
+	if p.Unit != nil {
+		if *p.Unit == "" {
+			return old, false
+		}
+		next.Unit = *p.Unit
+	}
+	if p.BlockDrawing != nil {
+		next.BlockDrawing = *p.BlockDrawing
+	}
+	if p.BlockLaser != nil {
+		next.BlockLaser = *p.BlockLaser
+	}
+	if p.DefaultTokenSize != nil {
+		if *p.DefaultTokenSize == 0 {
+			return old, false
+		}
+		next.DefaultTokenSize = *p.DefaultTokenSize
+	}
+	if !validMapTools(next) {
+		return old, false
+	}
+	return next, true
+}
+
+// Initiative order is independent of the camera/floor. Only public token names
+// are projected to players. Entries reference tokens rather than characters.
+type InitiativeEntry struct {
+	TokenID string  `json:"tokenId"`
+	Score   float64 `json:"score"`
+}
+type InitiativeState struct {
+	Entries      []InitiativeEntry `json:"entries"`
+	Active       string            `json:"active"`
+	Round        int               `json:"round"`
+	RoundSeconds float64           `json:"roundSeconds,omitempty"`
+}
+type InitiativeCommand struct {
+	Operation    string  `json:"operation"`
+	TokenID      string  `json:"tokenId,omitempty"`
+	Score        float64 `json:"score,omitempty"`
+	RoundSeconds float64 `json:"roundSeconds,omitempty"`
+}
+type initiativeViewEntry struct {
+	InitiativeEntry
+	Name string `json:"name"`
+}
+type initiativeView struct {
+	Entries      []initiativeViewEntry `json:"entries"`
+	Active       string                `json:"active"`
+	Round        int                   `json:"round"`
+	RoundSeconds float64               `json:"roundSeconds"`
+}
+
+func validInitiative(v InitiativeState) bool {
+	if len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
+		return false
+	}
+	seen := make(map[string]bool, len(v.Entries))
+	for _, e := range v.Entries {
+		if e.TokenID == "" || len(e.TokenID) > 128 || seen[e.TokenID] || !regionNumber(e.Score) {
+			return false
+		}
+		seen[e.TokenID] = true
+	}
+	return v.Active == "" || seen[v.Active]
+}
+
+func currentInitiative(scene *Scene) InitiativeState {
+	v := scene.Initiative
+	v.Entries = make([]InitiativeEntry, 0, len(scene.Initiative.Entries))
+	for _, e := range scene.Initiative.Entries {
+		if _, ok := scene.Tokens[e.TokenID]; ok {
+			v.Entries = append(v.Entries, e)
+		}
+	}
+	if v.RoundSeconds == 0 {
+		v.RoundSeconds = 6
+	}
+	if len(v.Entries) == 0 {
+		v.Active = ""
+		v.Round = 0
+	} else if v.Active != "" {
+		if _, ok := scene.Tokens[v.Active]; !ok {
+			v.Active = v.Entries[0].TokenID
+		}
+	}
+	return v
+}
+
+func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool) {
+	v := currentInitiative(scene)
+	if c == nil {
+		return v, false
+	}
+	index := func(token string) int {
+		for i, e := range v.Entries {
+			if e.TokenID == token {
+				return i
+			}
+		}
+		return -1
+	}
+	switch c.Operation {
+	case "set":
+		if _, ok := scene.Tokens[c.TokenID]; !ok || !regionNumber(c.Score) {
+			return v, false
+		}
+		i := index(c.TokenID)
+		if i >= 0 {
+			v.Entries[i].Score = c.Score
+		} else {
+			if len(v.Entries) >= maxInitiativeEntries {
+				return v, false
+			}
+			v.Entries = append(v.Entries, InitiativeEntry{c.TokenID, c.Score})
+		}
+		sort.SliceStable(v.Entries, func(i, j int) bool { return v.Entries[i].Score > v.Entries[j].Score })
+	case "remove":
+		i := index(c.TokenID)
+		if i < 0 {
+			return v, false
+		}
+		v.Entries = append(v.Entries[:i], v.Entries[i+1:]...)
+		if v.Active == c.TokenID {
+			v.Active = ""
+			if len(v.Entries) > 0 {
+				if i >= len(v.Entries) {
+					i = 0
+					v.Round++
+				}
+				v.Active = v.Entries[i].TokenID
+			}
+		}
+		if len(v.Entries) == 0 {
+			v.Round = 0
+		}
+	case "next":
+		if len(v.Entries) == 0 {
+			return v, false
+		}
+		i := index(v.Active) + 1
+		if v.Round == 0 {
+			v.Round = 1
+		}
+		if i >= len(v.Entries) {
+			i = 0
+			v.Round++
+		}
+		v.Active = v.Entries[i].TokenID
+	case "previous":
+		i := index(v.Active)
+		if i < 0 {
+			return v, false
+		}
+		if i == 0 {
+			if v.Round <= 1 {
+				return v, false
+			}
+			v.Round--
+			i = len(v.Entries)
+		}
+		v.Active = v.Entries[i-1].TokenID
+	case "reset":
+		v.Active = ""
+		v.Round = 0
+	case "clear":
+		v.Entries = nil
+		v.Active = ""
+		v.Round = 0
+	case "duration":
+		if !regionNumber(c.RoundSeconds) || c.RoundSeconds <= 0 || c.RoundSeconds > 86400 {
+			return v, false
+		}
+		v.RoundSeconds = c.RoundSeconds
+	default:
+		return v, false
+	}
+	return v, validInitiative(v)
+}
+
+func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
+	v := currentInitiative(scene)
+	out := initiativeView{Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
+	for _, e := range v.Entries {
+		t := scene.Tokens[e.TokenID]
+		if player && t.Hidden {
+			continue
+		}
+		name := ss.CharacterInstances[t.CharacterInstanceID].Name
+		if name == "" {
+			name = t.Name
+		}
+		out.Entries = append(out.Entries, initiativeViewEntry{e, name})
+		if v.Active == e.TokenID {
+			out.Active = v.Active
+		}
+	}
+	return out
+}
+
+func initiativeContains(scene *Scene, tokenID string) bool {
+	if scene == nil {
+		return false
+	}
+	for _, e := range scene.Initiative.Entries {
+		if e.TokenID == tokenID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) publishMapState(ss *Session, scene *Scene) {
+	for p := range s.peers {
+		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) {
+			s.sendMapState(ss, scene, p)
+		}
+	}
+}
+func (s *Server) sendMapState(ss *Session, scene *Scene, p *peer) {
+	s.send(p, map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": normalizedMapTools(scene.MapTools), "initiative": projectInitiative(ss, scene, peerUsesPlayerProjection(p))})
+}
+
+// Shared drawing is intentionally runtime-only. A bounded, ordered log of
+// vector batches is replayed only on entering a floor or reconnecting.
+// Every peer may erase; erase operations use the same authoritative ordering.
+type MapInk struct {
+	Points []ScenePoint `json:"points"`
+	Width  float64      `json:"width"`
+	Color  string       `json:"color,omitempty"`
+	Erase  bool         `json:"erase,omitempty"`
+}
+type mapInkFloor struct {
+	Batches []MapInk
+	Points  int
+}
+type MapEvent struct {
+	Kind string     `json:"kind"`
+	ID   string     `json:"id,omitempty"`
+	Ink  *MapInk    `json:"ink,omitempty"`
+	A    ScenePoint `json:"a"`
+	B    ScenePoint `json:"b"`
+}
+
+func validMapPoint(p ScenePoint) bool { return regionNumber(p.X) && regionNumber(p.Y) }
+func validMapInk(v *MapInk) bool {
+	if v == nil || len(v.Points) == 0 || len(v.Points) > maxMapInkBatchPoints || !regionNumber(v.Width) || v.Width < .01 || v.Width > 4096 {
+		return false
+	}
+	if !v.Erase {
+		switch v.Color {
+		case "#f4f4f4", "#ff5b67", "#ffcc55", "#65d68a", "#65b9ff", "#c899ff", "#20252a":
+		default:
+			return false
+		}
+	}
+	for _, p := range v.Points {
+		if !validMapPoint(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// A per-connection token bucket limits incoming fan-out without involving the
+// reliable outbox, the scene spatial index, or the persistence scheduler.
+func (p *peer) allowMapEvent(now time.Time) bool {
+	if p.mapEventAt.IsZero() {
+		p.mapEventBudget = 40
+	} else {
+		p.mapEventBudget = math.Min(40, p.mapEventBudget+now.Sub(p.mapEventAt).Seconds()*25)
+	}
+	p.mapEventAt = now
+	if p.mapEventBudget < 1 {
+		return false
+	}
+	p.mapEventBudget--
+	return true
+}
+
+func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
+	scene := ss.Scenes[p.sceneID]
+	if !sceneVisible(scene, p.member) || c.SceneID != p.sceneID || c.FloorID != p.floorID || scene.Floors[c.FloorID].ID == "" {
+		return
+	}
+	reject := func(message string) {
+		s.send(p, map[string]any{"type": "mapError", "sceneId": scene.ID, "floorId": c.FloorID, "message": message})
+	}
+	now := time.Now()
+	if c.Type == "mapSync" {
+		// A full bounded drawing snapshot is substantially larger than a delta.
+		if !p.mapSyncAt.IsZero() && now.Sub(p.mapSyncAt) < 500*time.Millisecond {
+			return
+		}
+		p.mapSyncAt = now
+		var batches []MapInk
+		if f := scene.mapInk[c.FloorID]; f != nil {
+			batches = f.Batches
+		}
+		// Copy slice header; existing batches and points are immutable. Subsequent
+		// appends cannot change the contents visible to the websocket writer.
+		s.send(p, map[string]any{"type": "mapInkSnapshot", "sceneId": scene.ID, "floorId": c.FloorID, "batches": batches})
+		return
+	}
+	e := c.MapEvent
+	if !p.allowMapEvent(now) || e == nil || len(e.ID) > 80 {
+		return
+	}
+	player := peerUsesPlayerProjection(p)
+	settings := normalizedMapTools(scene.MapTools)
+	switch e.Kind {
+	case "ink":
+		if player && settings.BlockDrawing {
+			reject("Ведущий запретил рисование")
+			return
+		}
+		if e.ID == "" || !validMapInk(e.Ink) {
+			reject("Некорректный штрих")
+			return
+		}
+		if scene.mapInk == nil {
+			scene.mapInk = make(map[string]*mapInkFloor)
+		}
+		f := scene.mapInk[c.FloorID]
+		if f == nil {
+			f = &mapInkFloor{}
+			scene.mapInk[c.FloorID] = f
+		}
+		if f.Points+len(e.Ink.Points) > maxMapInkPoints || len(f.Batches) >= maxMapInkBatches {
+			reject("Лимит рисунков: попросите ведущего очистить холст")
+			return
+		}
+		// Eraser color is unused; do not retain arbitrary client strings.
+		if e.Ink.Erase {
+			e.Ink.Color = ""
+		}
+		e = &MapEvent{Kind: "ink", ID: e.ID, Ink: e.Ink}
+		f.Batches = append(f.Batches, *e.Ink)
+		f.Points += len(e.Ink.Points)
+	case "clear":
+		if player {
+			reject("Очистка холста доступна ведущему")
+			return
+		}
+		delete(scene.mapInk, c.FloorID)
+		e = &MapEvent{Kind: "clear"}
+	case "laser":
+		if player && settings.BlockLaser {
+			return
+		}
+		if !validMapPoint(e.B) {
+			return
+		}
+		e = &MapEvent{Kind: "laser", ID: e.ID, B: e.B}
+	case "ruler":
+		if !validMapPoint(e.A) || !validMapPoint(e.B) {
+			return
+		}
+		e = &MapEvent{Kind: "ruler", ID: e.ID, A: e.A, B: e.B}
+	case "end": // End a pointer/ruler gesture immediately.
+		e = &MapEvent{Kind: "end"}
+	default:
+		return
+	}
+	if p.mapSender == "" {
+		p.mapSender = id()
+	}
+	msg := map[string]any{"type": "mapEvent", "sceneId": scene.ID, "floorId": c.FloorID, "sender": p.mapSender, "memberId": p.member.ID, "event": e}
+	for other := range s.peers {
+		if other.session != ss.ID || other.sceneID != scene.ID || other.floorID != c.FloorID || !sceneVisible(scene, other.member) {
+			continue
+		}
+		if e.Kind == "laser" || e.Kind == "ruler" || e.Kind == "end" {
+			select {
+			case other.out <- msg:
+			default:
+			}
+		} else {
+			s.send(other, msg)
+		}
+	}
+}

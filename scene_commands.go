@@ -12,7 +12,7 @@ import (
 
 func sceneContentCommand(commandType string) bool {
 	switch commandType {
-	case "floorCreate", "floorUpdate", "floorDelete",
+	case "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
 		"transitionCreate", "transitionUpdate", "transitionDelete",
@@ -84,11 +84,33 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		issue = "Превышен лимит размера геометрической команды"
 		resyncOnIssue = true
 	}
-	if issue == "" && !memberIsGM(peer.member) {
+	if issue == "" && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate") && peer.playerPreview)) {
 		issue = "Действие доступно ведущему"
 	}
 	if issue == "" {
 		switch command.Type {
+		case "mapToolsSet":
+			old := scene.MapTools
+			next, ok := patchMapTools(old, command.MapToolPatch)
+			if !ok {
+				issue = "Некорректные настройки масштаба или инструментов"
+				break
+			}
+			if next != old {
+				scene.MapTools = next
+				changed = true
+				restore = func() { scene.MapTools = old }
+			}
+		case "initiativeUpdate":
+			old := scene.Initiative
+			next, ok := applyInitiative(scene, command.InitiativeCommand)
+			if !ok {
+				issue = "Некорректное изменение инициативы"
+				break
+			}
+			scene.Initiative = next
+			changed = true
+			restore = func() { scene.Initiative = old }
 		case "elementFixRotation":
 			issue = "Фиксация ротации отключена"
 		case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds":
@@ -674,6 +696,8 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	}
 	if issue == "" && changed {
 		switch {
+		case command.Type == "mapToolsSet" || command.Type == "initiativeUpdate":
+			s.publishMapState(session, scene)
 		case elementExisted || elementExists:
 			s.publishElement(session, sceneID, oldElement, elementExisted, nextElement, elementExists, command.Type == "elementPreview")
 		case tokenExisted || tokenExists:

@@ -162,6 +162,10 @@ type peer struct {
 	characterWatch    uint64
 	characterDelta    bool
 	characterBaseline *characterSnapshot
+	mapEventAt        time.Time
+	mapSyncAt         time.Time
+	mapEventBudget    float64
+	mapSender         string
 }
 type Server struct {
 	diag            *diagnosticLog
@@ -743,7 +747,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			return
 		}
-		if msg.Type == "sync" {
+		if msg.Type == "mapEvent" || msg.Type == "mapSync" {
+			s.mapEventCommand(ss, p, msg)
+		} else if msg.Type == "sync" {
 			if s.diag.enabled(slog.LevelDebug) {
 				s.diagnostic(slog.LevelDebug, "sync.requested", "campaign", p.session, "scene", diagnosticID(p.sceneID))
 			}

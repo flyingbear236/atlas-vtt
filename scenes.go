@@ -27,6 +27,10 @@ type Scene struct {
 	Tokens       map[string]Token        `json:"tokens"`
 	Transitions  map[string]Transition   `json:"transitions"`
 
+	MapTools   MapToolSettings `json:"mapTools,omitempty"`
+	Initiative InitiativeState `json:"initiative,omitempty"`
+	mapInk     map[string]*mapInkFloor
+
 	// runtime is rebuilt from Tokens after startup and is never persisted. It
 	// keeps normal viewport work proportional to the requested region instead of
 	// forcing every peer or asset request to scan the complete Scene.
@@ -697,6 +701,8 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"scene":             metadata,
 		"revision":          scene.Revision,
 		"currentFloorId":    floorID,
+		"mapTools":          normalizedMapTools(scene.MapTools),
+		"initiative":        projectInitiative(ss, scene, playerProjection),
 		"objectGlow":        normalizedObjectGlow(ss.ObjectGlow),
 		"floors":            scene.Floors,
 		"layers":            layers,
@@ -788,6 +794,13 @@ func (s *Server) publishCampaign(ss *Session) {
 }
 
 func (s *Server) publishSceneSnapshot(ss *Session, sceneID string) {
+	if scene := ss.Scenes[sceneID]; scene != nil {
+		for floor := range scene.mapInk {
+			if scene.Floors[floor].ID == "" {
+				delete(scene.mapInk, floor)
+			}
+		}
+	}
 	for p := range s.peers {
 		if p.session == ss.ID && p.sceneID == sceneID {
 			snapshot := s.snapshotSceneForPeer(ss, p)

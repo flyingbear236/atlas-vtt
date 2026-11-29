@@ -139,6 +139,9 @@ type FloorProperties struct {
 	ShowWalkableToPlayers      *bool    `json:"showWalkableToPlayers,omitempty"`
 }
 type Command struct {
+	MapToolPatch             *MapToolPatch              `json:"mapToolPatch,omitempty"`
+	InitiativeCommand        *InitiativeCommand         `json:"initiativeCommand,omitempty"`
+	MapEvent                 *MapEvent                  `json:"mapEvent,omitempty"`
 	Type                     string                     `json:"type"`
 	Token                    Token                      `json:"token"`
 	Properties               Properties                 `json:"properties"`
@@ -974,6 +977,7 @@ func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed b
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
+	initiativeChanged := kind != "move" && initiativeContains(ss.Scenes[sceneID], t.ID)
 	for p := range s.peers {
 		if p.session != ss.ID || p.sceneID != sceneID {
 			continue
@@ -983,6 +987,9 @@ func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed b
 			continue
 		}
 		s.publishTokenLocator(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+		if initiativeChanged && sceneVisible(scene, p.member) {
+			s.sendMapState(ss, scene, p)
+		}
 
 		previousFloor, previousActive := p.floorID, p.activeTokenID
 		p.floorID = currentFloorForPeer(p, scene)
