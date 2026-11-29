@@ -234,6 +234,32 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 			}
 		}
 	}
+	// Resolve deadlines on the actor and target before reading their stats.
+	// Replays above return the stored receipt without re-entering this path.
+	if command.Type == "actionExecute" && command.Action != nil && session.CombatSceneID == "" && len(session.timedRecipients) > 0 {
+		now := time.Now()
+		b := effectClockBatch{ss: session}
+		req := command.Action
+		ids := []string{req.CharacterID}
+		if req.Target != nil && req.Target.CharacterID != req.CharacterID {
+			ids = append(ids, req.Target.CharacterID)
+		}
+		for _, id := range ids {
+			if session.timedRecipients[id] {
+				if err := b.advance(id, now, session.realInterval(), false, false, false); err != nil {
+					b.rollback()
+					s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось обработать время персонажа"})
+					return
+				}
+			}
+		}
+		if len(b.changed) > 0 {
+			if err := s.commitClockBatches(now, []*effectClockBatch{&b}); err != nil || b.backlog {
+				s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Изменения времени ещё не подтверждены, повторите действие"})
+				return
+			}
+		}
+	}
 	oldDirty := s.dirty
 	oldRevision := session.RollRevision
 	oldHistory := session.RollHistory

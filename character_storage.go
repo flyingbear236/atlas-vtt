@@ -452,6 +452,9 @@ func validateSessionCharacterState(session *Session) error {
 	if session == nil {
 		return errors.New("session is nil")
 	}
+	if session.RealIntervalMS != 0 && (session.RealIntervalMS < 1000 || session.RealIntervalMS > 86400000) || session.CombatSceneID != "" && session.Scenes[session.CombatSceneID] == nil {
+		return errors.New("invalid campaign effect clock")
+	}
 	if err := validateSessionResourceOverlays(session); err != nil {
 		return err
 	}
@@ -487,7 +490,17 @@ func validateSessionCharacterState(session *Session) error {
 			return fmt.Errorf("character TOML source %q exceeds size limit", id)
 		}
 	}
+	timedCount := 0
 	for id, instance := range session.CharacterInstances {
+		timedCount += len(instance.TimedEffects)
+		if timedCount > maxCampaignTimedEffects {
+			return fmt.Errorf("campaign timed effect limit exceeded")
+		}
+		for _, effect := range instance.TimedEffects {
+			if !effect.Paused && (session.CombatSceneID != "" && effect.ProgressMS != 0 || session.CombatSceneID == "" && effect.ProgressMS >= session.realInterval()) {
+				return fmt.Errorf("invalid timed effect phase for %q", id)
+			}
+		}
 		if instance.ID != id {
 			return fmt.Errorf("character instance map key %q does not match id %q", id, instance.ID)
 		}

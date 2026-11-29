@@ -53,3 +53,17 @@ test('trace request deduplicates, caches and rejects older projection responses'
 test('revoked watch discards gated updates and trace state',()=>{
  const {watch,delta,base}=setup();let release;watch.receive(delta(2,8,'attack'),(_,cb)=>{release=cb;return true;});watch.requestTrace('hp');watch.handle({type:'characterWatchClosed',characterId:'hero',characterWatch:base.characterWatch,reason:'accessRevoked'});release();assert.equal(watch.snapshot,null);assert.equal(watch.queue.length,0);assert.equal(watch.tracePending.size,0);
 });
+
+test('timed effect grant, countdown and removal stay on the same character watch',()=>{
+ const {watch,delta,sent}=setup();
+ const entry={id:'healing-1',name:'Лечение',remainingMs:18000};
+ const apply=(seq,op)=>watch.handle({...delta(seq),changes:[op]});
+ apply(2,{path:['timedEffects'],value:[entry]});
+ apply(3,{path:['timedEffects','0'],value:{...entry,remainingMs:12000}});
+ assert.equal(watch.snapshot.timedEffects[0].remainingMs,12000);
+ assert.equal(entry.remainingMs,18000);
+ apply(4,{path:['timedEffects'],remove:true});
+ assert.equal(watch.snapshot.timedEffects,undefined);
+ assert.equal(watch.snapshot.characterSequence,4);
+ assert.equal(sent.length,1);
+});

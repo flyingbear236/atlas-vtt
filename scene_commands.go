@@ -73,6 +73,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	structural := false
 	assetRefsChanged := false
 	resyncOnIssue := false
+	clock := effectClockBatch{ss: session}
 	var restore func()
 	var oldElement, nextElement SceneElement
 	var elementExisted, elementExists bool
@@ -103,14 +104,29 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 		case "initiativeUpdate":
 			old := scene.Initiative
-			next, ok := applyInitiative(scene, command.InitiativeCommand)
-			if !ok {
-				issue = "Некорректное изменение инициативы"
+			oldCombat, oldInterval, oldCharacter := session.CombatSceneID, session.RealIntervalMS, session.CharacterRevision
+			if command.Seq == 0 {
+				issue = "Инициатива требует надёжной команды"
+				break
+			}
+			next, err := clock.initiative(scene, command.InitiativeCommand, time.Now())
+			if err != nil {
+				clock.rollback()
+				session.CombatSceneID, session.RealIntervalMS = oldCombat, oldInterval
+				issue = err.Error()
 				break
 			}
 			scene.Initiative = next
 			changed = true
-			restore = func() { scene.Initiative = old }
+			if len(clock.changed) > 0 {
+				session.CharacterRevision++
+			}
+			restore = func() {
+				scene.Initiative = old
+				clock.rollback()
+				session.CharacterRevision = oldCharacter
+				session.CombatSceneID, session.RealIntervalMS = oldCombat, oldInterval
+			}
 		case "elementFixRotation":
 			issue = "Фиксация ротации отключена"
 		case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds":
@@ -696,7 +712,21 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	}
 	if issue == "" && changed {
 		switch {
-		case command.Type == "mapToolsSet" || command.Type == "initiativeUpdate":
+		case command.Type == "initiativeUpdate":
+			clock.publish(s, time.Now())
+			switch command.InitiativeCommand.Operation {
+			case "start", "end", "interval":
+				for p := range s.peers {
+					if p.session == session.ID {
+						if sc := session.Scenes[p.sceneID]; sceneVisible(sc, p.member) && (!p.playerPreview || sc.Published) {
+							s.sendMapState(session, sc, p)
+						}
+					}
+				}
+			default:
+				s.publishMapState(session, scene)
+			}
+		case command.Type == "mapToolsSet":
 			s.publishMapState(session, scene)
 		case elementExisted || elementExists:
 			s.publishElement(session, sceneID, oldElement, elementExisted, nextElement, elementExists, command.Type == "elementPreview")

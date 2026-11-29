@@ -17,6 +17,7 @@ type EffectGrant struct {
 }
 
 type compiledEffect struct {
+	periodic                                      *actionApply
 	id                                            string
 	targets                                       []string
 	priority                                      int64
@@ -34,6 +35,12 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		prefix := "effect." + id + "."
 		e := &compiledEffect{id: id, formula: s.expressions[prefix+"formula"], when: s.expressions[prefix+"when"],
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
+		if f["kind"] == "periodic" {
+			path, _ := parseRulesetPath(f["apply"].(map[string]any)["path"].(string))
+			e.periodic = &actionApply{path, s.expressions[prefix+"apply.formula"]}
+			effects[id] = e
+			continue
+		}
 		e.priority, _ = f["priority"].(int64)
 		e.formulaSource, _ = f["formula"].(string)
 		targets, _ := rulesetStrings(f["target"], "target", true)
@@ -74,21 +81,30 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 
 type activeDefinition struct {
 	*compiledEffect
-	sources []EffectGrant
+	sources    []EffectGrant
+	timedItems map[string]string
 }
 
-func (e *activeDefinition) grantedByItem(id string) bool {
-	i, found := slices.BinarySearchFunc(e.sources, id, func(g EffectGrant, id string) int {
-		return strings.Compare(g.SourceID, id)
-	})
-	if found {
-		for ; i < len(e.sources) && e.sources[i].SourceID == id; i++ {
-			if e.sources[i].Item {
-				return true
+func (e *activeDefinition) grantsForItem(id string) []EffectGrant {
+	if id == "" {
+		return nil
+	}
+	if len(e.timedItems) > 0 {
+		var matching []EffectGrant
+		for _, g := range e.sources {
+			if g.Item && g.SourceID == id || e.timedItems[g.SourceID] == id {
+				matching = append(matching, g)
 			}
 		}
+		return matching
 	}
-	return false
+	i, _ := slices.BinarySearchFunc(e.sources, id, func(g EffectGrant, id string) int { return strings.Compare(g.SourceID, id) })
+	for ; i < len(e.sources) && e.sources[i].SourceID == id; i++ {
+		if e.sources[i].Item {
+			return e.sources[i : i+1]
+		}
+	}
+	return nil
 }
 
 // ActiveEffects is an immutable index for a single actor and ruleset revision.
@@ -101,7 +117,7 @@ func (s RulesetSnapshot) ActiveEffects(grants []EffectGrant) (*ActiveEffects, er
 	return indexActiveEffects(s.Registry.mechanics, grants)
 }
 
-func indexActiveEffects(mechanics *rulesetMechanics, grants []EffectGrant) (*ActiveEffects, error) {
+func indexActiveEffects(mechanics *rulesetMechanics, grants []EffectGrant, timedItems ...map[string]string) (*ActiveEffects, error) {
 	if len(grants) == 0 {
 		return nil, nil
 	}
@@ -118,6 +134,9 @@ func indexActiveEffects(mechanics *rulesetMechanics, grants []EffectGrant) (*Act
 		g := groups[def.id]
 		if g == nil {
 			g = &activeDefinition{compiledEffect: def}
+			if def.sourceScope && len(timedItems) > 0 {
+				g.timedItems = timedItems[0]
+			}
 			groups[def.id] = g
 			for _, target := range def.targets {
 				active.byTarget[target] = append(active.byTarget[target], g)
@@ -235,18 +254,12 @@ func applyEffects(entries []*activeDefinition, value exprValue, parent *Expressi
 		}
 		grants := e.sources
 		if e.sourceScope {
-			if ctx.sourceID == "" || !e.grantedByItem(ctx.sourceID) {
+			grants = e.grantsForItem(ctx.sourceID)
+			if len(grants) == 0 {
 				if ctx.skip != nil {
 					ctx.skip(e, "Эффект принадлежит другому источнику")
 				}
 				continue
-			}
-			grants = nil
-			for _, source := range e.sources {
-				if source.Item && source.SourceID == ctx.sourceID {
-					grants = append(grants, source)
-					break
-				}
 			}
 		}
 		frame := ExpressionFrame{Bindings: parent.Bindings, readStat: parent.readStat, intermediate: &value}

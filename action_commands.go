@@ -197,11 +197,12 @@ type actionCommit struct {
 const maxActionOutputBytes = 32 << 10
 
 type actionDetails struct {
-	Source    *ActionInstanceRef     `json:"source,omitempty"`
-	Target    *ActionInstanceRef     `json:"target,omitempty"`
-	Changes   []ActionChange         `json:"changes,omitempty"`
-	Variables map[string]any         `json:"variables,omitempty"`
-	Skipped   []ActionExecutionIssue `json:"skipped,omitempty"`
+	Operations []ActionOperation      `json:"operations,omitempty"`
+	Source     *ActionInstanceRef     `json:"source,omitempty"`
+	Target     *ActionInstanceRef     `json:"target,omitempty"`
+	Changes    []ActionChange         `json:"changes,omitempty"`
+	Variables  map[string]any         `json:"variables,omitempty"`
+	Skipped    []ActionExecutionIssue `json:"skipped,omitempty"`
 }
 
 func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, digest string) (*actionCommit, error) {
@@ -235,6 +236,20 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			s.diagnosticActionRejection(c, "stale action plan")
 			return nil, errors.New("stale action plan")
 		}
+		for _, op := range plan.Operations {
+			ok := a.seesCharacter(op.Instance.CharacterID, true)
+			if op.Kind == "grant" {
+				if result.Target != nil && op.Instance == *result.Target {
+					ok = a.seesCharacter(op.Instance.CharacterID, false)
+				}
+				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil {
+					ok = ok && canApplyActionChange(a, &op.Instance, ActionChange{Instance: op.Instance, Field: rulesetPath(tick.path[1:])})
+				}
+			}
+			if !ok {
+				return nil, errors.New("action operation denied")
+			}
+		}
 		for _, change := range plan.Changes {
 			if !canApplyActionChange(a, result.Target, change) {
 				s.diagnosticActionRejection(c, "action write denied")
@@ -244,6 +259,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	details := actionDetails{Source: result.Source, Target: result.Target, Variables: result.Variables, Skipped: result.Skipped}
 	if result.Plan != nil {
+		details.Operations = result.Plan.Operations
 		details.Changes = result.Plan.Changes
 		if result.Trace != nil {
 			result.Trace.Changes = append([]ActionChange(nil), result.Plan.Changes...)
@@ -345,6 +361,7 @@ func (m *actionCommit) apply(session *Session) {
 		for id, draft := range m.plan.replacements {
 			m.previous[id] = session.CharacterInstances[id]
 			session.CharacterInstances[id] = draft
+			session.trackTimedCharacter(id, time.Now())
 			m.changed[id] = false
 		}
 		session.CharacterRevision++
@@ -364,6 +381,7 @@ func (m *actionCommit) apply(session *Session) {
 func (m *actionCommit) rollback(session *Session) {
 	for id, original := range m.previous {
 		session.CharacterInstances[id] = original
+		session.trackTimedCharacter(id, time.Now())
 	}
 	if m.plan != nil {
 		session.CharacterRevision--

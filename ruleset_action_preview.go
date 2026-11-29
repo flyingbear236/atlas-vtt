@@ -250,10 +250,10 @@ func appendPreviewEffects(preview *ActionPreview, entries []*activeDefinition, f
 		}
 		count := len(effect.sources)
 		if effect.sourceScope {
-			if ctx.sourceID == "" || !effect.grantedByItem(ctx.sourceID) {
+			count = len(effect.grantsForItem(ctx.sourceID))
+			if count == 0 {
 				continue
 			}
-			count = 1
 		}
 		if effect.when != nil {
 			if previewNeedsRollValue(effect.when.root) {

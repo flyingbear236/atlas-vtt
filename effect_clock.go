@@ -1,0 +1,305 @@
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+)
+
+func (ss *Session) realInterval() int64 {
+	if ss.RealIntervalMS == 0 {
+		return 6000
+	}
+	return ss.RealIntervalMS
+}
+
+func (ss *Session) trackTimedCharacter(id string, now time.Time) {
+	c := ss.CharacterInstances[id]
+	if len(c.TimedEffects) == 0 {
+		delete(ss.timedRecipients, id)
+		return
+	}
+	if ss.timedRecipients == nil {
+		ss.timedRecipients = map[string]bool{}
+	}
+	ss.timedRecipients[id] = true
+	for i := range c.TimedEffects {
+		if c.TimedEffects[i].anchor.IsZero() {
+			c.TimedEffects[i].anchor = now
+		}
+	}
+}
+
+func (ss *Session) rebuildTimedRecipients(now time.Time) {
+	ss.timedRecipients = nil
+	for id := range ss.CharacterInstances {
+		ss.trackTimedCharacter(id, now)
+	}
+}
+
+// One transaction per wakeup. The same draft is used by the initiative command,
+// so turn order, personal clocks and the command receipt share the disk commit.
+type effectClockBatch struct {
+	ss         *Session
+	registry   EffectiveRegistry
+	before     map[string]CharacterInstance
+	changed    map[string]bool
+	mechanical map[string]bool
+	backlog    bool
+}
+
+func (b *effectClockBatch) stage(c CharacterInstance) {
+	if b.before == nil {
+		b.before = map[string]CharacterInstance{}
+		b.changed = map[string]bool{}
+	}
+	if _, ok := b.before[c.ID]; !ok {
+		b.before[c.ID] = b.ss.CharacterInstances[c.ID]
+	}
+	b.ss.CharacterInstances[c.ID] = c
+	b.changed[c.ID] = false
+}
+
+func (b *effectClockBatch) rollback() {
+	for id, c := range b.before {
+		b.ss.CharacterInstances[id] = c
+	}
+}
+func (b *effectClockBatch) publish(s *Server, now time.Time) {
+	if len(b.changed) == 0 {
+		return
+	}
+	for id := range b.changed {
+		b.ss.trackTimedCharacter(id, now)
+	}
+	var renamed map[string]bool
+	for id, old := range b.before {
+		if old.Name != b.ss.CharacterInstances[id].Name {
+			if renamed == nil {
+				renamed = map[string]bool{}
+			}
+			renamed[id] = false
+		}
+	}
+	if len(renamed) > 0 {
+		s.publishCharacterTokens(b.ss, renamed)
+	}
+	if len(b.mechanical) > 0 {
+		s.publishCharacterDisplayChanged(b.ss, b.mechanical)
+	}
+	s.refreshCharacterWatches(b.ss, b.changed, false)
+}
+
+func nextEventMS(e TimedEffect, def *compiledEffect, interval int64) int64 {
+	next := e.RemainingMS
+	if def.periodic != nil {
+		tick := interval - e.ProgressMS
+		if next < 0 || tick < next {
+			next = tick
+		}
+	}
+	return next
+}
+
+func debitEffect(e *TimedEffect, ms int64, periodic bool) {
+	if e.RemainingMS >= 0 {
+		e.RemainingMS -= ms
+	}
+	if periodic {
+		e.ProgressMS += ms
+	}
+	e.anchor = e.anchor.Add(time.Duration(ms) * time.Millisecond)
+}
+
+// Advance in chronological order. On a shared boundary all ticks read the
+// still-active modifiers before modifier expiry. Same-kind ties use grant order.
+func (b *effectClockBatch) advance(id string, end time.Time, interval int64, combat, reset, force bool) error {
+	original := b.ss.CharacterInstances[id]
+	if len(original.TimedEffects) == 0 {
+		return nil
+	}
+	mechanics := b.ss.Ruleset.Registry.mechanics
+	if mechanics == nil {
+		return fmt.Errorf("timed effects require compiled definitions")
+	}
+	ready := force || combat
+	limit := end
+	for _, e := range original.TimedEffects {
+		if e.Paused {
+			continue
+		}
+		def := mechanics.effects[e.EffectID]
+		if def == nil {
+			return fmt.Errorf("missing effect %s", e.EffectID)
+		}
+		if combat {
+			continue
+		}
+		elapsed := end.Sub(e.anchor).Milliseconds()
+		due := nextEventMS(e, def, interval)
+		if due >= 0 && elapsed >= due || (e.RemainingMS > 0 || def.periodic != nil) && elapsed >= 6000 {
+			ready = true
+		}
+		// Keep delayed wakeups bounded without dropping elapsed online time.
+		if def.periodic != nil && (!force || reset) && elapsed > 32*interval && (e.RemainingMS < 0 || e.RemainingMS > 32*interval) {
+			if reset {
+				return fmt.Errorf("обрабатываются пропущенные интервалы, повторите команду")
+			}
+			cutoff := e.anchor.Add(time.Duration(32*interval) * time.Millisecond)
+			if cutoff.Before(limit) {
+				limit = cutoff
+				b.backlog = true
+			}
+		}
+	}
+	if !ready {
+		return nil
+	}
+	c := cloneCharacterInstance(original)
+	mechanical := false
+	if combat {
+		for i := range c.TimedEffects {
+			c.TimedEffects[i].anchor = end.Add(-time.Duration(interval) * time.Millisecond)
+		}
+	}
+	if b.registry.Stats == nil {
+		r, err := rollRegistry(b.ss)
+		if err != nil {
+			return err
+		}
+		b.registry = r
+	}
+	for {
+		index := -1
+		var first time.Time
+		var tick bool
+		for i, e := range c.TimedEffects {
+			if e.Paused {
+				continue
+			}
+			def := mechanics.effects[e.EffectID]
+			ms := nextEventMS(e, def, interval)
+			if ms < 0 {
+				continue
+			}
+			at := e.anchor.Add(time.Duration(ms) * time.Millisecond)
+			isTick := def.periodic != nil && e.ProgressMS+ms == interval
+			if !at.After(limit) && (index < 0 || at.Before(first) || at.Equal(first) && isTick && !tick) {
+				index, first, tick = i, at, isTick
+			}
+		}
+		if index < 0 {
+			break
+		}
+		e := c.TimedEffects[index]
+		def := mechanics.effects[e.EffectID]
+		if tick {
+			next, err := periodicWrite(b.ss, b.registry, c, e, def.periodic)
+			if err != nil {
+				// Isolate a formula invalidated by later edits. Keep its last
+				// good state and let the GM inspect/remove the paused instance.
+				c.TimedEffects[index].Paused = true
+				continue
+			}
+			c = next
+			mechanical = true
+		}
+		debitEffect(&e, first.Sub(e.anchor).Milliseconds(), def.periodic != nil)
+		if tick {
+			e.ProgressMS = 0
+		}
+		if e.RemainingMS == 0 {
+			before := c
+			c.TimedEffects = slices.Delete(slices.Clone(c.TimedEffects), index, index+1)
+			if def.periodic == nil {
+				next, _, err := preserveResourceCurrents(before, b.registry, c, b.registry, "")
+				if err != nil {
+					// Removing this modifier would invalidate a dependent stat.
+					// Keep its contribution and isolate the fault to this instance.
+					c = before
+					c.TimedEffects[index].Paused = true
+					continue
+				}
+				c = next
+				mechanical = true
+			}
+		} else {
+			c.TimedEffects[index] = e
+		}
+	}
+	for i := range c.TimedEffects {
+		e := &c.TimedEffects[i]
+		if !e.Paused {
+			ms := max(int64(0), limit.Sub(e.anchor).Milliseconds())
+			debitEffect(e, ms, mechanics.effects[e.EffectID].periodic != nil)
+		}
+		if reset {
+			e.ProgressMS = 0
+			e.anchor = end
+		}
+	}
+	b.stage(c)
+	if mechanical {
+		if b.mechanical == nil {
+			b.mechanical = map[string]bool{}
+		}
+		b.mechanical[id] = false
+	}
+	return nil
+}
+
+func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
+	for id := range b.ss.timedRecipients {
+		if len(b.ss.CharacterInstances[id].TimedEffects) == 0 {
+			delete(b.ss.timedRecipients, id)
+			continue
+		}
+		if err := b.advance(id, now, b.ss.realInterval(), false, reset, force); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) processEffectClocks(now time.Time, force bool) error {
+	batches := []*effectClockBatch{}
+	for _, ss := range s.sessions {
+		if ss.CombatSceneID != "" || len(ss.timedRecipients) == 0 {
+			continue
+		}
+		b := &effectClockBatch{ss: ss}
+		if err := b.advanceReal(now, false, force); err != nil {
+			b.rollback()
+			s.diagnostic(slog.LevelWarn, "effects.clock_failed", "error", err.Error())
+			continue
+		}
+		if len(b.changed) > 0 {
+			batches = append(batches, b)
+		}
+	}
+	return s.commitClockBatches(now, batches)
+}
+
+func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) error {
+	if len(batches) == 0 {
+		return nil
+	}
+	oldDirty := s.dirty
+	for _, b := range batches {
+		b.ss.CharacterRevision++
+	}
+	s.dirty = true
+	if err := s.saveLocked(); err != nil {
+		for _, b := range batches {
+			b.rollback()
+			b.ss.CharacterRevision--
+		}
+		s.dirty = oldDirty
+		return err
+	}
+	for _, b := range batches {
+		b.publish(s, now)
+	}
+	return nil
+}

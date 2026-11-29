@@ -1,0 +1,92 @@
+[stat.hp]
+name = "Здоровье"
+default = 30
+resource = true
+
+[stat.sight]
+name = "Зрение"
+default = true
+
+[stat.defense]
+name = "Защита"
+default = 10
+
+[effect.regeneration]
+name = "Лечение зельем"
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "value + source.healing" }
+
+[action.drink]
+name = "Выпить зелье"
+target = "self"
+consume = "source"
+grant.effect = "effect.regeneration"
+grant.duration = "source.seconds"
+
+[object.potion]
+name = "Зелье лечения"
+healing = 3
+seconds = 18
+actions = ["action.drink"]
+
+[effect.burning]
+name = "Горение"
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "value - 2" }
+
+[action.ignite]
+name = "Поджечь"
+target = "select(character)"
+success = "target.stat.hp.current > 0"
+[action.ignite.on.success]
+grant = { effect = "effect.burning", duration = 12 }
+
+[effect.blind]
+name = "Слепота"
+kind = "modifier"
+target = "stat.sight"
+formula = "false"
+
+[action.blind]
+name = "Ослепить"
+target = "select(character)"
+grant = { effect = "effect.blind", duration = 6 }
+
+[effect.guard]
+name = "Стойка"
+target = "stat.defense"
+formula = "target + 2"
+priority = 1
+
+[effect.shield]
+name = "Щит"
+target = "stat.defense"
+formula = "target + 5"
+priority = 2
+
+[action.guard]
+name = "Принять стойку"
+grant = { effect = "effect.guard", duration = 6 }
+
+[action.shield]
+name = "Поднять щит"
+grant = { effect = "effect.shield", duration = 12 }
+
+[character.hero]
+name = "Лекарь"
+stat.hp.current = 10
+actions = ["action.ignite", "action.blind", "action.guard", "action.shield"]
+
+[[character.hero.inventory]]
+id = "flask-1"
+object = "object.potion"
+equipped = true
+
+[[character.hero.inventory]]
+id = "flask-2"
+object = "object.potion"
+equipped = true
+
+[character.other]
+name = "Дозорный"
+stat.hp.current = 20

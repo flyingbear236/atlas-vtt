@@ -13,6 +13,7 @@ const escapeControls=[
  '[data-asset-picker-close]',
  '.preset-editor-modal [data-close]',
  '[data-definition-close]',
+ '[data-initiative-toggle][aria-expanded="true"]',
  '.table-header .header-menu[open] > summary',
  '[data-journal-close]',
  '.media-head > .popup-close',

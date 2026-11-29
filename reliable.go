@@ -195,6 +195,7 @@ type Command struct {
 	CharacterWatch           uint64                     `json:"characterWatch,omitempty"`
 	CharacterName            string                     `json:"characterName,omitempty"`
 	CharacterDescription     *string                    `json:"characterDescription,omitempty"`
+	TimedEffectID            string                     `json:"timedEffectId,omitempty"`
 	ItemID                   string                     `json:"itemId,omitempty"`
 	ObjectID                 string                     `json:"objectId,omitempty"`
 	ItemCount                int                        `json:"itemCount,omitempty"`
@@ -803,6 +804,10 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Нельзя удалить эту сцену"
 			break
 		}
+		if ss.CombatSceneID == c.SceneID && c.SceneID != "" {
+			issue = "Завершите бой перед удалением сцены"
+			break
+		}
 		gcCandidates := map[string]struct{}{}
 		for _, token := range scene.Tokens {
 			if token.CharacterInstanceID != "" {
@@ -1082,6 +1087,9 @@ func (s *Server) stop() error {
 	s.peerWG.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.processEffectClocks(time.Now(), true); err != nil {
+		return err
+	}
 	return s.saveLocked()
 }
 func (s *Server) serve(ctx context.Context, listener net.Listener) error {
@@ -1090,6 +1098,8 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	go func() { done <- h.Serve(listener) }()
 	ticker := time.NewTicker(s.flushInterval)
 	defer ticker.Stop()
+	effects := time.NewTicker(250 * time.Millisecond)
+	defer effects.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -1103,6 +1113,10 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 			return errors.Join(saveErr, shutdownErr)
 		case err := <-done:
 			return errors.Join(err, s.stop())
+		case <-effects.C:
+			s.mu.Lock()
+			_ = s.processEffectClocks(time.Now(), false)
+			s.mu.Unlock()
 		case <-ticker.C:
 			_ = s.flushPersistence()
 		}

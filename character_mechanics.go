@@ -106,8 +106,11 @@ func rulesetGrantIDs(raw any) []string {
 }
 
 func validateCharacterGrants(instance CharacterInstance, registry EffectiveRegistry) error {
+	if err := validateTimedEffects(instance, registry); err != nil {
+		return err
+	}
 	for _, id := range instance.EffectIDs {
-		if registry.Effects[id] == nil {
+		if registry.Effects[id] == nil || registry.Effects[id].values["kind"] == "periodic" {
 			return fmt.Errorf("unknown character effect %q", id)
 		}
 	}
@@ -166,7 +169,20 @@ func (r EffectiveRegistry) characterGrants(instance CharacterInstance, directAct
 			grants = append(grants, EffectGrant{id, item.ID, true})
 		}
 	}
-	effects, err := indexActiveEffects(r.mechanics, grants)
+	var timedItems map[string]string
+	for _, effect := range instance.TimedEffects {
+		if def := r.mechanics.effects[effect.EffectID]; def != nil && def.periodic == nil {
+			provider := "timed:" + effect.ID
+			grants = append(grants, EffectGrant{effect.EffectID, provider, false})
+			if def.sourceScope && effect.Source.CharacterID == instance.ID && effect.Source.ItemID != "" {
+				if timedItems == nil {
+					timedItems = map[string]string{}
+				}
+				timedItems[provider] = effect.Source.ItemID
+			}
+		}
+	}
+	effects, err := indexActiveEffects(r.mechanics, grants, timedItems)
 	return actions, effects, err
 }
 

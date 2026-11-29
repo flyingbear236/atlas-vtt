@@ -280,6 +280,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		fail(w, http.StatusInternalServerError, "Ошибка сохранения импорта: "+err.Error())
 		return
 	}
+	ss.rebuildTimedRecipients(time.Now())
 	committed = true
 	if oldMedia.Revision != ss.MediaLibrary.Revision {
 		s.publishMediaRevision(ss)

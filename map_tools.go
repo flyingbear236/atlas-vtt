@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -117,6 +119,10 @@ type InitiativeEntry struct {
 	Score   float64 `json:"score"`
 }
 type InitiativeState struct {
+	RoundSpanMS  int64             `json:"roundSpanMs,omitempty"` // fixed when the round opens
+	Acted        []string          `json:"acted,omitempty"`       // character ids whose personal turn ended this round
+	ElapsedMS    int64             `json:"elapsedMs,omitempty"`
+	Processed    bool              `json:"processed,omitempty"`
 	Entries      []InitiativeEntry `json:"entries"`
 	Active       string            `json:"active"`
 	Round        int               `json:"round"`
@@ -133,14 +139,19 @@ type initiativeViewEntry struct {
 	Name string `json:"name"`
 }
 type initiativeView struct {
-	Entries      []initiativeViewEntry `json:"entries"`
-	Active       string                `json:"active"`
-	Round        int                   `json:"round"`
-	RoundSeconds float64               `json:"roundSeconds"`
+	InCombat       bool                  `json:"inCombat"`
+	OtherCombat    bool                  `json:"otherCombat,omitempty"`
+	ElapsedMS      int64                 `json:"elapsedMs,omitempty"`
+	RealIntervalMS int64                 `json:"realIntervalMs"`
+	Processed      bool                  `json:"processed,omitempty"`
+	Entries        []initiativeViewEntry `json:"entries"`
+	Active         string                `json:"active"`
+	Round          int                   `json:"round"`
+	RoundSeconds   float64               `json:"roundSeconds"`
 }
 
 func validInitiative(v InitiativeState) bool {
-	if len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
+	if v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > maxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
 		return false
 	}
 	seen := make(map[string]bool, len(v.Entries))
@@ -222,6 +233,20 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		if len(v.Entries) == 0 {
 			v.Round = 0
 		}
+	case "start":
+		if len(v.Entries) == 0 {
+			return v, false
+		}
+		v.Active = v.Entries[0].TokenID
+		v.Round = 1
+		v.Acted = nil
+		v.ElapsedMS = 0
+		v.RoundSpanMS = 0
+		v.Processed = false
+	case "interval":
+		if !validClockSeconds(c.RoundSeconds, true) {
+			return v, false
+		}
 	case "next":
 		if len(v.Entries) == 0 {
 			return v, false
@@ -236,6 +261,9 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		}
 		v.Active = v.Entries[i].TokenID
 	case "previous":
+		if v.Processed {
+			return v, false
+		}
 		i := index(v.Active)
 		if i < 0 {
 			return v, false
@@ -248,7 +276,11 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 			i = len(v.Entries)
 		}
 		v.Active = v.Entries[i-1].TokenID
-	case "reset":
+	case "reset", "end":
+		v.Acted = nil
+		v.Processed = false
+		v.ElapsedMS = 0
+		v.RoundSpanMS = 0
 		v.Active = ""
 		v.Round = 0
 	case "clear":
@@ -256,7 +288,7 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		v.Active = ""
 		v.Round = 0
 	case "duration":
-		if !regionNumber(c.RoundSeconds) || c.RoundSeconds <= 0 || c.RoundSeconds > 86400 {
+		if !validClockSeconds(c.RoundSeconds, false) {
 			return v, false
 		}
 		v.RoundSeconds = c.RoundSeconds
@@ -266,9 +298,94 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 	return v, validInitiative(v)
 }
 
+func validClockSeconds(seconds float64, real bool) bool {
+	minimum := 0.001
+	if real {
+		minimum = 1
+	}
+	return regionNumber(seconds) && seconds >= minimum && seconds <= 86400 && math.Abs(seconds*1000-math.Round(seconds*1000)) < 1e-7
+}
+
+func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now time.Time) (InitiativeState, error) {
+	old := currentInitiative(scene)
+	next, ok := applyInitiative(scene, cmd)
+	if !ok {
+		return old, fmt.Errorf("некорректное изменение инициативы")
+	}
+	ss := b.ss
+	active := ss.CombatSceneID == scene.ID
+	switch cmd.Operation {
+	case "start":
+		if ss.CombatSceneID != "" {
+			return old, fmt.Errorf("в кампании уже идёт бой")
+		}
+		if !validClockSeconds(next.RoundSeconds, false) {
+			return old, fmt.Errorf("укажите длительность раунда с точностью до миллисекунды")
+		}
+		if err := b.advanceReal(now, true, true); err != nil {
+			return old, err
+		}
+		ss.CombatSceneID = scene.ID
+		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
+	case "end":
+		if !active {
+			return old, fmt.Errorf("бой не начат")
+		}
+		for id := range ss.timedRecipients {
+			c := cloneCharacterInstance(ss.CharacterInstances[id])
+			if len(c.TimedEffects) == 0 {
+				continue
+			}
+			for i := range c.TimedEffects {
+				c.TimedEffects[i].anchor = now
+				c.TimedEffects[i].ProgressMS = 0
+			}
+			b.stage(c)
+		}
+		ss.CombatSceneID = ""
+	case "interval":
+		if ss.CombatSceneID == "" {
+			if err := b.advanceReal(now, true, true); err != nil {
+				return old, err
+			}
+		}
+		ss.RealIntervalMS = int64(math.Round(cmd.RoundSeconds * 1000))
+	case "next":
+		if !active {
+			return old, fmt.Errorf("сначала начните бой")
+		}
+		cid := scene.Tokens[old.Active].CharacterInstanceID
+		ms := old.RoundSpanMS
+		if cid != "" && !slices.Contains(old.Acted, cid) {
+			if err := b.advance(cid, now, ms, true, false, false); err != nil {
+				return old, err
+			}
+			next.Acted = append(slices.Clone(old.Acted), cid)
+		}
+		next.Processed = true
+	case "clear", "reset":
+		if active {
+			return old, fmt.Errorf("сначала завершите бой")
+		}
+	case "previous":
+		if active {
+			return old, fmt.Errorf("возврат хода во время боя недоступен")
+		}
+	}
+	if active && old.Round > 0 && next.Round > old.Round {
+		next.ElapsedMS += old.RoundSpanMS
+		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
+		next.Acted = nil
+	}
+	if !validInitiative(next) {
+		return old, fmt.Errorf("превышен предел трекера")
+	}
+	return next, nil
+}
+
 func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
-	out := initiativeView{Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
+	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
 	for _, e := range v.Entries {
 		t := scene.Tokens[e.TokenID]
 		if player && t.Hidden {

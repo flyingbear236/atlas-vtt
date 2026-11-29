@@ -7,13 +7,14 @@ import (
 )
 
 type ActionChangePlan struct {
-	SessionID         string         `json:"sessionId"`
-	SceneID           string         `json:"sceneId"`
-	SceneRevision     uint64         `json:"sceneRevision"`
-	CampaignRevision  uint64         `json:"campaignRevision"`
-	RegistryRevision  uint64         `json:"registryRevision"`
-	CharacterRevision uint64         `json:"characterRevision"`
-	Changes           []ActionChange `json:"changes"`
+	SessionID         string            `json:"sessionId"`
+	SceneID           string            `json:"sceneId"`
+	SceneRevision     uint64            `json:"sceneRevision"`
+	CampaignRevision  uint64            `json:"campaignRevision"`
+	RegistryRevision  uint64            `json:"registryRevision"`
+	CharacterRevision uint64            `json:"characterRevision"`
+	Operations        []ActionOperation `json:"operations,omitempty"`
+	Changes           []ActionChange    `json:"changes"`
 
 	// Keep the validated copies for the atomic server commit. The
 	// public change list describes the declared writes in execution order.
@@ -37,10 +38,7 @@ func (r *actionExecution) apply(apply *actionApply) error {
 	if ref.ElementID != "" {
 		return fmt.Errorf("scene object fields are read-only")
 	}
-	draft, ok := r.plan.replacements[ref.CharacterID]
-	if !ok {
-		draft = cloneCharacterInstance(r.session.CharacterInstances[ref.CharacterID])
-	}
+	draft := r.draft(ref.CharacterID)
 	before, write, err := r.savedField(&draft, ref, path)
 	if err != nil {
 		return fmt.Errorf("%s: %w", address, err)
@@ -57,9 +55,6 @@ func (r *actionExecution) apply(apply *actionApply) error {
 	}
 	if err := write(after); err != nil {
 		return fmt.Errorf("%s: %w", address, err)
-	}
-	if r.plan.replacements == nil {
-		r.plan.replacements = map[string]CharacterInstance{}
 	}
 	r.plan.replacements[ref.CharacterID] = draft
 	r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesetPath(path), Before: before, After: after})
@@ -127,6 +122,9 @@ func (r *actionExecution) savedStat(draft *CharacterInstance, path []string) (St
 				// The initially projected current is independent of a staged
 				// base or equipment change and can be initialized only once.
 				instance := r.session.CharacterInstances[draft.ID]
+				if r.initialCharacter != nil {
+					instance = *r.initialCharacter
+				}
 				state, err := resourceState(instance, &preset, r.registry)
 				if err != nil {
 					return StatValue{}, nil, err
@@ -210,6 +208,38 @@ func (r *actionExecution) validatePlan() error {
 			return fmt.Errorf("character %q: %w", id, err)
 		}
 		r.plan.replacements[id] = draft
+	}
+	if len(r.plan.Operations) > 0 {
+		total := 0
+		for id := range r.session.timedRecipients {
+			if _, staged := r.plan.replacements[id]; !staged {
+				total += len(r.session.CharacterInstances[id].TimedEffects)
+			}
+		}
+		for _, draft := range r.plan.replacements {
+			total += len(draft.TimedEffects)
+		}
+		if total > maxCampaignTimedEffects {
+			return fmt.Errorf("campaign timed effect limit reached")
+		}
+	}
+	for _, op := range r.plan.Operations {
+		if op.Kind != "grant" {
+			continue
+		}
+		def := r.registry.mechanics.effects[op.EffectID]
+		if def.periodic == nil {
+			continue
+		}
+		c := r.plan.replacements[op.Instance.CharacterID]
+		for _, e := range c.TimedEffects {
+			if e.ID == op.TimedID {
+				if _, err := periodicWrite(r.session, r.registry, c, e, def.periodic); err != nil {
+					return fmt.Errorf("invalid periodic apply: %w", err)
+				}
+				break
+			}
+		}
 	}
 	return nil
 }

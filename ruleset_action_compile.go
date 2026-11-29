@@ -12,8 +12,27 @@ type compiledAction struct {
 }
 
 type actionConsequences struct {
+	consume bool
+	grant   *effectGrantPlan
 	message *actionMessage
 	apply   *actionApply
+}
+
+type effectGrantPlan struct {
+	effectID string
+	duration *Expression
+}
+
+func grantDurationExpression(raw any) (string, error) {
+	switch v := raw.(type) {
+	case int64:
+		return fmt.Sprint(v), nil
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("grant.duration requires an expression in seconds")
 }
 
 type actionApply struct {
@@ -52,6 +71,11 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		}{
 			{"", body, &plan.direct}, {"on.success.", pass, &plan.onSuccess}, {"on.fail.", fail, &plan.onFail},
 		} {
+			block.dest.consume = block.fields["consume"] == "source"
+			if g, ok := block.fields["grant"].(map[string]any); ok {
+				parts, _ := parseRulesetPath(g["effect"].(string))
+				block.dest.grant = &effectGrantPlan{rulesetPath(parts[1:]), c.programs[owner+"."+block.prefix+"grant.duration"]}
+			}
 			if raw, ok := block.fields["message"].(string); ok {
 				msg, err := c.compileActionMessage(owner, plan.selector, raw)
 				if err != nil {

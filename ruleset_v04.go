@@ -142,8 +142,8 @@ func parseRulesetPath(path string) ([]string, error) {
 
 var rulesetReservedFields = map[string][]string{
 	"stat":      {"name", "description", "type", "default", "resource"},
-	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on"},
+	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply"},
+	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
@@ -154,7 +154,9 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 	switch kind + "." + key {
 	case "stat.default":
 		return table["formula"] != nil
-	case "action.apply":
+	case "action.grant":
+		return table["effect"] != nil || table["duration"] != nil
+	case "action.apply", "effect.apply":
 		return table["path"] != nil || table["formula"] != nil
 	case "action.on":
 		return table["success"] != nil || table["fail"] != nil
@@ -512,6 +514,14 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 				return err
 			}
 			for _, ref := range refs {
+				if grant.kind == "effect" {
+					parts, err := parseRulesetPath(ref)
+					if err == nil && len(parts) > 1 {
+						if def := s.Registry.Effects[rulesetPath(parts[1:])]; def != nil && def.values["kind"] == "periodic" {
+							return fmt.Errorf("periodic effects require grant.effect")
+						}
+					}
+				}
 				if err := s.validateV04Reference(grant.kind, ref); err != nil {
 					return err
 				}
@@ -522,6 +532,31 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 }
 
 func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
+	switch f["kind"] {
+	case "periodic":
+		for _, key := range []string{"formula", "target", "when", "scope", "stack", "priority"} {
+			if f[key] != nil {
+				return fmt.Errorf("periodic effect cannot define %s", key)
+			}
+		}
+		if err := s.validateV04Apply(f["apply"], "self"); err != nil {
+			return err
+		}
+		path, _ := parseRulesetPath(f["apply"].(map[string]any)["path"].(string))
+		if path[0] != "target" {
+			return fmt.Errorf("periodic apply must write to target")
+		}
+		return nil
+	case "modifier":
+		if f["apply"] != nil {
+			return fmt.Errorf("apply requires kind periodic")
+		}
+	default:
+		// In v0.4 both kind and apply could be arbitrary metadata on a modifier.
+		if f["kind"] != nil && (f["target"] == nil || f["formula"] == nil) {
+			return fmt.Errorf("unknown effect kind")
+		}
+	}
 	if _, err := rulesetString(f, "formula", true); err != nil {
 		return err
 	}
@@ -673,6 +708,28 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 	if _, err := rulesetString(fields, "message", false); err != nil {
 		return err
 	}
+	if v, ok := fields["consume"]; ok && v != "source" {
+		return fmt.Errorf("consume must be source")
+	}
+	if raw, ok := fields["grant"]; ok {
+		g, ok := raw.(map[string]any)
+		if !ok || len(g) != 2 {
+			return fmt.Errorf("grant requires effect and duration")
+		}
+		ref, err := rulesetString(g, "effect", true)
+		if err != nil {
+			return err
+		}
+		if err = s.validateV04Reference("effect", ref); err != nil {
+			return err
+		}
+		if _, err = grantDurationExpression(g["duration"]); err != nil {
+			return err
+		}
+		if selector == "select(object)" || selector == "source" {
+			return fmt.Errorf("grant requires a character recipient")
+		}
+	}
 	if raw, exists := fields["apply"]; exists {
 		return s.validateV04Apply(raw, selector)
 	}
@@ -680,7 +737,17 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	return f["roll"] != nil || f["message"] != nil || f["apply"] != nil
+	if f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil {
+		return true
+	}
+	outcomes, _ := f["on"].(map[string]any)
+	for _, raw := range outcomes {
+		block, _ := raw.(map[string]any)
+		if block["grant"] != nil || block["consume"] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableChild bool) error {
@@ -739,11 +806,11 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 				continue
 			}
 			fields, ok := raw.(map[string]any)
-			if !ok || (fields["message"] == nil && fields["apply"] == nil) {
-				return fmt.Errorf("on.%s requires message or apply", outcome)
+			if !ok || (fields["message"] == nil && fields["apply"] == nil && fields["grant"] == nil && fields["consume"] == nil) {
+				return fmt.Errorf("on.%s requires message, apply, grant or consume", outcome)
 			}
 			for _, key := range sortedDefinitionIDs(fields) {
-				if key != "message" && key != "apply" {
+				if key != "message" && key != "apply" && key != "grant" && key != "consume" {
 					return fmt.Errorf("unknown on.%s field %q", outcome, key)
 				}
 			}

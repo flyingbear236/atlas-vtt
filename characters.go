@@ -232,6 +232,7 @@ type CharacterMechanicalState struct {
 }
 
 type CharacterInstance struct {
+	TimedEffects       []TimedEffect             `json:"timedEffects,omitempty"`
 	ID                 string                    `json:"id"`
 	PresetID           string                    `json:"presetId,omitempty"`
 	Name               string                    `json:"name"`
@@ -946,6 +947,7 @@ func clonePresetDefinition(definition CharacterPresetDefinition) CharacterPreset
 }
 
 func cloneCharacterInstance(instance CharacterInstance) CharacterInstance {
+	instance.TimedEffects = slices.Clone(instance.TimedEffects)
 	instance.Inventory = slices.Clone(instance.Inventory)
 	instance.EffectIDs = slices.Clone(instance.EffectIDs)
 	if instance.Materialized != nil {

@@ -141,6 +141,9 @@ type Session struct {
 	ObjectGlow           ObjectGlowSettings                    `json:"objectGlow,omitempty"`
 	ResourceOverlays     []ResourceOverlayConfig               `json:"resourceOverlays,omitempty"`
 
+	RealIntervalMS       int64  `json:"realIntervalMs,omitempty"`
+	CombatSceneID        string `json:"combatSceneId,omitempty"`
+	timedRecipients      map[string]bool
 	sheetArtworkRevision uint64
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`
 }
@@ -344,6 +347,7 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 		if err := validateSessionDiceState(ss); err != nil {
 			return nil, fmt.Errorf("invalid dice state in session %s: %w", sessionID, err)
 		}
+		ss.rebuildTimedRecipients(time.Now())
 		rebuildCharacterReferences(ss)
 		if refreshAssetOrphans(ss, time.Now()) {
 			migrated = true
@@ -431,6 +435,15 @@ func (s *Server) saveLocked() (saveErr error) {
 	stage = "rename"
 	if e = os.Rename(path+".tmp", path); e != nil {
 		return e
+	}
+	// GC and imports may remove recipients while combat has paused the scheduler.
+	// Prune only after the atomic rename so rollback keeps the original index.
+	for _, ss := range s.sessions {
+		for id := range ss.timedRecipients {
+			if len(ss.CharacterInstances[id].TimedEffects) == 0 {
+				delete(ss.timedRecipients, id)
+			}
+		}
 	}
 	s.dirty = false
 	s.writes++

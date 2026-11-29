@@ -15,7 +15,7 @@ func characterCommandType(commandType string) bool {
 	case "characterCreate", "characterLink", "characterSetPersistent", "characterNameSet",
 		"characterStatSet", "characterStatReset", "characterResourceCurrentSet", "characterResourceCurrentReset",
 		"characterResourceInitialSet", "characterResourceAdd", "characterParameterAdd", "characterParameterRemove", "characterAvatarSet", "characterAvatarReset",
-		"characterActionAdd", "characterActionRemove", "characterEdit", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterTraceEdit":
+		"characterActionAdd", "characterActionRemove", "characterEdit", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterTimedEffectRemove", "characterTraceEdit":
 		return true
 	default:
 		return false
@@ -215,7 +215,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		command.Type == "characterSetPersistent" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" ||
 		command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" ||
 		command.Type == "characterActionAdd" || command.Type == "characterActionRemove" || command.Type == "characterTraceEdit" ||
-		command.Type == "characterItemAdd" || command.Type == "characterItemCreate"
+		command.Type == "characterTimedEffectRemove" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate"
 	if admin && !memberIsGM(member) {
 		return errors.New("action is available to the GM")
 	}
@@ -258,6 +258,15 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		mutation.setToken(sceneID, scene, old, token)
 		mutation.gcCharacter(oldCharacterID)
 		mutation.resultCharacterID = characterID
+	case "characterTimedEffectRemove":
+		c := cloneCharacterInstance(session.CharacterInstances[command.CharacterID])
+		i := slices.IndexFunc(c.TimedEffects, func(e TimedEffect) bool { return e.ID == command.TimedEffectID })
+		if i < 0 {
+			return errors.New("временный эффект не найден")
+		}
+		c.TimedEffects = slices.Delete(c.TimedEffects, i, i+1)
+		mutation.setInstance(c)
+		mutation.resultCharacterID = c.ID
 	case "characterItemEquip":
 		if !memberCanAccessCharacter(session, member, command.CharacterID) {
 			return errors.New("character access denied")
@@ -668,7 +677,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 	}
 
 	switch command.Type {
-	case "characterCreate", "characterEdit", "characterNameSet", "characterStatSet", "characterStatReset", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterTraceEdit",
+	case "characterCreate", "characterEdit", "characterNameSet", "characterStatSet", "characterStatReset", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterTimedEffectRemove", "characterTraceEdit",
 		"characterResourceInitialSet", "characterResourceCurrentSet", "characterResourceCurrentReset":
 		if registry.statPlan == nil {
 			break
@@ -730,7 +739,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		sceneID = peer.sceneID
 	}
 	issue := ""
-	if err := applyCharacterCommand(session, peer.member, sceneID, command, mutation); err != nil {
+	if command.Type == "characterTimedEffectRemove" && peer.playerPreview {
+		issue = "Действие доступно ведущему"
+	} else if err := applyCharacterCommand(session, peer.member, sceneID, command, mutation); err != nil {
 		issue = err.Error()
 		mutation.rollback()
 	}
@@ -762,6 +773,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		s.dirty = true
 	}
 	if issue == "" {
+		if command.Type == "characterTimedEffectRemove" {
+			session.trackTimedCharacter(command.CharacterID, time.Now())
+		}
 		if mutation.registryChanged {
 			s.publishRegistryChanged(session)
 		}
@@ -771,7 +785,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		if command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
 			s.publishCharacterTokens(session, mutation.changedCharacters)
 		}
-		derivedResourcesChanged := session.Ruleset.Registry.statPlan != nil && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterNameSet" || command.Type == "characterItemEquip" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate" || command.Type == "characterTraceEdit")
+		derivedResourcesChanged := session.Ruleset.Registry.statPlan != nil && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterNameSet" || command.Type == "characterItemEquip" || command.Type == "characterTimedEffectRemove" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate" || command.Type == "characterTraceEdit")
 		if derivedResourcesChanged || command.Type == "characterResourceCurrentSet" || command.Type == "characterResourceCurrentReset" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" || command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" {
 			s.publishCharacterDisplayChanged(session, mutation.changedCharacters)
 		}

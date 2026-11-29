@@ -500,6 +500,10 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	seenCharacters := map[string]bool{}
 	for name, data := range a.Characters {
 		instance, e := DecodeCharacterTOML(data, ruleset.Media, registry)
+		// An imported character joins the destination campaign's time domain.
+		for i := range instance.TimedEffects {
+			instance.TimedEffects[i].ProgressMS = 0
+		}
 		if e != nil {
 			return candidate, fmt.Errorf("%s: %w", name, e)
 		}

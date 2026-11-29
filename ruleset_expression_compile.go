@@ -124,6 +124,12 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					c.sites[owner+".default"] = site
 				}
 			case "effect":
+				if fields.values["kind"] == "periodic" {
+					a := fields.values["apply"].(map[string]any)
+					path, _ := parseRulesetPath(a["path"].(string))
+					c.sites[owner+".apply.formula"] = expressionSite{kind: "periodic", owner: owner, field: "apply.formula", source: a["formula"].(string), writePath: rulesetPath(path), selector: "self", expected: exprDynamic}
+					break
+				}
 				targets, _ := rulesetStrings(fields.values["target"], "target", true)
 				for i, ref := range targets {
 					parts, _ := parseRulesetPath(ref)
@@ -143,6 +149,13 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					if block != "" {
 						outcomes, _ := body["on"].(map[string]any)
 						body, _ = outcomes[strings.Split(block, ".")[1]].(map[string]any)
+					}
+					if g, ok := body["grant"].(map[string]any); ok {
+						expr, err := grantDurationExpression(g["duration"])
+						if err != nil {
+							return err
+						}
+						add(block+"grant.duration", expr, exprNumber)
 					}
 					if apply, ok := body["apply"].(map[string]any); ok {
 						path, _ := apply["path"].(string)
@@ -275,7 +288,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 			}
 		}
 		// Bind context aliases to the addresses they actually depend on.
-		if slices.Contains(p.Dependencies, "value") {
+		if site.kind != "periodic" && slices.Contains(p.Dependencies, "value") {
 			ref := site.writePath
 			if site.kind == "stat" {
 				ref = site.owner

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 type statFieldsView struct {
@@ -283,7 +284,39 @@ type characterPermissions struct {
 	Manage bool `json:"manage"`
 }
 
+type timedEffectView struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	RemainingMS int64  `json:"remainingMs"`
+	Paused      bool   `json:"paused,omitempty"`
+}
+
+func timedEffectsForSheet(instance CharacterInstance, registry EffectiveRegistry, realtime bool) []timedEffectView {
+	if len(instance.TimedEffects) == 0 {
+		return nil
+	}
+	now := time.Now()
+	var out []timedEffectView
+	for _, e := range instance.TimedEffects {
+		name, _ := registry.Effects[e.EffectID].values["name"].(string)
+		if name == "" {
+			name = e.EffectID
+		}
+		remaining := e.RemainingMS
+		if realtime && remaining > 0 && !e.Paused && !e.anchor.IsZero() {
+			remaining = max(int64(0), remaining-max(int64(0), now.Sub(e.anchor).Milliseconds()))
+		}
+		out = append(out, timedEffectView{e.ID, name, remaining, e.Paused})
+	}
+	return out
+}
+
+func sameTimedGrants(a, b []timedEffectView) bool {
+	return slices.EqualFunc(a, b, func(x, y timedEffectView) bool { return x.ID == y.ID })
+}
+
 type characterSnapshot struct {
+	TimedEffects          []timedEffectView                `json:"timedEffects,omitempty"`
 	artworkRevision       uint64                           // internal projection cache key, never serialized
 	ActionSelectors       map[string]string                `json:"actionSelectors,omitempty"`
 	ActionGroups          map[string]string                `json:"actionGroups,omitempty"`
@@ -345,11 +378,14 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	effective.Artwork = resolveCharacterArtwork(session, instance, preset, session.Ruleset)
 	effective.AvatarAssetID = effective.Artwork.AssetID
 	effective.HasAvatar = effective.Artwork.AssetID != ""
+	timed := timedEffectsForSheet(instance, registry, session.CombatSceneID == "")
+	wireInstance := instance
+	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled
 	// Definitions and inventory presentation are independent of numeric values.
 	// Reuse the immutable previous projection only when all structural inputs agree.
 	if previous != nil && previous.RegistryRevision == session.RegistryRevision &&
 		previous.artworkRevision == session.sheetArtworkRevision &&
-		previous.Instance.PresetID == instance.PresetID &&
+		sameTimedGrants(previous.TimedEffects, timed) && previous.Instance.PresetID == instance.PresetID &&
 		reflect.DeepEqual(previous.Instance.Inventory, instance.Inventory) &&
 		slices.Equal(previous.Instance.EffectIDs, instance.EffectIDs) &&
 		sameSheetKeys(previous.Effective.Stats, effective.Stats) &&
@@ -359,7 +395,8 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 		result := *previous
 		result.ExecutionID = ""
 		result.CharacterWatch, result.Revision = watch, session.CharacterRevision
-		result.Instance, result.Preset, result.PresetArtwork = instance, preset, presetArtwork
+		result.TimedEffects = timed
+		result.Instance, result.Preset, result.PresetArtwork = wireInstance, preset, presetArtwork
 		result.PortraitAssetID = characterPortraitAsset(session, instance)
 		result.Effective, result.StatTraces, result.TraceAvailable = effective, traces, traceAvailable
 		result.Permissions = characterPermissions{Edit: true, Manage: memberIsGM(member)}
@@ -484,7 +521,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 		StatTraces:            traces,
 		TraceAvailable:        traceAvailable,
 		Type:                  "characterSnapshot", CharacterWatch: watch, CharacterID: characterID,
-		Revision: session.CharacterRevision, RegistryRevision: session.RegistryRevision, Instance: instance, Preset: preset, PresetArtwork: presetArtwork, Effective: effective,
+		Revision: session.CharacterRevision, RegistryRevision: session.RegistryRevision, TimedEffects: timed, Instance: wireInstance, Preset: preset, PresetArtwork: presetArtwork, Effective: effective,
 		StatDefinitions: stats, Actions: actions, ReferenceNames: referenceNames,
 		Permissions: characterPermissions{Edit: true, Manage: memberIsGM(member)},
 	}, nil

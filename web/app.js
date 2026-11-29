@@ -1372,7 +1372,8 @@ function renderCharacterInventory(snapshot){
 function renderCharacterEffects(snapshot){
  releaseSheetThumbs('list');
  const section=document.createElement('section');section.className='character-section character-effects-section';
- const all=characterEffectsFromSnapshot(snapshot),counts=effectCounts(all);
+ const timed=(snapshot.timedEffects||[]).map(effect=>({...effect,sourceKind:'timed',state:effect.paused?'conditional':'active'}));
+ const all=[...timed,...characterEffectsFromSnapshot(snapshot)],counts=effectCounts(all);
  const head=document.createElement('div');head.className='character-effects-header';
  const title=document.createElement('h3');title.textContent='Наложенные эффекты';
  const subtitle=document.createElement('p');subtitle.textContent='Источники, формулы и состояния конкретного персонажа';head.append(title,subtitle);
@@ -1384,13 +1385,29 @@ function renderCharacterEffects(snapshot){
  head.append(filters);section.append(head);
  const search=document.createElement('input');search.type='search';search.className='character-effects-search';search.value=characterEffectQuery;search.placeholder='Поиск по эффекту, предмету, ID…';search.setAttribute('aria-label','Поиск эффектов');section.append(search);
  const rows=[];const buckets=[];
- for(const [kind,label] of [['item','От предметов'],['character','Назначены персонажу']]){
+ for(const [kind,label] of [['timed','Временные эффекты'],['item','От предметов'],['character','Назначены персонажу']]){
   const entries=all.filter(entry=>entry.sourceKind===kind);
   if(!entries.length)continue;
   const group=document.createElement('section');group.className='character-effects-group';
   const heading=document.createElement('h4');heading.textContent=`${label} · ${entries.length}`;
   const listing=document.createElement('div');listing.className='character-effects-list';
-  for(const effect of entries){const row=renderEffectRow(effect,entry=>openEffectReference(characterWatch.snapshot||snapshot,entry),snapshot,id=>sheetThumbnail(id,'list'),detailedRules());listing.append(row);rows.push({row,effect});}
+  for(const effect of entries){
+   let row;
+   if(kind==='timed'){
+    row=document.createElement('div');row.className='character-effect-row';
+    const label=document.createElement('strong');label.textContent=effect.name;
+    const duration=document.createElement('span');
+    duration.textContent=[effect.paused?'Ошибка расчёта, таймер приостановлен':'',effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(effect.remainingMs/1000)} с`].filter(Boolean).join(' · ');
+    row.append(label,duration);
+    if(snapshot.permissions?.manage && isEditorView()){
+     const remove=document.createElement('button');remove.type='button';remove.textContent='Снять';
+     remove.setAttribute('aria-label',`Снять эффект «${effect.name}»`);
+     remove.onclick=()=>queueCommand('characterTimedEffectRemove',{characterId:snapshot.characterId,timedEffectId:effect.id});
+     row.append(remove);
+    }
+   }else row=renderEffectRow(effect,entry=>openEffectReference(characterWatch.snapshot||snapshot,entry),snapshot,id=>sheetThumbnail(id,'list'),detailedRules());
+   listing.append(row);rows.push({row,effect});
+  }
   group.append(heading,listing);buckets.push({group,entries});
  }
  const empty=document.createElement('p');empty.className='muted character-effects-empty';empty.textContent=all.length?'По заданным фильтрам эффектов нет.':'У персонажа пока нет эффектов.';
@@ -2384,7 +2401,7 @@ function patchCharacterLiveView(previous,snapshot){
   const note=card.querySelector('.character-action-note');
   note?.replaceWith(renderActionNote(snapshot,id));
  }
- if(characterActiveTab==='effects'&&!sameVisibleData(characterEffectsFromSnapshot(previous),characterEffectsFromSnapshot(snapshot))){
+ if(characterActiveTab==='effects'&&(!sameVisibleData(previous.timedEffects,snapshot.timedEffects)||!sameVisibleData(characterEffectsFromSnapshot(previous),characterEffectsFromSnapshot(snapshot)))){
   const existing=content.querySelector('.character-effects-section');if(!existing)return false;
   const focused=existing.contains(document.activeElement)&&document.activeElement?.matches('.character-effects-search');
   const start=focused?document.activeElement.selectionStart:0,end=focused?document.activeElement.selectionEnd:0;

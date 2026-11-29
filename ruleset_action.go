@@ -49,6 +49,7 @@ type ActionExecutionIssue struct {
 
 type actionExecution struct {
 	session               *Session
+	initialCharacter      *CharacterInstance // state immediately before an autonomous write
 	registry              EffectiveRegistry
 	frame                 *ExpressionFrame
 	refs                  map[string]ActionInstanceRef
@@ -123,7 +124,7 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
-	if len(run.plan.Changes) > 0 {
+	if len(run.plan.replacements) > 0 {
 		run.result.Plan = &run.plan
 	}
 	run.collectVariables()
@@ -173,6 +174,19 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 	if apply := block.apply; apply != nil && !r.skip(prefix+"apply", apply.path[0] == "target" || apply.formula.UsesOptionalTarget) {
 		if err := r.apply(apply); err != nil {
 			return prefix + "apply", err
+		}
+	}
+	if block.grant != nil {
+		if r.missingOptionalTarget {
+			return prefix + "grant", fmt.Errorf("grant requires a selected character")
+		}
+		if err := r.grantEffect(block.grant, prefix); err != nil {
+			return prefix + "grant", err
+		}
+	}
+	if block.consume {
+		if err := r.consumeSource(prefix); err != nil {
+			return prefix + "consume", err
 		}
 	}
 	if message := block.message; message != nil && !r.skip(prefix+"message", message.usesTarget) {

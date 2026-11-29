@@ -19,7 +19,7 @@ export function actionTraceSummary(event){
 function text(tag,content,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(content??'');return el;}
 function line(label,value){const row=document.createElement('div');row.className='action-trace-line';row.append(text('span',label),text('strong',value));return row;}
 function section(title,container){const s=document.createElement('section');s.className='action-trace-section';s.append(text('h3',title));container.append(s);return s;}
-const stepKinds={roll:'Бросок',calculation:'Вычисление',check:'Проверка',branch:'Ветка',change:'Изменение состояния',effect:'Эффект',skip:'Пропуск',message:'Сообщение'};
+const stepKinds={consume:'Расход предмета',grant:'Наложение эффекта',roll:'Бросок',calculation:'Вычисление',check:'Проверка',branch:'Ветка',change:'Изменение состояния',effect:'Эффект',skip:'Пропуск',message:'Сообщение'};
 const shownValue=value=>value==='true'?'да':value==='false'?'нет':String(value??'—');
 export function traceStepTitle(step){return `${stepKinds[step.kind]||step.kind} · ${step.name||'выражение'}`;}
 export function traceExpression(formula,inputs){return String(formula||'').replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*/gu, token=>Object.hasOwn(inputs||{},token)?`${token} [${inputs[token]}]`:token);}

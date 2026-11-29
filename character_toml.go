@@ -28,6 +28,7 @@ type characterTOMLDocument struct {
 	Character     characterTOMLBody `toml:"character"`
 }
 type characterTOMLBody struct {
+	TimedEffects       []TimedEffect    `toml:"timed_effects,omitempty"`
 	ID                 string           `toml:"id"`
 	Name               string           `toml:"name"`
 	PresetID           string           `toml:"preset_id,omitempty"`
@@ -131,7 +132,7 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 			return characterTOMLDocument{}, err
 		}
 	}
-	body := characterTOMLBody{Portrait: portrait, PortraitText: instance.PortraitText, ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, Persistent: true,
+	body := characterTOMLBody{TimedEffects: instance.TimedEffects, Portrait: portrait, PortraitText: instance.PortraitText, ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, Persistent: true,
 		Materialized: instance.Materialized != nil, Artwork: artwork, ArtworkMode: mode,
 		ResourceCurrent: characterTOMLValues(instance.ResourceCurrent), StatFieldOverrides: maps.Clone(instance.StatFieldOverrides), Inventory: inventoryTOML(instance.Inventory), EffectIDs: instance.EffectIDs}
 	if instance.V04 != nil {
@@ -148,7 +149,7 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 // EncodeCharacterTOML is intentionally pure: writing a character's current HP does
 // not rewrite the originating TOML or mutate the session at runtime.
 func EncodeCharacterTOML(instance CharacterInstance, media map[string]string, registry EffectiveRegistry) ([]byte, error) {
-	if instance.Persistent && canEncodeNestedCharacter(instance, registry) {
+	if instance.Persistent && len(instance.TimedEffects) == 0 && canEncodeNestedCharacter(instance, registry) {
 		if err := ValidateCharacterInstance(instance, registry); err != nil {
 			return nil, err
 		}
@@ -203,7 +204,7 @@ func DecodeCharacterTOML(data []byte, media map[string]string, registry Effectiv
 	if !b.Materialized && (len(b.Stats) > 0 || len(b.ResourceInitial) > 0 || len(b.Actions) > 0) {
 		return CharacterInstance{}, fmt.Errorf("inherited character cannot define materialized mechanics")
 	}
-	instance := CharacterInstance{ID: b.ID, Name: b.Name, PresetID: b.PresetID, Persistent: true, ArtworkPath: b.Artwork, PortraitPath: b.Portrait, PortraitText: b.PortraitText}
+	instance := CharacterInstance{TimedEffects: b.TimedEffects, ID: b.ID, Name: b.Name, PresetID: b.PresetID, Persistent: true, ArtworkPath: b.Artwork, PortraitPath: b.Portrait, PortraitText: b.PortraitText}
 	if b.ArtworkMode == "placeholder" {
 		empty := ""
 		instance.AvatarAssetID = &empty
@@ -296,7 +297,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 	if !ok || origin.Source == "" {
 		return canonical, nil
 	}
-	if instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 {
+	if instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") {
 		source := []byte(origin.Source)
 		matches := func(data []byte) bool {
 			original, err := DecodeCharacterTOML(data, session.Ruleset.Media, registry)
