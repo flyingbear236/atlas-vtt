@@ -135,7 +135,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 		case "initiativeUpdate":
 			old := scene.Initiative
-			oldCombat, oldInterval, oldCharacter := session.CombatSceneID, session.RealIntervalMS, session.CharacterRevision
+			oldCombat, oldInterval, oldCharacter, oldPolicy := session.CombatSceneID, session.RealIntervalMS, session.CharacterRevision, session.MovementPolicy
 			if command.Seq == 0 {
 				issue = "Инициатива требует надёжной команды"
 				break
@@ -143,7 +143,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			next, err := clock.initiative(scene, command.InitiativeCommand, time.Now())
 			if err != nil {
 				clock.rollback()
-				session.CombatSceneID, session.RealIntervalMS = oldCombat, oldInterval
+				session.CombatSceneID, session.RealIntervalMS, session.MovementPolicy = oldCombat, oldInterval, oldPolicy
 				issue = err.Error()
 				break
 			}
@@ -156,7 +156,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				scene.Initiative = old
 				clock.rollback()
 				session.CharacterRevision = oldCharacter
-				session.CombatSceneID, session.RealIntervalMS = oldCombat, oldInterval
+				session.CombatSceneID, session.RealIntervalMS, session.MovementPolicy = oldCombat, oldInterval, oldPolicy
 			}
 		case "elementFixRotation":
 			issue = "Фиксация ротации отключена"
@@ -758,7 +758,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		case command.Type == "initiativeUpdate":
 			clock.publish(s, time.Now())
 			switch command.InitiativeCommand.Operation {
-			case "start", "end", "interval":
+			case "start", "end", "interval", "movementPolicy":
 				for p := range s.peers {
 					if p.session == session.ID {
 						if sc := session.Scenes[p.sceneID]; sceneVisible(sc, p.member) && (!p.playerPreview || sc.Published) {

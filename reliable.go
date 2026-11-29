@@ -139,6 +139,8 @@ type FloorProperties struct {
 	ShowWalkableToPlayers      *bool    `json:"showWalkableToPlayers,omitempty"`
 }
 type Command struct {
+	CombatMove               *CombatMove                `json:"combatMove,omitempty"`
+	AdministrativeMove       bool                       `json:"administrativeMove,omitempty"`
 	AreaID                   string                     `json:"areaId,omitempty"`
 	MapToolPatch             *MapToolPatch              `json:"mapToolPatch,omitempty"`
 	InitiativeCommand        *InitiativeCommand         `json:"initiativeCommand,omitempty"`
@@ -353,6 +355,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		ack(ss.Receipts[stream])
 		return
 	}
+	// Ignore old realtime previews in combat without producing full-scene
+	// corrections on every pointer event. The final command reports rejection.
+	if c.Type == "move" && movementLimited(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
+		return
+	}
 	old, exists := scene.Tokens[c.Token.ID]
 	old = cloneToken(old)
 	t := cloneToken(old)
@@ -364,8 +371,17 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	updatedCharacterID := ""
 	var updatedCharacterBefore CharacterInstance
 	characterStateChanged := false
+	oldMovementUsed := scene.Initiative.MovementUsed
 	switch c.Type {
-	case "move", "final":
+	case "move", "final", "combatMove":
+		if c.AdministrativeMove && (!gm || p.playerPreview || c.Type == "combatMove") {
+			issue = "Административное перемещение доступно ведущему"
+			break
+		}
+		if c.Type != "combatMove" && movementLimited(ss, scene) && !c.AdministrativeMove {
+			issue = "Используйте боевое перемещение"
+			break
+		}
 		if c.Type == "move" {
 			kind = "move"
 		}
@@ -385,13 +401,27 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Некорректные координаты"
 			break
 		}
+		if c.Type == "combatMove" {
+			next, err := validateCombatMove(ss, scene, p, c, old)
+			if err != nil {
+				issue = err.Error()
+				break
+			}
+			updatedCharacterID = next.ID
+			updatedCharacterBefore = ss.CharacterInstances[next.ID]
+			ss.CharacterInstances[next.ID] = next
+			characterStateChanged = true
+			if ss.MovementPolicy.SingleSegment {
+				scene.Initiative.MovementUsed = append(slices.Clone(oldMovementUsed), next.ID)
+			}
+		}
 		if c.Token.FloorID != "" && c.Token.FloorID != old.FloorID {
 			// A transition can arrive while the pointer still has one queued move/final
 			// from the source floor. Treat that stale drag event as an idempotent no-op:
 			// it must neither move the teleported token nor surface a spurious error.
 			break
 		}
-		if peerUsesPlayerProjection(p) && !CanMoveTokenSegment(scene, old.FloorID, ScenePoint{X: old.X, Y: old.Y}, ScenePoint{X: c.Token.X, Y: c.Token.Y}) {
+		if c.Type != "combatMove" && peerUsesPlayerProjection(p) && !CanMoveTokenSegment(scene, old.FloorID, ScenePoint{X: old.X, Y: old.Y}, ScenePoint{X: c.Token.X, Y: c.Token.Y}) {
 			issue = movementBlockedIssue
 			break
 		}
@@ -613,6 +643,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 	}
 	if issue != "" {
+		scene.Initiative.MovementUsed = oldMovementUsed
 		if createdCharacterID != "" {
 			delete(ss.CharacterInstances, createdCharacterID)
 		}
@@ -651,6 +682,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if assetsBeforeReferences != nil {
 				ss.Assets = assetsBeforeReferences
 			}
+			scene.Initiative.MovementUsed = oldMovementUsed
 			scene.Revision = revision
 			ss.CharacterRevision = oldCharacterRevision
 			scene.rebuildRuntime()
@@ -675,14 +707,21 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	if issue == "" && changed {
 		s.publish(ss, sceneID, kind, old, exists, t)
+		if c.Type == "combatMove" && ss.MovementPolicy.SingleSegment {
+			s.publishMapState(ss, scene)
+		}
 		if updatedCharacterID != "" {
 			characters := map[string]bool{updatedCharacterID: false}
-			s.publishCharacterTokens(ss, characters)
+			if c.Type != "combatMove" {
+				s.publishCharacterTokens(ss, characters)
+			}
 			if ss.Ruleset.Registry.statPlan != nil {
 				s.publishCharacterDisplayChanged(ss, characters)
 			}
 		}
-		if characterWatchChanged || characterStateChanged {
+		if c.Type == "combatMove" {
+			s.refreshCharacterWatches(ss, map[string]bool{updatedCharacterID: false}, false)
+		} else if characterWatchChanged || characterStateChanged {
 			s.refreshCharacterWatches(ss, nil, true)
 		}
 	} else if issue != "" && c.Seq == 0 {

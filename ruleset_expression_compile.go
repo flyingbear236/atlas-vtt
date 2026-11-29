@@ -194,6 +194,11 @@ func (s *RulesetSnapshot) compileExpressions() error {
 			return err
 		}
 	}
+	for id, stat := range s.Registry.Stats {
+		if stat.Movement && c.stats.types[id] != StatTypeInteger && stat.Type != StatTypeInteger {
+			return fmt.Errorf("stat.%s: movement requires an integer resource", id)
+		}
+	}
 	actions, err := c.compileActionPlans(s.Registry.Actions)
 	if err != nil {
 		return err

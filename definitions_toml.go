@@ -702,7 +702,7 @@ func tomlStatValue(raw any, expected StatType) (StatValue, error) {
 }
 
 func equalStatDefinition(left, right StatDefinition) bool {
-	if left.ID != right.ID || left.Name != right.Name || left.Type != right.Type || left.Kind != right.Kind || left.Group != right.Group || !equalRulesetFields(left.V04, right.V04) {
+	if left.ID != right.ID || left.Name != right.Name || left.Type != right.Type || left.Kind != right.Kind || left.Movement != right.Movement || left.Group != right.Group || !equalRulesetFields(left.V04, right.V04) {
 		return false
 	}
 	if left.Default == nil || right.Default == nil {

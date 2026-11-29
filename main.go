@@ -141,8 +141,9 @@ type Session struct {
 	ObjectGlow           ObjectGlowSettings                    `json:"objectGlow,omitempty"`
 	ResourceOverlays     []ResourceOverlayConfig               `json:"resourceOverlays,omitempty"`
 
-	RealIntervalMS       int64  `json:"realIntervalMs,omitempty"`
-	CombatSceneID        string `json:"combatSceneId,omitempty"`
+	MovementPolicy       MovementPolicy `json:"movementPolicy,omitempty"`
+	RealIntervalMS       int64          `json:"realIntervalMs,omitempty"`
+	CombatSceneID        string         `json:"combatSceneId,omitempty"`
 	timedRecipients      map[string]bool
 	areaModifiersDirty   bool
 	sheetArtworkRevision uint64

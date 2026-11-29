@@ -591,6 +591,9 @@ func (s *Server) publishRegistryChanged(session *Session) {
 	for peer := range s.peers {
 		if peer.session == session.ID {
 			s.send(peer, map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision})
+			if scene := session.Scenes[peer.sceneID]; sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
+				s.sendMapState(session, scene, peer)
+			}
 		}
 	}
 	s.publishResourceOverlayConfig(session)

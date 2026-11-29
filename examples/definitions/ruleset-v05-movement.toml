@@ -1,0 +1,14 @@
+[stat.speed]
+name = "Скорость (футов за ход)"
+default = 30
+
+[stat.movement]
+name = "Перемещение"
+type = "integer"
+resource = true
+movement = true
+default.formula = "floor(stat.speed * 3048 / 10)"
+
+[character.runner]
+name = "Путник"
+stat.speed = 30

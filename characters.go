@@ -182,13 +182,14 @@ type StatKind string
 const StatKindResource StatKind = "resource"
 
 type StatDefinition struct {
-	ID      string         `json:"id"`
-	Name    string         `json:"name"`
-	Type    StatType       `json:"type"`
-	Kind    StatKind       `json:"kind,omitempty"`
-	Group   string         `json:"group,omitempty"`
-	Default *StatValue     `json:"default,omitempty"`
-	V04     *RulesetFields `json:"v04,omitempty"`
+	Movement bool           `json:"movement,omitempty"`
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	Type     StatType       `json:"type"`
+	Kind     StatKind       `json:"kind,omitempty"`
+	Group    string         `json:"group,omitempty"`
+	Default  *StatValue     `json:"default,omitempty"`
+	V04      *RulesetFields `json:"v04,omitempty"`
 }
 
 func (definition StatDefinition) IsResource() bool { return definition.Kind == StatKindResource }
@@ -571,7 +572,14 @@ func ValidateEffectiveRegistry(registry EffectiveRegistry) error {
 	if len(registry.Stats) > MaxStatsPerRegistry || len(registry.Actions) > MaxActionsPerRegistry || len(registry.Presets) > MaxPresetsPerRegistry {
 		return errors.New("definition registry exceeds domain limits")
 	}
+	movementCount := 0
 	for id, definition := range registry.Stats {
+		if definition.Movement {
+			movementCount++
+			if movementCount > 1 || definition.V04 == nil || !definition.IsResource() || (definition.Type != "" && definition.Type != StatTypeInteger) {
+				return fmt.Errorf("movement requires one integer ruleset resource")
+			}
+		}
 		if id != definition.ID {
 			return fmt.Errorf("stat map key %q does not match id %q", id, definition.ID)
 		}

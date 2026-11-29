@@ -119,39 +119,49 @@ type InitiativeEntry struct {
 	Score   float64 `json:"score"`
 }
 type InitiativeState struct {
-	RoundSpanMS  int64             `json:"roundSpanMs,omitempty"` // fixed when the round opens
-	Acted        []string          `json:"acted,omitempty"`       // character ids whose personal turn ended this round
-	ElapsedMS    int64             `json:"elapsedMs,omitempty"`
-	Processed    bool              `json:"processed,omitempty"`
-	Entries      []InitiativeEntry `json:"entries"`
-	Active       string            `json:"active"`
-	Round        int               `json:"round"`
-	RoundSeconds float64           `json:"roundSeconds,omitempty"`
+	MovementTurn  string            `json:"movementTurn,omitempty"`
+	MovementReady []string          `json:"movementReady,omitempty"`
+	MovementUsed  []string          `json:"movementUsed,omitempty"`
+	MovementRound []string          `json:"movementRound,omitempty"`
+	RoundSpanMS   int64             `json:"roundSpanMs,omitempty"` // fixed when the round opens
+	Acted         []string          `json:"acted,omitempty"`       // character ids whose personal turn ended this round
+	ElapsedMS     int64             `json:"elapsedMs,omitempty"`
+	Processed     bool              `json:"processed,omitempty"`
+	Entries       []InitiativeEntry `json:"entries"`
+	Active        string            `json:"active"`
+	Round         int               `json:"round"`
+	RoundSeconds  float64           `json:"roundSeconds,omitempty"`
 }
 type InitiativeCommand struct {
-	Operation    string  `json:"operation"`
-	TokenID      string  `json:"tokenId,omitempty"`
-	Score        float64 `json:"score,omitempty"`
-	RoundSeconds float64 `json:"roundSeconds,omitempty"`
+	MovementPolicy *MovementPolicy `json:"movementPolicy,omitempty"`
+	Operation      string          `json:"operation"`
+	TokenID        string          `json:"tokenId,omitempty"`
+	Score          float64         `json:"score,omitempty"`
+	RoundSeconds   float64         `json:"roundSeconds,omitempty"`
 }
 type initiativeViewEntry struct {
 	InitiativeEntry
 	Name string `json:"name"`
 }
 type initiativeView struct {
-	InCombat       bool                  `json:"inCombat"`
-	OtherCombat    bool                  `json:"otherCombat,omitempty"`
-	ElapsedMS      int64                 `json:"elapsedMs,omitempty"`
-	RealIntervalMS int64                 `json:"realIntervalMs"`
-	Processed      bool                  `json:"processed,omitempty"`
-	Entries        []initiativeViewEntry `json:"entries"`
-	Active         string                `json:"active"`
-	Round          int                   `json:"round"`
-	RoundSeconds   float64               `json:"roundSeconds"`
+	MovementResource string                `json:"movementResource,omitempty"`
+	MovementPolicy   MovementPolicy        `json:"movementPolicy"`
+	MovementTurn     string                `json:"movementTurn,omitempty"`
+	MovementReady    []string              `json:"movementReady,omitempty"`
+	MovementUsed     []string              `json:"movementUsed,omitempty"`
+	InCombat         bool                  `json:"inCombat"`
+	OtherCombat      bool                  `json:"otherCombat,omitempty"`
+	ElapsedMS        int64                 `json:"elapsedMs,omitempty"`
+	RealIntervalMS   int64                 `json:"realIntervalMs"`
+	Processed        bool                  `json:"processed,omitempty"`
+	Entries          []initiativeViewEntry `json:"entries"`
+	Active           string                `json:"active"`
+	Round            int                   `json:"round"`
+	RoundSeconds     float64               `json:"roundSeconds"`
 }
 
 func validInitiative(v InitiativeState) bool {
-	if v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > maxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
+	if len(v.MovementReady) > maxInitiativeEntries || len(v.MovementUsed) > maxInitiativeEntries || len(v.MovementRound) > maxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > maxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
 		return false
 	}
 	seen := make(map[string]bool, len(v.Entries))
@@ -243,6 +253,10 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		v.ElapsedMS = 0
 		v.RoundSpanMS = 0
 		v.Processed = false
+	case "movementPolicy":
+		if c.MovementPolicy == nil {
+			return v, false
+		}
 	case "interval":
 		if !validClockSeconds(c.RoundSeconds, true) {
 			return v, false
@@ -344,6 +358,11 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		}
 		b.resetAreaAnchors(now)
 		ss.CombatSceneID = ""
+	case "movementPolicy":
+		if ss.CombatSceneID != "" {
+			return old, fmt.Errorf("Настройки перемещения изменяются вне боя")
+		}
+		ss.MovementPolicy = *cmd.MovementPolicy
 	case "interval":
 		if ss.CombatSceneID == "" {
 			if err := b.advanceReal(now, true, true); err != nil {
@@ -388,6 +407,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 		next.Acted = nil
 	}
+	if err := b.beginMovementTurn(scene, old, &next, cmd.Operation); err != nil {
+		return old, err
+	}
 	if !validInitiative(next) {
 		return old, fmt.Errorf("превышен предел трекера")
 	}
@@ -397,6 +419,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
+	out.MovementResource = movementResourceID(ss.Ruleset.Registry.Stats)
+	out.MovementPolicy = ss.MovementPolicy
+	out.MovementTurn = v.MovementTurn
 	for _, e := range v.Entries {
 		t := scene.Tokens[e.TokenID]
 		if player && t.Hidden {
@@ -407,6 +432,12 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 			name = t.Name
 		}
 		out.Entries = append(out.Entries, initiativeViewEntry{e, name})
+		if slices.Contains(v.MovementReady, t.CharacterInstanceID) {
+			out.MovementReady = append(out.MovementReady, e.TokenID)
+		}
+		if slices.Contains(v.MovementUsed, t.CharacterInstanceID) {
+			out.MovementUsed = append(out.MovementUsed, e.TokenID)
+		}
 		if v.Active == e.TokenID {
 			out.Active = v.Active
 		}

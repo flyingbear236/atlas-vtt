@@ -141,7 +141,7 @@ func parseRulesetPath(path string) ([]string, error) {
 }
 
 var rulesetReservedFields = map[string][]string{
-	"stat":      {"name", "description", "type", "default", "resource"},
+	"stat":      {"name", "description", "type", "default", "resource", "movement"},
 	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply"},
 	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area"},
 	"object":    {"name", "description", "actions", "effects"},
@@ -454,6 +454,16 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 			def.Kind = StatKindResource
 		}
 	}
+	if raw, exists := f["movement"]; exists {
+		value, ok := raw.(bool)
+		if !ok {
+			return def, fmt.Errorf("movement must be boolean")
+		}
+		def.Movement = value
+		if value && (!def.IsResource() || (def.Type != "" && def.Type != StatTypeInteger)) {
+			return def, fmt.Errorf("movement requires an integer resource")
+		}
+	}
 	raw := f["default"]
 	if formula, ok := raw.(map[string]any); ok {
 		if len(formula) != 1 {
@@ -470,6 +480,9 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 		def.Type = inferred
 	} else if def.Type != inferred {
 		return def, fmt.Errorf("default has type %q, expected %q", inferred, def.Type)
+	}
+	if def.Movement && def.Type != StatTypeInteger {
+		return def, fmt.Errorf("movement requires an integer resource")
 	}
 	value, err := tomlStatValue(raw, def.Type)
 	def.Default = &value
