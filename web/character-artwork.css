@@ -26,6 +26,7 @@
 .character-artwork-dialog> *{flex-shrink:0}
 .character-artwork-footer{justify-content:flex-end}.character-artwork-footer [role=status]{flex:1 1 120px;overflow-wrap:anywhere}
 .character-artwork-preview-frame{position:relative;isolation:isolate;overflow:hidden;align-self:center;background:var(--panel);outline:1px solid var(--border);border-radius:8px;cursor:grab;touch-action:none;user-select:none}
+.character-artwork-preview-frame>.character-artwork-layer{inset:0 auto auto 0;transform-origin:top left}
 .character-artwork-preview-frame.dragging{cursor:grabbing}
 .character-artwork-preview-content{position:absolute;inset:0;pointer-events:none;overflow:hidden;color:var(--text)}
 .character-artwork-preview-identity{display:flex;align-items:center;gap:7px;height:100%;padding:2px;min-width:0}

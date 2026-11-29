@@ -1,8 +1,8 @@
 // Durable commands are sent one at a time. A reconnect resends the same sequence;
 // the server's persisted receipt makes that retry idempotent.
 export class Outbox {
-  constructor(storage, key, send, changed, completed) {
-    this.storage=storage; this.key=key; this.send=send; this.changed=changed; this.completed=completed;
+  constructor(storage, key, send, changed, completed, observe) {
+    this.storage=storage; this.key=key; this.send=send; this.changed=changed; this.completed=completed; this.observe=observe;
     const saved=storage.getItem(key);
     this.data=saved?JSON.parse(saved):{client:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'),seq:0,queue:[]};
     if(!this.data||typeof this.data.client!=='string'||!this.data.client||!Number.isSafeInteger(this.data.seq)||this.data.seq<0||!Array.isArray(this.data.queue)||this.data.queue.some((c,i,a)=>!c||c.client!==this.data.client||!Number.isSafeInteger(c.seq)||c.seq<1||(i>0&&c.seq!==a[i-1].seq+1))||(this.data.queue.length&&this.data.queue.at(-1).seq!==this.data.seq))throw new Error('Invalid command queue');
@@ -18,14 +18,15 @@ export class Outbox {
     const batch=commands.map((cmd,i)=>({...cmd,client:this.data.client,seq:seq+i+1}));
     this.data.seq+=batch.length;for(const cmd of batch)this.data.queue.push(cmd);
     try{this.persist();}catch(e){this.data.seq=seq;this.data.queue.length=length;throw e;}
+    if(this.observe)for(const cmd of batch)this.observe('enqueued',cmd);
     this.changed();this.flush();return batch;
   }
   flush(){if(this.inflight||!this.data.queue.length)return;if(this.send(this.data.queue[0]))this.inflight=true;}
-  reconnect(){this.inflight=false;this.flush();}
+  reconnect(){this.inflight=false;if(this.data.queue.length)this.observe?.('resumed',this.data.queue[0]);this.flush();}
   ack(msg){const cmd=this.data.queue[0];if(!cmd||cmd.seq!==msg.seq)return;
     this.data.queue.shift();this.persist();this.inflight=false;this.completed(cmd,msg.error,msg.errorCode,msg);this.changed();this.flush();
   }
-  retry(){this.inflight=false;this.flush();}
+  retry(){this.inflight=false;if(this.data.queue.length)this.observe?.('retry',this.data.queue[0]);this.flush();}
   hasQueuedBehindInflight(){return this.inflight&&this.data.queue.length>1;}
 }
 

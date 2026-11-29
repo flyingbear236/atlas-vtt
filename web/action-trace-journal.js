@@ -46,6 +46,27 @@ function renderSteps(trace,container){
 }
 function valueText(value){if(value&&typeof value==='object')return value.value??JSON.stringify(value);return String(value??'—');}
 
+// Keep the window inside the viewport, including after a viewport resize.
+export function fitTraceRect(rect,viewportWidth,viewportHeight){
+ const margin=8,maxWidth=Math.max(1,viewportWidth-margin*2),maxHeight=Math.max(1,viewportHeight-margin*2);
+ const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+ const width=clamp(rect.width,Math.min(300,maxWidth),maxWidth),height=clamp(rect.height,Math.min(200,maxHeight),maxHeight);
+ return {left:clamp(rect.left,margin,Math.max(margin,viewportWidth-margin-width)),top:clamp(rect.top,margin,Math.max(margin,viewportHeight-margin-height)),width,height};
+}
+function installTraceWindow(panel,header,grip){
+ let gesture=null;
+ const viewport=()=>({width:document.documentElement.clientWidth,height:document.documentElement.clientHeight});
+ const place=rect=>{const view=viewport(),fitted=fitTraceRect(rect,view.width,view.height);Object.assign(panel.style,{left:`${fitted.left}px`,top:`${fitted.top}px`,width:`${fitted.width}px`,height:`${fitted.height}px`,right:'auto',bottom:'auto'});};
+ const fit=()=>{if(!panel.hidden&&panel.style.width)place(panel.getBoundingClientRect());};
+ const bind=(handle,resize)=>{
+  handle.addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('button'))return;gesture={id:e.pointerId,x:e.clientX,y:e.clientY,rect:panel.getBoundingClientRect(),resize};handle.setPointerCapture(e.pointerId);e.preventDefault();});
+  handle.addEventListener('pointermove',e=>{if(gesture?.id!==e.pointerId)return;const {rect,x,y}=gesture,dx=e.clientX-x,dy=e.clientY-y,view=viewport();if(resize)place({left:rect.left,top:rect.top,width:Math.min(rect.width+dx,view.width-8-rect.left),height:Math.min(rect.height+dy,view.height-8-rect.top)});else place({left:rect.left+dx,top:rect.top+dy,width:rect.width,height:rect.height});});
+  const finish=e=>{if(gesture?.id===e.pointerId)gesture=null;};
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(name,finish);
+ };
+ bind(header,false);bind(grip,true);window.addEventListener('resize',fit);return fit;
+}
+
 export class ActionTraceJournal {
  constructor(mount=document.body,sendPage=()=>false){
   this.sceneId='';this.enabled=false;this.events=new Map();this.selected='';
@@ -54,10 +75,9 @@ export class ActionTraceJournal {
   const header=document.createElement('header');header.className='action-trace-header';header.append(text('strong','Трассировка действий'));
   this.closeButton=document.createElement('button');this.closeButton.type='button';this.closeButton.className='subtle action-trace-close';this.closeButton.textContent='×';this.closeButton.setAttribute('aria-label','Закрыть журнал');header.append(this.closeButton);
   this.detail=document.createElement('div');this.detail.className='action-trace-detail';
-  this.panel.append(header,this.detail);mount.append(this.panel);
+  const grip=document.createElement('div');grip.className='action-trace-resize';grip.title='Изменить размер окна';grip.setAttribute('aria-hidden','true');
+  this.panel.append(header,this.detail,grip);mount.append(this.panel);this.fitWindow=installTraceWindow(this.panel,header,grip);
   this.closeButton.onclick=()=>this.setOpen(false);
-  this.keyDown=event=>{if(event.key==='Escape'&&!this.panel.hidden&&event.target.closest('.action-trace-panel'))this.setOpen(false)};
-  document.addEventListener('keydown',this.keyDown);
  }
  setContext(sceneId,enabled){
   sceneId=String(sceneId||'');enabled=!!enabled&&!!sceneId;
@@ -70,7 +90,7 @@ export class ActionTraceJournal {
   this.loading=true;this.requestedCursor=cursor;this.render();
  }
  openEntry(id,messages){if(!this.enabled||!this.events.has(id))return;this.selected=id;if(messages?.length)this.events.get(id).messages=messages;this.setOpen(true);this.detail.scrollTop=0;}
- setOpen(open){this.panel.hidden=!open||!this.enabled;if(!this.panel.hidden)this.render();}
+ setOpen(open){this.panel.hidden=!open||!this.enabled;if(!this.panel.hidden){this.fitWindow?.();this.render();}}
  handle(message){
   if(!this.enabled)return false;
   if((message?.type==='rollHistory'||message?.type==='actionTraceHistory')&&message.sceneId===this.sceneId){

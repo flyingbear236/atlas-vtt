@@ -71,8 +71,6 @@ export class CharacterTracePanel{
  constructor({save,canEdit=snapshot=>!!snapshot?.permissions?.manage}){
   this.save=save;this.canEdit=canEdit;this.snapshot=null;this.model=null;this.edits=new Map();this.openId='';
   this.host=document.createElement('aside');this.host.className='character-trace-shell';this.host.hidden=true;this.host.setAttribute('aria-label','Трассировка характеристики');document.body.append(this.host);
-  this.onKey=event=>{if(event.key==='Escape'&&!this.host.hidden){event.preventDefault();this.close();}};
-  document.addEventListener('keydown',this.onKey);
   this.onResize=()=>this.position();window.addEventListener('resize',this.onResize);
  }
  open(snapshot,id){

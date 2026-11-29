@@ -61,7 +61,6 @@ export class ActionReferencePanel{
   close.onclick=()=>this.close();
   this.card=document.createElement('div');this.card.className='action-reference-card';
   this.host.append(close,this.card);document.body.append(this.host);
-  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!this.host.hidden&&!document.querySelector('dialog[open]')){event.preventDefault();this.close();}});
   window.addEventListener('resize',()=>this.position());
  }
  open(snapshot,definition,group){

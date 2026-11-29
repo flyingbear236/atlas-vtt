@@ -35,6 +35,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 	}
 	var run actionExecution
 	if err := run.prepare(session, p.sceneID, p.member, *request, nil); err != nil {
+		s.diagnosticProjectionFailure("action.targets_prepare_failed", session, request.CharacterID, err)
 		response["error"] = "Действие или источник недоступны"
 		return
 	}

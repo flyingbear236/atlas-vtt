@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -806,6 +807,19 @@ func (s *Server) importCampaignMedia(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	j.result.Catalog = campaignMediaSnapshot(ss)
+	level := slog.LevelInfo
+	if j.result.Skipped > 0 || len(j.result.Issues) > 0 {
+		level = slog.LevelWarn
+	}
+	if s.diag.enabled(level) {
+		s.diagnostic(level, "media.import_completed", "campaign", ss.ID, "imported", j.result.Imported, "skipped", j.result.Skipped, "issues", len(j.result.Issues))
+		for i, issue := range j.result.Issues {
+			if i >= 8 {
+				break
+			}
+			s.diagnostic(slog.LevelWarn, "media.import_issue", "campaign", ss.ID, "reason", diagnosticReason(issue.Message))
+		}
+	}
 	reply(w, j.result)
 }
 

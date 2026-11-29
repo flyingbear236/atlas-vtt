@@ -1,3 +1,4 @@
+import {diag,failureMetadata} from './diagnostic-journal.js';
 // Apply wire patches immutably; untouched branches retain their identity.
 export function applyCharacterChanges(snapshot, changes) {
  if(!Array.isArray(changes)||changes.length>128)throw Error('Invalid character delta');
@@ -5,7 +6,7 @@ export function applyCharacterChanges(snapshot, changes) {
  const assign=(node,key,value)=>Object.defineProperty(node,key,{value,writable:true,enumerable:true,configurable:true});
  for(const op of changes){
   if(!Array.isArray(op.path)||!op.path.length||op.path.length>6||op.path.some(k=>typeof k!=='string'))throw Error('Invalid character path');
-  if(!['instance','effective','preset','presetArtwork','statDefinitions','referenceNames','actions','permissions','registryRevision','actionSelectors','actionGroups','actionPreviews','inactiveActionSources','itemNames','itemDetails','directEffects','statFields','statTraces','traceAvailable'].includes(op.path[0]))throw Error('Invalid character field');
+  if(!['instance','effective','preset','presetArtwork','portraitAssetId','statDefinitions','referenceNames','actions','permissions','registryRevision','actionSelectors','actionGroups','actionPreviews','inactiveActionSources','itemNames','itemDetails','directEffects','statFields','statTraces','traceAvailable'].includes(op.path[0]))throw Error('Invalid character field');
   let node=next;
   const validKey=(obj,key)=>!Array.isArray(obj)||(/^(0|[1-9]\d*)$/.test(key)&&Number(key)<obj.length);
   for(const key of op.path.slice(0,-1)){
@@ -39,10 +40,10 @@ export class CharacterWatch {
   if(!message.executionId||!defer(message.executionId,flush))flush();
   // Bound pending visuals. Release the oldest gate rather than requesting a
   // snapshot that would disclose future action results.
-  if(this.queue.length>128){const oldest=this.queue[0];if(oldest?.message.executionId&&release)release(oldest.message.executionId);else this.resync();}
+  if(this.queue.length>128){diag('warn','character.visual_queue_limit',{character:this.characterId,pending:this.queue.length});const oldest=this.queue[0];if(oldest?.message.executionId&&release)release(oldest.message.executionId);else this.resync();}
   return true;
  }
- requestTrace(statId){const s=this.snapshot;if(!s?.traceAvailable||!s.characterSequence)return false;if(this.traces.has(statId)||this.tracePending.has(statId))return true;if(this.tracePending.size>=8)return false;const timer=setTimeout(()=>{if(this.tracePending.get(statId)!==timer)return;this.tracePending.delete(statId);this.onTrace({statId,characterId:s.characterId,characterSequence:s.characterSequence,error:'timeout'});},5000);this.tracePending.set(statId,timer);if(this.send({type:'characterStatTrace',characterId:s.characterId,characterWatch:this.request,characterSequence:s.characterSequence,statId})===false){clearTimeout(timer);this.tracePending.delete(statId);return false;}return true;}
+ requestTrace(statId){const s=this.snapshot;if(!s?.traceAvailable||!s.characterSequence)return false;if(this.traces.has(statId)||this.tracePending.has(statId))return true;if(this.tracePending.size>=8)return false;const timer=setTimeout(()=>{if(this.tracePending.get(statId)!==timer)return;this.tracePending.delete(statId);diag('warn','character.trace_timeout',{character:s.characterId,stat:statId});this.onTrace({statId,characterId:s.characterId,characterSequence:s.characterSequence,error:'timeout'});},5000);this.tracePending.set(statId,timer);if(this.send({type:'characterStatTrace',characterId:s.characterId,characterWatch:this.request,characterSequence:s.characterSequence,statId})===false){clearTimeout(timer);this.tracePending.delete(statId);return false;}return true;}
  handle(message){
   if(!['characterSnapshot','characterDelta','characterWatchClosed','characterStatTrace'].includes(message.type))return false;
   if(message.characterWatch!==this.request||message.characterId!==this.characterId)return true;
@@ -50,15 +51,15 @@ export class CharacterWatch {
    if(message.characterSequence!==this.snapshot?.characterSequence)return true;
    clearTimeout(this.tracePending.get(message.statId));this.tracePending.delete(message.statId);
    if(!message.error){this.traces.set(message.statId,message.statTraces||{});if(this.traces.size>16)this.traces.delete(this.traces.keys().next().value);}
-   this.onTrace(message);return true;
+   if(message.error)diag('warn','character.trace_failed',{character:this.characterId,stat:message.statId,server_reason:message.diagnosticReason||'unclassified_error'});this.onTrace(message);return true;
   }
   this.pending.delete(message.characterWatch);
   if(message.type==='characterWatchClosed'){const characterId=this.characterId;this.characterId='';this.reset();this.onChange(null,message.reason||'closed',characterId);return true;}
   if(!Number.isSafeInteger(message.revision)||message.revision<this.revision)return true;
   if(message.type==='characterDelta'){
    if(this.snapshot&&message.characterSequence<=this.snapshot.characterSequence)return true;
-   if(!this.snapshot||message.baseSequence!==this.snapshot.characterSequence||message.characterSequence!==message.baseSequence+1){this.resync();return true;}
-   try{message={...applyCharacterChanges(this.snapshot,message.changes),type:'characterSnapshot',revision:message.revision,characterSequence:message.characterSequence,executionId:message.executionId};}catch{this.resync();return true;}
+   if(!this.snapshot||message.baseSequence!==this.snapshot.characterSequence||message.characterSequence!==message.baseSequence+1){diag('warn','character.delta_gap',{character:this.characterId,base_sequence:message.baseSequence,character_sequence:message.characterSequence,expected:this.snapshot?.characterSequence});this.resync();return true;}
+   try{message={...applyCharacterChanges(this.snapshot,message.changes),type:'characterSnapshot',revision:message.revision,characterSequence:message.characterSequence,executionId:message.executionId};}catch(error){diag('warn','character.delta_invalid',{character:this.characterId,...failureMetadata(error)});this.resync();return true;}
   }else if(message.characterSequence&&this.snapshot?.characterSequence>=message.characterSequence)return true;
   this.revision=message.revision;this.snapshot=message;this.traces.clear();this.clearTracePending();this.onChange(message,'snapshot');return true;
  }

@@ -107,7 +107,7 @@ func resourceOverlayDefinitions(registry EffectiveRegistry, config []ResourceOve
 	return definitions
 }
 
-func characterDisplayForConfig(session *Session, registry EffectiveRegistry, characterID string) (CharacterDisplay, bool) {
+func characterDisplayForConfig(session *Session, registry EffectiveRegistry, characterID string, diagnostics ...*Server) (CharacterDisplay, bool) {
 	instance, exists := session.CharacterInstances[characterID]
 	if !exists {
 		return CharacterDisplay{}, false
@@ -126,6 +126,9 @@ func characterDisplayForConfig(session *Session, registry EffectiveRegistry, cha
 			if computed == nil {
 				state, err := resourceState(instance, &preset, registry)
 				if err != nil {
+					if len(diagnostics) > 0 {
+						diagnostics[0].diagnosticProjectionFailure("character.resource_projection_failed", session, characterID, err)
+					}
 					return CharacterDisplay{}, false
 				}
 				computed = state.Resources
@@ -272,6 +275,7 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 	}
 	registry, err := MergeDefinitionRegistries(sessionRegistries(session))
 	if err != nil {
+		s.diagnosticProjectionFailure("character.resource_registry_failed", session, "", err)
 		return
 	}
 	for peer := range s.peers {
@@ -299,7 +303,7 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 			if !visible {
 				continue
 			}
-			if display, exists := characterDisplayForConfig(session, registry, characterID); exists {
+			if display, exists := characterDisplayForConfig(session, registry, characterID, s); exists {
 				message := map[string]any{"type": "characterDisplayChanged", "sceneId": peer.sceneID, "characterId": characterID, "display": display}
 				if len(executionID) > 0 {
 					message["executionId"] = executionID[0]

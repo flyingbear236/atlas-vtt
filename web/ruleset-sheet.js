@@ -1,3 +1,4 @@
+import {diag,journal} from './diagnostic-journal.js';
 export function displayRulesetValue(value){
   if(typeof value==='boolean')return value?'Да':'Нет';
   return typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'');
@@ -33,17 +34,17 @@ export class ActionTargetPicker {
     this.status=document.createElement('small');this.status.textContent='Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.banner.append(title,this.status);
     (document.getElementById('stage')||document.body).append(this.banner);
-    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&this.request){event.preventDefault();this.close();}});
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&this.request&&!document.querySelector('dialog:modal')){event.preventDefault();this.close();}});
   }
 
   open(sceneId,action,title,selector="select(character)"){
-    this.close();
+    this.close('replaced');
     this.selector=selector;this.request={type:'actionTargets',sceneId,action,seq:++this.seq};
     this.targets=[];this.ready=false;this.pendingCharacter='';
     this.status.textContent=selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.banner.hidden=false;this.onChange?.();
     if(!this.send(this.request)){
-      this.close();return false;
+      diag('warn','action.target_request_failed',{scene:sceneId,reason:'send_failed'});this.close('send_failed');return false;
     }
     return true;
   }
@@ -51,8 +52,8 @@ export class ActionTargetPicker {
   handle(message){
     if(message.type!=='actionTargets')return false;
     if(!this.request||message.seq!==this.request.seq||message.sceneId!==this.request.sceneId)return true;
-    if(message.error){this.status.textContent=message.error;this.targets=[];return true;}
-    this.ready=true;this.targets=message.targets||[];
+    if(message.error){diag('warn','action.target_request_failed',{scene:message.sceneId,server_reason:message.diagnosticReason||'unclassified_error'});this.status.textContent=message.error;this.targets=[];return true;}
+    this.ready=true;this.targets=message.targets||[];if(journal.enabled('debug','action'))diag('debug','action.targets_resolved',{scene:message.sceneId,count:this.targets.length});
     if(this.pendingCharacter){const character=this.pendingCharacter;this.pendingCharacter='';this.choose(character);}
     return true;
   }
@@ -61,20 +62,20 @@ export class ActionTargetPicker {
   choose(characterId=''){
     if(!this.request)return false;
     if(!characterId){
-      if(this.execute(this.request.sceneId,{...this.request.action}))this.close();
+      if(this.execute(this.request.sceneId,{...this.request.action}))this.close('submitted');
       return true;
     }
     if(!this.ready){this.pendingCharacter=characterId;this.status.textContent='Проверяем доступность выбранной цели…';return true;}
     const matches=this.targets.filter(target=>this.selector==='select(object)'?target.elementId===characterId:target.characterId===characterId);
-    if(matches.length!==1){
+    if(matches.length!==1){diag('warn','action.target_unavailable',{scene:this.request.sceneId,reason:'target_not_selectable',count:matches.length});
       this.status.textContent='Эта цель недоступна. Выберите другую цель или пустое место карты.';
       return true;
     }
     const target=matches[0];
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:target.elementId}:{characterId:target.characterId}};
-    if(this.execute(this.request.sceneId,action))this.close();
+    if(this.execute(this.request.sceneId,action))this.close('submitted');
     return true;
   }
 
-  close(){this.request=null;this.targets=[];this.ready=false;this.pendingCharacter='';this.banner.hidden=true;this.onChange?.();}
+  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.targets=[];this.ready=false;this.pendingCharacter='';this.banner.hidden=true;this.onChange?.();}
 }

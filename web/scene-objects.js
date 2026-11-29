@@ -1,3 +1,4 @@
+import {diag,failureMetadata} from './diagnostic-journal.js';
 import {inversePoint, tileAvailable} from './scene-content.js';
 
 export const isSceneObject = element => !!element?.interaction && !element.interaction.disabled;
@@ -71,7 +72,7 @@ export async function objectImageBlob(media,maxSide,fetchPart,signal){
 class MediaView {
   constructor(fetchPart){this.fetchPart=fetchPart;this.controller=null;this.url='';}
   clear(){this.controller?.abort();this.controller=null;if(this.url)URL.revokeObjectURL(this.url);this.url='';}
-  async show(media,img,maxSide,onReady,onError){this.clear();const controller=this.controller=new AbortController();try{const blob=await objectImageBlob(media,maxSide,this.fetchPart,controller.signal);if(controller.signal.aborted)return;this.url=URL.createObjectURL(blob);img.src=this.url;await img.decode();if(!controller.signal.aborted)onReady?.();}catch(e){if(!controller.signal.aborted)onError?.(e);} }
+  async show(media,img,maxSide,onReady,onError){this.clear();const controller=this.controller=new AbortController();try{const blob=await objectImageBlob(media,maxSide,this.fetchPart,controller.signal);if(controller.signal.aborted)return;this.url=URL.createObjectURL(blob);img.src=this.url;await img.decode();if(!controller.signal.aborted)onReady?.();}catch(e){if(!controller.signal.aborted){diag('warn','object.artwork_failed',failureMetadata(e));onError?.(e);}} }
 }
 
 // All private fields stay in this editor only. The scene snapshot contains
@@ -93,7 +94,7 @@ export class SceneObjectEditor {
       // Conversion is immediate in the map; persistence follows the same
       // reliable close/save path as the rest of the form.
       if(enable)this.optimistic(this.model.element,this.model.assets);
-    }catch(e){if(request===this.request)this.toast(e.message);}
+    }catch(e){if(request===this.request){diag('warn','object.open_failed',failureMetadata(e));this.toast(e.message);}}
   }
   async refresh(){const model=this.model;if(!model)return;try{const data=await this.read(model.scene,model.id);if(this.model!==model)return;model.actions=data.actions||[];if(this.active[0]!=='hover'&&!model.actions.some(a=>a.id===this.active[0]))this.active=['hover','any'];this.renderMatrix();this.renderCell();}catch(e){if(this.model===model)this.toast(e.message);}}
   get message(){const [id,branch]=this.active,i=this.model.element.interaction;if(id==='hover')return i.hover||{};return i.reactions[id]?.[branch]||{};}
@@ -128,7 +129,7 @@ export class SceneObjectEditor {
     const model=this.model;if(this.changed){const e=clone(model.element),i=e.interaction;e.name=e.name.trim()||'Объект';if(i.hover&&emptyMessage(i.hover))delete i.hover;for(const [id,r] of Object.entries(i.reactions||{})){for(const [key] of branches)if(emptyMessage(r[key]))delete r[key];if(!Object.keys(r).length)delete i.reactions[id];}
       const key=this.key(model.scene,model.id),draft={element:e,assets:model.assets};this.pending.set(key,draft);
       if(model.scene===this.context())this.optimistic(e,model.assets);
-      draft.promise=Promise.resolve(this.save(model.scene,model.id,{name:e.name,assetId:e.assetId,interaction:i})).then(()=>{if(this.pending.get(key)===draft)this.pending.delete(key);}).catch(error=>{this.toast(`Настройки не сохранены: ${error.message}. Откройте объект повторно для восстановления черновика.`);});
+      draft.promise=Promise.resolve(this.save(model.scene,model.id,{name:e.name,assetId:e.assetId,interaction:i})).then(()=>{if(this.pending.get(key)===draft)this.pending.delete(key);}).catch(error=>{diag('warn','object.operation_failed',failureMetadata(error));this.toast(`Настройки не сохранены: ${error.message}. Откройте объект повторно для восстановления черновика.`);});
     }
     this.request++;this.avatarMedia.clear();this.cellMedia.clear();this.dialog.close();this.model=null;return true;
   }

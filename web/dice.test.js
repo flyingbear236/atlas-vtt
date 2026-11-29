@@ -49,6 +49,17 @@ test('manual formulas keep modifiers and synchronize counts',async()=>{
   assert.equal(duplicate.groups.reduce((sum,group)=>sum+group.count,0),4);
 });
 
+test('ten-die changes keep the roll bounded and subtract across repeated terms',async()=>{
+  const {parseDiceFormula,changeDiceCount}=await import('./dice.js');
+  assert.equal(changeDiceCount(parseDiceFormula('2d20 - 3'),6,10).expression,'2d20 + 10d6 - 3');
+  assert.equal(changeDiceCount(parseDiceFormula('5d8 + 2d6 + 7d8 + 3'),8,-10).expression,'2d6 + 2d8 + 3');
+  assert.equal(changeDiceCount(parseDiceFormula('3d8 + 2d6'),8,-10).expression,'2d6');
+  assert.equal(changeDiceCount(parseDiceFormula('3d8'),8,-10).expression,'');
+  assert.equal(changeDiceCount(parseDiceFormula('97d20'),6,10).expression,'97d20 + 3d6');
+  assert.equal(changeDiceCount(parseDiceFormula('100d20'),20,10),null);
+  assert.equal(changeDiceCount(parseDiceFormula('2d20'),6,-10),null);
+});
+
 test('invalid and incomplete manual formulas are rejected without evaluation',async()=>{
   const {parseDiceFormula}=await import('./dice.js');
   for(const bad of ['', '2d20 +', '2d20 - 1d6', '3d7', '3d6 + foo', '101d6', '1d20 * 3', '2d20 + 1d6 + ', '3', '2d20 1d6']){

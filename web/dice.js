@@ -1,3 +1,5 @@
+import {diag,journal} from './diagnostic-journal.js';
+import {popupClose} from './popup-close.js';
 export const DICE_SIDES=[4,6,8,10,12,20];
 export const MAX_DICE_COUNT=100;
 export const MAX_ROLL_JOURNAL=500;
@@ -26,8 +28,8 @@ export class DiceAnimator {
   }
 
   enqueue(event){
-    const count=eventDiceCount(event);if(!this.#eligible(event)||!Number.isSafeInteger(count)||count<1||count>MAX_ANIMATED_DICE)return false;
-    if(this.working&&this.pending.length>=MAX_PENDING_ANIMATIONS)return false;
+    const count=eventDiceCount(event);if(!this.#eligible(event))return false;if(!Number.isSafeInteger(count)||count<1||count>MAX_ANIMATED_DICE){if(journal.enabled('debug','dice'))diag('debug','dice.animation_skipped',{scene:this.sceneId,count,reason:'dice_count_limit'});return false;}
+    if(this.working&&this.pending.length>=MAX_PENDING_ANIMATIONS){diag('warn','dice.animation_queue_full',{scene:this.sceneId,pending:this.pending.length});return false;}
     this.pending.push(event);this.#drain();return true;
   }
 
@@ -94,7 +96,27 @@ const diceIcon=sides=>`<svg viewBox="0 0 24 24" width="23" height="23" fill="non
 export function createDicePanel(inspector=null){
   const stage=inspector?null:document.getElementById('stage');inspector=inspector||document.querySelector('.inspector');
   const root=document.createElement('section');root.id='dicePanel';root.className='dice-panel';root.hidden=true;
-  root.innerHTML=`<form class="dice-manual"><label class="dice-expression-label" for="diceExpression"><input aria-label="Формула броска" id="diceExpression" data-dice-expression value="1d20" maxlength="512" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="diceExpressionHint"><svg class="dice-expression-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-.8L20 7.7 16.3 4 4.8 15.5 4 20Z"/></svg></label><small id="diceExpressionHint" data-dice-error aria-live="polite" hidden></small><div class="dice-options" role="group" aria-label="Количество кубиков">${DICE_SIDES.map(sides=>`<div class="dice-pick" data-dice-pick="${sides}"><button class="dice-adjust" type="button" data-dice-plus="${sides}" aria-label="Добавить d${sides}">+</button><span class="dice-option" aria-label="d${sides}"><output data-dice-count="${sides}" aria-label="Количество d${sides}">0</output>${diceIcon(sides)}<span>d${sides}</span></span><button class="dice-adjust" type="button" data-dice-minus="${sides}" aria-label="Убрать d${sides}">−</button></div>`).join('')}</div><button class="primary dice-submit" data-dice-submit type="submit">Бросить</button></form><div class="dice-last-result" data-dice-last hidden><small>Результат броска</small><strong data-dice-total></strong><span data-dice-values></span></div><div class="dice-last-result" data-action-last role="status" hidden></div><label class="dice-animation">Анимации<select data-roll-animation><option value="all">Все броски</option><option value="self">Только мои</option><option value="off">Выключены</option></select></label>`;
+  root.innerHTML=`
+    <form class="dice-manual">
+      <div class="dice-formula-row">
+        <label class="dice-expression-label" for="diceExpression">
+          <input aria-label="Формула броска" id="diceExpression" data-dice-expression value="1d20" maxlength="512" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="diceExpressionHint">
+          <svg class="dice-expression-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-.8L20 7.7 16.3 4 4.8 15.5 4 20Z"/></svg>
+        </label>
+      </div>
+      <small id="diceExpressionHint" data-dice-error aria-live="polite" hidden></small>
+      <div class="dice-options" role="group" aria-label="Количество кубиков">${DICE_SIDES.map(sides=>`
+        <button class="dice-pick" type="button" data-dice-pick="${sides}" title="ЛКМ — добавить, ПКМ — убрать. С Ctrl шаг 10.">
+          <span class="dice-pick-count" data-dice-count hidden></span>
+          ${diceIcon(sides)}
+          <span class="dice-pick-label">d${sides}</span>
+        </button>`).join('')}
+      </div>
+      <button class="primary dice-submit" data-dice-submit type="submit">Бросить</button>
+    </form>
+    <div class="dice-last-result" data-dice-last hidden><strong data-dice-total></strong><span data-dice-values></span></div>
+    <div class="dice-last-result" data-action-last role="status" hidden></div>
+    <label class="dice-animation">Анимации<select data-roll-animation><option value="all">Все броски</option><option value="self">Только мои</option><option value="off">Выключены</option></select></label>`;
   const quick=document.createElement('button');quick.type='button';quick.className='quick-d20';quick.hidden=true;quick.title='Быстрый бросок';quick.setAttribute('aria-label','Быстрый бросок');quick.setAttribute('aria-expanded','false');quick.innerHTML='<svg viewBox="0 0 64 64" aria-hidden="true"><path fill="#20372e" d="M32 3 57 17 61 43 32 61 3 43 7 17Z"/><path fill="#415d48" d="M19 20H45L32 47Z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M32 3 57 17 61 43 32 61 3 43 7 17ZM32 3 19 20 7 17M32 3 45 20 57 17M19 20H45L32 47ZM19 20 3 43 32 47 32 61M45 20 61 43 32 47"/><text x="32" y="32" fill="currentColor" font-size="12" font-weight="800" text-anchor="middle">20</text></svg>';
   root.classList.add('quick-dice-popover');
   const tools=stage?.querySelector('.canvas-tools');
@@ -103,14 +125,24 @@ export function createDicePanel(inspector=null){
     const controls=document.createElement('div');controls.className='quick-dice-controls';
     tools.before(dock);controls.append(tools,quick);dock.append(root,controls);
   }else (stage||inspector)?.append(root,quick);
-  const setQuick=open=>{root.hidden=!open;quick.setAttribute('aria-expanded',String(open));quick.classList.toggle('active',open);};quick.onclick=()=>setQuick(root.hidden);root.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();setQuick(false);quick.focus();}});
+  const setQuick=open=>{root.hidden=!open;quick.setAttribute('aria-expanded',String(open));quick.classList.toggle('active',open);};
+  const closeQuick=()=>{setQuick(false);quick.focus();};
+  quick.setAttribute('aria-controls',root.id);
+  quick.onclick=()=>setQuick(root.hidden);
+  const closeButton=popupClose(closeQuick,false);
+  closeButton.setAttribute('aria-label','Закрыть панель бросков');
+  root.querySelector('.dice-formula-row').append(closeButton);
+  root.addEventListener('keydown',event=>{
+    if(event.key!=='Escape'||event.defaultPrevented||event.isComposing)return;
+    event.preventDefault();event.stopPropagation();closeQuick();
+  });
   const journal=document.createElement('section');journal.id='diceJournal';journal.className='dice-journal-popover';journal.hidden=true;
   journal.innerHTML='<div class="dice-journal-header"><strong>Журнал действий и бросков <span data-roll-count></span></strong><button type="button" class="subtle" data-journal-close aria-label="Закрыть журнал">×</button></div><div class="roll-entries" data-roll-entries aria-live="polite"></div>';
-  document.body.append(journal);
+  (document.getElementById('journalAnchor')||document.body).append(journal);
   const overlay=document.createElement('div');overlay.className='dice-total-overlay';overlay.hidden=true;overlay.setAttribute('aria-live','polite');document.body.append(overlay);
   const toggle=document.getElementById('diceJournalToggle');
   const setJournal=open=>{journal.hidden=!open;if(toggle){toggle.setAttribute('aria-expanded',String(open));toggle.classList.toggle('active',open);}if(open)journal.querySelector('[data-roll-entries]').scrollTop=0;};
-  toggle?.addEventListener('click',()=>setJournal(journal.hidden));journal.querySelector('[data-journal-close]').onclick=()=>setJournal(false);
+  toggle?.addEventListener('click',()=>setJournal(journal.hidden));journal.querySelector('[data-journal-close]').onclick=()=>{if(journal.contains(document.activeElement))toggle?.focus();setJournal(false);};
   root.diceUI={journal,overlay,toggle,setJournal,quick,setQuick};return root;
 }
 
@@ -126,7 +158,7 @@ export function cycleDiceSides(current,direction=1){
 }
 
 // A bounded additive grammar: positive dice terms and signed integer constants.
-// The text is only reformatted by explicit stepper interaction, never while typing.
+// The text is reformatted when a dice card changes the count.
 export function parseDiceFormula(value){
   const input=String(value??'').trim();
   if(!input)return {error:'Введите формулу броска'};
@@ -158,13 +190,26 @@ export function normalizeDiceGroups(value){
 }
 
 export function changeDiceCount(parsed,sides,delta){
-  if(parsed.error||!DICE_SIDES.includes(sides)||![-1,1].includes(delta))return null;
-  const groups=parsed.groups.map(group=>({...group}));
-  const match=groups.find(group=>group.sides===sides);
-  const count=groups.reduce((sum,group)=>sum+group.count,0);
-  if(delta>0&&(count>=MAX_DICE_COUNT||!match&&groups.length>=MAX_DICE_GROUPS))return null;
-  if(match){match.count+=delta;if(match.count===0)groups.splice(groups.indexOf(match),1);}
-  else if(delta>0)groups.push({count:1,sides});
+  if(parsed.error||!DICE_SIDES.includes(sides)||![-10,-1,1,10].includes(delta))return null;
+  let groups=parsed.groups.map(group=>({...group}));
+  if(delta>0){
+    const match=groups.find(group=>group.sides===sides);
+    const count=groups.reduce((sum,group)=>sum+group.count,0);
+    const added=Math.min(delta,MAX_DICE_COUNT-count);
+    if(added<=0||!match&&groups.length>=MAX_DICE_GROUPS)return null;
+    if(match)match.count+=added;
+    else groups.push({count:added,sides});
+  }else{
+    let remaining=-delta;
+    for(const group of groups){
+      if(group.sides!==sides)continue;
+      const removed=Math.min(group.count,remaining);
+      group.count-=removed;remaining-=removed;
+      if(!remaining)break;
+    }
+    if(remaining===-delta)return null;
+    groups=groups.filter(group=>group.count>0);
+  }
   if(!groups.length)return {groups:[],modifier:parsed.modifier,expression:''};
   const expression=groups.map(group=>`${group.count}d${group.sides}`).join(' + ')+modifierText(parsed.modifier).replace(' − ',' - ');
   return {groups,modifier:parsed.modifier,expression};
@@ -225,7 +270,16 @@ export class DiceRuntime {
     this.expression=root.querySelector('[data-dice-expression]');this.error=root.querySelector('[data-dice-error]');this.submit=root.querySelector('[data-dice-submit]');this.entries=root.diceUI.journal.querySelector('[data-roll-entries]');this.journalCount=root.diceUI.journal.querySelector('[data-roll-count]');this.animation=root.querySelector('[data-roll-animation]');this.last=root.querySelector('[data-dice-last]');this.overlay=root.diceUI.overlay;
     try{const saved=JSON.parse(this.storage.getItem('atlas-dice-choice')||'null'),expression=saved?.expression||(saved?.count&&saved?.sides?`${saved.count}d${saved.sides}`:'');if(expression&&!parseDiceFormula(expression).error)this.expression.value=expression;}catch{}
     this.animation.value=this.#loadAnimationMode();this.animator?.setPolicy(this.animation.value);
-    root.querySelectorAll('[data-dice-plus], [data-dice-minus]').forEach(button=>button.addEventListener('click',()=>this.#adjustDice(Number(button.dataset.dicePlus||button.dataset.diceMinus),button.hasAttribute('data-dice-plus')?1:-1)));
+    this.diceButtons=root.querySelectorAll('[data-dice-pick]');
+    for(const button of this.diceButtons){
+      const sides=Number(button.dataset.dicePick);
+      button.addEventListener('click',event=>this.#adjustDice(sides,event.ctrlKey?10:1));
+      button.addEventListener('contextmenu',event=>{event.preventDefault();this.#adjustDice(sides,event.ctrlKey?-10:-1);});
+      button.addEventListener('keydown',event=>{
+        if(event.key!=='ArrowDown')return;
+        event.preventDefault();this.#adjustDice(sides,event.ctrlKey?-10:-1);
+      });
+    }
     this.expression.addEventListener('input',()=>this.#readExpression());
     this.animation.addEventListener('change',()=>{this.#saveAnimationMode();this.animator?.setPolicy(this.animation.value);if(this.animation.value!=='off')this.animator?.warmup();});
     root.querySelector('form').addEventListener('submit',event=>{event.preventDefault();this.rollManual();});
@@ -473,7 +527,6 @@ export class DiceRuntime {
   #adjustDice(sides,delta){
     const parsed=this.expression.value.trim()?parseDiceFormula(this.expression.value):{groups:[],modifier:0},next=changeDiceCount(parsed,sides,delta);
     if(!next)return;
-    // The final minus leaves an empty expression; the next plus can start a new roll.
     this.expression.value=next.expression;
     this.#readExpression();
   }
@@ -482,14 +535,19 @@ export class DiceRuntime {
     const message=parsed.error||'';this.expression.setCustomValidity(message);
     this.error.textContent=message||'';this.error.hidden=!message;
     this.error.classList.toggle('dice-error',!!message);
-    const counts=new Map();if(!message){this.groups=parsed.groups;this.modifier=parsed.modifier;for(const group of parsed.groups)counts.set(group.sides,(counts.get(group.sides)||0)+group.count);this.#saveChoice();}
-    const count=this.expression.value.trim()?this.groups.reduce((sum,group)=>sum+group.count,0):0;
-    for(const sides of DICE_SIDES){
-      const amount=message?this.groups.filter(item=>item.sides===sides).reduce((sum,item)=>sum+item.count,0):counts.get(sides)||0,group=this.root.querySelector(`[data-dice-pick="${sides}"]`);
-      group.querySelector('[data-dice-count]').textContent=String(amount);
-      group.classList.toggle('active',amount>0);
-      group.querySelector('[data-dice-minus]').disabled=!!message||amount===0;
-      group.querySelector('[data-dice-plus]').disabled=!!message&&!!this.expression.value.trim()||count>=MAX_DICE_COUNT||!amount&&this.groups.length>=MAX_DICE_GROUPS;
+    const blank=!this.expression.value.trim();
+    if(!message){this.groups=parsed.groups;this.modifier=parsed.modifier;this.#saveChoice();}
+    else if(blank){this.groups=[];this.modifier=0;}
+    const counts=new Map();
+    for(const group of this.groups)counts.set(group.sides,(counts.get(group.sides)||0)+group.count);
+    for(const button of this.diceButtons){
+      const sides=Number(button.dataset.dicePick),amount=counts.get(sides)||0;
+      const counter=button.querySelector('[data-dice-count]');
+      counter.textContent=amount?String(amount):'';
+      counter.hidden=!amount;
+      button.classList.toggle('active',amount>0);
+      button.setAttribute('aria-label',`d${sides}, выбрано ${amount}`);
+      button.disabled=!!message&&!blank;
     }
     this.#setSending(this.awaitingManual);return message?null:parsed;
   }

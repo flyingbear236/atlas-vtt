@@ -167,6 +167,7 @@ func (s *Server) sendCharacterStatTrace(session *Session, p *peer, msg Command) 
 	}
 	registry, err := MergeDefinitionRegistries(sessionRegistries(session))
 	if err != nil {
+		s.diagnosticProjectionFailure("ruleset.registry_merge_failed", session, msg.CharacterID, err)
 		response["error"] = "unavailable"
 		s.send(p, response)
 		return
@@ -178,6 +179,7 @@ func (s *Server) sendCharacterStatTrace(session *Session, p *peer, msg Command) 
 		addresses["stat."+msg.StatID+"."+field.Name] = true
 	}
 	if _, err = projectCharacterStatsWithSelectedTrace(instance, preset, registry, nil, nil, false, traces, addresses); err != nil {
+		s.diagnosticProjectionFailure("character.stat_calculation_failed", session, msg.CharacterID, err)
 		response["error"] = "unavailable"
 	} else {
 		response["statTraces"] = traces

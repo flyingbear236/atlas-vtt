@@ -35,7 +35,7 @@ export class SceneTreeRuntime{
     this.onMove=e=>this.moveDrag(e);this.onUp=e=>this.endDrag(e);this.onCancel=()=>this.cancelDrag();this.onWheel=e=>{if(!this.drag?.started)return;e.preventDefault();e.stopPropagation();this.elements.tree.scrollTop+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?this.elements.tree.clientHeight:1);this.markDrop();};
     document.addEventListener('pointermove',this.onMove);document.addEventListener('pointerup',this.onUp);document.addEventListener('pointercancel',this.onCancel);
     document.addEventListener('wheel',this.onWheel,{capture:true,passive:false});window.addEventListener('blur',this.onCancel);
-    document.addEventListener('keydown',e=>{if(e.key==='Escape'){this.cancelDrag();this.closeMenu();}});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog:modal')){this.cancelDrag();this.closeMenu();}});
     document.addEventListener('pointerdown',e=>{if(this.contextMenu&&!this.contextMenu.contains(e.target))this.closeMenu();});
   }
   update(state,selectedElement,selectedTransition='',editor=isGM(state.you)){
@@ -58,6 +58,21 @@ export class SceneTreeRuntime{
     this.elementRows.clear();this.transitionRows.clear();this.floorSections.clear();container.replaceChildren();
     if(gm){for(const floor of [...orderedFloors(this.state)].reverse())container.append(this.floorNode(floor,current,selectedElement));if(orderedFloors(this.state).length<2){const add=action('plus','Создать второй этаж',()=>this.createFloor());add.classList.add('tree-add-floor');add.append(' Создать второй этаж');container.append(add);}if(Object.keys(this.state.transitions||{}).length)container.append(this.transitionSection(selectedTransition));}
     container.scrollTop=scroll;this.selectedElement=selectedElement||'';this.selectedTransition=selectedTransition||'';this.currentFloor=current;
+  }
+  revealObjects(){
+    const floorId=this.getFloor(),elements=this.state?.elements||{},selected=elements[this.selectedElement];
+    const objectOnFloor=item=>item?.interaction&&!item.interaction.disabled&&item.floorId===floorId;
+    let element=objectOnFloor(selected)?selected:null;
+    for(const id in elements){
+      if(element)break;
+      if(objectOnFloor(elements[id]))element=elements[id];
+    }
+    if(!element)return false;
+    if(!this.expandedFloors.has(floorId)||this.collapsedLayers.has(element.layerId)){
+      this.expandedFloors.add(floorId);this.collapsedLayers.delete(element.layerId);this.rebuild();
+    }
+    this.elementRows.get(element.id)?.scrollIntoView({block:'nearest'});
+    return true;
   }
   createFloor(){if(orderedFloors(this.state).length>=2)return;const name=prompt('Название этажа','Новый этаж')?.trim();if(!name)return;const order=Math.max(-1,...orderedFloors(this.state).map(f=>f.order))+1;this.queue('floorCreate',{floor:{name,order}});}
   createLayer(floorId=this.getFloor()){if(!floorId)return;const name=prompt('Название слоя','Новый слой')?.trim();if(!name)return;const order=Math.max(-1,...orderedLayers(this.state,floorId).map(l=>l.order))+1;this.queue('layerCreate',{layer:{floorId,name,order}});}

@@ -20,6 +20,7 @@ type ActionInstanceRef struct {
 type ActionExecutionResult struct {
 	// Provenance of the messages actually emitted, in the same order. The
 	// server uses their compiled references to project interpolated values.
+	diagnosticStage  string
 	messageTemplates []*actionMessage
 	ActionID         string                 `json:"actionId"`
 	Actor            ActionInstanceRef      `json:"actor"`
@@ -187,6 +188,7 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 }
 
 func (r *actionExecution) prepare(session *Session, sceneID string, member *Member, req ActionExecutionRequest, rng DiceRNG) error {
+	r.result.diagnosticStage = "authentication"
 	if session == nil || member == nil {
 		return fmt.Errorf("authenticated campaign member is required")
 	}
@@ -195,10 +197,12 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	if member == nil || !sceneVisible(scene, member) {
 		return fmt.Errorf("scene is unavailable")
 	}
+	r.result.diagnosticStage = "actor_validation"
 	actor, exists := session.CharacterInstances[req.CharacterID]
 	if !exists || !characterHasControllableToken(session, scene, member, req.CharacterID) {
 		return fmt.Errorf("actor is unavailable in scene")
 	}
+	r.result.diagnosticStage = "action_lookup"
 	plan, ok := session.Ruleset.actionPlans[req.ActionID]
 	if !ok {
 		if action := session.Ruleset.Registry.Actions[req.ActionID]; action.V04 != nil {
@@ -209,16 +213,19 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		}
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
 	}
+	r.result.diagnosticStage = "registry"
 	registry, err := rollRegistry(session)
 	if err != nil {
 		return err
 	}
+	r.result.diagnosticStage = "actor_stats"
 	r.statTraces = make(map[string]*statCalculationTrace)
 	preset := registry.Presets[actor.PresetID]
 	state, err := projectCharacterStatsWithTrace(actor, &preset, registry, nil, nil, false, r.statTraces)
 	if err != nil {
 		return err
 	}
+	r.result.diagnosticStage = "source_binding"
 	bindings, source, err := characterActionBindings(actor, state, registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID})
 	if err != nil {
 		return err
@@ -230,9 +237,11 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		r.refs["source"] = ref
 		r.result.Source = &ref
 	}
+	r.result.diagnosticStage = "target_binding"
 	if err := r.bindTarget(scene, member, plan.selector, req.Target, bindings, state); err != nil {
 		return err
 	}
+	r.result.diagnosticStage = "frame_setup"
 	r.frame = session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, rng, state.activeEffects)
 	r.frame.effectOverrides = itemEffectOverrides(actor)
 	r.result.Trace = &ActionTrace{}

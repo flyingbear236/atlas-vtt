@@ -24,6 +24,22 @@ test('animation gate preserves delta order including ungated later updates',()=>
  gates.get('second')();assert.equal(watch.snapshot.characterSequence,1);gates.get('first')();assert.equal(watch.snapshot.effective.stats.hp.value,5);assert.equal(watch.snapshot.characterSequence,4);assert.equal(sent.length,1);
  watch.handle(delta(4,99));assert.equal(watch.snapshot.effective.stats.hp.value,5);
 });
+test('adding and removing character artwork keeps the watch active',()=>{
+ const {watch,sent,changes,delta}=setup();
+ watch.handle({...delta(2),changes:[
+  {path:['instance','portraitAssetId'],value:'new-artwork'},
+  {path:['portraitAssetId'],value:'new-artwork'},
+ ]});
+ assert.equal(watch.snapshot?.portraitAssetId,'new-artwork');
+ watch.handle({...delta(3),changes:[
+  {path:['instance','portraitAssetId'],remove:true},
+  {path:['portraitAssetId'],remove:true},
+ ]});
+ assert.equal(watch.snapshot?.characterSequence,3);
+ assert.equal(Object.hasOwn(watch.snapshot,'portraitAssetId'),false);
+ assert.equal(sent.length,1);
+ assert.deepEqual(changes.slice(1).map(snapshot=>snapshot?.characterSequence),[1,2,3]);
+});
 test('missing base triggers new watch and late old messages cannot overwrite it',()=>{
  const {watch,delta,sent,base}=setup();watch.handle(delta(3,6));assert.equal(watch.snapshot,null);assert.equal(sent.length,2);assert.equal(sent[1].characterDelta,true);watch.handle(delta(2,8));assert.equal(watch.snapshot,null);
  watch.handle({...base,characterWatch:watch.request,revision:3});assert.equal(watch.snapshot.characterSequence,1);

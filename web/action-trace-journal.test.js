@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTraceJournal,actionTraceSummary,traceExpression} from './action-trace-journal.js';
+import {ActionTraceJournal,actionTraceSummary,traceExpression,fitTraceRect} from './action-trace-journal.js';
 
 test('Trace journal ignores actions without private trace',()=>{
  assert.equal(actionTraceSummary({executionId:'one',actionId:'hit'}),null);
@@ -61,4 +61,10 @@ test('a new live trace advances the older-history cursor after the display limit
 
  test('trace substitutes exact identifiers without touching quoted text or similarly named variables',()=>{
  assert.equal(traceExpression(`var.raw + var.raw_extra + stat.hp.current + 'var.raw'`,{'var.raw':'12','stat.hp.current':'80'}),`var.raw [12] + var.raw_extra + stat.hp.current [80] + 'var.raw'`);
+ });
+
+ test('trace window stays reachable after dragging and viewport shrink',()=>{
+  assert.deepEqual(fitTraceRect({left:-100,top:999,width:440,height:500},1000,700),{left:8,top:192,width:440,height:500});
+  assert.deepEqual(fitTraceRect({left:800,top:200,width:700,height:600},320,240),{left:8,top:8,width:304,height:224});
+  assert.deepEqual(fitTraceRect({left:20,top:30,width:40,height:10},1200,800),{left:20,top:30,width:300,height:200});
  });

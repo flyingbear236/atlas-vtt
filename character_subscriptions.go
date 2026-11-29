@@ -513,6 +513,7 @@ func (s *Server) watchCharacter(session *Session, peer *peer, characterID string
 	peer.characterBaseline = nil
 	snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, watch, !delta, nil, peer.playerDetails && delta)
 	if err != nil {
+		s.diagnosticProjectionFailure("character.watch_failed", session, characterID, err)
 		s.closeCharacterWatch(peer, session.CharacterRevision, "accessRevoked")
 		return
 	}
@@ -550,6 +551,7 @@ func (s *Server) refreshCharacterWatches(session *Session, changed map[string]bo
 		}
 		snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, peer.characterWatch, !peer.characterDelta, peer.characterBaseline, peer.playerDetails && peer.characterDelta)
 		if err != nil {
+			s.diagnosticProjectionFailure("character.projection_failed", session, characterID, err)
 			s.closeCharacterWatch(peer, session.CharacterRevision, "unavailable")
 			continue
 		}

@@ -236,6 +236,11 @@ func (command *Command) UnmarshalJSON(data []byte) error {
 }
 
 func (s *Server) command(ss *Session, p *peer, c Command) {
+	if c.Seq > 0 && s.diag.enabled(slog.LevelInfo) {
+		if operation := s.beginDiagnosticOperation(ss, p, c); operation != nil {
+			defer s.finishDiagnosticOperation(ss, p, c, operation)
+		}
+	}
 	if c.Type == "roll" || c.Type == "actionExecute" {
 		s.diceCommand(ss, p, c)
 		return
@@ -857,11 +862,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		s.dirty = true
 	}
 	if issue == "" {
-		event := "scene.changed"
-		if c.Type == "memberUpdate" {
-			event = "campaign.member_changed"
-		}
-		s.diagnostics.event(ss.ID, slog.LevelInfo, event, slog.String("command", c.Type), slog.Uint64("revision", ss.CampaignRevision))
+		s.diagnostic(slog.LevelInfo, "campaign.changed", "campaign", ss.ID, "operation", diagnosticCommand(c.Type), "scene", changedSceneID, "revision", ss.CampaignRevision, "scenes", len(ss.Scenes))
 		for peer := range s.peers {
 			if peer.session != ss.ID || peer.sceneID != changedSceneID {
 				continue
@@ -1038,6 +1039,7 @@ func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed b
 func (s *Server) flushPersistence() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	wasDirty := s.dirty
 	err := s.saveLocked()
 	if err != nil {
 		if !s.storageDegraded {
@@ -1048,9 +1050,12 @@ func (s *Server) flushPersistence() error {
 		}
 		return err
 	}
+	if wasDirty {
+		s.diagnostic(slog.LevelInfo, "storage.checkpoint_completed")
+	}
 	if s.storageDegraded {
+		s.diagnostic(slog.LevelInfo, "storage.recovered")
 		s.storageDegraded = false
-		s.diagnostics.event("", slog.LevelInfo, "storage.recovered")
 		for p := range s.peers {
 			s.send(p, map[string]string{"type": "storageRecovered"})
 		}

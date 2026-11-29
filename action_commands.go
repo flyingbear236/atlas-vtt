@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,15 +206,24 @@ type actionDetails struct {
 
 func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, digest string) (*actionCommit, error) {
 	if c.invalidActionDigest != "" || c.Action == nil || c.SceneID != p.sceneID || p.playerPreview {
+		s.diagnosticActionRejection(c, "invalid action command")
 		return nil, errors.New("invalid action command")
 	}
 
 	req := *c.Action
 	a := audienceForAction(session, p)
 	if !a.seesCharacter(req.CharacterID, true) || req.Target != nil && !a.seesActionTarget(*req.Target) {
+		s.diagnosticActionRejection(c, "actor or target unavailable")
 		return nil, errors.New("actor or target unavailable")
 	}
+	var started time.Time
+	if s.diag.enabled(slog.LevelWarn) {
+		started = time.Now()
+	}
 	result, err := ExecuteRulesetAction(session, p.sceneID, p.member, req, s.rollService.rng)
+	if !started.IsZero() {
+		s.diagnosticActionResult(c, result, err, time.Since(started))
+	}
 	if err != nil {
 		if !memberIsGM(p.member) {
 			return nil, errors.New("action unavailable or calculation failed")
@@ -222,10 +232,12 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	if plan := result.Plan; plan != nil {
 		if plan.SessionID != session.ID || plan.SceneID != a.scene.ID || plan.SceneRevision != a.scene.Revision || plan.CampaignRevision != session.CampaignRevision || plan.RegistryRevision != session.RegistryRevision || plan.CharacterRevision != session.CharacterRevision {
+			s.diagnosticActionRejection(c, "stale action plan")
 			return nil, errors.New("stale action plan")
 		}
 		for _, change := range plan.Changes {
 			if !canApplyActionChange(a, result.Target, change) {
+				s.diagnosticActionRejection(c, "action write denied")
 				return nil, errors.New("action write denied")
 			}
 		}
@@ -251,6 +263,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		size += len(message)
 	}
 	if size > maxActionOutputBytes {
+		s.diagnosticActionRejection(c, "action output exceeds journal limit")
 		return nil, errors.New("action output exceeds journal limit")
 	}
 	// Diagnostic data never makes an otherwise-valid action fail to execute.

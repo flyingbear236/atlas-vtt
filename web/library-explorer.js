@@ -82,7 +82,7 @@ export class LibraryAssetPicker {
     this.backdrop=element('div','asset-picker-backdrop');this.backdrop.hidden=true;
     this.panel=element('section','asset-picker-panel');this.panel.setAttribute('role','dialog');this.panel.setAttribute('aria-modal','true');
     const header=element('header'),heading=element('div'),eyebrow=element('small','','БИБЛИОТЕКА'),title=element('h2','','Выбор изображения');title.id=`asset-picker-title-${Math.random().toString(36).slice(2)}`;this.panel.setAttribute('aria-labelledby',title.id);heading.append(eyebrow,title);
-    const close=button('Закрыть',()=>this.close());header.append(heading,close);
+    const close=button('Закрыть',()=>this.close());close.dataset.assetPickerClose='';header.append(heading,close);
     const toolbar=element('div','asset-picker-toolbar'),label=element('label','','Поиск по названию или папке');this.search=element('input');this.search.type='search';this.search.placeholder='Например: barrel, token, portrait';label.append(this.search);this.count=element('small','muted');toolbar.append(label,this.count);
     this.message=element('div','lb-message');this.message.hidden=true;this.gallery=element('div','asset-picker-gallery lb-left');
     this.uploadZone=element('div','asset-picker-upload-zone');
@@ -98,7 +98,6 @@ export class LibraryAssetPicker {
     this.title=title;this.closeButton=close;
     this.search.addEventListener('input',()=>{clearTimeout(this.searchTimer);this.searchTimer=setTimeout(()=>this.render(),80);});
     this.backdrop.addEventListener('pointerdown',event=>{if(event.target===this.backdrop)this.close();});
-    this.onKeyDown=event=>{if(event.key==='Escape'&&!this.backdrop.hidden){event.preventDefault();this.close();}};document.addEventListener('keydown',this.onKeyDown);
   }
   async open({title='Выберите изображение',actionLabel='Выбрать',onSelect,onUpload=null}={}){
     if(typeof onSelect!=='function')throw Error('Для выбора изображения нужен обработчик');
@@ -134,7 +133,7 @@ export class LibraryAssetPicker {
     clearTimeout(this.searchTimer);this.searchTimer=null;this.generation++;this.previewLoader?.destroy();this.previewLoader=null;this.tree=null;this.onSelect=null;this.onUpload=null;this.pending=false;this.backdrop.hidden=true;this.gallery.replaceChildren();this.setMessage('');
     if(restoreFocus&&this.previousFocus?.isConnected)this.previousFocus.focus();this.previousFocus=null;
   }
-  destroy(){this.close(false);document.removeEventListener('keydown',this.onKeyDown);this.backdrop.remove();}
+  destroy(){this.close(false);this.backdrop.remove();}
 }
 
 export class LibraryBrowser {
