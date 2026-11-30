@@ -133,6 +133,9 @@
 .lb-import-issues li{margin:4px 0}
 .lb-import-errors{color:var(--danger,#e88)}
 .lb-import-danger{color:var(--danger,#e88);overflow-wrap:anywhere}
+.lb-ruleset-resolver{display:grid;gap:10px;min-width:0}
+.lb-ruleset-resolver h4,.lb-ruleset-resolver p{margin:0;overflow-wrap:anywhere}
+.lb-ruleset-resolver textarea{width:100%;resize:vertical;font:13px/1.5 ui-monospace,monospace;white-space:pre;overflow:auto;tab-size:2}
 
 .dice-manual .dice-error{color:#f2a4a4}
 .dice-expression-label input:invalid{border-color:#bd6565}

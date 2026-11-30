@@ -1,0 +1,291 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+)
+
+type rulesetCharacterImpact struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Owners    []string `json:"owners,omitempty"`
+	Scenes    []string `json:"scenes,omitempty"`
+	Reason    string   `json:"reason"`
+	Recreated bool     `json:"recreated,omitempty"`
+}
+
+type rulesetReplacementImpact struct {
+	Characters []rulesetCharacterImpact `json:"characters,omitempty"`
+	Areas      int                      `json:"areas,omitempty"`
+	Overlays   []string                 `json:"overlays,omitempty"`
+	Digest     string                   `json:"digest"`
+	scenes     map[string]*rulesetSceneCleanup
+}
+
+type rulesetSceneCleanup struct {
+	Tokens        []string
+	UpdatedTokens []string
+	Areas         []string
+}
+
+func seedRulesetTransitionCharacters(base, next *Session, registry EffectiveRegistry, removed map[string]string, replace bool) (map[string]CharacterInstance, error) {
+	previous := base.Ruleset.Characters
+	if replace {
+		previous = make(map[string]*RulesetFields)
+		for id, declaration := range next.Ruleset.Characters {
+			if removed[id] == "" && equalRulesetFields(base.Ruleset.Characters[id], declaration) {
+				previous[id] = declaration
+			}
+		}
+	}
+	created, err := seedRulesetCharacters(next.CharacterInstances, previous, next.Ruleset, registry)
+	for id, instance := range created {
+		if removed[id] != "" {
+			instance.UnplacedOwnerIDs = base.CharacterInstances[id].UnplacedOwnerIDs
+			created[id] = instance
+		}
+	}
+	return created, err
+}
+
+// base is the current campaign snapshot. next already contains the new rules
+// and any explicit character saves that the import will install.
+func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, imported map[string]CharacterTOMLSource, draft *rulesetDraftPlan) (map[string]string, []string, error) {
+	current, err := MergeDefinitionRegistries(sessionRegistries(base))
+	if err != nil {
+		return nil, nil, err
+	}
+	var removed map[string]string
+	for id, original := range base.CharacterInstances {
+		if _, replacedBySave := imported[id]; replacedBySave {
+			continue
+		}
+		oldDeclaration, newDeclaration := base.Ruleset.Characters[id], next.Ruleset.Characters[id]
+		surgical := draft != nil && draft.current
+		var reason string
+		switch {
+		case draft != nil && draft.removed["character."+id]:
+			reason = "Удаление персонажа из черновика"
+		case oldDeclaration != nil && newDeclaration == nil:
+			reason = "Персонаж задан прежним рулсетом и отсутствует в новом"
+		case !surgical && oldDeclaration != nil && !equalRulesetFields(oldDeclaration, newDeclaration):
+			reason = "Определение персонажа изменилось"
+		default:
+			candidate := draft.cleanCharacter(original)
+			obsolete := func(effect TimedEffect) bool {
+				return !equalRulesetFields(base.Ruleset.Registry.Effects[effect.EffectID], next.Ruleset.Registry.Effects[effect.EffectID])
+			}
+			if slices.ContainsFunc(candidate.TimedEffects, obsolete) {
+				candidate.TimedEffects = slices.DeleteFunc(slices.Clone(candidate.TimedEffects), obsolete)
+			}
+			instance, _, err := projectDefinitionCharacter(base, original, candidate, current, registry)
+			if err != nil {
+				if surgical {
+					return nil, nil, fmt.Errorf("персонаж %q (%s): %w", original.Name, id, err)
+				}
+				reason = "Механики персонажа несовместимы с новым рулсетом"
+			} else {
+				next.CharacterInstances[id] = instance
+			}
+		}
+		if reason != "" {
+			if removed == nil {
+				removed = map[string]string{}
+			}
+			removed[id] = reason
+			delete(next.CharacterInstances, id)
+			delete(next.CharacterSources, id)
+		}
+	}
+	var overlays []string
+	next.ResourceOverlays = slices.DeleteFunc(cloneResourceOverlayConfig(base.ResourceOverlays), func(overlay ResourceOverlayConfig) bool {
+		if validateResourceOverlayConfig([]ResourceOverlayConfig{overlay}, registry) == nil {
+			return false
+		}
+		overlays = append(overlays, overlay.StatID)
+		return true
+	})
+	return removed, overlays, nil
+}
+
+// planRulesetImpact uses the live token index under the campaign lock.
+// The digest also binds the confirmation to specific placements and areas.
+func planRulesetImpact(ss *Session, ruleset RulesetSnapshot, removed map[string]string, overlays []string, draft *rulesetDraftPlan) *rulesetReplacementImpact {
+	impact := &rulesetReplacementImpact{Overlays: overlays, scenes: map[string]*rulesetSceneCleanup{}}
+	sceneChange := func(id string) *rulesetSceneCleanup {
+		change := impact.scenes[id]
+		if change == nil {
+			change = &rulesetSceneCleanup{}
+			impact.scenes[id] = change
+		}
+		return change
+	}
+	for id, reason := range removed {
+		inst := ss.CharacterInstances[id]
+		entry := rulesetCharacterImpact{ID: id, Name: inst.Name, Reason: reason, Recreated: ruleset.Characters[id] != nil}
+		owners, scenes := map[string]bool{}, map[string]string{}
+		for ref := range ss.characterReferences[id] {
+			scene := ss.Scenes[ref.SceneID]
+			if scene == nil {
+				continue
+			}
+			token, ok := scene.Tokens[ref.TokenID]
+			if !ok || token.CharacterInstanceID != id {
+				continue
+			}
+			change := sceneChange(scene.ID)
+			if entry.Recreated {
+				change.UpdatedTokens = append(change.UpdatedTokens, token.ID)
+			} else {
+				change.Tokens = append(change.Tokens, token.ID)
+			}
+			scenes[scene.ID] = scene.Name
+			for _, memberID := range token.OwnerIDs {
+				if member := ss.Members[memberID]; member != nil {
+					owners[member.Name] = true
+				}
+			}
+		}
+		if len(scenes) == 0 {
+			for _, memberID := range inst.UnplacedOwnerIDs {
+				if member := ss.Members[memberID]; member != nil {
+					owners[member.Name] = true
+				}
+			}
+		}
+		entry.Owners, entry.Scenes = slices.Sorted(maps.Keys(owners)), slices.Sorted(maps.Values(scenes))
+		impact.Characters = append(impact.Characters, entry)
+	}
+	for id, scene := range ss.Scenes {
+		for _, area := range scene.Areas {
+			fromDeletedItem := draft != nil && draft.items[area.Source]
+			if fromDeletedItem || removed[area.Source.CharacterID] != "" || !equalRulesetFields(ss.Ruleset.Registry.Effects[area.EffectID], ruleset.Registry.Effects[area.EffectID]) {
+				change := sceneChange(id)
+				change.Areas = append(change.Areas, area.ID)
+				impact.Areas++
+			}
+		}
+	}
+	if len(impact.Characters) == 0 && impact.Areas == 0 && len(overlays) == 0 {
+		return nil
+	}
+	slices.SortFunc(impact.Characters, func(a, b rulesetCharacterImpact) int {
+		if cmp := strings.Compare(a.Name, b.Name); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	for _, change := range impact.scenes {
+		slices.Sort(change.Tokens)
+		slices.Sort(change.UpdatedTokens)
+		slices.Sort(change.Areas)
+	}
+	data, _ := json.Marshal(struct {
+		Impact            *rulesetReplacementImpact
+		Scenes            map[string]*rulesetSceneCleanup
+		CharacterRevision uint64
+	}{impact, impact.scenes, ss.CharacterRevision})
+	sum := sha256.Sum256(data)
+	impact.Digest = hex.EncodeToString(sum[:])
+	return impact
+}
+
+func (impact *rulesetReplacementImpact) confirmed(digest string) bool {
+	if impact == nil {
+		return digest == ""
+	}
+	return digest == impact.Digest
+}
+
+// Stage persistent scene fields before saving. Runtime indexes and broadcasts
+// are updated only after the save succeeds.
+func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback func(), commit func(*Server)) {
+	type savedScene struct {
+		scene      *Scene
+		tokens     []Token
+		areas      []AreaEffect
+		initiative InitiativeState
+		revision   uint64
+	}
+	var saved []savedScene
+	removedAreas := map[string]bool{}
+	if impact != nil {
+		removedCharacters := make(map[string]bool, len(impact.Characters))
+		for _, character := range impact.Characters {
+			removedCharacters[character.ID] = !character.Recreated
+		}
+		for id, change := range impact.scenes {
+			scene := ss.Scenes[id]
+			savedState := savedScene{scene: scene, areas: scene.Areas, initiative: scene.Initiative, revision: scene.Revision}
+			for _, tokenID := range change.Tokens {
+				savedState.tokens = append(savedState.tokens, scene.Tokens[tokenID])
+				delete(scene.Tokens, tokenID)
+			}
+			if len(change.Tokens) > 0 {
+				scene.Initiative = currentInitiative(scene)
+				prune := func(ids []string) []string {
+					return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return removedCharacters[id] })
+				}
+				scene.Initiative.Acted = prune(scene.Initiative.Acted)
+				scene.Initiative.MovementReady = prune(scene.Initiative.MovementReady)
+				scene.Initiative.MovementUsed = prune(scene.Initiative.MovementUsed)
+				scene.Initiative.MovementRound = prune(scene.Initiative.MovementRound)
+				if scene.Initiative.Active != savedState.initiative.Active {
+					scene.Initiative.MovementTurn = ""
+				}
+			}
+			if len(change.Areas) > 0 {
+				for _, areaID := range change.Areas {
+					removedAreas[areaID] = true
+				}
+				scene.Areas = slices.DeleteFunc(slices.Clone(scene.Areas), func(area AreaEffect) bool {
+					_, found := slices.BinarySearch(change.Areas, area.ID)
+					return found
+				})
+			}
+			scene.Revision++
+			saved = append(saved, savedState)
+		}
+	}
+	for id, inst := range ss.CharacterInstances {
+		if len(removedAreas) == 0 {
+			break
+		}
+		if slices.ContainsFunc(inst.TimedEffects, func(e TimedEffect) bool { return removedAreas[e.AreaID] }) {
+			inst.TimedEffects = slices.DeleteFunc(slices.Clone(inst.TimedEffects), func(e TimedEffect) bool { return removedAreas[e.AreaID] })
+			ss.CharacterInstances[id] = inst
+		}
+	}
+	return func() {
+			for _, state := range saved {
+				for _, token := range state.tokens {
+					state.scene.Tokens[token.ID] = token
+				}
+				state.scene.Areas, state.scene.Initiative, state.scene.Revision = state.areas, state.initiative, state.revision
+			}
+		}, func(s *Server) {
+			if len(saved) != 0 {
+				ss.areaModifiersDirty = true
+			}
+			for _, state := range saved {
+				for _, token := range state.tokens {
+					state.scene.applyTokenRuntimeChange(token, true, Token{}, false)
+					updateCharacterReference(ss, state.scene.ID, token, true, Token{}, false)
+				}
+			}
+			if impact != nil {
+				for peer := range s.peers {
+					if peer.session == ss.ID && impact.scenes[peer.sceneID] != nil && ss.Scenes[peer.sceneID].Tokens[peer.activeTokenID].ID == "" {
+						peer.activeTokenID = ""
+					}
+				}
+			}
+			for _, state := range saved {
+				s.publishSceneSnapshot(ss, state.scene.ID)
+			}
+		}
+}

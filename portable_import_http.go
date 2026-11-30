@@ -41,7 +41,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	}
 	// A distinct temporary upload is required because a ZIP entry holds a
 	// reference to its parent file until the end of this handler.
-	r.Body = http.MaxBytesReader(w, r.Body, maxPortableImportCompressed+(1<<20))
+	r.Body = http.MaxBytesReader(w, r.Body, maxPortableImportCompressed+(1<<20)+8*MaxRulesetPackageBytes)
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -55,6 +55,14 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	var opts portableImportOptions
 	if err := json.Unmarshal([]byte(raw), &opts); err != nil {
 		fail(w, http.StatusBadRequest, "Некорректные параметры импорта")
+		return
+	}
+	draft, err := decodeRulesetDraft(r.FormValue("draft"))
+	if err != nil || draft != nil && opts.Mode != "replace" {
+		if err == nil {
+			err = fmt.Errorf("черновик доступен для полной замены и редактирования рулсета")
+		}
+		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	f, _, err := r.FormFile("file")
@@ -81,12 +89,11 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var archive portableImportArchive
-	if apply {
-		archive, err = readPortableImportArchive(zipReader)
-	} else {
-		archive, err = readPortableImportArchiveWithDiagnostics(zipReader, true)
+	var edits map[string]string
+	if draft != nil && draft.BaseRevision == nil {
+		edits = draft.Edits
 	}
+	archive, err := readPortableDraftArchive(zipReader, !apply, edits, draft != nil)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -108,13 +115,24 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	base := cloneForPortableImport(ss)
 	regRev, charRev, campaignRev, libRev := ss.RegistryRevision, ss.CharacterRevision, ss.CampaignRevision, ss.LibraryRevision
 	s.mu.Unlock()
+	optionsDigest := rulesetDraftOptionsDigest(opts, draft)
 	if apply {
 		expectedCampaign, e0 := strconv.ParseUint(r.FormValue("campaignRevision"), 10, 64)
 		expectedReg, e1 := strconv.ParseUint(r.FormValue("registryRevision"), 10, 64)
 		expectedChar, e2 := strconv.ParseUint(r.FormValue("characterRevision"), 10, 64)
 		expectedLib, e3 := strconv.ParseUint(r.FormValue("libraryRevision"), 10, 64)
-		if e0 != nil || expectedCampaign != campaignRev || e1 != nil || e2 != nil || e3 != nil || expectedLib != libRev || expectedReg != regRev || expectedChar != charRev || r.FormValue("digest") != hexDigest || r.FormValue("optionsDigest") != portableOptionsDigest(opts) {
+		if e0 != nil || expectedCampaign != campaignRev || e1 != nil || e2 != nil || e3 != nil || expectedLib != libRev || expectedReg != regRev || expectedChar != charRev || r.FormValue("digest") != hexDigest || r.FormValue("optionsDigest") != optionsDigest {
 			fail(w, http.StatusConflict, "Изменились ревизии или содержимое ZIP: повторите preview")
+			return
+		}
+	}
+	if draft != nil {
+		if draft.BaseRevision != nil && *draft.BaseRevision != regRev {
+			fail(w, http.StatusConflict, "Установленный рулсет изменился. Откройте новый черновик")
+			return
+		}
+		if err := prepareRulesetDraft(base, &archive, draft); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
@@ -128,7 +146,8 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			AvailableFiles: archive.fileNames(), Errors: issues, ChecksIncomplete: incomplete,
 			UnknownFiles: slices.Sorted(maps.Keys(archive.Unknown)), SkippedFiles: archive.Skipped,
 			Warnings: portableImportWarnings(archive, nil),
-			Digest:   hexDigest, OptionsDigest: portableOptionsDigest(opts),
+			Digest:   hexDigest, OptionsDigest: optionsDigest,
+			DraftSources:     draftSourcesForIssues(archive, issues),
 			CampaignRevision: campaignRev, RegistryRevision: regRev,
 			CharacterRevision: charRev, LibraryRevision: libRev,
 		})
@@ -142,7 +161,8 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			reply(w, portableImportPreview{
 				AvailableFiles: archive.fileNames(), Errors: []portableImportIssue{{Message: err.Error()}},
 				ChecksIncomplete: true, Warnings: portableImportWarnings(archive, nil),
-				Digest: hexDigest, OptionsDigest: portableOptionsDigest(opts),
+				Digest: hexDigest, OptionsDigest: optionsDigest,
+				DraftSources:     draftSourcesForIssues(archive, nil),
 				CampaignRevision: campaignRev, RegistryRevision: regRev,
 				CharacterRevision: charRev, LibraryRevision: libRev,
 			})
@@ -156,13 +176,31 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	snapshot.Preview.RegistryRevision = regRev
 	snapshot.Preview.CharacterRevision = charRev
 	snapshot.Preview.LibraryRevision = libRev
-	snapshot.Preview.OptionsDigest = portableOptionsDigest(opts)
+	snapshot.Preview.OptionsDigest = optionsDigest
+	if archive.Draft != nil {
+		snapshot.Preview.DraftChanges = archive.Draft.changes
+	}
 	snapshot.Preview.Warnings = portableImportWarnings(archive, snapshot.Preview.MissingMedia)
 	if diagnostic := snapshot.Ruleset.executionDiagnostic(); diagnostic != "" {
 		snapshot.Preview.Warnings = append(snapshot.Preview.Warnings, portableImportIssue{Message: diagnostic})
 	}
 	for _, warning := range snapshot.Ruleset.effectPriorityWarnings() {
 		snapshot.Preview.Warnings = appendImportIssue(snapshot.Preview.Warnings, "", warning)
+	}
+	if opts.Mode == "replace" {
+		s.mu.Lock()
+		live, actor := s.auth(r)
+		if live != ss || !memberIsGM(actor) || s.stopping || ss.RegistryRevision != regRev || ss.CharacterRevision != charRev || ss.CampaignRevision != campaignRev || ss.LibraryRevision != libRev {
+			s.mu.Unlock()
+			fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите проверку")
+			return
+		}
+		snapshot.Preview.ReplacementImpact = planRulesetImpact(ss, snapshot.Ruleset, snapshot.RemovedCharacters, snapshot.RemovedOverlays, archive.Draft)
+		s.mu.Unlock()
+		if apply && !snapshot.Preview.ReplacementImpact.confirmed(r.FormValue("impactDigest")) {
+			fail(w, http.StatusConflict, "Последствия замены не подтверждены или изменились: повторите проверку")
+			return
+		}
 	}
 	if !apply {
 		reply(w, snapshot.Preview)
@@ -236,6 +274,15 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите preview")
 		return
 	}
+	var impact *rulesetReplacementImpact
+	if opts.Mode == "replace" {
+		impact = planRulesetImpact(ss, next.Ruleset, next.RemovedCharacters, next.RemovedOverlays, archive.Draft)
+		if !impact.confirmed(r.FormValue("impactDigest")) {
+			s.mu.Unlock()
+			fail(w, http.StatusConflict, "Последствия замены изменились: повторите проверку")
+			return
+		}
+	}
 	oldMedia := ss.MediaLibrary
 	// Add imported originals to the live catalog without discarding changes made
 	// during the preview. Logical ruleset paths remain independent.
@@ -253,11 +300,14 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	oldChars := ss.CharacterInstances
 	oldSources := ss.CharacterSources
 	oldAssets := ss.Assets
+	oldOverlays := ss.ResourceOverlays
 	oldUnknown, oldDirs := ss.UnknownTOML, ss.LibraryDirectories
 	oldReg, oldChar, oldLibrary, oldDirty := ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty
 	ss.Ruleset = next.Ruleset
 	ss.CharacterInstances = next.Characters
 	ss.CharacterSources = next.Sources
+	ss.ResourceOverlays = next.Overlays
+	rollbackScenes, commitScenes := impact.stageSceneCleanup(ss)
 	// Preserve catalog resources imported concurrently while the candidate was built.
 	for aid, asset := range oldAssets {
 		if _, exists := next.Assets[aid]; !exists {
@@ -272,7 +322,9 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
 	if err := s.saveLocked(); err != nil {
+		rollbackScenes()
 		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldChars, oldSources, oldAssets
+		ss.ResourceOverlays = oldOverlays
 		ss.MediaLibrary = oldMedia
 		ss.UnknownTOML, ss.LibraryDirectories = oldUnknown, oldDirs
 		ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty = oldReg, oldChar, oldLibrary, oldDirty
@@ -285,11 +337,13 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	if oldMedia.Revision != ss.MediaLibrary.Revision {
 		s.publishMediaRevision(ss)
 	}
+	commitScenes(s)
 	s.publishRegistryChanged(ss)
 	s.refreshCharacterWatches(ss, nil, true)
+	newReg, newChar := ss.RegistryRevision, ss.CharacterRevision
 	s.mu.Unlock()
 	reply(w, map[string]any{
-		"registryRevision": ss.RegistryRevision, "characterRevision": ss.CharacterRevision,
+		"registryRevision": newReg, "characterRevision": newChar,
 		"importedCharacters": len(next.Preview.AddedCharacters), "replacedFiles": len(next.Preview.ReplacedFiles),
 		"executionDiagnostic": next.Ruleset.executionDiagnostic(),
 	})

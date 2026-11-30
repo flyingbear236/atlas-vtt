@@ -30,6 +30,7 @@ func TestBrowser(t *testing.T) {
 	s := testServer(t, t.TempDir())
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
+	gm := post(t, ts.URL+"/api/sessions", map[string]string{"name": "Browser expedition"})
 	browser := startTestChrome(t, chrome, "", "", 10*time.Second,
 		"--no-sandbox", "--disable-extensions", "--disable-default-apps", "--disable-background-networking")
 	defer browser.close()
@@ -129,6 +130,10 @@ func TestBrowser(t *testing.T) {
 		}
 		return string(out.Result.Value)
 	}
+	saved, _ := json.Marshal([]map[string]string{gm})
+	quoted, _ := json.Marshal(string(saved))
+	eval(`localStorage.setItem('atlas-sessions',` + string(quoted) + `);true`)
+	navigate()
 	eval(`
  var sentCommands=[],sceneSocket={connections:0,snapshot:null},TestNativeWebSocket=window.WebSocket;
  const sendOriginal=TestNativeWebSocket.prototype.send;
@@ -148,7 +153,7 @@ func TestBrowser(t *testing.T) {
 	result := eval(`(async()=>{
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  const wait=async f=>{for(let i=0;i<300;i++){if(f())return;await sleep(100)}throw Error('UI timeout')};
- document.getElementById('sessionName').value='Browser expedition';document.getElementById('startButton').click();
+ await wait(()=>document.querySelector('#resumeList button'));document.querySelector('#resumeList button').click();
  await wait(()=>document.getElementById('connection').textContent.includes('В сети'));
  if(document.getElementById('campaignHome').hidden)throw Error('campaign home not shown');
  if(!document.getElementById('sceneTabs').hidden)throw Error('scene tabs shown on campaign home');
@@ -553,9 +558,19 @@ func TestBrowser(t *testing.T) {
 			badSession = "removed-session"
 		}
 		encoded, _ := json.Marshal(badSession)
-		eval(`(()=>{const c=JSON.parse(localStorage.getItem('atlas-sessions'))[0];c.key='invalid';if(` + string(encoded) + `)c.session=` + string(encoded) + `;localStorage.setItem('atlas-sessions',JSON.stringify([c]));return true})()`)
 		navigate()
-		if eval(`(async()=>{const Base=WebSocket;window.attempts=0;window.WebSocket=class extends Base{constructor(...args){super(...args);window.attempts++}};document.querySelector('#resumeList button').click();await new Promise(r=>setTimeout(r,3000));return window.attempts===1&&document.getElementById('saveStatus').textContent==='Восстановление остановлено'})()`) != "true" {
+		if eval(`(async()=>{
+ const Base=WebSocket,missing=`+string(encoded)+`;
+ let attempts=0;
+ window.WebSocket=class extends Base{
+  constructor(...args){super(...args);attempts++;}
+  send(data){const hello=JSON.parse(data);hello.key='invalid';if(missing)hello.session=missing;super.send(JSON.stringify(hello));}
+ };
+ for(let i=0;i<100&&!document.querySelector('#resumeList button');i++)await new Promise(r=>setTimeout(r,30));
+ document.querySelector('#resumeList button').click();
+ await new Promise(r=>setTimeout(r,3000));
+ return attempts===1&&document.getElementById('saveStatus').textContent==='Восстановление остановлено';
+})()`) != "true" {
 			t.Fatal("fatal auth retried")
 		}
 	}

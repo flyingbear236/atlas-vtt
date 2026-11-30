@@ -301,6 +301,7 @@ func (s *Server) uploadRulesetMedia(w http.ResponseWriter, r *http.Request) {
 // The shared campaign picker can display any registered image to a GM, even
 // if the image is not yet referenced by a token, character or ruleset.
 func (s *Server) readRulesetMediaImage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Authorization, Cookie")
 	s.mu.Lock()
 	session, member := s.auth(r)
 	assetID := r.PathValue("id")

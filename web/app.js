@@ -1,5 +1,6 @@
 import {spatialTargetStatus,drawSceneAreas,drawAreaCircle} from './spatial-actions.js';
 import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides} from './map-tools.js';
+import {initCampaignLobby,bindInvitationDialog} from './player-auth.js';
 import {journal,diag,commandMetadata,commandIntentMetadata,recordReceipt,gestureMetadata,failureMetadata,reconcileTransitions,diagnosticFetch} from './diagnostic-journal.js';
 import {installPopupEscape,popupClose} from './popup-close.js';
 import {loadLayout,saveLayout,buildSheet,moveEntry,normalizeLayout,sheetStatGroup} from './character-sheet-layout.js';
@@ -37,7 +38,7 @@ import {CampaignMediaLibrary} from './media-library.js';
 import {ViewportPreviews} from './library-explorer.js';
 import {CharacterArtwork,installAccentControl} from './character-artwork.js';
 const $ = id => document.getElementById(id);
-const isGM=member=>!!(member?.gm||member?.role==='gm');
+const isGM=member=>!!member&&!member.revoked&&(member.gm||member.role==='gm');
 const isEditorView=()=>!!state&&isGM(state.you)&&!state.playerPreview&&!previewSwitchPending;
 const usesPlayerInteraction=()=>!!state&&!isEditorView();
 let playerDetails=false;
@@ -228,8 +229,8 @@ function initOutbox(){
       if((cmd.type==='mapToolsSet'||cmd.type==='initiativeUpdate')&&cmd.sceneId===state?.scene?.id)mapTools.refreshUI();
       if(position)attemptPreviewSwitch();
     },(event,cmd)=>{const level=event==='enqueued'?'info':'debug';if(journal.enabled(level))diag(level,`command.${event}`,event==='enqueued'?commandIntentMetadata(cmd):commandMetadata(cmd));});
-    outbox=make(`atlas-outbox/${credentials.session}/${credentials.key}`,false);
-    positionOutbox=make(`atlas-position-outbox/${credentials.session}/${credentials.key}`,true);
+    outbox=make(`atlas-outbox/${credentials.session}/${campaignStorageID()}`,false);
+    positionOutbox=make(`atlas-position-outbox/${credentials.session}/${campaignStorageID()}`,true);
     updateCommandStatus();
   }catch(e){fatal('Не удалось прочитать очередь команд браузера','outbox.read_failed',e);}
 }
@@ -237,11 +238,11 @@ function queueCommand(type,payload){if(stopped||!outbox){diag('warn','command.no
 function queueTransform(type,payload){if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queuePosition(payload){return queueTransform('final',{...payload,previewRevision:state?.previewRevision||0});}
 let campaignSnapshotTimer;
-let credentials, state, campaign, desiredSceneID='', socket, reconnectTimer, selected, selectedElement, selectedTransition='', transitionDraft=null, transitionCursor=null, walkableTool='', selectedWalkableComponent='', renderBoundsTool='', renderBoundsDraft=null, selectedRenderBoundsVertex=-1, currentFloorID='', pendingActiveFocus='', confirmedActiveTokenID='', confirmedFloorID='', pendingActiveSwitch=null, drag, inviteCode, outbox, positionOutbox, commandTimer, positionCommandTimer, saveRetry, positionSaveRetry, outboxNeedsResume=true, preferredPlayerPreview=false, previewSwitchPending=null, previewSwitchTimer=null, previewSelection='',showCharacterIDs=false; const drafts=new Drafts();
+let credentials, state, campaign, desiredSceneID='', socket, reconnectTimer, selected, selectedElement, selectedTransition='', transitionDraft=null, transitionCursor=null, walkableTool='', selectedWalkableComponent='', renderBoundsTool='', renderBoundsDraft=null, selectedRenderBoundsVertex=-1, currentFloorID='', pendingActiveFocus='', confirmedActiveTokenID='', confirmedFloorID='', pendingActiveSwitch=null, drag, outbox, positionOutbox, commandTimer, positionCommandTimer, saveRetry, positionSaveRetry, outboxNeedsResume=true, preferredPlayerPreview=false, previewSwitchPending=null, previewSwitchTimer=null, previewSelection='',showCharacterIDs=false; const drafts=new Drafts();
 const selectedAssets=new Set();let assetClipboard=null,assetAreaTool=false;
 let resourceDefinitionRegistry=null,actionDefinitionRegistry=null;const characterDrafts=new Drafts(),characterStatTimers=new Map(),pendingNewStats=new Set(),characterAvatarUploads=new Map(),confirmedMechanicalEdits=new Set();let characterWatchReason='',characterAvatarAsset='',characterAvatarURL='',characterAvatarDisplayController=null;
 const characterWatch=new CharacterWatch(value=>send(value.type==='characterWatch'?{...value,playerDetails}:value),onCharacterWatchChange,onCharacterTraceResponse);let characterWatchNeedsResume=true,characterCatalogSession='';
-async function loadCharacterCatalogPage(kind,cursor){const query=new URLSearchParams({session:credentials.session,kind,limit:'50'});if(cursor)query.set('cursor',cursor);const response=await diagnosticFetch(`/api/characters?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`}});if(!response.ok)throw new Error(await response.text());return response.json();}
+async function loadCharacterCatalogPage(kind,cursor){const query=new URLSearchParams({session:credentials.session,kind,limit:'50'});if(cursor)query.set('cursor',cursor);const response=await diagnosticFetch(`/api/characters?${query}`,{headers:campaignHeaders()});if(!response.ok)throw new Error(await response.text());return response.json();}
 const characterCatalog=new CharacterCatalog(loadCharacterCatalogPage,()=>{renderTokenCreateOptions();renderCharacterPanel();});
 const actionVisualGate=new ActionVisualGate(),objectReactionGate=new ObjectReactionGate(),impactGate=new ActionVisualGate();
 const actionImpacts=new ActionImpacts();
@@ -276,9 +277,9 @@ let targetHover=null;
 const actionTargetPicker=new ActionTargetPicker(send,enqueueAction);
 const objectMasks=new ObjectMasks();let hoveredObject='';
 const objectContext=()=>state?.scene?.id||'';
-async function readSceneObject(scene,id){const query=new URLSearchParams({session:credentials.session,scene,id});const res=await diagnosticFetch(`/api/scene/object?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`},cache:'no-store'});if(!res.ok)throw Error(await res.text());return res.json();}
+async function readSceneObject(scene,id){const query=new URLSearchParams({session:credentials.session,scene,id});const res=await diagnosticFetch(`/api/scene/object?${query}`,{headers:campaignHeaders(),cache:'no-store'});if(!res.ok)throw Error(await res.text());return res.json();}
 async function uploadObjectImage(scene,file){if(file.size>UPLOAD_LIMIT_BYTES)throw Error('Размер файла не должен превышать 256 МиБ');const controller=new AbortController();uploadControllers.add(controller);try{const query=new URLSearchParams({session:credentials.session,scene,kind:'scene',objectMedia:'1',name:file.name});return await api(`/api/upload?${query}`,file,true,controller.signal);}finally{uploadControllers.delete(controller);}}
-async function fetchObjectImagePart(media,file,signal){const query=new URLSearchParams({session:credentials.session,scene:objectContext()});if(media.editor)query.set('objectEditor','1');else if(!media.sheet)query.set('objectGrant',media.grant||'');const res=await diagnosticFetch(`/api/asset/${encodeURIComponent(media.asset.id)}/${file}?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`},signal,cache:'no-store'});if(!res.ok)throw Error('Изображение недоступно');return res.blob();}
+async function fetchObjectImagePart(media,file,signal){const query=new URLSearchParams({session:credentials.session,scene:objectContext()});if(media.editor)query.set('objectEditor','1');else if(!media.sheet)query.set('objectGrant',media.grant||'');const res=await diagnosticFetch(`/api/asset/${encodeURIComponent(media.asset.id)}/${file}?${query}`,{headers:campaignHeaders(),signal,cache:'no-store'});if(!res.ok)throw Error('Изображение недоступно');return res.blob();}
 function previewSceneObject(element,assets){if(!isEditorView())return;const old=state.elements?.[element.id],catalog=state.elementCatalog?.[element.id],interaction={disabled:!!element.interaction?.disabled};if(old){if(assets[element.assetId])state.assets[element.assetId]=assets[element.assetId];state.elements[element.id]={...old,name:element.name,assetId:element.assetId,interaction};sceneRenderIndex.elementChanged(old,state.elements[element.id]);if(old.assetId!==element.assetId)pruneAssetMetadata(old.assetId);}if(catalog){state.elementCatalog[element.id]={...catalog,name:element.name,interaction};state._catalogVersion=(state._catalogVersion||0)+1;}renderPanels();dirty=true;}
 async function saveSceneObject(scene,id,properties){const query=new URLSearchParams({session:credentials.session,scene,id});return api(`/api/scene/object?${query}`,properties);}
 const objectEditor=new SceneObjectEditor({read:readSceneObject,pick:options=>mediaLibrary.openPicker(options),fetchPart:fetchObjectImagePart,context:objectContext,toast,optimistic:previewSceneObject,save:saveSceneObject});
@@ -307,7 +308,7 @@ function openObjectEditor(id,enable=false){if(isEditorView())objectEditor.open(i
 actionTargetPicker.onChange=()=>{targetHover=null;dirty=true;};
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&actionTargetPicker.request&&!document.querySelector("dialog:modal")){e.preventDefault();e.stopImmediatePropagation();actionTargetPicker.close();}},true);
 function refreshCharacterCatalog(){if(!credentials||!isGM(state?.you||campaign?.you))return Promise.resolve();return characterCatalog.reload().catch(error=>toast(error.message));}
-async function loadDefinitions(){const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/definitions?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`}});if(!response.ok)throw new Error(await response.text());return response.json();}
+async function loadDefinitions(){const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/definitions?${query}`,{headers:campaignHeaders()});if(!response.ok)throw new Error(await response.text());return response.json();}
 const inventoryCreator=createInventoryCreator({
  loadCatalog:loadDefinitions,
  submit:(type,payload)=>{
@@ -320,30 +321,32 @@ const inventoryCreator=createInventoryCreator({
  toast
 });
 async function downloadDefinitionsFile(endpoint, filename, params={}){
- const query=new URLSearchParams({session:credentials.session,...params});const response=await diagnosticFetch(`${endpoint}?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`}});
+ const query=new URLSearchParams({session:credentials.session,...params});const response=await diagnosticFetch(`${endpoint}?${query}`,{headers:campaignHeaders()});
  if(!response.ok)throw new Error(await response.text());const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
  link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),0);
 }
 async function uploadPresetAvatar(presetID,file){const query=new URLSearchParams({session:credentials.session,kind:'avatar',presetId:presetID,filename:file.name});return api(`/api/upload?${query}`,file,true);}
-async function loadDefinitionAvatar(assetID,signal){const response=await diagnosticFetch(avatarPath(assetID),{headers:{Authorization:`Bearer ${credentials.key}`},signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);return response.blob();}
+async function loadDefinitionAvatar(assetID,signal){const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);return response.blob();}
 async function presetAPI(path,body){
- const query=new URLSearchParams({session:credentials.session}),join=path.includes('?')?'&':'?',response=await diagnosticFetch(`${path}${join}${query}`,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${credentials.key}`,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ const query=new URLSearchParams({session:credentials.session}),join=path.includes('?')?'&':'?',response=await diagnosticFetch(`${path}${join}${query}`,{method:body?'POST':'GET',headers:{...campaignHeaders(),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
  if(!response.ok)throw new Error(await response.text());return response.json();
 }
 async function uploadSharedMedia(file){const query=new URLSearchParams({session:credentials.session,filename:file.name});return api(`/api/definitions/ruleset/media/upload?${query}`,file,true);}
 const mediaTransport={upload:uploadSharedMedia,list:()=>presetAPI('/api/definitions/ruleset/media/assets'),path:async(filename,used)=>{const query=new URLSearchParams({filename});for(const path of used)query.append('used',path);return(await presetAPI(`/api/definitions/ruleset/media/path?${query}`)).path;}};
-async function requestPortableImport(operation,file,options,preview=null){
+async function requestPortableImport(operation,file,options,preview=null,draft=null){
  const query=new URLSearchParams({session:credentials.session});const body=new FormData();
  body.set('file',file);body.set('options',JSON.stringify(options));
+ if(draft)body.set('draft',JSON.stringify(draft));
  if(preview){body.set('digest',preview.digest);body.set('registryRevision',String(preview.registryRevision));body.set('characterRevision',String(preview.characterRevision));body.set('campaignRevision',String(preview.campaignRevision));body.set('libraryRevision',String(preview.libraryRevision));body.set('optionsDigest',preview.optionsDigest);}
- const response=await diagnosticFetch(`/api/definitions/package/${operation}?${query}`,{method:'POST',headers:{Authorization:`Bearer ${credentials.key}`},body});
+ if(preview?.replacementImpact?.digest)body.set('impactDigest',preview.replacementImpact.digest);
+ const response=await diagnosticFetch(`/api/definitions/package/${operation}?${query}`,{method:'POST',headers:campaignHeaders(),body});
  if(!response.ok)throw new Error(await response.text());return response.json();
 }
-const definitionDocuments={previewImport:(file,options)=>requestPortableImport('preview',file,options),applyImport:(file,options,preview)=>requestPortableImport('apply',file,options,preview),exportPackage:includeMedia=>downloadDefinitionsFile('/api/definitions/package/export','atlas-export.zip',{includeMedia:String(includeMedia)}),currentFile:async name=>{const query=new URLSearchParams({session:credentials.session,name});const response=await diagnosticFetch(`/api/definitions/file?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`}});if(!response.ok)throw new Error(await response.text());return response.text();}};
+const definitionDocuments={previewImport:(file,options,draft)=>requestPortableImport('preview',file,options,null,draft),applyImport:(file,options,preview,draft)=>requestPortableImport('apply',file,options,preview,draft),exportPackage:includeMedia=>downloadDefinitionsFile('/api/definitions/package/export','atlas-export.zip',{includeMedia:String(includeMedia)}),currentFile:async name=>{const query=new URLSearchParams({session:credentials.session,name});const response=await diagnosticFetch(`/api/definitions/file?${query}`,{headers:campaignHeaders()});if(!response.ok)throw new Error(await response.text());return response.text();}};
 const libraryTransport={
   list:()=>presetAPI('/api/library'),
   inspect:path=>presetAPI('/api/library/inspect?path='+encodeURIComponent(path)),
-  operate:async command=>{const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/library/operation?${query}`,{method:'POST',headers:{Authorization:`Bearer ${credentials.key}`,'Content-Type':'application/json'},body:JSON.stringify(command)});if(!response.ok){const error=new Error(await response.text());error.status=response.status;throw error;}return response.json();},
+  operate:async command=>{const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/library/operation?${query}`,{method:'POST',headers:{...campaignHeaders(),'Content-Type':'application/json'},body:JSON.stringify(command)});if(!response.ok){const error=new Error(await response.text());error.status=response.status;throw error;}return response.json();},
   download:path=>downloadDefinitionsFile('/api/library/file/download',path.split('/').at(-1),{path}),
   thumbnail:(id,signal)=>loadRulesetMediaThumbnail(id,signal),
   exportPackage:definitionDocuments.exportPackage,
@@ -353,7 +356,7 @@ const libraryTransport={
   openCharacter:id=>{const tokenID=Object.keys(state?.tokenCatalog||state?.tokens||{}).find(key=>navigationToken(key)?.characterInstanceId===id);if(tokenID){definitionsEditor.close(true);select(tokenID);}else toast('Для открытия чарлиста персонаж должен находиться на текущей сцене');},
 };
 const definitionsEditor=new DefinitionsEditor($('definitionsMount'),{load:loadDefinitions,queue:queueCommand,getCharacter:()=>characterWatch.snapshot,toast,documents:definitionDocuments,uploadPresetAvatar,loadAvatar:loadDefinitionAvatar,mediaTransport,libraryTransport});
-async function loadRulesetMediaThumbnail(assetID,signal){const query=new URLSearchParams({session:credentials.session}),response=await diagnosticFetch(`/api/definitions/ruleset/media/asset/${encodeURIComponent(assetID)}?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`},signal});if(!response.ok)throw new Error('Изображение недоступно');return response.blob();}
+async function loadRulesetMediaThumbnail(assetID,signal){const query=new URLSearchParams({session:credentials.session}),response=await diagnosticFetch(`/api/definitions/ruleset/media/asset/${encodeURIComponent(assetID)}?${query}`,{headers:campaignHeaders(),signal});if(!response.ok)throw new Error('Изображение недоступно');return response.blob();}
 const presetEditor=new PresetEditor({pick:options=>mediaLibrary.openPicker(options),request:presetAPI,upload:uploadSharedMedia,thumbnail:loadRulesetMediaThumbnail,toast,onSaved:()=>{definitionsEditor.registryChanged();refreshCharacterCatalog();}});
 $('characterLinkSection').append($('editCharacterPreset'));
 $('editCharacterPreset').onclick=()=>{const snapshot=characterWatch.snapshot;if(isGM(state?.you||campaign?.you)&&snapshot?.instance?.presetId)presetEditor.open(snapshot.instance.presetId);};
@@ -420,7 +423,7 @@ function mediaSceneContext(){
 }
 function mediaMarkLayer(){if(!isEditorView())return;const layerId=mediaSceneContext().layerId;document.querySelectorAll('#sceneTree .tree-layer-row').forEach(row=>row.classList.toggle('media-selected-layer',row.dataset.layerId===layerId));}
 function mediaSelectLayer(layerID){const l=state?.layers?.[layerID];if(!l||!isEditorView())return;if(mediaLayerScene!==state.scene.id){mediaLayersByFloor.clear();mediaLayerScene=state.scene.id;}mediaLayersByFloor.set(l.floorId,l.id);mediaLibrary.updateContext();mediaMarkLayer();}
-async function mediaRequest(path,body,signal,blob=false){const url=new URL('/api/media-library'+path,location.origin);url.searchParams.set('session',credentials.session);const headers={Authorization:`Bearer ${credentials.key}`};if(body!==undefined&&!(body instanceof FormData))headers['Content-Type']='application/json';const res=await diagnosticFetch(url,{headers,method:body===undefined?'GET':'POST',body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal});if(!res.ok){const raw=await res.text();let msg=raw;try{msg=JSON.parse(raw).error||JSON.parse(raw).message||raw;}catch{}throw Error(msg);}return blob?res.blob():res.json();}
+async function mediaRequest(path,body,signal,blob=false){const url=new URL('/api/media-library'+path,location.origin);url.searchParams.set('session',credentials.session);const headers=campaignHeaders();if(body!==undefined&&!(body instanceof FormData))headers['Content-Type']='application/json';const res=await diagnosticFetch(url,{headers,method:body===undefined?'GET':'POST',body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal});if(!res.ok){const raw=await res.text();let msg=raw;try{msg=JSON.parse(raw).error||JSON.parse(raw).message||raw;}catch{}throw Error(msg);}return blob?res.blob():res.json();}
 const mediaLibrary=new CampaignMediaLibrary({mount:$('mediaLibraryMount'),workspace:$('workspace'),canvas:$('board'),toggle:$('mediaLibraryToggle'),request:mediaRequest,identity:()=>`${credentials?.session||''}/${state?.you?.id||''}`,allowed:isEditorView,sceneContext:mediaSceneContext,onLayer:mediaSelectLayer,toast,place:async(paths,event)=>{if(!isEditorView())return;const ctx=mediaSceneContext(),p=event?point(event):{x:viewport.w/2,y:viewport.h/2};if(actionTargetPicker.request||transitionDraft||walkableTool||renderBoundsTool)throw Error('Сначала завершите текущую операцию на карте');return mediaRequest('/place',{paths,sceneId:ctx.sceneId,floorId:ctx.floorId,layerId:ctx.layerId,x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale});}});
 $('sceneTree').addEventListener('click',e=>{const row=e.target.closest('.tree-layer-row');if(!row||e.target.closest('button,input')||!isEditorView())return;const l=state.layers?.[row.dataset.layerId];if(l){if(l.floorId!==currentFloorID)setFloor(l.floorId);mediaSelectLayer(l.id);}});
 
@@ -557,19 +560,21 @@ function applyImageMemorySetting(value,persist=true){
 }
 applyImageMemorySetting(imageMemorySetting,false);
 $('imageCacheBudget').onchange=()=>applyImageMemorySetting($('imageCacheBudget').value);
-function sessions(){try{return JSON.parse(localStorage.getItem('atlas-sessions')||'[]');}catch{return [];}}
-function remember(c){const list=sessions().filter(x=>x.session!==c.session);list.unshift(c);try{localStorage.setItem('atlas-sessions',JSON.stringify(list.slice(0,12)));}catch{toast('Браузер не сохранил ключ доступа. Не закрывайте вкладку.');}}
+function campaignHeaders(){
+  if(!credentials)return {};
+  const authorization=credentials.key?`Bearer ${credentials.key}`:`Atlas-Member ${credentials.member}`;
+  return {Authorization:authorization};
+}
+function campaignStorageID(){return credentials.key||credentials.member;}
 async function api(path,body,raw=false,signal) {
-  const headers={};if(credentials)headers.Authorization=`Bearer ${credentials.key}`;
+  const headers=campaignHeaders();
   if(!raw)headers['Content-Type']='application/json';
   const res=await diagnosticFetch(path,{method:'POST',headers,body:raw?body:JSON.stringify(body),signal});
   if(!res.ok)throw new Error(await res.text());return res.json();
 }
-const invitation=new URLSearchParams(location.hash.slice(1));
-if(invitation.has('invite')){$('nameLabel').textContent='Ваше имя';$('sessionName').placeholder='Как вас зовут?';$('startButton').textContent='Присоединиться к столу ↗';}
-for(const saved of sessions()){const row=document.createElement('div');row.className='saved-campaign';const button=document.createElement('button');button.textContent=`Продолжить: ${saved.name||'Игровой стол'}`;button.onclick=()=>enter(saved);const remove=document.createElement('button');remove.className='danger';remove.textContent='Убрать';remove.title='Убрать вход только из этого браузера';remove.onclick=()=>{const list=sessions().filter(item=>item.session!==saved.session);localStorage.setItem('atlas-sessions',JSON.stringify(list));row.remove();};row.append(button,remove);$('resumeList').append(row);}
-$('start').onsubmit=async e=>{e.preventDefault();$('startButton').disabled=true;try{const name=$('sessionName').value.trim();let c;if(invitation.has('invite'))c=await api('/api/join',{session:invitation.get('session'),invite:invitation.get('invite'),name});else c=await api('/api/sessions',{name});c.name=name||'Новая история';remember(c);enter(c);}catch(e){diag('warn','campaign.enter_failed',{error_type:e?.name});toast(e.message);}finally{$('startButton').disabled=false;}};
-function enter(c){resourceDefinitionRegistry=null;credentials=c;try{showCharacterIDs=localStorage.getItem(characterIDStorageKey())==='1';}catch{showCharacterIDs=false;}stopped=false;initOutbox();if(stopped)return;inviteCode=c.invite;$('lobby').hidden=true;$('app').hidden=false;resize();connect();}
+const openInvitations=bindInvitationDialog({fetch:diagnosticFetch,getSession:()=>credentials.session,headers:campaignHeaders,toast});
+initCampaignLobby({fetch:diagnosticFetch,enter,toast,openInvitations});
+function enter(c){resourceDefinitionRegistry=null;credentials=c;try{showCharacterIDs=localStorage.getItem(characterIDStorageKey())==='1';}catch{showCharacterIDs=false;}stopped=false;initOutbox();if(stopped)return;$('lobby').hidden=true;$('app').hidden=false;resize();connect();}
 function send(value){
  if(socket?.readyState!==WebSocket.OPEN)return false;
  if(value.type==='actionExecute'&&!state&&desiredSceneID===value.sceneId)return false;
@@ -606,9 +611,9 @@ function requestPlayerPreview(enabled){
 $('gmView').onclick=()=>requestPlayerPreview(false);
 $('playerView').onclick=()=>requestPlayerPreview(true);
 characterIDToggle.onclick=()=>{if(!isGM(state?.you||campaign?.you))return;showCharacterIDs=!showCharacterIDs;try{localStorage.setItem(characterIDStorageKey(),showCharacterIDs?'1':'0');}catch{}renderInteractionMode();renderCharacterPanel();dirty=true;};
-function viewportStorageKey(sceneID){return `atlas-viewport-v1/${credentials.session}/${credentials.key}/${sceneID}`;}
-function activeTokenStorageKey(sceneID){return `atlas-active-token-v1/${credentials.session}/${credentials.key}/${sceneID}`;}
-function characterIDStorageKey(){return `atlas-character-ids-v1/${credentials.session}/${credentials.key}`;}
+function viewportStorageKey(sceneID){return `atlas-viewport-v1/${credentials.session}/${campaignStorageID()}/${sceneID}`;}
+function activeTokenStorageKey(sceneID){return `atlas-active-token-v1/${credentials.session}/${campaignStorageID()}/${sceneID}`;}
+function characterIDStorageKey(){return `atlas-character-ids-v1/${credentials.session}/${campaignStorageID()}`;}
 function characterIDsEnabled(){return showCharacterIDs&&isGM(state?.you||campaign?.you);}
 function characterDisplayTitle(name,characterID){return characterIDsEnabled()&&characterID?`[${shortCharacterID(characterID)}] ${name}`:name;}
 function readSavedActiveToken(sceneID){try{return localStorage.getItem(activeTokenStorageKey(sceneID))||'';}catch{return '';}}
@@ -679,7 +684,7 @@ function connect(){
  mediaLibrary.closeAll();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();displayUpdateSeq.clear();characterWatchNeedsResume=true;
  if(stopped)return;scenes.setConnected(false);diag('info','websocket.connecting',{attempt:retry,campaign:credentials?.session});saveViewportNow();clearTimeout(reconnectTimer);storageDegraded='';updateCommandStatus();$('connection').textContent='Подключение…';$('connection').className='status';state=null;regionInFlight=false;sceneCameraInitialized=false;outboxNeedsResume=true;
  socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
- socket.onopen=()=>{diag('info','websocket.open');clearTimeout(campaignSnapshotTimer);campaignSnapshotTimer=setTimeout(()=>{diag('warn','campaign.snapshot_timeout',{campaign:credentials.session,duration_ms:10000});scenes.setSlow();},10000);socket.send(JSON.stringify(credentials));};
+ socket.onopen=()=>{diag('info','websocket.open');clearTimeout(campaignSnapshotTimer);campaignSnapshotTimer=setTimeout(()=>{diag('warn','campaign.snapshot_timeout',{campaign:credentials.session,duration_ms:10000});scenes.setSlow();},10000);const {session,key,member}=credentials;socket.send(JSON.stringify({session,key,member}));};
  socket.onmessage=e=>{
   bytesIn+=e.data.length;let msg;try{msg=JSON.parse(e.data);}catch(error){diag('error','websocket.invalid_json',{error_type:error?.name,bytes:e.data.length});socket.close();return;}
   if(mapTools.handle(msg))return;
@@ -821,7 +826,6 @@ function connect(){
  socket.onerror=()=>{diag('warn','websocket.error');socket.close();};
 }
 $('leaveCampaign').onclick=()=>{saveViewportNow();stopped=true;socket?.close();location.href='/';};
-$('invite').onclick=async()=>{const url=`${location.origin}/#session=${credentials.session}&invite=${inviteCode}`;if(!inviteCode){toast('Приглашение доступно в исходной вкладке ведущего.');return;}try{await navigator.clipboard.writeText(url);toast('Ссылка для игроков скопирована');}catch{prompt('Скопируйте ссылку для игроков',url);}};
 function canMove(t){return !!state&&(isEditorView()||(isGM(state.you)&&state.playerPreview?true:t.ownerIds?.includes(state.you.id)&&!t.hidden));}
 function navigationToken(id){const token=state?.tokens?.[id]||state?.tokenCatalog?.[id]||state?.ownedTokens?.[id];return token&&id===state?.activeTokenId&&state?.activeCharacterId&&!token.characterInstanceId?{...token,characterInstanceId:state.activeCharacterId}:token;}
 function activatePlayerToken(token,focus){
@@ -846,7 +850,7 @@ function rebuildTokenIndex(){tokenIndex.clear();movingTokens.clear();for(const t
 function renderMembers(){
  $('members').replaceChildren();let online=0;
  const gmCount=Object.values(state.members).filter(isGM).length;
-  for(const m of Object.values(state.members)){const row=document.createElement('div');row.className='member';const dot=document.createElement('span');dot.className='live-dot'+(state.online[m.id]?'':' offline');const name=document.createElement('span');name.textContent=m.name;const role=document.createElement('small');role.textContent=isGM(m)?'ведущий':'игрок';row.append(dot,name,role);if(isEditorView()){const toggle=document.createElement('button');toggle.type='button';toggle.className='member-role-toggle';toggle.textContent=isGM(m)?'Снять GM':'Сделать GM';toggle.title=isGM(m)?'Убрать права ведущего':'Дать права ведущего';toggle.disabled=isGM(m)&&gmCount<=1;toggle.onclick=()=>queueCommand('memberUpdate',{memberId:m.id,gm:!isGM(m)});row.append(toggle);}$('members').append(row);if(state.online[m.id])online++;}
+  for(const m of Object.values(state.members)){if(m.revoked)continue;const row=document.createElement('div');row.className='member';const dot=document.createElement('span');dot.className='live-dot'+(state.online[m.id]?'':' offline');const name=document.createElement('span');name.textContent=m.name;const role=document.createElement('small');role.textContent=isGM(m)?'ведущий':'игрок';row.append(dot,name,role);if(isEditorView()){const toggle=document.createElement('button');toggle.type='button';toggle.className='member-role-toggle';toggle.textContent=isGM(m)?'Снять GM':'Сделать GM';toggle.title=isGM(m)?'Убрать права ведущего':'Дать права ведущего';toggle.disabled=isGM(m)&&gmCount<=1;toggle.onclick=()=>queueCommand('memberUpdate',{memberId:m.id,gm:!isGM(m)});row.append(toggle);}$('members').append(row);if(state.online[m.id])online++;}
  $('memberCount').textContent=online;
 }
 function resourceOverlayState(){return state||campaign||{};}
@@ -930,7 +934,7 @@ function showTokenContextFloors(id){
 function showTokenContextOwners(id){
  const token=navigationToken(id);if(!token)return;tokenContextMenu.replaceChildren();
  const back=document.createElement('button');back.type='button';back.textContent='‹ Назад';back.onclick=()=>reopenTokenContextMenu(id);tokenContextMenu.append(back);
- const owners=new Set(token.ownerIds||[]),players=Object.values(state.members).filter(member=>!isGM(member));
+ const owners=new Set(token.ownerIds||[]),players=Object.values(state.members).filter(member=>!isGM(member)&&(!member.revoked||owners.has(member.id)));
  if(!players.length){const empty=document.createElement('div');empty.className='token-context-empty';empty.textContent='В сцене пока нет игроков';tokenContextMenu.append(empty);return;}
  for(const member of players){const button=document.createElement('button');button.type='button';button.textContent=`${owners.has(member.id)?'✓  ':'    '}${member.name}`;button.onclick=()=>{const current=new Set(navigationToken(id)?.ownerIds||[]);if(current.has(member.id))current.delete(member.id);else current.add(member.id);queueCommand('properties',{token:{id},properties:{ownerIds:[...current]}});closeTokenContextMenu();};tokenContextMenu.append(button);}
  const settings=document.createElement('button');settings.type='button';settings.textContent='Все настройки владения…';settings.onclick=()=>{closeTokenContextMenu();openTokenSettings(id);};tokenContextMenu.append(settings);
@@ -977,7 +981,7 @@ function createTokenRow(id){
 }
 async function updateTokenRowAvatar(id,assetID,swatch){
  const current=tokenRowAvatars.get(id);if(current?.asset===assetID)return;if(current){current.controller?.abort();if(current.url)URL.revokeObjectURL(current.url);tokenRowAvatars.delete(id);}const image=swatch.querySelector('img'),fallback=swatch.querySelector('span');image.hidden=true;image.removeAttribute('src');fallback.hidden=false;if(!assetID)return;
- const controller=new AbortController(),entry={asset:assetID,controller,url:''};tokenRowAvatars.set(id,entry);try{const response=await diagnosticFetch(avatarPath(assetID),{headers:{Authorization:`Bearer ${credentials.key}`},signal:controller.signal});if(!response.ok)throw new Error();const blob=await response.blob();if(controller.signal.aborted||tokenRowAvatars.get(id)!==entry||!swatch.isConnected)return;entry.url=URL.createObjectURL(blob);image.src=entry.url;image.hidden=false;fallback.hidden=true;}catch{}finally{if(entry.controller===controller)entry.controller=null;}
+ const controller=new AbortController(),entry={asset:assetID,controller,url:''};tokenRowAvatars.set(id,entry);try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error();const blob=await response.blob();if(controller.signal.aborted||tokenRowAvatars.get(id)!==entry||!swatch.isConnected)return;entry.url=URL.createObjectURL(blob);image.src=entry.url;image.hidden=false;fallback.hidden=true;}catch{}finally{if(entry.controller===controller)entry.controller=null;}
 }
 function updateTokenRow(t){
  let row=tokenRows.get(t.id);if(!row)row=createTokenRow(t.id);
@@ -1008,7 +1012,7 @@ function onCharacterWatchChange(snapshot,reason,characterID){if(drag?.combat){dr
 function avatarPath(assetID){const query=new URLSearchParams({session:credentials.session});return `/api/asset/${encodeURIComponent(assetID)}/avatar.png?${query}`;}
 async function showCharacterAvatar(assetID,characterID){
  if(assetID===characterAvatarAsset)return;if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarDisplayController=null;if(characterAvatarURL)URL.revokeObjectURL(characterAvatarURL);characterAvatarURL='';characterAvatarAsset=assetID||'';$('characterAvatar').hidden=true;$('characterAvatarEmpty').hidden=false;characterAvatarClear.hidden=true;if(!assetID)return;
- const controller=new AbortController();characterAvatarDisplayController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:{Authorization:`Bearer ${credentials.key}`},signal:controller.signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);const blob=await response.blob();if(controller.signal.aborted||characterWatch.snapshot?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;characterAvatarClear.hidden=!(characterEditSession||playerCharacterDraft);}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
+ const controller=new AbortController();characterAvatarDisplayController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);const blob=await response.blob();if(controller.signal.aborted||characterWatch.snapshot?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;characterAvatarClear.hidden=!(characterEditSession||playerCharacterDraft);}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
 }
 function confirmMechanicalEdit(snapshot){if(!snapshot?.permissions?.manage)return false;const instance=snapshot.instance;if(!instance?.presetId||instance.materialized||confirmedMechanicalEdits.has(instance.id))return true;if(!confirm('Изменение механики создаст самостоятельный снимок персонажа. Дальнейшие изменения механики шаблона перестанут применяться. Продолжить?'))return false;confirmedMechanicalEdits.add(instance.id);return true;}
 function queueCharacterStat(characterID,statID,value,isNew=false){if(!confirmMechanicalEdit(characterWatch.snapshot))return false;if(!characterWatch.snapshot?.permissions?.edit||characterWatch.characterId!==characterID)return false;if(outbox?.data.queue.some(command=>command.type==='characterStatSet'&&command.characterId===characterID&&command.statId===statID&&sameValue(command.statValue,value)))return true;if(isNew)pendingNewStats.add(`${characterID}/${statID}`);return queueCommand('characterStatSet',{characterId:characterID,statId:statID,statValue:value});}
@@ -1207,7 +1211,7 @@ const sheetArtControllers=new Map();
 const sheetThumbLoaders=new Map();
 function fetchSheetThumbnail(assetId,signal){
  const query=new URLSearchParams({session:credentials.session});
- return diagnosticFetch(`/api/asset/${encodeURIComponent(assetId)}/media-thumb.png?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`},signal}).then(r=>{if(!r.ok)throw Error('Изображение недоступно');return r.blob();});
+ return diagnosticFetch(`/api/asset/${encodeURIComponent(assetId)}/media-thumb.png?${query}`,{headers:campaignHeaders(),signal}).then(r=>{if(!r.ok)throw Error('Изображение недоступно');return r.blob();});
 }
 function releaseSheetThumbs(scope){sheetThumbLoaders.get(scope)?.destroy();sheetThumbLoaders.delete(scope);}
 function sheetThumbnail(assetId,scope){
@@ -2562,7 +2566,7 @@ function fillProperties(){
  const source=navigationToken(selected),t=source?{...source,...drafts.get(selected)}:null,gm=isEditorView();$('properties').hidden=!t||!gm;updateInspectorState();if(!t||!gm){mapTools.refreshToken();return;}
  $('tokenSize').value=t.size;$('tokenOpacity').value=t.opacity??1;$('tokenHidden').checked=t.hidden;
  const ownerList=$('tokenOwners'),owners=new Set(t.ownerIds||[]);ownerList.replaceChildren();
- const players=Object.values(state.members).filter(member=>!isGM(member));
+ const players=Object.values(state.members).filter(member=>!isGM(member)&&(!member.revoked||owners.has(member.id)));
  if(!players.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='В сцене пока нет игроков';ownerList.append(empty);}
  for(const member of players){const label=document.createElement('label');label.className='token-owner-option';const input=document.createElement('input');input.type='checkbox';input.checked=owners.has(member.id);input.onchange=()=>{const next=new Set(navigationToken(selected)?.ownerIds||[]);if(input.checked)next.add(member.id);else next.delete(member.id);drafts.set(selected,'ownerIds',[...next]);commitTokenProperties();};const text=document.createElement('span');text.textContent=member.name;label.append(input,text);ownerList.append(label);}
  for(const el of $('properties').querySelectorAll('input'))el.disabled=false;
@@ -2700,7 +2704,7 @@ async function selectCharacterLibraryAsset(d,file){
 async function openCharacterAvatarGallery(){
  const d=characterEditSession||playerCharacterDraft;if(!d)return;const restricted=!!playerCharacterDraft;
  try{const result=await mediaLibrary.openPicker({title:'Аватар персонажа',variant:'avatar.png',restricted,
- list:signal=>mediaRequest('/available',undefined,signal),image:async(file,variant,signal)=>{const part=variant==='thumb'?'media-thumb.png':'avatar.png';const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/asset/${encodeURIComponent(file.assetId)}/${part}?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`},signal});if(!response.ok)throw Error('Изображение недоступно');return response.blob();},
+ list:signal=>mediaRequest('/available',undefined,signal),image:async(file,variant,signal)=>{const part=variant==='thumb'?'media-thumb.png':'avatar.png';const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/asset/${encodeURIComponent(file.assetId)}/${part}?${query}`,{headers:campaignHeaders(),signal});if(!response.ok)throw Error('Изображение недоступно');return response.blob();},
  onLocalFile:async(file,signal)=>{const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId:d.characterId,stage:'1',filename:file.name});return api(`/api/upload?${query}`,file,true,signal);}});
  if(result?.file&&(characterEditSession||playerCharacterDraft)===d)await selectCharacterLibraryAsset(d,result.file);
  }catch(error){toast(error.message);}
@@ -2741,7 +2745,7 @@ function tokenCatalogItems(){return tokenCatalogKind==='presets'?characterCatalo
 function clearTokenCatalogAvatars(){tokenCatalogAvatarObserver?.disconnect();tokenCatalogAvatarObserver=null;for(const image of $('tokenCatalogList').querySelectorAll('.token-catalog-avatar img')){image._avatarController?.abort();if(image.src.startsWith('blob:'))URL.revokeObjectURL(image.src);}}
 async function loadTokenCatalogAvatar(image,assetID){
  if(!assetID||!image.isConnected)return;image._avatarController?.abort();if(image.src.startsWith('blob:'))URL.revokeObjectURL(image.src);image.removeAttribute('src');image.hidden=true;image.nextElementSibling.hidden=false;
- const controller=new AbortController();image._avatarController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:{Authorization:`Bearer ${credentials.key}`},signal:controller.signal});if(!response.ok)throw new Error();const blob=await response.blob();if(controller.signal.aborted||!image.isConnected||image.dataset.avatarAsset!==assetID)return;image.src=URL.createObjectURL(blob);image.hidden=false;image.nextElementSibling.hidden=true;}catch{}finally{if(image._avatarController===controller)image._avatarController=null;}
+ const controller=new AbortController();image._avatarController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error();const blob=await response.blob();if(controller.signal.aborted||!image.isConnected||image.dataset.avatarAsset!==assetID)return;image.src=URL.createObjectURL(blob);image.hidden=false;image.nextElementSibling.hidden=true;}catch{}finally{if(image._avatarController===controller)image._avatarController=null;}
 }
 function renderTokenCreateOptions(){
  const picker=$('tokenCatalogPicker');if(!picker||picker.hidden)return;
@@ -2952,7 +2956,7 @@ function loadImage(key,plan){
  const controller=new AbortController();controller.width=plan.width;controller.height=plan.height;pending.set(key,controller);activeLoads++;let stage='cache';
  (async()=>{
   let blob=await diskGet(key);if(controller.signal.aborted)return;
-  if(blob)cacheHits++;else{stage='fetch';const path=key.slice(credentials.session.length+1),scene=state?.scene?.id;if(!scene)throw new DOMException('Scene changed','AbortError');const query=new URLSearchParams({session:credentials.session,scene,activeTokenId:state?.activeTokenId||'',previewKey:state?.playerPreview?state.previewAssetKey||'':''});if(isEditorView()&&objectEditor.hasPendingAsset(path.split('/')[0]))query.set('objectEditor','1');const res=await diagnosticFetch(`/api/asset/${path}?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`},signal:controller.signal,cache:diskEnabled?'no-store':'force-cache'});if(!res.ok)throw new Error(`Изображение: HTTP ${res.status}`);blob=await res.blob();tileBytes+=blob.size;diskPut(key,blob);}
+  if(blob)cacheHits++;else{stage='fetch';const path=key.slice(credentials.session.length+1),scene=state?.scene?.id;if(!scene)throw new DOMException('Scene changed','AbortError');const query=new URLSearchParams({session:credentials.session,scene,activeTokenId:state?.activeTokenId||'',previewKey:state?.playerPreview?state.previewAssetKey||'':''});if(isEditorView()&&objectEditor.hasPendingAsset(path.split('/')[0]))query.set('objectEditor','1');const res=await diagnosticFetch(`/api/asset/${path}?${query}`,{headers:campaignHeaders(),signal:controller.signal,cache:diskEnabled?'no-store':'force-cache'});if(!res.ok)throw new Error(`Изображение: HTTP ${res.status}`);blob=await res.blob();tileBytes+=blob.size;diskPut(key,blob);}
   if(controller.signal.aborted)return;
   // Prepared resources are PNG: inspect IHDR before decode, including assets
   // newly revealed to a player whose snapshot did not yet contain metadata.

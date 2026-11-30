@@ -970,6 +970,10 @@ func (s RulesetSnapshot) walkV04CharacterStats(parts []string, table map[string]
 }
 
 func validateRulesetV04(s RulesetSnapshot) error {
+	return visitRulesetV04Problems(s, nil)
+}
+
+func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 	doc := s.v04Document(nil)
 	executable := make([]string, 0, len(doc["action"]))
 	for _, id := range sortedDefinitionIDs(doc["action"]) {
@@ -982,10 +986,17 @@ func validateRulesetV04(s RulesetSnapshot) error {
 		for _, id := range ids {
 			fields := doc[kind][id]
 			if fields == nil {
-				return fmt.Errorf("%s.%s has no fields", kind, id)
+				err := fmt.Errorf("%s.%s has no fields", kind, id)
+				if visit == nil || !visit(err) {
+					return err
+				}
+				continue
 			}
 			if err := validateV04Namespace(kind, id, fields, ids); err != nil {
-				return err
+				if visit == nil || !visit(err) {
+					return err
+				}
+				continue
 			}
 			_, err := rulesetString(fields.values, "name", false)
 			if err == nil && kind != "character" {
@@ -1017,7 +1028,10 @@ func validateRulesetV04(s RulesetSnapshot) error {
 				}
 			}
 			if err != nil {
-				return fmt.Errorf("%s.%s: %w", kind, id, err)
+				err = fmt.Errorf("%s.%s: %w", kind, id, err)
+				if visit == nil || !visit(err) {
+					return err
+				}
 			}
 		}
 	}
@@ -1068,6 +1082,17 @@ func validateV04Namespace(kind, id string, fields *RulesetFields, ids []string) 
 }
 
 func compileRulesetV04(files map[string]string, names []string, documents map[string]rulesetV04Document) (RulesetSnapshot, error) {
+	snapshot, err := assembleRulesetV04(files, names, documents)
+	if err != nil {
+		return RulesetSnapshot{}, err
+	}
+	if err := snapshot.prepareRulesetExpressions(); err != nil {
+		return RulesetSnapshot{}, fmt.Errorf("ruleset package: %w", err)
+	}
+	return snapshot, nil
+}
+
+func assembleRulesetV04(files map[string]string, names []string, documents map[string]rulesetV04Document) (RulesetSnapshot, error) {
 	snapshot := RulesetSnapshot{
 		Registry: emptyRulesetRegistry(),
 		Files:    make(map[string]RulesetFileManifest, len(files)),
@@ -1104,9 +1129,6 @@ func compileRulesetV04(files map[string]string, names []string, documents map[st
 	snapshot.Characters = merged["character"]
 	for _, name := range names {
 		snapshot.Files[name] = rulesetV04Manifest(files[name], documents[name])
-	}
-	if err := snapshot.prepareRulesetExpressions(); err != nil {
-		return RulesetSnapshot{}, fmt.Errorf("ruleset package: %w", err)
 	}
 	return snapshot, nil
 }

@@ -215,6 +215,9 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 
 	ruleset, err := CompileRulesetFiles(files)
 	if err != nil {
+		if archive.Draft != nil {
+			return rulesetDraftCompilerIssues(files, err), true
+		}
 		return []portableImportIssue{{Message: err.Error()}}, true
 	}
 	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: ruleset.Registry})

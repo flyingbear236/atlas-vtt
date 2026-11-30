@@ -249,6 +249,7 @@ type CharacterInstance struct {
 	EffectIDs          []string                  `json:"effectIds,omitempty"`
 	V04                *RulesetFields            `json:"v04,omitempty"` // custom fields of a v0.4 instance
 	Persistent         bool                      `json:"persistent,omitempty"`
+	UnplacedOwnerIDs   []string                  `json:"unplacedOwnerIds,omitempty"`
 }
 
 type RulesetRegistry struct {
@@ -958,6 +959,7 @@ func cloneCharacterInstance(instance CharacterInstance) CharacterInstance {
 	instance.TimedEffects = slices.Clone(instance.TimedEffects)
 	instance.Inventory = slices.Clone(instance.Inventory)
 	instance.EffectIDs = slices.Clone(instance.EffectIDs)
+	instance.UnplacedOwnerIDs = slices.Clone(instance.UnplacedOwnerIDs)
 	if instance.Materialized != nil {
 		snapshot := *instance.Materialized
 		snapshot.Stats = cloneStatValues(snapshot.Stats)

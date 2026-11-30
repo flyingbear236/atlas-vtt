@@ -624,6 +624,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			characterWatchChanged = (old.CharacterInstanceID != "" || t.CharacterInstanceID != "") && (!exists || kind == "delete" || old.Hidden != t.Hidden || !slices.Equal(old.OwnerIDs, t.OwnerIDs))
 			if kind == "delete" && old.CharacterInstanceID != "" {
 				collectedCharacter, collectedCharacterExists = gcCharacterIfUnreferenced(ss, old.CharacterInstanceID)
+				if !collectedCharacterExists {
+					collectedCharacter, collectedCharacterExists = rememberUnplacedCharacterOwners(ss, old.CharacterInstanceID, old.OwnerIDs)
+				}
 				characterStateChanged = characterStateChanged || collectedCharacterExists
 			}
 			if c.Type == "create" || c.Type == "delete" || old.Asset != t.Asset {
@@ -785,7 +788,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	case issue != "":
 	case c.Type == "memberUpdate":
 		member := ss.Members[c.MemberID]
-		if member == nil || c.GM == nil {
+		if member == nil || member.Revoked || c.GM == nil {
 			issue = "Участник не найден"
 			break
 		}
@@ -856,10 +859,10 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Сначала удалите области воздействия"
 			break
 		}
-		gcCandidates := map[string]struct{}{}
+		gcCandidates := map[string][]string{}
 		for _, token := range scene.Tokens {
 			if token.CharacterInstanceID != "" {
-				gcCandidates[token.CharacterInstanceID] = struct{}{}
+				gcCandidates[token.CharacterInstanceID] = append(gcCandidates[token.CharacterInstanceID], token.OwnerIDs...)
 			}
 		}
 		delete(ss.Scenes, c.SceneID)
@@ -870,9 +873,11 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			updateCharacterReference(ss, scene.ID, token, true, Token{}, false)
 		}
 		collectedCharacters = map[string]CharacterInstance{}
-		for characterID := range gcCandidates {
+		for characterID, owners := range gcCandidates {
 			if instance, collected := gcCharacterIfUnreferenced(ss, characterID); collected {
 				collectedCharacters[characterID] = instance
+			} else if original, changed := rememberUnplacedCharacterOwners(ss, characterID, owners); changed {
+				collectedCharacters[characterID] = original
 			}
 		}
 		oldAssets = make(map[string]Asset, len(ss.Assets))

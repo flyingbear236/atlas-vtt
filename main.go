@@ -97,21 +97,23 @@ type Token struct {
 	legacyOpacity    bool
 }
 type Member struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	GM     bool   `json:"gm"`
-	Secret string `json:"-"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Role    string `json:"role"`
+	GM      bool   `json:"gm"`
+	Revoked bool   `json:"revoked,omitempty"`
+	Secret  string `json:"-"`
 }
 
 func memberIsGM(member *Member) bool {
-	return member != nil && (member.GM || member.Role == "gm")
+	return member != nil && !member.Revoked && (member.GM || member.Role == "gm")
 }
 
 type Session struct {
 	ID                   string                                `json:"id"`
 	Name                 string                                `json:"name"`
 	Invite               string                                `json:"invite"`
+	PlayerInvitations    map[string]playerInvitation           `json:"playerInvitations,omitempty"`
 	Members              map[string]*Member                    `json:"members"`
 	Assets               map[string]Asset                      `json:"assets"`
 	Keys                 map[string]string                     `json:"keys"`
@@ -176,6 +178,7 @@ type Server struct {
 	diag            *diagnosticLog
 	mu              sync.Mutex
 	sessions        map[string]*Session
+	players         playerAuth
 	peers           map[*peer]bool
 	root            string
 	dirty           bool
@@ -223,7 +226,7 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 		if err = rejectDuplicateJSONKeys(b); err != nil {
 			return nil, fmt.Errorf("invalid saved sessions: %w", err)
 		}
-		if err = json.Unmarshal(b, &s.sessions); err != nil {
+		if err = s.readCampaigns(b); err != nil {
 			return nil, fmt.Errorf("invalid saved sessions: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -234,9 +237,12 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 	if s.sessions == nil {
 		return nil, fmt.Errorf("invalid saved sessions: null root")
 	}
+	if err := s.initPlayerAuth(); err != nil {
+		return nil, fmt.Errorf("invalid saved player accounts: %w", err)
+	}
 	migrated := false
 	for sessionID, ss := range s.sessions {
-		if ss == nil || ss.ID != sessionID || ss.Invite == "" || len(ss.Members) == 0 || len(ss.Keys) == 0 || ss.Assets == nil || ss.Scenes == nil || ss.CampaignRevision == 0 {
+		if ss == nil || ss.ID != sessionID || ss.Invite == "" || len(ss.Members) == 0 || ss.Keys == nil || ss.Assets == nil || ss.Scenes == nil || ss.CampaignRevision == 0 {
 			return nil, fmt.Errorf("invalid session %s", sessionID)
 		}
 		if ss.Receipts == nil {
@@ -411,7 +417,7 @@ func (s *Server) saveLocked() (saveErr error) {
 		}
 	}
 	stage = "serialize"
-	b, e := json.Marshal(s.sessions)
+	b, e := s.marshalCampaigns()
 	if e != nil {
 		return e
 	}
@@ -466,9 +472,17 @@ func (s *Server) auth(r *http.Request) (*Session, *Member) {
 	if ss == nil {
 		return nil, nil
 	}
-	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if m := ss.Members[ss.Keys[key]]; m != nil {
-		return ss, m
+	authorization := r.Header.Get("Authorization")
+	if memberID, ok := strings.CutPrefix(authorization, "Atlas-Member "); ok {
+		if m := s.playerMember(r, ss, memberID); m != nil {
+			return ss, m
+		}
+		return nil, nil
+	}
+	if key := strings.TrimPrefix(authorization, "Bearer "); key != "" {
+		if m := ss.Members[ss.Keys[key]]; m != nil && !m.Revoked {
+			return ss, m
+		}
 	}
 	return nil, nil
 }
@@ -488,7 +502,7 @@ func (s *Server) publishPresence(ss *Session, changed *Member, online bool, exce
 		if p == except || p.session != ss.ID {
 			continue
 		}
-		s.send(p, map[string]any{"type": "presence", "member": changed, "online": online})
+		s.send(p, map[string]any{"type": "presence", "member": *changed, "online": online})
 	}
 }
 
@@ -496,6 +510,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sessions", s.create)
 	mux.HandleFunc("POST /api/join", s.join)
+	s.registerPlayerRoutes(mux)
 	mux.HandleFunc("POST /api/upload", s.uploadAsset)
 	mux.HandleFunc("GET /api/scene/object", s.readSceneObject)
 	mux.HandleFunc("POST /api/scene/object", s.saveSceneObject)
@@ -551,8 +566,14 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Name string }
+	var req struct {
+		Name       string
+		UseAccount bool
+	}
 	if !decode(w, r, &req) {
+		return
+	}
+	if req.UseAccount && !allowPlayerRequest(w, r) {
 		return
 	}
 	if len(req.Name) > 120 {
@@ -565,12 +586,31 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "Сервер останавливается")
 		return
 	}
-	m := &Member{ID: id(), Name: "Ведущий", Role: "gm", GM: true, Secret: id()}
+	var owner *playerAccount
+	m := &Member{ID: id(), Name: "Ведущий", Role: "gm", GM: true}
+	keys := make(map[string]string)
+	if req.UseAccount {
+		owner = s.playerFromCookie(r)
+		if owner == nil {
+			s.mu.Unlock()
+			fail(w, http.StatusUnauthorized, "Войдите снова, чтобы создать кампанию")
+			return
+		}
+		m.Name = owner.Name
+	} else {
+		if s.players.setupCode == "" && len(s.players.Accounts) != 0 {
+			s.mu.Unlock()
+			fail(w, http.StatusUnauthorized, "Войдите, чтобы создать кампанию")
+			return
+		}
+		m.Secret = id()
+		keys[m.Secret] = m.ID
+	}
 	sceneID := id()
 	scene := newScene(sceneID, "Сцена 1")
 	scene.Published = true
 	ss := &Session{
-		ID: id(), Name: req.Name, Invite: id(), Members: map[string]*Member{m.ID: m}, Keys: map[string]string{m.Secret: m.ID},
+		ID: id(), Name: req.Name, Invite: id(), Members: map[string]*Member{m.ID: m}, Keys: keys,
 		Assets: map[string]Asset{}, CampaignRevision: 1, RegistryRevision: 1, CharacterRevision: 1, LibraryRevision: 1, DefinitionOperations: map[string]DefinitionOperationReceipt{}, Scenes: map[string]*Scene{sceneID: scene},
 		Ruleset:            cloneRulesetSnapshot(s.defaultRuleset),
 		CharacterInstances: map[string]CharacterInstance{}, characterReferences: map[string]map[CharacterTokenReference]struct{}{},
@@ -591,9 +631,15 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	oldDirty := s.dirty
 	s.sessions[ss.ID] = ss
+	if owner != nil {
+		owner.Members[ss.ID] = m.ID
+	}
 	s.dirty = true
 	if s.saveLocked() != nil {
 		delete(s.sessions, ss.ID)
+		if owner != nil {
+			delete(owner.Members, ss.ID)
+		}
 		s.dirty = oldDirty
 		s.mu.Unlock()
 		fail(w, 500, "Ошибка сохранения")
@@ -601,6 +647,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	s.diagnostic(slog.LevelInfo, "campaign.created", "campaign", ss.ID, "scenes", 1)
+	w.Header().Set("Cache-Control", "no-store")
+	if owner != nil {
+		reply(w, campaignAccess{Session: ss.ID, Name: ss.Name, Member: m.ID})
+		return
+	}
 	reply(w, map[string]any{"session": ss.ID, "key": m.Secret, "invite": ss.Invite})
 }
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
@@ -643,7 +694,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	reply(w, map[string]string{"session": ss.ID, "key": m.Secret})
 }
 
-var upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096}
+var upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: webSocketOriginAllowed}
 
 const maxWebSocketMessageBytes = 16 << 10
 
@@ -658,6 +709,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	var hello struct {
 		Session string
 		Key     string
+		Member  string
 	}
 	if c.ReadJSON(&hello) != nil {
 		s.diagnostic(slog.LevelWarn, "websocket.handshake_failed")
@@ -671,11 +723,23 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		c.WriteJSON(map[string]string{"type": "fatal", "message": "Сессия удалена или не существует"})
 		return
 	}
-	m := ss.Members[ss.Keys[hello.Key]]
-	if m == nil {
+	var m *Member
+	var player *playerAccount
+	var playerVersion string
+	var playerExpiry int64
+	if hello.Key != "" {
+		m = ss.Members[ss.Keys[hello.Key]]
+	} else if hello.Member != "" {
+		player, _, playerExpiry = s.playerSession(r)
+		m = player.member(ss, hello.Member)
+		if m != nil {
+			playerVersion = player.Version
+		}
+	}
+	if m == nil || m.Revoked {
 		s.diagnostic(slog.LevelWarn, "websocket.auth_failed")
 		s.mu.Unlock()
-		c.WriteJSON(map[string]string{"type": "fatal", "message": "Неверный ключ доступа. Войдите по действующему приглашению"})
+		c.WriteJSON(map[string]string{"type": "fatal", "message": "Нет доступа к кампании. Вернитесь к списку кампаний и войдите снова"})
 		return
 	}
 	if s.stopping {
@@ -734,6 +798,10 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			case <-ticker.C:
+				if playerExpiry != 0 && time.Now().Unix() >= playerExpiry {
+					c.Close()
+					return
+				}
 				if c.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)) != nil {
 					c.Close()
 					return
@@ -758,7 +826,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			receivedAt = time.Now()
 		}
 		s.mu.Lock()
-		if s.stopping {
+		if s.stopping || m.Revoked || (player != nil && (player.Version != playerVersion || time.Now().Unix() >= playerExpiry)) {
 			s.mu.Unlock()
 			return
 		}
@@ -1064,6 +1132,7 @@ func (s *Server) uploadAsset(w http.ResponseWriter, r *http.Request) {
 	reply(w, a)
 }
 func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Authorization, Cookie")
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/asset/"), "/")
 	if len(parts) != 2 {
 		http.NotFound(w, r)
@@ -1187,6 +1256,9 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("VTT: http://%s", *addr)
+	if s.players.setupCode != "" {
+		log.Printf("ATLAS: код настройки первого администратора: %s", s.players.setupCode)
+	}
 	if err = s.serve(ctx, listener); err != nil {
 		s.diagnostic(slog.LevelError, "server.stopped_with_error", "error_type", fmt.Sprintf("%T", err))
 		s.diag.close()

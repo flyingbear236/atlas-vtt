@@ -445,6 +445,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	effective.HasAvatar = effective.Artwork.AssetID != ""
 	timed := timedEffectsForSheet(session, instance, registry, session.CombatSceneID == "")
 	wireInstance := instance
+	wireInstance.UnplacedOwnerIDs = nil
 	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled
 	// Definitions and inventory presentation are independent of numeric values.
 	// Reuse the immutable previous projection only when all structural inputs agree.

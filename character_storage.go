@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 )
 
@@ -556,6 +557,24 @@ func rebuildCharacterReferences(session *Session) {
 		}
 	}
 	session.characterReferences = references
+}
+
+// Ownership of a placed character comes from its tokens. Keep the last
+// assignment for the library when a persistent character loses its placement.
+func rememberUnplacedCharacterOwners(session *Session, id string, owners []string) (CharacterInstance, bool) {
+	original, exists := session.CharacterInstances[id]
+	if !exists || !original.Persistent || len(session.characterReferences[id]) != 0 {
+		return original, false
+	}
+	owners, _ = normalizeOwnerIDs(owners)
+	slices.Sort(owners)
+	if slices.Equal(original.UnplacedOwnerIDs, owners) {
+		return original, false
+	}
+	next := original
+	next.UnplacedOwnerIDs = owners
+	session.CharacterInstances[id] = next
+	return original, true
 }
 
 func updateCharacterReference(session *Session, sceneID string, old Token, oldExists bool, next Token, nextExists bool) {

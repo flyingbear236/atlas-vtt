@@ -133,6 +133,12 @@ func (mutation *characterMutation) setToken(sceneID string, scene *Scene, old To
 	scene.Revision++
 	scene.applyTokenRuntimeChange(old, true, next, true)
 	updateCharacterReference(mutation.session, sceneID, old, true, next, true)
+	if old.CharacterInstanceID != next.CharacterInstanceID && mutation.session.CharacterInstances[old.CharacterInstanceID].Persistent {
+		mutation.rememberInstance(old.CharacterInstanceID)
+		if _, changed := rememberUnplacedCharacterOwners(mutation.session, old.CharacterInstanceID, old.OwnerIDs); changed {
+			mutation.changedCharacters[old.CharacterInstanceID] = false
+		}
+	}
 	if mutation.session.sceneHasAreaModifiers(scene) {
 		mutation.session.areaModifiersDirty = true
 	}

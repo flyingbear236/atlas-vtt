@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {File} from 'node:buffer';
-import {libraryHierarchy,libraryGalleryGroups,filterLibraryImages,libraryFilesZip,ViewportPreviews,LibraryBrowser} from './library-explorer.js';
+import {libraryHierarchy,libraryGalleryGroups,filterLibraryImages,libraryFilesZip,ViewportPreviews,LibraryBrowser,rulesetCharacterImpactText} from './library-explorer.js';
 
 const tree={directories:['rules','rules/monsters','art','art/monsters','empty'],files:[
   {path:'rules/stats.toml',type:'definitions'},
@@ -32,6 +32,15 @@ test('single-file ZIP uses user paths and preserves original file data',async()=
 });
 test('ZIP rejects traversal paths',async()=>{
  await assert.rejects(libraryFilesZip([new File(['x'],'evil.toml')],'../'),/Недопустимый файл/);
+});
+test('ruleset removal can use an empty archive and explains placed and unplaced characters',async()=>{
+ const zip=await libraryFilesZip([]);
+ const view=new DataView(await zip.arrayBuffer());
+ assert.equal(view.getUint32(0,true),0x06054b50);
+ assert.equal(view.getUint16(10,true),0);
+ assert.match(rulesetCharacterImpactText({name:'Первый',scenes:['Крыша','Двор'],reason:'Причина'}),/NPC, сцены — Крыша, Двор.*будет удалён/);
+ assert.match(rulesetCharacterImpactText({name:'Второй',owners:['Володя'],scenes:['Двор'],recreated:true,reason:'Причина'}),/управление — Володя, сцены — Двор.*будет пересоздан/);
+ assert.match(rulesetCharacterImpactText({name:'Третий',owners:['Санёк'],reason:'Причина'}),/последнее управление — Санёк, вне сцен/);
 });
 test('preview loader limits requests and revokes every retained blob URL',async()=>{
  const saved={IntersectionObserver:globalThis.IntersectionObserver,URL:globalThis.URL};

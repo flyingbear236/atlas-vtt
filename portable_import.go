@@ -28,51 +28,60 @@ type portableImportOptions struct {
 	Unknown       map[string]string `json:"unknown,omitempty"`    // unknown TOML collision: keep or replace
 }
 type portableImportArchive struct {
-	Directories []string
-	Skipped     []string
-	Ruleset     map[string]string
-	Characters  map[string][]byte
-	Media       map[string]*zip.File
-	Unknown     map[string]string
-	Diagnostics []portableImportIssue
+	Directories  []string
+	Skipped      []string
+	Ruleset      map[string]string
+	Characters   map[string][]byte
+	Media        map[string]*zip.File
+	Unknown      map[string]string
+	Diagnostics  []portableImportIssue
+	DraftSources map[string]string
+	Draft        *rulesetDraftPlan
 }
 type portableImportIssue struct {
-	File    string `json:"file,omitempty"`
-	Message string `json:"message"`
+	File     string               `json:"file,omitempty"`
+	Message  string               `json:"message"`
+	Location rulesetDraftLocation `json:"location,omitzero"`
 }
 type portableImportPreview struct {
-	AvailableFiles        []string               `json:"availableFiles"`
-	Digest                string                 `json:"digest"`
-	CampaignRevision      uint64                 `json:"campaignRevision"`
-	LibraryRevision       uint64                 `json:"libraryRevision"`
-	OptionsDigest         string                 `json:"optionsDigest"`
-	UnknownFiles          []string               `json:"unknownFiles"`
-	SkippedFiles          []string               `json:"skippedFiles"`
-	RegistryRevision      uint64                 `json:"registryRevision"`
-	CharacterRevision     uint64                 `json:"characterRevision"`
-	AddedFiles            []string               `json:"addedFiles"`
-	ReplacedFiles         []string               `json:"replacedFiles"`
-	RemovedFiles          []string               `json:"removedFiles"`
-	RulesetDiff           RulesetReplacementDiff `json:"rulesetDiff"`
-	AddedCharacters       []string               `json:"addedCharacters"`
-	ConflictingCharacters []string               `json:"conflictingCharacters"`
-	AddedMedia            []string               `json:"addedMedia"`
-	ConflictingMedia      []string               `json:"conflictingMedia"`
-	ConflictingUnknown    []string               `json:"conflictingUnknown"`
-	MissingMedia          []string               `json:"missingMedia"`
-	Errors                []portableImportIssue  `json:"errors,omitempty"`
-	Warnings              []portableImportIssue  `json:"warnings,omitempty"`
-	ChecksIncomplete      bool                   `json:"checksIncomplete,omitempty"`
+	AvailableFiles        []string                  `json:"availableFiles"`
+	Digest                string                    `json:"digest"`
+	CampaignRevision      uint64                    `json:"campaignRevision"`
+	LibraryRevision       uint64                    `json:"libraryRevision"`
+	OptionsDigest         string                    `json:"optionsDigest"`
+	UnknownFiles          []string                  `json:"unknownFiles"`
+	SkippedFiles          []string                  `json:"skippedFiles"`
+	RegistryRevision      uint64                    `json:"registryRevision"`
+	CharacterRevision     uint64                    `json:"characterRevision"`
+	AddedFiles            []string                  `json:"addedFiles"`
+	ReplacedFiles         []string                  `json:"replacedFiles"`
+	RemovedFiles          []string                  `json:"removedFiles"`
+	RulesetDiff           RulesetReplacementDiff    `json:"rulesetDiff"`
+	AddedCharacters       []string                  `json:"addedCharacters"`
+	ConflictingCharacters []string                  `json:"conflictingCharacters"`
+	AddedMedia            []string                  `json:"addedMedia"`
+	ConflictingMedia      []string                  `json:"conflictingMedia"`
+	ConflictingUnknown    []string                  `json:"conflictingUnknown"`
+	MissingMedia          []string                  `json:"missingMedia"`
+	Errors                []portableImportIssue     `json:"errors,omitempty"`
+	Warnings              []portableImportIssue     `json:"warnings,omitempty"`
+	ChecksIncomplete      bool                      `json:"checksIncomplete,omitempty"`
+	ReplacementImpact     *rulesetReplacementImpact `json:"replacementImpact,omitempty"`
+	DraftSources          map[string]string         `json:"draftSources,omitempty"`
+	DraftChanges          []string                  `json:"draftChanges,omitempty"`
 }
 type portableImportCandidate struct {
-	Ruleset     RulesetSnapshot
-	Campaign    CampaignRegistry
-	Characters  map[string]CharacterInstance
-	Sources     map[string]CharacterTOMLSource
-	Assets      map[string]Asset
-	Unknown     map[string]string
-	Directories []string
-	Preview     portableImportPreview
+	Ruleset           RulesetSnapshot
+	Campaign          CampaignRegistry
+	Characters        map[string]CharacterInstance
+	Sources           map[string]CharacterTOMLSource
+	Assets            map[string]Asset
+	Unknown           map[string]string
+	Directories       []string
+	Overlays          []ResourceOverlayConfig
+	RemovedCharacters map[string]string
+	RemovedOverlays   []string
+	Preview           portableImportPreview
 }
 
 const maxPortableImportFiles = 2048
@@ -107,10 +116,17 @@ func readPortableImportArchive(reader *zip.Reader) (portableImportArchive, error
 }
 
 func readPortableImportArchiveWithDiagnostics(reader *zip.Reader, collectDiagnostics bool) (portableImportArchive, error) {
+	return readPortableDraftArchive(reader, collectDiagnostics, nil, false)
+}
+
+func readPortableDraftArchive(reader *zip.Reader, collectDiagnostics bool, edits map[string]string, draft bool) (portableImportArchive, error) {
 	if len(reader.File) > maxPortableImportFiles {
 		return portableImportArchive{}, errors.New("too many ZIP entries")
 	}
 	a := portableImportArchive{Ruleset: map[string]string{}, Characters: map[string][]byte{}, Media: map[string]*zip.File{}, Unknown: map[string]string{}, Directories: []string{}, Skipped: []string{}}
+	if draft {
+		a.DraftSources = map[string]string{}
+	}
 	keys := make(map[string]string, len(reader.File))
 	files, dirs := map[string]string{}, map[string]string{}
 	var total, totalTOML, totalRules uint64
@@ -152,18 +168,31 @@ func readPortableImportArchiveWithDiagnostics(reader *zip.Reader, collectDiagnos
 			if f.UncompressedSize64 > MaxDefinitionDocumentBytes {
 				return a, fmt.Errorf("TOML %q exceeds size limit", name)
 			}
-			totalTOML += f.UncompressedSize64
+			size := f.UncompressedSize64
+			if source, edited := edits[name]; edited {
+				size = uint64(len(source))
+			}
+			totalTOML += size
 			if totalTOML > uint64(maxPortableTOMLBytes) {
 				return a, errors.New("ZIP TOML exceeds total limit")
 			}
-			data, err := readImportEntry(f, MaxDefinitionDocumentBytes)
-			if err != nil {
-				return a, err
+			var data []byte
+			var err error
+			if source, edited := edits[name]; edited {
+				data = []byte(source)
+			} else {
+				data, err = readImportEntry(f, MaxDefinitionDocumentBytes)
+				if err != nil {
+					return a, err
+				}
+			}
+			if draft {
+				a.DraftSources[name] = string(data)
 			}
 			var root map[string]any
 			if err := toml.Unmarshal(data, &root); err != nil {
 				if collectDiagnostics {
-					a.Diagnostics = append(a.Diagnostics, portableImportIssue{File: name, Message: err.Error()})
+					a.Diagnostics = append(a.Diagnostics, portableImportIssue{File: name, Message: err.Error(), Location: draftSyntaxLocation(data, err)})
 					continue
 				}
 				return a, fmt.Errorf("TOML %q: %w", name, err)
@@ -196,7 +225,7 @@ func readPortableImportArchiveWithDiagnostics(reader *zip.Reader, collectDiagnos
 				}
 				a.Characters[name] = data
 			} else if known || v04 {
-				totalRules += f.UncompressedSize64
+				totalRules += size
 				if totalRules > MaxRulesetPackageBytes || len(a.Ruleset) >= MaxRulesetFiles {
 					return a, errors.New("ruleset package exceeds limits")
 				}
@@ -529,11 +558,13 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 		next.CharacterSources[instance.ID] = candidate.Sources[instance.ID]
 	}
 	// Explicit saves take precedence over initial declarations.
-	var previousDeclarations map[string]*RulesetFields
-	if opts.Mode == "selected" {
-		previousDeclarations = base.Ruleset.Characters
+	if opts.Mode == "replace" {
+		candidate.RemovedCharacters, candidate.RemovedOverlays, e = prepareRulesetReplacement(base, next, registry, candidate.Sources, a.Draft)
+		if e != nil {
+			return candidate, e
+		}
 	}
-	created, e := seedRulesetCharacters(next.CharacterInstances, previousDeclarations, ruleset, registry)
+	created, e := seedRulesetTransitionCharacters(base, next, registry, candidate.RemovedCharacters, opts.Mode == "replace" && (a.Draft == nil || !a.Draft.current))
 	if e != nil {
 		return candidate, e
 	}
@@ -543,29 +574,29 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	}
 	slices.Sort(info.AddedCharacters)
 	slices.Sort(info.ConflictingCharacters)
-	// prepareDefinitionCharacters enforces references for ALL existing characters,
-	// including ones not supplied by the ZIP. Never silently materialize an old
-	// linked character just because its preset vanished.
-	previousRegistry, e := MergeDefinitionRegistries(sessionRegistries(base))
-	if e != nil {
-		return candidate, e
-	}
-	for id, inst := range base.CharacterInstances {
-		if _, imported := candidate.Sources[id]; imported {
-			continue
+	// An ordinary import still rejects destructive changes to characters.
+	if opts.Mode == "selected" {
+		previousRegistry, e := MergeDefinitionRegistries(sessionRegistries(base))
+		if e != nil {
+			return candidate, e
 		}
-		if inst.PresetID != "" && inst.Materialized == nil {
-			if _, ok := registry.Presets[inst.PresetID]; !ok {
-				return candidate, fmt.Errorf("existing linked character %q would lose preset %q", id, inst.PresetID)
+		for id, inst := range base.CharacterInstances {
+			if _, imported := candidate.Sources[id]; imported {
+				continue
 			}
-		}
-		if previousRegistry.statPlan != registry.statPlan || previousRegistry.mechanics != registry.mechanics {
-			projected, changed, err := preserveResourceCurrents(inst, previousRegistry, inst, registry, "")
-			if err != nil {
-				return candidate, fmt.Errorf("character %q: %w", id, err)
+			if inst.PresetID != "" && inst.Materialized == nil {
+				if _, ok := registry.Presets[inst.PresetID]; !ok {
+					return candidate, fmt.Errorf("existing linked character %q would lose preset %q", id, inst.PresetID)
+				}
 			}
-			if changed {
-				next.CharacterInstances[id] = projected
+			if previousRegistry.statPlan != registry.statPlan || previousRegistry.mechanics != registry.mechanics {
+				projected, changed, err := preserveResourceCurrents(inst, previousRegistry, inst, registry, "")
+				if err != nil {
+					return candidate, fmt.Errorf("character %q: %w", id, err)
+				}
+				if changed {
+					next.CharacterInstances[id] = projected
+				}
 			}
 		}
 	}
@@ -579,7 +610,11 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	if e = validateLibrary(next); e != nil {
 		return candidate, e
 	}
-	if e = validateSessionCharacterState(next); e != nil {
+	validation := *next
+	// The detached candidate has no scene graph. The live commit validates
+	// the original combat scene and phase together with the staged cleanup.
+	validation.CombatSceneID = ""
+	if e = validateSessionCharacterState(&validation); e != nil {
 		return candidate, e
 	}
 	// Refuse imports which cannot be exported again (including duplicate
@@ -623,6 +658,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	candidate.Assets = next.Assets
 	candidate.Unknown = next.UnknownTOML
 	candidate.Directories = next.LibraryDirectories
+	candidate.Overlays = next.ResourceOverlays
 	candidate.Preview = info
 	return candidate, nil
 }

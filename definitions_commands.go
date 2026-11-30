@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -54,13 +55,14 @@ type definitionRegistryResponse struct {
 }
 
 type definitionPreviewResponse struct {
-	Digest              string                  `json:"digest"`
-	RegistryRevision    uint64                  `json:"registryRevision"`
-	RulesetDiff         *RulesetReplacementDiff `json:"rulesetDiff,omitempty"`
-	Ruleset             *RulesetSnapshot        `json:"ruleset,omitempty"`
-	ArtworkWarnings     []ArtworkWarning        `json:"artworkWarnings,omitempty"`
-	ExecutionDiagnostic string                  `json:"executionDiagnostic,omitempty"`
-	RulesetWarnings     []string                `json:"rulesetWarnings,omitempty"`
+	Digest              string                    `json:"digest"`
+	RegistryRevision    uint64                    `json:"registryRevision"`
+	RulesetDiff         *RulesetReplacementDiff   `json:"rulesetDiff,omitempty"`
+	Ruleset             *RulesetSnapshot          `json:"ruleset,omitempty"`
+	ArtworkWarnings     []ArtworkWarning          `json:"artworkWarnings,omitempty"`
+	ExecutionDiagnostic string                    `json:"executionDiagnostic,omitempty"`
+	RulesetWarnings     []string                  `json:"rulesetWarnings,omitempty"`
+	ReplacementImpact   *rulesetReplacementImpact `json:"replacementImpact,omitempty"`
 }
 
 func definitionCommandType(commandType string) bool {
@@ -118,40 +120,43 @@ func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, camp
 		return nil, fmt.Errorf("character instances exceed limit %d", MaxCharacterInstances)
 	}
 	for id, original := range session.CharacterInstances {
-		instance := original
-		if instance.PresetID != "" {
-			if _, exists := next.Presets[instance.PresetID]; !exists {
-				oldPreset, exists := current.Presets[instance.PresetID]
-				if !exists && instance.Materialized == nil {
-					return nil, fmt.Errorf("linked character %q references missing old preset %q", id, instance.PresetID)
-				}
-				if instance.AvatarAssetID == nil && exists {
-					art := resolveCharacterArtwork(session, instance, &oldPreset, session.Ruleset)
-					if art.AssetID != "" {
-						instance = WithAvatarOverride(instance, art.AssetID)
-					}
-				}
-				if instance.Materialized == nil {
-					instance = MaterializeCharacter(instance, &oldPreset, current)
-				}
-				updates[id] = instance
-			}
-		}
-		if current.statPlan != next.statPlan || current.mechanics != next.mechanics {
-			projected, changed, err := preserveResourceCurrents(original, current, instance, next, "")
-			if err != nil {
-				return nil, fmt.Errorf("character instance %q: %w", id, err)
-			}
-			if changed {
-				instance = projected
-				updates[id] = instance
-			}
-		}
-		if err := ValidateCharacterInstance(instance, next); err != nil {
+		instance, changed, err := projectDefinitionCharacter(session, original, original, current, next)
+		if err != nil {
 			return nil, fmt.Errorf("character instance %q: %w", id, err)
+		}
+		if changed {
+			updates[id] = instance
 		}
 	}
 	return updates, nil
+}
+
+func projectDefinitionCharacter(session *Session, original, instance CharacterInstance, current, next EffectiveRegistry) (CharacterInstance, bool, error) {
+	changed := len(original.TimedEffects) != len(instance.TimedEffects)
+	if _, exists := next.Presets[instance.PresetID]; instance.PresetID != "" && !exists {
+		oldPreset, exists := current.Presets[instance.PresetID]
+		if !exists && instance.Materialized == nil {
+			return instance, false, fmt.Errorf("linked character references missing old preset %q", instance.PresetID)
+		}
+		if instance.AvatarAssetID == nil && exists {
+			art := resolveCharacterArtwork(session, instance, &oldPreset, session.Ruleset)
+			if art.AssetID != "" {
+				instance = WithAvatarOverride(instance, art.AssetID)
+			}
+		}
+		if instance.Materialized == nil {
+			instance = MaterializeCharacter(instance, &oldPreset, current)
+		}
+		changed = true
+	}
+	if current.statPlan != next.statPlan || current.mechanics != next.mechanics {
+		projected, preserved, err := preserveResourceCurrents(original, current, instance, next, "")
+		if err != nil {
+			return instance, false, err
+		}
+		instance, changed = projected, changed || preserved
+	}
+	return instance, changed, ValidateCharacterInstance(instance, next)
 }
 
 func validateDefinitionState(session *Session, ruleset RulesetSnapshot, campaign CampaignRegistry) error {
@@ -820,6 +825,35 @@ func rulesetInstalled(snapshot RulesetSnapshot) bool {
 	return len(snapshot.Files) != 0 || len(snapshot.Media) != 0 || rulesetSnapshotHasContent(snapshot)
 }
 
+func prepareRulesetInstall(session *Session, snapshot RulesetSnapshot) (Session, *rulesetReplacementImpact, error) {
+	next := *session
+	next.Ruleset = snapshot
+	next.CharacterInstances = maps.Clone(session.CharacterInstances)
+	next.CharacterSources = maps.Clone(session.CharacterSources)
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: snapshot.Registry})
+	if err != nil {
+		return next, nil, err
+	}
+	if err = validateRulesetMediaAssets(session, snapshot); err != nil {
+		return next, nil, err
+	}
+	removed, overlays, err := prepareRulesetReplacement(session, &next, registry, nil, nil)
+	if err != nil {
+		return next, nil, err
+	}
+	created, err := seedRulesetTransitionCharacters(session, &next, registry, removed, true)
+	if err != nil {
+		return next, nil, err
+	}
+	maps.Copy(next.CharacterInstances, created)
+	validation := next
+	validation.Scenes, validation.CombatSceneID = nil, ""
+	if err = validateSessionCharacterState(&validation); err != nil {
+		return next, nil, err
+	}
+	return next, planRulesetImpact(session, snapshot, removed, overlays, nil), nil
+}
+
 func (s *Server) previewRulesetInstall(w http.ResponseWriter, request *http.Request) {
 	if !s.authorizeDefinitionsRequest(w, request) {
 		return
@@ -840,8 +874,9 @@ func (s *Server) previewRulesetInstall(w http.ResponseWriter, request *http.Requ
 		packageData.Media = session.Ruleset.Media // TOML-only clients preserve ownership.
 	}
 	snapshot, err := compileRulesetPackage(packageData)
+	var impact *rulesetReplacementImpact
 	if err == nil {
-		err = validateDefinitionState(session, snapshot, emptyCampaignRegistry())
+		_, impact, err = prepareRulesetInstall(session, snapshot)
 	}
 	if err != nil {
 		var conflict *RulesetDefinitionConflictError
@@ -862,6 +897,7 @@ func (s *Server) previewRulesetInstall(w http.ResponseWriter, request *http.Requ
 		ArtworkWarnings:     rulesetArtworkWarnings(snapshot, session.Assets),
 		ExecutionDiagnostic: snapshot.executionDiagnostic(),
 		RulesetWarnings:     snapshot.effectPriorityWarnings(),
+		ReplacementImpact:   impact,
 	})
 }
 
@@ -957,18 +993,19 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 		return
 	}
 
-	oldRuleset := cloneRulesetSnapshot(session.Ruleset)
+	oldRuleset := session.Ruleset
 	oldOperations := cloneDefinitionOperationReceipts(session.DefinitionOperations)
-	oldCharacters := map[string]CharacterInstance{}
+	oldCharacters, oldSources, oldOverlays := session.CharacterInstances, session.CharacterSources, session.ResourceOverlays
 	oldRevision, oldCharacterRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
 	result := DefinitionApplyResult{Kind: kind}
 	if candidatePackage.Media == nil {
 		candidatePackage.Media = session.Ruleset.Media
 	}
 	snapshot, parseErr := compileRulesetPackage(candidatePackage)
-	var updates map[string]CharacterInstance
+	var next Session
+	var impact *rulesetReplacementImpact
 	if parseErr == nil {
-		updates, parseErr = prepareDefinitionCharacters(session, snapshot, emptyCampaignRegistry())
+		next, impact, parseErr = prepareRulesetInstall(session, snapshot)
 	}
 	if parseErr != nil {
 		var conflict *RulesetDefinitionConflictError
@@ -979,12 +1016,14 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 		}
 		return
 	}
-	oldAssets := cloneAssetRegistry(session.Assets)
-	session.Ruleset = cloneRulesetSnapshot(snapshot)
-	for characterID, next := range updates {
-		oldCharacters[characterID] = cloneCharacterInstance(session.CharacterInstances[characterID])
-		session.CharacterInstances[characterID] = next
+	if !impact.confirmed(request.URL.Query().Get("impactDigest")) {
+		fail(w, http.StatusConflict, "Последствия замены не подтверждены или изменились: повторите проверку")
+		return
 	}
+	oldAssets := cloneAssetRegistry(session.Assets)
+	session.Ruleset = snapshot
+	session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = next.CharacterInstances, next.CharacterSources, next.ResourceOverlays
+	rollbackScenes, commitScenes := impact.stageSceneCleanup(session)
 	refreshAssetOrphans(session, time.Now())
 	if snapshot.Metadata != (RulesetMetadata{}) {
 		metadata := snapshot.Metadata
@@ -998,20 +1037,17 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 	pruneDefinitionOperationReceipts(session.DefinitionOperations, operationKey)
 	s.dirty = true
 	if err := s.saveLocked(); err != nil {
+		rollbackScenes()
 		session.Ruleset = oldRuleset
 		session.DefinitionOperations = oldOperations
-		for characterID, original := range oldCharacters {
-			if original.ID == "" {
-				delete(session.CharacterInstances, characterID)
-			} else {
-				session.CharacterInstances[characterID] = original
-			}
-		}
+		session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = oldCharacters, oldSources, oldOverlays
 		session.Assets = oldAssets
 		session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharacterRevision, oldDirty
 		fail(w, http.StatusInternalServerError, "Ошибка сохранения definitions")
 		return
 	}
+	session.rebuildTimedRecipients(time.Now())
+	commitScenes(s)
 	s.publishRegistryChanged(session)
 	s.refreshCharacterWatches(session, nil, true)
 	reply(w, result)

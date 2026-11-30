@@ -2,7 +2,83 @@
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Атлас — виртуальный игровой стол</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/scenes.css"><link rel="stylesheet" href="/scene-objects.css"><link rel="stylesheet" href="/media-library.css"><link rel="stylesheet" href="/character-artwork.css"><link rel="stylesheet" href="/popup-close.css"><link rel="stylesheet" href="/diagnostic-console.css"><link rel="stylesheet" href="/map-tools.css"></head>
 <body>
-<div id="lobby" class="lobby"><div class="welcome"><div class="eyebrow">АТЛАС / VIRTUAL TABLETOP</div><h1>Ваша история.<br><em>Общий мир.</em></h1><p>Соберите группу, разверните карту и начните приключение. Каждый ход — на одном столе.</p><form id="start"><label id="nameLabel" for="sessionName">Название приключения</label><input id="sessionName" maxlength="80" placeholder="Тайны забытой крепости" autocomplete="off"><button class="primary" id="startButton">Создать игровой стол <span>↗</span></button></form><div id="resumeList"></div><small>Первый прототип · несколько сцен · без регистрации</small></div><div class="lobby-art"><div class="orbit"></div><div class="rune">✧</div><span class="art-label">МЕСТО ДЛЯ НОВЫХ ЛЕГЕНД</span></div></div>
+<div id="lobby" class="lobby">
+  <div class="welcome">
+    <div class="eyebrow">АТЛАС / VIRTUAL TABLETOP</div>
+    <h1 id="lobbyTitle">Кампании</h1>
+    <p id="lobbyStatus" role="status"></p>
+    <div id="lobbyCampaigns">
+      <p id="playerAccountName" hidden></p>
+      <div id="resumeList" aria-label="Доступные кампании"></div>
+      <button id="openAccountAdmin" type="button" hidden>Пользователи и доступ</button>
+      <div id="playerAccountControls" hidden>
+        <details id="playerCredentials"><summary>Изменить имя или пароль</summary>
+          <form id="playerCredentialsForm">
+            <label>Имя для входа<input id="playerNewName" name="username" autocomplete="username" maxlength="80" required></label>
+            <label>Новый пароль<input id="playerNewPassword" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
+            <button class="primary">Сохранить для всех кампаний</button>
+          </form>
+        </details>
+        <button id="playerLogout" class="subtle" type="button">Выйти из аккаунта</button>
+      </div>
+      <form id="start" hidden><label for="sessionName">Название новой кампании</label><input id="sessionName" maxlength="80" placeholder="Тайны забытой крепости" autocomplete="off"><button class="primary" id="startButton">Создать игровой стол</button></form>
+    </div>
+    <form id="playerLogin" hidden>
+      <div id="playerSetup" hidden>
+        <p>Возьмите одноразовый код из консоли сервера и задайте имя и пароль администратора.</p>
+        <label for="playerSetupCode">Код настройки</label>
+        <input id="playerSetupCode" autocomplete="off" spellcheck="false" maxlength="32">
+      </div>
+      <label id="playerNameLabel" for="playerName">Имя для входа</label>
+      <input id="playerName" name="username" maxlength="80" autocomplete="username" required>
+      <div id="playerLoginPassword">
+        <label for="playerPassword">Пароль</label>
+        <input id="playerPassword" name="password" type="password" maxlength="128" autocomplete="current-password" required>
+        <label class="check"><input id="playerRemember" type="checkbox"> Запомнить вход на 90 дней</label>
+      </div>
+      <div id="invitationPasswordHelp" hidden>
+        <p>Скопируйте и сохраните пароль для входа с другого устройства. Если у вас уже есть аккаунт, введите его имя и пароль.</p>
+        <button id="copyPlayerPassword" type="button" class="subtle">Скопировать пароль</button>
+      </div>
+      <button id="playerLoginButton" class="primary">Войти</button>
+    </form>
+    <button id="playerSetupSwitch" type="button" class="subtle" hidden></button>
+    <button id="acceptAsPlayer" type="button" hidden></button>
+    <a id="cancelInvitation" href="/" hidden>К списку кампаний</a>
+  </div>
+  <div class="lobby-art"><div class="orbit"></div><div class="rune">✧</div><span class="art-label">МЕСТО ДЛЯ НОВЫХ ЛЕГЕНД</span></div>
+</div>
+<dialog id="invitationDialog" class="account-dialog" aria-labelledby="invitationTitle">
+  <h2 id="invitationTitle">Пригласить пользователя</h2>
+  <label>Адрес ATLAS для игроков<input id="invitationOrigin" type="url" placeholder="https://atlas.example.org"></label>
+  <button id="createInvitation" type="button" class="primary">Новое приглашение</button>
+  <div id="invitationDetails" hidden>
+    <label>Активные приглашения<select id="pendingInvitations"></select></label>
+    <label>Пароль<input id="invitationPassword" readonly></label>
+    <button id="rotateInvitation" type="button">Сменить пароль</button>
+    <button id="revokeInvitation" type="button" class="danger">Отозвать</button>
+    <label>Одноразовая ссылка<input id="invitationLink" readonly></label>
+    <button id="copyInvitation" type="button" class="primary">Скопировать ссылку</button>
+  </div>
+  <p id="invitationStatus" role="status"></p>
+  <form method="dialog"><button type="submit">Закрыть</button></form>
+</dialog>
+<dialog id="accountAdmin" class="account-dialog" aria-labelledby="accountAdminTitle">
+  <h2 id="accountAdminTitle">Пользователи и доступ</h2>
+  <label>Аккаунт<select id="adminAccountList"></select></label>
+  <div class="account-admin-actions">
+    <button id="adminToggleRole" type="button"></button>
+    <button id="adminDeleteAccount" class="danger" type="button">Удалить аккаунт</button>
+  </div>
+  <label>Кампания<select id="adminCampaignList"></select></label>
+  <label>Доступ выбранного аккаунта<select id="adminCampaignRole"><option value="none">Без доступа</option><option value="player">Игрок</option><option value="gm">Ведущий</option></select></label>
+  <div class="account-admin-actions">
+    <button id="adminSaveAccess" type="button" class="primary">Сохранить доступ</button>
+    <button id="adminInvitations" type="button">Приглашения в кампанию</button>
+  </div>
+  <p id="adminStatus" role="status"></p>
+  <form method="dialog"><button>Готово</button></form>
+</dialog>
 <div id="app" hidden>
 <header class="table-header">
   <a class="brand" href="/">◈ <b>АТЛАС</b></a><span class="separator" aria-hidden="true"></span>
@@ -11,7 +87,7 @@
       <summary><span id="sessionTitle">Приключение</span><span class="header-chevron" aria-hidden="true"></span></summary>
       <div class="header-menu-content">
         <button id="campaignScenes" type="button" hidden><svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3Zm6-3v15m6-12v15"/></svg><span>Все сцены</span></button>
-        <button id="invite" class="gm" type="button"><svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4m-7 2-3 3a4 4 0 0 0 6 6l3-3m-2-10 3-3a4 4 0 0 1 6 6l-3 3"/></svg><span>Пригласить участника</span></button>
+        <button id="invite" class="gm" type="button"><svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4m-7 2-3 3a4 4 0 0 0 6 6l3-3m-2-10 3-3a4 4 0 0 1 6 6l-3 3"/></svg><span>Пригласить пользователя</span></button>
         <button id="campaignMembers" type="button" hidden><svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M2 21v-3a7 7 0 0 1 14 0v3M16 4a3 3 0 0 1 0 6M18 13a5 5 0 0 1 4 5v3"/></svg><span>Участники</span></button>
         <button id="leaveCampaign" class="header-menu-leave" type="button"><svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 21H4V3h9m2 4 5 5-5 5m-6-5h11"/></svg><span>Выйти из кампании</span></button>
       </div>
