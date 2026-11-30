@@ -100,3 +100,96 @@ func TestCreateObjectRejectsInvalidDraftAndKeepsRuleset(t *testing.T) {
 		t.Fatal("unbounded quantity accepted")
 	}
 }
+
+func TestItemTemplateUpdateAndCopy(t *testing.T) {
+	session := itemCommandSession(t)
+	session.Assets = map[string]Asset{"original": testArtworkAsset("original"), "variant": testArtworkAsset("variant")}
+	session.Ruleset.Media = map[string]string{"ring.png": "original"}
+	session.ItemArtwork = map[string]string{"ring": "original"}
+	hero := session.CharacterInstances["hero"]
+	hero.Inventory[1].Equipped = true
+	session.CharacterInstances["hero"] = hero
+	sessionEffectiveHero(t, session, 20)
+
+	gm := &Member{GM: true}
+	revision := session.RegistryRevision
+	update := Command{
+		Type: "characterItemUpdate", CharacterID: "hero", ObjectID: "ring", ExpectedRegistryRevision: &revision,
+		ObjectDraft: &CharacterObjectDraft{Name: "Кольцо", Properties: map[string]string{"charges": "3"}},
+	}
+	if err := applyCharacterCommand(session, &Member{Role: "player"}, "", update, newCharacterMutation(session)); err == nil {
+		t.Fatal("player updated shared template")
+	}
+	if err := applyCharacterCommand(session, gm, "", update, newCharacterMutation(session)); err != nil {
+		t.Fatal(err)
+	}
+	registry, _ := sessionEffectiveHero(t, session, 16)
+	if session.Ruleset.Media["ring.png"] != "original" || session.ItemArtwork["ring"] != "original" {
+		t.Fatal("updating ruleset lost artwork")
+	}
+	if !strings.Contains(session.Ruleset.Files["items.toml"].Source, "grip.bonus = 2") {
+		t.Fatal("unrelated source changed")
+	}
+	for _, item := range session.CharacterInstances["hero"].Inventory[:2] {
+		if item.ObjectID != "ring" || inventoryItemName(registry.Objects, item) != "Кольцо" {
+			t.Fatalf("shared template update missing on %+v", item)
+		}
+	}
+
+	copy := update
+	copy.Type = "characterItemCopy"
+	copy.ItemID = "ring-1"
+	variantArtwork := "variant"
+	copy.ObjectDraft = &CharacterObjectDraft{Name: "Вариант кольца", Effects: []string{"ring_strength"}, ArtworkAssetID: &variantArtwork}
+	if err := applyCharacterCommand(session, gm, "", copy, newCharacterMutation(session)); err == nil {
+		t.Fatal("stale catalog revision accepted")
+	}
+	revision = session.RegistryRevision
+	mutation := newCharacterMutation(session)
+	if err := applyCharacterCommand(session, gm, "", copy, mutation); err != nil {
+		t.Fatal(err)
+	}
+	registry, _ = sessionEffectiveHero(t, session, 18)
+	items := session.CharacterInstances["hero"].Inventory
+	variant := items[0]
+	if variant.ID != "ring-1" || !variant.Equipped || variant.ObjectID == "ring" || items[1].ObjectID != "ring" ||
+		registry.Objects[variant.ObjectID].values["charges"] != int64(3) ||
+		session.ItemArtwork[variant.ObjectID] != "variant" || session.ItemArtwork["ring"] != "original" {
+		t.Fatalf("variant did not isolate inventory and artwork: %+v, %v", items[:2], session.ItemArtwork)
+	}
+	mutation.rollback()
+	sessionEffectiveHero(t, session, 16)
+	if session.Ruleset.Registry.Objects[variant.ObjectID] != nil || session.ItemArtwork[variant.ObjectID] != "" || session.RegistryRevision != revision {
+		t.Fatal("rollback retained variant")
+	}
+}
+
+func TestItemTemplateSourceEditsPreserveUnrelatedTOML(t *testing.T) {
+	for _, body := range []string{
+		"[object.ring]\ncharges = 3\nname = \"Ring\" # item comment\n",
+		"[object]\nring.charges = 3\nring.name = \"Ring\" # item comment\n",
+		"[object]\nring = {name = \"Ring\", charges = 3} # item comment\n",
+	} {
+		const other = "[effect.spark]\ntarget = \"stat.power\"\nformula = \"target + 1\" # effect comment\n[stat.power]\ndefault = 0\n"
+		source := body + other
+		snapshot, err := CompileRulesetFiles(map[string]string{"rules.toml": source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft := &CharacterObjectDraft{Name: "Changed ring", Effects: []string{"spark"}, RemovedProperties: []string{"charges"}}
+		fields, err := objectDraftFields(draft, snapshot, snapshot.Registry.Objects["ring"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, _, err := compileObjectChange(snapshot, "ring", fields)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		patched := next.Files["rules.toml"].Source
+		if !strings.HasSuffix(patched, other) || !strings.Contains(patched, "# item comment") ||
+			next.Registry.Objects["ring"].values["charges"] != nil ||
+			next.Registry.mechanics.objects["ring"].effects[0] != "spark" {
+			t.Fatalf("incorrect source edit: %s", patched)
+		}
+	}
+}

@@ -15,7 +15,8 @@ func characterCommandType(commandType string) bool {
 	case "characterCreate", "characterLink", "characterSetPersistent", "characterNameSet",
 		"characterStatSet", "characterStatReset", "characterResourceCurrentSet", "characterResourceCurrentReset",
 		"characterResourceInitialSet", "characterResourceAdd", "characterParameterAdd", "characterParameterRemove", "characterAvatarSet", "characterAvatarReset",
-		"characterActionAdd", "characterActionRemove", "characterEdit", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterTraceEdit":
+		"characterActionAdd", "characterActionRemove", "characterEdit", "characterItemEquip", "characterItemAdd", "characterItemCreate",
+		"characterItemUpdate", "characterItemCopy", "characterTraceEdit":
 		return true
 	default:
 		return false
@@ -46,6 +47,8 @@ type characterMutation struct {
 	instances            map[string]characterInstanceBackup
 	token                *characterTokenMutation
 	oldAssets            map[string]Asset
+	oldItemArtwork       map[string]string
+	itemArtworkChanged   bool
 	changedCharacters    map[string]bool
 	registryChanged      bool
 	resultCharacterID    string
@@ -158,6 +161,9 @@ func (mutation *characterMutation) rollback() {
 	if mutation.oldAssets != nil {
 		mutation.session.Assets = mutation.oldAssets
 	}
+	if mutation.itemArtworkChanged {
+		mutation.session.ItemArtwork = mutation.oldItemArtwork
+	}
 	rebuildCharacterReferences(mutation.session)
 }
 
@@ -215,7 +221,8 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		command.Type == "characterSetPersistent" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" ||
 		command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" ||
 		command.Type == "characterActionAdd" || command.Type == "characterActionRemove" || command.Type == "characterTraceEdit" ||
-		command.Type == "characterItemAdd" || command.Type == "characterItemCreate"
+		command.Type == "characterItemAdd" || command.Type == "characterItemCreate" ||
+		command.Type == "characterItemUpdate" || command.Type == "characterItemCopy"
 	if admin && !memberIsGM(member) {
 		return errors.New("action is available to the GM")
 	}
@@ -225,6 +232,10 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		return err
 	}
 	switch command.Type {
+	case "characterItemUpdate", "characterItemCopy":
+		if err := applyCharacterItemTemplate(session, command, registry, mutation); err != nil {
+			return err
+		}
 	case "characterItemAdd", "characterItemCreate":
 		if err := applyCharacterItemAdd(session, command, mutation); err != nil {
 			return err
@@ -734,7 +745,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		issue = err.Error()
 		mutation.rollback()
 	}
-	characterChanged := issue == "" && (len(mutation.changedCharacters) > 0 || mutation.token != nil || mutation.registryChanged)
+	characterChanged := issue == "" && (len(mutation.changedCharacters) > 0 || mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
 	if characterChanged {
 		session.CharacterRevision++
 	}
@@ -762,6 +773,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		s.dirty = true
 	}
 	if issue == "" {
+		if mutation.itemArtworkChanged {
+			session.sheetArtworkRevision++
+		}
 		if mutation.registryChanged {
 			s.publishRegistryChanged(session)
 		}
@@ -771,11 +785,11 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		if command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
 			s.publishCharacterTokens(session, mutation.changedCharacters)
 		}
-		derivedResourcesChanged := session.Ruleset.Registry.statPlan != nil && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterNameSet" || command.Type == "characterItemEquip" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate" || command.Type == "characterTraceEdit")
+		derivedResourcesChanged := session.Ruleset.Registry.statPlan != nil && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterNameSet" || command.Type == "characterItemEquip" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate" || command.Type == "characterItemCopy" || command.Type == "characterTraceEdit")
 		if derivedResourcesChanged || command.Type == "characterResourceCurrentSet" || command.Type == "characterResourceCurrentReset" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" || command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" {
 			s.publishCharacterDisplayChanged(session, mutation.changedCharacters)
 		}
-		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged)
+		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
 	}
 	ack(session.Receipts[stream])
 }

@@ -7,12 +7,17 @@ type catalogItemChoice struct {
 	Name string `json:"name"`
 }
 type catalogObjectEntry struct {
-	ID          string                `json:"id"`
-	Name        string                `json:"name"`
-	Description string                `json:"description,omitempty"`
-	Actions     []string              `json:"actions,omitempty"`
-	Effects     []string              `json:"effects,omitempty"`
-	Properties  []inventorySheetField `json:"properties,omitempty"`
+	ID             string                  `json:"id"`
+	Name           string                  `json:"name"`
+	Description    string                  `json:"description,omitempty"`
+	Actions        []string                `json:"actions,omitempty"`
+	Effects        []string                `json:"effects,omitempty"`
+	Properties     []catalogObjectProperty `json:"properties,omitempty"`
+	ArtworkAssetID string                  `json:"artworkAssetId,omitempty"`
+}
+type catalogObjectProperty struct {
+	inventorySheetField
+	Editable bool `json:"editable,omitempty"`
 }
 type objectCatalog struct {
 	Objects []catalogObjectEntry `json:"objects"`
@@ -20,7 +25,7 @@ type objectCatalog struct {
 	Effects []catalogItemChoice  `json:"effects"`
 }
 
-func objectCatalogForEditor(registry EffectiveRegistry) objectCatalog {
+func objectCatalogForEditor(registry EffectiveRegistry, artwork map[string]string) objectCatalog {
 	catalog := objectCatalog{Objects: []catalogObjectEntry{}, Actions: []catalogItemChoice{}, Effects: []catalogItemChoice{}}
 	for _, id := range sortedDefinitionIDs(registry.Actions) {
 		def := registry.Actions[id]
@@ -43,7 +48,7 @@ func objectCatalogForEditor(registry EffectiveRegistry) objectCatalog {
 			name = id
 		}
 		desc, _ := def.values["description"].(string)
-		entry := catalogObjectEntry{ID: id, Name: name, Description: desc}
+		entry := catalogObjectEntry{ID: id, Name: name, Description: desc, ArtworkAssetID: artwork[id]}
 		if registry.mechanics != nil {
 			entry.Actions = append([]string(nil), registry.mechanics.objects[id].actions...)
 			entry.Effects = append([]string(nil), registry.mechanics.objects[id].effects...)
@@ -53,7 +58,11 @@ func objectCatalogForEditor(registry EffectiveRegistry) objectCatalog {
 			case "name", "description", "actions", "effects":
 				continue
 			}
-			entry.Properties = append(entry.Properties, inventorySheetField{Path: []string{key}, Value: fmt.Sprint(def.values[key])})
+			value := def.values[key]
+			entry.Properties = append(entry.Properties, catalogObjectProperty{
+				inventorySheetField: inventorySheetField{Path: []string{key}, Value: fmt.Sprint(value)},
+				Editable:            editableObjectProperty(key, value),
+			})
 		}
 		catalog.Objects = append(catalog.Objects, entry)
 	}

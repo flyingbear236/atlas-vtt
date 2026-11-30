@@ -189,6 +189,7 @@ function initOutbox(){
       if(Number.isSafeInteger(receipt.actionGeneration))actionGeneration=receipt.actionGeneration;
       if(cmd.type==='actionExecute'&&!error){const result=receipt.action;if(result&&!result.roll&&!result.messages?.length&&!receipt.details?.changes?.length&&!receipt.objectReaction)toast('Действие выполнено');}
       if(cmd.type==='characterItemEquip')renderCharacterPanel();
+      if(!position)inventoryCreator.handleCompleted(cmd,error);
       definitionsEditor.handleCompleted(cmd,error);
       if(error){
         if(errorCode!=='movementBlocked'){toast(error);commitStatus(error);}
@@ -253,10 +254,17 @@ function openObjectEditor(id,enable=false){if(isEditorView())objectEditor.open(i
 actionTargetPicker.onChange=()=>{targetHover=null;dirty=true;};
 function refreshCharacterCatalog(){if(!credentials||!isGM(state?.you||campaign?.you))return Promise.resolve();return characterCatalog.reload().catch(error=>toast(error.message));}
 async function loadDefinitions(){const query=new URLSearchParams({session:credentials.session});const response=await fetch(`/api/definitions?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`}});if(!response.ok)throw new Error(await response.text());return response.json();}
-const inventoryCreator=createInventoryCreator({loadCatalog:loadDefinitions,submit:(type,payload)=>{
- if(!isEditorView()||characterEditSession||characterWatch.snapshot?.characterId!==payload.characterId)return false;
- return queueCommand(type,payload);
-},toast});
+const inventoryCreator=createInventoryCreator({
+ loadCatalog:loadDefinitions,
+ submit:(type,payload)=>{
+  if(!isEditorView()||characterEditSession||characterWatch.snapshot?.characterId!==payload.characterId)return 0;
+  return queueCommand(type,payload)?outbox.data.seq:0;
+ },
+ pickArtwork:async()=> (await mediaLibrary.openPicker({title:'Изображение предмета',variant:'artwork.png'}))?.asset?.id,
+ artworkPreview:id=>sheetThumbnail(id,'item-editor'),
+ releaseArtwork:()=>releaseSheetThumbs('item-editor'),
+ toast
+});
 async function downloadDefinitionsFile(endpoint, filename, params={}){
  const query=new URLSearchParams({session:credentials.session,...params});const response=await fetch(`${endpoint}?${query}`,{headers:{Authorization:`Bearer ${credentials.key}`}});
  if(!response.ok)throw new Error(await response.text());const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
@@ -1038,9 +1046,9 @@ function positionInventoryDrawer(){
 }
 window.addEventListener('resize',()=>{if(!inventoryDrawer.hidden)positionInventoryDrawer();});
  if(typeof ResizeObserver==='function')new ResizeObserver(()=>{if(!inventoryDrawer.hidden)positionInventoryDrawer();}).observe(characterPanel.closest('.inspector')||characterPanel);
-document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!inventoryDrawer.hidden&&!mediaLibrary.picker&&!objectPresentation.dialog.open)closeInventoryDrawer();});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!inventoryDrawer.hidden&&!mediaLibrary.picker&&!objectPresentation.dialog.open&&!inventoryCreator.isOpen())closeInventoryDrawer();});
 document.addEventListener('pointerdown',event=>{
- if(!inventoryDrawer.hidden&&!mediaLibrary.picker&&!objectPresentation.dialog.open&&!inventoryDrawer.contains(event.target)&&!event.target.closest('#characterInventoryBrowse, .media-picker-dialog, .scene-object-image-dialog'))closeInventoryDrawer();
+ if(!inventoryDrawer.hidden&&!mediaLibrary.picker&&!objectPresentation.dialog.open&&!inventoryCreator.isOpen()&&!inventoryDrawer.contains(event.target)&&!event.target.closest('#characterInventoryBrowse, .media-picker-dialog, .scene-object-image-dialog, .character-item-create-dialog'))closeInventoryDrawer();
 });
 function inventoryFieldLabel(name){
  const aliases={state:'Состояние',notes:'Заметки'};
@@ -1091,19 +1099,21 @@ function makeInventoryDrawerHandle(){
 }
 
 
-function renderSheetArtwork(slot,snapshot,kind,id,assetId){
+function renderSheetArtwork(slot,snapshot,kind,id,assetId,editItem){
  sheetArtControllers.get(kind)?.abort();const controller=new AbortController();sheetArtControllers.set(kind,controller);
- const canEdit=isEditorView()&&snapshot.permissions?.manage;
+ const canEdit=isEditorView()&&snapshot.permissions?.manage&&(kind==='effect'||!!editItem);
  if(!assetId&&!canEdit&&kind==='effect')return;
  const art=document.createElement('button');art.type='button';art.className='character-artwork-preview subtle';art.title=assetId?'Просмотреть артворк':'Выбрать артворк';art.setAttribute('aria-label',art.title);
- const edit=async()=>{if(!isEditorView()||!snapshot.permissions?.manage)return;try{const picked=await mediaLibrary.openPicker({title:kind==='item'?'Артворк предмета':'Артворк эффекта',variant:'artwork.png'});if(picked?.asset&&isEditorView()&&snapshot.characterId===characterWatch.snapshot?.characterId)await mediaRequest('/sheet-artwork',{kind,id,assetId:picked.asset.id});}catch(e){toast(e.message);}};
+ const edit=editItem|| (async()=>{if(!isEditorView()||!snapshot.permissions?.manage)return;try{const picked=await mediaLibrary.openPicker({title:'Артворк эффекта',variant:'artwork.png'});if(picked?.asset&&isEditorView()&&snapshot.characterId===characterWatch.snapshot?.characterId)await mediaRequest('/sheet-artwork',{kind,id,assetId:picked.asset.id});}catch(e){toast(e.message);}});
  art.onclick=()=>assetId?objectPresentation.showImage({asset:{id:assetId,representationVersion:'raster-v3-shared-png-tile512'},sheet:true}):edit();
  art.append(characterBrowserIcon());if(!assetId){const small=document.createElement('small');small.textContent='Нет артворка';art.append(small);art.disabled=!canEdit;}
  slot.append(art);
  if(assetId){slot.classList.add('has-artwork');fetchSheetThumbnail(assetId,controller.signal).then(async blob=>{if(controller.signal.aborted||!art.isConnected)return;const img=document.createElement('img'),url=URL.createObjectURL(blob);try{img.src=url;await img.decode();if(!controller.signal.aborted&&art.isConnected)art.replaceChildren(img);}finally{URL.revokeObjectURL(url);}}).catch(()=>{});
   if(canEdit){const controls=document.createElement('div');controls.className='character-artwork-controls';
-   const change=document.createElement('button');change.type='button';change.className='subtle';change.textContent='✎';change.title='Заменить артворк';change.setAttribute('aria-label',change.title);change.onclick=edit;
-   const clear=document.createElement('button');clear.type='button';clear.className='subtle';clear.innerHTML='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/></svg>';clear.title='Убрать артворк';clear.setAttribute('aria-label',clear.title);clear.onclick=()=>mediaRequest('/sheet-artwork',{kind,id,assetId:''}).catch(e=>toast(e.message));controls.append(change,clear);slot.append(controls);}}
+   const change=document.createElement('button');change.type='button';change.className='subtle';change.textContent='✎';change.title=editItem?'Редактировать изображение шаблона':'Заменить артворк';change.setAttribute('aria-label',change.title);change.onclick=edit;
+   controls.append(change);
+   if(kind==='effect'){const clear=document.createElement('button');clear.type='button';clear.className='subtle';clear.innerHTML='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/></svg>';clear.title='Убрать артворк';clear.setAttribute('aria-label',clear.title);clear.onclick=()=>mediaRequest('/sheet-artwork',{kind,id,assetId:''}).catch(e=>toast(e.message));controls.append(clear);}
+   slot.append(controls);}}
 }
 function characterSelectInventory(snapshot,id,open=true){
  characterBrowseItem=id;characterBrowseOpen=open;
@@ -1121,7 +1131,8 @@ function characterSelectInventory(snapshot,id,open=true){
  const close=document.createElement('button');close.type='button';close.className='subtle character-item-drawer-close';close.textContent='×';close.setAttribute('aria-label','Закрыть карточку');close.onclick=closeInventoryDrawer;
  top.append(title,close);bindInventoryDrawerSwipe(top);inventoryDrawer.append(top);
  const intro=document.createElement('div');intro.className='character-item-intro';
- const art=document.createElement('div');art.className='character-item-square-art';renderSheetArtwork(art,snapshot,'item',item.objectId,snapshot.itemDetails?.[item.id]?.artworkAssetId);
+ const editItem=isEditorView()&&snapshot.permissions?.manage&&!characterEditSession?()=>inventoryCreator.open(snapshot.characterId,item):null;
+ const art=document.createElement('div');art.className='character-item-square-art';renderSheetArtwork(art,snapshot,'item',item.objectId,snapshot.itemDetails?.[item.id]?.artworkAssetId,editItem);
  const about=document.createElement('div');about.className='character-item-about';
  const equipment=document.createElement('div');equipment.className='character-item-equipment';const status=document.createElement('span');status.className='character-source-equipped'+(item.equipped?'':' off');status.textContent=item.equipped?'Экипирован':'Не экипирован';
  const equipped=document.createElement('button');equipped.type='button';equipped.className=item.equipped?'subtle character-item-equip-action':'primary character-item-equip-action';equipped.textContent=item.equipped?'Снять':'Экипировать';equipped.title=equipped.textContent+' предмет';
@@ -1129,6 +1140,7 @@ function characterSelectInventory(snapshot,id,open=true){
  equipped.disabled=!!pending||!snapshot.permissions?.edit||!!characterEditSession||state?.playerPreview;
  equipped.onclick=()=>{if(queueCommand('characterItemEquip',{characterId:snapshot.characterId,itemId:item.id,equipped:!item.equipped}))equipped.disabled=true;};equipment.append(status,equipped);about.append(equipment);
  const description=document.createElement('p');description.textContent=snapshot.itemDetails?.[item.id]?.description||'Описание предмета не задано.';about.append(description);
+ if(editItem){const edit=document.createElement('button');edit.type='button';edit.className='subtle character-item-template-edit';edit.textContent='Редактировать шаблон';edit.onclick=editItem;about.append(edit);}
  intro.append(art,about);inventoryDrawer.append(intro);
  const fields=snapshot.itemDetails?.[item.id]?.fields||[];
  if(fields.length){const heading=document.createElement('h3');heading.textContent='Свойства';inventoryDrawer.append(heading);
@@ -2044,7 +2056,7 @@ function renderSheetLayout(snapshot){
    const section=document.createElement('section');section.className='character-section character-inventory-section';
    const title=document.createElement('h3');title.textContent='Инвентарь';
    const heading=document.createElement('div');heading.className='character-inventory-title';heading.append(title);
-   if(snapshot.permissions?.manage&&isEditorView()&&!characterEditSession){const grant=document.createElement('button');grant.type='button';grant.className='subtle';grant.textContent='+ Предмет';grant.onclick=()=>inventoryCreator.open(snapshot.characterId);heading.append(grant);}
+   if(snapshot.permissions?.manage&&isEditorView()&&!characterEditSession){const grant=document.createElement('button');grant.type='button';grant.className='subtle';grant.textContent='Предметы…';grant.onclick=()=>inventoryCreator.open(snapshot.characterId);heading.append(grant);}
    section.append(heading);
    const browse=document.createElement('div');browse.id='characterInventoryBrowse';section.append(browse);sheetMain.append(section);
   }
