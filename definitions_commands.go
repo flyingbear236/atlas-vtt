@@ -779,7 +779,7 @@ func (s *Server) readDefinitions(w http.ResponseWriter, request *http.Request) {
 	}
 	reply(w, definitionRegistryResponse{
 		RegistryRevision:    session.RegistryRevision,
-		ObjectCatalog:       objectCatalogForEditor(effective),
+		ObjectCatalog:       objectCatalogForEditor(effective, session.ItemArtwork),
 		Ruleset:             ruleset,
 		ArtworkWarnings:     rulesetArtworkWarnings(session.Ruleset, session.Assets),
 		Campaign:            emptyCampaignRegistry(),

@@ -191,6 +191,72 @@ async credentials => {
   await tab('effects');
   await wait(()=>all('.character-effect-row .character-effect-origin').some(row=>row.textContent.includes(bracelet)),'created item effect in the character tab');
 
+  await tab('inventory');
+  const catalogObject=id=>wait(()=>all(itemDialog+' .item-create-catalog-row').find(row=>row.querySelector('small')?.textContent===id),'catalog object '+id);
+  const itemButton=label=>wait(()=>all(itemDialog+' button').find(button=>button.textContent===label&&!button.disabled),'item button '+label);
+  const itemName=itemDialog+' .item-create-new input[type=text]';
+  const ringRows=()=>inventoryRows().filter(row=>row.querySelector('small')?.textContent==='ring');
+  await click(grantButton);
+  (await catalogObject('ring')).click();
+  await click(itemDialog+' .item-create-footer .primary');
+  await wait(()=>ringRows().length===2&&!query(itemDialog),'two rings with a shared template');
+
+  await click(grantButton);
+  (await catalogObject('ring')).click();
+  (await itemButton('Редактировать шаблон')).click();
+  const originalRing='Кольцо проверки';
+  query(itemName).value=originalRing;
+  (await itemButton('Сохранить как текущий')).click();
+  await wait(()=>ringRows().length===2&&ringRows().every(row=>row.querySelector('strong')?.textContent===originalRing)&&!query(itemDialog),'updated template on both rings');
+
+  await click(grantButton);
+  await click(itemDialog+' [data-mode=from-existing]');
+  (await catalogObject('ring')).click();
+  (await itemButton('Редактировать выбранный')).click();
+  const catalogVariant='Кольцо из каталога';
+  query(itemName).value=catalogVariant;
+  await itemButton('Сохранить как текущий');
+  const inventorySize=inventoryRows().length;
+  (await itemButton('Сохранить как новый')).click();
+  await wait(()=>!query(itemDialog),'saved catalog variant');
+  await click(grantButton);
+  await wait(()=>all(itemDialog+' .item-create-catalog-row').some(row=>row.querySelector('strong')?.textContent===catalogVariant),'variant available for granting');
+  if(inventoryRows().length!==inventorySize)throw Error('catalog copy unexpectedly granted an item');
+  await click(itemDialog+' .item-create-close');
+
+  await click('#characterInventoryBrowse [data-inventory-id="item-001"] .character-table-pick');
+  await click('.character-item-template-edit');
+  const variantName='Кольцо без усиления';
+  (await wait(()=>query(itemName),'item template editor')).value=variantName;
+  const originalEffect=await wait(()=>query(itemDialog+' input[data-kind=effects][value=ring_strength]'),'ring template effect');
+  if(!originalEffect.checked)throw Error('template effect was not prefilled');
+  originalEffect.checked=false;
+
+  (await itemButton('Выбрать изображение')).click();
+  const imageInput=await wait(()=>query('.media-picker-dialog[open] input[type=file]'),'item artwork picker');
+  const sample=document.createElement('canvas');sample.width=sample.height=16;
+  const paint=sample.getContext('2d');paint.fillStyle='#568a42';paint.fillRect(0,0,16,16);
+  const image=await new Promise(resolve=>sample.toBlob(resolve,'image/png'));
+  const transfer=new DataTransfer();transfer.items.add(new File([image],'item-variant.png',{type:'image/png'}));
+  imageInput.files=transfer.files;
+  imageInput.dispatchEvent(new Event('change',{bubbles:true}));
+  const pickImage=await wait(()=>{
+    const button=query('.media-picker-dialog[open] .media-picker-confirm');
+    return button&&!button.disabled&&button;
+  },'prepared image choice');
+  pickImage.click();
+  await wait(()=>query(itemDialog+' .item-create-artwork img.loaded'),'artwork staged in template editor');
+  (await itemButton('Сохранить как новый')).click();
+  const variantRow=()=>inventoryRows().find(row=>row.dataset.inventoryId==='item-001'&&row.querySelector('strong')?.textContent===variantName);
+  const variant=await wait(variantRow,'same inventory item linked to copied template');
+  if(variant.dataset.equipped!=='true'||!variant.querySelector('small')?.textContent.startsWith('campaign.item_')||
+    ringRows().length!==1||ringRows()[0].querySelector('strong')?.textContent!==originalRing)throw Error('copy changed the wrong instance');
+  variant.scrollIntoView({block:'nearest'});
+  await wait(()=>variantRow()?.querySelector('img.loaded'),()=> 'variant artwork in inventory: '+variantRow()?.outerHTML);
+  if(ringRows()[0].querySelector('img'))throw Error('variant artwork appeared on the original ring');
+  await reveal('stats',strength,'strength after assigning the variant');
+  await wait(()=>stat('basic.strength')==='18','only the variant lost the equipped effect');
+
   await click('#definitionsOpen');
   const fileOrFolder=await wait(()=>query('button[aria-label="Открыть rules/examples.toml"]')||query('button[aria-label="Раскрыть rules"]'),'rules folder');
   if(fileOrFolder.getAttribute('aria-label')==='Раскрыть rules')fileOrFolder.click();

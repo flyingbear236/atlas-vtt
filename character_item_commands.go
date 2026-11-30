@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,16 +13,36 @@ import (
 // CharacterObjectDraft is a bounded authoring input. References point to
 // existing definitions; they cannot introduce executable TOML expressions.
 type CharacterObjectDraft struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description,omitempty"`
-	Properties  map[string]string `json:"properties,omitempty"`
-	Actions     []string          `json:"actions,omitempty"`
-	Effects     []string          `json:"effects,omitempty"`
+	Name              string            `json:"name"`
+	Description       string            `json:"description,omitempty"`
+	Properties        map[string]string `json:"properties,omitempty"`
+	RemovedProperties []string          `json:"removedProperties,omitempty"`
+	Actions           []string          `json:"actions,omitempty"`
+	Effects           []string          `json:"effects,omitempty"`
+	ArtworkAssetID    *string           `json:"artworkAssetId,omitempty"`
 }
 
 var itemPropertyName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
-func objectDraftFields(draft *CharacterObjectDraft, ruleset RulesetSnapshot) (*RulesetFields, error) {
+func editableObjectProperty(key string, value any) bool {
+	if !itemPropertyName.MatchString(key) {
+		return false
+	}
+	switch key {
+	case "name", "description", "actions", "effects", "id", "equipped", "object", "effect_overrides":
+		return false
+	}
+	switch value := value.(type) {
+	case nil, int64:
+		return true
+	case string:
+		return !strings.ContainsAny(value, "\r\n") && validateText("property value", value, 512, true) == nil
+	default:
+		return false
+	}
+}
+
+func objectDraftFields(draft *CharacterObjectDraft, ruleset RulesetSnapshot, original *RulesetFields) (*RulesetFields, error) {
 	if draft == nil {
 		return nil, errors.New("object draft required")
 	}
@@ -31,45 +52,62 @@ func objectDraftFields(draft *CharacterObjectDraft, ruleset RulesetSnapshot) (*R
 	if err := validateText("object description", draft.Description, 4096, true); err != nil {
 		return nil, err
 	}
-	if len(draft.Properties) > 24 || len(draft.Actions) > 48 || len(draft.Effects) > 48 {
+	if len(draft.Properties) > 24 || len(draft.RemovedProperties) > 24 {
 		return nil, errors.New("too many object properties or grants")
 	}
-	fields := map[string]any{"name": strings.TrimSpace(draft.Name)}
+	fields := map[string]any{}
+	if original != nil {
+		fields = maps.Clone(original.values)
+	}
+	fields["name"] = strings.TrimSpace(draft.Name)
 	if draft.Description != "" {
 		fields["description"] = draft.Description
+	} else {
+		delete(fields, "description")
 	}
-	if len(draft.Actions) > 0 {
-		fields["actions"] = make([]string, 0, len(draft.Actions))
+	for _, grant := range []struct {
+		kind string
+		ids  []string
+	}{{"action", draft.Actions}, {"effect", draft.Effects}} {
+		key := grant.kind + "s"
+		if slices.Equal(rulesetGrantIDs(fields[key]), grant.ids) {
+			continue
+		}
+		if len(grant.ids) > 48 {
+			return nil, errors.New("too many object properties or grants")
+		}
+		if len(grant.ids) == 0 {
+			delete(fields, key)
+			continue
+		}
+		refs := make([]string, 0, len(grant.ids))
+		for _, id := range grant.ids {
+			ref := grant.kind + "." + id
+			if err := ruleset.validateV04Reference(grant.kind, ref); err != nil {
+				return nil, err
+			}
+			if slices.Contains(refs, ref) {
+				return nil, fmt.Errorf("duplicate %s %q", grant.kind, id)
+			}
+			refs = append(refs, ref)
+		}
+		fields[key] = refs
 	}
-	if len(draft.Effects) > 0 {
-		fields["effects"] = make([]string, 0, len(draft.Effects))
-	}
-	for _, id := range draft.Actions {
-		if err := ruleset.validateV04Reference("action", "action."+id); err != nil {
-			return nil, err
+	for _, key := range draft.RemovedProperties {
+		if _, changed := draft.Properties[key]; changed || !editableObjectProperty(key, fields[key]) || fields[key] == nil {
+			return nil, fmt.Errorf("cannot remove property %q", key)
 		}
-		if slices.Contains(fields["actions"].([]string), "action."+id) {
-			return nil, fmt.Errorf("duplicate action %q", id)
-		}
-		fields["actions"] = append(fields["actions"].([]string), "action."+id)
-	}
-	for _, id := range draft.Effects {
-		if err := ruleset.validateV04Reference("effect", "effect."+id); err != nil {
-			return nil, err
-		}
-		if slices.Contains(fields["effects"].([]string), "effect."+id) {
-			return nil, fmt.Errorf("duplicate effect %q", id)
-		}
-		fields["effects"] = append(fields["effects"].([]string), "effect."+id)
+		delete(fields, key)
 	}
 	for key, raw := range draft.Properties {
-		if !itemPropertyName.MatchString(key) || key == "name" || key == "description" || key == "actions" || key == "effects" || key == "id" || key == "equipped" || key == "object" || key == "effect_overrides" {
+		if !editableObjectProperty(key, fields[key]) {
 			return nil, fmt.Errorf("invalid property %q", key)
 		}
 		if err := validateText("property value", raw, 512, true); err != nil {
 			return nil, err
 		}
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		_, wasString := fields[key].(string)
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && !wasString {
 			fields[key] = n
 		} else {
 			fields[key] = raw
@@ -80,23 +118,7 @@ func objectDraftFields(draft *CharacterObjectDraft, ruleset RulesetSnapshot) (*R
 
 const createdObjectsHeader = "# ATLAS created objects\n"
 
-// Add to the actual v0.4 ruleset package, so the object survives restart,
-// imports/exports and retains the same mechanics as handwritten TOML objects.
-func addCreatedObject(session *Session, draft *CharacterObjectDraft, mutation *characterMutation) (string, error) {
-	if !session.Ruleset.usesV04() {
-		return "", errors.New("creating objects requires a v0.4 ruleset")
-	}
-	fields, err := objectDraftFields(draft, session.Ruleset)
-	if err != nil {
-		return "", err
-	}
-	sources := make(map[string]string, len(session.Ruleset.Files)+1)
-	for name, manifest := range session.Ruleset.Files {
-		if manifest.Source == "" {
-			return "", fmt.Errorf("ruleset file %q has no source", name)
-		}
-		sources[name] = manifest.Source
-	}
+func appendCreatedObject(sources map[string]string, fields *RulesetFields) (string, error) {
 	filename := "atlas-created-objects.toml"
 	for i := 1; i <= MaxRulesetFiles; i++ {
 		source, exists := sources[filename]
@@ -115,15 +137,135 @@ func addCreatedObject(session *Session, draft *CharacterObjectDraft, mutation *c
 	} else {
 		sources[filename] = createdObjectsHeader + definition
 	}
-	next, err := CompileRulesetFiles(sources)
-	if err != nil {
-		return "", err
-	}
-	mutation.campaignTouched = true
-	session.Ruleset = next
-	session.RegistryRevision++
-	mutation.registryChanged = true
 	return objectID, nil
+}
+
+func compileObjectChange(ruleset RulesetSnapshot, objectID string, fields *RulesetFields) (RulesetSnapshot, string, error) {
+	sources := make(map[string]string, len(ruleset.Files)+1)
+	for name, manifest := range ruleset.Files {
+		if manifest.Source == "" {
+			return RulesetSnapshot{}, "", fmt.Errorf("ruleset file %q has no source", name)
+		}
+		sources[name] = manifest.Source
+	}
+	var err error
+	if objectID == "" {
+		objectID, err = appendCreatedObject(sources, fields)
+	} else {
+		var owner string
+		owner, err = definitionFileOwner(ruleset, "object", objectID)
+		if err == nil {
+			manifest := ruleset.Files[owner]
+			doc := ruleset.v04Document(&manifest)
+			sources[owner], err = rewriteObjectSource(manifest.Source, doc, objectID, fields)
+		}
+	}
+	if err != nil {
+		return RulesetSnapshot{}, "", err
+	}
+	next, err := CompileRulesetFiles(sources)
+	next.Media = ruleset.Media
+	return next, objectID, err
+}
+
+func (mutation *characterMutation) setObjectRuleset(next RulesetSnapshot) {
+	mutation.campaignTouched = true
+	mutation.session.Ruleset = next
+	mutation.session.RegistryRevision++
+	mutation.registryChanged = true
+}
+
+func (mutation *characterMutation) setItemArtwork(objectID, assetID string) {
+	session := mutation.session
+	if session.ItemArtwork[objectID] == assetID {
+		return
+	}
+	mutation.oldItemArtwork = session.ItemArtwork
+	mutation.itemArtworkChanged = true
+	next := maps.Clone(session.ItemArtwork)
+	if next == nil {
+		next = map[string]string{}
+	}
+	if assetID == "" {
+		delete(next, objectID)
+	} else {
+		next[objectID] = assetID
+	}
+	session.ItemArtwork = next
+	mutation.refreshAssets()
+}
+
+func applyCharacterItemTemplate(session *Session, command Command, registry EffectiveRegistry, mutation *characterMutation) error {
+	if command.ExpectedRegistryRevision == nil || *command.ExpectedRegistryRevision != session.RegistryRevision {
+		return errors.New("Каталог предметов изменился. Откройте редактор заново.")
+	}
+	instance, exists := session.CharacterInstances[command.CharacterID]
+	if !exists {
+		return errors.New("character not found")
+	}
+	original := registry.Objects[command.ObjectID]
+	if original == nil {
+		return fmt.Errorf("unknown object %q", command.ObjectID)
+	}
+	itemIndex := -1
+	if command.ItemID != "" {
+		itemIndex = slices.IndexFunc(instance.Inventory, func(item InventoryItem) bool {
+			return item.ID == command.ItemID && item.ObjectID == command.ObjectID
+		})
+		if itemIndex == -1 {
+			return errors.New("Связь экземпляра с шаблоном изменилась. Откройте редактор заново.")
+		}
+	}
+	fields, err := objectDraftFields(command.ObjectDraft, session.Ruleset, original)
+	if err != nil {
+		return err
+	}
+	artwork := session.ItemArtwork[command.ObjectID]
+	if asset := command.ObjectDraft.ArtworkAssetID; asset != nil {
+		artwork = *asset
+		if artwork != "" && !isCharacterArtworkAsset(session.Assets[artwork]) {
+			return errors.New("Изображение недоступно")
+		}
+	}
+
+	objectID := command.ObjectID
+	copyTemplate := command.Type == "characterItemCopy"
+	if copyTemplate || !equalRulesetFields(original, fields) {
+		if copyTemplate {
+			objectID = ""
+		}
+		next, savedID, err := compileObjectChange(session.Ruleset, objectID, fields)
+		if err != nil {
+			return err
+		}
+		objectID = savedID
+		if !copyTemplate {
+			updates, err := prepareDefinitionCharacters(session, next, emptyCampaignRegistry())
+			if err != nil {
+				return err
+			}
+			for _, update := range updates {
+				mutation.setInstance(update)
+			}
+		} else if itemIndex >= 0 {
+			nextRegistry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: next.Registry})
+			if err != nil {
+				return err
+			}
+			variant := instance
+			variant.Inventory = slices.Clone(instance.Inventory)
+			variant.Inventory[itemIndex].ObjectID = objectID
+			variant, _, err = preserveResourceCurrents(instance, registry, variant, nextRegistry, "")
+			if err != nil {
+				return err
+			}
+			mutation.setInstance(variant)
+		}
+		mutation.setObjectRuleset(next)
+	}
+	mutation.setItemArtwork(objectID, artwork)
+	mutation.resultCharacterID = instance.ID
+	return nil
 }
 
 func applyCharacterItemAdd(session *Session, command Command, mutation *characterMutation) error {
@@ -140,10 +282,25 @@ func applyCharacterItemAdd(session *Session, command Command, mutation *characte
 	}
 	objectID := command.ObjectID
 	if command.Type == "characterItemCreate" {
-		var err error
-		objectID, err = addCreatedObject(session, command.ObjectDraft, mutation)
+		if !session.Ruleset.usesV04() {
+			return errors.New("creating objects requires a v0.4 ruleset")
+		}
+		fields, err := objectDraftFields(command.ObjectDraft, session.Ruleset, nil)
 		if err != nil {
 			return err
+		}
+		artwork := command.ObjectDraft.ArtworkAssetID
+		if artwork != nil && *artwork != "" && !isCharacterArtworkAsset(session.Assets[*artwork]) {
+			return errors.New("Изображение недоступно")
+		}
+		next, createdID, err := compileObjectChange(session.Ruleset, "", fields)
+		if err != nil {
+			return err
+		}
+		objectID = createdID
+		mutation.setObjectRuleset(next)
+		if artwork != nil {
+			mutation.setItemArtwork(objectID, *artwork)
 		}
 	} else if command.ObjectDraft != nil {
 		return errors.New("draft only allowed when creating an object")
