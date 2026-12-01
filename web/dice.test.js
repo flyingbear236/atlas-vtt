@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {DiceAnimator,normalizeDiceCount,normalizeDiceGroups,cycleDiceSides,diceNotation,numericRollFormula} from './dice.js';
+import {DiceRendererAdapter} from './dice-renderer.js';
 
 test('manual selector retains supported sides and count boundaries',()=>{
   assert.deepEqual([4,6,8,10,12,20].map(side=>cycleDiceSides(side)),[6,8,10,12,20,4]);
@@ -34,6 +35,59 @@ test('off policy avoids renderer warmup',async()=>{
   let created=0;const animator=new DiceAnimator({createRenderer:()=>{created++;return {init:async()=>{},cleanup:async()=>{}}}});
   animator.setPolicy('off');animator.setContext('scene','user');await animator.warmup();
   assert.equal(created,0);
+});
+
+test('a roll renders while audio is pending, and disposing the renderer cancels its sound load',async()=>{
+  class Element {
+    style={};
+    setAttribute(){}
+    append(){}
+    remove(){}
+  }
+  const sounds=[];
+  class Audio {
+    constructor(){sounds.push(this);}
+    removeAttribute(){delete this.src;}
+    load(){}
+  }
+  const boxes=[];
+  class DiceBox {
+    constructor(selector,options){this.sounds=options.sounds;boxes.push(this);}
+    async initialize(){assert.equal(this.sounds,false);this.initialized=true;}
+    loadSounds(){this.soundReady=this.loadAudio('/dice-assets/sound.mp3');return this.soundReady;}
+    async roll(notation){
+      assert.equal(notation,'1d20@12');
+      assert.equal(adapter.overlay.style.visibility,'visible');
+      return {sets:[{rolls:[{id:0,value:12}]}]};
+    }
+  }
+  const adapter=new DiceRendererAdapter({
+    host:new Element(),
+    moduleLoader:async()=>({default:DiceBox}),
+    windowObject:{Audio,addEventListener(){}},
+    documentObject:{createElement:()=>new Element()},
+  });
+  await adapter.init();
+  assert.equal(adapter.overlay.hidden,undefined);
+  assert.equal(adapter.overlay.style.visibility,'hidden');
+  const first=boxes[0];
+  assert.equal(first.sounds,false);
+  assert.equal(sounds[0].src,'/dice-assets/sound.mp3');
+  const result=await adapter.renderPredetermined({count:1,sides:20,results:[12]});
+  assert.deepEqual(result.values,[12]);
+  assert.equal(adapter.overlay.style.visibility,'hidden');
+
+  sounds[0].oncanplaythrough();
+  await first.soundReady;
+  assert.equal(first.sounds,true);
+  await adapter.cleanup();
+  await adapter.init();
+  const second=boxes[1];
+  await adapter.cleanup();
+  await second.soundReady;
+  assert.equal(sounds[1].src,undefined);
+  assert.equal(sounds[1].oncanplaythrough,null);
+  assert.equal(second.sounds,false);
 });
 
 // Builder state and formula parser share a grammar; no DOM simulation needed.

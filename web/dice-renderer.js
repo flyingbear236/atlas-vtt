@@ -31,10 +31,30 @@ function disposeMaterial(material,textures){
   material.dispose?.();
 }
 
+function loadSound(Audio,src,signal){
+  if(signal.aborted)return Promise.resolve();
+  return new Promise(resolve=>{
+    const audio=new Audio();
+    const abort=()=>finish(false);
+    const finish=ready=>{
+      audio.oncanplaythrough=audio.onerror=null;
+      signal.removeEventListener('abort',abort);
+      if(!ready){audio.removeAttribute('src');audio.load();}
+      resolve(ready?audio:undefined);
+    };
+    signal.addEventListener('abort',abort,{once:true});
+    audio.preload='auto';
+    audio.crossOrigin='anonymous';
+    audio.oncanplaythrough=()=>finish(true);
+    audio.onerror=abort;
+    audio.src=src;
+  });
+}
+
 export class DiceRendererAdapter {
   constructor({host=document.body,moduleLoader=()=>import('./vendor-dice-box-threejs.es.js'),windowObject=window,documentObject=document,sounds=true}={}){
     this.host=host;this.moduleLoader=moduleLoader;this.window=windowObject;this.document=documentObject;this.sounds=sounds;
-    this.box=null;this.overlay=null;this.stage=null;this.initializing=null;this.resizeListeners=[];this.rafIds=new Set();
+    this.box=null;this.overlay=null;this.stage=null;this.initializing=null;this.soundLoading=null;this.resizeListeners=[];this.rafIds=new Set();
   }
 
   async init(){
@@ -48,18 +68,29 @@ export class DiceRendererAdapter {
     const module=await this.moduleLoader(),DiceBox=module.default;
     if(typeof DiceBox!=='function')throw new Error('Invalid local dice renderer bundle');
     const overlay=this.document.createElement('div'),stage=this.document.createElement('div'),id=`atlas-dice-stage-${++rendererSequence}`;
-    overlay.className='dice-overlay';overlay.setAttribute('aria-hidden','true');stage.id=id;stage.className='dice-stage';overlay.append(stage);this.host.append(overlay);this.overlay=overlay;this.stage=stage;
+    // Keep measurable dimensions while the vendor resize listener is active.
+    overlay.className='dice-overlay';overlay.style.visibility='hidden';overlay.setAttribute('aria-hidden','true');stage.id=id;stage.className='dice-stage';overlay.append(stage);this.host.append(overlay);this.overlay=overlay;this.stage=stage;
     const originalAdd=this.window.addEventListener;
     this.window.addEventListener=(type,listener,options)=>{if(type==='resize')this.resizeListeners.push({listener,options});return originalAdd.call(this.window,type,listener,options);};
     let initialization;
     try{
       // Full-screen dynamic shadow maps are disproportionately expensive on
       // integrated GPUs. The dice remain lit and antialiased without them.
-      this.box=new DiceBox(`#${id}`,{assetPath:'/dice-assets/',sounds:this.sounds,shadows:false,theme_colorset:'white',theme_material:'plastic'});
+      this.box=new DiceBox(`#${id}`,{assetPath:'/dice-assets/',sounds:false,shadows:false,theme_colorset:'white',theme_material:'plastic'});
       this.#trackAnimationFrames(this.box);
       initialization=this.box.initialize();
     }catch(error){await this.cleanup();throw error;}finally{this.window.addEventListener=originalAdd;}
-    try{await initialization;this.overlay.hidden=true;}catch(error){await this.cleanup();throw new Error(`3D renderer initialization failed: ${error?.message||error}`);}
+    try{await initialization;}catch(error){await this.cleanup();throw new Error(`3D renderer initialization failed: ${error?.message||error}`);}
+    if(this.sounds&&this.box)this.#prepareSounds(this.box);
+  }
+
+  #prepareSounds(box){
+    const controller=new AbortController();
+    this.soundLoading=controller;
+    box.loadAudio=src=>loadSound(this.window.Audio,src,controller.signal);
+    // Audio readiness is independent of WebGL. A slow or failed audio request
+    // can leave rolls silent while the renderer continues presenting results.
+    void box.loadSounds().then(()=>{if(!controller.signal.aborted)box.sounds=true;},()=>{});
   }
 
   #trackAnimationFrames(box){
@@ -76,16 +107,17 @@ export class DiceRendererAdapter {
 
   async renderPredetermined(event){
     await this.init();
-    const notation=predeterminedNotation(event),box=this.box;this.overlay.hidden=false;
+    const notation=predeterminedNotation(event),box=this.box;this.overlay.style.visibility='visible';
     try{
       const result=await box.roll(notation),actual=renderedValues(result,box.diceList),reported=renderedValues(result),expected=[...event.results];
       if(!sameOrderedResults(expected,actual))throw new DiceOutcomeMismatchError(expected,actual);
       return {notation,values:actual,reportedValues:reported,result};
-    }finally{if(this.box===box&&this.overlay)this.overlay.hidden=true;}
+    }finally{if(this.box===box&&this.overlay)this.overlay.style.visibility='hidden';}
   }
 
   async cleanup(){
     const box=this.box;this.box=null;
+    this.soundLoading?.abort();this.soundLoading=null;
     for(const id of this.rafIds)this.window.cancelAnimationFrame(id);this.rafIds.clear();
     for(const {listener,options} of this.resizeListeners)this.window.removeEventListener('resize',listener,options);this.resizeListeners=[];
     if(box){
