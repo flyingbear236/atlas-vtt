@@ -37,16 +37,18 @@ type playerPassword struct {
 }
 
 type playerAccount struct {
-	Name     string            `json:"name"`
-	Password playerPassword    `json:"password"`
-	Version  string            `json:"version"`
-	Admin    bool              `json:"admin,omitempty"`
-	Members  map[string]string `json:"members"` // campaign ID -> member ID
+	Name               string            `json:"name"`
+	Password           playerPassword    `json:"password"`
+	Version            string            `json:"version"`
+	Admin              bool              `json:"admin,omitempty"`
+	CanCreateCampaigns *bool             `json:"canCreateCampaigns,omitempty"`
+	Members            map[string]string `json:"members"` // campaign ID -> member ID
 }
 
 type playerInvitation struct {
-	Password  string `json:"password"`
-	ExpiresAt int64  `json:"expiresAt"`
+	Password           string `json:"password"`
+	ExpiresAt          int64  `json:"expiresAt"`
+	CanCreateCampaigns bool   `json:"canCreateCampaigns,omitempty"`
 }
 
 type playerAuthData struct {
@@ -62,9 +64,10 @@ type playerAuth struct {
 }
 
 type campaignFile struct {
-	Version  int                 `json:"version"`
-	Sessions map[string]*Session `json:"sessions"`
-	Players  *playerAuthData     `json:"players"`
+	Version              int                 `json:"version"`
+	Sessions             map[string]*Session `json:"sessions"`
+	Players              *playerAuthData     `json:"players"`
+	PendingAssetRemovals map[string]bool     `json:"pendingAssetRemovals,omitempty"`
 }
 
 func (s *Server) readCampaigns(data []byte) error {
@@ -82,16 +85,25 @@ func (s *Server) readCampaigns(data []byte) error {
 	if file.Version != 1 || file.Sessions == nil || file.Players == nil || file.Players.Accounts == nil || !validHex(file.Players.CookieKey, 32) {
 		return errors.New("invalid campaign file version or player data")
 	}
+	for assetID := range file.PendingAssetRemovals {
+		if !validHex(assetID, sha256.Size) {
+			return errors.New("invalid pending asset removal")
+		}
+	}
 	s.sessions = file.Sessions
 	s.players.playerAuthData = *file.Players
+	s.pendingAssetRemovals = file.PendingAssetRemovals
 	return nil
 }
 
 func (s *Server) marshalCampaigns() ([]byte, error) {
-	if len(s.players.Accounts) == 0 {
+	if len(s.players.Accounts) == 0 && len(s.pendingAssetRemovals) == 0 {
 		return json.Marshal(s.sessions)
 	}
-	return json.Marshal(campaignFile{Version: 1, Sessions: s.sessions, Players: &s.players.playerAuthData})
+	return json.Marshal(campaignFile{
+		Version: 1, Sessions: s.sessions, Players: &s.players.playerAuthData,
+		PendingAssetRemovals: s.pendingAssetRemovals,
+	})
 }
 
 func (s *Server) initPlayerAuth() error {
@@ -155,8 +167,13 @@ func validPlayerName(name string) bool {
 }
 
 func validPlayerPassword(password string) bool {
-	return len(password) <= 128 && utf8.RuneCountInString(password) >= 12 &&
-		strings.TrimSpace(password) != "" && strings.IndexFunc(password, unicode.IsControl) == -1
+	// Deliberately accept any nonempty password for now.
+	return password != ""
+}
+
+func (account *playerAccount) canCreateCampaigns() bool {
+	// Accounts saved before invitation permissions could all create campaigns.
+	return account != nil && (account.Admin || account.CanCreateCampaigns == nil || *account.CanCreateCampaigns)
 }
 
 func hashPlayerPassword(password, salt string) playerPassword {
@@ -271,26 +288,43 @@ func webSocketOriginAllowed(r *http.Request) bool {
 }
 
 type campaignAccess struct {
-	Session string `json:"session"`
-	Name    string `json:"name"`
-	Member  string `json:"member,omitempty"`
+	Session   string `json:"session"`
+	Name      string `json:"name"`
+	Member    string `json:"member,omitempty"`
+	CanDelete bool   `json:"canDelete,omitempty"`
 }
 
 type playerView struct {
-	Name      string           `json:"name"`
-	Admin     bool             `json:"admin"`
-	Campaigns []campaignAccess `json:"campaigns"`
+	Name               string           `json:"name"`
+	Admin              bool             `json:"admin"`
+	CanCreateCampaigns bool             `json:"canCreateCampaigns"`
+	Campaigns          []campaignAccess `json:"campaigns"`
+	OtherCampaigns     []campaignAccess `json:"otherCampaigns,omitempty"`
 }
 
 func (s *Server) playerView(account *playerAccount) *playerView {
 	if account == nil {
 		return nil
 	}
-	result := &playerView{Name: account.Name, Admin: account.Admin, Campaigns: make([]campaignAccess, 0, len(account.Members))}
+	result := &playerView{
+		Name: account.Name, Admin: account.Admin, CanCreateCampaigns: account.canCreateCampaigns(),
+		Campaigns: make([]campaignAccess, 0, len(account.Members)),
+	}
 	for id, memberID := range account.Members {
-		if ss := s.sessions[id]; ss != nil && account.member(ss, memberID) != nil {
-			result.Campaigns = append(result.Campaigns, campaignAccess{Session: id, Name: ss.Name, Member: memberID})
+		ss := s.sessions[id]
+		if member := account.member(ss, memberID); member != nil {
+			result.Campaigns = append(result.Campaigns, campaignAccess{
+				Session: id, Name: ss.Name, Member: memberID, CanDelete: account.Admin || memberIsGM(member),
+			})
 		}
+	}
+	if account.Admin {
+		for id, ss := range s.sessions {
+			if account.member(ss, account.Members[id]) == nil {
+				result.OtherCampaigns = append(result.OtherCampaigns, campaignAccess{Session: id, Name: ss.Name, CanDelete: true})
+			}
+		}
+		sortCampaigns(result.OtherCampaigns)
 	}
 	sortCampaigns(result.Campaigns)
 	return result
@@ -319,15 +353,16 @@ func allowPlayerRequest(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Server) registerPlayerRoutes(mux *http.ServeMux) {
 	routes := map[string]http.HandlerFunc{
-		"/api/auth/status":      s.playerStatus,
-		"/api/auth/login":       s.playerLogin,
-		"/api/auth/logout":      s.playerLogout,
-		"/api/auth/credentials": s.changePlayerCredentials,
-		"/api/auth/invitation":  s.inspectPlayerInvitation,
-		"/api/auth/accept":      s.acceptPlayerInvitation,
-		"/api/auth/invitations": s.managePlayerInvitations,
-		"/api/auth/setup":       s.setupFirstAdmin,
-		"/api/auth/admin":       s.manageAccounts,
+		"/api/auth/status":          s.playerStatus,
+		"/api/auth/login":           s.playerLogin,
+		"/api/auth/logout":          s.playerLogout,
+		"/api/auth/credentials":     s.changePlayerCredentials,
+		"/api/auth/invitation":      s.inspectPlayerInvitation,
+		"/api/auth/accept":          s.acceptPlayerInvitation,
+		"/api/auth/invitations":     s.managePlayerInvitations,
+		"/api/auth/setup":           s.setupFirstAdmin,
+		"/api/auth/admin":           s.manageAccounts,
+		"/api/auth/delete-campaign": s.deleteCampaign,
 	}
 	for path, handler := range routes {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +389,7 @@ func (s *Server) playerStatus(w http.ResponseWriter, r *http.Request) {
 	for _, entry := range req.Legacy[:min(len(req.Legacy), 12)] {
 		if ss := s.sessions[entry.Session]; ss != nil && entry.Key != "" {
 			if member := ss.Members[ss.Keys[entry.Key]]; member != nil && !member.Revoked {
-				legacy = append(legacy, campaignAccess{Session: ss.ID, Name: ss.Name})
+				legacy = append(legacy, campaignAccess{Session: ss.ID, Name: ss.Name, CanDelete: memberIsGM(member)})
 			}
 		}
 	}
@@ -415,8 +450,8 @@ func (s *Server) changePlayerCredentials(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if !validPlayerName(req.Name) || (req.Password != "" && !validPlayerPassword(req.Password)) {
-		fail(w, http.StatusBadRequest, "Укажите имя до 80 символов и пароль от 12 символов (до 128 байт)")
+	if !validPlayerName(req.Name) {
+		fail(w, http.StatusBadRequest, "Укажите имя до 80 символов")
 		return
 	}
 	s.mu.Lock()
@@ -526,7 +561,10 @@ type managedInvitation struct {
 }
 
 func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Operation, Token string }
+	var req struct {
+		Operation, Token   string
+		CanCreateCampaigns bool
+	}
 	if !decode(w, r, &req) {
 		return
 	}
@@ -565,19 +603,26 @@ func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request)
 				return
 			}
 			req.Token = id()
-			invitations[req.Token] = playerInvitation{Password: newInvitationPassword(), ExpiresAt: now + int64(invitationTTL/time.Second)}
-		case "rotate", "revoke":
+			invitations[req.Token] = playerInvitation{
+				Password: newInvitationPassword(), ExpiresAt: now + int64(invitationTTL/time.Second),
+				CanCreateCampaigns: req.CanCreateCampaigns,
+			}
+		case "rotate", "revoke", "campaignCreation":
 			invite, ok := invitations[req.Token]
 			if !ok {
 				s.mu.Unlock()
 				fail(w, http.StatusForbidden, invalidInvitation)
 				return
 			}
-			if req.Operation == "rotate" {
+			switch req.Operation {
+			case "rotate":
 				invite.Password = newInvitationPassword()
 				invitations[req.Token] = invite
-			} else {
+			case "revoke":
 				delete(invitations, req.Token)
+			case "campaignCreation":
+				invite.CanCreateCampaigns = req.CanCreateCampaigns
+				invitations[req.Token] = invite
 			}
 		default:
 			s.mu.Unlock()
@@ -665,7 +710,7 @@ func (s *Server) acceptPlayerInvitation(w http.ResponseWriter, r *http.Request) 
 		<-s.players.passwordJobs
 		s.mu.Lock()
 		current, ok := ss.playerInvitation(req.Invite, time.Now().Unix())
-		if !ok || (account == nil && current != invite) {
+		if s.sessions[req.Session] != ss || !ok || (account == nil && current.Password != invite.Password) {
 			s.mu.Unlock()
 			fail(w, http.StatusForbidden, invalidInvitation)
 			return
@@ -676,6 +721,7 @@ func (s *Server) acceptPlayerInvitation(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		password = actual
+		invite = current
 	}
 	if s.stopping {
 		s.mu.Unlock()
@@ -692,7 +738,10 @@ func (s *Server) acceptPlayerInvitation(w http.ResponseWriter, r *http.Request) 
 	newAccount := account == nil
 	if newAccount {
 		accountID = id()
-		account = &playerAccount{Name: req.Name, Password: password, Version: id(), Members: map[string]string{}}
+		account = &playerAccount{
+			Name: req.Name, Password: password, Version: id(), Members: map[string]string{},
+			CanCreateCampaigns: &invite.CanCreateCampaigns,
+		}
 		s.players.Accounts[accountID] = account
 	}
 	oldInvitations, oldRevision, oldDirty := ss.PlayerInvitations, ss.CampaignRevision, s.dirty

@@ -181,11 +181,12 @@ func (s *Server) runRotationJob(job *rotationJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.rotationJobs, job.key)
-	if s.stopping {
-		return
-	}
 	session := s.sessions[job.sessionID]
 	if session == nil {
+		s.discardPreparedAssetLocked(asset.ID)
+		return
+	}
+	if s.stopping {
 		return
 	}
 	if processErr != nil {

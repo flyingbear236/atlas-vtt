@@ -50,18 +50,16 @@ export class ScenesRuntime {
   }
 
   showHome(){
-    const {home,workspace,footer,sceneLocation,sceneMenu,campaignMenu,campaignScenes,campaignMembers,sceneTabs,connection,saveStatus}=this.elements;
+    const {home,workspace,sceneLocation,sceneMenu,campaignMenu,campaignScenes,campaignMembers,sceneTabs}=this.elements;
     const focused=document.activeElement;
-    home.hidden=false;workspace.hidden=true;footer.hidden=true;sceneLocation.hidden=true;sceneMenu.open=false;
+    home.hidden=false;workspace.hidden=true;sceneLocation.hidden=true;sceneMenu.open=false;
     campaignScenes.hidden=campaignMembers.hidden=sceneTabs.hidden=true;
-    if(saveStatus.parentElement===footer)connection.after(saveStatus);
     if(sceneLocation.contains(focused)||workspace.contains(focused)||focused===campaignScenes||focused===campaignMembers)campaignMenu.querySelector('summary').focus();
   }
   showScene(scene){
-    const {home,workspace,footer,sceneLocation,campaignScenes,campaignMembers,sceneTabs,saveStatus}=this.elements;
-    home.hidden=true;workspace.hidden=false;footer.hidden=false;sceneLocation.hidden=false;
+    const {home,workspace,sceneLocation,campaignScenes,campaignMembers,sceneTabs}=this.elements;
+    home.hidden=true;workspace.hidden=false;sceneLocation.hidden=false;
     campaignScenes.hidden=campaignMembers.hidden=sceneTabs.hidden=false;
-    if(saveStatus.parentElement!==footer)footer.prepend(saveStatus);
     this.renderSceneMenu(scene);
   }
   renderSceneMenu(scene){

@@ -107,6 +107,7 @@ func TestPlayerAccountAcrossCampaigns(t *testing.T) {
 	}
 	firstAccess := view.Campaigns[0]
 	request("/api/auth/accept", accept, "", cookie, 403, nil)
+	request("/api/sessions", map[string]bool{"useAccount": false}, "", cookie, 401, nil)
 
 	secondInvite := manage(second, "create", "")
 	accept["session"], accept["invite"] = second["session"], secondInvite.Token
@@ -122,7 +123,7 @@ func TestPlayerAccountAcrossCampaigns(t *testing.T) {
 	request("/api/auth/invitations?session="+first["session"], map[string]string{"operation": "list"}, memberHeader, cookie, 403, nil)
 
 	oldCookie := cookie
-	const newPassword = "correct horse battery"
+	const newPassword = "🦊"
 	cookie = request("/api/auth/credentials", map[string]string{"name": "Новое имя", "password": newPassword}, "", oldCookie, 200, &view)
 	if len(view.Campaigns) != 2 || view.Campaigns[0] != firstAccess {
 		t.Fatal("changing credentials replaced a membership")

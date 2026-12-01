@@ -79,7 +79,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
   const setupCode = element('playerSetupCode');
   const setupSwitch = element('playerSetupSwitch');
   const rememberLogin = element('playerRemember');
-  const request = (path, body) => authRequest(fetch, `/api/auth/${path}`, body);
+  const request = (path, body, headers) => authRequest(fetch, `/api/auth/${path}`, body, headers);
   bindAccountAdmin(request, openInvitations, refresh);
 
   function storeCampaigns(list) {
@@ -95,32 +95,73 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
     legacy = [campaign, ...legacy.filter(item => item.session !== campaign.session)];
   }
 
+  function forgetCampaignKey(session) {
+    storeCampaigns(storedCampaigns().filter(item => item.session !== session));
+    legacy = legacy.filter(item => item.session !== session);
+  }
+
+  async function deleteCampaign(campaign, button) {
+    if (!window.confirm(`Навсегда удалить кампанию «${campaign.name}» и её данные с сервера?`)) return;
+    button.disabled = true;
+    status.textContent = '';
+    try {
+      const headers = campaign.key ? {Authorization: `Bearer ${campaign.key}`} : {};
+      const result = await request(`delete-campaign?session=${encodeURIComponent(campaign.session)}`, {}, headers);
+      if (campaign.key) forgetCampaignKey(campaign.session);
+      if (account) {
+        account.campaigns = account.campaigns.filter(item => item.session !== campaign.session);
+        account.otherCampaigns = account.otherCampaigns?.filter(item => item.session !== campaign.session);
+      }
+      status.textContent = result.cleanupPending
+        ? 'Кампания удалена. Сервер завершит очистку файлов автоматически.'
+        : 'Кампания удалена.';
+      renderCampaigns();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function renderCampaigns() {
     const list = element('resumeList');
     list.replaceChildren();
-    const accountCampaigns = account?.campaigns || [];
     // Keep the original GM key if this browser also has player membership.
-    const legacyIDs = new Set(legacy.map(item => item.session));
-    const visible = [...legacy, ...accountCampaigns.filter(item => !legacyIDs.has(item.session))];
-    for (const campaign of visible) {
+    const visible = new Map(legacy.map(item => [item.session, item]));
+    for (const campaign of [...(account?.campaigns || []), ...(account?.otherCampaigns || [])]) {
+      const saved = visible.get(campaign.session);
+      visible.set(campaign.session, saved ? {...saved, canDelete: saved.canDelete || campaign.canDelete} : campaign);
+    }
+    for (const campaign of visible.values()) {
       const row = document.createElement('div');
       row.className = 'saved-campaign';
-      const button = document.createElement('button');
-      button.textContent = campaign.name || 'Игровой стол';
-      button.onclick = () => enter(campaign);
-      row.append(button);
+      const canEnter = campaign.key || campaign.member;
+      const title = document.createElement(canEnter ? 'button' : 'span');
+      title.className = 'saved-campaign-name';
+      title.textContent = campaign.name || 'Игровой стол';
+      if (canEnter) title.onclick = () => enter(campaign);
+      row.append(title);
+      const actions = document.createElement('div');
+      actions.className = 'saved-campaign-actions';
       if (campaign.key) {
         const remove = document.createElement('button');
-        remove.className = 'danger';
+        remove.className = 'subtle';
         remove.textContent = 'Убрать';
         remove.title = 'Убрать вход из этого браузера';
         remove.onclick = () => {
-          storeCampaigns(storedCampaigns().filter(item => item.session !== campaign.session));
-          legacy = legacy.filter(item => item.session !== campaign.session);
+          forgetCampaignKey(campaign.session);
           renderCampaigns();
         };
-        row.append(remove);
+        actions.append(remove);
       }
+      if (campaign.canDelete) {
+        const remove = document.createElement('button');
+        remove.className = 'danger';
+        remove.textContent = 'Удалить навсегда';
+        remove.onclick = () => deleteCampaign(campaign, remove);
+        actions.append(remove);
+      }
+      if (actions.childElementCount) row.append(actions);
       list.append(row);
     }
     const accountName = element('playerAccountName');
@@ -128,7 +169,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
     accountName.textContent = account ? `Вы вошли как ${account.name}` : '';
     element('playerAccountControls').hidden = !account;
     element('openAccountAdmin').hidden = !account?.admin;
-    element('start').hidden = !account;
+    element('start').hidden = !account?.canCreateCampaigns;
     element('playerNewName').value = account?.name || '';
 
     const settingUp = setupRequired && showSetup;
@@ -137,7 +178,6 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
     setupCode.required = settingUp;
     name.autocomplete = 'username';
     password.autocomplete = settingUp ? 'new-password' : 'current-password';
-    password.minLength = settingUp ? 12 : 0;
     element('playerNameLabel').textContent = settingUp ? 'Имя администратора' : 'Имя для входа';
     element('lobbyTitle').textContent = settingUp ? 'Настройка ATLAS' : 'Кампании';
     loginButton.textContent = settingUp ? 'Настроить администратора' : 'Войти';
@@ -145,7 +185,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
     setupSwitch.textContent = settingUp
       ? (account ? 'Закрыть настройку' : 'Войти в существующий аккаунт')
       : 'Настроить администратора';
-    if (!visible.length && !status.textContent && !settingUp) {
+    if (!visible.size && !status.textContent && !settingUp) {
       status.textContent = account ? 'Доступных кампаний пока нет.' : 'Войдите в аккаунт или откройте приглашение ведущего.';
     }
   }
@@ -173,7 +213,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
         legacy: Array.from(saved.values(), ({session, key}) => ({session, key})),
       });
       account = result.account;
-      legacy = result.legacy.map(item => ({...saved.get(item.session), ...item}));
+      legacy = result.legacy.map(item => ({...item, key: saved.get(item.session)?.key}));
       setupRequired = !!result.setupRequired;
       hasAccounts = !!result.hasAccounts;
       showSetup = setupRequired && !account;
@@ -399,6 +439,7 @@ export function bindInvitationDialog({fetch, getSession, headers, toast}) {
   const link = element('invitationLink');
   const status = element('invitationStatus');
   const copyButton = element('copyInvitation');
+  const campaignCreation = element('invitationCampaignCreation');
   const buttons = ['createInvitation', 'rotateInvitation', 'revokeInvitation'].map(element);
   let invitations = [];
   let busy = false;
@@ -411,6 +452,7 @@ export function bindInvitationDialog({fetch, getSession, headers, toast}) {
     const selected = invitations.find(item => item.token === select.value);
     element('invitationDetails').hidden = !selected;
     element('invitationPassword').value = selected?.password || '';
+    campaignCreation.checked = !!selected?.canCreateCampaigns;
     try {
       link.value = selected ? invitationURL(address.value.trim(), session, selected.token) : '';
     } catch {
@@ -423,10 +465,13 @@ export function bindInvitationDialog({fetch, getSession, headers, toast}) {
     if (busy) return;
     busy = true;
     buttons.forEach(button => {button.disabled = true;});
+    select.disabled = campaignCreation.disabled = true;
     status.textContent = 'Загрузка приглашений…';
     try {
       const url = `/api/auth/invitations?session=${encodeURIComponent(session)}`;
-      const send = (action, token) => authRequest(fetch, url, {operation: action, token}, requestHeaders);
+      const send = (action, token) => authRequest(fetch, url, {
+        operation: action, token, canCreateCampaigns: action === 'campaignCreation' && campaignCreation.checked,
+      }, requestHeaders);
       const previous = select.value;
       let result = await send(operation, previous);
       if (operation === 'list' && !result.invitations.length) result = await send('create', '');
@@ -439,12 +484,15 @@ export function bindInvitationDialog({fetch, getSession, headers, toast}) {
       const selected = result.selected || previous;
       if (invitations.some(item => item.token === selected)) select.value = selected;
       renderInvitation();
-      status.textContent = operation === 'rotate' ? 'Пароль обновлён. Ссылка осталась прежней.' : '';
+      status.textContent = operation === 'rotate' ? 'Пароль обновлён. Ссылка осталась прежней.'
+        : operation === 'campaignCreation' ? 'Право сохранено.' : '';
     } catch (error) {
+      if (operation === 'campaignCreation') renderInvitation();
       status.textContent = error.message;
     } finally {
       busy = false;
       buttons.forEach(button => {button.disabled = false;});
+      select.disabled = campaignCreation.disabled = false;
     }
   }
 
@@ -464,6 +512,7 @@ export function bindInvitationDialog({fetch, getSession, headers, toast}) {
   buttons[0].onclick = () => manage('create');
   buttons[1].onclick = () => manage('rotate');
   buttons[2].onclick = () => manage('revoke');
+  campaignCreation.onchange = () => manage('campaignCreation');
   select.onchange = renderInvitation;
   address.oninput = renderInvitation;
   copyButton.onclick = async () => {

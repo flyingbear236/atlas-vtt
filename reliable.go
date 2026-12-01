@@ -1156,6 +1156,9 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	defer ticker.Stop()
 	effects := time.NewTicker(250 * time.Millisecond)
 	defer effects.Stop()
+	cleanup := time.NewTicker(30 * time.Second)
+	defer cleanup.Stop()
+	s.retryCampaignAssetCleanup()
 	for {
 		select {
 		case <-ctx.Done():
@@ -1175,6 +1178,8 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 			s.mu.Unlock()
 		case <-ticker.C:
 			_ = s.flushPersistence()
+		case <-cleanup.C:
+			s.retryCampaignAssetCleanup()
 		}
 	}
 }

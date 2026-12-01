@@ -196,6 +196,8 @@ type Server struct {
 	stopping        bool
 	storageDegraded bool
 	defaultRuleset  RulesetSnapshot
+
+	pendingAssetRemovals map[string]bool
 }
 
 func id() string {
@@ -596,9 +598,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusUnauthorized, "Войдите снова, чтобы создать кампанию")
 			return
 		}
+		if !owner.canCreateCampaigns() {
+			s.mu.Unlock()
+			fail(w, http.StatusForbidden, "Вашему аккаунту не разрешено создавать кампании")
+			return
+		}
 		m.Name = owner.Name
 	} else {
-		if s.players.setupCode == "" && len(s.players.Accounts) != 0 {
+		if len(s.players.Accounts) != 0 {
 			s.mu.Unlock()
 			fail(w, http.StatusUnauthorized, "Войдите, чтобы создать кампанию")
 			return
@@ -649,7 +656,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	s.diagnostic(slog.LevelInfo, "campaign.created", "campaign", ss.ID, "scenes", 1)
 	w.Header().Set("Cache-Control", "no-store")
 	if owner != nil {
-		reply(w, campaignAccess{Session: ss.ID, Name: ss.Name, Member: m.ID})
+		reply(w, campaignAccess{Session: ss.ID, Name: ss.Name, Member: m.ID, CanDelete: true})
 		return
 	}
 	reply(w, map[string]any{"session": ss.ID, "key": m.Secret, "invite": ss.Invite})
@@ -768,6 +775,10 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		delete(s.previewPeers, p.previewAssetKey)
 		delete(s.peers, p)
 		s.diagnostic(slog.LevelInfo, "websocket.disconnected", "campaign", p.session)
+		if s.sessions[ss.ID] != ss {
+			s.mu.Unlock()
+			return
+		}
 		stillOnline := false
 		for other := range s.peers {
 			if other.session == ss.ID && other.member.ID == m.ID {

@@ -17,7 +17,7 @@ func (s *Server) setupFirstAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if !validPlayerName(req.Name) || !validPlayerPassword(req.Password) {
-		fail(w, http.StatusBadRequest, "Укажите имя до 80 символов и пароль от 12 символов (до 128 байт)")
+		fail(w, http.StatusBadRequest, "Укажите имя до 80 символов и непустой пароль")
 		return
 	}
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
@@ -67,7 +67,9 @@ func (s *Server) setupFirstAdmin(w http.ResponseWriter, r *http.Request) {
 	created := account == nil
 	if created {
 		accountID = id()
-		account = &playerAccount{Name: req.Name, Password: password, Version: id(), Members: map[string]string{}}
+		account = &playerAccount{
+			Name: req.Name, Password: password, Version: id(), CanCreateCampaigns: new(bool), Members: map[string]string{},
+		}
 		s.players.Accounts[accountID] = account
 	}
 	previousVersion := account.Version

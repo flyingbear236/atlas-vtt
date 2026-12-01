@@ -50,7 +50,7 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 	}
 	var legacy map[string]string
 	call("/api/sessions", map[string]string{"name": "Existing table"}, nil, 200, &legacy)
-	setup := map[string]any{"name": "Host", "password": "correct battery staple", "code": "wrong", "remember": true}
+	setup := map[string]any{"name": "Host", "password": "x", "code": "wrong", "remember": true}
 	call("/api/auth/setup", setup, nil, 403, nil)
 	setup["code"] = s.players.setupCode
 	var owner playerView
@@ -77,6 +77,7 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 		t.Fatal("invited player has unexpected authority or a persistent browser cookie")
 	}
 	playerAccess := player.Campaigns[0]
+	call("/api/sessions", map[string]bool{"useAccount": true}, playerCookie, 403, nil)
 	list := map[string]string{"operation": "list"}
 	call("/api/auth/admin", list, playerCookie, 403, nil)
 	var overview adminView
@@ -111,4 +112,24 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 	call("/api/auth/admin", map[string]string{"operation": "delete", "account": guest}, cookie, 200, nil)
 	call("/api/auth/admin", list, playerCookie, 403, nil)
 	call("/api/auth/login", map[string]string{"name": "Guest", "password": invite.Password}, nil, 401, nil)
+
+	invitationsPath := "/api/auth/invitations?session=" + legacy["session"]
+	call(invitationsPath, map[string]string{"operation": "create"}, cookie, 200, &offer)
+	invite = offer.Invitations[0]
+	call(invitationsPath, map[string]any{
+		"operation": "campaignCreation", "token": invite.Token, "canCreateCampaigns": true,
+	}, cookie, 200, &offer)
+	if !offer.Invitations[0].CanCreateCampaigns {
+		t.Fatal("invitation did not retain campaign creation permission")
+	}
+	creatorCookie := call("/api/auth/accept", map[string]string{
+		"session": legacy["session"], "invite": invite.Token, "name": "Creator", "password": invite.Password,
+	}, nil, 200, &player)
+	if !player.CanCreateCampaigns || player.Admin {
+		t.Fatalf("incorrect permissions for invited creator: %+v", player)
+	}
+	handler = testServer(t, root).routes()
+	var created campaignAccess
+	call("/api/sessions", map[string]bool{"useAccount": true}, creatorCookie, 200, &created)
+	call("/api/auth/delete-campaign?session="+created.Session, map[string]string{}, creatorCookie, 200, nil)
 }
