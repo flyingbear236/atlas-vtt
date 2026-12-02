@@ -175,9 +175,11 @@ func combatProfileEval(t *testing.T, page *profileCDP, expression string, result
 	}
 }
 
-func combatProfileHost(t *testing.T, s *Server, audioDelay time.Duration) string {
+const combatProfileProbePath = "testdata/profile-combat/browser.js"
+
+func loadProfileBrowserHost(t *testing.T, s *Server, probePath string, audioDelay time.Duration) string {
 	t.Helper()
-	probe, err := os.ReadFile("testdata/profile-combat/browser.js")
+	probe, err := os.ReadFile(probePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +211,7 @@ func combatProfileHost(t *testing.T, s *Server, audioDelay time.Duration) string
 	return host.URL
 }
 
-func combatProfileBrowsers(t *testing.T, output, hostURL string, count int) ([]*profileCDP, json.RawMessage) {
+func loadProfileBrowsers(t *testing.T, output, hostURL string, count int) ([]*profileCDP, json.RawMessage) {
 	t.Helper()
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {
@@ -239,8 +241,8 @@ func TestProfileCombat(t *testing.T) {
 	s := testServer(t, t.TempDir())
 	sessionID, _, clients := combatProfileFixture(t, s, "Combat", combatProfileMap(t, s))
 	const audioDelay = 2 * time.Second
-	hostURL := combatProfileHost(t, s, audioDelay)
-	pages, browserVersion := combatProfileBrowsers(t, output, hostURL, len(clients))
+	hostURL := loadProfileBrowserHost(t, s, combatProfileProbePath, audioDelay)
+	pages, browserVersion := loadProfileBrowsers(t, output, hostURL, len(clients))
 	for i, client := range clients {
 		config, err := json.Marshal(client)
 		if err != nil {

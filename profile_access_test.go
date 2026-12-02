@@ -109,7 +109,8 @@ func TestProfileCampaignAccess(t *testing.T) {
 	output := loadProfileOutput(t, "ATLAS_ACCESS_PROFILE")
 	s := testServer(t, t.TempDir())
 	sessionID, _, clients := combatProfileFixture(t, s, "Access", combatProfileMap(t, s))
-	pages, browser := combatProfileBrowsers(t, output, combatProfileHost(t, s, 0), len(clients))
+	hostURL := loadProfileBrowserHost(t, s, combatProfileProbePath, 0)
+	pages, browser := loadProfileBrowsers(t, output, hostURL, len(clients))
 	configs := make([]json.RawMessage, len(clients))
 	for i, client := range clients {
 		config, err := json.Marshal(client)

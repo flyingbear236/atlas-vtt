@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
 Runs the combat, campaign access and concurrent campaign load profiles.
+Use -SoloDice to run the single-browser manual roll profile by itself.
 .DESCRIPTION
 Runs on this machine with Go, Chromium (ATLAS_CHROME) and libvips. Logs stay
-under .tmp/atlas-load. On success, the three JSON reports and a run manifest
+under .tmp/atlas-load. On success, the JSON reports and a run manifest
 are copied to testdata/load-results/<UTC time>-<commit> for Git.
 Commit the report directory to retain a run. Compare the same scenario
 version and workload on the same machine and toolchain. worktreeDirty
 indicates that the commit alone does not identify the measured checkout.
 #>
 [CmdletBinding()]
-param()
+param([switch]$SoloDice)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -19,6 +20,9 @@ $profiles = @(
     @{ Test = 'TestProfileCampaignAccess'; Variable = 'ATLAS_ACCESS_PROFILE'; Name = 'campaign-access' }
     @{ Test = 'TestProfileConcurrentCampaigns'; Variable = 'ATLAS_CAMPAIGNS_PROFILE'; Name = 'concurrent-campaigns' }
 )
+if ($SoloDice) {
+    $profiles = @(@{ Test = 'TestProfileSoloDice'; Variable = 'ATLAS_SOLO_DICE_PROFILE'; Name = 'solo-dice' })
+}
 $previous = @{ ATLAS_CHROME = $env:ATLAS_CHROME }
 foreach ($profile in $profiles) {
     $previous[$profile.Variable] = [Environment]::GetEnvironmentVariable($profile.Variable)
