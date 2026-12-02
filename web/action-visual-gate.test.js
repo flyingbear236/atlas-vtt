@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionVisualGate,ObjectReactionGate} from './action-visual-gate.js';
+import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady} from './action-visual-gate.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 test('action damage stays hidden until its result or message is shown',async()=>{
@@ -43,3 +43,30 @@ test('cancel after presentation removes pending delayed update',async()=>{
  test('expired or cancelled object reaction never reveals the image',async()=>{
  const gate=new ObjectReactionGate({afterPresentationMs:5,expiryMs:20});let seen=0;gate.defer('a',()=>seen++);await sleep(40);gate.present('a');await sleep(20);assert.equal(seen,0);gate.defer('b',()=>seen++);gate.present('b');gate.clear();await sleep(20);assert.equal(seen,0);
  });
+
+
+test('queued action projections wait beyond the usual fallback and release together',async()=>{
+ const gate=new ActionVisualGate({fallbackMs:10,afterPresentationMs:0});const applied=[];
+ gate.hold('a');gate.defer('a',()=>applied.push('hp'));await sleep(25);assert.deepEqual(applied,[]);
+ gate.presentNow('a');assert.deepEqual(applied,['hp']);gate.clear();
+});
+test('visuals and object reactions survive a queue of long rolls',t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const visual=new ActionVisualGate({holdMs:83700}),reaction=new ObjectReactionGate({expiryMs:83700});
+ const applied=[];
+ visual.defer('projection-first',()=>applied.push('first'));
+ visual.hold('projection-first');
+ visual.hold('hold-first');
+ visual.defer('hold-first',()=>applied.push('second'));
+ reaction.defer('hold-first',()=>applied.push('reaction'));
+ t.mock.timers.tick(65000);assert.deepEqual(applied,[]);
+ visual.presentNow('projection-first');visual.presentNow('hold-first');reaction.present('hold-first');
+ t.mock.timers.tick(900);assert.deepEqual(applied,['first','second','reaction']);
+ visual.clear();reaction.clear();
+});
+test('the presentation marker waits for projections and a context change cancels pending visual work',async()=>{
+ const ready=new ActionPresentationReady({fallbackMs:100});let finished=false;
+ const wait=ready.wait('a').then(result=>{finished=result;});await Promise.resolve();assert.equal(finished,false);
+ ready.ready('a');await wait;assert.equal(finished,true);assert.equal(await ready.wait('a'),true);
+ const other=ready.wait('b'),delay=ready.delay(100);ready.clear();assert.equal(await other,false);assert.equal(await delay,false);
+});

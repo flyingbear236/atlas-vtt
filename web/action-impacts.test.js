@@ -8,6 +8,7 @@ test('confirmed damage flies, shakes only the target, expires and deduplicates',
  const effects=new ActionImpacts();
  assert.equal(impactLabel(hit.changes[0]),'−2 Здоровье');
  assert.equal(effects.add(hit,tokens,0),true);
+ assert.equal(effects.timeUntilHit('hit',0),260);assert.equal(effects.remaining('hit',0),1610);assert.equal(effects.remaining('other',0),0);
  assert.equal(effects.add(hit,tokens,0),false);
  effects.update(150);assert.equal(effects.offsets.size,0);
  effects.update(350);assert.notEqual(effects.offsets.get('b'),0);assert.equal(effects.offsets.has('a'),false);

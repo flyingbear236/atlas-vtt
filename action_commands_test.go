@@ -101,6 +101,10 @@ func TestActionCommandConcurrentDamageReplayAndRestart(t *testing.T) {
 		msg := read(t, gm, "actionMessage")
 		display := read(t, gm, "characterDisplayChanged")
 		snap := read(t, gm, "characterSnapshot")
+		ready := read(t, gm, "actionPresentationReady")
+		if !bytes.Equal(ready["executionId"], snap["executionId"]) {
+			t.Fatal("presentation marker must follow the matching resource projection")
+		}
 		if !bytes.Equal(display["executionId"], snap["executionId"]) || !bytes.Equal(roll["executionId"], msg["executionId"]) || !bytes.Equal(roll["executionId"], snap["executionId"]) {
 			t.Fatal("unrelated execution IDs")
 		}

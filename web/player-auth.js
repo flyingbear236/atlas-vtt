@@ -63,7 +63,7 @@ function storedCampaigns() {
   }
 }
 
-export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
+export function initCampaignLobby({fetch, enter, toast, openInvitations, onReady=()=>{}, onLogout=()=>{}}) {
   let invitation = invitationFromURL(location.href);
   let account = null;
   let legacy = [];
@@ -124,6 +124,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
   }
 
   function renderCampaigns() {
+    if(account||legacy.some(campaign=>campaign.key||campaign.member))onReady();
     const list = element('resumeList');
     list.replaceChildren();
     // Keep the original GM key if this browser also has player membership.
@@ -333,6 +334,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations}) {
     try {
       await request('logout', {});
       account = null;
+      onLogout();
       showSetup = setupRequired;
       element('playerNewPassword').value = '';
       showCampaigns();

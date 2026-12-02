@@ -432,6 +432,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 	if m.plan != nil && len(m.plan.areas) > 0 {
 		s.publishAreaState(session, session.Scenes[m.plan.SceneID])
 	}
+	var presentationPeers []*peer
 	for p := range s.peers {
 		if p.session != session.ID || p.sceneID != m.entry.SceneID {
 			continue
@@ -440,6 +441,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		if !ok {
 			continue
 		}
+		presentationPeers = append(presentationPeers, p)
 		messages := event.Messages
 		// Detailed journal delivery is opt-in for players.
 		// Roll and message broadcasts remain as small as before.
@@ -490,6 +492,11 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.publishCharacterTokens(session, renamed)
 		s.publishCharacterDisplayChanged(session, m.changed, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
+	}
+	// Let clients present a confirmed roll only after its visual projections
+	// have arrived. This marker carries no additional private action data.
+	for _, p := range presentationPeers {
+		s.send(p, map[string]any{"type": "actionPresentationReady", "sceneId": m.entry.SceneID, "executionId": m.entry.ExecutionID})
 	}
 }
 

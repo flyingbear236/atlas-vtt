@@ -1,17 +1,19 @@
 // The action executor commits state immediately. Delay only the corresponding
 // visual projections until the result/notice is actually presented to players.
 export class ActionVisualGate {
-  constructor({fallbackMs=4500,afterPresentationMs=160}={}){
+  constructor({fallbackMs=4500,afterPresentationMs=160,holdMs=45000}={}){
     this.fallbackMs=fallbackMs;
     this.afterPresentationMs=afterPresentationMs;
+    this.holdMs=holdMs;
     this.pending=new Map();
     this.presented=new Map();
+    this.held=new Set();
   }
   defer(executionId,apply){
     if(!executionId||typeof apply!=='function')return false;
     let entry=this.pending.get(executionId);
     if(!entry){
-      entry={callbacks:[],timer:setTimeout(()=>this.release(executionId),this.presented.has(executionId)?this.afterPresentationMs:this.fallbackMs)};
+      entry={callbacks:[],timer:setTimeout(()=>this.release(executionId),this.presented.has(executionId)?this.afterPresentationMs:this.held.has(executionId)?this.holdMs:this.fallbackMs)};
       this.pending.set(executionId,entry);
     }
     entry.callbacks.push(apply);
@@ -19,8 +21,16 @@ export class ActionVisualGate {
     if(this.pending.size>64)this.release(this.pending.keys().next().value);
     return true;
   }
+  hold(executionId){
+    if(!executionId||this.presented.has(executionId)||this.held.has(executionId))return;
+    this.held.add(executionId);if(this.held.size>128)this.held.delete(this.held.values().next().value);
+    const entry=this.pending.get(executionId);
+    if(entry){clearTimeout(entry.timer);entry.timer=setTimeout(()=>this.release(executionId),this.holdMs);}
+  }
+  presentNow(executionId){this.present(executionId);this.release(executionId);}
   present(executionId){
     if(!executionId)return;
+    this.held.delete(executionId);
     const old=this.presented.get(executionId);
     if(old)clearTimeout(old);
     this.presented.set(executionId,setTimeout(()=>this.presented.delete(executionId),this.fallbackMs));
@@ -29,6 +39,7 @@ export class ActionVisualGate {
     if(entry){clearTimeout(entry.timer);entry.timer=setTimeout(()=>this.release(executionId),this.afterPresentationMs);}
   }
   release(executionId){
+    this.held.delete(executionId);
     const entry=this.pending.get(executionId);
     if(!entry)return;
     this.pending.delete(executionId);
@@ -38,7 +49,7 @@ export class ActionVisualGate {
   clear(){
     for(const entry of this.pending.values())clearTimeout(entry.timer);
     for(const timer of this.presented.values())clearTimeout(timer);
-    this.pending.clear();this.presented.clear();
+    this.pending.clear();this.presented.clear();this.held.clear();
   }
 }
 
@@ -52,4 +63,29 @@ export class ObjectReactionGate {
  schedule(id){const e=this.pending.get(id);if(!e||e.scheduled)return;e.scheduled=true;clearTimeout(e.timer);e.timer=setTimeout(()=>{this.drop(id);this.done.add(id);if(this.done.size>128)this.done.delete(this.done.values().next().value);e.apply();},this.delay);}
  drop(id){const e=this.pending.get(id);if(e)clearTimeout(e.timer);this.pending.delete(id);}
  clear(){for(const id of this.pending.keys())this.drop(id);for(const timer of this.presented.values())clearTimeout(timer);this.presented.clear();this.done.clear();}
+}
+
+// Ordered WebSocket delivery supplies a barrier after all visual projections
+// for the execution. A bounded fallback also supports a lost/legacy receipt.
+export class ActionPresentationReady {
+  constructor({fallbackMs=1000}={}){this.fallbackMs=fallbackMs;this.readyIds=new Set();this.waiters=new Map();this.delays=new Set();this.generation=0;}
+  ready(id){
+    if(!id)return;this.readyIds.add(id);if(this.readyIds.size>128)this.readyIds.delete(this.readyIds.values().next().value);
+    this.waiters.get(id)?.finish(true);
+  }
+  wait(id){
+    if(this.readyIds.has(id))return Promise.resolve(true);
+    if(this.waiters.has(id))return this.waiters.get(id).promise;
+    let resolve;const promise=new Promise(done=>{resolve=done;});
+    const finish=value=>{clearTimeout(timer);this.waiters.delete(id);resolve(value);};
+    const timer=setTimeout(()=>finish(true),this.fallbackMs);
+    this.waiters.set(id,{promise,finish});
+    if(this.waiters.size>64)this.waiters.values().next().value.finish(true);
+    return promise;
+  }
+  delay(ms){
+    if(ms<=0)return Promise.resolve(true);
+    return new Promise(resolve=>{const finish=value=>{clearTimeout(timer);this.delays.delete(finish);resolve(value);};const timer=setTimeout(()=>finish(true),ms);this.delays.add(finish);if(this.delays.size>64)this.delays.values().next().value(true);});
+  }
+  clear(){this.generation++;this.readyIds.clear();for(const entry of this.waiters.values())entry.finish(false);for(const finish of this.delays)finish(false);}
 }

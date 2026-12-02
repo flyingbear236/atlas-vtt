@@ -37,6 +37,22 @@ test('off policy avoids renderer warmup',async()=>{
   assert.equal(created,0);
 });
 
+test('the 6300 ms animation deadline includes renderer initialization',async t=>{
+  let now=1000,deadline;
+  t.mock.method(performance,'now',()=>now);
+  const animator=new DiceAnimator({createRenderer:()=>({
+    init:async()=>{now=1500;},
+    renderPredetermined:async(event,budget)=>{deadline=budget.deadline;},
+    cleanup:()=>{},
+  })});
+  animator.setContext('scene','user');
+  try{
+    animator.enqueue({id:'cold-roll',sceneId:'scene',userId:'user',count:1});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(deadline,7300);
+  }finally{await animator.cancel();}
+});
+
 test('a roll renders while audio is pending, and disposing the renderer cancels its sound load',async()=>{
   class Element {
     style={};
@@ -88,6 +104,46 @@ test('a roll renders while audio is pending, and disposing the renderer cancels 
   assert.equal(sounds[1].src,undefined);
   assert.equal(sounds[1].oncanplaythrough,null);
   assert.equal(second.sounds,false);
+});
+
+test('playback caps long trajectories at 4250 ms and ends shorter ones naturally',async t=>{
+  const element=()=>({style:{},setAttribute(){},append(){},remove(){}});
+  let now=0,frame,start,settling,simulationSteps=900;
+  t.mock.method(performance,'now',()=>now);
+  class DiceBox {
+    DiceFactory={calc_texture_size:size=>size,createMaterials:()=>[],create:()=>({}),get:()=>({type:'d4',shape:'d4'})};
+    diceList=[];
+    scene={add(){},remove(){}};
+    renderer={render(){}};
+    world={step(){}};
+    framerate=1/60;
+    steps=0;
+    iterationLimit=1000;
+    makeWorldBox(){}
+    initialize(){this.initialized=true;}
+    throwFinished(simulate){if(!simulate)settling=true;return this.iteration>=simulationSteps;}
+    roll(){
+      settling=false;this.running=true;this.simulateThrow();start=performance.now();
+      return new Promise(resolve=>this.animateThrow(this.running,()=>resolve({sets:[{rolls:[{id:0,value:12}]}]})));
+    }
+  }
+  const adapter=new DiceRendererAdapter({
+    host:element(),moduleLoader:async()=>({default:DiceBox}),sounds:false,
+    windowObject:{requestAnimationFrame:callback=>{frame=callback;return 1;},cancelAnimationFrame(){}},
+    documentObject:{createElement:element},
+  });
+  try{
+    await adapter.init();
+    const event={count:1,sides:20,results:[12]};
+    for(const [steps,playbackMs] of [[900,4250],[240,4000]]){
+      simulationSteps=steps;
+      const animation=adapter.renderPredetermined(event);
+      await new Promise(resolve=>setImmediate(resolve));
+      now=start+playbackMs-1;frame(now);assert.equal(settling,false);
+      now=start+playbackMs;frame(now);assert.equal(settling,true);
+      now=start+playbackMs+100;frame(now);assert.deepEqual((await animation).values,[12]);
+    }
+  }finally{adapter.cleanup();}
 });
 
 // Builder state and formula parser share a grammar; no DOM simulation needed.
@@ -147,4 +203,42 @@ test('fixed action results never create an imaginary dice group or NaN formula',
 test('manual dice events keep their original notation',()=>{
  assert.equal(diceNotation({count:1,sides:20,results:[11]}),'1d20');
  assert.equal(numericRollFormula({count:1,sides:20,results:[11],total:14,modifier:3}),'d20 + 3');
+});
+
+test('lobby warmup survives scene changes, including cancellation of an active roll',async()=>{
+ let created=0,cleaned=0,cancelled=0;const finished=[],started=[];
+ const animator=new DiceAnimator({createRenderer:()=>{
+  created++;return {init:async()=>{},cleanup:async()=>{cleaned++},cancelRoll:()=>{cancelled++},renderPredetermined:event=>{
+   started.push(event.id);return event.id==='old'?new Promise(()=>{}):Promise.resolve();
+  }};
+ },onFinished:event=>finished.push(event.id)});
+ await animator.warmup();assert.equal(created,1);
+ animator.setContext('one','user');animator.enqueue({id:'old',sceneId:'one',userId:'user',count:1});
+ await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(started,['old']);
+ animator.setContext('two','user');animator.enqueue({id:'new',sceneId:'two',userId:'user',count:1});
+ await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(started,['old','new']);assert.deepEqual(finished,['new']);
+ assert.equal(created,1);assert.equal(cleaned,0);assert.ok(cancelled>0);
+ await animator.cancel();assert.equal(cleaned,1);
+});
+
+test('timeout releases the roll, preserves warm renderer and keeps following presentations ordered',async()=>{
+ let created=0,cancelled=0;const started=[],finished=[],errors=[];let releasePresentation;
+ const animator=new DiceAnimator({timeoutMs:20,createRenderer:()=>{
+  created++;return {init:async()=>{},cleanup:async()=>{},cancelRoll:()=>{cancelled++},renderPredetermined:event=>{
+   started.push(event.id);return event.id==='stuck'?new Promise(()=>{}):Promise.resolve();
+  }};
+ },onError:error=>errors.push(error),onFinished:(event,animated)=>{
+  finished.push([event.id,animated]);if(event.id==='stuck')return new Promise(resolve=>{releasePresentation=resolve;});
+ }});
+ await animator.warmup();animator.setContext('scene','user');
+ const event=id=>({id,sceneId:'scene',userId:'user',count:1});
+ assert.equal(animator.enqueue(event('stuck')),true);
+ for(let i=0;i<8;i++)assert.equal(animator.enqueue(event(`next-${i}`)),true);
+ assert.equal(animator.enqueue(event('overflow')),false);
+ for(let i=0;i<20&&!releasePresentation;i++)await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(errors.length,1);assert.match(errors[0].message,/timed out/);assert.deepEqual(finished,[['stuck',false]]);assert.deepEqual(started,['stuck']);
+ releasePresentation();
+ for(let i=0;i<20&&finished.length<9;i++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(finished.length,9);assert.equal(created,1);assert.ok(cancelled>0);assert.deepEqual(finished.slice(1).map(([id,animated])=>[id,animated]),Array.from({length:8},(_,i)=>[`next-${i}`,true]));
+ await animator.cancel();
 });

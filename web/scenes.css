@@ -788,9 +788,12 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 #stage:has(.character-action-target-prompt:not([hidden])) canvas{cursor:crosshair}
 .dice-total-overlay .dice-overlay-message{font-size:15px;font-weight:650;color:#e9efd8;margin-bottom:5px;white-space:normal;overflow-wrap:normal;word-break:normal}
 .dice-total-overlay .dice-overlay-formula{font-size:18px;line-height:1.45;color:#c5d7c4;white-space:normal;overflow-wrap:normal;word-break:normal}
+.dice-total-overlay .dice-overlay-outcome{font-size:18px;line-height:1.45;font-weight:750}
+.dice-total-overlay .dice-overlay-outcome[data-outcome=success]{color:#a7f3a5}
+.dice-total-overlay .dice-overlay-outcome[data-outcome=failure]{color:#ff9a9a}
 
 /* Actions with messages but no roll use the same overlay without a numeric result. */
-.dice-total-overlay.dice-message-only{top:30%;width:max-content;max-width:min(440px,calc(100vw - 32px));padding:16px 22px;text-align:left;pointer-events:none}
+.dice-total-overlay.dice-message-only{--dice-overlay-center:18dvh;width:max-content;max-width:min(440px,calc(100vw - 32px));padding:16px 22px;text-align:left}
 .dice-total-overlay.dice-message-only strong{font-size:18px;line-height:1.35;color:#e6facb;margin-bottom:8px}
 .dice-total-overlay.dice-message-only .dice-overlay-message{font-size:14px;font-weight:450;line-height:1.55;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 
@@ -1488,3 +1491,6 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .action-trace-panel .action-trace-header{flex:none;cursor:grab;touch-action:none;user-select:none}
 .action-trace-panel .action-trace-header:active{cursor:grabbing}
 .action-trace-resize{position:absolute;bottom:2px;right:2px;width:18px;height:18px;cursor:nwse-resize;touch-action:none;z-index:2;background:linear-gradient(135deg,transparent 52%,#829b88 53% 59%,transparent 60% 70%,#829b88 71% 77%,transparent 78%)}
+
+/* A held result remains local; the next result can still be presented. */
+.dice-total-overlay.dice-overlay-secondary{--dice-overlay-center:68dvh}

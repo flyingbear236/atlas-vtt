@@ -37,10 +37,18 @@ export class ActionImpacts{
    for(const actor of actors){if(actor.floorId!==target.floorId)continue;const d=(actor.x-target.x)**2+(actor.y-target.y)**2;if(d<distance){distance=d;source=actor;}}
    const flight=source&&source.id!==target.id?FLIGHT:0;
    const stagger=target.id===this.entries.at(-1)?.targetId?70:0;
-   this.entries.push({targetId:target.id,sourceId:source?.id,floorId:target.floorId,start:now+stagger,flight,changes,negative:changes.some(c=>c.negative),positive:changes.some(c=>!c.negative)});
+   this.entries.push({executionId:event.executionId,targetId:target.id,sourceId:source?.id,floorId:target.floorId,start:now+stagger,flight,changes,negative:changes.some(c=>c.negative),positive:changes.some(c=>!c.negative)});
   }
   if(this.entries.length>MAX_ACTIVE)this.entries.splice(0,this.entries.length-MAX_ACTIVE);
   return targets.length>0;
+ }
+ timeUntilHit(executionId,now){
+  let ms=0;for(const entry of this.entries)if(entry.executionId===executionId)ms=Math.max(ms,entry.start+entry.flight-now);
+  return ms;
+ }
+ remaining(executionId,now){
+  let ms=0;for(const entry of this.entries)if(entry.executionId===executionId)ms=Math.max(ms,entry.start+entry.flight+HIT-now);
+  return ms;
  }
  update(now){
   this.offsets.clear();

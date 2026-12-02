@@ -5,7 +5,7 @@ import {DiceRuntime} from './dice.js';
 // Minimal DOM stand-in to exercise the real event-to-overlay flow without a browser.
 class Node {
  constructor(tag='div'){
-  this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.className='';this.textContent='';this.hidden=false;this.value='';this.scrollTop=0;
+  this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.className='';this.textContent='';this.hidden=false;this.value='';this.scrollTop=0;this.listeners=new Map();
   this.classList={
    contains:name=>this.className.split(' ').includes(name),
    add:name=>{this.className=[...new Set([...this.className.split(' ').filter(Boolean),name])].join(' ');},
@@ -13,7 +13,9 @@ class Node {
    toggle:(name,on)=>{if(on)this.classList.add(name);else this.classList.remove(name);}
   };
  }
- addEventListener(){}
+ addEventListener(type,listener){this.listeners.set(type,listener);}
+ emit(type,event={pointerType:'mouse',clientX:20,clientY:40}){this.listeners.get(type)?.(event);}
+ setAttribute(){}
  setCustomValidity(){}
  get scrollHeight(){return this.children.length;}
  get lastElementChild(){return this.children.at(-1);}
@@ -49,19 +51,92 @@ test('live action messages without dice display a single message card; roll and 
   const dice=new DiceRuntime(root,{storage:{getItem:()=>null,setItem:()=>{}}});
   dice.setScene('scene','user');
   const action=(id,name,roll)=>({executionId:id,sceneId:'scene',userId:'user',actionName:name,actionId:id,roll});
-  dice.handle({type:'actionRoll',event:action('fixed','Пробный выпад',{total:15,dice:[]})});
-  assert.equal(overlay.innerText,'15\n15');
-  dice.handle({type:'actionMessage',index:0,message:'DC 13',event:action('fixed','Пробный выпад',{total:15,dice:[]})});
+  const fixed={...action('fixed','Пробный выпад',{total:15,dice:[]}),success:true};
+  dice.handle({type:'actionRoll',event:fixed});
+  assert.equal(overlay.innerText,'15\n15\nУспех');
+  assert.equal(overlay.querySelector('.dice-overlay-outcome').dataset.outcome,'success');
+  dice.handle({type:'actionMessage',index:0,message:'DC 13',event:fixed});
   assert.match(overlay.innerText,/DC 13/);
-  dice.handle({type:'actionMessage',index:0,message:'Испытатель · сила 16 → 20',event:action('report','Сводка испытателя')});
+  const report={...action('report','Сводка испытателя'),success:false};
+  dice.handle({type:'actionMessage',index:0,message:'Испытатель · сила 16 → 20',event:report});
   assert.equal(overlay.classList.contains('dice-message-only'),true);
-  assert.equal(overlay.innerText,'Сводка испытателя\nИспытатель · сила 16 → 20');
-  dice.handle({type:'actionMessage',index:1,message:'HP 18/24',event:action('report','Сводка испытателя')});
+  assert.equal(overlay.innerText,'Сводка испытателя\nНеудача\nИспытатель · сила 16 → 20');
+  assert.equal(overlay.querySelector('.dice-overlay-outcome').dataset.outcome,'failure');
+  dice.handle({type:'actionMessage',index:1,message:'HP 18/24',event:report});
   assert.equal(overlay.querySelector('.dice-overlay-message')?.textContent,'Испытатель · сила 16 → 20 · HP 18/24');
-  assert.equal(overlay.children.length,2);
+  assert.equal(overlay.children.length,3);
   dice.handleReceipt({type:'actionExecute'},{action:action('apply','Исцеление'),details:{changes:[{field:'stat.hp.current',before:{value:10},after:{value:12}}]}});
   assert.equal(overlay.innerText,'Исцеление\nstat.hp.current: 10 → 12');
+  assert.equal(overlay.querySelector('.dice-overlay-outcome'),null);
   dice.setScene('new-scene','user');
   assert.equal(overlay.hidden,true);
+ }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}
+});
+
+function runtimeFixture(options){
+ const named=new Map(),get=name=>{if(!named.has(name))named.set(name,new Node());return named.get(name);};
+ const entries=new Node(),overlay=new Node(),journal=new Node();overlay.hidden=true;
+ globalThis.document.body.append(overlay);
+ journal.querySelector=name=>name==='[data-roll-entries]'?entries:get(name);
+ const root=new Node();root.diceUI={journal,overlay,toggle:new Node(),setJournal:()=>{}};
+ root.querySelector=name=>get(name);root.querySelectorAll=()=>[];get('[data-dice-expression]').value='1d20';
+ const dice=new DiceRuntime(root,{storage:{getItem:()=>null,setItem:()=>{}},...options});dice.setScene('scene','user');return dice;
+}
+
+test('a card appearing under the cursor keeps its timer until the mouse leaves and re-enters',t=>{
+ const previousDocument=globalThis.document;
+ globalThis.document={createElement:tag=>new Node(tag),body:new Node('body')};
+ let now=0;
+ t.mock.method(performance,'now',()=>now);
+ t.mock.timers.enable({apis:['setTimeout']});
+ const tick=ms=>{now+=ms;t.mock.timers.tick(ms);};
+ try{
+  const dice=runtimeFixture(),overlay=dice.overlay;
+  const notice=id=>dice.showActionNotice({id,sceneId:'scene',userId:'user',messages:['Текст']},false);
+  notice('first');overlay.emit('pointerenter');
+  assert.ok(dice.overlayCard.timer);
+  overlay.emit('pointermove',{pointerType:'mouse',clientX:21,clientY:40});
+  assert.ok(dice.overlayCard.timer);
+  tick(3000);assert.equal(overlay.hidden,true);
+
+  notice('second');overlay.emit('pointerenter');tick(500);
+  overlay.emit('pointerleave');assert.ok(dice.overlayCard.timer);
+  overlay.emit('pointerenter');overlay.emit('pointermove');
+  assert.equal(dice.overlayCard.timer,null);
+  tick(3000);assert.equal(overlay.hidden,false);
+  overlay.emit('pointerleave');tick(2499);assert.equal(overlay.hidden,false);
+  tick(1);assert.equal(overlay.hidden,true);
+ }finally{globalThis.document=previousDocument;}
+});
+
+test('damage completes before the action overlay; a hovered card cannot block a subsequent local result',async()=>{
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),createDocumentFragment:()=>new Node('fragment'),body:new Node('body')};globalThis.CSS={escape:value=>value};
+ const order=[];let release,queued;
+ try{
+  const dice=runtimeFixture({animator:{setPolicy(){},setContext(){},warmup(){},enqueue:event=>{queued=event;return true;}},onActionQueued:id=>order.push(`queued:${id}`),onBeforeActionPresented:id=>{order.push(`damage:${id}`);return new Promise(resolve=>{release=resolve;});},onActionPresented:id=>order.push(`message:${id}`)});
+  const action={executionId:'attack',sceneId:'scene',userId:'user',actionName:'Атака',actionId:'attack',roll:{total:15,dice:[{count:1,sides:20,results:[15]}]}};
+  dice.handle({type:'actionRoll',event:action});assert.deepEqual(order,['queued:attack']);assert.equal(dice.overlay.hidden,true);
+  const presentation=dice.finishAnimation(queued,true);assert.deepEqual(order,['queued:attack','damage:attack']);assert.equal(dice.overlay.hidden,true);
+  dice.handle({type:'actionMessage',index:0,message:'−3 HP',event:action});assert.equal(dice.overlay.hidden,true);
+  release(true);await presentation;assert.deepEqual(order,['queued:attack','damage:attack','message:attack']);assert.match(dice.overlay.innerText,/−3 HP/);
+  const held=dice.overlay;held.emit('pointerenter');held.emit('pointermove');assert.equal(dice.overlayCard.timer,null);
+  dice.showTotal({id:'manual',sceneId:'scene',userId:'user',count:1,sides:20,results:[8],total:8},true);
+  assert.notEqual(dice.overlay,held);assert.equal(held.hidden,false);assert.match(held.innerText,/−3 HP/);assert.match(dice.overlay.innerText,/8/);
+  held.emit('pointerleave');assert.ok(dice.heldOverlay.timer);
+  dice.setScene('other','user');assert.equal(dice.overlay.hidden,true);assert.equal(globalThis.document.body.children.length,1);
+ }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}
+});
+
+test('a reliable receipt or journal entry cannot swallow the first live manual animation',()=>{
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),createDocumentFragment:()=>new Node('fragment'),body:new Node('body')};globalThis.CSS={escape:value=>value};
+ try{
+  const seen=[];const dice=runtimeFixture({animator:{setPolicy(){},setContext(){},warmup(){},enqueue:event=>{seen.push(event.id);return true;}}});
+  const event={id:'manual',sceneId:'scene',userId:'user',count:1,sides:20,results:[12],total:12,timestamp:'2026-01-01'};
+  dice.handle({type:'rollHistory',sceneId:'scene',events:[event]});
+  dice.handleReceipt({type:'roll'},{sceneId:'scene',rollEvent:event,replayed:false});
+  dice.handle({type:'rollEvent',sceneId:'scene',event});assert.deepEqual(seen,['manual']);assert.equal(dice.events.length,1);
+  dice.setScene('other','user');
  }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}
 });
