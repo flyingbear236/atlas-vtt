@@ -207,7 +207,7 @@ func TestRulesetSpecExamplesThroughCommandsAndZIP(t *testing.T) {
 	}
 	request.Target = &ActionInstanceRef{ElementID: stone}
 	sendCommand(t, ws, actionCommandWire{Type: "actionExecute", Client: "examples", Seq: uint64(len(rows) + 1), SceneID: scene, Action: request})
-	if event := actionACK(t, ws, false); event.Roll != nil || strings.Join(event.Messages, "") != "Вы осматриваете КаменьКамень молчит." {
+	if event := actionACK(t, ws, false); event.Roll != nil || len(event.Messages) != 1 || event.Messages[0] != "Вы осматриваете Камень" || event.ObjectText != "Камень молчит." {
 		t.Fatalf("inspect %+v", event)
 	}
 

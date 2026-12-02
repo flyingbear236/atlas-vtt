@@ -177,7 +177,26 @@ func TestAtlasPerformanceDiagnostics(t *testing.T) {
 					t.Logf("PAYLOAD operation=stat_trace_on_demand json_bytes=%d", diagnosticJSON(t, payload))
 				}
 			}
-			peer := &peer{member: gm, sceneID: "scene", out: make(chan any, 1)}
+			// Object targets come from interactive scene elements in the subscribed region.
+			// Keep them out of the separate scene snapshot and persistence measurements.
+			scene := ss.Scenes["scene"]
+			originalElements := scene.Elements
+			objectCount := p.characters * p.items
+			floorID := firstFloorID(scene)
+			layerID := layerIDByKind(scene, floorID, layerKindVisual)
+			const columns, spacing = 100, 16
+			objectRegion := SceneRegion{Right: columns * spacing, Bottom: float64((objectCount+columns-1)/columns) * spacing}
+			scene.Elements = make(map[string]SceneElement, objectCount)
+			interaction := &ObjectInteraction{}
+			for i := 0; i < objectCount; i++ {
+				id := fmt.Sprintf("object-%05d", i)
+				scene.Elements[id] = SceneElement{
+					ID: id, Name: id, FloorID: floorID, LayerID: layerID, Visible: true, Opacity: 1, Interaction: interaction,
+					Transform: Transform{X: float64(i%columns*spacing + spacing/2), Y: float64(i/columns*spacing + spacing/2), Width: 8, Height: 8},
+				}
+			}
+			scene.rebuildRuntime()
+			peer := &peer{member: gm, sceneID: scene.ID, floorID: floorID, region: &objectRegion, out: make(chan any, 1)}
 			cmd := Command{SceneID: "scene", Action: &ActionExecutionRequest{CharacterID: cid, ActionID: "inspect"}}
 			var targets map[string]any
 			diagnosticSamples(t, "object_targets", samples, func(_ int) {
@@ -187,11 +206,13 @@ func TestAtlasPerformanceDiagnostics(t *testing.T) {
 					t.Fatal(targets["error"])
 				}
 			})
-			if got := len(targets["targets"].([]actionTargetOption)); got != p.characters*p.items {
-				t.Fatalf("target count %d", got)
+			if got := len(targets["targets"].([]actionTargetOption)); got != objectCount {
+				t.Fatalf("target count %d, want %d", got, objectCount)
 			}
-			t.Logf("PAYLOAD operation=object_targets candidates=%d json_bytes=%d", p.characters*p.items, diagnosticJSON(t, targets))
+			t.Logf("PAYLOAD operation=object_targets candidates=%d json_bytes=%d", objectCount, diagnosticJSON(t, targets))
 			diagnosticSamples(t, "object_targets_json", samples, func(_ int) { diagnosticJSON(t, targets) })
+			scene.Elements = originalElements
+			scene.rebuildRuntime()
 			region := SceneRegion{Left: 0, Top: 0, Right: 1000, Bottom: 1000}
 			var sceneSnapshot any
 			diagnosticSamples(t, "scene_region", samples, func(_ int) { sceneSnapshot = s.snapshotScene(ss, gm, "scene", &region) })

@@ -416,7 +416,7 @@ func characterSnapshotForMember(session *Session, member *Member, characterID st
 	return buildCharacterSnapshot(session, member, characterID, watch, true, nil)
 }
 
-func buildCharacterSnapshot(session *Session, member *Member, characterID string, watch uint64, legacy bool, previous *characterSnapshot, detailed ...bool) (characterSnapshot, error) {
+func buildCharacterSnapshot(session *Session, member *Member, characterID string, watch uint64, legacy bool, previous *characterSnapshot, playerPreview ...bool) (characterSnapshot, error) {
 	if !memberCanAccessCharacter(session, member, characterID) {
 		return characterSnapshot{}, errors.New("character access denied")
 	}
@@ -431,7 +431,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 		preset = &copy
 	}
 	var traces map[string]*statCalculationTrace
-	traceAvailable := (memberIsGM(member) || len(detailed) > 0 && detailed[0]) && registry.statPlan != nil
+	traceAvailable := memberIsGM(member) && (len(playerPreview) == 0 || !playerPreview[0]) && registry.statPlan != nil
 	if legacy && traceAvailable {
 		traces = map[string]*statCalculationTrace{}
 	}
@@ -614,7 +614,7 @@ func (s *Server) watchCharacter(session *Session, peer *peer, characterID string
 	peer.characterID = characterID
 	peer.characterDelta = delta
 	peer.characterBaseline = nil
-	snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, watch, !delta, nil, peer.playerDetails && delta)
+	snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, watch, !delta, nil, peer.playerPreview)
 	if err != nil {
 		s.diagnosticProjectionFailure("character.watch_failed", session, characterID, err)
 		s.closeCharacterWatch(peer, session.CharacterRevision, "accessRevoked")
@@ -652,7 +652,7 @@ func (s *Server) refreshCharacterWatches(session *Session, changed map[string]bo
 				continue
 			}
 		}
-		snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, peer.characterWatch, !peer.characterDelta, peer.characterBaseline, peer.playerDetails && peer.characterDelta)
+		snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, peer.characterWatch, !peer.characterDelta, peer.characterBaseline, peer.playerPreview)
 		if err != nil {
 			s.diagnosticProjectionFailure("character.projection_failed", session, characterID, err)
 			s.closeCharacterWatch(peer, session.CharacterRevision, "unavailable")

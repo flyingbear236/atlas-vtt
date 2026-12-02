@@ -220,7 +220,10 @@ const browserDraftScenario = `(async()=>{
   await wait(()=>sceneSocket.connections>before&&document.getElementById('connection').classList.contains('connected'),'new connection');
  };
  await reconnect();
- document.getElementById('toScenes').click();await wait(()=>!document.getElementById('campaignHome').hidden,'campaign home');
+ const campaignMenu=document.getElementById('campaignMenu'),campaignScenes=document.getElementById('campaignScenes');
+ await wait(()=>!campaignScenes.hidden,'campaign scene navigation');
+ if(!campaignMenu.open)campaignMenu.querySelector('summary').click();
+ campaignScenes.click();await wait(()=>!document.getElementById('campaignHome').hidden,'campaign home');
  const oldPrompt=window.prompt;window.prompt=()=> 'Reconnect rename';
  try {
   const published=[...document.querySelectorAll('.scene-card')].find(card=>card.classList.contains('published'));
@@ -261,25 +264,29 @@ const browserCharacterSettingsScenario = `(async()=>{
 })()`
 
 const browserPlayerViewScenario = `(async()=>{
- const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),wait=async test=>{for(let i=0;i<300;i++){if(test())return;await sleep(50)}throw Error('player view timeout')};
+ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),wait=async (test,label='player view')=>{for(let i=0;i<300;i++){if(test())return;await sleep(50)}throw Error(label+' timeout')};
  await wait(()=>document.querySelector('.tree-element-row')&&!document.getElementById('viewMode').hidden);
  if(document.getElementById('viewMode').hidden||document.getElementById('playerView').classList.contains('active'))throw Error('GM mode switch is unavailable');
  const buildRow=document.querySelector('.tree-element-row');if(!buildRow)throw Error('build element missing before preview');buildRow.click();if(document.getElementById('elementProperties').hidden)throw Error('build selection failed before preview');
+ const profileSummary=document.querySelector('#profileMenu summary');profileSummary.click();
  document.getElementById('playerView').click();await wait(()=>document.getElementById('playerView').classList.contains('active')&&!document.getElementById('viewMode').classList.contains('pending')&&document.querySelector('[data-token-id="preview-lower"]')&&document.querySelector('[data-token-id="preview-upper"]')&&document.querySelector('[data-token-id="preview-hidden"]'));
  if(!document.getElementById('mapTab').hidden||!document.getElementById('elementProperties').hidden||document.querySelector('.tree-element-row'))throw Error('build UI leaked into Player View');
  if(!document.querySelector('[data-token-id="preview-hidden"]'))throw Error('hidden locator missing from GM selector');
  const lower=document.querySelector('[data-token-id="preview-lower"]');
  sceneSocket.snapshot=null;
  lower.querySelector('.token-row-focus').click();
- await wait(()=>lower.classList.contains('active')&&document.getElementById('sceneLabel').textContent.includes('·')&&
-  sceneSocket.snapshot?.activeTokenId==='preview-lower'&&sceneSocket.snapshot?.tokens?.['preview-lower']);
+ await wait(()=>{
+  const snapshot=sceneSocket.snapshot,token=snapshot?.tokens?.['preview-lower'];
+  return lower.classList.contains('active')&&snapshot?.activeTokenId==='preview-lower'&&token&&
+   snapshot.currentFloorId===token.floorId&&document.getElementById('sceneLabel').textContent===snapshot.floors?.[token.floorId]?.name;
+ },'focus on lower floor');
  const board=document.getElementById('board'),rect=board.getBoundingClientRect(),cx=rect.left+rect.width/2,cy=rect.top+rect.height/2,beforeFinal=sentCommands.filter(command=>command.type==='final'&&command.token?.id==='preview-lower').length;
  board.onpointerdown({button:0,altKey:false,pointerId:77,clientX:cx,clientY:cy,preventDefault(){}});board.onpointermove({pointerId:77,clientX:cx+10000,clientY:cy+10000,shiftKey:false});board.onpointerup();
  await wait(()=>sentCommands.filter(command=>command.type==='final'&&command.token?.id==='preview-lower').length>beforeFinal);const final=sentCommands.filter(command=>command.type==='final'&&command.token?.id==='preview-lower').at(-1);if(!final.previewRevision||Math.abs(final.token.x)>50||Math.abs(final.token.y)>50)throw Error('preview drag escaped walkable bounds: '+JSON.stringify(final));
  board.onpointerdown({button:0,altKey:false,pointerId:78,clientX:rect.left+20,clientY:rect.top+20,preventDefault(){}});board.onpointerup();if(!document.getElementById('elementProperties').hidden)throw Error('background became selectable in Player View');
  const upper=document.querySelector('[data-token-id="preview-upper"]');upper.click();await wait(()=>upper.classList.contains('active')&&document.getElementById('sceneLabel').textContent.includes('Player View upper'));
  document.querySelector('[data-token-id="preview-hidden"]').click();await wait(()=>document.querySelector('[data-token-id="preview-hidden"]').classList.contains('active'));if(document.querySelector('[data-token-id="preview-hidden"]').classList.contains('selected')&&!document.getElementById('properties').hidden)throw Error('hidden locator exposed token properties');
- document.getElementById('gmView').click();await wait(()=>document.getElementById('gmView').classList.contains('active')&&!document.getElementById('mapTab').hidden&&document.querySelector('.tree-element-row')&&!document.getElementById('add').hidden);document.getElementById('mapTab').click();document.querySelector('.tree-element-row').click();if(document.getElementById('elementProperties').hidden)throw Error('build selection did not recover after Player View');const createCount=sentCommands.filter(command=>command.type==='create').length;document.getElementById('objectsTab').click();document.getElementById('add').click();document.getElementById('addEmptyToken').click();await wait(()=>sentCommands.filter(command=>command.type==='create').length===createCount+1&&document.getElementById('saveStatus').textContent==='Изменения приняты');
+ profileSummary.click();document.getElementById('gmView').click();await wait(()=>document.getElementById('gmView').classList.contains('active')&&!document.getElementById('mapTab').hidden&&document.querySelector('.tree-element-row')&&!document.getElementById('add').hidden);document.getElementById('mapTab').click();document.querySelector('.tree-element-row').click();if(document.getElementById('elementProperties').hidden)throw Error('build selection did not recover after Player View');const createCount=sentCommands.filter(command=>command.type==='create').length;document.getElementById('objectsTab').click();document.getElementById('add').click();document.getElementById('addEmptyToken').click();await wait(()=>sentCommands.filter(command=>command.type==='create').length===createCount+1&&document.getElementById('saveStatus').textContent==='Изменения приняты');
  const creds=JSON.parse(localStorage.getItem('atlas-sessions'))[0],player=await fetch('/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:creds.session,invite:creds.invite,name:'Browser player view'})}).then(response=>response.json()),probe=new TestNativeWebSocket(location.origin.replace('http','ws')+'/ws'),probeMessages=[];probe.onmessage=event=>probeMessages.push(JSON.parse(event.data));await new Promise(resolve=>probe.onopen=resolve);probe.send(JSON.stringify(player));await wait(()=>probeMessages.some(message=>message.type==='campaignSnapshot'));const playerID=probeMessages.find(message=>message.type==='campaignSnapshot').you.id;probe.close();localStorage.setItem('atlas-browser-player',JSON.stringify(player));
  const playerTokenRow=document.querySelector('[data-token-id="preview-lower"]');playerTokenRow.click();await wait(()=>!document.getElementById('characterSummary').hidden&&!document.getElementById('characterPanel').inert);document.getElementById('characterMechanicsToggle').click();document.getElementById('characterTokenOptions').click();await wait(()=>[...document.querySelectorAll('#tokenOwners .token-owner-option')].some(label=>label.textContent.includes('Browser player view')));const owner=[...document.querySelectorAll('#tokenOwners .token-owner-option')].find(label=>label.textContent.includes('Browser player view')).querySelector('input');owner.click();await wait(()=>sentCommands.some(command=>command.type==='properties'&&command.token?.id==='preview-lower'&&command.properties?.ownerIds?.includes(playerID))&&document.getElementById('saveStatus').textContent==='Изменения приняты');document.getElementById('characterMechanicsToggle').click();
  return true;

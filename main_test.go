@@ -427,7 +427,7 @@ func TestTokenAssetUploadDoesNotReviseOrBroadcastScene(t *testing.T) {
 	if scene.Revision != revision {
 		t.Fatalf("token asset changed scene revision: %d -> %d", revision, scene.Revision)
 	}
-	if ss.Assets[asset.ID].Kind != "token" {
-		t.Fatal("token asset was not stored at campaign level")
+	if !universalMedia(ss.Assets[asset.ID]) {
+		t.Fatal("token upload was not stored as campaign media")
 	}
 }

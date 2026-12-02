@@ -69,6 +69,7 @@ func newCharacterCommandFixture(t *testing.T) characterCommandFixture {
 	session.Assets["avatar"] = Asset{ID: "avatar", Kind: assetKindAvatar, RetentionPolicy: assetReclaimable}
 
 	aliceID, bobID := session.Keys[alice["key"]], session.Keys[bob["key"]]
+	session.MemberMedia = map[string]map[string]bool{aliceID: {"avatar": true}}
 	tokens := map[string]string{}
 	addToken := func(scene *Scene, name string, owners []string) {
 		tokenID := "token-" + name

@@ -182,7 +182,7 @@ func TestProfileStreaming(t *testing.T) {
 		if err = json.Unmarshal(body, &a); err != nil {
 			t.Fatal(err)
 		}
-		files, err := filepath.Glob(filepath.Join(root, "data", "assets", a.ID, "*.png"))
+		files, err := filepath.Glob(filepath.Join(root, "data", "assets", a.ID, "*_*_*.png"))
 		if err != nil {
 			t.Fatal(err)
 		}

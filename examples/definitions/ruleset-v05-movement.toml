@@ -11,4 +11,4 @@ default.formula = "floor(stat.speed * 3048 / 10)"
 
 [character.runner]
 name = "Путник"
-stat.speed = 30
+stat.speed.base = 30

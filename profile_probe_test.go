@@ -28,7 +28,27 @@ probe.beginReset=()=>{probe.resetDurations=[];probe.resetFrameGaps=[];probe.rese
 probe.prepareReloadReset=()=>{try{sessionStorage.setItem('__atlas-profile-reset',JSON.stringify({startedWall:probe.resetStartedWall||Date.now(),lastFrameWall:probe.resetLastFrameWall||Date.now(),frameGaps:probe.resetFrameGaps,drawDurations:probe.resetDurations}))}catch{}return true};
 probe.endReset=()=>{probe.resetMeasuring=false;return {elapsedMs:Date.now()-(probe.resetStartedWall||Date.now()),frame:distribution(probe.resetFrameGaps),draw:distribution(probe.resetDurations)}};
 probe.backingReset=()=>{const width=canvas.width,height=canvas.height,at=performance.now();canvas.width=0;canvas.height=0;canvas.width=width;canvas.height=height;dirty=true;draw(performance.now());return {elapsedMs:performance.now()-at,state:probe.lifecycle()}};
-probe.replaceCanvas=()=>{const oldCanvas=canvas,width=oldCanvas.width,height=oldCanvas.height,next=document.createElement('canvas');for(const attr of oldCanvas.attributes)next.setAttribute(attr.name,attr.value);next.width=width;next.height=height;const nextCtx=next.getContext('2d');if(!nextCtx)throw Error('2D context replacement failed');const at=performance.now();canvas=next;ctx=nextCtx;dirty=true;draw(performance.now());oldCanvas.replaceWith(next);return {elapsedMs:performance.now()-at,state:probe.lifecycle()}};
+const canvasHandlers=['onauxclick','oncontextmenu','onkeydown','onlostpointercapture','onpointercancel','onpointerdown','onpointerleave','onpointermove','onpointerup','onwheel'];
+probe.replaceCanvas=()=>{
+ const oldCanvas=canvas,next=document.createElement('canvas'),at=performance.now();
+ for(const attr of oldCanvas.attributes)next.setAttribute(attr.name,attr.value);
+ for(const name of canvasHandlers)next[name]=oldCanvas[name];
+ const nextCtx=next.getContext('2d');if(!nextCtx)throw Error('2D context replacement failed');
+ oldCanvas.replaceWith(next);canvas=next;ctx=nextCtx;dirty=true;draw(performance.now());
+ return {elapsedMs:performance.now()-at,state:probe.lifecycle()};
+};
+const surfaceState=()=>{
+ const sample=new OffscreenCanvas(16,16).getContext('2d');
+ sample.drawImage(canvas,0,0,16,16);
+ let signature=2166136261;
+ for(const byte of sample.getImageData(0,0,16,16).data)signature=Math.imul(signature^byte,16777619);
+ return {camera:{x:camera.x,y:camera.y,scale:camera.scale},width:canvas.width,height:canvas.height,
+  handlers:canvasHandlers.every(name=>typeof canvas[name]==='function'),signature:String(signature>>>0)};
+};
+probe.measureSurfaceChange=(kind,operation)=>{
+ const before=surfaceState(),durationMs=operation().elapsedMs;
+ return {kind,before,after:surfaceState(),durationMs};
+};
 probe.memorySweep=()=>{probe.stop();probe.reset();probe.measuring=true;const began=performance.now();probe.timers.push(setInterval(()=>{const bounds=state?.scene?.bounds;if(!bounds)return;const t=(performance.now()-began)/1000,scale=.18+.72*(.5+.5*Math.sin(t*.37)),maxX=Math.max(0,bounds.width-viewport.w/scale),maxY=Math.max(0,bounds.height-viewport.h/scale);camera.scale=scale;camera.x=maxX*(.5+.5*Math.sin(t*.53));camera.y=maxY*(.5+.5*Math.cos(t*.41));dirty=true},16))};
 try{const saved=JSON.parse(sessionStorage.getItem('__atlas-profile-reset')||'null');if(saved){sessionStorage.removeItem('__atlas-profile-reset');probe.resetDurations=Array.isArray(saved.drawDurations)?saved.drawDurations:[];probe.resetFrameGaps=Array.isArray(saved.frameGaps)?saved.frameGaps:[];probe.resetStartedWall=Number(saved.startedWall)||Date.now();probe.resetMeasuring=true;startResetFrameMonitor(Number(saved.lastFrameWall)||Date.now())}}catch{}
 probe.view=()=>{camera={x:0,y:0,scale:.22};dirty=true};probe.setView=(x,y,scale)=>{camera={x,y,scale};dirty=true;return probe.lifecycle()};probe.enter=c=>enter(c);probe.openScene=id=>openScene(id);probe.home=()=>goCampaignHome();probe.fit=()=>fit();probe.connected=()=>socket?.readyState===1;probe.ready=()=>!!state&&socket?.readyState===1;probe.scene=n=>Object.keys(state?.tokens||{}).length===n;probe.layer=n=>Object.keys(state?.elements||{}).length>=n;probe.layerSettled=n=>probe.layer(n)&&activeLoads===0&&!regionInFlight;probe.layerStatus=()=>({elements:Object.keys(state?.elements||{}).length,activeLoads,regionInFlight});

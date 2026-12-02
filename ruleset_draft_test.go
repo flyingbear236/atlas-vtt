@@ -180,7 +180,7 @@ func TestRulesetDraftItemEffectsAreScopedToInventoryInstances(t *testing.T) {
 		{ID: "from-other", EffectID: "keep", Source: ActionInstanceRef{CharacterID: "pc", ItemID: "other"}, Recipient: "pc", RemainingMS: 1000},
 	}
 	instances["pc"] = pc
-	const rev uint64 = 1
+	rev := uint64(1)
 	base := &Session{RegistryRevision: rev, CharacterRevision: 1, Ruleset: initial, CharacterInstances: instances, Assets: map[string]Asset{}}
 	archive := portableImportArchive{Ruleset: map[string]string{}, DraftSources: map[string]string{}}
 	draft := &rulesetDraftRequest{BaseRevision: &rev, Delete: []rulesetDraftEntity{{"rules.toml", "object", "tool"}}}

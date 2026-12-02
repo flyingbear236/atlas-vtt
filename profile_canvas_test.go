@@ -33,10 +33,10 @@ type canvasAtlasMemory struct {
 	CanvasBytes       int64 `json:"canvasBytes"`
 	Pending           int   `json:"pending"`
 	ActiveLoads       int   `json:"activeLoads"`
-	TotalCreated      int   `json:"totalCreated"`
-	TotalCreatedBytes int64 `json:"totalCreatedBytes"`
-	TotalClosed       int   `json:"totalClosed"`
-	TotalClosedBytes  int64 `json:"totalClosedBytes"`
+	TotalCreated      int   `json:"bitmapCreated"`
+	TotalCreatedBytes int64 `json:"bitmapCreatedBytes"`
+	TotalClosed       int   `json:"bitmapClosed"`
+	TotalClosedBytes  int64 `json:"bitmapClosedBytes"`
 }
 
 type canvasMemoryPoint struct {
@@ -249,11 +249,11 @@ func TestProfileCanvasLifecycle(t *testing.T) {
 		var strategyResult json.RawMessage
 		switch variant {
 		case "control":
-			strategyResult = page.eval(`({kind:'control',before:__atlasProbe.surfaceState(),after:__atlasProbe.surfaceState(),durationMs:0})`)
+			strategyResult = page.eval(`__atlasProbe.measureSurfaceChange('control',()=>({elapsedMs:0}))`)
 		case "backing-reset":
-			strategyResult = page.eval(`__atlasProbe.resetBackingStore()`)
+			strategyResult = page.eval(`__atlasProbe.measureSurfaceChange('backing-reset',__atlasProbe.backingReset)`)
 		case "context-replacement":
-			strategyResult = page.eval(`__atlasProbe.replaceSurface()`)
+			strategyResult = page.eval(`__atlasProbe.measureSurfaceChange('context-replacement',__atlasProbe.replaceCanvas)`)
 		case "reload":
 			page.reload()
 			strategyResult = page.eval(`(async()=>{for(let i=0;i<200&&!window.__atlasProbe;i++)await new Promise(r=>setTimeout(r,50));return {kind:'reload',ready:!!window.__atlasProbe}})()`)
@@ -276,7 +276,10 @@ func TestProfileCanvasLifecycle(t *testing.T) {
 				Before surfaceState `json:"before"`
 				After  surfaceState `json:"after"`
 			}
-			json.Unmarshal(strategyResult, &surface)
+			if err := json.Unmarshal(strategyResult, &surface); err != nil {
+				browser.close()
+				t.Fatalf("%s surface measurements: %v", variant, err)
+			}
 			if surface.Before.Camera != surface.After.Camera || surface.Before.Width != surface.After.Width || surface.Before.Height != surface.After.Height || !surface.After.Handlers || surface.Before.Signature != surface.After.Signature {
 				browser.close()
 				t.Fatalf("%s changed visible surface: %s", variant, strategyResult)

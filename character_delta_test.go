@@ -180,20 +180,18 @@ func TestCharacterDeltaTraceScope(t *testing.T) {
 	player.playerDetails = true
 	s.watchCharacter(ss, player, cid, 2, true)
 	detailed := (<-player.out).(characterSnapshot)
-	if !detailed.TraceAvailable || detailed.Permissions.Manage {
-		t.Fatal("detailed player should receive read-only trace access")
+	if detailed.TraceAvailable || len(detailed.StatTraces) != 0 || detailed.Permissions.Manage {
+		t.Fatal("detailed mode advertised GM-only capabilities")
 	}
 	cmd.CharacterWatch = 2
 	s.sendCharacterStatTrace(ss, player, cmd)
-	if len(player.out) != 1 {
-		t.Fatal("detailed player did not receive trace")
-	}
-	if reply := (<-player.out).(map[string]any); reply["error"] != nil || len(reply["statTraces"].(map[string]*statCalculationTrace)) == 0 {
-		t.Fatalf("trace missing: %v", reply)
-	}
-	player.playerDetails = false
-	s.sendCharacterStatTrace(ss, player, cmd)
 	if len(player.out) != 0 {
-		t.Fatal("disabled player mode received trace")
+		t.Fatal("detailed player received GM trace")
+	}
+	p.playerPreview = true
+	s.watchCharacter(ss, p, cid, 2, false)
+	preview := (<-p.out).(characterSnapshot)
+	if preview.TraceAvailable || len(preview.StatTraces) != 0 {
+		t.Fatal("GM player preview received trace")
 	}
 }

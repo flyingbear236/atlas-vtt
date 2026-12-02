@@ -71,14 +71,14 @@ async credentials => {
   await wait(()=>query('.character-trace-shell:not([hidden]) .character-trace-calculation'),'cached trace');
   if(commands.filter(m=>m.type==='characterStatTrace').length!==traceRequests)throw Error('unchanged trace was fetched again');
   await click('.character-trace-close');
-  const ring = '#characterInventoryBrowse [data-inventory-id="item-001"] input[type=checkbox]';
+  const ring = '#characterInventoryBrowse [data-inventory-id="item-001"] [role="switch"]';
   const setEquipped = async equipped => {
     await tab('inventory');
     const control=await wait(()=>query(ring)&&!query(ring).disabled&&query(ring),'ring ready');
-    if(control.checked===equipped)throw Error('unexpected initial ring state');
+    if(control.getAttribute('aria-checked')===String(equipped))throw Error('unexpected initial ring state');
     const before=received.length;
     control.click();
-    await wait(()=>query(ring)&&query(ring).checked===equipped&&!query(ring).disabled,'equipment committed');
+    await wait(()=>query(ring)?.getAttribute('aria-checked')===String(equipped)&&!query(ring).disabled,'equipment committed');
     await wait(()=>received.slice(before).some(m=>m.type==='characterDelta'&&m.characterId===hero),'equipment delta');
     await reveal('stats',strength,'strength after equipment');
     await wait(()=>stat('basic.strength')===(equipped?'18':'16'),()=> 'effective strength (expected '+(equipped?'18':'16')+', observed '+stat('basic.strength')+')');

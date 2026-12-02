@@ -31,7 +31,7 @@ test('queue logs durable enqueue before send, retry, and resume',()=>{
  box.enqueue('sceneCreate',{});box.retry();box.reconnect();assert.deepEqual(events,['enqueued','send','retry','send','resumed','send']);
 });
 test('scene selector distinguishes loading, pending, empty and disconnected',()=>{
- const elements={homeAdd:{},back:{},status:{},empty:{}};const scenes=new ScenesRuntime(elements,{open(){},home(){},queue(){}});
+ const elements={homeAdd:{},back:{},campaignScenes:{},status:{},empty:{}};const scenes=new ScenesRuntime(elements,{open(){},home(){},queue(){}});
  assert.equal(elements.empty.hidden,true);assert.equal(elements.homeAdd.disabled,true);assert.match(elements.status.textContent,/Загрузка/);
  scenes.campaign={scenes:[]};scenes.setConnected(true);assert.equal(elements.empty.hidden,false);assert.equal(elements.homeAdd.disabled,false);
  scenes.setPending(1);assert.equal(elements.empty.hidden,true);assert.match(elements.status.textContent,/подтверждения/);

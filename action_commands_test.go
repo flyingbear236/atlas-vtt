@@ -242,7 +242,8 @@ func TestActionCommandAuthorizationAndPrivateMessages(t *testing.T) {
 	sendCommand(t, alice, cmd)
 	msg := read(t, alice, "actionMessage")
 	event := actionACK(t, alice, false)
-	if event.Roll != nil || len(event.Messages) != 2 || string(msg["message"]) != "\"Inspect Stone\"" || event.Messages[1] != "Secret clue" {
+	if event.Roll != nil || len(event.Messages) != 1 || event.Messages[0] != "Inspect Stone" ||
+		string(msg["message"]) != `"Inspect Stone"` || event.ObjectText != "Secret clue" || bytes.Contains(msg["event"], []byte("Secret clue")) {
 		t.Fatalf("inspect: %s %+v", msg, event)
 	}
 	sendCommand(t, bob, Command{Type: "sync"})

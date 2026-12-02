@@ -940,8 +940,8 @@ func cloneStatDefinition(definition StatDefinition) StatDefinition {
 }
 
 func cloneActionDefinition(definition ActionDefinition) ActionDefinition {
-	definition.Tags = append([]string(nil), definition.Tags...)
-	definition.Rolls = append([]RollSpec(nil), definition.Rolls...)
+	definition.Tags = slices.Clone(definition.Tags)
+	definition.Rolls = slices.Clone(definition.Rolls)
 	return definition
 }
 

@@ -185,12 +185,12 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	if snapshot.Files != nil {
 		result.Files = make(map[string]RulesetFileManifest, len(snapshot.Files))
 		for name, manifest := range snapshot.Files {
-			manifest.Stats = append([]string(nil), manifest.Stats...)
-			manifest.Actions = append([]string(nil), manifest.Actions...)
-			manifest.Presets = append([]string(nil), manifest.Presets...)
-			manifest.Effects = append([]string(nil), manifest.Effects...)
-			manifest.Objects = append([]string(nil), manifest.Objects...)
-			manifest.Characters = append([]string(nil), manifest.Characters...)
+			manifest.Stats = slices.Clone(manifest.Stats)
+			manifest.Actions = slices.Clone(manifest.Actions)
+			manifest.Presets = slices.Clone(manifest.Presets)
+			manifest.Effects = slices.Clone(manifest.Effects)
+			manifest.Objects = slices.Clone(manifest.Objects)
+			manifest.Characters = slices.Clone(manifest.Characters)
 			result.Files[name] = manifest
 		}
 	}
