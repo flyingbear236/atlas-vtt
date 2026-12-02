@@ -22,20 +22,27 @@ globalThis.__atlasSoloDice = (() => {
     if (id && sceneAt === undefined) sceneAt = now();
   };
 
-  function recordMessage(event) {
-    const message = JSON.parse(event.data);
+  // Record delivery before the app can start rendering or show a number
+  // synchronously. A socket listener added later sees those events too late.
+  const originalHandle = dice.handle;
+  dice.handle = function (message) {
     if (message.type === 'rollEvent' && message.event?.userId === dice.userId && message.sceneId === dice.sceneId) {
       const sample = attempts.find(row => row.sentAt !== undefined && !row.eventId && row.ackAt === undefined);
       if (!sample || events.has(message.event.id)) {
         errors.push('unmatched or duplicate live roll event');
-        return;
+      } else {
+        sample.liveAt = now();
+        sample.eventId = message.event.id;
+        events.set(sample.eventId, sample);
       }
-      sample.liveAt = now();
-      sample.eventId = message.event.id;
-      events.set(sample.eventId, sample);
-    } else if (message.type === 'ack') {
-      const sample = commands.get(message.client + '/' + message.seq);
-      if (!sample) return;
+    }
+    return originalHandle.call(this, message);
+  };
+
+  const originalReceipt = dice.handleReceipt;
+  dice.handleReceipt = function (command, message) {
+    const sample = commands.get(command.client + '/' + command.seq);
+    if (sample) {
       sample.ackAt = now();
       sample.ackId = message.rollEvent?.id;
       sample.receiptError = message.error || '';
@@ -45,15 +52,11 @@ globalThis.__atlasSoloDice = (() => {
         events.set(sample.eventId, sample);
       }
     }
-  }
+    return originalReceipt.call(this, command, message);
+  };
 
-  const sockets = new WeakSet();
   const originalSend = WebSocket.prototype.send;
   WebSocket.prototype.send = function (data) {
-    if (!sockets.has(this)) {
-      sockets.add(this);
-      this.addEventListener('message', recordMessage, {capture: true});
-    }
     const command = JSON.parse(data);
     if (command.type === 'roll') {
       const key = command.client + '/' + command.seq;
@@ -161,8 +164,9 @@ globalThis.__atlasSoloDice = (() => {
     return sample;
   }
 
-  const completed = sample => sample.disabled ||
-    (sample.ackAt !== undefined && (sample.receiptError || sample.totalAt !== undefined));
+  // Once the receipt arrives and the animator drains, a missing frame or
+  // result is evidence to report. Waiting for the missing event hides it.
+  const confirmed = sample => sample.disabled || sample.ackAt !== undefined;
   const idle = () => !diceAnimator.working && !diceAnimator.pending.length;
 
   async function run(session, scene, account, idleRolls, idleGapMs, burstClicks, burstGapMs) {
@@ -186,7 +190,7 @@ globalThis.__atlasSoloDice = (() => {
 
     phase = 'initial';
     const first = click();
-    await wait('first roll', () => completed(first) && idle());
+    await wait('first roll', () => confirmed(first) && idle());
 
     phase = 'idle';
     await wait('settled scene and warm renderer', () => state?.elements?.battlefield && memory.size > 0 &&
@@ -194,7 +198,7 @@ globalThis.__atlasSoloDice = (() => {
     for (let i = 0; i < idleRolls; i++) {
       await delay(idleGapMs);
       const sample = click();
-      await wait('idle roll ' + (i + 1), () => completed(sample) && idle());
+      await wait('idle roll ' + (i + 1), () => confirmed(sample) && idle());
     }
 
     phase = 'burst';
@@ -205,7 +209,7 @@ globalThis.__atlasSoloDice = (() => {
       burst.push(click());
     }
     // The animator can attempt nine rolls serially, each with a 20 s timeout.
-    await wait('burst results and animation drain', () => burst.every(completed) && idle(), 190000);
+    await wait('burst receipts and animation drain', () => burst.every(confirmed) && idle(), 190000);
   }
 
   return {
