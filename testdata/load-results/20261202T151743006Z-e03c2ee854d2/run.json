@@ -1,0 +1,33 @@
+{
+    "schemaVersion":  1,
+    "startedAtUtc":  "2026-12-02T15:17:43.0060769+00:00",
+    "gitRevision":  "e03c2ee854d20404016ee7e242f096364f6fdbf9",
+    "worktreeDirty":  false,
+    "go":  {
+               "GOARCH":  "amd64",
+               "GOEXPERIMENT":  "",
+               "GOFLAGS":  "",
+               "GOOS":  "windows",
+               "GOVERSION":  "go1.26.3"
+           },
+    "gomaxprocs":  null,
+    "gogc":  null,
+    "gomemlimit":  null,
+    "os":  "Microsoft Windows NT 10.0.26200.0",
+    "logicalCPUs":  12,
+    "reports":  {
+                    "combat":  "combat.json",
+                    "campaign-access":  "campaign-access.json",
+                    "concurrent-campaigns":  "concurrent-campaigns.json"
+                },
+    "cpu":  "AMD Ryzen 5 7430U with Radeon Graphics         ",
+    "ramBytes":  7947464704,
+    "graphics":  [
+                     {
+                         "Name":  "AMD Radeon (TM) Graphics",
+                         "DriverVersion":  "31.0.12046.27001"
+                     }
+                 ],
+    "libvips":  "vips-8.18.6",
+    "finishedAtUtc":  "2026-12-02T15:24:32.0958848+00:00"
+}
