@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 )
 
@@ -54,6 +55,10 @@ func movementBudget(c CharacterInstance, registry EffectiveRegistry, stat string
 	if err != nil {
 		return 0, 0, err
 	}
+	return movementBudgetFromState(effective, stat)
+}
+
+func movementBudgetFromState(effective EffectiveCharacter, stat string) (int64, int64, error) {
 	r, ok := effective.Resources[stat]
 	if !ok || r.Current.Type() != StatTypeInteger || r.Initial.Type() != StatTypeInteger {
 		return 0, 0, fmt.Errorf("ресурс перемещения недоступен")
@@ -126,7 +131,9 @@ func (b *effectClockBatch) beginMovementTurn(scene *Scene, old InitiativeState, 
 		next.MovementReady = append(next.MovementReady, cid)
 	}
 	next.MovementUsed = slices.DeleteFunc(next.MovementUsed, func(v string) bool { return v == cid })
-	b.stage(WithResourceCurrent(c, stat, IntegerStatValue(maximum)))
+	if budgetRefill(b.registry.Stats[stat]) == "turn_start" {
+		b.stage(WithResourceCurrent(c, stat, IntegerStatValue(maximum)))
+	}
 	if b.mechanical == nil {
 		b.mechanical = map[string]bool{}
 	}
@@ -177,9 +184,35 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 	}
 	stat := movementResourceID(registry.Stats)
 	instance := ss.CharacterInstances[cid]
-	remaining, _, err := movementBudget(instance, registry, stat)
-	if err != nil {
-		return CharacterInstance{}, err
+	var remaining int64
+	if def := registry.Stats[stat]; def.V04 != nil && def.V04.values["cost_multiplier"] != nil {
+		state, err := characterStatsForRegistry(instance, registry)
+		if err != nil {
+			return CharacterInstance{}, err
+		}
+		remaining, _, err = movementBudgetFromState(state, stat)
+		if err != nil {
+			return CharacterInstance{}, err
+		}
+		multiplier, err := budgetMultiplier(state, stat)
+		if err != nil {
+			return CharacterInstance{}, err
+		}
+		amount := new(big.Rat).Mul(big.NewRat(cost, 1), multiplier)
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(amount.Num(), amount.Denom(), rem)
+		if rem.Sign() > 0 {
+			q.Add(q, big.NewInt(1))
+		}
+		if !q.IsInt64() || q.Int64() > MaxSafeInteger {
+			return bad("Стоимость перемещения слишком велика")
+		}
+		cost = q.Int64()
+	} else {
+		remaining, _, err = movementBudget(instance, registry, stat)
+		if err != nil {
+			return CharacterInstance{}, err
+		}
 	}
 	if cost > remaining {
 		return bad("Недостаточно ресурса перемещения")

@@ -24,8 +24,8 @@ export function appendStatFields(card,fields,description,baseInput){
 // Target selection lives on the scene. The server remains authoritative about
 // which characters / items may actually be selected.
 export class ActionTargetPicker {
-  constructor(send,execute){
-    this.send=send;this.execute=execute;this.seq=0;this.request=null;this.onChange=null;
+  constructor(send,execute,onError=()=>{}){
+    this.send=send;this.execute=execute;this.onError=onError;this.timer=null;this.seq=0;this.request=null;this.onChange=null;
     this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';
     this.banner=document.createElement('section');
     this.banner.className='character-action-target-prompt';this.banner.hidden=true;
@@ -41,19 +41,28 @@ export class ActionTargetPicker {
     this.close('replaced');
     this.selector=selector;this.request={type:'actionTargets',sceneId,action,seq:++this.seq};
     this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';
-    this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    this.status.textContent='Проверяем доступность действия… Esc — отмена.';
     this.banner.hidden=false;this.onChange?.();
     if(!this.send(this.request)){
-      diag('warn','action.target_request_failed',{scene:sceneId,reason:'send_failed'});this.close('send_failed');return false;
+      this.fail('Не удалось запросить доступные цели','send_failed');return false;
     }
+    const request=this.request;
+    this.timer=setTimeout(()=>{if(this.request===request&&!this.ready)this.fail('Сервер не ответил на запрос целей. Повторите действие.','timeout');},8000);
     return true;
+  }
+
+  fail(message,reason,serverReason){
+    const request=this.request;if(!request)return;
+    diag('warn','action.target_request_failed',{scene:request.sceneId,action:request.action.actionId,actor:request.action.characterId,reason,...(serverReason?{server_reason:serverReason}:{})});
+    this.close(reason);this.onError(message);
   }
 
   handle(message){
     if(message.type!=='actionTargets')return false;
     if(!this.request||message.seq!==this.request.seq||message.sceneId!==this.request.sceneId)return true;
-    if(message.error){diag('warn','action.target_request_failed',{scene:message.sceneId,server_reason:message.diagnosticReason||'unclassified_error'});this.status.textContent=message.error;this.targets=[];return true;}
-    this.ready=true;this.spatial=!!message.spatial;this.rangeMeters=message.rangeMeters??null;this.radiusMeters=message.radiusMeters??null;this.areaColor=message.areaColor||'#FF5522';this.targets=message.targets||[];this.onChange?.();if(this.spatial)this.status.textContent=this.selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':'Выберите доступную цель. Esc — отмена.';if(journal.enabled('debug','action'))diag('debug','action.targets_resolved',{scene:message.sceneId,count:this.targets.length});
+    clearTimeout(this.timer);this.timer=null;
+    if(message.error){this.fail(message.error,'rejected',message.diagnosticReason||'unclassified_error');return true;}
+    this.ready=true;this.spatial=!!message.spatial;this.rangeMeters=message.rangeMeters??null;this.radiusMeters=message.radiusMeters??null;this.areaColor=message.areaColor||'#FF5522';this.targets=message.targets||[];this.onChange?.();this.status.textContent=this.selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.spatial?'Выберите доступную цель. Esc — отмена.':this.selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';if(journal.enabled('debug','action'))diag('debug','action.targets_resolved',{scene:message.sceneId,count:this.targets.length});
     if(this.pendingCharacter){const choice=this.pendingCharacter;this.pendingCharacter='';this.choose(choice.characterId,choice.tokenId);}
     return true;
   }
@@ -81,5 +90,5 @@ export class ActionTargetPicker {
 
   choosePoint(point){if(!this.request||!this.ready||this.selector!=='select(point)')return false;if(this.execute(this.request.sceneId,{...this.request.action,point}))this.close('submitted');return true;}
 
-  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.banner.hidden=true;this.onChange?.();}
+  close(reason='cancelled'){clearTimeout(this.timer);this.timer=null;if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.targets=[];this.ready=false;this.pendingCharacter='';this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.banner.hidden=true;this.onChange?.();}
 }

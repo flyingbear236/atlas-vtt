@@ -1211,6 +1211,13 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .character-effect-card.is-inactive,.character-effect-row.is-inactive{opacity:.72}
 .character-effect-card.is-inactive .character-effect-value,.character-effect-row.is-inactive .character-effect-value{color:#bec5b0}
 .character-effect-row{display:flex;align-items:center;gap:9px;min-height:69px;padding:9px 10px}
+.character-effect-row-actions{display:flex;align-items:center;gap:6px;min-width:0}
+.character-effect-row-actions[hidden]{display:none}
+.character-effect-row-actions>.character-effect-row{flex:1;min-width:0}
+.character-effect-remove{flex:none;font-size:11px}
+.character-effect-value.is-negative{color:#ef947e}
+.character-effect-description,.character-effect-reference-description{font-size:12px;line-height:1.5;color:#d5e4d6;overflow-wrap:anywhere;white-space:pre-wrap}
+.character-effect-reference-description{margin:0 0 4px}
 .character-effect-row-info{display:grid;flex:1;gap:2px;min-width:0}
 .character-effect-origin{font-size:11px;color:#bbd0bd;overflow-wrap:anywhere}
 .character-effect-row-right{display:grid;gap:4px;justify-items:end;text-align:right;max-width:40%;min-width:55px}

@@ -144,6 +144,7 @@ type Session struct {
 	ResourceOverlays     []ResourceOverlayConfig               `json:"resourceOverlays,omitempty"`
 
 	MovementPolicy       MovementPolicy `json:"movementPolicy,omitempty"`
+	EffectTimeDisabled   bool           `json:"effectTimeDisabled,omitempty"`
 	RealIntervalMS       int64          `json:"realIntervalMs,omitempty"`
 	CombatSceneID        string         `json:"combatSceneId,omitempty"`
 	timedRecipients      map[string]bool

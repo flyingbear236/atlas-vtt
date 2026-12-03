@@ -183,6 +183,8 @@ const StatKindResource StatKind = "resource"
 
 type StatDefinition struct {
 	Movement bool           `json:"movement,omitempty"`
+	Budget   bool           `json:"budget,omitempty"`
+	Refill   string         `json:"refill,omitempty"`
 	ID       string         `json:"id"`
 	Name     string         `json:"name"`
 	Type     StatType       `json:"type"`

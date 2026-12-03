@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spatialTargetStatus,drawSceneAreas} from './spatial-actions.js';
+import {spatialTargetStatus,drawSceneAreas,AreaBursts} from './spatial-actions.js';
 
 const settings={unit:'m',calibration:{metersPerUnit:.1}};
 test('range uses scene coordinates and canonical meters, including exact boundary',()=>{
@@ -17,4 +17,16 @@ test('zone rendering culls other floors and off-screen circles; uses physical ra
  const a={floorId:'f',center:{x:50,y:50},radiusMeters:2,color:'#FF5522',visible:true};
  drawSceneAreas(ctx,{mapTools:settings,areas:[a,{...a,floorId:'other'},{...a,center:{x:1000,y:1000}}]},{scale:2},'f',{left:0,top:0,right:100,bottom:100});
  assert.equal(arcs.length,1);assert.deepEqual(arcs[0].slice(0,3),[50,50,20]);
+});
+
+test('instant area grows, fades, expires and stays bounded without changing scene state',()=>{
+ const bursts=new AreaBursts(),arcs=[],strokes=[],stack=[];
+ const ctx=new Proxy({globalAlpha:1,save(){stack.push(this.globalAlpha);},restore(){this.globalAlpha=stack.pop();},arc:(...a)=>arcs.push(a),stroke(){strokes.push(this.globalAlpha);}},{get(o,k){return o[k]??(()=>{});}});
+ const state={mapTools:settings,areas:[]},area={floorId:'f',center:{x:50,y:50},radiusMeters:2,color:'#FF5522',visible:true},camera={scale:2},view={left:0,top:0,right:100,bottom:100};
+ bursts.add(area,1000);bursts.draw(ctx,state,camera,'f',view,1000);assert.equal(arcs[0][2],5);
+ bursts.draw(ctx,state,camera,'f',view,1100);assert.equal(arcs[1][2],20);assert.equal(strokes[1],1);
+ bursts.draw(ctx,state,camera,'f',view,1400);assert.equal(strokes[2],.5);
+ bursts.draw(ctx,state,camera,'other',view,1500);assert.equal(arcs.length,3);
+ bursts.draw(ctx,state,camera,'f',view,1700);assert.equal(bursts.active,false);assert.deepEqual(state.areas,[]);
+ for(let i=0;i<100;i++)bursts.add(area,2000);assert.equal(bursts.entries.length,64);bursts.clear();assert.equal(bursts.active,false);
 });

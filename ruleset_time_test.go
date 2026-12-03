@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -263,5 +264,146 @@ func TestTimedEffectUnlimitedAndGMRemoval(t *testing.T) {
 	c = ss.CharacterInstances["hero"]
 	if len(c.TimedEffects) != 0 || c.ResourceCurrent["hp"].Integer() != 22 {
 		t.Fatal("removal reversed a saved tick")
+	}
+}
+
+// A specific interval is independent of the legacy campaign fallback and of
+// the length of one combat turn. A finite duration clips the final turn.
+func TestExplicitTickIntervalAndFinalPartialTurn(t *testing.T) {
+	ss, m := executorSession(t)
+	installTimeExample(t, ss)
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-effects.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Replace(string(data), "kind = \"periodic\"", "kind = \"periodic\"\ntick_at = \"turn_start\"\ntick_interval = 5", 1)
+	source = strings.Replace(source, "seconds = 18", "seconds = 90", 1)
+	rules, err := ParseRulesetTOML([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rules
+	def := ss.Ruleset.Registry.mechanics.effects["regeneration"]
+	if def.tickIntervalMS != 5000 || !def.tickAtStart {
+		t.Fatal("interval or phase was not compiled")
+	}
+	now := time.Now()
+	stageTimeAction(t, ss, m, "drink", "flask-1", nil, now)
+	for i, want := range []int64{46, 64} {
+		b := effectClockBatch{ss: ss}
+		if err := b.advancePhase("hero", now, 60000, true, false, false, true); err != nil {
+			t.Fatal(err)
+		}
+		c := ss.CharacterInstances["hero"]
+		if c.ResourceCurrent["hp"].Integer() != want {
+			t.Fatalf("turn %d: hp=%d want %d", i, c.ResourceCurrent["hp"].Integer(), want)
+		}
+		if i == 0 && (len(c.TimedEffects) != 1 || c.TimedEffects[0].RemainingMS != 30000) {
+			t.Fatal("wrong remaining duration")
+		}
+		if i == 1 && len(c.TimedEffects) != 0 {
+			t.Fatal("expired effect survived")
+		}
+		if err := b.advancePhase("hero", now, 60000, true, false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() != want {
+			t.Fatal("wrong phase ticked")
+		}
+	}
+}
+
+func TestExplicitTickIntervalCarriesRemainder(t *testing.T) {
+	ss, m := executorSession(t)
+	installTimeExample(t, ss)
+	ss.Ruleset.Registry.mechanics.effects["regeneration"].tickIntervalMS = 5000
+	now := time.Now()
+	stageTimeAction(t, ss, m, "drink", "flask-1", nil, now)
+	for i, want := range []int64{13, 16, 19} {
+		b := effectClockBatch{ss: ss}
+		if err := b.advance("hero", now, 7000, true, false, false); err != nil {
+			t.Fatal(err)
+		}
+		c := ss.CharacterInstances["hero"]
+		if c.ResourceCurrent["hp"].Integer() != want {
+			t.Fatalf("turn %d: wrong hp", i)
+		}
+		if i < 2 && c.TimedEffects[0].ProgressMS != int64((i+1)*2000) {
+			t.Fatal("fractional interval was lost")
+		}
+		if i == 2 && len(c.TimedEffects) != 0 {
+			t.Fatal("expiry did not clip third turn")
+		}
+	}
+}
+
+func TestDisabledEffectTimeOneShotAndPermanentModifier(t *testing.T) {
+	ss, m := executorSession(t)
+	installTimeExample(t, ss)
+	ss.EffectTimeDisabled = true
+	now := time.Now()
+	res, err := ExecuteRulesetAction(ss, "arena", m, ActionExecutionRequest{CharacterID: "hero", ActionID: "drink", SourceID: "flask-1"}, nil)
+	if err != nil || res.Plan == nil {
+		t.Fatalf("disabled grant: %v", err)
+	}
+	c := res.Plan.replacements["hero"]
+	if c.ResourceCurrent["hp"].Integer() != 13 || len(c.TimedEffects) != 0 || len(c.Inventory) != 1 || len(res.Plan.Changes) != 1 {
+		t.Fatal("one-shot grant was not an atomic journaled write")
+	}
+	ss.CharacterInstances["hero"] = c
+	ss.trackTimedCharacter("hero", now)
+	stageTimeAction(t, ss, m, "guard", "", nil, now)
+	c = ss.CharacterInstances["hero"]
+	if len(c.TimedEffects) != 1 || !c.TimedEffects[0].Permanent || c.TimedEffects[0].RemainingMS != 0 {
+		t.Fatal("permanent modifier has a timer")
+	}
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.EffectTimeDisabled = false
+	b := effectClockBatch{ss: ss}
+	if err := b.advanceReal(now.Add(time.Hour), false, false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := characterStatsForRegistry(ss.CharacterInstances["hero"], reg)
+	if err != nil || state.StatValues["stat.defense"] != int64(12) {
+		t.Fatalf("permanent modifier expired: %v %v", state.StatValues, err)
+	}
+}
+
+func TestEffectTimeToggleFreezesExistingEffects(t *testing.T) {
+	ss, m := executorSession(t)
+	installTimeExample(t, ss)
+	now := time.Now()
+	stageTimeAction(t, ss, m, "drink", "flask-1", nil, now)
+	scene := ss.Scenes["arena"]
+	disabled := true
+	b := effectClockBatch{ss: ss}
+	if _, err := b.initiative(scene, &InitiativeCommand{Operation: "effectTime", EffectTimeDisabled: &disabled}, now.Add(6*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c := ss.CharacterInstances["hero"]
+	if !ss.EffectTimeDisabled || c.ResourceCurrent["hp"].Integer() != 13 || c.TimedEffects[0].RemainingMS != 12000 {
+		t.Fatal("disable did not flush due ticks")
+	}
+	b = effectClockBatch{ss: ss}
+	if err := b.advanceReal(now.Add(time.Hour), false, false); err != nil {
+		t.Fatal(err)
+	}
+	if ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() != 13 {
+		t.Fatal("disabled clock advanced")
+	}
+	disabled = false
+	b = effectClockBatch{ss: ss}
+	if _, err := b.initiative(scene, &InitiativeCommand{Operation: "effectTime", EffectTimeDisabled: &disabled}, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	b = effectClockBatch{ss: ss}
+	if err := b.advanceReal(now.Add(time.Hour+6*time.Second), false, false); err != nil {
+		t.Fatal(err)
+	}
+	if ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() != 16 {
+		t.Fatal("resume charged disabled time or failed to tick")
 	}
 }

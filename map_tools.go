@@ -133,31 +133,33 @@ type InitiativeState struct {
 	RoundSeconds  float64           `json:"roundSeconds,omitempty"`
 }
 type InitiativeCommand struct {
-	MovementPolicy *MovementPolicy `json:"movementPolicy,omitempty"`
-	Operation      string          `json:"operation"`
-	TokenID        string          `json:"tokenId,omitempty"`
-	Score          float64         `json:"score,omitempty"`
-	RoundSeconds   float64         `json:"roundSeconds,omitempty"`
+	MovementPolicy     *MovementPolicy `json:"movementPolicy,omitempty"`
+	EffectTimeDisabled *bool           `json:"effectTimeDisabled,omitempty"`
+	Operation          string          `json:"operation"`
+	TokenID            string          `json:"tokenId,omitempty"`
+	Score              float64         `json:"score,omitempty"`
+	RoundSeconds       float64         `json:"roundSeconds,omitempty"`
 }
 type initiativeViewEntry struct {
 	InitiativeEntry
 	Name string `json:"name"`
 }
 type initiativeView struct {
-	MovementResource string                `json:"movementResource,omitempty"`
-	MovementPolicy   MovementPolicy        `json:"movementPolicy"`
-	MovementTurn     string                `json:"movementTurn,omitempty"`
-	MovementReady    []string              `json:"movementReady,omitempty"`
-	MovementUsed     []string              `json:"movementUsed,omitempty"`
-	InCombat         bool                  `json:"inCombat"`
-	OtherCombat      bool                  `json:"otherCombat,omitempty"`
-	ElapsedMS        int64                 `json:"elapsedMs,omitempty"`
-	RealIntervalMS   int64                 `json:"realIntervalMs"`
-	Processed        bool                  `json:"processed,omitempty"`
-	Entries          []initiativeViewEntry `json:"entries"`
-	Active           string                `json:"active"`
-	Round            int                   `json:"round"`
-	RoundSeconds     float64               `json:"roundSeconds"`
+	MovementResource   string                `json:"movementResource,omitempty"`
+	MovementPolicy     MovementPolicy        `json:"movementPolicy"`
+	MovementTurn       string                `json:"movementTurn,omitempty"`
+	MovementReady      []string              `json:"movementReady,omitempty"`
+	MovementUsed       []string              `json:"movementUsed,omitempty"`
+	InCombat           bool                  `json:"inCombat"`
+	OtherCombat        bool                  `json:"otherCombat,omitempty"`
+	ElapsedMS          int64                 `json:"elapsedMs,omitempty"`
+	EffectTimeDisabled bool                  `json:"effectTimeDisabled"`
+	RealIntervalMS     int64                 `json:"realIntervalMs"`
+	Processed          bool                  `json:"processed,omitempty"`
+	Entries            []initiativeViewEntry `json:"entries"`
+	Active             string                `json:"active"`
+	Round              int                   `json:"round"`
+	RoundSeconds       float64               `json:"roundSeconds"`
 }
 
 func validInitiative(v InitiativeState) bool {
@@ -257,6 +259,10 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		if c.MovementPolicy == nil {
 			return v, false
 		}
+	case "effectTime":
+		if c.EffectTimeDisabled == nil {
+			return v, false
+		}
 	case "interval":
 		if !validClockSeconds(c.RoundSeconds, true) {
 			return v, false
@@ -321,6 +327,7 @@ func validClockSeconds(seconds float64, real bool) bool {
 }
 
 func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now time.Time) (InitiativeState, error) {
+	b.clockTime = now
 	old := currentInitiative(scene)
 	next, ok := applyInitiative(scene, cmd)
 	if !ok {
@@ -352,7 +359,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 			}
 			for i := range c.TimedEffects {
 				c.TimedEffects[i].anchor = now
-				c.TimedEffects[i].ProgressMS = 0
+				if d := ss.Ruleset.Registry.mechanics.effects[c.TimedEffects[i].EffectID]; d == nil || d.tickIntervalMS == 0 {
+					c.TimedEffects[i].ProgressMS = 0
+				}
 			}
 			b.stage(c)
 		}
@@ -363,6 +372,29 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 			return old, fmt.Errorf("Настройки перемещения изменяются вне боя")
 		}
 		ss.MovementPolicy = *cmd.MovementPolicy
+	case "effectTime":
+		if ss.CombatSceneID != "" {
+			return old, fmt.Errorf("учёт времени изменяется вне боя")
+		}
+		if ss.EffectTimeDisabled != *cmd.EffectTimeDisabled {
+			if !ss.EffectTimeDisabled {
+				if err := b.advanceReal(now, true, true); err != nil {
+					return old, err
+				}
+			}
+			for id := range ss.timedRecipients {
+				c := cloneCharacterInstance(ss.CharacterInstances[id])
+				for i := range c.TimedEffects {
+					c.TimedEffects[i].anchor = now
+					if d := ss.Ruleset.Registry.mechanics.effects[c.TimedEffects[i].EffectID]; d == nil || d.tickIntervalMS == 0 {
+						c.TimedEffects[i].ProgressMS = 0
+					}
+				}
+				b.stage(c)
+			}
+			b.resetAreaAnchors(now)
+			ss.EffectTimeDisabled = *cmd.EffectTimeDisabled
+		}
 	case "interval":
 		if ss.CombatSceneID == "" {
 			if err := b.advanceReal(now, true, true); err != nil {
@@ -386,6 +418,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 			if err := b.areaCombatTurn(scene, cid, ms); err != nil {
 				return old, err
 			}
+			if err := b.refillBudgets(cid, "turn_end"); err != nil {
+				return old, err
+			}
 			next.Acted = append(slices.Clone(old.Acted), cid)
 		}
 		next.Processed = true
@@ -403,7 +438,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
 			return old, err
 		}
-		next.ElapsedMS += old.RoundSpanMS
+		if !ss.EffectTimeDisabled {
+			next.ElapsedMS += old.RoundSpanMS
+		}
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 		next.Acted = nil
 	}
@@ -415,6 +452,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 				return old, err
 			}
 			if err := b.areaCombatTurnPhase(scene, cid, next.RoundSpanMS, true); err != nil {
+				return old, err
+			}
+			if err := b.refillBudgets(cid, "turn_start"); err != nil {
 				return old, err
 			}
 		}
@@ -433,7 +473,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 
 func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
-	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
+	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
 	out.MovementResource = movementResourceID(ss.Ruleset.Registry.Stats)
 	out.MovementPolicy = ss.MovementPolicy
 	out.MovementTurn = v.MovementTurn

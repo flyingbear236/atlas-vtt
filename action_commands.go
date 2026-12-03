@@ -232,6 +232,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	if err != nil {
 		if !memberIsGM(p.member) {
+			if reason := publicBudgetError(err); reason != nil {
+				return nil, reason
+			}
 			if result.Errors != nil && result.Errors[0].Operation == "spatial" {
 				return nil, errors.New("Цель недоступна, вне дальности или масштаб не задан")
 			}
@@ -264,7 +267,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 				return nil, errors.New("action operation denied")
 			}
 		}
-		for _, area := range plan.areas {
+		for _, area := range slices.Concat(plan.areas, plan.areaBursts) {
 			if tick := session.Ruleset.Registry.mechanics.effects[area.EffectID].periodic; tick != nil && !memberIsGM(p.member) && !areaPlayerWriteAllowed(session, tick) {
 				return nil, errors.New("area operation denied")
 			}
@@ -442,6 +445,23 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 			continue
 		}
 		presentationPeers = append(presentationPeers, p)
+		if m.plan != nil && len(m.plan.areaBursts) > 0 {
+			scene := session.Scenes[m.plan.SceneID]
+			if scene != nil {
+				for _, a := range m.plan.areaBursts {
+					if peerUsesPlayerProjection(p) && (!a.Visible || a.FloorID != currentFloorForPeer(p, scene)) {
+						continue
+					}
+					if peerUsesPlayerProjection(p) && p.region != nil {
+						r := a.radiusWorld(scene)
+						if a.Center.X+r < p.region.Left || a.Center.X-r > p.region.Right || a.Center.Y+r < p.region.Top || a.Center.Y-r > p.region.Bottom {
+							continue
+						}
+					}
+					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "color": a.Color, "visible": a.Visible, "hasRoll": event.Roll != nil, "hasMessage": len(event.Messages) > 0})
+				}
+			}
+		}
 		messages := event.Messages
 		// Detailed journal delivery is opt-in for players.
 		// Roll and message broadcasts remain as small as before.

@@ -45,6 +45,17 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["error"] = "Действие или источник недоступны"
 		return
 	}
+	if err := run.chargeActionCosts(plan); err != nil {
+		if reason := publicBudgetError(err); reason != nil {
+			response["error"] = reason.Error()
+		} else if memberIsGM(p.member) {
+			response["error"] = err.Error()
+		} else {
+			s.diagnosticProjectionFailure("action.targets_cost_failed", session, request.CharacterID, err)
+			response["error"] = "action unavailable or calculation failed"
+		}
+		return
+	}
 	response["spatial"] = plan.spatial()
 	if plan.spatial() {
 		if a.scene.MapTools.Calibration.MetersPerUnit <= 0 {

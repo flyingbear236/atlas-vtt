@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -19,6 +20,8 @@ type EffectGrant struct {
 type compiledEffect struct {
 	periodic                                      *actionApply
 	tickAtStart                                   bool
+	tickImmediate                                 bool
+	tickIntervalMS                                int64
 	id                                            string
 	targets                                       []string
 	priority                                      int64
@@ -38,6 +41,8 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
 		if f["kind"] == "periodic" {
 			e.tickAtStart = f["tick_at"] == "turn_start"
+			e.tickImmediate = f["tick_at"] == "immediate"
+			e.tickIntervalMS = tickIntervalMS(f["tick_interval"])
 			path, _ := parseRulesetPath(f["apply"].(map[string]any)["path"].(string))
 			e.periodic = &actionApply{path, s.expressions[prefix+"apply.formula"]}
 			effects[id] = e
@@ -79,6 +84,29 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		effects[id] = e
 	}
 	return effects
+}
+
+func validEffectPhase(v any) bool { return v == "immediate" || v == "turn_start" || v == "turn_end" }
+func tickIntervalMS(v any) int64 {
+	var seconds float64
+	switch n := v.(type) {
+	case int64:
+		seconds = float64(n)
+	case float64:
+		seconds = n
+	default:
+		return 0
+	}
+	if !validClockSeconds(seconds, true) {
+		return 0
+	}
+	return int64(math.Round(seconds * 1000))
+}
+func (d *compiledEffect) interval(fallback int64) int64 {
+	if d.tickIntervalMS > 0 {
+		return d.tickIntervalMS
+	}
+	return fallback
 }
 
 type activeDefinition struct {

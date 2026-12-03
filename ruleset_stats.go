@@ -143,6 +143,10 @@ func (p *statPass) compute(address string) (any, error) {
 		return p.modify(address, raw, false)
 	}
 	def := p.registry.Stats[step.id]
+	typ := def.Type
+	if typ == "" {
+		typ = plan.types[step.id]
+	}
 	if step.field != "default" {
 		raw, err := p.formula(step)
 		if err != nil {
@@ -156,7 +160,7 @@ func (p *statPass) compute(address string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			value, err := tomlStatValue(raw, rulesetStatType(raw))
+			value, err := tomlStatValue(raw, typ)
 			if err != nil {
 				return nil, fmt.Errorf("%s.default: %w", step.owner, err)
 			}
@@ -178,21 +182,21 @@ func (p *statPass) compute(address string) (any, error) {
 	if address == step.owner+".current" {
 		current, ok := p.instance.ResourceCurrent[step.id]
 		if !ok {
-			current, err = tomlStatValue(base, rulesetStatType(base))
+			current, err = tomlStatValue(base, typ)
 		}
-		if err != nil || current.Type() != rulesetStatType(base) {
-			return nil, fmt.Errorf("current requires %s", rulesetStatType(base))
+		if err != nil || current.Type() != typ {
+			return nil, fmt.Errorf("current requires %s", typ)
 		}
 		resource := p.state.Resources[step.id]
 		resource.Current = current
 		p.state.Resources[step.id] = resource
 		return current.Interface(), nil
 	}
-	raw, err := p.modify(address, base, true)
+	raw, err := p.modify(address, base, typ != StatTypeNumber)
 	if err != nil {
 		return nil, err
 	}
-	value, err := tomlStatValue(raw, rulesetStatType(base))
+	value, err := tomlStatValue(raw, typ)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +207,7 @@ func (p *statPass) compute(address string) (any, error) {
 	} else {
 		p.state.Stats[step.id] = value
 	}
-	return raw, nil
+	return value.Interface(), nil
 }
 
 func (p *statPass) formula(step statStep) (any, error) {

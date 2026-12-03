@@ -87,7 +87,7 @@ func effectiveStatImpacts(before, after CharacterInstance, registry EffectiveReg
 			// Movement is a physical distance; don't expose internal millimetres
 			// as generic hit text or animate routine turn refills.
 			n := next.Resources[key]
-			if !registry.Stats[key].Movement && v.Current != n.Current {
+			if !registry.Stats[key].Movement && !registry.Stats[key].Budget && v.Current != n.Current {
 				plan.Changes = append(plan.Changes, ActionChange{Instance: ref, Field: "stat." + key + ".current", Before: v.Current, After: n.Current})
 			}
 			if v.Initial != n.Initial {
@@ -164,7 +164,7 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 }
 
 // Include only names of referenced mechanics, not the entire ruleset registry.
-func sheetReferenceNames(session *Session, registry EffectiveRegistry, actions map[string]ActionDefinition, items map[string]inventorySheetDetail, direct []inventorySheetEffect) map[string]string {
+func sheetReferenceNames(session *Session, registry EffectiveRegistry, actions map[string]ActionDefinition, items map[string]inventorySheetDetail, direct []inventorySheetEffect, timed []timedEffectView) map[string]string {
 	names := map[string]string{}
 	add := func(raw string) {
 		parts, err := parseRulesetPath(raw)
@@ -226,6 +226,11 @@ func sheetReferenceNames(session *Session, registry EffectiveRegistry, actions m
 			names[raw] = name
 			names[rulesetPath(parts)] = name
 			return
+		}
+	}
+	for _, effect := range timed {
+		for _, target := range effect.Targets {
+			add(target)
 		}
 	}
 	for _, effect := range direct {

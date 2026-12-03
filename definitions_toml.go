@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math/big"
 	"path"
 	"slices"
 	"sort"
@@ -668,6 +669,10 @@ func tomlStatValue(raw any, expected StatType) (StatValue, error) {
 	switch expected {
 	case StatTypeNumber:
 		switch value := raw.(type) {
+		case *big.Rat:
+			n, _ := value.Float64()
+			result := NumberStatValue(n)
+			return result, ValidateStatValue(result)
 		case int64:
 			result := NumberStatValue(float64(value))
 			return result, ValidateStatValue(result)
@@ -702,7 +707,7 @@ func tomlStatValue(raw any, expected StatType) (StatValue, error) {
 }
 
 func equalStatDefinition(left, right StatDefinition) bool {
-	if left.ID != right.ID || left.Name != right.Name || left.Type != right.Type || left.Kind != right.Kind || left.Movement != right.Movement || left.Group != right.Group || !equalRulesetFields(left.V04, right.V04) {
+	if left.ID != right.ID || left.Name != right.Name || left.Type != right.Type || left.Kind != right.Kind || left.Movement != right.Movement || left.Budget != right.Budget || left.Refill != right.Refill || left.Group != right.Group || !equalRulesetFields(left.V04, right.V04) {
 		return false
 	}
 	if left.Default == nil || right.Default == nil {

@@ -501,7 +501,11 @@ func validateSessionCharacterState(session *Session) error {
 			return fmt.Errorf("campaign timed effect limit exceeded")
 		}
 		for _, effect := range instance.TimedEffects {
-			if !effect.Paused && (session.CombatSceneID != "" && effect.ProgressMS != 0 || session.CombatSceneID == "" && effect.ProgressMS >= session.realInterval()) {
+			var def *compiledEffect
+			if registry.mechanics != nil {
+				def = registry.mechanics.effects[effect.EffectID]
+			}
+			if !effect.Paused && def != nil && (def.tickIntervalMS > 0 && effect.ProgressMS >= def.tickIntervalMS || def.tickIntervalMS == 0 && (session.CombatSceneID != "" && effect.ProgressMS != 0 || session.CombatSceneID == "" && effect.ProgressMS >= session.realInterval())) {
 				return fmt.Errorf("invalid timed effect phase for %q", id)
 			}
 		}

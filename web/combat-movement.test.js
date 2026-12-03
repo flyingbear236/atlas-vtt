@@ -24,3 +24,9 @@ test('turn, token, floor, geometry and calibration invalidate a stale drag',()=>
 test('off-turn, single-segment, missing calibration, and restricted geometry',()=>{
  const {state,snapshot,drag}=fixture();state.initiative.active='b';assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);state.initiative.movementPolicy.allowOutsideTurn=true;assert.equal(movementStatus(state,drag,snapshot,'f').allowed,true);state.initiative.movementPolicy.singleSegment=true;state.initiative.movementUsed=['a'];assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);state.initiative.movementUsed=[];state.floors.f.walkableMode='restricted';assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);state.floors.f.walkableMode='unrestricted';state.mapTools.calibration.metersPerUnit=0;drag.combat=movementContext(state,state.tokens.a);assert.match(movementStatus(state,drag,snapshot,'f').label,/Масштаб не задан/);state.initiative.movementPolicy.disabled=true;assert.equal(movementLimited(state),false);
 });
+test('movement preview charges the effective multiplier without changing physical distance',()=>{
+ const {state,snapshot,drag}=fixture();snapshot.effective.statValues={'stat.movement.cost_multiplier':2};
+ let result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,10000);assert.equal(result.allowed,false);assert.match(result.label,/Расход/);
+ snapshot.effective.statValues['stat.movement.cost_multiplier']='1/2';result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,2500);assert.equal(result.allowed,true);
+ snapshot.effective.statValues['stat.movement.cost_multiplier']=0;result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,0);assert.equal(result.allowed,true);
+});

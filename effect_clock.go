@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const maxCombatEffectTicks = 1024
+
 func (ss *Session) realInterval() int64 {
 	if ss.RealIntervalMS == 0 {
 		return 6000
@@ -56,6 +58,16 @@ type effectClockBatch struct {
 	areaBefore            map[*Scene][]AreaEffect
 	areaReconciled        bool
 	areaMembershipChanged bool
+	combatTicks           int
+	clockTime             time.Time
+}
+
+func (b *effectClockBatch) reserveCombatTicks(n int64) error {
+	if n > int64(maxCombatEffectTicks-b.combatTicks) {
+		return fmt.Errorf("слишком много тиков за переход хода: увеличьте интервал или уменьшите длительность хода")
+	}
+	b.combatTicks += int(n)
+	return nil
 }
 
 func (b *effectClockBatch) stage(c CharacterInstance) {
@@ -88,9 +100,6 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 	for scene := range b.areaBefore {
 		s.publishAreaState(b.ss, scene)
 	}
-	if len(b.changed) == 0 {
-		return
-	}
 	for id := range b.changed {
 		b.ss.trackTimedCharacter(id, now)
 	}
@@ -118,13 +127,58 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 		}
 		s.publishCharacterDisplayChanged(b.ss, b.mechanical)
 	}
-	s.refreshCharacterWatches(b.ss, b.changed, false)
+	// Area clocks can advance without changing any character instance (for
+	// example smoke). Refresh only open sheets with affected zone grants.
+	changed := b.sheetWatchChanges(s)
+	if len(changed) > 0 {
+		s.refreshCharacterWatches(b.ss, changed, false)
+	}
+}
+
+func (b *effectClockBatch) sheetWatchChanges(s *Server) map[string]bool {
+	if len(b.areaBefore) == 0 {
+		return b.changed
+	}
+	var areas map[string]bool
+	for scene := range b.areaBefore {
+		for _, a := range scene.Areas {
+			if a.RemainingMS < 0 {
+				continue
+			}
+			if areas == nil {
+				areas = make(map[string]bool)
+			}
+			areas[a.ID] = true
+		}
+	}
+	if len(areas) == 0 {
+		return b.changed
+	}
+	changed := make(map[string]bool, len(b.changed))
+	for cid, deleted := range b.changed {
+		changed[cid] = deleted
+	}
+	for p := range s.peers {
+		if p.session != b.ss.ID || p.characterID == "" {
+			continue
+		}
+		if _, ok := changed[p.characterID]; ok {
+			continue
+		}
+		for _, e := range b.ss.CharacterInstances[p.characterID].TimedEffects {
+			if areas[e.AreaID] {
+				changed[p.characterID] = false
+				break
+			}
+		}
+	}
+	return changed
 }
 
 func nextEventMS(e TimedEffect, def *compiledEffect, interval int64) int64 {
 	next := e.RemainingMS
 	if def.periodic != nil {
-		tick := interval - e.ProgressMS
+		tick := def.interval(interval) - e.ProgressMS
 		if next < 0 || tick < next {
 			next = tick
 		}
@@ -149,6 +203,9 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 }
 
 func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64, combat, reset, force, start bool) error {
+	if b.ss.EffectTimeDisabled || interval <= 0 {
+		return nil
+	}
 	original := b.ss.CharacterInstances[id]
 	if len(original.TimedEffects) == 0 {
 		return nil
@@ -158,11 +215,11 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 		return fmt.Errorf("timed effects require compiled definitions")
 	}
 	matchesPhase := func(e TimedEffect) bool {
-		if e.Paused || e.AreaID != "" {
+		if e.Paused || e.Permanent || e.AreaID != "" {
 			return false
 		}
 		def := mechanics.effects[e.EffectID]
-		return !combat || def == nil || def.tickAtStart == start
+		return def == nil || !e.immediate(def) && (!combat || e.atStart(def) == start)
 	}
 	ready := force || combat
 	hasPersonal := false
@@ -180,16 +237,17 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 			continue
 		}
 		elapsed := end.Sub(e.anchor).Milliseconds()
+		tickInterval := def.interval(interval)
 		due := nextEventMS(e, def, interval)
 		if due >= 0 && elapsed >= due || (e.RemainingMS > 0 || def.periodic != nil) && elapsed >= 6000 {
 			ready = true
 		}
 		// Keep delayed wakeups bounded without dropping elapsed online time.
-		if def.periodic != nil && (!force || reset) && elapsed > 32*interval && (e.RemainingMS < 0 || e.RemainingMS > 32*interval) {
+		if def.periodic != nil && elapsed > 32*tickInterval && (e.RemainingMS < 0 || e.RemainingMS > 32*tickInterval) {
 			if reset {
 				return fmt.Errorf("обрабатываются пропущенные интервалы, повторите команду")
 			}
-			cutoff := e.anchor.Add(time.Duration(32*interval) * time.Millisecond)
+			cutoff := e.anchor.Add(time.Duration(32*tickInterval) * time.Millisecond)
 			if cutoff.Before(limit) {
 				limit = cutoff
 				b.backlog = true
@@ -229,7 +287,7 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 				continue
 			}
 			at := e.anchor.Add(time.Duration(ms) * time.Millisecond)
-			isTick := def.periodic != nil && e.ProgressMS+ms == interval
+			isTick := def.periodic != nil && e.ProgressMS+ms == def.interval(interval)
 			if !at.After(limit) && (index < 0 || at.Before(first) || at.Equal(first) && isTick && !tick) {
 				index, first, tick = i, at, isTick
 			}
@@ -240,6 +298,11 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 		e := c.TimedEffects[index]
 		def := mechanics.effects[e.EffectID]
 		if tick {
+			if combat {
+				if err := b.reserveCombatTicks(1); err != nil {
+					return err
+				}
+			}
 			next, err := periodicWrite(b.ss, b.registry, c, e, def.periodic)
 			if err != nil {
 				// Isolate a formula invalidated by later edits. Keep its last
@@ -280,7 +343,9 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 			debitEffect(e, ms, mechanics.effects[e.EffectID].periodic != nil)
 		}
 		if reset {
-			e.ProgressMS = 0
+			if def := mechanics.effects[e.EffectID]; def == nil || def.tickIntervalMS == 0 {
+				e.ProgressMS = 0
+			}
 			e.anchor = end
 		}
 	}
@@ -295,8 +360,12 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 }
 
 func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
+	b.clockTime = now
 	if err := b.reconcileAreaModifiers(false); err != nil {
 		return err
+	}
+	if b.ss.EffectTimeDisabled {
+		return nil
 	}
 	if err := b.advanceAreasReal(now, reset, force); err != nil {
 		return err
@@ -319,7 +388,7 @@ func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
 func (s *Server) processEffectClocks(now time.Time, force bool) error {
 	batches := []*effectClockBatch{}
 	for _, ss := range s.sessions {
-		if len(ss.timedRecipients) == 0 && !ss.hasAreaWork() {
+		if ss.EffectTimeDisabled && !ss.areaModifiersDirty || len(ss.timedRecipients) == 0 && !ss.hasAreaWork() {
 			continue
 		}
 		b := &effectClockBatch{ss: ss}

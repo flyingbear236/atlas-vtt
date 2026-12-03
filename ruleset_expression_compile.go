@@ -53,7 +53,7 @@ func (c *expressionCompiler) addFields(kind, owner string, path []string, raw an
 			c.stats.constants[address] = [0]any{}
 		}
 		return
-	case bool, string, int64:
+	case bool, string, int64, float64:
 		c.scalars[address] = literalType(v)
 		c.recordField(kind, key, literalType(v))
 	}
@@ -106,6 +106,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				c.aliases[owner] = owner + ".default"
 				c.aliases[owner+".base"] = owner + ".default"
 				stat := s.Registry.Stats[id]
+				if stat.Type != "" {
+					c.stats.types[id] = stat.Type
+				}
 				if stat.Default != nil {
 					c.stats.steps = append(c.stats.steps, statStep{id: id, owner: owner, field: "default"})
 				}
@@ -114,7 +117,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				}
 				if site, ok := c.sites[owner+".default"]; ok {
 					switch stat.Type {
-					case StatTypeInteger:
+					case StatTypeInteger, StatTypeNumber:
 						site.expected = exprNumber
 					case StatTypeString:
 						site.expected = exprText
@@ -138,6 +141,19 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.values["formula"], exprDynamic, targets...)
 				add("when", fields.values["when"], exprBool)
 			case "action":
+				if raw, ok := fields.values["cost"]; ok {
+					options, err := parseActionCosts(raw, s.Registry.Stats)
+					if err != nil {
+						return fmt.Errorf("%s.cost: %w", owner, err)
+					}
+					for i, option := range options {
+						for _, entry := range option {
+							if formula, ok := entry.raw.(string); ok {
+								add(costProgramKey(i, entry.stat), formula, exprNumber)
+							}
+						}
+					}
+				}
 				if dist, ok := fields.values["range"].(map[string]any); ok {
 					add("range.formula", dist["formula"], exprNumber)
 				}
@@ -196,6 +212,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		}
 	}
 	for id, stat := range s.Registry.Stats {
+		if stat.Budget && c.stats.types[id] != StatTypeInteger && c.stats.types[id] != StatTypeNumber {
+			return fmt.Errorf("stat.%s: budget requires a numeric resource", id)
+		}
 		if stat.Movement && c.stats.types[id] != StatTypeInteger && stat.Type != StatTypeInteger {
 			return fmt.Errorf("stat.%s: movement requires an integer resource", id)
 		}
@@ -299,7 +318,13 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 		if want != exprDynamic {
 			p.Type = want
 		}
-		p.integer = p.Type == exprNumber && (site.kind == "stat" && site.field == "default" || site.kind == "action" && (site.field == "roll" || len(site.targets) > 0))
+		p.integer = p.Type == exprNumber && (site.kind == "stat" && site.field == "default" && c.stats.types[strings.TrimPrefix(site.owner, "stat.")] != StatTypeNumber || site.kind == "action" && (site.field == "roll" || len(site.targets) > 0))
+		if site.kind == "action" && len(site.targets) == 1 {
+			parts, _ := parseRulesetPath(site.targets[0])
+			if len(parts) >= 3 && c.stats.types[rulesetPath(parts[1:len(parts)-1])] == StatTypeNumber {
+				p.integer = false
+			}
+		}
 		// Only reads in the expression require a game target. An effect may
 		// happen to modify an action whose own ID starts with "target.".
 		for _, dep := range p.Dependencies {
@@ -352,7 +377,9 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 		if site.field == "default" {
 			switch program.Type {
 			case exprNumber:
-				c.stats.types[id] = StatTypeInteger
+				if c.stats.types[id] != StatTypeNumber {
+					c.stats.types[id] = StatTypeInteger
+				}
 			case exprText:
 				c.stats.types[id] = StatTypeString
 			case exprBool:

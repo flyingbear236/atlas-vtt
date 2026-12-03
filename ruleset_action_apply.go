@@ -20,6 +20,7 @@ type ActionChangePlan struct {
 	// public change list describes the declared writes in execution order.
 	replacements map[string]CharacterInstance
 	areas        []AreaEffect
+	areaBursts   []AreaEffect
 	areaWrites   map[int]bool
 }
 
@@ -236,6 +237,9 @@ func (r *actionExecution) validatePlan() error {
 		c := r.plan.replacements[op.Instance.CharacterID]
 		for _, e := range c.TimedEffects {
 			if e.ID == op.TimedID {
+				if e.immediate(def) || r.session.EffectTimeDisabled {
+					break
+				}
 				if _, err := periodicWrite(r.session, r.registry, c, e, def.periodic); err != nil {
 					return fmt.Errorf("invalid periodic apply: %w", err)
 				}

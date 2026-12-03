@@ -20,7 +20,7 @@ const (
 
 // The lexer consumes the entire input. Identifiers and field access never
 // dispatch to host functions or methods.
-var expressionToken = regexp.MustCompile(`^(?:[0-9]+[dD][0-9]+|[0-9]+|[\pL_][\pL\pN_]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|==|!=|<=|>=|&&|\|\||[.+*/%()!<>-])`)
+var expressionToken = regexp.MustCompile(`^(?:[0-9]+[dD][0-9]+|[0-9]+(?:\.[0-9]+)?|[\pL_][\pL\pN_]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|==|!=|<=|>=|&&|\|\||[.+*/%()!<>-])`)
 
 type exprNode struct {
 	op            string
@@ -85,7 +85,7 @@ func (p *exprParser) parse(minPrec, depth int) (*exprNode, error) {
 		// Parse a signed literal as a unit so MinInt64 is representable.
 		if t == "-" && p.token != "" && p.token[0] >= '0' && p.token[0] <= '9' && !strings.ContainsAny(p.token, "dD") {
 			n.op = "literal"
-			n.literal, err = strconv.ParseInt("-"+p.token, 10, 64)
+			n.literal, err = parseExprNumber("-" + p.token)
 			p.advance()
 		} else {
 			precedence := 7
@@ -100,7 +100,7 @@ func (p *exprParser) parse(minPrec, depth int) (*exprNode, error) {
 			n.op = "throw"
 			n.literal, err = parseExprDice(t)
 		} else {
-			n.literal, err = strconv.ParseInt(t, 10, 64)
+			n.literal, err = parseExprNumber(t)
 		}
 	case t[0] == '"' || t[0] == '\'':
 		n.op = "literal"
@@ -184,6 +184,23 @@ func (p *exprParser) closeParen() error {
 	p.advance()
 	return nil
 }
+
+// Decimal literals use the same bounded exact arithmetic as division. Keep
+// integer literals subject to the existing signed 64-bit limit.
+func parseExprNumber(s string) (any, error) {
+	if !strings.Contains(s, ".") {
+		return strconv.ParseInt(s, 10, 64)
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil, fmt.Errorf("invalid decimal literal")
+	}
+	if _, err := checkedRat(r); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
 func isExprName(t string) bool {
 	return t != "" && (t[0] == '_' || t[0] >= 'a' && t[0] <= 'z' || t[0] >= 'A' && t[0] <= 'Z' || t[0] >= 128)
 }
@@ -360,6 +377,12 @@ func exprScalar(raw any) (exprValue, error) {
 		return exprScalar(v.Interface())
 	case int64:
 		return exprInteger(v), nil
+	case float64:
+		r, ok := new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
+		if !ok {
+			return exprValue{}, fmt.Errorf("non-finite number")
+		}
+		return checkedRat(r)
 	case string:
 		if len(v) <= MaxDefinitionDocumentBytes {
 			return exprValue{typ: exprText, text: v}, nil

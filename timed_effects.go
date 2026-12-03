@@ -42,11 +42,14 @@ func (f *capturedFields) UnmarshalJSON(data []byte) error {
 
 type TimedEffect struct {
 	ID           string            `json:"id" toml:"id"`
+	OriginAreaID string            `json:"originAreaId,omitempty" toml:"origin_area_id,omitempty"`
+	TickAt       string            `json:"tickAt,omitempty" toml:"tick_at,omitempty"`
+	Permanent    bool              `json:"permanent,omitempty" toml:"permanent,omitempty"`
 	AreaID       string            `json:"areaId,omitempty" toml:"area_id,omitempty"`
 	EffectID     string            `json:"effectId" toml:"effect"`
 	Source       ActionInstanceRef `json:"source" toml:"source"`
 	Recipient    string            `json:"recipient" toml:"recipient"`
-	RemainingMS  int64             `json:"remainingMs" toml:"remaining_ms"` // -1 is unlimited
+	RemainingMS  int64             `json:"remainingMs,omitempty" toml:"remaining_ms,omitempty"` // -1 is unlimited; omitted for permanent modifiers
 	ProgressMS   int64             `json:"progressMs,omitempty" toml:"progress_ms,omitempty"`
 	SourceFields capturedFields    `json:"sourceFields,omitempty" toml:"source_fields,omitempty"`
 	Paused       bool              `json:"paused,omitempty" toml:"paused,omitempty"`
@@ -59,10 +62,13 @@ func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
 	}
 	seen := map[string]bool{}
 	for _, e := range c.TimedEffects {
-		if validateID(e.ID) != nil || seen[e.ID] || e.Recipient != c.ID || (validateID(e.Source.CharacterID) != nil && !(e.AreaID != "" && e.Source.CharacterID == "" && e.Source.ItemID == "")) || e.Source.ElementID != "" ||
+		if validateID(e.ID) != nil || seen[e.ID] || e.Recipient != c.ID || (validateID(e.Source.CharacterID) != nil && !((e.AreaID != "" || e.OriginAreaID != "") && e.Source.CharacterID == "" && e.Source.ItemID == "")) || e.Source.ElementID != "" ||
 			(e.Source.ItemID != "" && validateID(e.Source.ItemID) != nil) || r.Effects[e.EffectID] == nil ||
-			e.RemainingMS < -1 || e.RemainingMS == 0 || e.RemainingMS > maxTimedMS || e.ProgressMS < 0 || e.ProgressMS >= 86400000 {
+			e.RemainingMS < -1 || e.RemainingMS == 0 && !e.Permanent || e.RemainingMS > maxTimedMS || e.ProgressMS < 0 || e.ProgressMS >= 86400000 {
 			return fmt.Errorf("invalid timed effect %q", e.ID)
+		}
+		if e.TickAt != "" && !validEffectPhase(e.TickAt) || e.OriginAreaID != "" && validateID(e.OriginAreaID) != nil || e.Permanent && (e.RemainingMS != 0 || e.AreaID != "" || e.ProgressMS != 0 || r.Effects[e.EffectID].values["kind"] == "periodic") {
+			return fmt.Errorf("invalid effect timing")
 		}
 		if e.AreaID != "" && (validateID(e.AreaID) != nil || e.RemainingMS != -1 || e.ProgressMS != 0) {
 			return fmt.Errorf("invalid area modifier")
@@ -81,6 +87,19 @@ func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
 		seen[e.ID] = true
 	}
 	return nil
+}
+
+func (e TimedEffect) atStart(d *compiledEffect) bool {
+	if e.TickAt != "" {
+		return e.TickAt == "turn_start"
+	}
+	return d.tickAtStart
+}
+func (e TimedEffect) immediate(d *compiledEffect) bool {
+	if e.TickAt != "" {
+		return e.TickAt == "immediate"
+	}
+	return d.tickImmediate
 }
 
 func durationMS(v exprValue) (int64, error) {
@@ -144,9 +163,6 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		ref = *r.result.Target
 	}
 	c := r.draft(ref.CharacterID)
-	if len(c.TimedEffects) >= maxTimedEffects {
-		return fmt.Errorf("timed effect limit reached")
-	}
 	v, err := r.frame.Evaluate(g.duration)
 	if err != nil {
 		return err
@@ -178,8 +194,33 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		}
 		e.SourceFields = fields
 	}
+	if def.periodic != nil && (def.tickImmediate || r.session.EffectTimeDisabled) {
+		next, changes, err := periodicWriteChanges(r.session, r.registry, c, e, def.periodic)
+		if err != nil {
+			return err
+		}
+		r.plan.Changes = append(r.plan.Changes, changes...)
+		message := "Эффект применён однократно."
+		for _, impact := range actionImpacts(&ActionChangePlan{Changes: changes}, &ref, r.registry.Stats) {
+			message += " " + impact.Name + ": " + impact.Delta + "."
+		}
+		r.recordOperation(next, ActionOperation{Kind: "grant", Instance: ref, EffectID: g.effectID}, prefix+"grant.effect."+g.effectID, message)
+		return nil
+	}
+	if len(c.TimedEffects) >= maxTimedEffects {
+		return fmt.Errorf("timed effect limit reached")
+	}
+	if r.session.EffectTimeDisabled {
+		e.RemainingMS = 0
+		e.Permanent = true
+		ms = 0
+	}
 	c.TimedEffects = append(c.TimedEffects, e)
-	r.recordOperation(c, ActionOperation{Kind: "grant", Instance: ref, EffectID: g.effectID, TimedID: e.ID, DurationMS: ms}, prefix+"grant.effect."+g.effectID, "Наложен временный эффект.")
+	message := "Наложен временный эффект."
+	if e.Permanent {
+		message = "Наложен постоянный эффект."
+	}
+	r.recordOperation(c, ActionOperation{Kind: "grant", Instance: ref, EffectID: g.effectID, TimedID: e.ID, DurationMS: ms}, prefix+"grant.effect."+g.effectID, message)
 	return nil
 }
 

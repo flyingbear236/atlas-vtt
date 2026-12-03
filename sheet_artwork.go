@@ -112,6 +112,11 @@ func sheetArtworkVisibleTo(ss *Session, m *Member, assetID string) bool {
 				}
 			}
 		}
+		for _, effect := range c.TimedEffects {
+			if ss.EffectArtwork[effect.EffectID] == assetID {
+				return true
+			}
+		}
 		for _, eid := range c.EffectIDs {
 			if ss.EffectArtwork[eid] == assetID {
 				return true

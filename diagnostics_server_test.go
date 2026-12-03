@@ -52,6 +52,10 @@ func TestDiagnosticServerMetadataAndHTTP(t *testing.T) {
 func TestDiagnosticReasonAndProjectedWirePrivacy(t *testing.T) {
 	for _, c := range []struct{ input, want string }{
 		{"division by zero", "division by zero"},
+		{"cost: платное действие доступно только в свой ход", "платное действие доступно только в свой ход"},
+		{"персонаж не участвует в бою", "персонаж не участвует в бою"},
+		{"cost: недостаточно ресурсов для действия", "недостаточно ресурсов для действия"},
+		{"cost: ресурс действия недоступен: PRIVATE", "ресурс действия недоступен"},
 		{"roll: division by zero", "division by zero"},
 		{"unknown v0.4 action \"PRIVATE\"", "unknown v0.4 action %q"},
 		{"PRIVATE_SECRET", "unclassified_error"},

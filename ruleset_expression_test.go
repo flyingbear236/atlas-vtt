@@ -21,13 +21,14 @@ func TestRulesetExpressionValues(t *testing.T) {
 	for _, tc := range []struct{ source, want string }{
 		{"floor((16 - 10) / 2)", "3"}, {"2 + floor((6 - 1) / 4)", "3"}, {"floor(-5/4)", "-2"},
 		{"9007199254740993 - 9007199254740992", "1"}, {"(1 / 3) * 3", "1"}, {"1 / 3", "1/3"},
-		{"-9223372036854775808", "-9223372036854775808"}, {"2 + 3 * 4", "14"},
+		{"0.1 + 0.2", "3/10"}, {"2.5 * 4", "10"}, {"-1.25 + 0.5", "-3/4"}, {"floor(-2.5)", "-3"}, {"+2.50", "5/2"},
+		{"source.weight * 0.5", "3/2"}, {"-9223372036854775808", "-9223372036854775808"}, {"2 + 3 * 4", "14"},
 		{"true && !(3 >= 4) && 'abc' != 'abcd'", "true"}, {"false && target.stateless == 0", "false"},
 		{"actor.profile.\"custom.key\"", "hello"}, {"source.weapon_group == 'martial'", "true"},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			p := actionExpr(t, tc.source)
-			f := ExpressionFrame{Bindings: map[string]any{"actor": map[string]any{"profile": map[string]any{"custom.key": "hello"}}, "source.weapon_group": "martial"}}
+			f := ExpressionFrame{Bindings: map[string]any{"actor": map[string]any{"profile": map[string]any{"custom.key": "hello"}}, "source.weapon_group": "martial", "source.weight": int64(3)}}
 			value, err := f.Evaluate(p)
 			if err != nil {
 				t.Fatal(err)
@@ -48,7 +49,7 @@ func TestRulesetExpressionValues(t *testing.T) {
 	}
 }
 func TestRulesetExpressionRejectsInvalidPrograms(t *testing.T) {
-	for _, source := range []string{"x", "foo(1)", "1 + true", "'bad' * 3", "2 == '2'", "floor(false)", "1d0", "101d6", "dice('0d6')", "1d10001", "stat.missing", "roll.missing", "value", "var.unknown", "[1]", "1;2", "1.1", "9223372036854775808", "true garbage", "(1", strings.Repeat("(", 60) + "1" + strings.Repeat(")", 60), strings.Repeat("1+", 60) + "1", strings.Repeat(" ", maxExpressionBytes) + "1"} {
+	for _, source := range []string{"x", "foo(1)", "1 + true", "'bad' * 3", "2 == '2'", "floor(false)", "1d0", "101d6", "dice('0d6')", "1d10001", "stat.missing", "roll.missing", "value", "var.unknown", "[1]", "1;2", "1.1.1", "1.", ".5", "2.5d6", "9223372036854775808.0", "0." + strings.Repeat("0", 50) + "1", "9223372036854775808", "true garbage", "(1", strings.Repeat("(", 60) + "1" + strings.Repeat(")", 60), strings.Repeat("1+", 60) + "1", strings.Repeat(" ", maxExpressionBytes) + "1"} {
 		_, err := ParseRulesetTOML([]byte(fmt.Sprintf("[action.test]\nroll = %q\n", source)))
 		if err == nil || !strings.Contains(err.Error(), "action.test.roll") {
 			t.Errorf("missing diagnostic for %.80q: %v", source, err)

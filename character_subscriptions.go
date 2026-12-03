@@ -66,6 +66,7 @@ type inventorySheetEffect struct {
 	ArtworkAssetID string   `json:"artworkAssetId,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
+	Description    string   `json:"description,omitempty"`
 	Targets        []string `json:"targets,omitempty"`
 	Formula        string   `json:"formula,omitempty"`
 	Condition      string   `json:"condition,omitempty"`
@@ -149,6 +150,7 @@ func inventoryDetailsForSheet(registry EffectiveRegistry, items []InventoryItem,
 					entry := inventorySheetEffect{ID: "effect." + id, Name: name, Targets: append([]string(nil), effect.targets...), Formula: effect.formulaSource, Status: "Активен", State: "active", SourceID: item.ID, SourceName: inventoryItemName(registry.Objects, item), SourceKind: "item"}
 					if def != nil {
 						entry.Condition, _ = def.values["when"].(string)
+						entry.Description, _ = def.values["description"].(string)
 					}
 					if effect.unique {
 						entry.Stack = "unique"
@@ -225,14 +227,22 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 		return result
 	}
 	// The same sorted first-source rule is used by ActiveEffects for unique.
-	firstItemSource := make(map[string]string)
+	firstOtherSource := make(map[string]string)
 	for _, item := range instance.Inventory {
 		if !item.Equipped {
 			continue
 		}
 		for _, entry := range details[item.ID].Effects {
-			if firstItemSource[entry.ID] == "" || item.ID < firstItemSource[entry.ID] {
-				firstItemSource[entry.ID] = item.ID
+			if firstOtherSource[entry.ID] == "" || item.ID < firstOtherSource[entry.ID] {
+				firstOtherSource[entry.ID] = item.ID
+			}
+		}
+	}
+	for _, timed := range instance.TimedEffects {
+		if def := registry.mechanics.effects[timed.EffectID]; def != nil && def.periodic == nil {
+			key, source := "effect."+timed.EffectID, "timed:"+timed.ID
+			if firstOtherSource[key] == "" || source < firstOtherSource[key] {
+				firstOtherSource[key] = source
 			}
 		}
 	}
@@ -255,6 +265,7 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 		}
 		if definition := registry.Effects[id]; definition != nil {
 			entry.Condition, _ = definition.values["when"].(string)
+			entry.Description, _ = definition.values["description"].(string)
 		}
 		if effect.unique {
 			entry.Stack = "unique"
@@ -268,7 +279,7 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 		}
 		// ActiveEffects selects the lowest source ID for stack=unique,
 		// regardless of whether the grant came from an item or directly.
-		if effect.unique && !effect.sourceScope && firstItemSource[entry.ID] != "" && firstItemSource[entry.ID] < instance.ID {
+		if effect.unique && !effect.sourceScope && firstOtherSource[entry.ID] != "" && firstOtherSource[entry.ID] < instance.ID {
 			entry.Status, entry.State = "Не складывается (unique)", "inactive"
 		}
 		if entry.State == "active" && (entry.Condition != "" || effect.needsSource || effect.needsTarget || effect.sourceScope) {
@@ -285,22 +296,78 @@ type characterPermissions struct {
 }
 
 type timedEffectView struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	Mechanic    string         `json:"mechanic,omitempty"`
-	Area        bool           `json:"area,omitempty"`
-	TickAtStart bool           `json:"tickAtStart,omitempty"`
-	NextTick    []actionImpact `json:"nextTick,omitempty"`
-	RemainingMS int64          `json:"remainingMs"`
-	Paused      bool           `json:"paused,omitempty"`
+	inventorySheetEffect
+	DefinitionID    string         `json:"definitionId"`
+	Mechanic        string         `json:"mechanic,omitempty"`
+	Area            bool           `json:"area,omitempty"`
+	AreaRemainingMS *int64         `json:"areaRemainingMs,omitempty"`
+	AreaTimePaused  bool           `json:"areaTimePaused,omitempty"`
+	Permanent       bool           `json:"permanent,omitempty"`
+	TickIntervalMS  int64          `json:"tickIntervalMs,omitempty"`
+	Periodic        bool           `json:"periodic,omitempty"`
+	Immediate       bool           `json:"immediate,omitempty"`
+	TimeDisabled    bool           `json:"timeDisabled,omitempty"`
+	Realtime        bool           `json:"realtime,omitempty"`
+	TickAtStart     bool           `json:"tickAtStart,omitempty"`
+	NextTick        []actionImpact `json:"nextTick,omitempty"`
+	RemainingMS     int64          `json:"remainingMs"`
+	Paused          bool           `json:"paused,omitempty"`
 }
 
-func timedEffectsForSheet(session *Session, instance CharacterInstance, registry EffectiveRegistry, realtime bool) []timedEffectView {
+// Source bindings may contain hidden characters or consumed items. Resolve only
+// sources the viewer can access; never expose captured fields or hidden area IDs.
+func timedEffectSourceName(session *Session, member *Member, registry EffectiveRegistry, instance CharacterInstance, e TimedEffect) string {
+	if e.AreaID != "" || e.OriginAreaID != "" {
+		return "Область на карте"
+	}
+	if !memberCanAccessCharacter(session, member, e.Source.CharacterID) {
+		return "Другой персонаж"
+	}
+	source := session.CharacterInstances[e.Source.CharacterID]
+	name := source.Name
+	if source.ID == instance.ID {
+		name = "У персонажа"
+	} else if name == "" {
+		name = "Другой персонаж"
+	}
+	if e.Source.ItemID != "" {
+		for _, item := range source.Inventory {
+			if item.ID == e.Source.ItemID {
+				return name + " · " + inventoryItemName(registry.Objects, item)
+			}
+		}
+		return name + " · Предмет израсходован или удалён"
+	}
+	return name
+}
+
+func timedEffectsForSheet(session *Session, member *Member, instance CharacterInstance, registry EffectiveRegistry, realtime bool, active *ActiveEffects) []timedEffectView {
 	if len(instance.TimedEffects) == 0 {
 		return nil
 	}
 	now := time.Now()
+	// Zone grants have no personal expiry. Resolve their clock from the
+	// authoritative areas on the character's referenced scenes, once per sheet.
+	var areas map[string]AreaEffect
+	for _, e := range instance.TimedEffects {
+		if e.AreaID == "" {
+			continue
+		}
+		areas = make(map[string]AreaEffect)
+		seen := make(map[string]bool)
+		for ref := range session.characterReferences[instance.ID] {
+			if seen[ref.SceneID] {
+				continue
+			}
+			seen[ref.SceneID] = true
+			if scene := session.Scenes[ref.SceneID]; scene != nil {
+				for _, area := range scene.Areas {
+					areas[area.ID] = area
+				}
+			}
+		}
+		break
+	}
 	var out []timedEffectView
 	for _, e := range instance.TimedEffects {
 		fields := registry.Effects[e.EffectID]
@@ -316,28 +383,76 @@ func timedEffectsForSheet(session *Session, instance CharacterInstance, registry
 		if realtime && remaining > 0 && !e.Paused && !e.anchor.IsZero() {
 			remaining = max(int64(0), remaining-max(int64(0), now.Sub(e.anchor).Milliseconds()))
 		}
-		view := timedEffectView{ID: e.ID, Name: name, Description: description, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused}
+		view := timedEffectView{
+			inventorySheetEffect: inventorySheetEffect{
+				ID: e.ID, Name: name, Description: description, Status: "Активен", State: "active",
+				SourceKind: "timed", SourceName: timedEffectSourceName(session, member, registry, instance, e),
+				ArtworkAssetID: session.EffectArtwork[e.EffectID],
+			},
+			DefinitionID: "effect." + e.EffectID, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused, Permanent: e.Permanent,
+		}
+		if area, ok := areas[e.AreaID]; ok {
+			remaining := area.RemainingMS
+			if realtime && remaining > 0 && !area.Paused && !area.anchor.IsZero() {
+				remaining = max(int64(0), remaining-max(int64(0), now.Sub(area.anchor).Milliseconds()))
+			}
+			view.AreaRemainingMS = &remaining
+			view.AreaTimePaused = area.Paused || session.EffectTimeDisabled
+		}
+		if e.Permanent {
+			view.SourceKind = "permanent"
+		}
+		if e.Paused {
+			view.Status, view.State = "Ошибка расчёта, таймер приостановлен", "conditional"
+		}
 		if registry.mechanics != nil {
 			if def := registry.mechanics.effects[e.EffectID]; def != nil && def.periodic != nil {
-				view.TickAtStart = def.tickAtStart
+				view.Periodic, view.Realtime, view.TickAtStart = true, realtime, e.atStart(def)
+				view.Immediate, view.TimeDisabled = e.immediate(def), session.EffectTimeDisabled
+				if !e.immediate(def) {
+					view.TickIntervalMS = def.tickIntervalMS
+				}
 				if raw, ok := fields.values["apply"].(map[string]any); ok {
 					if path, ok := raw["path"].(string); ok {
 						formula, _ := raw["formula"].(string)
+						view.Targets, view.Formula = []string{path}, formula
 						view.Mechanic = fmt.Sprintf("%s: %s", timedEffectTargetName(registry, path), formula)
 					}
 				}
-				if !e.Paused && !def.periodic.formula.UsesRandom {
+				if !e.Paused && !e.immediate(def) && !session.EffectTimeDisabled && !def.periodic.formula.UsesRandom {
 					if _, changes, err := periodicWriteChanges(session, registry, instance, e, def.periodic); err == nil {
 						ref := ActionInstanceRef{CharacterID: instance.ID}
 						view.NextTick = actionImpacts(&ActionChangePlan{Changes: changes}, &ref, registry.Stats)
 					}
 				}
 			} else if def != nil {
+				view.Targets = append([]string(nil), def.targets...)
+				view.Formula = def.formulaSource
+				view.Condition, _ = fields.values["when"].(string)
+				if def.unique {
+					view.Stack = "unique"
+				}
+				if def.sourceScope {
+					view.Scope = "source"
+				}
+				if def.unique && !def.sourceScope && len(def.targets) > 0 {
+					for _, group := range active.forTarget(def.targets[0]) {
+						if group.id == e.EffectID && len(group.sources) > 0 && group.sources[0].SourceID != "timed:"+e.ID {
+							view.Status, view.State = "Не складывается (unique)", "inactive"
+							break
+						}
+					}
+				}
+				if !e.Paused && view.State == "active" && (view.Condition != "" || def.needsSource || def.needsTarget || def.sourceScope) {
+					view.Status, view.State = "Условие проверяется при расчёте", "conditional"
+				}
 				names := make([]string, 0, len(def.targets))
 				for _, target := range def.targets {
 					names = append(names, timedEffectTargetName(registry, target))
 				}
 				if def.additiveEditable {
+					value := def.additiveValue
+					view.Value = &value
 					view.Mechanic = fmt.Sprintf("%s: %+d", strings.Join(names, ", "), def.additiveValue)
 				} else if formula, ok := fields.values["formula"].(string); ok {
 					view.Mechanic = strings.Join(names, ", ") + ": " + formula
@@ -443,7 +558,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	effective.Artwork = resolveCharacterArtwork(session, instance, preset, session.Ruleset)
 	effective.AvatarAssetID = effective.Artwork.AssetID
 	effective.HasAvatar = effective.Artwork.AssetID != ""
-	timed := timedEffectsForSheet(session, instance, registry, session.CombatSceneID == "")
+	timed := timedEffectsForSheet(session, member, instance, registry, session.CombatSceneID == "" && !session.EffectTimeDisabled, effective.activeEffects)
 	wireInstance := instance
 	wireInstance.UnplacedOwnerIDs = nil
 	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled
@@ -548,6 +663,13 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	for _, id := range instance.EffectIDs {
 		directEffects = append(directEffects, EffectGrant{EffectID: id, SourceID: instance.ID})
 	}
+	if registry.mechanics != nil {
+		for _, effect := range instance.TimedEffects {
+			if def := registry.mechanics.effects[effect.EffectID]; def != nil && def.periodic == nil {
+				directEffects = append(directEffects, EffectGrant{EffectID: effect.EffectID, SourceID: "timed:" + effect.ID})
+			}
+		}
+	}
 	itemDetails := inventoryDetailsForSheet(registry, instance.Inventory, directEffects...)
 	direct := directCharacterEffectsForSheet(registry, instance, itemDetails)
 	for _, item := range instance.Inventory {
@@ -564,7 +686,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	for i := range direct {
 		direct[i].ArtworkAssetID = session.EffectArtwork[sheetEffectDefinitionID(direct[i].ID)]
 	}
-	referenceNames := sheetReferenceNames(session, registry, actions, itemDetails, direct)
+	referenceNames := sheetReferenceNames(session, registry, actions, itemDetails, direct, timed)
 	var combined []inventorySheetEffect
 	if legacy {
 		// Preserve the full effects list for clients that don't opt into deltas.

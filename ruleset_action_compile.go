@@ -6,6 +6,7 @@ import (
 )
 
 type compiledAction struct {
+	costs                     [][]actionCostEntry
 	selector                  string
 	rangeLimit                *distancePlan
 	success                   *Expression
@@ -63,6 +64,29 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		owner := "action." + id
 		plan := compiledAction{success: c.programs[owner+".success"]}
 		plan.selector, _ = body["target"].(string)
+		if raw, ok := body["cost"]; ok {
+			options, err := parseActionCosts(raw, nil)
+			if err != nil {
+				return nil, err
+			}
+			for i, option := range options {
+				for j := range option {
+					entry := &option[j]
+					entry.program = c.programs[owner+"."+costProgramKey(i, entry.stat)]
+					if entry.program != nil {
+						if entry.program.UsesRandom || entry.program.UsesOptionalTarget {
+							return nil, fmt.Errorf("%s.cost: cost must not depend on dice or target", owner)
+						}
+						for _, dep := range entry.program.Dependencies {
+							if dep == "roll" || strings.HasPrefix(dep, "var.") {
+								return nil, fmt.Errorf("%s.cost: cost cannot read roll or action variables", owner)
+							}
+						}
+					}
+				}
+			}
+			plan.costs = options
+		}
 		if fields, ok := body["range"].(map[string]any); ok {
 			p, err := compileDistance(fields, c.programs[owner+".range.formula"])
 			if err != nil {

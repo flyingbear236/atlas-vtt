@@ -6,6 +6,22 @@ import "strings"
 // strings: they may contain TOML, private names, filesystem paths or credentials.
 // Keep new business errors here (or introduce a typed diagnostic code).
 var diagnosticExactReasons = map[string]struct{}{
+	"ресурс действия недоступен":                  {},
+	"платное действие доступно только в свой ход": {},
+	"персонаж не участвует в бою":                 {},
+	"недостаточно ресурсов для действия":          {},
+	"Действие недоступно":                         {},
+	"Действие или источник недоступны":            {},
+	"Действие не использует выбор цели":           {},
+	"Масштаб сцены не задан":                      {},
+	"Не удалось вычислить дальность":              {},
+	"Не удалось вычислить радиус":                 {},
+	"invalid budget current":                      {},
+	"invalid budget maximum":                      {},
+	"integer budget overflow":                     {},
+	"cost is below resource precision":            {},
+	"invalid decimal literal":                     {},
+
 	"optional target is missing": {},
 	"accessRevoked":              {},
 	"timeout":                    {},
@@ -466,6 +482,8 @@ var diagnosticExactReasons = map[string]struct{}{
 }
 
 var diagnosticReasonPatterns = [...]struct{ fragment, template string }{
+	{"ресурс действия недоступен:", "ресурс действия недоступен"},
+	{".cost_multiplier must be nonnegative", "stat.%s.cost_multiplier must be nonnegative"},
 	{"Изображение больше недоступно:", "Изображение больше недоступно"},
 	{"Устаревшая registry revision:", "Устаревшая registry revision"},
 	{"must address an editable stat base or resource current", "apply.path %q must address an editable stat base or resource current"},

@@ -141,9 +141,9 @@ func parseRulesetPath(path string) ([]string, error) {
 }
 
 var rulesetReservedFields = map[string][]string{
-	"stat":      {"name", "description", "type", "default", "resource", "movement"},
-	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area"},
+	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill"},
+	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval"},
+	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
@@ -154,6 +154,8 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 	switch kind + "." + key {
 	case "stat.default":
 		return table["formula"] != nil
+	case "action.cost":
+		return len(table) > 0
 	case "action.range":
 		return table["formula"] != nil
 	case "action.area":
@@ -418,6 +420,8 @@ func rulesetStatType(raw any) StatType {
 	switch raw.(type) {
 	case int64:
 		return StatTypeInteger
+	case float64:
+		return StatTypeNumber
 	case bool:
 		return StatTypeBoolean
 	case string:
@@ -439,10 +443,10 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 	def := StatDefinition{ID: id, Name: name, V04: fields}
 	if raw, exists := f["type"]; exists {
 		switch raw {
-		case "integer", "boolean", "string":
+		case "integer", "number", "boolean", "string":
 			def.Type = StatType(raw.(string))
 		default:
-			return def, fmt.Errorf("type must be integer, boolean or string")
+			return def, fmt.Errorf("type must be integer, number, boolean or string")
 		}
 	}
 	if raw, exists := f["resource"]; exists {
@@ -464,6 +468,26 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 			return def, fmt.Errorf("movement requires an integer resource")
 		}
 	}
+	if raw, exists := f["budget"]; exists {
+		value, ok := raw.(bool)
+		if !ok {
+			return def, fmt.Errorf("budget must be boolean")
+		}
+		def.Budget = value
+	}
+	if raw, exists := f["refill"]; exists {
+		value, ok := raw.(string)
+		if !ok || (value != "turn_start" && value != "turn_end" && value != "never") {
+			return def, fmt.Errorf("refill must be turn_start, turn_end or never")
+		}
+		if !def.Budget && !def.Movement {
+			return def, fmt.Errorf("refill requires budget or movement")
+		}
+		def.Refill = value
+	}
+	if def.Budget && (!def.IsResource() || (def.Type != "" && def.Type != StatTypeInteger && def.Type != StatTypeNumber)) {
+		return def, fmt.Errorf("budget requires a numeric resource")
+	}
 	raw := f["default"]
 	if formula, ok := raw.(map[string]any); ok {
 		if len(formula) != 1 {
@@ -474,15 +498,18 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 	}
 	inferred := rulesetStatType(raw)
 	if inferred == "" {
-		return def, fmt.Errorf("default must be an integer, boolean, string or formula")
+		return def, fmt.Errorf("default must be an integer, number, boolean, string or formula")
 	}
 	if def.Type == "" {
 		def.Type = inferred
-	} else if def.Type != inferred {
+	} else if def.Type != inferred && !(def.Type == StatTypeNumber && inferred == StatTypeInteger) {
 		return def, fmt.Errorf("default has type %q, expected %q", inferred, def.Type)
 	}
 	if def.Movement && def.Type != StatTypeInteger {
 		return def, fmt.Errorf("movement requires an integer resource")
+	}
+	if def.Budget && def.Type != StatTypeInteger && def.Type != StatTypeNumber {
+		return def, fmt.Errorf("budget requires a numeric resource")
 	}
 	value, err := tomlStatValue(raw, def.Type)
 	def.Default = &value
@@ -549,8 +576,16 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 }
 
 func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
-	if v, ok := f["tick_at"]; ok && (f["kind"] != "periodic" || v != "turn_start" && v != "turn_end") {
-		return fmt.Errorf("tick_at requires a periodic effect and turn_start or turn_end")
+	if v, ok := f["tick_at"]; ok && (f["kind"] != "periodic" || !validEffectPhase(v)) {
+		return fmt.Errorf("tick_at requires a periodic effect and immediate, turn_start or turn_end")
+	}
+	if v, ok := f["tick_interval"]; ok {
+		if f["kind"] != "periodic" || tickIntervalMS(v) == 0 {
+			return fmt.Errorf("tick_interval requires a periodic effect and 1–86400 seconds, whole milliseconds")
+		}
+		if f["tick_at"] == "immediate" {
+			return fmt.Errorf("immediate effects cannot define tick_interval")
+		}
 	}
 	switch f["kind"] {
 	case "periodic":
@@ -765,7 +800,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	if f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
+	if f["cost"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
 		return true
 	}
 	outcomes, _ := f["on"].(map[string]any)
@@ -817,6 +852,11 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		}
 	}
 	selector, _ := f["target"].(string)
+	if raw, ok := f["cost"]; ok {
+		if _, err := parseActionCosts(raw, s.Registry.Stats); err != nil {
+			return err
+		}
+	}
 	if raw, ok := f["range"]; ok {
 		if selector != "select(character)" && selector != "select(object)" && selector != "select(point)" {
 			return fmt.Errorf("range requires a spatial target")
@@ -955,8 +995,11 @@ func (s RulesetSnapshot) walkV04CharacterStats(parts []string, table map[string]
 		if expected == "" && s.Registry.statPlan != nil {
 			expected = s.Registry.statPlan.types[id]
 		}
-		if typ == "" || (expected != "" && expected != typ) {
+		if typ == "" || (expected != "" && expected != typ && !(expected == StatTypeNumber && typ == StatTypeInteger)) {
 			return fmt.Errorf("stat %q %s has incompatible type", id, key)
+		}
+		if expected != "" {
+			typ = expected
 		}
 		value, err := tomlStatValue(raw, typ)
 		if err != nil {

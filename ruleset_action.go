@@ -52,6 +52,7 @@ type ActionExecutionIssue struct {
 
 type actionExecution struct {
 	session               *Session
+	actorState            EffectiveCharacter
 	spatial               actionSpatialContext
 	initialCharacter      *CharacterInstance // state immediately before an autonomous write
 	registry              EffectiveRegistry
@@ -75,6 +76,9 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 	action := session.Ruleset.actionPlans[req.ActionID]
 	if err := run.checkSpatial(action, req); err != nil {
 		return run.failure("spatial", err)
+	}
+	if err := run.chargeActionCosts(action); err != nil {
+		return run.failure("cost", err)
 	}
 	if program := run.frame.Locals["roll"]; program != nil && !run.skip("roll", program.UsesOptionalTarget) {
 		roll := &ActionExecutionRoll{}
@@ -131,7 +135,7 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
-	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 {
+	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 {
 		run.result.Plan = &run.plan
 	}
 	run.collectVariables()
@@ -269,6 +273,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		return err
 	}
 	r.session, r.registry = session, registry
+	r.actorState = state
 	r.refs = map[string]ActionInstanceRef{"actor": {CharacterID: actor.ID}}
 	if source != nil {
 		ref := ActionInstanceRef{CharacterID: actor.ID, ItemID: source.ID}
