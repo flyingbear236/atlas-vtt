@@ -1,0 +1,90 @@
+package main
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMechanicEditsPreserveDefinitionsAndCompileLinkedChanges(t *testing.T) {
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := ParseRulesetTOML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal := func(path []string, value string) mechanicFieldEdit {
+		return mechanicFieldEdit{Path: path, Value: &value}
+	}
+	next, err := compileMechanicEdits(original, []mechanicDefinitionEdit{
+		{Kind: "action", ID: "molotov", Fields: []mechanicFieldEdit{literal([]string{"area", "radius", "formula"}, `"5"`), literal([]string{"area", "tick_at"}, `"turn_start"`), literal([]string{"area", "retain_on_exit"}, `true`)}},
+		{Kind: "effect", ID: "burning", Fields: []mechanicFieldEdit{literal([]string{"apply", "formula"}, `"value - 3"`), literal([]string{"area_defaults", "radius_meters"}, `5.5`), literal([]string{"area_defaults", "color"}, `"#00AA00"`), literal([]string{"area_defaults", "duration_ms"}, `12000`)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := readManualAreaDefaults(next.Registry.Effects["burning"].values)
+	if err != nil || defaults.RadiusMeters != 5.5 || defaults.DurationMS != 12000 || defaults.Color != "#00AA00" {
+		t.Fatalf("defaults: %+v %v", defaults, err)
+	}
+	if !equalRulesetFields(original.Registry.Actions["attack"].V04, next.Registry.Actions["attack"].V04) || !equalRulesetFields(original.Characters["hero"], next.Characters["hero"]) {
+		t.Fatal("unrelated definitions changed")
+	}
+	if _, err = compileMechanicEdits(original, []mechanicDefinitionEdit{{Kind: "effect", ID: "burning", Fields: []mechanicFieldEdit{literal([]string{"apply", "path"}, `"target.stat.missing.current"`)}}}); err == nil {
+		t.Fatal("invalid target accepted")
+	}
+}
+
+func TestAreaDefaultsDoNotChangeRunningMechanics(t *testing.T) {
+	before, err := newRulesetFields(map[string]any{"kind": "modifier", "target": "stat.sight", "formula": "false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "4.5"
+	after, err := editedMechanicFields(before, []mechanicFieldEdit{{Path: []string{"area_defaults", "radius_meters"}, Value: &raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalAreaEffectMechanics(before, after) {
+		t.Fatal("authoring defaults invalidated running effect")
+	}
+	raw = `"true"`
+	modified, err := editedMechanicFields(after, []mechanicFieldEdit{{Path: []string{"formula"}, Value: &raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if equalAreaEffectMechanics(after, modified) {
+		t.Fatal("mechanical change was ignored")
+	}
+}
+
+func TestMechanicEditOrderedAppliesAndCostScope(t *testing.T) {
+	original, err := ParseRulesetTOML([]byte(executorRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := `[{ path = "actor.stat.hp.current", formula = "value - 1" }, { path = "actor.stat.hp.current", formula = "value + 2" }]`
+	scope, cost := `"always"`, `{ hp = 1 }`
+	next, err := compileMechanicEdits(original, []mechanicDefinitionEdit{{Kind: "action", ID: "recover", Fields: []mechanicFieldEdit{{Path: []string{"apply"}, Value: &apply}, {Path: []string{"cost_scope"}, Value: &scope}, {Path: []string{"cost"}, Value: &cost}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := next.actionPlans["recover"]
+	if len(plan.direct.apply) != 2 || plan.costScope != "always" || len(plan.costs) != 1 || !equalRulesetFields(original.Registry.Actions["simple"].V04, next.Registry.Actions["simple"].V04) {
+		t.Fatal("incorrect saved definition")
+	}
+	fields, err := mechanicFieldsView(next.Registry.Actions["recover"].V04.values, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range fields {
+		if len(row.Path) == 1 && row.Path[0] == "apply" {
+			if len(row.ApplyEntries) != 2 || row.ApplyEntries[1].Formula != "value + 2" {
+				t.Fatalf("editor entries: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("apply row missing")
+}

@@ -51,6 +51,8 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	combatParticipant     bool
+	combatOwnTurn         bool
 	session               *Session
 	actorState            EffectiveCharacter
 	spatial               actionSpatialContext
@@ -125,10 +127,10 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 			return run.failure(op, err)
 		}
 	} else if action.success != nil {
-		if action.onSuccess != (actionConsequences{}) {
+		if action.onSuccess.hasOperations() {
 			run.skip("on.success", true)
 		}
-		if action.onFail != (actionConsequences{}) {
+		if action.onFail.hasOperations() {
 			run.skip("on.fail", true)
 		}
 	}
@@ -182,9 +184,16 @@ func (r *actionExecution) skip(op string, dependsOnTarget bool) bool {
 }
 
 func (r *actionExecution) consequences(prefix string, block actionConsequences) (string, error) {
-	if apply := block.apply; apply != nil && !r.skip(prefix+"apply", apply.path[0] == "target" || apply.formula.UsesOptionalTarget) {
+	for i, apply := range block.apply {
+		op := prefix + "apply"
+		if len(block.apply) > 1 {
+			op = fmt.Sprintf("%s.%d", op, i)
+		}
+		if r.skip(op, apply.path[0] == "target" || apply.formula.UsesOptionalTarget) {
+			continue
+		}
 		if err := r.apply(apply); err != nil {
-			return prefix + "apply", err
+			return op, err
 		}
 	}
 	if block.grant != nil {
@@ -271,6 +280,19 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	bindings, source, err := characterActionBindings(actor, state, registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID})
 	if err != nil {
 		return err
+	}
+	r.result.ActionID = req.ActionID
+	if session.CombatSceneID == scene.ID {
+		for _, e := range scene.Initiative.Entries {
+			t := scene.Tokens[e.TokenID]
+			if t.ID != "" && t.CharacterInstanceID == actor.ID && memberCanControlToken(member, t) && (req.ActorTokenID == "" || req.ActorTokenID == t.ID) {
+				r.combatParticipant = true
+				if t.ID == activeInitiativeToken(scene) {
+					r.combatOwnTurn = true
+					break
+				}
+			}
+		}
 	}
 	r.session, r.registry = session, registry
 	r.actorState = state

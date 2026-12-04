@@ -30,8 +30,9 @@ type ResourceOverlayConfig struct {
 }
 
 type CharacterDisplay struct {
-	ID        string                       `json:"id"`
-	Resources map[string]EffectiveResource `json:"resources"`
+	ID           string                       `json:"id"`
+	Resources    map[string]EffectiveResource `json:"resources"`
+	CombatStatus *CombatStatus                `json:"combatStatus,omitempty"`
 }
 
 func cloneResourceOverlayConfig(config []ResourceOverlayConfig) []ResourceOverlayConfig {
@@ -108,6 +109,9 @@ func resourceOverlayDefinitions(registry EffectiveRegistry, config []ResourceOve
 }
 
 func characterDisplayForConfig(session *Session, registry EffectiveRegistry, characterID string, diagnostics ...*Server) (CharacterDisplay, bool) {
+	return characterDisplayForCombatRules(session, registry, characterID, session.tokenStateRules(registry), diagnostics...)
+}
+func characterDisplayForCombatRules(session *Session, registry EffectiveRegistry, characterID string, rules []TokenStateRule, diagnostics ...*Server) (CharacterDisplay, bool) {
 	instance, exists := session.CharacterInstances[characterID]
 	if !exists {
 		return CharacterDisplay{}, false
@@ -117,23 +121,32 @@ func characterDisplayForConfig(session *Session, registry EffectiveRegistry, cha
 	if instance.Materialized == nil && instance.PresetID != "" {
 		preset = registry.Presets[instance.PresetID]
 	}
-	var computed map[string]EffectiveResource
+	var computed *EffectiveCharacter
+	project := func() error {
+		if computed != nil {
+			return nil
+		}
+		state, err := tokenStateProjection(instance, &preset, registry, rules)
+		if err != nil {
+			return err
+		}
+		computed = &state
+		return nil
+	}
 	for _, item := range session.ResourceOverlays {
 		if !item.Enabled {
 			continue
 		}
 		if registry.Stats[item.StatID].V04 != nil {
 			if computed == nil {
-				state, err := resourceState(instance, &preset, registry)
-				if err != nil {
+				if err := project(); err != nil {
 					if len(diagnostics) > 0 {
 						diagnostics[0].diagnosticProjectionFailure("character.resource_projection_failed", session, characterID, err)
 					}
 					return CharacterDisplay{}, false
 				}
-				computed = state.Resources
 			}
-			display.Resources[item.StatID] = computed[item.StatID]
+			display.Resources[item.StatID] = computed.Resources[item.StatID]
 			continue
 		}
 		var initial StatValue
@@ -152,12 +165,22 @@ func characterDisplayForConfig(session *Session, registry EffectiveRegistry, cha
 		}
 		display.Resources[item.StatID] = EffectiveResource{Current: current, Initial: initial}
 	}
+	if len(rules) > 0 {
+		if err := project(); err != nil {
+			if len(diagnostics) > 0 {
+				diagnostics[0].diagnosticProjectionFailure("character.token_state_projection_failed", session, characterID, err)
+			}
+			return CharacterDisplay{}, false
+		}
+		display.CombatStatus = combatStatusFor(rules, *computed)
+	}
 	return display, true
 }
 
 func characterDisplaysForTokens(session *Session, registry EffectiveRegistry, tokens map[string]Token) map[string]CharacterDisplay {
 	displays := map[string]CharacterDisplay{}
-	if len(session.ResourceOverlays) == 0 {
+	rules := session.tokenStateRules(registry)
+	if len(session.ResourceOverlays) == 0 && len(rules) == 0 {
 		return displays
 	}
 	for _, token := range tokens {
@@ -168,7 +191,7 @@ func characterDisplaysForTokens(session *Session, registry EffectiveRegistry, to
 		if _, exists := displays[characterID]; exists {
 			continue
 		}
-		if display, exists := characterDisplayForConfig(session, registry, characterID); exists {
+		if display, exists := characterDisplayForCombatRules(session, registry, characterID, rules); exists {
 			displays[characterID] = display
 		}
 	}
@@ -256,6 +279,7 @@ func (s *Server) publishResourceOverlayConfig(session *Session) {
 		}
 		message := resourceOverlayPayload(session, peer.member, registry)
 		message["type"] = "resourceOverlayConfigChanged"
+		message["combatSettings"] = combatSettingsForMember(session, peer.member, peer.playerPreview)
 		if scene := session.Scenes[peer.sceneID]; scene != nil && peer.region != nil {
 			tokens := map[string]Token{}
 			for _, token := range scene.ensureRuntime().query(*peer.region) {
@@ -270,7 +294,7 @@ func (s *Server) publishResourceOverlayConfig(session *Session) {
 }
 
 func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[string]bool, executionID ...string) {
-	if len(session.ResourceOverlays) == 0 || len(changed) == 0 {
+	if len(changed) == 0 || len(session.ResourceOverlays) == 0 && !session.hasTokenStateRules() && session.CombatSceneID == "" {
 		return
 	}
 	registry, err := MergeDefinitionRegistries(sessionRegistries(session))
@@ -278,12 +302,28 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 		s.diagnosticProjectionFailure("character.resource_registry_failed", session, "", err)
 		return
 	}
+	rules := session.tokenStateRules(registry)
+	displays := map[string]CharacterDisplay{}
 	for peer := range s.peers {
-		if peer.session != session.ID || peer.sceneID == "" || peer.region == nil {
+		if peer.session != session.ID || peer.sceneID == "" {
 			continue
 		}
 		scene := session.Scenes[peer.sceneID]
 		if scene == nil {
+			continue
+		}
+		if session.CombatSceneID == scene.ID {
+			active := activeInitiativeToken(scene)
+			token := scene.Tokens[active]
+			if _, ok := changed[token.CharacterInstanceID]; ok && token.ID != "" && memberCanControlToken(peer.member, token) && !peer.playerPreview {
+				message := map[string]any{"type": "combatHud", "sceneId": scene.ID, "turnId": scene.Initiative.TurnID, "active": active, "round": scene.Initiative.Round, "combatHud": combatHUD(session, scene, peer.member, false)}
+				if len(executionID) > 0 {
+					message["executionId"] = executionID[0]
+				}
+				s.send(peer, message)
+			}
+		}
+		if peer.region == nil || len(session.ResourceOverlays) == 0 && len(rules) == 0 {
 			continue
 		}
 		for characterID, deleted := range changed {
@@ -303,7 +343,14 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 			if !visible {
 				continue
 			}
-			if display, exists := characterDisplayForConfig(session, registry, characterID, s); exists {
+			display, exists := displays[characterID]
+			if !exists {
+				display, exists = characterDisplayForCombatRules(session, registry, characterID, rules, s)
+				if exists {
+					displays[characterID] = display
+				}
+			}
+			if exists {
 				message := map[string]any{"type": "characterDisplayChanged", "sceneId": peer.sceneID, "characterId": characterID, "display": display}
 				if len(executionID) > 0 {
 					message["executionId"] = executionID[0]

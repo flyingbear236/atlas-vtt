@@ -301,12 +301,14 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	oldSources := ss.CharacterSources
 	oldAssets := ss.Assets
 	oldOverlays := ss.ResourceOverlays
+	oldCombatSettings := ss.CombatSettings
 	oldUnknown, oldDirs := ss.UnknownTOML, ss.LibraryDirectories
 	oldReg, oldChar, oldLibrary, oldDirty := ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty
 	ss.Ruleset = next.Ruleset
 	ss.CharacterInstances = next.Characters
 	ss.CharacterSources = next.Sources
 	ss.ResourceOverlays = next.Overlays
+	ss.CombatSettings = next.CombatSettings
 	rollbackScenes, commitScenes := impact.stageSceneCleanup(ss)
 	// Preserve catalog resources imported concurrently while the candidate was built.
 	for aid, asset := range oldAssets {
@@ -325,6 +327,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		rollbackScenes()
 		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldChars, oldSources, oldAssets
 		ss.ResourceOverlays = oldOverlays
+		ss.CombatSettings = oldCombatSettings
 		ss.MediaLibrary = oldMedia
 		ss.UnknownTOML, ss.LibraryDirectories = oldUnknown, oldDirs
 		ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty = oldReg, oldChar, oldLibrary, oldDirty

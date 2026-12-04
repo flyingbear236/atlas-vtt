@@ -107,9 +107,19 @@ func TestSpatialModifierMembershipAndPrivacy(t *testing.T) {
 	if len(ss.CharacterInstances["other"].TimedEffects) != 1 {
 		t.Fatal("modifier missing or duplicated")
 	}
-	if len(projectAreas(sc, true, firstFloorID(sc), nil)) != 0 || len(projectAreas(sc, false, firstFloorID(sc), nil)) != 1 {
+	if len(projectAreas(ss, sc, true, firstFloorID(sc), nil)) != 0 || len(projectAreas(ss, sc, false, firstFloorID(sc), nil)) != 1 {
 		t.Fatal("hidden area projection")
 	}
+	sc.Areas[0].Visible = true
+	gmView := projectAreas(ss, sc, false, firstFloorID(sc), nil)
+	playerView := projectAreas(ss, sc, true, firstFloorID(sc), nil)
+	if len(gmView) != 1 || gmView[0].Inspection == nil || gmView[0].Inspection.Formula != "false" || gmView[0].ActionID != "darkness" {
+		t.Fatal("GM inspection missing")
+	}
+	if len(playerView) != 1 || playerView[0].Inspection != nil || playerView[0].EffectID != "" || playerView[0].ActionID != "" {
+		t.Fatal("GM-only metadata leaked")
+	}
+	sc.Areas[0].Visible = false
 	for _, id := range []string{"t", "alias"} {
 		tok := sc.Tokens[id]
 		tok.X = 1000

@@ -131,7 +131,7 @@ func (b *effectClockBatch) beginMovementTurn(scene *Scene, old InitiativeState, 
 		next.MovementReady = append(next.MovementReady, cid)
 	}
 	next.MovementUsed = slices.DeleteFunc(next.MovementUsed, func(v string) bool { return v == cid })
-	if budgetRefill(b.registry.Stats[stat]) == "turn_start" {
+	if ss.refillPhase(stat, b.registry.Stats[stat]) == "turn_start" {
 		b.stage(WithResourceCurrent(c, stat, IntegerStatValue(maximum)))
 	}
 	if b.mechanical == nil {
@@ -157,6 +157,9 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 		return bad("Позиция или ход изменились. Повторите перемещение")
 	}
 	cid := old.CharacterInstanceID
+	if err := ss.tokenCombatError(scene, old); err != nil {
+		return CharacterInstance{}, err
+	}
 	if !initiativeContains(scene, old.ID) || !slices.Contains(v.MovementReady, cid) || (!ss.MovementPolicy.AllowOutsideTurn && v.Active != old.ID) {
 		return bad("Сейчас нельзя перемещать этот токен")
 	}

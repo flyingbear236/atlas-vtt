@@ -11,8 +11,37 @@ import (
 const maxCostOptions = 16
 const maxCostResources = 16
 
+func validCostScope(scope string) bool {
+	return scope == "always" || scope == "combat" || scope == "outside_combat"
+}
+
+// budget controls the HUD; the legacy default scope is retained for existing
+// budget/movement definitions. Any numeric resource may be used in a cost.
+func resourceCostScope(d StatDefinition) string {
+	if d.CostScope != "" {
+		return d.CostScope
+	}
+	if d.Budget || d.Movement {
+		return "combat"
+	}
+	return "always"
+}
+
+func costApplies(scope string, inCombat bool) bool {
+	return scope == "always" || scope == "combat" && inCombat || scope == "outside_combat" && !inCombat
+}
+
+func (a compiledAction) entryApplies(stat StatDefinition, inCombat bool) bool {
+	scope := a.costScope
+	if scope == "" {
+		scope = resourceCostScope(stat)
+	}
+	return costApplies(scope, inCombat)
+}
+
 var (
 	errBudgetWrongTurn           = errors.New("платное действие доступно только в свой ход")
+	errCombatTokenState          = errors.New("персонаж не может действовать: состояние токена")
 	errBudgetNotInCombat         = errors.New("персонаж не участвует в бою")
 	errBudgetInsufficient        = errors.New("недостаточно ресурсов для действия")
 	errBudgetResourceUnavailable = errors.New("ресурс действия недоступен")
@@ -21,7 +50,7 @@ var (
 // Only these public business rejections may be forwarded to players. Other
 // calculation failures can contain private ruleset data.
 func publicBudgetError(err error) error {
-	for _, reason := range []error{errBudgetWrongTurn, errBudgetNotInCombat, errBudgetInsufficient, errBudgetResourceUnavailable} {
+	for _, reason := range []error{errBudgetWrongTurn, errBudgetNotInCombat, errCombatTokenState, errBudgetInsufficient, errBudgetResourceUnavailable} {
 		if errors.Is(err, reason) {
 			return reason
 		}
@@ -64,8 +93,8 @@ func parseActionCosts(raw any, stats map[string]StatDefinition) ([][]actionCostE
 		for _, stat := range sortedDefinitionIDs(table) {
 			if stats != nil {
 				d := stats[stat]
-				if !d.IsResource() || (!d.Budget && !d.Movement) {
-					return nil, fmt.Errorf("cost references non-budget resource %q", stat)
+				if !d.IsResource() || (d.Type != "" && d.Type != StatTypeInteger && d.Type != StatTypeNumber) {
+					return nil, fmt.Errorf("cost references non-numeric resource %q", stat)
 				}
 			}
 			value := table[stat]
@@ -168,19 +197,44 @@ func budgetDebit(resource EffectiveResource, cost *big.Rat) (StatValue, bool, er
 }
 
 func (r *actionExecution) chargeActionCosts(action compiledAction) error {
-	if len(action.costs) == 0 || r.session.CombatSceneID != r.plan.SceneID {
+	inCombat := r.session.CombatSceneID != "" && r.session.CombatSceneID == r.plan.SceneID
+	cid := r.refs["actor"].CharacterID
+	if inCombat {
+		if !r.combatParticipant {
+			return errBudgetNotInCombat
+		}
+		if status := combatStatusFor(r.session.tokenStateRules(r.registry), r.actorState); status != nil && status.Block {
+			return errCombatTokenState
+		}
+	}
+	if overrides, ok := r.session.CombatSettings.Costs[r.result.ActionID]; ok {
+		action.costs = nil
+		if len(overrides) > 0 {
+			var entries []actionCostEntry
+			for _, stat := range sortedDefinitionIDs(overrides) {
+				entries = append(entries, actionCostEntry{stat: stat, raw: overrides[stat]})
+			}
+			action.costs = [][]actionCostEntry{entries}
+		}
+	}
+	if len(action.costs) == 0 {
 		return nil
 	}
-	cid := r.refs["actor"].CharacterID
-	scene := r.session.Scenes[r.plan.SceneID]
 	type debit struct {
 		stat          string
 		before, after StatValue
 	}
+	// An alternative whose entire cost is inactive is not a free bypass of
+	// another active alternative. If every option is inactive, no charge applies.
+	anyActive := false
 	for _, option := range action.costs {
 		var debits []debit
-		affordable := true
+		affordable, active := true, false
 		for _, entry := range option {
+			if !action.entryApplies(r.registry.Stats[entry.stat], inCombat) {
+				continue
+			}
+			active, anyActive = true, true
 			resource, ok := r.actorState.Resources[entry.stat]
 			if !ok {
 				return fmt.Errorf("%w: %s", errBudgetResourceUnavailable, entry.stat)
@@ -218,19 +272,14 @@ func (r *actionExecution) chargeActionCosts(action compiledAction) error {
 				debits = append(debits, debit{entry.stat, resource.Current, after})
 			}
 		}
-		if !affordable {
+		if !active || !affordable {
 			continue
 		}
 		if len(debits) == 0 {
 			return nil
 		}
-		if scene.Tokens[scene.Initiative.Active].CharacterInstanceID != cid {
-			for _, entry := range scene.Initiative.Entries {
-				if scene.Tokens[entry.TokenID].CharacterInstanceID == cid {
-					return errBudgetWrongTurn
-				}
-			}
-			return errBudgetNotInCombat
+		if inCombat && !r.combatOwnTurn {
+			return errBudgetWrongTurn
 		}
 		draft := r.draft(cid)
 		if draft.ResourceCurrent == nil {
@@ -245,6 +294,9 @@ func (r *actionExecution) chargeActionCosts(action compiledAction) error {
 		r.plan.replacements[cid] = draft
 		return nil
 	}
+	if !anyActive {
+		return nil
+	}
 	return errBudgetInsufficient
 }
 
@@ -255,9 +307,11 @@ func (b *effectClockBatch) refillBudgets(cid, phase string) error {
 		return nil
 	}
 	var ids []string
-	for id, d := range b.ss.Ruleset.Registry.Stats {
-		if (d.Budget || d.Movement && !b.ss.MovementPolicy.Disabled) && budgetRefill(d) == phase && !(d.Movement && phase == "turn_start" && !b.ss.MovementPolicy.Disabled) {
-			ids = append(ids, id)
+	for _, definitions := range []map[string]StatDefinition{b.ss.Ruleset.Registry.Stats, b.ss.CampaignDefinitions.Stats} {
+		for id, d := range definitions {
+			if d.IsResource() && (!d.Movement || d.Budget || !b.ss.MovementPolicy.Disabled) && b.ss.refillPhase(id, d) == phase && !(d.Movement && phase == "turn_start" && !b.ss.MovementPolicy.Disabled) {
+				ids = append(ids, id)
+			}
 		}
 	}
 	if len(ids) == 0 {
@@ -288,6 +342,11 @@ func (b *effectClockBatch) refillBudgets(cid, phase string) error {
 	for _, id := range ids {
 		r, ok := state.Resources[id]
 		if !ok {
+			// Legacy campaign resources are optional per character. Only
+			// ruleset-defined resources are guaranteed to be present.
+			if b.registry.Stats[id].V04 == nil {
+				continue
+			}
 			return fmt.Errorf("ресурс %s недоступен", id)
 		}
 		value := r.Initial

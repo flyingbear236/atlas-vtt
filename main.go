@@ -143,6 +143,9 @@ type Session struct {
 	ObjectGlow           ObjectGlowSettings                    `json:"objectGlow,omitempty"`
 	ResourceOverlays     []ResourceOverlayConfig               `json:"resourceOverlays,omitempty"`
 
+	CombatSettings       CombatSettings `json:"combatSettings,omitempty"`
+	combatBlockCacheKey  combatBlockCacheKey
+	combatBlockCache     map[string]bool
 	MovementPolicy       MovementPolicy `json:"movementPolicy,omitempty"`
 	EffectTimeDisabled   bool           `json:"effectTimeDisabled,omitempty"`
 	RealIntervalMS       int64          `json:"realIntervalMs,omitempty"`
@@ -527,6 +530,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/definitions/package/apply", s.applyPortableImport)
 	mux.HandleFunc("GET /api/definitions/preset", s.readPresetEditor)
 	mux.HandleFunc("POST /api/definitions/preset", s.savePresetEditor)
+	mux.HandleFunc("GET /api/definitions/mechanic", s.readMechanicEditor)
+	mux.HandleFunc("POST /api/definitions/mechanic", s.saveMechanicEditor)
 	mux.HandleFunc("GET /api/definitions/ruleset/export", s.exportRulesetDefinitions)
 	mux.HandleFunc("GET /api/definitions/ruleset/media/assets", s.listRulesetMediaAssets)
 	mux.HandleFunc("GET /api/definitions/ruleset/media/asset/{id}", s.readRulesetMediaImage)

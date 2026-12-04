@@ -402,6 +402,12 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Некорректные координаты"
 			break
 		}
+		if !c.AdministrativeMove && c.Type != "combatMove" {
+			if err := ss.tokenCombatError(scene, old); err != nil {
+				issue = err.Error()
+				break
+			}
+		}
 		if c.Type == "combatMove" {
 			next, err := validateCombatMove(ss, scene, p, c, old)
 			if err != nil {
@@ -595,6 +601,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Токен не найден"
 			break
 		}
+		if ss.CombatSceneID == scene.ID && initiativeContains(scene, old.ID) {
+			issue = "Сначала исключите токен из боя"
+			break
+		}
 		kind = "delete"
 	default:
 		issue = "Неизвестное событие"
@@ -711,7 +721,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	if issue == "" && changed {
 		s.publish(ss, sceneID, kind, old, exists, t)
-		if c.Type == "combatMove" && ss.MovementPolicy.SingleSegment {
+		if (c.Type == "combatMove" && ss.MovementPolicy.SingleSegment) || (ss.CombatSceneID == scene.ID && characterWatchChanged && initiativeContains(scene, t.ID)) {
 			s.publishMapState(ss, scene)
 		}
 		if updatedCharacterID != "" {
@@ -719,9 +729,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if c.Type != "combatMove" {
 				s.publishCharacterTokens(ss, characters)
 			}
-			if ss.Ruleset.Registry.statPlan != nil {
-				s.publishCharacterDisplayChanged(ss, characters)
-			}
+			s.publishCharacterDisplayChanged(ss, characters)
 		}
 		if c.Type == "combatMove" {
 			s.refreshCharacterWatches(ss, map[string]bool{updatedCharacterID: false}, false)

@@ -52,7 +52,8 @@ export function renderActionReference(definition,group=null,detailed=true,snapsh
 }
 
 export class ActionReferencePanel{
- constructor({detailed=()=>true}={}){
+ constructor({detailed=()=>true,editDefinition=null}={}){
+  this.editDefinition=editDefinition;
   this.detailed=detailed;this.openId='';this.characterId='';this.registryRevision=-1;
   this.host=document.createElement('aside');this.host.className='action-reference-shell';
   this.host.hidden=true;this.host.setAttribute('aria-label','Справочник действия');
@@ -72,6 +73,7 @@ export class ActionReferencePanel{
   const note=document.createElement('div');note.className='action-reference-note';
   note.textContent=this.detailed()?'Справочник действия · данные из рулсета':'Справочник действия';
   this.card.replaceChildren(note,renderActionReference(definition,group,this.detailed(),snapshot));
+  if(this.editDefinition&&definition.v04&&snapshot.permissions?.manage&&this.detailed()){const edit=document.createElement('button');edit.type='button';edit.className='subtle';edit.textContent='Редактировать действие в рулсете';edit.onclick=()=>this.editDefinition(definition.id);this.card.prepend(edit);}
  }
  refresh(snapshot,definition,group){
   if(this.host.hidden)return;

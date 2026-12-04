@@ -227,6 +227,9 @@ func resolveRoll(session *Session, scene *Scene, member *Member, request RollReq
 			return resolvedRoll{}, errors.New("character has no accessible linked token in scene")
 		}
 		resolved.characterID = instance.ID
+		if err := session.characterCombatError(scene, member, instance.ID); err != nil {
+			return resolvedRoll{}, err
+		}
 		resolved.characterName = instance.Name
 	}
 	return resolved, nil

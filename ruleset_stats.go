@@ -13,6 +13,7 @@ type statPlan struct {
 	types                    map[string]StatType
 	byAddress                map[string]statStep
 	outputs, resourceOutputs []string
+	tokenStates              []TokenStateRule // immutable, validated at ruleset compilation
 }
 
 type statStep struct {
@@ -69,7 +70,7 @@ func projectCharacterStats(instance CharacterInstance, preset *CharacterPresetDe
 func projectCharacterStatsWithTrace(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, effects *ActiveEffects, actorFields map[string]any, resourcesOnly bool, trace map[string]*statCalculationTrace) (EffectiveCharacter, error) {
 	return projectCharacterStatsWithSelectedTrace(instance, preset, registry, effects, actorFields, resourcesOnly, trace, nil)
 }
-func projectCharacterStatsWithSelectedTrace(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, effects *ActiveEffects, actorFields map[string]any, resourcesOnly bool, trace map[string]*statCalculationTrace, addresses map[string]bool) (EffectiveCharacter, error) {
+func projectCharacterStatsWithSelectedTrace(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, effects *ActiveEffects, actorFields map[string]any, resourcesOnly bool, trace map[string]*statCalculationTrace, addresses map[string]bool, extraOutputs ...string) (EffectiveCharacter, error) {
 	state := characterSourceState(instance, preset, registry)
 	if registry.mechanics != nil {
 		actions, active, err := registry.characterGrants(instance, state.ActionIDs, resourcesOnly)
@@ -96,6 +97,11 @@ func projectCharacterStatsWithSelectedTrace(instance CharacterInstance, preset *
 		outputs = plan.resourceOutputs
 	}
 	for _, address := range outputs {
+		if _, err := pass.read(address); err != nil {
+			return EffectiveCharacter{}, err
+		}
+	}
+	for _, address := range extraOutputs {
 		if _, err := pass.read(address); err != nil {
 			return EffectiveCharacter{}, err
 		}

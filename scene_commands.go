@@ -86,7 +86,14 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		issue = "Превышен лимит размера геометрической команды"
 		resyncOnIssue = true
 	}
-	if issue == "" && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate") && peer.playerPreview)) {
+	playerTurn := command.Type == "initiativeUpdate" && command.InitiativeCommand != nil && command.InitiativeCommand.Operation == "next" && !memberIsGM(peer.member) && !peer.playerPreview
+	if issue == "" && playerTurn {
+		c := command.InitiativeCommand
+		if peer.sceneID != scene.ID || !canFinishCombatTurn(session, scene, peer.member, c) {
+			issue = "Ход изменился или недоступен"
+		}
+	}
+	if issue == "" && !playerTurn && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate") && peer.playerPreview)) {
 		issue = "Действие доступно ведущему"
 	}
 	if issue == "" {
@@ -152,14 +159,20 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		case "initiativeUpdate":
 			old := scene.Initiative
 			oldTimeDisabled := session.EffectTimeDisabled
+			oldSettings := session.CombatSettings
 			oldCombat, oldInterval, oldCharacter, oldPolicy := session.CombatSceneID, session.RealIntervalMS, session.CharacterRevision, session.MovementPolicy
 			if command.Seq == 0 {
 				issue = "Инициатива требует надёжной команды"
 				break
 			}
+			if c := command.InitiativeCommand; c != nil && c.Operation == "next" && (c.TokenID != "" || c.TurnID != "") && (c.TokenID != activeInitiativeToken(scene) || c.Round != scene.Initiative.Round || c.TurnID != scene.Initiative.TurnID) {
+				issue = "Ход уже изменился"
+				break
+			}
 			next, err := clock.initiative(scene, command.InitiativeCommand, time.Now())
 			if err != nil {
 				clock.rollback()
+				session.CombatSettings = oldSettings
 				session.EffectTimeDisabled = oldTimeDisabled
 				session.CombatSceneID, session.RealIntervalMS, session.MovementPolicy = oldCombat, oldInterval, oldPolicy
 				issue = err.Error()
@@ -167,11 +180,12 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			scene.Initiative = next
 			changed = true
-			if clock.hasChanges() {
+			if clock.hasChanges() || command.InitiativeCommand.Operation == "combatSettings" {
 				session.CharacterRevision++
 			}
 			restore = func() {
 				scene.Initiative = old
+				session.CombatSettings = oldSettings
 				clock.rollback()
 				session.CharacterRevision = oldCharacter
 				session.EffectTimeDisabled = oldTimeDisabled
@@ -777,7 +791,11 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		case command.Type == "initiativeUpdate":
 			clock.publish(s, time.Now())
 			switch command.InitiativeCommand.Operation {
-			case "start", "end", "interval", "movementPolicy", "effectTime":
+			case "start", "end", "interval", "movementPolicy", "effectTime", "combatSettings":
+				if command.InitiativeCommand.Operation == "combatSettings" {
+					s.publishResourceOverlayConfig(session)
+					s.refreshCharacterWatches(session, nil, true)
+				}
 				for p := range s.peers {
 					if p.session == session.ID {
 						if sc := session.Scenes[p.sceneID]; sceneVisible(sc, p.member) && (!p.playerPreview || sc.Published) {

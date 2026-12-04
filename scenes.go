@@ -702,9 +702,10 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"scene":             metadata,
 		"revision":          scene.Revision,
 		"currentFloorId":    floorID,
-		"areas":             projectAreas(scene, playerProjection, floorID, region),
+		"areas":             projectAreas(ss, scene, playerProjection, floorID, region),
 		"mapTools":          normalizedMapTools(scene.MapTools),
 		"initiative":        projectInitiative(ss, scene, playerProjection),
+		"combatHud":         combatHUD(ss, scene, member, peer != nil && peer.playerPreview),
 		"objectGlow":        normalizedObjectGlow(ss.ObjectGlow),
 		"floors":            scene.Floors,
 		"layers":            layers,
@@ -729,6 +730,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		snapshot["ownedTokens"] = tokenLocatorsForPeer(ss, registry, scene, peer)
 	}
 	if !playerProjection && region == nil {
+		snapshot["combatSettings"] = combatSettingsForMember(ss, member, false)
 		snapshot["tokenCatalog"] = gmTokenCatalog(ss, registry, scene)
 		snapshot["manualAreaOptions"] = manualAreaOptions(ss)
 	}

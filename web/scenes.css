@@ -1501,3 +1501,25 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 
 /* A held result remains local; the next result can still be presented. */
 .dice-total-overlay.dice-overlay-secondary{--dice-overlay-center:68dvh}
+
+#characterPanel .character-token-states{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;flex-basis:100%;min-width:0;font-size:12px}
+#characterPanel .character-token-state-rule{display:inline-flex;align-items:center;gap:5px;color:var(--muted);max-width:100%;overflow-wrap:anywhere}
+#characterPanel .character-token-state-rule.is-active{color:var(--text);font-weight:600}
+#characterPanel .character-token-state-dot{width:9px;height:9px;border-radius:50%;flex:none;border:1px solid #ffffff30}
+#characterPanel .character-token-state-edit{font-size:11px;padding:2px 6px;min-height:0;white-space:normal;text-align:left}
+
+/* Shared mechanic authoring dialog; same layout as the item template editor. */
+.mechanic-editor{width:min(780px,calc(100vw - 24px))}
+.mechanic-editor .item-create-header{display:flex;align-items:center;justify-content:space-between}
+.mechanic-editor-body{display:grid;gap:10px;overflow:auto;min-height:0}
+.mechanic-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mechanic-field>span{font-size:12px;color:#c7ddc8}
+.mechanic-field input:not([type=color]),.mechanic-field textarea,.mechanic-field select{width:100%;min-width:0;box-sizing:border-box}
+.mechanic-field input[type=color]{width:100%;height:34px}
+.mechanic-section{display:grid;gap:8px;padding:12px;border:1px solid #496456;border-radius:8px;min-width:0}
+.mechanic-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mechanic-section-head h3{margin:0;font-size:14px}
+.mechanic-editor .item-create-tabs{overflow-x:auto;flex-wrap:wrap}
+.item-create-grant-label{display:flex;align-items:center;gap:8px;flex:1;min-width:0;cursor:pointer}
+
+.map-area-list{display:grid;gap:5px}.map-area-list .map-initiative-row{flex-wrap:wrap}.map-area-list .map-initiative-row>span:first-child{flex-basis:100%}.area-inspection section+section{border-top:1px solid #355443;padding-top:5px}

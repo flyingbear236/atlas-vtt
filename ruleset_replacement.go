@@ -78,7 +78,7 @@ func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, 
 		default:
 			candidate := draft.cleanCharacter(original)
 			obsolete := func(effect TimedEffect) bool {
-				return !equalRulesetFields(base.Ruleset.Registry.Effects[effect.EffectID], next.Ruleset.Registry.Effects[effect.EffectID])
+				return !equalAreaEffectMechanics(base.Ruleset.Registry.Effects[effect.EffectID], next.Ruleset.Registry.Effects[effect.EffectID])
 			}
 			if slices.ContainsFunc(candidate.TimedEffects, obsolete) {
 				candidate.TimedEffects = slices.DeleteFunc(slices.Clone(candidate.TimedEffects), obsolete)
@@ -110,6 +110,7 @@ func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, 
 		overlays = append(overlays, overlay.StatID)
 		return true
 	})
+	next.CombatSettings = pruneCombatSettings(next, registry)
 	return removed, overlays, nil
 }
 
@@ -164,7 +165,7 @@ func planRulesetImpact(ss *Session, ruleset RulesetSnapshot, removed map[string]
 	for id, scene := range ss.Scenes {
 		for _, area := range scene.Areas {
 			fromDeletedItem := draft != nil && draft.items[area.Source]
-			if fromDeletedItem || removed[area.Source.CharacterID] != "" || !equalRulesetFields(ss.Ruleset.Registry.Effects[area.EffectID], ruleset.Registry.Effects[area.EffectID]) {
+			if fromDeletedItem || removed[area.Source.CharacterID] != "" || !equalAreaEffectMechanics(ss.Ruleset.Registry.Effects[area.EffectID], ruleset.Registry.Effects[area.EffectID]) {
 				change := sceneChange(id)
 				change.Areas = append(change.Areas, area.ID)
 				impact.Areas++
@@ -219,8 +220,8 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 		for _, character := range impact.Characters {
 			removedCharacters[character.ID] = !character.Recreated
 		}
-		for id, change := range impact.scenes {
-			scene := ss.Scenes[id]
+		for sceneID, change := range impact.scenes {
+			scene := ss.Scenes[sceneID]
 			savedState := savedScene{scene: scene, areas: scene.Areas, initiative: scene.Initiative, revision: scene.Revision}
 			for _, tokenID := range change.Tokens {
 				savedState.tokens = append(savedState.tokens, scene.Tokens[tokenID])
@@ -237,6 +238,10 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 				scene.Initiative.MovementRound = prune(scene.Initiative.MovementRound)
 				if scene.Initiative.Active != savedState.initiative.Active {
 					scene.Initiative.MovementTurn = ""
+					scene.Initiative.TurnID = id()
+					if ss.CombatSceneID == scene.ID {
+						scene.Initiative.Active = ""
+					}
 				}
 			}
 			if len(change.Areas) > 0 {

@@ -480,6 +480,9 @@ func validateSessionCharacterState(session *Session) error {
 	if err != nil {
 		return fmt.Errorf("invalid definitions: %w", err)
 	}
+	if err := validateCombatSettingsRegistry(session, session.CombatSettings, registry); err != nil {
+		return err
+	}
 	if len(session.CharacterInstances) > MaxCharacterInstances {
 		return fmt.Errorf("character instances exceed limit %d", MaxCharacterInstances)
 	}

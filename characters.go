@@ -182,16 +182,17 @@ type StatKind string
 const StatKindResource StatKind = "resource"
 
 type StatDefinition struct {
-	Movement bool           `json:"movement,omitempty"`
-	Budget   bool           `json:"budget,omitempty"`
-	Refill   string         `json:"refill,omitempty"`
-	ID       string         `json:"id"`
-	Name     string         `json:"name"`
-	Type     StatType       `json:"type"`
-	Kind     StatKind       `json:"kind,omitempty"`
-	Group    string         `json:"group,omitempty"`
-	Default  *StatValue     `json:"default,omitempty"`
-	V04      *RulesetFields `json:"v04,omitempty"`
+	Movement  bool           `json:"movement,omitempty"`
+	Budget    bool           `json:"budget,omitempty"`
+	Refill    string         `json:"refill,omitempty"`
+	CostScope string         `json:"costScope,omitempty"`
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Type      StatType       `json:"type"`
+	Kind      StatKind       `json:"kind,omitempty"`
+	Group     string         `json:"group,omitempty"`
+	Default   *StatValue     `json:"default,omitempty"`
+	V04       *RulesetFields `json:"v04,omitempty"`
 }
 
 func (definition StatDefinition) IsResource() bool { return definition.Kind == StatKindResource }

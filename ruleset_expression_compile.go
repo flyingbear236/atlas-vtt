@@ -188,18 +188,25 @@ func (s *RulesetSnapshot) compileExpressions() error {
 						}
 						add(block+"grant.duration", expr, exprNumber)
 					}
-					if apply, ok := body["apply"].(map[string]any); ok {
-						path, _ := apply["path"].(string)
-						parts, _ := parseRulesetPath(path)
-						var targets []string
-						if len(parts) > 2 && parts[1] == "stat" && !objectWritePath(parts, selector) {
-							targets = []string{rulesetPath(parts[1:])}
+					if raw, ok := body["apply"]; ok {
+						tables, err := actionApplyTables(raw)
+						if err != nil {
+							return err
 						}
-						add(block+"apply.formula", apply["formula"], exprDynamic, targets...)
-						key := owner + "." + block + "apply.formula"
-						site := c.sites[key]
-						site.writePath = rulesetPath(parts)
-						c.sites[key] = site
+						for i, apply := range tables {
+							field := block + actionApplyKey(raw, i) + ".formula"
+							path, _ := apply["path"].(string)
+							parts, _ := parseRulesetPath(path)
+							var targets []string
+							if len(parts) > 2 && parts[1] == "stat" && !objectWritePath(parts, selector) {
+								targets = []string{rulesetPath(parts[1:])}
+							}
+							add(field, apply["formula"], exprDynamic, targets...)
+							key := owner + "." + field
+							site := c.sites[key]
+							site.writePath = rulesetPath(parts)
+							c.sites[key] = site
+						}
 					}
 				}
 			}
@@ -211,9 +218,21 @@ func (s *RulesetSnapshot) compileExpressions() error {
 			return err
 		}
 	}
-	for id, stat := range s.Registry.Stats {
-		if stat.Budget && c.stats.types[id] != StatTypeInteger && c.stats.types[id] != StatTypeNumber {
-			return fmt.Errorf("stat.%s: budget requires a numeric resource", id)
+	for _, id := range sortedDefinitionIDs(s.Registry.Stats) {
+		stat := s.Registry.Stats[id]
+		if typ := c.stats.types[id]; typ != "" {
+			stat.Type = typ
+		}
+		rules, err := rulesetTokenStates(id, stat)
+		if err != nil {
+			return err
+		}
+		c.stats.tokenStates = append(c.stats.tokenStates, rules...)
+		if len(c.stats.tokenStates) > maxTokenStateRules {
+			return fmt.Errorf("ruleset exceeds %d token state rules", maxTokenStateRules)
+		}
+		if (stat.Budget || stat.Refill != "" || stat.CostScope != "") && c.stats.types[id] != StatTypeInteger && c.stats.types[id] != StatTypeNumber {
+			return fmt.Errorf("stat.%s: budget, refill and cost_scope require a numeric resource", id)
 		}
 		if stat.Movement && c.stats.types[id] != StatTypeInteger && stat.Type != StatTypeInteger {
 			return fmt.Errorf("stat.%s: movement requires an integer resource", id)

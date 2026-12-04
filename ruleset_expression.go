@@ -20,7 +20,7 @@ const (
 
 // The lexer consumes the entire input. Identifiers and field access never
 // dispatch to host functions or methods.
-var expressionToken = regexp.MustCompile(`^(?:[0-9]+[dD][0-9]+|[0-9]+(?:\.[0-9]+)?|[\pL_][\pL\pN_]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|==|!=|<=|>=|&&|\|\||[.+*/%()!<>-])`)
+var expressionToken = regexp.MustCompile(`^(?:[0-9]+[dD][0-9]+|[0-9]+(?:\.[0-9]+)?|[\pL_][\pL\pN_]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|==|!=|<=|>=|&&|\|\||[,.+*/%()!<>-])`)
 
 type exprNode struct {
 	op            string
@@ -28,8 +28,9 @@ type exprNode struct {
 	literal       any
 	path          []string
 	address       string
-	readType      exprType
+	valueType     exprType
 	left, right   *exprNode
+	args          []*exprNode
 }
 type exprParser struct {
 	source, token   string
@@ -48,7 +49,27 @@ func (p *exprParser) advance() {
 	}
 }
 
-var exprPrecedence = map[string]int{"||": 1, "or": 1, "&&": 2, "and": 2, "==": 3, "!=": 3, "<": 4, ">": 4, "<=": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
+var exprPrecedence = map[string]int{
+	"||": 1, "or": 1, "nor": 1,
+	"xor": 2, "xnor": 2,
+	"&&": 3, "and": 3, "nand": 3,
+	"==": 4, "!=": 4, "<": 5, ">": 5, "<=": 5, ">=": 5,
+	"+": 6, "-": 6, "*": 7, "/": 7, "%": 7,
+}
+
+// Only these built-ins may be called; fixed arities bound the argument list.
+func exprFunctionArity(name string) int {
+	switch name {
+	case "floor", "ceil", "round", "abs", "sqrt", "dice":
+		return 1
+	case "min", "max", "pow", "mod":
+		return 2
+	case "clamp", "if":
+		return 3
+	default:
+		return 0
+	}
+}
 
 func parseExpression(source string) (*exprNode, error) {
 	if len(source) > maxExpressionBytes || !utf8.ValidString(source) {
@@ -67,6 +88,7 @@ func (p *exprParser) parse(minPrec, depth int) (*exprNode, error) {
 		return nil, fmt.Errorf("byte %d: expression nesting limit", p.pos)
 	}
 	t := p.token
+	lower := strings.ToLower(t)
 	start := p.pos
 	n := &exprNode{offset: start, depth: 1}
 	if t == "" || t == "<invalid>" {
@@ -80,16 +102,16 @@ func (p *exprParser) parse(minPrec, depth int) (*exprNode, error) {
 		if err == nil {
 			err = p.closeParen()
 		}
-	case t == "!" || t == "not" || t == "-" || t == "+":
-		n.op = "unary" + t
+	case t == "!" || lower == "not" || t == "-" || t == "+":
+		n.op = "unary" + lower
 		// Parse a signed literal as a unit so MinInt64 is representable.
 		if t == "-" && p.token != "" && p.token[0] >= '0' && p.token[0] <= '9' && !strings.ContainsAny(p.token, "dD") {
 			n.op = "literal"
 			n.literal, err = parseExprNumber("-" + p.token)
 			p.advance()
 		} else {
-			precedence := 7
-			if t == "not" {
+			precedence := 8
+			if lower == "not" {
 				precedence = exprPrecedence["=="]
 			}
 			n.left, err = p.parse(precedence, depth+1)
@@ -105,20 +127,37 @@ func (p *exprParser) parse(minPrec, depth int) (*exprNode, error) {
 	case t[0] == '"' || t[0] == '\'':
 		n.op = "literal"
 		n.literal, err = exprString(t)
-	case t == "true" || t == "false":
+	case lower == "true" || lower == "false":
 		n.op = "literal"
-		n.literal = t == "true"
+		n.literal = lower == "true"
 	case isExprName(t):
 		if p.token == "(" {
-			if t != "floor" && t != "dice" {
+			arity := exprFunctionArity(lower)
+			if arity == 0 {
 				return nil, fmt.Errorf("byte %d: unknown function %q", n.offset, t)
 			}
-			n.op = t
+			n.op = lower
 			p.advance()
-			n.left, err = p.parse(1, depth+1)
-			if err == nil {
-				err = p.closeParen()
+			for i := 0; i < arity; i++ {
+				if i > 0 {
+					if p.token != "," {
+						return nil, fmt.Errorf("byte %d: %s requires %d arguments", n.offset, t, arity)
+					}
+					p.advance()
+				}
+				if p.token == ")" || p.token == "" {
+					return nil, fmt.Errorf("byte %d: %s requires %d arguments", n.offset, t, arity)
+				}
+				arg, e := p.parse(1, depth+1)
+				if e != nil {
+					return nil, e
+				}
+				n.args = append(n.args, arg)
 			}
+			if p.token == "," {
+				return nil, fmt.Errorf("byte %d: %s requires %d arguments", n.offset, t, arity)
+			}
+			err = p.closeParen()
 		} else {
 			n.op = "read"
 			n.path = []string{t}
@@ -149,8 +188,9 @@ func (p *exprParser) parse(minPrec, depth int) (*exprNode, error) {
 			return nil, err
 		}
 	}
-	for exprPrecedence[p.token] >= minPrec {
-		op, pos, prec := p.token, p.pos, exprPrecedence[p.token]
+	for exprPrecedence[strings.ToLower(p.token)] >= minPrec {
+		op := strings.ToLower(p.token)
+		pos, prec := p.pos, exprPrecedence[op]
 		p.advance()
 		right, err := p.parse(prec+1, depth+1)
 		if err != nil {
@@ -170,6 +210,9 @@ func (p *exprParser) count(n *exprNode) error {
 	}
 	if n.right != nil {
 		n.depth = max(n.depth, n.right.depth+1)
+	}
+	for _, arg := range n.args {
+		n.depth = max(n.depth, arg.depth+1)
 	}
 	p.nodes++
 	if p.nodes > maxExpressionNodes || n.depth > maxExpressionDepth {
@@ -256,7 +299,7 @@ func exprFits(actual, want exprType) bool {
 }
 func exprSignature(op string) (input, output exprType) {
 	switch op {
-	case "unary!", "unarynot", "and", "&&", "or", "||":
+	case "unary!", "unarynot", "and", "&&", "or", "||", "xor", "xnor", "nand", "nor":
 		return exprBool, exprBool
 	case "==", "!=":
 		return exprDynamic, exprBool
@@ -290,6 +333,14 @@ type Expression struct {
 }
 type exprResolver func([]string) (exprType, error)
 
+func (n *exprNode) recordValueType(typ exprType) {
+	if n.valueType == "" {
+		n.valueType = typ
+	} else if n.valueType != typ {
+		n.valueType = exprDynamic
+	}
+}
+
 func checkExpression(root *exprNode, resolve exprResolver, random bool) (*Expression, error) {
 	program := &Expression{root: root}
 	seen := map[string]bool{}
@@ -303,11 +354,7 @@ func checkExpression(root *exprNode, resolve exprResolver, random bool) (*Expres
 			if err != nil {
 				return "", fmt.Errorf("byte %d: %w", n.offset, err)
 			}
-			if n.readType == "" {
-				n.readType = typ
-			} else if n.readType != typ {
-				n.readType = exprDynamic
-			}
+			n.recordValueType(typ)
 			if !seen[n.address] {
 				program.Dependencies = append(program.Dependencies, n.address)
 				seen[n.address] = true
@@ -321,18 +368,60 @@ func checkExpression(root *exprNode, resolve exprResolver, random bool) (*Expres
 			if n.op == "throw" {
 				return exprNumber, nil
 			}
-			if n.left.op == "literal" {
-				if s, ok := n.left.literal.(string); ok {
+			if n.args[0].op == "literal" {
+				if s, ok := n.args[0].literal.(string); ok {
 					d, err := parseExprDice(s)
 					if err != nil {
 						return "", err
 					}
 					n.op = "throw"
 					n.literal = d
-					n.left = nil
+					n.args = nil
 					return exprNumber, nil
 				}
 			}
+		}
+		if len(n.args) != 0 {
+			if n.op == "if" {
+				condition, err := check(n.args[0])
+				if err != nil {
+					return "", err
+				}
+				if !exprFits(condition, exprBool) {
+					return "", fmt.Errorf("byte %d: if requires a boolean condition, got %s", n.offset, condition)
+				}
+				yes, err := check(n.args[1])
+				if err != nil {
+					return "", err
+				}
+				no, err := check(n.args[2])
+				if err != nil {
+					return "", err
+				}
+				if !exprFits(yes, no) {
+					return "", fmt.Errorf("byte %d: if branches have incompatible types: %s, %s", n.offset, yes, no)
+				}
+				// A concrete branch constrains a contextual branch. For effects
+				// compiled against multiple target types the node retains the
+				// union; the destination still checks its own type at runtime.
+				typ := yes
+				if typ == exprDynamic {
+					typ = no
+				}
+				n.recordValueType(typ)
+				return typ, nil
+			}
+			input, output := exprSignature(n.op)
+			for i, arg := range n.args {
+				typ, err := check(arg)
+				if err != nil {
+					return "", err
+				}
+				if !exprFits(typ, input) {
+					return "", fmt.Errorf("byte %d: %s argument %d requires %s, got %s", n.offset, n.op, i+1, input, typ)
+				}
+			}
+			return output, nil
 		}
 		input, output := exprSignature(n.op)
 		left, err := check(n.left)
@@ -497,8 +586,8 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 		return exprScalar(n.literal)
 	case "read":
 		v, err := f.read(n)
-		if err == nil && !exprFits(v.typ, n.readType) {
-			return exprValue{}, fmt.Errorf("%s requires %s, got %s", n.address, n.readType, v.typ)
+		if err == nil && !exprFits(v.typ, n.valueType) {
+			return exprValue{}, fmt.Errorf("%s requires %s, got %s", n.address, n.valueType, v.typ)
 		}
 		if err == nil && f.activeStep != nil {
 			f.activeStep.addInput(n.address, v)
@@ -506,6 +595,9 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 		return v, err
 	case "throw":
 		return f.throw(n.literal.(exprDice))
+	}
+	if len(n.args) != 0 {
+		return f.evalFunction(n)
 	}
 	a, err := f.eval(n.left)
 	if err != nil {
@@ -522,27 +614,27 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 		return checkedRat(new(big.Rat).Neg(a.num))
 	case "unary!", "unarynot":
 		return exprBoolean(!a.flag), nil
-	case "floor":
-		return checkedRat(new(big.Rat).SetInt(new(big.Int).Div(a.num.Num(), a.num.Denom())))
-	case "dice":
-		d, err := parseExprDice(a.text)
-		if err != nil {
-			return exprValue{}, err
-		}
-		return f.throw(d)
-	case "&&", "and":
+	case "&&", "and", "nand":
 		if !a.flag {
 			if f.activeStep != nil {
-				f.activeStep.addCheck("&&: false; right operand skipped")
+				if n.op == "nand" {
+					f.activeStep.addCheck("nand: false left operand; right operand skipped")
+				} else {
+					f.activeStep.addCheck("&&: false; right operand skipped")
+				}
 			}
-			return a, nil
+			return exprBoolean(n.op == "nand"), nil
 		}
-	case "||", "or":
+	case "||", "or", "nor":
 		if a.flag {
 			if f.activeStep != nil {
-				f.activeStep.addCheck("||: true; right operand skipped")
+				if n.op == "nor" {
+					f.activeStep.addCheck("nor: true left operand; right operand skipped")
+				} else {
+					f.activeStep.addCheck("||: true; right operand skipped")
+				}
 			}
-			return a, nil
+			return exprBoolean(n.op != "nor"), nil
 		}
 	}
 	b, err := f.eval(n.right)
@@ -555,6 +647,12 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 	switch n.op {
 	case "&&", "and", "||", "or":
 		return b, nil
+	case "nand", "nor":
+		return exprBoolean(!b.flag), nil
+	case "xor":
+		return exprBoolean(a.flag != b.flag), nil
+	case "xnor":
+		return exprBoolean(a.flag == b.flag), nil
 	case "==", "!=", "<", ">", "<=", ">=":
 		var result bool
 		if n.op == "==" || n.op == "!=" {
@@ -595,10 +693,7 @@ func (f *ExpressionFrame) eval(n *exprNode) (exprValue, error) {
 		}
 		r.Quo(a.num, b.num)
 	case "%":
-		if !a.num.IsInt() || !b.num.IsInt() || b.num.Sign() == 0 {
-			return exprValue{}, fmt.Errorf("remainder requires integers and nonzero divisor")
-		}
-		r.SetInt(new(big.Int).Rem(a.num.Num(), b.num.Num()))
+		return exprRemainder(a.num, b.num)
 	default:
 		return exprValue{}, fmt.Errorf("unknown operator")
 	}

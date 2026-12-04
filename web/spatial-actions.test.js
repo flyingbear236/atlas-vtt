@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spatialTargetStatus,drawSceneAreas,AreaBursts} from './spatial-actions.js';
+import {spatialTargetStatus,drawSceneAreas,AreaBursts,areasAtPoint,areaInspectionLines} from './spatial-actions.js';
 
 const settings={unit:'m',calibration:{metersPerUnit:.1}};
 test('range uses scene coordinates and canonical meters, including exact boundary',()=>{
@@ -29,4 +29,12 @@ test('instant area grows, fades, expires and stays bounded without changing scen
  bursts.draw(ctx,state,camera,'other',view,1500);assert.equal(arcs.length,3);
  bursts.draw(ctx,state,camera,'f',view,1700);assert.equal(bursts.active,false);assert.deepEqual(state.areas,[]);
  for(let i=0;i<100;i++)bursts.add(area,2000);assert.equal(bursts.entries.length,64);bursts.clear();assert.equal(bursts.active,false);
+});
+
+test('area inspection uses physical radius, floor and projected visibility',()=>{
+ const a={floorId:'f',center:{x:0,y:0},radiusMeters:5,visible:true,remainingMs:1000,inspection:{name:'Burn',kind:'periodic',phase:'turn_start',targets:['target.stat.hp.current'],formula:'value - 3',retain:false,intervalMs:6000}};
+ const hidden={...a,visible:false},other={...a,floorId:'other'},state={mapTools:settings,areas:[a,hidden,other]};
+ assert.deepEqual(areasAtPoint(state,'f',30,40,false),[a]);assert.deepEqual(areasAtPoint(state,'f',30,40,true),[a,hidden]);assert.deepEqual(areasAtPoint(state,'f',51,0,true),[]);
+ assert.ok(areaInspectionLines(a,true).includes('Формула: value - 3'));assert.ok(areaInspectionLines(a,true).includes('Срабатывание: В начале хода'));
+ assert.equal(areaInspectionLines(a,false).length,2);
 });

@@ -114,8 +114,8 @@ export function renderEffectRow(effect,onInspect,snapshot,thumbnail,detailed=tru
 }
 
 export class EffectReferencePanel extends ActionReferencePanel{
- constructor({openItem,artwork,releaseArtwork,detailed=()=>true}){
-  super();this.maxWidth=400;this.openItem=openItem;this.artwork=artwork;this.releaseArtwork=releaseArtwork;this.detailed=detailed;this.key='';this.snapshotRevision=-1;this.effect=null;this.artworkKey='';this.artworkSlot=null;
+ constructor({openItem,artwork,releaseArtwork,detailed=()=>true,editDefinition=null}){
+  super({editDefinition});this.maxWidth=400;this.openItem=openItem;this.artwork=artwork;this.releaseArtwork=releaseArtwork;this.detailed=detailed;this.key='';this.snapshotRevision=-1;this.effect=null;this.artworkKey='';this.artworkSlot=null;
   this.host.setAttribute('aria-label','Инспектор эффекта');this.host.classList.add('character-effect-inspector');
  }
  open(snapshot,effect){
@@ -172,6 +172,7 @@ export class EffectReferencePanel extends ActionReferencePanel{
    open.type='button';open.onclick=()=>{this.close();this.openItem(effect.sourceId);};root.append(open);
   }
   if(detailed&&!isTimed(effect))root.append(node('p','character-effect-reference-note','Результаты применения и пропуска при выполнении действий доступны в журнале трассировки.'));
+  if(this.editDefinition&&snapshot.permissions?.manage&&detailed){const edit=node('button','subtle','Редактировать эффект в рулсете');edit.type='button';edit.onclick=()=>this.editDefinition(effectDefinitionId(effect));root.prepend(edit);}
   this.card.replaceChildren(root);
  }
  refresh(snapshot){

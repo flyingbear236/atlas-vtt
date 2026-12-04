@@ -270,6 +270,7 @@ type AreaEffect struct {
 	Center       ScenePoint        `json:"center"`
 	RadiusMeters float64           `json:"radiusMeters"`
 	EffectID     string            `json:"effectId"`
+	ActionID     string            `json:"actionId,omitempty"`
 	Source       ActionInstanceRef `json:"source"`
 	SourceFields capturedFields    `json:"sourceFields,omitempty"`
 	RemainingMS  int64             `json:"remainingMs"`
@@ -358,7 +359,7 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 	if r.result.Source != nil {
 		source = *r.result.Source
 	}
-	a := AreaEffect{ID: id(), FloorID: r.spatial.point.FloorID, Center: r.spatial.point.ScenePoint, RadiusMeters: radius, EffectID: p.effectID, Source: source, SourceFields: fields, RemainingMS: ms, Color: p.color, Visible: p.visible, TickAt: p.tickAt, RetainOnExit: p.retainOnExit}
+	a := AreaEffect{ID: id(), ActionID: r.result.ActionID, FloorID: r.spatial.point.FloorID, Center: r.spatial.point.ScenePoint, RadiusMeters: radius, EffectID: p.effectID, Source: source, SourceFields: fields, RemainingMS: ms, Color: p.color, Visible: p.visible, TickAt: p.tickAt, RetainOnExit: p.retainOnExit}
 	if p.immediate && def.periodic == nil {
 		return fmt.Errorf("instant area.effect requires a periodic apply definition")
 	}
@@ -470,10 +471,11 @@ type manualAreaRequest struct {
 }
 
 type manualAreaOption struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	SourceKeys []string `json:"sourceKeys,omitempty"`
-	Periodic   bool     `json:"periodic,omitempty"`
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	SourceKeys []string           `json:"sourceKeys,omitempty"`
+	Periodic   bool               `json:"periodic,omitempty"`
+	Defaults   manualAreaDefaults `json:"defaults"`
 }
 
 func manualAreaEffectKeys(def *compiledEffect) ([]string, bool) {
@@ -505,7 +507,11 @@ func manualAreaOptions(ss *Session) []manualAreaOption {
 		if name == "" {
 			name = eid
 		}
-		out = append(out, manualAreaOption{ID: eid, Name: name, SourceKeys: keys, Periodic: ss.Ruleset.Registry.mechanics.effects[eid].periodic != nil})
+		defaults, err := readManualAreaDefaults(ss.Ruleset.Registry.Effects[eid].values)
+		if err != nil {
+			continue
+		}
+		out = append(out, manualAreaOption{ID: eid, Name: name, SourceKeys: keys, Periodic: ss.Ruleset.Registry.mechanics.effects[eid].periodic != nil, Defaults: defaults})
 	}
 	return out
 }
@@ -593,18 +599,70 @@ func validateAreas(ss *Session) error {
 }
 
 type areaView struct {
-	ID           string     `json:"id"`
-	FloorID      string     `json:"floorId"`
-	Center       ScenePoint `json:"center"`
-	RadiusMeters float64    `json:"radiusMeters"`
-	Color        string     `json:"color"`
-	Visible      bool       `json:"visible"`
-	RemainingMS  int64      `json:"remainingMs"`
-	EffectID     string     `json:"effectId,omitempty"`
-	Paused       bool       `json:"paused,omitempty"`
+	ID           string          `json:"id"`
+	FloorID      string          `json:"floorId"`
+	Center       ScenePoint      `json:"center"`
+	RadiusMeters float64         `json:"radiusMeters"`
+	Color        string          `json:"color"`
+	Visible      bool            `json:"visible"`
+	RemainingMS  int64           `json:"remainingMs"`
+	EffectID     string          `json:"effectId,omitempty"`
+	Paused       bool            `json:"paused,omitempty"`
+	ActionID     string          `json:"actionId,omitempty"`
+	Inspection   *areaInspection `json:"inspection,omitempty"`
 }
 
-func projectAreas(scene *Scene, player bool, floor string, region *SceneRegion) []areaView {
+type areaInspection struct {
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	Targets      []string `json:"targets"`
+	Formula      string   `json:"formula"`
+	When         string   `json:"when,omitempty"`
+	Phase        string   `json:"phase"`
+	Retain       bool     `json:"retain"`
+	IntervalMS   int64    `json:"intervalMs,omitempty"`
+	TimeDisabled bool     `json:"timeDisabled,omitempty"`
+}
+
+func inspectArea(ss *Session, a AreaEffect) *areaInspection {
+	fields := ss.Ruleset.Registry.Effects[a.EffectID]
+	if fields == nil || ss.Ruleset.Registry.mechanics == nil {
+		return nil
+	}
+	def := ss.Ruleset.Registry.mechanics.effects[a.EffectID]
+	if def == nil {
+		return nil
+	}
+	name, _ := fields.values["name"].(string)
+	if name == "" {
+		name = a.EffectID
+	}
+	v := &areaInspection{Name: name, Retain: a.RetainOnExit, TimeDisabled: ss.EffectTimeDisabled}
+	if def.periodic != nil {
+		v.Kind = "periodic"
+		v.Targets = []string{rulesetPath(def.periodic.path)}
+		apply, _ := fields.values["apply"].(map[string]any)
+		v.Formula, _ = apply["formula"].(string)
+		for _, phase := range []string{"immediate", "turn_start", "turn_end"} {
+			if a.timedPhase(def, phase) {
+				v.Phase = phase
+				break
+			}
+		}
+		if v.Phase != "immediate" {
+			v.IntervalMS = def.interval(ss.realInterval())
+		}
+	} else {
+		v.Kind = "modifier"
+		v.Targets = def.targets
+		v.Formula = def.formulaSource
+		v.Phase = "membership"
+		v.When, _ = fields.values["when"].(string)
+	}
+	return v
+}
+
+func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion) []areaView {
 	out := []areaView{}
 	for _, a := range scene.Areas {
 		if player && (!a.Visible || a.FloorID != floor) {
@@ -614,10 +672,12 @@ func projectAreas(scene *Scene, player bool, floor string, region *SceneRegion) 
 		if player && region != nil && (a.Center.X+r < region.Left || a.Center.X-r > region.Right || a.Center.Y+r < region.Top || a.Center.Y-r > region.Bottom) {
 			continue
 		}
-		v := areaView{a.ID, a.FloorID, a.Center, a.RadiusMeters, a.Color, a.Visible, a.RemainingMS, "", false}
+		v := areaView{ID: a.ID, FloorID: a.FloorID, Center: a.Center, RadiusMeters: a.RadiusMeters, Color: a.Color, Visible: a.Visible, RemainingMS: a.RemainingMS}
 		if !player {
 			v.EffectID = a.EffectID
 			v.Paused = a.Paused
+			v.ActionID = a.ActionID
+			v.Inspection = inspectArea(ss, a)
 		}
 		out = append(out, v)
 	}
@@ -676,7 +736,7 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 func (s *Server) publishAreaState(ss *Session, scene *Scene) {
 	for p := range s.peers {
 		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) && (!p.playerPreview || scene.Published) {
-			s.send(p, map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": projectAreas(scene, peerUsesPlayerProjection(p), currentFloorForPeer(p, scene), p.region)})
+			s.send(p, map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": projectAreas(ss, scene, peerUsesPlayerProjection(p), currentFloorForPeer(p, scene), p.region)})
 		}
 	}
 }

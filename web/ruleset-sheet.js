@@ -47,9 +47,30 @@ function localTurnError(initiative,characterId,tokenFor,completeInitiative){
   return knownOther?'Платное действие доступно только в свой ход':'';
 }
 
+// Unknown metadata is not evidence that an action is unaffordable. The
+// server uses the same scope filtering before selecting an alternative.
+export function activeActionCostOptions(snapshot,fields,initiative){
+  if(fields?.cost==null)return [];
+  if(typeof initiative?.inCombat!=='boolean')return null;
+  const options=Array.isArray(fields.cost)?fields.cost:[fields.cost],active=[];
+  for(const option of options){
+    if(!option||typeof option!=='object'||Array.isArray(option))return null;
+    const entries=[];
+    for(const [stat,raw] of Object.entries(option)){
+      const d=snapshot.statDefinitions?.[stat];
+      if(!fields.cost_scope&&!d)return null;
+      const scope=fields.cost_scope||d?.costScope||(d?.budget||d?.movement?'combat':'always');
+      if(!['always','combat','outside_combat'].includes(scope))return null;
+      if(scope==='always'||scope==='combat'&&initiative.inCombat||scope==='outside_combat'&&!initiative.inCombat)entries.push([stat,raw]);
+    }
+    if(entries.length)active.push(Object.fromEntries(entries));
+  }
+  return active;
+}
+
 export function localActionBudgetError(snapshot,fields,initiative,tokenFor,completeInitiative=false){
-  if(!initiative?.inCombat||fields.cost==null)return '';
-  const options=Array.isArray(fields.cost)?fields.cost:[fields.cost];
+  const options=activeActionCostOptions(snapshot,fields,initiative);
+  if(!options?.length)return '';
   const effective=snapshot.effective;
   if(!effective?.resources||!effective.statValues||!options.length)return '';
   for(const option of options){
@@ -76,7 +97,7 @@ export function localActionBudgetError(snapshot,fields,initiative,tokenFor,compl
     if(unaffordable)continue;
     if(unknown)return '';
     if(!paid)return '';
-    return localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative);
+    return initiative.inCombat?localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative):'';
   }
   return 'Недостаточно ресурсов для действия';
 }

@@ -16,7 +16,7 @@ const action={characterId:'beef',actionId:'gun.single',actorTokenId:'actor',sour
 const tokens={actor:{characterInstanceId:'beef'},duplicate:{characterInstanceId:'beef'},other:{characterInstanceId:'cafe'}};
 const tokenFor=id=>tokens[id];
 const initiative={inCombat:true,active:'actor',entries:[{tokenId:'actor'},{tokenId:'other'}]};
-const snapshot={characterId:'beef',effective:{statValues:{'stat.time.cost_multiplier':1},resources:{time:{current:{type:'number',value:6},initial:{type:'number',value:6}},ammo:{current:{type:'integer',value:2},initial:{type:'integer',value:10}}}},itemDetails:{gun:{fields:[{path:['max_range'],value:'80'},{path:['blast_radius'],value:'5'}]}}};
+const snapshot={characterId:'beef',statDefinitions:{time:{budget:true},ammo:{budget:true}},effective:{statValues:{'stat.time.cost_multiplier':1},resources:{time:{current:{type:'number',value:6},initial:{type:'number',value:6}},ammo:{current:{type:'integer',value:2},initial:{type:'integer',value:10}}}},itemDetails:{gun:{fields:[{path:['max_range'],value:'80'},{path:['blast_radius'],value:'5'}]}}};
 const budget=(fields,turn=initiative,sheet=snapshot,lookup=tokenFor,complete=true)=>localActionBudgetError(sheet,fields,turn,lookup,complete);
 
 test('opening/cancelling targeting is entirely local; only confirmation executes',t=>{
@@ -87,4 +87,19 @@ test('literal/source/stat spatial previews preserve meters and unknown formulas 
  assert.equal(localActionTargeting(sheet,{range:{formula:'source.max_range * 2',unit:'m'}},'gun','select(character)').rangeMeters,null);
  assert.equal(localActionTargeting(sheet,{range:{formula:'250',unit:'cm'}},'gun','select(character)').rangeMeters,2.5);
  assert.equal(localActionTargeting(sheet,{},'gun','select(character)').spatial,false);
+});
+test('scoped costs remain payable outside combat without a turn check',()=>{
+ const sheet=structuredClone(snapshot),outside={...initiative,inCombat:false,active:'other'};
+ sheet.statDefinitions.ammo.costScope='always';
+ assert.equal(budget({cost:{time:99,ammo:2}},outside,sheet),'');
+ assert.match(budget({cost:{time:1,ammo:3}},outside,sheet),/Недостаточно/);
+ assert.match(budget({cost:[{time:1},{ammo:3}]},outside,sheet),/Недостаточно/);
+ assert.equal(budget({cost:{time:99}},outside,sheet),'');
+ assert.match(budget({cost_scope:'always',cost:{time:99}},outside,sheet),/Недостаточно/);
+ assert.equal(budget({cost_scope:'outside_combat',cost:{ammo:99}},initiative,sheet),'');
+ assert.match(budget({cost_scope:'outside_combat',cost:{ammo:99}},outside,sheet),/Недостаточно/);
+ assert.equal(budget({cost_scope:'combat',cost:{ammo:99}},outside,sheet),'');
+ assert.match(budget({cost:{time:1,ammo:1}},{...initiative,active:'other'},sheet),/свой ход/);
+ const hidden=structuredClone(sheet);delete hidden.statDefinitions.ammo;
+ assert.equal(budget({cost:{ammo:99}},outside,hidden),'');
 });

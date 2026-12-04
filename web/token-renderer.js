@@ -1,3 +1,4 @@
+import {visualCombatStatus} from './action-visual-gate.js';
 import {artworkSpec} from './rendering.js';
 import {formatMovement} from './combat-movement.js';
 
@@ -29,7 +30,8 @@ function drawResourceOverlay(ctx,item,config,definitions,display,movementSetting
  else{const text=truncateOverlayText(ctx,presentation.text,172),width=Math.max(28,Math.min(180,ctx.measureText(text).width+8));ctx.fillStyle='#0c1517dd';ctx.fillRect(item.x-width/2,baseY-7,width,14);ctx.fillStyle=presentation.color;ctx.textAlign='center';ctx.fillText(text,item.x,baseY);}ctx.restore();
 }
 
-export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,showCharacterIDs=false,impactOffsets}){
+export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets}){
+ const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
  const finals=new Map();for(const c of queue)if(c.type==='final'&&tokens[c.token.id]?.floorId===floorId){finals.set(c.token.id,c.token);if(tokens[c.token.id])candidates.set(c.token.id,tokens[c.token.id]);}
@@ -42,9 +44,13 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
  }
  artwork.begin(items.flatMap(i=>i.diameter>=24||i.t.id===selected?[i.spec.key,`label:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
  for(const item of items){const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
+  const display=characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(participants&&t.characterInstanceId&&!participants.has(t.id)),active=participants&&initiative.active===t.id;
+  if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||'#6d767a';ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
+  if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#e7c56e';ctx.lineWidth=3;ctx.stroke();}
   if(t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?'#ff6b63':'#edf8d5';ctx.lineWidth=outside?3:2;ctx.stroke();}
   if(diameter>=24||t.id===selected){const width=Math.max(16,Math.min(650,name.length*9+10)),label=artwork.get(`label:${name}`,width,20,g=>{g.font='11px system-ui';g.fillStyle='#0c1517cc';g.fillRect(0,0,width,20);g.fillStyle='#e9eadc';g.textAlign='center';g.textBaseline='middle';g.fillText(name,width/2,10);});if(label)ctx.drawImage(label,x-width/2,y+diameter/2+7);else{ctx.font='11px system-ui';ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.fillText(name,x,y+diameter/2+19);}}
-  const display=characterDisplays?.[t.characterInstanceId];for(const config of resourceOverlays||[])if(config.enabled)drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings);
+  if((status||outOfCombat)&&(diameter>=18||t.id===selected)){ctx.save();ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const text=truncateOverlayText(ctx,[status?.label,outOfCombat?'Вне боя':''].filter(Boolean).join(' · '),Math.max(70,Math.min(200,diameter+35))),width=ctx.measureText(text).width+8;ctx.fillStyle='#14191de6';ctx.fillRect(x-width/2,y-9,width,18);ctx.fillStyle=status?'#ff7373':'#e0e5e6';ctx.fillText(text,x,y);ctx.restore();}
+  for(const config of resourceOverlays||[])if(config.enabled)drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings);
  }
  ctx.restore();return animating;
 }

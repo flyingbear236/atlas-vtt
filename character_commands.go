@@ -291,6 +291,11 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		mutation.setInstance(c)
 		mutation.resultCharacterID = c.ID
 	case "characterItemEquip":
+		if !memberIsGM(member) && session.CombatSceneID != "" {
+			if err := session.characterCombatError(session.Scenes[session.CombatSceneID], member, command.CharacterID); err != nil && characterHasControllableToken(session, session.Scenes[session.CombatSceneID], member, command.CharacterID) {
+				return err
+			}
+		}
 		if !memberCanAccessCharacter(session, member, command.CharacterID) {
 			return errors.New("character access denied")
 		}
@@ -813,6 +818,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		}
 		if mutation.token != nil {
 			s.publish(session, mutation.token.sceneID, "upsert", mutation.token.old, true, mutation.token.next)
+			if sc := session.Scenes[mutation.token.sceneID]; sc != nil && session.CombatSceneID == sc.ID && initiativeContains(sc, mutation.token.next.ID) {
+				s.publishMapState(session, sc)
+			}
 		}
 		if command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
 			s.publishCharacterTokens(session, mutation.changedCharacters)

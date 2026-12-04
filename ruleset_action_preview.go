@@ -93,14 +93,30 @@ func previewNeedsRollValue(n *exprNode) bool {
 	if n.op == "read" && (n.address == "target" || n.address == "roll") {
 		return true
 	}
-	return previewNeedsRollValue(n.left) || previewNeedsRollValue(n.right)
+	if previewNeedsRollValue(n.left) || previewNeedsRollValue(n.right) {
+		return true
+	}
+	for _, arg := range n.args {
+		if previewNeedsRollValue(arg) {
+			return true
+		}
+	}
+	return false
 }
 
 func previewContainsDice(n *exprNode) bool {
 	if n == nil {
 		return false
 	}
-	return n.op == "throw" || n.op == "dice" || previewContainsDice(n.left) || previewContainsDice(n.right)
+	if n.op == "throw" || n.op == "dice" || previewContainsDice(n.left) || previewContainsDice(n.right) {
+		return true
+	}
+	for _, arg := range n.args {
+		if previewContainsDice(arg) {
+			return true
+		}
+	}
+	return false
 }
 
 func previewLabel(address string, registry EffectiveRegistry) string {
@@ -183,7 +199,7 @@ func appendPreviewExpression(preview *ActionPreview, node *exprNode, frame *Expr
 		d := node.literal.(exprDice)
 		part.Label = fmt.Sprintf("%dd%d", d.count, d.sides)
 	case "dice":
-		value, err := previewEvalNode(frame, node.left)
+		value, err := previewEvalNode(frame, node.args[0])
 		if err != nil || value.typ != exprText {
 			preview.Notes = appendPreviewNote(preview.Notes, "Кубики зависят от контекста действия")
 			return

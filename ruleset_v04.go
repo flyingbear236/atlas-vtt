@@ -141,9 +141,9 @@ func parseRulesetPath(path string) ([]string, error) {
 }
 
 var rulesetReservedFields = map[string][]string{
-	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill"},
-	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost"},
+	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states"},
+	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults"},
+	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
@@ -158,6 +158,8 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 		return len(table) > 0
 	case "action.range":
 		return table["formula"] != nil
+	case "effect.area_defaults":
+		return len(table) > 0
 	case "action.area":
 		return table["radius"] != nil || table["shape"] != nil
 	case "action.grant":
@@ -480,13 +482,20 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 		if !ok || (value != "turn_start" && value != "turn_end" && value != "never") {
 			return def, fmt.Errorf("refill must be turn_start, turn_end or never")
 		}
-		if !def.Budget && !def.Movement {
-			return def, fmt.Errorf("refill requires budget or movement")
+		if !def.IsResource() {
+			return def, fmt.Errorf("refill requires a numeric resource")
 		}
 		def.Refill = value
 	}
-	if def.Budget && (!def.IsResource() || (def.Type != "" && def.Type != StatTypeInteger && def.Type != StatTypeNumber)) {
-		return def, fmt.Errorf("budget requires a numeric resource")
+	if raw, exists := f["cost_scope"]; exists {
+		value, ok := raw.(string)
+		if !ok || !validCostScope(value) || !def.IsResource() {
+			return def, fmt.Errorf("cost_scope requires a resource and always, combat or outside_combat")
+		}
+		def.CostScope = value
+	}
+	if (def.Budget || def.Refill != "" || def.CostScope != "") && (!def.IsResource() || (def.Type != "" && def.Type != StatTypeInteger && def.Type != StatTypeNumber)) {
+		return def, fmt.Errorf("budget, refill and cost_scope require a numeric resource")
 	}
 	raw := f["default"]
 	if formula, ok := raw.(map[string]any); ok {
@@ -508,8 +517,8 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 	if def.Movement && def.Type != StatTypeInteger {
 		return def, fmt.Errorf("movement requires an integer resource")
 	}
-	if def.Budget && def.Type != StatTypeInteger && def.Type != StatTypeNumber {
-		return def, fmt.Errorf("budget requires a numeric resource")
+	if (def.Budget || def.Refill != "" || def.CostScope != "") && def.Type != StatTypeInteger && def.Type != StatTypeNumber {
+		return def, fmt.Errorf("budget, refill and cost_scope require a numeric resource")
 	}
 	value, err := tomlStatValue(raw, def.Type)
 	def.Default = &value
@@ -576,6 +585,9 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 }
 
 func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
+	if _, err := readManualAreaDefaults(f); err != nil {
+		return err
+	}
 	if v, ok := f["tick_at"]; ok && (f["kind"] != "periodic" || !validEffectPhase(v)) {
 		return fmt.Errorf("tick_at requires a periodic effect and immediate, turn_start or turn_end")
 	}
@@ -794,7 +806,16 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		}
 	}
 	if raw, exists := fields["apply"]; exists {
-		return s.validateV04Apply(raw, selector)
+		tables, err := actionApplyTables(raw)
+		if err != nil {
+			return err
+		}
+		for i, table := range tables {
+			if err := s.validateV04Apply(table, selector); err != nil {
+				return fmt.Errorf("%s: %w", actionApplyKey(raw, i), err)
+			}
+		}
+		return nil
 	}
 	return nil
 }
@@ -806,7 +827,7 @@ func rulesetExecutable(f map[string]any) bool {
 	outcomes, _ := f["on"].(map[string]any)
 	for _, raw := range outcomes {
 		block, _ := raw.(map[string]any)
-		if block["grant"] != nil || block["consume"] != nil || block["area"] != nil {
+		if block["grant"] != nil || block["consume"] != nil || block["area"] != nil || block["apply"] != nil || block["message"] != nil {
 			return true
 		}
 	}
@@ -852,6 +873,16 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		}
 	}
 	selector, _ := f["target"].(string)
+	if raw, exists := f["cost_scope"]; exists {
+		scope, ok := raw.(string)
+		if !ok || !validCostScope(scope) {
+			return fmt.Errorf("cost_scope must be always, combat or outside_combat")
+		}
+		// A scope is also useful for a campaign-defined cost override.
+		if !executable {
+			return fmt.Errorf("group cannot define cost_scope")
+		}
+	}
 	if raw, ok := f["cost"]; ok {
 		if _, err := parseActionCosts(raw, s.Registry.Stats); err != nil {
 			return err

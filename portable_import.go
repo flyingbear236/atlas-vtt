@@ -79,6 +79,7 @@ type portableImportCandidate struct {
 	Unknown           map[string]string
 	Directories       []string
 	Overlays          []ResourceOverlayConfig
+	CombatSettings    CombatSettings
 	RemovedCharacters map[string]string
 	RemovedOverlays   []string
 	Preview           portableImportPreview
@@ -659,6 +660,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	candidate.Unknown = next.UnknownTOML
 	candidate.Directories = next.LibraryDirectories
 	candidate.Overlays = next.ResourceOverlays
+	candidate.CombatSettings = next.CombatSettings
 	candidate.Preview = info
 	return candidate, nil
 }

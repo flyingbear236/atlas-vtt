@@ -89,3 +89,36 @@ export class ActionPresentationReady {
   }
   clear(){this.generation++;this.readyIds.clear();for(const entry of this.waiters.values())entry.finish(false);for(const finish of this.delays)finish(false);}
 }
+
+// Keep authoritative status available to movement/action guards immediately,
+// while rendering the same projection as the resource bars until impact.
+export function visualCombatStatus(display){
+ return Object.hasOwn(display||{},'visualCombatStatus')?display.visualCombatStatus:display?.combatStatus;
+}
+export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthoritative, onPresented){
+ const state=getState();if(!state||msg.sceneId!==state.scene?.id)return;
+ const id=msg.characterId,sequence=sequences.get(id)||{received:0,applied:0},seq=++sequence.received;
+ sequences.set(id,sequence);state.characterDisplays||={};
+ const prior=state.characterDisplays[id];
+ state.characterDisplays[id]={...prior,combatStatus:msg.display?.combatStatus,visualCombatStatus:visualCombatStatus(prior)??null};
+ onAuthoritative();
+ const apply=()=>{
+  const current=getState();if(current?.scene?.id!==msg.sceneId||sequences.get(id)!==sequence||sequence.applied>=seq)return;
+  sequence.applied=seq;current.characterDisplays||={};
+  current.characterDisplays[id]={...msg.display,combatStatus:current.characterDisplays[id]?.combatStatus,visualCombatStatus:msg.display?.combatStatus??null};
+  onPresented();
+ };
+ if(!gate.defer(msg.executionId,apply))apply();
+}
+
+// HUD resources/status are presentation only. The permission to end a turn
+// is always immediate, and a newer map state invalidates queued HUD frames.
+export function receiveCombatHud(getState, sequence, gate, msg, refresh){
+ const matches=state=>{const v=state?.initiative;return state?.scene?.id===msg.sceneId&&v?.inCombat&&v.active===msg.active&&v.round===msg.round&&(v.turnId||'')===(msg.turnId||'');};
+ const state=getState();if(!matches(state))return;
+ const seq=++sequence.received,priorCanEnd=state.combatHud?.canEnd;
+ state.combatHud={...state.combatHud,canEnd:msg.combatHud?.canEnd};
+ if(priorCanEnd!==state.combatHud.canEnd)refresh();
+ const apply=()=>{const current=getState();if(!matches(current)||sequence.applied>=seq)return;sequence.applied=seq;current.combatHud={...msg.combatHud,canEnd:current.combatHud?.canEnd};refresh();};
+ if(!gate.defer(msg.executionId,apply))apply();
+}

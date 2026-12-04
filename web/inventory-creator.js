@@ -36,7 +36,7 @@ const field=(title,input)=>{const label=make('label','item-create-field');label.
 const inp=(placeholder,type='text')=>{const el=make('input');el.type=type;el.placeholder=placeholder;return el;};
 const button=(label,style='subtle')=>{const el=make('button',style,label);el.type='button';return el;};
 
-export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,artworkPreview,releaseArtwork}) {
+export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,artworkPreview,releaseArtwork,editDefinition=null}) {
  const dialog=make('dialog','character-item-create-dialog');
  dialog.setAttribute('aria-labelledby','inventoryCreatorTitle');
  document.body.append(dialog);
@@ -112,9 +112,11 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   const matches=[],checks=new Map();
   const updateSummary=()=>{summary.textContent=`${label} (${items.querySelectorAll('input:checked').length})`;};
   for(const entry of entries){
-   const item=make('label','item-create-grant-row');const check=make('input');check.type='checkbox';check.dataset.kind=kind;check.value=entry.id;
+   const item=make('div','item-create-grant-row');const label=make('label','item-create-grant-label');const check=make('input');check.type='checkbox';check.dataset.kind=kind;check.value=entry.id;
    checks.set(entry.id,check);
-   item.append(check,make('span','',`${entry.name||entry.id} · ${entry.id}`));items.append(item);matches.push({item,label:item.textContent.toLocaleLowerCase()});
+   label.append(check,make('span','',`${entry.name||entry.id} · ${entry.id}`));item.append(label);
+   if(editDefinition){const edit=button('Ред.');edit.title=`Редактировать ${entry.name||entry.id} в рулсете`;edit.onclick=()=>{const request=generation;editDefinition(kind==='actions'?'action':'effect',entry.id,{expectedRevision:revision,onSaved:newRevision=>{if(request===generation&&dialog.open)revision=newRevision;}});};item.append(edit);}
+   items.append(item);matches.push({item,label:item.textContent.toLocaleLowerCase()});
   }
   for(const id of selected){const check=checks.get(id);if(check)check.checked=true;}
   items.onchange=updateSummary;
@@ -172,7 +174,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   if(readOnly.children.length)root.append(readOnly);
   const actions=grantPicker('Действия',catalog.actions,'actions',item?.actions||[]);
   const effects=grantPicker('Эффекты',catalog.effects,'effects',item?.effects||[]);
-  const grants=make('div','item-create-grants');grants.append(actions.details,effects.details);root.append(grants);
+  const grants=make('div','item-create-grants');grants.append(actions.details,effects.details);if(editDefinition)root.append(make('p','muted','Ред. изменяет общее определение действия или эффекта. Новый предмет сохраняет ссылки на них; для индивидуальных значений используйте свойства предмета.'));root.append(grants);
   return {root,renderArtwork,originalProperties,read:()=>({
    name:name.value,description:desc.value,actions:actions.read(),effects:effects.read(),
    properties:[...attrs.children].map(row=>({name:row.children[0].value,value:row.children[1].value})),

@@ -341,3 +341,40 @@ func TestRulesetActionValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderedActionApplyListsAndAtomicFailure(t *testing.T) {
+	session, member := executorSession(t)
+	text := strings.Replace(executorRules, `apply = { path = "actor.stat.hp.current", formula = "value + 3" }`, `apply = [{ path = "actor.stat.hp.current", formula = "value - 1" }, { path = "actor.stat.hp.current", formula = "if(stat.hp.current == 20, value + 3, 0)" }]`, 1)
+	text = strings.Replace(text, `apply = { path = "target.stat.hp.current", formula = "value + 4" }`, `apply = [{ path = "target.stat.hp.current", formula = "value + 4" }, { path = "actor.notes.count", formula = "value + 1" }]`, 1)
+	text = strings.Replace(text, `apply = { path = "actor.stat.hp.current", formula = "10" }`, `apply = [{ path = "actor.stat.hp.current", formula = "10" }, { path = "actor.stat.hp.current", formula = "value / (stat.hp.current - 20)" }]`, 1)
+	rs, err := ParseRulesetTOML([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Ruleset = rs
+	before, _ := json.Marshal(session.CharacterInstances)
+	out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: "recover"}, nil)
+	if err != nil || out.Plan == nil {
+		t.Fatalf("recover: %v", err)
+	}
+	changes := out.Plan.Changes
+	if len(changes) != 4 || changes[0].After.Integer() != 19 || changes[1].Before.Integer() != 19 || changes[1].After.Integer() != 22 || changes[2].Before.Integer() != 22 || changes[2].After.Integer() != 26 || changes[3].After.Integer() != 6 {
+		t.Fatalf("ordered writes: %+v", changes)
+	}
+	if got, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: "bad_branch"}, nil); err == nil || got.Plan != nil {
+		t.Fatalf("late failure returned a committable plan: %v", err)
+	}
+	after, _ := json.Marshal(session.CharacterInstances)
+	if !bytes.Equal(before, after) {
+		t.Fatal("execution changed live state")
+	}
+}
+
+func TestApplyListValidation(t *testing.T) {
+	for _, value := range []string{`[]`, `[1]`, `[{path="actor.stat.hp.current",formula="value"},{path="actor.stat.missing.current",formula="0"}]`} {
+		text := strings.Replace(executorRules, `apply = { path = "actor.stat.hp.current", formula = "value + 3" }`, `apply = `+value, 1)
+		if _, err := ParseRulesetTOML([]byte(text)); err == nil {
+			t.Fatalf("accepted apply %s", value)
+		}
+	}
+}

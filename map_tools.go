@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -119,6 +120,7 @@ type InitiativeEntry struct {
 	Score   float64 `json:"score"`
 }
 type InitiativeState struct {
+	TurnID        string            `json:"turnId,omitempty"`
 	MovementTurn  string            `json:"movementTurn,omitempty"`
 	MovementReady []string          `json:"movementReady,omitempty"`
 	MovementUsed  []string          `json:"movementUsed,omitempty"`
@@ -133,6 +135,9 @@ type InitiativeState struct {
 	RoundSeconds  float64           `json:"roundSeconds,omitempty"`
 }
 type InitiativeCommand struct {
+	CombatSettings     *CombatSettings `json:"combatSettings,omitempty"`
+	TurnID             string          `json:"turnId,omitempty"`
+	Round              int             `json:"round,omitempty"`
 	MovementPolicy     *MovementPolicy `json:"movementPolicy,omitempty"`
 	EffectTimeDisabled *bool           `json:"effectTimeDisabled,omitempty"`
 	Operation          string          `json:"operation"`
@@ -145,6 +150,8 @@ type initiativeViewEntry struct {
 	Name string `json:"name"`
 }
 type initiativeView struct {
+	SettingsRevision   uint64                `json:"settingsRevision"`
+	TurnID             string                `json:"turnId,omitempty"`
 	MovementResource   string                `json:"movementResource,omitempty"`
 	MovementPolicy     MovementPolicy        `json:"movementPolicy"`
 	MovementTurn       string                `json:"movementTurn,omitempty"`
@@ -163,7 +170,7 @@ type initiativeView struct {
 }
 
 func validInitiative(v InitiativeState) bool {
-	if len(v.MovementReady) > maxInitiativeEntries || len(v.MovementUsed) > maxInitiativeEntries || len(v.MovementRound) > maxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > maxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
+	if len(v.TurnID) > 128 || len(v.MovementReady) > maxInitiativeEntries || len(v.MovementUsed) > maxInitiativeEntries || len(v.MovementRound) > maxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > maxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > maxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !regionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
 		return false
 	}
 	seen := make(map[string]bool, len(v.Entries))
@@ -255,6 +262,10 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		v.ElapsedMS = 0
 		v.RoundSpanMS = 0
 		v.Processed = false
+	case "combatSettings":
+		if c.CombatSettings == nil {
+			return v, false
+		}
 	case "movementPolicy":
 		if c.MovementPolicy == nil {
 			return v, false
@@ -367,6 +378,18 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		}
 		b.resetAreaAnchors(now)
 		ss.CombatSceneID = ""
+	case "combatSettings":
+		if ss.CombatSceneID != "" && (!maps.Equal(cmd.CombatSettings.Refills, ss.CombatSettings.Refills) || !maps.EqualFunc(cmd.CombatSettings.Costs, ss.CombatSettings.Costs, func(a, b map[string]float64) bool { return maps.Equal(a, b) })) {
+			return old, fmt.Errorf("Стоимость и восстановление ресурсов изменяются вне боя")
+		}
+		if err := validateCombatSettings(ss, *cmd.CombatSettings); err != nil {
+			return old, err
+		}
+		if cmd.CombatSettings.Revision != ss.CombatSettings.Revision {
+			return old, fmt.Errorf("Настройки изменились, откройте их заново")
+		}
+		ss.CombatSettings = *cmd.CombatSettings
+		ss.CombatSettings.Revision++
 	case "movementPolicy":
 		if ss.CombatSceneID != "" {
 			return old, fmt.Errorf("Настройки перемещения изменяются вне боя")
@@ -402,7 +425,10 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 			}
 		}
 		ss.RealIntervalMS = int64(math.Round(cmd.RoundSeconds * 1000))
-	case "next":
+	case "next", "remove":
+		if cmd.Operation == "remove" && (!active || old.Active == next.Active) {
+			break
+		}
 		if !active {
 			return old, fmt.Errorf("сначала начните бой")
 		}
@@ -445,7 +471,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		next.Acted = nil
 	}
 	// A start-phase effect is charged once per character per round, before movement refill.
-	if ss.CombatSceneID == scene.ID && (cmd.Operation == "start" || cmd.Operation == "next") {
+	if ss.CombatSceneID == scene.ID && (cmd.Operation == "start" || cmd.Operation == "next" || cmd.Operation == "remove" && old.Active != next.Active) {
 		cid := scene.Tokens[next.Active].CharacterInstanceID
 		if cid != "" && !slices.Contains(next.Acted, cid) {
 			if err := b.advancePhase(cid, now, next.RoundSpanMS, true, false, false, true); err != nil {
@@ -462,6 +488,12 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 			return old, err
 		}
 	}
+	if cmd.Operation == "start" || cmd.Operation == "next" || old.Active != next.Active || old.Round != next.Round {
+		next.TurnID = id()
+	}
+	if ss.CombatSceneID != scene.ID {
+		next.TurnID = ""
+	}
 	if err := b.beginMovementTurn(scene, old, &next, cmd.Operation); err != nil {
 		return old, err
 	}
@@ -474,6 +506,8 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
+	out.TurnID = v.TurnID
+	out.SettingsRevision = ss.CombatSettings.Revision
 	out.MovementResource = movementResourceID(ss.Ruleset.Registry.Stats)
 	out.MovementPolicy = ss.MovementPolicy
 	out.MovementTurn = v.MovementTurn
@@ -520,7 +554,7 @@ func (s *Server) publishMapState(ss *Session, scene *Scene) {
 	}
 }
 func (s *Server) sendMapState(ss *Session, scene *Scene, p *peer) {
-	s.send(p, map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": normalizedMapTools(scene.MapTools), "initiative": projectInitiative(ss, scene, peerUsesPlayerProjection(p))})
+	s.send(p, map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": normalizedMapTools(scene.MapTools), "initiative": projectInitiative(ss, scene, peerUsesPlayerProjection(p)), "combatHud": combatHUD(ss, scene, p.member, p.playerPreview)})
 }
 
 // Shared drawing is intentionally runtime-only. A bounded, ordered log of

@@ -122,7 +122,7 @@ export function catalogParentPath(id) {
  return parts.length>1?'stat.'+parts.slice(0,-1).join('.'):'';
 }
 
-const statMetadata=new Set(['name','description','type','kind','group','resource','default','id','v04','modifiers','effects']);
+const statMetadata=new Set(['name','description','type','kind','group','resource','default','id','v04','modifiers','effects','budget','movement','refill','cost_scope','token_states']);
 export function catalogDerivedFields(definition, currentFields=[]) {
  const live=new Map((currentFields||[]).map(field=>[field.name,field.value]));
  const results=[];
@@ -148,7 +148,7 @@ export function catalogActionRules(definition) {
  const visit=(value,path='',depth=0)=>{
   if(result.length>=40||depth>5||value==null)return;
   if(typeof value!=='object') {result.push({path,value:String(value)});return;}
-  if(Array.isArray(value)){for(const item of value)visit(item,path,depth+1);return;}
+  if(Array.isArray(value)){for(const [i,item] of value.entries())visit(item,/(^|\.)apply$/.test(path)?`${path}.${i}`:path,depth+1);return;}
   for(const [key,item] of Object.entries(value)){
    if(!path&&['name','description','id','group','type'].includes(key))continue;
    visit(item,path?path+'.'+key:key,depth+1);

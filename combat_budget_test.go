@@ -202,8 +202,8 @@ func TestCombatBudgetRejectionReasons(t *testing.T) {
 		if !errors.Is(err, reason) || publicBudgetError(err) != reason || out.Plan != nil {
 			t.Fatalf("expected %v, got %v", reason, err)
 		}
-		if _, err := run("free"); err != nil {
-			t.Fatalf("free action rejected: %v", err)
+		if _, err := run("free"); (reason == errBudgetNotInCombat && !errors.Is(err, reason)) || (reason == errBudgetWrongTurn && err != nil) {
+			t.Fatalf("free action: unexpected result %v", err)
 		}
 		scene.Initiative.Entries = []InitiativeEntry{{"b", 20}}
 	}
@@ -218,5 +218,120 @@ func TestCombatBudgetRejectionReasons(t *testing.T) {
 	}
 	if publicBudgetError(errors.New("private calculation details")) != nil {
 		t.Fatal("unexpected public reason")
+	}
+}
+
+func TestScopedCostsAndIndependentRefill(t *testing.T) {
+	ss, scene, member := budgetFixture(t)
+	rules := strings.Replace(budgetRules, `"action.free"]`, `"action.free", "action.mixed", "action.outside", "action.force", "action.scoped_alt", "action.overridden"]`, 1) + `
+[stat.sanity]
+resource = true
+default = 4
+[stat.glory]
+resource = true
+budget = true
+cost_scope = "always"
+refill = "never"
+default = 3
+[stat.regen]
+resource = true
+refill = "turn_end"
+default = 3
+[action.mixed]
+cost = {ap = 0.5, sanity = 1, glory = 1, regen = 1}
+message = "mixed"
+[action.outside]
+cost_scope = "outside_combat"
+cost = {glory = 1}
+message = "outside"
+[action.force]
+cost_scope = "always"
+cost = {ap = 1}
+message = "force"
+[action.scoped_alt]
+cost = [{ap = 1}, {glory = 99}]
+message = "alternative"
+[action.overridden]
+message = "override"
+`
+	rs, err := ParseRulesetTOML([]byte(rules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.CharacterInstances, err = seedRulesetCharacters(nil, nil, rs, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.CombatSettings.Costs = map[string]map[string]float64{"overridden": {"sanity": 1}}
+	if err := validateCombatSettings(ss, ss.CombatSettings); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string) (ActionExecutionResult, error) {
+		return ExecuteRulesetAction(ss, scene.ID, member, ActionExecutionRequest{CharacterID: "runner", ActionID: name}, nil)
+	}
+	commit := func(name string) {
+		t.Helper()
+		out, err := run(name)
+		if err != nil || out.Plan == nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for id, c := range out.Plan.replacements {
+			ss.CharacterInstances[id] = c
+		}
+	}
+	check := func(ap float64, sanity, glory, regen int64) {
+		t.Helper()
+		state, err := characterStatsForRegistry(ss.CharacterInstances["runner"], reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Resources["ap"].Current.Number() != ap || state.Resources["sanity"].Current.Integer() != sanity || state.Resources["glory"].Current.Integer() != glory || state.Resources["regen"].Current.Integer() != regen {
+			t.Fatalf("unexpected resources: %+v", state.Resources)
+		}
+	}
+	commit("mixed")
+	check(2.5, 3, 2, 2)
+	commit("force")
+	check(1.5, 3, 2, 2)
+	commit("outside")
+	commit("overridden")
+	check(1.5, 2, 1, 2)
+	if out, err := run("scoped_alt"); !errors.Is(err, errBudgetInsufficient) || out.Plan != nil {
+		t.Fatalf("inactive alternative bypass: %v %+v", err, out.Plan)
+	}
+	ss.EffectTimeDisabled = true
+	movementTurn(t, ss, scene, "start")
+	if out, err := run("outside"); err != nil || out.Plan != nil {
+		t.Fatalf("outside scope charged in combat: %v", err)
+	}
+	commit("mixed")
+	check(1, 1, 0, 1)
+	before, _ := json.Marshal(ss.CharacterInstances["runner"])
+	if out, err := run("mixed"); !errors.Is(err, errBudgetInsufficient) || out.Plan != nil {
+		t.Fatalf("unaffordable mixed action: %v", err)
+	}
+	after, _ := json.Marshal(ss.CharacterInstances["runner"])
+	if string(before) != string(after) {
+		t.Fatal("partial debit")
+	}
+	movementTurn(t, ss, scene, "next")
+	check(2.5, 1, 0, 3)
+}
+
+func TestInvalidCostScopeAndNonNumericCost(t *testing.T) {
+	for _, text := range []string{
+		strings.Replace(budgetRules, `cost = {ap = 0.5, mana = 1}`, "cost = {ap = 0.5, mana = 1}\ncost_scope = \"wrong\"", 1),
+		strings.Replace(budgetRules, `cost = {ap = 0.5, mana = 1}`, `cost = {effort = 1}`, 1),
+		strings.Replace(budgetRules, `cost = {ap = 0.5, mana = 1}`, `cost = {flag = 1}`, 1) + "\n[stat.flag]\nresource = true\ndefault = false\n",
+		strings.Replace(budgetRules, `cost = {ap = 0.5, mana = 1}`, `cost = {flag = 1}`, 1) + "\n[stat.flag]\nresource = true\ndefault.formula = \"true\"\n",
+	} {
+		if _, err := ParseRulesetTOML([]byte(text)); err == nil {
+			t.Fatal("invalid cost accepted")
+		}
 	}
 }

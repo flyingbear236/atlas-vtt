@@ -496,35 +496,38 @@ func sameTimedGrants(a, b []timedEffectView) bool {
 }
 
 type characterSnapshot struct {
-	TimedEffects          []timedEffectView                `json:"timedEffects,omitempty"`
-	artworkRevision       uint64                           // internal projection cache key, never serialized
-	ActionSelectors       map[string]string                `json:"actionSelectors,omitempty"`
-	ActionGroups          map[string]string                `json:"actionGroups,omitempty"`
-	ActionPreviews        []ActionPreview                  `json:"actionPreviews,omitempty"`
-	InactiveActionSources []ActionSource                   `json:"inactiveActionSources,omitempty"`
-	ItemNames             map[string]string                `json:"itemNames,omitempty"`
-	ItemDetails           map[string]inventorySheetDetail  `json:"itemDetails,omitempty"`
-	CharacterEffects      []inventorySheetEffect           `json:"characterEffects,omitempty"`
-	DirectEffects         []inventorySheetEffect           `json:"directEffects,omitempty"`
-	StatFields            map[string]statFieldsView        `json:"statFields,omitempty"`
-	StatTraces            map[string]*statCalculationTrace `json:"statTraces,omitempty"`
-	TraceAvailable        bool                             `json:"traceAvailable,omitempty"`
-	CharacterSequence     uint64                           `json:"characterSequence,omitempty"`
-	ExecutionID           string                           `json:"executionId,omitempty"`
-	Type                  string                           `json:"type"`
-	CharacterWatch        uint64                           `json:"characterWatch"`
-	CharacterID           string                           `json:"characterId"`
-	Revision              uint64                           `json:"revision"`
-	RegistryRevision      uint64                           `json:"registryRevision"`
-	Instance              CharacterInstance                `json:"instance"`
-	Preset                *CharacterPresetDefinition       `json:"preset,omitempty"`
-	PortraitAssetID       string                           `json:"portraitAssetId,omitempty"`
-	PresetArtwork         ArtworkResolution                `json:"presetArtwork,omitempty"`
-	Effective             EffectiveCharacter               `json:"effective"`
-	ReferenceNames        map[string]string                `json:"referenceNames,omitempty"`
-	StatDefinitions       map[string]StatDefinition        `json:"statDefinitions"`
-	Actions               map[string]ActionDefinition      `json:"actions"`
-	Permissions           characterPermissions             `json:"permissions"`
+	TimedEffects           []timedEffectView                `json:"timedEffects,omitempty"`
+	artworkRevision        uint64                           // internal projection cache key, never serialized
+	ActionSelectors        map[string]string                `json:"actionSelectors,omitempty"`
+	ActionGroups           map[string]string                `json:"actionGroups,omitempty"`
+	ActionPreviews         []ActionPreview                  `json:"actionPreviews,omitempty"`
+	InactiveActionSources  []ActionSource                   `json:"inactiveActionSources,omitempty"`
+	ItemNames              map[string]string                `json:"itemNames,omitempty"`
+	ItemDetails            map[string]inventorySheetDetail  `json:"itemDetails,omitempty"`
+	CharacterEffects       []inventorySheetEffect           `json:"characterEffects,omitempty"`
+	DirectEffects          []inventorySheetEffect           `json:"directEffects,omitempty"`
+	StatFields             map[string]statFieldsView        `json:"statFields,omitempty"`
+	StatTraces             map[string]*statCalculationTrace `json:"statTraces,omitempty"`
+	TraceAvailable         bool                             `json:"traceAvailable,omitempty"`
+	CharacterSequence      uint64                           `json:"characterSequence,omitempty"`
+	ExecutionID            string                           `json:"executionId,omitempty"`
+	Type                   string                           `json:"type"`
+	CharacterWatch         uint64                           `json:"characterWatch"`
+	CharacterID            string                           `json:"characterId"`
+	Revision               uint64                           `json:"revision"`
+	RegistryRevision       uint64                           `json:"registryRevision"`
+	CombatSettingsRevision uint64                           `json:"combatSettingsRevision"`
+	CombatRefills          map[string]string                `json:"combatRefills,omitempty"`
+	CombatCostOverrides    map[string]map[string]float64    `json:"combatCostOverrides,omitempty"`
+	Instance               CharacterInstance                `json:"instance"`
+	Preset                 *CharacterPresetDefinition       `json:"preset,omitempty"`
+	PortraitAssetID        string                           `json:"portraitAssetId,omitempty"`
+	PresetArtwork          ArtworkResolution                `json:"presetArtwork,omitempty"`
+	Effective              EffectiveCharacter               `json:"effective"`
+	ReferenceNames         map[string]string                `json:"referenceNames,omitempty"`
+	StatDefinitions        map[string]StatDefinition        `json:"statDefinitions"`
+	Actions                map[string]ActionDefinition      `json:"actions"`
+	Permissions            characterPermissions             `json:"permissions"`
 }
 
 func characterSnapshotForMember(session *Session, member *Member, characterID string, watch uint64) (characterSnapshot, error) {
@@ -564,7 +567,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled
 	// Definitions and inventory presentation are independent of numeric values.
 	// Reuse the immutable previous projection only when all structural inputs agree.
-	if previous != nil && previous.RegistryRevision == session.RegistryRevision &&
+	if previous != nil && previous.RegistryRevision == session.RegistryRevision && previous.CombatSettingsRevision == session.CombatSettings.Revision &&
 		previous.artworkRevision == session.sheetArtworkRevision &&
 		sameTimedGrants(previous.TimedEffects, timed) && previous.Instance.PresetID == instance.PresetID &&
 		reflect.DeepEqual(previous.Instance.Inventory, instance.Inventory) &&
@@ -696,6 +699,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 		combined = append(combined, direct...)
 		direct = nil
 	}
+	combatRefills, combatCosts := sheetCombatSettings(session, stats, actions)
 	return characterSnapshot{
 		artworkRevision: session.sheetArtworkRevision,
 		PortraitAssetID: characterPortraitAsset(session, instance),
@@ -711,6 +715,7 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 		Type:                  "characterSnapshot", CharacterWatch: watch, CharacterID: characterID,
 		Revision: session.CharacterRevision, RegistryRevision: session.RegistryRevision, TimedEffects: timed, Instance: wireInstance, Preset: preset, PresetArtwork: presetArtwork, Effective: effective,
 		StatDefinitions: stats, Actions: actions, ReferenceNames: referenceNames,
+		CombatSettingsRevision: session.CombatSettings.Revision, CombatRefills: combatRefills, CombatCostOverrides: combatCosts,
 		Permissions: characterPermissions{Edit: true, Manage: memberIsGM(member)},
 	}, nil
 }

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady} from './action-visual-gate.js';
+import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady,receiveCharacterDisplay,visualCombatStatus,receiveCombatHud} from './action-visual-gate.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 test('action damage stays hidden until its result or message is shown',async()=>{
@@ -69,4 +69,33 @@ test('the presentation marker waits for projections and a context change cancels
  const wait=ready.wait('a').then(result=>{finished=result;});await Promise.resolve();assert.equal(finished,false);
  ready.ready('a');await wait;assert.equal(finished,true);assert.equal(await ready.wait('a'),true);
  const other=ready.wait('b'),delay=ready.delay(100);ready.clear();assert.equal(await other,false);assert.equal(await delay,false);
+});
+
+
+test('death and healing change token visuals at impact, but authority is immediate',()=>{
+ const gate=new ActionVisualGate(),seq=new Map(),state={scene:{id:'s'},characterDisplays:{hero:{resources:{hp:12}}}};
+ const death={label:'Dead',color:'#808080',block:true};let checks=0,frames=0;
+ const send=(id,display)=>receiveCharacterDisplay(()=>state,seq,gate,{sceneId:'s',characterId:'hero',executionId:id,display},()=>checks++,()=>frames++);
+ send('shot',{resources:{hp:0},combatStatus:death});
+ assert.equal(state.characterDisplays.hero.combatStatus,death);assert.equal(visualCombatStatus(state.characterDisplays.hero),null);assert.equal(state.characterDisplays.hero.resources.hp,12);
+ send('heal',{resources:{hp:12}});assert.equal(state.characterDisplays.hero.combatStatus,undefined);
+ gate.presentNow('shot');assert.equal(visualCombatStatus(state.characterDisplays.hero),death);assert.equal(state.characterDisplays.hero.combatStatus,undefined);assert.equal(state.characterDisplays.hero.resources.hp,0);
+ gate.presentNow('heal');assert.equal(visualCombatStatus(state.characterDisplays.hero),null);assert.equal(state.characterDisplays.hero.resources.hp,12);assert.equal(checks,2);assert.equal(frames,2);gate.clear();
+});
+
+test('a newer projection or a full snapshot cannot be overwritten by a delayed token state',()=>{
+ const gate=new ActionVisualGate(),seq=new Map(),state={scene:{id:'s'},characterDisplays:{}};
+ const send=(id,label)=>receiveCharacterDisplay(()=>state,seq,gate,{sceneId:'s',characterId:'hero',executionId:id,display:{combatStatus:{label}}},()=>{},()=>{});
+ send('old','Old');send('new','New');gate.presentNow('new');gate.presentNow('old');assert.equal(visualCombatStatus(state.characterDisplays.hero).label,'New');
+ send('pending','Pending');seq.clear();state.characterDisplays={hero:{combatStatus:{label:'Snapshot'}}};gate.presentNow('pending');assert.equal(visualCombatStatus(state.characterDisplays.hero).label,'Snapshot');gate.clear();
+});
+
+
+test('HUD status follows impact, but turn authorization and a newer turn are immediate',()=>{
+ const gate=new ActionVisualGate(),seq={received:0,applied:0},state={scene:{id:'s'},initiative:{inCombat:true,active:'a',round:1,turnId:'one'},combatHud:{canEnd:true,resources:[{hp:10}]}},death={label:'Dead',block:true};
+ const send=(id,hud)=>receiveCombatHud(()=>state,seq,gate,{sceneId:'s',active:'a',round:1,turnId:'one',executionId:id,combatHud:hud},()=>{});
+ send('shot',{canEnd:true,status:death,resources:[{hp:0}]});assert.equal(state.combatHud.status,undefined);assert.equal(state.combatHud.resources[0].hp,10);
+ gate.presentNow('shot');assert.equal(state.combatHud.status,death);assert.equal(state.combatHud.resources[0].hp,0);
+ send('heal',{canEnd:false,resources:[{hp:10}]});assert.equal(state.combatHud.canEnd,false);assert.equal(state.combatHud.status,death);
+ state.initiative.turnId='two';seq.applied=++seq.received;state.combatHud={canEnd:true,resources:[{hp:20}]};gate.presentNow('heal');assert.equal(state.combatHud.resources[0].hp,20);assert.equal(state.combatHud.canEnd,true);gate.clear();
 });

@@ -1,0 +1,40 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {MechanicDraft,manualAreaEdits} from './mechanic-editor.js';
+
+const row=(path,raw,text=raw)=>({path:path.split('.'),raw,text});
+test('field patches preserve untouched exact integer and sibling formula',()=>{
+ const draft=new MechanicDraft({kind:'action',id:'test',fields:[row('cost','9223372036854775807'),row('area.radius.formula','"source.radius"','source.radius'),row('area.radius.unit','"m"','m')]});
+ draft.setText('area.radius.formula','3');
+ assert.deepEqual(draft.payload(),{kind:'action',id:'test',fields:[{path:['area','radius','formula'],value:'"3"'}]});
+ draft.setText('area.radius.formula','source.radius');assert.equal(draft.edits.size,0);
+});
+test('removing a group removes its pending nested edits without touching siblings',()=>{
+ const draft=new MechanicDraft({kind:'action',id:'test',fields:[row('on.success','{apply={}}'),row('on.success.apply.formula','"value - 2"','value - 2'),row('on.fail','{message="miss"}')]});
+ draft.setText('on.success.apply.formula','value + 1');draft.removeGroup('on.success');
+ assert.equal(draft.hasGroup('on.success'),false);assert.equal(draft.hasGroup('on.fail'),true);
+ assert.deepEqual(draft.payload().fields,[{path:['on','success'],value:null}]);
+ draft.showGroup('on.success');assert.equal(draft.hasGroup('on.success'),true);assert.equal(draft.edits.size,0);
+});
+test('new groups and quoted string literals round-trip as field edits',()=>{
+ const draft=new MechanicDraft({kind:'effect',id:'burn',fields:[]});draft.showGroup('area_defaults');
+ draft.setText('area_defaults.color','#aa0000');draft.setText('area_defaults.visible','false',true);draft.setText('apply.formula','value + "текст"');
+ assert.deepEqual(draft.payload().fields.map(f=>f.value),['"#aa0000"','false',JSON.stringify('value + "текст"')]);
+ draft.removeGroup('area_defaults');assert.equal(draft.edits.size,1);
+});
+test('manual placement defaults are typed and phase can be cleared',()=>{
+ const settings={radiusMeters:4.5,durationMs:-1,color:'#123456',visible:false,tickAt:'',retainOnExit:true};
+ const edits=manualAreaEdits(settings);assert.deepEqual(edits.map(e=>e.raw),['4.5','-1','"#123456"','false',null,'true']);
+ assert.throws(()=>manualAreaEdits({...settings,durationMs:0}));assert.throws(()=>manualAreaEdits({...settings,radiusMeters:Infinity}));assert.throws(()=>manualAreaEdits({...settings,tickAt:'bad'}));
+});
+test('apply lists preserve order and support reverting or deleting a single original table',()=>{
+ const original=[{path:'actor.stat.hp.current',formula:'value - 2'}];
+ const draft=new MechanicDraft({kind:'action',id:'test',fields:[{...row('apply','{ path = "actor.stat.hp.current", formula = "value - 2" }'),applyEntries:original}]});
+ const edits=draft.applyEntries('apply');edits.push({path:'target.stat.hp.current',formula:'if(value > 0, value + 1, 0)'});
+ draft.setApplyEntries('apply',edits);assert.deepEqual(draft.applyEntries('apply'),edits);
+ assert.deepEqual(draft.payload().fields,[{path:['apply'],value:'[{ path = "actor.stat.hp.current", formula = "value - 2" }, { path = "target.stat.hp.current", formula = "if(value > 0, value + 1, 0)" }]'}]);
+ draft.setApplyEntries('apply',edits.slice().reverse());assert.equal(draft.applyEntries('apply')[0].path,'target.stat.hp.current');
+ draft.setApplyEntries('apply',original);assert.equal(draft.edits.size,0);
+ draft.setApplyEntries('apply',[]);assert.deepEqual(draft.payload().fields,[{path:['apply'],value:null}]);assert.deepEqual(draft.applyEntries('apply'),[]);
+ draft.setApplyEntries('apply',original);assert.equal(draft.edits.size,0);
+});

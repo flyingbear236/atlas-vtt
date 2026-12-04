@@ -7,6 +7,7 @@ import (
 
 type compiledAction struct {
 	costs                     [][]actionCostEntry
+	costScope                 string
 	selector                  string
 	rangeLimit                *distancePlan
 	success                   *Expression
@@ -18,7 +19,48 @@ type actionConsequences struct {
 	area    *areaPlan
 	grant   *effectGrantPlan
 	message *actionMessage
-	apply   *actionApply
+	apply   []*actionApply
+}
+
+func (b actionConsequences) hasOperations() bool {
+	return b.consume || b.area != nil || b.grant != nil || b.message != nil || len(b.apply) != 0
+}
+
+const maxActionApplies = 16
+
+// A single table is shorthand for one write. Arrays preserve declaration order.
+func actionApplyTables(raw any) ([]map[string]any, error) {
+	var tables []map[string]any
+	switch v := raw.(type) {
+	case map[string]any:
+		tables = []map[string]any{v}
+	case []any:
+		if len(v) == 0 || len(v) > maxActionApplies {
+			return nil, fmt.Errorf("apply requires 1–16 writes")
+		}
+		for _, item := range v {
+			table, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("apply entries must be tables")
+			}
+			tables = append(tables, table)
+		}
+	case []map[string]any:
+		tables = v
+	default:
+		return nil, fmt.Errorf("apply must be a table or array of tables")
+	}
+	if len(tables) == 0 || len(tables) > maxActionApplies {
+		return nil, fmt.Errorf("apply requires 1–16 writes")
+	}
+	return tables, nil
+}
+
+func actionApplyKey(raw any, i int) string {
+	if _, ok := raw.(map[string]any); ok {
+		return "apply"
+	}
+	return fmt.Sprintf("apply.%d", i)
 }
 
 type effectGrantPlan struct {
@@ -64,6 +106,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		owner := "action." + id
 		plan := compiledAction{success: c.programs[owner+".success"]}
 		plan.selector, _ = body["target"].(string)
+		plan.costScope, _ = body["cost_scope"].(string)
 		if raw, ok := body["cost"]; ok {
 			options, err := parseActionCosts(raw, nil)
 			if err != nil {
@@ -72,6 +115,9 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			for i, option := range options {
 				for j := range option {
 					entry := &option[j]
+					if typ := c.stats.types[entry.stat]; typ != StatTypeInteger && typ != StatTypeNumber {
+						return nil, fmt.Errorf("%s.cost: %s is not a numeric resource", owner, entry.stat)
+					}
 					entry.program = c.programs[owner+"."+costProgramKey(i, entry.stat)]
 					if entry.program != nil {
 						if entry.program.UsesRandom || entry.program.UsesOptionalTarget {
@@ -123,9 +169,16 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				}
 				block.dest.message = msg
 			}
-			if fields, ok := block.fields["apply"].(map[string]any); ok {
-				path, _ := parseRulesetPath(fields["path"].(string))
-				block.dest.apply = &actionApply{path: path, formula: c.programs[owner+"."+block.prefix+"apply.formula"]}
+			if raw, ok := block.fields["apply"]; ok {
+				tables, err := actionApplyTables(raw)
+				if err != nil {
+					return nil, err
+				}
+				for i, fields := range tables {
+					path, _ := parseRulesetPath(fields["path"].(string))
+					key := actionApplyKey(raw, i)
+					block.dest.apply = append(block.dest.apply, &actionApply{path: path, formula: c.programs[owner+"."+block.prefix+key+".formula"]})
+				}
 			}
 		}
 		plans[id] = plan
@@ -159,7 +212,7 @@ func (c *expressionCompiler) compileActionMessage(owner, selector, text string) 
 			return nil, err
 		}
 		address := rulesetPath(path)
-		ref := &exprNode{op: "read", path: path, address: address, readType: typ}
+		ref := &exprNode{op: "read", path: path, address: address, valueType: typ}
 		message.parts = append(message.parts, messagePart{ref: ref})
 		if path[0] == "target" {
 			message.usesTarget = true

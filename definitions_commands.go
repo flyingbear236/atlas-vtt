@@ -83,7 +83,7 @@ func sessionRegistries(session *Session) DefinitionRegistries {
 func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, campaign CampaignRegistry) (map[string]CharacterInstance, error) {
 	for _, scene := range session.Scenes {
 		for _, a := range scene.Areas {
-			if !equalRulesetFields(session.Ruleset.Registry.Effects[a.EffectID], ruleset.Registry.Effects[a.EffectID]) {
+			if !equalAreaEffectMechanics(session.Ruleset.Registry.Effects[a.EffectID], ruleset.Registry.Effects[a.EffectID]) {
 				return nil, fmt.Errorf("Сначала удалите области воздействия эффекта %s", a.EffectID)
 			}
 		}
@@ -174,6 +174,11 @@ func definitionReferences(session *Session, registry EffectiveRegistry, kind, de
 	}
 	switch kind {
 	case definitionKindStat:
+		for _, rule := range session.CombatSettings.TokenStates {
+			if rule.StatID == definitionID {
+				add("token_state:" + rule.ID)
+			}
+		}
 		for actionID, action := range registry.Actions {
 			for _, roll := range action.Rolls {
 				if roll.ModifierStat == definitionID {
@@ -996,6 +1001,7 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 	oldRuleset := session.Ruleset
 	oldOperations := cloneDefinitionOperationReceipts(session.DefinitionOperations)
 	oldCharacters, oldSources, oldOverlays := session.CharacterInstances, session.CharacterSources, session.ResourceOverlays
+	oldCombatSettings := session.CombatSettings
 	oldRevision, oldCharacterRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
 	result := DefinitionApplyResult{Kind: kind}
 	if candidatePackage.Media == nil {
@@ -1023,6 +1029,7 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 	oldAssets := cloneAssetRegistry(session.Assets)
 	session.Ruleset = snapshot
 	session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = next.CharacterInstances, next.CharacterSources, next.ResourceOverlays
+	session.CombatSettings = next.CombatSettings
 	rollbackScenes, commitScenes := impact.stageSceneCleanup(session)
 	refreshAssetOrphans(session, time.Now())
 	if snapshot.Metadata != (RulesetMetadata{}) {
@@ -1041,6 +1048,7 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 		session.Ruleset = oldRuleset
 		session.DefinitionOperations = oldOperations
 		session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = oldCharacters, oldSources, oldOverlays
+		session.CombatSettings = oldCombatSettings
 		session.Assets = oldAssets
 		session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharacterRevision, oldDirty
 		fail(w, http.StatusInternalServerError, "Ошибка сохранения definitions")
