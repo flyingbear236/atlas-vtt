@@ -1,48 +1,90 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTargetPicker} from './ruleset-sheet.js';
+import {ActionTargetPicker,localActionBudgetError,localActionTargeting} from './ruleset-sheet.js';
+import {catalogDefinitionFields} from './stat-catalog.js';
 
-function fixture(t,send=()=>true){
+function fixture(t,accept=true){
  const oldDocument=globalThis.document;
  const node=()=>({hidden:false,append(){},setAttribute(){}});
  globalThis.document={createElement:node,getElementById:node,addEventListener(){}};
  const errors=[],executions=[];
- const picker=new ActionTargetPicker(send,(...args)=>{executions.push(args);return true;},message=>errors.push(message));
+ const picker=new ActionTargetPicker((...args)=>{executions.push(args);return accept;},message=>errors.push(message));
  t.after(()=>{picker.close();globalThis.document=oldDocument;});
  return {picker,errors,executions};
 }
-const action={characterId:'beef',actionId:'gun.single'};
-const response=(request,fields={})=>({type:'actionTargets',seq:request.seq,sceneId:request.sceneId,...fields});
+const action={characterId:'beef',actionId:'gun.single',actorTokenId:'actor',sourceId:'gun'};
+const tokens={actor:{characterInstanceId:'beef'},duplicate:{characterInstanceId:'beef'},other:{characterInstanceId:'cafe'}};
+const tokenFor=id=>tokens[id];
+const initiative={inCombat:true,active:'actor',entries:[{tokenId:'actor'},{tokenId:'other'}]};
+const snapshot={characterId:'beef',effective:{statValues:{'stat.time.cost_multiplier':1},resources:{time:{current:{type:'number',value:6},initial:{type:'number',value:6}},ammo:{current:{type:'integer',value:2},initial:{type:'integer',value:10}}}},itemDetails:{gun:{fields:[{path:['max_range'],value:'80'},{path:['blast_radius'],value:'5'}]}}};
+const budget=(fields,turn=initiative,sheet=snapshot,lookup=tokenFor,complete=true)=>localActionBudgetError(sheet,fields,turn,lookup,complete);
 
-test('server rejection closes target selection, clears queued click, and displays the reason',t=>{
- const {picker,errors,executions}=fixture(t);
- let changes=0;picker.onChange=()=>changes++;
- picker.open('dead',action,'Shot');const request=picker.request;
- picker.choose('cafe','token');assert.ok(picker.pendingCharacter);
- const message='платное действие доступно только в свой ход';
- assert.equal(picker.handle(response(request,{error:message,diagnosticReason:message})),true);
- assert.equal(picker.request,null);assert.equal(picker.ready,false);assert.equal(picker.banner.hidden,true);assert.equal(picker.pendingCharacter,'');assert.equal(picker.timer,null);assert.deepEqual(errors,[message]);assert.deepEqual(executions,[]);assert.ok(changes>0);
- assert.equal(picker.choose('cafe'),false);
- picker.handle(response(request,{targets:[{characterId:'cafe'}]}));assert.equal(picker.request,null);
-});
-test('a stale response cannot cancel a newer action and a valid response permits execution',t=>{
- const {picker,errors,executions}=fixture(t);
- picker.open('dead',action,'Shot');const old=picker.request;
- picker.open('dead',action,'Shot');const request=picker.request;
- picker.handle(response(old,{error:'old rejection'}));assert.equal(picker.request,request);assert.deepEqual(errors,[]);
- picker.handle(response(request,{spatial:true,targets:[{characterId:'cafe',tokenId:'target'}]}));
- assert.equal(picker.ready,true);assert.equal(picker.timer,null);
+test('opening/cancelling targeting is entirely local; only confirmation executes',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('dead',action,'select(character)',{spatial:true,rangeMeters:80});
+ assert.equal(picker.banner.hidden,false);assert.equal(picker.rangeMeters,80);assert.deepEqual(executions,[]);
+ picker.close();assert.equal(picker.banner.hidden,true);assert.deepEqual(executions,[]);
+ picker.open('dead',action,'select(character)',{spatial:true,rangeMeters:80});
  picker.choose('cafe','target');assert.equal(picker.request,null);assert.deepEqual(executions,[['dead',{...action,target:{characterId:'cafe'},targetTokenId:'target'}]]);
 });
-test('failure to send closes the picker and reports the failure',t=>{
- const {picker,errors}=fixture(t,()=>false);
- assert.equal(picker.open('dead',action,'Shot'),false);assert.equal(picker.request,null);assert.equal(picker.timer,null);assert.match(errors[0],/Не удалось/);
+test('nonspatial character and object targets, including optional empty target',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('dead',action,'select(character)');picker.choose('cafe','token');
+ picker.open('dead',action,'select(object)');picker.choose('element');
+ picker.open('dead',action,'select(character)');picker.choose();
+ assert.deepEqual(executions,[['dead',{...action,target:{characterId:'cafe'}}],['dead',{...action,target:{elementId:'element'}}],['dead',action]]);
 });
-test('unanswered request expires without executing an action; late reply is ignored',t=>{
- t.mock.timers.enable({apis:['setTimeout']});
- const {picker,errors,executions}=fixture(t);
- picker.open('dead',action,'Shot');const request=picker.request;
- t.mock.timers.tick(7999);assert.equal(picker.request,request);
- t.mock.timers.tick(1);assert.equal(picker.request,null);assert.match(errors[0],/Сервер не ответил/);
- picker.handle(response(request,{targets:[{characterId:'cafe'}]}));assert.deepEqual(executions,[]);
+test('spatial character selection does not execute on empty map; point selection submits coordinates',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('dead',action,'select(character)',{spatial:true});picker.choose();assert.deepEqual(executions,[]);assert.ok(picker.request);
+ picker.open('dead',action,'select(point)',{radiusMeters:5,areaColor:'#AABBCC'});assert.equal(picker.spatial,true);assert.equal(picker.radiusMeters,5);assert.equal(picker.areaColor,'#AABBCC');
+ const point={floorId:'floor',x:10,y:20};picker.choosePoint(point);assert.deepEqual(executions,[['dead',{...action,point}]]);assert.equal(picker.banner.hidden,true);
+});
+test('failed enqueue closes selection and reports the failure',t=>{
+ const {picker,errors}=fixture(t,false);
+ picker.open('dead',action);picker.choose('cafe');assert.equal(picker.request,null);assert.equal(picker.banner.hidden,true);assert.deepEqual(errors,['Действие недоступно']);
+});
+test('constant budgets enforce resources and character-based turns only in active combat',()=>{
+ const fields=catalogDefinitionFields({v04:'cost = { time = 2.5, ammo = 1 }'});
+ assert.equal(budget(fields),'');
+ assert.match(budget(fields,{...initiative,active:'other'}),/свой ход/);
+ assert.match(budget(fields,{...initiative,active:'other',entries:[{tokenId:'other'}]}),/не участвует/);
+ assert.equal(budget(fields,{...initiative,active:'duplicate',entries:[{tokenId:'duplicate'},{tokenId:'other'}]}),'');
+ assert.equal(budget({cost:{time:20}},{...initiative,inCombat:false,otherCombat:true,active:'other'}),'');
+ assert.equal(budget({}, {...initiative,active:'other'}),'');
+ assert.equal(budget({cost:{time:0}},{...initiative,active:'other'}),'');
+ assert.match(budget({cost:{time:7}}),/Недостаточно/);
+ assert.match(budget({cost:{time:2,ammo:2.1}}),/Недостаточно/);
+ assert.equal(budget({cost:{time:6,ammo:2}}),'');
+});
+test('multipliers, effective maximum and ordered AND/OR options are respected',()=>{
+ const slowed=structuredClone(snapshot);slowed.effective.statValues['stat.time.cost_multiplier']='10/7';
+ assert.match(budget({cost:{time:5}},initiative,slowed),/Недостаточно/);
+ assert.equal(budget({cost:{time:4}},initiative,slowed),'');
+ slowed.effective.resources.time.initial.value=3;
+ assert.match(budget({cost:{time:3}},initiative,slowed),/Недостаточно/);
+ assert.equal(budget({cost:[{time:5,ammo:1},{ammo:2}]},initiative,slowed),'');
+ assert.equal(budget({cost:[{time:5},{ammo:0}]},{...initiative,active:'other'},slowed),'');
+ assert.match(budget({cost:[{ammo:1},{time:0}]},{...initiative,active:'other'},slowed),/свой ход/);
+ slowed.effective.statValues['stat.time.cost_multiplier']=0;
+ assert.equal(budget({cost:{time:6}},{...initiative,active:'other'},slowed),'');
+ const boundary=structuredClone(snapshot);boundary.effective.statValues['stat.time.cost_multiplier']='1/10';boundary.effective.resources.time.current.value=.3;
+ assert.equal(budget({cost:[{time:3},{ammo:0}]},{...initiative,active:'other'},boundary),'');
+});
+test('unknown formula, missing resources and incomplete player projection defer to the server',()=>{
+ assert.equal(budget({cost:{time:'source.reload_time'}},{...initiative,active:'other'}),'');
+ assert.equal(budget({cost:[{time:'source.reload_time'},{ammo:3}]}),'');
+ assert.equal(budget({cost:{unknown:1}}),'');
+ assert.equal(budget({cost:{time:2}},{...initiative,active:'unloaded'},snapshot,id=>id==='actor'?tokens.actor:undefined,false),'');
+ assert.equal(budget({cost:{time:2}},{...initiative,active:''},snapshot,tokenFor,false),'');
+ assert.match(budget({cost:{time:2}},{...initiative,active:'other'},snapshot,tokenFor,false),/свой ход/);
+});
+test('literal/source/stat spatial previews preserve meters and unknown formulas stay unknown',()=>{
+ const sheet=structuredClone(snapshot);sheet.effective.statValues['stat.range']='25/2';
+ const fields=catalogDefinitionFields({v04:'range = { formula = "source.max_range", unit = "m" }\non = { success = { area = { radius = { formula = "source.blast_radius", unit = "ft" }, color = "#123456" } } }'});
+ assert.deepEqual(localActionTargeting(sheet,fields,'gun','select(point)'),{spatial:true,rangeMeters:80,radiusMeters:5*.3048,areaColor:'#123456'});
+ assert.equal(localActionTargeting(sheet,{range:{formula:'stat.range',unit:'m'}},'gun','select(character)').rangeMeters,12.5);
+ assert.equal(localActionTargeting(sheet,{range:{formula:'source.max_range * 2',unit:'m'}},'gun','select(character)').rangeMeters,null);
+ assert.equal(localActionTargeting(sheet,{range:{formula:'250',unit:'cm'}},'gun','select(character)').rangeMeters,2.5);
+ assert.equal(localActionTargeting(sheet,{},'gun','select(character)').spatial,false);
 });

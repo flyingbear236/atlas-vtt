@@ -21,7 +21,7 @@ import {constrainTokenMovement} from './movement-geometry.js';
 import {movementLimited,formatMovement,movementContext,movementContextValid,movementStatus} from './combat-movement.js';
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters.js';
 import {DefinitionsEditor} from './definitions.js';
-import {ActionTargetPicker,displayRulesetValue} from './ruleset-sheet.js';
+import {ActionTargetPicker,displayRulesetValue,localActionBudgetError,localActionTargeting} from './ruleset-sheet.js';
 import {CharacterTracePanel} from './character-trace.js';
 import {collectStatDependencies,catalogDefinitionFields,catalogDerivedFields,catalogActionEntries,catalogFullPath,catalogParentPath} from './stat-catalog.js';
 import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady} from './action-visual-gate.js';
@@ -285,7 +285,7 @@ function enqueueAction(sceneId,action){
  return ok;
 }
 let targetHover=null;
-const actionTargetPicker=new ActionTargetPicker(send,enqueueAction,toast);
+const actionTargetPicker=new ActionTargetPicker(enqueueAction,toast);
 const objectMasks=new ObjectMasks();let hoveredObject='';
 const objectContext=()=>state?.scene?.id||'';
 async function readSceneObject(scene,id){const query=new URLSearchParams({session:credentials.session,scene,id});const res=await diagnosticFetch(`/api/scene/object?${query}`,{headers:campaignHeaders(),cache:'no-store'});if(!res.ok)throw Error(await res.text());return res.json();}
@@ -786,7 +786,8 @@ function connect(){
 	  rebuildTokenIndex();if(isEditorView()&&previewSelection&&state.tokens[previewSelection]){select(previewSelection);previewSelection='';}if(selected&&!navigationToken(selected))select(null);else if(selected)syncCharacterWatch();for(const id of selectedAssets)if(!state.elementCatalog?.[id])selectedAssets.delete(id);if(selectedElement&&!state.elementCatalog?.[selectedElement]){selectedElement=[...selectedAssets].at(-1)||null;}renderPanels();mapTools.syncContext();if(!wasPreview&&state.playerPreview&&previewSelection&&state.ownedTokens[previewSelection]&&state.activeTokenId!==previewSelection)activatePlayerToken(state.ownedTokens[previewSelection],false);dirty=true;ensureSceneRegion(currentViewRegion());if(!outbox.inflight)outbox.flush();if(!positionOutbox.inflight)positionOutbox.flush();return;
   }
   if(msg.type==='error'){const correction=blockedMoveCorrection(msg,drag,state?.tokens?.[msg.id],state?.scene?.id);if(correction){drag=correction.drag;if(correction.token){state.tokens[msg.id]=correction.token;tokenIndex.set(correction.token);}dirty=true;return;}regionInFlight=false;pendingActiveFocus='';if(msg.operation==='playerPreview'){preferredPlayerPreview=!!state?.playerPreview;previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;renderInteractionMode();}if(msg.operation==='activeToken'&&pendingActiveSwitch&&state){state.activeTokenId=pendingActiveSwitch.activeTokenId;state.currentFloorId=pendingActiveSwitch.floorId;currentFloorID=pendingActiveSwitch.floorId;camera=cameraFromCenter(pendingActiveSwitch.center,viewport);scheduleViewportSave();rememberActiveToken(state.scene.id,state.activeTokenId||'');pendingActiveSwitch=null;renderPanels();send({type:'sync'});dirty=true;}diag('warn','protocol.rejected',{operation:msg.operation,error_code:msg.errorCode,server_reason:msg.diagnosticReason||'unclassified_error',scene:state?.scene?.id});toast(msg.message);drag=null;if(!state&&desiredSceneID){desiredSceneID='';scenes.showHome();}return;}
-  if(actionTargetPicker.handle(msg))return;
+  // Older clients may still use the server target-preview protocol.
+  if(msg.type==='actionTargets')return;
   if(msg.type==='rollHistory'&&msg.sceneId===state?.scene.id&&Number.isSafeInteger(msg.actionGeneration))actionGeneration=msg.actionGeneration;
   const acceptedTracePage=msg.type==='actionHistoryPage'&&actionTraceJournal.enabled&&msg.sceneId===actionTraceJournal.sceneId&&actionTraceJournal.loading&&msg.beforeActionRevision===actionTraceJournal.requestedCursor;
   actionTraceJournal.handle(msg);
@@ -1493,15 +1494,22 @@ function characterSelectAction(snapshot,id,open=true){
  const desc=document.createElement('p');desc.className='character-table-full-description';desc.textContent=action.description||'Описание действия отсутствует.';detail.append(desc);
 }
 function executeRulesetActionChoice(snapshot,choice){
- const source=choice.sourceId,actionName=snapshot.actions[choice.actionId]?.name||choice.actionId;
- const title=source?`${actionName} · ${snapshot.itemNames?.[source]||source}`:actionName;
- const sceneId=state?.scene.id;
+ const source=choice.sourceId,sceneId=state?.scene.id;
  if(!sceneId||actionGeneration===null){diag('warn','action.not_started',{action:choice.actionId,actor:snapshot.characterId,reason:!sceneId?'scene_unavailable':'generation_unavailable'});toast('Дождитесь подключения к сцене');return;}
  const action={characterId:snapshot.characterId,actionId:choice.actionId,...(source?{sourceId:source}:{})};
- const actorToken=[state.tokens?.[selected],state.tokens?.[state.activeTokenId]].find(t=>t?.characterInstanceId===snapshot.characterId&&t.floorId===currentFloorID&&canMove(t));if(actorToken)action.actorTokenId=actorToken.id;
+ const fields=catalogDefinitionFields(snapshot.actions?.[choice.actionId]);
+ const reject=(message,reason)=>{diag('debug','action.not_started',{scene:sceneId,action:choice.actionId,actor:snapshot.characterId,reason});actionTargetPicker.close('local_rejected');toast(message);};
+ if(Array.isArray(snapshot.effective?.actionSources)&&!snapshot.effective.actionSources.some(option=>option.actionId===choice.actionId&&(option.sourceId||'')===(source||''))){reject('Действие или источник недоступны','local_source_unavailable');return;}
+ const budgetError=localActionBudgetError(snapshot,fields,state.initiative,navigationToken,isEditorView());
+ if(budgetError){reject(budgetError,'local_budget_rejected');return;}
+ const actorToken=[navigationToken(selected),navigationToken(state.activeTokenId)].find(t=>t?.characterInstanceId===snapshot.characterId&&t.floorId===currentFloorID&&canMove(t));if(actorToken)action.actorTokenId=actorToken.id;
  const selector=snapshot.actionSelectors[choice.actionId];
- if(selector==='select(character)'||selector==='select(object)'||selector==='select(point)'){mapTools.deactivate();if(actionTargetPicker.open(sceneId,action,title,selector))canvas.focus();}
- else if(!enqueueAction(sceneId,action))toast('Действие недоступно');
+ if(selector==='select(character)'||selector==='select(object)'||selector==='select(point)'){
+  const targeting=localActionTargeting(snapshot,fields,source,selector);
+  if(targeting.spatial&&!actorToken){reject('Выберите токен исполнителя на текущем этаже','local_actor_unavailable');return;}
+  if(targeting.spatial&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
+  mapTools.deactivate();if(actionTargetPicker.open(sceneId,action,selector,targeting))canvas.focus();
+ }else{actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,action))toast('Действие недоступно');}
 }
 const expandedActionSources=new Map();
 const actionItemSvg='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3 21 10 11 20 4 21l1-7L15 4m-9 10 4 4"/></svg>';
@@ -2870,9 +2878,9 @@ function targetedTokenAt(x,y){
  }
  return null;
 }
-function actionGuideSource(){const action=actionTargetPicker.request?.action;if(!action)return null;return state?.tokens?.[action.actorTokenId]||(!actionTargetPicker.spatial?Object.values(state?.tokens||{}).find(t=>t.floorId===currentFloorID&&t.characterInstanceId===action.characterId&&canMove(t)):null);}
+function actionGuideSource(){const action=actionTargetPicker.request?.action;if(!action)return null;return navigationToken(action.actorTokenId)||(!actionTargetPicker.spatial?Object.values(state?.tokens||{}).find(t=>t.floorId===currentFloorID&&t.characterInstanceId===action.characterId&&canMove(t)):null);}
 function actionGuideTarget(hover){if(hover?.object?.transform){const t=hover.object.transform;return{x:t.x+t.width/2,y:t.y+t.height/2,floorId:hover.object.floorId};}return hover?.token||hover;}
-function actionGuideStatus(hover){const source=actionGuideSource(),target=actionGuideTarget(hover),status=spatialTargetStatus(source,target,settingsOf(state),actionTargetPicker.rangeMeters,actionTargetPicker.spatial);if(actionTargetPicker.spatial&&(!actionTargetPicker.ready||!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;return status;}
+function actionGuideStatus(hover){const source=actionGuideSource(),target=actionGuideTarget(hover),status=spatialTargetStatus(source,target,settingsOf(state),actionTargetPicker.rangeMeters,actionTargetPicker.spatial);if(actionTargetPicker.spatial&&(!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;return status;}
 function drawCombatMovementGuide(){const g=drag;if(!g?.combat||!g.moved||g.floorId!==currentFloorID)return;const status=g.movementStatus;if(!status)return;const a=g.combat.from,b={x:g.x,y:g.y},c=camera.scale,color=status.allowed?'#cce9b7':'#ff7777';ctx.save();ctx.strokeStyle=color;ctx.lineWidth=2/c;ctx.setLineDash([6/c,4/c]);ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.setLineDash([]);ctx.beginPath();ctx.arc(b.x,b.y,Math.max(8/c,(state.tokens[g.id]?.size||16)/2),0,Math.PI*2);ctx.stroke();const x=(a.x+b.x)/2,y=(a.y+b.y)/2;ctx.font=`${13/c}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';const w=ctx.measureText(status.label).width+12/c;ctx.fillStyle='#101b23ed';ctx.fillRect(x-w/2,y-10/c,w,20/c);ctx.fillStyle=color;ctx.fillText(status.label,x,y);ctx.restore();}
 function drawActionTargetGuide(){
  if(!state||!actionTargetPicker.request||!targetHover)return;
@@ -2894,7 +2902,8 @@ canvas.onpointerdown=e=>{if(!state||previewSwitchPending)return;
   e.preventDefault();const p=point(e),x=camera.x+p.x/camera.scale,y=camera.y+p.y/camera.scale;
   const objectMode=actionTargetPicker.selector==='select(object)',pointMode=actionTargetPicker.selector==='select(point)';const token=objectMode||pointMode?null:targetedTokenAt(x,y),object=objectMode?targetedObjectAt(x,y):null;
   if(object?.loading){diag('info','action.target_deferred',{reason:'object_image_loading'});toast('Подождите загрузки изображения объекта');dirty=true;return;}
-  if(!actionTargetPicker.ready){toast('Проверяем доступность действия');return;}const status=actionGuideStatus({x,y,token,object});if(actionTargetPicker.spatial&&!status.allowed){toast(status.meters===null?'Масштаб не задан или цель недоступна':'Цель вне дальности или на другом этаже');return;}if(pointMode)actionTargetPicker.choosePoint({floorId:currentFloorID,x,y});else actionTargetPicker.choose(objectMode?(object?.id||''):(token?.characterInstanceId||''),token?.id||'');targetHover=null;dirty=true;return;
+  // The guide is a local preview; the authoritative range and target checks run on actionExecute.
+  if(pointMode)actionTargetPicker.choosePoint({floorId:currentFloorID,x,y});else actionTargetPicker.choose(objectMode?(object?.id||''):(token?.characterInstanceId||''),token?.id||'');targetHover=null;dirty=true;return;
  }
  if(!drag&&mapTools.pointerDown(e))return;
  const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView();if(e.altKey&&e.button===0){e.preventDefault();updateObjectPointer(e,wx,wy);return;}objectPresentation.hideHover();canvas.focus();try{canvas.setPointerCapture(e.pointerId);}catch{}
