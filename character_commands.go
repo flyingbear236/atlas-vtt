@@ -229,6 +229,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 	admin := command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterCreate" || command.Type == "characterLink" ||
 		command.Type == "characterSetPersistent" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" ||
 		command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" ||
+		command.Type == "characterStatSet" || command.Type == "characterStatReset" ||
 		command.Type == "characterActionAdd" || command.Type == "characterActionRemove" || command.Type == "characterTraceEdit" ||
 		command.Type == "characterTimedEffectRemove" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate" ||
 		command.Type == "characterItemUpdate" || command.Type == "characterItemCopy" || command.Type == "characterItemRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove"
@@ -341,6 +342,9 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		effects := effectiveCharacterConfig(c, registry).EffectIDs
 		index := slices.Index(effects, command.EffectID)
 		if command.Type == "characterEffectAdd" && index < 0 {
+			if !effectAllowsApplication(effect.values, "character") {
+				return fmt.Errorf("Эффект недоступен для прямого применения")
+			}
 			c = ownCharacterEffects(c, registry)
 			c.EffectIDs = append(c.EffectIDs, command.EffectID)
 			mutation.setInstance(c)
@@ -846,7 +850,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		sceneID = peer.sceneID
 	}
 	issue := ""
-	if (command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove") && peer.playerPreview {
+	if (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove") && peer.playerPreview {
 		issue = "Действие доступно ведущему"
 	} else if err := applyCharacterCommand(session, peer.member, sceneID, command, mutation); err != nil {
 		issue = err.Error()

@@ -125,3 +125,25 @@ func TestActionPreviewCannotRollIndirectVariable(t *testing.T) {
 		t.Fatalf("preview drew a die through var reference: %v", err)
 	}
 }
+
+func TestActionPreviewKnownAndUnknownConditionalDice(t *testing.T) {
+	root, err := parseExpression("if(stat.adv, max(1d20, 1d20), 1d20) + 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		bindings map[string]any
+		want     string
+		partial  bool
+	}{
+		{map[string]any{"stat.adv": false}, "1d20", false},
+		{map[string]any{"stat.adv": true}, "2d20kh1", false},
+		{nil, "1d20", true},
+	} {
+		var p ActionPreview
+		appendPreviewExpression(&p, root, &ExpressionFrame{Bindings: tc.bindings}, EffectiveRegistry{}, 1)
+		if len(p.Parts) != 2 || p.Parts[0].Label != tc.want || (len(p.Notes) > 0) != tc.partial {
+			t.Fatalf("unexpected preview: %+v", p)
+		}
+	}
+}

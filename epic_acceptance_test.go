@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
-	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -71,7 +71,7 @@ func TestEpicExistingCampaignRulesetRestartAndEdit(t *testing.T) {
 	}
 }
 
-func TestEpicCoOwnersConcurrentStatPatchesReconnect(t *testing.T) {
+func TestEpicCoOwnersCannotPatchStatsReconnect(t *testing.T) {
 	fixture := newCharacterCommandFixture(t)
 	gmWS := dialRaw(t, fixture.host.URL, fixture.gm)
 	read(t, gmWS, "campaignSnapshot")
@@ -101,11 +101,11 @@ func TestEpicCoOwnersConcurrentStatPatchesReconnect(t *testing.T) {
 	}
 	close(start)
 	writes.Wait()
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
-		t.Fatal(issue)
+	if issue := ackError(t, read(t, aliceWS, "ack")); !strings.Contains(issue, "GM") {
+		t.Fatalf("expected stat permission denial, got %q", issue)
 	}
-	if issue := ackError(t, read(t, bobWS, "ack")); issue != "" {
-		t.Fatal(issue)
+	if issue := ackError(t, read(t, bobWS, "ack")); !strings.Contains(issue, "GM") {
+		t.Fatalf("expected stat permission denial, got %q", issue)
 	}
 	aliceWS.Close()
 	bobWS.Close()
@@ -116,15 +116,14 @@ func TestEpicCoOwnersConcurrentStatPatchesReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := decodeCharacterSnapshot(t, read(t, reconnected, "characterSnapshot"))
-	if snapshot.Effective.Stats["hp"].Integer() != 3 || snapshot.Effective.Stats["dexterity"].Integer() != 18 {
-		t.Fatalf("concurrent field patches were not both retained after reconnect: %#v", snapshot.Effective.Stats)
+	if snapshot.Instance.Materialized != nil {
+		t.Fatalf("unauthorized field patches were retained after reconnect: %#v", snapshot.Effective.Stats)
 	}
 	fixture.server.mu.Lock()
 	instance := fixture.session.CharacterInstances[characterID]
 	fixture.server.mu.Unlock()
-	want := map[string]StatValue{"hp": IntegerStatValue(3), "dexterity": IntegerStatValue(18)}
-	if instance.Materialized == nil || !reflect.DeepEqual(instance.Materialized.Stats, want) {
-		t.Fatalf("field patches replaced the mechanical snapshot: got=%#v want=%#v", instance.Materialized, want)
+	if instance.Materialized != nil {
+		t.Fatalf("unauthorized stat patches materialized character: %#v", instance.Materialized)
 	}
 }
 

@@ -150,6 +150,7 @@ export class MechanicEditor {
  }
  effectFields(draft){const box=this.body,periodic=draft.text('kind')==='periodic';
   box.append(node('p',periodic?'Периодический эффект изменяет значение при срабатывании.':'Модификатор влияет на вычисляемое значение, пока эффект активен.','muted'));
+  this.field(box,draft,'application','Способы применения (список TOML)',{type:'raw',placeholder:'["character", "action", "area", "equipment"]'});
   if(periodic){
    this.field(box,draft,'apply.path','Изменяемая характеристика / поле',{list:this.catalog.stats,placeholder:'target.stat.hp.current'});
    this.field(box,draft,'apply.formula','Новое значение / формула',{placeholder:'value + 5'});

@@ -17,7 +17,12 @@ type rulesetDraftEntity struct {
 	ID   string `json:"id"`
 }
 
-func (e rulesetDraftEntity) key() string { return e.Kind + "." + e.ID }
+func (e rulesetDraftEntity) key() string {
+	if e.Kind == "sheet" {
+		return "sheet"
+	}
+	return e.Kind + "." + e.ID
+}
 
 type rulesetDraftLocation struct {
 	Start  int                `json:"start"`

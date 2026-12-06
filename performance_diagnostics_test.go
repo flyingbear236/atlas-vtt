@@ -28,7 +28,7 @@ var diagnosticScales = []diagnosticScale{
 func diagnosticFixture(t testing.TB, p diagnosticScale) (*Server, *Session, *Member) {
 	t.Helper()
 	var src strings.Builder
-	src.WriteString("[stat.hp]\ndefault = 100\nresource = true\n[action.inspect]\ntarget = 'select(object)'\nmessage = 'Inspect {target.name}'\n[action.item_hit]\nroll = '1d20 + stat.s000'\n[effect.item_bonus]\ntarget = ['action.item_hit.roll']\nformula = 'target + 1'\nscope = 'source'\n[object.gear]\nname = 'Gear'\nactions = ['action.item_hit']\neffects = ['effect.item_bonus']\n")
+	src.WriteString("[stat.hp]\ndefault = 100\nresource = true\n[action.inspect]\ntarget = 'select(object)'\nmessage = 'Inspect {target.name}'\n[action.item_hit]\nroll = '1d20 + stat.s000'\n[effect.item_bonus]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = ['action.item_hit.roll']\nformula = 'target + 1'\nscope = 'source'\n[object.gear]\nname = 'Gear'\nactions = ['action.item_hit']\neffects = ['effect.item_bonus']\n")
 	for i := 0; i < p.stats-1; i++ {
 		fmt.Fprintf(&src, "[stat.s%03d]\ndefault = %d\nbonus = { formula = 'value + 1' }\n", i, i+1)
 	}

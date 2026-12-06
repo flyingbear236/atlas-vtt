@@ -893,12 +893,12 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	layerBefore, layerErr := mediaPlacementLayer(sceneBefore, req.FloorID, req.LayerID)
-	if layerErr != nil || layerBefore.Locked || len(sceneBefore.Elements)+len(req.Paths) > maxSceneElements {
+	if layerErr != nil || layerBefore.Locked {
 		s.mu.Unlock()
 		if layerErr != nil {
 			fail(w, 400, layerErr.Error())
 		} else {
-			fail(w, 400, "Слой заблокирован или достигнут лимит элементов")
+			fail(w, 400, "Слой заблокирован")
 		}
 		return
 	}
@@ -942,10 +942,6 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	if layer.Locked {
 		fail(w, 400, "Слой заблокирован")
-		return
-	}
-	if len(scene.Elements)+len(req.Paths) > maxSceneElements {
-		fail(w, 400, "Лимит элементов сцены достигнут")
 		return
 	}
 	z := 0

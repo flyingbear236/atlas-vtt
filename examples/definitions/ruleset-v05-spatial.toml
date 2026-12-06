@@ -12,11 +12,13 @@ name = "Сила"
 default = 10
 
 [effect.burning]
+application = ['area']
 name = "Горение"
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "value - source.damage" }
 
 [effect.blind]
+application = ['area']
 name = "Слепота"
 kind = "modifier"
 target = "stat.sight"

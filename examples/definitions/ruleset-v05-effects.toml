@@ -12,6 +12,7 @@ name = "Защита"
 default = 10
 
 [effect.regeneration]
+application = ['action']
 name = "Лечение зельем"
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "value + source.healing" }
@@ -30,6 +31,7 @@ seconds = 18
 actions = ["action.drink"]
 
 [effect.burning]
+application = ['action']
 name = "Горение"
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "value - 2" }
@@ -42,6 +44,7 @@ success = "target.stat.hp.current > 0"
 grant = { effect = "effect.burning", duration = 12 }
 
 [effect.blind]
+application = ['action']
 name = "Слепота"
 kind = "modifier"
 target = "stat.sight"
@@ -53,12 +56,14 @@ target = "select(character)"
 grant = { effect = "effect.blind", duration = 6 }
 
 [effect.guard]
+application = ['action']
 name = "Стойка"
 target = "stat.defense"
 formula = "target + 2"
 priority = 1
 
 [effect.shield]
+application = ['action']
 name = "Щит"
 target = "stat.defense"
 formula = "target + 5"

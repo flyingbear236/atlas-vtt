@@ -174,7 +174,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   root.append(attrsHead,attrs);
   if(readOnly.children.length)root.append(readOnly);
   const actions=grantPicker('Действия',catalog.actions,'actions',item?.actions||[]);
-  const effects=grantPicker('Эффекты',catalog.effects,'effects',item?.effects||[]);
+  const effects=grantPicker('Эффекты',catalog.effects.filter(e=>e.application.includes('equipment')),'effects',item?.effects||[]);
   const grants=make('div','item-create-grants');grants.append(actions.details,effects.details);if(editDefinition)root.append(make('p','muted','Ред. изменяет общее определение действия или эффекта. Новый предмет сохраняет ссылки на них; для индивидуальных значений используйте свойства предмета.'));root.append(grants);
   return {root,renderArtwork,originalProperties,read:()=>({
    name:name.value,description:desc.value,actions:actions.read(),effects:effects.read(),

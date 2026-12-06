@@ -106,6 +106,9 @@ func (s RulesetSnapshot) validateArea(raw any, selector string) error {
 				return err
 			}
 			parts, _ := parseRulesetPath(ref)
+			if !effectAllowsApplication(s.Registry.Effects[rulesetPath(parts[1:])].values, "area") {
+				return fmt.Errorf("effect %s does not allow area", ref)
+			}
 			if s.Registry.Effects[rulesetPath(parts[1:])].values["kind"] != "periodic" {
 				return fmt.Errorf("instant area.effect requires a periodic apply definition")
 			}
@@ -131,8 +134,11 @@ func (s RulesetSnapshot) validateArea(raw any, selector string) error {
 	if err := s.validateV04Reference("effect", ref); err != nil {
 		return err
 	}
+	parts, _ := parseRulesetPath(ref)
+	if !effectAllowsApplication(s.Registry.Effects[rulesetPath(parts[1:])].values, "area") {
+		return fmt.Errorf("effect %s does not allow area", ref)
+	}
 	if f["tick_at"] != nil {
-		parts, _ := parseRulesetPath(ref)
 		if s.Registry.Effects[rulesetPath(parts[1:])].values["kind"] != "periodic" {
 			return fmt.Errorf("area.tick_at requires a periodic effect")
 		}
@@ -479,7 +485,7 @@ type manualAreaOption struct {
 }
 
 func manualAreaEffectKeys(def *compiledEffect) ([]string, bool) {
-	if def == nil || def.sourceScope || def.needsSource || def.periodic == nil && def.needsTarget {
+	if def == nil || def.manualAreaBlocked || def.sourceScope || def.needsSource || def.periodic == nil && def.needsTarget {
 		return nil, false
 	}
 	var keys []string

@@ -60,6 +60,9 @@ func equalRulesetFields(a, b *RulesetFields) bool {
 type rulesetV04Document map[string]map[string]*RulesetFields
 
 func hasRulesetV04Roots(root map[string]any) bool {
+	if _, ok := root["sheet"]; ok {
+		return true
+	}
 	for _, kind := range rulesetV04Kinds {
 		if _, exists := root[kind]; exists {
 			return true
@@ -141,9 +144,9 @@ func parseRulesetPath(path string) ([]string, error) {
 }
 
 var rulesetReservedFields = map[string][]string{
-	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states"},
-	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope"},
+	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states", "ui"},
+	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
+	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope", "ui"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 	"preset":    {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
@@ -153,6 +156,8 @@ var rulesetReservedFields = map[string][]string{
 // a nested header. The field's shape distinguishes it from a namespace segment.
 func implicitRulesetField(kind, key string, table map[string]any) bool {
 	switch kind + "." + key {
+	case "stat.ui", "action.ui":
+		return len(table) > 0
 	case "stat.default":
 		return table["formula"] != nil
 	case "action.cost":
@@ -202,6 +207,17 @@ func decodeRulesetV04(data []byte, root map[string]any) (rulesetV04Document, err
 		return nil, err
 	}
 	doc := rulesetV04Document{}
+	if raw, exists := root["sheet"]; exists {
+		table, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("sheet must be a table")
+		}
+		fields, err := newRulesetFields(table)
+		if err != nil {
+			return nil, err
+		}
+		doc["sheet"] = map[string]*RulesetFields{"layout": fields}
+	}
 	for _, kind := range rulesetV04Kinds {
 		raw, exists := root[kind]
 		if !exists {
@@ -290,7 +306,7 @@ func rulesetV04Source(data []byte) (rulesetV04Document, bool, error) {
 
 func decodeRulesetV04Source(data []byte, root map[string]any) (rulesetV04Document, error) {
 	for key := range root {
-		if !slices.Contains(rulesetV04Kinds[:], key) {
+		if key != "sheet" && !slices.Contains(rulesetV04Kinds[:], key) {
 			return nil, fmt.Errorf("unexpected v0.4 root field %q", key)
 		}
 	}
@@ -299,7 +315,7 @@ func decodeRulesetV04Source(data []byte, root map[string]any) (rulesetV04Documen
 
 func rulesetV04Manifest(source string, doc rulesetV04Document) RulesetFileManifest {
 	return RulesetFileManifest{
-		Digest: rulesetFileDigest(source), Source: source, V04: true,
+		Digest: rulesetFileDigest(source), Source: source, V04: true, HasSheet: doc["sheet"]["layout"] != nil,
 		Stats: sortedDefinitionIDs(doc["stat"]), Actions: sortedDefinitionIDs(doc["action"]),
 		Effects: sortedDefinitionIDs(doc["effect"]), Objects: sortedDefinitionIDs(doc["object"]),
 		Characters: sortedDefinitionIDs(doc["character"]), Presets: sortedDefinitionIDs(doc["preset"]),
@@ -308,6 +324,9 @@ func rulesetV04Manifest(source string, doc rulesetV04Document) RulesetFileManife
 
 func encodeRulesetV04(doc rulesetV04Document) []byte {
 	var out strings.Builder
+	if fields := doc["sheet"]["layout"]; fields != nil {
+		fmt.Fprintf(&out, "[sheet]\n%s\n", fields.toml)
+	}
 	for _, kind := range rulesetV04Kinds {
 		for _, id := range sortedDefinitionIDs(doc[kind]) {
 			fmt.Fprintf(&out, "[%s.%s]\n%s\n", kind, id, doc[kind][id].toml)
@@ -338,6 +357,9 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Do
 		if preset.Source != nil {
 			doc["preset"][id] = preset.Source
 		}
+	}
+	if s.SheetSource != nil && (manifest == nil || manifest.HasSheet) {
+		doc["sheet"] = map[string]*RulesetFields{"layout": s.SheetSource}
 	}
 	if manifest == nil {
 		return doc
@@ -374,6 +396,9 @@ func (s RulesetSnapshot) executionDiagnostic() string {
 func (s RulesetSnapshot) ExecutionReady() bool { return s.executionDiagnostic() == "" }
 
 func equalRulesetV04Documents(a, b rulesetV04Document) bool {
+	if !equalRulesetFields(a["sheet"]["layout"], b["sheet"]["layout"]) {
+		return false
+	}
 	for _, kind := range rulesetV04Kinds {
 		if !maps.EqualFunc(a[kind], b[kind], equalRulesetFields) {
 			return false
@@ -565,7 +590,7 @@ func (s RulesetSnapshot) validateV04Reference(kind, ref string) error {
 	return nil
 }
 
-func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
+func (s RulesetSnapshot) validateV04Grants(f map[string]any, application string) error {
 	for _, grant := range []struct{ field, kind string }{{"actions", "action"}, {"effects", "effect"}} {
 		if raw, exists := f[grant.field]; exists {
 			refs, err := rulesetStrings(raw, grant.field, false)
@@ -576,8 +601,13 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 				if grant.kind == "effect" {
 					parts, err := parseRulesetPath(ref)
 					if err == nil && len(parts) > 1 {
-						if def := s.Registry.Effects[rulesetPath(parts[1:])]; def != nil && def.values["kind"] == "periodic" {
-							return fmt.Errorf("periodic effects require grant.effect")
+						if def := s.Registry.Effects[rulesetPath(parts[1:])]; def != nil {
+							if def.values["kind"] == "periodic" {
+								return fmt.Errorf("periodic effects require grant.effect")
+							}
+							if !effectAllowsApplication(def.values, application) {
+								return fmt.Errorf("effect %s does not allow %s", ref, application)
+							}
 						}
 					}
 				}
@@ -590,7 +620,25 @@ func (s RulesetSnapshot) validateV04Grants(f map[string]any) error {
 	return nil
 }
 
+func effectAllowsApplication(f map[string]any, mode string) bool {
+	modes, err := rulesetStrings(f["application"], "application", false)
+	return err == nil && slices.Contains(modes, mode)
+}
 func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
+	modes, err := rulesetStrings(f["application"], "application", false)
+	if err != nil || len(modes) == 0 {
+		return fmt.Errorf("application requires equipment, character, area or action")
+	}
+	seen := map[string]bool{}
+	for _, mode := range modes {
+		if seen[mode] || !slices.Contains([]string{"equipment", "character", "area", "action"}, mode) {
+			return fmt.Errorf("invalid effect application %q", mode)
+		}
+		seen[mode] = true
+	}
+	if f["area_defaults"] != nil && !seen["area"] {
+		return fmt.Errorf("area_defaults requires application area")
+	}
 	if _, err := readManualAreaDefaults(f); err != nil {
 		return err
 	}
@@ -799,6 +847,10 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		if err = s.validateV04Reference("effect", ref); err != nil {
 			return err
 		}
+		parts, _ := parseRulesetPath(ref)
+		if !effectAllowsApplication(s.Registry.Effects[rulesetPath(parts[1:])].values, "action") {
+			return fmt.Errorf("effect %s does not allow action", ref)
+		}
 		if _, err = grantDurationExpression(g["duration"]); err != nil {
 			return err
 		}
@@ -939,7 +991,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 }
 
 func (s RulesetSnapshot) validateV04Character(f map[string]any) error {
-	if err := s.validateV04Grants(f); err != nil {
+	if err := s.validateV04Grants(f, "character"); err != nil {
 		return err
 	}
 	if raw, exists := f["stat"]; exists {
@@ -1102,7 +1154,7 @@ func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 				case "effect":
 					err = s.validateV04Effect(fields.values)
 				case "object":
-					err = s.validateV04Grants(fields.values)
+					err = s.validateV04Grants(fields.values, "equipment")
 				case "character":
 					err = s.validateV04Character(fields.values)
 				case "preset":
@@ -1186,6 +1238,15 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 		Files:    make(map[string]RulesetFileManifest, len(files)),
 	}
 	merged := rulesetV04Document{}
+	var sheetOwner string
+	for _, name := range names {
+		if fields := documents[name]["sheet"]["layout"]; fields != nil {
+			if sheetOwner != "" {
+				return RulesetSnapshot{}, fmt.Errorf("sheet is declared in both %q and %q", sheetOwner, name)
+			}
+			sheetOwner, snapshot.SheetSource = name, fields
+		}
+	}
 	for _, kind := range rulesetV04Kinds {
 		merged[kind] = map[string]*RulesetFields{}
 		owners := map[string]string{}

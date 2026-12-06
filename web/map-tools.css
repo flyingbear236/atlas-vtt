@@ -31,3 +31,8 @@
 .combat-hud{max-height:40%;overflow-y:auto;overscroll-behavior:contain}.combat-hud-resource{max-width:180px}.combat-hud-resource-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .combat-state-group{display:flex;flex-direction:column;gap:8px;margin-top:8px}.combat-state-group h4{margin:0;color:var(--text);font-size:14px}.combat-state-rule{padding:10px;border:1px solid var(--border);border-radius:8px}.combat-state-rule>summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600}.combat-state-fields{margin-top:9px}.combat-config-body[inert]{opacity:.65}
+
+/* Advisory overload notices never intercept the map outside their own boxes. */
+.scene-load-warnings{position:absolute;z-index:6;top:76px;right:12px;max-width:min(360px,calc(100% - 24px));display:flex;flex-direction:column;gap:6px;pointer-events:none}
+.scene-load-warning{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;background:var(--panel);color:var(--text);border:1px solid #b78c52;border-radius:8px;box-shadow:0 6px 20px #0006;font-size:12px;pointer-events:auto}
+.scene-load-warning[hidden]{display:none!important}.scene-load-warning span{flex:1;min-width:0;overflow-wrap:anywhere}.scene-load-warning button{flex:none;padding:0 7px;min-height:24px}

@@ -71,7 +71,7 @@ func equalAreaEffectMechanics(a, b *RulesetFields) bool {
 	// Changes to the presentation and future placement defaults do not change
 	// a running effect's evaluation or captured fields.
 	x, y := maps.Clone(a.values), maps.Clone(b.values)
-	for _, key := range []string{"area_defaults", "name", "description"} {
+	for _, key := range []string{"area_defaults", "name", "description", "application"} {
 		delete(x, key)
 		delete(y, key)
 	}

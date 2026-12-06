@@ -53,6 +53,7 @@ apply = { path = "actor.stat.basic.strength.base", formula = "value - 1" }
 `
 
 const v04Objects = `[effect.proficiency.weapon]
+application = ['equipment', 'character', 'action', 'area']
 target = ["action.weapon.attack.hit.roll", "action.weapon.attack.damage.roll"]
 formula = "target + stat.proficiency"
 priority = 2
@@ -168,9 +169,9 @@ func TestRulesetV04Validation(t *testing.T) {
 		{"stat formula type", "[stat.hp]\ndefault = {formula = 3}\n", "formula"},
 		{"resource type", "[stat.hp]\ndefault = 1\nresource = 'yes'\n", "resource"},
 		{"duplicate same file", "[stat.hp]\ndefault = 1\n[stat.hp]\ndefault = 2\n", ""},
-		{"effect missing formula", "[effect.bonus]\ntarget = 'stat.hp'\n", "formula"},
-		{"effect unknown stat field", "[stat.hp]\ndefault = 1\n[effect.bad]\ntarget = 'stat.hp.missing'\nformula = 'target + 1'\n", "target"},
-		{"effect unknown action roll", "[action.r]\nmessage = 'hi'\n[effect.bad]\ntarget = 'action.r.roll'\nformula = 'target + 1'\n", "target"},
+		{"effect missing formula", "[effect.bonus]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = 'stat.hp'\n", "formula"},
+		{"effect unknown stat field", "[stat.hp]\ndefault = 1\n[effect.bad]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = 'stat.hp.missing'\nformula = 'target + 1'\n", "target"},
+		{"effect unknown action roll", "[action.r]\nmessage = 'hi'\n[effect.bad]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = 'action.r.roll'\nformula = 'target + 1'\n", "target"},
 		{"action empty group", "[action.weapon.attack]\nname = 'Attack'\n", "executable descendant"},
 		{"action invalid target", "[action.check]\ntarget = 'select(enemy)'\nroll = '1d20'\n", "target selector"},
 		{"action var type", "[action.check]\nroll = '1d20'\nvar.dc = 15\n", "var.dc"},
@@ -201,7 +202,7 @@ func TestRulesetV04Validation(t *testing.T) {
 
 	for kind, content := range map[string]string{
 		"stat":      "[stat.deep.nested.x]\ndefault = 1\n",
-		"effect":    "[effect.deep.nested.x]\ntarget = 'stat.hp'\nformula = 'target'\n",
+		"effect":    "[effect.deep.nested.x]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = 'stat.hp'\nformula = 'target'\n",
 		"action":    "[action.deep.nested.x]\nmessage = 'x'\n",
 		"object":    "[object.deep.nested.x]\n",
 		"character": "[character.deep.nested.x]\n",
@@ -249,7 +250,7 @@ func TestRulesetV04HTTPInstall(t *testing.T) {
 	host := httptest.NewServer(server.routes())
 	defer host.Close()
 	gm := post(t, host.URL+"/api/sessions", map[string]string{"name": "Ruleset v0.4"})
-	extraEffect := "[effect.second]\ntarget = 'action.weapon.attack.hit.roll'\nformula = 'target * 2'\npriority = 2\n"
+	extraEffect := "[effect.second]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = 'action.weapon.attack.hit.roll'\nformula = 'target * 2'\npriority = 2\n"
 	files := map[string]string{
 		"core.toml": v04Stats + v04Actions, "items.toml": v04Objects + extraEffect, "hero.toml": v04Character,
 	}
@@ -351,5 +352,45 @@ func TestRulesetV04ZIPLibraryAndExecutionBoundary(t *testing.T) {
 	owner, err := definitionFileOwner(changed.Ruleset, "object", "weapons.runic_sword")
 	if err != nil || owner != "items/armory.toml" || changed.Ruleset.Files[owner].Source != v04Objects {
 		t.Fatalf("move lost source ownership: %q, %v", owner, err)
+	}
+}
+
+func TestEffectApplicationExplicit(t *testing.T) {
+	const prefix = "[stat.hp]\ndefault = 10\n[effect.test]\ntarget = 'stat.hp'\nformula = 'target + 1'\n"
+	for _, tc := range []struct{ name, application, extra string }{
+		{"missing", "", ""},
+		{"empty", "application = []\n", ""},
+		{"unknown", "application = ['unknown']\n", ""},
+		{"duplicate", "application = ['area', 'area']\n", ""},
+		{"scalar", "application = 'area'\n", ""},
+		{"area defaults without area", "application = ['equipment']\n", "area_defaults.radius_meters = 3\n"},
+		{"equipment grant without equipment", "application = ['character']\n", "[object.gear]\neffects = ['effect.test']\n"},
+		{"character grant without character", "application = ['equipment']\n", "[character.hero]\neffects = ['effect.test']\n"},
+		{"action grant without action", "application = ['equipment']\n", "[action.cast]\ntarget = 'self'\ngrant = { effect = 'effect.test', duration = 6 }\n"},
+		{"area grant without area", "application = ['character']\n", "[action.cast]\ntarget = 'select(point)'\narea = { shape = 'circle', radius = { formula = '3', unit = 'm' }, effect = 'effect.test', duration = 6 }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseRulesetTOML([]byte(prefix + tc.application + tc.extra)); err == nil {
+				t.Fatal("accepted invalid effect application")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		application string
+		wantArea    bool
+	}{
+		{"['equipment']", false},
+		{"['character']", false},
+		{"['area']", true},
+		{"['equipment', 'area']", true},
+	} {
+		snapshot, err := ParseRulesetTOML([]byte(prefix + "application = " + tc.application + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, allowed := manualAreaEffectKeys(snapshot.Registry.mechanics.effects["test"])
+		if allowed != tc.wantArea {
+			t.Fatalf("application %s: area allowed = %v, want %v", tc.application, allowed, tc.wantArea)
+		}
 	}
 }

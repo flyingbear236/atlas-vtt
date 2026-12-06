@@ -75,6 +75,7 @@ func (c *expressionCompiler) recordField(kind, key string, typ exprType) {
 
 func (s *RulesetSnapshot) compileExpressions() error {
 	s.expressions = nil
+	s.sheetPlan = nil
 	s.actionPlans = nil
 	s.Registry.mechanics = nil
 	s.Registry.statPlan = nil
@@ -88,6 +89,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		programs:      map[string]*Expression{}, visiting: map[string]bool{},
 	}
 	for kind, entities := range s.v04Document(nil) {
+		if kind == "sheet" {
+			continue
+		}
 		for id, fields := range entities {
 			owner := kind + "." + id
 			for key, raw := range fields.values {
@@ -241,6 +245,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		if stat.Movement && c.stats.types[id] != StatTypeInteger && stat.Type != StatTypeInteger {
 			return fmt.Errorf("stat.%s: movement requires an integer resource", id)
 		}
+	}
+	if err := s.compileSheetPlan(&c); err != nil {
+		return err
 	}
 	actions, err := c.compileActionPlans(s.Registry.Actions)
 	if err != nil {

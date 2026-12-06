@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	maxMapInkPoints      = 12000 // Per floor, including eraser operations.
-	maxMapInkBatches     = 2048
+	warnMapInkPoints     = 12000 // Per floor, including eraser operations.
+	warnMapInkBatches    = 2048
 	maxMapInkBatchPoints = 48
 	maxInitiativeEntries = 128
 	minTokenSize         = .01
@@ -622,6 +622,13 @@ type mapInkFloor struct {
 	Batches []MapInk
 	Points  int
 }
+
+// The former aggregate limits are advisory; individual batch validation
+// and per-connection rate limiting still apply.
+func mapInkOverBudget(f *mapInkFloor) bool {
+	return f != nil && (f.Points > warnMapInkPoints || len(f.Batches) > warnMapInkBatches)
+}
+
 type MapEvent struct {
 	Kind string     `json:"kind"`
 	ID   string     `json:"id,omitempty"`
@@ -676,7 +683,7 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 	}
 	now := time.Now()
 	if c.Type == "mapSync" {
-		// A full bounded drawing snapshot is substantially larger than a delta.
+		// A full drawing snapshot can be substantially larger than a delta.
 		if !p.mapSyncAt.IsZero() && now.Sub(p.mapSyncAt) < 500*time.Millisecond {
 			return
 		}
@@ -687,7 +694,7 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 		}
 		// Copy slice header; existing batches and points are immutable. Subsequent
 		// appends cannot change the contents visible to the websocket writer.
-		s.send(p, map[string]any{"type": "mapInkSnapshot", "sceneId": scene.ID, "floorId": c.FloorID, "batches": batches})
+		s.send(p, map[string]any{"type": "mapInkSnapshot", "sceneId": scene.ID, "floorId": c.FloorID, "batches": batches, "inkOverBudget": mapInkOverBudget(scene.mapInk[c.FloorID])})
 		return
 	}
 	e := c.MapEvent
@@ -713,10 +720,6 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 		if f == nil {
 			f = &mapInkFloor{}
 			scene.mapInk[c.FloorID] = f
-		}
-		if f.Points+len(e.Ink.Points) > maxMapInkPoints || len(f.Batches) >= maxMapInkBatches {
-			reject("Лимит рисунков: попросите ведущего очистить холст")
-			return
 		}
 		// Eraser color is unused; do not retain arbitrary client strings.
 		if e.Ink.Erase {
@@ -754,6 +757,9 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 		p.mapSender = id()
 	}
 	msg := map[string]any{"type": "mapEvent", "sceneId": scene.ID, "floorId": c.FloorID, "sender": p.mapSender, "memberId": p.member.ID, "event": e}
+	if e.Kind == "ink" || e.Kind == "clear" {
+		msg["inkOverBudget"] = mapInkOverBudget(scene.mapInk[c.FloorID])
+	}
 	for other := range s.peers {
 		if other.session != ss.ID || other.sceneID != scene.ID || other.floorID != c.FloorID || !sceneVisible(scene, other.member) {
 			continue

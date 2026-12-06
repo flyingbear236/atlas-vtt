@@ -72,6 +72,9 @@ func rulesetDraftOptionsDigest(opts portableImportOptions, draft *rulesetDraftRe
 func rulesetDraftEntityIDs(snapshot RulesetSnapshot) map[string]bool {
 	ids := map[string]bool{}
 	for _, file := range snapshot.Files {
+		if file.HasSheet {
+			ids["sheet"] = true
+		}
 		for kind, list := range map[string][]string{
 			"stat": file.Stats, "action": file.Actions, "preset": file.Presets, "effect": file.Effects,
 			"object": file.Objects, "character": file.Characters,

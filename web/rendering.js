@@ -66,7 +66,9 @@ export class ArtworkCache {
   clear(){for(const v of this.items.values()){v.canvas.width=0;v.canvas.height=0;}this.items.clear();this.bytes=0;}
 }
 
-const DECODE_BUCKETS=[32,48,64,80,96,128,160,192,224,256,320,384,448,512];
+// Scene bitmaps can have a native edge of up to 8192px. Tiles and token
+// representations remain capped by their own native dimensions.
+const DECODE_BUCKETS=[32,48,64,80,96,128,160,192,224,256,320,384,448,512,640,768,896,1024,1280,1536,1792,2048,2560,3072,4096,5120,6144,8192];
 function bucketEdge(edge){edge=Math.max(1,edge);for(const bucket of DECODE_BUCKETS)if(edge<=bucket)return bucket;return DECODE_BUCKETS.at(-1);}
 
 export function fitImageSize(width,height,edge){const scale=Math.min(1,edge/Math.max(width,height));return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};}
@@ -75,6 +77,8 @@ export function fitImageSize(width,height,edge){const scale=Math.min(1,edge/Math
 // hysteresis so a small zoom oscillation around a bucket boundary does not
 // repeatedly close and recreate the same ImageBitmap.
 export function decodedSize(width,height,screenEdge,currentEdge=0){
+  const nativeEdge=Math.max(width,height);
+  if(screenEdge>=nativeEdge)return {width,height};
   let edge=bucketEdge(screenEdge);
   if(currentEdge>0){
     if(edge>currentEdge&&screenEdge<=currentEdge*1.18)edge=currentEdge;

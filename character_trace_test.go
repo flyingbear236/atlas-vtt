@@ -107,10 +107,12 @@ default = { formula = "stat.signal.gain" }
 default = 4
 bonus = { formula = "value + stat.signal.gain" }
 [effect.signal_boost]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.signal.gain"
 formula = "target + 5"
 priority = 1
 [effect.signal_reduce]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.signal.gain"
 formula = "floor(target / 2)"
 priority = 2

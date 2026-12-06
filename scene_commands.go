@@ -512,10 +512,6 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			changed, structural = true, true
 			restore = func() { scene.Layers[layer.ID] = layer }
 		case "elementCreate":
-			if len(scene.Elements) >= maxSceneElements {
-				issue = "Лимит элементов сцены достигнут"
-				break
-			}
 			if command.CopyElementID != "" {
 				source, ok := scene.Elements[command.CopyElementID]
 				if !ok {

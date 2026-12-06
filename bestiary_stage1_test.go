@@ -15,6 +15,7 @@ default = 0
 roll = "1d20 + stat.accuracy"
 apply = {path = "actor.stat.ammo.current", formula = "value - 1"}
 [effect.accuracy]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.accuracy"
 formula = "target + 2"
 [object.bow]

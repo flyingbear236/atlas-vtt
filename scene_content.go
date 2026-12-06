@@ -11,7 +11,6 @@ const (
 	defaultSceneWidth  = 4000.0
 	defaultSceneHeight = 3000.0
 	maxSceneDimension  = 1_000_000.0
-	maxSceneElements   = 100_000
 	maxSceneFloors     = 2
 	sceneModelVersion  = 3
 )

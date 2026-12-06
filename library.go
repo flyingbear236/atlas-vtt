@@ -500,6 +500,10 @@ func deleteLibraryFile(ss *Session, p string) error {
 			}
 		}
 		delete(ss.Ruleset.Files, p)
+		if manifest.HasSheet {
+			ss.Ruleset.SheetSource = nil
+			ss.Ruleset.sheetPlan = nil
+		}
 		for _, id := range manifest.Stats {
 			delete(ss.Ruleset.Registry.Stats, id)
 		}

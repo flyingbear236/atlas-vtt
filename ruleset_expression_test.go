@@ -60,7 +60,7 @@ func TestRulesetExpressionRejectsInvalidPrograms(t *testing.T) {
 		"[stat.x]\ntype='boolean'\ndefault={formula='2'}",
 		"[stat.x]\ndefault={formula='stat.y'}\n[stat.y]\ndefault={formula='stat.x'}",
 		"[action.x]\nroll='var.x'\nvar.x='roll + 1'",
-		"[stat.s]\ndefault='text'\n[effect.x]\ntarget='stat.s'\nformula='target + 1'",
+		"[stat.s]\ndefault='text'\n[effect.x]\napplication = ['equipment', 'character', 'action', 'area']\ntarget='stat.s'\nformula='target + 1'",
 		"[object.x]\ndamage='1d6'\n[action.x]\nroll='source.damage + 1'",
 		"[action.x]\nroll='1'\nsuccess='42'",
 	} {
@@ -87,7 +87,7 @@ func TestRulesetExpressionRuntimeLimits(t *testing.T) {
 	}
 }
 func TestRulesetExpressionExecutionFrame(t *testing.T) {
-	source := "[stat.ac]\ndefault=12\n[action.hit]\nroll='1d20 + dice(source.damage) + dice(\"1d8\")'\nvar.twice='roll + roll'\nsuccess='var.twice >= target.stat.ac'\n[effect.bonus]\ntarget='stat.ac'\nformula='target + action.target.stat.ac'"
+	source := "[stat.ac]\ndefault=12\n[action.hit]\nroll='1d20 + dice(source.damage) + dice(\"1d8\")'\nvar.twice='roll + roll'\nsuccess='var.twice >= target.stat.ac'\n[effect.bonus]\napplication = ['equipment', 'character', 'action', 'area']\ntarget='stat.ac'\nformula='target + action.target.stat.ac'"
 	s, err := ParseRulesetTOML([]byte(source))
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestRulesetExpressionBindingAndLimits(t *testing.T) {
 	if err != nil || !logic.flag {
 		t.Fatalf("boolean precedence: %v %v", logic, err)
 	}
-	numericAndString := "[stat.n]\ndefault=2\n[stat.s]\ndefault='some text'\n[effect.e]\ntarget=['stat.n','stat.s']\n"
+	numericAndString := "[stat.n]\ndefault=2\n[stat.s]\ndefault='some text'\n[effect.e]\napplication = ['equipment', 'character', 'action', 'area']\ntarget=['stat.n','stat.s']\n"
 	if _, err := ParseRulesetTOML([]byte(numericAndString + "formula='target + 1'")); err == nil {
 		t.Fatal("mixed effect targets accepted numeric-only formula")
 	}

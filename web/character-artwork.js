@@ -28,7 +28,7 @@ export function zoomArtwork(frame,image,placement,mode,factor,anchor){
  return {x:next.x,y:next.y,zoom,opacity:old.opacity};
 }
 export function artworkPreferences(value){
- return {mode:artworkModes.includes(value?.mode)?value.mode:'header',header:normalizeArtworkPlacement(value?.header,'header'),background:normalizeArtworkPlacement(value?.background,'background')};
+ return {headerHeight:clamp(finite(value?.headerHeight,80),74,500),mode:artworkModes.includes(value?.mode)?value.mode:'header',header:normalizeArtworkPlacement(value?.header,'header'),background:normalizeArtworkPlacement(value?.background,'background')};
 }
 const node=(tag,cls,text)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=text;return el;};
 const button=(text,handler,cls='subtle')=>{const el=node('button',cls,text);el.type='button';el.onclick=handler;return el;};
@@ -52,6 +52,12 @@ export class CharacterArtwork {
   const {layer,img}=makeLayer();this.layer=layer;this.img=img;this.backgroundHost=node('div','character-artwork-background-host');summary.prepend(this.backgroundHost);head.prepend(layer);layer.hidden=true;
   this.media=new ArtworkImage(img,load,()=>this.render());this.observer=new ResizeObserver(()=>this.resize());this.observer.observe(head);this.observer.observe(inspector);this.observer.observe(layer);
   trigger.onclick=()=>this.open();
+  const handle=this.handle=node('div','character-artwork-resize');handle.tabIndex=0;handle.setAttribute('role','separator');handle.setAttribute('aria-orientation','horizontal');handle.setAttribute('aria-label','Высота артворка');handle.title='Перетащите для изменения высоты артворка';if(head.after)head.after(handle);else summary.append(handle);handle.hidden=true;
+  let drag=null;const setHeight=(height,persist=false)=>{if(!this.snapshot)return;this.prefs.headerHeight=clamp(height,74,500);this.head.style.setProperty('--character-header-height',`${this.prefs.headerHeight}px`);handle.setAttribute('aria-valuenow',String(Math.round(this.prefs.headerHeight)));if(persist)this.storePreferences(this.scope,this.snapshot.characterId,this.prefs);};
+  handle.onpointerdown=e=>{if(e.button!==0||handle.hidden)return;drag={id:e.pointerId,y:e.clientY,height:head.getBoundingClientRect().height,character:this.snapshot?.characterId};handle.setPointerCapture(e.pointerId);e.preventDefault();};
+  handle.onpointermove=e=>{if(drag?.id===e.pointerId&&drag.character===this.snapshot?.characterId)setHeight(drag.height+e.clientY-drag.y);};
+  handle.onlostpointercapture=e=>{if(drag?.id!==e.pointerId)return;if(drag.character===this.snapshot?.characterId)setHeight(this.prefs.headerHeight,true);drag=null;};
+  handle.onkeydown=e=>{if(!['ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();setHeight((this.prefs.headerHeight||80)+(e.key==='ArrowDown'?12:-12),true);};
   this.dialog=node('dialog','character-artwork-dialog');this.dialog.setAttribute('aria-label','Артворк и оформление');document.body.append(this.dialog);
   this.dialog.addEventListener('cancel',e=>{e.preventDefault();this.close();});this.dialog.addEventListener('click',e=>{if(e.target===this.dialog)this.close();});
  }
@@ -69,11 +75,11 @@ export class CharacterArtwork {
   if(this.prefs.mode==='none'){this.media.clear();return;}
   this.media.set(this.asset,scope,e=>this.toast(e.message));
  }
- reset(){if(!this.snapshot&&!this.scope&&!this.draft)return;this.close(true);this.snapshot=null;this.scope='';this.asset='';this.media.clear();this.layer.hidden=true;this.backgroundHost.hidden=true;this.summary.classList.remove('has-character-artwork-background');}
+ reset(){if(!this.snapshot&&!this.scope&&!this.draft)return;this.close(true);this.snapshot=null;this.scope='';this.asset='';this.media.clear();this.layer.hidden=true;this.backgroundHost.hidden=true;this.summary.classList.remove('has-character-artwork-background');this.handle.hidden=true;this.head.style.setProperty('--character-header-height','80px');}
  backgroundHeight(){return Math.max(160,this.inspector.clientHeight-40);}
  resize(){if(this.prefs.mode==='background'&&this.asset)this.summary.style.setProperty('--character-artwork-height',`${this.backgroundHeight()}px`);this.renderImage();}
  renderImage(){if(!this.layer.hidden)paint(this.layer,this.img,this.prefs[this.prefs.mode],this.prefs.mode);}
- render(){const mode=this.prefs.mode,visible=!!this.asset&&mode!=='none';this.layer.hidden=!visible;this.backgroundHost.hidden=!visible||mode!=='background';this.summary.classList.toggle('has-character-artwork-background',visible&&mode==='background');
+ render(){const mode=this.prefs.mode,visible=!!this.asset&&mode!=='none';this.handle.hidden=!visible||mode!=='header';this.head.style.setProperty('--character-header-height',`${mode==='header'&&visible?this.prefs.headerHeight:80}px`);this.handle.setAttribute('aria-valuenow',String(this.prefs.headerHeight));this.layer.hidden=!visible;this.backgroundHost.hidden=!visible||mode!=='background';this.summary.classList.toggle('has-character-artwork-background',visible&&mode==='background');
   if(mode==='background'){if(this.layer.parentElement!==this.backgroundHost)this.backgroundHost.append(this.layer);this.layer.classList.add('is-background');}else{if(this.layer.parentElement!==this.head)this.head.prepend(this.layer);this.layer.classList.remove('is-background');}this.resize();
  }
  close(force=false){

@@ -36,6 +36,7 @@ type = "number"
 default.formula = "stat.effort * 0.5"
 refill = "turn_start"
 [effect.slow]
+application = ['equipment', 'character', 'action', 'area']
 target = ["stat.ap.cost_multiplier", "stat.movement.cost_multiplier"]
 formula = "target * 2.0"
 [action.dual]

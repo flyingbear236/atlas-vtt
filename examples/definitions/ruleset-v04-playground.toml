@@ -50,43 +50,51 @@ name = "Готов к проверке"
 default = true
 
 [effect.ring_strength]
+application = ['equipment']
 target = "stat.body.strength"
 formula = "target + 2"
 scope = "actor"
 stack = "repeat"
 
 [effect.ring_focus]
+application = ['equipment']
 target = "stat.focus"
 formula = "target + 3"
 stack = "unique"
 
 [effect.signal_boost]
+application = ['character']
 target = "stat.signal.gain"
 formula = "target + 5"
 priority = 1
 
 [effect.signal_reduce]
+application = ['character']
 target = "stat.signal.gain"
 formula = "floor(target / 2)"
 priority = 2
 
 [effect.training]
+application = ['character']
 target = ["action.lab.skill.roll", "action.lab.aim.roll"]
 formula = "target + stat.mastery"
 when = "actor.training.ready"
 
 [effect.martial]
+application = ['character']
 target = "action.weapon.strike.hit.roll"
 formula = "target + stat.mastery"
 when = "source.weapon_group == 'martial' && actor.training.ready"
 
 [effect.runic_accuracy]
+application = ['equipment']
 target = "action.weapon.strike.hit.roll"
 formula = "target + 2"
 priority = 1
 scope = "source"
 
 [effect.open_guard]
+application = ['character']
 target = "action.weapon.strike.hit.roll"
 formula = "target + action.target.stat.open_guard"
 priority = 2

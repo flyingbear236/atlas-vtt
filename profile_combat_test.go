@@ -30,6 +30,7 @@ resource = true
 movement = true
 
 [effect.stagger]
+application = ['equipment', 'character', 'action', 'area']
 name = "Пошатнулся"
 target = "stat.defense"
 formula = "target - 1"

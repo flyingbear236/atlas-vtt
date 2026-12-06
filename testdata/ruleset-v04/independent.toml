@@ -30,6 +30,7 @@ roll = "dice(source.damage)"
 apply = { path = "target.stock.uses", formula = "value - 1" }
 
 [effect.two_handed]
+application = ['equipment', 'character', 'action', 'area']
 target = "action.use_axe.roll"
 when = "source.two_handed == true"
 formula = "target + action.target.dc"

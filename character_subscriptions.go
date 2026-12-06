@@ -496,6 +496,9 @@ func sameTimedGrants(a, b []timedEffectView) bool {
 }
 
 type characterSnapshot struct {
+	SheetLayout            *rulesetSheetLayout              `json:"sheetLayout,omitempty"`
+	SheetEntries           map[string]rulesetSheetEntry     `json:"sheetEntries,omitempty"`
+	SheetVisible           map[string]bool                  `json:"sheetVisible,omitempty"`
 	TimedEffects           []timedEffectView                `json:"timedEffects,omitempty"`
 	artworkRevision        uint64                           // internal projection cache key, never serialized
 	ActionSelectors        map[string]string                `json:"actionSelectors,omitempty"`
@@ -595,7 +598,11 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		result.Effective, result.StatTraces, result.TraceAvailable = effective, traces, traceAvailable
 		result.Permissions = characterPermissions{Edit: true, Manage: memberIsGM(member)}
 		result.StatFields = statFieldsForSheet(registry, effective)
-		if !reflect.DeepEqual(previous.Effective.StatValues, effective.StatValues) ||
+		statValuesChanged := !reflect.DeepEqual(previous.Effective.StatValues, effective.StatValues)
+		if statValuesChanged {
+			result.SheetVisible = session.Ruleset.sheetVisibility(result.SheetEntries, effective)
+		}
+		if statValuesChanged ||
 			!reflect.DeepEqual(previous.Instance.V04, instance.V04) || previous.Instance.Name != instance.Name {
 			result.ActionPreviews = actionPreviewsForSheet(session.Ruleset, instance, effective, registry)
 		}
@@ -710,7 +717,9 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		direct = nil
 	}
 	combatRefills, combatCosts := sheetCombatSettings(session, stats, actions)
+	sheetLayout, sheetEntries := session.Ruleset.sheetForCharacter(stats, actions)
 	return characterSnapshot{
+		SheetLayout: sheetLayout, SheetEntries: sheetEntries, SheetVisible: session.Ruleset.sheetVisibility(sheetEntries, effective),
 		artworkRevision: session.sheetArtworkRevision,
 		PortraitAssetID: characterPortraitAsset(session, instance),
 		ActionSelectors: selectors, ActionGroups: groups, ItemNames: itemNames,

@@ -258,7 +258,7 @@ export class LibraryBrowser {
     };
     if(characterID){
       const character=entities.find(item=>item.kind==='character'&&item.id===characterID);
-      if(character)void begin(character);
+      void begin(character||{kind:'character',id:characterID});
       return;
     }
     const body=element('section','lb-dialog-content');

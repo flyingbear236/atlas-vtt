@@ -26,16 +26,20 @@ roll = "1d20"
 roll = "dice(source.damage) + source.grip.bonus"
 
 [effect.ring_strength]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.basic.strength"
 formula = "target + 2"
 [effect.direct]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.basic.strength"
 formula = "target + actor.trained"
 [effect.runic_accuracy]
+application = ['equipment', 'character', 'action', 'area']
 target = "action.weapon.attack.hit.roll"
 scope = "source"
 formula = "target + 1"
 [effect.broken]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.basic.strength"
 formula = "target / 0"
 

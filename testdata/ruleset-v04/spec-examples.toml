@@ -51,42 +51,50 @@ g = 20
 b = 30
 
 [effect.ring_strength]
+application = ['equipment', 'character', 'action', 'area']
 name = "Кольцо силы"
 target = "stat.basic.strength"
 formula = "target + 2"
 
 [effect.strength_bonus]
+application = ['equipment', 'character', 'action', 'area']
 name = "Дополнительный бонус Силы"
 target = "stat.basic.strength.bonus"
 formula = "target + 1"
 
 [effect.make_redder]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.color.r"
 formula = "target + 5"
 priority = 1
 
 [effect.reduce_red]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.color.r"
 formula = "floor(target / 2)"
 priority = 2
 
 [effect.athletics_training]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.basic.athletics"
 formula = "target + 2"
 
 [effect.proficiency.athletics]
+application = ['equipment', 'character', 'action', 'area']
 name = "Владение Атлетикой"
 target = "action.check.athletics.roll"
 formula = "target + stat.basic.proficiency"
 stack = "unique"
 
 [effect.proficiency.investigation]
+application = ['equipment', 'character', 'action', 'area']
 name = "Владение Расследованием"
 target = "action.check.investigation.roll"
 formula = "target + stat.basic.proficiency"
 stack = "unique"
 
 [effect.proficiency.martial_weapon]
+application = ['equipment', 'character', 'action', 'area']
 name = "Владение воинским оружием"
 target = "action.weapon.attack.hit.roll"
 when = "source.weapon_group == 'martial'"
@@ -94,18 +102,21 @@ formula = "target + stat.basic.proficiency"
 stack = "unique"
 
 [effect.proficiency.save_strength]
+application = ['equipment', 'character', 'action', 'area']
 name = "Владение спасброском Силы"
 target = "action.save.strength.roll"
 formula = "target + stat.basic.proficiency"
 stack = "unique"
 
 [effect.runic_accuracy]
+application = ['equipment', 'character', 'action', 'area']
 name = "Магическая точность"
 target = "action.weapon.attack.hit.roll"
 formula = "target + 1"
 scope = "source" # Только при атаке экземпляром предмета, предоставившим эффект
 
 [effect.shared_bonus]
+application = ['equipment', 'character', 'action', 'area']
 name = "Бонус к двум броскам"
 target = [
     "action.check.athletics.roll",

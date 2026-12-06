@@ -77,3 +77,41 @@ test('nested stat paths form display groups while manual placements win',()=>{
  assert.deepEqual(moved.tabs[0].sections.find(s=>s.id==='custom:one').items,['stat:body.strength']);
  assert.deepEqual(moved.tabs[0].sections.filter(s=>s.id!=='custom:one').flatMap(s=>s.items),['stat:body.dexterity']);
 });
+
+test('ruleset defaults separate checks, conditional effects and hidden technical entries',async()=>{
+ const {rulesetDefaultLayout,revealSheetEntry}=await import('./character-sheet-layout.js');
+ const config={defaultTab:'checks',tabOrder:['stats','checks','actions','magic','inventory','effects'],tabs:{checks:{name:'Проверки'},magic:{name:'Магия',hideEmpty:true}}};
+ const layout=rulesetDefaultLayout(config);
+ const entries=[{key:'action:check',type:'action',name:'Check',ui:{tab:'checks',section:'Навыки',order:2,view:'list'}},{key:'stat:dis',type:'stat',name:'Disadvantage',ui:{tab:'effects',visibility:'conditional'},condition:false},{key:'stat:slot',type:'stat',name:'Slots',ui:{tab:'magic',visibility:'conditional'},condition:false},{key:'stat:tech',type:'stat',name:'Technical',ui:{visibility:'technical'}},{key:'stat:detail',type:'stat',name:'Detail',ui:{visibility:'hidden'}}];
+ const build=()=>buildSheet(layout,entries);
+ assert.equal(resolveSheetTab(build()),'checks');
+ assert.equal(build().tabs.some(t=>t.id==='magic'),false);
+ assert.equal(build().tabs.find(t=>t.id==='effects').sections.length,0);
+ entries[1].condition=true;entries[2].condition=true;
+ assert.deepEqual(build().tabs.find(t=>t.id==='effects').sections[0].items,['stat:dis']);
+ assert.equal(build().tabs.some(t=>t.id==='magic'),true);
+ revealSheetEntry(layout,'stat:detail');revealSheetEntry(layout,'stat:tech');
+ assert.deepEqual(build().tabs.find(t=>t.id==='stats').sections[0].items,['stat:detail']);
+ assert.ok(buildSheet(layout,entries,{manage:true}).tabs.find(t=>t.id==='stats').sections[0].items.includes('stat:tech'));
+ entries[1].condition=false;assert.equal(build().tabs.find(t=>t.id==='effects').sections.length,0);
+});
+test('new ruleset tabs and defaults rebase without losing explicit local placements',async()=>{
+ const {rulesetDefaultLayout,mergeRuleLayout}=await import('./character-sheet-layout.js');
+ const config={defaultTab:'actions',tabs:{checks:{name:'Проверки'}}};
+ const old=rulesetDefaultLayout(config);old.tabs.find(t=>t.id==='stats').sections.push({id:'mine',name:'Mine',items:['action:check']});old.hidden=['stat:detail'];
+ const raw={...old,ruleTabs:rulesetDefaultLayout(config).tabs.map(({id,name})=>({id,name})),ruleDefault:'actions'};
+ const updated=mergeRuleLayout(raw,{defaultTab:'checks',tabOrder:['stats','actions','checks','magic','inventory','effects'],tabs:{checks:{name:'Навыки'},magic:{name:'Магия'}}});
+ assert.equal(updated.defaultTab,'checks');assert.equal(updated.tabs.find(t=>t.id==='checks').name,'Навыки');assert.ok(updated.tabs.some(t=>t.id==='magic'));
+ assert.deepEqual(updated.tabs.find(t=>t.id==='stats').sections[0].items,['action:check']);assert.deepEqual(updated.hidden,['stat:detail']);
+});
+
+test('GM visibility override shows hidden stats without changing layout or revealing actions',()=>{
+ const entries=[{key:'stat:secret',type:'stat',name:'Secret',ui:{visibility:'technical'}},{key:'stat:flag',type:'stat',name:'Flag',ui:{visibility:'conditional'},condition:false},{key:'action:secret',type:'action',name:'Secret action',ui:{visibility:'technical'}}];
+ const layout=normalizeLayout(null);
+ const keys=opts=>buildSheet(layout,entries,opts).tabs.flatMap(t=>t.sections.flatMap(s=>s.items));
+ assert.ok(keys({manage:true,showAllStats:true}).includes('stat:secret'));
+ assert.ok(keys({manage:true,showAllStats:true}).includes('stat:flag'));
+ assert.ok(!keys({manage:false,showAllStats:true}).includes('stat:secret'));
+ assert.ok(!keys({manage:true,showAllStats:true}).includes('action:secret'));
+ assert.ok(!keys({manage:true}).includes('stat:secret'));
+});

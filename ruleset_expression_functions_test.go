@@ -193,12 +193,15 @@ default = { formula = "stat.hp.current > 0 AND TRUE" }
 [stat.label]
 default = { formula = "if(stat.alive, 'alive', 'dead')" }
 [effect.burning]
+application = ['equipment', 'character', 'action', 'area']
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "max(0, value - source.damage)" }
 [effect.healing]
+application = ['equipment', 'character', 'action', 'area']
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "min(stat.hp, value + source.healing)" }
 [effect.polymorphic]
+application = ['equipment', 'character', 'action', 'area']
 target = ["stat.hp", "stat.label"]
 formula = "if(true, target, target)"
 `))

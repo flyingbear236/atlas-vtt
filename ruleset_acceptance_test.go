@@ -358,6 +358,7 @@ func TestRulesetSpecRejectsUnusedMechanics(t *testing.T) {
 		"stat source scope": `[stat.hp]
 default=30
 [effect.test]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.hp"
 scope="source"
 formula="target + 1"`,

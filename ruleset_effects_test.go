@@ -23,29 +23,37 @@ resource=true
 default=1
 
 [effect.buff]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.strength"
 formula="target + 2"
 [effect.skill]
+application = ['equipment', 'character', 'action', 'area']
 target=["stat.strength.bonus","stat.strength.flat","stat.strength.flat"]
 formula="target + stat.z"
 [effect.half]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.strength.ratio"
 formula="target / 2"
 [effect.training]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.z"
 when="actor.profile.trained"
 formula="target + 2"
 [effect.frombase]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.strength"
 formula="target + stat.strength.base"
 [effect.loop]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.strength"
 formula="target + stat.hp"
 [effect.disabled]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.strength"
 when="false"
 formula="target + stat.hp"
 [effect.bad]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.strength"
 formula="target / 3"
 `
@@ -121,12 +129,15 @@ visible=false
 [action.target.hit]
 roll="2"
 [effect.rename]
+application = ['equipment', 'character', 'action', 'area']
 target='stat.sheet.profile."display.name"'
 formula="actor.title"
 [effect.show]
+application = ['equipment', 'character', 'action', 'area']
 target="stat.sheet.visible"
 formula="not target"
 [effect.add]
+application = ['equipment', 'character', 'action', 'area']
 target=["action.target.hit.roll","stat.sheet"]
 formula="target + 1"
 `
@@ -150,8 +161,8 @@ formula="target + 1"
 
 func TestEffectsOrderAndStack(t *testing.T) {
 	const stat = "[stat.n]\ndefault=16\n"
-	const add = "[effect.add]\ntarget='stat.n'\nstack='unique'\nformula='target + 5'\n"
-	const half = "[effect.half]\ntarget='stat.n'\nformula='floor(target / 2)'\n"
+	const add = "[effect.add]\napplication = ['equipment', 'character', 'action', 'area']\ntarget='stat.n'\nstack='unique'\nformula='target + 5'\n"
+	const half = "[effect.half]\napplication = ['equipment', 'character', 'action', 'area']\ntarget='stat.n'\nformula='floor(target / 2)'\n"
 	grants := []EffectGrant{{"half", "b", true}, {"add", "a", true}, {"half", "a", true}, {"add", "b", true}, {"half", "a", true}}
 	for _, tc := range []struct {
 		priority string
@@ -194,15 +205,18 @@ success="roll == 12"
 [action.weapon.miss]
 roll="1"
 [effect.edge]
+application = ['equipment', 'character', 'action', 'area']
 scope="source"
 stack="unique"
 target="action.weapon.hit.roll"
 when="source.group == 'martial'"
 formula="target + actor.skill + action.target.guard"
 [effect.source]
+application = ['equipment', 'character', 'action', 'area']
 target="action.weapon.hit.roll"
 formula="target + source.bonus"
 [effect.invalid]
+application = ['equipment', 'character', 'action', 'area']
 target="action.weapon.hit.roll"
 formula="target / 0"
 `

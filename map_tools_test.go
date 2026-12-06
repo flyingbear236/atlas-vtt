@@ -202,24 +202,36 @@ func TestMapToolsSharedInkPermissionsAndFloorIsolation(t *testing.T) {
 	if len(scene.mapInk["f"].Batches) != 3 {
 		t.Fatal("GM drawing incorrectly blocked")
 	}
-	scene.mapInk["f"].Points = maxMapInkPoints
+	scene.mapInk["f"].Points = warnMapInkPoints
 	dispatch(gm, "f", &MapEvent{Kind: "ink", ID: "over-limit", Ink: pen})
-	if len(scene.mapInk["f"].Batches) != 3 {
-		t.Fatal("ink budget exceeded")
+	if len(scene.mapInk["f"].Batches) != 4 || !mapInkOverBudget(scene.mapInk["f"]) {
+		t.Fatal("drawing past advisory threshold was not accepted")
 	}
 	s.mapEventCommand(ss, b, Command{Type: "mapSync", SceneID: scene.ID, FloorID: "f"})
 	var snapshot map[string]any
+	warned := false
 	for len(b.out) > 0 {
 		v := (<-b.out).(map[string]any)
 		if v["type"] == "mapInkSnapshot" {
 			snapshot = v
+		} else if v["type"] == "mapEvent" && v["inkOverBudget"] == true {
+			warned = true
 		}
 	}
-	if snapshot == nil || len(snapshot["batches"].([]MapInk)) != 3 {
-		t.Fatal("reconnect snapshot lost drawing")
+	if !warned || snapshot == nil || len(snapshot["batches"].([]MapInk)) != 4 || snapshot["inkOverBudget"] != true {
+		t.Fatal("drawing or warning lost on broadcast/reconnect")
 	}
 	dispatch(gm, "f", &MapEvent{Kind: "clear"})
 	if scene.mapInk["f"] != nil {
 		t.Fatal("clear did not release drawing")
+	}
+}
+
+func TestMapInkAdvisoryThresholds(t *testing.T) {
+	if mapInkOverBudget(nil) || mapInkOverBudget(&mapInkFloor{Points: warnMapInkPoints, Batches: make([]MapInk, warnMapInkBatches)}) {
+		t.Fatal("warning at or below threshold")
+	}
+	if !mapInkOverBudget(&mapInkFloor{Points: warnMapInkPoints + 1}) || !mapInkOverBudget(&mapInkFloor{Batches: make([]MapInk, warnMapInkBatches+1)}) {
+		t.Fatal("warning missing beyond either threshold")
 	}
 }

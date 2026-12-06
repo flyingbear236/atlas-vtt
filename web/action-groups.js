@@ -16,7 +16,8 @@ export function groupSheetActionSources(snapshot, sections) {
     if (!choices?.length) continue;
     handled.add(key);
     for (const choice of choices) {
-      const groupId = choice.sourceId ? `item:${choice.sourceId}` : `action:${actionId}`;
+      const sourceKey = choice.sourceId ? `item:${choice.sourceId}` : `action:${actionId}`;
+      const groupId = section.configured ? `${section.id}\0${sourceKey}` : sourceKey;
       let group = groups.get(groupId);
       if (!group) {
         group = {sourceId: choice.sourceId || '', choices: []};
@@ -43,7 +44,7 @@ export function shortActionFormula(preview) {
   for (const part of preview.parts) {
     const sign = part.sign === '-' ? -1 : 1;
     if (part.value === '' || part.value == null) {
-      if (!/^\d+d\d+$/i.test(part.label) || sign === -1) return '';
+      if (!/^\d+d\d+(?:k[hl]1)?$/i.test(part.label) || sign === -1) return '';
       dice.push(part.label.replace(/^1d/i, 'd'));
     } else {
       const number = Number(part.value);
@@ -63,7 +64,7 @@ export function knownActionFormula(preview) {
   let hasDice = false;
   for (const part of preview.parts) {
     const hasValue = part.value != null && part.value !== '';
-    if (!hasValue && /^\d+d\d+$/i.test(part.label)) {
+    if (!hasValue && /^\d+d\d+(?:k[hl]1)?$/i.test(part.label)) {
       if (part.sign === '-') return null;
       hasDice = true;
       parts.push(part);

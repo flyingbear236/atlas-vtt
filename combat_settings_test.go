@@ -154,6 +154,7 @@ type = "number"
 default = 0.25
 token_states = [{id = "low", operator = "<", value = 0.5, label = "Low", color = "#ffffff", priority = -2}]
 [effect.rage]
+application = ['equipment', 'character', 'action', 'area']
 target = ["stat.madness"]
 formula = "target + 3"
 `

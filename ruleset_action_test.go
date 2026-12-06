@@ -23,9 +23,11 @@ resource = true
 default = { formula = "floor(16 / stat.strength.base)" }
 
 [effect.trained]
+application = ['equipment', 'character', 'action', 'area']
 target = "action.athletics.roll"
 formula = "target + stat.proficiency"
 [effect.accurate]
+application = ['equipment', 'character', 'action', 'area']
 target = "action.weapon.hit.roll"
 formula = "target + 1"
 scope = "source"

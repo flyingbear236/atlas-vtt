@@ -58,3 +58,9 @@ test('artwork edits save automatically and closing waits for changes made during
   assert.equal(artwork.dialog.open,false);
  }finally{globalThis.document=documentBefore;globalThis.ResizeObserver=observerBefore;}
 });
+
+test('header resize is bounded and persists independently from zoom',()=>{
+ assert.equal(artworkPreferences({headerHeight:900}).headerHeight,500);
+ assert.equal(artworkPreferences({headerHeight:1}).headerHeight,74);
+ assert.equal(artworkPreferences({headerHeight:185,header:{zoom:2}}).headerHeight,185);
+});

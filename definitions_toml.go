@@ -316,7 +316,7 @@ func compileLegacyRulesetFiles(files map[string]string, names []string) (Ruleset
 }
 
 func rulesetSnapshotHasContent(snapshot RulesetSnapshot) bool {
-	return snapshot.Metadata != (RulesetMetadata{}) ||
+	return snapshot.SheetSource != nil || snapshot.Metadata != (RulesetMetadata{}) ||
 		len(snapshot.Registry.Stats) != 0 ||
 		len(snapshot.Registry.Actions) != 0 ||
 		len(snapshot.Registry.Presets) != 0 || len(snapshot.Registry.Effects) != 0 ||

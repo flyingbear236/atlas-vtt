@@ -36,6 +36,25 @@ check_binary() {
     printf '%s  %s\n' "$expected" "$1" | sha256sum --check --status -
 }
 
+prune_backups() (
+    export LC_ALL=C
+    set --
+    for candidate in "$backup_root"/*; do
+        [ "$candidate" != "$backup" ] && [ -d "$candidate" ] && [ ! -L "$candidate" ] || continue
+        [ -f "$candidate/atlas" ] && [ -s "$candidate/atlas" ] && [ -d "$candidate/data" ] || continue
+        if printf '%s\0' "${candidate##*/}" | grep -zExq '[0-9]{8}T[0-9]{6}Z(-[a-f0-9]{7,40})?\.[a-zA-Z0-9]{6}'; then
+            set -- "$@" "$candidate"
+        fi
+    done
+
+    # Keep the backup just created and the two newest previous backups.
+    while [ "$#" -gt 2 ]; do
+        rm -rf --one-file-system --preserve-root=all -- "$1" || return 1
+        printf 'Удалена старая резервная копия: %s\n' "$1"
+        shift
+    done
+)
+
 [ "$(id -u)" -eq 0 ] || fail 'Для выкладки нужен вход по SSH от root.'
 [ "$(uname -m)" = "$architecture" ] || fail 'Архитектура архива не совпадает с сервером.'
 exec 9>/run/lock/atlas-deploy.lock
@@ -52,6 +71,7 @@ active_data=$(tr '\000' '\n' < "/proc/$pid/cmdline" | awk '
     fail 'Сервис использует другой каталог данных.'
 
 stage=$(mktemp "$(dirname "$binary")/.atlas-deploy.XXXXXX")
+pending_backup=
 stopping=0
 replaced=0
 finish() {
@@ -73,6 +93,9 @@ finish() {
             printf 'Прежний Atlas не запустился. Резервная копия: %s\n' "$backup" >&2
     fi
     rm -f -- "$stage"
+    if [ -n "$pending_backup" ]; then
+        rm -rf --one-file-system --preserve-root=all -- "$pending_backup"
+    fi
     exit "$status"
 }
 trap finish EXIT
@@ -85,16 +108,20 @@ if check_binary "$binary"; then
     exit 0
 fi
 
+[ ! -L "$backup_root" ] || fail 'Каталог резервных копий является символической ссылкой.'
 install -d -m 0700 "$backup_root"
-backup=$(mktemp -d "$backup_root/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
-printf 'Резервная копия: %s\n' "$backup"
-cp -a "$binary" "$backup/atlas"
+pending_backup=$(mktemp -d "$backup_root/.pending-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
+backup="$backup_root/${pending_backup##*/.pending-}"
+cp -a "$binary" "$pending_backup/atlas"
 chown --reference="$binary" "$stage"
 chmod --reference="$binary" "$stage"
 
 stopping=1
 systemctl stop "$service"
-cp -a --reflink=auto "$data" "$backup/data"
+cp -a --reflink=auto "$data" "$pending_backup/data"
+mv -T -- "$pending_backup" "$backup"
+pending_backup=
+printf 'Резервная копия: %s\n' "$backup"
 replaced=1
 mv -T "$stage" "$binary"
 systemctl start "$service"
@@ -104,7 +131,11 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
        [ "$status" = 200 ] && systemctl is-active --quiet "$service"; then
         pid=$(systemctl show "$service" -p MainPID --value)
         if check_binary "/proc/$pid/exe"; then
+            stopping=0
             printf '%s\n' 'Atlas обновлён, HTTP 200.'
+            if ! prune_backups; then
+                printf '%s\n' 'Не удалось очистить старые резервные копии.' >&2
+            fi
             exit 0
         fi
     fi

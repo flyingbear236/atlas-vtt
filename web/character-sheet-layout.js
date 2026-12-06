@@ -24,6 +24,8 @@ export function normalizeLayout(raw) {
   if(!source||!cleanID(source.id))continue;
   let tab=layout.tabs.find(t=>t.id===source.id);
   if(!tab){if(usedTabs.has(source.id))continue;usedTabs.add(source.id);tab={id:source.id,name:label(source.name)||source.id,sections:[]};layout.tabs.push(tab);}
+  else if(label(source.name))tab.name=label(source.name);
+  if(source.hideEmpty===true)tab.hideEmpty=true;
   for(const section of (Array.isArray(source.sections)?source.sections:[]).slice(0,MAX_SECTIONS)){
    if(!section||!cleanID(section.id)||seenSections.has(section.id))continue;
    seenSections.add(section.id);
@@ -36,15 +38,56 @@ export function normalizeLayout(raw) {
  const order=raw.tabs.map(tab=>tab?.id);layout.tabs.sort((a,b)=>(order.indexOf(a.id)<0?order.length:order.indexOf(a.id))-(order.indexOf(b.id)<0?order.length:order.indexOf(b.id)));
  if(layout.tabs.some(tab=>tab.id===raw.defaultTab))layout.defaultTab=raw.defaultTab;
  if(layout.actionsHidden&&layout.tabs.some(tab=>tab.id===raw.actionsFallback))layout.actionsFallback=raw.actionsFallback;
- layout.hidden=[...new Set((Array.isArray(raw.hidden)?raw.hidden:[]).filter(item=>validItem(item)).slice(0,MAX_ITEMS))];
+ for(const field of ['hidden','shown'])layout[field]=[...new Set((Array.isArray(raw[field])?raw[field]:[]).filter(validItem).slice(0,MAX_ITEMS))];
  const allocated=new Set();for(const tab of layout.tabs)for(const section of tab.sections)section.items=section.items.filter(item=>{if(allocated.has(item))return false;allocated.add(item);return true;});
  return layout;
 }
-export function loadLayout(scope){try{return normalizeLayout(JSON.parse(localStorage.getItem(keyFor(scope))));}catch{return fresh();}}
-export function saveLayout(scope,layout){try{localStorage.setItem(keyFor(scope),JSON.stringify(normalizeLayout(layout)));return true;}catch{return false;}}
+// A saved layout holds only manual placements and visibility overrides. Tabs
+// are rebased onto the newest rule defaults; v1 browser layouts are supported.
+export function rulesetDefaultLayout(config){
+ const tabs=builtin.map(t=>({...t,sections:[]}));
+ for(const [id,source] of Object.entries(config?.tabs||{})){
+  let tab=tabs.find(t=>t.id===id);
+  if(!tab){tab={id,name:source.name||id,sections:[]};tabs.push(tab);}
+  if(source.name)tab.name=source.name;
+  if(source.hideEmpty)tab.hideEmpty=true;
+ }
+ const order=config?.tabOrder||[];
+ const rank=id=>order.includes(id)?order.indexOf(id):order.length;
+ tabs.sort((a,b)=>rank(a.id)-rank(b.id));
+ return normalizeLayout({version:LAYOUT_VERSION,tabs,defaultTab:config?.defaultTab});
+}
+const tabBaseline=layout=>layout.tabs.map(({id,name})=>({id,name}));
+export function mergeRuleLayout(raw,config){
+ const base=rulesetDefaultLayout(config);
+ if(!raw||raw.version!==LAYOUT_VERSION||!Array.isArray(raw.tabs))return base;
+ const saved=normalizeLayout(raw),prior=Array.isArray(raw.ruleTabs)?raw.ruleTabs:tabBaseline(fresh());
+ const priorIDs=prior.map(t=>t.id),savedIDs=saved.tabs.map(t=>t.id),baseIDs=base.tabs.map(t=>t.id);
+ const byID=new Map(base.tabs.map(tab=>[tab.id,tab]));
+ for(const old of saved.tabs){
+  const tab=byID.get(old.id),before=prior.find(t=>t.id===old.id);
+  if(tab){tab.sections=old.sections;if(!before||old.name!==before.name)tab.name=old.name;}
+  else if(!before||old.sections.length||old.name!==before.name)byID.set(old.id,{...old,hideEmpty:false});
+ }
+ for(const id of priorIDs)if(!savedIDs.includes(id)&&!builtin.some(t=>t.id===id))byID.delete(id);
+ if(saved.actionsHidden)byID.delete('actions');
+ const common=priorIDs.filter(id=>savedIDs.includes(id));
+ const reordered=JSON.stringify(common)!==JSON.stringify(savedIDs.filter(id=>priorIDs.includes(id)))||savedIDs.some(id=>!priorIDs.includes(id));
+ // Keep user order when explicitly changed, insert new rule tabs near their
+ // nearest rule neighbour instead of discarding them on an update.
+ let ids=reordered?savedIDs.filter(id=>byID.has(id)):baseIDs.filter(id=>byID.has(id));
+ for(const id of baseIDs){if(ids.includes(id)||!byID.has(id))continue;const index=baseIDs.indexOf(id);const successor=baseIDs.slice(index+1).find(x=>ids.includes(x));ids.splice(successor?ids.indexOf(successor):ids.length,0,id);}
+ for(const id of byID.keys())if(!ids.includes(id))ids.push(id);
+ const defaultTab=saved.defaultTab!==(raw.ruleDefault||undefined)?saved.defaultTab:base.defaultTab;
+ return normalizeLayout({...saved,tabs:ids.map(id=>byID.get(id)),defaultTab});
+}
+export function loadLayout(scope,config){try{return mergeRuleLayout(JSON.parse(localStorage.getItem(keyFor(scope))),config);}catch{return rulesetDefaultLayout(config);}}
+export function saveLayout(scope,layout,config){try{const base=rulesetDefaultLayout(config);localStorage.setItem(keyFor(scope),JSON.stringify({...normalizeLayout(layout),ruleTabs:tabBaseline(base),ruleDefault:base.defaultTab}));return true;}catch{return false;}}
+export function resetLayout(scope,config){try{localStorage.removeItem(keyFor(scope));}catch{}return rulesetDefaultLayout(config);}
 export function resolveSheetTab(layout,current=''){
  if(layout.tabs.some(tab=>tab.id===current))return current;
- return layout.defaultTab||(layout.actionsHidden?layout.actionsFallback:'actions')||layout.tabs[0].id;
+ for(const id of [layout.defaultTab,layout.actionsHidden?layout.actionsFallback:'actions',layout.tabs[0]?.id])if(layout.tabs.some(t=>t.id===id))return id;
+ return '';
 }
 export function sheetEntryTab(layout,type){
  if(type!=='action')return 'stats';
@@ -69,11 +112,47 @@ export function removeSheetTab(layout,id){
  }
  return next;
 }
-export function buildSheet(layout,entries){
- const copy=normalizeLayout(layout),exists=new Map(entries.map(entry=>[entry.key,entry]));const allocated=new Set();
- for(const tab of copy.tabs)for(const section of tab.sections)section.items=section.items.filter(key=>{if(!exists.has(key)||allocated.has(key))return false;allocated.add(key);return true;});
- const grouped=new Map();for(const entry of entries){if(allocated.has(entry.key)||copy.hidden.includes(entry.key))continue;const tab=sheetEntryTab(copy,entry.type);const name=label(entry.group)||(entry.type==='action'?'Прочие действия':'Характеристики');const groupKey=`${tab}\0${name}`;if(!grouped.has(groupKey))grouped.set(groupKey,{tab,name,items:[]});grouped.get(groupKey).items.push(entry);}
- for(const group of [...grouped.values()].sort((a,b)=>a.tab.localeCompare(b.tab)||compare(a.name,b.name))){const tab=copy.tabs.find(tab=>tab.id===group.tab),id=`auto:${group.tab}:${encodeURIComponent(group.name).slice(0,130)}`;let section=tab.sections.find(section=>section.id===id);if(!section){section={id,name:group.name,view:group.tab==='actions'?'grid':'list',collapsed:false,items:[]};tab.sections.push(section);}group.items.sort((a,b)=>compare(a.name,b.name)||compare(a.key,b.key));section.items.push(...group.items.map(entry=>entry.key));}
+export function sheetEntryVisible(layout,entry,manage=false){
+ if(entry.ui?.visibility==='technical'&&!manage)return false;
+ if(layout.hidden.includes(entry.key))return false;
+ if(layout.shown?.includes(entry.key))return true;
+ switch(entry.ui?.visibility){
+  case 'hidden':case 'technical':return false;
+  case 'conditional':return entry.condition===true;
+  default:return true;
+ }
+}
+export function revealSheetEntry(layout,key){
+ layout.hidden=layout.hidden.filter(item=>item!==key);
+ layout.shown=[...new Set([...(layout.shown||[]),key])];return layout;
+}
+export function buildSheet(layout,entries,{editing=false,manage=false,showAllStats=false}={}){
+ const copy=normalizeLayout(layout),exists=new Map(entries.filter(entry=>manage&&showAllStats&&entry.type==='stat'||sheetEntryVisible(copy,entry,manage)).map(entry=>[entry.key,entry]));const allocated=new Set();
+ const orderOf=entry=>entry.ui?.order||0;
+ const compareEntry=(a,b)=>orderOf(a)-orderOf(b)||compare(a.name,b.name)||compare(a.key,b.key);
+ const grouped=new Map();
+ for(const tab of copy.tabs)for(const section of tab.sections){
+  section.items=section.items.filter(key=>{if(!exists.has(key)||allocated.has(key))return false;allocated.add(key);return true;});
+ }
+ for(const entry of exists.values()){
+  if(allocated.has(entry.key))continue;
+  const ui=entry.ui||{},tab=copy.tabs.some(t=>t.id===ui.tab)?ui.tab:sheetEntryTab(copy,entry.type);
+  const name=label(ui.section)||label(entry.group)||(entry.type==='action'?'Прочие действия':'Характеристики'),groupKey=`${tab}\0${name}`;
+  if(!grouped.has(groupKey))grouped.set(groupKey,{tab,name,items:[]});grouped.get(groupKey).items.push(entry);
+ }
+ for(const group of grouped.values())group.items.sort(compareEntry);
+ for(const group of [...grouped.values()].sort((a,b)=>a.tab.localeCompare(b.tab)||orderOf(a.items[0])-orderOf(b.items[0])||compare(a.name,b.name))){
+  const tab=copy.tabs.find(tab=>tab.id===group.tab),id=`auto:${group.tab}:${encodeURIComponent(group.name).slice(0,130)}`;
+  // An explicitly moved automatic section keeps its personal destination.
+  let section=copy.tabs.flatMap(t=>t.sections).find(section=>section.id===id);
+  if(!section){section={id,name:group.name,view:group.items.find(entry=>entry.ui?.view)?.ui.view||(group.tab==='actions'?'grid':'list'),collapsed:false,items:[]};tab.sections.push(section);}
+  section.items.push(...group.items.map(entry=>entry.key));
+ }
+ for(const tab of copy.tabs)for(const section of tab.sections){
+  section.configured=section.items.some(key=>!!exists.get(key)?.ui?.section);
+  section.explicitView=section.items.some(key=>!!exists.get(key)?.ui?.view);
+ }
+ if(!editing)copy.tabs=copy.tabs.filter(tab=>!tab.hideEmpty||tab.sections.some(s=>s.items.length));
  return copy;
 }
 export function moveEntry(layout,key,toTab,toSection,before=''){

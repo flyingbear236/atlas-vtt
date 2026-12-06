@@ -3,8 +3,8 @@ import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides,MIN_TOKEN_SIZE,M
 import {initCampaignLobby,bindInvitationDialog} from './player-auth.js';
 import {journal,diag,commandMetadata,commandIntentMetadata,recordReceipt,gestureMetadata,failureMetadata,reconcileTransitions,diagnosticFetch} from './diagnostic-journal.js';
 import {installPopupEscape,popupClose} from './popup-close.js';
-import {loadLayout,saveLayout,buildSheet,moveEntry,normalizeLayout,sheetStatGroup,resolveSheetTab,sheetEntryTab,removeSheetTab} from './character-sheet-layout.js';
-import {groupSheetActionSources,knownActionFormula} from './action-groups.js';
+import {loadLayout,saveLayout,resetLayout,buildSheet,moveEntry,normalizeLayout,sheetStatGroup,resolveSheetTab,sheetEntryTab,removeSheetTab,sheetEntryVisible,revealSheetEntry} from './character-sheet-layout.js';
+import {groupSheetActionSources,knownActionFormula,shortActionFormula} from './action-groups.js';
 import {createInventoryCreator} from './inventory-creator.js';
 import {actionFormulaPreviews,actionPreviewForSource} from './action-preview-index.js';
 import {canPatchCharacterSnapshot} from './character-live-update.js';
@@ -610,10 +610,12 @@ function openBestiaryEntry(entry,floating=false){if(!isEditorView()||!entry||tra
  select(null,true);directSheetID=entry.id;selectedAssets.clear();selectedElement=null;selectedTransition='';closeTokenCreatePanel();syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();showBestiarySheet(floating);}
 function placeBestiaryEntry(entry,event=null){if(!isEditorView()||!entry)return;if(!currentFloorID||actionTargetPicker.request||transitionDraft||walkableTool||renderBoundsTool){toast('Сначала завершите текущую операцию на карте');return;}
  const payload=entry.preset?{presetId:entry.id}:{characterId:entry.id,ownerIds:entry.ownerIds||[]};if(event){const p=point(event);addToken(payload,camera.x+p.x/camera.scale,camera.y+p.y/camera.scale);}else addToken(payload);}
+function centerBestiaryEntry(entry){if(!isEditorView())return;const token=navigationToken(entry.tokenId);if(!token)return;camera.x=token.x-viewport.w/(2*camera.scale);camera.y=token.y-viewport.h/(2*camera.scale);scheduleViewportSave();if(token.floorId!==currentFloorID)setFloor(token.floorId,true);else ensureSceneRegion(currentViewRegion());dirty=true;}
+async function deleteBestiaryEntry(entry){if(!isEditorView()||entry.preset||!confirm(`Удалить «${entry.name}» из кампании и со всех сцен?`))return;const session=credentials.session;await $('definitionsOpen').onclick();if(isEditorView()&&credentials.session===session&&!definitionsEditor.backdrop.hidden)definitionsEditor.browser.openRulesetDeletion(entry.id);}
 function bestiaryContextMenu(entry,event){const dialog=document.createElement('dialog');dialog.className='bestiary-context';const title=document.createElement('strong');title.textContent=entry.name;dialog.append(title);const add=(text,action)=>{const b=document.createElement('button');b.type='button';b.className='subtle';b.textContent=text;b.onclick=()=>{dialog.close();action();};dialog.append(b);};add('Открыть чарлист',()=>openBestiaryEntry(entry));add('Открыть в отдельном окне',()=>openBestiaryEntry(entry,true));add(entry.preset?'Создать из шаблона на карте':'Разместить на карте',()=>placeBestiaryEntry(entry));if(!entry.preset)add(entry.persistent?'Не сохранять вне сцен':'Сохранить в кампании',()=>{if(!entry.tokenId&&entry.persistent&&!confirm('Персонаж может быть удалён, если у него нет токенов ни на одной сцене. Продолжить?'))return;queueCommand('characterSetPersistent',{characterId:entry.id,persistent:!entry.persistent});});add('Закрыть',()=>{});document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});dialog.showModal();const r=dialog.getBoundingClientRect();dialog.style.left=`${Math.max(4,Math.min(innerWidth-r.width-4,event.clientX))}px`;dialog.style.top=`${Math.max(4,Math.min(innerHeight-r.height-4,event.clientY))}px`;}
 function addBestiaryCharacter(tab){if(!isEditorView())return;if(tab==='presets'){const input=document.createElement('input');input.type='file';input.accept='.toml';input.multiple=true;const context=credentials.session;input.onchange=async()=>{const files=[...input.files];if(!files.length)return;try{if(files.some(f=>!f.name.toLowerCase().endsWith('.toml'))||files.reduce((n,f)=>n+f.size,0)>1048576)throw Error('Выберите TOML-файлы общим размером до 1 МиБ');const zip=await libraryFilesZip(files);if(!isEditorView()||credentials.session!==context)return;await $('definitionsOpen').onclick();if(isEditorView()&&credentials.session===context&&!definitionsEditor.backdrop.hidden)definitionsEditor.browser.openImport(zip,new Set(files.map(f=>f.name)));}catch(e){toast(e.message);}};input.click();return;}
  const dialog=document.createElement('dialog');dialog.className='account-dialog bestiary-create';const form=document.createElement('form');const h=document.createElement('h2');h.textContent='Новый персонаж';const name=document.createElement('input');name.required=true;name.maxLength=80;name.placeholder='Имя персонажа';name.value='Новый персонаж';const nameLabel=document.createElement('label');nameLabel.textContent='Имя';nameLabel.append(name);const ownerLabel=document.createElement('label');ownerLabel.textContent='Управление';const owners=document.createElement('select');if(tab!=='heroes')owners.append(new Option('ГМ (NPC)',''));else owners.append(new Option('Выберите игрока',''));for(const m of Object.values(state.members||{}))if(!isGM(m)&&!m.revoked)owners.append(new Option(m.name,m.id));owners.required=tab==='heroes';ownerLabel.append(owners);const save=document.createElement('button');save.type='submit';save.className='primary';save.textContent=tab==='scene'?'Добавить на сцену':'Создать и сохранить';const cancel=document.createElement('button');cancel.type='button';cancel.className='subtle';cancel.textContent='Отмена';cancel.onclick=()=>dialog.close();form.append(h,nameLabel,ownerLabel,save,cancel);dialog.append(form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});const context=objectContext();form.onsubmit=e=>{e.preventDefault();if(!isEditorView()||context!==objectContext())return dialog.close();const characterName=name.value.trim();if(!characterName)return;const ownerIds=owners.value?[owners.value]:[];const ok=tab==='scene'?addToken({characterName,ownerIds}):queueCommand('characterCreateSaved',{characterName,token:{ownerIds}});if(ok)dialog.close();};dialog.showModal();name.select();}
-bestiary=new Bestiary(bestiaryMount,{allowed:isEditorView,identity:()=>`${credentials?.session||''}/${state?.you?.id||''}`,context:objectContext,ownerName:id=>state?.members?.[id]?.name||id,hasSheet:hasBestiarySheet,sheet:returnToBestiarySheet,openEntry:openBestiaryEntry,menu:bestiaryContextMenu,add:addBestiaryCharacter,toast,
+bestiary=new Bestiary(bestiaryMount,{allowed:isEditorView,identity:()=>`${credentials?.session||''}/${state?.you?.id||''}`,context:objectContext,ownerName:id=>state?.members?.[id]?.name||id,hasSheet:hasBestiarySheet,sheet:returnToBestiarySheet,openEntry:openBestiaryEntry,center:centerBestiaryEntry,remove:deleteBestiaryEntry,menu:bestiaryContextMenu,add:addBestiaryCharacter,toast,
  load:async signal=>{const query=new URLSearchParams({session:credentials.session,kind:'bestiary',scene:objectContext()});const response=await diagnosticFetch(`/api/characters?${query}`,{headers:campaignHeaders(),signal,cache:'no-store'});if(!response.ok)throw Error(await response.text());return response.json();},thumb:loadDefinitionAvatar,artwork:(id,signal)=>fetchObjectImagePart({asset:{id},sheet:true},'artwork.png',signal)});
 bestiaryToggle.onclick=()=>bestiary.opened?closeBestiary():openBestiary();$('mediaLibraryToggle').addEventListener('click',closeBestiary,true);
 
@@ -622,11 +624,11 @@ canvas.addEventListener('drop',e=>{const item=bestiary.readDrop(e);if(!item)retu
 let inheritanceRenderKey='';
 function renderInheritanceHint(snapshot){const c=snapshot?.instance;inheritanceHint.hidden=!isEditorView()||!c?.presetId||!!snapshot.presetMode;if(inheritanceHint.hidden){if(inheritanceRenderKey)inheritanceHint.replaceChildren();inheritanceRenderKey='';return;}
  const blocks=[['mechanics','Статы и действия',!c.materialized&&!Object.keys(c.statFieldOverrides||{}).length],['inventory','Инвентарь',!!c.inheritInventory],['effects','Эффекты',!!c.inheritEffects],['fields','Поля',!!c.inheritFields]];
- const key=JSON.stringify([c.id,c.presetId,snapshot.preset?.name,snapshot.registryRevision,blocks,!!snapshot.permissions?.manage]);if(key===inheritanceRenderKey)return;inheritanceRenderKey=key;inheritanceHint.replaceChildren();
- const title=document.createElement('span');title.textContent=`Шаблон: ${snapshot.preset?.name||c.presetId}`;inheritanceHint.append(title);
+ const key=JSON.stringify([c.id,c.presetId,snapshot.preset?.name,snapshot.registryRevision,blocks,!!snapshot.permissions?.manage]);if(key===inheritanceRenderKey)return;inheritanceRenderKey=key;const wasOpen=inheritanceHint.querySelector('details')?.open||false;inheritanceHint.replaceChildren();
+ const detail=document.createElement('details');detail.open=wasOpen;const title=document.createElement('summary');title.textContent=`Шаблон: ${snapshot.preset?.name||c.presetId}`;detail.append(title);const content=document.createElement('div');content.className='character-inheritance-content';detail.append(content);inheritanceHint.append(detail);
  const reset=(block,label)=>{const current=sheetSnapshot();if(!isEditorView()||current?.instance?.id!==c.id||current.presetMode||sheetEdit||characterEditSession){toast('Завершите редактирование чарлиста');return;}if(confirm(`Восстановить наследование (${label}) из актуального шаблона? Индивидуальные изменения выбранных блоков будут потеряны. Текущие ресурсы и временные эффекты сохранятся.`)){if(queueCommand('characterResetInheritance',{characterId:c.id,inheritanceBlock:block,expectedRegistryRevision:current.registryRevision}))confirmedMechanicalEdits.delete(c.id);}};
- for(const [block,name,inherited] of blocks){const mark=document.createElement(inherited||!snapshot.permissions?.manage?'span':'button');mark.className=inherited?'inherited':'individual';mark.textContent=`${name}: ${inherited?'шаблон':'свои'}`;mark.title=inherited?`${name}: наследуются из актуального шаблона`:`${name}: индивидуальные; изменения шаблона не распространяются. Нажмите для восстановления наследования.`;if(mark.tagName==='BUTTON'){mark.type='button';mark.onclick=()=>reset(block,name);}inheritanceHint.append(mark);}
- if(snapshot.permissions?.manage&&blocks.some(b=>!b[2])){const all=document.createElement('button');all.type='button';all.className='inheritance-reset';all.textContent='Восстановить всё';all.onclick=()=>reset('all','все блоки');inheritanceHint.append(all);}inheritanceHint.title='Изменение текущих ресурсов и временные эффекты не разрывают наследование.';
+ for(const [block,name,inherited] of blocks){const mark=document.createElement(inherited||!snapshot.permissions?.manage?'span':'button');mark.className=inherited?'inherited':'individual';mark.textContent=`${name}: ${inherited?'шаблон':'свои'}`;mark.title=inherited?`${name}: наследуются из актуального шаблона`:`${name}: индивидуальные; изменения шаблона не распространяются. Нажмите для восстановления наследования.`;if(mark.tagName==='BUTTON'){mark.type='button';mark.onclick=()=>reset(block,name);}content.append(mark);}
+ if(snapshot.permissions?.manage&&blocks.some(b=>!b[2])){const all=document.createElement('button');all.type='button';all.className='inheritance-reset';all.textContent='Восстановить всё';all.onclick=()=>reset('all','все блоки');content.append(all);}inheritanceHint.title='Изменение текущих ресурсов и временные эффекты не разрывают наследование.';
 }
 
 
@@ -1024,7 +1026,7 @@ function renderPanels(){
  if(gm&&!sidebarSections.objects.panel.hidden)showSidebarSection('map');
  if(!gm&&!sidebarSections.map.panel.hidden)showSidebarSection('objects');renderInteractionMode();
  $('noSelection').querySelector('p').textContent=gm?'Выберите элемент сцены или переход':'Здесь появится лист персонажа';
- $('emptyMap').hidden=!!Object.keys(gm?state.elementCatalog||{}:state.elements||{}).length;renderSceneLocation();
+ const elementCount=Object.keys(gm?state.elementCatalog||{}:state.elements||{}).length;$('emptyMap').hidden=!!elementCount;mapTools.updateSceneElementWarning(gm?elementCount:0);renderSceneLocation();
 	 renderMembers();renderTokenList();fillProperties();fillElementProperties();fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,gm);mediaMarkLayer();
 }
 function chooseListedToken(id){
@@ -1241,7 +1243,7 @@ function renderStatTokenStates(card,snapshot,id,grouped){
  const old=card.querySelector('.character-token-states');
  if(!isEditorView()||!Object.hasOwn(state?.combatSettings?.stats||{},id)){old?.remove();return;}
  const rules=grouped.get(id)||[];
- if(old&&!rules.length)return;
+ if(!rules.some(rule=>!rule.disabled)){old?.remove();return;}
  const confirmed=characterEditSession&&sheetSnapshot()?.characterId===snapshot.characterId?sheetSnapshot():snapshot;
  const actual=confirmed.effective?.resources?.[id]?.current??confirmed.effective?.stats?.[id];
  const box=document.createElement('div');box.className='character-token-states';
@@ -1253,15 +1255,14 @@ function renderStatTokenStates(card,snapshot,id,grouped){
   const text=document.createElement('span');text.textContent=`${rule.label} (${tokenStateCondition(rule)})${active?' · условие выполнено':''}`;
   entry.append(dot,text);box.append(entry);
  }
- const button=document.createElement('button');button.type='button';button.className='subtle character-token-state-edit';button.textContent=rules.length?'Настроить состояния':'+ Состояние';button.title='Правила для всех персонажей кампании';
- button.onclick=e=>{e.stopPropagation();hideStatInspection();mapTools.openCombatSettings(id);};box.append(button);
  if(old)old.replaceWith(box);else card.append(box);
 }
-function renderCharacterStats(snapshot){
+function renderCharacterStats(snapshot,visibleKeys=null){
  const container=$('characterStats'),editor=$('characterStatEditor');container.replaceChildren();editor.replaceChildren();
  const grouped=tokenStateRulesByStat(state?.combatSettings);
  const effective=snapshot.effective?.stats||{},drafts=characterDrafts.get(snapshot.characterId),ids=Object.keys(effective).sort((a,b)=>(snapshot.statDefinitions?.[a]?.name||a).localeCompare(snapshot.statDefinitions?.[b]?.name||b)||a.localeCompare(b));
  for(const statID of ids){
+  if(visibleKeys&&!visibleKeys.has(`stat:${statID}`))continue;
   const definition=snapshot.statDefinitions?.[statID]||{id:statID,name:statID,type:effective[statID].type},server=effective[statID],value=characterEditSession?server:(Object.hasOwn(drafts,statID)?drafts[statID]:server);
   const card=document.createElement('div');card.className='character-stat-card';card.dataset.sheetItem=`stat:${statID}`;
   const title=definition.name||statID,fields=snapshot.statFields?.[statID];
@@ -1269,7 +1270,7 @@ function renderCharacterStats(snapshot){
   const name=document.createElement('span');name.className='character-stat-name';name.textContent=title;
   const original=sheetSnapshot()?.effective?.stats?.[statID];
   const shown=characterEditSession&&original?original:value;
-  const editable=sheetEdit&&snapshot.permissions?.edit&&!state?.playerPreview&&(!snapshot.presetMode||definition.default!=null);
+  const editable=sheetEdit&&!!characterEditSession&&snapshot.permissions?.manage&&isEditorView()&&(!snapshot.presetMode||definition.default!=null);
   const slot=document.createElement('span');slot.className='character-stat-value-slot';
   const output=document.createElement('strong');output.className='character-stat-value'+(definition.type==='string'?' character-stat-text-value':'');
   output.textContent=definition.type==='boolean'?(shown.value?'Да':'Нет'):displayRulesetValue(shown.value);
@@ -1300,7 +1301,7 @@ function renderCharacterStats(snapshot){
   }
   main.append(slot,name);
   card.append(main);
-  const derived=createStatDerivedFields(fields,statID,detailedRules(),definition);
+  const derived=snapshot.sheetEntries?.[`stat:${statID}`]?.derived==='hidden'&&!sheetEdit?null:createStatDerivedFields(fields,statID,detailedRules(),definition);
   if(derived){
    if(canReadStatTrace(snapshot))for(const value of derived.querySelectorAll('.character-stat-derived-value')){
     value.classList.add('character-stat-clickable');value.tabIndex=0;value.setAttribute('role','button');
@@ -1331,10 +1332,11 @@ function createCharacterResourceInput(snapshot,statID,definition,resource,field)
  input.onchange=()=>{try{const value=statValueFromInput(definition.type,input.value,input.checked);if(field==='initial'&&!confirmMechanicalEdit(sheetSnapshot()||snapshot))return;queueCommand(field==='current'?'characterResourceCurrentSet':'characterResourceInitialSet',{characterId:snapshot.characterId,statId:statID,statValue:value});}catch(error){toast(error.message);}};
  return input;
 }
-function renderCharacterResources(snapshot){
+function renderCharacterResources(snapshot,visibleKeys=null){
  const container=$('characterResources'),editor=$('characterResourceInitialEditor');container.replaceChildren();editor.replaceChildren();
  const resources=snapshot.effective?.resources||{},grouped=tokenStateRulesByStat(state?.combatSettings);
  for(const [statID,resource] of Object.entries(resources).sort(([a],[b])=>(snapshot.statDefinitions?.[a]?.name||a).localeCompare(snapshot.statDefinitions?.[b]?.name||b)||a.localeCompare(b))){
+  if(visibleKeys&&!visibleKeys.has(`stat:${statID}`))continue;
   const definition=snapshot.statDefinitions?.[statID]||{type:resource.initial.type,name:statID};
   const row=document.createElement('section');row.className='character-resource-card';
   const head=document.createElement('div');head.className='character-stat-main character-resource-head';
@@ -1375,7 +1377,7 @@ function renderCharacterResources(snapshot){
   }
   row.dataset.sheetItem=`stat:${statID}`;
   const fields=snapshot.statFields?.[statID];
-  const derived=createStatDerivedFields(fields,statID,detailedRules(),definition);
+  const derived=snapshot.sheetEntries?.[`stat:${statID}`]?.derived==='hidden'&&!sheetEdit?null:createStatDerivedFields(fields,statID,detailedRules(),definition);
   if(derived){if(canReadStatTrace(snapshot))for(const value of derived.querySelectorAll('.character-stat-derived-value')){
    value.classList.add('character-stat-clickable');value.tabIndex=0;value.setAttribute('role','button');
    value.onclick=()=>{hideStatInspection();openCharacterTrace(sheetSnapshot()||snapshot,statID);};
@@ -1610,7 +1612,7 @@ async function openPresetEffectPicker(){
   const title=document.createElement('h3');title.textContent='Постоянный эффект';
   const search=document.createElement('input');search.type='search';search.placeholder='Поиск эффекта';
   const list=document.createElement('div');list.className='item-create-grant-items';
-  const entries=(catalog?.effects||[]).filter(e=>!d.effectIds.includes(e.id)&&catalogDefinitionFields({v04:definitions.effective?.effects?.[e.id]}).kind!=='periodic');
+  const entries=(catalog?.effects||[]).filter(e=>{const f=catalogDefinitionFields({v04:definitions.effective?.effects?.[e.id]});return !d.effectIds.includes(e.id)&&f.kind!=='periodic'&&e.application.includes('character');});
   const render=()=>{list.replaceChildren();for(const e of entries.filter(e=>`${e.name} ${e.id}`.toLowerCase().includes(search.value.toLowerCase()))){const b=document.createElement('button');b.type='button';b.className='subtle wide';b.textContent=e.name||e.id;b.onclick=()=>{if(d===characterEditSession){d.effectIds.push(e.id);dialog.close();renderCharacterPanel();}};list.append(b);}};
   search.oninput=render;render();const close=document.createElement('button');close.type='button';close.className='subtle';close.textContent='Отмена';close.onclick=()=>dialog.close();dialog.append(title,search,list,close);document.body.append(dialog);dialog.addEventListener('close',()=>{dialog.remove();scheduleCharacterEdit();},{once:true});dialog.showModal();
  }catch(error){toast(error.message);}
@@ -1742,7 +1744,8 @@ function renderActionChoiceCard(snapshot,choice,item){
 
  const content=document.createElement(inspect?'button':'span');content.className='character-source-roll-content';
  const summary=knownActionFormula(preview);
- if(summary){
+ if(preview?.named?.length){for(const named of preview.named){const known=knownActionFormula(named),text=known?.text||shortActionFormula(named);const line=document.createElement('span');line.className='character-action-preview-head';const label=document.createElement('small');label.textContent=({attack:'Попадание',damage:'Урон'})[named.label]||named.label;const value=document.createElement('strong');value.textContent=text?(known?.partial?'≈ ':'')+text:'При выполнении';line.append(label,value);content.append(line);}}
+ else if(summary){
   const headline=document.createElement('span');headline.className='character-action-preview-head';
   const total=document.createElement('strong');total.className='character-source-roll-total';total.textContent=summary.text;headline.append(total);
   if(summary.partial){const partial=document.createElement('small');partial.className='character-formula-uncertain';partial.textContent='Частично';partial.title=(detailedRules()?(preview.notes||[]).join(' · '):'')||'Есть неизвестные слагаемые';headline.append(partial);}
@@ -1757,7 +1760,7 @@ function renderActionChoiceCard(snapshot,choice,item){
   if(label){const cost=document.createElement('small');cost.className='muted';cost.textContent=`Базовая стоимость: ${label}`;content.append(cost);}
  }
  if(summary)formula.querySelector('.character-formula-uncertain')?.remove();
- if(unequipped&&!preview)formula.textContent='Доступно после экипировки';content.append(formula);
+ if(unequipped&&!preview)formula.textContent='Доступно после экипировки';if(!preview?.named?.length)content.append(formula);
  const execute=inspect?content:row;
  execute.type='button';execute.disabled=!!snapshot.presetMode||!!directSheetID||unequipped||!snapshot.permissions?.edit||state?.playerPreview||!!previewSwitchPending||sheetEdit;
  const source=choice.sourceId?snapshot.itemNames?.[choice.sourceId]||choice.sourceId:'';
@@ -1773,6 +1776,7 @@ function renderActionChoiceCard(snapshot,choice,item){
 function renderSourceActionGroup(snapshot,group){
  const item=group.sourceId?(snapshot.instance?.inventory||[]).find(row=>row.id===group.sourceId):null;
  const first=group.choices[0];
+ if(!group.sourceId){const card=renderActionChoiceCard(snapshot,first,null);if(characterEditSession?.actionIds.includes(first.actionId))card.append(editRemoveButton(first.actionId,'action'));return card;}
  const label=item?snapshot.itemNames?.[item.id]||item.objectId:snapshot.actions?.[first.actionId]?.name||first.actionId;
  const key=`${snapshot.characterId}:${group.sourceId||first.actionId}`;
  const open=expandedActionSources.get(key)!==false;
@@ -1801,11 +1805,12 @@ function renderActionNote(snapshot,actionID,action=snapshot.actions?.[actionID],
  else {note.textContent=action?.description||'Описание отсутствует';note.title=action?.description||'';}
  return note;
 }
-function renderCharacterActions(snapshot){
+function renderCharacterActions(snapshot,visibleKeys=null){
  const container=$('characterActions'),removal=$('characterActionRemoveList');container.replaceChildren();removal.replaceChildren();
  const inspect=canInspectAction(snapshot);
  const ids=sheetActionIDs(snapshot).sort((a,b)=>(snapshot.actions?.[a]?.name||a).localeCompare(snapshot.actions?.[b]?.name||b)||a.localeCompare(b));
  for(const actionID of ids){
+  if(visibleKeys&&!visibleKeys.has(`action:${actionID}`))continue;
   const action=snapshot.actions?.[actionID],row=document.createElement('section');
   row.className='character-action-card character-action-table-row';row.dataset.sheetItem=`action:${actionID}`;row.dataset.actionId=actionID;
   row.setAttribute('aria-selected',String(characterBrowseAction===actionID));
@@ -2361,7 +2366,7 @@ actionDependenciesDialog.addEventListener('close',scheduleCharacterEdit);
 characterArtwork.dialog.addEventListener('close',scheduleCharacterEdit);
 window.addEventListener('beforeunload',event=>{if(characterEditHasChanges()&&!characterEditSession.saving||playerCharacterHasChanges()&&!playerCharacterDraft.saving){event.preventDefault();event.returnValue='';}});
 
-let sheetEdit=false,sheetScope='',sheetLayout=null,sheetDrag=null,sheetDropMarker=null;
+let sheetEdit=false,sheetScope='',sheetLayout=null,sheetRulesetConfig=null,sheetRulesetFingerprint='',sheetDrag=null,sheetDropMarker=null;
 let sheetDragContext=null,sheetDragDestination=null,sheetDragPending=null;
 const selectedSheetSections=new Map();
 let sheetTabScroll=0,actionSectionScroll=0;
@@ -2435,21 +2440,30 @@ function sheetEntryList(snapshot){
  const definitions=snapshot.statDefinitions||{},entries=[];
  for(const [id,value] of Object.entries(snapshot.effective?.stats||{}))entries.push({key:`stat:${id}`,type:'stat',name:definitions[id]?.name||id,group:sheetStatGroup(id,definitions[id]?.group),resource:false});
  for(const id of Object.keys(snapshot.effective?.resources||{}))entries.push({key:`stat:${id}`,type:'stat',name:definitions[id]?.name||id,group:sheetStatGroup(id,definitions[id]?.group),resource:true});
- for(const id of sheetActionIDs(snapshot))entries.push({key:`action:${id}`,type:'action',name:snapshot.actions?.[id]?.name||id,group:snapshot.actions?.[id]?.group||'',resource:false});
+ for(const id of sheetActionIDs(snapshot))entries.push({key:`action:${id}`,type:'action',name:snapshot.actions?.[id]?.name||id,group:snapshot.actionGroups?.[id]||snapshot.actions?.[id]?.group||'',resource:false});
+ for(const entry of entries){entry.ui=snapshot.sheetEntries?.[entry.key];entry.condition=snapshot.sheetVisible?.[entry.key];}
  return entries;
 }
-function sheetMutate(callback){if(!sheetLayout)return;sheetLayout=normalizeLayout(callback(sheetLayout));saveLayout(sheetScope,sheetLayout);if(sheetSnapshot())renderCharacterPanel();}
+const sheetManage=()=>!!sheetSnapshot()?.permissions?.manage&&isEditorView();
+let sheetShowAllStats=false;
+const sheetBuildOptions=()=>({editing:sheetEdit,manage:sheetManage(),showAllStats:sheetManage()&&sheetShowAllStats});
+function sheetMutate(callback){if(!sheetLayout)return;sheetLayout=normalizeLayout(callback(sheetLayout));saveLayout(sheetScope,sheetLayout,sheetRulesetConfig);if(sheetSnapshot())renderCharacterPanel();}
 function sheetTabMenu(tab){
  const options=[];
  const add=(name,action)=>options.push({name,action});
- if(sheetLayout.defaultTab===tab.id)add('Сбросить выбор начальной вкладки',()=>sheetMutate(layout=>{delete layout.defaultTab;return layout;}));
+ if(sheetLayout.defaultTab===tab.id)add('Сбросить выбор начальной вкладки',()=>sheetMutate(layout=>{if(sheetRulesetConfig?.defaultTab)layout.defaultTab=sheetRulesetConfig.defaultTab;else delete layout.defaultTab;return layout;}));
  else add('Открывать эту вкладку по умолчанию',()=>sheetMutate(layout=>{layout.defaultTab=tab.id;return layout;}));
+ add('Восстановить интерфейс ruleset',()=>{if(!confirm('Сбросить личные настройки вкладок и видимости?'))return;sheetLayout=resetLayout(sheetScope,sheetRulesetConfig);characterActiveTab='';renderCharacterPanel();});
+ const snapshot=editSnapshot(sheetSnapshot()),entries=sheetEntryList(snapshot),manage=sheetManage();
+ if(manage)add(`${sheetShowAllStats?'✓ ':''}Показывать все характеристики`,()=>{sheetShowAllStats=!sheetShowAllStats;renderCharacterPanel();});
+ const hidden=entries.filter(entry=>(entry.ui?.visibility!=='technical'||manage)&&!sheetEntryVisible(sheetLayout,entry,manage));
+ if(hidden.length)add(`Показать скрытое (${hidden.length})`,()=>{const answer=prompt(hidden.map((entry,i)=>`${i+1}. ${entry.name}${entry.ui?.visibility==='technical'?' · техническое':''}`).join('\n'));const entry=hidden[Number(answer)-1];if(entry)sheetMutate(layout=>revealSheetEntry(layout,entry.key));});
+ const overrides=entries.filter(entry=>sheetLayout.shown?.includes(entry.key));
+ if(overrides.length)add('Вернуть автоматическую видимость',()=>{const answer=prompt(overrides.map((entry,i)=>`${i+1}. ${entry.name}`).join('\n'));const entry=overrides[Number(answer)-1];if(entry)sheetMutate(layout=>{layout.shown=layout.shown.filter(key=>key!==entry.key);return layout;});});
  if(sheetEdit){
   if(!['stats','actions','inventory','effects'].includes(tab.id))add('Переименовать вкладку',()=>{const name=prompt('Новое название',tab.name);if(name?.trim())sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).name=name.trim().slice(0,120);return layout;});});
   if(!['stats','inventory','effects'].includes(tab.id))add('Удалить вкладку',()=>sheetMutate(layout=>removeSheetTab(layout,tab.id)));
-  if(tab.id!=='effects')add('Создать раздел',()=>{const name=prompt('Название раздела');if(!name?.trim())return;const id=`user:${Date.now().toString(36)}${Math.random().toString(36).slice(2,7)}`;sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).sections.push({id,name:name.trim().slice(0,120),view:'list',collapsed:false,items:[]});return layout;});});
-  const hidden=sheetEntryList(editSnapshot(sheetSnapshot())).filter(entry=>sheetLayout.hidden.includes(entry.key));
-  if(hidden.length)add(`Скрытые (${hidden.length})`,()=>{const answer=prompt(hidden.map((entry,i)=>`${i+1}. ${entry.name}`).join('\n'));const entry=hidden[Number(answer)-1];if(entry)sheetMutate(layout=>{layout.hidden=layout.hidden.filter(item=>item!==entry.key);return layout;});});
+  add('Создать раздел',()=>{const name=prompt('Название раздела');if(!name?.trim())return;const id=`user:${Date.now().toString(36)}${Math.random().toString(36).slice(2,7)}`;sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).sections.push({id,name:name.trim().slice(0,120),view:'list',collapsed:false,items:[]});return layout;});});
   if(sheetLayout.actionsHidden)add('Вернуть вкладку «Действия»',()=>sheetMutate(layout=>{delete layout.actionsHidden;delete layout.actionsFallback;characterActiveTab='actions';return layout;}));
  }
  const index=Number(prompt(`Вкладка «${tab.name}»:\n${options.map(({name},i)=>`${i+1}. ${name}`).join('\n')}`))-1;
@@ -2468,16 +2482,16 @@ function sheetSectionMenu(tab,section,entries){
  if(index===5)sheetMutate(layout=>{ensureSheetSection(layout,tab,section);const from=layout.tabs.find(t=>t.id===tab.id),old=from.sections.find(s=>s.id===section.id);if(!old)return layout;from.sections=from.sections.filter(s=>s!==old);for(const key of old.items){const destination=sheetEntryTab(layout,key.startsWith('action:')?'action':'stat');const t=layout.tabs.find(t=>t.id===destination);let section=t.sections.find(s=>s.id===`auto:${destination}:${encodeURIComponent(destination==='stats'?'Характеристики':'Прочие действия')}`);if(!section){section={id:`auto:${destination}:${encodeURIComponent(destination==='stats'?'Характеристики':'Прочие действия')}`,name:destination==='stats'?'Характеристики':'Прочие действия',view:destination==='stats'?'list':'grid',collapsed:false,items:[]};t.sections.push(section);}section.items.push(key);}return layout;});
 }
 function sheetEntryMenu(key,entries){
- const options=buildSheet(sheetLayout,entries).tabs.flatMap(tab=>tab.sections.map(section=>({tab,section})));
+ const options=buildSheet(sheetLayout,entries,sheetBuildOptions()).tabs.flatMap(tab=>tab.sections.map(section=>({tab,section})));
  const names=options.map((option,index)=>`${index+1}. ${option.tab.name} / ${option.section.name}`).join('\n');
  const answer=prompt(`Элемент ${key}\n0. Скрыть\n${names}`);if(answer===null)return;
- if(answer==='0')sheetMutate(layout=>{for(const tab of layout.tabs)for(const section of tab.sections)section.items=section.items.filter(item=>item!==key);layout.hidden.push(key);return layout;});
+ if(answer==='0')sheetMutate(layout=>{for(const tab of layout.tabs)for(const section of tab.sections)section.items=section.items.filter(item=>item!==key);layout.hidden.push(key);layout.shown=(layout.shown||[]).filter(item=>item!==key);return layout;});
  else{const option=options[Number(answer)-1];if(option)sheetMutate(layout=>{const tab=layout.tabs.find(t=>t.id===option.tab.id);if(!tab.sections.some(s=>s.id===option.section.id))tab.sections.push({...option.section,items:[]});return moveEntry(layout,key,option.tab.id,option.section.id);});}
 }
 function clearSheetDrag(){
  clearSheetDragPreview();
  sheetDropMarker?.remove();sheetDropMarker=null;
- document.querySelectorAll('.sheet-entry-moving,.sheet-drop').forEach(node=>node.classList.remove('sheet-entry-moving','sheet-drop'));
+ document.querySelectorAll('.sheet-entry-moving,.sheet-drop,.sheet-section-insert-before,.sheet-section-insert-after').forEach(node=>node.classList.remove('sheet-entry-moving','sheet-drop','sheet-section-insert-before','sheet-section-insert-after'));
  const wasDragging=!!sheetDrag;sheetDrag=null;if(wasDragging)scheduleCharacterEdit();
 }
 function previewSheetDrop(event,listing){
@@ -2590,11 +2604,11 @@ function renderSheetLayout(snapshot,full,entries,revealActive){
   button.title=sheetLayout.defaultTab===tab.id?'Вкладка по умолчанию · правый клик для настройки':'Правый клик для настройки вкладки';
   button.oncontextmenu=event=>{event.preventDefault();sheetTabMenu(tab);};
   if(sheetEdit){
-   button.draggable=tab.id!=='effects'&&canReorderSheet();button.ondragend=clearSheetDrag;
-   button.ondragstart=event=>{if(tab.id==='effects'||!canReorderSheet()){event.preventDefault();return;}clearSheetDrag();sheetDrag={kind:'tab',id:tab.id};event.dataTransfer.setData('text/plain',tab.id);};
-   button.ondragover=event=>{if(tab.id==='effects'||!sheetDrag)return;event.preventDefault();if(sheetDrag.kind==='item')queueSheetDragPreview(tab.id);};
+   button.draggable=canReorderSheet();button.ondragend=clearSheetDrag;
+   button.ondragstart=event=>{if(!canReorderSheet()){event.preventDefault();return;}clearSheetDrag();sheetDrag={kind:'tab',id:tab.id};event.dataTransfer.setData('text/plain',tab.id);};
+   button.ondragover=event=>{if(!sheetDrag)return;event.preventDefault();if(sheetDrag.kind==='item')queueSheetDragPreview(tab.id);};
    button.ondrop=event=>{
-    if(tab.id==='effects'||!sheetDrag)return;event.preventDefault();event.stopPropagation();
+    if(!sheetDrag)return;event.preventDefault();event.stopPropagation();
     if(sheetDrag.kind==='item'){const dest=sheetDragDestination?.tabID===tab.id?sheetDragDestination:null;const section=tab.sections.find(s=>s.id===dest?.sectionID)||sheetTargetSection(tab);commitSheetItemDrop(tab,section);return;}
     sheetDropMarker?.remove();sheetDropMarker=null;
     const moving={...sheetDrag};clearSheetDrag();
@@ -2622,7 +2636,6 @@ function renderSheetLayout(snapshot,full,entries,revealActive){
   if(browser){browser.className='character-table-browser';sheetMain.className='character-table-main';browser.append(sheetMain);const detail=document.createElement('aside');detail.className='character-table-detail';detail.id='characterTableInspector';browser.append(detail);body.append(browser);}
   if(selected.id==='effects'){
    sheetMain.append(renderCharacterEffects(snapshot));
-   return;
   }
   if(selected.id==='inventory'){
    const section=document.createElement('section');section.className='character-section character-inventory-section';
@@ -2670,11 +2683,12 @@ function renderSheetLayout(snapshot,full,entries,revealActive){
   visibleSections=visibleSections.filter(section=>section.id===selectedSheetSections.get(selected.id));
  }
  */
+ if(sheetEdit){const add=document.createElement('button');add.type='button';add.className='subtle sheet-section-add';add.textContent='+ Раздел';add.onclick=()=>{const name=prompt('Название раздела');if(!name?.trim())return;sheetMutate(layout=>{layout.tabs.find(t=>t.id===selected.id).sections.push({id:`user:${Date.now().toString(36)}${Math.random().toString(36).slice(2,7)}`,name:name.trim().slice(0,120),view:'list',collapsed:false,items:[]});return layout;});};sheetMain.append(add);}
  for(const section of visibleSections){
   const wrapper=document.createElement('section');wrapper.className='character-section sheet-section';wrapper.dataset.section=section.id;
-  const heading=document.createElement('div');heading.className='sheet-heading';if(sheetEdit){heading.draggable=canReorderSheet();heading.ondragend=clearSheetDrag;heading.ondragstart=event=>{if(!canReorderSheet()){event.preventDefault();return;}clearSheetDrag();sheetDrag={kind:'section',id:section.id,tab:selected.id};event.dataTransfer.setData('text/plain',section.id);};heading.ondragover=event=>event.preventDefault();heading.ondrop=event=>{event.preventDefault();if(sheetDrag?.kind==='section')sheetMutate(layout=>{const from=layout.tabs.find(t=>t.id===sheetDrag.tab),to=layout.tabs.find(t=>t.id===selected.id);let moving=from?.sections.find(s=>s.id===sheetDrag.id);if(!moving){moving=buildSheet(layout,entries).tabs.find(t=>t.id===sheetDrag.tab)?.sections.find(s=>s.id===sheetDrag.id);if(moving)moving={...moving,items:[...moving.items]};}if(!moving||!to)return layout;for(const t of layout.tabs)t.sections=t.sections.filter(s=>s.id!==moving.id);const index=to.sections.findIndex(s=>s.id===section.id);to.sections.splice(index<0?to.sections.length:index,0,moving);return layout;});sheetDrag=null;};}const collapse=document.createElement('button');collapse.type='button';collapse.className='subtle';collapse.textContent=`${section.collapsed?'▸':'▾'} ${section.name}`;collapse.onclick=()=>sheetMutate(layout=>{const target=layout.tabs.find(t=>t.id===selected.id)?.sections.find(s=>s.id===section.id);if(!target){const targetSection={...section,collapsed:!section.collapsed};layout.tabs.find(t=>t.id===selected.id).sections.push(targetSection);}else target.collapsed=!target.collapsed;return layout;});heading.append(collapse);
+  const heading=document.createElement('div');heading.className='sheet-heading';if(sheetEdit){heading.draggable=canReorderSheet();heading.ondragend=clearSheetDrag;heading.ondragstart=event=>{if(!canReorderSheet()){event.preventDefault();return;}clearSheetDrag();sheetDrag={kind:'section',id:section.id,tab:selected.id};event.dataTransfer.setData('text/plain',section.id);};wrapper.ondragover=event=>{if(sheetDrag?.kind!=='section'||sheetDrag.id===section.id)return;event.preventDefault();event.stopPropagation();const after=event.clientY> wrapper.getBoundingClientRect().top+wrapper.offsetHeight/2;document.querySelectorAll('.sheet-section-insert-before,.sheet-section-insert-after').forEach(n=>n.classList.remove('sheet-section-insert-before','sheet-section-insert-after'));wrapper.classList.add(after?'sheet-section-insert-after':'sheet-section-insert-before');};wrapper.ondragleave=event=>{if(!wrapper.contains(event.relatedTarget))wrapper.classList.remove('sheet-section-insert-before','sheet-section-insert-after');};wrapper.ondrop=event=>{if(sheetDrag?.kind!=='section')return;event.preventDefault();event.stopPropagation();const moving={...sheetDrag},after=event.clientY>wrapper.getBoundingClientRect().top+wrapper.offsetHeight/2;clearSheetDrag();if(moving.id===section.id)return;sheetMutate(layout=>{const from=layout.tabs.find(t=>t.id===moving.tab),to=layout.tabs.find(t=>t.id===selected.id);const source=full.tabs.find(t=>t.id===moving.tab)?.sections.find(x=>x.id===moving.id);if(!from||!to||!source)return layout;for(const row of selected.sections)ensureSheetSection(layout,selected,row);ensureSheetSection(layout,full.tabs.find(t=>t.id===moving.tab),source);const original=from.sections.find(x=>x.id===moving.id);from.sections=from.sections.filter(x=>x.id!==moving.id);const index=to.sections.findIndex(x=>x.id===section.id);to.sections.splice(index<0?to.sections.length:index+(after?1:0),0,original);return layout;});};}const collapse=document.createElement('button');collapse.type='button';collapse.className='subtle';collapse.textContent=`${section.collapsed?'▸':'▾'} ${section.name}`;collapse.onclick=()=>sheetMutate(layout=>{const target=layout.tabs.find(t=>t.id===selected.id)?.sections.find(s=>s.id===section.id);if(!target){const targetSection={...section,collapsed:!section.collapsed};layout.tabs.find(t=>t.id===selected.id).sections.push(targetSection);}else target.collapsed=!target.collapsed;return layout;});heading.append(collapse);
   if(sheetEdit){const more=document.createElement('button');more.type='button';more.textContent='⋯';more.className='subtle';more.onclick=()=>sheetSectionMenu(selected,section,entries);heading.append(more);heading.oncontextmenu=event=>{event.preventDefault();sheetSectionMenu(selected,section,entries);};}
-  if(!sectionTabsActive&&sheetEdit)wrapper.append(heading);const listing=document.createElement('div');const hasGroups=section.items.some(key=>sourceGroups?.handled.has(key));const tableActions=!sheetEdit&&!hasGroups&&section.items.length>0&&section.items.every(key=>key.startsWith('action:'));listing.className=sheetEdit?'sheet-list':hasGroups?'sheet-source-actions':tableActions?'sheet-action-table':section.view==='grid'?'sheet-grid':'sheet-list';if(tableActions){const header=document.createElement('div');header.className='character-action-columns';for(const label of ['ДЕЙСТВИЕ','ФОРМУЛА']){const cell=document.createElement('span');cell.textContent=label;header.append(cell);}listing.append(header);}listing.hidden=!sectionTabsActive&&sheetEdit&&section.collapsed;if(sheetEdit)listing.style.minHeight='28px';
+  if(!sectionTabsActive&&(sheetEdit||section.configured)){if(!sheetEdit){const label=document.createElement('h3');label.textContent=section.name;label.className='sheet-rule-section-title';wrapper.append(label);}else wrapper.append(heading);}const listing=document.createElement('div');const hasGroups=section.items.some(key=>sourceGroups?.handled.has(key));const tableActions=!sheetEdit&&!hasGroups&&section.items.length>0&&section.items.every(key=>key.startsWith('action:'));listing.className=sheetEdit?'sheet-list':hasGroups?'sheet-source-actions'+(section.explicitView&&section.view==='grid'?' sheet-source-grid':''):tableActions&&!section.explicitView?'sheet-action-table':section.view==='grid'?'sheet-grid':'sheet-list';if(!sheetEdit&&section.explicitView&&section.view==='grid')listing.classList.add('sheet-rule-grid');if(tableActions&&!section.explicitView){const header=document.createElement('div');header.className='character-action-columns';for(const label of ['ДЕЙСТВИЕ','ФОРМУЛА']){const cell=document.createElement('span');cell.textContent=label;header.append(cell);}listing.append(header);}listing.hidden=!sectionTabsActive&&sheetEdit&&section.collapsed;if(sheetEdit)listing.style.minHeight='28px';
   if(sheetEdit){
    listing.ondragover=event=>previewSheetDrop(event,listing);
    listing.ondrop=event=>{if(sheetDrag?.kind!=='item')return;event.preventDefault();event.stopPropagation();finishSheetDrop(selected,section);};
@@ -2720,9 +2734,10 @@ $('characterLayoutToggle').onclick=()=>{};
 $('characterSettingsToggle').onclick=()=>{};
 $('characterMechanicsToggle').onclick=()=>{
  if(sheetEdit){if(characterEditSession||playerCharacterDraft){confirmLeaveEdit();return;}sheetEdit=false;characterSettingsOpen=false;renderCharacterPanel();return;}
- const snapshot=sheetSnapshot();if(!snapshot?.permissions?.edit)return;
+ const snapshot=sheetSnapshot();if(!snapshot)return;
  if(snapshot.permissions.manage&&isEditorView())openCharacterEdit();
- else{const name=snapshot.instance.name||'',description=snapshot.effective?.description||'';playerCharacterDraft={characterId:snapshot.characterId,name,description,baseName:name.trim(),baseDescription:description.trim(),avatarFile:null,avatarPreview:'',resetAvatar:false,placeholderAvatar:false,saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
+ else if(snapshot.permissions?.edit&&!state?.playerPreview){const name=snapshot.instance.name||'',description=snapshot.effective?.description||'';playerCharacterDraft={characterId:snapshot.characterId,name,description,baseName:name.trim(),baseDescription:description.trim(),avatarFile:null,avatarPreview:'',resetAvatar:false,placeholderAvatar:false,saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
+ else{sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
 };
 // Frequent server snapshots change values much more often than the sheet
 // structure. Preserve live DOM (including scroll and search focus) and only
@@ -2733,7 +2748,7 @@ function patchCharacterLiveView(previous,snapshot){
  const content=$('characterLayoutContent'),grouped=tokenStateRulesByStat(state?.combatSettings);
  // Check derived-field shape before mutating any rows, so the fallback is safe.
  for(const card of content.querySelectorAll('.character-stat-card[data-sheet-item],.character-resource-card[data-sheet-item]')){
-  const statID=card.dataset.sheetItem.slice(5),next=snapshot.statFields?.[statID]?.derived||[];
+  const statID=card.dataset.sheetItem.slice(5),next=snapshot.sheetEntries?.[`stat:${statID}`]?.derived==='hidden'?[]:snapshot.statFields?.[statID]?.derived||[];
   const labels=[...card.querySelectorAll('.character-stat-derived-label')];
   if(labels.length!==next.length||labels.some((el,i)=>el.textContent!==(detailedRules()?next[i].name:derivedDisplayName(snapshot.statDefinitions?.[statID],next[i].name))))return false;
   if(card.classList.contains('character-resource-card')){
@@ -2819,7 +2834,7 @@ function renderCharacterPanel(incremental=false){
  if(presetSheetState&&!isEditorView())closePresetSheetNow();
  const template=!!presetSheetState,token=navigationToken(selected),snapshot=sheetSnapshot(),linkedID=template?snapshot.characterId:directSheetID||token?.characterInstanceId||'',gm=isEditorView(),ready=!!linkedID&&snapshot?.characterId===linkedID;
  if(gm&&ready)rememberBestiarySheet(snapshot,template);
- $('characterBestiaryLink').hidden=!gm;$('characterMechanicsToggle').hidden=!ready||!snapshot?.permissions?.edit;
+ $('characterBestiaryLink').hidden=!gm;$('characterMechanicsToggle').hidden=!ready;
  if(!gm||!ready||characterEditSession&&!template)inventoryCreator.close();
  const scrollOwner=characterPanel.closest('.inspector'),savedScrollTop=scrollOwner?.scrollTop;
  const preserveScroll=ready&&characterPanel.dataset.characterId===linkedID&&characterPanel.dataset.renderedTab===characterActiveTab;
@@ -2857,7 +2872,7 @@ function renderCharacterPanel(incremental=false){
  if(ready){
   const canManage=!!snapshot.permissions?.manage&&gm;
   $('editCharacterPreset').hidden=template||!canManage||!instance.presetId;
-  $('characterMechanicsToggle').hidden=!snapshot.permissions?.edit;
+  $('characterMechanicsToggle').hidden=false;
   $('characterMechanicsSection').hidden=true;
   $('characterLinkSection').hidden=template||!gm;$('characterGM').hidden=!token;$('characterLinkSection').querySelector('summary').textContent=token?'Связь токена с персонажем':'Персонаж';
   $('characterTechnicalSection').hidden=template||!gm;
@@ -2872,18 +2887,18 @@ function renderCharacterPanel(incremental=false){
   $('characterTechnicalArtwork').textContent=snapshot.effective?.artwork?.source==='character'?'Собственный artwork':snapshot.effective?.artwork?.status==='missing'?'Artwork отсутствует':snapshot.effective?.artwork?.source==='preset'?'Artwork шаблона':'Placeholder';
   const view=editSnapshot(snapshot);
   const scope=sheetSavedScope();
-  if(scope!==sheetScope){sheetScope=scope;sheetLayout=loadLayout(scope);characterActiveTab='';selectedSheetSections.clear();sheetTabScroll=0;actionSectionScroll=0;}
-  const active=resolveSheetTab(sheetLayout,characterActiveTab),revealActive=active!==characterActiveTab;
+  const config=view.sheetLayout||null,fingerprint=JSON.stringify(config);
+  if(scope!==sheetScope||fingerprint!==sheetRulesetFingerprint){const changedScope=scope!==sheetScope;sheetScope=scope;sheetRulesetConfig=config;sheetRulesetFingerprint=fingerprint;sheetLayout=loadLayout(scope,config);if(changedScope)characterActiveTab='';selectedSheetSections.clear();sheetTabScroll=0;actionSectionScroll=0;}
+  // Resolve the tab against the visible layout, including hide_empty tabs.
+  const entries=sheetEntryList(view),full=buildSheet(sheetLayout,entries,sheetBuildOptions());
+  const active=resolveSheetTab(full,characterActiveTab),revealActive=active!==characterActiveTab;
   characterActiveTab=active;
-  // Only render kinds of entries used by the active tab, including items
-  // placed there by the user or routed there when Actions is hidden.
-  const entries=sheetEntryList(view),full=buildSheet(sheetLayout,entries);
-  const placedKeys=full.tabs.find(tab=>tab.id===active).sections.flatMap(section=>section.items);
+  const placedKeys=full.tabs.find(tab=>tab.id===active)?.sections.flatMap(section=>section.items)||[];
   const needsStats=sheetEdit||placedKeys.some(key=>key.startsWith('stat:'));
   const needsActions=sheetEdit||placedKeys.some(key=>key.startsWith('action:'));
-  if(needsStats){renderCharacterStats(view);renderCharacterResources(view);}
+  if(needsStats){const visibleKeys=sheetEdit?null:new Set(placedKeys);renderCharacterStats(view,visibleKeys);renderCharacterResources(view,visibleKeys);}
   else{$('characterStats').replaceChildren();$('characterResources').replaceChildren();$('characterStatEditor').replaceChildren();$('characterResourceInitialEditor').replaceChildren();}
-  if(needsActions)renderCharacterActions(view);
+  if(needsActions)renderCharacterActions(view,sheetEdit?null:new Set(placedKeys));
   else{$('characterActions').replaceChildren();$('characterActionRemoveList').replaceChildren();}
   renderSheetLayout(view,full,entries,revealActive);if(characterActiveTab==='inventory')renderCharacterInventory(view);updateEditButtons();
   $('characterAvatarControls').hidden=true;
@@ -3156,6 +3171,7 @@ async function quickSceneUpload(files,event=null){
 $('mapUpload').onchange=async e=>{const control=e.target,files=[...control.files];control.value='';control.disabled=true;try{await quickSceneUpload(files);}catch(e){if(e.name!=='AbortError')toast(e.message);}finally{control.disabled=false;}};
 const externalFiles=e=>e.dataTransfer?.types?.includes('Files');
 const mapDropAllowed=e=>isEditorView()&&!$('workspace').hidden&&!canvas.closest('[hidden]')&&!document.querySelector('dialog[open]')&&![...document.querySelectorAll('[role=dialog][aria-modal=true]')].some(el=>!el.closest('[hidden]')&&el.getClientRects().length)&&!e.target.closest?.('input,textarea,[contenteditable=true],#mediaLibraryMount');
+window.addEventListener('paste',async e=>{if(e.defaultPrevented||!mapDropAllowed(e))return;const files=[...(e.clipboardData?.items||[])].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(!files.length){if(e.target===canvas&&pasteAssets())e.preventDefault();return;}e.preventDefault();try{await quickSceneUpload(files);}catch(error){if(error.name!=='AbortError')toast(error.message);}});
 window.addEventListener('dragover',e=>{if(!externalFiles(e)||e.defaultPrevented)return;e.preventDefault();e.dataTransfer.dropEffect=mapDropAllowed(e)?'copy':'none';});
 window.addEventListener('drop',async e=>{if(!externalFiles(e)||e.defaultPrevented)return;e.preventDefault();if(!mapDropAllowed(e))return;const files=[...e.dataTransfer.files].filter(f=>/\.(png|jpe?g|webp|gif|bmp|avif|zip)$/i.test(f.name)||f.type.startsWith('image/'));if(!files.length){toast('Выберите поддерживаемое изображение');return;}const r=canvas.getBoundingClientRect(),onMap=e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom;try{await quickSceneUpload(files,onMap?e:null);}catch(error){if(error.name!=='AbortError')toast(error.message);}});
 function resize(){
@@ -3252,8 +3268,8 @@ canvas.onpointerdown=e=>{hideAreaInspection();if(!state||previewSwitchPending)re
   if(pointMode)actionTargetPicker.choosePoint({floorId:currentFloorID,x,y});else actionTargetPicker.choose(objectMode?(object?.id||''):(token?.characterInstanceId||''),token?.id||'');targetHover=null;dirty=true;return;
  }
  if(!drag&&mapTools.pointerDown(e))return;
- const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView();if(e.altKey&&e.button===0){e.preventDefault();updateObjectPointer(e,wx,wy);return;}objectPresentation.hideHover();canvas.focus();try{canvas.setPointerCapture(e.pointerId);}catch{}
- if(e.button===1){e.preventDefault();drag={type:'pan',px:p.x,py:p.y,x:camera.x,y:camera.y};return;}
+ const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView();if(e.altKey&&e.button===0&&mapTools.mode!=='hand'){e.preventDefault();updateObjectPointer(e,wx,wy);return;}objectPresentation.hideHover();canvas.focus();try{canvas.setPointerCapture(e.pointerId);}catch{}
+ if(e.button===1||e.button===0&&mapTools.mode==='hand'){e.preventDefault();drag={type:'pan',px:p.x,py:p.y,x:camera.x,y:camera.y};return;}
  if(gm&&e.button===0&&!e.altKey&&!transitionDraft&&(assetAreaTool||e.ctrlKey||e.metaKey)){e.preventDefault();const additive=e.ctrlKey||e.metaKey,hit=elementsAtPoint(state,currentFloorID,wx,wy,sceneRenderIndex).find(e=>editableAsset(state,e,currentFloorID));drag={type:'assetArea',floorId:currentFloorID,start:{x:wx,y:wy},current:{x:wx,y:wy},base:additive?[...selectedAssets]:[],hit:hit?.id,moved:false};dirty=true;return;}
  if(gm&&renderBoundsTool&&e.button===0&&!e.altKey){const floor=state.floors?.[currentFloorID];if(!floor)return;if(renderBoundsTool==='rect')drag={type:'renderBoundsRect',floorId:currentFloorID,geometryRevision:floor.geometryRevision,start:{x:wx,y:wy},current:{x:wx,y:wy},moved:false};else if(renderBoundsTool==='polygon'){const closeRadius=10/camera.scale;if(!renderBoundsDraft)renderBoundsDraft={floorId:currentFloorID,geometryRevision:floor.geometryRevision,points:[{x:wx,y:wy}],cursor:{x:wx,y:wy},invalid:false};else if(renderBoundsDraft.points.length>=3&&Math.hypot(wx-renderBoundsDraft.points[0].x,wy-renderBoundsDraft.points[0].y)<=closeRadius)finishRenderBoundsDraft();else{const last=renderBoundsDraft.points.at(-1);if(Math.hypot(wx-last.x,wy-last.y)>.0005)renderBoundsDraft.points.push({x:wx,y:wy});const polygon=renderBoundsPolygon(renderBoundsDraft.points),n=polygon.outer.length;renderBoundsDraft.invalid=n>=3&&!validRenderBoundsChange(polygon,[n-2,n-1]);}}else if(renderBoundsTool==='edit'&&floor.renderBounds){const hit=renderBoundsHit(floor.renderBounds,wx,wy,camera.scale),original=cloneRenderBounds(floor.renderBounds);if(hit?.part==='vertex'){selectedRenderBoundsVertex=hit.index;drag={type:'renderBoundsEdit',mode:'vertex',vertexIndex:hit.index,floorId:currentFloorID,geometryRevision:floor.geometryRevision,start:{x:wx,y:wy},original,preview:cloneRenderBounds(original),invalid:false,moved:false};}else if(hit?.part==='edge'){selectedRenderBoundsVertex=hit.index+1;original.outer.splice(selectedRenderBoundsVertex,0,{x:wx,y:wy});drag={type:'renderBoundsEdit',mode:'insert',vertexIndex:selectedRenderBoundsVertex,floorId:currentFloorID,geometryRevision:floor.geometryRevision,start:{x:wx,y:wy},original,preview:cloneRenderBounds(original),invalid:false,moved:true};}else if(hit?.part==='polygon'){selectedRenderBoundsVertex=-1;drag={type:'renderBoundsEdit',mode:'move',vertexIndex:-1,floorId:currentFloorID,geometryRevision:floor.geometryRevision,start:{x:wx,y:wy},original,preview:cloneRenderBounds(original),invalid:false,moved:false};}else selectedRenderBoundsVertex=-1;}dirty=true;return;}
  if(gm&&walkableTool&&e.button===0&&!e.altKey){const floor=state.floors?.[currentFloorID];if(!floor)return;if(walkableTool==='add'||walkableTool==='subtract')drag={type:'walkableRect',operation:walkableTool==='add'?'addWalkableRect':'subtractWalkableRect',floorId:currentFloorID,geometryRevision:floor.geometryRevision,start:{x:wx,y:wy},current:{x:wx,y:wy},moved:false};else{const component=walkableComponentAt(state,currentFloorID,wx,wy);selectedWalkableComponent=component?.id||'';drag=component?{type:'walkableComponent',componentId:component.id,floorId:currentFloorID,geometryRevision:floor.geometryRevision,start:{x:wx,y:wy},dx:0,dy:0,moved:false}:null;}dirty=true;return;}
@@ -3271,7 +3287,7 @@ function processTokenDrag(now=performance.now()){
 function endDrag(commit=true){if(commit&&drag?.type==='token')processTokenDrag();const completed=drag;drag=null;if(completed?.combat){if(commit&&completed.moved){const status=movementStatus(state,completed,characterWatch.snapshot,currentFloorID);if(status.allowed)queueCommand('combatMove',{token:{id:completed.id,floorId:completed.floorId,x:completed.x,y:completed.y},combatMove:completed.combat,previewRevision:state?.previewRevision||0});else toast(status.label);}dirty=true;return;}if(completed&&completed.type!=='pan'&&completed.type!=='assetArea'&&(completed.moved||completed.invalid||!commit)&&(completed.invalid?journal.level!=='off':journal.enabled('info'))){const meta=gestureMetadata(completed,commit||['token','element'].includes(completed.type)&&completed.moved,state?.scene?.id);diag(completed.invalid?'warn':'info','gesture.finished',meta);}if(completed?.type==='assetArea'){if(assetAreaTool)setAssetAreaTool(false);if(commit&&isEditorView()&&completed.floorId===currentFloorID)chooseAssets(finishAssetArea(state,currentFloorID,completed));}else if(completed?.type==='assetGroup'){if(completed.moved){if(commit&&queueAssetBatch('elementTransform',completed.transforms.filter(e=>state.elementCatalog?.[e.id]||state.elements[e.id]).map(element=>({element})))){for(const e of completed.transforms)if(state.elementCatalog?.[e.id])state.elementCatalog[e.id]={...state.elementCatalog[e.id],transform:e.transform};}else for(const e of completed.elements)if(state.elements[e.id])state.elements[e.id]={...state.elements[e.id],transform:e.transform};}}else if(commit&&completed?.type==='renderBoundsRect'&&completed.moved){const left=Math.min(completed.start.x,completed.current.x),top=Math.min(completed.start.y,completed.current.y),right=Math.max(completed.start.x,completed.current.x),bottom=Math.max(completed.start.y,completed.current.y),polygon=renderBoundsPolygon([{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}]);if(validRenderBounds(polygon))queueCommand('setRenderBounds',{floorId:completed.floorId,expectedGeometryRevision:completed.geometryRevision,renderBounds:polygon});}else if(commit&&completed?.type==='renderBoundsEdit'&&completed.moved){if(!completed.invalid){if(queueCommand('setRenderBounds',{floorId:completed.floorId,expectedGeometryRevision:completed.geometryRevision,renderBounds:completed.preview}))selectedRenderBoundsVertex=-1;}else {diag('warn','geometry.edit_rejected',{floor:completed.floorId,reason:'invalid_geometry'});toast('Недопустимое изменение границы отменено');}}else if(commit&&completed?.type==='walkableRect'&&completed.moved){const x=Math.min(completed.start.x,completed.current.x),y=Math.min(completed.start.y,completed.current.y),width=Math.abs(completed.current.x-completed.start.x),height=Math.abs(completed.current.y-completed.start.y);queueCommand(completed.operation,{floorId:completed.floorId,expectedGeometryRevision:completed.geometryRevision,walkableBounds:{x,y,width,height}});}else if(commit&&completed?.type==='walkableComponent'&&completed.moved)queueCommand('moveWalkableComponent',{floorId:completed.floorId,componentId:completed.componentId,expectedGeometryRevision:completed.geometryRevision,deltaX:completed.dx,deltaY:completed.dy});else if(completed?.type==='token'&&completed.moved)queuePosition({administrativeMove:!!completed.administrativeMove,token:{id:completed.id,floorId:completed.floorId,x:completed.x,y:completed.y}});else if(completed?.type==='element'&&completed.moved)queueTransform('elementTransform',{element:{id:completed.id,transform:completed.transform}});else if(commit&&(completed?.type==='transitionRadius'||completed?.type==='transitionCenter')&&completed.moved){const endpoint=state?.transitions?.[completed.id]?.[completed.key];if(endpoint&&endpoint.floorId===completed.startEndpoint.floorId)updateTransition(completed.id,{[completed.key]:completed.type==='transitionRadius'?{...endpoint,radius:completed.preview.radius}:{...endpoint,position:completed.preview.position}});else diag('warn','transition.gesture_rejected',{transition:completed.id,reason:'endpoint_changed'});}fillElementProperties();fillTransitionProperties();dirty=true;}
  canvas.onpointerleave=()=>{if(targetHover){targetHover=null;dirty=true;}};
  canvas.onpointerup=e=>{if(mapTools.pointerUp(e,true))return;if(drag?.combat&&e){const p=point(e);drag.pointerX=camera.x+p.x/camera.scale-drag.dx;drag.pointerY=camera.y+p.y/camera.scale-drag.dy;drag.pointerDirty=true;}if(drag?.type==='assetArea'&&e){const p=point(e);updateAssetArea(drag,{x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale},camera.scale);}endDrag(true);};canvas.onpointercancel=e=>{if(!mapTools.pointerUp(e,false))endDrag(false);};canvas.onlostpointercapture=e=>{if(!mapTools.pointerUp(e,false))endDrag(false);};canvas.onauxclick=e=>{if(e.button===1)e.preventDefault();};canvas.oncontextmenu=e=>{e.preventDefault();if(!state)return;const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView(),hit=targetedTokenAt(wx,wy),token=hit&&canMove(hit)?hit:null;if(token)openTokenContextMenu(token.id,e.clientX,e.clientY);else if(gm){const transitionPoint=transitionHit(state,currentFloorID,wx,wy,camera.scale,selectedTransition);if(transitionPoint?.part==='center'){closeTokenContextMenu();selectTransition(transitionPoint.transition.id);sceneTree.showTransitionMenu(transitionPoint.transition.id,e.clientX,e.clientY,transitionPoint.key);}else{const element=elementsAtPoint(state,currentFloorID,wx,wy,sceneRenderIndex).find(item=>{const alpha=elementAlphaAt(item,wx,wy);return alpha===null||alpha>0;});if(element){closeTokenContextMenu();sceneTree.showElementMenu(element.id,e.clientX,e.clientY);}else{sceneTree.closeMenu();closeTokenContextMenu();}}}else closeTokenContextMenu();};
-canvas.onkeydown=e=>{if(isEditorView()){const shortcut=assetShortcut(e);if(shortcut==='copy'&&copyAssets()||shortcut==='paste'&&pasteAssets()){e.preventDefault();return;}}if(e.key==='Escape'){if(actionTargetPicker.request){e.preventDefault();actionTargetPicker.close();return;}if(mapTools.deactivate()){mapTools.refreshUI();return;}if(assetAreaTool&&!drag){setAssetAreaTool(false);return;}if(drag?.type==='assetGroup'||drag?.type==='assetArea'||drag?.type?.startsWith('transition')){endDrag(false);return;}if(drag?.type?.startsWith('renderBounds')){drag=null;dirty=true;}else if(renderBoundsDraft){renderBoundsDraft=null;dirty=true;}else if(renderBoundsTool)setRenderBoundsTool('');else if(drag?.type?.startsWith('walkable')){drag=null;dirty=true;}else if(walkableTool)setWalkableTool('');else if(transitionDraft)cancelTransitionDraft();else{select(null);selectElement(null);selectedTransition='';fillTransitionProperties();}}if(e.key==='Enter'&&renderBoundsDraft)finishRenderBoundsDraft();if(e.key==='Delete'&&isEditorView()&&!deleteSelectedRenderBoundsVertex()){if(selected)$('delete').click();else if(selectedElement)$('deleteElement').click();else if(selectedTransition)$('deleteTransition').click();}if(e.code==='KeyF'&&!e.ctrlKey&&!e.metaKey&&!e.altKey)fit();};
+canvas.onkeydown=e=>{if(isEditorView()){const shortcut=assetShortcut(e);if(shortcut==='copy'&&copyAssets()){e.preventDefault();return;}}if(e.key==='Escape'){if(actionTargetPicker.request){e.preventDefault();actionTargetPicker.close();return;}if(mapTools.deactivate()){mapTools.refreshUI();return;}if(assetAreaTool&&!drag){setAssetAreaTool(false);return;}if(drag?.type==='assetGroup'||drag?.type==='assetArea'||drag?.type?.startsWith('transition')){endDrag(false);return;}if(drag?.type?.startsWith('renderBounds')){drag=null;dirty=true;}else if(renderBoundsDraft){renderBoundsDraft=null;dirty=true;}else if(renderBoundsTool)setRenderBoundsTool('');else if(drag?.type?.startsWith('walkable')){drag=null;dirty=true;}else if(walkableTool)setWalkableTool('');else if(transitionDraft)cancelTransitionDraft();else{select(null);selectElement(null);selectedTransition='';fillTransitionProperties();}}if(e.key==='Enter'&&renderBoundsDraft)finishRenderBoundsDraft();if(e.key==='Delete'&&isEditorView()&&!deleteSelectedRenderBoundsVertex()){if(selected)$('delete').click();else if(selectedElement)$('deleteElement').click();else if(selectedTransition)$('deleteTransition').click();}if(e.code==='KeyF'&&!e.ctrlKey&&!e.metaKey&&!e.altKey)fit();};
 $('continuous').onchange=()=>{dirty=true;};$('reconnect').onclick=()=>socket?.close();
 $('stress').onclick=()=>{if(!state)return;for(let i=0;i<100;i++)addToken('',camera.x+(i%10)*100,camera.y+Math.floor(i/10)*100);toast('Добавлено 100 тестовых токенов');};
 $('clearCache').onclick=async()=>{await cacheQueue;const db=await dbPromise;if(db){await new Promise(resolve=>{const tx=db.transaction('assets','readwrite');tx.objectStore('assets').clear();tx.oncomplete=tx.onerror=tx.onabort=resolve;});}diskBytes=0;diskEnabled=!!db;diskTouches.clear();nativeSizes.clear();for(const entry of memory.values()){entry.bitmap.close();entry.fallback?.bitmap.close();}memory.clear();memoryBytes=0;artwork.clear();dirty=true;toast('Кэш очищен. Сцена сохранена.');};

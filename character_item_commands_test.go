@@ -170,7 +170,7 @@ func TestItemTemplateSourceEditsPreserveUnrelatedTOML(t *testing.T) {
 		"[object]\nring.charges = 3\nring.name = \"Ring\" # item comment\n",
 		"[object]\nring = {name = \"Ring\", charges = 3} # item comment\n",
 	} {
-		const other = "[effect.spark]\ntarget = \"stat.power\"\nformula = \"target + 1\" # effect comment\n[stat.power]\ndefault = 0\n"
+		const other = "[effect.spark]\napplication = ['equipment', 'character', 'action', 'area']\ntarget = \"stat.power\"\nformula = \"target + 1\" # effect comment\n[stat.power]\ndefault = 0\n"
 		source := body + other
 		snapshot, err := CompileRulesetFiles(map[string]string{"rules.toml": source})
 		if err != nil {

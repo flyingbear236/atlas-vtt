@@ -19,10 +19,12 @@ const rulesetDraftFixture = `# Preserve this comment
 default = 10
 
 [effect.a]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.sight"
 formula = "target + 1"
 
 [effect.keep]
+application = ['equipment', 'character', 'action', 'area']
 target = "stat.sight"
 formula = "target + 2"
 

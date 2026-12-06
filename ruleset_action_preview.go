@@ -15,6 +15,9 @@ type ActionPreview struct {
 	Formula  string              `json:"formula,omitempty"`
 	Parts    []ActionPreviewPart `json:"parts,omitempty"`
 	Notes    []string            `json:"notes,omitempty"`
+	Named    []ActionPreview     `json:"named,omitempty"`
+	Label    string              `json:"label,omitempty"`
+	work     int
 }
 
 type ActionPreviewPart struct {
@@ -74,15 +77,36 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 			bindings["target"] = bindings["source"]
 		}
 		roll := ruleset.expressions["action."+choice.ActionID+".roll"]
-		if roll == nil {
-			continue
-		}
+
 		preview.Formula, _ = registry.Actions[choice.ActionID].V04.values["roll"].(string)
 		frame := ruleset.actionFrameWithEffects(choice.ActionID, bindings, nil, nil)
 		// Never evaluate the roll program: doing so would draw random dice.
-		appendPreviewExpression(&preview, roll.root, frame, registry, 1)
-		appendPreviewEffects(&preview, state.activeEffects.forTarget("action."+choice.ActionID+".roll"), frame, registry)
-		previews = append(previews, preview)
+		rollEffects := state.activeEffects.forTarget("action." + choice.ActionID + ".roll")
+		if roll != nil {
+			appendPreviewExpression(&preview, roll.root, frame, registry, 1)
+			appendPreviewEffects(&preview, rollEffects, frame, registry)
+		}
+		if ruleset.sheetPlan != nil {
+			entry := ruleset.sheetPlan.entries["action:"+choice.ActionID]
+			for _, label := range sortedDefinitionIDs(entry.Preview) {
+				ref := entry.Preview[label]
+				p := ruleset.expressions["action."+choice.ActionID+"."+ref]
+				if p == nil {
+					continue
+				}
+				named := ActionPreview{Label: label}
+				appendPreviewExpression(&named, p.root, frame, registry, 1)
+				if ref == "roll" {
+					appendPreviewEffects(&named, rollEffects, frame, registry)
+				} else if len(rollEffects) > 0 {
+					named.Notes = appendPreviewNote(named.Notes, "Модификаторы броска учитываются при выполнении")
+				}
+				preview.Named = append(preview.Named, named)
+			}
+		}
+		if roll != nil || len(preview.Named) > 0 {
+			previews = append(previews, preview)
+		}
 	}
 	return previews
 }
@@ -171,9 +195,80 @@ func previewEvalNode(frame *ExpressionFrame, node *exprNode) (exprValue, error) 
 	return copy.eval(node)
 }
 
+// Extract a common single selected die from alternative roll modes only.
+func previewAlternativeDie(n *exprNode) (int, bool) {
+	if n == nil {
+		return 0, false
+	}
+	switch n.op {
+	case "throw":
+		d := n.literal.(exprDice)
+		return d.sides, d.count == 1
+	case "min", "max":
+		if len(n.args) != 2 {
+			return 0, false
+		}
+		a, ok := previewAlternativeDie(n.args[0])
+		b, other := previewAlternativeDie(n.args[1])
+		return a, ok && other && a == b
+	case "if":
+		if len(n.args) != 3 {
+			return 0, false
+		}
+		a, ok := previewAlternativeDie(n.args[1])
+		b, other := previewAlternativeDie(n.args[2])
+		return a, ok && other && a == b
+	}
+	return 0, false
+}
+
 func appendPreviewExpression(preview *ActionPreview, node *exprNode, frame *ExpressionFrame, registry EffectiveRegistry, sign int) {
 	if node == nil {
 		return
+	}
+	preview.work++
+	if preview.work > 256 {
+		preview.Notes = appendPreviewNote(preview.Notes, "Достигнут предел предварительного просмотра")
+		return
+	}
+	if len(preview.Parts) >= 48 {
+		preview.Notes = appendPreviewNote(preview.Notes, "Слишком много слагаемых для предварительного просмотра")
+		return
+	}
+	if node.op == "if" {
+		v, err := previewEvalNode(frame, node.args[0])
+		if err == nil && v.typ == exprBool {
+			branch := node.args[2]
+			if v.flag {
+				branch = node.args[1]
+			}
+			appendPreviewExpression(preview, branch, frame, registry, sign)
+			return
+		}
+		if sides, ok := previewAlternativeDie(node); ok {
+			part := ActionPreviewPart{Label: fmt.Sprintf("1d%d", sides), Sign: "+"}
+			if sign < 0 {
+				part.Sign = "-"
+			}
+			preview.Parts = append(preview.Parts, part)
+			preview.Notes = appendPreviewNote(preview.Notes, "Режим броска зависит от контекста и выбранной цели")
+			return
+		}
+	}
+	if (node.op == "min" || node.op == "max") && len(node.args) == 2 && node.args[0].op == "throw" && node.args[1].op == "throw" {
+		a, b := node.args[0].literal.(exprDice), node.args[1].literal.(exprDice)
+		if a.count == 1 && b.count == 1 && a.sides == b.sides {
+			mode := "kh1"
+			if node.op == "min" {
+				mode = "kl1"
+			}
+			p := ActionPreviewPart{Label: fmt.Sprintf("2d%d%s", a.sides, mode), Sign: "+"}
+			if sign < 0 {
+				p.Sign = "-"
+			}
+			preview.Parts = append(preview.Parts, p)
+			return
+		}
 	}
 	if node.op == "+" || node.op == "-" {
 		appendPreviewExpression(preview, node.left, frame, registry, sign)
@@ -216,6 +311,10 @@ func appendPreviewExpression(preview *ActionPreview, node *exprNode, frame *Expr
 			part.Label = previewLabel(node.address, registry)
 		}
 		v, err := previewEvalNode(frame, node)
+		if err != nil && node.op == "read" && frame.Locals[node.address] != nil {
+			appendPreviewExpression(preview, frame.Locals[node.address].root, frame, registry, sign)
+			return
+		}
 		if err != nil {
 			if strings.HasPrefix(node.address, "target.") || strings.HasPrefix(node.address, "action.target.") {
 				part.Value = "?"
@@ -231,8 +330,14 @@ func appendPreviewExpression(preview *ActionPreview, node *exprNode, frame *Expr
 			return
 		}
 	default:
-		// Keep non-additive formulas intact rather than pretending that a
-		// multiplication, division or floor() is a plain additive bonus.
+		v, err := previewEvalNode(frame, node)
+		if err == nil {
+			if number, ok := previewNumber(v); ok {
+				part.Label = "Число"
+				part.Value = number
+				break
+			}
+		}
 		preview.Notes = appendPreviewNote(preview.Notes, "Сложная часть формулы рассчитывается при выполнении")
 		return
 	}

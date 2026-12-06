@@ -145,8 +145,8 @@ func TestCharacterCommandsScenariosAThroughF(t *testing.T) {
 	}
 	read(t, bobWS, "characterSnapshot")
 
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatSet", Client: "alice-stats", Seq: 1, CharacterID: wolves[0], StatID: "hp", StatValue: statValuePointer(IntegerStatValue(4))})
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
+	writeCharacterCommand(t, gmWS, Command{Type: "characterStatSet", Client: "alice-stats", Seq: 1, CharacterID: wolves[0], StatID: "hp", StatValue: statValuePointer(IntegerStatValue(4))})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
 	changedForBob := read(t, bobWS, "characterSnapshot")
@@ -154,20 +154,20 @@ func TestCharacterCommandsScenariosAThroughF(t *testing.T) {
 	if err := json.Unmarshal(changedForBob["characterId"], &changedCharacterID); err != nil || changedCharacterID != wolves[0] {
 		t.Fatalf("co-owner did not receive character change: %v %q", err, changedCharacterID)
 	}
-	writeCharacterCommand(t, bobWS, Command{Type: "characterStatSet", Client: "bob-stats", Seq: 1, CharacterID: wolves[0], StatID: "dexterity", StatValue: statValuePointer(IntegerStatValue(99))})
-	if issue := ackError(t, read(t, bobWS, "ack")); issue != "" {
+	writeCharacterCommand(t, gmWS, Command{Type: "characterStatSet", Client: "bob-stats", Seq: 1, CharacterID: wolves[0], StatID: "dexterity", StatValue: statValuePointer(IntegerStatValue(99))})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
 
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "wolves", Seq: 6, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["red"], PresetID: "wolf"})
 	redACK := read(t, gmWS, "ack")
 	redID := characterIDFromACK(t, redACK)
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatSet", Client: "alice-stats", Seq: 2, CharacterID: redID, StatID: "fur_color", StatValue: statValuePointer(StringStatValue("red"))})
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
+	writeCharacterCommand(t, gmWS, Command{Type: "characterStatSet", Client: "alice-stats", Seq: 2, CharacterID: redID, StatID: "fur_color", StatValue: statValuePointer(StringStatValue("red"))})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatSet", Client: "alice-stats", Seq: 3, CharacterID: redID, StatID: "hp", StatValue: statValuePointer(IntegerStatValue(20))})
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
+	writeCharacterCommand(t, gmWS, Command{Type: "characterStatSet", Client: "alice-stats", Seq: 3, CharacterID: redID, StatID: "hp", StatValue: statValuePointer(IntegerStatValue(20))})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
 
@@ -182,7 +182,7 @@ func TestCharacterCommandsScenariosAThroughF(t *testing.T) {
 	}
 
 	writeCharacterCommand(t, charlieWS, Command{Type: "characterStatSet", Client: "charlie", Seq: 1, CharacterID: wolves[0], StatID: "hp", StatValue: statValuePointer(IntegerStatValue(1))})
-	if issue := ackError(t, read(t, charlieWS, "ack")); !strings.Contains(issue, "access denied") {
+	if issue := ackError(t, read(t, charlieWS, "ack")); !strings.Contains(issue, "GM") {
 		t.Fatalf("Charlie changed a character: %q", issue)
 	}
 	writeCharacterCommand(t, aliceWS, Command{Type: "characterSetPersistent", Client: "alice-admin", Seq: 1, CharacterID: wolves[0], Persistent: boolPointer(true)})
@@ -202,11 +202,11 @@ func TestCharacterCommandsScenariosAThroughF(t *testing.T) {
 		t.Fatalf("owner changed preset through character creation: %q", issue)
 	}
 
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterAvatarSet", Client: "alice-stats", Seq: 4, CharacterID: wolves[0], AvatarAssetID: stringPointer("avatar")})
+	writeCharacterCommand(t, aliceWS, Command{Type: "characterAvatarSet", Client: "alice-stats", Seq: 1, CharacterID: wolves[0], AvatarAssetID: stringPointer("avatar")})
 	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterAvatarReset", Client: "alice-stats", Seq: 5, CharacterID: wolves[0]})
+	writeCharacterCommand(t, aliceWS, Command{Type: "characterAvatarReset", Client: "alice-stats", Seq: 2, CharacterID: wolves[0]})
 	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}

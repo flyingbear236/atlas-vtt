@@ -3,8 +3,9 @@ package main
 import "fmt"
 
 type catalogItemChoice struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Application []string `json:"application,omitempty"`
 }
 type catalogObjectEntry struct {
 	ID             string                  `json:"id"`
@@ -39,7 +40,8 @@ func objectCatalogForEditor(registry EffectiveRegistry, artwork map[string]strin
 		if name == "" {
 			name = id
 		}
-		catalog.Effects = append(catalog.Effects, catalogItemChoice{ID: id, Name: name})
+		modes, _ := rulesetStrings(def.values["application"], "application", false)
+		catalog.Effects = append(catalog.Effects, catalogItemChoice{ID: id, Name: name, Application: modes})
 	}
 	for _, id := range sortedDefinitionIDs(registry.Objects) {
 		def := registry.Objects[id]

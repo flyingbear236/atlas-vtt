@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MapToolsRuntime,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
+import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
 test('calibration stores scene units; zoom and display-unit switches preserve the physical distance',()=>{
  const a={x:100,y:-50},b=orthogonalEnd(a,{x:300,y:-49});
@@ -35,7 +35,7 @@ test('ink bounds include brush radius, even for dots and erasers',()=>{
 });
 function surface(){return {hidden:true,width:1,height:1};}
 function recordingContext(){const calls=[];return new Proxy({calls,measureText:()=>({width:10})},{get(o,k){if(k in o)return o[k];return (...args)=>calls.push([k,...args]);},set(o,k,v){o[k]=v;calls.push([k,v]);return true;}});}
-function runtime(){const r=Object.create(MapToolsRuntime.prototype),camera={x:0,y:0,scale:1},state={id:'c',scene:{id:'s'},you:{id:'player'},mapTools:settingsOf(null)};let floor='f';Object.assign(r,{getState:()=>state,getFloor:()=>floor,getCamera:()=>camera,context:{sceneId:'s',floorId:'f'},ready:true,inkDirty:true,transientDirty:true,board:{width:200,height:200,clientWidth:100,clientHeight:100},inkCanvas:surface(),transientCanvas:surface(),inkCtx:recordingContext(),transientCtx:recordingContext(),batches:[],pending:new Map(),remote:new Map(),refreshUI(){},toast(){}});return {r,camera,setFloor:f=>floor=f};}
+function runtime(){const r=Object.create(MapToolsRuntime.prototype),camera={x:0,y:0,scale:1},state={id:'c',scene:{id:'s'},you:{id:'player'},mapTools:settingsOf(null)};let floor='f';Object.assign(r,{getState:()=>state,getFloor:()=>floor,getCamera:()=>camera,context:{key:'c/s/f',sceneId:'s',floorId:'f'},inkWarning:new SceneLoadWarning({hidden:true}),elementWarning:new SceneLoadWarning({hidden:true}),ready:true,inkDirty:true,transientDirty:true,board:{width:200,height:200,clientWidth:100,clientHeight:100},inkCanvas:surface(),transientCanvas:surface(),inkCtx:recordingContext(),transientCtx:recordingContext(),batches:[],pending:new Map(),remote:new Map(),refreshUI(){},toast(){}});return {r,camera,setFloor:f=>floor=f};}
 const event=(ink,id='p')=>({type:'mapEvent',sceneId:'s',floorId:'f',memberId:'player',event:{kind:'ink',ink,id}});
 test('idle overlay allocates no surface; committed batches draw incrementally; eraser affects only ink',()=>{
  const {r,camera}=runtime();r.tick(100);assert.equal(r.inkCanvas.width,1);assert.equal(r.transientCanvas.width,1);
@@ -46,6 +46,22 @@ test('idle overlay allocates no surface; committed batches draw incrementally; e
  camera.x=500;r.tick(130);assert.equal(r.inkCanvas.width,1);const calls=r.inkCtx.calls.length;r.tick(140);assert.equal(r.inkCtx.calls.length,calls);
  camera.x=0;r.tick(150);assert.equal(r.inkCanvas.width,150);assert.equal(clearCount(),2);
  r.handle({type:'mapEvent',sceneId:'s',floorId:'f',event:{kind:'clear'}});r.tick(160);assert.equal(r.inkCanvas.width,1);
+});
+test('drawing overload warns without rejecting ink; dismissal lasts until the canvas is cleared',()=>{
+ const {r}=runtime(),pen={points:[{x:10,y:10}],width:4,color:'#f4f4f4'};
+ const overloaded={...event(pen),inkOverBudget:true};
+ r.handle(overloaded);assert.equal(r.batches.length,1);assert.equal(r.inkWarning.node.hidden,false);
+ r.inkWarning.dismiss();r.handle(overloaded);assert.equal(r.batches.length,2);assert.equal(r.inkWarning.node.hidden,true);
+ r.handle({type:'mapInkSnapshot',sceneId:'s',floorId:'f',batches:[pen],inkOverBudget:true});assert.equal(r.inkWarning.node.hidden,true);
+ r.handle({type:'mapEvent',sceneId:'s',floorId:'f',event:{kind:'clear'}});assert.equal(r.inkWarning.node.hidden,true);
+ r.handle(overloaded);assert.equal(r.inkWarning.node.hidden,false);
+ r.inkWarning.dismiss();r.inkWarning.update('c/s/other',true);assert.equal(r.inkWarning.node.hidden,false);
+});
+test('scene image warning is advisory and re-arms only after returning below threshold',()=>{
+ const {r}=runtime();r.updateSceneElementWarning(100000);assert.equal(r.elementWarning.node.hidden,true);
+ r.updateSceneElementWarning(100001);assert.equal(r.elementWarning.node.hidden,false);
+ r.elementWarning.dismiss();r.updateSceneElementWarning(100002);assert.equal(r.elementWarning.node.hidden,true);
+ r.updateSceneElementWarning(100000);r.updateSceneElementWarning(100001);assert.equal(r.elementWarning.node.hidden,false);
 });
 test('stale floor events cannot change another floor and pointers expire',()=>{
  const {r,setFloor}=runtime();r.handle({...event({points:[{x:10,y:10}],width:4,color:'#f4f4f4'}),floorId:'other'});assert.equal(r.batches.length,0);

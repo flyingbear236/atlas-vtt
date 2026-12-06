@@ -98,9 +98,9 @@ func TestCharacterWatchCrossSceneRevisionRevocationAndReconnect(t *testing.T) {
 		t.Fatal("preset edit did not refresh effective state")
 	}
 
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatSet", Client: "watch-alice", Seq: 1, CharacterID: characterID, StatID: "hp", StatValue: statValuePointer(IntegerStatValue(7))})
+	writeCharacterCommand(t, gmWS, Command{Type: "characterStatSet", Client: "watch-gm", Seq: 1, CharacterID: characterID, StatID: "hp", StatValue: statValuePointer(IntegerStatValue(7))})
 	aliceSnapshot = decodeCharacterSnapshot(t, read(t, aliceWS, "characterSnapshot"))
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
 	bobSnapshot = decodeCharacterSnapshot(t, read(t, bobWS, "characterSnapshot"))
@@ -115,7 +115,7 @@ func TestCharacterWatchCrossSceneRevisionRevocationAndReconnect(t *testing.T) {
 	}
 	read(t, aliceWS, "characterWatchClosed")
 	read(t, bobWS, "characterSnapshot")
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatSet", Client: "watch-alice", Seq: 2, CharacterID: characterID, StatID: "hp", StatValue: statValuePointer(IntegerStatValue(8))})
+	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatSet", Client: "watch-alice", Seq: 1, CharacterID: characterID, StatID: "hp", StatValue: statValuePointer(IntegerStatValue(8))})
 	if issue := ackError(t, read(t, aliceWS, "ack")); issue == "" {
 		t.Fatal("revoked owner mutated the character")
 	}
