@@ -51,6 +51,74 @@ func TestMapToolsCalibration(t *testing.T) {
 	}
 }
 
+func TestCalibrationRescalesExistingAndDefaultTokens(t *testing.T) {
+	old := normalizedMapTools(MapToolSettings{})
+	tokens := map[string]Token{
+		"default": {Size: 80},
+		"larger":  {Size: 96, FloorID: "another-floor"},
+	}
+	next := old
+	next.Calibration = MapCalibration{MetersPerUnit: .25, CellSize: 4}
+	resized := rescaleSceneTokens(old, &next, tokens)
+	if next.DefaultTokenSize != 4 || resized["default"].Size != 4 || math.Abs(resized["larger"].Size-4.8) > 1e-9 {
+		t.Fatalf("first calibration did not preserve the 1.2 ratio: %+v %+v", next, resized)
+	}
+	if tokens["larger"].Size != 96 || resized["larger"].FloorID != "another-floor" {
+		t.Fatal("resizing mutated the old scene or moved the token")
+	}
+	grid := next
+	grid.Calibration.CellSize = 12
+	if got := rescaleSceneTokens(next, &grid, resized); got != nil || grid.DefaultTokenSize != 4 {
+		t.Fatal("changing the grid alone resized tokens")
+	}
+	second := next
+	second.Calibration.MetersPerUnit = .125
+	resizedAgain := rescaleSceneTokens(next, &second, resized)
+	if second.DefaultTokenSize != 8 || math.Abs(resizedAgain["larger"].Size-9.6) > 1e-9 {
+		t.Fatal("recalibration changed the relative token size")
+	}
+	extreme := second
+	extreme.Calibration.MetersPerUnit = 1e-9
+	limited := rescaleSceneTokens(second, &extreme, resizedAgain)
+	if math.Abs(limited["larger"].Size-maxTokenSize) > 1e-9 || math.Abs(limited["larger"].Size/extreme.DefaultTokenSize-1.2) > 1e-9 {
+		t.Fatal("size limits changed the relative token size")
+	}
+	restored := second
+	got := rescaleSceneTokens(extreme, &restored, limited)
+	if math.Abs(restored.DefaultTokenSize-8) > 1e-9 || math.Abs(got["larger"].Size-9.6) > 1e-9 {
+		t.Fatal("returning to a regular calibration did not recover the intended sizes")
+	}
+}
+
+func TestDefaultTokenSizeRescalesCalibratedScene(t *testing.T) {
+	old := MapToolSettings{Calibration: MapCalibration{MetersPerUnit: .25, CellSize: 4}, DefaultTokenSize: 4, DefaultTokenMeters: 1}
+	tokens := map[string]Token{
+		"default": {Size: 4},
+		"larger":  {Size: 4.8, FloorID: "another-floor"},
+		"smaller": {Size: 3.2},
+	}
+	size := 8.0
+	next, ok := patchMapTools(old, &MapToolPatch{DefaultTokenSize: &size})
+	if !ok {
+		t.Fatal("default diameter change was rejected")
+	}
+	resized := rescaleSceneTokens(old, &next, tokens)
+	if next.Calibration != old.Calibration || next.DefaultTokenSize != 8 || next.DefaultTokenMeters != 2 {
+		t.Fatalf("unexpected settings after changing the default diameter: %+v", next)
+	}
+	for id, token := range tokens {
+		if resized[id].Size != token.Size*2 || resized[id].FloorID != token.FloorID {
+			t.Fatalf("token %s did not retain its size ratio or floor: %+v", id, resized[id])
+		}
+	}
+	if tokens["larger"].Size != 4.8 {
+		t.Fatal("previous token map was mutated")
+	}
+	if repeated := rescaleSceneTokens(next, &next, resized); repeated != nil {
+		t.Fatal("the current default diameter caused another resize")
+	}
+}
+
 func TestMapToolsInitiativeRoundsAndHiddenTokens(t *testing.T) {
 	scene := &Scene{Tokens: map[string]Token{"a": {ID: "a", Name: "A"}, "b": {ID: "b", Name: "B", Hidden: true}}}
 	ss := &Session{}

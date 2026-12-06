@@ -58,7 +58,7 @@ export class CharacterArtwork {
  storageKey(scope){return `atlas-character-artwork-v1/${scope}`;}
  loadPreferences(scope,id){const entries=read(this.storageKey(scope),[]);return artworkPreferences(Array.isArray(entries)?entries.find(e=>e?.id===id)?.prefs:null);}
  storePreferences(scope,id,prefs){const entries=read(this.storageKey(scope),[]);return write(this.storageKey(scope),[{id,prefs},...(Array.isArray(entries)?entries.filter(e=>e?.id!==id):[])].slice(0,128));}
- sync(snapshot,editable){const scope=this.context(),id=snapshot?.characterId||'';this.trigger.hidden=!id||!editable; // avoid racing an open mechanics draft
+ sync(snapshot,editable){const scope=this.context(),id=snapshot?.characterId||'';this.trigger.hidden=!id||!editable;
   if(!id||!scope){this.reset();return;}
   const changed=this.scope!==scope||this.snapshot?.characterId!==id;
   const asset=snapshot.portraitAssetId||'',assetChanged=asset!==this.asset;
@@ -76,19 +76,57 @@ export class CharacterArtwork {
  render(){const mode=this.prefs.mode,visible=!!this.asset&&mode!=='none';this.layer.hidden=!visible;this.backgroundHost.hidden=!visible||mode!=='background';this.summary.classList.toggle('has-character-artwork-background',visible&&mode==='background');
   if(mode==='background'){if(this.layer.parentElement!==this.backgroundHost)this.backgroundHost.append(this.layer);this.layer.classList.add('is-background');}else{if(this.layer.parentElement!==this.head)this.head.prepend(this.layer);this.layer.classList.remove('is-background');}this.resize();
  }
- close(force=false){if(!this.draft||this.draft.saving&&!force)return;if(this.draft.picking)this.cancelPick?.();this.previewObserver?.disconnect();this.previewObserver=null;this.previewMedia?.clear();this.previewMedia=null;this.draft=null;if(this.dialog.open)this.dialog.close();this.dialog.replaceChildren();}
- open(){if(!this.snapshot||this.draft)return;const snapshot=this.snapshot;const d=this.draft={id:snapshot.characterId,scope:this.scope,prefs:artworkPreferences(this.prefs),asset:this.asset,text:snapshot.instance?.portraitText||'',initialText:snapshot.instance?.portraitText||'',keepImage:true,saving:false,picking:false};
+ close(force=false){
+  const d=this.draft;if(!d)return;
+  if(!force){
+   if(d.saving){d.closeAfterSave=true;return;}
+   if(d.pending()&&!d.saveError&&!d.picking){d.closeAfterSave=true;d.flush();return;}
+   if(d.saveError&&d.pending()&&!confirm('Изменения артворка не сохранены. Закрыть окно?'))return;
+  }
+  clearTimeout(d.timer);if(d.picking)this.cancelPick?.();this.previewObserver?.disconnect();this.previewObserver=null;this.previewMedia?.clear();this.previewMedia=null;this.draft=null;if(this.dialog.open)this.dialog.close();this.dialog.replaceChildren();
+ }
+ open(){if(!this.snapshot||this.trigger.hidden||this.draft)return;const snapshot=this.snapshot;const d=this.draft={id:snapshot.characterId,scope:this.scope,prefs:artworkPreferences(this.prefs),asset:this.asset,initialText:snapshot.instance?.portraitText||'',keepImage:true,saving:false,picking:false,prefsDirty:false};
   this.dialog.replaceChildren();const title=node('h3','','Артворк и оформление'),desc=node('p','muted','Изображение и публичный текст видны при Alt-наведении. Кадрирование меняет только ваш чар-лист.');
   const mode=node('select');mode.setAttribute('aria-label','Отображение артворка');for(const [v,t] of [['header','В шапке'],['background','Фон чар-листа'],['none','Не показывать в чар-листе']]){const opt=node('option','',t);opt.value=v;mode.append(opt);}mode.value=d.prefs.mode;
   const frame=node('div','character-artwork-preview-frame');frame.tabIndex=0;frame.setAttribute('aria-label','Предпросмотр. Стрелки перемещают изображение, плюс и минус меняют масштаб.');const {layer,img}=makeLayer();frame.append(layer);const overlay=node('div','character-artwork-preview-content');const identity=node('div','character-artwork-preview-identity');const avatar=document.getElementById('characterAvatar');if(avatar&&!avatar.hidden&&avatar.src){const small=node('img');small.src=avatar.src;small.alt='';identity.append(small);}else identity.append(node('span','character-artwork-preview-avatar','◇'));const text=node('div');text.append(node('strong','',snapshot.effective?.name||snapshot.instance?.name||'Персонаж'),node('small','',snapshot.effective?.description||''));identity.append(text);overlay.append(identity);const mock=node('div','character-artwork-preview-rows');for(const text of ['Характеристики','Ресурсы','Действия'])mock.append(node('div','',text));overlay.append(mock);frame.append(overlay);
   const hint=node('small','muted','Колесо мыши — масштаб, зажать и двигать — положение. Края автоматически затухают.');
   const zoom=node('input');zoom.type='range';zoom.min='.2';zoom.max='12';zoom.step='.05';zoom.setAttribute('aria-label','Масштаб артворка');const opacity=node('input');opacity.type='range';opacity.min='.1';opacity.max='1';opacity.step='.05';opacity.setAttribute('aria-label','Яркость артворка');const zoomLabel=node('label','','Масштаб '),zoomOut=node('output');zoomLabel.append(zoomOut,zoom);const opacityLabel=node('label','','Яркость');opacityLabel.append(opacity);
-  const status=node('span','muted');status.setAttribute('role','status');const caption=node('textarea');caption.rows=3;caption.maxLength=8192;caption.placeholder='Что видят окружающие при наведении с Alt';caption.value=d.text;const captionLabel=node('label','','Публичный текст при Alt-наведении');captionLabel.append(caption);
-  const choose=button('Выбрать / загрузить артворк',async()=>{if(d.saving||d.picking)return;d.picking=true;choose.disabled=true;save.disabled=true;try{const id=await this.pick(d.id);if(this.draft!==d||!id)return;if(id!==d.asset){d.asset=id;d.keepImage=false;d.prefs.header=normalizeArtworkPlacement(null,'header');d.prefs.background=normalizeArtworkPlacement(null,'background');loadPreview();}}catch(e){if(this.draft===d)status.textContent=e.message;}finally{if(this.draft===d){d.picking=false;choose.disabled=false;save.disabled=false;}}});
-  const remove=button('Убрать',()=>{d.asset='';d.keepImage=false;loadPreview();});const reset=button('Сбросить кадр',()=>{if(d.prefs.mode==='none')return;d.prefs[d.prefs.mode]=normalizeArtworkPlacement(null,d.prefs.mode);draw();});
-  const save=button('Сохранить',async()=>{if(d.saving||d.picking)return;d.saving=true;for(const b of [choose,remove,save,cancel,mode,caption,zoom,opacity,reset])b.disabled=true;try{if(!d.keepImage||caption.value.trim()!==d.initialText){const result=await this.save(d.id,d.asset,caption.value,d.keepImage);if(this.draft!==d)return;this.asset=result.assetId||'';}if(!this.storePreferences(d.scope,d.id,d.prefs))this.toast('Браузер не сохранил настройки оформления');this.prefs=artworkPreferences(d.prefs);this.close(true);this.render();if(this.prefs.mode==='none')this.media.clear();else this.media.set(this.asset,this.scope,e=>this.toast(e.message));}catch(e){if(this.draft===d){status.textContent=e.message;d.saving=false;for(const b of [choose,remove,save,cancel,mode,caption])b.disabled=false;draw();}}},'primary');const cancel=button('Отмена',()=>this.close());
-  const pickerRow=node('div','character-artwork-dialog-controls');pickerRow.append(choose,remove);const placementRow=node('div','character-artwork-dialog-controls');placementRow.append(reset);const footer=node('div','character-artwork-dialog-controls character-artwork-footer');footer.append(status,cancel,save);this.dialog.append(popupClose(()=>this.close()),title,desc,pickerRow,mode,frame,hint,zoomLabel,opacityLabel,placementRow,captionLabel,footer);
-  const draw=()=>{const m=d.prefs.mode,p=d.prefs[m];frame.classList.toggle('is-background',m==='background');mock.hidden=m!=='background';layer.hidden=m==='none'||!d.asset;zoom.disabled=opacity.disabled=reset.disabled=d.saving||m==='none'||!d.asset;remove.disabled=!d.asset&&!snapshot.instance?.portraitPath;if(p){zoom.value=p.zoom;zoomOut.textContent=`${Math.round(p.zoom*100)}%`;opacity.value=p.opacity;paint(layer,img,p,m);}};
+  const status=node('span','muted');status.setAttribute('role','status');const caption=node('textarea');caption.rows=3;caption.maxLength=8192;caption.placeholder='Что видят окружающие при наведении с Alt';caption.value=d.initialText;const captionLabel=node('label','','Публичный текст при Alt-наведении');captionLabel.append(caption);
+  d.pending=()=>d.prefsDirty||!d.keepImage||caption.value.trim()!==d.initialText;
+  const schedule=()=>{clearTimeout(d.timer);if(!d.picking&&!d.saving&&d.pending())d.timer=setTimeout(d.flush,650);};
+  const edited=(prefs=false)=>{d.prefsDirty ||= prefs;d.saveError=false;schedule();};
+  const choose=button('Выбрать / загрузить артворк',async()=>{
+   if(d.saving||d.picking)return;
+   d.picking=true;draw();
+   try{const id=await this.pick(d.id);if(this.draft!==d||!id)return;if(id!==d.asset){d.asset=id;d.keepImage=false;d.prefs.header=normalizeArtworkPlacement(null,'header');d.prefs.background=normalizeArtworkPlacement(null,'background');loadPreview();edited(true);}}
+   catch(e){if(this.draft===d)status.textContent=e.message;}
+   finally{if(this.draft===d){d.picking=false;draw();if(!d.saveError)schedule();}}
+  });
+  const remove=button('Убрать',()=>{d.asset='';d.keepImage=false;loadPreview();edited();});
+  const reset=button('Сбросить кадр',()=>{if(d.prefs.mode==='none')return;d.prefs[d.prefs.mode]=normalizeArtworkPlacement(null,d.prefs.mode);draw();edited(true);});
+  const done=button('Готово',()=>this.close());
+  const pickerRow=node('div','character-artwork-dialog-controls');pickerRow.append(choose,remove);const placementRow=node('div','character-artwork-dialog-controls');placementRow.append(reset);const footer=node('div','character-artwork-dialog-controls character-artwork-footer');footer.append(status,done);this.dialog.append(popupClose(()=>this.close()),title,desc,pickerRow,mode,frame,hint,zoomLabel,opacityLabel,placementRow,captionLabel,footer);
+  const draw=()=>{const m=d.prefs.mode,p=d.prefs[m];frame.classList.toggle('is-background',m==='background');mock.hidden=m!=='background';layer.hidden=m==='none'||!d.asset;zoom.disabled=opacity.disabled=reset.disabled=m==='none'||!d.asset;choose.disabled=d.saving||d.picking;remove.disabled=choose.disabled||!d.asset&&!this.snapshot?.instance?.portraitPath;if(p){zoom.value=p.zoom;zoomOut.textContent=`${Math.round(p.zoom*100)}%`;opacity.value=p.opacity;paint(layer,img,p,m);}};
+  d.flush=async()=>{
+   clearTimeout(d.timer);
+   if(this.draft!==d||d.saving||d.picking||!d.pending())return;
+   d.saving=true;status.textContent='Сохранение…';draw();
+   try{
+    const text=caption.value.trim();
+    if(!d.keepImage||text!==d.initialText){
+     const result=await this.save(d.id,d.asset,text,d.keepImage);
+     if(this.draft!==d)return;
+     this.asset=d.asset=result.assetId||'';d.initialText=text;d.keepImage=true;
+    }
+    if(d.prefsDirty){
+     if(!this.storePreferences(d.scope,d.id,d.prefs))throw Error('Браузер не сохранил настройки оформления');
+     this.prefs=artworkPreferences(d.prefs);d.prefsDirty=false;
+    }
+    this.render();if(this.prefs.mode==='none')this.media.clear();else this.media.set(this.asset,this.scope,e=>this.toast(e.message));
+    status.textContent='Сохранено';d.saveError=false;
+   }catch(e){if(this.draft===d){status.textContent=e.message;d.saveError=true;d.closeAfterSave=false;}}
+   finally{if(this.draft===d){d.saving=false;draw();if(d.closeAfterSave)this.close();else if(!d.saveError)schedule();}}
+  };
   let scale=0;
   const fitPreview=()=>{
    const background=d.prefs.mode==='background';
@@ -107,9 +145,10 @@ export class CharacterArtwork {
   this.previewObserver=new ResizeObserver(fitPreview);
   for(const element of [frame,this.head,this.inspector])this.previewObserver.observe(element);
   const loadPreview=()=>{status.textContent='';draw();this.previewMedia.set(d.asset,d.scope,e=>{status.textContent=e.message;});};
-  mode.onchange=()=>{d.prefs.mode=mode.value;fitPreview();};zoom.oninput=()=>{const m=d.prefs.mode;if(m==='none')return;const p=d.prefs[m];d.prefs[m]={...p,zoom:Number(zoom.value)};draw();};opacity.oninput=()=>{const m=d.prefs.mode;if(m==='none')return;d.prefs[m].opacity=Number(opacity.value);draw();};
-  const zoomAt=(factor,x,y)=>{const m=d.prefs.mode;if(d.saving||m==='none'||!img.naturalWidth||!scale)return;d.prefs[m]=zoomArtwork(frameSize(layer),imageSize(img),d.prefs[m],m,factor,{x:x/scale,y:y/scale});draw();};
-  const move=(dx,dy)=>{const m=d.prefs.mode;if(d.saving||m==='none'||!img.naturalWidth||!scale)return;const f=frameSize(layer),image=imageSize(img),p=d.prefs[m],g=artworkGeometry(f,image,p,m);if(!g)return;const next=artworkGeometry(f,image,{...p,x:g.x+dx/(f.width*scale),y:g.y+dy/(f.height*scale)},m);d.prefs[m]={...p,x:next.x,y:next.y};draw();};
+  caption.oninput=()=>edited();
+  mode.onchange=()=>{d.prefs.mode=mode.value;fitPreview();edited(true);};zoom.oninput=()=>{const m=d.prefs.mode;if(m==='none')return;const p=d.prefs[m];d.prefs[m]={...p,zoom:Number(zoom.value)};draw();edited(true);};opacity.oninput=()=>{const m=d.prefs.mode;if(m==='none')return;d.prefs[m].opacity=Number(opacity.value);draw();edited(true);};
+  const zoomAt=(factor,x,y)=>{const m=d.prefs.mode;if(m==='none'||!img.naturalWidth||!scale)return;d.prefs[m]=zoomArtwork(frameSize(layer),imageSize(img),d.prefs[m],m,factor,{x:x/scale,y:y/scale});draw();edited(true);};
+  const move=(dx,dy)=>{const m=d.prefs.mode;if(m==='none'||!img.naturalWidth||!scale)return;const f=frameSize(layer),image=imageSize(img),p=d.prefs[m],g=artworkGeometry(f,image,p,m);if(!g)return;const next=artworkGeometry(f,image,{...p,x:g.x+dx/(f.width*scale),y:g.y+dy/(f.height*scale)},m);d.prefs[m]={...p,x:next.x,y:next.y};draw();edited(true);};
   frame.addEventListener('wheel',e=>{if(d.prefs.mode==='none'||!img.naturalWidth)return;e.preventDefault();const r=frame.getBoundingClientRect();zoomAt(Math.exp(-clamp(e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?120:1),-240,240)*.0025),e.clientX-r.left,e.clientY-r.top);},{passive:false});
   let drag=null;frame.onpointerdown=e=>{if(e.button!==0||d.prefs.mode==='none'||!img.naturalWidth)return;drag={id:e.pointerId,x:e.clientX,y:e.clientY};frame.setPointerCapture(e.pointerId);frame.classList.add('dragging');e.preventDefault();};frame.onpointermove=e=>{if(drag?.id!==e.pointerId)return;move(e.clientX-drag.x,e.clientY-drag.y);drag.x=e.clientX;drag.y=e.clientY;};frame.onpointerup=frame.onpointercancel=frame.onlostpointercapture=()=>{drag=null;frame.classList.remove('dragging');};
   frame.onkeydown=e=>{const offsets={ArrowLeft:[-10,0],ArrowRight:[10,0],ArrowUp:[0,-10],ArrowDown:[0,10]};if(offsets[e.key]){e.preventDefault();move(...offsets[e.key]);}else if(['+','=','-'].includes(e.key)){e.preventDefault();zoomAt(e.key==='-'?.9:1.1,frame.clientWidth/2,frame.clientHeight/2);}};

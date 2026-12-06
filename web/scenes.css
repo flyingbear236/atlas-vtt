@@ -786,16 +786,34 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 #stage .character-action-target-prompt strong{display:block;color:#eff4e7;font-size:18px;font-weight:750}
 #stage .character-action-target-prompt small{display:block;margin-top:4px;color:#bfd1be;font-size:12px;line-height:1.4}
 #stage:has(.character-action-target-prompt:not([hidden])) canvas{cursor:crosshair}
-.dice-total-overlay .dice-overlay-message{font-size:15px;font-weight:650;color:#e9efd8;margin-bottom:5px;white-space:normal;overflow-wrap:normal;word-break:normal}
+.dice-total-overlay .dice-overlay-message{font-size:22px;font-weight:450;line-height:1.5;color:#e9efd8;white-space:pre-wrap;overflow-wrap:anywhere}
 .dice-total-overlay .dice-overlay-formula{font-size:18px;line-height:1.45;color:#c5d7c4;white-space:normal;overflow-wrap:normal;word-break:normal}
 .dice-total-overlay .dice-overlay-outcome{font-size:18px;line-height:1.45;font-weight:750}
 .dice-total-overlay .dice-overlay-outcome[data-outcome=success]{color:#a7f3a5}
 .dice-total-overlay .dice-overlay-outcome[data-outcome=failure]{color:#ff9a9a}
 
-/* Actions with messages but no roll use the same overlay without a numeric result. */
-.dice-total-overlay.dice-message-only{--dice-overlay-center:18dvh;width:max-content;max-width:min(440px,calc(100vw - 32px));padding:16px 22px;text-align:left}
-.dice-total-overlay.dice-message-only strong{font-size:18px;line-height:1.35;color:#e6facb;margin-bottom:8px}
-.dice-total-overlay.dice-message-only .dice-overlay-message{font-size:14px;font-weight:450;line-height:1.55;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.dice-total-overlay:is(.dice-message-only,.dice-action-roll){width:max-content;max-width:min(620px,calc(100vw - 32px));padding:0;text-align:left;overflow:hidden}
+.dice-total-overlay.dice-message-only{--dice-overlay-center:18dvh}
+.dice-total-overlay .dice-overlay-title{font-size:21px;line-height:1.35;margin-bottom:8px;overflow-wrap:anywhere}
+.dice-overlay-content{max-height:calc(100dvh - 26px);padding:20px 26px;overflow:auto;overscroll-behavior:contain}
+.dice-action-roll .dice-overlay-content{
+  display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);align-items:center;
+  gap:clamp(12px,3vw,24px);padding-inline:clamp(12px,4vw,26px)
+}
+.dice-total-overlay .dice-overlay-close{top:0;right:0;border:0;background:transparent;color:#c5d7c4}
+.dice-total-overlay .dice-overlay-close:hover{color:#e6facb}
+.dice-total-overlay .dice-overlay-close:focus-visible{outline-offset:-4px}
+.dice-total-overlay .dice-overlay-close::before,
+.dice-total-overlay .dice-overlay-close::after{top:11px;left:calc(100% - 11px);width:12px}
+.dice-overlay-countdown{position:absolute;inset:auto 0 0;height:4px;background:#a5ba983b;pointer-events:none}
+.dice-overlay-countdown-fill{display:block;width:100%;height:100%;background:#c2d89b;transform-origin:left center}
+.dice-overlay-countdown-fill.is-paused{background:repeating-linear-gradient(135deg,#efc882 0 5px,#9a7649 5px 8px)}
+.dice-overlay-result{min-width:0;text-align:center;overflow-wrap:anywhere}
+.dice-overlay-result .dice-overlay-formula{overflow-wrap:anywhere}
+@media(prefers-reduced-motion:no-preference){
+  .dice-action-roll.dice-total-animate{animation:atlas-action-roll-reveal .24s ease-out}
+}
+@keyframes atlas-action-roll-reveal{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
 
 /* Compact inventory list with a full-width slide-up inspector. */
 #characterPanel .character-inventory-section>h3{font-size:14px;margin-bottom:12px}
@@ -843,8 +861,11 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 @media(max-width:430px){.character-item-square-art{flex-basis:96px;width:96px}.character-item-drawer{padding-inline:10px}.character-item-drawer .character-source-roll{grid-template-columns:minmax(0,1fr)}}
 
 /* Primary sheet tabs stay in place; action groups get their own scrollable row. */
-#characterPanel .character-layout-tabs,#characterPanel .character-action-section-tabs{display:flex;flex-wrap:nowrap;gap:5px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior:contain;scroll-behavior:auto;touch-action:pan-y;cursor:grab}
+#characterPanel .character-layout-tabs,#characterPanel .character-action-section-tabs{display:flex;flex-wrap:nowrap;gap:5px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior:contain;scroll-behavior:auto;touch-action:pan-x pan-y;cursor:grab}
 #characterPanel .character-layout-tabs::-webkit-scrollbar,#characterPanel .character-action-section-tabs::-webkit-scrollbar{display:none}
+#characterPanel :is(.character-layout-tabs,.character-action-section-tabs){mask-image:linear-gradient(to right,transparent,#000 var(--tabs-fade-left,0px),#000 calc(100% - var(--tabs-fade-right,0px)),transparent)}
+#characterPanel .has-tabs-before{--tabs-fade-left:18px}
+#characterPanel .has-tabs-after{--tabs-fade-right:18px}
 #characterPanel .character-layout-tabs.is-dragging,#characterPanel .character-action-section-tabs.is-dragging{cursor:grabbing;user-select:none}
 #characterPanel .character-layout-tabs>button{flex:0 0 auto;min-width:105px;font-size:12px;white-space:nowrap}
 #characterPanel .character-action-section-tabs{background:#14211f;padding:5px;margin:0 0 13px;border:1px solid #364c41;border-radius:9px}
@@ -875,7 +896,6 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 #characterPanel .character-layout-hint[hidden]{display:none!important}
 #characterPanel .character-edit-header{margin:0 0 8px}
 #characterPanel .character-edit-footer{justify-content:flex-end;gap:8px;flex-wrap:wrap}
-#characterPanel #characterEditSave[hidden]{display:none!important}
 #characterPanel .sheet-entry-stat{border:1px solid #496758;background:#243c33;border-radius:10px;box-shadow:none;overflow:visible}
 #characterPanel .sheet-entry-stat:hover{background:#294338}
 #characterPanel .sheet-entry-stat>.character-stat-card,#characterPanel .sheet-entry-stat>.character-resource-card{background:transparent;border:0;border-radius:10px;padding:12px 14px}
@@ -1097,7 +1117,7 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .character-trace-calculation{background:#152820;border:1px solid #4d7158;padding:11px 13px;border-radius:10px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px}.character-trace-caption{color:#a9c1ae;font-size:12px}.character-trace-calculation>strong{font-size:24px;line-height:1.2;color:#ebf5e5}.character-trace-calculation-formula,.character-trace-formula{display:block;padding:7px 8px;border:1px solid #466450;border-radius:7px;background:#14251e;color:#daebd8;font-size:12px;font-family:ui-monospace,Consolas,monospace;white-space:normal;overflow-wrap:normal;word-break:normal}.character-trace-calculation-formula{margin-top:3px}
 .character-trace-sources{display:grid;gap:0}.character-trace-source{display:grid;grid-template-columns:minmax(68px,auto) minmax(0,1fr);align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #3b5146}.character-trace-source:last-child{border-bottom:0}.character-trace-value-box{min-width:72px;min-height:43px;display:grid;place-items:center;padding:6px;border:1px solid #648365;border-radius:9px;background:#152720;color:#e4f4d6;font-size:18px;font-weight:760;font-variant-numeric:tabular-nums}.character-trace-change{border:0;background:none;color:inherit;font:inherit;padding:2px 5px;border-bottom:1px dashed #9bb997;max-width:90px;overflow-wrap:normal;word-break:normal}.character-trace-input{width:80px;max-width:100%;font:inherit;text-align:center;border:1px solid #a5c79e;border-radius:6px;color:#f1f7ea;background:#182820;outline:0}.character-trace-source-text{display:flex;flex-direction:column;min-width:0;gap:2px}.character-trace-source-text>strong{font-size:14px;overflow-wrap:normal;word-break:normal}.character-trace-source-text span{font-size:12px;color:#b6cbb9}.character-trace-source-text code{color:#9db7a5;font-size:11px;overflow-wrap:normal;word-break:normal}
 .character-trace-divider{border:0;border-top:1px solid #4c6653;margin:15px 0}.character-trace-derived{margin-bottom:13px}.character-trace-derived-head{display:flex;align-items:start;justify-content:space-between;gap:8px}.character-trace-derived-head strong{font-size:16px}.character-trace-derived-head small{display:block;font:11px/1.4 ui-monospace,Consolas,monospace;color:#9fb8a4;overflow-wrap:normal;word-break:normal}.character-trace-derived-value{min-width:60px;text-align:center;border:1px solid #638268;background:#172b22;border-radius:8px;padding:6px 9px;font-size:18px;color:#e0f4c7;font-variant-numeric:tabular-nums}.character-trace-derived .character-trace-formula{margin-top:8px}
-.character-trace-ref{cursor:help;border-bottom:1px dotted #acd49f;text-decoration:none}.character-trace-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:13px;flex-wrap:wrap}.character-trace-actions span{margin-right:auto;font-size:12px;color:#d9c49f}.character-trace-actions button{border:1px solid #648266;background:transparent;color:#e2eee1;border-radius:8px;padding:9px 13px}.character-trace-actions .character-trace-save{background:#c2dda3;border-color:#c2dda3;color:#1b281c;font-weight:750}.character-trace-actions button:disabled{opacity:.45;cursor:default}
+.character-trace-ref{cursor:help;border-bottom:1px dotted #acd49f;text-decoration:none}.character-trace-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:13px;flex-wrap:wrap}.character-trace-actions span{margin-right:auto;font-size:12px;color:#d9c49f}.character-trace-actions button{border:1px solid #648266;background:transparent;color:#e2eee1;border-radius:8px;padding:9px 13px}.character-trace-actions button:disabled{opacity:.45;cursor:default}
 
 .character-trace-substitution{display:block;margin:4px 0 1px;color:#bdd6b6;font:12px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:normal;word-break:normal}
 
@@ -1288,7 +1308,8 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 @media(max-width:600px){.item-create-split{grid-template-columns:1fr;grid-template-rows:minmax(80px,180px) minmax(140px,240px)}.item-create-list,.item-create-preview{max-height:240px}.item-create-footer{gap:8px}.item-create-header,.item-create-tabs,.item-create-content,.item-create-footer{padding-inline:12px}}
 
 /* Compact character identity, inventory artwork and effect details. */
-#characterPanel .character-head{margin:5px 0 12px;gap:10px;align-items:center}
+#characterPanel .character-head{margin:5px 0 9px;gap:10px;align-items:center}
+#characterPanel .character-head-text :is(#characterName,#characterSubtitle){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #characterPanel .character-avatar-wrap{flex:0 0 64px;align-self:center}
 #characterPanel .character-avatar-wrap .character-avatar{width:64px;height:64px}
 #characterPanel #characterSubtitle{margin:3px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.35}
@@ -1320,11 +1341,6 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .character-effect-reference-header.with-artwork-placeholder .character-artwork-preview .character-table-icon{width:30px;height:30px;border:0;background:transparent}
 .character-effect-reference-header.with-artwork-placeholder .character-artwork-preview small{font-size:10px}
 
-/* Messages share the result overlay with dice totals. */
-.dice-total-overlay .dice-overlay-message{font-size:19px;line-height:1.45}
-.dice-total-overlay.dice-message-only{max-width:min(620px,calc(100vw - 32px));padding:20px 26px}
-.dice-total-overlay.dice-message-only strong{font-size:21px}
-.dice-total-overlay.dice-message-only .dice-overlay-message{font-size:19px;line-height:1.55}
 #groupAssetProperties label{display:block;margin:10px 0}
 #groupAssetProperties button{margin-top:7px}
 
@@ -1351,7 +1367,6 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .equipment-switch[aria-checked=true] .equipment-track::after{transform:translateX(15px);background:#d4efa9}
 .scene-tree .tree-floor.tree-drop-target{outline:2px solid #cce5ad;outline-offset:-2px;background:#344b3b}
 .token-context-field{display:flex;flex-direction:column;gap:5px;padding:8px 11px;font-size:13px}.token-context-field input{width:100%;min-width:0}
-.dice-total-overlay .dice-overlay-message,.dice-total-overlay.dice-message-only .dice-overlay-message{font-size:22px;line-height:1.5}
 .roll-entry.has-action-trace{cursor:pointer}.roll-entry.has-action-trace:hover,.roll-entry.has-action-trace:focus-within{border-color:#a9c88b;background:#2c4238}
 .journal-trace-open{align-self:flex-start;font-size:12px;padding:5px 10px;margin-top:5px}.journal-history-more{width:100%;margin-top:8px}
 .action-trace-panel .action-trace-detail{flex:1;min-height:0;overflow:auto}.action-trace-panel .action-trace-list[hidden]{display:none!important}
@@ -1523,3 +1538,22 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .item-create-grant-label{display:flex;align-items:center;gap:8px;flex:1;min-width:0;cursor:pointer}
 
 .map-area-list{display:grid;gap:5px}.map-area-list .map-initiative-row{flex-wrap:wrap}.map-area-list .map-initiative-row>span:first-child{flex-basis:100%}.area-inspection section+section{border-top:1px solid #355443;padding-top:5px}
+
+/* Use the inspector's existing top padding: the artwork frame stays in place. */
+#characterPanel .character-topbar{position:absolute;inset:-19px 0 auto;z-index:2;height:20px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#characterPanel .character-topbar a{color:var(--muted);font-size:11px;text-decoration:none;white-space:nowrap;line-height:1.2}
+#characterPanel .character-topbar a:hover{color:var(--text);text-decoration:underline}
+#characterPanel .character-topbar #characterMechanicsToggle{width:auto;height:20px;min-height:0;padding:2px 7px;font-size:11px;line-height:1.15;font-weight:600;background:transparent;border-color:transparent;color:var(--muted);white-space:nowrap}
+#characterPanel .character-topbar #characterMechanicsToggle:hover,#characterPanel .character-topbar #characterMechanicsToggle.active{color:var(--accent);border-color:var(--border);background:var(--panel)}
+#characterPanel .character-head-text{min-width:0;overflow-wrap:anywhere;align-self:center}
+#characterPanel .character-head-text :is(#characterName,#characterSubtitle){max-width:100%;overflow-wrap:anywhere}
+#characterPanel .character-head{margin-bottom:10px}
+#characterPanel .character-tabs-strip{display:grid;grid-template-columns:19px minmax(0,1fr) 19px;align-items:stretch;gap:3px;margin:0 0 9px;min-width:0}
+#characterPanel .character-tabs-strip .character-layout-tabs{margin:0;min-width:0}
+#characterPanel .character-tabs-strip .character-layout-tabs>button{min-width:0;padding:8px 10px}
+#characterPanel .character-tabs-arrow{display:grid;place-items:center;min-width:0;width:19px;margin:0;padding:0;border:1px solid var(--border);border-radius:6px;color:var(--accent);background:var(--panel);font-size:20px;line-height:1}
+#characterPanel .character-tabs-arrow:not(:disabled):hover{background:var(--accent-surface,var(--border));border-color:var(--accent)}
+#characterPanel .character-tabs-arrow:disabled{opacity:.28;cursor:default}
+#characterPanel .sheet-drag-preview-heading{font-size:12px;color:var(--muted);padding:4px 0}
+#characterPanel .sheet-drag-preview-list{min-height:44px;padding-bottom:8px;margin-bottom:8px}
+@media(max-width:800px){#characterPanel .character-topbar{top:-16px;height:18px}#characterPanel .character-topbar #characterMechanicsToggle{height:18px}}

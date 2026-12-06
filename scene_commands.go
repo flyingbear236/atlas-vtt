@@ -151,10 +151,15 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 					break
 				}
 			}
+			oldTokens := scene.Tokens
+			resized := rescaleSceneTokens(old, &next, oldTokens)
 			if next != old {
 				scene.MapTools = next
+				if resized != nil {
+					scene.Tokens, structural = resized, true
+				}
 				changed = true
-				restore = func() { scene.MapTools = old }
+				restore = func() { scene.MapTools, scene.Tokens = old, oldTokens }
 			}
 		case "initiativeUpdate":
 			old := scene.Initiative
@@ -809,7 +814,24 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		case command.Type == "areaDelete" || command.Type == "areaCreate":
 			clock.publish(s, time.Now())
 		case command.Type == "mapToolsSet":
-			s.publishMapState(session, scene)
+			if structural {
+				var catalog map[string]GMTokenLocator
+				for p := range s.peers {
+					if p.session == session.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) {
+						snapshot := s.snapshotSceneForPeer(session, p)
+						if value, ok := snapshot.(map[string]any); ok && value["type"] == "snapshot" && memberIsGM(p.member) && !p.playerPreview {
+							if catalog == nil {
+								registry, _ := MergeDefinitionRegistries(sessionRegistries(session))
+								catalog = gmTokenCatalog(session, registry, scene)
+							}
+							value["tokenCatalog"] = catalog
+						}
+						s.send(p, snapshot)
+					}
+				}
+			} else {
+				s.publishMapState(session, scene)
+			}
 			s.publishAreaState(session, scene)
 		case elementExisted || elementExists:
 			s.publishElement(session, sceneID, oldElement, elementExisted, nextElement, elementExists, command.Type == "elementPreview")

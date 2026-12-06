@@ -9,6 +9,7 @@ import (
 )
 
 func TestFirstAdminAndPersistentAccess(t *testing.T) {
+	const adminName, adminPassword = "admin", "67"
 	root := t.TempDir()
 	s := testServer(t, root)
 	handler := s.routes()
@@ -48,9 +49,11 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 	if lobby.Account != nil || !lobby.SetupRequired {
 		t.Fatal("fresh installation did not offer administrator setup")
 	}
+	credentials := map[string]string{"name": adminName, "password": adminPassword}
+	call("/api/auth/login", credentials, nil, 401, nil)
 	var legacy map[string]string
 	call("/api/sessions", map[string]string{"name": "Existing table"}, nil, 200, &legacy)
-	setup := map[string]any{"name": "Host", "password": "x", "code": "wrong", "remember": true}
+	setup := map[string]any{"name": adminName, "password": adminPassword, "code": "wrong", "remember": true}
 	call("/api/auth/setup", setup, nil, 403, nil)
 	setup["code"] = s.players.setupCode
 	var owner playerView
@@ -85,7 +88,7 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 	if len(overview.Accounts) != 2 || len(overview.Campaigns) != 2 {
 		t.Fatalf("incomplete admin overview: %+v", overview)
 	}
-	guest := overview.Accounts[0].ID // Sorted by name, Guest before Host.
+	guest := overview.Accounts[1].ID // Sorted by name, admin before Guest.
 	call("/api/auth/admin", map[string]any{"operation": "admin", "account": overview.Self, "admin": false}, cookie, 409, nil)
 	call("/api/auth/admin", map[string]string{"operation": "access", "account": overview.Self, "session": campaign.Session, "role": "none"}, cookie, 409, nil)
 	access := map[string]string{"operation": "access", "account": guest, "session": legacy["session"], "role": "none"}
@@ -108,6 +111,8 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 	if lobby.SetupRequired || lobby.Account == nil || !lobby.Account.Admin || len(lobby.Account.Campaigns) != 1 {
 		t.Fatalf("remembered administrator lost access after restart: %+v", lobby)
 	}
+	loginCookie := call("/api/auth/login", credentials, nil, 200, nil)
+	call("/api/auth/admin", list, loginCookie, 200, nil)
 	call("/api/auth/admin", list, playerCookie, 200, nil)
 	call("/api/auth/admin", map[string]string{"operation": "delete", "account": guest}, cookie, 200, nil)
 	call("/api/auth/admin", list, playerCookie, 403, nil)

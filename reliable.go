@@ -452,6 +452,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			}
 			t = c.Token
 			t.ID = id()
+			if t.Size == 0 {
+				t.Size = normalizedMapTools(scene.MapTools).DefaultTokenSize
+			}
 			if t.legacyOwnerField {
 				t.OwnerIDs = []string{}
 			}
@@ -580,7 +583,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			}
 		}
 		tokenLayer := scene.Layers[t.LayerID]
-		if !validNumber(t.X) || !validNumber(t.Y) || !validNumber(t.Size) || !validNumber(t.Rotation) || !validNumber(t.Opacity) || t.Opacity < 0 || t.Opacity > 1 || t.Size < 16 || t.Size > 1024 || len(t.Color) > 32 || scene.Floors[t.FloorID].ID == "" || tokenLayer.Kind != layerKindTokens || tokenLayer.FloorID != t.FloorID || t.CharacterInstanceID == "" || ss.CharacterInstances[t.CharacterInstanceID].ID == "" {
+		if !validNumber(t.X) || !validNumber(t.Y) || !validTokenSize(t.Size) || !validNumber(t.Rotation) || !validNumber(t.Opacity) || t.Opacity < 0 || t.Opacity > 1 || len(t.Color) > 32 || scene.Floors[t.FloorID].ID == "" || tokenLayer.Kind != layerKindTokens || tokenLayer.FloorID != t.FloorID || t.CharacterInstanceID == "" || ss.CharacterInstances[t.CharacterInstanceID].ID == "" {
 			issue = "Некорректные свойства токена"
 			break
 		}

@@ -1,9 +1,9 @@
 import {spatialTargetStatus,drawSceneAreas,drawAreaCircle,AreaBursts,areasAtPoint,areaInspectionLines} from './spatial-actions.js';
-import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides} from './map-tools.js';
+import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides,MIN_TOKEN_SIZE,MAX_TOKEN_SIZE} from './map-tools.js';
 import {initCampaignLobby,bindInvitationDialog} from './player-auth.js';
 import {journal,diag,commandMetadata,commandIntentMetadata,recordReceipt,gestureMetadata,failureMetadata,reconcileTransitions,diagnosticFetch} from './diagnostic-journal.js';
 import {installPopupEscape,popupClose} from './popup-close.js';
-import {loadLayout,saveLayout,buildSheet,moveEntry,normalizeLayout,sheetStatGroup} from './character-sheet-layout.js';
+import {loadLayout,saveLayout,buildSheet,moveEntry,normalizeLayout,sheetStatGroup,resolveSheetTab,sheetEntryTab,removeSheetTab} from './character-sheet-layout.js';
 import {groupSheetActionSources,knownActionFormula} from './action-groups.js';
 import {createInventoryCreator} from './inventory-creator.js';
 import {actionFormulaPreviews,actionPreviewForSource} from './action-preview-index.js';
@@ -53,24 +53,28 @@ characterPanel.innerHTML=`
   <div id="characterPending" class="muted" hidden>Загрузка персонажа…</div>
   <div id="characterUnavailable" class="muted" hidden>Персонаж недоступен.</div>
   <div id="characterSummary" hidden>
+    <div class="character-topbar">
+      <a id="characterBestiaryLink" href="#" aria-label="Бестиарий">← Бестиарий</a>
+      <button id="characterMechanicsToggle" type="button" class="subtle character-tool" title="Настроить персонажа" aria-label="Настроить персонажа" aria-expanded="false">Настроить</button>
+    </div>
     <div class="character-head">
       <div class="character-avatar"><img id="characterAvatar" alt="" hidden><span id="characterAvatarEmpty">◇</span></div>
       <div class="character-head-text"><h2 id="characterName"></h2><p id="characterSubtitle" class="muted"></p><label id="characterDescriptionRow" hidden>Описание персонажа<textarea id="characterDescription" maxlength="2000" rows="2" placeholder="Описание персонажа" aria-label="Описание персонажа"></textarea></label></div>
-      <div class="character-head-tools">
-        <button id="characterLayoutToggle" type="button" class="subtle character-tool" hidden aria-hidden="true" tabindex="-1">☷</button>
-        <button id="characterArtworkToggle" type="button" class="subtle character-tool" title="Артворк и оформление" aria-label="Артворк и оформление" hidden>▧</button>
-        <button id="characterMechanicsToggle" type="button" class="subtle character-tool" title="Настроить персонажа" aria-label="Настроить персонажа" aria-expanded="false">✎</button>
-        <button id="characterSettingsToggle" type="button" class="subtle character-tool" hidden title="Настройки персонажа" aria-label="Настройки персонажа" aria-expanded="false">⚙</button>
-      </div>
+      <button id="characterLayoutToggle" type="button" class="subtle character-tool" hidden aria-hidden="true" tabindex="-1">☷</button>
+      <button id="characterSettingsToggle" type="button" class="subtle character-tool" hidden title="Настройки персонажа" aria-label="Настройки персонажа" aria-expanded="false">⚙</button>
     </div>
     <p id="characterLayoutHint" class="character-layout-hint" hidden></p>
     <div id="characterEditHeader" class="character-edit-header" hidden>
       <div id="characterEditIdentity" class="character-edit-identity"></div>
-      <div class="character-edit-footer"><span id="characterEditFeedback" role="status" class="muted"></span><button type="button" id="characterTokenOptions" class="subtle" hidden>Токен</button><button type="button" id="characterEditCancel" class="subtle">Выход</button><button type="button" id="characterEditSave" class="primary">Сохранить</button></div>
+      <div class="character-edit-footer"><span id="characterEditFeedback" role="status" class="muted"></span><button type="button" id="characterTokenOptions" class="subtle" hidden>Токен</button><button type="button" id="characterArtworkToggle" class="subtle" title="Артворк и оформление" hidden>Артворк</button></div>
     </div>
     <div id="characterAddToolbar" class="character-add-toolbar" hidden><button id="characterAddToggle" type="button" class="subtle">＋ Добавить</button><span class="muted">Статы и действия</span></div>
     <section id="characterAddPopover" class="character-add-popover" hidden><div id="characterAddActionRow"></div></section>
-    <div id="characterLayoutTabs" class="character-tabs character-layout-tabs" role="tablist"></div>
+    <div class="character-tabs-strip">
+      <button id="characterTabsPrev" type="button" class="subtle character-tabs-arrow" aria-controls="characterLayoutTabs" aria-label="Прокрутить вкладки влево" title="Предыдущие вкладки" disabled>‹</button>
+      <div id="characterLayoutTabs" class="character-tabs character-layout-tabs" role="tablist" aria-label="Вкладки персонажа"></div>
+      <button id="characterTabsNext" type="button" class="subtle character-tabs-arrow" aria-controls="characterLayoutTabs" aria-label="Прокрутить вкладки вправо" title="Следующие вкладки" disabled>›</button>
+    </div>
     <div id="characterLayoutContent"></div>
     <div class="character-tabs" id="characterLegacyTabs" hidden role="tablist" aria-label="Разделы персонажа">
       <button id="characterTabStats" type="button" role="tab" aria-controls="characterStatsTab">Статы</button>
@@ -125,7 +129,7 @@ document.querySelector('.inspector .panel-heading').after(characterPanel);
 // Settings remain reachable if a linked character becomes unavailable.
 $('characterSummary').after($('characterSettingsPanel'));
 $('characterSettingsPanel').prepend($('properties'));
-// Identity editing belongs to the header itself; the edit footer is Save/Cancel only.
+// Identity editing belongs to the header itself.
 $('characterHeadNameSlot')?.remove();
 const characterNameRow=$('characterRenameRow');
 $('characterName').after(characterNameRow);
@@ -209,16 +213,20 @@ function initOutbox(){
       if(cmd.type==='characterItemEquip')renderCharacterPanel();
       if(!position)inventoryCreator.handleCompleted(cmd,error);
       definitionsEditor.handleCompleted(cmd,error);
+      if(cmd.type==='characterTraceEdit'&&characterTracePanel.complete(cmd,error)){
+        if(!error&&characterTracePanel.openId)openCharacterTrace(characterWatch.snapshot,characterTracePanel.openId,true);
+        updateEditButtons();
+      }
       if(error){
         if(errorCode!=='movementBlocked'||cmd.type==='combatMove'){toast(error);commitStatus(error);}
-        if(cmd.type==='characterEdit'&&characterEditSession?.characterId===cmd.characterId){characterEditSession.saving=false;characterEditSession.conflict=/changed|revision|conflict/i.test(String(error));updateEditButtons();}if(cmd.type.startsWith('character')){if(cmd.statId&&sameValue(characterDrafts.get(cmd.characterId)[cmd.statId],cmd.statValue))pendingNewStats.delete(`${cmd.characterId}/${cmd.statId}`);renderCharacterPanel();}
+        if(cmd.type==='characterEdit'&&characterEditSession?.characterId===cmd.characterId){characterEditSession.saving=false;characterEditSession.conflict=/changed|revision|conflict/i.test(String(error));characterEditSession.saveError=error;updateEditButtons();}if(cmd.type.startsWith('character')){if(cmd.statId&&sameValue(characterDrafts.get(cmd.characterId)[cmd.statId],cmd.statValue))pendingNewStats.delete(`${cmd.characterId}/${cmd.statId}`);renderCharacterPanel();}
         if(cmd.type==='transitionCreate'&&transitionDraft?.phase==='awaitingCreate'){transitionDraft={...transitionDraft,phase:'placingB'};delete transitionDraft.priorIds;fillTransitionProperties();}
         if(cmd.type==='transitionUpdate'){transitionPropertyDrafts.delete(cmd.transition.id);send({type:'sync'});}
       }else if(cmd.type==='properties'){drafts.confirm(cmd.token.id,cmd.properties);if(cmd.sceneId===state?.scene?.id)fillProperties();}
       else if(cmd.type==='elementUpdate'){elementDrafts.confirm(cmd.element.id,cmd.elementProperties);if(cmd.sceneId===state?.scene?.id)fillElementProperties();}
       else if(cmd.type==='elementTransform'){elementDrafts.confirm(cmd.element.id,cmd.element.transform);if(cmd.sceneId===state?.scene?.id)fillElementProperties();}
       else if(cmd.type==='transitionUpdate'){transitionPropertyDrafts.confirm(cmd.transition.id,{name:cmd.transition.name});if(cmd.sceneId===state?.scene?.id)fillTransitionProperties();}
-      else if(cmd.type==='characterEdit'){const d=characterEditSession;if(d?.characterId===cmd.characterId){releaseEditSession();sheetEdit=false;applyEditPlacements(d);renderCharacterPanel();}}
+      else if(cmd.type==='characterEdit'){const d=characterEditSession;if(d?.characterId===cmd.characterId){const snapshot=characterWatch.snapshot;releaseEditSession();sheetEdit=!d.leaveAfterSave&&snapshot?.characterId===d.characterId;if(sheetEdit)characterEditSession=makeCharacterEdit(snapshot);else characterSettingsOpen=false;applyEditPlacements(d);renderCharacterPanel();d.afterSave?.();}}
       else if(cmd.type==='characterStatSet'){
         characterDrafts.confirm(cmd.characterId,{[cmd.statId]:cmd.statValue});
         const key=`${cmd.characterId}/${cmd.statId}`;if(pendingNewStats.delete(key))toast(`Создана характеристика ${cmd.statId} в кампании`);
@@ -418,7 +426,7 @@ function rememberTokenField(id,field){if(!selected)return;drafts.set(selected,fi
 function commitTokenProperties(id=selected){clearTimeout(tokenAutosaveTimer);tokenAutosaveTimer=null;const source=navigationToken(id);if(!source||!isEditorView()||!$('properties').checkValidity())return;const draft={...drafts.get(id)},properties={},unchanged={};for(const [field,value] of Object.entries(draft)){if(sameValue(source[field],value))unchanged[field]=value;else if(!commandAlreadyQueued(outbox,'properties',id,field,value))properties[field]=value;}if(Object.keys(unchanged).length)drafts.confirm(id,unchanged);if(Object.keys(properties).length)queueCommand('properties',{token:{id},properties});else if(id===selected)fillProperties();}
 function scheduleTokenProperties(id=selected){clearTimeout(tokenAutosaveTimer);tokenAutosaveTimer=setTimeout(()=>commitTokenProperties(id),FORM_AUTOSAVE_DELAY);}
 for(const [id,field] of [['tokenSize','size'],['tokenOpacity','opacity'],['tokenHidden','hidden']]){
-  const control=$(id);control.addEventListener('input',()=>{rememberTokenField(id,field);if(control.type==='text'||control.type==='number')scheduleTokenProperties();});control.addEventListener('change',()=>{rememberTokenField(id,field);commitTokenProperties();});control.addEventListener('blur',()=>commitTokenProperties());
+  const control=$(id);if(field==='size'){control.min=MIN_TOKEN_SIZE;control.max=MAX_TOKEN_SIZE;}control.addEventListener('input',()=>{rememberTokenField(id,field);if(control.type==='text'||control.type==='number')scheduleTokenProperties();});control.addEventListener('change',()=>{rememberTokenField(id,field);commitTokenProperties();});control.addEventListener('blur',()=>commitTokenProperties());
 }
 const uploadControllers=new Set();
 const scenes=new ScenesRuntime({
@@ -688,13 +696,13 @@ function pruneAssetMetadata(assetID){if(!assetID)return;for(const token of Objec
 function openScene(sceneID,preserveCharacterWatch=false){
  if(!sceneID||state?.scene?.id===sceneID)return;
  if(state&&outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');
- if(characterEditSession&&!confirmLeaveEdit())return;
+ if(!confirmLeaveEdit(()=>openScene(sceneID,preserveCharacterWatch)))return;
  desiredSceneID=sceneID;clearSceneState(preserveCharacterWatch);$('connection').textContent='Открываем сцену…';
  openingViewport=readSavedViewport(sceneID);
  const gm=isGM(campaign?.you),viewFloorId=gm&&!preferredPlayerPreview?openingViewport?.floorId||undefined:undefined;
  send({type:'subscribe',sceneId:sceneID,activeTokenId:readSavedActiveToken(sceneID),playerDetails,viewFloorId,enabled:gm?preferredPlayerPreview:undefined});
 }
-function goCampaignHome(){if(outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');if(characterEditSession&&!confirmLeaveEdit())return;desiredSceneID='';clearSceneState();if(campaign)scenes.showHome();send({type:'subscribe',sceneId:''});}
+function goCampaignHome(){if(outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');if(!confirmLeaveEdit(goCampaignHome))return;desiredSceneID='';clearSceneState();if(campaign)scenes.showHome();send({type:'subscribe',sceneId:''});}
 function connect(){
  mapTools.reset();
  mediaLibrary.closeAll();mechanicEditor.close(true);actionPresentation.clear();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;characterWatchNeedsResume=true;
@@ -857,11 +865,12 @@ function connect(){
  socket.onclose=event=>{mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();actionPresentation.clear();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
  socket.onerror=()=>{diag('warn','websocket.error');socket.close();};
 }
-$('leaveCampaign').onclick=()=>{saveViewportNow();stopped=true;socket?.close();location.href='/';};
+$('leaveCampaign').onclick=function leaveCampaign(){if(!confirmLeaveEdit(leaveCampaign))return;saveViewportNow();stopped=true;socket?.close();location.href='/';};
 function canMove(t){return !!state&&(isEditorView()||(isGM(state.you)&&state.playerPreview?true:t.ownerIds?.includes(state.you.id)&&!t.hidden));}
 function navigationToken(id){const token=state?.tokens?.[id]||state?.tokenCatalog?.[id]||state?.ownedTokens?.[id];return token&&id===state?.activeTokenId&&state?.activeCharacterId&&!token.characterInstanceId?{...token,characterInstanceId:state.activeCharacterId}:token;}
 function activatePlayerToken(token,focus){
  if(!token||!usesPlayerInteraction()||(!isGM(state.you)&&(token.hidden||!token.ownerIds?.includes(state.you.id))))return false;
+ if(token.id!==selected&&!confirmLeaveEdit(()=>activatePlayerToken(navigationToken(token.id),focus)))return false;
  if(!needsActiveTokenRequest(token,focus,confirmedActiveTokenID,confirmedFloorID,pendingActiveSwitch)){select(token.id);dirty=true;return true;}
  const targetView=focus?{left:token.x-viewport.w/(2*camera.scale),top:token.y-viewport.h/(2*camera.scale),right:token.x+viewport.w/(2*camera.scale),bottom:token.y+viewport.h/(2*camera.scale)}:currentViewRegion();const region=boundedRegion(targetView),previous={activeTokenId:confirmedActiveTokenID,floorId:confirmedFloorID||currentFloorID,center:cameraCenter(camera,viewport)};
  if(!send({type:'activeToken',sceneId:state.scene.id,activeTokenId:token.id,focus,region,previewRevision:state.previewRevision||0}))return false;
@@ -934,7 +943,7 @@ function equipmentSwitch(snapshot,item){
 function showTokenContextAppearance(id){
  const token=navigationToken(id);if(!token||!isEditorView())return;tokenContextMenu.replaceChildren();
  const back=document.createElement('button');back.type='button';back.textContent='‹ Назад';back.onclick=()=>reopenTokenContextMenu(id);tokenContextMenu.append(back);
- for(const [field,title,min,max,step] of [['size','Размер',16,1024,1],['opacity','Прозрачность',0,1,.05]]){
+ for(const [field,title,min,max,step] of [['size','Размер',MIN_TOKEN_SIZE,MAX_TOKEN_SIZE,'any'],['opacity','Прозрачность',0,1,.05]]){
   const label=document.createElement('label');label.className='token-context-field';label.textContent=title;const input=document.createElement('input');input.type=field==='size'?'number':'range';input.min=min;input.max=max;input.step=step;input.value=token[field]??1;const output=document.createElement('output');const update=()=>{output.textContent=field==='opacity'?`${Math.round(Number(input.value)*100)}%`:'';};update();input.oninput=update;input.onchange=()=>{if(input.checkValidity()&&input.value!==''&&isEditorView()&&navigationToken(id))queueCommand('properties',{token:{id},properties:{[field]:Number(input.value)}});};label.append(input,output);tokenContextMenu.append(label);
  }
  const rect=tokenContextMenu.getBoundingClientRect();tokenContextMenu.style.top=`${Math.max(8,Math.min(rect.top,window.innerHeight-rect.height-8))}px`;
@@ -980,6 +989,10 @@ document.addEventListener('keydown',event=>{
  if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||document.querySelector('dialog:modal'))return;
  if(drag?.combat){endDrag(false);event.preventDefault();event.stopImmediatePropagation();return;}
  if(mapTools.escape(event)){event.preventDefault();event.stopImmediatePropagation();}
+},true);
+document.addEventListener('keydown',event=>{
+ if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||!sheetEdit||document.querySelector('dialog:modal')||sheetExternalEditor(event.target)||!characterTracePanel.host.hidden)return;
+ event.preventDefault();event.stopImmediatePropagation();if(!event.repeat)confirmLeaveEdit();
 },true);
 installPopupEscape(event=>{
  if(sceneTree.drag||sceneTree.contextMenu||actionTargetPicker.request||event.target.closest?.('.tree-rename, #dicePanel'))return false;
@@ -1041,7 +1054,17 @@ function renderTokenList(){
 }
 function fillCatalogSelect(control,items,emptyText){const selectedValue=control.value;control.replaceChildren();const empty=document.createElement('option');empty.value='';empty.textContent=emptyText;control.append(empty);for(const item of items){const option=document.createElement('option');option.value=item.id;option.textContent=item.name||item.id;control.append(option);}if(items.some(item=>item.id===selectedValue))control.value=selectedValue;}
 function cancelCharacterStatTimers(characterID='',discard=false){for(const [key,timer]of characterStatTimers)if(!characterID||key.startsWith(`${characterID}/`)){clearTimeout(timer);characterStatTimers.delete(key);}if(discard&&characterID)characterDrafts.delete(characterID);}
-function onCharacterWatchChange(snapshot,reason,characterID){if(drag?.combat){drag.pointerDirty=true;dirty=true;}if(snapshot&&characterEditSession?.characterId===snapshot.characterId&&!characterEditSession.saving&&JSON.stringify(snapshot.instance)!==JSON.stringify(characterEditSession.expectedInstance))characterEditSession.conflict=true;characterWatchReason=snapshot?'':reason;if(!snapshot){const revoked=reason==='accessRevoked'||reason==='unavailable'||reason==='closed';cancelCharacterStatTimers(characterID,revoked);if(revoked)for(const key of [...pendingNewStats])if(key.startsWith(`${characterID}/`))pendingNewStats.delete(key);if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarUploads.get(characterID)?.abort();}updateInspectorState(!!snapshot);}
+function characterEditFields({portraitAssetId,portraitPath,portraitText,...fields}){return fields;}
+function sameCharacterEditInstance(expected,actual){return sameVisibleData(characterEditFields(expected),characterEditFields(actual));}
+function onCharacterWatchChange(snapshot,reason,characterID){
+ if(drag?.combat){drag.pointerDirty=true;dirty=true;}
+ const d=characterEditSession;
+ if(snapshot&&d?.characterId===snapshot.characterId&&!d.saving&&(d.registryRevision!==snapshot.registryRevision||!sameCharacterEditInstance(d.expectedInstance,snapshot.instance))){
+  if(characterEditHasChanges()||d.invalid.size)d.conflict=true;
+  else Object.assign(d,makeCharacterEdit(snapshot));
+ }
+ characterWatchReason=snapshot?'':reason;if(!snapshot){const revoked=reason==='accessRevoked'||reason==='unavailable'||reason==='closed';cancelCharacterStatTimers(characterID,revoked);if(revoked)for(const key of [...pendingNewStats])if(key.startsWith(`${characterID}/`))pendingNewStats.delete(key);if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarUploads.get(characterID)?.abort();}updateInspectorState(!!snapshot);
+}
 function avatarPath(assetID){const query=new URLSearchParams({session:credentials.session});return `/api/asset/${encodeURIComponent(assetID)}/avatar.png?${query}`;}
 async function showCharacterAvatar(assetID,characterID){
  if(assetID===characterAvatarAsset)return;if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarDisplayController=null;if(characterAvatarURL)URL.revokeObjectURL(characterAvatarURL);characterAvatarURL='';characterAvatarAsset=assetID||'';$('characterAvatar').hidden=true;$('characterAvatarEmpty').hidden=false;characterAvatarClear.hidden=true;if(!assetID)return;
@@ -1669,8 +1692,8 @@ function renderCharacterActions(snapshot){
  if(!ids.length)container.textContent='Нет действий.';
  const effective=new Set(ids),available=characterCatalog.actions.filter(action=>!effective.has(action.id));fillCatalogSelect($('characterActionAdd'),available,characterCatalog.loading.has('actions')?'Загрузка…':'Выберите действие');const manage=snapshot.permissions?.manage&&isEditorView();$('characterActionManage').hidden=true;$('characterActionAddButton').disabled=!$('characterActionAdd').value;$('characterActionMore').hidden=!manage||!characterCatalog.next.actions;$('characterActionMore').disabled=characterCatalog.loading.has('actions');
 }
-let characterActiveTab='stats',characterSettingsOpen=false,characterMechanicsOpen=false,characterDisplayedID='';
-let characterEditSession=null,playerCharacterDraft=null;
+let characterActiveTab='',characterSettingsOpen=false,characterMechanicsOpen=false,characterDisplayedID='';
+let characterEditSession=null,playerCharacterDraft=null,characterEditTimer=null;
 const actionDependenciesDialog=document.createElement('dialog');actionDependenciesDialog.className='action-dependencies-dialog';
 actionDependenciesDialog.innerHTML='<form method="dialog"><h3>Настройка действия</h3><p data-dependencies-intro></p><div data-dependencies-fields></div><p class="muted" data-dependencies-errors hidden></p><div class="action-dependencies-buttons"><button type="button" class="subtle" data-dependencies-skip>Пропустить</button><button type="submit" class="primary" data-dependencies-confirm>Добавить характеристики</button></div></form>';
 actionDependenciesDialog.prepend(popupClose(()=>actionDependenciesDialog.close()));document.body.append(actionDependenciesDialog);
@@ -1711,13 +1734,26 @@ function appendCatalogFormula(target,formula,definitions,owner){
 // one atomic, GM-only character command. The hover tooltip is a brief summary.
 const characterTracePanel=new CharacterTracePanel({canEdit:snapshot=>isEditorView()&&!!snapshot?.permissions?.manage,save:(snapshot,changes)=>{
  if(!isEditorView()||!snapshot.permissions?.manage||characterWatch.snapshot?.characterId!==snapshot.characterId)return false;
- return queueCommand('characterTraceEdit',{
+ if(characterEditSession&&(characterEditSession.saving||characterEditHasChanges()))return null;
+ const current=characterWatch.snapshot;
+ if(current.registryRevision!==snapshot.registryRevision||!sameVisibleData(current.instance,snapshot.instance))return null;
+ if(!queueCommand('characterTraceEdit',{
   characterId:snapshot.characterId,
   traceEdit:{expectedInstance:snapshot.instance,expectedRegistryRevision:snapshot.registryRevision,changes}
- });
+ }))return null;
+ characterPanel.inert=true;
+ return {client:outbox.data.client,seq:outbox.data.seq};
 }});
-function openCharacterTrace(snapshot,id){
+function openCharacterTrace(snapshot,id,refresh=false){
  if(!canReadStatTrace(snapshot))return false;
+ const d=characterEditSession;
+ if(characterTracePanel.pending)return false;
+ if(d&&characterEditHasChanges()){
+  if(refresh)return false;
+  if(d.saving||d.invalid.size||d.conflict||d.saveError||!d.name.trim()){toast('Сначала завершите сохранение изменений персонажа');return false;}
+  d.afterSave=()=>{if(sheetEdit)openCharacterTrace(characterWatch.snapshot,id);};
+  saveCharacterEdit();return true;
+ }
  if(!snapshot?.traceAvailable)return characterTracePanel.open(snapshot,id);
  const cached=characterWatch.traces.get(id);
  if(cached)return characterTracePanel.open({...snapshot,statTraces:cached},id);
@@ -1733,8 +1769,8 @@ function onCharacterTraceResponse(message){
 function refreshCharacterTrace(snapshot){
  const panel=characterTracePanel;if(!panel.openId)return;
  if(!snapshot||panel.snapshot?.characterId!==snapshot.characterId||!canReadStatTrace(snapshot)){panel.close(true);return;}
- if(panel.edits.size||panel.snapshot?.characterSequence===snapshot.characterSequence&&panel.snapshot?.revision===snapshot.revision)return;
- openCharacterTrace(snapshot,panel.openId);
+ if(panel.pending||panel.editingInput||panel.edits.size||panel.snapshot?.characterSequence===snapshot.characterSequence&&panel.snapshot?.revision===snapshot.revision)return;
+ openCharacterTrace(snapshot,panel.openId,true);
 }
 const actionReferencePanel=new ActionReferencePanel({detailed:detailedRules,editDefinition:id=>openMechanicEditor('action',id)});
 const effectReferencePanel=new EffectReferencePanel({detailed:detailedRules,editDefinition:id=>openMechanicEditor('effect',id),releaseArtwork:()=>sheetArtControllers.get('effect')?.abort(),artwork:(slot,snapshot,effect)=>renderSheetArtwork(slot,snapshot,'effect',effectDefinitionId(effect),effect.artworkAssetId),openItem:itemID=>{
@@ -1977,10 +2013,10 @@ function discardCharacterPanelDisplay(){characterArtwork.reset();releaseSheetThu
 const cloneEdit=value=>JSON.parse(JSON.stringify(value));
 function makeCharacterEdit(snapshot){
  return {characterId:snapshot.characterId,revision:snapshot.revision,registryRevision:snapshot.registryRevision,
-  name:snapshot.instance.name,description:snapshot.effective?.description||'',expectedInstance:cloneEdit(snapshot.instance),stats:cloneEdit(snapshot.effective.stats||{}),
+  base:snapshot,name:snapshot.instance.name,description:snapshot.effective?.description||'',expectedInstance:cloneEdit(snapshot.instance),stats:cloneEdit(snapshot.effective.stats||{}),
   resourceInitial:Object.fromEntries(Object.entries(snapshot.effective.resources||{}).map(([id,r])=>[id,cloneEdit(r.initial)])),
   resourceCurrent:Object.fromEntries(Object.entries(snapshot.effective.resources||{}).map(([id,r])=>[id,cloneEdit(r.current)])),
-  actionIds:[...(snapshot.effective.actionIds||[])],definitions:[],resetAvatar:false,placeholderAvatar:false,artworkPath:'',selectedMediaAsset:'',avatarFile:null,avatarPreview:'',places:[],saving:false,invalid:new Set(),conflict:false};
+  actionIds:[...(snapshot.effective.actionIds||[])],definitions:[],resetAvatar:false,placeholderAvatar:false,artworkPath:'',selectedMediaAsset:'',avatarFile:null,avatarPreview:'',places:[],saving:false,invalid:new Set(),conflict:false,leaveAfterSave:false,afterSave:null,saveError:''};
 }
 function editSnapshot(snapshot){
  if(!characterEditSession||characterEditSession.characterId!==snapshot.characterId)return snapshot;
@@ -2020,49 +2056,79 @@ function removeEditItem(id,kind){
 }
 function editRemoveButton(id,kind){const b=document.createElement('button');b.type='button';b.className='subtle character-edit-remove';b.title='Убрать у персонажа (определение останется в кампании)';b.textContent='Убрать';b.onclick=()=>removeEditItem(id,kind);return b;}
 function playerCharacterHasChanges(){
- const d=playerCharacterDraft,snapshot=characterWatch.snapshot;
- return !!(d&&snapshot?.characterId===d.characterId&&(d.name.trim()!==snapshot.instance.name||d.description.trim()!==(snapshot.effective?.description||'')||d.avatarFile||d.selectedMediaAsset||d.resetAvatar||d.placeholderAvatar||Object.keys(d.stats||{}).length));
+ const d=playerCharacterDraft;
+ return !!(d&&characterWatch.snapshot?.characterId===d.characterId&&(d.name.trim()!==d.baseName||d.description.trim()!==d.baseDescription||d.avatarFile||d.selectedMediaAsset||d.resetAvatar||d.placeholderAvatar||Object.keys(d.stats).length));
 }
 function characterEditHasChanges(){
- const d=characterEditSession,snapshot=characterWatch.snapshot;if(!d||!snapshot||d.characterId!==snapshot.characterId)return false;
- const current=Object.fromEntries(Object.entries(snapshot.effective?.resources||{}).map(([id,value])=>[id,value.current]));
- return characterEditMechanicsChanged(d,snapshot)||JSON.stringify(d.resourceCurrent)!==JSON.stringify(current)||$('characterRename').value.trim()!==(snapshot.instance.name||'')||d.description.trim()!==(snapshot.effective?.description||'')||!!(d.avatarFile||d.selectedMediaAsset||d.artworkPath||d.resetAvatar||d.placeholderAvatar);
+ const d=characterEditSession;if(!d||d.characterId!==characterWatch.snapshot?.characterId)return false;
+ const current=Object.fromEntries(Object.entries(d.base.effective?.resources||{}).map(([id,value])=>[id,value.current]));
+ return characterEditMechanicsChanged(d,d.base)||JSON.stringify(d.resourceCurrent)!==JSON.stringify(current)||d.name.trim()!==(d.base.instance.name||'')||d.description.trim()!==(d.base.effective?.description||'')||!!(d.avatarFile||d.selectedMediaAsset||d.artworkPath||d.resetAvatar||d.placeholderAvatar);
 }
 function canReorderSheet(){return sheetEdit&&!characterPanel.querySelector('.character-stat-value-slot.active');}
+function canEditCharacterArtwork(snapshot){
+ return sheetEdit&&!!(characterEditSession||playerCharacterDraft)&&!!snapshot?.permissions?.edit&&!state?.playerPreview;
+}
+function scheduleCharacterEdit(){
+ clearTimeout(characterEditTimer);characterEditTimer=null;
+ const d=characterEditSession||playerCharacterDraft;
+ if(!d||d.saving||d.conflict||d.saveError||d.invalid.size||!d.name.trim()||sheetDrag||characterTracePanel.pending||statCatalogDialog.open||actionDependenciesDialog.open||characterArtwork.dialog.open||mediaLibrary.picker)return;
+ if(!(characterEditSession?characterEditHasChanges():playerCharacterHasChanges()))return;
+ characterEditTimer=setTimeout(()=>{
+  characterEditTimer=null;
+  if((characterEditSession||playerCharacterDraft)!==d||d.saving||d.conflict||d.saveError||d.invalid.size||!d.name.trim()||sheetDrag||characterTracePanel.pending||statCatalogDialog.open||actionDependenciesDialog.open||characterArtwork.dialog.open||mediaLibrary.picker||characterPanel.contains(document.activeElement)&&document.activeElement.matches('textarea,input:not([type=checkbox]):not([type=range]):not([type=file])'))return;
+  if(characterEditSession)saveCharacterEdit();else savePlayerCharacterEdit();
+ },FORM_AUTOSAVE_DELAY);
+}
 function updateEditButtons(){
- const d=characterEditSession,identity=d||playerCharacterDraft;$('characterArtworkToggle').hidden=!!identity||!characterWatch.snapshot?.permissions?.edit||!!state?.playerPreview;$('characterEditHeader').hidden=!identity;$('characterAddToolbar').hidden=!(d&&sheetEdit);$('characterTokenOptions').hidden=!(d&&isEditorView());
+ const d=characterEditSession,identity=d||playerCharacterDraft;$('characterArtworkToggle').hidden=!canEditCharacterArtwork(characterWatch.snapshot);$('characterEditHeader').hidden=!identity;$('characterAddToolbar').hidden=!(d&&sheetEdit);$('characterTokenOptions').hidden=!(d&&isEditorView());
  sheetHintPanel.hidden=!sheetEdit||sheetHintClosed||sheetHintDismissed;
  sheetHint.hidden=sheetHintPanel.hidden;
- sheetHint.textContent=!sheetEdit?'':d?'Перетаскивайте строки между разделами и вкладками. Правый клик по разделу открывает переименование и удаление. Можно редактировать и добавлять статы. Раскладка сохраняется автоматически, игровые изменения — кнопкой «Сохранить». Наведите на число, чтобы увидеть путь значения.':'Перетаскивайте строки между разделами и вкладками. Наведите на раздел, чтобы открыть его. Правый клик по разделу позволяет переименовать или удалить его. Раскладка сохраняется автоматически.';
+ sheetHint.textContent=!sheetEdit?'':'Перетаскивайте строки между разделами и вкладками. Правый клик открывает настройки вкладки или раздела. Правки сохраняются автоматически.';
  characterPanel.classList.toggle('character-sheet-editing',sheetEdit);characterPanel.classList.toggle('character-drag-locked',sheetEdit&&!canReorderSheet());characterAvatarFrame.classList.toggle('character-avatar-editable',!!identity);characterAvatarFrame.tabIndex=identity?0:-1;characterAvatarFrame.setAttribute('role',identity?'button':'img');characterAvatarFrame.setAttribute('aria-label',identity?'Выбрать аватар персонажа':'Аватар персонажа');characterNameRow.hidden=!identity;$('characterName').hidden=!!identity;$('characterDescriptionRow').hidden=!identity;$('characterSubtitle').hidden=!!identity||!$('characterSubtitle').textContent;characterAvatarWrap.classList.toggle('editing',!!identity);
- $('characterMechanicsToggle').classList.toggle('active',sheetEdit);$('characterMechanicsToggle').setAttribute('aria-expanded',String(sheetEdit));
+ $('characterMechanicsToggle').classList.toggle('active',sheetEdit);$('characterMechanicsToggle').setAttribute('aria-expanded',String(sheetEdit));$('characterMechanicsToggle').textContent=sheetEdit?'Готово':'Настроить';$('characterMechanicsToggle').setAttribute('aria-label',sheetEdit?'Завершить редактирование персонажа':'Настроить персонажа');$('characterMechanicsToggle').title=sheetEdit?'Завершить редактирование (Esc)':'Настроить персонажа';
+ characterPanel.inert=characterPanel.hasAttribute('aria-busy')||!!identity?.saving||!!characterTracePanel.pending;
+ scheduleCharacterEdit();
  if(!identity){$('characterAddPopover').hidden=true;return;}
- if(!d){$('characterEditSave').hidden=!playerCharacterHasChanges();$('characterEditSave').disabled=!!playerCharacterDraft?.saving||!!playerCharacterDraft?.invalid?.size;$('characterEditCancel').disabled=!!playerCharacterDraft?.saving;$('characterEditFeedback').textContent=playerCharacterDraft?.saving?'Сохранение…':playerCharacterDraft?.invalid?.size?'Исправьте недопустимые значения.':playerCharacterHasChanges()?'Есть несохранённые изменения. Для выхода нажмите «Сохранить» или «Выход».':'';return;}
- $('characterEditSave').hidden=!characterEditHasChanges();$('characterEditSave').disabled=d.saving||d.invalid.size>0||d.conflict;
- $('characterEditCancel').disabled=d.saving;
- $('characterEditFeedback').textContent=d.conflict?'Данные изменились на сервере. Выйдите из настройки и повторите.':d.saving?'Сохранение…':d.invalid.size?'Исправьте недопустимые значения':characterEditHasChanges()?'Есть несохранённые изменения. Для выхода нажмите «Сохранить» или «Выход».':'';
+ const dirty=d?characterEditHasChanges():playerCharacterHasChanges();
+ $('characterEditFeedback').textContent=identity.saving?'Сохранение…':identity.conflict?'Данные изменились на сервере. Откройте настройки заново.':identity.saveError||(!identity.name.trim()?'Укажите имя персонажа':identity.invalid.size?'Исправьте недопустимые значения':dirty?'Ожидает сохранения':'');
+ if(!d)return;
  for(const el of characterPanel.querySelectorAll('.sheet-entry[draggable],.character-layout-tabs button[draggable],.character-action-section-tabs button[draggable],.sheet-heading[draggable]'))el.draggable=canReorderSheet();
 }
 function releaseEditSession(){if(statCatalogDialog.open)statCatalogDialog.close();if(actionDependenciesDialog.open)actionDependenciesDialog.close();const d=characterEditSession;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);if(mediaLibrary.picker)mediaLibrary.finishPicker(null);characterEditSession=null;updateEditButtons();}
-function releasePlayerEdit(){if(mediaLibrary.picker?.restricted)mediaLibrary.finishPicker(null);const d=playerCharacterDraft;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);playerCharacterDraft=null;}
+function releasePlayerEdit(){if(mediaLibrary.picker?.restricted)mediaLibrary.finishPicker(null);const d=playerCharacterDraft;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);playerCharacterDraft=null;scheduleCharacterEdit();}
 async function savePlayerCharacterEdit(){
- const d=playerCharacterDraft;if(!d||d.saving||d.characterId!==characterWatch.snapshot?.characterId)return;
- if(!d.name.trim()){toast('Укажите имя персонажа');return;}
- if(d.invalid.size){toast('Исправьте недопустимые значения');return;}
+ const d=playerCharacterDraft;if(!d||d.saving||!d.name.trim()||d.invalid.size||d.characterId!==characterWatch.snapshot?.characterId)return;
  d.saving=true;updateEditButtons();
  try{
   if(d.selectedMediaAsset){if(!queueCommand('characterAvatarSet',{characterId:d.characterId,avatarAssetId:d.selectedMediaAsset}))throw Error('Не удалось сохранить аватар');}
   else if(d.avatarFile){const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId:d.characterId,filename:d.avatarFile.name});await api(`/api/upload?${query}`,d.avatarFile,true);}
   else if(d.resetAvatar){if(!queueCommand('characterAvatarReset',{characterId:d.characterId}))throw new Error('Не удалось отправить сброс аватара');}
   else if(d.placeholderAvatar){if(!queueCommand('characterAvatarSet',{characterId:d.characterId,avatarAssetId:''}))throw new Error('Не удалось отправить очистку аватара');}
-  for(const [statId,statValue] of Object.entries(d.stats)){if(!queueCommand('characterStatSet',{characterId:d.characterId,statId,statValue}))throw new Error(`Не удалось сохранить ${statId}`);}
-  if((d.name.trim()!==characterWatch.snapshot?.instance?.name||d.description.trim()!==(characterWatch.snapshot?.effective?.description||''))&&!queueCommand('characterNameSet',{characterId:d.characterId,characterName:d.name.trim(),characterDescription:d.description.trim()}))throw new Error('Не удалось сохранить имя и описание');
-  releasePlayerEdit();sheetEdit=false;renderCharacterPanel();
- }catch(error){d.saving=false;toast(`Не удалось сохранить персонажа: ${error.message}`);updateEditButtons();}
+  if(playerCharacterDraft!==d)return;
+  clearCharacterImageDraft(d);d.resetAvatar=false;d.placeholderAvatar=false;
+  for(const [statId,statValue] of Object.entries(d.stats)){if(!queueCommand('characterStatSet',{characterId:d.characterId,statId,statValue}))throw new Error(`Не удалось сохранить ${statId}`);delete d.stats[statId];}
+  const name=d.name.trim(),description=d.description.trim();
+  if((name!==d.baseName||description!==d.baseDescription)&&!queueCommand('characterNameSet',{characterId:d.characterId,characterName:name,characterDescription:description}))throw new Error('Не удалось сохранить имя и описание');
+  d.baseName=name;d.baseDescription=description;d.saving=false;
+  if(d.leaveAfterSave){discardPlayerEdit();d.afterSave?.();return;}
+  renderCharacterPanel();
+ }catch(error){if(playerCharacterDraft===d){d.saving=false;d.saveError=error.message;updateEditButtons();}}
 }
 function discardPlayerEdit(){if(playerCharacterDraft?.saving)return false;releasePlayerEdit();sheetEdit=false;renderCharacterPanel();return true;}
 function discardEdit(){if(!characterEditSession||characterEditSession.saving)return false;releaseEditSession();sheetEdit=false;characterSettingsOpen=false;renderCharacterPanel();return true;}
-function confirmLeaveEdit(){if(!characterEditSession)return true;if(characterEditSession.saving){toast('Дождитесь подтверждения сохранения');return false;}if(characterEditHasChanges()&&!confirm('Несохранённые изменения персонажа будут потеряны. Выйти?'))return false;return discardEdit();}
+function confirmLeaveEdit(afterSave){
+ const d=characterEditSession||playerCharacterDraft;
+ if(!d)return true;
+ if(d.saving){if(!d.leaveAfterSave||afterSave)d.afterSave=afterSave;d.leaveAfterSave=true;return false;}
+ const dirty=characterEditSession?characterEditHasChanges():playerCharacterHasChanges();
+ if(dirty&&d.name.trim()&&!d.invalid.size&&!d.conflict&&!d.saveError){
+  d.leaveAfterSave=true;d.afterSave=afterSave;
+  if(characterEditSession)saveCharacterEdit();else savePlayerCharacterEdit();
+  return false;
+ }
+ if(dirty&&!confirm('Несохранённые изменения персонажа будут потеряны. Выйти?'))return false;
+ return characterEditSession?discardEdit():discardPlayerEdit();
+}
 function openCharacterEdit(){const snapshot=characterWatch.snapshot;if(!snapshot?.permissions?.manage||!isEditorView())return;
  cancelCharacterStatTimers(snapshot.characterId);characterEditSession=makeCharacterEdit(snapshot);sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;characterMechanicsOpen=false;
  if(!resourceDefinitionRegistry)refreshResourceDefinitions();renderCharacterPanel();
@@ -2083,10 +2149,9 @@ function characterEditMechanicsChanged(d,snapshot){
  return d.definitions.length>0||JSON.stringify(d.stats)!==JSON.stringify(old.stats||{})||JSON.stringify(d.resourceInitial)!==JSON.stringify(initial)||JSON.stringify(d.actionIds)!==JSON.stringify(old.actionIds||[]);
 }
 async function saveCharacterEdit(){const d=characterEditSession;if(!d||d.saving||d.invalid.size||d.conflict)return;
- if(!$('characterRename').value.trim()){toast('Укажите имя персонажа');return;}
- d.name=$('characterRename').value.trim();
- const original=characterWatch.snapshot;if(d.characterId!==original?.characterId||JSON.stringify(d.expectedInstance)!==JSON.stringify(original.instance)){d.conflict=true;updateEditButtons();return;}
- if(characterEditMechanicsChanged(d,original)&&!confirmMechanicalEdit(original))return;
+ if(!d.name.trim())return;
+ const original=characterWatch.snapshot;if(d.characterId!==original?.characterId||!sameCharacterEditInstance(d.expectedInstance,original.instance)){d.conflict=true;updateEditButtons();return;}
+ if(characterEditMechanicsChanged(d,original)&&!confirmMechanicalEdit(original)){d.saveError='Изменения механики требуют подтверждения.';d.leaveAfterSave=false;updateEditButtons();return;}
  d.saving=true;updateEditButtons();
  let preparedArtwork='',preparedAsset='';
  try{
@@ -2095,15 +2160,34 @@ async function saveCharacterEdit(){const d=characterEditSession;if(!d||d.saving|
    else if(d.artworkPath){preparedArtwork=d.artworkPath;}
    if(characterEditSession!==d){return;}
    const request={expectedCharacterRevision:d.revision,expectedRegistryRevision:d.registryRevision,expectedInstance:d.expectedInstance,
-     name:d.name,description:d.description.trim(),stats:d.stats,resourceInitial:d.resourceInitial,resourceCurrent:d.resourceCurrent,actionIds:d.actionIds,
+     name:d.name.trim(),description:d.description.trim(),stats:d.stats,resourceInitial:d.resourceInitial,resourceCurrent:d.resourceCurrent,actionIds:d.actionIds,
      definitions:d.definitions,resetAvatar:d.resetAvatar,placeholderAvatar:d.placeholderAvatar,...(preparedArtwork?{artworkPath:preparedArtwork}:{}),...(preparedAsset?{avatarAssetId:preparedAsset}:{})};
    if(!queueCommand('characterEdit',{characterId:d.characterId,characterEdit:request})){
-     d.saving=false;toast('Не удалось отправить изменения');updateEditButtons();
+     d.saving=false;d.saveError='Не удалось отправить изменения';updateEditButtons();
    }
- }catch(error){d.saving=false;toast(`Не удалось подготовить сохранение: ${error.message}`);updateEditButtons();}
+ }catch(error){if(characterEditSession===d){d.saving=false;d.saveError=`Не удалось подготовить сохранение: ${error.message}`;updateEditButtons();}}
 }
-$('characterEditCancel').onclick=()=>playerCharacterDraft?(playerCharacterHasChanges()&&!confirm('Несохранённые изменения персонажа будут потеряны. Выйти?')?false:discardPlayerEdit()):confirmLeaveEdit();$('characterEditSave').onclick=()=>playerCharacterDraft?savePlayerCharacterEdit():saveCharacterEdit();
+$('characterBestiaryLink').onclick=event=>event.preventDefault(); // Navigation placeholder.
+// A click on a related floating editor or a modal must not exit sheet editing.
+function sheetExternalEditor(target){
+ return target?.closest?.('dialog,.character-trace-shell,.character-sheet-hint-panel,.action-reference-shell,.effect-reference-shell,.character-item-drawer,#mediaLibraryMount,.inspector-resize');
+}
+document.addEventListener('click',event=>{
+ const path=event.composedPath();
+ if(!sheetEdit||event.defaultPrevented||path.includes(characterPanel)||path.some(sheetExternalEditor)||document.querySelector('dialog:modal')||!characterTracePanel.host.hidden||sheetDrag)return;
+ const d=characterEditSession||playerCharacterDraft;
+ // Incidental clicks must not discard an invalid or conflicting draft.
+ if(d&&!d.leaveAfterSave&&!d.invalid.size&&d.name.trim()&&!d.conflict&&!d.saveError)confirmLeaveEdit();
+});
 $('characterAddToggle').onclick=()=>openStatCatalog();
+characterPanel.addEventListener('focusout',scheduleCharacterEdit);
+characterPanel.addEventListener('input',()=>{
+ const d=characterEditSession||playerCharacterDraft;
+ if(d?.saveError&&!d.conflict){d.saveError='';d.leaveAfterSave=false;d.afterSave=null;updateEditButtons();}
+});
+statCatalogDialog.addEventListener('close',scheduleCharacterEdit);
+actionDependenciesDialog.addEventListener('close',scheduleCharacterEdit);
+characterArtwork.dialog.addEventListener('close',scheduleCharacterEdit);
 window.addEventListener('beforeunload',event=>{if(characterEditHasChanges()&&!characterEditSession.saving||playerCharacterHasChanges()&&!playerCharacterDraft.saving){event.preventDefault();event.returnValue='';}});
 
 let sheetEdit=false,sheetScope='',sheetLayout=null,sheetDrag=null,sheetDropMarker=null;
@@ -2111,14 +2195,32 @@ let sheetDragContext=null,sheetDragDestination=null,sheetDragPending=null;
 const selectedSheetSections=new Map();
 let sheetTabScroll=0,actionSectionScroll=0;
 const registeredSheetTabs=new WeakSet();
+let observedSectionTabs=null;
+function markSheetOverflow(host){
+ host.classList.toggle('has-tabs-before',host.scrollLeft>1);
+ host.classList.toggle('has-tabs-after',host.scrollWidth-host.clientWidth-host.scrollLeft>1);
+ if(host.id==='characterLayoutTabs'){
+  $('characterTabsPrev').disabled=host.scrollLeft<=1;
+  $('characterTabsNext').disabled=host.scrollWidth-host.clientWidth-host.scrollLeft<=1;
+ }
+}
+for(const [id,direction] of [['characterTabsPrev',-1],['characterTabsNext',1]]){
+ const button=$(id),tabs=$('characterLayoutTabs');
+ button.onclick=()=>tabs.scrollBy({left:direction*Math.max(100,tabs.clientWidth*.75),behavior:'smooth'});
+ button.ondragover=event=>{if(sheetDrag&&!button.disabled){event.preventDefault();tabs.scrollLeft+=direction*40;}};
+}
+const sheetTabObserver=new ResizeObserver(entries=>{for(const {target} of entries)markSheetOverflow(target);});
 // Wheel and mouse-drag scrolling for overflowing sheet tabs. Native touch
 // scrolling remains available; editing mode preserves HTML drag-and-drop.
 function horizontalSheetTabs(host,kind,allowDrag){
  const current=()=>kind==='main'?sheetTabScroll:actionSectionScroll;
  const remember=()=>{if(kind==='main')sheetTabScroll=host.scrollLeft;else actionSectionScroll=host.scrollLeft;};
  host.scrollLeft=current();
+ markSheetOverflow(host);
  if(registeredSheetTabs.has(host))return;
- registeredSheetTabs.add(host);host.addEventListener('scroll',remember,{passive:true});
+ if(kind==='sections')observedSectionTabs=host;
+ sheetTabObserver.observe(host);
+ registeredSheetTabs.add(host);host.addEventListener('scroll',()=>{remember();markSheetOverflow(host);},{passive:true});
  host.addEventListener('wheel',event=>{
   // The whole tab strip owns wheel input, including at either scroll edge.
   // Never let it scroll the character panel vertically on any sheet tab.
@@ -2166,6 +2268,22 @@ function sheetEntryList(snapshot){
  return entries;
 }
 function sheetMutate(callback){if(!sheetLayout)return;sheetLayout=normalizeLayout(callback(sheetLayout));saveLayout(sheetScope,sheetLayout);if(characterWatch.snapshot)renderCharacterPanel();}
+function sheetTabMenu(tab){
+ const options=[];
+ const add=(name,action)=>options.push({name,action});
+ if(sheetLayout.defaultTab===tab.id)add('Сбросить выбор начальной вкладки',()=>sheetMutate(layout=>{delete layout.defaultTab;return layout;}));
+ else add('Открывать эту вкладку по умолчанию',()=>sheetMutate(layout=>{layout.defaultTab=tab.id;return layout;}));
+ if(sheetEdit){
+  if(!['stats','actions','inventory','effects'].includes(tab.id))add('Переименовать вкладку',()=>{const name=prompt('Новое название',tab.name);if(name?.trim())sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).name=name.trim().slice(0,120);return layout;});});
+  if(!['stats','inventory','effects'].includes(tab.id))add('Удалить вкладку',()=>sheetMutate(layout=>removeSheetTab(layout,tab.id)));
+  if(tab.id!=='effects')add('Создать раздел',()=>{const name=prompt('Название раздела');if(!name?.trim())return;const id=`user:${Date.now().toString(36)}${Math.random().toString(36).slice(2,7)}`;sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).sections.push({id,name:name.trim().slice(0,120),view:'list',collapsed:false,items:[]});return layout;});});
+  const hidden=sheetEntryList(editSnapshot(characterWatch.snapshot)).filter(entry=>sheetLayout.hidden.includes(entry.key));
+  if(hidden.length)add(`Скрытые (${hidden.length})`,()=>{const answer=prompt(hidden.map((entry,i)=>`${i+1}. ${entry.name}`).join('\n'));const entry=hidden[Number(answer)-1];if(entry)sheetMutate(layout=>{layout.hidden=layout.hidden.filter(item=>item!==entry.key);return layout;});});
+  if(sheetLayout.actionsHidden)add('Вернуть вкладку «Действия»',()=>sheetMutate(layout=>{delete layout.actionsHidden;delete layout.actionsFallback;characterActiveTab='actions';return layout;}));
+ }
+ const index=Number(prompt(`Вкладка «${tab.name}»:\n${options.map(({name},i)=>`${i+1}. ${name}`).join('\n')}`))-1;
+ options[index]?.action();
+}
 function ensureSheetSection(layout,tab,section){const target=layout.tabs.find(t=>t.id===tab.id);if(target&&!target.sections.some(s=>s.id===section.id))target.sections.push({...section,items:[...section.items]});return layout;}
 function sheetSectionMenu(tab,section,entries){
  const actions=['Переименовать','Список / сетка','Свернуть / развернуть','Переместить раздел','Удалить раздел'];
@@ -2176,7 +2294,7 @@ function sheetSectionMenu(tab,section,entries){
  if(index===2)sheetMutate(layout=>{ensureSheetSection(layout,tab,section);const target=layout.tabs.find(t=>t.id===tab.id).sections.find(s=>s.id===section.id);target.view=target.view==='grid'?'list':'grid';return layout;});
  if(index===3)sheetMutate(layout=>{ensureSheetSection(layout,tab,section);const target=layout.tabs.find(t=>t.id===tab.id).sections.find(s=>s.id===section.id);target.collapsed=!target.collapsed;return layout;});
  if(index===4){const options=sheetLayout.tabs.map(t=>`${t.id}: ${t.name}`).join('\n');const destination=prompt(`Перенести в какую вкладку?\n${options}`,tab.id);if(destination&&destination!==tab.id)sheetMutate(layout=>{ensureSheetSection(layout,tab,section);const from=layout.tabs.find(t=>t.id===tab.id),to=layout.tabs.find(t=>t.id===destination);if(!to)return layout;const pos=from.sections.findIndex(s=>s.id===section.id);if(pos>=0)to.sections.push(...from.sections.splice(pos,1));return layout;});}
- if(index===5)sheetMutate(layout=>{ensureSheetSection(layout,tab,section);const from=layout.tabs.find(t=>t.id===tab.id),old=from.sections.find(s=>s.id===section.id);if(!old)return layout;from.sections=from.sections.filter(s=>s!==old);const target=layout.tabs.find(t=>t.id==='stats'||t.id==='actions');for(const key of old.items){const destination=key.startsWith('action:')?'actions':'stats';const t=layout.tabs.find(t=>t.id===destination);let section=t.sections.find(s=>s.id===`auto:${destination}:${encodeURIComponent(destination==='stats'?'Характеристики':'Прочие действия')}`);if(!section){section={id:`auto:${destination}:${encodeURIComponent(destination==='stats'?'Характеристики':'Прочие действия')}`,name:destination==='stats'?'Характеристики':'Прочие действия',view:destination==='stats'?'list':'grid',collapsed:false,items:[]};t.sections.push(section);}section.items.push(key);}return layout;});
+ if(index===5)sheetMutate(layout=>{ensureSheetSection(layout,tab,section);const from=layout.tabs.find(t=>t.id===tab.id),old=from.sections.find(s=>s.id===section.id);if(!old)return layout;from.sections=from.sections.filter(s=>s!==old);for(const key of old.items){const destination=sheetEntryTab(layout,key.startsWith('action:')?'action':'stat');const t=layout.tabs.find(t=>t.id===destination);let section=t.sections.find(s=>s.id===`auto:${destination}:${encodeURIComponent(destination==='stats'?'Характеристики':'Прочие действия')}`);if(!section){section={id:`auto:${destination}:${encodeURIComponent(destination==='stats'?'Характеристики':'Прочие действия')}`,name:destination==='stats'?'Характеристики':'Прочие действия',view:destination==='stats'?'list':'grid',collapsed:false,items:[]};t.sections.push(section);}section.items.push(key);}return layout;});
 }
 function sheetEntryMenu(key,entries){
  const options=buildSheet(sheetLayout,entries).tabs.flatMap(tab=>tab.sections.map(section=>({tab,section})));
@@ -2189,7 +2307,7 @@ function clearSheetDrag(){
  clearSheetDragPreview();
  sheetDropMarker?.remove();sheetDropMarker=null;
  document.querySelectorAll('.sheet-entry-moving,.sheet-drop').forEach(node=>node.classList.remove('sheet-entry-moving','sheet-drop'));
- sheetDrag=null;
+ const wasDragging=!!sheetDrag;sheetDrag=null;if(wasDragging)scheduleCharacterEdit();
 }
 function previewSheetDrop(event,listing){
  if(sheetDrag?.kind!=='item')return;
@@ -2249,8 +2367,9 @@ function openSheetDragPreview(tabID,sectionID=''){
  if(!preview){preview=document.createElement('div');preview.id='characterSheetDropPreview';preview.className='character-sheet-drop-preview';body.before(preview);}
  preview.replaceChildren();body.classList.add('sheet-drag-original');
  for(const button of $('characterLayoutTabs').querySelectorAll('[role=tab]'))button.setAttribute('aria-selected',String(button.dataset.tabId===tabID));
- const nav=document.createElement('nav');nav.className='character-action-section-tabs sheet-drag-preview-tabs';nav.setAttribute('aria-label',`Разделы вкладки ${tab.name}`);
  const sectionList=tab.sections.length?tab.sections:[section];
+ /* Secondary drag-preview tabs (disabled together with the secondary strip).
+ const nav=document.createElement('nav');nav.className='character-action-section-tabs sheet-drag-preview-tabs';nav.setAttribute('aria-label',`Разделы вкладки ${tab.name}`);
  for(const option of sectionList){
   const button=document.createElement('button');button.type='button';button.textContent=option.name;
   button.setAttribute('aria-selected',String(option.id===section.id));
@@ -2259,9 +2378,12 @@ function openSheetDragPreview(tabID,sectionID=''){
   nav.append(button);
  }
  preview.append(nav);
+ */
+ const groups=groupSheetActionSources(snapshot,sectionList);
+ for(const destination of sectionList){
+ const heading=document.createElement('div');heading.className='sheet-heading sheet-drag-preview-heading';heading.textContent=destination.name;preview.append(heading);
  const listing=document.createElement('div');listing.className='sheet-list';listing.classList.add('sheet-drag-preview-list');
- const groups=groupSheetActionSources(snapshot,[section]);
- for(const key of section.items){
+ for(const key of destination.items){
   if(groups.handled.has(key)&&!groups.byEntry.has(key))continue;
   const sourceGroups=groups.byEntry.get(key);
   const displays=sourceGroups?.length?sourceGroups.map(group=>renderSourceActionGroup(snapshot,group)):[elements.get(key)?.cloneNode(true)];
@@ -2271,8 +2393,9 @@ function openSheetDragPreview(tabID,sectionID=''){
   }
  }
  listing.ondragover=event=>previewSheetDrop(event,listing);
- listing.ondrop=event=>{if(sheetDrag?.kind!=='item')return;event.preventDefault();event.stopPropagation();let next=sheetDropMarker?.nextElementSibling;const keys=sheetDrag.keys||[sheetDrag.key];while(next&&keys.includes(next.dataset.sheetItem))next=next.nextElementSibling;commitSheetItemDrop(tab,section,next?.dataset.sheetItem||'');};
+ listing.ondrop=event=>{if(sheetDrag?.kind!=='item')return;event.preventDefault();event.stopPropagation();let next=sheetDropMarker?.parentElement===listing?sheetDropMarker.nextElementSibling:null;const keys=sheetDrag.keys||[sheetDrag.key];while(next&&keys.includes(next.dataset.sheetItem))next=next.nextElementSibling;commitSheetItemDrop(tab,destination,next?.dataset.sheetItem||'');};
  preview.append(listing);
+ }
 }
 function queueSheetDragPreview(tabID,sectionID=''){
  if(sheetDrag?.kind!=='item')return;
@@ -2282,20 +2405,19 @@ function queueSheetDragPreview(tabID,sectionID=''){
  // A short hover prevents accidental switches when crossing tab labels.
  sheetDragPending={key,timer:setTimeout(()=>{sheetDragPending=null;openSheetDragPreview(tabID,sectionID);},160)};
 }
-function renderSheetLayout(snapshot){
+function renderSheetLayout(snapshot,full,entries,revealActive){
  if(characterBrowseID!==snapshot.characterId){characterBrowseID=snapshot.characterId;characterBrowseAction='';characterBrowseItem='';closeInventoryDrawer();characterInventoryQuery='';characterInventoryFilter='all';characterEffectQuery='';characterEffectFilter='active';effectReferencePanel.close();selectedSheetSections.clear();actionSectionScroll=0;}
- const scope=sheetSavedScope();if(scope!==sheetScope){sheetScope=scope;sheetLayout=loadLayout(scope);characterActiveTab='stats';selectedSheetSections.clear();sheetTabScroll=0;actionSectionScroll=0;}
- const entries=sheetEntryList(snapshot);
- const full=buildSheet(sheetLayout,entries);
  if(characterEditSession){for(const {key,tab} of characterEditSession.places){for(const t of full.tabs)for(const section of t.sections)section.items=section.items.filter(x=>x!==key);let target=full.tabs.find(t=>t.id===tab);if(!target)continue;let group=target.sections.find(x=>x.id===`user:added:${tab}`);if(!group){group={id:`user:added:${tab}`,name:'Добавлено',view:'grid',collapsed:false,items:[]};target.sections.push(group);}group.items.push(key);}}
  const tabs=$('characterLayoutTabs'),body=$('characterLayoutContent');
  const elements=new Map([...document.querySelectorAll('#characterLayoutContent [data-sheet-item],#characterStats [data-sheet-item],#characterResources [data-sheet-item],#characterActions [data-sheet-item]')].map(node=>[node.dataset.sheetItem,node]));
  sheetDragContext={full,elements,snapshot};clearSheetDragPreview();
+ if(observedSectionTabs){sheetTabObserver.unobserve(observedSectionTabs);observedSectionTabs=null;}
  tabs.replaceChildren();body.replaceChildren();
- if(!full.tabs.some(tab=>tab.id===characterActiveTab))characterActiveTab='stats';
  for(const tab of full.tabs){
   const button=document.createElement('button');button.type='button';button.textContent=tab.name;button.setAttribute('role','tab');button.setAttribute('aria-selected',String(characterActiveTab===tab.id));button.onclick=()=>{characterActiveTab=tab.id;closeInventoryDrawer();renderCharacterPanel();};
   button.dataset.tabId=tab.id;
+  button.title=sheetLayout.defaultTab===tab.id?'Вкладка по умолчанию · правый клик для настройки':'Правый клик для настройки вкладки';
+  button.oncontextmenu=event=>{event.preventDefault();sheetTabMenu(tab);};
   if(sheetEdit){
    button.draggable=tab.id!=='effects'&&canReorderSheet();button.ondragend=clearSheetDrag;
    button.ondragstart=event=>{if(tab.id==='effects'||!canReorderSheet()){event.preventDefault();return;}clearSheetDrag();sheetDrag={kind:'tab',id:tab.id};event.dataTransfer.setData('text/plain',tab.id);};
@@ -2305,15 +2427,19 @@ function renderSheetLayout(snapshot){
     if(sheetDrag.kind==='item'){const dest=sheetDragDestination?.tabID===tab.id?sheetDragDestination:null;const section=tab.sections.find(s=>s.id===dest?.sectionID)||sheetTargetSection(tab);commitSheetItemDrop(tab,section);return;}
     sheetDropMarker?.remove();sheetDropMarker=null;
     const moving={...sheetDrag};clearSheetDrag();
-    if(moving.kind==='section')sheetMutate(layout=>{const from=layout.tabs.find(t=>t.id===moving.tab),to=layout.tabs.find(t=>t.id===tab.id);const section=from?.sections.find(s=>s.id===moving.id);if(section&&to&&from!==to){from.sections=from.sections.filter(s=>s!==section);to.sections.push(section);}characterActiveTab=tab.id;return layout;});
+    if(moving.kind==='section')sheetMutate(layout=>{const from=layout.tabs.find(t=>t.id===moving.tab),to=layout.tabs.find(t=>t.id===tab.id);const section=from?.sections.find(s=>s.id===moving.id)||full.tabs.find(t=>t.id===moving.tab)?.sections.find(s=>s.id===moving.id);if(section&&from&&to&&from!==to){from.sections=from.sections.filter(s=>s.id!==section.id);to.sections.push({...section,items:[...section.items]});}characterActiveTab=tab.id;return layout;});
     else if(moving.kind==='tab')sheetMutate(layout=>{const before=layout.tabs.findIndex(t=>t.id===tab.id),from=layout.tabs.findIndex(t=>t.id===moving.id);if(from>=0&&before>=0)layout.tabs.splice(before,0,...layout.tabs.splice(from,1));return layout;});
    };
-   button.oncontextmenu=event=>{event.preventDefault();if(['stats','actions','inventory','effects'].includes(tab.id))return;const answer=prompt('1. Переименовать\n2. Удалить вкладку');if(answer==='1'){const name=prompt('Новое название',tab.name);if(name?.trim())sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).name=name.trim().slice(0,120);return layout;});}if(answer==='2')sheetMutate(layout=>{const removed=layout.tabs.find(t=>t.id===tab.id);layout.tabs=layout.tabs.filter(t=>t!==removed);for(const section of removed.sections)for(const key of section.items){const target=key.startsWith('action:')?'actions':'stats';let bucket=layout.tabs.find(t=>t.id===target).sections.find(s=>s.id===`auto:${target}:${encodeURIComponent('Восстановлено')}`);if(!bucket){bucket={id:`auto:${target}:${encodeURIComponent('Восстановлено')}`,name:'Восстановлено',view:'list',collapsed:false,items:[]};layout.tabs.find(t=>t.id===target).sections.push(bucket);}bucket.items.push(key);}return layout;});};}
+  }
 
   tabs.append(button);
  }
- horizontalSheetTabs(tabs,'main',!sheetEdit);
  if(sheetEdit){const add=document.createElement('button');add.type='button';add.textContent='+';add.title='Новая вкладка';add.onclick=()=>{const name=prompt('Название новой вкладки');if(name?.trim())sheetMutate(layout=>{const id=`user:${Date.now().toString(36)}${Math.random().toString(36).slice(2,7)}`;layout.tabs.push({id,name:name.trim().slice(0,120),sections:[]});characterActiveTab=id;return layout;});};tabs.append(add);}
+ horizontalSheetTabs(tabs,'main',!sheetEdit);
+ if(revealActive){
+  const active=tabs.querySelector('[aria-selected="true"]');
+  if(active){const bounds=active.getBoundingClientRect(),strip=tabs.getBoundingClientRect();tabs.scrollLeft+=bounds.right>strip.right?bounds.right-strip.right:Math.min(0,bounds.left-strip.left);sheetTabScroll=tabs.scrollLeft;markSheetOverflow(tabs);}
+ }
  const selected=full.tabs.find(t=>t.id===characterActiveTab);
  if(!selected)return;
  if(selected.id!=='inventory'&&!inventoryDrawer.hidden)closeInventoryDrawer();
@@ -2335,9 +2461,11 @@ function renderSheetLayout(snapshot){
    section.append(heading);
    const browse=document.createElement('div');browse.id='characterInventoryBrowse';section.append(browse);sheetMain.append(section);
   }
- // In normal play action sections become a separate horizontal tab strip.
- const sectionTabsActive=selected.sections.length>0||sheetEdit;
- let visibleSections=selected.sections;
+ // Temporarily show all sections within the primary tab. Keep the second-tier
+ // implementation below for reactivation; the layout model remains unchanged.
+ const sectionTabsActive=false;
+ let visibleSections=sheetEdit?selected.sections:selected.sections.filter(section=>section.items.some(key=>!sourceGroups?.handled.has(key)||sourceGroups.byEntry.has(key)));
+ /* Secondary tab strip (disabled): restore sectionTabsActive and this block to re-enable.
  if(sectionTabsActive){
   visibleSections=sheetEdit?selected.sections:selected.sections.filter(section=>section.items.some(key=>!sourceGroups?.handled.has(key)||sourceGroups.byEntry.has(key)));
   if(!visibleSections.some(section=>section.id===selectedSheetSections.get(selected.id)))selectedSheetSections.set(selected.id,visibleSections[0]?.id||'');
@@ -2370,11 +2498,12 @@ function renderSheetLayout(snapshot){
   body.prepend(nav);horizontalSheetTabs(nav,'sections',!sheetEdit);
   visibleSections=visibleSections.filter(section=>section.id===selectedSheetSections.get(selected.id));
  }
+ */
  for(const section of visibleSections){
   const wrapper=document.createElement('section');wrapper.className='character-section sheet-section';wrapper.dataset.section=section.id;
   const heading=document.createElement('div');heading.className='sheet-heading';if(sheetEdit){heading.draggable=canReorderSheet();heading.ondragend=clearSheetDrag;heading.ondragstart=event=>{if(!canReorderSheet()){event.preventDefault();return;}clearSheetDrag();sheetDrag={kind:'section',id:section.id,tab:selected.id};event.dataTransfer.setData('text/plain',section.id);};heading.ondragover=event=>event.preventDefault();heading.ondrop=event=>{event.preventDefault();if(sheetDrag?.kind==='section')sheetMutate(layout=>{const from=layout.tabs.find(t=>t.id===sheetDrag.tab),to=layout.tabs.find(t=>t.id===selected.id);let moving=from?.sections.find(s=>s.id===sheetDrag.id);if(!moving){moving=buildSheet(layout,entries).tabs.find(t=>t.id===sheetDrag.tab)?.sections.find(s=>s.id===sheetDrag.id);if(moving)moving={...moving,items:[...moving.items]};}if(!moving||!to)return layout;for(const t of layout.tabs)t.sections=t.sections.filter(s=>s.id!==moving.id);const index=to.sections.findIndex(s=>s.id===section.id);to.sections.splice(index<0?to.sections.length:index,0,moving);return layout;});sheetDrag=null;};}const collapse=document.createElement('button');collapse.type='button';collapse.className='subtle';collapse.textContent=`${section.collapsed?'▸':'▾'} ${section.name}`;collapse.onclick=()=>sheetMutate(layout=>{const target=layout.tabs.find(t=>t.id===selected.id)?.sections.find(s=>s.id===section.id);if(!target){const targetSection={...section,collapsed:!section.collapsed};layout.tabs.find(t=>t.id===selected.id).sections.push(targetSection);}else target.collapsed=!target.collapsed;return layout;});heading.append(collapse);
   if(sheetEdit){const more=document.createElement('button');more.type='button';more.textContent='⋯';more.className='subtle';more.onclick=()=>sheetSectionMenu(selected,section,entries);heading.append(more);heading.oncontextmenu=event=>{event.preventDefault();sheetSectionMenu(selected,section,entries);};}
-  if(!sectionTabsActive)wrapper.append(heading);const listing=document.createElement('div');const hasGroups=section.items.some(key=>sourceGroups?.handled.has(key));const tableActions=!sheetEdit&&!hasGroups&&section.items.length>0&&section.items.every(key=>key.startsWith('action:'));listing.className=sheetEdit?'sheet-list':hasGroups?'sheet-source-actions':tableActions?'sheet-action-table':section.view==='grid'?'sheet-grid':'sheet-list';if(tableActions){const header=document.createElement('div');header.className='character-action-columns';for(const label of ['ДЕЙСТВИЕ','ФОРМУЛА']){const cell=document.createElement('span');cell.textContent=label;header.append(cell);}listing.append(header);}listing.hidden=sectionTabsActive?false:section.collapsed;if(sheetEdit)listing.style.minHeight='28px';
+  if(!sectionTabsActive&&sheetEdit)wrapper.append(heading);const listing=document.createElement('div');const hasGroups=section.items.some(key=>sourceGroups?.handled.has(key));const tableActions=!sheetEdit&&!hasGroups&&section.items.length>0&&section.items.every(key=>key.startsWith('action:'));listing.className=sheetEdit?'sheet-list':hasGroups?'sheet-source-actions':tableActions?'sheet-action-table':section.view==='grid'?'sheet-grid':'sheet-list';if(tableActions){const header=document.createElement('div');header.className='character-action-columns';for(const label of ['ДЕЙСТВИЕ','ФОРМУЛА']){const cell=document.createElement('span');cell.textContent=label;header.append(cell);}listing.append(header);}listing.hidden=!sectionTabsActive&&sheetEdit&&section.collapsed;if(sheetEdit)listing.style.minHeight='28px';
   if(sheetEdit){
    listing.ondragover=event=>previewSheetDrop(event,listing);
    listing.ondrop=event=>{if(sheetDrag?.kind!=='item')return;event.preventDefault();event.stopPropagation();finishSheetDrop(selected,section);};
@@ -2419,10 +2548,10 @@ $('characterTokenOptions').onclick=()=>{if(!sheetEdit||!isEditorView())return;ch
 $('characterLayoutToggle').onclick=()=>{};
 $('characterSettingsToggle').onclick=()=>{};
 $('characterMechanicsToggle').onclick=()=>{
- if(sheetEdit){if(characterEditSession){confirmLeaveEdit();return;}if(playerCharacterDraft){if(playerCharacterHasChanges()&&!confirm('Несохранённые изменения персонажа будут потеряны. Выйти?'))return;discardPlayerEdit();return;}sheetEdit=false;characterSettingsOpen=false;renderCharacterPanel();return;}
+ if(sheetEdit){if(characterEditSession||playerCharacterDraft){confirmLeaveEdit();return;}sheetEdit=false;characterSettingsOpen=false;renderCharacterPanel();return;}
  const snapshot=characterWatch.snapshot;if(!snapshot?.permissions?.edit)return;
  if(snapshot.permissions.manage&&isEditorView())openCharacterEdit();
- else{playerCharacterDraft={characterId:snapshot.characterId,name:snapshot.instance.name||'',description:snapshot.effective?.description||'',avatarFile:null,avatarPreview:'',resetAvatar:false,placeholderAvatar:false,saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
+ else{const name=snapshot.instance.name||'',description=snapshot.effective?.description||'';playerCharacterDraft={characterId:snapshot.characterId,name,description,baseName:name.trim(),baseDescription:description.trim(),avatarFile:null,avatarPreview:'',resetAvatar:false,placeholderAvatar:false,saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
 };
 // Frequent server snapshots change values much more often than the sheet
 // structure. Preserve live DOM (including scroll and search focus) and only
@@ -2525,10 +2654,16 @@ function renderCharacterPanel(incremental=false){
  if(actionTargetPicker.request?.action.characterId!==linkedID)actionTargetPicker.close();
  const loading=!!linkedID&&!ready&&(characterWatchReason==='pending'||characterWatchReason==='replaced'),retainDisplayed=!!token&&loading&&!!characterDisplayedID&&!$('characterSummary').hidden,deferInitial=!!token&&loading&&!characterDisplayedID;
  characterPanel.hidden=!token||deferInitial;
- characterPanel.inert=retainDisplayed;if(retainDisplayed)characterPanel.setAttribute('aria-busy','true');else characterPanel.removeAttribute('aria-busy');
- if(!token){characterArtwork.reset();releaseSheetThumbs('list');lastRenderedCharacterSnapshot=null;effectReferencePanel.close();closeInventoryDrawer();if(characterEditSession)releaseEditSession();if(playerCharacterDraft)releasePlayerEdit();sheetEdit=false;characterSettingsOpen=false;characterMechanicsOpen=false;updateEditButtons();$('characterSettingsPanel').hidden=true;characterRecoveryToggle.hidden=true;return;}
+ characterPanel.inert=retainDisplayed||!!(characterEditSession||playerCharacterDraft)?.saving||!!characterTracePanel.pending;if(retainDisplayed)characterPanel.setAttribute('aria-busy','true');else characterPanel.removeAttribute('aria-busy');
+ if(!token){
+  characterArtwork.reset();releaseSheetThumbs('list');lastRenderedCharacterSnapshot=null;effectReferencePanel.close();closeInventoryDrawer();
+  if(observedSectionTabs){sheetTabObserver.unobserve(observedSectionTabs);observedSectionTabs=null;}
+  if(characterEditSession)releaseEditSession();if(playerCharacterDraft)releasePlayerEdit();
+  characterDisplayedID='';characterActiveTab='';sheetEdit=false;characterSettingsOpen=false;characterMechanicsOpen=false;
+  updateEditButtons();$('characterSettingsPanel').hidden=true;characterRecoveryToggle.hidden=true;return;
+ }
  if(retainDisplayed||deferInitial){characterArtwork.reset();return;}
- characterArtwork.sync(ready?snapshot:null,ready&&!!snapshot.permissions?.edit&&!characterEditSession&&!playerCharacterDraft&&!state?.playerPreview);
+ characterArtwork.sync(ready?snapshot:null,ready&&canEditCharacterArtwork(snapshot));
  if(incremental&&ready&&!sheetEdit&&!characterEditSession&&!playerCharacterDraft
    &&characterPanel.dataset.characterId===linkedID&&characterPanel.dataset.renderedTab===characterActiveTab
    &&canPatchCharacterSnapshot(lastRenderedCharacterSnapshot,snapshot)
@@ -2538,7 +2673,7 @@ function renderCharacterPanel(incremental=false){
  }
  releaseSheetThumbs('list');
  if(!ready)closeInventoryDrawer();
- if(characterDisplayedID!==linkedID){if(characterEditSession)releaseEditSession();if(playerCharacterDraft)releasePlayerEdit();characterDisplayedID=linkedID;characterSettingsOpen=false;characterMechanicsOpen=false;characterActiveTab='stats';sheetEdit=false;$('characterMechanicsSection').open=false;}
+ if(characterDisplayedID!==linkedID){if(characterEditSession)releaseEditSession();if(playerCharacterDraft)releasePlayerEdit();characterDisplayedID=linkedID;characterSettingsOpen=false;characterMechanicsOpen=false;characterActiveTab='';sheetTabScroll=0;sheetEdit=false;$('characterMechanicsSection').open=false;}
  characterPanel.dataset.characterId=linkedID;
  $('characterSettingsToggle').hidden=true;
 
@@ -2551,8 +2686,8 @@ function renderCharacterPanel(incremental=false){
   $('characterMechanicsSection').hidden=true;
   $('characterLinkSection').hidden=!gm;
   $('characterTechnicalSection').hidden=!gm;
-  $('characterName').textContent=characterDisplayTitle(snapshot.effective?.name||instance.name||'Без имени',snapshot.characterId);
-  $('characterSubtitle').textContent=snapshot.effective?.description||'';
+  $('characterName').textContent=$('characterName').title=characterDisplayTitle(snapshot.effective?.name||instance.name||'Без имени',snapshot.characterId);
+  $('characterSubtitle').textContent=$('characterSubtitle').title=snapshot.effective?.description||'';
   if(document.activeElement!==$('characterDescription'))$('characterDescription').value=characterEditSession?.description??playerCharacterDraft?.description??snapshot.effective?.description??'';
   $('characterRenameRow').hidden=!snapshot.permissions?.edit;
   if(document.activeElement!==$('characterRename'))$('characterRename').value=characterEditSession?.name??playerCharacterDraft?.name??instance.name??'';
@@ -2561,20 +2696,21 @@ function renderCharacterPanel(incremental=false){
   $('characterTechnicalMechanics').textContent=instance.materialized?'Самостоятельная (materialized)':instance.presetId?'Следует шаблону':'Самостоятельная';
   $('characterTechnicalArtwork').textContent=snapshot.effective?.artwork?.source==='character'?'Собственный artwork':snapshot.effective?.artwork?.status==='missing'?'Artwork отсутствует':snapshot.effective?.artwork?.source==='preset'?'Artwork шаблона':'Placeholder';
   const view=editSnapshot(snapshot);
-  // Tabs are mounted on demand. Custom tabs can contain both stat and action
-  // entries; the four built-ins only build the elements they actually show.
-  const uncertainLayout=!sheetLayout||sheetScope!==sheetSavedScope();
-  const currentLayoutTab=sheetLayout?.tabs.find(tab=>tab.id===characterActiveTab);
-  // Layout containers are user-defined: even a tab named 'Stats' may contain
-  // actions and vice versa. Respect explicitly placed cross-type entries.
-  const placedKeys=currentLayoutTab?.sections.flatMap(section=>section.items)||[];
-  const needsStats=sheetEdit||uncertainLayout||characterActiveTab==='stats'||placedKeys.some(key=>key.startsWith('stat:'));
-  const needsActions=sheetEdit||uncertainLayout||characterActiveTab==='actions'||placedKeys.some(key=>key.startsWith('action:'));
+  const scope=sheetSavedScope();
+  if(scope!==sheetScope){sheetScope=scope;sheetLayout=loadLayout(scope);characterActiveTab='';selectedSheetSections.clear();sheetTabScroll=0;actionSectionScroll=0;}
+  const active=resolveSheetTab(sheetLayout,characterActiveTab),revealActive=active!==characterActiveTab;
+  characterActiveTab=active;
+  // Only render kinds of entries used by the active tab, including items
+  // placed there by the user or routed there when Actions is hidden.
+  const entries=sheetEntryList(view),full=buildSheet(sheetLayout,entries);
+  const placedKeys=full.tabs.find(tab=>tab.id===active).sections.flatMap(section=>section.items);
+  const needsStats=sheetEdit||placedKeys.some(key=>key.startsWith('stat:'));
+  const needsActions=sheetEdit||placedKeys.some(key=>key.startsWith('action:'));
   if(needsStats){renderCharacterStats(view);renderCharacterResources(view);}
   else{$('characterStats').replaceChildren();$('characterResources').replaceChildren();$('characterStatEditor').replaceChildren();$('characterResourceInitialEditor').replaceChildren();}
   if(needsActions)renderCharacterActions(view);
   else{$('characterActions').replaceChildren();$('characterActionRemoveList').replaceChildren();}
-  renderSheetLayout(view);if(characterActiveTab==='inventory')renderCharacterInventory(view);updateEditButtons();
+  renderSheetLayout(view,full,entries,revealActive);if(characterActiveTab==='inventory')renderCharacterInventory(view);updateEditButtons();
   $('characterAvatarControls').hidden=true;
   const draft=characterEditSession||playerCharacterDraft,hasPreset=!!instance.presetId&&!!snapshot.preset;
   const avatarOverridden=!!(instance.artworkPath||instance.avatarAssetId!==undefined&&instance.avatarAssetId!==null);
@@ -2611,8 +2747,8 @@ function cloneRenderBounds(polygon){return renderBoundsPolygon(polygon?.outer||[
 function finishRenderBoundsDraft(){if(!renderBoundsDraft)return;const polygon=renderBoundsPolygon(renderBoundsDraft.points);if(!validRenderBounds(polygon)){renderBoundsDraft.invalid=true;toast('Граница должна быть простым полигоном ненулевой площади');dirty=true;return;}if(queueCommand('setRenderBounds',{floorId:renderBoundsDraft.floorId,expectedGeometryRevision:renderBoundsDraft.geometryRevision,renderBounds:polygon}))renderBoundsDraft=null;dirty=true;}
 function deleteSelectedRenderBoundsVertex(){const floor=state?.floors?.[currentFloorID],polygon=floor?.renderBounds;if(renderBoundsTool!=='edit'||!polygon||selectedRenderBoundsVertex<0)return false;if(polygon.outer.length<=3){toast('У границы должно остаться не меньше трёх вершин');return true;}const next=cloneRenderBounds(polygon),changedEdge=selectedRenderBoundsVertex-1;next.outer.splice(selectedRenderBoundsVertex,1);if(!validRenderBoundsChange(next,[changedEdge])){toast('Удаление создаёт недопустимую границу');return true;}if(queueCommand('setRenderBounds',{floorId:floor.id,expectedGeometryRevision:floor.geometryRevision,renderBounds:next}))selectedRenderBoundsVertex=-1;dirty=true;return true;}
 function syncCharacterWatch(){const token=navigationToken(selected);if(token?.characterInstanceId)characterWatch.watch(token.characterInstanceId);else characterWatch.unwatch();}
-function select(id){if(id&&transitionDraft)return;if(id!==selected&&characterEditSession&&!confirmLeaveEdit())return;const previous=selected;selected=id;if(id){const token=navigationToken(id);if(isEditorView()&&token){if(!mediaLibrary.picker)mediaLibrary.closePanel();if(token.floorId!==currentFloorID)setFloor(token.floorId,true);}if(token?.layerId)mediaSelectLayer(token.layerId);selectedAssets.clear();selectedElement=null;selectedTransition='';transitionDraft=null;}if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');if(id&&tokenRows.has(id))tokenRows.get(id).classList.add('selected');syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
-function selectElement(id,group=null){if(id&&transitionDraft)return;if(characterEditSession&&!confirmLeaveEdit())return;if(id&&!isEditorView())return;if(id){select(null);selectedTransition='';transitionDraft=null;}selectedAssets.clear();for(const key of group||(id?[id]:[]))selectedAssets.add(key);selectedElement=id;if(id){const item=state?.elementCatalog?.[id]||state?.elements?.[id];if(item)mediaSelectLayer(item.layerId);}fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
+function select(id){if(id&&transitionDraft)return;if(id!==selected&&!confirmLeaveEdit(()=>select(id)))return;const previous=selected;selected=id;if(id){const token=navigationToken(id);if(isEditorView()&&token){if(!mediaLibrary.picker)mediaLibrary.closePanel();if(token.floorId!==currentFloorID)setFloor(token.floorId,true);}if(token?.layerId)mediaSelectLayer(token.layerId);selectedAssets.clear();selectedElement=null;selectedTransition='';transitionDraft=null;}if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');if(id&&tokenRows.has(id))tokenRows.get(id).classList.add('selected');syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
+function selectElement(id,group=null){if(id&&transitionDraft)return;if(!confirmLeaveEdit(()=>selectElement(id,group)))return;if(id&&!isEditorView())return;if(id){select(null);selectedTransition='';transitionDraft=null;}selectedAssets.clear();for(const key of group||(id?[id]:[]))selectedAssets.add(key);selectedElement=id;if(id){const item=state?.elementCatalog?.[id]||state?.elements?.[id];if(item)mediaSelectLayer(item.layerId);}fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function selectTransition(id){if(id&&transitionDraft)return;if(id&&!isEditorView())return;select(null);selectedAssets.clear();selectedElement=null;transitionDraft=null;selectedTransition=id||'';fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function setFloor(id,preserveTransition=false){if(!state?.floors?.[id]||!isEditorView()||id===currentFloorID)return;objectPointer=null;hideAreaInspection();objectPresentation.pointer(null,0,0,false);if(!preserveTransition&&!transitionDraft){select(null);selectElement(null);selectedTransition='';}renderBoundsDraft=null;selectedRenderBoundsVertex=-1;if(drag?.type?.startsWith('renderBounds'))drag=null;const region=boundedRegion(currentViewRegion());if(send({type:'view',sceneId:state.scene.id,viewFloorId:id,region}))regionInFlight=true;}
 function focusElement(element){if(!element||!state?.elementCatalog?.[element.id])return;selectElement(element.id);const t=element.transform,angle=t.rotation*Math.PI/180,width=Math.abs(t.width*Math.cos(angle))+Math.abs(t.height*Math.sin(angle)),height=Math.abs(t.width*Math.sin(angle))+Math.abs(t.height*Math.cos(angle)),fitScale=Math.max(.015,Math.min(4,(viewport.w-100)/Math.max(1,width),(viewport.h-100)/Math.max(1,height)));camera.scale=Math.min(camera.scale,fitScale);camera.x=t.x+t.width/2-viewport.w/(2*camera.scale);camera.y=t.y+t.height/2-viewport.h/(2*camera.scale);scheduleViewportSave();if(element.floorId!==currentFloorID)setFloor(element.floorId,true);else ensureSceneRegion(currentViewRegion());dirty=true;}
@@ -2793,7 +2929,7 @@ function copyAssets(){const group=[...selectedAssets].map(id=>state?.elements?.[
 function pasteAssets(){if(!isEditorView()||assetClipboard?.sceneId!==state?.scene?.id)return false;const source=assetClipboard.elements;if(source.some(e=>{const current=state.elements?.[e.id]||state.elementCatalog?.[e.id];return !current||current.layerId!==e.layerId||!state.layers?.[e.layerId];})){toast('Исходные изображения удалены или перенесены в другой слой');return false;}const offset=30*++assetClipboard.offset,top=new Map(),payloads=[];for(const e of Object.values(state.elementCatalog||state.elements||{}))top.set(e.layerId,Math.max(top.get(e.layerId)??0,e.zOrder));for(const e of [...source].sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id))){const zOrder=(top.get(e.layerId)??0)+1;top.set(e.layerId,zOrder);payloads.push({copyElementId:e.id,copyElementZOrder:zOrder,element:{name:e.name,transform:{...e.transform,x:e.transform.x+offset,y:e.transform.y+offset}}});}return queueAssetBatch('elementCreate',payloads);}
 $('groupAssetDuplicate').onclick=()=>{if(copyAssets())pasteAssets();};
 $('duplicateElement').onclick=()=>{const element=state?.elements?.[selectedElement];if(!element)return;queueCommand('elementCreate',{copyElementId:element.id,element:{name:`${element.name} копия`,transform:{...element.transform,x:element.transform.x+30,y:element.transform.y+30}}});};
-function addToken(character={},x=camera.x+viewport.w/(2*camera.scale),y=camera.y+viewport.h/(2*camera.scale)){const queued=queueCommand('create',{...character,token:{floorId:currentFloorID,x,y,size:settingsOf(state).defaultTokenSize,rotation:0,color:'#c2d89b',opacity:1,ownerIds:[],hidden:false}});if(!queued)toast('Дождитесь подключения к серверу');return queued;}
+function addToken(character={},x=camera.x+viewport.w/(2*camera.scale),y=camera.y+viewport.h/(2*camera.scale)){const queued=queueCommand('create',{...character,token:{floorId:currentFloorID,x,y,rotation:0,color:'#c2d89b',opacity:1,ownerIds:[],hidden:false}});if(!queued)toast('Дождитесь подключения к серверу');return queued;}
 let tokenCatalogKind='roster',tokenCatalogSelection='',tokenCatalogAnchor=null,tokenCatalogAvatarObserver=null;
 function tokenCatalogItems(){return tokenCatalogKind==='presets'?characterCatalog.presets:characterCatalog.roster;}
 function clearTokenCatalogAvatars(){tokenCatalogAvatarObserver?.disconnect();tokenCatalogAvatarObserver=null;for(const image of $('tokenCatalogList').querySelectorAll('.token-catalog-avatar img')){image._avatarController?.abort();if(image.src.startsWith('blob:'))URL.revokeObjectURL(image.src);}}
@@ -3046,7 +3182,7 @@ function draw(now){dirty=false;imagePlans=new Map();fallbackWanted=new Set();con
  if(state&&(state.areas?.length||areaBursts.active)){ctx.save();if(!gm&&state.floors?.[currentFloorID]?.renderBounds)clipFloorRenderBounds(ctx,state,state.floors[currentFloorID],renderBoundsPaths);drawSceneAreas(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom});areaBursts.draw(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom},now);ctx.restore();}
  drawActionTargetGuide();
  drawCombatMovementGuide();
- if(gm){const token=state.tokens?.[selected],visual=token&&visuals.get(token.id);drawDimensionGuides(ctx,camera,state,currentFloorID,token&&visual?{...token,x:visual.x,y:visual.y}:token,state.elements?.[selectedElement]);}
+ if(gm){const token=mapTools.scaleOpen()?state.tokens?.[selected]:null,visual=token&&visuals.get(token.id);drawDimensionGuides(ctx,camera,state,currentFloorID,token&&visual?{...token,x:visual.x,y:visual.y}:token,state.elements?.[selectedElement]);}
  if(gm){drawWalkableEditor(ctx,state,currentFloorID,camera,{drag,selectedId:selectedWalkableComponent});drawRenderBoundsEditor(ctx,state,currentFloorID,camera,{tool:renderBoundsTool,draft:renderBoundsDraft,drag,selectedVertex:selectedRenderBoundsVertex});drawTransitionOverlay(ctx,state,currentFloorID,camera,{selectedId:selectedTransition,draft:transitionDraft,cursor:transitionCursor,drag:drag?.type?.startsWith('transition')?drag:null});}else {drawPlayerWalkableOverlay(ctx,state,currentFloorID,camera);drawPlayerTransitionMarkers(ctx,state?.transitionMarkers,currentFloorID,camera);}dirty=tokenAnimating||actionImpacts.active||areaBursts.active||dirty;
  ctx.restore();if(state&&objectPointer&&objectMaskRevision!==objectMasks.revision&&!drag){const rect=canvas.getBoundingClientRect(),x=camera.x+(objectPointer.x-rect.left)/camera.scale,y=camera.y+(objectPointer.y-rect.top)/camera.scale,alt=objectPresentation.alt;updatePresentationPointer(x,y,objectPointer.x,objectPointer.y,alt);}scheduleImages();$('zoom').textContent=`${Math.round(camera.scale*100)}%`;
 }

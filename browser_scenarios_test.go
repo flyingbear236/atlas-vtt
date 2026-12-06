@@ -244,7 +244,7 @@ const browserDraftScenario = `(async()=>{
  const bounds=document.getElementById('board').getBoundingClientRect();return {x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2};
 })()`
 
-// Current character settings use a single draft/save flow. Definition import,
+// Current character settings use a single automatically saved draft. Definition import,
 // equipment and action/trace acceptance are covered by TestBrowserRulesetV04.
 const browserCharacterSettingsScenario = `(async()=>{
  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),wait=async(test,label)=>{for(let i=0;i<300;i++){if(test())return;await sleep(50)}throw Error('character settings: '+label)};
@@ -252,14 +252,27 @@ const browserCharacterSettingsScenario = `(async()=>{
  byId('objectsTab').click();const row=document.querySelector('.token-row');if(!row)throw Error('no token for character settings');row.click();
  await wait(()=>!byId('characterPanel').hidden&&!byId('characterPanel').inert&&!byId('characterSummary').hidden,'initial sheet');
  const characterId=byId('characterPanel').dataset.characterId;if(!characterId)throw Error('missing character ID');
- const original=byId('characterName').textContent;
+ if(document.querySelector('#characterLayoutTabs [aria-selected=true]')?.dataset.tabId!=='actions')throw Error('Actions did not open by default');
+ const artwork=byId('characterArtworkToggle');
+ if(!artwork.hidden)throw Error('artwork control visible outside character editing');
  byId('characterMechanicsToggle').click();await wait(()=>!byId('characterEditHeader').hidden,'edit mode');
+ if(artwork.hidden||byId('characterTokenOptions').nextElementSibling!==artwork)throw Error('artwork control missing next to token options');
+ if(byId('characterMechanicsToggle').parentElement!==byId('characterBestiaryLink').parentElement)throw Error('configure and bestiary must share top bar');
+ if(document.querySelector('#characterLayoutContent .character-action-section-tabs'))throw Error('secondary tabs still rendered');
  const name=byId('characterRename');name.value='Browser character saved';name.dispatchEvent(new Event('input',{bubbles:true}));
- await wait(()=>!byId('characterEditSave').hidden&&!byId('characterEditSave').disabled,'save enabled');byId('characterEditSave').click();
- await wait(()=>byId('characterName').textContent.includes('Browser character saved')&&byId('characterEditHeader').hidden,'saved name');
+ artwork.click();
+ const artworkDialog=document.querySelector('.character-artwork-dialog[open]');if(!artworkDialog)throw Error('artwork dialog did not open during character editing');
+ const caption=artworkDialog.querySelector('textarea');caption.value='Browser portrait saved';caption.dispatchEvent(new Event('input',{bubbles:true}));
+ artworkDialog.querySelector('.popup-close').click();
+ await wait(()=>!artworkDialog.open,'saved portrait');
+ await wait(()=>byId('characterName').textContent.includes('Browser character saved')&&!byId('characterEditHeader').hidden&&!byId('characterPanel').inert,'automatically saved name');
  if(byId('characterPanel').dataset.characterId!==characterId)throw Error('editing replaced character');
- byId('characterMechanicsToggle').click();name.value='Browser cancelled draft';name.dispatchEvent(new Event('input',{bubbles:true}));const confirmBefore=window.confirm;window.confirm=()=>true;try{byId('characterEditCancel').click()}finally{window.confirm=confirmBefore}
- await wait(()=>byId('characterEditHeader').hidden,'cancel');if(!byId('characterName').textContent.includes('Browser character saved')||byId('characterName').textContent===original)throw Error('cancel overwrote committed name');
+ name.value='';name.dispatchEvent(new Event('input',{bubbles:true}));const confirmBefore=window.confirm;window.confirm=()=>true;try{name.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))}finally{window.confirm=confirmBefore}
+ await wait(()=>byId('characterEditHeader').hidden,'discard invalid draft');if(!byId('characterName').textContent.includes('Browser character saved'))throw Error('invalid draft overwrote committed name');
+ if(!artwork.hidden)throw Error('artwork control remained visible after leaving character editing');
+ byId('characterMechanicsToggle').click();await wait(()=>!byId('characterEditHeader').hidden,'reopen edit mode');
+ name.value='Saved on outside click';name.dispatchEvent(new Event('input',{bubbles:true}));document.body.click();
+ await wait(()=>byId('characterEditHeader').hidden&&byId('characterName').textContent.includes('Saved on outside click'),'outside click saved and exited');
  return true;
 })()`
 

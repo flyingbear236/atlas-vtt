@@ -16,6 +16,7 @@ const escapeControls=[
  '[data-initiative-toggle][aria-expanded="true"]',
  '.table-header .header-menu[open] > summary',
  '[data-journal-close]',
+ '.dice-total-overlay > .dice-overlay-close',
  '.media-head > .popup-close',
  '.token-create-panel > .popup-close',
  '#dicePanel .popup-close',

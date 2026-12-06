@@ -1,12 +1,30 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {buildSheet,normalizeLayout,moveEntry,sheetStatGroup} from './character-sheet-layout.js';
+import {buildSheet,normalizeLayout,moveEntry,sheetStatGroup,resolveSheetTab,removeSheetTab} from './character-sheet-layout.js';
 const entries=[{key:'stat:hp',type:'stat',name:'Health',resource:true},{key:'stat:power',type:'stat',name:'Power',resource:false,group:'Атрибуты'},{key:'action:slash',type:'action',name:'Slash',group:'Атаки'}];
 test('default layout groups deterministically and contains four built-in tabs',()=>{
  const result=buildSheet(normalizeLayout(null),entries);
  assert.deepEqual(result.tabs.map(t=>t.id),['stats','actions','inventory','effects']);
+ assert.equal(resolveSheetTab(result),'actions');
  assert.equal(result.tabs[0].sections.find(s=>s.name==='Характеристики').items[0],'stat:hp');
  assert.equal(result.tabs[1].sections.find(s=>s.name==='Атаки').items[0],'action:slash');
+});
+test('a saved starting tab wins, and deleting Actions falls back to its neighbor without losing entries',()=>{
+ const layout=normalizeLayout({version:1,defaultTab:'stats',tabs:[
+  {id:'stats'},{id:'actions',sections:[{id:'one',items:['action:slash']}]},{id:'user:combat'},{id:'inventory'},{id:'effects'},
+ ]});
+ assert.equal(resolveSheetTab(layout),'stats');
+ assert.equal(resolveSheetTab(layout,'inventory'),'inventory');
+ const deleted=normalizeLayout(JSON.parse(JSON.stringify(removeSheetTab(layout,'actions'))));
+ assert.equal(deleted.tabs.some(tab=>tab.id==='actions'),false);
+ assert.equal(resolveSheetTab(deleted),'stats');
+ delete deleted.defaultTab;
+ assert.equal(resolveSheetTab(deleted),'user:combat');
+ const built=buildSheet(deleted,[...entries,{key:'action:new',type:'action',name:'New'}]);
+ assert.deepEqual(built.tabs.find(tab=>tab.id==='user:combat').sections.flatMap(section=>section.items),['action:slash','action:new']);
+ assert.equal(resolveSheetTab(removeSheetTab(deleted,'user:combat')),'inventory');
+ const actionsLast=normalizeLayout({version:1,tabs:[{id:'stats'},{id:'inventory'},{id:'effects'},{id:'actions'}]});
+ assert.equal(resolveSheetTab(removeSheetTab(actionsLast,'actions')),'effects');
 });
 test('movement, new definitions and corrupted layout',()=>{
  let layout=normalizeLayout(null);layout.tabs[0].sections.push({id:'user:one',name:'Main',view:'list',collapsed:false,items:[]});

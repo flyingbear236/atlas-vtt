@@ -106,6 +106,9 @@ func TestCharacterEditNameOnlyKeepsPresetInheritance(t *testing.T) {
 		Name: "Renamed", Description: new(string), Stats: cloneStatValues(preset.Stats), ActionIDs: append([]string(nil), preset.ActionIDs...),
 	}
 	*draft.Description = "Искатель приключений"
+	updatedPortrait := linked
+	updatedPortrait.PortraitText = "Описание артворка"
+	session.CharacterInstances[linked.ID] = updatedPortrait
 	mutation := newCharacterMutation(session)
 	if err := applyCharacterCommand(session, member, fixture.sceneA.ID, Command{Type: "characterEdit", CharacterID: linked.ID, CharacterEdit: draft}, mutation); err != nil {
 		t.Fatal(err)
@@ -113,6 +116,9 @@ func TestCharacterEditNameOnlyKeepsPresetInheritance(t *testing.T) {
 	after := session.CharacterInstances[linked.ID]
 	if after.Materialized != nil || after.Name != "Renamed" || after.PresetID != preset.ID || characterDescription(after) != *draft.Description {
 		t.Fatalf("name-only edit materialized character: %+v", after)
+	}
+	if after.PortraitText != updatedPortrait.PortraitText {
+		t.Fatal("character edit overwrote a separately saved portrait")
 	}
 }
 

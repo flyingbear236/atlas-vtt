@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {DiceRuntime} from './dice.js';
+import {installPopupEscape} from './popup-close.js';
 
 // Minimal DOM stand-in to exercise the real event-to-overlay flow without a browser.
 class Node {
@@ -15,6 +16,12 @@ class Node {
  }
  addEventListener(type,listener){this.listeners.set(type,listener);}
  emit(type,event={pointerType:'mouse',clientX:20,clientY:40}){this.listeners.get(type)?.(event);}
+ click(){this.onclick?.();}
+ checkVisibility(){return !this.hidden&&(this.parent?.checkVisibility()??true);}
+ animate(frames,{duration}){
+  return {frames,duration,playState:'running',
+   play(){this.playState='running';},pause(){this.playState='paused';},cancel(){this.playState='idle';}};
+ }
  setAttribute(){}
  setCustomValidity(){}
  get scrollHeight(){return this.children.length;}
@@ -53,20 +60,27 @@ test('live action messages without dice display a single message card; roll and 
   const action=(id,name,roll)=>({executionId:id,sceneId:'scene',userId:'user',actionName:name,actionId:id,roll});
   const fixed={...action('fixed','Пробный выпад',{total:15,dice:[]}),success:true};
   dice.handle({type:'actionRoll',event:fixed});
-  assert.equal(overlay.innerText,'15\n15\nУспех');
-  assert.equal(overlay.querySelector('.dice-overlay-outcome').dataset.outcome,'success');
+  assert.equal(overlay.classList.contains('dice-action-roll'),true);
+  const [result,details]=overlay.querySelector('.dice-overlay-content').children;
+  assert.equal(result.className,'dice-overlay-result');
+  assert.equal(result.innerText,'15\n15');
+  assert.equal(details.className,'dice-overlay-details');
+  assert.equal(details.innerText,'Пробный выпад\nУспех');
+  assert.equal(details.querySelector('.dice-overlay-outcome').dataset.outcome,'success');
   dice.handle({type:'actionMessage',index:0,message:'DC 13',event:fixed});
-  assert.match(overlay.innerText,/DC 13/);
+  assert.equal(details.innerText,'Пробный выпад\nУспех\nDC 13');
   const report={...action('report','Сводка испытателя'),success:false};
   dice.handle({type:'actionMessage',index:0,message:'Испытатель · сила 16 → 20',event:report});
+  const content=overlay.querySelector('.dice-overlay-content');
   assert.equal(overlay.classList.contains('dice-message-only'),true);
-  assert.equal(overlay.innerText,'Сводка испытателя\nНеудача\nИспытатель · сила 16 → 20');
+  assert.equal(overlay.classList.contains('dice-action-roll'),false);
+  assert.equal(content.innerText,'Сводка испытателя\nНеудача\nИспытатель · сила 16 → 20');
   assert.equal(overlay.querySelector('.dice-overlay-outcome').dataset.outcome,'failure');
   dice.handle({type:'actionMessage',index:1,message:'HP 18/24',event:report});
   assert.equal(overlay.querySelector('.dice-overlay-message')?.textContent,'Испытатель · сила 16 → 20 · HP 18/24');
-  assert.equal(overlay.children.length,3);
+  assert.equal(content.children.length,3);
   dice.handleReceipt({type:'actionExecute'},{action:action('apply','Исцеление'),details:{changes:[{field:'stat.hp.current',before:{value:10},after:{value:12}}]}});
-  assert.equal(overlay.innerText,'Исцеление\nstat.hp.current: 10 → 12');
+  assert.equal(overlay.querySelector('.dice-overlay-content').innerText,'Исцеление\nstat.hp.current: 10 → 12');
   assert.equal(overlay.querySelector('.dice-overlay-outcome'),null);
   dice.setScene('new-scene','user');
   assert.equal(overlay.hidden,true);
@@ -82,6 +96,37 @@ function runtimeFixture(options){
  root.querySelector=name=>get(name);root.querySelectorAll=()=>[];get('[data-dice-expression]').value='1d20';
  const dice=new DiceRuntime(root,{storage:{getItem:()=>null,setItem:()=>{}},...options});dice.setScene('scene','user');return dice;
 }
+
+test('new roll details refresh the reading time and duplicate messages keep the deadline',t=>{
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),body:new Node('body')};
+ globalThis.CSS={escape:value=>value};
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const dice=runtimeFixture(),overlay=dice.overlay;
+  const event={executionId:'shot',sceneId:'scene',userId:'user',actionName:'Одиночный выстрел',
+   roll:{total:34,dice:[{count:1,sides:10,results:[1]}]},success:false};
+  dice.handle({type:'actionRoll',event});
+  const before=dice.overlayCard.countdown;
+  assert.equal(before.duration,3000);
+  assert.deepEqual(before.frames,[{transform:'scaleX(1)'},{transform:'scaleX(0)'}]);
+  t.mock.timers.tick(2500);assert.equal(overlay.hidden,false);
+  const message='P250: израсходован 1 патрон, осталось 14. Выстрел не поразил цель: проверка 16/100, шанс 36%. Возможны промах, пустой магазин, выбывший боец или недопустимая цель или препятствие.';
+  const update={type:'actionMessage',index:0,message,event};
+  dice.handle(update);
+  const after=dice.overlayCard.countdown;
+  assert.equal(before.playState,'idle');
+  assert.equal(after.duration,5000);
+  assert.equal(overlay.querySelector('.dice-overlay-result').innerText,'34\nd10 + 33');
+  assert.equal(overlay.querySelector('.dice-overlay-message').textContent,message);
+  t.mock.timers.tick(4000);assert.equal(overlay.hidden,false);
+  dice.handle(update);
+  assert.equal(dice.overlayCard.countdown,after);
+  t.mock.timers.tick(999);assert.equal(overlay.hidden,false);
+  t.mock.timers.tick(1);assert.equal(overlay.hidden,true);
+  assert.equal(after.playState,'idle');
+ }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}
+});
 
 test('a card appearing under the cursor keeps its timer until the mouse leaves and re-enters',t=>{
  const previousDocument=globalThis.document;
@@ -102,10 +147,45 @@ test('a card appearing under the cursor keeps its timer until the mouse leaves a
   notice('second');overlay.emit('pointerenter');tick(500);
   overlay.emit('pointerleave');assert.ok(dice.overlayCard.timer);
   overlay.emit('pointerenter');overlay.emit('pointermove');
+  const bar=overlay.querySelector('.dice-overlay-countdown-fill'),countdown=dice.overlayCard.countdown;
   assert.equal(dice.overlayCard.timer,null);
+  assert.equal(countdown.playState,'paused');
+  assert.equal(bar.classList.contains('is-paused'),true);
   tick(3000);assert.equal(overlay.hidden,false);
-  overlay.emit('pointerleave');tick(2499);assert.equal(overlay.hidden,false);
+  overlay.emit('pointerleave');
+  assert.equal(dice.overlayCard.countdown,countdown);
+  assert.equal(countdown.playState,'running');
+  assert.equal(bar.classList.contains('is-paused'),false);
+  tick(2499);assert.equal(overlay.hidden,false);
   tick(1);assert.equal(overlay.hidden,true);
+ }finally{globalThis.document=previousDocument;}
+});
+
+test('Escape dismisses the latest action notice and the close button dismisses a held notice',()=>{
+ const previousDocument=globalThis.document;
+ const doc=new Node('document');doc.body=new Node('body');doc.createElement=tag=>new Node(tag);
+ doc.querySelectorAll=selector=>selector==='.dice-total-overlay > .dice-overlay-close'
+  ?doc.body.children.map(card=>card.querySelector('.dice-overlay-close')).filter(Boolean):[];
+ globalThis.document=doc;
+ try{
+  installPopupEscape(()=>false);
+  const dice=runtimeFixture();
+  const notice=id=>dice.showActionNotice({id,sceneId:'scene',userId:'user',messages:['Текст']},false);
+  notice('first');
+  const held=dice.overlay,heldCountdown=dice.overlayCard.countdown;
+  held.emit('pointerenter');held.emit('pointermove');
+  notice('second');
+  const latest=dice.overlay,latestCountdown=dice.overlayCard.countdown;
+  const escape={key:'Escape',preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){}};
+  doc.emit('keydown',escape);
+  assert.equal(escape.defaultPrevented,true);
+  assert.equal(latest.hidden,true);
+  assert.equal(latestCountdown.playState,'idle');
+  assert.equal(held.hidden,false);
+  held.querySelector('.dice-overlay-close').click();
+  assert.equal(heldCountdown.playState,'idle');
+  assert.equal(dice.heldOverlay,null);
+  assert.deepEqual(doc.body.children,[latest]);
  }finally{globalThis.document=previousDocument;}
 });
 
@@ -123,6 +203,14 @@ test('damage completes before the action overlay; a hovered card cannot block a 
   const held=dice.overlay;held.emit('pointerenter');held.emit('pointermove');assert.equal(dice.overlayCard.timer,null);
   dice.showTotal({id:'manual',sceneId:'scene',userId:'user',count:1,sides:20,results:[8],total:8},true);
   assert.notEqual(dice.overlay,held);assert.equal(held.hidden,false);assert.match(held.innerText,/−3 HP/);assert.match(dice.overlay.innerText,/8/);
+  assert.equal(dice.overlay.classList.contains('dice-action-roll'),false);
+  assert.equal(dice.overlay.querySelector('.dice-overlay-close'),null);
+  const previousCountdown=dice.heldOverlay.countdown;
+  dice.handle({type:'actionMessage',index:1,message:'У цели осталось 12 HP',event:action});
+  assert.match(held.innerText,/У цели осталось 12 HP/);
+  assert.equal(previousCountdown.playState,'idle');
+  assert.equal(dice.heldOverlay.countdown.playState,'paused');
+  assert.equal(dice.heldOverlay.timer,null);
   held.emit('pointerleave');assert.ok(dice.heldOverlay.timer);
   dice.setScene('other','user');assert.equal(dice.overlay.hidden,true);assert.equal(globalThis.document.body.children.length,1);
  }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}

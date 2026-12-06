@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildStatTraceModel,traceSourceEditKey} from './character-trace.js';
+import {CharacterTracePanel,buildStatTraceModel,traceSourceEditKey} from './character-trace.js';
 
 const snapshot={
  statDefinitions:{
@@ -99,4 +99,27 @@ test('Computed derived formula and non-numeric literals cannot be edited as stat
  const model=buildStatTraceModel(source,'strength');
  assert.equal(model.derived.find(x=>x.field==='bonus').constant,null);
  assert.equal(model.derived.find(x=>x.field==='label').constant,null);
+});
+
+
+test('trace field autosave submits one valid completed edit and waits for the matching receipt',()=>{
+ const panel=Object.create(CharacterTracePanel.prototype),sent=[];
+ Object.assign(panel,{snapshot,edits:new Map(),pending:null,saveError:'',closeAfterSave:false,render(){},canEdit:()=>true,
+  save:(base,changes)=>{sent.push({base,changes});return {client:'test',seq:sent.length};}});
+ const source=buildStatTraceModel(snapshot,'body.strength').sources[0];
+ assert.equal(panel.finishSourceEdit(source,''),false);
+ assert.equal(panel.finishSourceEdit(source,'1.5'),false);
+ assert.equal(panel.finishSourceEdit(source,String(source.value)),false);
+ assert.equal(sent.length,0);
+ assert.equal(panel.finishSourceEdit(source,'19'),true);
+ assert.deepEqual(sent[0].changes.map(({kind,statId,value})=>({kind,statId,value})),[{kind:'statBase',statId:'body.strength',value:19}]);
+ assert.equal(panel.finishSourceEdit(source,'20'),false);
+ assert.equal(sent.length,1);
+ assert.equal(panel.complete({client:'test',seq:2},''),false);
+ assert.equal(panel.complete({client:'test',seq:1},'character changed'),true);
+ assert.equal(panel.pending,null);assert.equal(panel.edits.get(traceSourceEditKey(source)),19);
+ assert.match(panel.saveError,/character changed/);
+ assert.equal(panel.finishSourceEdit(source,'20'),true);
+ assert.equal(panel.complete({client:'test',seq:2},''),true);
+ assert.equal(panel.edits.size,0);assert.equal(panel.saveError,'');
 });

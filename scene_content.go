@@ -559,7 +559,7 @@ func validateSceneStructure(scene *Scene, assets map[string]Asset, members map[s
 	for tokenID, token := range scene.Tokens {
 		layer := scene.Layers[token.LayerID]
 		invalidCharacter := len(characterSets) != 0 && (token.CharacterInstanceID == "" || characterSets[0][token.CharacterInstanceID].ID == "")
-		if token.ID != tokenID || scene.Floors[token.FloorID].ID == "" || layer.Kind != layerKindTokens || layer.FloorID != token.FloorID || !validNumber(token.X) || !validNumber(token.Y) || !validNumber(token.Opacity) || token.Opacity < 0 || token.Opacity > 1 || token.Size < 16 || token.Size > 1024 || !validateTokenOwners(token, members) || (token.Asset != "" && (assets[token.Asset].ID == "" || !isCharacterArtworkAsset(assets[token.Asset]))) || invalidCharacter {
+		if token.ID != tokenID || scene.Floors[token.FloorID].ID == "" || layer.Kind != layerKindTokens || layer.FloorID != token.FloorID || !validNumber(token.X) || !validNumber(token.Y) || !validNumber(token.Opacity) || token.Opacity < 0 || token.Opacity > 1 || !validTokenSize(token.Size) || !validateTokenOwners(token, members) || (token.Asset != "" && (assets[token.Asset].ID == "" || !isCharacterArtworkAsset(assets[token.Asset]))) || invalidCharacter {
 			return false
 		}
 	}

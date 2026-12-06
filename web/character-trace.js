@@ -69,20 +69,22 @@ export function buildStatTraceModel(snapshot,id){
 
 export class CharacterTracePanel{
  constructor({save,canEdit=snapshot=>!!snapshot?.permissions?.manage}){
-  this.save=save;this.canEdit=canEdit;this.snapshot=null;this.model=null;this.edits=new Map();this.openId='';
+  this.save=save;this.canEdit=canEdit;this.snapshot=null;this.model=null;this.edits=new Map();this.openId='';this.pending=null;this.editingInput=null;this.saveError='';this.closeAfterSave=false;
   this.host=document.createElement('aside');this.host.className='character-trace-shell';this.host.hidden=true;this.host.setAttribute('aria-label','Трассировка характеристики');document.body.append(this.host);
   this.onResize=()=>this.position();window.addEventListener('resize',this.onResize);
  }
  open(snapshot,id){
+  if(this.pending||this.editingInput)return false;
   if(!this.host.hidden&&this.edits.size){
    if(this.openId===id&&this.snapshot?.characterId===snapshot.characterId){this.position();return true;}
    if(!confirm('Несохранённые изменения источников будут потеряны. Открыть другую характеристику?'))return false;
   }
-  const model=buildStatTraceModel(snapshot,id);if(!model)return false;this.snapshot=snapshot;this.model=model;this.openId=id;this.edits.clear();this.render();this.host.hidden=false;this.position();return true;
+  const model=buildStatTraceModel(snapshot,id);if(!model)return false;this.snapshot=snapshot;this.model=model;this.openId=id;this.edits.clear();this.saveError='';this.render();this.host.hidden=false;this.position();return true;
  }
  loading(snapshot,id){
+  if(this.pending||this.editingInput)return false;
   if(this.edits.size){if(this.openId===id&&this.snapshot?.characterId===snapshot.characterId)return false;if(!confirm('Несохранённые изменения источников будут потеряны. Открыть другую характеристику?'))return false;}
-  this.snapshot=snapshot;this.openId=id;this.edits.clear();this.model=null;
+  this.snapshot=snapshot;this.openId=id;this.edits.clear();this.saveError='';this.model=null;
   const close=this.elt('button','character-trace-close','×');close.onclick=()=>this.close();
   const card=this.elt('div','character-trace-card');card.append(this.elt('h2','',snapshot.statDefinitions?.[id]?.name||id));
   const value=snapshot.effective?.resources?.[id]?.current?.value??snapshot.effective?.stats?.[id]?.value;
@@ -90,8 +92,32 @@ export class CharacterTracePanel{
  }
  traceError(message){if(!this.model&&this.status?.isConnected)this.status.textContent=message;}
  close(force=false){
+  if(!force&&this.pending){this.closeAfterSave=true;return false;}
+  if(!force&&this.editingInput){this.editingInput.blur();if(this.pending){this.closeAfterSave=true;return false;}}
   if(!force&&this.edits.size&&!confirm('Изменения источников будут потеряны. Закрыть инспектор?'))return false;
-  this.host.hidden=true;this.edits.clear();this.model=null;this.snapshot=null;this.openId='';this.host.replaceChildren();return true;
+  this.host.hidden=true;this.pending=null;this.editingInput=null;this.closeAfterSave=false;this.saveError='';this.edits.clear();this.model=null;this.snapshot=null;this.openId='';this.host.replaceChildren();return true;
+ }
+ // Only a completed field is submitted. The server checks the source snapshot;
+ // keep one write in flight and wait for its receipt before editing again.
+ finishSourceEdit(source,raw){
+  if(this.pending)return false;
+  const key=traceSourceEditKey(source),value=Number(raw);
+  if(!String(raw).trim()||!Number.isSafeInteger(value)){this.saveError='Введите целое число. Значение не изменено.';this.render();return false;}
+  if(value===source.value)this.edits.delete(key);else this.edits.set(key,value);
+  this.saveError='';
+  if(!this.edits.size){this.render();return false;}
+  const changes=[...this.edits.entries()].map(([key,value])=>{const [kind,statId,itemId,effectId,target]=key.split(':');return {kind,statId,itemId,effectId,target,value};});
+  this.pending=this.canEdit(this.snapshot)?this.save(this.snapshot,changes):null;
+  if(!this.pending)this.saveError='Не удалось отправить изменения. Проверьте данные или откройте расчёт заново.';
+  this.render();return !!this.pending;
+ }
+ complete(command,error){
+  if(!this.pending||this.pending.client!==command.client||this.pending.seq!==command.seq)return false;
+  this.pending=null;
+  if(error){this.closeAfterSave=false;this.saveError=String(error);this.render();return true;}
+  this.edits.clear();this.saveError='';
+  if(this.closeAfterSave){this.close(true);return true;}
+  this.render();return true;
  }
  position(){if(this.host.hidden)return;const panel=document.querySelector('.inspector-frame')||document.querySelector('.inspector');const rect=panel?.getBoundingClientRect();const width=Math.min(440,window.innerWidth-36);this.host.style.width=`${width}px`;
   const left=rect?Math.max(18,Math.min(rect.left-width-12,window.innerWidth-width-18)):18;
@@ -128,15 +154,10 @@ export class CharacterTracePanel{
   const saved=this.edits.get(key);const displayed=saved===undefined?source.value:saved;
   if(source.editable&&this.canEdit(this.snapshot)){
    const button=this.elt('button','character-trace-change',source.kind==='itemEffect'&&displayed>=0?`+${displayed}`:displayed);
-   button.type='button';button.title='Изменить значение этого источника';
-   button.onclick=()=>{const input=this.elt('input','character-trace-input');input.type='number';input.step='1';input.value=String(displayed);input.setAttribute('aria-label',`Изменить ${source.label}`);value.replaceChildren(input);input.focus();input.select();
-    const finish=()=>{if(!input.isConnected)return;const next=Number(input.value);
-     if(input.value.trim()!==''&&Number.isSafeInteger(next)){
-      if(next===source.value)this.edits.delete(key);else this.edits.set(key,next);
-     }
-     this.render();
-    };
-    input.onchange=finish;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();finish();}};
+   button.type='button';button.title='Изменить значение этого источника';button.disabled=!!this.pending;
+   button.onclick=()=>{if(this.pending||this.editingInput)return;const input=this.elt('input','character-trace-input');input.type='number';input.step='1';input.value=String(displayed);input.setAttribute('aria-label',`Изменить ${source.label}`);value.replaceChildren(input);this.editingInput=input;input.focus();input.select();
+    input.onblur=()=>{if(this.editingInput!==input)return;this.editingInput=null;this.finishSourceEdit(source,input.value);};
+    input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();input.blur();}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();input.value=String(displayed);input.blur();}};
    };value.append(button);
   }else value.append(this.elt('strong','',source.display??numberText(displayed)));
   const context=this.elt('div','character-trace-source-text');context.append(this.elt('strong','',source.label));
@@ -163,7 +184,7 @@ export class CharacterTracePanel{
   }
  }
  render(){const m=this.model;if(!m)return;const outer=this.host;outer.replaceChildren();
-  const close=this.elt('button','character-trace-close','×');close.type='button';close.title='Закрыть инспектор';close.setAttribute('aria-label','Закрыть инспектор');close.onclick=()=>this.close();outer.append(close);
+  const close=this.elt('button','character-trace-close','×');close.type='button';close.title='Закрыть инспектор';close.setAttribute('aria-label','Закрыть инспектор');close.onpointerdown=e=>{if(this.editingInput)e.preventDefault();};close.onclick=()=>this.close();outer.append(close);
   const body=this.elt('div','character-trace-card');outer.append(body);
   const head=this.elt('header','character-trace-header');head.append(this.elt('h2','',m.name),this.elt('small','',`${m.path} · ${m.type}`));if(m.description)head.append(this.elt('p','',m.description));body.append(head);
   const calc=this.elt('div','character-trace-calculation');
@@ -222,14 +243,8 @@ export class CharacterTracePanel{
    }
    body.append(sec);
   }}
-  const bar=this.elt('footer','character-trace-actions');const status=this.elt('span','',this.edits.size?'Изменения требуют сохранения':'');bar.append(status);
-  const cancel=this.elt('button','character-trace-cancel',this.edits.size?'Отмена':'Закрыть');cancel.onclick=()=>this.close();bar.append(cancel);
-  const save=this.elt('button','character-trace-save','Сохранить');save.disabled=!this.edits.size;
-  save.onclick=()=>{
-   if(!this.edits.size||!this.snapshot||!this.canEdit(this.snapshot))return;
-   const changes=[...this.edits.entries()].map(([key,value])=>{const [kind,statId,itemId,effectId,target]=key.split(':');return {kind,statId,itemId,effectId,target,value};});
-   if(this.save(this.snapshot,changes))this.close(true);
-  };if(this.canEdit(this.snapshot))bar.append(save);body.append(bar);
+  const bar=this.elt('footer','character-trace-actions');const status=this.elt('span','',this.pending?'Сохранение…':this.saveError||'');status.setAttribute('role','status');bar.append(status);
+  const closeButton=this.elt('button','character-trace-cancel','Закрыть');closeButton.type='button';closeButton.onpointerdown=e=>{if(this.editingInput)e.preventDefault();};closeButton.onclick=()=>this.close();bar.append(closeButton);body.append(bar);
   this.position();
  }
 }

@@ -2,8 +2,6 @@
 #characterPanel .character-head{position:relative;isolation:isolate;min-height:80px;gap:8px}
 #characterPanel .character-avatar-wrap{flex:0 0 78px}
 #characterPanel .character-avatar-wrap .character-avatar{width:78px;height:78px}
-#characterPanel .character-head-tools{flex:0 0 auto;align-self:flex-start;gap:2px}
-#characterPanel .character-head-tools #characterArtworkToggle{font-size:16px;min-width:28px}
 #characterPanel .character-head-text{min-width:0;flex:1}
 .character-artwork-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;border-radius:9px;z-index:-1}
 .character-artwork-layer::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,var(--panel) 0%,color-mix(in srgb,var(--panel),transparent 14%) 29%,color-mix(in srgb,var(--panel),transparent 68%) 70%,transparent 100%);pointer-events:none}

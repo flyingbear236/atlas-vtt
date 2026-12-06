@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {arrangeResourceOverlays,resourceOverlayLabel,resourceOverlaySample} from './resource-overlay-editor.js';
-import {resourceOverlayPresentation,truncateOverlayText} from './token-renderer.js';
+import {resourceOverlayPresentation,truncateOverlayText,tokenLabelLayout,resourceOverlayOffset} from './token-renderer.js';
 
 const overlay=(id,position,slot=1)=>({statId:id,position,slot,enabled:true,showName:true,color:'#ef963d',mode:'text'});
 
@@ -30,4 +30,20 @@ test('long text is clipped to the label maximum and remains readable',()=>{
  assert.ok(cropped.endsWith('…'));
  assert.ok(fakeContext.measureText(cropped).width<=172);
  assert.equal(truncateOverlayText(fakeContext,'Коротко',172),'Коротко');
+});
+
+
+test('token names and resource overlays reserve disjoint compact rows even with selection rings',()=>{
+ for(const diameter of [12,80,240])for(const ring of [0,7,11])for(const showName of [true,false]){
+  const layout=tokenLabelLayout(diameter,ring,showName),near=resourceOverlayOffset(layout,'bottom',1),far=resourceOverlayOffset(layout,'bottom',2);
+  const nameBottom=layout.nameTop+(showName?18:0);
+  assert.ok(near-14>=nameBottom+2); // 10px label centered nine pixels above its bar
+  assert.ok(far-14>near+4.5); // second label clears first bar outline
+  const compact=resourceOverlayOffset(layout,'bottom',1,true);
+  assert.ok(compact-4.5>nameBottom);
+  assert.ok(compact-nameBottom<12);
+  const top=resourceOverlayOffset(layout,'top',1),outer=resourceOverlayOffset(layout,'top',2);
+  assert.ok(top+4.5<-(diameter/2+ring));
+  assert.ok(outer+4.5<top-14);
+ }
 });

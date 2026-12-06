@@ -252,6 +252,13 @@ function appendActionOutcome(overlay,success){
   status.textContent=success?'Успех':'Неудача';
   overlay.append(status);
 }
+
+function actionOverlayText(event){return (event.messages||[]).filter(Boolean).join(' · ');}
+function actionOverlayDuration(text){return Math.min(5000,Math.max(3000,1800+text.length*35));}
+
+function appendActionOverlayTitle(container,event){
+  const title=document.createElement('strong');title.className='dice-overlay-title';title.textContent=event.actionName||'Действие';container.append(title);
+}
 // Prefer the verified numeric components of the preview; effects depending on
 // a chosen target may change the total, so fall back to the executed result.
 export function numericRollFormula(event,preview=null){
@@ -422,7 +429,13 @@ export class DiceRuntime {
     // Do not duplicate them underneath the quick-roll panel.
     this.lastAction.hidden=true;
     if(event.userId===this.userId)this.last.hidden=true;
-    for(const card of [this.overlayCard,this.heldOverlay])if(card?.actionId===event.id&&!card.node.hidden)this.#updateOverlayMessage(event,card.node);
+    for(const card of [this.overlayCard,this.heldOverlay]){
+      if(!card?.actionId||card.actionId!==event.id||card.node.hidden)continue;
+      const content=card.node.querySelector('.dice-overlay-content');
+      const details=content.querySelector('.dice-overlay-details');
+      const text=actionOverlayText(event);
+      if(this.#updateOverlayMessage(details||content,text)&&details)this.#scheduleOverlay(card,actionOverlayDuration(text));
+    }
     // An action may emit messages without ever rolling. Show its first
     // announcement once; subsequent streamed messages update the same notice.
     const hasMessages=(event.messages||[]).some(Boolean);
@@ -504,7 +517,7 @@ export class DiceRuntime {
   #saveChoice(){try{this.storage.setItem('atlas-dice-choice',JSON.stringify({expression:this.expression.value}));}catch{}}
   #lastResult(event){if(event.actionExecution||event.userId!==this.userId)return;this.last.hidden=false;this.last.querySelector('[data-dice-total]').textContent=event.rollTotalText??numberText(event.total);const groups=event.actionExecution?event.groups:diceGroups(event),shown=groups.map(group=>`d${group.sides}: ${(group.results||[]).join(' + ')}`).join(' · ');this.last.querySelector('[data-dice-values]').textContent=`${shown}${modifierText(Number(event.modifier)||0)}`;}
   #bindOverlay(node){
-    const card={node,actionId:'',timer:null,deadline:0,remaining:0,hovered:false,entryPoint:null};
+    const card={node,actionId:'',timer:null,deadline:0,remaining:0,hovered:false,entryPoint:null,progress:null,countdown:null};
     node.addEventListener('pointerenter',event=>{
       if(event.pointerType==='mouse'&&!node.hidden&&!card.hovered)card.entryPoint={x:event.clientX,y:event.clientY};
     });
@@ -516,6 +529,7 @@ export class DiceRuntime {
       // movement event confirms that the mouse crossed the card boundary.
       if(node.hidden||card.hovered||event.clientX!==x||event.clientY!==y)return;
       card.hovered=true;card.remaining=Math.max(0,card.deadline-performance.now());clearTimeout(card.timer);card.timer=null;
+      card.countdown?.pause();card.progress?.classList.add('is-paused');
       // A paused fading animation could leave the text unreadable. Keep full
       // opacity while reading, then resume only the remaining display time.
       node.classList.remove('dice-total-animate');
@@ -523,31 +537,56 @@ export class DiceRuntime {
     node.addEventListener('pointerleave',event=>{
       if(event.pointerType!=='mouse')return;
       card.entryPoint=null;
-      if(!card.hovered)return;card.hovered=false;this.#scheduleOverlay(card,card.remaining);
+      if(!card.hovered)return;
+      card.hovered=false;this.#resumeOverlay(card);
     });
     return card;
   }
   #scheduleOverlay(card,ms){
-    clearTimeout(card.timer);card.remaining=ms;card.deadline=performance.now()+ms;
-    if(card.hovered)return;
-    card.timer=setTimeout(()=>{card.timer=null;card.actionId='';card.node.hidden=true;if(this.heldOverlay===card){card.node.remove();this.heldOverlay=null;}},ms);
+    clearTimeout(card.timer);card.timer=null;card.remaining=ms;
+    card.countdown?.cancel();
+    card.countdown=card.progress?.animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{duration:ms,fill:'forwards'});
+    if(card.hovered)card.countdown?.pause();
+    else this.#resumeOverlay(card);
+  }
+  #resumeOverlay(card){
+    card.deadline=performance.now()+card.remaining;
+    card.countdown?.play();card.progress?.classList.remove('is-paused');
+    card.timer=setTimeout(()=>this.#closeOverlay(card),card.remaining);
+  }
+  #closeOverlay(card){
+    clearTimeout(card.timer);card.timer=null;
+    card.countdown?.cancel();card.countdown=null;card.progress=null;
+    card.actionId='';card.hovered=false;card.entryPoint=null;card.node.hidden=true;
+    card.node.classList.remove('dice-total-animate');
+    card.node.classList.remove('dice-overlay-secondary');
+    if(this.heldOverlay===card){card.node.remove();this.heldOverlay=null;}
   }
   #clearOverlays(){
-    const card=this.overlayCard;clearTimeout(card.timer);card.timer=null;card.actionId='';card.hovered=false;card.entryPoint=null;card.node.hidden=true;card.node.classList.remove('dice-total-animate');card.node.classList.remove('dice-overlay-secondary');
-    if(this.heldOverlay){clearTimeout(this.heldOverlay.timer);this.heldOverlay.node.remove();this.heldOverlay=null;}
+    this.#closeOverlay(this.overlayCard);
+    if(this.heldOverlay)this.#closeOverlay(this.heldOverlay);
   }
   #openOverlay(actionId){
     if(this.overlayCard.hovered&&!this.overlay.hidden){
       // Keep at most one old card under the pointer. New rolls continue to
       // show locally and on other clients without waiting for this reader.
-      if(this.heldOverlay){clearTimeout(this.heldOverlay.timer);this.heldOverlay.node.remove();}
+      if(this.heldOverlay)this.#closeOverlay(this.heldOverlay);
       this.heldOverlay=this.overlayCard;
       const node=document.createElement('div');node.className='dice-total-overlay';node.setAttribute('aria-live','polite');
       document.body.append(node);this.overlay=node;this.root.diceUI.overlay=node;this.overlayCard=this.#bindOverlay(node);
     }
-    const card=this.overlayCard;clearTimeout(card.timer);card.timer=null;card.actionId=actionId;card.entryPoint=null;
+    const card=this.overlayCard;this.#closeOverlay(card);card.actionId=actionId;
     card.node.classList.toggle('dice-overlay-secondary',!!this.heldOverlay&&!this.heldOverlay.node.classList.contains('dice-overlay-secondary'));
     card.node.hidden=false;card.node.replaceChildren();card.node.scrollTop=0;return card;
+  }
+  #createOverlayContent(card){
+    const content=document.createElement('div');content.className='dice-overlay-content';
+    const close=popupClose(()=>this.#closeOverlay(card));close.classList.add('dice-overlay-close');
+    close.setAttribute('aria-label','Закрыть уведомление о действии');
+    const track=document.createElement('div');track.className='dice-overlay-countdown';track.setAttribute('aria-hidden','true');
+    const fill=document.createElement('span');fill.className='dice-overlay-countdown-fill';
+    track.append(fill);card.node.append(content,close,track);card.progress=fill;
+    return content;
   }
   #afterVisuals(event,notify,show){
     const generation=this.presentationGeneration;
@@ -561,15 +600,17 @@ export class DiceRuntime {
     if(ready&&typeof ready.then==='function')return ready.then(finish);
     return finish(ready);
   }
-  #updateOverlayMessage(event,overlay=this.overlay){
-    const text=(event.messages||[]).filter(Boolean).join(' · ');
-    let message=overlay.querySelector('.dice-overlay-message');
-    if(!text){message?.remove();return;}
-    if(!message){message=document.createElement('div');message.className='dice-overlay-message';
-      if(overlay.classList.contains('dice-message-only'))overlay.append(message);
-      else overlay.prepend(message);
+  #updateOverlayMessage(container,text){
+    let message=container.querySelector('.dice-overlay-message');
+    if(!text){message?.remove();return false;}
+    if(message?.textContent===text)return false;
+    if(!message){
+      message=document.createElement('div');message.className='dice-overlay-message';
+      message.textContent=text;container.append(message);
+    }else{
+      message.textContent=text;
     }
-    message.textContent=text;
+    return true;
   }
   showObjectReaction(reaction){
     const event=this.events.find(row=>row.id===reaction.executionId);
@@ -584,19 +625,20 @@ export class DiceRuntime {
     const card=this.#openOverlay(event.id);
     this.overlay.classList.remove('dice-total-animate');
     this.overlay.classList.add('dice-message-only');
-    const title=document.createElement('strong');title.textContent=event.actionName||'Действие';this.overlay.append(title);
-    appendActionOutcome(this.overlay,event.success);
-    this.#updateOverlayMessage(event);
-    if(!(event.messages||[]).some(Boolean)&&event.changes?.length){
+    this.overlay.classList.remove('dice-action-roll');
+    const content=this.#createOverlayContent(card);
+    appendActionOverlayTitle(content,event);
+    appendActionOutcome(content,event.success);
+    const text=actionOverlayText(event);
+    this.#updateOverlayMessage(content,text);
+    if(!text&&event.changes?.length){
       const details=document.createElement('div');details.className='dice-overlay-message';
       details.textContent=event.changes.slice(0,3).map(change=>
         `${this.formatChangeField(change.field)}: ${String(change.before?.value??'—')} → ${String(change.after?.value??'—')}`).join(' · ');
       if(event.changes.length>3)details.textContent+=` · ещё ${event.changes.length-3}`;
-      this.overlay.append(details);
+      content.append(details);
     }
-    const text=(event.messages||[]).filter(Boolean).join(' · ');
-    const duration=Math.min(7000,Math.max(3000,1800+text.length*35));
-    this.#scheduleOverlay(card,duration);
+    this.#scheduleOverlay(card,actionOverlayDuration(text));
   }
   showTotal(event,animated=true){
     if(!this.sceneId||event.sceneId!==this.sceneId)return;
@@ -608,14 +650,27 @@ export class DiceRuntime {
     const preview=current.actionExecution?this.actionPreviews.get(key):null;
     const card=this.#openOverlay(current.actionExecution?current.id:'');
     this.overlay.classList.remove('dice-message-only');
-    if(current.actionExecution)this.#updateOverlayMessage(current);
+    this.overlay.classList.toggle('dice-action-roll',!!current.actionExecution);
     const total=document.createElement('strong');total.textContent=current.rollTotalText??numberText(current.total);
     const formula=document.createElement('small');formula.className='dice-overlay-formula';formula.textContent=numericRollFormula(current,preview);
-    this.overlay.append(total,formula);
-    appendActionOutcome(this.overlay,current.success);
+    let duration=animated?1900:1300;
+    if(current.actionExecution){
+      const content=this.#createOverlayContent(card);
+      const message=actionOverlayText(current);
+      const result=document.createElement('div');result.className='dice-overlay-result';result.append(total,formula);
+      const details=document.createElement('div');details.className='dice-overlay-details';
+      appendActionOverlayTitle(details,current);
+      appendActionOutcome(details,current.success);
+      this.#updateOverlayMessage(details,message);
+      content.append(result,details);
+      duration=actionOverlayDuration(message);
+    }else{
+      this.overlay.append(total,formula);
+      appendActionOutcome(this.overlay,current.success);
+    }
     this.overlay.classList.remove('dice-total-animate');
     if(animated){void this.overlay.offsetWidth;this.overlay.classList.add('dice-total-animate');}
-    this.#scheduleOverlay(card,animated?1900:1300);
+    this.#scheduleOverlay(card,duration);
   }
   #adjustDice(sides,delta){
     const parsed=this.expression.value.trim()?parseDiceFormula(this.expression.value):{groups:[],modifier:0},next=changeDiceCount(parsed,sides,delta);

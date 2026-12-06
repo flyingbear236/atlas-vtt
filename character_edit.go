@@ -82,7 +82,11 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 	if err != nil {
 		return err
 	}
-	expectedJSON, err := json.Marshal(draft.ExpectedInstance)
+	// The separate portrait editor can save while the character form is open.
+	// This command clones the current instance and never changes its portrait.
+	expected := *draft.ExpectedInstance
+	expected.PortraitAssetID, expected.PortraitPath, expected.PortraitText = existing.PortraitAssetID, existing.PortraitPath, existing.PortraitText
+	expectedJSON, err := json.Marshal(expected)
 	if err != nil {
 		return err
 	}

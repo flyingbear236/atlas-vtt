@@ -14,6 +14,9 @@ const (
 	maxMapInkBatches     = 2048
 	maxMapInkBatchPoints = 48
 	maxInitiativeEntries = 128
+	minTokenSize         = .01
+	maxTokenSize         = 1024
+	defaultTokenSize     = 80
 )
 
 // Calibration is expressed in scene coordinates, never viewport/device pixels.
@@ -36,12 +39,13 @@ func (c MapCalibration) distanceMeters(a, b ScenePoint) (float64, bool) {
 }
 
 type MapToolSettings struct {
-	Calibration      MapCalibration `json:"calibration"`
-	Unit             string         `json:"unit"`
-	BlockDrawing     bool           `json:"blockDrawing"`
-	BlockLaser       bool           `json:"blockLaser"`
-	GridHidden       bool           `json:"gridHidden,omitempty"`
-	DefaultTokenSize float64        `json:"defaultTokenSize"`
+	Calibration        MapCalibration `json:"calibration"`
+	Unit               string         `json:"unit"`
+	BlockDrawing       bool           `json:"blockDrawing"`
+	BlockLaser         bool           `json:"blockLaser"`
+	GridHidden         bool           `json:"gridHidden,omitempty"`
+	DefaultTokenSize   float64        `json:"defaultTokenSize"`
+	DefaultTokenMeters float64        `json:"defaultTokenMeters,omitempty"`
 }
 
 type MapToolPatch struct {
@@ -58,7 +62,7 @@ func normalizedMapTools(v MapToolSettings) MapToolSettings {
 		v.Unit = "m"
 	}
 	if v.DefaultTokenSize == 0 {
-		v.DefaultTokenSize = 80
+		v.DefaultTokenSize = defaultTokenSize
 	}
 	return v
 }
@@ -69,7 +73,7 @@ func validMapTools(v MapToolSettings) bool {
 	if v.Unit != "m" && v.Unit != "ft" && v.Unit != "cm" {
 		return false
 	}
-	if !regionNumber(v.DefaultTokenSize) || v.DefaultTokenSize < 16 || v.DefaultTokenSize > 1024 {
+	if !validTokenSize(v.DefaultTokenSize) || math.IsNaN(v.DefaultTokenMeters) || v.DefaultTokenMeters < 0 || v.DefaultTokenMeters > maxTokenSize*1e8 {
 		return false
 	}
 	if c == (MapCalibration{}) {
@@ -110,7 +114,55 @@ func patchMapTools(old MapToolSettings, p *MapToolPatch) (MapToolSettings, bool)
 	if !validMapTools(next) {
 		return old, false
 	}
+	if p.DefaultTokenSize != nil && next.Calibration.MetersPerUnit > 0 {
+		next.DefaultTokenMeters = next.DefaultTokenSize * next.Calibration.MetersPerUnit
+	}
 	return next, true
+}
+
+func validTokenSize(size float64) bool {
+	return size >= minTokenSize && size <= maxTokenSize
+}
+
+// Keep one multiplier for the whole scene so individual size adjustments
+// survive a default size change or recalibration, including at the size limits.
+func rescaleSceneTokens(old MapToolSettings, next *MapToolSettings, tokens map[string]Token) map[string]Token {
+	base := normalizedMapTools(old).DefaultTokenSize
+	factor := next.Calibration.MetersPerUnit
+	if factor <= 0 {
+		return nil
+	}
+	target := next.DefaultTokenSize
+	if factor != old.Calibration.MetersPerUnit {
+		if next.DefaultTokenMeters == 0 {
+			next.DefaultTokenMeters = 1
+			if old.Calibration.MetersPerUnit > 0 && base != defaultTokenSize {
+				// A nonstandard default in a previously calibrated scene was set explicitly.
+				next.DefaultTokenMeters = base * old.Calibration.MetersPerUnit
+			}
+		}
+		target = next.DefaultTokenMeters / factor
+	}
+	if target == base {
+		return nil
+	}
+
+	smallest, largest := base, base
+	for _, token := range tokens {
+		smallest = min(smallest, token.Size)
+		largest = max(largest, token.Size)
+	}
+	multiplier := min(max(target/base, minTokenSize/smallest), maxTokenSize/largest)
+	next.DefaultTokenSize = min(maxTokenSize, max(minTokenSize, base*multiplier))
+	if multiplier == 1 || len(tokens) == 0 {
+		return nil
+	}
+	resized := make(map[string]Token, len(tokens))
+	for id, token := range tokens {
+		token.Size = min(maxTokenSize, max(minTokenSize, token.Size*multiplier))
+		resized[id] = token
+	}
+	return resized
 }
 
 // Initiative order is independent of the camera/floor. Only public token names

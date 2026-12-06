@@ -23,11 +23,21 @@ export function truncateOverlayText(ctx,text,maxWidth){
  const suffix='…';let lo=0,hi=text.length;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(ctx.measureText(text.slice(0,mid)+suffix).width<=maxWidth)lo=mid;else hi=mid-1;}return text.slice(0,lo)+suffix;
 }
 
-function drawResourceOverlay(ctx,item,config,definitions,display,movementSettings){
+const NAME_HEIGHT=18,RESOURCE_ROW=22;
+// All distances are screen pixels. Never change the physical token size to fit UI.
+export function tokenLabelLayout(diameter,ring=0,showName=true){
+ const edge=diameter/2+ring+3;
+ return {nameTop:edge,topBar:-(edge+4),bottomBar:edge+(showName?NAME_HEIGHT+2:0)+16};
+}
+export function resourceOverlayOffset(layout,position,slot,compactBar=false){
+ const index=Math.max(1,Math.min(2,slot||1))-1;
+ return position==='top'?layout.topBar-index*RESOURCE_ROW:layout.bottomBar+index*RESOURCE_ROW-(compactBar?8:0);
+}
+function drawResourceOverlay(ctx,item,config,definitions,display,movementSettings,layout){
  const resource=display?.resources?.[config.statId],definition=definitions?.[config.statId],presentation=resourceOverlayPresentation(definition,resource,config,movementSettings);if(!presentation)return;
- const slot=Math.max(1,Math.min(2,config.slot||1)),top=config.position==='top',baseY=top?item.y-item.diameter/2-9-(slot-1)*16:item.y+item.diameter/2+34+(slot-1)*16;ctx.save();ctx.globalAlpha=item.alpha;ctx.font='10px system-ui';ctx.textBaseline='middle';
- if(presentation.kind==='bar'){const width=Math.max(36,Math.min(92,item.diameter)),height=7,left=item.x-width/2,y=baseY-height/2;ctx.fillStyle='#0c1517dd';ctx.fillRect(left-1,y-1,width+2,height+2);ctx.fillStyle='#33413f';ctx.fillRect(left,y,width,height);ctx.fillStyle=presentation.color;ctx.fillRect(left,y,width*presentation.ratio,height);if(presentation.label){ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.fillText(presentation.label,item.x,baseY-8);}}
- else{const text=truncateOverlayText(ctx,presentation.text,172),width=Math.max(28,Math.min(180,ctx.measureText(text).width+8));ctx.fillStyle='#0c1517dd';ctx.fillRect(item.x-width/2,baseY-7,width,14);ctx.fillStyle=presentation.color;ctx.textAlign='center';ctx.fillText(text,item.x,baseY);}ctx.restore();
+ const baseY=item.y+resourceOverlayOffset(layout,config.position,config.slot,presentation.kind==='bar'&&!presentation.label);ctx.save();ctx.globalAlpha=item.alpha;ctx.font='10px system-ui';ctx.textBaseline='middle';
+ if(presentation.kind==='bar'){const width=Math.max(36,Math.min(92,item.diameter)),height=7,left=item.x-width/2,y=baseY-height/2;ctx.fillStyle='#0c1517dd';ctx.fillRect(left-1,y-1,width+2,height+2);ctx.fillStyle='#33413f';ctx.fillRect(left,y,width,height);ctx.fillStyle=presentation.color;ctx.fillRect(left,y,width*presentation.ratio,height);if(presentation.label){ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.fillText(presentation.label,item.x,baseY-9);}}
+ else{const textY=baseY+(config.position==='top'?-4:-5),text=truncateOverlayText(ctx,presentation.text,172),width=Math.max(28,Math.min(180,ctx.measureText(text).width+8));ctx.fillStyle='#0c1517dd';ctx.fillRect(item.x-width/2,textY-7,width,14);ctx.fillStyle=presentation.color;ctx.textAlign='center';ctx.fillText(text,item.x,textY);}ctx.restore();
 }
 
 export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets}){
@@ -48,9 +58,10 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
   if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||'#6d767a';ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
   if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#e7c56e';ctx.lineWidth=3;ctx.stroke();}
   if(t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?'#ff6b63':'#edf8d5';ctx.lineWidth=outside?3:2;ctx.stroke();}
-  if(diameter>=24||t.id===selected){const width=Math.max(16,Math.min(650,name.length*9+10)),label=artwork.get(`label:${name}`,width,20,g=>{g.font='11px system-ui';g.fillStyle='#0c1517cc';g.fillRect(0,0,width,20);g.fillStyle='#e9eadc';g.textAlign='center';g.textBaseline='middle';g.fillText(name,width/2,10);});if(label)ctx.drawImage(label,x-width/2,y+diameter/2+7);else{ctx.font='11px system-ui';ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.fillText(name,x,y+diameter/2+19);}}
+  const showName=diameter>=24||t.id===selected,layout=tokenLabelLayout(diameter,active?11:t.id===selected||outside?7:0,showName);
+  if(showName){const width=Math.max(16,Math.min(650,name.length*9+10)),label=artwork.get(`label:${name}`,width,NAME_HEIGHT,g=>{g.font='11px system-ui';g.fillStyle='#0c1517cc';g.fillRect(0,0,width,NAME_HEIGHT);g.fillStyle='#e9eadc';g.textAlign='center';g.textBaseline='middle';g.fillText(name,width/2,NAME_HEIGHT/2);});if(label)ctx.drawImage(label,x-width/2,y+layout.nameTop);else{ctx.font='11px system-ui';ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(name,x,y+layout.nameTop+NAME_HEIGHT/2);}}
   if((status||outOfCombat)&&(diameter>=18||t.id===selected)){ctx.save();ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const text=truncateOverlayText(ctx,[status?.label,outOfCombat?'Вне боя':''].filter(Boolean).join(' · '),Math.max(70,Math.min(200,diameter+35))),width=ctx.measureText(text).width+8;ctx.fillStyle='#14191de6';ctx.fillRect(x-width/2,y-9,width,18);ctx.fillStyle=status?'#ff7373':'#e0e5e6';ctx.fillText(text,x,y);ctx.restore();}
-  for(const config of resourceOverlays||[])if(config.enabled)drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings);
+  for(const config of resourceOverlays||[])if(config.enabled)drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings,layout);
  }
  ctx.restore();return animating;
 }
