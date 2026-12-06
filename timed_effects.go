@@ -147,7 +147,7 @@ func (r *actionExecution) consumeSource(prefix string) error {
 		return fmt.Errorf("consume requires an inventory source")
 	}
 	ref := *r.result.Source
-	c := r.draft(ref.CharacterID)
+	c := ownCharacterInventory(r.draft(ref.CharacterID), r.registry)
 	i := slices.IndexFunc(c.Inventory, func(item InventoryItem) bool { return item.ID == ref.ItemID })
 	if i < 0 {
 		return fmt.Errorf("source has already been consumed")
@@ -232,7 +232,8 @@ func periodicWrite(ss *Session, r EffectiveRegistry, c CharacterInstance, e Time
 }
 
 func periodicWriteChanges(ss *Session, r EffectiveRegistry, c CharacterInstance, e TimedEffect, a *actionApply) (CharacterInstance, []ActionChange, error) {
-	bindings := map[string]any{"target": characterInstanceBindings(c), "actor": characterInstanceBindings(c)}
+	view := effectiveCharacterConfig(c, r)
+	bindings := map[string]any{"target": characterInstanceBindings(view), "actor": characterInstanceBindings(view)}
 	if e.SourceFields != nil {
 		maps.Copy(bindings, e.SourceFields)
 	}

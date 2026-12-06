@@ -1459,6 +1459,7 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
  flex:none;padding:7px 2px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:7px;
 }
 #workspace > .scene-rail .scene-tab svg{width:24px;height:24px;flex:none}
+#workspace > .scene-rail #definitionsOpen span{white-space:normal;text-align:center;overflow-wrap:anywhere}
 #workspace > .scene-rail .scene-tab.active{color:var(--accent);background:#2b3933;border-color:#4c604c}
 #workspace > .scene-rail .rail-help{margin-top:auto}
 .sidebar-section > .panel-heading{padding-right:28px;gap:6px}
@@ -1540,10 +1541,10 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .map-area-list{display:grid;gap:5px}.map-area-list .map-initiative-row{flex-wrap:wrap}.map-area-list .map-initiative-row>span:first-child{flex-basis:100%}.area-inspection section+section{border-top:1px solid #355443;padding-top:5px}
 
 /* Use the inspector's existing top padding: the artwork frame stays in place. */
-#characterPanel .character-topbar{position:absolute;inset:-19px 0 auto;z-index:2;height:20px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-#characterPanel .character-topbar a{color:var(--muted);font-size:11px;text-decoration:none;white-space:nowrap;line-height:1.2}
+#characterPanel .character-topbar{position:relative;margin:-19px 0 -1px;z-index:2;height:20px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#characterPanel .character-topbar a{color:var(--muted);font-size:12px;text-decoration:none;white-space:nowrap;line-height:1.2}
 #characterPanel .character-topbar a:hover{color:var(--text);text-decoration:underline}
-#characterPanel .character-topbar #characterMechanicsToggle{width:auto;height:20px;min-height:0;padding:2px 7px;font-size:11px;line-height:1.15;font-weight:600;background:transparent;border-color:transparent;color:var(--muted);white-space:nowrap}
+#characterPanel .character-topbar #characterMechanicsToggle{width:auto;height:20px;min-height:0;padding:2px 7px;font-size:12px;line-height:1.15;font-weight:600;background:transparent;border-color:transparent;color:var(--muted);white-space:nowrap}
 #characterPanel .character-topbar #characterMechanicsToggle:hover,#characterPanel .character-topbar #characterMechanicsToggle.active{color:var(--accent);border-color:var(--border);background:var(--panel)}
 #characterPanel .character-head-text{min-width:0;overflow-wrap:anywhere;align-self:center}
 #characterPanel .character-head-text :is(#characterName,#characterSubtitle){max-width:100%;overflow-wrap:anywhere}
@@ -1556,4 +1557,4 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 #characterPanel .character-tabs-arrow:disabled{opacity:.28;cursor:default}
 #characterPanel .sheet-drag-preview-heading{font-size:12px;color:var(--muted);padding:4px 0}
 #characterPanel .sheet-drag-preview-list{min-height:44px;padding-bottom:8px;margin-bottom:8px}
-@media(max-width:800px){#characterPanel .character-topbar{top:-16px;height:18px}#characterPanel .character-topbar #characterMechanicsToggle{height:18px}}
+@media(max-width:800px){#characterPanel .character-topbar{margin:-16px 0 -2px;height:18px}#characterPanel .character-topbar #characterMechanicsToggle{height:18px}}

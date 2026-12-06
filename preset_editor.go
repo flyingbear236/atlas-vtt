@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -203,6 +205,7 @@ type presetEditorData struct {
 	StatDefinitions map[string]StatDefinition   `json:"statDefinitions"`
 	Actions         map[string]ActionDefinition `json:"actions"`
 	Artwork         ArtworkResolution           `json:"artwork"`
+	Sheet           *characterSnapshot          `json:"sheet,omitempty"`
 }
 
 func (s *Server) readPresetEditor(w http.ResponseWriter, r *http.Request) {
@@ -234,6 +237,17 @@ func (s *Server) readPresetEditor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := presetEditorData{Preset: clonePresetDefinition(preset), Owner: owner, Revision: session.RegistryRevision, StatDefinitions: registry.Stats, Actions: registry.Actions, Artwork: resolvePresetArtwork(&preset, session.Ruleset, session.Assets)}
+	if preset.Source != nil {
+		sheet, err := presetSheet(session, member, preset, registry)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		result.Sheet = &sheet
+		result.StatDefinitions, result.Actions = nil, nil
+		reply(w, result)
+		return
+	}
 	for _, character := range session.CharacterInstances {
 		if character.PresetID == id {
 			if character.Materialized == nil {
@@ -250,6 +264,7 @@ type presetEditorSaveRequest struct {
 	Preset           CharacterPresetDefinition `json:"preset"`
 	ExpectedRevision uint64                    `json:"expectedRevision"`
 	Media            map[string]string         `json:"media,omitempty"`
+	Description      *string                   `json:"description,omitempty"`
 }
 
 func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
@@ -276,8 +291,15 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "Ruleset изменился: обновите редактор и повторите правки")
 		return
 	}
-	if _, ok := session.Ruleset.Registry.Presets[req.Preset.ID]; !ok {
+	if current, ok := session.Ruleset.Registry.Presets[req.Preset.ID]; !ok {
 		fail(w, http.StatusNotFound, fmt.Sprintf("Шаблон %s отсутствует в текущем ruleset", req.Preset.ID))
+		return
+	} else if current.Source != nil {
+		if r.URL.Query().Get("id") != current.ID {
+			fail(w, http.StatusBadRequest, "Идентификатор шаблона нельзя изменить")
+			return
+		}
+		s.saveNativePreset(w, session, member, current, req)
 		return
 	}
 	_, err := rulesetPresetOwner(session.Ruleset, req.Preset.ID)
@@ -370,4 +392,264 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 	s.publishRegistryChanged(session)
 	s.refreshCharacterWatches(session, nil, true)
 	reply(w, map[string]any{"registryRevision": session.RegistryRevision, "artworkWarnings": rulesetArtworkWarnings(candidate, session.Assets)})
+}
+
+// A preview has no persistent identity. It is never registered, watched or
+// accepted by any of the live character/action command paths.
+func presetSheet(session *Session, member *Member, preset CharacterPresetDefinition, registry EffectiveRegistry) (characterSnapshot, error) {
+	instance := NewCharacterInstance(" preset:"+preset.ID, &preset)
+	sheet, err := buildCharacterSheet(session, member, instance, registry, 0, false, nil, true)
+	if err == nil {
+		// The same artwork is used by the avatar and the template sheet. The
+		// instance-specific portrait editor remains separate.
+		sheet.PortraitAssetID = sheet.Effective.AvatarAssetID
+	}
+	return sheet, err
+}
+
+// Only editable fields are taken from the client. The source-owned custom
+// fields, stat literal overrides and the ID are preserved exactly.
+func nativePresetFields(current CharacterPresetDefinition, req presetEditorSaveRequest, registry EffectiveRegistry) (*RulesetFields, error) {
+	p := req.Preset
+	if p.ID != current.ID || current.Source == nil {
+		return nil, fmt.Errorf("preset identity cannot change")
+	}
+	if err := validatePresetDefinition(p, registry); err != nil {
+		return nil, err
+	}
+	fields := maps.Clone(current.Source.values)
+	fields["name"] = p.Name
+	for key, value := range map[string]string{"kind": p.Kind, "artwork": p.Artwork, "avatar": p.AvatarAssetID} {
+		if value == "" {
+			delete(fields, key)
+		} else {
+			fields[key] = value
+		}
+	}
+	if req.Description != nil {
+		if err := validateText("preset description", *req.Description, MaxDefinitionDescriptionRunes, true); err != nil {
+			return nil, err
+		}
+		fields["description"] = *req.Description
+	}
+	if !maps.Equal(current.Stats, p.Stats) {
+		ids := make(map[string]bool, len(current.Stats)+len(p.Stats))
+		for id := range current.Stats {
+			ids[id] = true
+		}
+		for id := range p.Stats {
+			ids[id] = true
+		}
+		for id := range ids {
+			old, oldOK := current.Stats[id]
+			value, ok := p.Stats[id]
+			if oldOK == ok && old == value {
+				continue
+			}
+			parts, err := parseRulesetPath(id)
+			if err != nil || len(parts) == 0 {
+				return nil, fmt.Errorf("invalid stat %q", id)
+			}
+			var base any
+			if ok {
+				base = value.Interface()
+			}
+			if err := patchMechanicField(fields, append(append([]string{"stat"}, parts...), "base"), base); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, grant := range []struct {
+		kind          string
+		before, after []string
+	}{
+		{"action", current.ActionIDs, p.ActionIDs}, {"effect", current.EffectIDs, p.EffectIDs},
+	} {
+		if slices.Equal(grant.before, grant.after) {
+			continue
+		}
+		if len(grant.after) == 0 {
+			delete(fields, grant.kind+"s")
+			continue
+		}
+		refs := make([]string, len(grant.after))
+		for i, id := range grant.after {
+			refs[i] = grant.kind + "." + id
+		}
+		fields[grant.kind+"s"] = refs
+	}
+	if len(p.Inventory) == 0 {
+		delete(fields, "inventory")
+	} else {
+		fields["inventory"] = inventoryTOML(p.Inventory)
+	}
+	return newRulesetFields(fields)
+}
+
+func compileNativePresetEdit(ruleset RulesetSnapshot, current CharacterPresetDefinition, req presetEditorSaveRequest) (RulesetSnapshot, error) {
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: ruleset.Registry})
+	if err != nil {
+		return RulesetSnapshot{}, err
+	}
+	fields, err := nativePresetFields(current, req, registry)
+	if err != nil {
+		return RulesetSnapshot{}, err
+	}
+	owner, err := definitionFileOwner(ruleset, "preset", current.ID)
+	if err != nil {
+		return RulesetSnapshot{}, err
+	}
+	files := make(map[string]string, len(ruleset.Files))
+	for name, file := range ruleset.Files {
+		files[name] = file.Source
+	}
+	files[owner], err = rewriteMechanicSource(owner, files[owner], "preset", current.ID, fields)
+	if err != nil {
+		return RulesetSnapshot{}, err
+	}
+	media := maps.Clone(ruleset.Media)
+	if media == nil {
+		media = map[string]string{}
+	}
+	for path, id := range req.Media {
+		if path != req.Preset.Artwork {
+			return RulesetSnapshot{}, fmt.Errorf("media mapping must refer to the edited preset artwork")
+		}
+		if old, exists := media[path]; exists && old != id {
+			return RulesetSnapshot{}, fmt.Errorf("ruleset media path %q already exists", path)
+		}
+		media[path] = id
+	}
+	return compileRulesetPackage(rulesetPackage{Files: files, Media: media})
+}
+
+func (s *Server) saveNativePreset(w http.ResponseWriter, session *Session, member *Member, current CharacterPresetDefinition, req presetEditorSaveRequest) {
+	if s.stopping {
+		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
+		return
+	}
+	next, err := compileNativePresetEdit(session.Ruleset, current, req)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err = validateRulesetMediaAssets(session, next); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p := next.Registry.Presets[current.ID]
+	changed := make(map[string]bool)
+	artworkChanged := make(map[string]bool)
+	if p.AvatarAssetID != "" && !isCharacterArtworkAsset(session.Assets[p.AvatarAssetID]) {
+		fail(w, http.StatusBadRequest, "Изображение отсутствует")
+		return
+	}
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: next.Registry})
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Validate a preview and dependent instances only. Existing explicit
+	// currents, timed effects and independent blocks are never rewritten.
+	if _, err = characterStatsForRegistry(NewCharacterInstance(" preset:"+p.ID, &p), registry); err == nil {
+		for id, c := range session.CharacterInstances {
+			if c.PresetID != p.ID {
+				continue
+			}
+			changed[id] = false
+			if resolveCharacterArtwork(session, c, &current, session.Ruleset).AssetID != resolveCharacterArtwork(session, c, &p, next).AssetID {
+				artworkChanged[id] = false
+			}
+			if c.Materialized != nil && !c.InheritInventory && !c.InheritEffects && !c.InheritFields {
+				continue
+			}
+			if err = ValidateCharacterInstance(c, registry); err == nil {
+				_, err = characterStatsForRegistry(c, registry)
+			}
+			if err != nil {
+				err = fmt.Errorf("character %q: %w", id, err)
+				break
+			}
+		}
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	old, oldAssets := session.Ruleset, cloneAssetRegistry(session.Assets)
+	oldRevision, oldCharRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
+	session.Ruleset = next
+	session.RegistryRevision++
+	session.CharacterRevision++
+	// Compute the response before committing, so a failed projection cannot
+	// leave a successfully persisted edit reported as a failed save.
+	sheet, err := presetSheet(session, member, p, registry)
+	if err == nil {
+		refreshAssetOrphans(session, time.Now())
+		s.dirty = true
+		err = s.saveLocked()
+	}
+	if err != nil {
+		session.Ruleset, session.Assets = old, oldAssets
+		session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharRevision, oldDirty
+		fail(w, http.StatusInternalServerError, "Ошибка сохранения шаблона: "+err.Error())
+		return
+	}
+	s.publishPresetEdit(session, registry, changed, artworkChanged)
+	reply(w, map[string]any{"registryRevision": session.RegistryRevision, "preset": p, "sheet": sheet, "artworkWarnings": rulesetArtworkWarnings(next, session.Assets)})
+}
+
+// A preset edit cannot change global stat, action, effect or object definitions.
+// Keep unrelated delta watch baselines and refresh only dependent projections.
+func (s *Server) publishPresetEdit(session *Session, registry EffectiveRegistry, changed, artworkChanged map[string]bool) {
+	scenes := map[string]bool{}
+	for id := range changed {
+		for ref := range session.characterReferences[id] {
+			scenes[ref.SceneID] = true
+		}
+	}
+	for peer := range s.peers {
+		if peer.session != session.ID {
+			continue
+		}
+		msg := map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision}
+		if !peerUsesPlayerProjection(peer) {
+			msg["manualAreaOptions"] = manualAreaOptions(session)
+		}
+		s.send(peer, msg)
+		if scene := session.Scenes[peer.sceneID]; scenes[peer.sceneID] && sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
+			s.sendMapState(session, scene, peer)
+		}
+		if peer.characterID == "" {
+			continue
+		}
+		if !memberCanAccessCharacter(session, peer.member, peer.characterID) {
+			s.closeCharacterWatch(peer, session.CharacterRevision, "accessRevoked")
+			continue
+		}
+		if _, affected := changed[peer.characterID]; affected || peer.characterBaseline == nil || peer.characterBaseline.RegistryRevision+1 != session.RegistryRevision {
+			snapshot, err := buildCharacterSheet(session, peer.member, cloneCharacterInstance(session.CharacterInstances[peer.characterID]), registry, peer.characterWatch, !peer.characterDelta, peer.characterBaseline, false, peer.playerPreview)
+			if err != nil {
+				s.diagnosticProjectionFailure("character.projection_failed", session, peer.characterID, err)
+				s.closeCharacterWatch(peer, session.CharacterRevision, "unavailable")
+				continue
+			}
+			s.sendCharacterProjection(peer, snapshot)
+		} else {
+			snapshot := *peer.characterBaseline
+			snapshot.RegistryRevision, snapshot.Revision = session.RegistryRevision, session.CharacterRevision
+			snapshot.ExecutionID = ""
+			s.sendCharacterProjection(peer, snapshot)
+		}
+	}
+	for id := range artworkChanged {
+		for ref := range session.characterReferences[id] {
+			if scene := session.Scenes[ref.SceneID]; scene != nil {
+				if token, ok := scene.Tokens[ref.TokenID]; ok {
+					s.publishWithRegistry(session, registry, scene.ID, "upsert", token, true, token)
+				}
+			}
+		}
+	}
+	s.publishCharacterDisplayChanged(session, changed)
 }

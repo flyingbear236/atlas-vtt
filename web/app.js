@@ -32,12 +32,13 @@ import {ActionTraceJournal} from './action-trace-journal.js';
 import {ActionReferencePanel,renderActionReference} from './action-reference.js';
 import {EffectReferencePanel,characterEffectsFromSnapshot,effectCounts,effectDefinitionId,effectKey,effectMatches,renderEffectCard,renderEffectRow} from './character-effects.js';
 import {ResourceOverlayEditor} from './resource-overlay-editor.js';
-import {PresetEditor} from './preset-editor.js';
+import {presetDraft,presetDraftChanged,presetSavePayload} from './preset-sheet.js';
 import {MechanicEditor} from './mechanic-editor.js';
 import {createDicePanel,DiceAnimator,DiceRuntime,MAX_PENDING_ANIMATIONS} from './dice.js';
 import {DiceRendererAdapter,ROLL_ANIMATION_TIMEOUT_MS} from './dice-renderer.js';
 import {CampaignMediaLibrary} from './media-library.js';
-import {ViewportPreviews} from './library-explorer.js';
+import {ViewportPreviews,libraryFilesZip} from './library-explorer.js';
+import {Bestiary,BESTIARY_DRAG,entryKey} from './bestiary.js';
 import {CharacterArtwork,installAccentControl} from './character-artwork.js';
 const $ = id => document.getElementById(id);
 const isGM=member=>!!member&&!member.revoked&&(member.gm||member.role==='gm');
@@ -50,13 +51,13 @@ const characterPanel=document.createElement('section');
 characterPanel.id='characterPanel';
 characterPanel.hidden=true;
 characterPanel.innerHTML=`
+  <div class="character-topbar">
+    <a id="characterBestiaryLink" href="#" aria-label="Бестиарий">‹ Бестиарий</a>
+    <button id="characterMechanicsToggle" type="button" class="subtle character-tool" title="Настроить персонажа" aria-label="Настроить персонажа" aria-expanded="false">Настроить</button>
+  </div>
   <div id="characterPending" class="muted" hidden>Загрузка персонажа…</div>
   <div id="characterUnavailable" class="muted" hidden>Персонаж недоступен.</div>
   <div id="characterSummary" hidden>
-    <div class="character-topbar">
-      <a id="characterBestiaryLink" href="#" aria-label="Бестиарий">← Бестиарий</a>
-      <button id="characterMechanicsToggle" type="button" class="subtle character-tool" title="Настроить персонажа" aria-label="Настроить персонажа" aria-expanded="false">Настроить</button>
-    </div>
     <div class="character-head">
       <div class="character-avatar"><img id="characterAvatar" alt="" hidden><span id="characterAvatarEmpty">◇</span></div>
       <div class="character-head-text"><h2 id="characterName"></h2><p id="characterSubtitle" class="muted"></p><label id="characterDescriptionRow" hidden>Описание персонажа<textarea id="characterDescription" maxlength="2000" rows="2" placeholder="Описание персонажа" aria-label="Описание персонажа"></textarea></label></div>
@@ -180,7 +181,7 @@ tokenCreateControls.innerHTML=`
     <label class="token-catalog-search"><span aria-hidden="true">⌕</span><input id="tokenCatalogSearch" type="search" placeholder="Поиск…" autocomplete="off" aria-label="Поиск в каталоге"></label>
     <div id="tokenCatalogList" class="token-catalog-list" role="listbox"></div>
     <p id="tokenCatalogEmpty" class="muted" hidden>Ничего не найдено</p>
-    <div class="token-catalog-actions"><button id="tokenCatalogMore" type="button" class="subtle">Показать ещё</button><button id="tokenCatalogCancel" type="button" class="subtle">Отмена</button><button id="tokenCatalogPlace" type="button" class="primary">Разместить</button></div>
+    <div class="token-catalog-actions"><button id="tokenCatalogMore" type="button" class="subtle">Показать ещё</button><button id="tokenCatalogCancel" type="button" class="subtle">Отмена</button><button id="tokenCatalogEditPreset" type="button" class="subtle" hidden>Редактировать шаблон</button><button id="tokenCatalogPlace" type="button" class="primary">Разместить</button></div>
   </section>`;
 $('tokens').before(tokenCreateControls);
 const characterIDToggle=document.createElement('button');characterIDToggle.id='characterIDToggle';characterIDToggle.className='subtle gm';characterIDToggle.type='button';characterIDToggle.title='Показывать короткие Character ID';characterIDToggle.textContent='ID';$('add').before(characterIDToggle);
@@ -234,7 +235,7 @@ function initOutbox(){
       }
       else if(cmd.type==='characterStatReset'){characterDrafts.confirm(cmd.characterId,{[cmd.statId]:undefined});renderCharacterPanel();}
       else if(cmd.type==='characterParameterAdd')clearCharacterParameterDraft(!!cmd.statDefinition);
-      else if(cmd.type==='characterSetPersistent')refreshCharacterCatalog();
+      else if(cmd.type==='characterSetPersistent'||cmd.type==='characterCreateSaved'){refreshCharacterCatalog();bestiary.changed();}
       if(cmd.type==='resourceOverlayConfigSet')resourceOverlayEditor.onSaved(error,resourceOverlayState().resourceOverlays);
       if(cmd.type==='initiativeUpdate'){mapTools.initiativeReceipt(cmd.initiativeCommand||{},error);if(cmd.sceneId===state?.scene?.id)mapTools.refreshUI();}else if(cmd.type==='mapToolsSet'&&cmd.sceneId===state?.scene?.id)mapTools.refreshUI();
       if(position)attemptPreviewSwitch();
@@ -244,7 +245,7 @@ function initOutbox(){
     updateCommandStatus();
   }catch(e){fatal('Не удалось прочитать очередь команд браузера','outbox.read_failed',e);}
 }
-function queueCommand(type,payload){if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:state.scene.id};}try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
+function queueCommand(type,payload){if(presetSheetState&&(payload?.characterId===presetSheetState.data.sheet.characterId||payload?.action?.characterId===presetSheetState.data.sheet.characterId)){toast('Игровые команды недоступны для шаблона');return false;}if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:state.scene.id};}try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queueTransform(type,payload){if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queuePosition(payload){return queueTransform('final',{...payload,previewRevision:state?.previewRevision||0});}
 let campaignSnapshotTimer;
@@ -252,6 +253,8 @@ let credentials, state, campaign, desiredSceneID='', socket, reconnectTimer, sel
 const selectedAssets=new Set();let assetClipboard=null,assetAreaTool=false;
 let resourceDefinitionRegistry=null,actionDefinitionRegistry=null;const characterDrafts=new Drafts(),characterStatTimers=new Map(),pendingNewStats=new Set(),characterAvatarUploads=new Map(),confirmedMechanicalEdits=new Set();let characterWatchReason='',characterAvatarAsset='',characterAvatarURL='',characterAvatarDisplayController=null;
 const characterWatch=new CharacterWatch(value=>send(value.type==='characterWatch'?{...value,playerDetails}:value),onCharacterWatchChange,onCharacterTraceResponse);let characterWatchNeedsResume=true,characterCatalogSession='';
+let presetSheetState=null,presetSheetRequest=0,directSheetID='',bestiary=null;
+const sheetSnapshot=()=>presetSheetState?.data.sheet||characterWatch.snapshot;
 async function loadCharacterCatalogPage(kind,cursor){const query=new URLSearchParams({session:credentials.session,kind,limit:'50'});if(cursor)query.set('cursor',cursor);const response=await diagnosticFetch(`/api/characters?${query}`,{headers:campaignHeaders()});if(!response.ok)throw new Error(await response.text());return response.json();}
 const characterCatalog=new CharacterCatalog(loadCharacterCatalogPage,()=>{renderTokenCreateOptions();renderCharacterPanel();});
 // Allow for the active roll, the queue, and time for projections and effects after each roll.
@@ -334,6 +337,11 @@ const inventoryCreator=createInventoryCreator({
  loadCatalog:loadDefinitions,
  editDefinition:(kind,id,options)=>openMechanicEditor(kind,id,options),
  submit:(type,payload)=>{
+  if(presetSheetState){
+   const d=characterEditSession;if(!d?.presetBase||d.saving||d.characterId!==payload.characterId||type!=='characterItemAdd')return 0;
+   for(let i=0;i<payload.itemCount;i++)d.inventory.push({id:`item_${crypto.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2)}`,objectId:payload.objectId,equipped:!!payload.equipped});
+   queueMicrotask(()=>{inventoryCreator.handleCompleted({seq:-1,type},null);renderCharacterPanel();});return -1;
+  }
   if(!isEditorView()||characterEditSession||characterWatch.snapshot?.characterId!==payload.characterId)return 0;
   return queueCommand(type,payload)?outbox.data.seq:0;
  },
@@ -379,11 +387,51 @@ const libraryTransport={
   applyImport:definitionDocuments.applyImport,
   openCharacter:id=>{const tokenID=Object.keys(state?.tokenCatalog||state?.tokens||{}).find(key=>navigationToken(key)?.characterInstanceId===id);if(tokenID){definitionsEditor.close(true);select(tokenID);}else toast('Для открытия чарлиста персонаж должен находиться на текущей сцене');},
 };
-const definitionsEditor=new DefinitionsEditor($('definitionsMount'),{load:loadDefinitions,queue:queueCommand,getCharacter:()=>characterWatch.snapshot,toast,documents:definitionDocuments,uploadPresetAvatar,loadAvatar:loadDefinitionAvatar,mediaTransport,libraryTransport});
+const definitionsEditor=new DefinitionsEditor($('definitionsMount'),{load:loadDefinitions,queue:queueCommand,getCharacter:()=>characterWatch.snapshot,toast,documents:definitionDocuments,uploadPresetAvatar,loadAvatar:loadDefinitionAvatar,mediaTransport,libraryTransport,openPreset:id=>{definitionsEditor.close(true);openPresetSheet(id);}});
 async function loadRulesetMediaThumbnail(assetID,signal){const query=new URLSearchParams({session:credentials.session}),response=await diagnosticFetch(`/api/definitions/ruleset/media/asset/${encodeURIComponent(assetID)}?${query}`,{headers:campaignHeaders(),signal});if(!response.ok)throw new Error('Изображение недоступно');return response.blob();}
-const presetEditor=new PresetEditor({pick:options=>mediaLibrary.openPicker(options),request:presetAPI,upload:uploadSharedMedia,thumbnail:loadRulesetMediaThumbnail,toast,onSaved:()=>{definitionsEditor.registryChanged();refreshCharacterCatalog();}});
 $('characterLinkSection').append($('editCharacterPreset'));
-$('editCharacterPreset').onclick=()=>{const snapshot=characterWatch.snapshot;if(isGM(state?.you||campaign?.you)&&snapshot?.instance?.presetId)presetEditor.open(snapshot.instance.presetId);};
+$('editCharacterPreset').onclick=()=>{const id=sheetSnapshot()?.instance?.presetId;if(id)openPresetSheet(id);};
+function installPresetSheetData(data){data.sheet.presetMode=true;return data;}
+async function openPresetSheet(id,fromBestiary=false,floating=false){
+ if(!isEditorView()||!id)return;
+ if(!state?.scene?.id){toast('Откройте сцену для редактирования шаблона');return;}
+ if(!confirmLeaveEdit(()=>openPresetSheet(id,fromBestiary,floating)))return;
+ const request=++presetSheetRequest,context=credentials.session,scene=state.scene.id;
+ try{
+  const data=await presetAPI(`/api/definitions/preset?id=${encodeURIComponent(id)}`);
+  if(request!==presetSheetRequest||credentials?.session!==context||state?.scene?.id!==scene||!isEditorView())return;
+  if(!data.sheet)throw Error('Для редактора шаблона нужен актуальный TOML Ruleset');
+  if(!confirmLeaveEdit(()=>openPresetSheet(id,fromBestiary,floating)))return;
+  closeTokenCreatePanel();if(!mediaLibrary.picker)mediaLibrary.closePanel();
+  // Keep the actual selection and watch for Back. Do not select or register
+  // the synthetic preview as a token or a live character.
+  presetSheetState={id,data:installPresetSheetData(data),remoteRevision:data.registryRevision};
+  characterDisplayedID='';characterTracePanel.close(true);actionTargetPicker.close();
+  updateInspectorState();openCharacterEdit();showBestiarySheet(fromBestiary&&floating);
+ }catch(error){if(request===presetSheetRequest)toast(error.message);}
+}
+function closePresetSheetNow(){
+ ++presetSheetRequest;
+ if(!presetSheetState)return;
+ presetSheetState=null;
+ if(characterEditSession)releaseEditSession();
+ sheetEdit=false;characterDisplayedID='';characterSettingsOpen=false;characterArtwork.reset();closeInventoryDrawer();inventoryCreator.close();
+}
+function closePresetSheet(){if(!confirmLeaveEdit(closePresetSheet))return;closePresetSheetNow();fillProperties();fillElementProperties();fillTransitionProperties();}
+async function presetRegistryChanged(revision){
+ const current=presetSheetState;if(!current||revision<=current.data.registryRevision)return;
+ current.remoteRevision=Math.max(current.remoteRevision,revision);
+ const d=characterEditSession;
+ if(d?.saving)return; // save response carries the committed revision
+ if(d&&(characterEditHasChanges()||d.invalid.size)){d.conflict=true;updateEditButtons();return;}
+ try{
+  const data=await presetAPI(`/api/definitions/preset?id=${encodeURIComponent(current.id)}`);
+  if(presetSheetState!==current||data.registryRevision<current.remoteRevision)return;
+  if(characterEditSession&&(characterEditHasChanges()||characterEditSession.invalid.size)){characterEditSession.conflict=true;updateEditButtons();return;}
+  current.data=installPresetSheetData(data);if(characterEditSession)characterEditSession=makeCharacterEdit(data.sheet);
+  renderCharacterPanel();
+ }catch(error){if(presetSheetState===current){closePresetSheetNow();updateInspectorState();toast(error.message);}}
+}
 // Reuse the existing ruleset editor dialog as the campaign settings window.
 const settingsPanel=definitionsEditor.backdrop.querySelector('.definitions-panel');
 const settingsHeader=settingsPanel.querySelector('header');
@@ -492,7 +540,8 @@ function showSidebarSection(name,expand=false){
  if(expand&&collapsed)setSidebarCollapsed(false);
 }
 for(const [name,section] of Object.entries(sidebarSections))section.button.onclick=()=>{if(mediaLibrary.opened&&!mediaLibrary.picker)mediaLibrary.closePanel();showSidebarSection(name,true);};
-$('sceneObjectsNav').onclick=()=>{sidebarSections.map.button.click();if(!sceneTree.revealObjects())toast('На текущем этаже пока нет объектов');};
+// Legacy Objects rail shortcut (markup commented out in index.html).
+// $('sceneObjectsNav').onclick=()=>{sidebarSections.map.button.click();if(!sceneTree.revealObjects())toast('На текущем этаже пока нет объектов');};
 $('campaignMembers').onclick=()=>{sidebarSections.members.button.click();sidebarSections.members.button.focus();};
 sidebarToggle.onclick=()=>setSidebarCollapsed(!sidebarFrame.classList.contains('collapsed'));
 try{const saved=Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));if(Number.isFinite(saved)&&saved>0)sidebarWidth=saved;}catch{}
@@ -522,6 +571,64 @@ function finishInspectorDrag(e){if(!inspectorDrag||inspectorDrag.pointerId!==e.p
 inspectorResize.onpointerup=finishInspectorDrag;inspectorResize.onpointercancel=e=>{if(!inspectorDrag||inspectorDrag.pointerId!==e.pointerId)return;const previous=inspectorDrag.startWidth;inspectorDrag=null;document.body.classList.remove('inspector-resizing');setInspectorWidth(previous,false);};
 inspectorResize.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){setInspectorWidth(inspectorWidth+(e.key==='ArrowLeft'?16:-16));e.preventDefault();}};
 window.addEventListener('resize',()=>setInspectorWidth(inspectorWidth,false));
+// A catalogue can temporarily cover the inspector without changing its watched
+// character. Detached character sheets use that same subscription, not a token.
+const bestiaryMount=document.createElement('section');bestiaryMount.id='bestiaryMount';inspectorFrame.insertBefore(bestiaryMount,inspectorResize);
+const bestiaryToggle=$('bestiaryToggle');
+const inheritanceHint=document.createElement('div');inheritanceHint.className='character-inheritance';inheritanceHint.hidden=true;characterPanel.querySelector('.character-head').after(inheritanceHint);
+const floatHandle=document.createElement('header');floatHandle.className='bestiary-float-handle';floatHandle.hidden=true;const floatTitle=document.createElement('span');floatTitle.textContent='Чарлист';const floatDock=document.createElement('button');floatDock.type='button';floatDock.className='subtle';floatDock.textContent='Пристыковать';floatDock.onclick=()=>closeBestiary();const floatClose=document.createElement('button');floatClose.type='button';floatClose.className='subtle';floatClose.textContent='×';floatClose.title='Вернуться в бестиарий';floatClose.onclick=()=>openBestiary();floatHandle.append(floatTitle,floatDock,floatClose);inspector.prepend(floatHandle);
+let floatingSheet=false,floatDrag=null,lastBestiarySheet=null;
+// Remember only the identity, not a second snapshot or subscription.
+function rememberBestiarySheet(snapshot,template){
+ if(!isEditorView()||!snapshot?.characterId)return;
+ const key=entryKey({id:template?presetSheetState.id:snapshot.characterId,preset:template}),session=credentials.session,scene=objectContext();
+ if(lastBestiarySheet?.key!==key||lastBestiarySheet.session!==session||lastBestiarySheet.scene!==scene)lastBestiarySheet={session,scene,key};
+}
+function lastBestiaryEntry(){
+ if(!lastBestiarySheet||lastBestiarySheet.session!==credentials?.session||lastBestiarySheet.scene!==objectContext()||!bestiary?.loaded)return null;
+ return bestiary.byKey.get(lastBestiarySheet.key)||null;
+}
+function hasBestiarySheet(){return sheetIsOpen()||!!lastBestiaryEntry();}
+function returnToBestiarySheet(){
+ if(!isEditorView())return;
+ if(sheetIsOpen()){showBestiarySheet(false);return;}
+ const entry=lastBestiaryEntry();if(entry)openBestiaryEntry(entry);
+}
+function sheetIsOpen(){const snapshot=sheetSnapshot();return !!snapshot&&snapshot.characterId===(presetSheetState?.data.sheet.characterId||directSheetID||navigationToken(selected)?.characterInstanceId)&&!characterPanel.hidden;}
+function syncBestiarySheet(){if(bestiary)bestiary.sheetButton.disabled=!hasBestiarySheet();if(floatingSheet&&!sheetIsOpen()&&!directSheetID&&!presetSheetState&&!selected)setSheetFloating(false);}
+function setSheetFloating(value){if(floatingSheet===!!value)return;floatingSheet=!!value;inspectorFrame.classList.toggle('bestiary-floating',floatingSheet);floatHandle.hidden=!floatingSheet;if(!floatingSheet){for(const prop of ['left','top','width','height'])inspector.style.removeProperty(prop);}else{inspectorFrame.classList.add('mobile-open');}}
+floatHandle.onpointerdown=e=>{if(e.button!==0||e.target.closest('button'))return;const r=inspector.getBoundingClientRect();floatDrag={id:e.pointerId,x:e.clientX-r.left,y:e.clientY-r.top};floatHandle.setPointerCapture(e.pointerId);e.preventDefault();};
+floatHandle.onpointermove=e=>{if(floatDrag?.id!==e.pointerId)return;const w=inspector.offsetWidth,h=inspector.offsetHeight;inspector.style.left=`${Math.max(0,Math.min(innerWidth-w,e.clientX-floatDrag.x))}px`;inspector.style.top=`${Math.max(0,Math.min(innerHeight-h,e.clientY-floatDrag.y))}px`;};
+floatHandle.onlostpointercapture=()=>{floatDrag=null;};
+function showBestiary(floating=false){if(!isEditorView())return;if(!mediaLibrary.picker)mediaLibrary.closePanel();inspectorFrame.classList.add('bestiary-open','mobile-open');bestiaryToggle.classList.add('active');bestiaryToggle.setAttribute('aria-pressed','true');setSheetFloating(floating);bestiary.open();syncBestiarySheet();}
+function openBestiary(){if(!isEditorView()||!confirmLeaveEdit(openBestiary))return;showBestiary(false);}
+function closeBestiary(){bestiary?.close();inspectorFrame.classList.remove('bestiary-open');bestiaryToggle.classList.remove('active');bestiaryToggle.setAttribute('aria-pressed','false');setSheetFloating(false);}
+function showBestiarySheet(floating){if(floating)showBestiary(true);else closeBestiary();inspectorFrame.classList.add('mobile-open');}
+function openBestiaryEntry(entry,floating=false){if(!isEditorView()||!entry||transitionDraft||!confirmLeaveEdit(()=>openBestiaryEntry(entry,floating)))return;if(entry.preset){void openPresetSheet(entry.id,true,floating);return;}
+ const token=navigationToken(entry.tokenId);if(token?.characterInstanceId===entry.id){select(token.id,true);showBestiarySheet(floating);return;}
+ // The saved character may have no token anywhere. Watch its existing ID.
+ select(null,true);directSheetID=entry.id;selectedAssets.clear();selectedElement=null;selectedTransition='';closeTokenCreatePanel();syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();showBestiarySheet(floating);}
+function placeBestiaryEntry(entry,event=null){if(!isEditorView()||!entry)return;if(!currentFloorID||actionTargetPicker.request||transitionDraft||walkableTool||renderBoundsTool){toast('Сначала завершите текущую операцию на карте');return;}
+ const payload=entry.preset?{presetId:entry.id}:{characterId:entry.id,ownerIds:entry.ownerIds||[]};if(event){const p=point(event);addToken(payload,camera.x+p.x/camera.scale,camera.y+p.y/camera.scale);}else addToken(payload);}
+function bestiaryContextMenu(entry,event){const dialog=document.createElement('dialog');dialog.className='bestiary-context';const title=document.createElement('strong');title.textContent=entry.name;dialog.append(title);const add=(text,action)=>{const b=document.createElement('button');b.type='button';b.className='subtle';b.textContent=text;b.onclick=()=>{dialog.close();action();};dialog.append(b);};add('Открыть чарлист',()=>openBestiaryEntry(entry));add('Открыть в отдельном окне',()=>openBestiaryEntry(entry,true));add(entry.preset?'Создать из шаблона на карте':'Разместить на карте',()=>placeBestiaryEntry(entry));if(!entry.preset)add(entry.persistent?'Не сохранять вне сцен':'Сохранить в кампании',()=>{if(!entry.tokenId&&entry.persistent&&!confirm('Персонаж может быть удалён, если у него нет токенов ни на одной сцене. Продолжить?'))return;queueCommand('characterSetPersistent',{characterId:entry.id,persistent:!entry.persistent});});add('Закрыть',()=>{});document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});dialog.showModal();const r=dialog.getBoundingClientRect();dialog.style.left=`${Math.max(4,Math.min(innerWidth-r.width-4,event.clientX))}px`;dialog.style.top=`${Math.max(4,Math.min(innerHeight-r.height-4,event.clientY))}px`;}
+function addBestiaryCharacter(tab){if(!isEditorView())return;if(tab==='presets'){const input=document.createElement('input');input.type='file';input.accept='.toml';input.multiple=true;const context=credentials.session;input.onchange=async()=>{const files=[...input.files];if(!files.length)return;try{if(files.some(f=>!f.name.toLowerCase().endsWith('.toml'))||files.reduce((n,f)=>n+f.size,0)>1048576)throw Error('Выберите TOML-файлы общим размером до 1 МиБ');const zip=await libraryFilesZip(files);if(!isEditorView()||credentials.session!==context)return;await $('definitionsOpen').onclick();if(isEditorView()&&credentials.session===context&&!definitionsEditor.backdrop.hidden)definitionsEditor.browser.openImport(zip,new Set(files.map(f=>f.name)));}catch(e){toast(e.message);}};input.click();return;}
+ const dialog=document.createElement('dialog');dialog.className='account-dialog bestiary-create';const form=document.createElement('form');const h=document.createElement('h2');h.textContent='Новый персонаж';const name=document.createElement('input');name.required=true;name.maxLength=80;name.placeholder='Имя персонажа';name.value='Новый персонаж';const nameLabel=document.createElement('label');nameLabel.textContent='Имя';nameLabel.append(name);const ownerLabel=document.createElement('label');ownerLabel.textContent='Управление';const owners=document.createElement('select');if(tab!=='heroes')owners.append(new Option('ГМ (NPC)',''));else owners.append(new Option('Выберите игрока',''));for(const m of Object.values(state.members||{}))if(!isGM(m)&&!m.revoked)owners.append(new Option(m.name,m.id));owners.required=tab==='heroes';ownerLabel.append(owners);const save=document.createElement('button');save.type='submit';save.className='primary';save.textContent=tab==='scene'?'Добавить на сцену':'Создать и сохранить';const cancel=document.createElement('button');cancel.type='button';cancel.className='subtle';cancel.textContent='Отмена';cancel.onclick=()=>dialog.close();form.append(h,nameLabel,ownerLabel,save,cancel);dialog.append(form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});const context=objectContext();form.onsubmit=e=>{e.preventDefault();if(!isEditorView()||context!==objectContext())return dialog.close();const characterName=name.value.trim();if(!characterName)return;const ownerIds=owners.value?[owners.value]:[];const ok=tab==='scene'?addToken({characterName,ownerIds}):queueCommand('characterCreateSaved',{characterName,token:{ownerIds}});if(ok)dialog.close();};dialog.showModal();name.select();}
+bestiary=new Bestiary(bestiaryMount,{allowed:isEditorView,identity:()=>`${credentials?.session||''}/${state?.you?.id||''}`,context:objectContext,ownerName:id=>state?.members?.[id]?.name||id,hasSheet:hasBestiarySheet,sheet:returnToBestiarySheet,openEntry:openBestiaryEntry,menu:bestiaryContextMenu,add:addBestiaryCharacter,toast,
+ load:async signal=>{const query=new URLSearchParams({session:credentials.session,kind:'bestiary',scene:objectContext()});const response=await diagnosticFetch(`/api/characters?${query}`,{headers:campaignHeaders(),signal,cache:'no-store'});if(!response.ok)throw Error(await response.text());return response.json();},thumb:loadDefinitionAvatar,artwork:(id,signal)=>fetchObjectImagePart({asset:{id},sheet:true},'artwork.png',signal)});
+bestiaryToggle.onclick=()=>bestiary.opened?closeBestiary():openBestiary();$('mediaLibraryToggle').addEventListener('click',closeBestiary,true);
+
+canvas.addEventListener('dragover',e=>{if(bestiary.opened&&bestiary.dragKey&&e.dataTransfer.types.includes(BESTIARY_DRAG)){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
+canvas.addEventListener('drop',e=>{const item=bestiary.readDrop(e);if(!item)return;e.preventDefault();placeBestiaryEntry(item,e);});
+let inheritanceRenderKey='';
+function renderInheritanceHint(snapshot){const c=snapshot?.instance;inheritanceHint.hidden=!isEditorView()||!c?.presetId||!!snapshot.presetMode;if(inheritanceHint.hidden){if(inheritanceRenderKey)inheritanceHint.replaceChildren();inheritanceRenderKey='';return;}
+ const blocks=[['mechanics','Статы и действия',!c.materialized&&!Object.keys(c.statFieldOverrides||{}).length],['inventory','Инвентарь',!!c.inheritInventory],['effects','Эффекты',!!c.inheritEffects],['fields','Поля',!!c.inheritFields]];
+ const key=JSON.stringify([c.id,c.presetId,snapshot.preset?.name,snapshot.registryRevision,blocks,!!snapshot.permissions?.manage]);if(key===inheritanceRenderKey)return;inheritanceRenderKey=key;inheritanceHint.replaceChildren();
+ const title=document.createElement('span');title.textContent=`Шаблон: ${snapshot.preset?.name||c.presetId}`;inheritanceHint.append(title);
+ const reset=(block,label)=>{const current=sheetSnapshot();if(!isEditorView()||current?.instance?.id!==c.id||current.presetMode||sheetEdit||characterEditSession){toast('Завершите редактирование чарлиста');return;}if(confirm(`Восстановить наследование (${label}) из актуального шаблона? Индивидуальные изменения выбранных блоков будут потеряны. Текущие ресурсы и временные эффекты сохранятся.`)){if(queueCommand('characterResetInheritance',{characterId:c.id,inheritanceBlock:block,expectedRegistryRevision:current.registryRevision}))confirmedMechanicalEdits.delete(c.id);}};
+ for(const [block,name,inherited] of blocks){const mark=document.createElement(inherited||!snapshot.permissions?.manage?'span':'button');mark.className=inherited?'inherited':'individual';mark.textContent=`${name}: ${inherited?'шаблон':'свои'}`;mark.title=inherited?`${name}: наследуются из актуального шаблона`:`${name}: индивидуальные; изменения шаблона не распространяются. Нажмите для восстановления наследования.`;if(mark.tagName==='BUTTON'){mark.type='button';mark.onclick=()=>reset(block,name);}inheritanceHint.append(mark);}
+ if(snapshot.permissions?.manage&&blocks.some(b=>!b[2])){const all=document.createElement('button');all.type='button';all.className='inheritance-reset';all.textContent='Восстановить всё';all.onclick=()=>reset('all','все блоки');inheritanceHint.append(all);}inheritanceHint.title='Изменение текущих ресурсов и временные эффекты не разрывают наследование.';
+}
+
 
 let bytesIn = 0, bytesOut = 0, tileBytes = 0, stopped = false, toastTimer, retry = 0;
 let wanted = new Set(), activeLoads = 0, cacheHits = 0;
@@ -613,7 +720,7 @@ function renderInteractionMode(){
  $('viewMode').hidden=!authorized||!state?.scene;$('gmView').classList.toggle('active',authorized&&!preview);$('playerView').classList.toggle('active',authorized&&preview);$('gmView').disabled=pending;$('playerView').disabled=pending;$('viewMode').classList.toggle('pending',pending);
  if(state||campaign){$('roleBadge').textContent=authorized?(preview?'Ведущий · Player View':'Ведущий'):'Игрок';$('roleAvatar').textContent=authorized?'ГМ':'И';}
  document.querySelectorAll('.gm').forEach(el=>el.hidden=!authorized||!!state&&!isEditorView()&&!el.classList.contains('preview-always'));
- $('mediaLibraryToggle').hidden=!isEditorView();$('assetAreaTool').hidden=!isEditorView();if(!isEditorView())setAssetAreaTool(false);mediaLibrary.updateContext();
+ $('bestiaryToggle').hidden=!isEditorView();if(!isEditorView()){lastBestiarySheet=null;closeBestiary();if(directSheetID){directSheetID='';syncCharacterWatch();}}$('mediaLibraryToggle').hidden=!isEditorView();$('assetAreaTool').hidden=!isEditorView();if(!isEditorView())setAssetAreaTool(false);mediaLibrary.updateContext();
  if(state&&!isEditorView())closeTokenCreatePanel();
  characterIDToggle.classList.toggle('active',characterIDsEnabled());characterIDToggle.setAttribute('aria-pressed',String(characterIDsEnabled()));
 }
@@ -705,7 +812,7 @@ function openScene(sceneID,preserveCharacterWatch=false){
 function goCampaignHome(){if(outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');if(!confirmLeaveEdit(goCampaignHome))return;desiredSceneID='';clearSceneState();if(campaign)scenes.showHome();send({type:'subscribe',sceneId:''});}
 function connect(){
  mapTools.reset();
- mediaLibrary.closeAll();mechanicEditor.close(true);actionPresentation.clear();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;characterWatchNeedsResume=true;
+ closeBestiary();mediaLibrary.closeAll();mechanicEditor.close(true);actionPresentation.clear();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;characterWatchNeedsResume=true;
  if(stopped)return;scenes.setConnected(false);diag('info','websocket.connecting',{attempt:retry,campaign:credentials?.session});saveViewportNow();clearTimeout(reconnectTimer);storageDegraded='';updateCommandStatus();$('connection').textContent='Подключение…';$('connection').className='status';state=null;regionInFlight=false;sceneCameraInitialized=false;outboxNeedsResume=true;
  socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
  socket.onopen=()=>{diag('info','websocket.open');clearTimeout(campaignSnapshotTimer);campaignSnapshotTimer=setTimeout(()=>{diag('warn','campaign.snapshot_timeout',{campaign:credentials.session,duration_ms:10000});scenes.setSlow();},10000);const {session,key,member}=credentials;socket.send(JSON.stringify({session,key,member}));};
@@ -715,6 +822,7 @@ function connect(){
   if(msg.type==='areaState'){if(state?.scene?.id===msg.sceneId){state.areas=msg.areas||[];mapTools.refreshUI();if(!areaInspectTip.hidden)refreshPresentationPointer(objectPresentation.alt);dirty=true;}return;}
   if(msg.type==='combatHud'){receiveCombatHud(()=>state,combatHudUpdateSeq,actionVisualGate,msg,()=>mapTools.refreshCombatHUD());return;}
   if(msg.type==='mapState'){if(state?.scene?.id===msg.sceneId){hideAreaInspection();const priorUnit=state.mapTools?.unit,priorCombat=state.initiative?.inCombat,priorSettings=state.initiative?.settingsRevision;state.mapTools=msg.mapTools;state.initiative=msg.initiative;combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;if(msg.combatSettings!==undefined)state.combatSettings=msg.combatSettings;if((priorCombat!==state.initiative?.inCombat||priorSettings!==state.initiative?.settingsRevision)&&characterWatch.snapshot)renderCharacterPanel();cancelStaleMovement();if(priorUnit!==state.mapTools?.unit)refreshMovementSheet();if(Number.isSafeInteger(msg.revision))state.revision=Math.max(state.revision,msg.revision);$('revision').textContent=`Ревизия ${state.revision}`;mapTools.refreshUI();dirty=true;}return;}
+  if(msg.type==='bestiaryChanged'){bestiary.changed();return;}
   if(msg.type==='mediaLibraryChanged'){mediaLibrary.changed(msg.revision);return;}
   if(msg.type==='fatal'){diag('error','protocol.fatal_reason',{server_reason:msg.diagnosticReason||'unclassified_error'});fatal(msg.message,'protocol.fatal');return;}
   if(msg.type==='ack'){const position=msg.client===positionOutbox?.data.client,target=position?positionOutbox:outbox;if(msg.client!==target?.data.client||msg.seq!==target?.data.queue[0]?.seq){diag('warn','command.unexpected_ack',{client:msg.client,seq:msg.seq});return;}clearTimeout(position?positionCommandTimer:commandTimer);try{target.ack(msg);}catch(e){fatal('Не удалось сохранить очередь команд в браузере','outbox.ack_failed',e);}return;}
@@ -722,7 +830,7 @@ function connect(){
   if(msg.type==='storageError'){diag('error','storage.degraded',{server_reason:msg.diagnosticReason||'unclassified_error'});const wasDegraded=!!storageDegraded;storageDegraded=msg.message||'Сервер временно не может сохранять изменения на диск';updateCommandStatus();if(!wasDegraded)toast(storageDegraded);return;}
   if(msg.type==='storageRecovered'){diag('info','storage.recovered');storageDegraded='';updateCommandStatus();return;}
   if(characterWatch.receive(msg,(id,apply)=>actionVisualGate.defer(id,apply),id=>actionVisualGate.release(id)))return;
-  if(msg.type==='registryChanged'){if(state&&isEditorView()){state.manualAreaOptions=msg.manualAreaOptions||[];mapTools.refreshUI();}objectEditor.refresh();resourceDefinitionRegistry=null;actionDefinitionRegistry=null;if(isGM(state?.you||campaign?.you)){if(characterMechanicsOpen)refreshResourceDefinitions();refreshCharacterCatalog();definitionsEditor.registryChanged().then(()=>{if(!definitionsEditor.backdrop.hidden)resourceOverlayEditor.setDefinitions(definitionsEditor.registry?.effective?.stats||{});});}return;}
+  if(msg.type==='registryChanged'){bestiary.changed();void presetRegistryChanged(msg.registryRevision);if(state&&isEditorView()){state.manualAreaOptions=msg.manualAreaOptions||[];mapTools.refreshUI();}objectEditor.refresh();resourceDefinitionRegistry=null;actionDefinitionRegistry=null;if(isGM(state?.you||campaign?.you)){if(characterMechanicsOpen)refreshResourceDefinitions();refreshCharacterCatalog();definitionsEditor.registryChanged().then(()=>{if(!definitionsEditor.backdrop.hidden)resourceOverlayEditor.setDefinitions(definitionsEditor.registry?.effective?.stats||{});});}return;}
   if(msg.type==='objectGlowChanged'){if(campaign){campaign.objectGlow=msg.objectGlow;campaign.campaignRevision=msg.campaignRevision;}if(state){state.objectGlow=msg.objectGlow;dirty=true;}syncObjectGlowControls();return;}
   if(objectPresentation.handle(msg))return;
   if(msg.type==='resourceOverlayConfigChanged'){if(state&&msg.combatSettings!==undefined){state.combatSettings=msg.combatSettings;if(isEditorView()&&characterWatch.snapshot)renderCharacterPanel();}if(campaign){campaign.resourceOverlays=msg.resourceOverlays||[];campaign.resourceOverlayDefinitions=msg.resourceOverlayDefinitions||{};}if(state){state.resourceOverlays=msg.resourceOverlays||[];state.resourceOverlayDefinitions=msg.resourceOverlayDefinitions||{};state.characterDisplays=msg.characterDisplays||{};displayUpdateSeq.clear();cancelStaleMovement();mapTools.refreshUI();dirty=true;}resourceOverlayEditor.onRemote(msg.resourceOverlays||[],msg.resourceOverlayDefinitions||{});return;}
@@ -735,7 +843,7 @@ function connect(){
   if(msg.type==='campaignSnapshot'){
    journal.setContext({campaign:msg.id,role:isGM(msg.you)?'gm':'player',campaign_revision:msg.campaignRevision,registry_revision:msg.registryRevision});
    clearTimeout(campaignSnapshotTimer);
-   diag('info','campaign.snapshot.received',{campaign:msg.id,revision:msg.campaignRevision,scenes:msg.scenes?.length});campaign=msg;scenes.update(campaign);
+   diag('info','campaign.snapshot.received',{campaign:msg.id,revision:msg.campaignRevision,scenes:msg.scenes?.length});campaign=msg;scenes.update(campaign);bestiary.changed();
    retry=0;$('connection').textContent='В сети';$('connection').className='status connected';$('sessionTitle').textContent=msg.name;renderInteractionMode();
    definitionsEditor.setAuthorized(isGM(msg.you));if(isGM(msg.you)&&characterCatalogSession!==credentials.session){characterCatalogSession=credentials.session;refreshCharacterCatalog();}else if(!isGM(msg.you)){characterCatalogSession='';characterCatalog.clear();}
    if(outboxNeedsResume){outboxNeedsResume=false;outbox.reconnect();positionOutbox.reconnect();}
@@ -778,6 +886,7 @@ function connect(){
   }
   if(msg.type==='snapshot'){
    if(!desiredSceneID||msg.scene.id!==desiredSceneID)return;
+   if(msg.region==null)bestiary.changed();
    if(!state||state.scene?.id!==msg.scene.id||!!state.playerPreview!==!!msg.playerPreview){journal.setContext({campaign:credentials.session,scene:msg.scene.id,role:isGM(msg.you)&&!msg.playerPreview?'gm':'player',preview:!!msg.playerPreview,revision:msg.revision});diag('info','scene.opened',{scene:msg.scene.id,revision:msg.revision,preview:!!msg.playerPreview});}
    if(journal.enabled('trace','scene'))diag('trace','scene.snapshot.received',{scene:msg.scene.id,revision:msg.revision,delivery:msg.delivery,initial:msg.region==null});
    if(!msg.playerPreview&&isGM(msg.you))reconcileTransitions(msg,outbox?.data.queue,journal.enabled('debug')?cmd=>diag('debug','transition.pending_preserved',commandMetadata(cmd)):undefined);
@@ -862,7 +971,7 @@ function connect(){
   if(selected&&!navigationToken(selected))select(null);
   dirty=true;
  };
- socket.onclose=event=>{mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();actionPresentation.clear();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
+ socket.onclose=event=>{mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});closeBestiary();mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();actionPresentation.clear();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
  socket.onerror=()=>{diag('warn','websocket.error');socket.close();};
 }
 $('leaveCampaign').onclick=function leaveCampaign(){if(!confirmLeaveEdit(leaveCampaign))return;saveViewportNow();stopped=true;socket?.close();location.href='/';};
@@ -881,6 +990,7 @@ function activatePlayerToken(token,focus){
 }
 function abortUploads(){for(const controller of uploadControllers)controller.abort();uploadControllers.clear();}
 function clearSceneState(preserveCharacterWatch=false){
+ closeBestiary();lastBestiarySheet=null;directSheetID='';closePresetSheetNow();
  mapTools.reset();
  openingViewport=null;
  assetClipboard=null;selectedAssets.clear();setAssetAreaTool(false);
@@ -909,7 +1019,10 @@ function installFloorSwitcherDrag(){
 installFloorSwitcherDrag();
 function renderSceneLocation(){const floor=state?.floors?.[currentFloorID];$('sceneLabel').textContent=floor?.name||'Этажи';const floors=orderedFloors(state).reverse(),buttons=$('floorButtons');buttons.replaceChildren();if(!isEditorView()||floors.length<2){buttons.hidden=true;return;}buttons.hidden=false;for(const item of floors){const button=document.createElement('button');button.type='button';button.textContent=item.name;button.className=item.id===currentFloorID?'active':'';button.setAttribute('aria-pressed',String(item.id===currentFloorID));button.title=item.id===currentFloorID?`Открыт этаж «${item.name}»`:`Открыть этаж «${item.name}»`;button.onclick=()=>setFloor(item.id);buttons.append(button);}}
 function renderPanels(){
- const gm=isEditorView();$('mapTab').hidden=!gm;if(!gm&&!sidebarSections.map.panel.hidden)showSidebarSection('objects');renderInteractionMode();
+ const gm=isEditorView();$('mapTab').hidden=!gm;$('objectsTab').hidden=gm;
+ // The old GM character sidebar is disabled. Players still need their own token list.
+ if(gm&&!sidebarSections.objects.panel.hidden)showSidebarSection('map');
+ if(!gm&&!sidebarSections.map.panel.hidden)showSidebarSection('objects');renderInteractionMode();
  $('noSelection').querySelector('p').textContent=gm?'Выберите элемент сцены или переход':'Здесь появится лист персонажа';
  $('emptyMap').hidden=!!Object.keys(gm?state.elementCatalog||{}:state.elements||{}).length;renderSceneLocation();
 	 renderMembers();renderTokenList();fillProperties();fillElementProperties();fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,gm);mediaMarkLayer();
@@ -938,6 +1051,7 @@ function equipmentSwitch(snapshot,item){
  const track=document.createElement('span');track.className='equipment-track';const label=document.createElement('span');label.textContent=item.equipped?'Надет':'Снят';control.append(track,label);
  const pending=outbox?.data.queue.some(cmd=>cmd.type==='characterItemEquip'&&cmd.characterId===snapshot.characterId&&cmd.itemId===item.id);
  control.disabled=!!pending||!snapshot.permissions?.edit||!!characterEditSession||state?.playerPreview;
+ if(snapshot.presetMode){control.disabled=!characterEditSession||!!characterEditSession.saving;control.onclick=()=>{const d=characterEditSession;if(d?.presetBase){d.inventory=d.inventory.map(x=>x.id===item.id?{...x,equipped:!x.equipped}:x);renderCharacterPanel();}};return control;}
  control.onclick=()=>{if(queueCommand('characterItemEquip',{characterId:snapshot.characterId,itemId:item.id,equipped:!item.equipped}))control.disabled=true;};return control;
 }
 function showTokenContextAppearance(id){
@@ -1030,16 +1144,20 @@ async function updateTokenRowAvatar(id,assetID,swatch){
  const controller=new AbortController(),entry={asset:assetID,controller,url:''};tokenRowAvatars.set(id,entry);try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error();const blob=await response.blob();if(controller.signal.aborted||tokenRowAvatars.get(id)!==entry||!swatch.isConnected)return;entry.url=URL.createObjectURL(blob);image.src=entry.url;image.hidden=false;fallback.hidden=true;}catch{}finally{if(entry.controller===controller)entry.controller=null;}
 }
 function updateTokenRow(t){
+ if(isEditorView())return; // GM uses the bestiary instead of the legacy list.
  let row=tokenRows.get(t.id);if(!row)row=createTokenRow(t.id);
  row.className='token-row'+(t.id===selected?' selected':'')+(t.id===state?.activeTokenId?' active':'');row.draggable=isEditorView();const [swatch,info]=row.firstElementChild.children;swatch.style.background=t.color;swatch.querySelector('span').textContent=t.name.slice(0,1)||'◆';swatch.dataset.avatarAsset=t.asset||state?.tokenListAvatars?.[t.id]||'';if(!tokenAvatarObserver||visibleTokenAvatars.has(t.id))updateTokenRowAvatar(t.id,swatch.dataset.avatarAsset,swatch);info.firstElementChild.textContent=t.name;info.lastElementChild.textContent=isEditorView()?`#${t.id.slice(0,6)}`:`${state?.floors?.[t.floorId]?.name||'Этаж'} · #${t.id.slice(0,6)}`;row.firstElementChild.setAttribute('aria-label',`Открыть лист: ${t.name}`);
  $('emptyTokens').hidden=tokenRows.size>0;
 }
 function removeTokenRow(id){const row=tokenRows.get(id),avatar=tokenRowAvatars.get(id);avatar?.controller?.abort();if(avatar?.url)URL.revokeObjectURL(avatar.url);tokenRowAvatars.delete(id);if(row){const swatch=row.querySelector('.swatch');if(swatch)tokenAvatarObserver?.unobserve(swatch);visibleTokenAvatars.delete(id);row.remove();tokenRows.delete(id);}if(tokenContextID===id)closeTokenContextMenu();$('emptyTokens').hidden=tokenRows.size>0;}
 function renderTokenList(){
- if(!state)return;$('revision').textContent=`Ревизия ${state.revision}`;const listed=usesPlayerInteraction()?Object.values(state.ownedTokens||{}):Object.values(state.tokenCatalog||state.tokens||{}),ids=new Set(listed.map(t=>t.id));
+ if(!state)return;$('revision').textContent=`Ревизия ${state.revision}`;
+ if(isEditorView()){for(const id of tokenRows.keys())removeTokenRow(id);$('tokens').replaceChildren();return;}
+ const listed=Object.values(state.ownedTokens||{}),ids=new Set(listed.map(t=>t.id));
  for(const id of tokenRows.keys())if(!ids.has(id))removeTokenRow(id);
  for(const t of listed)updateTokenRow(t);
  $('tokens').replaceChildren();
+ /* Legacy GM list, disabled while the bestiary is the character catalogue.
  if(isEditorView())for(const floor of orderedFloors(state)){
   const floorTokens=listed.filter(token=>token.floorId===floor.id).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
   const group=document.createElement('section');group.className='token-floor-group';group.dataset.floorId=floor.id;
@@ -1049,7 +1167,8 @@ function renderTokenList(){
   group.ondragleave=event=>{if(!group.contains(event.relatedTarget))group.classList.remove('drag-over');};
   group.ondrop=event=>{event.preventDefault();group.classList.remove('drag-over');const id=event.dataTransfer.getData('text/plain'),token=navigationToken(id);if(token&&token.floorId!==floor.id)queueCommand('properties',{token:{id},properties:{floorId:floor.id}});};
   $('tokens').append(group);
- }else for(const token of listed.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)))$('tokens').append(tokenRows.get(token.id));
+ }else */
+ for(const token of listed.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)))$('tokens').append(tokenRows.get(token.id));
  $('emptyTokens').hidden=ids.size>0;
 }
 function fillCatalogSelect(control,items,emptyText){const selectedValue=control.value;control.replaceChildren();const empty=document.createElement('option');empty.value='';empty.textContent=emptyText;control.append(empty);for(const item of items){const option=document.createElement('option');option.value=item.id;option.textContent=item.name||item.id;control.append(option);}if(items.some(item=>item.id===selectedValue))control.value=selectedValue;}
@@ -1057,6 +1176,7 @@ function cancelCharacterStatTimers(characterID='',discard=false){for(const [key,
 function characterEditFields({portraitAssetId,portraitPath,portraitText,...fields}){return fields;}
 function sameCharacterEditInstance(expected,actual){return sameVisibleData(characterEditFields(expected),characterEditFields(actual));}
 function onCharacterWatchChange(snapshot,reason,characterID){
+ if(presetSheetState){characterWatchReason=snapshot?'':reason;return;}
  if(drag?.combat){drag.pointerDirty=true;dirty=true;}
  const d=characterEditSession;
  if(snapshot&&d?.characterId===snapshot.characterId&&!d.saving&&(d.registryRevision!==snapshot.registryRevision||!sameCharacterEditInstance(d.expectedInstance,snapshot.instance))){
@@ -1068,11 +1188,11 @@ function onCharacterWatchChange(snapshot,reason,characterID){
 function avatarPath(assetID){const query=new URLSearchParams({session:credentials.session});return `/api/asset/${encodeURIComponent(assetID)}/avatar.png?${query}`;}
 async function showCharacterAvatar(assetID,characterID){
  if(assetID===characterAvatarAsset)return;if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarDisplayController=null;if(characterAvatarURL)URL.revokeObjectURL(characterAvatarURL);characterAvatarURL='';characterAvatarAsset=assetID||'';$('characterAvatar').hidden=true;$('characterAvatarEmpty').hidden=false;characterAvatarClear.hidden=true;if(!assetID)return;
- const controller=new AbortController();characterAvatarDisplayController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);const blob=await response.blob();if(controller.signal.aborted||characterWatch.snapshot?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;characterAvatarClear.hidden=!(characterEditSession||playerCharacterDraft);}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
+ const controller=new AbortController();characterAvatarDisplayController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);const blob=await response.blob();if(controller.signal.aborted||sheetSnapshot()?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;characterAvatarClear.hidden=!(characterEditSession||playerCharacterDraft);}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
 }
 function confirmMechanicalEdit(snapshot){if(!snapshot?.permissions?.manage)return false;const instance=snapshot.instance;if(!instance?.presetId||instance.materialized||confirmedMechanicalEdits.has(instance.id))return true;if(!confirm('Изменение механики создаст самостоятельный снимок персонажа. Дальнейшие изменения механики шаблона перестанут применяться. Продолжить?'))return false;confirmedMechanicalEdits.add(instance.id);return true;}
-function queueCharacterStat(characterID,statID,value,isNew=false){if(!confirmMechanicalEdit(characterWatch.snapshot))return false;if(!characterWatch.snapshot?.permissions?.edit||characterWatch.characterId!==characterID)return false;if(outbox?.data.queue.some(command=>command.type==='characterStatSet'&&command.characterId===characterID&&command.statId===statID&&sameValue(command.statValue,value)))return true;if(isNew)pendingNewStats.add(`${characterID}/${statID}`);return queueCommand('characterStatSet',{characterId:characterID,statId:statID,statValue:value});}
-function scheduleCharacterStat(characterID,statID,value){characterDrafts.set(characterID,statID,value);const key=`${characterID}/${statID}`;clearTimeout(characterStatTimers.get(key));characterStatTimers.set(key,setTimeout(()=>{characterStatTimers.delete(key);if(characterWatch.characterId===characterID&&characterWatch.snapshot?.permissions?.edit)queueCharacterStat(characterID,statID,value);},FORM_AUTOSAVE_DELAY));}
+function queueCharacterStat(characterID,statID,value,isNew=false){if(!confirmMechanicalEdit(sheetSnapshot()))return false;if(!sheetSnapshot()?.permissions?.edit||characterWatch.characterId!==characterID)return false;if(outbox?.data.queue.some(command=>command.type==='characterStatSet'&&command.characterId===characterID&&command.statId===statID&&sameValue(command.statValue,value)))return true;if(isNew)pendingNewStats.add(`${characterID}/${statID}`);return queueCommand('characterStatSet',{characterId:characterID,statId:statID,statValue:value});}
+function scheduleCharacterStat(characterID,statID,value){characterDrafts.set(characterID,statID,value);const key=`${characterID}/${statID}`;clearTimeout(characterStatTimers.get(key));characterStatTimers.set(key,setTimeout(()=>{characterStatTimers.delete(key);if(characterWatch.characterId===characterID&&sheetSnapshot()?.permissions?.edit)queueCharacterStat(characterID,statID,value);},FORM_AUTOSAVE_DELAY));}
 function makeCharacterStatInput(snapshot,statID,definition,value){
  const input=document.createElement('input');input.dataset.statId=statID;
  input.disabled=!snapshot.permissions?.manage||!isEditorView();
@@ -1103,7 +1223,7 @@ function playerStatInput(statID,definition,value,fields){
  if(input.type==='number')input.step=definition.type==='number'?'any':'1';
  if(input.type==='checkbox')input.checked=!!value.value;else input.value=statInputValue(value);
  input.setAttribute('aria-label',`${definition.name||statID}: значение персонажа`);
- const original=fields?.base!==undefined?{type:definition.type,value:fields.base}:characterWatch.snapshot?.effective?.stats?.[statID];
+ const original=fields?.base!==undefined?{type:definition.type,value:fields.base}:sheetSnapshot()?.effective?.stats?.[statID];
  const update=()=>{
   if(playerCharacterDraft!==d)return;
   try{
@@ -1122,7 +1242,7 @@ function renderStatTokenStates(card,snapshot,id,grouped){
  if(!isEditorView()||!Object.hasOwn(state?.combatSettings?.stats||{},id)){old?.remove();return;}
  const rules=grouped.get(id)||[];
  if(old&&!rules.length)return;
- const confirmed=characterEditSession&&characterWatch.snapshot?.characterId===snapshot.characterId?characterWatch.snapshot:snapshot;
+ const confirmed=characterEditSession&&sheetSnapshot()?.characterId===snapshot.characterId?sheetSnapshot():snapshot;
  const actual=confirmed.effective?.resources?.[id]?.current??confirmed.effective?.stats?.[id];
  const box=document.createElement('div');box.className='character-token-states';
  for(const rule of rules){
@@ -1147,9 +1267,9 @@ function renderCharacterStats(snapshot){
   const title=definition.name||statID,fields=snapshot.statFields?.[statID];
   const main=document.createElement('div');main.className='character-stat-main';
   const name=document.createElement('span');name.className='character-stat-name';name.textContent=title;
-  const original=characterWatch.snapshot?.effective?.stats?.[statID];
+  const original=sheetSnapshot()?.effective?.stats?.[statID];
   const shown=characterEditSession&&original?original:value;
-  const editable=sheetEdit&&snapshot.permissions?.edit&&!state?.playerPreview;
+  const editable=sheetEdit&&snapshot.permissions?.edit&&!state?.playerPreview&&(!snapshot.presetMode||definition.default!=null);
   const slot=document.createElement('span');slot.className='character-stat-value-slot';
   const output=document.createElement('strong');output.className='character-stat-value'+(definition.type==='string'?' character-stat-text-value':'');
   output.textContent=definition.type==='boolean'?(shown.value?'Да':'Нет'):displayRulesetValue(shown.value);
@@ -1175,7 +1295,7 @@ function renderCharacterStats(snapshot){
   }
   if(useTraceEditor||(!editable&&canReadStatTrace(snapshot)&&!!definition.v04)){
    output.classList.add('character-stat-clickable');output.tabIndex=0;output.setAttribute('role','button');output.setAttribute('aria-label',`Открыть расчёт: ${title}`);
-   output.onclick=()=>{hideStatInspection();openCharacterTrace(characterWatch.snapshot||snapshot,statID);};
+   output.onclick=()=>{hideStatInspection();openCharacterTrace(sheetSnapshot()||snapshot,statID);};
    output.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();output.click();}};
   }
   main.append(slot,name);
@@ -1184,7 +1304,7 @@ function renderCharacterStats(snapshot){
   if(derived){
    if(canReadStatTrace(snapshot))for(const value of derived.querySelectorAll('.character-stat-derived-value')){
     value.classList.add('character-stat-clickable');value.tabIndex=0;value.setAttribute('role','button');
-    value.onclick=()=>{hideStatInspection();openCharacterTrace(characterWatch.snapshot||snapshot,statID);};
+    value.onclick=()=>{hideStatInspection();openCharacterTrace(sheetSnapshot()||snapshot,statID);};
     value.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();value.click();}};
    }
    card.append(derived);
@@ -1201,14 +1321,14 @@ function renderCharacterStats(snapshot){
  $('characterParameterAdd').hidden=!characterEditSession;
 }
 function movementSheetValue(resource){return `${formatMovement(Number(resource.current.value),settingsOf(state))} / ${formatMovement(Number(resource.initial.value),settingsOf(state))}`;}
-function refreshMovementSheet(){const snapshot=characterWatch.snapshot;if(!snapshot)return;for(const input of document.querySelectorAll('[data-movement-resource]')){const resource=snapshot.effective?.resources?.[input.dataset.movementResource];if(resource)input.value=movementSheetValue(resource);}}
+function refreshMovementSheet(){const snapshot=sheetSnapshot();if(!snapshot)return;for(const input of document.querySelectorAll('[data-movement-resource]')){const resource=snapshot.effective?.resources?.[input.dataset.movementResource];if(resource)input.value=movementSheetValue(resource);}}
 function createCharacterResourceInput(snapshot,statID,definition,resource,field){
  const input=document.createElement('input');input.type=definition.type==='boolean'?'checkbox':definition.type==='string'?'text':'number';
  if(input.type==='number')input.step=definition.type==='integer'?'1':'any';
  if(input.type==='checkbox')input.checked=!!resource[field].value;else input.value=statInputValue(resource[field]);
  input.disabled=field==='current'?!snapshot.permissions?.edit:!snapshot.permissions?.manage||!isEditorView();
  input.setAttribute('aria-label',`${definition.name||statID}: ${field==='current'?'текущее':'начальное'} значение`);
- input.onchange=()=>{try{const value=statValueFromInput(definition.type,input.value,input.checked);if(field==='initial'&&!confirmMechanicalEdit(characterWatch.snapshot||snapshot))return;queueCommand(field==='current'?'characterResourceCurrentSet':'characterResourceInitialSet',{characterId:snapshot.characterId,statId:statID,statValue:value});}catch(error){toast(error.message);}};
+ input.onchange=()=>{try{const value=statValueFromInput(definition.type,input.value,input.checked);if(field==='initial'&&!confirmMechanicalEdit(sheetSnapshot()||snapshot))return;queueCommand(field==='current'?'characterResourceCurrentSet':'characterResourceInitialSet',{characterId:snapshot.characterId,statId:statID,statValue:value});}catch(error){toast(error.message);}};
  return input;
 }
 function renderCharacterResources(snapshot){
@@ -1220,16 +1340,17 @@ function renderCharacterResources(snapshot){
   const head=document.createElement('div');head.className='character-stat-main character-resource-head';
   const title=document.createElement('strong');title.className='character-stat-name';title.textContent=definition.name||statID;
   const edit=document.createElement('div');edit.className='character-resource-controls';
-  const input=characterEditSession&&snapshot.permissions?.manage
+  const input=characterEditSession&&snapshot.permissions?.manage&&!snapshot.presetMode
    ?editInput(statID,'resource',definition,resource.current,'current')
    :createCharacterResourceInput(snapshot,statID,definition,resource,'current');
+  if(snapshot.presetMode){input.disabled=true;input.onchange=null;}
   if(definition.budget&&!definition.movement&&!characterEditSession&&!snapshot.permissions?.manage){input.dataset.combatBudget='true';if(state?.initiative?.inCombat){input.disabled=true;input.title='Боевой ресурс списывается действиями';}}
   if(definition.movement&&!characterEditSession){input.type='text';input.value=movementSheetValue(resource);input.readOnly=true;input.disabled=true;input.onchange=null;input.dataset.movementResource=statID;input.title='Перемещение списывается при подтверждении движения; внутренние значения рулсета — миллиметры';}
   input.classList.add('character-resource-value-input');if(!isEditorView()&&canReadStatTrace(snapshot)){
-   title.classList.add('character-stat-clickable');title.tabIndex=0;title.setAttribute('role','button');title.setAttribute('aria-description','Открыть расчёт ресурса');title.onclick=()=>{hideStatInspection();openCharacterTrace(characterWatch.snapshot||snapshot,statID);};title.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();title.click();}};
+   title.classList.add('character-stat-clickable');title.tabIndex=0;title.setAttribute('role','button');title.setAttribute('aria-description','Открыть расчёт ресурса');title.onclick=()=>{hideStatInspection();openCharacterTrace(sheetSnapshot()||snapshot,statID);};title.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();title.click();}};
   }if(isEditorView()&&snapshot.permissions?.manage){
    input.classList.add('character-stat-inspect-source');
-   if(snapshot.traceAvailable||snapshot.statTraces)input.addEventListener('pointerdown',e=>{e.preventDefault();hideStatInspection();openCharacterTrace(characterWatch.snapshot||snapshot,statID);});
+   if(snapshot.traceAvailable||snapshot.statTraces)input.addEventListener('pointerdown',e=>{e.preventDefault();hideStatInspection();openCharacterTrace(sheetSnapshot()||snapshot,statID);});
   }
   if(input.type==='number'){
    const decrement=document.createElement('button'),increment=document.createElement('button');
@@ -1241,6 +1362,9 @@ function renderCharacterResources(snapshot){
    edit.append(decrement,input,increment);
   }else edit.append(input);
   head.append(edit,title);row.append(head);
+  if(snapshot.presetMode&&characterEditSession&&definition.default!=null){
+   const base=document.createElement('label');base.textContent='Начальное значение';base.append(editInput(statID,'resource',definition,characterEditSession.resourceInitial[statID],'initial'));row.append(base);
+  }
   if(definition.budget||definition.movement||definition.refill||snapshot.combatRefills?.[statID]&&snapshot.combatRefills[statID]!=='never'){const phase=snapshot.combatRefills?.[statID]||definition.refill||(definition.movement?'turn_start':definition.budget?'turn_end':'never'),hint=document.createElement('small');hint.className='muted';hint.textContent=`${definition.budget||definition.movement?'На боевой панели · ':''}${phase==='turn_end'?'Восстановление в конце хода':phase==='turn_start'?'Восстановление в начале хода':'Без автоматического восстановления'}`;row.append(hint);}
   if(definition.type==='integer'||definition.type==='number'){
    const maximum=Number(resource.initial?.value),current=Number(resource.current?.value);
@@ -1254,7 +1378,7 @@ function renderCharacterResources(snapshot){
   const derived=createStatDerivedFields(fields,statID,detailedRules(),definition);
   if(derived){if(canReadStatTrace(snapshot))for(const value of derived.querySelectorAll('.character-stat-derived-value')){
    value.classList.add('character-stat-clickable');value.tabIndex=0;value.setAttribute('role','button');
-   value.onclick=()=>{hideStatInspection();openCharacterTrace(characterWatch.snapshot||snapshot,statID);};
+   value.onclick=()=>{hideStatInspection();openCharacterTrace(sheetSnapshot()||snapshot,statID);};
    value.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();value.click();}};
   }row.append(derived);}
   renderStatTokenStates(row,snapshot,statID,grouped);
@@ -1382,7 +1506,7 @@ function renderSheetArtwork(slot,snapshot,kind,id,assetId,editItem){
  const canEdit=isEditorView()&&snapshot.permissions?.manage&&(kind==='effect'||!!editItem);
  if(!assetId&&!canEdit&&kind==='effect')return;
  const art=document.createElement('button');art.type='button';art.className='character-artwork-preview subtle';art.title=assetId?'Просмотреть артворк':'Выбрать артворк';art.setAttribute('aria-label',art.title);
- const edit=editItem|| (async()=>{if(!isEditorView()||!snapshot.permissions?.manage)return;try{const picked=await mediaLibrary.openPicker({title:'Артворк эффекта',variant:'artwork.png'});if(picked?.asset&&isEditorView()&&snapshot.characterId===characterWatch.snapshot?.characterId)await mediaRequest('/sheet-artwork',{kind,id,assetId:picked.asset.id});}catch(e){toast(e.message);}});
+ const edit=editItem|| (async()=>{if(!isEditorView()||!snapshot.permissions?.manage)return;try{const picked=await mediaLibrary.openPicker({title:'Артворк эффекта',variant:'artwork.png'});if(picked?.asset&&isEditorView()&&snapshot.characterId===sheetSnapshot()?.characterId)await mediaRequest('/sheet-artwork',{kind,id,assetId:picked.asset.id});}catch(e){toast(e.message);}});
  art.onclick=()=>assetId?objectPresentation.showImage({asset:{id:assetId,representationVersion:'raster-v3-shared-png-tile512'},sheet:true}):edit();
  art.append(characterBrowserIcon());if(!assetId){const small=document.createElement('small');small.textContent='Нет артворка';art.append(small);art.disabled=!canEdit;}
  slot.append(art);
@@ -1409,12 +1533,13 @@ function characterSelectInventory(snapshot,id,open=true){
  const close=document.createElement('button');close.type='button';close.className='subtle character-item-drawer-close';close.textContent='×';close.setAttribute('aria-label','Закрыть карточку');close.onclick=closeInventoryDrawer;
  top.append(title,close);bindInventoryDrawerSwipe(top);inventoryDrawer.append(top);
  const intro=document.createElement('div');intro.className='character-item-intro';
- const editItem=isEditorView()&&snapshot.permissions?.manage&&!characterEditSession?()=>inventoryCreator.open(snapshot.characterId,item):null;
+ const editItem=!snapshot.presetMode&&isEditorView()&&snapshot.permissions?.manage&&!characterEditSession?()=>inventoryCreator.open(snapshot.characterId,item):null;
  const art=document.createElement('div');art.className='character-item-square-art';renderSheetArtwork(art,snapshot,'item',item.objectId,snapshot.itemDetails?.[item.id]?.artworkAssetId,editItem);
  const about=document.createElement('div');about.className='character-item-about';
  const equipment=document.createElement('div');equipment.className='character-item-equipment';equipment.append(equipmentSwitch(snapshot,item));about.append(equipment);
  const description=document.createElement('p');description.textContent=snapshot.itemDetails?.[item.id]?.description||'Описание предмета не задано.';about.append(description);
  if(editItem){const edit=document.createElement('button');edit.type='button';edit.className='subtle character-item-template-edit';edit.textContent='Редактировать шаблон';edit.onclick=editItem;about.append(edit);}
+ if(snapshot.presetMode&&characterEditSession){const remove=document.createElement('button');remove.type='button';remove.className='subtle';remove.textContent='Убрать предмет';remove.onclick=()=>{const d=characterEditSession;if(!d?.presetBase)return;d.inventory=d.inventory.filter(x=>x.id!==item.id);closeInventoryDrawer();renderCharacterPanel();};about.append(remove);}
  intro.append(art,about);inventoryDrawer.append(intro);
  const fields=snapshot.itemDetails?.[item.id]?.fields||[];
  if(fields.length){const heading=document.createElement('h3');heading.textContent='Свойства';inventoryDrawer.append(heading);
@@ -1423,7 +1548,7 @@ function characterSelectInventory(snapshot,id,open=true){
  if(itemEffects.length){
   const effectsHeading=document.createElement('h3');effectsHeading.textContent='Эффекты предмета';inventoryDrawer.append(effectsHeading);
   const effectList=document.createElement('div');effectList.className='character-item-effects';
-  for(const effect of itemEffects)effectList.append(renderEffectCard(effect,entry=>openEffectReference(characterWatch.snapshot||snapshot,entry),snapshot,id=>sheetThumbnail(id,'drawer'),detailedRules()));
+  for(const effect of itemEffects)effectList.append(renderEffectCard(effect,entry=>openEffectReference(sheetSnapshot()||snapshot,entry),snapshot,id=>sheetThumbnail(id,'drawer'),detailedRules()));
   inventoryDrawer.append(effectList);
  }
  const choices=itemActionsForInventory(snapshot,item.id);
@@ -1464,8 +1589,9 @@ function renderCharacterInventory(snapshot){
   const name=snapshot.itemNames?.[item.id]||item.objectId;
   const row=document.createElement('div');row.className='character-table-row character-inventory-row';row.dataset.inventoryId=item.id;row.dataset.search=`${name} ${item.objectId} ${item.id}`.toLocaleLowerCase();row.dataset.equipped=String(!!item.equipped);row.setAttribute('aria-selected',String(item.id===characterBrowseItem));
   const pick=document.createElement('button');pick.type='button';pick.className='character-table-pick';pick.append(sheetThumbnail(snapshot.itemDetails?.[item.id]?.artworkAssetId,'list'));
-  const text=document.createElement('span'),strong=document.createElement('strong'),small=document.createElement('small');strong.textContent=name;small.textContent=item.objectId;text.append(strong);if(detailedRules()||name===item.objectId) {if(name!==item.objectId||detailedRules())text.append(small);}pick.append(text);pick.title=`Осмотреть: ${name}`;pick.onclick=()=>characterSelectInventory(characterWatch.snapshot||snapshot,item.id);row.append(pick);
-  row.append(equipmentSwitch(snapshot,item));host.append(row);
+  const text=document.createElement('span'),strong=document.createElement('strong'),small=document.createElement('small');strong.textContent=name;small.textContent=item.objectId;text.append(strong);if(detailedRules()||name===item.objectId) {if(name!==item.objectId||detailedRules())text.append(small);}pick.append(text);pick.title=`Осмотреть: ${name}`;pick.onclick=()=>characterSelectInventory(editSnapshot(sheetSnapshot()||snapshot),item.id);row.append(pick);
+  row.append(equipmentSwitch(snapshot,item));
+  host.append(row);
  }
  const empty=document.createElement('p');empty.className='character-table-empty muted';empty.textContent=items.length?'Ничего не найдено.':'Инвентарь пуст.';host.append(empty);
  updateInventoryVisibility();characterSelectInventory(snapshot,characterBrowseItem,characterBrowseOpen);
@@ -1473,6 +1599,22 @@ function renderCharacterInventory(snapshot){
 // The fourth tab is a read-only view of the same effects already exposed by
 // inventory item details. Filtering is client-side; state is refreshed by the
 // existing character watch whenever equipment or direct grants change.
+async function openPresetEffectPicker(){
+ if(!presetSheetState||!isEditorView())return;
+ if(!characterEditSession)openCharacterEdit();
+ const d=characterEditSession;if(!d?.presetBase)return;
+ try{
+  const definitions=await loadDefinitions(),catalog=definitions.objectCatalog;
+  if(d!==characterEditSession)return;
+  const dialog=document.createElement('dialog');dialog.className='character-item-create-dialog';
+  const title=document.createElement('h3');title.textContent='Постоянный эффект';
+  const search=document.createElement('input');search.type='search';search.placeholder='Поиск эффекта';
+  const list=document.createElement('div');list.className='item-create-grant-items';
+  const entries=(catalog?.effects||[]).filter(e=>!d.effectIds.includes(e.id)&&catalogDefinitionFields({v04:definitions.effective?.effects?.[e.id]}).kind!=='periodic');
+  const render=()=>{list.replaceChildren();for(const e of entries.filter(e=>`${e.name} ${e.id}`.toLowerCase().includes(search.value.toLowerCase()))){const b=document.createElement('button');b.type='button';b.className='subtle wide';b.textContent=e.name||e.id;b.onclick=()=>{if(d===characterEditSession){d.effectIds.push(e.id);dialog.close();renderCharacterPanel();}};list.append(b);}};
+  search.oninput=render;render();const close=document.createElement('button');close.type='button';close.className='subtle';close.textContent='Отмена';close.onclick=()=>dialog.close();dialog.append(title,search,list,close);document.body.append(dialog);dialog.addEventListener('close',()=>{dialog.remove();scheduleCharacterEdit();},{once:true});dialog.showModal();
+ }catch(error){toast(error.message);}
+}
 function renderCharacterEffects(snapshot,previousSection=null){
  // Keep already loaded thumbnails on countdown/forecast updates. The old
  // section is replaced synchronously; unobserve only thumbnails left behind.
@@ -1482,7 +1624,7 @@ function renderCharacterEffects(snapshot,previousSection=null){
  const section=document.createElement('section');section.className='character-section character-effects-section';
  const all=characterEffectsFromSnapshot(snapshot),counts=effectCounts(all);
  const head=document.createElement('div');head.className='character-effects-header';
- const title=document.createElement('h3');title.textContent='Наложенные эффекты';
+ const title=document.createElement('h3');title.textContent=snapshot.presetMode?'Постоянные эффекты':'Наложенные эффекты';
  const subtitle=document.createElement('p');subtitle.textContent='Источники, формулы и состояния конкретного персонажа';head.append(title,subtitle);
  const filters=document.createElement('div');filters.className='character-effects-filters';
  const options=[['active','Действуют и условные',counts.active+counts.conditional],['inactive','Не действуют',counts.inactive]];
@@ -1490,6 +1632,8 @@ function renderCharacterEffects(snapshot,previousSection=null){
   button.append(document.createTextNode(label),document.createElement('strong'));button.lastElementChild.textContent=total;
   button.onclick=()=>{characterEffectFilter=value;update();};filters.append(button);}
  head.append(filters);section.append(head);
+ if(snapshot.presetMode&&snapshot.permissions?.manage){const add=document.createElement('button');add.type='button';add.className='subtle';add.textContent='＋ Постоянный эффект';add.onclick=()=>openPresetEffectPicker();section.append(add);}
+
  const search=document.createElement('input');search.type='search';search.className='character-effects-search';search.value=characterEffectQuery;search.placeholder='Поиск по эффекту, предмету, ID…';search.setAttribute('aria-label','Поиск эффектов');section.append(search);
  const rows=[];const buckets=[];
  for(const [kind,label] of [['timed','Временные эффекты'],['permanent','Постоянные эффекты'],['item','От предметов'],['character','Назначены персонажу']]){
@@ -1500,17 +1644,17 @@ function renderCharacterEffects(snapshot,previousSection=null){
   const listing=document.createElement('div');listing.className='character-effects-list';
   for(const effect of entries){
    const key=effectKey(effect),previous=previousCards.get(key),asset=effect.artworkAssetId||'';
-   const card=renderEffectRow(effect,entry=>openEffectReference(characterWatch.snapshot||snapshot,entry),snapshot,id=>{
+   const card=renderEffectRow(effect,entry=>openEffectReference(sheetSnapshot()||snapshot,entry),snapshot,id=>{
     const existing=previous?.dataset.artworkAssetId===asset?previous.querySelector('.character-table-icon'):null;
     return existing||sheetThumbnail(id,'list');
    },detailedRules());
    card.dataset.effectKey=key;card.dataset.artworkAssetId=asset;
    let row=card;
-   if((kind==='timed'||kind==='permanent')&&!effect.area&&snapshot.permissions?.manage&&isEditorView()){
+   if((!snapshot.presetMode&&(kind==='timed'||kind==='permanent')&&!effect.area||snapshot.presetMode&&kind==='character'&&characterEditSession)&&snapshot.permissions?.manage&&isEditorView()){
     row=document.createElement('div');row.className='character-effect-row-actions';
     const remove=document.createElement('button');remove.type='button';remove.className='subtle character-effect-remove';remove.textContent='Снять';
     remove.setAttribute('aria-label',`Снять эффект «${effect.name}»`);
-    remove.onclick=()=>queueCommand('characterTimedEffectRemove',{characterId:snapshot.characterId,timedEffectId:effect.id});
+    remove.onclick=()=>{if(snapshot.presetMode){const d=characterEditSession;if(d?.presetBase){d.effectIds=d.effectIds.filter(id=>id!==effectDefinitionId(effect).replace(/^effect\./,''));renderCharacterPanel();}}else queueCommand('characterTimedEffectRemove',{characterId:snapshot.characterId,timedEffectId:effect.id});};
     row.append(card,remove);
    }
    listing.append(row);rows.push({row,effect});
@@ -1557,6 +1701,7 @@ function characterSelectAction(snapshot,id,open=true){
  const desc=document.createElement('p');desc.className='character-table-full-description';desc.textContent=action.description||'Описание действия отсутствует.';detail.append(desc);
 }
 function executeRulesetActionChoice(snapshot,choice){
+ if(snapshot?.presetMode||directSheetID)return;
  const source=choice.sourceId,sceneId=state?.scene.id;
  if(!sceneId||actionGeneration===null){diag('warn','action.not_started',{action:choice.actionId,actor:snapshot.characterId,reason:!sceneId?'scene_unavailable':'generation_unavailable'});toast('Дождитесь подключения к сцене');return;}
  const action={characterId:snapshot.characterId,actionId:choice.actionId,...(source?{sourceId:source}:{})};
@@ -1591,7 +1736,7 @@ function renderActionChoiceCard(snapshot,choice,item){
  if(inspect){
   title.type='button';title.className='action-reference-trigger';
   title.setAttribute('aria-label',`Открыть инспектор действия «${name}»`);
-  title.onclick=()=>openActionReference(characterWatch.snapshot||snapshot,id);
+  title.onclick=()=>openActionReference(sheetSnapshot()||snapshot,id);
  }
  heading.append(title);
 
@@ -1614,12 +1759,12 @@ function renderActionChoiceCard(snapshot,choice,item){
  if(summary)formula.querySelector('.character-formula-uncertain')?.remove();
  if(unequipped&&!preview)formula.textContent='Доступно после экипировки';content.append(formula);
  const execute=inspect?content:row;
- execute.type='button';execute.disabled=unequipped||!snapshot.permissions?.edit||state?.playerPreview||!!previewSwitchPending||sheetEdit;
+ execute.type='button';execute.disabled=!!snapshot.presetMode||!!directSheetID||unequipped||!snapshot.permissions?.edit||state?.playerPreview||!!previewSwitchPending||sheetEdit;
  const source=choice.sourceId?snapshot.itemNames?.[choice.sourceId]||choice.sourceId:'';
  execute.setAttribute('aria-label',`Выполнить ${name}${source?` · ${source}`:''}`);
  if(!execute.disabled){
   row.classList.add('is-runnable');
-  execute.onclick=()=>executeRulesetActionChoice(characterWatch.snapshot||snapshot,choice);
+  execute.onclick=()=>executeRulesetActionChoice(sheetSnapshot()||snapshot,choice);
   if(inspect)row.onclick=event=>{if(!event.target.closest('button'))execute.click();};
  }
  row.append(heading,content);
@@ -1642,7 +1787,7 @@ function renderSourceActionGroup(snapshot,group){
  head.append(toggle);
  if(item){const badge=document.createElement('span');badge.className='character-source-equipped'+(item.equipped?'':' off');badge.textContent=item.equipped?'Экипирован':'Не экипирован';head.append(badge);}
  root.append(head);
- for(const choice of group.choices)body.append(renderActionChoiceCard(snapshot,choice,item));
+ for(const choice of group.choices){const card=renderActionChoiceCard(snapshot,choice,item);if(snapshot.presetMode&&!item&&characterEditSession?.actionIds.includes(choice.actionId))card.append(editRemoveButton(choice.actionId,'action'));body.append(card);}
  root.append(body);return root;
 }
 function sheetActionIDs(snapshot){
@@ -1668,8 +1813,8 @@ function renderCharacterActions(snapshot){
   const title=document.createElement(inspect||action?.v04?'button':'span');title.className='character-action-pick';title.textContent=action?.name||actionID;
   if(inspect||action?.v04){
    title.type='button';
-   if(action?.v04){title.classList.add('action-reference-trigger');title.onclick=()=>openActionReference(characterWatch.snapshot||snapshot,actionID);}
-   else title.onclick=()=>characterSelectAction(characterWatch.snapshot||snapshot,actionID);
+   if(action?.v04){title.classList.add('action-reference-trigger');title.onclick=()=>openActionReference(sheetSnapshot()||snapshot,actionID);}
+   else title.onclick=()=>characterSelectAction(sheetSnapshot()||snapshot,actionID);
   }
   main.append(title);
   const group=snapshot.actionGroups?.[actionID]||action?.group||'';
@@ -1712,7 +1857,7 @@ document.body.append(statCatalogDialog);
 const catalogState={kind:'stat',selected:'',tab:'existing'};
 let catalogCache=null,catalogLimit=90,catalogSearchTimer=null,catalogLastQuery='',catalogLastListKey='';
 const catalogEl=selector=>statCatalogDialog.querySelector(selector);
-function catalogDefinitions(){return {...(resourceDefinitionRegistry||{}),...(characterWatch.snapshot?.statDefinitions||{}),...Object.fromEntries((characterEditSession?.definitions||[]).map(d=>[d.id,d]))};}
+function catalogDefinitions(){return {...(resourceDefinitionRegistry||{}),...(sheetSnapshot()?.statDefinitions||{}),...Object.fromEntries((characterEditSession?.definitions||[]).map(d=>[d.id,d]))};}
 function catalogAssigned(){const d=characterEditSession;return new Set([...(Object.keys(d?.stats||{})),...(Object.keys(d?.resourceInitial||{}))]);}
 // Show source paths and value references inline, with friendly names on hover.
 function appendCatalogFormula(target,formula,definitions,owner){
@@ -1733,9 +1878,9 @@ function appendCatalogFormula(target,formula,definitions,owner){
 // The floating inspector uses authoritative server traces and persists edits in
 // one atomic, GM-only character command. The hover tooltip is a brief summary.
 const characterTracePanel=new CharacterTracePanel({canEdit:snapshot=>isEditorView()&&!!snapshot?.permissions?.manage,save:(snapshot,changes)=>{
- if(!isEditorView()||!snapshot.permissions?.manage||characterWatch.snapshot?.characterId!==snapshot.characterId)return false;
+ if(!isEditorView()||!snapshot.permissions?.manage||sheetSnapshot()?.characterId!==snapshot.characterId)return false;
  if(characterEditSession&&(characterEditSession.saving||characterEditHasChanges()))return null;
- const current=characterWatch.snapshot;
+ const current=sheetSnapshot();
  if(current.registryRevision!==snapshot.registryRevision||!sameVisibleData(current.instance,snapshot.instance))return null;
  if(!queueCommand('characterTraceEdit',{
   characterId:snapshot.characterId,
@@ -1751,7 +1896,7 @@ function openCharacterTrace(snapshot,id,refresh=false){
  if(d&&characterEditHasChanges()){
   if(refresh)return false;
   if(d.saving||d.invalid.size||d.conflict||d.saveError||!d.name.trim()){toast('Сначала завершите сохранение изменений персонажа');return false;}
-  d.afterSave=()=>{if(sheetEdit)openCharacterTrace(characterWatch.snapshot,id);};
+  d.afterSave=()=>{if(sheetEdit)openCharacterTrace(sheetSnapshot(),id);};
   saveCharacterEdit();return true;
  }
  if(!snapshot?.traceAvailable)return characterTracePanel.open(snapshot,id);
@@ -1764,7 +1909,7 @@ function openCharacterTrace(snapshot,id,refresh=false){
 function onCharacterTraceResponse(message){
  if(characterTracePanel.openId!==message.statId||characterTracePanel.snapshot?.characterId!==message.characterId||characterTracePanel.edits.size)return;
  if(message.error){characterTracePanel.traceError(message.error==='stale'?'Ожидание актуального состояния…':message.error==='timeout'?'Сервер не ответил. Откройте инспектор повторно.':'Расчёт недоступен.');return;}
- characterTracePanel.open({...characterWatch.snapshot,statTraces:message.statTraces||{}},message.statId);
+ characterTracePanel.open({...sheetSnapshot(),statTraces:message.statTraces||{}},message.statId);
 }
 function refreshCharacterTrace(snapshot){
  const panel=characterTracePanel;if(!panel.openId)return;
@@ -1774,7 +1919,7 @@ function refreshCharacterTrace(snapshot){
 }
 const actionReferencePanel=new ActionReferencePanel({detailed:detailedRules,editDefinition:id=>openMechanicEditor('action',id)});
 const effectReferencePanel=new EffectReferencePanel({detailed:detailedRules,editDefinition:id=>openMechanicEditor('effect',id),releaseArtwork:()=>sheetArtControllers.get('effect')?.abort(),artwork:(slot,snapshot,effect)=>renderSheetArtwork(slot,snapshot,'effect',effectDefinitionId(effect),effect.artworkAssetId),openItem:itemID=>{
- const snapshot=characterWatch.snapshot;if(!snapshot?.instance?.inventory?.some(item=>item.id===itemID))return;
+ const snapshot=sheetSnapshot();if(!snapshot?.instance?.inventory?.some(item=>item.id===itemID))return;
  characterActiveTab='inventory';renderCharacterPanel();characterSelectInventory(snapshot,itemID);
 }});
 
@@ -1827,7 +1972,7 @@ function addStatInspection(node,snapshot,id){
  const editor=isEditorView();
  // An empty title blocks the surrounding layout entry's drag hint.
  if(!editor)node.title='';
- const inspect=event=>showStatInspection(event,characterWatch.snapshot||snapshot,id);
+ const inspect=event=>showStatInspection(event,sheetSnapshot()||snapshot,id);
  node.addEventListener('pointerenter',inspect);
  node.addEventListener('pointerleave',hideStatInspection);
  if(editor)node.addEventListener('focusin',hideStatInspection);
@@ -1841,7 +1986,7 @@ function catalogDefaultValue(definition){
 function prepareCatalogCache(){
  const definitions=catalogDefinitions();
  const index=(items)=>items.map(def=>{
-  const derived=catalogDerivedFields(def,characterWatch.snapshot?.statFields?.[def.id]?.derived).map(field=>field.name).join(' ');
+  const derived=catalogDerivedFields(def,sheetSnapshot()?.statFields?.[def.id]?.derived).map(field=>field.name).join(' ');
   const own=Object.keys(catalogDefinitionFields(def)).join(' ');
   return {def,search:`${def.name||''} ${def.id||''} ${derived} ${own}`.toLocaleLowerCase('ru')};
  }).sort((a,b)=>(a.def.name||a.def.id).localeCompare(b.def.name||b.def.id,'ru'));
@@ -1856,7 +2001,7 @@ function catalogStatValue(definition){
 function renderStatCatalog(){
  if(!statCatalogDialog.open)return;
  if(!catalogCache)prepareCatalogCache();
- const definitions=catalogCache.definitions,assigned=catalogAssigned(),snapshot=characterWatch.snapshot,d=characterEditSession;
+ const definitions=catalogCache.definitions,assigned=catalogAssigned(),snapshot=sheetSnapshot(),d=characterEditSession;
  const query=catalogEl('[data-catalog-query]').value.trim().toLocaleLowerCase('ru');
  for(const btn of statCatalogDialog.querySelectorAll('[data-catalog-tab]')){btn.classList.toggle('active',btn.dataset.catalogTab===catalogState.tab);btn.setAttribute('aria-selected',String(btn.dataset.catalogTab===catalogState.tab));}
  catalogEl('[data-catalog-existing]').hidden=catalogState.tab!=='existing';catalogEl('[data-catalog-new]').hidden=catalogState.tab!=='new';
@@ -1931,10 +2076,12 @@ function renderStatCatalog(){
    info.append(row);
   }
  }
+ if(d?.presetBase&&def.default==null)return;
  if(assigned.has(def.id)){
   const already=document.createElement('p');already.className='muted';already.textContent='Этот стат уже назначен персонажу.';detail.append(already);
-  const remove=document.createElement('button');remove.type='button';remove.className='subtle';remove.textContent='Убрать у персонажа';
-  remove.onclick=()=>{statCatalogDialog.close();if(confirm(`Убрать «${def.name||def.id}» у персонажа?`))removeEditItem(def.id,'stat');};detail.append(remove);return;
+  const remove=document.createElement('button');remove.type='button';remove.className='subtle';remove.textContent=d?.presetBase?'Сбросить переопределение':'Убрать у персонажа';
+  if(d?.presetBase)remove.disabled=!Object.hasOwn(d.base.preset.stats||{},def.id)&&JSON.stringify(d.stats[def.id]??d.resourceInitial[def.id])===JSON.stringify(d.presetBase.stats[def.id]??d.presetBase.resourceInitial[def.id]);
+  remove.onclick=()=>{statCatalogDialog.close();if(confirm(d?.presetBase?`Сбросить «${def.name||def.id}» к default Ruleset?`:`Убрать «${def.name||def.id}» у персонажа?`))removeEditItem(def.id,'stat');};detail.append(remove);return;
  }
  const current=document.createElement('label');current.className='character-stat-catalog-current';current.textContent='Значение для этого персонажа';
  const input=document.createElement('input');input.type=def.type==='boolean'?'checkbox':def.type==='string'?'text':'number';if(input.type==='number')input.step=def.type==='number'?'any':'1';
@@ -1959,14 +2106,14 @@ async function openStatCatalog(){
  if(!characterEditSession)return;
  catalogCache=null;catalogLimit=90;catalogLastQuery='';catalogLastListKey='';
  catalogState.kind=characterActiveTab==='actions'?'action':'stat';catalogState.selected='';catalogState.tab='existing';catalogEl('[data-catalog-query]').value='';
- statCatalogDialog.showModal();renderStatCatalog();catalogEl('[data-catalog-query]').focus();
+ statCatalogDialog.querySelector('[data-catalog-tab="new"]').hidden=!!presetSheetState;statCatalogDialog.showModal();renderStatCatalog();catalogEl('[data-catalog-query]').focus();
 }
 statCatalogDialog.addEventListener('close',()=>{catalogState.selected='';catalogCache=null;catalogLastListKey='';if(catalogSearchTimer)clearTimeout(catalogSearchTimer);catalogSearchTimer=null;});
 catalogEl('.character-stat-catalog-close').onclick=()=>statCatalogDialog.close();
 for(const btn of statCatalogDialog.querySelectorAll('[data-catalog-tab]'))btn.onclick=()=>{catalogState.tab=btn.dataset.catalogTab;renderStatCatalog();};
 for(const btn of statCatalogDialog.querySelectorAll('[data-catalog-kind]'))btn.onclick=()=>{catalogState.kind=btn.dataset.catalogKind;catalogLimit=90;catalogState.selected='';renderStatCatalog();};
 catalogEl('[data-catalog-query]').oninput=()=>{if(catalogSearchTimer)clearTimeout(catalogSearchTimer);catalogSearchTimer=setTimeout(()=>{catalogSearchTimer=null;catalogLimit=90;catalogState.selected='';renderStatCatalog();},75);};
-function selectedActionDefinition(id){return actionDefinitionRegistry?.[id]||characterWatch.snapshot?.actions?.[id];}
+function selectedActionDefinition(id){return actionDefinitionRegistry?.[id]||sheetSnapshot()?.actions?.[id];}
 function dependencyDefinitions(snapshot){return {...(resourceDefinitionRegistry||{}),...(snapshot?.statDefinitions||{}),...Object.fromEntries((characterEditSession?.definitions||[]).map(d=>[d.id,d]))};}
 function dependencyStatus(action,snapshot){return actionDependencies(action,snapshot.effective,dependencyDefinitions(snapshot));}
 function showActionDependencies(action,snapshot){
@@ -2006,22 +2153,23 @@ async function assignActionToEdit(id){
  if(characterEditSession!==d||d.actionIds.includes(id))return;
  const action=selectedActionDefinition(id);
  if(!action){toast('Не удалось загрузить определение действия');return;}
- d.actionIds.push(id);addEditPlacement(`action:${id}`);renderCharacterPanel();showActionDependencies(action,editSnapshot(characterWatch.snapshot));
+ d.actionIds.push(id);addEditPlacement(`action:${id}`);renderCharacterPanel();if(!d.presetBase)showActionDependencies(action,editSnapshot(sheetSnapshot()));
 }
 
 function discardCharacterPanelDisplay(){characterArtwork.reset();releaseSheetThumbs('list');characterDisplayedID='';characterPanel.dataset.characterId='';characterPanel.hidden=true;characterPanel.inert=false;characterPanel.removeAttribute('aria-busy');$('characterSummary').hidden=true;showCharacterAvatar('','');}
 const cloneEdit=value=>JSON.parse(JSON.stringify(value));
 function makeCharacterEdit(snapshot){
- return {characterId:snapshot.characterId,revision:snapshot.revision,registryRevision:snapshot.registryRevision,
+ const draft={characterId:snapshot.characterId,revision:snapshot.revision,registryRevision:snapshot.registryRevision,
   base:snapshot,name:snapshot.instance.name,description:snapshot.effective?.description||'',expectedInstance:cloneEdit(snapshot.instance),stats:cloneEdit(snapshot.effective.stats||{}),
   resourceInitial:Object.fromEntries(Object.entries(snapshot.effective.resources||{}).map(([id,r])=>[id,cloneEdit(r.initial)])),
   resourceCurrent:Object.fromEntries(Object.entries(snapshot.effective.resources||{}).map(([id,r])=>[id,cloneEdit(r.current)])),
   actionIds:[...(snapshot.effective.actionIds||[])],definitions:[],resetAvatar:false,placeholderAvatar:false,artworkPath:'',selectedMediaAsset:'',avatarFile:null,avatarPreview:'',places:[],saving:false,invalid:new Set(),conflict:false,leaveAfterSave:false,afterSave:null,saveError:''};
+ return snapshot.presetMode?presetDraft(snapshot,draft):draft;
 }
 function editSnapshot(snapshot){
  if(!characterEditSession||characterEditSession.characterId!==snapshot.characterId)return snapshot;
- const d=characterEditSession,resources={};for(const [id,initial] of Object.entries(d.resourceInitial))resources[id]={initial,current:d.resourceCurrent[id]||initial};
- return {...snapshot,effective:{...snapshot.effective,stats:d.stats,resources,actionIds:d.actionIds},statDefinitions:{...snapshot.statDefinitions,...Object.fromEntries(d.definitions.map(x=>[x.id,x]))},actions:{...snapshot.actions,...Object.fromEntries(d.actionIds.filter(id=>actionDefinitionRegistry?.[id]).map(id=>[id,actionDefinitionRegistry[id]]))}};
+ const d=characterEditSession,resources={};for(const [id,initial] of Object.entries(d.resourceInitial))resources[id]=snapshot.presetMode?(snapshot.effective.resources?.[id]||{initial,current:initial}):{initial,current:d.resourceCurrent[id]||initial};
+ return {...snapshot,...(snapshot.presetMode?{instance:{...snapshot.instance,inventory:d.inventory,effectIds:d.effectIds},directEffects:(snapshot.directEffects||[]).filter(e=>d.effectIds.includes(effectDefinitionId(e).replace(/^effect\./,'')))}:{}),effective:{...snapshot.effective,stats:d.stats,resources,actionIds:d.actionIds},statDefinitions:{...snapshot.statDefinitions,...Object.fromEntries(d.definitions.map(x=>[x.id,x]))},actions:{...snapshot.actions,...Object.fromEntries(d.actionIds.filter(id=>actionDefinitionRegistry?.[id]).map(id=>[id,actionDefinitionRegistry[id]]))}};
 }
 function editChangeValue(id,kind,definition,input,field){
  const d=characterEditSession;if(!d)return;
@@ -2057,30 +2205,31 @@ function removeEditItem(id,kind){
 function editRemoveButton(id,kind){const b=document.createElement('button');b.type='button';b.className='subtle character-edit-remove';b.title='Убрать у персонажа (определение останется в кампании)';b.textContent='Убрать';b.onclick=()=>removeEditItem(id,kind);return b;}
 function playerCharacterHasChanges(){
  const d=playerCharacterDraft;
- return !!(d&&characterWatch.snapshot?.characterId===d.characterId&&(d.name.trim()!==d.baseName||d.description.trim()!==d.baseDescription||d.avatarFile||d.selectedMediaAsset||d.resetAvatar||d.placeholderAvatar||Object.keys(d.stats).length));
+ return !!(d&&sheetSnapshot()?.characterId===d.characterId&&(d.name.trim()!==d.baseName||d.description.trim()!==d.baseDescription||d.avatarFile||d.selectedMediaAsset||d.resetAvatar||d.placeholderAvatar||Object.keys(d.stats).length));
 }
 function characterEditHasChanges(){
- const d=characterEditSession;if(!d||d.characterId!==characterWatch.snapshot?.characterId)return false;
+ const d=characterEditSession;if(!d||d.characterId!==sheetSnapshot()?.characterId)return false;
+ if(d.presetBase)return presetDraftChanged(d)||d.name.trim()!==d.base.instance.name||d.description.trim()!==(d.base.effective?.description||'')||!!(d.avatarFile||d.selectedMediaAsset||d.placeholderAvatar);
  const current=Object.fromEntries(Object.entries(d.base.effective?.resources||{}).map(([id,value])=>[id,value.current]));
  return characterEditMechanicsChanged(d,d.base)||JSON.stringify(d.resourceCurrent)!==JSON.stringify(current)||d.name.trim()!==(d.base.instance.name||'')||d.description.trim()!==(d.base.effective?.description||'')||!!(d.avatarFile||d.selectedMediaAsset||d.artworkPath||d.resetAvatar||d.placeholderAvatar);
 }
 function canReorderSheet(){return sheetEdit&&!characterPanel.querySelector('.character-stat-value-slot.active');}
 function canEditCharacterArtwork(snapshot){
- return sheetEdit&&!!(characterEditSession||playerCharacterDraft)&&!!snapshot?.permissions?.edit&&!state?.playerPreview;
+ return !snapshot?.presetMode&&sheetEdit&&!!(characterEditSession||playerCharacterDraft)&&!!snapshot?.permissions?.edit&&!state?.playerPreview;
 }
 function scheduleCharacterEdit(){
  clearTimeout(characterEditTimer);characterEditTimer=null;
  const d=characterEditSession||playerCharacterDraft;
- if(!d||d.saving||d.conflict||d.saveError||d.invalid.size||!d.name.trim()||sheetDrag||characterTracePanel.pending||statCatalogDialog.open||actionDependenciesDialog.open||characterArtwork.dialog.open||mediaLibrary.picker)return;
+ if(!d||d.saving||d.conflict||d.saveError||d.invalid.size||!d.name.trim()||sheetDrag||characterTracePanel.pending||(statCatalogDialog.open||actionDependenciesDialog.open||characterArtwork.dialog.open||inventoryCreator.isOpen()||!!presetSheetState&&!!document.querySelector('dialog:modal'))||mediaLibrary.picker)return;
  if(!(characterEditSession?characterEditHasChanges():playerCharacterHasChanges()))return;
  characterEditTimer=setTimeout(()=>{
   characterEditTimer=null;
-  if((characterEditSession||playerCharacterDraft)!==d||d.saving||d.conflict||d.saveError||d.invalid.size||!d.name.trim()||sheetDrag||characterTracePanel.pending||statCatalogDialog.open||actionDependenciesDialog.open||characterArtwork.dialog.open||mediaLibrary.picker||characterPanel.contains(document.activeElement)&&document.activeElement.matches('textarea,input:not([type=checkbox]):not([type=range]):not([type=file])'))return;
+  if((characterEditSession||playerCharacterDraft)!==d||d.saving||d.conflict||d.saveError||d.invalid.size||!d.name.trim()||sheetDrag||characterTracePanel.pending||(statCatalogDialog.open||actionDependenciesDialog.open||characterArtwork.dialog.open||inventoryCreator.isOpen()||!!presetSheetState&&!!document.querySelector('dialog:modal'))||mediaLibrary.picker||characterPanel.contains(document.activeElement)&&document.activeElement.matches('textarea,input:not([type=checkbox]):not([type=range]):not([type=file])'))return;
   if(characterEditSession)saveCharacterEdit();else savePlayerCharacterEdit();
  },FORM_AUTOSAVE_DELAY);
 }
 function updateEditButtons(){
- const d=characterEditSession,identity=d||playerCharacterDraft;$('characterArtworkToggle').hidden=!canEditCharacterArtwork(characterWatch.snapshot);$('characterEditHeader').hidden=!identity;$('characterAddToolbar').hidden=!(d&&sheetEdit);$('characterTokenOptions').hidden=!(d&&isEditorView());
+ const d=characterEditSession,identity=d||playerCharacterDraft;$('characterArtworkToggle').hidden=!canEditCharacterArtwork(sheetSnapshot());$('characterEditHeader').hidden=!identity;$('characterAddToolbar').hidden=!(d&&sheetEdit);$('characterTokenOptions').hidden=!!presetSheetState||!(d&&isEditorView());$('characterTokenOptions').textContent=directSheetID?'Персонаж':'Токен';
  sheetHintPanel.hidden=!sheetEdit||sheetHintClosed||sheetHintDismissed;
  sheetHint.hidden=sheetHintPanel.hidden;
  sheetHint.textContent=!sheetEdit?'':'Перетаскивайте строки между разделами и вкладками. Правый клик открывает настройки вкладки или раздела. Правки сохраняются автоматически.';
@@ -2097,7 +2246,7 @@ function updateEditButtons(){
 function releaseEditSession(){if(statCatalogDialog.open)statCatalogDialog.close();if(actionDependenciesDialog.open)actionDependenciesDialog.close();const d=characterEditSession;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);if(mediaLibrary.picker)mediaLibrary.finishPicker(null);characterEditSession=null;updateEditButtons();}
 function releasePlayerEdit(){if(mediaLibrary.picker?.restricted)mediaLibrary.finishPicker(null);const d=playerCharacterDraft;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);playerCharacterDraft=null;scheduleCharacterEdit();}
 async function savePlayerCharacterEdit(){
- const d=playerCharacterDraft;if(!d||d.saving||!d.name.trim()||d.invalid.size||d.characterId!==characterWatch.snapshot?.characterId)return;
+ const d=playerCharacterDraft;if(!d||d.saving||!d.name.trim()||d.invalid.size||d.characterId!==sheetSnapshot()?.characterId)return;
  d.saving=true;updateEditButtons();
  try{
   if(d.selectedMediaAsset){if(!queueCommand('characterAvatarSet',{characterId:d.characterId,avatarAssetId:d.selectedMediaAsset}))throw Error('Не удалось сохранить аватар');}
@@ -2129,7 +2278,7 @@ function confirmLeaveEdit(afterSave){
  if(dirty&&!confirm('Несохранённые изменения персонажа будут потеряны. Выйти?'))return false;
  return characterEditSession?discardEdit():discardPlayerEdit();
 }
-function openCharacterEdit(){const snapshot=characterWatch.snapshot;if(!snapshot?.permissions?.manage||!isEditorView())return;
+function openCharacterEdit(){const snapshot=sheetSnapshot();if(!snapshot?.permissions?.manage||!isEditorView())return;
  cancelCharacterStatTimers(snapshot.characterId);characterEditSession=makeCharacterEdit(snapshot);sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;characterMechanicsOpen=false;
  if(!resourceDefinitionRegistry)refreshResourceDefinitions();renderCharacterPanel();
 }
@@ -2149,8 +2298,9 @@ function characterEditMechanicsChanged(d,snapshot){
  return d.definitions.length>0||JSON.stringify(d.stats)!==JSON.stringify(old.stats||{})||JSON.stringify(d.resourceInitial)!==JSON.stringify(initial)||JSON.stringify(d.actionIds)!==JSON.stringify(old.actionIds||[]);
 }
 async function saveCharacterEdit(){const d=characterEditSession;if(!d||d.saving||d.invalid.size||d.conflict)return;
+ if(d.presetBase)return savePresetSheetEdit(d);
  if(!d.name.trim())return;
- const original=characterWatch.snapshot;if(d.characterId!==original?.characterId||!sameCharacterEditInstance(d.expectedInstance,original.instance)){d.conflict=true;updateEditButtons();return;}
+ const original=sheetSnapshot();if(d.characterId!==original?.characterId||!sameCharacterEditInstance(d.expectedInstance,original.instance)){d.conflict=true;updateEditButtons();return;}
  if(characterEditMechanicsChanged(d,original)&&!confirmMechanicalEdit(original)){d.saveError='Изменения механики требуют подтверждения.';d.leaveAfterSave=false;updateEditButtons();return;}
  d.saving=true;updateEditButtons();
  let preparedArtwork='',preparedAsset='';
@@ -2167,10 +2317,31 @@ async function saveCharacterEdit(){const d=characterEditSession;if(!d||d.saving|
    }
  }catch(error){if(characterEditSession===d){d.saving=false;d.saveError=`Не удалось подготовить сохранение: ${error.message}`;updateEditButtons();}}
 }
-$('characterBestiaryLink').onclick=event=>event.preventDefault(); // Navigation placeholder.
+async function savePresetSheetEdit(d){
+ const current=presetSheetState;if(!current||d!==characterEditSession||!d.name.trim())return;
+ d.saving=true;updateEditButtons();
+ try{
+  const preset=presetSavePayload(d),media={};
+  if(d.avatarFile||d.selectedMediaAsset){
+   const asset=d.avatarFile?(await uploadSharedMedia(d.avatarFile)).asset.id:d.selectedMediaAsset;
+   const catalog=await mediaTransport.list();let path=Object.entries(catalog.rulesetMedia||{}).find(([,id])=>id===asset)?.[0];
+   if(!path){path=await mediaTransport.path(d.avatarFile?.name||`${preset.id}.png`,Object.keys(catalog.rulesetMedia||{}));media[path]=asset;}
+   preset.artwork=path;preset.avatarAssetId='';
+  }else if(d.placeholderAvatar){preset.artwork='';preset.avatarAssetId='';}
+  if(current!==presetSheetState||characterEditSession!==d)return;
+  const result=await presetAPI(`/api/definitions/preset?id=${encodeURIComponent(current.id)}`,{preset,media,description:d.description.trim(),expectedRevision:d.registryRevision});
+  if(current!==presetSheetState||characterEditSession!==d)return;
+  current.data=installPresetSheetData({...current.data,...result});
+  releaseEditSession();sheetEdit=!d.leaveAfterSave;
+  if(sheetEdit)characterEditSession=makeCharacterEdit(current.data.sheet);
+  applyEditPlacements(d);renderCharacterPanel();d.afterSave?.();
+  if(current===presetSheetState&&current.remoteRevision>result.registryRevision)void presetRegistryChanged(current.remoteRevision);
+ }catch(error){if(characterEditSession===d){d.saving=false;d.conflict=/revision|изменился|changed/i.test(error.message);d.saveError=error.message;updateEditButtons();}}
+}
+$('characterBestiaryLink').onclick=event=>{event.preventDefault();openBestiary();};
 // A click on a related floating editor or a modal must not exit sheet editing.
 function sheetExternalEditor(target){
- return target?.closest?.('dialog,.character-trace-shell,.character-sheet-hint-panel,.action-reference-shell,.effect-reference-shell,.character-item-drawer,#mediaLibraryMount,.inspector-resize');
+ return target?.closest?.('dialog,.character-trace-shell,.character-sheet-hint-panel,.action-reference-shell,.effect-reference-shell,.character-item-drawer,#mediaLibraryMount,#bestiaryMount,#bestiaryToggle,.bestiary-float-handle,.inspector-resize');
 }
 document.addEventListener('click',event=>{
  const path=event.composedPath();
@@ -2267,7 +2438,7 @@ function sheetEntryList(snapshot){
  for(const id of sheetActionIDs(snapshot))entries.push({key:`action:${id}`,type:'action',name:snapshot.actions?.[id]?.name||id,group:snapshot.actions?.[id]?.group||'',resource:false});
  return entries;
 }
-function sheetMutate(callback){if(!sheetLayout)return;sheetLayout=normalizeLayout(callback(sheetLayout));saveLayout(sheetScope,sheetLayout);if(characterWatch.snapshot)renderCharacterPanel();}
+function sheetMutate(callback){if(!sheetLayout)return;sheetLayout=normalizeLayout(callback(sheetLayout));saveLayout(sheetScope,sheetLayout);if(sheetSnapshot())renderCharacterPanel();}
 function sheetTabMenu(tab){
  const options=[];
  const add=(name,action)=>options.push({name,action});
@@ -2277,7 +2448,7 @@ function sheetTabMenu(tab){
   if(!['stats','actions','inventory','effects'].includes(tab.id))add('Переименовать вкладку',()=>{const name=prompt('Новое название',tab.name);if(name?.trim())sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).name=name.trim().slice(0,120);return layout;});});
   if(!['stats','inventory','effects'].includes(tab.id))add('Удалить вкладку',()=>sheetMutate(layout=>removeSheetTab(layout,tab.id)));
   if(tab.id!=='effects')add('Создать раздел',()=>{const name=prompt('Название раздела');if(!name?.trim())return;const id=`user:${Date.now().toString(36)}${Math.random().toString(36).slice(2,7)}`;sheetMutate(layout=>{layout.tabs.find(t=>t.id===tab.id).sections.push({id,name:name.trim().slice(0,120),view:'list',collapsed:false,items:[]});return layout;});});
-  const hidden=sheetEntryList(editSnapshot(characterWatch.snapshot)).filter(entry=>sheetLayout.hidden.includes(entry.key));
+  const hidden=sheetEntryList(editSnapshot(sheetSnapshot())).filter(entry=>sheetLayout.hidden.includes(entry.key));
   if(hidden.length)add(`Скрытые (${hidden.length})`,()=>{const answer=prompt(hidden.map((entry,i)=>`${i+1}. ${entry.name}`).join('\n'));const entry=hidden[Number(answer)-1];if(entry)sheetMutate(layout=>{layout.hidden=layout.hidden.filter(item=>item!==entry.key);return layout;});});
   if(sheetLayout.actionsHidden)add('Вернуть вкладку «Действия»',()=>sheetMutate(layout=>{delete layout.actionsHidden;delete layout.actionsFallback;characterActiveTab='actions';return layout;}));
  }
@@ -2457,7 +2628,7 @@ function renderSheetLayout(snapshot,full,entries,revealActive){
    const section=document.createElement('section');section.className='character-section character-inventory-section';
    const title=document.createElement('h3');title.textContent='Инвентарь';
    const heading=document.createElement('div');heading.className='character-inventory-title';heading.append(title);
-   if(snapshot.permissions?.manage&&isEditorView()&&!characterEditSession){const grant=document.createElement('button');grant.type='button';grant.className='subtle';grant.textContent='Предметы…';grant.onclick=()=>inventoryCreator.open(snapshot.characterId);heading.append(grant);}
+   if(snapshot.permissions?.manage&&isEditorView()&&(!characterEditSession||snapshot.presetMode)){const grant=document.createElement('button');grant.type='button';grant.className='subtle';grant.textContent='Предметы…';grant.onclick=()=>{if(snapshot.presetMode){if(!characterEditSession)openCharacterEdit();inventoryCreator.open(snapshot.characterId,null,{existingOnly:true});}else inventoryCreator.open(snapshot.characterId);};heading.append(grant);}
    section.append(heading);
    const browse=document.createElement('div');browse.id='characterInventoryBrowse';section.append(browse);sheetMain.append(section);
   }
@@ -2544,12 +2715,12 @@ function updateCharacterPanelMode(){
  $('characterMechanicsToggle').setAttribute('aria-expanded',String(sheetEdit));
  $('characterMechanicsToggle').classList.toggle('active',sheetEdit);
 }
-$('characterTokenOptions').onclick=()=>{if(!sheetEdit||!isEditorView())return;characterSettingsOpen=!characterSettingsOpen;updateCharacterPanelMode();};
+$('characterTokenOptions').onclick=()=>{if(presetSheetState||!sheetEdit||!isEditorView())return;characterSettingsOpen=!characterSettingsOpen;updateCharacterPanelMode();};
 $('characterLayoutToggle').onclick=()=>{};
 $('characterSettingsToggle').onclick=()=>{};
 $('characterMechanicsToggle').onclick=()=>{
  if(sheetEdit){if(characterEditSession||playerCharacterDraft){confirmLeaveEdit();return;}sheetEdit=false;characterSettingsOpen=false;renderCharacterPanel();return;}
- const snapshot=characterWatch.snapshot;if(!snapshot?.permissions?.edit)return;
+ const snapshot=sheetSnapshot();if(!snapshot?.permissions?.edit)return;
  if(snapshot.permissions.manage&&isEditorView())openCharacterEdit();
  else{const name=snapshot.instance.name||'',description=snapshot.effective?.description||'';playerCharacterDraft={characterId:snapshot.characterId,name,description,baseName:name.trim(),baseDescription:description.trim(),avatarFile:null,avatarPreview:'',resetAvatar:false,placeholderAvatar:false,saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
 };
@@ -2637,25 +2808,28 @@ function patchCharacterLiveView(previous,snapshot){
 }
 function renderCharacterPanel(incremental=false){
  hideStatInspection();
- refreshCharacterTrace(characterWatch.snapshot);
- if(!effectReferencePanel.host.hidden)effectReferencePanel.refresh(characterWatch.snapshot);
+ refreshCharacterTrace(sheetSnapshot());
+ if(!effectReferencePanel.host.hidden)effectReferencePanel.refresh(sheetSnapshot());
  if(actionReferencePanel.openId){
-  const current=characterWatch.snapshot;
+  const current=sheetSnapshot();
   if(!current||current.characterId!==actionReferencePanel.characterId||!current.actions?.[actionReferencePanel.openId])actionReferencePanel.close();
   else if(current.registryRevision!==actionReferencePanel.registryRevision)actionReferencePanel.refresh(current,current.actions[actionReferencePanel.openId],actionReferenceGroup(current,actionReferencePanel.openId));
   else actionReferencePanel.position();
  }
- const token=navigationToken(selected),snapshot=characterWatch.snapshot,linkedID=token?.characterInstanceId||'',gm=isEditorView(),ready=!!linkedID&&snapshot?.characterId===linkedID;
- if(!gm||!ready||characterEditSession)inventoryCreator.close();
+ if(presetSheetState&&!isEditorView())closePresetSheetNow();
+ const template=!!presetSheetState,token=navigationToken(selected),snapshot=sheetSnapshot(),linkedID=template?snapshot.characterId:directSheetID||token?.characterInstanceId||'',gm=isEditorView(),ready=!!linkedID&&snapshot?.characterId===linkedID;
+ if(gm&&ready)rememberBestiarySheet(snapshot,template);
+ $('characterBestiaryLink').hidden=!gm;$('characterMechanicsToggle').hidden=!ready||!snapshot?.permissions?.edit;
+ if(!gm||!ready||characterEditSession&&!template)inventoryCreator.close();
  const scrollOwner=characterPanel.closest('.inspector'),savedScrollTop=scrollOwner?.scrollTop;
  const preserveScroll=ready&&characterPanel.dataset.characterId===linkedID&&characterPanel.dataset.renderedTab===characterActiveTab;
  if(actionReferencePanel.openId&&actionReferencePanel.characterId!==linkedID)actionReferencePanel.close();
  if(!gm)characterSettingsOpen=false;
  if(actionTargetPicker.request?.action.characterId!==linkedID)actionTargetPicker.close();
  const loading=!!linkedID&&!ready&&(characterWatchReason==='pending'||characterWatchReason==='replaced'),retainDisplayed=!!token&&loading&&!!characterDisplayedID&&!$('characterSummary').hidden,deferInitial=!!token&&loading&&!characterDisplayedID;
- characterPanel.hidden=!token||deferInitial;
+ characterPanel.hidden=(!token&&!template&&!directSheetID)||deferInitial;
  characterPanel.inert=retainDisplayed||!!(characterEditSession||playerCharacterDraft)?.saving||!!characterTracePanel.pending;if(retainDisplayed)characterPanel.setAttribute('aria-busy','true');else characterPanel.removeAttribute('aria-busy');
- if(!token){
+ if(!token&&!template&&!directSheetID){
   characterArtwork.reset();releaseSheetThumbs('list');lastRenderedCharacterSnapshot=null;effectReferencePanel.close();closeInventoryDrawer();
   if(observedSectionTabs){sheetTabObserver.unobserve(observedSectionTabs);observedSectionTabs=null;}
   if(characterEditSession)releaseEditSession();if(playerCharacterDraft)releasePlayerEdit();
@@ -2664,6 +2838,7 @@ function renderCharacterPanel(incremental=false){
  }
  if(retainDisplayed||deferInitial){characterArtwork.reset();return;}
  characterArtwork.sync(ready?snapshot:null,ready&&canEditCharacterArtwork(snapshot));
+ renderInheritanceHint(ready?snapshot:null);
  if(incremental&&ready&&!sheetEdit&&!characterEditSession&&!playerCharacterDraft
    &&characterPanel.dataset.characterId===linkedID&&characterPanel.dataset.renderedTab===characterActiveTab
    &&canPatchCharacterSnapshot(lastRenderedCharacterSnapshot,snapshot)
@@ -2678,14 +2853,14 @@ function renderCharacterPanel(incremental=false){
  $('characterSettingsToggle').hidden=true;
 
  const instance=ready?snapshot.instance:null;
- const unavailable=!!linkedID&&!ready&&['accessRevoked','unavailable','closed'].includes(characterWatchReason);$('characterUnavailable').hidden=!unavailable;$('characterPending').hidden=ready||unavailable;$('characterSummary').hidden=!ready;characterRecoveryToggle.hidden=!unavailable||!gm;$('characterIdentitySection').hidden=true;$('characterLinkSection').hidden=!gm;$('characterTechnicalSection').hidden=!gm||!ready;$('characterMechanicsSection').hidden=true;if(!ready)$('characterSettingsPanel').hidden=!gm||!characterSettingsOpen;
+ const unavailable=!!linkedID&&!ready&&['accessRevoked','unavailable','closed'].includes(characterWatchReason);$('characterUnavailable').hidden=!unavailable;$('characterPending').hidden=ready||unavailable;$('characterSummary').hidden=!ready;characterRecoveryToggle.hidden=!unavailable||!gm||!token;$('characterIdentitySection').hidden=true;$('characterLinkSection').hidden=!gm;$('characterTechnicalSection').hidden=!gm||!ready;$('characterMechanicsSection').hidden=true;if(!ready)$('characterSettingsPanel').hidden=!gm||!characterSettingsOpen;
  if(ready){
   const canManage=!!snapshot.permissions?.manage&&gm;
-  $('editCharacterPreset').hidden=!canManage||!instance.presetId;
+  $('editCharacterPreset').hidden=template||!canManage||!instance.presetId;
   $('characterMechanicsToggle').hidden=!snapshot.permissions?.edit;
   $('characterMechanicsSection').hidden=true;
-  $('characterLinkSection').hidden=!gm;
-  $('characterTechnicalSection').hidden=!gm;
+  $('characterLinkSection').hidden=template||!gm;$('characterGM').hidden=!token;$('characterLinkSection').querySelector('summary').textContent=token?'Связь токена с персонажем':'Персонаж';
+  $('characterTechnicalSection').hidden=template||!gm;
   $('characterName').textContent=$('characterName').title=characterDisplayTitle(snapshot.effective?.name||instance.name||'Без имени',snapshot.characterId);
   $('characterSubtitle').textContent=$('characterSubtitle').title=snapshot.effective?.description||'';
   if(document.activeElement!==$('characterDescription'))$('characterDescription').value=characterEditSession?.description??playerCharacterDraft?.description??snapshot.effective?.description??'';
@@ -2718,7 +2893,7 @@ function renderCharacterPanel(incremental=false){
   const sameAsPreset=(snapshot.effective?.avatarAssetId||'')===(presetArtwork?.assetId||'');
   const changedAvatar=!!(draft?.avatarFile||draft?.selectedMediaAsset||draft?.artworkPath||draft?.placeholderAvatar);
   const resetPending=!!draft?.resetAvatar;
-  characterAvatarRestore.hidden=!draft||!hasPreset||resetPending||!changedAvatar&&(!avatarOverridden||sameAsPreset);
+  characterAvatarRestore.hidden=template||!draft||!hasPreset||resetPending||!changedAvatar&&(!avatarOverridden||sameAsPreset);
   const avatarId=resetPending?(presetArtwork?.assetId||''):draft?.placeholderAvatar?'':snapshot.effective?.hasAvatar?snapshot.effective.avatarAssetId:'';
   showCharacterAvatar(avatarId,snapshot.characterId);
   if(draft?.avatarPreview){$('characterAvatar').src=draft.avatarPreview;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;}
@@ -2731,12 +2906,12 @@ function renderCharacterPanel(incremental=false){
  $('characterCreatePreset').disabled=!gm||!$('characterPreset').value;$('characterLink').disabled=!gm||!$('characterRoster').value;
  $('characterPresetMore').hidden=!gm||!characterCatalog.next.presets;$('characterPresetMore').disabled=characterCatalog.loading.has('presets');
  $('characterRosterMore').hidden=!gm||!characterCatalog.next.roster;$('characterRosterMore').disabled=characterCatalog.loading.has('roster');
- $('characterPersistentToggle').hidden=!gm||!ready;$('characterPersistentToggle').classList.toggle('active',!!instance?.persistent);$('characterPersistentToggle').textContent=instance?.persistent?'✓ Сохранён в кампании':'＋ Сохранить в кампании';
+ $('characterPersistentToggle').hidden=template||!gm||!ready;$('characterPersistentToggle').classList.toggle('active',!!instance?.persistent);$('characterPersistentToggle').textContent=instance?.persistent?'✓ Сохранён в кампании':'＋ Сохранить в кампании';
  // Snapshot updates replace action nodes; keep the current vertical scroll.
  if(ready){if(preserveScroll&&scrollOwner)scrollOwner.scrollTop=savedScrollTop;characterPanel.dataset.renderedTab=characterActiveTab;lastRenderedCharacterSnapshot=snapshot;}
 }
 function hasTransitionSelection(){return isEditorView()&&!!state?.transitions?.[selectedTransition];}
-function updateInspectorState(incremental=false){renderCharacterPanel(incremental);const tokenVisible=!!navigationToken(selected)&&!characterPanel.hidden,heading=document.querySelector('.inspector .panel-heading');heading.hidden=tokenVisible;heading.textContent='СВОЙСТВА ОБЪЕКТА';const visible=tokenVisible||!!state?.elements?.[selectedElement]||isEditorView()&&!!state?.elementCatalog?.[selectedElement]||hasTransitionSelection();$('noSelection').hidden=visible;document.querySelector('.inspector').classList.toggle('has-selection',visible);inspectorFrame.classList.toggle('has-selection',visible);}
+function updateInspectorState(incremental=false){renderCharacterPanel(incremental);const tokenVisible=(!!presetSheetState||!!directSheetID||!!navigationToken(selected))&&!characterPanel.hidden,heading=document.querySelector('.inspector .panel-heading');heading.hidden=tokenVisible;heading.textContent='СВОЙСТВА ОБЪЕКТА';const visible=tokenVisible||!!state?.elements?.[selectedElement]||isEditorView()&&!!state?.elementCatalog?.[selectedElement]||hasTransitionSelection();$('noSelection').hidden=visible;if(presetSheetState||directSheetID){$('elementProperties').hidden=true;$('groupAssetProperties').hidden=true;$('transitionProperties').hidden=true;}document.querySelector('.inspector').classList.toggle('has-selection',visible);inspectorFrame.classList.toggle('has-selection',visible);syncBestiarySheet();}
 function elementRotationAllowed(element){return !!element;}
 function cancelTransitionDraft(){transitionDraft=null;transitionCursor=null;if(drag?.type?.startsWith('transition'))drag=null;fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function beginTransition(){if(!isEditorView())return;mapTools.deactivate();select(null);selectElement(null);selectedTransition='';transitionDraft={phase:'placingA',endpointA:null,endpointB:null,direction:'bidirectional',showToPlayers:false,showName:false};transitionCursor=null;fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,true);canvas.focus();toast('Поставьте точку A перехода');dirty=true;}
@@ -2746,10 +2921,10 @@ function renderBoundsPolygon(points){return {outer:points.map(point=>({x:point.x
 function cloneRenderBounds(polygon){return renderBoundsPolygon(polygon?.outer||[]);}
 function finishRenderBoundsDraft(){if(!renderBoundsDraft)return;const polygon=renderBoundsPolygon(renderBoundsDraft.points);if(!validRenderBounds(polygon)){renderBoundsDraft.invalid=true;toast('Граница должна быть простым полигоном ненулевой площади');dirty=true;return;}if(queueCommand('setRenderBounds',{floorId:renderBoundsDraft.floorId,expectedGeometryRevision:renderBoundsDraft.geometryRevision,renderBounds:polygon}))renderBoundsDraft=null;dirty=true;}
 function deleteSelectedRenderBoundsVertex(){const floor=state?.floors?.[currentFloorID],polygon=floor?.renderBounds;if(renderBoundsTool!=='edit'||!polygon||selectedRenderBoundsVertex<0)return false;if(polygon.outer.length<=3){toast('У границы должно остаться не меньше трёх вершин');return true;}const next=cloneRenderBounds(polygon),changedEdge=selectedRenderBoundsVertex-1;next.outer.splice(selectedRenderBoundsVertex,1);if(!validRenderBoundsChange(next,[changedEdge])){toast('Удаление создаёт недопустимую границу');return true;}if(queueCommand('setRenderBounds',{floorId:floor.id,expectedGeometryRevision:floor.geometryRevision,renderBounds:next}))selectedRenderBoundsVertex=-1;dirty=true;return true;}
-function syncCharacterWatch(){const token=navigationToken(selected);if(token?.characterInstanceId)characterWatch.watch(token.characterInstanceId);else characterWatch.unwatch();}
-function select(id){if(id&&transitionDraft)return;if(id!==selected&&!confirmLeaveEdit(()=>select(id)))return;const previous=selected;selected=id;if(id){const token=navigationToken(id);if(isEditorView()&&token){if(!mediaLibrary.picker)mediaLibrary.closePanel();if(token.floorId!==currentFloorID)setFloor(token.floorId,true);}if(token?.layerId)mediaSelectLayer(token.layerId);selectedAssets.clear();selectedElement=null;selectedTransition='';transitionDraft=null;}if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');if(id&&tokenRows.has(id))tokenRows.get(id).classList.add('selected');syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
-function selectElement(id,group=null){if(id&&transitionDraft)return;if(!confirmLeaveEdit(()=>selectElement(id,group)))return;if(id&&!isEditorView())return;if(id){select(null);selectedTransition='';transitionDraft=null;}selectedAssets.clear();for(const key of group||(id?[id]:[]))selectedAssets.add(key);selectedElement=id;if(id){const item=state?.elementCatalog?.[id]||state?.elements?.[id];if(item)mediaSelectLayer(item.layerId);}fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
-function selectTransition(id){if(id&&transitionDraft)return;if(id&&!isEditorView())return;select(null);selectedAssets.clear();selectedElement=null;transitionDraft=null;selectedTransition=id||'';fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
+function syncCharacterWatch(){const id=directSheetID||navigationToken(selected)?.characterInstanceId;if(id)characterWatch.watch(id);else characterWatch.unwatch();}
+function select(id,keepBestiary=false){if(id&&transitionDraft)return;if((presetSheetState||directSheetID||id!==selected)&&!confirmLeaveEdit(()=>select(id,keepBestiary)))return;closePresetSheetNow();directSheetID='';if(id&&!keepBestiary)closeBestiary();const previous=selected;selected=id;if(id){const token=navigationToken(id);if(isEditorView()&&token){if(!mediaLibrary.picker)mediaLibrary.closePanel();if(token.floorId!==currentFloorID)setFloor(token.floorId,true);}if(token?.layerId)mediaSelectLayer(token.layerId);selectedAssets.clear();selectedElement=null;selectedTransition='';transitionDraft=null;}if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');if(id&&tokenRows.has(id))tokenRows.get(id).classList.add('selected');syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
+function selectElement(id,group=null){if(id&&transitionDraft)return;if(!confirmLeaveEdit(()=>selectElement(id,group)))return;closePresetSheetNow();if(id&&!isEditorView())return;if(id){closeBestiary();select(null);selectedTransition='';transitionDraft=null;}selectedAssets.clear();for(const key of group||(id?[id]:[]))selectedAssets.add(key);selectedElement=id;if(id){const item=state?.elementCatalog?.[id]||state?.elements?.[id];if(item)mediaSelectLayer(item.layerId);}fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
+function selectTransition(id){if(id&&transitionDraft)return;if(id&&!isEditorView())return;if(id)closeBestiary();select(null);selectedAssets.clear();selectedElement=null;transitionDraft=null;selectedTransition=id||'';fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function setFloor(id,preserveTransition=false){if(!state?.floors?.[id]||!isEditorView()||id===currentFloorID)return;objectPointer=null;hideAreaInspection();objectPresentation.pointer(null,0,0,false);if(!preserveTransition&&!transitionDraft){select(null);selectElement(null);selectedTransition='';}renderBoundsDraft=null;selectedRenderBoundsVertex=-1;if(drag?.type?.startsWith('renderBounds'))drag=null;const region=boundedRegion(currentViewRegion());if(send({type:'view',sceneId:state.scene.id,viewFloorId:id,region}))regionInFlight=true;}
 function focusElement(element){if(!element||!state?.elementCatalog?.[element.id])return;selectElement(element.id);const t=element.transform,angle=t.rotation*Math.PI/180,width=Math.abs(t.width*Math.cos(angle))+Math.abs(t.height*Math.sin(angle)),height=Math.abs(t.width*Math.sin(angle))+Math.abs(t.height*Math.cos(angle)),fitScale=Math.max(.015,Math.min(4,(viewport.w-100)/Math.max(1,width),(viewport.h-100)/Math.max(1,height)));camera.scale=Math.min(camera.scale,fitScale);camera.x=t.x+t.width/2-viewport.w/(2*camera.scale);camera.y=t.y+t.height/2-viewport.h/(2*camera.scale);scheduleViewportSave();if(element.floorId!==currentFloorID)setFloor(element.floorId,true);else ensureSceneRegion(currentViewRegion());dirty=true;}
 function fillProperties(){
@@ -2789,7 +2964,7 @@ $('characterRoster').onchange=renderCharacterPanel;
 $('characterPresetMore').onclick=()=>characterCatalog.more('presets').catch(error=>toast(error.message));
 $('characterCreatePreset').onclick=()=>{const token=state?.tokens?.[selected],presetId=$('characterPreset').value;if(token&&presetId&&isEditorView())queueCommand('characterCreate',{sceneId:state.scene.id,tokenId:token.id,presetId});};
 $('characterLink').onclick=()=>{const token=state?.tokens?.[selected],characterId=$('characterRoster').value;if(token&&characterId&&isEditorView())queueCommand('characterLink',{sceneId:state.scene.id,tokenId:token.id,characterId});};
-$('characterPersistentToggle').onclick=()=>{const token=navigationToken(selected),instance=characterWatch.snapshot?.instance;if(token?.characterInstanceId&&instance&&isEditorView())queueCommand('characterSetPersistent',{characterId:token.characterInstanceId,persistent:!instance.persistent});};
+$('characterPersistentToggle').onclick=()=>{const snapshot=sheetSnapshot(),instance=snapshot?.instance;if(instance&&!snapshot.presetMode&&isEditorView()){if(directSheetID&&instance.persistent&&!confirm('Если у персонажа нет токенов на других сценах, он будет удалён. Продолжить?'))return;queueCommand('characterSetPersistent',{characterId:instance.id,persistent:!instance.persistent});}};
 $('characterRosterMore').onclick=()=>characterCatalog.more('roster').catch(error=>toast(error.message));
 $('characterActionAdd').onchange=()=>{$('characterActionAddButton').disabled=!$('characterActionAdd').value;};
 $('characterActionAddButton').onclick=()=>assignActionToEdit($('characterActionAdd').value);
@@ -2800,7 +2975,7 @@ function removeCharacterParameter(snapshot,id,name){
  const key=`${snapshot.characterId}/${id}`;clearTimeout(characterStatTimers.get(key));characterStatTimers.delete(key);
  if(queueCommand('characterParameterRemove',{characterId:snapshot.characterId,statId:id}))characterDrafts.confirm(snapshot.characterId,{[id]:characterDrafts.get(snapshot.characterId)[id]});
 }
-function updateCharacterParameterOptions(snapshot=characterWatch.snapshot){
+function updateCharacterParameterOptions(snapshot=sheetSnapshot()){
  if(!snapshot)return;
  const selection=$('characterParameterSelect'),previous=selection.value,kind=$('characterParameterKind').value,query=$('characterParameterSearch').value.trim().toLocaleLowerCase('ru');
  const existing=new Set([...Object.keys(snapshot.effective?.stats||{}),...Object.keys(snapshot.effective?.resources||{})]);
@@ -2816,7 +2991,7 @@ function updateCharacterParameterOptions(snapshot=characterWatch.snapshot){
  if(kind!=='action')updateCharacterParameterValue();
 }
 function updateCharacterParameterValue(newDefinition=false){
- const prefix=newDefinition?'characterParameterNew':'characterParameter',definition=newDefinition?{type:$('characterParameterNewType').value,kind:$('characterParameterNewKind').value==='resource'?'resource':''}:(resourceDefinitionRegistry?.[$('characterParameterSelect').value]||characterWatch.snapshot?.statDefinitions?.[$('characterParameterSelect').value]);
+ const prefix=newDefinition?'characterParameterNew':'characterParameter',definition=newDefinition?{type:$('characterParameterNewType').value,kind:$('characterParameterNewKind').value==='resource'?'resource':''}:(resourceDefinitionRegistry?.[$('characterParameterSelect').value]||sheetSnapshot()?.statDefinitions?.[$('characterParameterSelect').value]);
  const type=definition?.type||'integer',input=$(prefix+'Value'),bool=$(prefix+'BooleanRow');
  input.type=type==='string'?'text':'number';input.step=type==='number'?'any':'1';input.hidden=type==='boolean';bool.hidden=type!=='boolean';
  $(prefix+'ValueLabel').firstChild.textContent=(definition?.kind==='resource'?'Исходное значение':'Значение');
@@ -2829,7 +3004,7 @@ function clearCharacterParameterDraft(newDefinition){
  $('characterParameterNew').open=false;$('characterParameterName').value='';$('characterParameterNewID').value='';$('characterParameterNewValue').value='0';$('characterParameterNewBoolean').checked=false;
 }
 async function refreshResourceDefinitions(){
- try{const definitions=await loadDefinitions();resourceDefinitionRegistry=definitions.effective?.stats||{};actionDefinitionRegistry=definitions.effective?.actions||{};if(characterWatch.snapshot)renderCharacterPanel();}
+ try{const definitions=await loadDefinitions();resourceDefinitionRegistry=definitions.effective?.stats||{};actionDefinitionRegistry=definitions.effective?.actions||{};if(sheetSnapshot())renderCharacterPanel();}
  catch(error){toast(`Не удалось получить определения: ${error.message}`);}
 }
 $('characterParameterKind').onchange=()=>updateCharacterParameterOptions();
@@ -2843,7 +3018,7 @@ $('characterParameterAdd').onsubmit=e=>{
   const id=$('characterExistingAction').value;if(!id||d.actionIds.includes(id))return;
   assignActionToEdit(id);return;
  }
- const id=$('characterParameterSelect').value,definition=resourceDefinitionRegistry?.[id]||characterWatch.snapshot?.statDefinitions?.[id];if(!definition)return;
+ const id=$('characterParameterSelect').value,definition=resourceDefinitionRegistry?.[id]||sheetSnapshot()?.statDefinitions?.[id];if(!definition)return;
  try{const value=statValueFromInput(definition.type,$('characterParameterValue').value,$('characterParameterBoolean').checked);
   if(definition.kind==='resource'){d.resourceInitial[id]=value;d.resourceCurrent[id]=value;}else d.stats[id]=value;
   addEditPlacement(`stat:${id}`);renderCharacterPanel();
@@ -2851,7 +3026,7 @@ $('characterParameterAdd').onsubmit=e=>{
 };
 $('characterParameterNew').onkeydown=e=>{if(e.key==='Enter'&&e.target instanceof HTMLInputElement){e.preventDefault();$('characterParameterCreate').click();}};
 $('characterParameterCreate').onclick=()=>{
- const d=characterEditSession;if(!d)return;
+ const d=characterEditSession;if(!d||d.presetBase)return;
  const name=$('characterParameterName').value.trim(),id=$('characterParameterNewID').value.trim()||name.toLowerCase().replace(/\s+/g,'_');
  if(!name||!id){toast('Укажите название и технический ID');return;}
  if((resourceDefinitionRegistry?.[id])||d.definitions.some(x=>x.id===id)){toast('Этот ID уже существует');return;}
@@ -2895,7 +3070,7 @@ async function openCharacterAvatarGallery(){
  const d=characterEditSession||playerCharacterDraft;if(!d)return;const restricted=!!playerCharacterDraft;
  try{const result=await mediaLibrary.openPicker({title:'Аватар персонажа',variant:'avatar.png',restricted,
  list:signal=>mediaRequest('/available',undefined,signal),image:async(file,variant,signal)=>{const part=variant==='thumb'?'media-thumb.png':'avatar.png';const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/asset/${encodeURIComponent(file.assetId)}/${part}?${query}`,{headers:campaignHeaders(),signal});if(!response.ok)throw Error('Изображение недоступно');return response.blob();},
- onLocalFile:async(file,signal)=>{const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId:d.characterId,stage:'1',filename:file.name});return api(`/api/upload?${query}`,file,true,signal);}});
+ onLocalFile:async(file,signal)=>{if(d.presetBase)return uploadSharedMedia(file);const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId:d.characterId,stage:'1',filename:file.name});return api(`/api/upload?${query}`,file,true,signal);}});
  if(result?.file&&(characterEditSession||playerCharacterDraft)===d)await selectCharacterLibraryAsset(d,result.file);
  }catch(error){toast(error.message);}
 }
@@ -2929,7 +3104,7 @@ function copyAssets(){const group=[...selectedAssets].map(id=>state?.elements?.[
 function pasteAssets(){if(!isEditorView()||assetClipboard?.sceneId!==state?.scene?.id)return false;const source=assetClipboard.elements;if(source.some(e=>{const current=state.elements?.[e.id]||state.elementCatalog?.[e.id];return !current||current.layerId!==e.layerId||!state.layers?.[e.layerId];})){toast('Исходные изображения удалены или перенесены в другой слой');return false;}const offset=30*++assetClipboard.offset,top=new Map(),payloads=[];for(const e of Object.values(state.elementCatalog||state.elements||{}))top.set(e.layerId,Math.max(top.get(e.layerId)??0,e.zOrder));for(const e of [...source].sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id))){const zOrder=(top.get(e.layerId)??0)+1;top.set(e.layerId,zOrder);payloads.push({copyElementId:e.id,copyElementZOrder:zOrder,element:{name:e.name,transform:{...e.transform,x:e.transform.x+offset,y:e.transform.y+offset}}});}return queueAssetBatch('elementCreate',payloads);}
 $('groupAssetDuplicate').onclick=()=>{if(copyAssets())pasteAssets();};
 $('duplicateElement').onclick=()=>{const element=state?.elements?.[selectedElement];if(!element)return;queueCommand('elementCreate',{copyElementId:element.id,element:{name:`${element.name} копия`,transform:{...element.transform,x:element.transform.x+30,y:element.transform.y+30}}});};
-function addToken(character={},x=camera.x+viewport.w/(2*camera.scale),y=camera.y+viewport.h/(2*camera.scale)){const queued=queueCommand('create',{...character,token:{floorId:currentFloorID,x,y,rotation:0,color:'#c2d89b',opacity:1,ownerIds:[],hidden:false}});if(!queued)toast('Дождитесь подключения к серверу');return queued;}
+function addToken(character={},x=camera.x+viewport.w/(2*camera.scale),y=camera.y+viewport.h/(2*camera.scale)){const {ownerIds=[],...payload}=character;const queued=queueCommand('create',{...payload,token:{floorId:currentFloorID,x,y,rotation:0,color:'#c2d89b',opacity:1,ownerIds,hidden:false}});if(!queued)toast('Дождитесь подключения к серверу');return queued;}
 let tokenCatalogKind='roster',tokenCatalogSelection='',tokenCatalogAnchor=null,tokenCatalogAvatarObserver=null;
 function tokenCatalogItems(){return tokenCatalogKind==='presets'?characterCatalog.presets:characterCatalog.roster;}
 function clearTokenCatalogAvatars(){tokenCatalogAvatarObserver?.disconnect();tokenCatalogAvatarObserver=null;for(const image of $('tokenCatalogList').querySelectorAll('.token-catalog-avatar img')){image._avatarController?.abort();if(image.src.startsWith('blob:'))URL.revokeObjectURL(image.src);}}
@@ -2943,10 +3118,10 @@ function renderTokenCreateOptions(){
  $('tokenCatalogRosterTab').classList.toggle('active',tokenCatalogKind==='roster');$('tokenCatalogRosterTab').setAttribute('aria-selected',String(tokenCatalogKind==='roster'));
  $('tokenCatalogPresetsTab').classList.toggle('active',tokenCatalogKind==='presets');$('tokenCatalogPresetsTab').setAttribute('aria-selected',String(tokenCatalogKind==='presets'));
  const list=$('tokenCatalogList');clearTokenCatalogAvatars();list.replaceChildren();
- for(const item of items){const row=document.createElement('button');row.type='button';row.className='token-catalog-row';row.dataset.catalogId=item.id;row.setAttribute('role','option');row.setAttribute('aria-selected',String(item.id===tokenCatalogSelection));const avatar=document.createElement('span');avatar.className='token-catalog-avatar';avatar.dataset.avatarAsset=item.avatarAssetId||'';const image=document.createElement('img');image.alt='';image.hidden=true;image.dataset.avatarAsset=item.avatarAssetId||'';const fallback=document.createElement('span');fallback.textContent=(item.name||'?').slice(0,1).toLocaleUpperCase();avatar.append(image,fallback);const text=document.createElement('span');text.className='token-catalog-row-text';const name=document.createElement('strong');name.textContent=item.name||item.id;const detail=document.createElement('small');if(tokenCatalogKind==='presets')detail.textContent=item.kind||'Шаблон';else{const preset=characterCatalog.presets.find(value=>value.id===item.presetId);detail.textContent=preset?.name||'Сохранённый персонаж';}text.append(name,detail);row.append(avatar,text);row.onclick=()=>{tokenCatalogSelection=item.id;for(const option of list.children)option.setAttribute('aria-selected',String(option===row));$('tokenCatalogPlace').disabled=false;};row.ondblclick=()=>placeTokenCatalogSelection();list.append(row);}
+ for(const item of items){const row=document.createElement('button');row.type='button';row.className='token-catalog-row';row.dataset.catalogId=item.id;row.setAttribute('role','option');row.setAttribute('aria-selected',String(item.id===tokenCatalogSelection));const avatar=document.createElement('span');avatar.className='token-catalog-avatar';avatar.dataset.avatarAsset=item.avatarAssetId||'';const image=document.createElement('img');image.alt='';image.hidden=true;image.dataset.avatarAsset=item.avatarAssetId||'';const fallback=document.createElement('span');fallback.textContent=(item.name||'?').slice(0,1).toLocaleUpperCase();avatar.append(image,fallback);const text=document.createElement('span');text.className='token-catalog-row-text';const name=document.createElement('strong');name.textContent=item.name||item.id;const detail=document.createElement('small');if(tokenCatalogKind==='presets')detail.textContent=item.kind||'Шаблон';else{const preset=characterCatalog.presets.find(value=>value.id===item.presetId);detail.textContent=preset?.name||'Сохранённый персонаж';}text.append(name,detail);row.append(avatar,text);row.onclick=()=>{tokenCatalogSelection=item.id;for(const option of list.children)option.setAttribute('aria-selected',String(option===row));$('tokenCatalogPlace').disabled=false;$('tokenCatalogEditPreset').disabled=false;};row.ondblclick=()=>placeTokenCatalogSelection();list.append(row);}
  const avatarFrames=list.querySelectorAll('.token-catalog-avatar[data-avatar-asset]:not([data-avatar-asset=""])');if(typeof IntersectionObserver==='undefined'){for(const frame of avatarFrames)loadTokenCatalogAvatar(frame.querySelector('img'),frame.dataset.avatarAsset);}else{tokenCatalogAvatarObserver=new IntersectionObserver(entries=>{for(const entry of entries){const frame=entry.target,image=frame.querySelector('img');if(entry.isIntersecting)loadTokenCatalogAvatar(image,frame.dataset.avatarAsset);else{image._avatarController?.abort();if(image.src.startsWith('blob:'))URL.revokeObjectURL(image.src);image.removeAttribute('src');image.hidden=true;image.nextElementSibling.hidden=false;}}},{root:list,rootMargin:'64px'});for(const frame of avatarFrames)tokenCatalogAvatarObserver.observe(frame);}
  $('tokenCatalogEmpty').hidden=items.length>0||characterCatalog.loading.has(tokenCatalogKind);
- const loading=characterCatalog.loading.has(tokenCatalogKind),more=characterCatalog.next[tokenCatalogKind];$('tokenCatalogMore').hidden=!more&&!loading;$('tokenCatalogMore').disabled=loading;$('tokenCatalogMore').textContent=loading?'Загрузка…':'Показать ещё';$('tokenCatalogPlace').disabled=!tokenCatalogSelection||!isEditorView();if(tokenCatalogAnchor)positionTokenCatalogPicker(tokenCatalogAnchor);
+ const loading=characterCatalog.loading.has(tokenCatalogKind),more=characterCatalog.next[tokenCatalogKind];$('tokenCatalogMore').hidden=!more&&!loading;$('tokenCatalogMore').disabled=loading;$('tokenCatalogMore').textContent=loading?'Загрузка…':'Показать ещё';$('tokenCatalogEditPreset').hidden=tokenCatalogKind!=='presets';$('tokenCatalogEditPreset').disabled=!tokenCatalogSelection||!isEditorView();$('tokenCatalogPlace').disabled=!tokenCatalogSelection||!isEditorView();if(tokenCatalogAnchor)positionTokenCatalogPicker(tokenCatalogAnchor);
 }
 function positionTokenCatalogPicker(anchor){const picker=$('tokenCatalogPicker'),rect=anchor.getBoundingClientRect(),width=picker.offsetWidth,height=picker.offsetHeight;picker.style.left=`${Math.max(8,Math.min(rect.right+12,window.innerWidth-width-8))}px`;picker.style.top=`${Math.max(8,Math.min(rect.top,window.innerHeight-height-8))}px`;}
 function openTokenCatalogPicker(kind,anchor){tokenCatalogKind=kind;tokenCatalogSelection='';tokenCatalogAnchor=anchor;$('tokenCatalogSearch').value='';$('tokenCatalogPicker').hidden=false;renderTokenCreateOptions();$('tokenCatalogSearch').focus();}
@@ -2966,6 +3141,7 @@ $('tokenCatalogMore').onclick=()=>characterCatalog.more(tokenCatalogKind).catch(
 $('tokenCatalogCancel').onclick=closeTokenCatalogPicker;
 tokenCreateControls.prepend(popupClose(closeTokenCreatePanel));$('tokenCatalogPicker').prepend(popupClose(closeTokenCatalogPicker));
 $('tokenCatalogPlace').onclick=placeTokenCatalogSelection;
+$('tokenCatalogEditPreset').onclick=()=>{if(tokenCatalogKind==='presets'&&tokenCatalogSelection)openPresetSheet(tokenCatalogSelection);};
 $('addEmptyToken').onclick=()=>{if(isEditorView()&&addToken())closeTokenCreatePanel();};
 $('addImageToken').onclick=async()=>{if(!isEditorView())return;closeTokenCreatePanel();const scene=objectContext();try{const result=await mediaLibrary.openPicker({title:'Изображение персонажа',variant:'avatar.png'});if(result?.asset&&scene===objectContext()&&isEditorView())addToken({avatarAssetId:result.asset.id});}catch(e){toast(e.message);}};
 async function quickSceneUpload(files,event=null){

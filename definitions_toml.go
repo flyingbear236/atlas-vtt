@@ -723,7 +723,12 @@ func equalActionDefinition(left, right ActionDefinition) bool {
 
 func equalPresetDefinition(left, right CharacterPresetDefinition) bool {
 	return left.ID == right.ID && left.Name == right.Name && left.Kind == right.Kind && left.AvatarAssetID == right.AvatarAssetID && left.Artwork == right.Artwork &&
-		maps.Equal(left.Stats, right.Stats) && slices.Equal(left.ActionIDs, right.ActionIDs)
+		maps.Equal(left.Stats, right.Stats) && slices.Equal(left.ActionIDs, right.ActionIDs) &&
+		slices.Equal(left.EffectIDs, right.EffectIDs) && maps.Equal(left.StatFieldOverrides, right.StatFieldOverrides) &&
+		slices.EqualFunc(left.Inventory, right.Inventory, func(a, b InventoryItem) bool {
+			return a.ID == b.ID && a.ObjectID == b.ObjectID && a.Equipped == b.Equipped && equalRulesetFields(a.Fields, b.Fields)
+		}) &&
+		equalRulesetFields(left.V04, right.V04) && equalRulesetFields(left.Source, right.Source)
 }
 
 func statDefinitionReferenced(registry EffectiveRegistry, statID string) bool {

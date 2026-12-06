@@ -92,7 +92,11 @@ func (s *RulesetSnapshot) compileExpressions() error {
 			owner := kind + "." + id
 			for key, raw := range fields.values {
 				if !slices.Contains(rulesetReservedFields[kind], key) || kind == "stat" && key == "default" {
-					c.addFields(kind, owner, []string{key}, raw)
+					fieldKind := kind
+					if kind == "preset" {
+						fieldKind = "character"
+					}
+					c.addFields(fieldKind, owner, []string{key}, raw)
 				}
 			}
 			selector, _ := fields.values["target"].(string)
@@ -255,6 +259,11 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					return fmt.Errorf("character.%s: %w", id, err)
 				}
 			}
+		}
+	}
+	for _, preset := range s.Registry.Presets {
+		if err := validateStatFieldOverrides(preset.StatFieldOverrides, s.Registry.statPlan); err != nil {
+			return fmt.Errorf("preset.%s: %w", preset.ID, err)
 		}
 	}
 	return nil

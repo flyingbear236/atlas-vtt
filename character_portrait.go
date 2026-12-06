@@ -64,6 +64,7 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.refreshCharacterWatches(ss, map[string]bool{req.CharacterID: false}, false)
+	s.publishBestiaryChanged(ss)
 	reply(w, map[string]any{"assetId": characterPortraitAsset(ss, next), "text": next.PortraitText})
 }
 
@@ -100,7 +101,7 @@ func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 	token := ss.Scenes[p.sceneID].Tokens[c.TokenID]
 	kind := ss.Ruleset.Registry.Presets[instance.PresetID].Kind
 	if len(token.OwnerIDs) == 0 || kind == "npc" || kind == "monster" {
-		if description := strings.TrimSpace(characterDescription(instance)); description != "" && description != text {
+		if description := strings.TrimSpace(characterDescription(effectiveCharacterConfig(instance, EffectiveRegistry{Presets: ss.Ruleset.Registry.Presets}))); description != "" && description != text {
 			if text != "" {
 				description += "\n\n" + text
 			}

@@ -224,17 +224,13 @@ func TestResourceRulesetCompatibilityAndPresetRemoval(t *testing.T) {
 
 	removed := cloneRulesetSnapshot(old)
 	delete(removed.Registry.Presets, "wolf")
-	updates, err := prepareDefinitionCharacters(session, removed, emptyCampaignRegistry())
-	if err != nil {
-		t.Fatal(err)
+	if _, err := prepareDefinitionCharacters(session, removed, emptyCampaignRegistry()); err == nil {
+		t.Fatal("used preset removal accepted")
 	}
-	materialized, exists := updates["linked"]
-	if !exists || materialized.Materialized == nil {
-		t.Fatalf("preset removal did not materialize linked character: %#v", updates)
+	if session.CharacterInstances["linked"].ResourceCurrent["hp"].Integer() != 44 || session.CharacterInstances["linked"].Materialized != nil {
+		t.Fatal("rejected removal changed resources")
 	}
-	if materialized.Materialized.ResourceInitial["hp"].Integer() != 55 || materialized.Materialized.Stats["dexterity"].Integer() != 15 || !reflect.DeepEqual(materialized.Materialized.ActionIDs, []string{"bite"}) || materialized.ResourceCurrent["hp"].Integer() != 44 {
-		t.Fatalf("preset removal lost mechanics or current: %#v", materialized)
-	}
+
 }
 
 func TestResourceCurrentSaveFailureRollsBack(t *testing.T) {

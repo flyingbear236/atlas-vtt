@@ -209,7 +209,7 @@ func applyCharacterItemTemplate(session *Session, command Command, registry Effe
 	}
 	itemIndex := -1
 	if command.ItemID != "" {
-		itemIndex = slices.IndexFunc(instance.Inventory, func(item InventoryItem) bool {
+		itemIndex = slices.IndexFunc(effectiveCharacterConfig(instance, registry).Inventory, func(item InventoryItem) bool {
 			return item.ID == command.ItemID && item.ObjectID == command.ObjectID
 		})
 		if itemIndex == -1 {
@@ -252,8 +252,7 @@ func applyCharacterItemTemplate(session *Session, command Command, registry Effe
 			if err != nil {
 				return err
 			}
-			variant := instance
-			variant.Inventory = slices.Clone(instance.Inventory)
+			variant := ownCharacterInventory(instance, registry)
 			variant.Inventory[itemIndex].ObjectID = objectID
 			variant, _, err = preserveResourceCurrents(instance, registry, variant, nextRegistry, "")
 			if err != nil {
@@ -277,7 +276,8 @@ func applyCharacterItemAdd(session *Session, command Command, mutation *characte
 	if count < 1 || count > 20 {
 		return errors.New("item count must be 1–20")
 	}
-	if len(instance.Inventory)+count > 2000 {
+	registry := EffectiveRegistry{Presets: session.Ruleset.Registry.Presets}
+	if len(effectiveCharacterConfig(instance, registry).Inventory)+count > 2000 {
 		return errors.New("inventory limit reached")
 	}
 	objectID := command.ObjectID
@@ -308,7 +308,7 @@ func applyCharacterItemAdd(session *Session, command Command, mutation *characte
 	if session.Ruleset.Registry.Objects[objectID] == nil {
 		return fmt.Errorf("unknown object %q", objectID)
 	}
-	instance.Inventory = slices.Clone(instance.Inventory)
+	instance = ownCharacterInventory(instance, registry)
 	equipped := command.Equipped != nil && *command.Equipped
 	for i := 0; i < count; i++ {
 		instance.Inventory = append(instance.Inventory, InventoryItem{ID: "item_" + id(), ObjectID: objectID, Equipped: equipped})

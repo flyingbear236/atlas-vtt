@@ -100,6 +100,7 @@ func sheetArtworkVisibleTo(ss *Session, m *Member, assetID string) bool {
 		if !memberCanAccessCharacter(ss, m, cid) {
 			continue
 		}
+		c = effectiveCharacterConfig(c, registry)
 		for _, item := range c.Inventory {
 			if ss.ItemArtwork[item.ObjectID] == assetID {
 				return true

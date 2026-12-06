@@ -203,8 +203,15 @@ func (s *Server) uploadAvatar(w http.ResponseWriter, request *http.Request) {
 		candidate.Media[path] = asset.ID
 		preset.Artwork = path
 		preset.AvatarAssetID = ""
-		candidate.Registry.Presets[target.presetID] = preset
-		if sourceErr = validateUnifiedDefinitionCandidate(session, candidate); sourceErr != nil {
+		if preset.Source != nil {
+			sourceErr = rewriteNativePresetArtwork(&candidate, map[string]string{target.presetID: path})
+		} else {
+			candidate.Registry.Presets[target.presetID] = preset
+		}
+		if sourceErr == nil {
+			sourceErr = validateUnifiedDefinitionCandidate(session, candidate)
+		}
+		if sourceErr != nil {
 			session.Assets = oldAssets
 			session.MediaLibrary = oldMedia
 			session.MemberMedia = oldMemberMedia
@@ -258,6 +265,7 @@ func (s *Server) uploadAvatar(w http.ResponseWriter, request *http.Request) {
 		s.publishRegistryChanged(session)
 		s.refreshCharacterWatches(session, nil, true)
 	} else {
+		s.publishBestiaryChanged(session)
 		s.publishCharacterTokens(session, map[string]bool{target.characterID: false})
 		s.refreshCharacterWatches(session, map[string]bool{target.characterID: false}, false)
 	}

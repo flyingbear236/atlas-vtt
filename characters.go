@@ -217,13 +217,18 @@ type ActionDefinition struct {
 }
 
 type CharacterPresetDefinition struct {
-	ID            string               `json:"id"`
-	Name          string               `json:"name"`
-	Kind          string               `json:"kind,omitempty"`
-	AvatarAssetID string               `json:"avatarAssetId,omitempty"`
-	Artwork       string               `json:"artwork,omitempty"`
-	Stats         map[string]StatValue `json:"stats,omitempty"`
-	ActionIDs     []string             `json:"actionIds,omitempty"`
+	ID                 string               `json:"id"`
+	Name               string               `json:"name"`
+	Kind               string               `json:"kind,omitempty"`
+	AvatarAssetID      string               `json:"avatarAssetId,omitempty"`
+	Artwork            string               `json:"artwork,omitempty"`
+	Stats              map[string]StatValue `json:"stats,omitempty"`
+	ActionIDs          []string             `json:"actionIds,omitempty"`
+	Inventory          []InventoryItem      `json:"inventory,omitempty"`
+	EffectIDs          []string             `json:"effectIds,omitempty"`
+	V04                *RulesetFields       `json:"v04,omitempty"`
+	Source             *RulesetFields       `json:"source,omitempty"` // original modern preset declaration
+	StatFieldOverrides map[string]int64     `json:"statFieldOverrides,omitempty"`
 }
 
 // CharacterMechanicalState is a complete, independent mechanical snapshot.
@@ -248,6 +253,9 @@ type CharacterInstance struct {
 	Materialized       *CharacterMechanicalState `json:"materialized,omitempty"`
 	ResourceCurrent    map[string]StatValue      `json:"resourceCurrent,omitempty"`
 	StatFieldOverrides map[string]int64          `json:"statFieldOverrides,omitempty"` // per-character v0.4 literal fields
+	InheritInventory   bool                      `json:"inheritInventory,omitempty"`
+	InheritEffects     bool                      `json:"inheritEffects,omitempty"`
+	InheritFields      bool                      `json:"inheritFields,omitempty"`
 	Inventory          []InventoryItem           `json:"inventory,omitempty"`
 	EffectIDs          []string                  `json:"effectIds,omitempty"`
 	V04                *RulesetFields            `json:"v04,omitempty"` // custom fields of a v0.4 instance
@@ -312,6 +320,9 @@ func NewCharacterInstance(instanceID string, preset *CharacterPresetDefinition) 
 	instance := CharacterInstance{ID: instanceID, Name: defaultCharacterName}
 	if preset != nil {
 		instance.PresetID = preset.ID
+		instance.InheritInventory = true
+		instance.InheritEffects = true
+		instance.InheritFields = true
 		instance.Name = preset.Name
 	} else {
 		instance.Materialized = &CharacterMechanicalState{Stats: map[string]StatValue{}, ResourceInitial: map[string]StatValue{}}
@@ -433,6 +444,13 @@ func MaterializeCharacter(instance CharacterInstance, preset *CharacterPresetDef
 			}
 		}
 		snapshot.ActionIDs = appendUnique(nil, preset.ActionIDs...)
+		// Old saves may already have per-character literal overrides. Preserve them.
+		overrides := maps.Clone(preset.StatFieldOverrides)
+		if overrides == nil && len(result.StatFieldOverrides) != 0 {
+			overrides = map[string]int64{}
+		}
+		maps.Copy(overrides, result.StatFieldOverrides)
+		result.StatFieldOverrides = overrides
 	}
 	result.Materialized = snapshot
 	return result
@@ -440,7 +458,7 @@ func MaterializeCharacter(instance CharacterInstance, preset *CharacterPresetDef
 
 func characterSourceState(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry) EffectiveCharacter {
 	effective := EffectiveCharacter{
-		ID: instance.ID, PresetID: instance.PresetID, Name: instance.Name, Description: characterDescription(instance),
+		ID: instance.ID, PresetID: instance.PresetID, Name: instance.Name, Description: characterDescription(effectiveCharacterConfig(instance, registry)),
 		Stats: map[string]StatValue{}, Resources: map[string]EffectiveResource{}, Persistent: instance.Persistent,
 	}
 	resourceInitial := map[string]StatValue{}
@@ -617,6 +635,14 @@ func ValidateCharacterInstance(instance CharacterInstance, registry EffectiveReg
 	if err := validateText("character name", instance.Name, MaxDefinitionNameRunes, true); err != nil {
 		return err
 	}
+	if (instance.InheritInventory && len(instance.Inventory) != 0) || (instance.InheritEffects && len(instance.EffectIDs) != 0) || (instance.InheritFields && instance.V04 != nil) {
+		return errors.New("inherited block cannot contain individual data")
+	}
+	if instance.InheritInventory || instance.InheritEffects || instance.InheritFields {
+		if _, ok := registry.Presets[instance.PresetID]; instance.PresetID == "" || !ok {
+			return errors.New("inherited block requires an existing preset")
+		}
+	}
 	if err := validateCharacterGrants(instance, registry); err != nil {
 		return err
 	}
@@ -690,20 +716,8 @@ func ValidateCharacterInstance(instance CharacterInstance, registry EffectiveReg
 			}
 		}
 	}
-	if len(instance.StatFieldOverrides) > MaxStatsPerRegistry {
-		return errors.New("character stat field overrides exceed domain limits")
-	}
-	for address, value := range instance.StatFieldOverrides {
-		if registry.statPlan == nil {
-			return fmt.Errorf("stat field override %q requires a v0.4 ruleset", address)
-		}
-		_, valid := registry.statPlan.constants[address].(int64)
-		if !valid {
-			return fmt.Errorf("stat field %q is not an editable integer constant", address)
-		}
-		if value < -MaxSafeInteger || value > MaxSafeInteger {
-			return fmt.Errorf("stat field %q exceeds integer limits", address)
-		}
+	if err := validateStatFieldOverrides(instance.StatFieldOverrides, registry.statPlan); err != nil {
+		return err
 	}
 	if instance.Materialized == nil {
 		return nil
@@ -895,6 +909,14 @@ func validatePresetDefinition(definition CharacterPresetDefinition, registry Eff
 			return fmt.Errorf("preset %q artwork: %w", definition.ID, err)
 		}
 	}
+	if registry.statPlan != nil {
+		if err := validateStatFieldOverrides(definition.StatFieldOverrides, registry.statPlan); err != nil {
+			return err
+		}
+	}
+	if err := validateCharacterGrants(CharacterInstance{Inventory: definition.Inventory, EffectIDs: definition.EffectIDs}, registry); err != nil {
+		return fmt.Errorf("preset %q: %w", definition.ID, err)
+	}
 	if len(definition.Stats) > MaxStatsPerCharacter || len(definition.ActionIDs) > MaxActionsPerCharacter {
 		return fmt.Errorf("preset %q exceeds domain limits", definition.ID)
 	}
@@ -955,6 +977,9 @@ func clonePresetDefinition(definition CharacterPresetDefinition) CharacterPreset
 		definition.Stats[id] = value
 	}
 	definition.ActionIDs = append([]string(nil), definition.ActionIDs...)
+	definition.Inventory = slices.Clone(definition.Inventory)
+	definition.EffectIDs = slices.Clone(definition.EffectIDs)
+	definition.StatFieldOverrides = maps.Clone(definition.StatFieldOverrides)
 	return definition
 }
 
@@ -1026,4 +1051,23 @@ func removeString(values []string, remove string) []string {
 		}
 	}
 	return result
+}
+
+func validateStatFieldOverrides(overrides map[string]int64, plan *statPlan) error {
+	if len(overrides) > MaxStatsPerRegistry {
+		return errors.New("character stat field overrides exceed domain limits")
+	}
+	for address, value := range overrides {
+		if plan == nil {
+			return fmt.Errorf("stat field override %q requires a v0.4 ruleset", address)
+		}
+		_, valid := plan.constants[address].(int64)
+		if !valid {
+			return fmt.Errorf("stat field %q is not an editable integer constant", address)
+		}
+		if value < -MaxSafeInteger || value > MaxSafeInteger {
+			return fmt.Errorf("stat field %q exceeds integer limits", address)
+		}
+	}
+	return nil
 }

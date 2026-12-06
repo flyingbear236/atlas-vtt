@@ -71,6 +71,10 @@ func (s *Server) readCharacterCatalog(w http.ResponseWriter, request *http.Reque
 		return
 	}
 	kind := request.URL.Query().Get("kind")
+	if kind == "bestiary" {
+		s.readBestiary(w, session, request.URL.Query().Get("scene"))
+		return
+	}
 	response := characterCatalogResponse{Kind: kind, CharacterRevision: session.CharacterRevision, RegistryRevision: session.RegistryRevision}
 	limit, cursor := characterCatalogLimit(request), request.URL.Query().Get("cursor")
 	var registry EffectiveRegistry

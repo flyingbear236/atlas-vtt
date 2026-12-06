@@ -683,6 +683,7 @@ func applyLibraryOperation(ss *Session, req libraryRequest) error {
 			}
 		}
 		// Only a moved image changes artwork references. Unknown TOML is opaque.
+		nativeArtwork := map[string]string{}
 		for _, f := range files {
 			if f.Type != "image" {
 				continue
@@ -693,8 +694,12 @@ func applyLibraryOperation(ss *Session, req libraryRequest) error {
 			}
 			for id, preset := range ss.Ruleset.Registry.Presets {
 				if preset.Artwork == f.Path {
-					preset.Artwork = next
-					ss.Ruleset.Registry.Presets[id] = preset
+					if preset.Source != nil {
+						nativeArtwork[id] = next
+					} else {
+						preset.Artwork = next
+						ss.Ruleset.Registry.Presets[id] = preset
+					}
 				}
 			}
 			for id, inst := range ss.CharacterInstances {
@@ -709,6 +714,9 @@ func applyLibraryOperation(ss *Session, req libraryRequest) error {
 				}
 				ss.CharacterInstances[id] = inst
 			}
+		}
+		if err := rewriteNativePresetArtwork(&ss.Ruleset, nativeArtwork); err != nil {
+			return err
 		}
 	case "deleteFile":
 		if fileType == "" {

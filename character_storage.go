@@ -208,6 +208,11 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		if len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters) != 0 {
 			return errors.New("v0.4 definitions require TOML source owners")
 		}
+		for _, preset := range snapshot.Registry.Presets {
+			if preset.Source != nil {
+				return errors.New("v0.4 presets require TOML source owners")
+			}
+		}
 		for _, stat := range snapshot.Registry.Stats {
 			if stat.V04 != nil {
 				return errors.New("v0.4 stats require TOML source owners")
@@ -259,7 +264,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		if manifest.V04 != v04 {
 			return fmt.Errorf("ruleset file %q mixes legacy and v0.4 sources", name)
 		}
-		if v04 && (manifest.Source == "" || manifest.HasMetadata || len(manifest.Presets) != 0) ||
+		if v04 && (manifest.Source == "" || manifest.HasMetadata) ||
 			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters) != 0 {
 			return fmt.Errorf("ruleset file %q has an invalid manifest for its format", name)
 		}
@@ -277,7 +282,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		if err := checkIDs(name, "action", manifest.Actions, hasAction, actionOwners); err != nil {
 			return err
 		}
-		if err := checkIDs(name, "preset", manifest.Presets, func(id string) bool { _, ok := snapshot.Registry.Presets[id]; return ok }, presetOwners); err != nil {
+		if err := checkIDs(name, "preset", manifest.Presets, func(id string) bool { p, ok := snapshot.Registry.Presets[id]; return ok && (p.Source != nil) == v04 }, presetOwners); err != nil {
 			return err
 		}
 		for _, group := range []struct {

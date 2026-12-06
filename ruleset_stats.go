@@ -72,6 +72,7 @@ func projectCharacterStatsWithTrace(instance CharacterInstance, preset *Characte
 }
 func projectCharacterStatsWithSelectedTrace(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, effects *ActiveEffects, actorFields map[string]any, resourcesOnly bool, trace map[string]*statCalculationTrace, addresses map[string]bool, extraOutputs ...string) (EffectiveCharacter, error) {
 	state := characterSourceState(instance, preset, registry)
+	instance = effectiveCharacterConfig(instance, registry)
 	if registry.mechanics != nil {
 		actions, active, err := registry.characterGrants(instance, state.ActionIDs, resourcesOnly)
 		if err != nil {
@@ -141,7 +142,11 @@ func (p *statPass) compute(address string) (any, error) {
 		if !found {
 			return nil, fmt.Errorf("unknown stat address")
 		}
-		if override, present := p.instance.StatFieldOverrides[address]; present {
+		override, present := p.instance.StatFieldOverrides[address]
+		if !present && p.instance.Materialized == nil {
+			override, present = p.registry.Presets[p.instance.PresetID].StatFieldOverrides[address]
+		}
+		if present {
 			if _, integer := raw.(int64); integer {
 				raw = override
 			}
@@ -325,6 +330,19 @@ func preserveResourceCurrents(before CharacterInstance, old EffectiveRegistry, a
 	for id, def := range next.Stats {
 		if before.ID != "" && def.V04 != nil && def.IsResource() && old.Stats[id].IsResource() && id != resetID {
 			if _, explicit := after.ResourceCurrent[id]; !explicit {
+				// A changed preset default is inherited only while the resource has no
+				// individual current value. Ordinary equipment/stat writes still preserve it.
+				if before.Materialized == nil && after.Materialized == nil && before.PresetID != "" && before.PresetID == after.PresetID {
+					if oldPreset, ok := old.Presets[before.PresetID]; ok {
+						if newPreset, ok := next.Presets[after.PresetID]; ok {
+							a, hasA := oldPreset.Stats[id]
+							b, hasB := newPreset.Stats[id]
+							if hasA != hasB || a != b {
+								continue
+							}
+						}
+					}
+				}
 				inherited = append(inherited, id)
 			}
 		}

@@ -107,18 +107,8 @@ func TestRulesetArtworkResolutionMaterializationAndPresetRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updates, err := prepareDefinitionCharacters(session, removed, emptyCampaignRegistry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"linked", "materialized"} {
-		instance := updates[id]
-		if instance.AvatarAssetID == nil || *instance.AvatarAssetID != "B" || instance.Materialized == nil || instance.PresetID != "skeleton" {
-			t.Fatalf("preset deletion lost resolved artwork/mechanics (%s): %#v", id, instance)
-		}
-	}
-	if got := resolveCharacterArtwork(session, updates["linked"], nil, removed); got.AssetID != "B" {
-		t.Fatalf("frozen artwork lost: %#v", got)
+	if _, err := prepareDefinitionCharacters(session, removed, emptyCampaignRegistry()); err == nil {
+		t.Fatal("used preset removal accepted")
 	}
 	// Delete only logical mapping; TOML is still valid and preset becomes missing.
 	unmapped := cloneRulesetSnapshot(next)
@@ -319,7 +309,7 @@ func TestRulesetMediaPathAndAssetValidation(t *testing.T) {
 	}
 }
 
-func TestRulesetPresetDeleteAtomicSaveFreezesArtwork(t *testing.T) {
+func TestRulesetUsedPresetDeletePreservesArtwork(t *testing.T) {
 	root := t.TempDir()
 	server := testServer(t, root)
 	host := httptest.NewServer(server.routes())
@@ -369,45 +359,12 @@ func TestRulesetPresetDeleteAtomicSaveFreezesArtwork(t *testing.T) {
 	empty := map[string]string{"source.toml": "schema_version = 1\n"}
 	removedMedia := map[string]string{}
 	status, body = rulesetMediaHTTP(t, host.URL, "/api/definitions/ruleset/preview", gm, empty, removedMedia, nil)
-	if status != http.StatusOK {
-		t.Fatalf("preview removal: %d %s", status, body)
-	}
-	if err := json.Unmarshal(body, &preview); err != nil {
-		t.Fatal(err)
-	}
-	remove := url.Values{"expectedRevision": {fmt.Sprint(revision)}, "digest": {preview.Digest}, "key": {"remove-preset"}}
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
-		t.Fatal(err)
-	}
-	status, _ = rulesetMediaHTTP(t, host.URL, "/api/definitions/ruleset/apply", gm, empty, removedMedia, remove)
-	if status != http.StatusInternalServerError {
-		t.Fatalf("expected rollback, status=%d", status)
+	if status == http.StatusOK {
+		t.Fatalf("used preset removal accepted: %s", body)
 	}
 	server.mu.Lock()
-	if !reflect.DeepEqual(original, session.Ruleset) || session.CharacterInstances["linked"].AvatarAssetID != nil || session.CharacterInstances["linked"].Materialized != nil || session.CharacterInstances["frozen"].AvatarAssetID != nil {
-		server.mu.Unlock()
-		t.Fatal("preset removal save failure changed committed data")
+	defer server.mu.Unlock()
+	if !reflect.DeepEqual(original, session.Ruleset) || session.RegistryRevision != revision || session.CharacterInstances["linked"].AvatarAssetID != nil || session.CharacterInstances["linked"].Materialized != nil || session.CharacterInstances["frozen"].AvatarAssetID != nil {
+		t.Fatal("rejected removal changed committed data")
 	}
-	server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
-	}
-	status, body = rulesetMediaHTTP(t, host.URL, "/api/definitions/ruleset/apply", gm, empty, removedMedia, remove)
-	if status != http.StatusOK {
-		t.Fatalf("retry preset removal: %d %s", status, body)
-	}
-	server.mu.Lock()
-	for _, id := range []string{"linked", "frozen"} {
-		instance := session.CharacterInstances[id]
-		if instance.AvatarAssetID == nil || *instance.AvatarAssetID != "A" || instance.Materialized == nil || instance.PresetID != "skeleton" {
-			server.mu.Unlock()
-			t.Fatalf("preset removal broke character %s: %#v", id, instance)
-		}
-	}
-	if session.Ruleset.Registry.Presets["skeleton"].ID != "" || len(session.Ruleset.Media) != 0 || session.Assets["A"].OrphanSince != nil {
-		server.mu.Unlock()
-		t.Fatal("frozen artwork no longer retained")
-	}
-	server.mu.Unlock()
 }

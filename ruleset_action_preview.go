@@ -29,6 +29,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 	}
 	previews := make([]ActionPreview, 0, len(state.ActionSources))
 	base := make(map[string]any, len(state.StatValues)+1)
+	instance = effectiveCharacterConfig(instance, registry)
 	base["actor"] = characterInstanceBindings(instance)
 	for address, value := range state.StatValues {
 		base[address] = value

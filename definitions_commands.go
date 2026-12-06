@@ -134,20 +134,7 @@ func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, camp
 func projectDefinitionCharacter(session *Session, original, instance CharacterInstance, current, next EffectiveRegistry) (CharacterInstance, bool, error) {
 	changed := len(original.TimedEffects) != len(instance.TimedEffects)
 	if _, exists := next.Presets[instance.PresetID]; instance.PresetID != "" && !exists {
-		oldPreset, exists := current.Presets[instance.PresetID]
-		if !exists && instance.Materialized == nil {
-			return instance, false, fmt.Errorf("linked character references missing old preset %q", instance.PresetID)
-		}
-		if instance.AvatarAssetID == nil && exists {
-			art := resolveCharacterArtwork(session, instance, &oldPreset, session.Ruleset)
-			if art.AssetID != "" {
-				instance = WithAvatarOverride(instance, art.AssetID)
-			}
-		}
-		if instance.Materialized == nil {
-			instance = MaterializeCharacter(instance, &oldPreset, current)
-		}
-		changed = true
+		return instance, false, fmt.Errorf("Шаблон %q используется персонажем %q", instance.PresetID, instance.ID)
 	}
 	if current.statPlan != next.statPlan || current.mechanics != next.mechanics {
 		projected, preserved, err := preserveResourceCurrents(original, current, instance, next, "")

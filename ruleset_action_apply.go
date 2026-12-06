@@ -69,20 +69,41 @@ type savedFieldWriter func(StatValue) error
 
 func (r *actionExecution) savedField(draft *CharacterInstance, ref ActionInstanceRef, path []string) (StatValue, savedFieldWriter, error) {
 	if ref.ItemID != "" {
-		i := slices.IndexFunc(draft.Inventory, func(item InventoryItem) bool { return item.ID == ref.ItemID })
+		items := effectiveCharacterConfig(*draft, r.registry).Inventory
+		i := slices.IndexFunc(items, func(item InventoryItem) bool { return item.ID == ref.ItemID })
 		if i < 0 {
 			return StatValue{}, nil, fmt.Errorf("unknown item instance")
 		}
-		item := &draft.Inventory[i]
+		item := items[i]
+		save := func() { *draft = ownCharacterInventory(*draft, r.registry); draft.Inventory[i] = item }
 		switch path[0] {
 		case "equipped":
 			if len(path) == 1 {
-				return BooleanStatValue(item.Equipped), func(v StatValue) error { item.Equipped = v.Boolean(); return nil }, nil
+				return BooleanStatValue(item.Equipped), func(v StatValue) error {
+					if item.Equipped != v.Boolean() {
+						item.Equipped = v.Boolean()
+						save()
+					}
+					return nil
+				}, nil
 			}
 		case "id", "object", "actions", "effects":
 			return StatValue{}, nil, fmt.Errorf("item field is read-only")
 		default:
-			return customSavedField(&item.Fields, path)
+			before, write, err := customSavedField(&item.Fields, path)
+			if err != nil {
+				return StatValue{}, nil, err
+			}
+			return before, func(v StatValue) error {
+				if v == before {
+					return nil
+				}
+				if err := write(v); err != nil {
+					return err
+				}
+				save()
+				return nil
+			}, nil
 		}
 		return StatValue{}, nil, fmt.Errorf("unknown item field")
 	}
@@ -102,7 +123,21 @@ func (r *actionExecution) savedField(draft *CharacterInstance, ref ActionInstanc
 	case "id", "inventory", "actions", "effects":
 		return StatValue{}, nil, fmt.Errorf("character field is read-only")
 	default:
-		return customSavedField(&draft.V04, path)
+		fields := effectiveCharacterConfig(*draft, r.registry).V04
+		before, write, err := customSavedField(&fields, path)
+		if err != nil {
+			return StatValue{}, nil, err
+		}
+		return before, func(v StatValue) error {
+			if v == before {
+				return nil
+			}
+			if err := write(v); err != nil {
+				return err
+			}
+			draft.V04, draft.InheritFields = fields, false
+			return nil
+		}, nil
 	}
 	return StatValue{}, nil, fmt.Errorf("unknown character field")
 }

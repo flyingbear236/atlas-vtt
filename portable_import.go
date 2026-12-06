@@ -585,7 +585,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 			if _, imported := candidate.Sources[id]; imported {
 				continue
 			}
-			if inst.PresetID != "" && inst.Materialized == nil {
+			if inst.PresetID != "" && (inst.Materialized == nil || inst.InheritInventory || inst.InheritEffects || inst.InheritFields) {
 				if _, ok := registry.Presets[inst.PresetID]; !ok {
 					return candidate, fmt.Errorf("existing linked character %q would lose preset %q", id, inst.PresetID)
 				}

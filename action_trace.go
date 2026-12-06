@@ -135,7 +135,7 @@ func traceItemName(instance CharacterInstance, registry EffectiveRegistry, grant
 	if !grant.Item {
 		return "У персонажа"
 	}
-	for _, item := range instance.Inventory {
+	for _, item := range effectiveCharacterConfig(instance, registry).Inventory {
 		if item.ID == grant.SourceID {
 			return inventoryItemName(registry.Objects, item)
 		}

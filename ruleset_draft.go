@@ -238,7 +238,7 @@ func (plan *rulesetDraftPlan) findItemSources(base *Session) {
 	for key := range plan.removed {
 		if strings.HasPrefix(key, "object.") {
 			for id, instance := range base.CharacterInstances {
-				for _, item := range instance.Inventory {
+				for _, item := range effectiveCharacterConfig(instance, EffectiveRegistry{Presets: base.Ruleset.Registry.Presets}).Inventory {
 					if plan.removed["object."+item.ObjectID] {
 						plan.items[ActionInstanceRef{CharacterID: id, ItemID: item.ID}] = true
 					}

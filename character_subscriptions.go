@@ -323,7 +323,7 @@ func timedEffectSourceName(session *Session, member *Member, registry EffectiveR
 	if !memberCanAccessCharacter(session, member, e.Source.CharacterID) {
 		return "Другой персонаж"
 	}
-	source := session.CharacterInstances[e.Source.CharacterID]
+	source := effectiveCharacterConfig(session.CharacterInstances[e.Source.CharacterID], registry)
 	name := source.Name
 	if source.ID == instance.ID {
 		name = "У персонажа"
@@ -542,14 +542,20 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	if err != nil {
 		return characterSnapshot{}, err
 	}
-	instance := cloneCharacterInstance(session.CharacterInstances[characterID])
+	return buildCharacterSheet(session, member, cloneCharacterInstance(session.CharacterInstances[characterID]), registry, watch, legacy, previous, false, playerPreview...)
+}
+
+// A preset sheet uses the identical projection, without a registered character,
+// token, subscription, trace request or live command target.
+func buildCharacterSheet(session *Session, member *Member, instance CharacterInstance, registry EffectiveRegistry, watch uint64, legacy bool, previous *characterSnapshot, presetMode bool, playerPreview ...bool) (characterSnapshot, error) {
+	characterID := instance.ID
 	var preset *CharacterPresetDefinition
 	if definition, exists := registry.Presets[instance.PresetID]; instance.PresetID != "" && exists {
 		copy := clonePresetDefinition(definition)
 		preset = &copy
 	}
 	var traces map[string]*statCalculationTrace
-	traceAvailable := memberIsGM(member) && (len(playerPreview) == 0 || !playerPreview[0]) && registry.statPlan != nil
+	traceAvailable := !presetMode && memberIsGM(member) && (len(playerPreview) == 0 || !playerPreview[0]) && registry.statPlan != nil
 	if legacy && traceAvailable {
 		traces = map[string]*statCalculationTrace{}
 	}
@@ -561,7 +567,11 @@ func buildCharacterSnapshot(session *Session, member *Member, characterID string
 	effective.Artwork = resolveCharacterArtwork(session, instance, preset, session.Ruleset)
 	effective.AvatarAssetID = effective.Artwork.AssetID
 	effective.HasAvatar = effective.Artwork.AssetID != ""
-	timed := timedEffectsForSheet(session, member, instance, registry, session.CombatSceneID == "" && !session.EffectTimeDisabled, effective.activeEffects)
+	var timed []timedEffectView
+	if !presetMode {
+		timed = timedEffectsForSheet(session, member, instance, registry, session.CombatSceneID == "" && !session.EffectTimeDisabled, effective.activeEffects)
+	}
+	instance = effectiveCharacterConfig(instance, registry)
 	wireInstance := instance
 	wireInstance.UnplacedOwnerIDs = nil
 	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled

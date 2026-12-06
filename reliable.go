@@ -192,6 +192,7 @@ type Command struct {
 	ExpectedRegistryRevision *uint64                    `json:"expectedRegistryRevision,omitempty"`
 	CharacterID              string                     `json:"characterId,omitempty"`
 	CharacterDefinitionID    string                     `json:"characterDefinitionId,omitempty"`
+	InheritanceBlock         string                     `json:"inheritanceBlock,omitempty"`
 	CharacterEdit            *CharacterEditPayload      `json:"characterEdit,omitempty"`
 	TraceEdit                *characterTraceEdit        `json:"traceEdit,omitempty"`
 	CharacterDelta           bool                       `json:"characterDelta,omitempty"`
@@ -199,6 +200,7 @@ type Command struct {
 	CharacterWatch           uint64                     `json:"characterWatch,omitempty"`
 	CharacterName            string                     `json:"characterName,omitempty"`
 	CharacterDescription     *string                    `json:"characterDescription,omitempty"`
+	EffectID                 string                     `json:"effectId,omitempty"`
 	TimedEffectID            string                     `json:"timedEffectId,omitempty"`
 	ItemID                   string                     `json:"itemId,omitempty"`
 	ObjectID                 string                     `json:"objectId,omitempty"`
@@ -724,6 +726,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	if issue == "" && changed {
 		s.publish(ss, sceneID, kind, old, exists, t)
+		if c.Type == "create" || c.Type == "delete" || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs) || c.Type == "properties" && updatedCharacterID != "" {
+			s.publishBestiaryChanged(ss)
+		}
 		if (c.Type == "combatMove" && ss.MovementPolicy.SingleSegment) || (ss.CombatSceneID == scene.ID && characterWatchChanged && initiativeContains(scene, t.ID)) {
 			s.publishMapState(ss, scene)
 		}
@@ -1047,6 +1052,10 @@ func tokenHasLocatorForPeer(token Token, peer *peer) bool {
 
 func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed bool, t Token) {
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
+	s.publishWithRegistry(ss, registry, sceneID, kind, old, existed, t)
+}
+
+func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token) {
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
 	initiativeChanged := kind != "move" && initiativeContains(ss.Scenes[sceneID], t.ID)

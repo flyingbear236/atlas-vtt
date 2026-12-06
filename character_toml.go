@@ -43,6 +43,9 @@ type characterTOMLBody struct {
 	ResourceInitial    map[string]any   `toml:"resource_initial,omitempty"`
 	ResourceCurrent    map[string]any   `toml:"resource_current,omitempty"`
 	StatFieldOverrides map[string]int64 `toml:"stat_field_overrides,omitempty"`
+	InheritInventory   bool             `toml:"inherit_inventory,omitempty"`
+	InheritEffects     bool             `toml:"inherit_effects,omitempty"`
+	InheritFields      bool             `toml:"inherit_fields,omitempty"`
 	Inventory          []any            `toml:"inventory,omitempty"`
 	EffectIDs          []string         `toml:"effect_ids,omitempty"`
 	V04                *map[string]any  `toml:"ruleset_v04,omitempty"`
@@ -134,7 +137,7 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 	}
 	body := characterTOMLBody{TimedEffects: instance.TimedEffects, Portrait: portrait, PortraitText: instance.PortraitText, ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, Persistent: true,
 		Materialized: instance.Materialized != nil, Artwork: artwork, ArtworkMode: mode,
-		ResourceCurrent: characterTOMLValues(instance.ResourceCurrent), StatFieldOverrides: maps.Clone(instance.StatFieldOverrides), Inventory: inventoryTOML(instance.Inventory), EffectIDs: instance.EffectIDs}
+		InheritInventory: instance.InheritInventory, InheritEffects: instance.InheritEffects, InheritFields: instance.InheritFields, ResourceCurrent: characterTOMLValues(instance.ResourceCurrent), StatFieldOverrides: maps.Clone(instance.StatFieldOverrides), Inventory: inventoryTOML(instance.Inventory), EffectIDs: instance.EffectIDs}
 	if instance.V04 != nil {
 		body.V04 = &instance.V04.values
 	}
@@ -231,6 +234,7 @@ func DecodeCharacterTOML(data []byte, media map[string]string, registry Effectiv
 		return CharacterInstance{}, err
 	}
 	instance.EffectIDs = b.EffectIDs
+	instance.InheritInventory, instance.InheritEffects, instance.InheritFields = b.InheritInventory, b.InheritEffects, b.InheritFields
 	if b.V04 != nil {
 		instance.V04, err = newRulesetFields(*b.V04)
 		if err != nil {
@@ -297,7 +301,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 	if !ok || origin.Source == "" {
 		return canonical, nil
 	}
-	if instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") {
+	if instance.InheritInventory || instance.InheritEffects || instance.InheritFields || instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") || strings.Contains(origin.Source, "inventory") || strings.Contains(origin.Source, "effect_ids") || strings.Contains(origin.Source, "ruleset_v04") || strings.Contains(origin.Source, "stat_field_overrides") || strings.Contains(origin.Source, "inherit_") {
 		source := []byte(origin.Source)
 		matches := func(data []byte) bool {
 			original, err := DecodeCharacterTOML(data, session.Ruleset.Media, registry)
@@ -385,7 +389,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 func sameCharacterDocument(left, right characterTOMLDocument) bool {
 	a, b := left.Character, right.Character
 	return left.SchemaVersion == right.SchemaVersion && a.ID == b.ID && a.Name == b.Name && a.PresetID == b.PresetID &&
-		a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
+		a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.InheritInventory == b.InheritInventory && a.InheritEffects == b.InheritEffects && a.InheritFields == b.InheritFields && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
 		slices.Equal(a.Actions, b.Actions) && equalCharacterTOMLMap(a.Stats, b.Stats) && equalCharacterTOMLMap(a.ResourceInitial, b.ResourceInitial) && equalCharacterTOMLMap(a.ResourceCurrent, b.ResourceCurrent)
 }
 func equalCharacterTOMLMap(a, b map[string]any) bool {

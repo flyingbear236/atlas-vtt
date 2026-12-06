@@ -354,9 +354,9 @@ func draftFieldKind(owner, field string) string {
 	switch {
 	case field == "actions" && (owner == "object" || owner == "character" || owner == "preset"):
 		return "action"
-	case field == "effects" && (owner == "object" || owner == "character"):
+	case field == "effects" && (owner == "object" || owner == "character" || owner == "preset"):
 		return "effect"
-	case field == "inventory" && owner == "character":
+	case field == "inventory" && (owner == "character" || owner == "preset"):
 		return "object"
 	}
 	return ""
@@ -410,7 +410,7 @@ func (s rulesetDraftSource) cleanReferences(removed map[string]bool) (string, in
 		if st.path == st.owner {
 			fields, _ := s.draftValue(st).(map[string]any)
 			for key, value := range fields {
-				next, n := cleanRulesetDraftValue(value, draftFieldKind(owner.Kind, key), removed, owner.Kind == "preset")
+				next, n := cleanRulesetDraftValue(value, draftFieldKind(owner.Kind, key), removed, owner.Kind == "preset" && strings.HasPrefix(st.owner, "presets."))
 				if n != 0 {
 					fields[key] = next
 					cleaned += n
@@ -420,7 +420,7 @@ func (s rulesetDraftSource) cleanReferences(removed map[string]bool) (string, in
 		} else {
 			field := strings.TrimPrefix(st.path, st.owner+".")
 			if kind := draftFieldKind(owner.Kind, field); kind != "" {
-				kept, cleaned = cleanRulesetDraftValue(s.draftValue(st), kind, removed, owner.Kind == "preset")
+				kept, cleaned = cleanRulesetDraftValue(s.draftValue(st), kind, removed, owner.Kind == "preset" && strings.HasPrefix(st.owner, "presets."))
 			}
 		}
 		if cleaned == 0 {

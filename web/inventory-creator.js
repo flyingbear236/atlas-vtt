@@ -41,6 +41,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  dialog.setAttribute('aria-labelledby','inventoryCreatorTitle');
  document.body.append(dialog);
  let charId='',catalog=null,revision=0,mode='existing',chosen='',query='',itemId='';
+ let existingOnly=false;
  let template=null,fromMode='existing',newEditor=null,editor=null,generation=0,pending=0;
  const header=make('div','item-create-header');
  const title=make('h2');title.id='inventoryCreatorTitle';
@@ -184,7 +185,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
 
  function startEditing(){
   const item=selectedObject();
-  if(!item)return;
+  if(!item||existingOnly)return;
   fromMode=mode;
   template=item;editor=buildEditor(item);mode='edit';sync();
   editor.root.querySelector('input').focus();
@@ -196,7 +197,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   hint.textContent=editing?
    'Сохранение текущего обновит все экземпляры шаблона.'+(itemId?' Новый шаблон будет назначен выбранному экземпляру.':''):'';
   hint.hidden=!hint.textContent;
-  tabs.hidden=editing||!!itemId;
+  tabs.hidden=editing||!!itemId||existingOnly;
   for(const tab of tabs.children)tab.setAttribute('aria-pressed',String(tab.dataset.mode===mode));
   if(editing){
    content.replaceChildren(editor.root);
@@ -213,7 +214,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   if(!editing){
    action.textContent=mode==='from-existing'?'Редактировать выбранный':mode==='new'?'Создать и выдать':'Выдать персонажу';
    action.disabled=!catalog||(mode!=='new'&&!selectedObject())||!!itemId;
-   footer.replaceChildren(...(itemId?[]:mode==='existing'?[editButton,countLabel,equipLabel,action]:mode==='new'?[countLabel,equipLabel,action]:[action]));
+   footer.replaceChildren(...(itemId?[]:mode==='existing'?[...(existingOnly?[]:[editButton]),countLabel,equipLabel,action]:mode==='new'?[countLabel,equipLabel,action]:[action]));
    editButton.disabled=!selectedObject();
   }
   content.scrollTop=0;
@@ -257,10 +258,10 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   pending=0;content.inert=footer.inert=tabs.inert=false;dialog.removeAttribute('aria-busy');
  }
 
- async function open(characterId,source=null){
+ async function open(characterId,source=null,{existingOnly:only=false}={}){
   close();
   const request=++generation;
-  charId=characterId;itemId=source?.id||'';mode='existing';query='';search.value='';chosen='';
+  existingOnly=only;charId=characterId;itemId=source?.id||'';mode='existing';query='';search.value='';chosen='';
   count.value='1';equip.checked=false;
   list.replaceChildren(make('p','muted','Загрузка каталога…'));
   sync();
@@ -288,7 +289,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   pending=0;content.inert=footer.inert=tabs.inert=false;dialog.removeAttribute('aria-busy');
   if(error){showError(error);return;}
   const message=command.type==='characterItemUpdate'?'Текущий шаблон сохранён':
-   command.type==='characterItemCopy'?'Новый шаблон сохранён': 'Предмет выдан';
+   command.type==='characterItemCopy'?'Новый шаблон сохранён':existingOnly?'Предмет добавлен в шаблон':'Предмет выдан';
   close();toast(message);
  }};
 }

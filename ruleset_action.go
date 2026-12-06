@@ -308,7 +308,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	}
 	r.result.diagnosticStage = "frame_setup"
 	r.frame = session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, rng, state.activeEffects)
-	r.frame.effectOverrides = itemEffectOverrides(actor)
+	r.frame.effectOverrides = itemEffectOverrides(effectiveCharacterConfig(actor, registry))
 	r.result.Trace = &ActionTrace{}
 	if def := registry.Actions[req.ActionID]; def.V04 != nil {
 		r.result.Trace.RollFormula, _ = def.V04.values["roll"].(string)
@@ -389,7 +389,7 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		if selector == "source" {
 			bindings["target"] = bindings["source"]
 		} else {
-			item, ok := findInventoryItem(instance, ref.ItemID)
+			item, ok := findInventoryItem(effectiveCharacterConfig(instance, r.registry), ref.ItemID)
 			if !ok {
 				return fmt.Errorf("selected object is unavailable")
 			}
@@ -410,7 +410,7 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 				return fmt.Errorf("target: %w", err)
 			}
 		}
-		bindings["target"] = characterInstanceBindings(instance)
+		bindings["target"] = characterInstanceBindings(effectiveCharacterConfig(instance, r.registry))
 		for address, value := range state.StatValues {
 			bindings["target."+address] = value
 		}

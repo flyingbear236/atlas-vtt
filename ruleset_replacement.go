@@ -56,6 +56,15 @@ func seedRulesetTransitionCharacters(base, next *Session, registry EffectiveRegi
 // base is the current campaign snapshot. next already contains the new rules
 // and any explicit character saves that the import will install.
 func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, imported map[string]CharacterTOMLSource, draft *rulesetDraftPlan) (map[string]string, []string, error) {
+	// Removing or renaming a referenced preset must never silently detach
+	// or delete its instances during either surgical edits or a full import.
+	for _, c := range base.CharacterInstances {
+		if c.PresetID != "" {
+			if _, exists := registry.Presets[c.PresetID]; !exists {
+				return nil, nil, fmt.Errorf("Шаблон %q используется персонажем %q", c.PresetID, c.ID)
+			}
+		}
+	}
 	current, err := MergeDefinitionRegistries(sessionRegistries(base))
 	if err != nil {
 		return nil, nil, err

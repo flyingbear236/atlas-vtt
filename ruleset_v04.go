@@ -15,7 +15,7 @@ import (
 
 const v04RollCommandIssue = "use actionExecute for Ruleset v0.4 actions"
 
-var rulesetV04Kinds = [...]string{"stat", "action", "effect", "object", "character"}
+var rulesetV04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset"}
 
 // RulesetFields is immutable. TOML encoding in persisted JSON preserves types
 // that JSON cannot distinguish, including integers, dates and non-finite floats.
@@ -146,6 +146,7 @@ var rulesetReservedFields = map[string][]string{
 	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
+	"preset":    {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
 
 // Reserved subtables can imply a containing entity when the author uses only
@@ -168,7 +169,7 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 		return table["path"] != nil || table["formula"] != nil
 	case "action.on":
 		return table["success"] != nil || table["fail"] != nil
-	case "character.stat":
+	case "character.stat", "preset.stat":
 		return hasSavedStatFields(table)
 	}
 	return false
@@ -301,7 +302,7 @@ func rulesetV04Manifest(source string, doc rulesetV04Document) RulesetFileManife
 		Digest: rulesetFileDigest(source), Source: source, V04: true,
 		Stats: sortedDefinitionIDs(doc["stat"]), Actions: sortedDefinitionIDs(doc["action"]),
 		Effects: sortedDefinitionIDs(doc["effect"]), Objects: sortedDefinitionIDs(doc["object"]),
-		Characters: sortedDefinitionIDs(doc["character"]),
+		Characters: sortedDefinitionIDs(doc["character"]), Presets: sortedDefinitionIDs(doc["preset"]),
 	}
 }
 
@@ -321,7 +322,7 @@ func encodeRulesetV04(doc rulesetV04Document) []byte {
 func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Document {
 	doc := rulesetV04Document{
 		"stat": {}, "action": {}, "effect": s.Registry.Effects,
-		"object": s.Registry.Objects, "character": s.Characters,
+		"object": s.Registry.Objects, "character": s.Characters, "preset": {},
 	}
 	for id, stat := range s.Registry.Stats {
 		if stat.V04 != nil {
@@ -333,12 +334,17 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Do
 			doc["action"][id] = action.V04
 		}
 	}
+	for id, preset := range s.Registry.Presets {
+		if preset.Source != nil {
+			doc["preset"][id] = preset.Source
+		}
+	}
 	if manifest == nil {
 		return doc
 	}
 	for kind, ids := range map[string][]string{
 		"stat": manifest.Stats, "action": manifest.Actions, "effect": manifest.Effects,
-		"object": manifest.Objects, "character": manifest.Characters,
+		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets,
 	} {
 		owned := make(map[string]*RulesetFields, len(ids))
 		for _, id := range ids {
@@ -1099,6 +1105,14 @@ func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 					err = s.validateV04Grants(fields.values)
 				case "character":
 					err = s.validateV04Character(fields.values)
+				case "preset":
+					if s.expressions == nil {
+						var projected CharacterPresetDefinition
+						projected, err = s.decodeV04Preset(id, fields)
+						if err == nil && !equalPresetDefinition(projected, s.Registry.Presets[id]) {
+							err = fmt.Errorf("fields differ from the compiled preset")
+						}
+					}
 				}
 			}
 			if err != nil {
@@ -1201,6 +1215,13 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 	snapshot.Registry.Effects = merged["effect"]
 	snapshot.Registry.Objects = merged["object"]
 	snapshot.Characters = merged["character"]
+	for _, id := range sortedDefinitionIDs(merged["preset"]) {
+		preset, err := snapshot.decodeV04Preset(id, merged["preset"][id])
+		if err != nil {
+			return RulesetSnapshot{}, fmt.Errorf("preset.%s: %w", id, err)
+		}
+		snapshot.Registry.Presets[id] = preset
+	}
 	for _, name := range names {
 		snapshot.Files[name] = rulesetV04Manifest(files[name], documents[name])
 	}

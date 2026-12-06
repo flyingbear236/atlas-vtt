@@ -1,12 +1,8 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -84,39 +80,26 @@ func TestRulesetPresetRemovalProjectionGuardsGlobals(t *testing.T) {
 	}
 	next := cloneRulesetSnapshot(old)
 	delete(next.Registry.Presets, "wolf")
-	updates, err := prepareDefinitionCharacters(session, next, session.CampaignDefinitions)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := prepareDefinitionCharacters(session, next, session.CampaignDefinitions); err == nil {
+		t.Fatal("referenced preset removal accepted")
 	}
-	frozen := updates["linked"]
-	if frozen.PresetID != "wolf" || frozen.Materialized == nil ||
-		frozen.Materialized.Stats["hp"].Integer() != 11 || len(frozen.Materialized.ActionIDs) != 1 ||
-		session.CharacterInstances["linked"].Materialized != nil ||
-		session.CharacterInstances["custom"].Materialized.Stats["hp"].Integer() != 3 {
-		t.Fatalf("projection changed committed characters or lost provenance: %#v", updates)
+	if session.CharacterInstances["linked"].Materialized != nil || session.CharacterInstances["custom"].Materialized.Stats["hp"].Integer() != 3 {
+		t.Fatal("failed removal changed characters")
 	}
-	removedStat := cloneRulesetSnapshot(next)
+	removedStat := cloneRulesetSnapshot(old)
 	delete(removedStat.Registry.Stats, "hp")
 	if _, err := prepareDefinitionCharacters(session, removedStat, session.CampaignDefinitions); err == nil || !strings.Contains(err.Error(), "stat") {
 		t.Fatalf("used global stat removal was allowed: %v", err)
 	}
-	removedAction := cloneRulesetSnapshot(next)
+	removedAction := cloneRulesetSnapshot(old)
 	delete(removedAction.Registry.Actions, "bite")
 	if _, err := prepareDefinitionCharacters(session, removedAction, session.CampaignDefinitions); err == nil || !strings.Contains(err.Error(), "action") {
 		t.Fatalf("used global action removal was allowed: %v", err)
 	}
-	for id, updated := range updates {
-		session.CharacterInstances[id] = updated
-	}
-	if err := ValidateCharacterInstance(session.CharacterInstances["linked"], func() EffectiveRegistry {
-		r, _ := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: next.Registry})
-		return r
-	}()); err != nil {
-		t.Fatalf("dangling preset provenance rejected: %v", err)
-	}
+
 }
 
-func TestRulesetPresetRemovalSaveRollbackAndCommit(t *testing.T) {
+func TestRulesetUsedPresetRemovalRejected(t *testing.T) {
 	root := t.TempDir()
 	server := testServer(t, root)
 	host := httptest.NewServer(server.routes())
@@ -154,51 +137,15 @@ func TestRulesetPresetRemovalSaveRollbackAndCommit(t *testing.T) {
 	server.mu.Unlock()
 
 	status, body := rulesetPackageHTTP(t, host.URL, "/api/definitions/ruleset/preview", gm, reduced, nil)
-	if status != http.StatusOK {
-		t.Fatalf("preset removal preview rejected: %d %s", status, body)
-	}
-	var preview definitionPreviewResponse
-	if err := json.Unmarshal(body, &preview); err != nil {
-		t.Fatal(err)
-	}
-	query := map[string][]string{
-		"expectedRevision": {fmt.Sprint(preview.RegistryRevision)},
-		"digest":           {preview.Digest},
-		"key":              {"remove-preset"},
-	}
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
-		t.Fatal(err)
-	}
-	status, _ = rulesetPackageHTTP(t, host.URL, "/api/definitions/ruleset/apply", gm, reduced, query)
-	if status != http.StatusInternalServerError {
-		t.Fatalf("expected failed commit: %d", status)
+	if status == http.StatusOK {
+		t.Fatalf("used preset removal accepted: %s", body)
 	}
 	server.mu.Lock()
-	if session.RegistryRevision != beforeRevision || session.CharacterInstances["linked"].Materialized != nil ||
-		session.Ruleset.Registry.Presets["wolf"].ID != "wolf" || session.DefinitionOperations["remove-preset"].Kind != "" {
-		server.mu.Unlock()
-		t.Fatal("failed ruleset save left a partial commit")
+	defer server.mu.Unlock()
+	if session.RegistryRevision != beforeRevision || session.CharacterInstances["linked"].Materialized != nil || session.Ruleset.Registry.Presets["wolf"].ID != "wolf" {
+		t.Fatal("rejected removal modified campaign")
 	}
-	server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
-	}
-	status, body = rulesetPackageHTTP(t, host.URL, "/api/definitions/ruleset/apply", gm, reduced, query)
-	if status != http.StatusOK {
-		t.Fatalf("retry after rollback: %d %s", status, body)
-	}
-	server.mu.Lock()
-	linked = session.CharacterInstances["linked"]
-	custom = session.CharacterInstances["custom"]
-	if linked.Materialized == nil || linked.Materialized.Stats["hp"].Integer() != 11 ||
-		!reflect.DeepEqual(linked.Materialized.ActionIDs, []string{"bite"}) ||
-		linked.PresetID != "wolf" || linked.Name != "Unique name" || !linked.Persistent ||
-		custom.Materialized.Stats["hp"].Integer() != 7 || custom.PresetID != "wolf" {
-		server.mu.Unlock()
-		t.Fatalf("preset removal corrupted character mechanics: linked=%#v custom=%#v", linked, custom)
-	}
-	server.mu.Unlock()
+
 }
 
 func TestCharacterCommandsMaterializeOnlyForMechanics(t *testing.T) {

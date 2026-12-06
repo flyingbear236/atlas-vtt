@@ -39,7 +39,7 @@ func characterDescription(instance CharacterInstance) string {
 	return value
 }
 
-func setCharacterDescription(instance *CharacterInstance, description *string) (bool, error) {
+func setCharacterDescription(instance *CharacterInstance, description *string, registries ...EffectiveRegistry) (bool, error) {
 	if description == nil {
 		return false, nil
 	}
@@ -47,12 +47,16 @@ func setCharacterDescription(instance *CharacterInstance, description *string) (
 	if err := validateText("character description", value, MaxDefinitionDescriptionRunes, true); err != nil {
 		return false, err
 	}
-	if value == characterDescription(*instance) {
+	view := *instance
+	if len(registries) != 0 {
+		view = effectiveCharacterConfig(view, registries[0])
+	}
+	if value == characterDescription(view) {
 		return false, nil
 	}
 	fields := map[string]any{}
-	if instance.V04 != nil {
-		maps.Copy(fields, instance.V04.values)
+	if view.V04 != nil {
+		maps.Copy(fields, view.V04.values)
 	}
 	fields["description"] = value
 	next, err := newRulesetFields(fields)
@@ -60,6 +64,7 @@ func setCharacterDescription(instance *CharacterInstance, description *string) (
 		return false, err
 	}
 	instance.V04 = next
+	instance.InheritFields = false
 	return true, nil
 }
 
@@ -84,7 +89,7 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 	}
 	// The separate portrait editor can save while the character form is open.
 	// This command clones the current instance and never changes its portrait.
-	expected := *draft.ExpectedInstance
+	expected := storedCharacterConfig(*draft.ExpectedInstance)
 	expected.PortraitAssetID, expected.PortraitPath, expected.PortraitText = existing.PortraitAssetID, existing.PortraitPath, existing.PortraitText
 	expectedJSON, err := json.Marshal(expected)
 	if err != nil {
@@ -170,7 +175,7 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 	}
 	instance := cloneCharacterInstance(existing)
 	instance.Name = name
-	if _, err := setCharacterDescription(&instance, draft.Description); err != nil {
+	if _, err := setCharacterDescription(&instance, draft.Description, registry); err != nil {
 		return err
 	}
 	var preset *CharacterPresetDefinition
@@ -225,6 +230,7 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 		!maps.Equal(originalInitial, initial) ||
 		!slices.Equal(originalState.ActionIDs, draft.ActionIDs)
 	if changedMechanics {
+		instance = MaterializeCharacter(instance, preset, registry)
 		instance.Materialized = &CharacterMechanicalState{
 			Stats:           stats,
 			ResourceInitial: initial,

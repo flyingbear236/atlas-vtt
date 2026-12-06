@@ -63,7 +63,7 @@ func applyCharacterTraceEdit(session *Session, command Command, registry Effecti
 	if err != nil {
 		return err
 	}
-	expected, err := json.Marshal(draft.ExpectedInstance)
+	expected, err := json.Marshal(storedCharacterConfig(*draft.ExpectedInstance))
 	if err != nil {
 		return err
 	}
@@ -91,6 +91,8 @@ func applyCharacterTraceEdit(session *Session, command Command, registry Effecti
 			if !ok || change.Value < -MaxSafeInteger || change.Value > MaxSafeInteger {
 				return fmt.Errorf("stat field %q is not an editable integer constant", change.Target)
 			}
+			preset := registry.Presets[instance.PresetID]
+			instance = MaterializeCharacter(instance, &preset, registry)
 			instance.StatFieldOverrides = maps.Clone(instance.StatFieldOverrides)
 			if change.Value == literal {
 				delete(instance.StatFieldOverrides, change.Target)
@@ -121,6 +123,7 @@ func applyCharacterTraceEdit(session *Session, command Command, registry Effecti
 			}
 			instance = WithResourceCurrent(instance, change.StatID, IntegerStatValue(change.Value))
 		case "itemEffect":
+			instance = ownCharacterInventory(instance, registry)
 			index := slices.IndexFunc(instance.Inventory, func(item InventoryItem) bool { return item.ID == change.ItemID })
 			if index < 0 || !instance.Inventory[index].Equipped {
 				return fmt.Errorf("item %q is missing or unequipped", change.ItemID)

@@ -106,6 +106,10 @@ func rulesetGrantIDs(raw any) []string {
 }
 
 func validateCharacterGrants(instance CharacterInstance, registry EffectiveRegistry) error {
+	// Preset inventory and effects are validated once by ValidateEffectiveRegistry.
+	if len(instance.Inventory) > 2000 {
+		return fmt.Errorf("inventory limit reached")
+	}
 	if err := validateTimedEffects(instance, registry); err != nil {
 		return err
 	}
@@ -134,6 +138,7 @@ func (r EffectiveRegistry) characterGrants(instance CharacterInstance, directAct
 	if r.mechanics == nil {
 		return nil, nil, validateCharacterGrants(instance, r)
 	}
+	instance = effectiveCharacterConfig(instance, r)
 	var actions []ActionSource
 	seen := map[ActionSource]bool{}
 	addActions := func(ids []string, source string) {
@@ -227,6 +232,7 @@ func characterActionBindings(instance CharacterInstance, state EffectiveCharacte
 	if !slices.Contains(state.ActionSources, choice) {
 		return nil, nil, fmt.Errorf("character %q cannot use action %q from source %q", instance.ID, choice.ActionID, choice.SourceID)
 	}
+	instance = effectiveCharacterConfig(instance, registry)
 	bindings := map[string]any{"actor": characterInstanceBindings(instance)}
 	var source *InventoryItem
 	if choice.SourceID != "" {
