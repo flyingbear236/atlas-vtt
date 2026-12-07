@@ -216,6 +216,9 @@ type actionProgressView struct {
 	ID           string                 `json:"id"`
 	Version      uint64                 `json:"version"`
 	Name         string                 `json:"name"`
+	ActionID     string                 `json:"actionId"`
+	SourceID     string                 `json:"sourceId,omitempty"`
+	PhaseID      string                 `json:"phaseId"`
 	StepID       string                 `json:"stepId"`
 	StepName     string                 `json:"stepName"`
 	StepKind     string                 `json:"stepKind"`
@@ -244,8 +247,17 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	}
 	action := session.Ruleset.actionPlans[active.Request.ActionID]
 	step := action.steps[active.Step]
+	phaseID := step.id
+	if active != current {
+		var path []string
+		for frame := current; frame != active; frame = frame.Call.Child {
+			path = append(path, frame.StepID)
+		}
+		phaseID = strings.Join(append(path, step.id), "\x00")
+	}
 	view := &actionProgressView{ID: current.ID, Version: current.Version, Name: current.ActionName,
-		StepID: step.id, StepName: step.name, StepKind: step.kind, ModeName: current.ModeName,
+		ActionID: current.Request.ActionID, SourceID: current.Request.SourceID, CharacterID: current.Request.CharacterID,
+		StepID: step.id, PhaseID: phaseID, StepName: step.name, StepKind: step.kind, ModeName: current.ModeName,
 		CanContinue: current.OwnerID == a.peer.member.ID, Rolls: active.Rolls, Outcomes: active.Outcomes, Reason: active.Reason}
 	if current.Compound != nil {
 		if current != active {
@@ -260,7 +272,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 			}
 		}
 		if view.CanContinue {
-			view.CharacterID, view.ActorTokenID = current.Request.CharacterID, current.Request.ActorTokenID
+			view.ActorTokenID = current.Request.ActorTokenID
 		}
 		view.History = current.Compound.History
 		if active.Call != nil && step.call != nil {
@@ -301,7 +313,7 @@ func pendingActionViews(session *Session, p *peer) []*actionProgressView {
 	return out
 }
 
-func (s *Server) publishActionProgress(session *Session, current *actionProgress) {
+func (s *Server) publishActionProgress(session *Session, current *actionProgress, presentation *actionJournalEntry) {
 	for p := range s.peers {
 		if p.session != session.ID || p.sceneID != current.SceneID || p.playerPreview ||
 			p.member.ID != current.OwnerID && !peerCanReadTrace(p) {
@@ -312,8 +324,12 @@ func (s *Server) publishActionProgress(session *Session, current *actionProgress
 		if current.Status == "interrupted" {
 			note = current.Reason
 		}
-		s.send(p, map[string]any{"type": "actionProgress", "sceneId": current.SceneID, "executionId": current.ID,
-			"progress": projectActionProgress(session, a, current), "status": current.Status, "reason": note})
+		message := map[string]any{"type": "actionProgress", "sceneId": current.SceneID, "executionId": current.ID,
+			"progress": projectActionProgress(session, a, current), "status": current.Status, "reason": note}
+		if id := a.presentationID(presentation); id != "" {
+			message["presentationId"] = id
+		}
+		s.send(p, message)
 	}
 }
 

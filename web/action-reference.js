@@ -1,5 +1,6 @@
 import {humanTargetName} from './ruleset-presentation.js';
 import {catalogActionRules,catalogActionSource,catalogDefinitionFields,catalogFullPath} from './stat-catalog.js';
+import {actionFormulaPreviews} from './action-preview-index.js';
 
 // The catalogue and the floating inspector consume the same model and DOM.
 export function actionReferenceModel(definition,group=null){
@@ -29,6 +30,19 @@ export function renderActionReference(definition,group=null,detailed=true,snapsh
   info.append(affiliation);
  }
  if(data.description){const description=document.createElement('p');description.className='action-reference-description';description.textContent=data.description;info.append(description);}
+ const phases=snapshot?actionFormulaPreviews(snapshot,definition?.id)[0]?.phases?.filter(phase=>phase.kind!=='target'):null;
+ if(phases?.length){
+  const title=document.createElement('h4');title.textContent='Этапы';info.append(title);
+  const list=document.createElement('ul');list.className='action-reference-phases';
+  for(const phase of phases){
+   const row=document.createElement('li');
+   const name=document.createElement('strong');name.textContent=phase.name;row.append(name);
+   const details=[phase.conditional?'Условный этап.':'',phase.description].filter(Boolean).join(' ');
+   if(details){const description=document.createElement('div');description.textContent=details;row.append(description);}
+   list.append(row);
+  }
+  info.append(list);
+ }
  if(!detailed){
   const targets=[...new Set(data.rules.filter(rule=>/(^|\.)apply(?:\.\d+)?\.path$/.test(rule.path)).map(rule=>humanTargetName(rule.value,snapshot)))];
   if(targets.length){const title=document.createElement('h4');title.textContent='Влияет на';info.append(title);for(const target of targets){const row=document.createElement('p');row.textContent=target;info.append(row);}}

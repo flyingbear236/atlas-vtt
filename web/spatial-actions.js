@@ -18,13 +18,20 @@ export function drawSceneAreas(ctx,state,camera,floor,view){
 }
 
 // Transient visuals only: no server timer or persistent scene entity.
+const AREA_BURST_MS=700;
+
 export class AreaBursts {
  constructor(){this.entries=[];}
  get active(){return this.entries.length>0;}
  clear(){this.entries.length=0;}
  add(area,now){this.entries.push({...area,started:now});if(this.entries.length>64)this.entries.shift();}
+ remaining(executionId,now){
+  let ms=0;
+  for(const area of this.entries)if(area.executionId===executionId)ms=Math.max(ms,area.started+AREA_BURST_MS-now);
+  return ms;
+ }
  draw(ctx,state,camera,floor,view,now){
-  this.entries=this.entries.filter(a=>now-a.started<700);
+  this.entries=this.entries.filter(a=>now-a.started<AREA_BURST_MS);
   const factor=settingsOf(state).calibration?.metersPerUnit;if(!(factor>0))return;
   for(const a of this.entries){if(a.floorId!==floor)continue;const r=a.radiusMeters/factor,x=a.center.x,y=a.center.y;if(x+r<view.left||x-r>view.right||y+r<view.top||y-r>view.bottom)continue;
    const age=Math.max(0,now-a.started),growth=Math.min(1,.25+.75*age/100),fade=1-Math.max(0,age-100)/600;

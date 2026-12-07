@@ -20,13 +20,14 @@ type actionStepEdge struct {
 }
 
 type actionStep struct {
-	id, kind, name string
-	next           int
-	edges          []actionStepEdge
-	outcomes       []actionOutcomeCase
-	program        *Expression
-	consequences   actionConsequences
-	call           *actionCall
+	id, kind, name, description string
+	conditional                 bool
+	next                        int
+	edges                       []actionStepEdge
+	outcomes                    []actionOutcomeCase
+	program                     *Expression
+	consequences                actionConsequences
+	call                        *actionCall
 }
 
 type actionStepDefinition struct {
@@ -185,6 +186,8 @@ func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
 	}
 	inputs := make([]map[string]exprType, len(tables))
 	inputs[0] = map[string]exprType{}
+	paths := make([]uint32, len(tables))
+	required := ^uint32(0)
 	steps := make([]actionStepDefinition, 0, len(tables))
 	for i, table := range tables {
 		step, err := parseActionStep(table, indices, i, selector)
@@ -200,11 +203,15 @@ func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
 			out = maps.Clone(out)
 			out[step.id] = step.result
 		}
+		// Intersect the phases taken on every route to a join or finish.
+		path := paths[i] | 1<<i
 		propagate := func(next int) {
 			if inputs[next] == nil {
 				inputs[next] = maps.Clone(out)
+				paths[next] = path
 				return
 			}
+			paths[next] &= path
 			for id := range inputs[next] {
 				if _, exists := out[id]; !exists {
 					delete(inputs[next], id)
@@ -223,7 +230,13 @@ func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
 		if step.kind == "apply" && tables[step.next]["kind"] != "finish" {
 			return nil, fmt.Errorf("step %q must proceed directly to finish", step.id)
 		}
+		if step.kind == "finish" {
+			required &= path
+		}
 		steps = append(steps, step)
+	}
+	for i := range steps {
+		steps[i].conditional = required&(1<<i) == 0
 	}
 	return steps, nil
 }
@@ -233,13 +246,20 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 	step.id, _ = table["id"].(string)
 	step.kind, _ = table["kind"].(string)
 	step.next = -1
-	allowed := "id kind name"
+	allowed := "id kind name description"
 	var err error
 	step.name, err = rulesetString(table, "name", step.kind == "roll" || step.kind == "choice" || step.kind == "call")
 	if err != nil {
 		return step, err
 	}
 	if err := validateText("name", step.name, MaxDefinitionNameRunes, true); err != nil {
+		return step, err
+	}
+	step.description, err = rulesetString(table, "description", false)
+	if err != nil {
+		return step, err
+	}
+	if err := validateText("description", step.description, MaxDefinitionDescriptionRunes, true); err != nil {
 		return step, err
 	}
 	switch step.kind {

@@ -23,7 +23,8 @@ test('instant area grows, fades, expires and stays bounded without changing scen
  const bursts=new AreaBursts(),arcs=[],strokes=[],stack=[];
  const ctx=new Proxy({globalAlpha:1,save(){stack.push(this.globalAlpha);},restore(){this.globalAlpha=stack.pop();},arc:(...a)=>arcs.push(a),stroke(){strokes.push(this.globalAlpha);}},{get(o,k){return o[k]??(()=>{});}});
  const state={mapTools:settings,areas:[]},area={floorId:'f',center:{x:50,y:50},radiusMeters:2,color:'#FF5522',visible:true},camera={scale:2},view={left:0,top:0,right:100,bottom:100};
- bursts.add(area,1000);bursts.draw(ctx,state,camera,'f',view,1000);assert.equal(arcs[0][2],5);
+ bursts.add({...area,executionId:'attack'},1000);bursts.draw(ctx,state,camera,'f',view,1000);assert.equal(arcs[0][2],5);
+ assert.equal(bursts.remaining('attack',1100),600);assert.equal(bursts.remaining('other',1100),0);
  bursts.draw(ctx,state,camera,'f',view,1100);assert.equal(arcs[1][2],20);assert.equal(strokes[1],1);
  bursts.draw(ctx,state,camera,'f',view,1400);assert.equal(strokes[2],.5);
  bursts.draw(ctx,state,camera,'other',view,1500);assert.equal(arcs.length,3);

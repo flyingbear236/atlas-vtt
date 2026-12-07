@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -10,16 +11,105 @@ import (
 // applying its consequences. Previews are projected from the same actor state
 // as the character sheet, so changing equipment requires no dependency index.
 type ActionPreview struct {
-	ActionID string              `json:"actionId"`
-	SourceID string              `json:"sourceId,omitempty"`
-	Formula  string              `json:"formula,omitempty"`
-	Parts    []ActionPreviewPart `json:"parts,omitempty"`
-	Notes    []string            `json:"notes,omitempty"`
-	Named    []ActionPreview     `json:"named,omitempty"`
-	Label    string              `json:"label,omitempty"`
-	Modes    []actionModePreview `json:"modes,omitempty"`
-	Staged   bool                `json:"staged,omitempty"`
+	ActionID string               `json:"actionId"`
+	SourceID string               `json:"sourceId,omitempty"`
+	Formula  string               `json:"formula,omitempty"`
+	Parts    []ActionPreviewPart  `json:"parts,omitempty"`
+	Notes    []string             `json:"notes,omitempty"`
+	Named    []ActionPreview      `json:"named,omitempty"`
+	Label    string               `json:"label,omitempty"`
+	Modes    []actionModePreview  `json:"modes,omitempty"`
+	Staged   bool                 `json:"staged,omitempty"`
+	Phases   []actionPhasePreview `json:"phases,omitempty"`
 	work     int
+}
+
+type actionPhasePreview struct {
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	Kind        string              `json:"kind"`
+	Description string              `json:"description,omitempty"`
+	Conditional bool                `json:"conditional,omitempty"`
+	Parts       []ActionPreviewPart `json:"parts,omitempty"`
+	Notes       []string            `json:"notes,omitempty"`
+}
+
+func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, actionID string, registry EffectiveRegistry, bindings map[string]any, prefix string, conditional bool) []actionPhasePreview {
+	action := ruleset.actionPlans[actionID]
+	for i, step := range action.steps {
+		if len(phases) >= maxActionSteps {
+			break
+		}
+		phase := actionPhasePreview{ID: prefix + step.id, Name: step.name, Kind: step.kind, Description: step.description, Conditional: conditional || step.conditional}
+		switch step.kind {
+		case "target":
+			if prefix != "" {
+				continue
+			}
+			if phase.Name == "" {
+				phase.Name = "Выбрать цель"
+			}
+		case "roll":
+			frame := ExpressionFrame{Bindings: bindings}
+			roll := step.program
+			formula := roll
+			// A separate calculation may add modifiers to the raw die. Preview
+			// its expression with a symbolic reference to the same roll.
+			if step.next == i+1 && step.next < len(action.steps) {
+				next := action.steps[step.next]
+				address := rulesetPath([]string{"result", step.id})
+				if next.kind == "calculate" && slices.Contains(next.program.Dependencies, address) {
+					frame.Locals = map[string]*Expression{address: roll}
+					formula = next.program
+				}
+			}
+			var preview ActionPreview
+			appendPreviewExpression(&preview, formula.root, &frame, registry, 1)
+			if formula != roll && !previewContainsDicePart(preview.Parts) {
+				preview = ActionPreview{}
+				appendPreviewExpression(&preview, roll.root, &frame, registry, 1)
+				preview.Notes = appendPreviewNote(preview.Notes, "Итог рассчитывается при выполнении")
+			}
+			phase.Parts, phase.Notes = preview.Parts, preview.Notes
+		case "call":
+			if !step.call.asks() {
+				candidate := step.call.candidates[0]
+				childBindings := bindings
+				if step.call.source == "none" || step.call.target == "none" {
+					childBindings = maps.Clone(bindings)
+					if step.call.source == "none" {
+						delete(childBindings, "source")
+					}
+					if step.call.target == "none" {
+						for key := range childBindings {
+							if key == "target" || strings.HasPrefix(key, "target.") {
+								delete(childBindings, key)
+							}
+						}
+					}
+				}
+				from := len(phases)
+				phases = appendActionPhases(phases, ruleset, candidate.actionID, registry, childBindings, phase.ID+"\x00", phase.Conditional)
+				if len(phases) != from {
+					continue
+				}
+			}
+		case "choice":
+		default:
+			continue
+		}
+		phases = append(phases, phase)
+	}
+	return phases
+}
+
+func previewContainsDicePart(parts []ActionPreviewPart) bool {
+	for _, part := range parts {
+		if part.Value == "" {
+			return true
+		}
+	}
+	return false
 }
 
 type actionModePreview struct {
@@ -141,6 +231,9 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 			// Prebuilt above.
 		case "source":
 			bindings["target"] = bindings["source"]
+		}
+		if preview.Staged {
+			preview.Phases = appendActionPhases(nil, ruleset, choice.ActionID, registry, bindings, "", false)
 		}
 		roll := ruleset.expressions["action."+choice.ActionID+".roll"]
 

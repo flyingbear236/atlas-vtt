@@ -172,6 +172,15 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 	return out, true
 }
 
+func (a actionAudience) presentationID(entry *actionJournalEntry) string {
+	if entry != nil && (entry.Roll != nil || entry.hasAnnouncement()) {
+		if event, ok := a.project(entry); ok {
+			return event.ExecutionID
+		}
+	}
+	return ""
+}
+
 // The first page and subsequent pages are bounded independently of the
 // retained history. Re-check visibility on every request so a player cannot
 // recover actions that have since become inaccessible.
@@ -215,6 +224,7 @@ type actionCommit struct {
 	previousAreaDirty bool
 	areaClock         *effectClockBatch
 	publishAreas      map[string]bool
+	afterRoll         *actionJournalEntry
 }
 
 // Bound both retained history and the last result retained for each command stream.
@@ -495,6 +505,22 @@ func (m *actionCommit) apply(session *Session) {
 
 }
 
+func (m *actionCommit) reconcileAreas(session *Session) error {
+	if m.plan == nil || len(m.plan.areas) == 0 {
+		return nil
+	}
+	now := time.Now()
+	m.areaClock = &effectClockBatch{ss: session, clockTime: now}
+	if err := m.areaClock.reconcileAreaModifiers(false); err != nil {
+		return err
+	}
+	session.areaModifiersDirty = false
+	for id := range m.areaClock.changed {
+		session.trackTimedCharacter(id, now)
+	}
+	return nil
+}
+
 func (m *actionCommit) rollback(session *Session) {
 	if m.progress != nil {
 		if m.previousProgress == nil {
@@ -531,7 +557,7 @@ func (m *actionCommit) rollback(session *Session) {
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
 	if m.plan != nil && len(m.plan.areas) > 0 {
-		s.publishAreaState(session, session.Scenes[m.plan.SceneID])
+		s.publishAreaState(session, session.Scenes[m.plan.SceneID], &m.entry)
 	}
 	for sceneID := range m.publishAreas {
 		if scene := session.Scenes[sceneID]; scene != nil {
@@ -543,7 +569,8 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		if p.session != session.ID || p.sceneID != m.entry.SceneID {
 			continue
 		}
-		event, ok := audienceForAction(session, p).project(&m.entry)
+		audience := audienceForAction(session, p)
+		event, ok := audience.project(&m.entry)
 		if !ok {
 			continue
 		}
@@ -572,14 +599,15 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		event.Messages = nil
 		event.ObjectText = "" // private reaction is delivered in the initiator receipt
 		event.Trace = nil
+		afterRoll := audience.presentationID(m.afterRoll)
 		if event.Roll != nil {
 			s.send(p, map[string]any{"type": "actionRoll", "executionId": event.ExecutionID, "rollRevision": session.RollRevision, "event": event})
 		}
 		if event.WorkflowID != "" && event.Roll == nil && len(messages) == 0 {
-			s.send(p, map[string]any{"type": "actionStageEvent", "event": event})
+			s.send(p, map[string]any{"type": "actionStageEvent", "event": event, "afterRollId": afterRoll})
 		}
 		for i, text := range messages {
-			s.send(p, map[string]any{"type": "actionMessage", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actionRevision": event.Revision, "index": i, "message": text, "event": event})
+			s.send(p, map[string]any{"type": "actionMessage", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actionRevision": event.Revision, "index": i, "message": text, "event": event, "afterRollId": afterRoll})
 		}
 		if trace != nil && peerCanReadTrace(p) {
 			event.Trace = trace
@@ -619,13 +647,13 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.publishCharacterDisplayChanged(session, m.changed, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
 	}
+	if m.progress != nil {
+		s.publishActionProgress(session, m.progress, &m.entry)
+	}
 	// Let clients present a confirmed roll only after its visual projections
 	// have arrived. This marker carries no additional private action data.
 	for _, p := range presentationPeers {
 		s.send(p, map[string]any{"type": "actionPresentationReady", "sceneId": m.entry.SceneID, "executionId": m.entry.ExecutionID})
-	}
-	if m.progress != nil {
-		s.publishActionProgress(session, m.progress)
 	}
 }
 

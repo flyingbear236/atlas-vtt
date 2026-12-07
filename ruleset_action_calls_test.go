@@ -176,6 +176,15 @@ func TestCompoundManualNestedOutputSurvivesBetweenRequests(t *testing.T) {
 		f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 17 {
 		t.Fatal("manual rolls failed to accumulate on the same target")
 	}
+	for _, event := range compoundPublication(commit) {
+		if _, carriesDamage := event.changed["goblin"]; carriesDamage {
+			if event.entry.Roll == nil || event.progress != commit.progress {
+				t.Fatal("damage and completion must be presented with the child roll")
+			}
+			return
+		}
+	}
+	t.Fatal("compound result did not publish damage")
 }
 
 func TestCompoundCanSumBeforeOneWrite(t *testing.T) {

@@ -781,6 +781,14 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .action-progress-card{display:grid;gap:5px;padding:12px;border:1px solid #547461;border-radius:8px;background:#1a2e28;color:#e9f2e4;overflow-wrap:anywhere}
 .action-progress-card small{color:#c4d6c6}
 .action-progress-controls{display:flex;flex-wrap:wrap;gap:6px;margin-top:3px}
+.character-action-phases{grid-column:1/-1;display:grid;gap:5px;min-width:0}
+.action-phase-strip{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px 9px}
+.action-phase-row{display:grid;gap:2px;min-width:0;max-width:100%}
+.action-phase-row small,.action-progress-inline small{color:#c4d6c6;overflow-wrap:anywhere}
+.action-phase-button,.action-progress-inline button{padding:4px 8px;font-size:12px;line-height:1.35;text-align:left;overflow-wrap:anywhere}
+.action-phase-button[aria-current=step]{border-color:#b9d9ae;background:#354d3d}
+.action-progress-inline{display:grid;gap:4px;padding-top:5px;border-top:1px solid #547461}
+.character-source-roll .character-source-roll-content[hidden]{display:none}
 .character-source-roll button.character-source-roll-content{cursor:inherit}
 .character-source-roll-content:focus-visible{outline:none}
 .character-source-roll .character-formula{display:flex;flex-wrap:wrap;gap:4px;min-width:0;margin:0}
@@ -814,11 +822,10 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
   display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);align-items:center;
   gap:clamp(12px,3vw,24px);padding-inline:clamp(12px,4vw,26px)
 }
-.dice-total-overlay .dice-overlay-close{top:0;right:0;border:0;background:transparent;color:#c5d7c4}
+.dice-total-overlay .dice-overlay-close{position:absolute;inset:6px 6px auto auto;z-index:3;border:0;background:transparent;color:#c5d7c4}
+.dice-total-overlay .dice-overlay-content{padding-inline-end:44px}
 .dice-total-overlay .dice-overlay-close:hover{color:#e6facb}
 .dice-total-overlay .dice-overlay-close:focus-visible{outline-offset:-4px}
-.dice-total-overlay .dice-overlay-close::before,
-.dice-total-overlay .dice-overlay-close::after{top:11px;left:calc(100% - 11px);width:12px}
 .dice-overlay-countdown{position:absolute;inset:auto 0 0;height:4px;background:#a5ba983b;pointer-events:none}
 .dice-overlay-countdown-fill{display:block;width:100%;height:100%;background:#c2d89b;transform-origin:left center}
 .dice-overlay-countdown-fill.is-paused{background:repeating-linear-gradient(135deg,#efc882 0 5px,#9a7649 5px 8px)}
@@ -1194,6 +1201,7 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .action-reference-id{margin:0;font:12px/1.5 ui-monospace,Consolas,monospace;color:#aac5b1;overflow-wrap:anywhere}
 .action-reference-info{display:flex;flex-direction:column;gap:11px;min-width:0}
 .action-reference-info h4{margin:9px 0 0;font-size:14px;color:#cce4bd}
+.action-reference-phases{display:grid;gap:6px;margin:0;padding-inline-start:20px;overflow-wrap:anywhere}
 .action-reference-group{display:flex;flex-direction:column;gap:3px;padding:9px 11px;border-left:3px solid #a8c798;border-radius:0 7px 7px 0;background:#2b4336;color:#bdd6c1;font-size:12px}
 .action-reference-group strong{font:12px ui-monospace,Consolas,monospace;color:#edf3e8;overflow-wrap:anywhere}
 .action-reference-group span{color:#a9c2ad}

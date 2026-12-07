@@ -203,6 +203,7 @@ type initiativeViewEntry struct {
 }
 type initiativeView struct {
 	SettingsRevision   uint64                `json:"settingsRevision"`
+	ActionRollMode     string                `json:"actionRollMode,omitempty"`
 	TurnID             string                `json:"turnId,omitempty"`
 	MovementResource   string                `json:"movementResource,omitempty"`
 	MovementPolicy     MovementPolicy        `json:"movementPolicy"`
@@ -560,6 +561,7 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
 	out.TurnID = v.TurnID
 	out.SettingsRevision = ss.CombatSettings.Revision
+	out.ActionRollMode = ss.CombatSettings.ActionRollMode
 	out.MovementResource = movementResourceID(ss.Ruleset.Registry.Stats)
 	out.MovementPolicy = ss.MovementPolicy
 	out.MovementTurn = v.MovementTurn

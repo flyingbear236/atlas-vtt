@@ -300,20 +300,10 @@ func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result Action
 	}
 	oldRolls := r.audience.session.RollRevision
 	commit.apply(r.audience.session)
-	if commit.plan != nil && len(commit.plan.areas) != 0 {
-		session := r.audience.session
-		now := time.Now()
-		clock := &effectClockBatch{ss: session, clockTime: now}
-		commit.areaClock = clock
-		if err := clock.reconcileAreaModifiers(false); err != nil {
-			commit.rollback(session)
-			session.RollRevision = oldRolls
-			return err
-		}
-		session.areaModifiersDirty = false
-		for id := range clock.changed {
-			session.trackTimedCharacter(id, now)
-		}
+	if err := commit.reconcileAreas(r.audience.session); err != nil {
+		commit.rollback(r.audience.session)
+		r.audience.session.RollRevision = oldRolls
+		return err
 	}
 	r.commits = append(r.commits, commit)
 	return nil
@@ -402,7 +392,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 	changeBefore := map[string]CharacterInstance{}
 	changed := map[string]bool{}
 	otherAreas := map[string]bool{}
-	plan := &ActionChangePlan{}
+	plan := &ActionChangePlan{SceneID: commit.entry.SceneID}
 	collect := func(current *actionCommit) {
 		for id, before := range current.previous {
 			if _, ok := changeBefore[id]; !ok {
@@ -440,12 +430,35 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 		batch = append(batch, &event)
 	}
 	collect(commit)
-	if commit.plan != nil {
-		plan.areaBursts = commit.plan.areaBursts
-	}
 	final := *commit
-	final.previous, final.changed, final.plan = changeBefore, changed, plan
-	final.publishAreas = otherAreas
+	final.changed, final.progress = nil, nil
+	if final.plan != nil {
+		view := *final.plan
+		view.areas = nil
+		final.plan = &view
+	}
 	batch = append(batch, &final)
+	// The wrapper can finish without a roll. Attach its combined state and
+	// next step to the last roll, or to the last announcement for a roll-free command.
+	presentation := &final
+	var lastRoll *actionCommit
+	for _, event := range batch {
+		if event.entry.Roll != nil {
+			lastRoll = event
+		} else if event.entry.hasAnnouncement() {
+			presentation = event
+			if lastRoll != nil {
+				event.afterRoll = &lastRoll.entry
+			}
+		}
+	}
+	if lastRoll != nil {
+		presentation = lastRoll
+	}
+	if presentation.plan != nil {
+		plan.areaBursts = presentation.plan.areaBursts
+	}
+	presentation.previous, presentation.changed, presentation.plan = changeBefore, changed, plan
+	presentation.publishAreas, presentation.progress = otherAreas, commit.progress
 	return batch
 }

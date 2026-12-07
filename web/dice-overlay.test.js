@@ -254,3 +254,20 @@ test('a reliable receipt or journal entry cannot swallow the first live manual a
   dice.setScene('other','user');
  }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}
 });
+
+test('a later compound announcement names the roll it must wait for',async t=>{
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),createDocumentFragment:()=>new Node('fragment'),body:new Node('body')};globalThis.CSS={escape:value=>value};
+ t.after(()=>{globalThis.document=previousDocument;globalThis.CSS=previousCSS;});
+ let release;
+ const dice=runtimeFixture({onBeforeActionPresented:(id,afterRollId)=>{
+  assert.equal(id,'wrapper');assert.equal(afterRollId,'child-roll');
+  return new Promise(resolve=>{release=resolve;});
+ }});
+ const event={executionId:'wrapper',sceneId:'scene',userId:'user',actionName:'Серия',workflowId:'workflow'};
+ dice.handle({type:'actionMessage',event,index:0,message:'Готово',afterRollId:'child-roll'});
+ assert.equal(dice.overlay.hidden,true);
+ release(true);await Promise.resolve();
+ assert.match(dice.overlay.innerText,/Готово/);
+ dice.setScene('other','user');
+});

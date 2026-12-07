@@ -739,10 +739,16 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	}
 	return nil
 }
-func (s *Server) publishAreaState(ss *Session, scene *Scene) {
+func (s *Server) publishAreaState(ss *Session, scene *Scene, presentation ...*actionJournalEntry) {
 	for p := range s.peers {
 		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) && (!p.playerPreview || scene.Published) {
-			s.send(p, map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": projectAreas(ss, scene, peerUsesPlayerProjection(p), currentFloorForPeer(p, scene), p.region)})
+			message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": projectAreas(ss, scene, peerUsesPlayerProjection(p), currentFloorForPeer(p, scene), p.region)}
+			if len(presentation) != 0 {
+				if id := audienceForAction(ss, p).presentationID(presentation[0]); id != "" {
+					message["executionId"] = id
+				}
+			}
+			s.send(p, message)
 		}
 	}
 }

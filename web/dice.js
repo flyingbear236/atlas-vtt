@@ -430,6 +430,7 @@ export class DiceRuntime {
     }else if(previous?.messages?.length&&!event.messages?.length)event.messages=previous.messages;
     event.objectText=event.objectText||previous?.objectText;
     event.changes=changes||previous?.changes;
+    event.afterRollId=message?.afterRollId||previous?.afterRollId;
     if(this.#remember(event))this.#append(event);
     else if(previous){
       this.events[index]=event;
@@ -617,7 +618,7 @@ export class DiceRuntime {
       if(notify)this.onActionPresented(event.id);
     };
     if(!notify)return finish(true);
-    const ready=this.onBeforeActionPresented(event.id);
+    const ready=this.onBeforeActionPresented(event.id,event.afterRollId);
     if(ready&&typeof ready.then==='function')return ready.then(finish);
     return finish(ready);
   }

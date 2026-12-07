@@ -154,3 +154,49 @@ roll = "if(stat.adv, max(1d20, 1d20), 1d20) + 2"
 		}
 	}
 }
+
+func TestActionPhasePreviewUsesNestedRollAndKnownModifier(t *testing.T) {
+	ruleset, err := ParseRulesetTOML([]byte(`
+[stat.bonus]
+default = 3
+[action.attack]
+steps = [
+  {id="strike", kind="call", name="Удар", source="none", target="none", commit="each", candidates=[{id="body", action="action.attack_body"}], next="done"},
+  {id="done", kind="finish"},
+]
+[action.attack_body]
+call_only = true
+steps = [
+  {id="hit", kind="roll", name="Попадание", formula="1d20", next="total"},
+  {id="total", kind="calculate", type="number", formula="result.hit + stat.bonus", next="done"},
+  {id="done", kind="finish"},
+]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	phases := appendActionPhases(nil, ruleset, "attack", EffectiveRegistry{}, map[string]any{"stat.bonus": int64(3)}, "", false)
+	if len(phases) != 1 || phases[0].ID != "strike\x00hit" || phases[0].Name != "Попадание" || len(phases[0].Parts) != 2 || phases[0].Parts[0].Label != "1d20" || phases[0].Parts[1].Value != "3" {
+		t.Fatalf("expected the child's roll and calculated bonus, got %+v", phases)
+	}
+}
+
+func TestActionPhasePreviewMarksOnlyTheConditionalPath(t *testing.T) {
+	ruleset, err := ParseRulesetTOML([]byte(`
+[action.sequence]
+steps = [
+  {id="check", kind="roll", name="Бипки", formula="1d6", next="branch"},
+  {id="branch", kind="branch", formula="result.check >= 4", cases=[{value=true, next="option"}], next="last"},
+  {id="option", kind="choice", name="Бопки", description="Доступно при результате от четырёх.", options=[{id="yes", name="Да", next="last"}]},
+  {id="last", kind="roll", name="Попки", formula="1d4", next="done"},
+  {id="done", kind="finish"},
+]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	phases := appendActionPhases(nil, ruleset, "sequence", EffectiveRegistry{}, nil, "", false)
+	if len(phases) != 3 || phases[0].Conditional || !phases[1].Conditional || phases[2].Conditional || phases[1].Description != "Доступно при результате от четырёх." {
+		t.Fatalf("unexpected conditional phase preview: %+v", phases)
+	}
+}

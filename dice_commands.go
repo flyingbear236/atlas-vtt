@@ -317,6 +317,12 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 			issue = err.Error()
 		} else {
 			action.apply(session)
+			if err := action.reconcileAreas(session); err != nil {
+				action.rollback(session)
+				session.RollRevision = oldRevision
+				action = nil
+				issue = err.Error()
+			}
 		}
 	} else if command.Roll == nil {
 		issue = "Параметры броска не заданы"
@@ -374,7 +380,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		s.publishRoll(session, *event)
 	}
 	if action != nil {
-		if len(action.earlier) == 0 {
+		if len(action.earlier) == 0 && action.areaClock == nil {
 			s.publishAction(session, action)
 		} else {
 			for _, commit := range compoundPublication(action) {
