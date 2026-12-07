@@ -18,7 +18,8 @@ type actionCommandWire struct {
 	Client           string                  `json:"client"`
 	Seq              uint64                  `json:"seq"`
 	SceneID          string                  `json:"sceneId,omitempty"`
-	Action           *ActionExecutionRequest `json:"action"`
+	Action           *ActionExecutionRequest `json:"action,omitempty"`
+	ActionStep       *actionStepRequest      `json:"actionStep,omitempty"`
 }
 
 // Action journal records and receipts are server-only. Project them for the
@@ -34,6 +35,7 @@ type actionJournalEntry struct {
 	GMOnly         bool                  `json:"gmOnly,omitempty"`
 	MessageAccess  []actionMessageAccess `json:"messageAccess,omitempty"`
 	ObjectResponse *ObjectMessage        `json:"objectResponse,omitempty"`
+	Checkpoint     bool                  `json:"checkpoint,omitempty"`
 }
 
 type ActionEvent struct {
@@ -45,6 +47,16 @@ type ActionEvent struct {
 	SceneID       string               `json:"sceneId"`
 	CharacterID   string               `json:"characterId"`
 	ActionID      string               `json:"actionId"`
+	ModeID        string               `json:"modeId,omitempty"`
+	ModeName      string               `json:"modeName,omitempty"`
+	WorkflowID    string               `json:"workflowId,omitempty"`
+	WorkflowState string               `json:"workflowState,omitempty"`
+	WorkflowNote  string               `json:"workflowNote,omitempty"`
+	ChildID       string               `json:"childId,omitempty"`
+	CallStep      string               `json:"callStep,omitempty"`
+	Iteration     int                  `json:"iteration,omitempty"`
+	NamedRolls    []actionNamedRoll    `json:"namedRolls,omitempty"`
+	Outcomes      []ActionOutcome      `json:"outcomes,omitempty"`
 	Revision      uint64               `json:"actionRevision"`
 	Timestamp     time.Time            `json:"timestamp"`
 	Roll          *ActionExecutionRoll `json:"roll,omitempty"`
@@ -53,6 +65,10 @@ type ActionEvent struct {
 	Messages      []string             `json:"messages,omitempty"`
 	ObjectText    string               `json:"objectText,omitempty"`
 	Trace         *ActionTrace         `json:"trace,omitempty"`
+}
+
+func (e ActionEvent) hasAnnouncement() bool {
+	return len(e.Messages) > 0 || len(e.Outcomes) > 0
 }
 
 type actionMessageAccess struct {
@@ -187,12 +203,18 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
-	entry           actionJournalEntry
-	plan            *ActionChangePlan
-	previous        map[string]CharacterInstance
-	changed         map[string]bool
-	previousHistory []actionJournalEntry
-	previousAreas   []AreaEffect
+	entry             actionJournalEntry
+	plan              *ActionChangePlan
+	previous          map[string]CharacterInstance
+	changed           map[string]bool
+	previousHistory   []actionJournalEntry
+	previousAreas     []AreaEffect
+	progress          *actionProgress
+	previousProgress  *actionProgress
+	earlier           []*actionCommit
+	previousAreaDirty bool
+	areaClock         *effectClockBatch
+	publishAreas      map[string]bool
 }
 
 // Bound both retained history and the last result retained for each command stream.
@@ -208,19 +230,35 @@ type actionDetails struct {
 }
 
 func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, digest string) (*actionCommit, error) {
-	if c.invalidActionDigest != "" || c.Action == nil || c.SceneID != p.sceneID || p.playerPreview {
+	if c.invalidActionDigest != "" || (c.Action == nil) == (c.ActionStep == nil) || c.SceneID != p.sceneID || p.playerPreview {
 		s.diagnosticActionRejection(c, "invalid action command")
 		return nil, errors.New("invalid action command")
+	}
+	if c.ActionStep != nil {
+		return s.prepareActionStep(session, p, c, stream, digest)
 	}
 
 	req := *c.Action
 	a := audienceForAction(session, p)
-	if !a.seesCharacter(req.CharacterID, true) || req.Target != nil && !a.seesActionTarget(*req.Target) {
+	if err := a.validateActionActorTarget(req); err != nil {
 		s.diagnosticActionRejection(c, "actor or target unavailable")
-		return nil, errors.New("actor or target unavailable")
+		return nil, err
 	}
 	if err := a.validateSpatialRequest(req); err != nil {
 		return nil, err
+	}
+	plan := session.Ruleset.actionPlans[req.ActionID]
+	mayPause := plan.hasChoice || plan.hasStagedRoll && session.CombatSettings.ActionRollMode == "manual"
+	if mayPause && len(session.PendingActions) >= maxPendingActions {
+		return nil, errActionProgressLimit
+	}
+	for _, current := range session.PendingActions {
+		if current.OwnerID == p.member.ID && (mayPause || current.Compound != nil) {
+			return nil, errActionProgressLimit
+		}
+	}
+	if plan.compound {
+		return s.prepareCompoundAction(a, c, req, nil, stream, digest)
 	}
 	var started time.Time
 	if s.diag.enabled(slog.LevelWarn) {
@@ -235,6 +273,12 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			if reason := publicBudgetError(err); reason != nil {
 				return nil, reason
 			}
+			if errors.Is(err, errActionTargetNeeded) {
+				return nil, errActionTargetNeeded
+			}
+			if result.diagnosticStage == "source_binding" {
+				return nil, errors.New("Действие или источник недоступны")
+			}
 			if result.Errors != nil && result.Errors[0].Operation == "spatial" {
 				return nil, errors.New("Цель недоступна, вне дальности или масштаб не задан")
 			}
@@ -242,6 +286,18 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		}
 		return nil, err
 	}
+	return s.actionCommitFromResult(session, a, c, req, result, stream, digest)
+}
+
+func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) error {
+	if !a.seesCharacter(req.CharacterID, true) || req.Target != nil && !a.seesActionTarget(*req.Target) {
+		return errors.New("actor or target unavailable")
+	}
+	return nil
+}
+
+func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Command, req ActionExecutionRequest, result ActionExecutionResult, stream, digest string) (*actionCommit, error) {
+	p := a.peer
 	if plan := result.Plan; plan != nil {
 		if plan.SessionID != session.ID || plan.SceneID != a.scene.ID || plan.SceneRevision != a.scene.Revision || plan.CampaignRevision != session.CampaignRevision || plan.RegistryRevision != session.RegistryRevision || plan.CharacterRevision != session.CharacterRevision {
 			s.diagnosticActionRejection(c, "stale action plan")
@@ -299,7 +355,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if err != nil {
 		return nil, err
 	}
-	size := len(encoded)
+	size := len(encoded) + actionOutcomeSize(result.Outcomes)
 	for _, message := range result.Messages {
 		size += len(message)
 	}
@@ -343,18 +399,30 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	entry := actionJournalEntry{ActionEvent: ActionEvent{
 		ExecutionID: id(), SceneID: p.sceneID, CharacterID: req.CharacterID, ActionID: req.ActionID, Timestamp: s.rollService.now().UTC(),
+		ModeID: result.ModeID, ModeName: result.ModeName,
 		UserID: p.member.ID, AuthorName: p.member.Name, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: session.Ruleset.Registry.Actions[req.ActionID].Name,
-		Revision: session.ActionRevision + 1, Roll: result.Roll, Success: result.Success, Messages: result.Messages, Trace: result.Trace,
+		Revision: session.ActionRevision + 1, Roll: result.Roll, Success: result.Success, Messages: result.Messages, Outcomes: result.Outcomes, Trace: result.Trace,
 	}, Details: encoded, Stream: stream, Seq: c.Seq, Digest: digest, Target: result.Target, MessageAccess: messageAccess(result)}
+	if progress := result.progress; progress != nil {
+		if progress.PaymentCommit == "" && len(progress.Payment) != 0 {
+			progress.PaymentCommit = entry.ExecutionID
+		}
+		entry.WorkflowID, entry.WorkflowState, entry.WorkflowNote = progress.ID, progress.Status, progress.Reason
+		from := 0
+		if previous := session.PendingActions[progress.ID]; previous != nil {
+			from = len(previous.Rolls)
+		}
+		entry.NamedRolls = progress.Rolls[from:]
+	}
 	entry.SpatialArea = session.Ruleset.actionPlans[req.ActionID].selector == "select(point)"
 	player := &Member{}
 	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
-	if result.Target != nil && result.Target.ElementID != "" {
+	if result.Target != nil && result.Target.ElementID != "" && (result.progress == nil || result.progress.Status == "completed") {
 		e := a.scene.Elements[result.Target.ElementID]
 		response := objectReaction(e, req.ActionID, result.Success)
 		entry.ObjectResponse = &response
 	}
-	return &actionCommit{entry: entry, plan: result.Plan}, nil
+	return &actionCommit{entry: entry, plan: result.Plan, progress: result.progress}, nil
 }
 
 func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change ActionChange) bool {
@@ -381,8 +449,20 @@ func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change Ac
 }
 
 func (m *actionCommit) apply(session *Session) {
+	if m.progress != nil {
+		m.previousProgress = session.PendingActions[m.progress.ID]
+		if m.progress.Status == "waiting" {
+			if session.PendingActions == nil {
+				session.PendingActions = map[string]*actionProgress{}
+			}
+			session.PendingActions[m.progress.ID] = m.progress
+		} else {
+			delete(session.PendingActions, m.progress.ID)
+		}
+	}
 	if m.plan != nil {
 		if len(m.plan.areas) > 0 {
+			m.previousAreaDirty = session.areaModifiersDirty
 			session.areaModifiersDirty = true
 			scene := session.Scenes[m.plan.SceneID]
 			m.previousAreas = scene.Areas
@@ -416,24 +496,47 @@ func (m *actionCommit) apply(session *Session) {
 }
 
 func (m *actionCommit) rollback(session *Session) {
+	if m.progress != nil {
+		if m.previousProgress == nil {
+			delete(session.PendingActions, m.progress.ID)
+		} else {
+			session.PendingActions[m.progress.ID] = m.previousProgress
+		}
+	}
+	if m.areaClock != nil {
+		m.areaClock.rollback()
+	}
 	for id, original := range m.previous {
 		session.CharacterInstances[id] = original
 		session.trackTimedCharacter(id, time.Now())
 	}
+	if m.areaClock != nil {
+		for id := range m.areaClock.changed {
+			session.trackTimedCharacter(id, time.Now())
+		}
+	}
 	if m.plan != nil {
 		if len(m.plan.areas) > 0 {
 			session.Scenes[m.plan.SceneID].Areas = m.previousAreas
+			session.areaModifiersDirty = m.previousAreaDirty
 		}
 		session.CharacterRevision--
 	}
 	session.ActionHistory = m.previousHistory
 	session.ActionRevision--
-
+	for i := len(m.earlier) - 1; i >= 0; i-- {
+		m.earlier[i].rollback(session)
+	}
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
 	if m.plan != nil && len(m.plan.areas) > 0 {
 		s.publishAreaState(session, session.Scenes[m.plan.SceneID])
+	}
+	for sceneID := range m.publishAreas {
+		if scene := session.Scenes[sceneID]; scene != nil {
+			s.publishAreaState(session, scene)
+		}
 	}
 	var presentationPeers []*peer
 	for p := range s.peers {
@@ -458,7 +561,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 							continue
 						}
 					}
-					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "color": a.Color, "visible": a.Visible, "hasRoll": event.Roll != nil, "hasMessage": len(event.Messages) > 0})
+					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "color": a.Color, "visible": a.Visible, "hasRoll": event.Roll != nil, "hasMessage": event.hasAnnouncement()})
 				}
 			}
 		}
@@ -471,6 +574,9 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		event.Trace = nil
 		if event.Roll != nil {
 			s.send(p, map[string]any{"type": "actionRoll", "executionId": event.ExecutionID, "rollRevision": session.RollRevision, "event": event})
+		}
+		if event.WorkflowID != "" && event.Roll == nil && len(messages) == 0 {
+			s.send(p, map[string]any{"type": "actionStageEvent", "event": event})
 		}
 		for i, text := range messages {
 			s.send(p, map[string]any{"type": "actionMessage", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actionRevision": event.Revision, "index": i, "message": text, "event": event})
@@ -518,6 +624,9 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 	for _, p := range presentationPeers {
 		s.send(p, map[string]any{"type": "actionPresentationReady", "sceneId": m.entry.SceneID, "executionId": m.entry.ExecutionID})
 	}
+	if m.progress != nil {
+		s.publishActionProgress(session, m.progress)
+	}
 }
 
 func validateActionJournal(session *Session) error {
@@ -530,12 +639,16 @@ func validateActionJournal(session *Session) error {
 		}
 	}
 	validate := func(e *actionJournalEntry) error {
+		serverStop := e.WorkflowID != "" && (e.WorkflowState == "interrupted" || e.Checkpoint) && e.Stream == "" && e.Seq == 0 && e.Digest == ""
 		if e.ExecutionID == "" || e.UserID == "" || e.CharacterID == "" || e.ActionID == "" || e.SceneID == "" || e.Timestamp.IsZero() ||
-			e.Revision == 0 || e.Revision > session.ActionRevision || !strings.HasPrefix(e.Stream, e.UserID+":") || e.Seq == 0 || len(e.Digest) != 64 ||
+			e.Revision == 0 || e.Revision > session.ActionRevision || !serverStop && (!strings.HasPrefix(e.Stream, e.UserID+":") || e.Seq == 0 || len(e.Digest) != 64) ||
 			len(e.Messages) != len(e.MessageAccess) || len(e.Details) == 0 {
 			return fmt.Errorf("invalid action journal entry %q", e.ExecutionID)
 		}
-		size := len(e.Details)
+		if !validActionOutcomes(e.Outcomes) {
+			return errors.New("invalid action outcomes")
+		}
+		size := len(e.Details) + actionOutcomeSize(e.Outcomes)
 		for _, message := range e.Messages {
 			size += len(message)
 		}
@@ -583,5 +696,5 @@ func validateActionJournal(session *Session) error {
 			}
 		}
 	}
-	return nil
+	return validatePendingActions(session)
 }

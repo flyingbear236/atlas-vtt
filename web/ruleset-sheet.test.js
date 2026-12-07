@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTargetPicker,localActionBudgetError,localActionTargeting} from './ruleset-sheet.js';
+import {ActionTargetPicker,localActionBudgetError,localActionTargeting,selectableActionModes,actionModePrice} from './ruleset-sheet.js';
 import {catalogDefinitionFields} from './stat-catalog.js';
 
 function fixture(t,accept=true){
@@ -102,4 +102,44 @@ test('scoped costs remain payable outside combat without a turn check',()=>{
  assert.match(budget({cost:{time:1,ammo:1}},{...initiative,active:'other'},sheet),/свой ход/);
  const hidden=structuredClone(sheet);delete hidden.statDefinitions.ammo;
  assert.equal(budget({cost:{ammo:99}},outside,hidden),'');
+});
+
+test('named ways show server prices and resource shortages while omitting inapplicable ways',()=>{
+ const cheap={id:'wait',name:'Подождать',applicable:true,combat:{costKnown:true,available:true,costs:[{statId:'time',amount:'1'}]},outsideCombat:{costKnown:true,available:true}};
+ const heavy={id:'push',name:'Ускориться',applicable:true,combat:{costKnown:true,available:false,reason:'Недостаточно ресурсов',costs:[{statId:'stamina',amount:'3'},{statId:'time',amount:'2'}]}};
+ const unknown={id:'uncertain',name:'Условный способ',reason:'Условие проверяется при выполнении'};
+ const modes=selectableActionModes({modes:[cheap,heavy,{id:'hidden',applicable:false},unknown]});
+ assert.deepEqual(modes,[cheap,heavy,unknown]);
+ const definitions={time:{name:'Время'},stamina:{name:'Выносливость'}};
+ assert.deepEqual(actionModePrice(heavy,true,definitions),{price:'Выносливость: 3 + Время: 2',reason:'Недостаточно ресурсов'});
+ assert.match(actionModePrice(cheap,true,definitions,'',true).reason,/свой ход/);
+ assert.deepEqual(actionModePrice(cheap,false,definitions),{price:'Без затрат',reason:''});
+ assert.match(actionModePrice(unknown,true,definitions).reason,/проверяется/);
+ assert.equal(actionModePrice(cheap,undefined,definitions).price,'Стоимость при выполнении');
+});
+
+test('the chosen way and source survive local targeting with no trusted price in the request',t=>{
+ const {picker,executions}=fixture(t);
+ const selected={...action,modeId:'push'};
+ picker.open('arena',selected,'select(character)',{spatial:true,modeName:'Ускориться'});
+ assert.match(picker.title.textContent,/Ускориться/);
+ assert.deepEqual(executions,[]);
+ picker.choose('target','token');
+ assert.deepEqual(executions,[['arena',{...selected,target:{characterId:'target'},targetTokenId:'token'}]]);
+});
+
+test('a staged target is required before starting even without a range',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('arena',action,'select(character)',{required:true});
+ picker.choose();assert.deepEqual(executions,[]);
+ picker.choose('target');assert.equal(executions.length,1);
+});
+test('choosing a target for a child invokes its continuation callback',t=>{
+ const {picker,executions}=fixture(t),steps=[];
+ const continuation={...action,workflowId:'series',workflowVersion:3};
+ picker.open('arena',continuation,'select(character)',{spatial:true,required:true,submit:(...args)=>{steps.push(args);return true;}});
+ picker.choose();assert.deepEqual(steps,[]);
+ picker.choose('target','token');
+ assert.deepEqual(executions,[]);
+ assert.deepEqual(steps,[['arena',{...continuation,target:{characterId:'target'},targetTokenId:'token'}]]);
 });

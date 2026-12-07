@@ -67,12 +67,15 @@ func (s *RulesetSnapshot) compileMechanics() {
 	}
 	var executable []string
 	for _, id := range sortedDefinitionIDs(s.Registry.Actions) {
-		if a := s.Registry.Actions[id]; a.V04 != nil && rulesetExecutable(a.V04.values) {
+		if a := s.Registry.Actions[id]; a.V04 != nil && a.V04.values["call_only"] != true && rulesetExecutable(a.V04.values) {
 			executable = append(executable, id)
 		}
 	}
 	for id, a := range s.Registry.Actions {
 		if a.V04 == nil {
+			continue
+		}
+		if a.V04.values["call_only"] == true {
 			continue
 		}
 		if rulesetExecutable(a.V04.values) {
@@ -229,7 +232,11 @@ func characterInstanceBindings(instance CharacterInstance) map[string]any {
 }
 
 func characterActionBindings(instance CharacterInstance, state EffectiveCharacter, registry EffectiveRegistry, choice ActionSource) (map[string]any, *InventoryItem, error) {
-	if !slices.Contains(state.ActionSources, choice) {
+	return bindCharacterActionSource(instance, state, registry, choice, false)
+}
+
+func bindCharacterActionSource(instance CharacterInstance, state EffectiveCharacter, registry EffectiveRegistry, choice ActionSource, internal bool) (map[string]any, *InventoryItem, error) {
+	if !internal && !slices.Contains(state.ActionSources, choice) {
 		return nil, nil, fmt.Errorf("character %q cannot use action %q from source %q", instance.ID, choice.ActionID, choice.SourceID)
 	}
 	instance = effectiveCharacterConfig(instance, registry)
@@ -237,11 +244,14 @@ func characterActionBindings(instance CharacterInstance, state EffectiveCharacte
 	var source *InventoryItem
 	if choice.SourceID != "" {
 		for _, item := range instance.Inventory {
-			if item.ID == choice.SourceID {
+			if item.ID == choice.SourceID && item.Equipped {
 				bindings["source"] = registry.itemBindings(item)
 				source = &item
 				break
 			}
+		}
+		if source == nil {
+			return nil, nil, fmt.Errorf("action source is unavailable")
 		}
 	}
 	for address, value := range state.StatValues {

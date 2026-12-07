@@ -49,8 +49,13 @@ var (
 
 // Only these public business rejections may be forwarded to players. Other
 // calculation failures can contain private ruleset data.
+var publicBudgetErrors = [...]error{
+	errBudgetWrongTurn, errBudgetNotInCombat, errCombatTokenState, errBudgetInsufficient, errBudgetResourceUnavailable,
+	errActionModeRequired, errActionModeUnknown, errActionModeInapplicable, errActionModeCost,
+}
+
 func publicBudgetError(err error) error {
-	for _, reason := range []error{errBudgetWrongTurn, errBudgetNotInCombat, errCombatTokenState, errBudgetInsufficient, errBudgetResourceUnavailable} {
+	for _, reason := range publicBudgetErrors {
 		if errors.Is(err, reason) {
 			return reason
 		}
@@ -149,8 +154,20 @@ func budgetMultiplier(state EffectiveCharacter, stat string) (*big.Rat, error) {
 // Use decimal rational arithmetic before converting a number resource back to
 // its persisted representation. Integer resources round upward, never down.
 func budgetDebit(resource EffectiveResource, cost *big.Rat) (StatValue, bool, error) {
+	return debitBudgetAmount(resource, roundedBudgetCost(resource.Current, cost))
+}
+
+func roundedBudgetCost(current StatValue, cost *big.Rat) *big.Rat {
+	if current.Type() != StatTypeInteger || cost.IsInt() {
+		return cost
+	}
+	q := new(big.Int).Quo(cost.Num(), cost.Denom())
+	return new(big.Rat).SetInt(q.Add(q, big.NewInt(1)))
+}
+
+func debitBudgetAmount(resource EffectiveResource, amount *big.Rat) (StatValue, bool, error) {
 	before := resource.Current
-	if cost.Sign() == 0 {
+	if amount.Sign() == 0 {
 		return before, true, nil
 	}
 	current, err := exprScalar(before)
@@ -160,15 +177,6 @@ func budgetDebit(resource EffectiveResource, cost *big.Rat) (StatValue, bool, er
 	maximum, err := exprScalar(resource.Initial)
 	if err != nil || maximum.typ != exprNumber {
 		return StatValue{}, false, fmt.Errorf("invalid budget maximum")
-	}
-	amount := new(big.Rat).Set(cost)
-	if before.Type() == StatTypeInteger {
-		q, r := new(big.Int), new(big.Int)
-		q.QuoRem(amount.Num(), amount.Denom(), r)
-		if r.Sign() > 0 {
-			q.Add(q, big.NewInt(1))
-		}
-		amount.SetInt(q)
 	}
 	available := current.num
 	if available.Cmp(maximum.num) > 0 {
@@ -196,10 +204,122 @@ func budgetDebit(resource EffectiveResource, cost *big.Rat) (StatValue, bool, er
 	return after, true, nil
 }
 
-func (r *actionExecution) chargeActionCosts(action compiledAction) error {
-	inCombat := r.session.CombatSceneID != "" && r.session.CombatSceneID == r.plan.SceneID
-	cid := r.refs["actor"].CharacterID
-	if inCombat {
+type actionCostDebit struct {
+	stat          string
+	before, after StatValue
+}
+
+type actionPayment struct {
+	debits    []actionCostDebit
+	costs     []actionModeCost
+	costKnown bool
+}
+
+func (entry actionCostEntry) amount(state EffectiveCharacter, frame *ExpressionFrame) (*big.Rat, error) {
+	var v exprValue
+	var err error
+	if entry.program != nil {
+		v, err = frame.Evaluate(entry.program)
+	} else {
+		v, err = exprScalar(entry.raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if v.typ != exprNumber || v.num.Sign() < 0 {
+		return nil, fmt.Errorf("cost.%s must be nonnegative", entry.stat)
+	}
+	mult, err := budgetMultiplier(state, entry.stat)
+	if err != nil {
+		return nil, err
+	}
+	cost, err := checkedRat(new(big.Rat).Mul(v.num, mult))
+	return cost.num, err
+}
+
+func (entry actionCostEntry) debit(state EffectiveCharacter, frame *ExpressionFrame) (actionCostDebit, *big.Rat, bool, error) {
+	resource, ok := state.Resources[entry.stat]
+	if !ok {
+		return actionCostDebit{}, nil, false, fmt.Errorf("%w: %s", errBudgetResourceUnavailable, entry.stat)
+	}
+	amount, err := entry.amount(state, frame)
+	if err != nil {
+		return actionCostDebit{}, nil, false, err
+	}
+	amount = roundedBudgetCost(resource.Current, amount)
+	after, ok, err := debitBudgetAmount(resource, amount)
+	return actionCostDebit{entry.stat, resource.Current, after}, amount, ok, err
+}
+
+func (a compiledAction) selectPayment(costs [][]actionCostEntry, registry EffectiveRegistry, state EffectiveCharacter, frame *ExpressionFrame, inCombat, preview bool) (actionPayment, error) {
+	var firstFailed []actionCostEntry
+	for _, option := range costs {
+		payment := actionPayment{costKnown: true}
+		affordable, active := true, false
+		for _, entry := range option {
+			stat := registry.Stats[entry.stat]
+			if !a.entryApplies(stat, inCombat) {
+				continue
+			}
+			active = true
+			debit, amount, ok, err := entry.debit(state, frame)
+			if err != nil {
+				return actionPayment{}, err
+			}
+			if !ok {
+				affordable = false
+				break
+			}
+			if preview && amount.Sign() > 0 {
+				payment.costs = append(payment.costs, actionModeCost{StatID: entry.stat, Amount: amount.RatString()})
+			} else if !preview && debit.after != debit.before {
+				payment.debits = append(payment.debits, debit)
+			}
+		}
+		// Inactive alternatives cannot bypass an active price.
+		if !active {
+			continue
+		}
+		if affordable {
+			return payment, nil
+		}
+		if firstFailed == nil {
+			firstFailed = option
+		}
+	}
+	if firstFailed != nil {
+		var payment actionPayment
+		if preview {
+			payment = a.previewUnaffordablePayment(firstFailed, registry, state, frame.Bindings, inCombat)
+		}
+		return payment, errBudgetInsufficient
+	}
+	return actionPayment{costKnown: true}, nil
+}
+
+// Quote the first active alternative for display when none can be paid.
+// The extra reads use their own frame so they cannot affect selection.
+func (a compiledAction) previewUnaffordablePayment(option []actionCostEntry, registry EffectiveRegistry, state EffectiveCharacter, bindings map[string]any, inCombat bool) actionPayment {
+	frame := ExpressionFrame{Bindings: bindings}
+	payment := actionPayment{costKnown: true}
+	for _, entry := range option {
+		if !a.entryApplies(registry.Stats[entry.stat], inCombat) {
+			continue
+		}
+		amount, err := entry.amount(state, &frame)
+		resource, ok := state.Resources[entry.stat]
+		if err != nil || !ok {
+			return actionPayment{}
+		}
+		if amount.Sign() > 0 {
+			payment.costs = append(payment.costs, actionModeCost{StatID: entry.stat, Amount: roundedBudgetCost(resource.Current, amount).RatString()})
+		}
+	}
+	return payment
+}
+
+func (r *actionExecution) checkActionCombat() error {
+	if r.session.CombatSceneID != "" && r.session.CombatSceneID == r.plan.SceneID {
 		if !r.combatParticipant {
 			return errBudgetNotInCombat
 		}
@@ -207,97 +327,70 @@ func (r *actionExecution) chargeActionCosts(action compiledAction) error {
 			return errCombatTokenState
 		}
 	}
-	if overrides, ok := r.session.CombatSettings.Costs[r.result.ActionID]; ok {
-		action.costs = nil
+	return nil
+}
+
+func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string) error {
+	if err := r.checkActionCombat(); err != nil {
+		return err
+	}
+	inCombat := r.session.CombatSceneID == r.plan.SceneID
+	cid := r.refs["actor"].CharacterID
+	costs, frame := action.costs, r.frame
+	if len(action.modes) != 0 || modeID != "" {
+		mode, err := action.mode(modeID)
+		if err != nil {
+			return err
+		}
+		modeFrame := ExpressionFrame{Bindings: frame.Bindings, observeRead: frame.observeRead, observeStep: frame.observeStep}
+		applicable, err := mode.applicable(&modeFrame)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errActionModeInapplicable, err)
+		}
+		if !applicable {
+			return errActionModeInapplicable
+		}
+		r.result.ModeID, r.result.ModeName = mode.id, mode.name
+		r.appendTraceStep(ActionTraceStep{Kind: "check", Name: "mode", Result: mode.name})
+		costs = mode.costs
+		frame = &ExpressionFrame{Bindings: frame.Bindings, observeRead: frame.observeRead, observeStep: frame.observeStep}
+	} else if overrides, ok := r.session.CombatSettings.Costs[r.result.ActionID]; ok && !action.callOnly {
+		costs = nil
 		if len(overrides) > 0 {
 			var entries []actionCostEntry
 			for _, stat := range sortedDefinitionIDs(overrides) {
 				entries = append(entries, actionCostEntry{stat: stat, raw: overrides[stat]})
 			}
-			action.costs = [][]actionCostEntry{entries}
+			costs = [][]actionCostEntry{entries}
 		}
 	}
-	if len(action.costs) == 0 {
+	payment, err := action.selectPayment(costs, r.registry, r.actorState, frame, inCombat, false)
+	if err != nil {
+		if modeID != "" && publicBudgetError(err) == nil {
+			return fmt.Errorf("%w: %w", errActionModeCost, err)
+		}
+		return err
+	}
+	if len(payment.debits) == 0 {
 		return nil
 	}
-	type debit struct {
-		stat          string
-		before, after StatValue
+	if inCombat && !r.combatOwnTurn {
+		return errBudgetWrongTurn
 	}
-	// An alternative whose entire cost is inactive is not a free bypass of
-	// another active alternative. If every option is inactive, no charge applies.
-	anyActive := false
-	for _, option := range action.costs {
-		var debits []debit
-		affordable, active := true, false
-		for _, entry := range option {
-			if !action.entryApplies(r.registry.Stats[entry.stat], inCombat) {
-				continue
-			}
-			active, anyActive = true, true
-			resource, ok := r.actorState.Resources[entry.stat]
-			if !ok {
-				return fmt.Errorf("%w: %s", errBudgetResourceUnavailable, entry.stat)
-			}
-			var v exprValue
-			var err error
-			if entry.program != nil {
-				v, err = r.frame.Evaluate(entry.program)
-			} else {
-				v, err = exprScalar(entry.raw)
-			}
-			if err != nil {
-				return err
-			}
-			if v.typ != exprNumber || v.num.Sign() < 0 {
-				return fmt.Errorf("cost.%s must be nonnegative", entry.stat)
-			}
-			mult, err := budgetMultiplier(r.actorState, entry.stat)
-			if err != nil {
-				return err
-			}
-			cost := new(big.Rat).Mul(v.num, mult)
-			if _, err = checkedRat(cost); err != nil {
-				return err
-			}
-			after, ok, err := budgetDebit(resource, cost)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				affordable = false
-				break
-			}
-			if after != resource.Current {
-				debits = append(debits, debit{entry.stat, resource.Current, after})
-			}
-		}
-		if !active || !affordable {
-			continue
-		}
-		if len(debits) == 0 {
-			return nil
-		}
-		if inCombat && !r.combatOwnTurn {
-			return errBudgetWrongTurn
-		}
-		draft := r.draft(cid)
-		if draft.ResourceCurrent == nil {
-			draft.ResourceCurrent = map[string]StatValue{}
-		}
-		for _, d := range debits {
-			draft.ResourceCurrent[d.stat] = d.after
-			field := "stat." + d.stat + ".current"
-			r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: r.refs["actor"], Field: field, Before: d.before, After: d.after})
-			r.appendTraceStep(ActionTraceStep{Kind: "change", Name: "cost: " + field, Before: traceScalar(d.before.Interface()), Result: traceScalar(d.after.Interface())})
-		}
-		r.plan.replacements[cid] = draft
-		return nil
+	draft := r.draft(cid)
+	if draft.ResourceCurrent == nil {
+		draft.ResourceCurrent = map[string]StatValue{}
 	}
-	if !anyActive {
-		return nil
+	start := len(r.plan.Changes)
+	for _, d := range payment.debits {
+		draft.ResourceCurrent[d.stat] = d.after
+		field := "stat." + d.stat + ".current"
+		r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: r.refs["actor"], Field: field, Before: d.before, After: d.after})
+		r.appendTraceStep(ActionTraceStep{Kind: "change", Name: "cost: " + field, Before: traceScalar(d.before.Interface()), Result: traceScalar(d.after.Interface())})
 	}
-	return errBudgetInsufficient
+	r.result.Payment = r.plan.Changes[start:len(r.plan.Changes):len(r.plan.Changes)]
+	r.plan.replacements[cid] = draft
+	return nil
 }
 
 // Refills use effective (possibly derived or modified) maxima. The caller

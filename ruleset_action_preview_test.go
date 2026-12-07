@@ -127,10 +127,17 @@ func TestActionPreviewCannotRollIndirectVariable(t *testing.T) {
 }
 
 func TestActionPreviewKnownAndUnknownConditionalDice(t *testing.T) {
-	root, err := parseExpression("if(stat.adv, max(1d20, 1d20), 1d20) + 2")
+	ruleset, err := ParseRulesetTOML([]byte(`
+[stat.adv]
+type = "boolean"
+default = false
+[action.check]
+roll = "if(stat.adv, max(1d20, 1d20), 1d20) + 2"
+`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := ruleset.expressions["action.check.roll"].root
 	for _, tc := range []struct {
 		bindings map[string]any
 		want     string
@@ -143,7 +150,7 @@ func TestActionPreviewKnownAndUnknownConditionalDice(t *testing.T) {
 		var p ActionPreview
 		appendPreviewExpression(&p, root, &ExpressionFrame{Bindings: tc.bindings}, EffectiveRegistry{}, 1)
 		if len(p.Parts) != 2 || p.Parts[0].Label != tc.want || (len(p.Notes) > 0) != tc.partial {
-			t.Fatalf("unexpected preview: %+v", p)
+			t.Fatalf("unexpected preview for %v: %+v", tc.bindings, p)
 		}
 	}
 }

@@ -102,6 +102,21 @@ export function localActionBudgetError(snapshot,fields,initiative,tokenFor,compl
   return 'Недостаточно ресурсов для действия';
 }
 
+export function selectableActionModes(preview){
+  return preview?.modes?.filter(mode=>mode.applicable!==false)||[];
+}
+
+export function actionModePrice(mode,inCombat,statDefinitions,combatIssue='',wrongTurn=false){
+  const quote=inCombat===true?mode.combat:inCombat===false?mode.outsideCombat:undefined;
+  const costs=quote?.costs||[];
+  const price=quote?.costKnown
+    ? costs.map(({statId,amount})=>`${statDefinitions?.[statId]?.name||'Ресурс'}: ${amount}`).join(' + ')||'Без затрат'
+    : 'Стоимость при выполнении';
+  const reason=mode.reason||combatIssue||quote?.reason||
+    (wrongTurn&&quote?.available&&costs.length?'Платное действие доступно только в свой ход':'');
+  return {price,reason};
+}
+
 // Only resolve literal distances and single already-projected source/stat
 // references. Complex formulas are neither evaluated nor guessed.
 function previewDistance(spec,snapshot,sourceId){
@@ -137,24 +152,26 @@ export class ActionTargetPicker {
     this.banner=document.createElement('section');
     this.banner.className='character-action-target-prompt';this.banner.hidden=true;
     this.banner.setAttribute('role','status');
-    const title=document.createElement('strong');title.textContent='Выберите цель';
+    this.title=document.createElement('strong');this.title.textContent='Выберите цель';
     this.status=document.createElement('small');
-    this.banner.append(title,this.status);
+    this.banner.append(this.title,this.status);
     (document.getElementById('stage')||document.body).append(this.banner);
     document.addEventListener('keydown',event=>{if(event.key==='Escape'&&this.request&&!document.querySelector('dialog:modal')){event.preventDefault();this.close();}});
   }
 
   open(sceneId,action,selector="select(character)",targeting={}){
     this.close('replaced');
-    this.selector=selector;this.request={sceneId,action};
-    this.spatial=!!targeting.spatial||selector==='select(point)';this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=targeting.areaColor||'#FF5522';
-    this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.spatial?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    this.selector=selector;this.request={sceneId,action,submit:targeting.submit};
+    this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
+    this.spatial=!!targeting.spatial||selector==='select(point)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=targeting.areaColor||'#FF5522';
+    this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.banner.hidden=false;this.onChange?.();
     return true;
   }
 
   submit(action){
-    if(this.execute(this.request.sceneId,action))this.close('submitted');
+    const send=this.request.submit||this.execute;
+    if(send(this.request.sceneId,action))this.close('submitted');
     else{this.close('send_failed');this.onError('Действие недоступно');}
     return true;
   }
@@ -163,7 +180,7 @@ export class ActionTargetPicker {
   choose(targetId='',tokenId=''){
     if(!this.request||this.selector==='select(point)')return false;
     if(!targetId){
-      if(this.spatial){this.status.textContent='Выберите доступную цель.';return true;}
+      if(this.required){this.status.textContent='Выберите доступную цель.';return true;}
       return this.submit({...this.request.action});
     }
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};

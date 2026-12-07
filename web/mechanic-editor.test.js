@@ -38,3 +38,10 @@ test('apply lists preserve order and support reverting or deleting a single orig
  draft.setApplyEntries('apply',[]);assert.deepEqual(draft.payload().fields,[{path:['apply'],value:null}]);assert.deepEqual(draft.applyEntries('apply'),[]);
  draft.setApplyEntries('apply',original);assert.equal(draft.edits.size,0);
 });
+test('named ways can replace a base price in the same draft',()=>{
+ const draft=new MechanicDraft({kind:'action',id:'move',fields:[row('cost','{time=1}')]});
+ const raw='{ normal = { name = "Обычный", cost = { time = 1 } }, quick = { name = "Быстрый", when = "stat.trained", cost = {} } }';
+ draft.setText('cost','',true);
+ draft.setText('modes',raw,true);
+ assert.deepEqual(draft.payload().fields,[{path:['cost'],value:null},{path:['modes'],value:raw}]);
+});

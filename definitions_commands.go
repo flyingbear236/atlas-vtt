@@ -585,6 +585,9 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 }
 
 func (s *Server) publishRegistryChanged(session *Session) {
+	if len(session.PendingActions) != 0 {
+		s.expireSessionActions(session, time.Now())
+	}
 	for peer := range s.peers {
 		if peer.session == session.ID {
 			msg := map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision}

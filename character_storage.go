@@ -499,7 +499,7 @@ func validateSessionCharacterState(session *Session) error {
 	if err != nil {
 		return fmt.Errorf("invalid definitions: %w", err)
 	}
-	if err := validateCombatSettingsRegistry(session, session.CombatSettings, registry); err != nil {
+	if err := validateCombatSettingsRegistry(session.Ruleset, session.CombatSettings, registry); err != nil {
 		return err
 	}
 	if len(session.CharacterInstances) > MaxCharacterInstances {

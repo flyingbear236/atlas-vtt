@@ -6,7 +6,7 @@ import {installPopupEscape} from './popup-close.js';
 // Minimal DOM stand-in to exercise the real event-to-overlay flow without a browser.
 class Node {
  constructor(tag='div'){
-  this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.className='';this.textContent='';this.hidden=false;this.value='';this.scrollTop=0;this.listeners=new Map();
+  this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.style={};this.className='';this.textContent='';this.hidden=false;this.value='';this.scrollTop=0;this.listeners=new Map();
   this.classList={
    contains:name=>this.className.split(' ').includes(name),
    add:name=>{this.className=[...new Set([...this.className.split(' ').filter(Boolean),name])].join(' ');},
@@ -96,6 +96,32 @@ function runtimeFixture(options){
  root.querySelector=name=>get(name);root.querySelectorAll=()=>[];get('[data-dice-expression]').value='1d20';
  const dice=new DiceRuntime(root,{storage:{getItem:()=>null,setItem:()=>{}},...options});dice.setScene('scene','user');return dice;
 }
+
+test('named outcomes color the live card and journal without changing ordinary messages',t=>{
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),body:new Node('body')};
+ globalThis.CSS={escape:value=>value};
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const dice=runtimeFixture();
+  const event={executionId:'slip-1',sceneId:'scene',userId:'user',actionName:'Равновесие',workflowId:'sequence',
+   workflowState:'waiting',outcomes:[{stepId:'outcome',id:'slip',name:'Поскользнуться',color:'#AA66CC',message:'Опора подвела'}]};
+  dice.handleReceipt({type:'actionExecute'},{action:event,replayed:true});
+  assert.equal(dice.overlay.hidden,true);
+  dice.handle({type:'actionStageEvent',event});
+  const live=dice.overlay.querySelector('.dice-overlay-content');
+  assert.equal(live.querySelector('.dice-overlay-outcome').style.color,'#AA66CC');
+  assert.equal(live.querySelector('.action-outcome-message').style.color,'#AA66CC');
+  assert.equal(dice.entries.querySelector('.action-outcome-message').textContent,'Опора подвела');
+  dice.handle({type:'actionMessage',index:0,message:'Обычное сообщение',event});
+  assert.equal(live.querySelector('.action-outcome-message').textContent,'Опора подвела');
+  assert.equal(live.querySelector('.dice-overlay-message').textContent,'Обычное сообщение');
+  assert.equal(live.querySelector('.dice-overlay-message').style.color,undefined);
+  const invalid={...event,executionId:'slip-2',outcomes:[{...event.outcomes[0],color:'var(--danger)'}]};
+  dice.handle({type:'actionStageEvent',event:invalid});
+  assert.equal(dice.overlay.querySelector('.dice-overlay-outcome').style.color,undefined);
+ }finally{globalThis.document=previousDocument;globalThis.CSS=previousCSS;}
+});
 
 test('new roll details refresh the reading time and duplicate messages keep the deadline',t=>{
  const previousDocument=globalThis.document,previousCSS=globalThis.CSS;

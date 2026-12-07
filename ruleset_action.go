@@ -10,6 +10,7 @@ type ActionExecutionRequest struct {
 	ActorTokenID  string             `json:"actorTokenId,omitempty"`
 	TargetTokenID string             `json:"targetTokenId,omitempty"`
 	Point         *ActionMapPoint    `json:"point,omitempty"`
+	ModeID        string             `json:"modeId,omitempty"`
 }
 
 // A selected scene object uses ElementID. CharacterID and ItemID identify
@@ -25,7 +26,12 @@ type ActionExecutionResult struct {
 	// server uses their compiled references to project interpolated values.
 	diagnosticStage  string
 	messageTemplates []*actionMessage
+	progress         *actionProgress
+	output           *actionStepValue
 	ActionID         string                 `json:"actionId"`
+	ModeID           string                 `json:"modeId,omitempty"`
+	ModeName         string                 `json:"modeName,omitempty"`
+	Payment          []ActionChange         `json:"-"`
 	Actor            ActionInstanceRef      `json:"actor"`
 	Source           *ActionInstanceRef     `json:"source,omitempty"`
 	Target           *ActionInstanceRef     `json:"target,omitempty"`
@@ -33,6 +39,7 @@ type ActionExecutionResult struct {
 	Variables        map[string]any         `json:"variables,omitempty"`
 	Success          *bool                  `json:"success,omitempty"`
 	Messages         []string               `json:"messages,omitempty"`
+	Outcomes         []ActionOutcome        `json:"outcomes,omitempty"`
 	Plan             *ActionChangePlan      `json:"plan,omitempty"`
 	Skipped          []ActionExecutionIssue `json:"skipped,omitempty"`
 	Trace            *ActionTrace           `json:"-"`
@@ -51,6 +58,7 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	callContext           *actionCallContext
 	combatParticipant     bool
 	combatOwnTurn         bool
 	session               *Session
@@ -71,16 +79,38 @@ type actionExecution struct {
 // live session must hold its server lock. The plan includes the input revisions
 // so the commit path can reject stale execution results.
 func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req ActionExecutionRequest, rng DiceRNG) (ActionExecutionResult, error) {
-	run := actionExecution{result: ActionExecutionResult{ActionID: req.ActionID, Actor: ActionInstanceRef{CharacterID: req.CharacterID}}}
+	return executeActionTransition(session, sceneID, member, req, rng, nil, nil)
+}
+
+func executeActionTransition(session *Session, sceneID string, member *Member, req ActionExecutionRequest, rng DiceRNG, progress *actionProgress, input *actionStepRequest) (ActionExecutionResult, error) {
+	return executeActionFrame(session, sceneID, member, req, rng, progress, input, nil)
+}
+
+func executeActionFrame(session *Session, sceneID string, member *Member, req ActionExecutionRequest, rng DiceRNG, progress *actionProgress, input *actionStepRequest, call *actionCallContext) (ActionExecutionResult, error) {
+	run := actionExecution{callContext: call, result: ActionExecutionResult{ActionID: req.ActionID, Actor: ActionInstanceRef{CharacterID: req.CharacterID}}}
 	if err := run.prepare(session, sceneID, member, req, rng); err != nil {
 		return run.failure("context", err)
 	}
 	action := session.Ruleset.actionPlans[req.ActionID]
+	if len(action.steps) != 0 && action.steps[0].kind == "target" &&
+		(run.missingOptionalTarget || action.selector == "select(point)" && req.Point == nil) {
+		return run.failure("target", errActionTargetNeeded)
+	}
 	if err := run.checkSpatial(action, req); err != nil {
 		return run.failure("spatial", err)
 	}
-	if err := run.chargeActionCosts(action); err != nil {
-		return run.failure("cost", err)
+	if progress == nil {
+		if err := run.chargeActionCosts(action, req.ModeID); err != nil {
+			return run.failure("cost", err)
+		}
+	} else if err := run.checkActionCombat(); err != nil {
+		return run.failure("context", err)
+	}
+	if len(action.steps) != 0 {
+		if op, err := run.runSteps(action, req, member.ID, progress, input); err != nil {
+			return run.failure(op, err)
+		}
+		return run.finish()
 	}
 	if program := run.frame.Locals["roll"]; program != nil && !run.skip("roll", program.UsesOptionalTarget) {
 		roll := &ActionExecutionRoll{}
@@ -134,6 +164,10 @@ func ExecuteRulesetAction(session *Session, sceneID string, member *Member, req 
 			run.skip("on.fail", true)
 		}
 	}
+	return run.finish()
+}
+
+func (run *actionExecution) finish() (ActionExecutionResult, error) {
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
@@ -215,7 +249,7 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		}
 	}
 	if message := block.message; message != nil && !r.skip(prefix+"message", message.usesTarget) {
-		text, err := message.render(r.frame)
+		text, err := message.render(r.frame, MaxDefinitionDocumentBytes)
 		if err != nil {
 			return prefix + "message", err
 		}
@@ -252,6 +286,9 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		}
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
 	}
+	if plan.callOnly && (r.callContext == nil || !r.callContext.child) {
+		return fmt.Errorf("action %q is only available as a subaction", req.ActionID)
+	}
 	if plan.spatial() || req.ActorTokenID != "" {
 		t, ok := scene.Tokens[req.ActorTokenID]
 		if !ok || t.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, t) {
@@ -277,7 +314,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		return err
 	}
 	r.result.diagnosticStage = "source_binding"
-	bindings, source, err := characterActionBindings(actor, state, registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID})
+	bindings, source, err := bindCharacterActionSource(actor, state, registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID}, plan.callOnly)
 	if err != nil {
 		return err
 	}

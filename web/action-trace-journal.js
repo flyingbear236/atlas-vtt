@@ -1,16 +1,20 @@
+import {outcomeLines} from './action-outcomes.js';
+
 const PAGE_SIZE=100,MAX_ENTRIES=500;
 
 export function actionTraceSummary(event){
  if(!event?.trace||!event.executionId)return null;
+ const actionName=event.actionName||event.actionId||'Действие';
  return {
   id:event.executionId,
   sceneId:event.sceneId,
-  title:event.actionName||event.actionId||'Действие',
+  title:event.modeName?`${actionName} · ${event.modeName}`:actionName,
   actor:event.characterName||event.characterId||'',
   time:event.timestamp||'',
   revision:event.actionRevision||0,
   roll:event.roll||null,
   success:event.success,
+  outcomes:event.outcomes||[],
   trace:event.trace,
   messages:event.messages||[],
  };
@@ -133,6 +137,10 @@ export class ActionTraceJournal {
  renderDetail(entry){
   const container=this.detail;container.replaceChildren();if(!entry)return;
   container.append(text('h2',entry.title));
+  if(entry.outcomes?.length){
+   const block=section('Исходы',container);
+   for(const outcome of entry.outcomes)block.append(...outcomeLines(outcome));
+  }
   const messages=(entry.messages||[]).filter(msg=>typeof msg==='string'&&msg.trim());
   if(messages.length){const block=document.createElement('div');block.className='action-trace-messages';for(const msg of messages)block.append(text('p',msg));container.append(block);}
   const trace=entry.trace;

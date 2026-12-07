@@ -14,6 +14,8 @@ type expressionSite struct {
 	expected           exprType
 	targets            []string
 	writePath          string
+	results            map[string]exprType
+	workflowRoll       bool
 }
 type expressionCompiler struct {
 	stats         statPlan
@@ -149,6 +151,28 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.values["formula"], exprDynamic, targets...)
 				add("when", fields.values["when"], exprBool)
 			case "action":
+				if raw, ok := fields.values["modes"]; ok {
+					modes, err := parseActionModes(raw, s.Registry.Stats)
+					if err != nil {
+						return fmt.Errorf("%s: %w", owner, err)
+					}
+					addMode := func(field, formula string, want exprType) {
+						c.sites[owner+"."+field] = expressionSite{kind: "actionMode", owner: owner, field: field, source: formula, expected: want}
+					}
+					for _, mode := range modes {
+						prefix := actionModePath(mode.id) + "."
+						if mode.when != "" {
+							addMode(prefix+"when", mode.when, exprBool)
+						}
+						for i, option := range mode.costs {
+							for _, entry := range option {
+								if formula, ok := entry.raw.(string); ok {
+									addMode(prefix+costProgramKey(i, entry.stat), formula, exprNumber)
+								}
+							}
+						}
+					}
+				}
 				if raw, ok := fields.values["cost"]; ok {
 					options, err := parseActionCosts(raw, s.Registry.Stats)
 					if err != nil {
@@ -165,6 +189,47 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				if dist, ok := fields.values["range"].(map[string]any); ok {
 					add("range.formula", dist["formula"], exprNumber)
 				}
+				if _, ok := fields.values["steps"]; ok {
+					steps, err := parseActionSteps(fields.values)
+					if err != nil {
+						return fmt.Errorf("%s: %w", owner, err)
+					}
+					for i, step := range steps {
+						prefix := actionStepPrefix(i)
+						site := expressionSite{kind: "workflow", owner: owner, selector: selector, results: step.available}
+						if step.input != "" {
+							site.field, site.source, site.expected = prefix+"formula", step.fields["formula"].(string), step.input
+							site.workflowRoll = step.kind == "roll"
+							c.sites[owner+"."+site.field] = site
+						}
+						switch step.kind {
+						case "branch":
+							for j, spec := range step.outcomeSpecs {
+								if spec.condition != "" {
+									site.field, site.source, site.expected = prefix+spec.path(j)+"when", spec.condition, exprBool
+									c.sites[owner+"."+site.field] = site
+								}
+							}
+						case "call":
+							source, _ := step.fields["count"].(string)
+							if source == "" {
+								source = "1"
+							}
+							site.field, site.source, site.expected = prefix+"formula", source, exprNumber
+							c.sites[owner+"."+site.field] = site
+						case "finish":
+							if source, ok := step.fields["output"].(string); ok {
+								site.field, site.source, site.expected = prefix+"formula", source, exprNumber
+								c.sites[owner+"."+site.field] = site
+							}
+						}
+						if step.kind == "apply" {
+							if err := c.addActionConsequenceSites(site, prefix, step.fields); err != nil {
+								return err
+							}
+						}
+					}
+				}
 				add("roll", fields.values["roll"], exprNumber)
 				add("success", fields.values["success"], exprBool)
 				vars, _ := fields.values["var"].(map[string]any)
@@ -177,44 +242,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 						outcomes, _ := body["on"].(map[string]any)
 						body, _ = outcomes[strings.Split(block, ".")[1]].(map[string]any)
 					}
-					if area, ok := body["area"].(map[string]any); ok {
-						add(block+"area.radius.formula", area["radius"].(map[string]any)["formula"], exprNumber)
-						if area["mode"] == "instant" {
-							if g, ok := area["grant"].(map[string]any); ok {
-								expr, _ := grantDurationExpression(g["duration"])
-								add(block+"area.grant.duration", expr, exprNumber)
-							}
-						} else {
-							expr, _ := grantDurationExpression(area["duration"])
-							add(block+"area.duration", expr, exprNumber)
-						}
-					}
-					if g, ok := body["grant"].(map[string]any); ok {
-						expr, err := grantDurationExpression(g["duration"])
-						if err != nil {
-							return err
-						}
-						add(block+"grant.duration", expr, exprNumber)
-					}
-					if raw, ok := body["apply"]; ok {
-						tables, err := actionApplyTables(raw)
-						if err != nil {
-							return err
-						}
-						for i, apply := range tables {
-							field := block + actionApplyKey(raw, i) + ".formula"
-							path, _ := apply["path"].(string)
-							parts, _ := parseRulesetPath(path)
-							var targets []string
-							if len(parts) > 2 && parts[1] == "stat" && !objectWritePath(parts, selector) {
-								targets = []string{rulesetPath(parts[1:])}
-							}
-							add(field, apply["formula"], exprDynamic, targets...)
-							key := owner + "." + field
-							site := c.sites[key]
-							site.writePath = rulesetPath(parts)
-							c.sites[key] = site
-						}
+					site := expressionSite{kind: "action", owner: owner, selector: selector}
+					if err := c.addActionConsequenceSites(site, block, body); err != nil {
+						return err
 					}
 				}
 			}
@@ -253,6 +283,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err != nil {
 		return err
 	}
+	if err := validateActionCallGraph(actions, s.Registry.Objects); err != nil {
+		return err
+	}
 	s.actionPlans = actions
 	s.expressions = c.programs
 	s.compileMechanics()
@@ -271,6 +304,52 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	for _, preset := range s.Registry.Presets {
 		if err := validateStatFieldOverrides(preset.StatFieldOverrides, s.Registry.statPlan); err != nil {
 			return fmt.Errorf("preset.%s: %w", preset.ID, err)
+		}
+	}
+	return nil
+}
+
+func (c *expressionCompiler) addActionConsequenceSites(site expressionSite, prefix string, body map[string]any) error {
+	add := func(field string, raw any, want exprType, path string, targets []string) {
+		if formula, ok := raw.(string); ok {
+			entry := site
+			entry.field, entry.source, entry.expected = prefix+field, formula, want
+			entry.writePath, entry.targets = path, targets
+			c.sites[site.owner+"."+entry.field] = entry
+		}
+	}
+	if area, ok := body["area"].(map[string]any); ok {
+		add("area.radius.formula", area["radius"].(map[string]any)["formula"], exprNumber, "", nil)
+		if area["mode"] == "instant" {
+			if g, ok := area["grant"].(map[string]any); ok {
+				expr, _ := grantDurationExpression(g["duration"])
+				add("area.grant.duration", expr, exprNumber, "", nil)
+			}
+		} else {
+			expr, _ := grantDurationExpression(area["duration"])
+			add("area.duration", expr, exprNumber, "", nil)
+		}
+	}
+	if g, ok := body["grant"].(map[string]any); ok {
+		expr, err := grantDurationExpression(g["duration"])
+		if err != nil {
+			return err
+		}
+		add("grant.duration", expr, exprNumber, "", nil)
+	}
+	if raw, ok := body["apply"]; ok {
+		tables, err := actionApplyTables(raw)
+		if err != nil {
+			return err
+		}
+		for i, apply := range tables {
+			path, _ := apply["path"].(string)
+			parts, _ := parseRulesetPath(path)
+			var targets []string
+			if len(parts) > 2 && parts[1] == "stat" && !objectWritePath(parts, site.selector) {
+				targets = []string{rulesetPath(parts[1:])}
+			}
+			add(actionApplyKey(raw, i)+".formula", apply["formula"], exprDynamic, rulesetPath(parts), targets)
 		}
 	}
 	return nil
@@ -308,7 +387,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 	c.level++
 	defer func() { delete(c.visiting, key); c.level-- }()
 	site := c.sites[key]
-	random := site.kind == "action" && (site.field == "roll" || site.field == "success" || site.writePath != "" || strings.HasPrefix(site.field, "var."))
+	random := site.workflowRoll || site.kind == "action" && (site.field == "roll" || site.field == "success" || site.writePath != "" || strings.HasPrefix(site.field, "var."))
 	root, err := parseExpression(site.source)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
@@ -353,8 +432,8 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 		if want != exprDynamic {
 			p.Type = want
 		}
-		p.integer = p.Type == exprNumber && (site.kind == "stat" && site.field == "default" && c.stats.types[strings.TrimPrefix(site.owner, "stat.")] != StatTypeNumber || site.kind == "action" && (site.field == "roll" || len(site.targets) > 0))
-		if site.kind == "action" && len(site.targets) == 1 {
+		p.integer = p.Type == exprNumber && (site.workflowRoll || site.kind == "stat" && site.field == "default" && c.stats.types[strings.TrimPrefix(site.owner, "stat.")] != StatTypeNumber || site.kind == "action" && site.field == "roll" || len(site.targets) > 0 && (site.kind == "action" || site.kind == "workflow"))
+		if (site.kind == "action" || site.kind == "workflow") && len(site.targets) == 1 {
 			parts, _ := parseRulesetPath(site.targets[0])
 			if len(parts) >= 3 && c.stats.types[rulesetPath(parts[1:len(parts)-1])] == StatTypeNumber {
 				p.integer = false
@@ -426,7 +505,17 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 }
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesetPath(p)
+	if site.kind == "actionMode" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && p[1] == "stat") {
+		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
+	}
 	switch p[0] {
+	case "result":
+		if site.kind == "workflow" && len(p) == 2 {
+			if typ, ok := site.results[p[1]]; ok {
+				return typ, nil
+			}
+			return "", fmt.Errorf("result %q is not defined on every path to this step", p[1])
+		}
 	case "stat":
 		return c.addressType(address)
 	case "roll", "var":

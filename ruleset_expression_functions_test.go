@@ -168,7 +168,7 @@ apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)
 	goblin.ResourceCurrent["hp"] = IntegerStatValue(3)
 	session.CharacterInstances["goblin"] = goblin
 	rng := &deterministicDiceRNG{values: []int{6}, failAt: 1}
-	out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{"hero", "weapon.damage", "blade", &ActionInstanceRef{CharacterID: "goblin"}, "", "", nil}, rng)
+	out, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: "weapon.damage", SourceID: "blade", Target: &ActionInstanceRef{CharacterID: "goblin"}}, rng)
 	if err != nil {
 		t.Fatal(err)
 	}

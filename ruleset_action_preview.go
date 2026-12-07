@@ -17,7 +17,71 @@ type ActionPreview struct {
 	Notes    []string            `json:"notes,omitempty"`
 	Named    []ActionPreview     `json:"named,omitempty"`
 	Label    string              `json:"label,omitempty"`
+	Modes    []actionModePreview `json:"modes,omitempty"`
+	Staged   bool                `json:"staged,omitempty"`
 	work     int
+}
+
+type actionModePreview struct {
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Applicable    *bool            `json:"applicable,omitempty"`
+	Reason        string           `json:"reason,omitempty"`
+	Combat        *actionModeQuote `json:"combat,omitempty"`
+	OutsideCombat *actionModeQuote `json:"outsideCombat,omitempty"`
+}
+
+type actionModeQuote struct {
+	Costs     []actionModeCost `json:"costs,omitempty"`
+	CostKnown bool             `json:"costKnown"`
+	Available *bool            `json:"available,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+}
+
+type actionModeCost struct {
+	StatID string `json:"statId"`
+	Amount string `json:"amount"`
+}
+
+func actionModePreviews(action compiledAction, bindings map[string]any, state EffectiveCharacter, registry EffectiveRegistry) []actionModePreview {
+	if len(action.modes) == 0 {
+		return nil
+	}
+	quote := func(mode compiledActionMode, inCombat bool) *actionModeQuote {
+		frame := ExpressionFrame{Bindings: bindings}
+		payment, err := action.selectPayment(mode.costs, registry, state, &frame, inCombat, true)
+		view := &actionModeQuote{Costs: payment.costs, CostKnown: payment.costKnown}
+		if err == nil {
+			available := true
+			view.Available = &available
+		} else if reason := publicBudgetError(err); reason != nil {
+			available := false
+			view.Available = &available
+			view.Reason = reason.Error()
+		} else {
+			view.Reason = "Стоимость определяется при выполнении"
+		}
+		return view
+	}
+	modes := make([]actionModePreview, 0, len(action.modes))
+	for _, mode := range action.modes {
+		view := actionModePreview{ID: mode.id, Name: mode.name}
+		frame := ExpressionFrame{Bindings: bindings}
+		applicable, err := mode.applicable(&frame)
+		if err != nil {
+			view.Reason = "Условие проверяется при выполнении"
+		} else {
+			view.Applicable = &applicable
+			if applicable {
+				view.Combat = quote(mode, true)
+				view.OutsideCombat = quote(mode, false)
+			} else {
+				view.Reason = errActionModeInapplicable.Error()
+			}
+		}
+		modes = append(modes, view)
+	}
+	return modes
 }
 
 type ActionPreviewPart struct {
@@ -49,16 +113,17 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		self["target."+address] = value
 	}
 	for _, choice := range state.ActionSources {
-		if _, ok := ruleset.actionPlans[choice.ActionID]; !ok {
+		action, ok := ruleset.actionPlans[choice.ActionID]
+		if !ok {
 			continue
 		}
-		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID}
+		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0}
 		bindings := base
-		if ruleset.actionPlans[choice.ActionID].selector == "self" {
+		if action.selector == "self" {
 			bindings = self
 		}
 		delete(bindings, "source")
-		if ruleset.actionPlans[choice.ActionID].selector != "self" {
+		if action.selector != "self" {
 			delete(bindings, "target")
 		}
 		if choice.SourceID != "" {
@@ -68,9 +133,10 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 			}
 			bindings["source"] = source
 		}
+		preview.Modes = actionModePreviews(action, bindings, state, registry)
 		// A self/source selector is already determined by the actor. A selected
 		// target is deliberately unknown until the player chooses one.
-		switch ruleset.actionPlans[choice.ActionID].selector {
+		switch action.selector {
 		case "self":
 			// Prebuilt above.
 		case "source":
@@ -104,7 +170,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 				preview.Named = append(preview.Named, named)
 			}
 		}
-		if roll != nil || len(preview.Named) > 0 {
+		if preview.Staged || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 {
 			previews = append(previews, preview)
 		}
 	}

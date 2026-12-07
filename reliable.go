@@ -217,6 +217,7 @@ type Command struct {
 	ResourceOverlays         []ResourceOverlayConfig    `json:"resourceOverlays,omitempty"`
 	Roll                     *RollRequest               `json:"roll,omitempty"`
 	Action                   *ActionExecutionRequest    `json:"action,omitempty"`
+	ActionStep               *actionStepRequest         `json:"actionStep,omitempty"`
 	ActionGeneration         uint64                     `json:"actionGeneration,omitempty"`
 	PlayerDetails            bool                       `json:"playerDetails,omitempty"`
 	BeforeActionRevision     uint64                     `json:"beforeActionRevision,omitempty"`
@@ -1200,6 +1201,9 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 			_ = s.flushPersistence()
 		case <-cleanup.C:
 			s.retryCampaignAssetCleanup()
+			s.mu.Lock()
+			s.expirePendingActions(time.Now())
+			s.mu.Unlock()
 		}
 	}
 }

@@ -129,6 +129,7 @@ type Session struct {
 	ActionRevision       uint64                                `json:"actionRevision,omitempty"`
 	ActionGeneration     uint64                                `json:"actionGeneration,omitempty"`
 	ActionStreams        map[string]uint64                     `json:"actionStreams,omitempty"`
+	PendingActions       map[string]*actionProgress            `json:"pendingActions,omitempty"`
 	Scenes               map[string]*Scene                     `json:"scenes"`
 	Ruleset              RulesetSnapshot                       `json:"rulesetSnapshot"`
 	CampaignDefinitions  CampaignRegistry                      `json:"-"`

@@ -65,14 +65,16 @@ test('campaign dialog edits multiple conditions independently and sends typed va
   const base={id:'dead',statId:'hp',operator:'<=',value:{type:'integer',value:0},label:'Умер',color:'#808080',block:true};
   const view={stats:{hp:{type:'integer',resource:true},madness:{type:'integer'},state:{type:'string'},alert:{type:'boolean'}},tokenStateDefaults:[base],overrides:{revision:7}};
   dialog.open(view,'hp',true);
-  const section=()=>dialog.dialog.children[2].children[0],picker=()=>section().children[2].children[0].children[1],editor=()=>section().children[3];
+  const section=()=>dialog.body.children.find(node=>node.children[0]?.textContent==='Условные состояния токенов'),picker=()=>section().children[2].children[0].children[1],editor=()=>section().children[3];
   const field=(node,title)=>node.children.find(n=>n.tagName==='label'&&n.children[0].textContent===title).children[1];
   const group=id=>editor().children.find(n=>n.children[0]?.textContent===`${id} (${id})`);
   const controls=(id,n=0)=>group(id).children[n+1].children[1];
   const fields=(id,n=0)=>controls(id,n).children.find(x=>x.className==='combat-config-section');
   const add=()=>section().children[2].children[1].onclick();
   const choose=id=>{picker().value=id;picker().onchange();};
-  assert.equal(picker().value,'hp');assert.equal(dialog.body.children.length,1); // only states editable during combat
+  assert.equal(picker().value,'hp');assert.equal(dialog.body.children.length,2);
+  const rollMode=field(dialog.body,'Броски в многоэтапных действиях');
+  assert.equal(rollMode.value,'automatic');rollMode.value='manual';rollMode.onchange();
   const source=field(controls('hp'),'Источник');source.value='off';source.onchange();
   assert.deepEqual(dialog.draft.tokenStates,[{id:'dead',statId:'hp',disabled:true}]);
   choose('madness');add();add();assert.equal(group('madness').children.length,3);
@@ -85,7 +87,7 @@ test('campaign dialog edits multiple conditions independently and sends typed va
   assert.equal(editor().children.length,4);assert.equal(field(fields('madness'),'Значение').value,'3');
   const invalid=field(fields('madness'),'Значение');invalid.value='3.5';invalid.oninput();dialog.saveButton.onclick();assert.equal(submitted.length,0);assert.equal(notices.length,1);
   invalid.value='3';invalid.oninput();dialog.saveButton.onclick();assert.equal(submitted.length,1);
-  const rules=submitted[0].tokenStates;assert.equal(submitted[0].revision,7);
+  const rules=submitted[0].tokenStates;assert.equal(submitted[0].revision,7);assert.equal(submitted[0].actionRollMode,'manual');
   assert.deepEqual(rules.find(r=>r.statId==='state').value,{type:'string',value:'Vasya'});
   assert.deepEqual(rules.find(r=>r.statId==='alert').value,{type:'boolean',value:true});
   assert.equal(rules.filter(r=>r.statId==='madness').length,2);

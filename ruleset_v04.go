@@ -146,7 +146,7 @@ func parseRulesetPath(path string) ([]string, error) {
 var rulesetReservedFields = map[string][]string{
 	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states", "ui"},
 	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope", "ui"},
+	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
 	"object":    {"name", "description", "actions", "effects"},
 	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 	"preset":    {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
@@ -160,7 +160,7 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 		return len(table) > 0
 	case "stat.default":
 		return table["formula"] != nil
-	case "action.cost":
+	case "action.cost", "action.modes":
 		return len(table) > 0
 	case "action.range":
 		return table["formula"] != nil
@@ -879,7 +879,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	if f["cost"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
+	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
 		return true
 	}
 	outcomes, _ := f["on"].(map[string]any)
@@ -895,6 +895,11 @@ func rulesetExecutable(f map[string]any) bool {
 func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableChild bool) error {
 	f := action.values
 	executable := rulesetExecutable(f)
+	if raw, exists := f["call_only"]; exists {
+		if _, ok := raw.(bool); !ok || !executable {
+			return fmt.Errorf("call_only requires a boolean on an executable action")
+		}
+	}
 	if !executable {
 		if !hasExecutableChild {
 			return fmt.Errorf("requires roll, message, apply or an executable descendant")
@@ -946,6 +951,14 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 			return err
 		}
 	}
+	if raw, ok := f["modes"]; ok {
+		if _, exists := f["cost"]; exists {
+			return fmt.Errorf("action with modes must define its costs inside modes")
+		}
+		if _, err := parseActionModes(raw, s.Registry.Stats); err != nil {
+			return err
+		}
+	}
 	if raw, ok := f["range"]; ok {
 		if selector != "select(character)" && selector != "select(object)" && selector != "select(point)" {
 			return fmt.Errorf("range requires a spatial target")
@@ -953,6 +966,20 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		if err := validateDistanceFormula(raw); err != nil {
 			return err
 		}
+	}
+	if _, ok := f["steps"]; ok {
+		steps, err := parseActionSteps(f)
+		if err != nil {
+			return err
+		}
+		for i, step := range steps {
+			if step.kind == "apply" {
+				if err := s.validateV04Consequences(step.fields, selector); err != nil {
+					return fmt.Errorf("steps.%d: %w", i, err)
+				}
+			}
+		}
+		return nil
 	}
 	if err := s.validateV04Consequences(f, selector); err != nil {
 		return err

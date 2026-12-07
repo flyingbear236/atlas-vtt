@@ -45,7 +45,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["error"] = "Действие или источник недоступны"
 		return
 	}
-	if err := run.chargeActionCosts(plan); err != nil {
+	if err := run.chargeActionCosts(plan, request.ModeID); err != nil {
 		if reason := publicBudgetError(err); reason != nil {
 			response["error"] = reason.Error()
 		} else if memberIsGM(p.member) {

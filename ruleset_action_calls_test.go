@@ -1,0 +1,313 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const compoundRules = `
+[stat.beats]
+name = "Время"
+default = 1
+resource = true
+[stat.loads]
+name = "Заряды"
+default = 3
+resource = true
+[stat.repetitions]
+default = 2
+
+[action.loose]
+name = "Выстрел"
+call_only = true
+target = "select(character)"
+cost = {loads = 1}
+roll = "1d8"
+var.damage = "roll"
+success = "roll >= 3"
+on.success.apply = {path = "target.stat.hp.current", formula = "value - var.damage"}
+on.fail.message = "Промах {var.damage}"
+
+[action.salvo]
+name = "Серия"
+target = "select(character)"
+cost = {beats = 1}
+steps = [
+  {id = "target", kind = "target", next = "shots"},
+  {id = "shots", kind = "call", name = "Выстрелы", count = "stat.repetitions", commit = "each", source = "none", target = "same", candidates = [{id = "shot", action = "action.loose"}], next = "done"},
+  {id = "done", kind = "finish"},
+]
+
+[action.route]
+name = "Выстрелы по целям"
+cost = {beats = 1}
+steps = [
+  {id = "shots", kind = "call", name = "Выберите цель и источник", count = "3", optional = true, commit = "each", source = "choose", target = "choose", candidates = [{id = "shot", action = "action.loose", objects = ["object.sword"]}], next = "done"},
+  {id = "done", kind = "finish"},
+]
+
+[action.raw_impact]
+name = "Сырой урон"
+call_only = true
+target = "select(character)"
+steps = [
+  {id = "target", kind = "target", next = "raw"},
+  {id = "raw", kind = "roll", name = "Урон", formula = "1d8", next = "impact"},
+  {id = "impact", kind = "branch", cases = [{id = "strong", when = "result.raw >= 8", name = "Сильный", color = "#AA66CC", message = "Получено {result.raw}", next = "done"}], otherwise = {id = "light", name = "Лёгкий", color = "#AABB66", next = "done"}},
+  {id = "done", kind = "finish", output = "result.raw"},
+]
+
+[action.combined_body]
+name = "Суммарное воздействие"
+call_only = true
+target = "select(character)"
+steps = [
+  {id = "target", kind = "target", next = "raw"},
+  {id = "raw", kind = "call", name = "Вклады", count = "2", commit = "sum", source = "none", target = "same", candidates = [{id = "impact", action = "action.raw_impact"}], next = "apply"},
+  {id = "apply", kind = "apply", apply = {path = "target.stat.hp.current", formula = "value - max(0, result.raw - 5)"}, next = "done"},
+  {id = "done", kind = "finish"},
+]
+
+[action.combined]
+name = "Составное воздействие"
+target = "select(character)"
+cost = {beats = 1}
+steps = [
+  {id = "target", kind = "target", next = "combine"},
+  {id = "combine", kind = "call", name = "Общий эффект", commit = "each", source = "none", target = "same", candidates = [{id = "body", action = "action.combined_body"}], next = "done"},
+  {id = "done", kind = "finish"},
+]
+`
+
+func installCompoundRules(t *testing.T, ss *Session) {
+	t.Helper()
+	rs, err := ParseRulesetTOML([]byte(executorRules + compoundRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	hero := ss.CharacterInstances["hero"]
+	for _, action := range []string{"salvo", "route", "combined", "loose"} {
+		hero = WithActionAdded(hero, action)
+	}
+	ss.CharacterInstances["hero"] = hero
+}
+
+func TestCompoundBudgetKeepsCompletedChild(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	installCompoundRules(t, f.session)
+	f.session.CharacterInstances["hero"] = WithResourceCurrent(f.session.CharacterInstances["hero"], "loads", IntegerStatValue(1))
+	before := f.session.CharacterInstances["hero"].ResourceCurrent
+	f.rng.values = []int{4}
+	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	cmd := Command{SceneID: p.sceneID, Action: &req, Seq: 1}
+	commit, err := f.server.prepareAction(f.session, p, cmd, "alice:burst", strings.Repeat("a", 64))
+	if err != nil || len(commit.earlier) != 2 || commit.entry.WorkflowState != "interrupted" || commit.entry.WorkflowNote != errBudgetInsufficient.Error() {
+		t.Fatalf("expected one successful hit and a budget stop: %+v %v", commit, err)
+	}
+	commit.apply(f.session)
+	hero := f.session.CharacterInstances["hero"]
+	if hero.ResourceCurrent["beats"].Integer() != 0 || hero.ResourceCurrent["loads"].Integer() != 0 ||
+		f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 22 || f.rng.next != 1 {
+		t.Fatal("wrong root and child payments or the completed hit was discarded")
+	}
+	journal := f.session.ActionHistory
+	if len(journal) != 3 || journal[1].ChildID == "" || journal[1].CallStep != "shots" ||
+		journal[0].WorkflowID != journal[1].WorkflowID || journal[1].WorkflowID != journal[2].WorkflowID {
+		t.Fatalf("incorrect grouping: %+v", journal)
+	}
+	// A failed durable save reverts every provisional checkpoint of this command.
+	commit.rollback(f.session)
+	if len(f.session.ActionHistory) != 0 || !reflect.DeepEqual(f.session.CharacterInstances["hero"].ResourceCurrent, before) ||
+		f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 27 {
+		t.Fatal("partial rollback of the command")
+	}
+}
+
+func TestCompoundManualNestedOutputSurvivesBetweenRequests(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	installCompoundRules(t, f.session)
+	f.session.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{7, 6}
+	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	cmd := Command{SceneID: p.sceneID, Action: &req, Seq: 1}
+	commit, err := f.server.prepareAction(f.session, p, cmd, "alice:manual", strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit.apply(f.session)
+	id := commit.entry.WorkflowID
+	for i := 0; i < 2; i++ {
+		progress := f.session.PendingActions[id]
+		if progress == nil || activeActionProgress(progress).StepID != "raw" ||
+			f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 27 {
+			t.Fatalf("premature changes or missing nested input on roll %d", i+1)
+		}
+		data, err := json.Marshal(progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored actionProgress
+		if err := json.Unmarshal(data, &restored); err != nil {
+			t.Fatal(err)
+		}
+		f.session.PendingActions[id] = &restored
+		if err := validatePendingActions(f.session); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Action, cmd.Seq = nil, cmd.Seq+1
+		cmd.ActionStep = &actionStepRequest{ExecutionID: id, Version: progress.Version, StepID: "raw"}
+		commit, err = f.server.prepareAction(f.session, p, cmd, "alice:manual", strings.Repeat("b", 64))
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit.apply(f.session)
+	}
+	if commit.entry.WorkflowState != "completed" || f.rng.next != 2 || f.session.PendingActions[id] != nil ||
+		f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 17 {
+		t.Fatal("manual rolls failed to accumulate on the same target")
+	}
+}
+
+func TestCompoundCanSumBeforeOneWrite(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	installCompoundRules(t, f.session)
+	f.rng.values = []int{7, 6}
+	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	commit, err := f.server.prepareAction(f.session, p, Command{SceneID: p.sceneID, Action: &req, Seq: 1}, "alice:sum", strings.Repeat("a", 64))
+	if err != nil || commit.entry.WorkflowState != "completed" {
+		t.Fatalf("combined damage: %+v %v", commit, err)
+	}
+	commit.apply(f.session)
+	if got := f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer(); got != 17 || f.rng.next != 2 {
+		t.Fatalf("expected 8 + 7 - 5 before one HP update, got HP %d", got)
+	}
+	writes := 0
+	for _, previous := range commit.earlier {
+		if previous.previous["goblin"].ID != "" {
+			writes++
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("expected one damage commit, got %d", writes)
+	}
+	var outcomes []ActionOutcome
+	for _, e := range f.session.ActionHistory {
+		outcomes = append(outcomes, e.Outcomes...)
+	}
+	if len(outcomes) != 2 || outcomes[0].ID != "strong" || outcomes[0].Color != "#AA66CC" || outcomes[0].Message != "Получено 8" || outcomes[1].ID != "light" {
+		t.Fatalf("child outcomes were lost or repeated: %+v", outcomes)
+	}
+}
+
+func TestCompoundSelectTargetsRejectForgedSourceAndReplay(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	installCompoundRules(t, f.session)
+	f.session.CharacterInstances["hero"] = WithResourceCurrent(f.session.CharacterInstances["hero"], "loads", IntegerStatValue(3))
+	f.rng.values = []int{0, 4}
+	f.server.mu.Unlock()
+	owner := actionConnection(t, f, f.alice)
+	defer owner.Close()
+	start := actionCommandWire{Type: "actionExecute", Client: "route", Seq: 1, SceneID: f.sceneA.ID,
+		Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "route"}}
+	sendCommand(t, owner, start)
+	event := actionACK(t, owner, false)
+	if event.WorkflowState != "waiting" {
+		t.Fatalf("expected a choice: %+v", event)
+	}
+	step := actionCommandWire{Type: "actionExecute", Client: "route", Seq: 2, SceneID: f.sceneA.ID,
+		ActionStep: &actionStepRequest{ExecutionID: event.WorkflowID, StepID: "shots", Version: 1, ChoiceID: "loose",
+			SourceID: "blade", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
+	sendCommand(t, owner, step)
+	if ack := read(t, owner, "ack"); string(ack["error"]) == "\"\"" {
+		t.Fatal("accepted an unlisted candidate")
+	}
+	step.Seq++
+	step.ActionStep.ChoiceID = "shot"
+	step.ActionStep.SourceID = "spare"
+	sendCommand(t, owner, step)
+	if ack := read(t, owner, "ack"); string(ack["error"]) == "\"\"" {
+		t.Fatal("accepted an unequipped item")
+	}
+	step.Seq++
+	step.ActionStep.SourceID = "blade"
+	sendCommand(t, owner, step)
+	first := actionACK(t, owner, false)
+	sendCommand(t, owner, step)
+	if replay := actionACK(t, owner, true); replay.ExecutionID != first.ExecutionID {
+		t.Fatal("first child request was executed again")
+	}
+	f.server.mu.Lock()
+	current := f.session.PendingActions[event.WorkflowID]
+	f.server.mu.Unlock()
+	if current.Call.Done != 1 || current.Version <= 1 {
+		t.Fatalf("first miss did not advance: %+v", current)
+	}
+	step.Seq++
+	step.ActionStep.Version = current.Version
+	step.ActionStep.Target = &ActionInstanceRef{CharacterID: "hero"}
+	sendCommand(t, owner, step)
+	actionACK(t, owner, false)
+	f.server.mu.Lock()
+	current = f.session.PendingActions[event.WorkflowID]
+	f.server.mu.Unlock()
+	step.Seq++
+	step.ActionStep = &actionStepRequest{ExecutionID: current.ID, StepID: "shots", Version: current.Version, Stop: true}
+	sendCommand(t, owner, step)
+	if out := actionACK(t, owner, false); out.WorkflowState != "completed" {
+		t.Fatalf("optional repeats did not stop: %+v", out)
+	}
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	hero := f.session.CharacterInstances["hero"]
+	if hero.ResourceCurrent["beats"].Integer() != 0 || hero.ResourceCurrent["loads"].Integer() != 1 ||
+		hero.ResourceCurrent["hp"].Integer() != 15 || f.session.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 27 || f.rng.next != 2 {
+		t.Fatalf("different targets or retry applied incorrectly")
+	}
+}
+
+func TestCompoundValidationAndRepeatLimit(t *testing.T) {
+	for _, edit := range []struct{ old, bad string }{
+		{`action = "action.loose"}], next = "done"`, `action = "action.salvo"}], next = "done"`},
+		{`action = "action.loose"}], next = "done"`, `action = "action.absent"}], next = "done"`},
+		{`count = "stat.repetitions"`, `count = "1d8"`},
+		{`output = "result.raw"`, `output = "result.future"`},
+		{`commit = "sum", source = "none", target = "same"`, `commit = "sum", source = "none", target = "choose"`},
+		{`objects = ["object.sword"]`, `objects = ["object.unknown"]`},
+	} {
+		edited := strings.Replace(compoundRules, edit.old, edit.bad, 1)
+		if _, err := ParseRulesetTOML([]byte(executorRules + edited)); err == nil {
+			t.Errorf("accepted %s", edit.bad)
+		}
+	}
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	installCompoundRules(t, f.session)
+	f.session.CharacterInstances["hero"] = WithStatOverride(f.session.CharacterInstances["hero"], "repetitions", IntegerStatValue(9))
+	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
+	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	if _, err := f.server.prepareAction(f.session, p, Command{SceneID: p.sceneID, Action: &req}, "alice:limit", strings.Repeat("a", 64)); err == nil {
+		t.Fatal("accepted too many repeats")
+	}
+	if len(f.session.ActionHistory) != 0 || f.rng.next != 0 || f.session.CharacterInstances["hero"].ResourceCurrent["beats"].Type() != "" {
+		t.Fatal("an invalid count charged or rolled")
+	}
+	req.ActionID = "loose"
+	if _, err := ExecuteRulesetAction(f.session, p.sceneID, p.member, req, f.rng); err == nil || errors.Is(err, errBudgetInsufficient) {
+		t.Fatalf("internal action is independently executable: %v", err)
+	}
+}

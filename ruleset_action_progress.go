@@ -1,0 +1,355 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"math/big"
+	"slices"
+	"time"
+)
+
+const (
+	maxPendingActions  = 32
+	actionStepLifetime = 15 * time.Minute
+)
+
+type actionStepRequest struct {
+	ExecutionID   string             `json:"executionId"`
+	Version       uint64             `json:"version"`
+	StepID        string             `json:"stepId"`
+	ChoiceID      string             `json:"choiceId,omitempty"`
+	Cancel        bool               `json:"cancel,omitempty"`
+	Stop          bool               `json:"stop,omitempty"`
+	SourceID      string             `json:"sourceId,omitempty"`
+	ActorTokenID  string             `json:"actorTokenId,omitempty"`
+	Target        *ActionInstanceRef `json:"target,omitempty"`
+	TargetTokenID string             `json:"targetTokenId,omitempty"`
+	Point         *ActionMapPoint    `json:"point,omitempty"`
+}
+
+type actionStepValue struct {
+	Type exprType `json:"type"`
+	Text string   `json:"text"`
+}
+
+type actionNamedRoll struct {
+	Name  string `json:"name"`
+	Total string `json:"total"`
+}
+
+// This frame contains server-produced scalar results and references only.
+// Each successful transition replaces the previous immutable version.
+type actionProgress struct {
+	ID            string                     `json:"id"`
+	CampaignID    string                     `json:"campaignId"`
+	SceneID       string                     `json:"sceneId"`
+	OwnerID       string                     `json:"ownerId"`
+	Request       ActionExecutionRequest     `json:"request"`
+	Definition    uint64                     `json:"definitionRevision"`
+	Version       uint64                     `json:"version"`
+	Step          int                        `json:"step"`
+	StepID        string                     `json:"stepId"`
+	TurnID        string                     `json:"turnId,omitempty"`
+	InCombat      bool                       `json:"inCombat,omitempty"`
+	ManualRolls   bool                       `json:"manualRolls,omitempty"`
+	Deadline      time.Time                  `json:"deadline"`
+	ActionName    string                     `json:"actionName"`
+	ModeName      string                     `json:"modeName,omitempty"`
+	Status        string                     `json:"status"`
+	Reason        string                     `json:"reason,omitempty"`
+	Results       map[string]actionStepValue `json:"results,omitempty"`
+	Rolls         []actionNamedRoll          `json:"rolls,omitempty"`
+	Outcomes      []ActionOutcome            `json:"outcomes,omitempty"`
+	Payment       []ActionChange             `json:"payment,omitempty"`
+	PaymentCommit string                     `json:"paymentCommit,omitempty"`
+	Call          *actionCallState           `json:"call,omitempty"`
+	Compound      *actionCompoundState       `json:"compound,omitempty"`
+}
+
+type actionCallState struct {
+	Count     int             `json:"count"`
+	Done      int             `json:"done"`
+	Sum       string          `json:"sum,omitempty"`
+	Candidate string          `json:"candidate,omitempty"`
+	Child     *actionProgress `json:"child,omitempty"`
+}
+
+type actionChildSummary struct {
+	Name    string         `json:"name"`
+	Note    string         `json:"note,omitempty"`
+	Outcome *ActionOutcome `json:"outcome,omitempty"`
+}
+
+type actionCompoundState struct {
+	Calls   int                  `json:"calls"`
+	Ops     int                  `json:"ops"`
+	Results int                  `json:"results"`
+	History []actionChildSummary `json:"history,omitempty"`
+}
+
+type actionCallContext struct {
+	limits *actionCompoundState
+	child  bool
+	manual bool
+}
+
+func (c *actionCallContext) recordResult() error {
+	if c == nil {
+		return nil
+	}
+	c.limits.Results++
+	if c.limits.Results > maxCompoundResults {
+		return fmt.Errorf("compound result limit exceeded")
+	}
+	return nil
+}
+
+func freezeActionStepValue(v exprValue) (actionStepValue, error) {
+	value := actionStepValue{Type: v.typ}
+	switch v.typ {
+	case exprNumber:
+		value.Text = v.num.RatString()
+	case exprBool:
+		value.Text = fmt.Sprint(v.flag)
+	case exprText:
+		value.Text = v.text
+	default:
+		return value, fmt.Errorf("invalid step result type")
+	}
+	if len(value.Text) > maxStepValueSize {
+		return value, fmt.Errorf("step result is too large")
+	}
+	return value, nil
+}
+
+func (v actionStepValue) binding() (any, bool) {
+	if len(v.Text) > maxStepValueSize {
+		return nil, false
+	}
+	switch v.Type {
+	case exprNumber:
+		num, ok := new(big.Rat).SetString(v.Text)
+		if !ok {
+			return nil, false
+		}
+		_, err := checkedRat(num)
+		return num, err == nil
+	case exprBool:
+		return v.Text == "true", v.Text == "true" || v.Text == "false"
+	case exprText:
+		return v.Text, true
+	}
+	return nil, false
+}
+
+func (w actionProgress) copyForTransition() *actionProgress {
+	w.Results = maps.Clone(w.Results)
+	if w.Results == nil {
+		w.Results = map[string]actionStepValue{}
+	}
+	w.Rolls = slices.Clone(w.Rolls)
+	w.Outcomes = slices.Clone(w.Outcomes)
+	if w.Call != nil {
+		call := *w.Call
+		w.Call = &call
+	}
+	w.Version++
+	return &w
+}
+
+// Staged expressions see the same post-payment actor in automatic and manual
+// mode. The draft stays part of the one atomic automatic commit.
+func (r *actionExecution) bindPaidActor() error {
+	if len(r.result.Payment) == 0 {
+		return nil
+	}
+	draft := r.plan.replacements[r.refs["actor"].CharacterID]
+	preset := r.registry.Presets[draft.PresetID]
+	state, err := projectCharacterStatsWithTrace(draft, &preset, r.registry, nil, nil, false, r.statTraces)
+	if err != nil {
+		return err
+	}
+	selfTarget := r.result.Target != nil && *r.result.Target == r.refs["actor"]
+	for path, value := range state.StatValues {
+		r.frame.Bindings[path] = value
+		if selfTarget {
+			r.frame.Bindings["target."+path] = value
+		}
+	}
+	r.actorState = state
+	return nil
+}
+
+func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionRequest, owner string, previous *actionProgress, input *actionStepRequest) (string, error) {
+	progress := previous
+	if previous == nil {
+		if err := r.bindPaidActor(); err != nil {
+			return "steps", err
+		}
+		progress = &actionProgress{
+			ID: id(), CampaignID: r.session.ID, SceneID: r.plan.SceneID, OwnerID: owner, Request: req,
+			Definition: r.session.RegistryRevision, Version: 1, Deadline: time.Now().Add(actionStepLifetime),
+			ActionName: r.registry.Actions[req.ActionID].Name, ModeName: r.result.ModeName, Payment: r.result.Payment,
+			InCombat:    r.session.CombatSceneID == r.plan.SceneID,
+			ManualRolls: r.session.CombatSettings.ActionRollMode == "manual", Results: map[string]actionStepValue{},
+		}
+		if r.callContext != nil {
+			progress.ManualRolls = r.callContext.manual
+		}
+		if progress.InCombat {
+			progress.TurnID = r.session.Scenes[r.plan.SceneID].Initiative.TurnID
+		}
+	} else {
+		progress = previous.copyForTransition()
+		r.result.ModeID, r.result.ModeName = previous.Request.ModeID, previous.ModeName
+		for id, value := range progress.Results {
+			binding, ok := value.binding()
+			if !ok {
+				return "steps", fmt.Errorf("invalid saved step result %q", id)
+			}
+			r.frame.Bindings[rulesetPath([]string{"result", id})] = binding
+		}
+	}
+	r.result.progress = progress
+	for progress.Step >= 0 && progress.Step < len(action.steps) {
+		step := action.steps[progress.Step]
+		if r.callContext != nil {
+			r.callContext.limits.Ops++
+			if r.callContext.limits.Ops > maxCompoundOps {
+				return step.id, fmt.Errorf("compound operation limit exceeded")
+			}
+		}
+		progress.StepID = step.id
+		next := step.next
+		// Bounds apply to each declared operation in either roll mode.
+		r.frame.steps, r.frame.dice = 0, 0
+		switch step.kind {
+		case "target":
+			// The initial target was verified by the shared execution entry point.
+		case "branch":
+			if len(step.outcomes) != 0 {
+				var err error
+				next, err = r.selectNamedOutcome(progress, step)
+				if err != nil {
+					return step.id, err
+				}
+			} else {
+				value, err := r.frame.Evaluate(step.program)
+				if err != nil {
+					return step.id, err
+				}
+				progress.Reason = step.name
+				for _, edge := range step.edges {
+					if value.scalar() == edge.value {
+						next, progress.Reason = edge.next, edge.name
+						break
+					}
+				}
+				r.appendTraceStep(ActionTraceStep{Kind: "branch", Name: step.name, Result: progress.Reason})
+			}
+		case "roll", "calculate":
+			var roll *ActionExecutionRoll
+			if step.kind == "roll" {
+				if progress.ManualRolls && input == nil {
+					progress.Status = "waiting"
+					return "", nil
+				}
+				input = nil
+				roll = &ActionExecutionRoll{}
+				r.frame.diceTrace = &roll.Dice
+			}
+			value, err := r.frame.Evaluate(step.program)
+			r.frame.diceTrace = nil
+			if err != nil {
+				return step.id, err
+			}
+			frozen, err := freezeActionStepValue(value)
+			if err != nil {
+				return step.id, err
+			}
+			if err := r.callContext.recordResult(); err != nil {
+				return step.id, err
+			}
+			progress.Results[step.id] = frozen
+			r.frame.Bindings[rulesetPath([]string{"result", step.id})] = value.scalar()
+			if roll != nil {
+				roll.Total = value.num.Num().Int64()
+				roll.Base = roll.Total
+				r.result.Roll = roll
+				progress.Rolls = append(progress.Rolls, actionNamedRoll{Name: step.name, Total: frozen.Text})
+			}
+		case "choice":
+			if input == nil {
+				progress.Status = "waiting"
+				return "", nil
+			}
+			index := slices.IndexFunc(step.edges, func(edge actionStepEdge) bool { return edge.id == input.ChoiceID })
+			if index < 0 {
+				return step.id, fmt.Errorf("неизвестный вариант")
+			}
+			edge := step.edges[index]
+			if err := r.callContext.recordResult(); err != nil {
+				return step.id, err
+			}
+			next, progress.Reason = edge.next, edge.name
+			progress.Results[step.id] = actionStepValue{Type: exprText, Text: edge.id}
+			r.frame.Bindings[rulesetPath([]string{"result", step.id})] = edge.id
+			input = nil
+		case "call":
+			if progress.Call == nil {
+				count, err := r.frame.Evaluate(step.program)
+				if err != nil {
+					return step.id, err
+				}
+				if count.typ != exprNumber || !count.num.IsInt() || !count.num.Num().IsInt64() ||
+					count.num.Sign() < 0 || count.num.Num().Int64() > maxActionCallRepeat {
+					return step.id, fmt.Errorf("call count requires an integer from 0 to %d", maxActionCallRepeat)
+				}
+				progress.Call = &actionCallState{Count: int(count.num.Num().Int64()), Sum: "0"}
+			}
+			if progress.Call.Done < progress.Call.Count {
+				progress.Status = "calling"
+				return "", nil
+			}
+			if step.call.commit == "sum" {
+				if err := r.callContext.recordResult(); err != nil {
+					return step.id, err
+				}
+				value := actionStepValue{Type: exprNumber, Text: progress.Call.Sum}
+				binding, ok := value.binding()
+				if !ok {
+					return step.id, fmt.Errorf("invalid summed result")
+				}
+				progress.Results[step.id] = value
+				r.frame.Bindings[rulesetPath([]string{"result", step.id})] = binding
+			}
+			progress.Call = nil
+		case "apply":
+			if op, err := r.consequences(actionStepPrefix(progress.Step), step.consequences); err != nil {
+				return op, err
+			}
+		case "finish":
+			if step.program != nil {
+				value, err := r.frame.Evaluate(step.program)
+				if err != nil {
+					return step.id, err
+				}
+				output, err := freezeActionStepValue(value)
+				if err != nil {
+					return step.id, err
+				}
+				if err := r.callContext.recordResult(); err != nil {
+					return step.id, err
+				}
+				r.result.output = &output
+			}
+			progress.Status = "completed"
+			if step.name != "" && progress.Reason == "" {
+				progress.Reason = step.name
+			}
+			return "", nil
+		}
+		progress.Step = next
+	}
+	return "steps", fmt.Errorf("invalid execution step")
+}

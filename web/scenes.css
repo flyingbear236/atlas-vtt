@@ -768,6 +768,19 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .character-source-roll-name button,.character-source-roll button.character-source-roll-content{margin:0;padding:0;border:0;background:none;color:inherit;text-align:left}
 .character-source-roll-name button{min-width:0;font:inherit;overflow-wrap:inherit}
 .character-source-roll-content{display:flex;align-items:center;gap:8px;min-width:0}
+.character-source-roll-content:has(.character-mode-summary,.character-mode-prompt){flex-wrap:wrap}
+.character-mode-choices{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:5px}
+.character-mode-choices[hidden]{display:none}
+.character-mode-choices button{text-align:left;overflow-wrap:anywhere}
+.character-mode-summary{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.character-mode-name{font-weight:650}
+.character-mode-price{color:#c4d6c6;font-weight:400}
+.character-mode-prompt{color:#d5e9bb;font-weight:600}
+#stage .action-progress-panel{position:absolute;z-index:18;top:64px;right:14px;width:min(280px,calc(100% - 28px));max-height:58%;overflow:auto;display:grid;gap:8px}
+#stage .action-progress-panel[hidden]{display:none}
+.action-progress-card{display:grid;gap:5px;padding:12px;border:1px solid #547461;border-radius:8px;background:#1a2e28;color:#e9f2e4;overflow-wrap:anywhere}
+.action-progress-card small{color:#c4d6c6}
+.action-progress-controls{display:flex;flex-wrap:wrap;gap:6px;margin-top:3px}
 .character-source-roll button.character-source-roll-content{cursor:inherit}
 .character-source-roll-content:focus-visible{outline:none}
 .character-source-roll .character-formula{display:flex;flex-wrap:wrap;gap:4px;min-width:0;margin:0}
@@ -786,9 +799,10 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 #stage .character-action-target-prompt strong{display:block;color:#eff4e7;font-size:18px;font-weight:750}
 #stage .character-action-target-prompt small{display:block;margin-top:4px;color:#bfd1be;font-size:12px;line-height:1.4}
 #stage:has(.character-action-target-prompt:not([hidden])) canvas{cursor:crosshair}
-.dice-total-overlay .dice-overlay-message{font-size:22px;font-weight:450;line-height:1.5;color:#e9efd8;white-space:pre-wrap;overflow-wrap:anywhere}
+.action-outcome-message{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.dice-total-overlay :is(.dice-overlay-message,.action-outcome-message){font-size:22px;font-weight:450;line-height:1.5;color:#e9efd8;white-space:pre-wrap;overflow-wrap:anywhere}
 .dice-total-overlay .dice-overlay-formula{font-size:18px;line-height:1.45;color:#c5d7c4;white-space:normal;overflow-wrap:normal;word-break:normal}
-.dice-total-overlay .dice-overlay-outcome{font-size:18px;line-height:1.45;font-weight:750}
+.dice-total-overlay .dice-overlay-outcome{display:block;font-size:18px;line-height:1.45;font-weight:750;overflow-wrap:anywhere}
 .dice-total-overlay .dice-overlay-outcome[data-outcome=success]{color:#a7f3a5}
 .dice-total-overlay .dice-overlay-outcome[data-outcome=failure]{color:#ff9a9a}
 

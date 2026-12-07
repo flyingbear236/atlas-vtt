@@ -790,7 +790,11 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 		switch {
 		case command.Type == "initiativeUpdate":
-			clock.publish(s, time.Now())
+			now := time.Now()
+			clock.publish(s, now)
+			if len(session.PendingActions) != 0 {
+				s.expireSessionActions(session, now)
+			}
 			switch command.InitiativeCommand.Operation {
 			case "start", "end", "interval", "movementPolicy", "effectTime", "combatSettings":
 				if command.InitiativeCommand.Operation == "combatSettings" {

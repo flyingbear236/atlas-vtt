@@ -252,8 +252,12 @@ func TestCharacterCommandsScenariosAThroughF(t *testing.T) {
 	}
 	fixture.server.mu.Unlock()
 
-	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatReset", Client: "alice-stats", Seq: 6, CharacterID: redID, StatID: "fur_color"})
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
+	writeCharacterCommand(t, aliceWS, Command{Type: "characterStatReset", Client: "alice-stats", Seq: 3, CharacterID: redID, StatID: "fur_color"})
+	if issue := ackError(t, read(t, aliceWS, "ack")); !strings.Contains(issue, "GM") {
+		t.Fatalf("owner reset a stat override: %q", issue)
+	}
+	writeCharacterCommand(t, gmWS, Command{Type: "characterStatReset", Client: "alice-stats", Seq: 4, CharacterID: redID, StatID: "fur_color"})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}
 	fixture.server.mu.Lock()
@@ -311,8 +315,6 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	fixture := newCharacterCommandFixture(t)
 	gmWS := dialRaw(t, fixture.host.URL, fixture.gm)
 	read(t, gmWS, "campaignSnapshot")
-	aliceWS := dialRaw(t, fixture.host.URL, fixture.alice)
-	read(t, aliceWS, "campaignSnapshot")
 
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "cross", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["cross-a"], CharacterName: "Transient"})
 	transientID := characterIDFromACK(t, read(t, gmWS, "ack"))
@@ -378,13 +380,13 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	atomicStat := Command{Type: "characterStatSet", Client: "atomic-stat", Seq: 1, CharacterID: persistentID, StatID: "new_stat", StatValue: statValuePointer(BooleanStatValue(true))}
-	writeCharacterCommand(t, aliceWS, atomicStat)
-	read(t, aliceWS, "saveError")
+	writeCharacterCommand(t, gmWS, atomicStat)
+	read(t, gmWS, "saveError")
 	fixture.server.mu.Lock()
 	_, definitionLeaked := fixture.session.Ruleset.Registry.Stats["new_stat"]
 	_, valueLeaked := fixture.session.CharacterInstances[persistentID].Materialized.Stats["new_stat"]
-	aliceID := fixture.session.Keys[fixture.alice["key"]]
-	receiptLeaked := fixture.session.Receipts[aliceID+":atomic-stat"].Seq != 0
+	gmID := fixture.session.Keys[fixture.gm["key"]]
+	receiptLeaked := fixture.session.Receipts[gmID+":atomic-stat"].Seq != 0
 	fixture.server.mu.Unlock()
 	if definitionLeaked || valueLeaked || receiptLeaked {
 		t.Fatal("failed unknown-stat save leaked definition, value, or receipt")
@@ -392,9 +394,16 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
-	writeCharacterCommand(t, aliceWS, atomicStat)
-	if issue := ackError(t, read(t, aliceWS, "ack")); issue != "" {
+	writeCharacterCommand(t, gmWS, atomicStat)
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
+	}
+	fixture.server.mu.Lock()
+	_, definitionSaved := fixture.session.Ruleset.Registry.Stats["new_stat"]
+	valueSaved := fixture.session.CharacterInstances[persistentID].Materialized.Stats["new_stat"]
+	fixture.server.mu.Unlock()
+	if !definitionSaved || valueSaved != BooleanStatValue(true) {
+		t.Fatal("retry did not save both the definition and the stat value")
 	}
 
 	writeCharacterCommand(t, gmWS, Command{Type: "delete", Client: "persistent", Seq: 2, SceneID: fixture.sceneA.ID, Token: Token{ID: fixture.tokens["lancelot"]}})

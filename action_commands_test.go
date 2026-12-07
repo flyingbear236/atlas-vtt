@@ -383,7 +383,7 @@ func TestActionCommandDeniedBranchDiscardsEarlierWrites(t *testing.T) {
 func TestActionCommandRejectsForgedPayloadAtEveryLevel(t *testing.T) {
 	f := newActionFixture(t)
 	alice := actionConnection(t, f, f.alice)
-	for i, extra := range []string{`,"effects":["effect.accurate"]`, `,"roll":{"total":50}`, `,"plan":{"changes":[]}`, `,"target":{"characterId":"goblin","finalHP":0}`, `,"actionId":"weapon.damage"`} {
+	for i, extra := range []string{`,"effects":["effect.accurate"]`, `,"roll":{"total":50}`, `,"plan":{"changes":[]}`, `,"target":{"characterId":"goblin","finalHP":0}`, `,"actionId":"weapon.damage"`, `,"modeId":"forged"`, `,"cost":{"stamina":0}`} {
 		raw := fmt.Sprintf(`{"type":"actionExecute","client":"tab","seq":%d,"sceneId":"%s","action":{"characterId":"hero","actionId":"simple"%s}}`, i+1, f.sceneA.ID, extra)
 		if err := alice.WriteMessage(websocket.TextMessage, []byte(raw)); err != nil {
 			t.Fatal(err)

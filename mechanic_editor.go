@@ -317,7 +317,7 @@ func (s *Server) saveMechanicEditor(w http.ResponseWriter, r *http.Request) {
 		var registry EffectiveRegistry
 		registry, err = MergeDefinitionRegistries(DefinitionRegistries{Ruleset: next.Registry})
 		if err == nil {
-			err = validateCombatSettingsRegistry(ss, ss.CombatSettings, registry)
+			err = validateCombatSettingsRegistry(next, ss.CombatSettings, registry)
 		}
 	}
 	if err != nil {

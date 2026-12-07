@@ -123,7 +123,7 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 		source, hasRoll, hasMessage := "", false, false
 		if action != nil && p.sceneID == action.SceneID {
 			if event, ok := a.project(action); ok {
-				hasRoll, hasMessage = event.Roll != nil, len(event.Messages) > 0
+				hasRoll, hasMessage = event.Roll != nil, event.hasAnnouncement()
 				if actorID != "" && a.seesCharacter(actorID, false) {
 					source = actorID
 				}

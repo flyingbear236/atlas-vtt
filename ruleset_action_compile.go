@@ -2,11 +2,18 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 )
 
 type compiledAction struct {
+	callOnly                  bool
+	compound                  bool
+	hasChoice                 bool
+	hasStagedRoll             bool
 	costs                     [][]actionCostEntry
+	modes                     []compiledActionMode
+	steps                     []actionStep
 	costScope                 string
 	selector                  string
 	rangeLimit                *distancePlan
@@ -105,6 +112,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		body := def.V04.values
 		owner := "action." + id
 		plan := compiledAction{success: c.programs[owner+".success"]}
+		plan.callOnly, _ = body["call_only"].(bool)
 		plan.selector, _ = body["target"].(string)
 		plan.costScope, _ = body["cost_scope"].(string)
 		if raw, ok := body["cost"]; ok {
@@ -133,12 +141,75 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			}
 			plan.costs = options
 		}
+		if raw, ok := body["modes"]; ok {
+			modes, err := parseActionModes(raw, nil)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", owner, err)
+			}
+			for _, spec := range modes {
+				prefix := owner + "." + actionModePath(spec.id) + "."
+				mode := compiledActionMode{id: spec.id, name: spec.name, when: c.programs[prefix+"when"], costs: spec.costs}
+				mode.needsSource = requiresModeSource(mode.when)
+				for i, option := range mode.costs {
+					for j := range option {
+						entry := &option[j]
+						entry.program = c.programs[prefix+costProgramKey(i, entry.stat)]
+						mode.needsSource = mode.needsSource || requiresModeSource(entry.program)
+					}
+				}
+				plan.modes = append(plan.modes, mode)
+			}
+		}
 		if fields, ok := body["range"].(map[string]any); ok {
 			p, err := compileDistance(fields, c.programs[owner+".range.formula"])
 			if err != nil {
 				return nil, err
 			}
 			plan.rangeLimit = p
+		}
+		site := expressionSite{kind: "action", owner: owner, selector: plan.selector}
+		if _, ok := body["steps"]; ok {
+			steps, err := parseActionSteps(body)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", owner, err)
+			}
+			for i, def := range steps {
+				step := def.actionStep
+				prefix := actionStepPrefix(i)
+				step.program = c.programs[owner+"."+prefix+"formula"]
+				plan.compound = plan.compound || step.call != nil
+				if len(def.outcomeSpecs) != 0 {
+					results := maps.Clone(def.available)
+					results[step.id] = exprText
+					context := expressionSite{kind: "workflow", owner: owner, selector: plan.selector, results: results}
+					for j, spec := range def.outcomeSpecs {
+						outcome := spec.compiled
+						key := owner + "." + prefix + spec.path(j)
+						outcome.when = c.programs[key+"when"]
+						if spec.message != "" {
+							message, err := c.compileActionMessage(context, spec.message)
+							if err != nil {
+								return nil, fmt.Errorf("%smessage: %w", key, err)
+							}
+							outcome.message = message
+						}
+						step.outcomes = append(step.outcomes, outcome)
+					}
+				}
+				if step.kind == "roll" && (step.program == nil || !step.program.UsesRandom) {
+					return nil, fmt.Errorf("%s.%sformula: roll requires dice; use calculate for a deterministic result", owner, prefix)
+				}
+				if step.kind == "apply" {
+					context := expressionSite{kind: "workflow", owner: owner, selector: plan.selector, results: def.available}
+					step.consequences, err = c.compileActionConsequences(context, prefix, def.fields)
+					if err != nil {
+						return nil, err
+					}
+				}
+				plan.steps = append(plan.steps, step)
+			}
+			plans[id] = plan
+			continue
 		}
 		outcomes, _ := body["on"].(map[string]any)
 		pass, _ := outcomes["success"].(map[string]any)
@@ -150,43 +221,53 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		}{
 			{"", body, &plan.direct}, {"on.success.", pass, &plan.onSuccess}, {"on.fail.", fail, &plan.onFail},
 		} {
-			block.dest.consume = block.fields["consume"] == "source"
-			if fields, ok := block.fields["area"].(map[string]any); ok {
-				p, err := compileArea(fields, c.programs, owner+"."+block.prefix+"area.")
-				if err != nil {
-					return nil, err
-				}
-				block.dest.area = p
+			value, err := c.compileActionConsequences(site, block.prefix, block.fields)
+			if err != nil {
+				return nil, err
 			}
-			if g, ok := block.fields["grant"].(map[string]any); ok {
-				parts, _ := parseRulesetPath(g["effect"].(string))
-				block.dest.grant = &effectGrantPlan{rulesetPath(parts[1:]), c.programs[owner+"."+block.prefix+"grant.duration"]}
-			}
-			if raw, ok := block.fields["message"].(string); ok {
-				msg, err := c.compileActionMessage(owner, plan.selector, raw)
-				if err != nil {
-					return nil, fmt.Errorf("%s.%smessage: %w", owner, block.prefix, err)
-				}
-				block.dest.message = msg
-			}
-			if raw, ok := block.fields["apply"]; ok {
-				tables, err := actionApplyTables(raw)
-				if err != nil {
-					return nil, err
-				}
-				for i, fields := range tables {
-					path, _ := parseRulesetPath(fields["path"].(string))
-					key := actionApplyKey(raw, i)
-					block.dest.apply = append(block.dest.apply, &actionApply{path: path, formula: c.programs[owner+"."+block.prefix+key+".formula"]})
-				}
-			}
+			*block.dest = value
 		}
 		plans[id] = plan
 	}
 	return plans, nil
 }
 
-func (c *expressionCompiler) compileActionMessage(owner, selector, text string) (*actionMessage, error) {
+func (c *expressionCompiler) compileActionConsequences(site expressionSite, prefix string, fields map[string]any) (actionConsequences, error) {
+	var out actionConsequences
+	key := site.owner + "." + prefix
+	out.consume = fields["consume"] == "source"
+	if area, ok := fields["area"].(map[string]any); ok {
+		var err error
+		out.area, err = compileArea(area, c.programs, key+"area.")
+		if err != nil {
+			return out, err
+		}
+	}
+	if g, ok := fields["grant"].(map[string]any); ok {
+		parts, _ := parseRulesetPath(g["effect"].(string))
+		out.grant = &effectGrantPlan{rulesetPath(parts[1:]), c.programs[key+"grant.duration"]}
+	}
+	if raw, ok := fields["message"].(string); ok {
+		var err error
+		out.message, err = c.compileActionMessage(site, raw)
+		if err != nil {
+			return out, fmt.Errorf("%smessage: %w", key, err)
+		}
+	}
+	if raw, ok := fields["apply"]; ok {
+		tables, err := actionApplyTables(raw)
+		if err != nil {
+			return out, err
+		}
+		for i, fields := range tables {
+			path, _ := parseRulesetPath(fields["path"].(string))
+			out.apply = append(out.apply, &actionApply{path: path, formula: c.programs[key+actionApplyKey(raw, i)+".formula"]})
+		}
+	}
+	return out, nil
+}
+
+func (c *expressionCompiler) compileActionMessage(site expressionSite, text string) (*actionMessage, error) {
 	message := &actionMessage{}
 	for {
 		start := strings.IndexByte(text, '{')
@@ -207,7 +288,7 @@ func (c *expressionCompiler) compileActionMessage(owner, selector, text string) 
 		if err != nil || len(path) == 0 {
 			return nil, fmt.Errorf("invalid message reference %q", text[:end])
 		}
-		typ, err := c.resolve(expressionSite{kind: "action", owner: owner, selector: selector}, path, exprDynamic)
+		typ, err := c.resolve(site, path, exprDynamic)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +298,7 @@ func (c *expressionCompiler) compileActionMessage(owner, selector, text string) 
 		if path[0] == "target" {
 			message.usesTarget = true
 		}
-		if local := c.programs[owner+"."+address]; (path[0] == "roll" || path[0] == "var") && local != nil {
+		if local := c.programs[site.owner+"."+address]; (path[0] == "roll" || path[0] == "var") && local != nil {
 			message.usesTarget = message.usesTarget || local.UsesOptionalTarget
 		}
 		text = text[end+1:]
@@ -249,7 +330,7 @@ func messageReferenceEnd(text string) int {
 	return -1
 }
 
-func (m actionMessage) render(frame *ExpressionFrame) (string, error) {
+func (m actionMessage) render(frame *ExpressionFrame, limit int) (string, error) {
 	var out strings.Builder
 	for _, part := range m.parts {
 		text := part.text
@@ -264,7 +345,7 @@ func (m actionMessage) render(frame *ExpressionFrame) (string, error) {
 				text = fmt.Sprint(v.scalar())
 			}
 		}
-		if len(text) > MaxDefinitionDocumentBytes-out.Len() {
+		if len(text) > limit-out.Len() {
 			return "", fmt.Errorf("expanded message exceeds size limit")
 		}
 		out.WriteString(text)

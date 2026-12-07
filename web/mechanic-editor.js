@@ -142,6 +142,9 @@ export class MechanicEditor {
   this.field(box,draft,'target','Цель',{options:targets});this.field(box,draft,'roll','Формула броска',{placeholder:'1d20 + stat.attack'});
   this.field(box,draft,'success','Условие успеха',{placeholder:'roll >= target.stat.ac'});
   this.field(box,draft,'cost','Стоимость действия (TOML)',{type:'raw',placeholder:'{ ap = 1, mana = 2 }'});
+  this.field(box,draft,'modes','Способы выполнения (TOML)',{type:'raw',placeholder:'{ normal = { name = "Обычный", cost = { time = 1 } }, quick = { name = "Быстрый", when = "stat.trained", cost = { stamina = 2 } } }'});
+  this.field(box,draft,'steps','Этапы выполнения (TOML)',{type:'raw',placeholder:'[{ id = "test", kind = "roll", name = "Проверка", formula = "1d6", next = "outcome" }, { id = "outcome", kind = "branch", cases = [{ id = "slip", when = "result.test <= 2", name = "Срыв", color = "#AA66CC", message = "Опора подвела", next = "done" }], otherwise = { id = "balanced", name = "Устойчиво", next = "done" } }, { id = "done", kind = "finish" }]'});
+  this.field(box,draft,'call_only','Внутреннее поддействие',{type:'boolean',options:yesNo});
   this.field(box,draft,'cost_scope','Когда списывать стоимость',{options:costScopes});
   this.field(box,draft,'var','Переменные (TOML)',{type:'raw'});
   this.group(box,draft,'range','Дальность',section=>{this.field(section,draft,'range.formula','Формула');this.field(section,draft,'range.unit','Единица',{options:[['','Выберите единицу'],['m','м'],['cm','см'],['ft','фут']]});});

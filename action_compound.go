@@ -1,0 +1,451 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math/big"
+	"slices"
+	"time"
+)
+
+var errCallSelection = errors.New("выберите допустимое поддействие, источник и цель")
+
+func activeActionProgress(progress *actionProgress) *actionProgress {
+	for progress.Call != nil && progress.Call.Child != nil {
+		progress = progress.Call.Child
+	}
+	return progress
+}
+
+func hasCallSelection(input *actionStepRequest) bool {
+	return input.Stop || input.SourceID != "" || input.ActorTokenID != "" || input.Target != nil || input.TargetTokenID != "" || input.Point != nil
+}
+
+type compoundFrame struct {
+	id, parentStep string
+	iteration      int
+	depth          int
+	child          bool
+}
+
+type compoundExecution struct {
+	server    *Server
+	audience  actionAudience
+	command   Command
+	root      *actionProgress
+	rootID    string
+	manual    bool
+	limits    actionCompoundState
+	commits   []*actionCommit
+	published map[string]int
+}
+
+func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionExecutionRequest, previous *actionProgress, stream, digest string) (*actionCommit, error) {
+	run := compoundExecution{server: s, audience: a, command: c, rootID: id(), manual: a.session.CombatSettings.ActionRollMode == "manual", published: map[string]int{}}
+	if previous != nil {
+		run.root, run.rootID, run.manual = previous, previous.ID, previous.ManualRolls
+		if previous.Compound != nil {
+			run.limits = *previous.Compound
+			run.limits.History = slices.Clone(run.limits.History)
+		}
+	}
+	result, err := run.advance(req, previous, c.ActionStep, compoundFrame{id: run.rootID, depth: 1})
+	if err == nil {
+		result.progress.Compound = &run.limits
+		commit, failure := s.actionCommitFromResult(a.session, a, c, req, result, stream, digest)
+		if failure == nil {
+			if seen := run.published[run.rootID]; seen != 0 {
+				commit.entry.NamedRolls = result.progress.Rolls[seen:]
+			}
+			commit.earlier = run.commits
+			return commit, nil
+		}
+		err = failure
+	}
+	if len(run.commits) == 0 && (previous == nil || errors.Is(err, errCallSelection) || errors.Is(err, errActionStepChoice)) {
+		if public := publicBudgetError(err); public != nil {
+			return nil, public
+		}
+		if errors.Is(err, errActionTargetNeeded) {
+			return nil, errActionTargetNeeded
+		}
+		return nil, err
+	}
+	reason := "Не удалось выполнить поддействие"
+	if public := publicBudgetError(err); public != nil {
+		reason = public.Error()
+	}
+	current := *run.root
+	current.Compound = &run.limits
+	commit := s.interruptActionProgress(a.session, &current, a.peer.member, c.Seq, stream, digest, reason, "interrupted")
+	commit.earlier = run.commits
+	s.diagnosticActionResult(c, result, err, 0)
+	return commit, nil
+}
+
+func (r *compoundExecution) execute(req ActionExecutionRequest, previous *actionProgress, input *actionStepRequest, frame compoundFrame) (ActionExecutionResult, error) {
+	if err := r.audience.validateActionActorTarget(req); err != nil {
+		return ActionExecutionResult{}, err
+	}
+	if err := r.audience.validateSpatialRequest(req); err != nil {
+		return ActionExecutionResult{}, err
+	}
+	context := &actionCallContext{limits: &r.limits, child: frame.child, manual: r.manual}
+	out, err := executeActionFrame(r.audience.session, r.audience.scene.ID, r.audience.peer.member, req, r.server.rollService.rng, previous, input, context)
+	if previous == nil && out.progress != nil {
+		out.progress.ID = frame.id
+	}
+	if !frame.child && out.progress != nil {
+		r.root = out.progress
+	}
+	return out, err
+}
+
+func (r *compoundExecution) advance(req ActionExecutionRequest, previous *actionProgress, input *actionStepRequest, frame compoundFrame) (ActionExecutionResult, error) {
+	var out ActionExecutionResult
+	if frame.depth > maxActionCallDepth {
+		return out, fmt.Errorf("compound call depth exceeded")
+	}
+	readRolls := 0
+	if previous != nil {
+		readRolls = len(previous.Rolls)
+	}
+	if previous != nil && previous.Call != nil {
+		out = resultForCall(previous.copyForTransition())
+		if !frame.child {
+			r.root = out.progress
+		}
+	} else {
+		if input != nil && hasCallSelection(input) {
+			return out, errActionStepChoice
+		}
+		if previous != nil && input != nil {
+			step := r.audience.session.Ruleset.actionPlans[req.ActionID].steps[previous.Step]
+			switch step.kind {
+			case "roll":
+				if input.ChoiceID != "" || !previous.ManualRolls {
+					return out, errActionStepChoice
+				}
+			case "choice":
+				if !slices.ContainsFunc(step.edges, func(edge actionStepEdge) bool { return edge.id == input.ChoiceID }) {
+					return out, errActionStepChoice
+				}
+			default:
+				return out, errActionStepChoice
+			}
+		}
+		var err error
+		out, err = r.execute(req, previous, input, frame)
+		if err != nil {
+			return out, err
+		}
+		input = nil
+	}
+	for out.progress != nil && out.progress.Call != nil {
+		parent := out.progress
+		if out.Plan != nil || out.Roll != nil || len(out.Messages) != 0 || len(out.Outcomes) != 0 {
+			if err := r.checkpoint(req, out, frame, readRolls); err != nil {
+				return out, err
+			}
+			readRolls = len(parent.Rolls)
+		}
+		plan := r.audience.session.Ruleset.actionPlans[req.ActionID]
+		step := plan.steps[parent.Step]
+		call := parent.Call
+		out = resultForCall(parent)
+		if call.Child == nil && input != nil && input.Stop {
+			onlyStop := *input
+			onlyStop.Stop = false
+			if !step.call.optional || input.ChoiceID != "" || hasCallSelection(&onlyStop) {
+				return out, errActionStepChoice
+			}
+			call.Count = call.Done
+			input = nil
+		}
+		if call.Done == call.Count {
+			var err error
+			out, err = r.execute(req, parent, nil, frame)
+			if err != nil {
+				return out, err
+			}
+			continue
+		}
+		if call.Child == nil && step.call.asks() && input == nil {
+			parent.Status = "waiting"
+			return out, nil
+		}
+		childFrame := compoundFrame{child: true, parentStep: step.id, iteration: call.Done + 1, depth: frame.depth + 1}
+		var childReq ActionExecutionRequest
+		var childInput *actionStepRequest
+		var childRolls int
+		if call.Child != nil {
+			if reason := actionProgressInvalid(r.audience.session, call.Child, time.Now()); reason != "" {
+				return out, fmt.Errorf("%s", reason)
+			}
+			childFrame.id, childReq, childInput = call.Child.ID, call.Child.Request, input
+			childRolls = len(call.Child.Rolls)
+		} else {
+			var err error
+			childReq, call.Candidate, err = r.audience.callRequest(parent, step.call, input)
+			if err != nil {
+				if input == nil {
+					return out, fmt.Errorf("configured source or target unavailable")
+				}
+				return out, err
+			}
+			r.limits.Calls++
+			if r.limits.Calls > maxActionCalls {
+				return out, fmt.Errorf("compound call limit exceeded")
+			}
+			childFrame.id = id()
+		}
+		child, err := r.advance(childReq, call.Child, childInput, childFrame)
+		input = nil
+		if err != nil {
+			return out, err
+		}
+		waiting := child.progress != nil && child.progress.Status == "waiting"
+		if step.call.commit == "sum" && child.Plan != nil {
+			return out, fmt.Errorf("a computational subaction produced writes")
+		}
+		if !waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 {
+			if err := r.checkpoint(childReq, child, childFrame, childRolls); err != nil {
+				return out, err
+			}
+		}
+		if waiting {
+			call.Child = child.progress
+			parent.Status = "waiting"
+			return out, nil
+		}
+		if step.call.commit == "sum" {
+			if err := addCallOutput(call, child.output); err != nil {
+				return out, err
+			}
+		}
+		summary := actionChildSummary{Name: r.audience.session.Ruleset.Registry.Actions[childReq.ActionID].Name}
+		if child.progress != nil {
+			summary.Note = child.progress.Reason
+			if outcomes := child.progress.Outcomes; len(outcomes) != 0 {
+				latest := outcomes[len(outcomes)-1]
+				latest.Message = ""
+				summary.Outcome = &latest
+			}
+		}
+		if child.Success != nil {
+			summary.Note = "Успех"
+			if !*child.Success {
+				summary.Note = "Неудача"
+			}
+		}
+		r.limits.History = append(r.limits.History, summary)
+		call.Child, call.Candidate = nil, ""
+		call.Done++
+	}
+	return out, nil
+}
+
+func resultForCall(progress *actionProgress) ActionExecutionResult {
+	req := progress.Request
+	out := ActionExecutionResult{progress: progress, ActionID: req.ActionID, ModeID: req.ModeID, ModeName: progress.ModeName,
+		Actor: ActionInstanceRef{CharacterID: req.CharacterID}, Target: req.Target}
+	if req.SourceID != "" {
+		out.Source = &ActionInstanceRef{CharacterID: req.CharacterID, ItemID: req.SourceID}
+	}
+	return out
+}
+
+func addCallOutput(call *actionCallState, output *actionStepValue) error {
+	if output == nil || output.Type != exprNumber {
+		return fmt.Errorf("subaction did not export a number")
+	}
+	total, ok := new(big.Rat).SetString(call.Sum)
+	raw, valid := output.binding()
+	if !ok || !valid {
+		return fmt.Errorf("invalid summed output")
+	}
+	value, err := checkedRat(total.Add(total, raw.(*big.Rat)))
+	if err != nil {
+		return err
+	}
+	frozen, err := freezeActionStepValue(value)
+	if err != nil {
+		return err
+	}
+	call.Sum = frozen.Text
+	return nil
+}
+
+func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result ActionExecutionResult, frame compoundFrame, previousRolls int) error {
+	command := r.command
+	command.Seq = 0
+	commit, err := r.server.actionCommitFromResult(r.audience.session, r.audience, command, req, result, "", "")
+	if err != nil {
+		return err
+	}
+	commit.progress = nil
+	commit.entry.WorkflowID = r.rootID
+	commit.entry.Checkpoint = true
+	if frame.child {
+		commit.entry.ChildID, commit.entry.CallStep, commit.entry.Iteration = frame.id, frame.parentStep, frame.iteration
+	}
+	if result.progress != nil {
+		from := max(previousRolls, r.published[frame.id])
+		commit.entry.NamedRolls = result.progress.Rolls[from:]
+		r.published[frame.id] = len(result.progress.Rolls)
+		if result.progress.Status == "calling" {
+			commit.entry.WorkflowState = "checkpoint"
+		}
+	}
+	oldRolls := r.audience.session.RollRevision
+	commit.apply(r.audience.session)
+	if commit.plan != nil && len(commit.plan.areas) != 0 {
+		session := r.audience.session
+		now := time.Now()
+		clock := &effectClockBatch{ss: session, clockTime: now}
+		commit.areaClock = clock
+		if err := clock.reconcileAreaModifiers(false); err != nil {
+			commit.rollback(session)
+			session.RollRevision = oldRolls
+			return err
+		}
+		session.areaModifiersDirty = false
+		for id := range clock.changed {
+			session.trackTimedCharacter(id, now)
+		}
+	}
+	r.commits = append(r.commits, commit)
+	return nil
+}
+
+func (a actionAudience) callRequest(parent *actionProgress, call *actionCall, input *actionStepRequest) (ActionExecutionRequest, string, error) {
+	candidate := call.candidates[0]
+	if input != nil {
+		index := slices.IndexFunc(call.candidates, func(c actionCallCandidate) bool { return c.id == input.ChoiceID })
+		if index < 0 {
+			return ActionExecutionRequest{}, "", errCallSelection
+		}
+		candidate = call.candidates[index]
+	}
+	plan := a.session.Ruleset.actionPlans[candidate.actionID]
+	req := ActionExecutionRequest{CharacterID: parent.Request.CharacterID, ActorTokenID: parent.Request.ActorTokenID,
+		ActionID: candidate.actionID, ModeID: candidate.modeID}
+	if input != nil && input.ActorTokenID != "" {
+		if !plan.spatial() || call.target != "choose" || req.ActorTokenID != "" && req.ActorTokenID != input.ActorTokenID {
+			return req, "", errCallSelection
+		}
+		req.ActorTokenID = input.ActorTokenID
+	}
+	switch call.source {
+	case "same":
+		req.SourceID = parent.Request.SourceID
+	case "choose":
+		if input != nil {
+			req.SourceID = input.SourceID
+		}
+	}
+	if input != nil && call.source != "choose" && input.SourceID != "" {
+		return req, "", errCallSelection
+	}
+	if call.source != "none" && !allowedCallItem(a.session, req.CharacterID, req.SourceID, candidate.objects) {
+		return req, "", errCallSelection
+	}
+	switch call.target {
+	case "same":
+		req.Target, req.TargetTokenID, req.Point = parent.Request.Target, parent.Request.TargetTokenID, parent.Request.Point
+	case "choose":
+		if input != nil {
+			req.Target, req.TargetTokenID, req.Point = input.Target, input.TargetTokenID, input.Point
+		}
+		if req.Target == nil && req.Point == nil {
+			return req, "", errCallSelection
+		}
+	}
+	if input != nil && call.target != "choose" && (input.Target != nil || input.TargetTokenID != "" || input.Point != nil) {
+		return req, "", errCallSelection
+	}
+	if call.target == "choose" && !validCallTarget(plan.selector, req) {
+		return req, "", errCallSelection
+	}
+	if err := a.validateActionActorTarget(req); err != nil {
+		return req, "", errCallSelection
+	}
+	if err := a.validateSpatialRequest(req); err != nil {
+		return req, "", errCallSelection
+	}
+	return req, candidate.id, nil
+}
+
+func validCallTarget(selector string, req ActionExecutionRequest) bool {
+	switch selector {
+	case "select(point)":
+		return req.Target == nil && req.TargetTokenID == "" && req.Point != nil
+	case "select(character)":
+		return req.Point == nil && req.Target != nil && req.Target.CharacterID != "" && req.Target.ItemID == "" && req.Target.ElementID == ""
+	case "select(object)":
+		return req.Point == nil && req.TargetTokenID == "" && req.Target != nil && req.Target.ElementID != "" && req.Target.CharacterID == "" && req.Target.ItemID == ""
+	}
+	return false
+}
+
+func allowedCallItem(session *Session, actorID, itemID string, objects []string) bool {
+	actor := effectiveCharacterConfig(session.CharacterInstances[actorID], EffectiveRegistry{Presets: session.Ruleset.Registry.Presets})
+	item, ok := findInventoryItem(actor, itemID)
+	return ok && item.Equipped && (len(objects) == 0 || slices.Contains(objects, item.ObjectID))
+}
+
+func compoundPublication(commit *actionCommit) []*actionCommit {
+	// Each journal event keeps its own renderable roll. Character watchers
+	// receive one projection of the durable final state for this command.
+	batch := make([]*actionCommit, 0, len(commit.earlier)+1)
+	changeBefore := map[string]CharacterInstance{}
+	changed := map[string]bool{}
+	otherAreas := map[string]bool{}
+	plan := &ActionChangePlan{}
+	collect := func(current *actionCommit) {
+		for id, before := range current.previous {
+			if _, ok := changeBefore[id]; !ok {
+				changeBefore[id] = before
+			}
+		}
+		maps.Copy(changed, current.changed)
+		if clock := current.areaClock; clock != nil {
+			for id, before := range clock.before {
+				if _, ok := changeBefore[id]; !ok {
+					changeBefore[id] = before
+				}
+			}
+			maps.Copy(changed, clock.changed)
+			for scene := range clock.areaBefore {
+				if scene.ID != commit.entry.SceneID {
+					otherAreas[scene.ID] = true
+				}
+			}
+		}
+		if current.plan != nil {
+			plan.Changes = append(plan.Changes, current.plan.Changes...)
+			plan.areas = append(plan.areas, current.plan.areas...)
+		}
+	}
+	for _, earlier := range commit.earlier {
+		collect(earlier)
+		event := *earlier
+		event.changed = nil
+		if event.plan != nil {
+			view := *event.plan
+			view.areas = nil
+			event.plan = &view
+		}
+		batch = append(batch, &event)
+	}
+	collect(commit)
+	if commit.plan != nil {
+		plan.areaBursts = commit.plan.areaBursts
+	}
+	final := *commit
+	final.previous, final.changed, final.plan = changeBefore, changed, plan
+	final.publishAreas = otherAreas
+	batch = append(batch, &final)
+	return batch
+}

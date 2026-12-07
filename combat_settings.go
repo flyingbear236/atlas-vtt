@@ -16,10 +16,11 @@ type TokenStateRule struct {
 	Disabled bool       `json:"disabled,omitempty"`
 }
 type CombatSettings struct {
-	Revision    uint64                        `json:"revision"`
-	TokenStates []TokenStateRule              `json:"tokenStates,omitempty"`
-	Refills     map[string]string             `json:"refills,omitempty"`
-	Costs       map[string]map[string]float64 `json:"costs,omitempty"`
+	ActionRollMode string                        `json:"actionRollMode,omitempty"`
+	Revision       uint64                        `json:"revision"`
+	TokenStates    []TokenStateRule              `json:"tokenStates,omitempty"`
+	Refills        map[string]string             `json:"refills,omitempty"`
+	Costs          map[string]map[string]float64 `json:"costs,omitempty"`
 }
 type CombatStatus struct {
 	Label string `json:"label"`
@@ -316,16 +317,19 @@ func (ss *Session) tokenCombatError(scene *Scene, t Token) error {
 	return nil
 }
 func validateCombatSettings(ss *Session, c CombatSettings) error {
-	if len(c.TokenStates) == 0 && len(c.Refills) == 0 && len(c.Costs) == 0 {
+	if c.ActionRollMode == "" && len(c.TokenStates) == 0 && len(c.Refills) == 0 && len(c.Costs) == 0 {
 		return nil
 	}
 	reg, err := rollRegistry(ss)
 	if err != nil {
 		return err
 	}
-	return validateCombatSettingsRegistry(ss, c, reg)
+	return validateCombatSettingsRegistry(ss.Ruleset, c, reg)
 }
-func validateCombatSettingsRegistry(ss *Session, c CombatSettings, reg EffectiveRegistry) error {
+func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c CombatSettings, reg EffectiveRegistry) error {
+	if c.ActionRollMode != "" && c.ActionRollMode != "automatic" && c.ActionRollMode != "manual" {
+		return fmt.Errorf("неизвестный режим бросков действия")
+	}
 	if len(c.TokenStates) > maxTokenStateRules || len(c.Refills) > 64 || len(c.Costs) > 512 {
 		return fmt.Errorf("превышен предел настроек боя")
 	}
@@ -352,8 +356,15 @@ func validateCombatSettingsRegistry(ss *Session, c CombatSettings, reg Effective
 		}
 	}
 	for action, cost := range c.Costs {
-		if _, ok := ss.Ruleset.actionPlans[action]; !ok || len(cost) > maxCostResources {
+		plan, ok := ruleset.actionPlans[action]
+		if !ok || len(cost) > maxCostResources {
 			return fmt.Errorf("некорректная стоимость %s", action)
+		}
+		if plan.callOnly {
+			return fmt.Errorf("стоимость внутреннего действия %s задаётся в рулсете", action)
+		}
+		if len(plan.modes) != 0 {
+			return fmt.Errorf("снимите переопределение стоимости %s: стоимость способов задаётся в рулсете", action)
 		}
 		for stat, n := range cost {
 			d := reg.Stats[stat]
@@ -439,8 +450,8 @@ func combatSettingsView(ss *Session) map[string]any {
 		}
 	}
 	for id, d := range reg.Actions {
-		if _, ok := ss.Ruleset.actionPlans[id]; ok && d.V04 != nil {
-			actions[id] = map[string]any{"name": d.Name, "cost": d.V04.values["cost"], "costScope": d.V04.values["cost_scope"]}
+		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && d.V04 != nil {
+			actions[id] = map[string]any{"name": d.Name, "cost": d.V04.values["cost"], "costScope": d.V04.values["cost_scope"], "hasModes": len(plan.modes) != 0}
 		}
 	}
 	return map[string]any{"stats": stats, "tokenStateDefaults": defaults, "refills": refills, "actions": actions, "overrides": ss.CombatSettings}
@@ -481,7 +492,7 @@ func canFinishCombatTurn(ss *Session, scene *Scene, member *Member, cmd *Initiat
 // Drop an entire invalid cost override rather than silently making an action cheaper.
 func pruneCombatSettings(ss *Session, reg EffectiveRegistry) CombatSettings {
 	old := ss.CombatSettings
-	next := CombatSettings{Revision: old.Revision + 1, Refills: map[string]string{}, Costs: map[string]map[string]float64{}}
+	next := CombatSettings{Revision: old.Revision + 1, Refills: map[string]string{}, Costs: map[string]map[string]float64{}, ActionRollMode: old.ActionRollMode}
 	for _, r := range old.TokenStates {
 		if validateTokenStateRule(r, reg.Stats[r.StatID]) == nil && (!r.Disabled || hasDefaultTokenState(reg, r)) {
 			next.TokenStates = append(next.TokenStates, r)
@@ -494,7 +505,7 @@ func pruneCombatSettings(ss *Session, reg EffectiveRegistry) CombatSettings {
 		}
 	}
 	for id, cost := range old.Costs {
-		if _, ok := ss.Ruleset.actionPlans[id]; !ok {
+		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || len(plan.modes) != 0 {
 			continue
 		}
 		valid := true
