@@ -37,7 +37,6 @@ type ActionExecutionResult struct {
 	Target           *ActionInstanceRef     `json:"target,omitempty"`
 	Roll             *ActionExecutionRoll   `json:"roll,omitempty"`
 	Variables        map[string]any         `json:"variables,omitempty"`
-	Success          *bool                  `json:"success,omitempty"`
 	Messages         []string               `json:"messages,omitempty"`
 	Outcomes         []ActionOutcome        `json:"outcomes,omitempty"`
 	Plan             *ActionChangePlan      `json:"plan,omitempty"`
@@ -58,6 +57,7 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	objectInteraction     *ObjectInteraction
 	callContext           *actionCallContext
 	combatParticipant     bool
 	combatOwnTurn         bool
@@ -137,31 +137,38 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 		}
 		run.result.Roll = roll
 	}
-	if action.success != nil && !run.skip("success", action.success.UsesOptionalTarget) {
-		value, err := run.frame.Evaluate(action.success)
+	var selected *actionOutcomeCase
+	// Resolve before any writes, preserving the existing snapshot semantics.
+	for i := range action.outcomes {
+		b := &action.outcomes[i]
+		prefix := atomicOutcomePath(i)
+		match, skipped, err := run.matchesOutcome(atomicOutcomeStep, b, prefix)
 		if err != nil {
-			return run.failure("success", err)
+			return run.failure(prefix+"when", err)
 		}
-		run.result.Success = &value.flag
+		if skipped {
+			break
+		}
+		if match {
+			selected = b
+			break
+		}
 	}
 	if op, err := run.consequences("", action.direct); err != nil {
 		return run.failure(op, err)
 	}
-	if run.result.Success != nil {
-		prefix, block := "on.fail.", action.onFail
-		if *run.result.Success {
-			prefix, block = "on.success.", action.onSuccess
-		}
-		run.appendTraceStep(ActionTraceStep{Kind: "branch", Name: prefix, Result: traceScalar(*run.result.Success)})
-		if op, err := run.consequences(prefix, block); err != nil {
-			return run.failure(op, err)
-		}
-	} else if action.success != nil {
-		if action.onSuccess.hasOperations() {
-			run.skip("on.success", true)
-		}
-		if action.onFail.hasOperations() {
-			run.skip("on.fail", true)
+	if selected != nil {
+		outcome := selected.outcome
+		run.result.Outcomes = append(run.result.Outcomes, outcome)
+		run.appendTraceStep(ActionTraceStep{Kind: "branch", Name: atomicOutcomeStep, Result: outcome.ID})
+		// Messages remain in the common consequence stream (including target access checks).
+		for i := range action.outcomes {
+			if &action.outcomes[i] == selected {
+				if op, err := run.consequences(atomicOutcomePath(i), selected.consequences); err != nil {
+					return run.failure(op, err)
+				}
+				break
+			}
 		}
 	}
 	return run.finish()
@@ -349,7 +356,6 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	r.result.Trace = &ActionTrace{}
 	if def := registry.Actions[req.ActionID]; def.V04 != nil {
 		r.result.Trace.RollFormula, _ = def.V04.values["roll"].(string)
-		r.result.Trace.SuccessFormula, _ = def.V04.values["success"].(string)
 	}
 	r.frame.observeRead = r.appendTraceRead
 	r.frame.observeStep = r.appendTraceStep
@@ -396,7 +402,8 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		if !ok || !activeObject(element) || !scene.ensureRuntime().elementPublic(element) {
 			return fmt.Errorf("selected object is unavailable")
 		}
-		bindings["target"] = map[string]any{"id": element.ID, "name": objectName(element)}
+		bindings["target"] = map[string]any{"id": element.ID, "name": objectName(element), "object": element.Interaction.Attributes}
+		r.objectInteraction = element.Interaction
 		r.refs["target"] = ref
 		r.result.Target = &ref
 		return nil

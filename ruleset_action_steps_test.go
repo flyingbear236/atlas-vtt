@@ -22,7 +22,7 @@ modes.standard = { name = "Обычный", cost = { effort_step = 1 } }
 steps = [
   { id = "target", kind = "target", next = "hit" },
   { id = "hit", kind = "roll", name = "Попадание", formula = "1d20 + stat.effort_step.current", next = "outcome" },
-  { id = "outcome", kind = "branch", formula = 'if(result.hit >= 12, "hit", "miss")', name = "Промах", cases = [{ value = "hit", name = "Попадание", next = "damage" }], next = "miss" },
+  { id = "outcome", kind = "branch", cases = [{ id = "hit", name = "Попадание", when = "result.hit >= 12", next = "damage" }], otherwise = { id = "miss", name = "Промах", next = "miss" } },
   { id = "damage", kind = "roll", name = "Урон", formula = "1d4 + if(result.hit >= 20, 4, 0)", next = "apply" },
   { id = "apply", kind = "apply", apply = { path = "target.stat.hp.current", formula = "value - result.damage" }, next = "done" },
   { id = "miss", kind = "apply", message = "Промах", next = "done" },
@@ -165,9 +165,9 @@ func TestActionStepCompilerRejectsInvalidGraphAndContext(t *testing.T) {
 		{`next = "outcome"`, `next = "absent"`},
 		{`value - result.damage`, `value - result.done`},
 		{`message = "Промах"`, `message = "{result.damage}"`},
-		{`value = "hit"`, `value = 1`},
+		{`when = "result.hit >= 12"`, `when = "1"`},
 		{`floor(5 / 2), 5)`, `floor(5 / 2), 1d6)`},
-		{`id = "miss"`, `id = "damage"`},
+		{`id = "miss", kind = "apply"`, `id = "damage", kind = "apply"`},
 	} {
 		text := strings.Replace(stagedRules, tc.old, tc.invalid, 1)
 		if _, err := ParseRulesetTOML([]byte(executorRules + text)); err == nil {

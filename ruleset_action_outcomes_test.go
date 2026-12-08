@@ -124,3 +124,33 @@ steps = [
 		t.Fatalf("exported outcomes were invalid: %v", err)
 	}
 }
+
+func TestAtomicOutcomeOptionalAndUnconditional(t *testing.T) {
+	ss, member := executorSession(t)
+	rs, err := ParseRulesetTOML([]byte(executorRules + `
+[action.no_outcome]
+message = "Done"
+[action.single_outcome]
+outcomes = [{id="done", name="Done"}]
+[action.optional_outcome]
+outcomes = [{id="rare", name="Rare", when="false"}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	for _, tc := range []struct{ action, want string }{{"no_outcome", ""}, {"single_outcome", "done"}, {"optional_outcome", ""}} {
+		ss.CharacterInstances["hero"] = WithActionAdded(ss.CharacterInstances["hero"], tc.action)
+		r, err := ExecuteRulesetAction(ss, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: tc.action}, &deterministicDiceRNG{failAt: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" {
+			if len(r.Outcomes) != 0 {
+				t.Fatal(r.Outcomes)
+			}
+		} else if len(r.Outcomes) != 1 || r.Outcomes[0].ID != tc.want {
+			t.Fatal(r.Outcomes)
+		}
+	}
+}

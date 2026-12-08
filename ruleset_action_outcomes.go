@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -23,10 +24,11 @@ type ActionOutcome struct {
 }
 
 type actionOutcomeCase struct {
-	outcome ActionOutcome
-	next    int
-	when    *Expression
-	message *actionMessage
+	outcome      ActionOutcome
+	next         int
+	when         *Expression
+	message      *actionMessage
+	consequences actionConsequences
 }
 
 type actionOutcomeSpec struct {
@@ -95,7 +97,7 @@ func parseOutcomeSpec(fields map[string]any, indices map[string]int, index int, 
 	}
 	o := &spec.compiled.outcome
 	o.ID, _ = fields["id"].(string)
-	if validateID(o.ID) != nil || len(o.ID) > maxStepValueSize {
+	if validateID(o.ID) != nil || strings.Contains(o.ID, "/") || len(o.ID) > maxStepValueSize {
 		return spec, fmt.Errorf("invalid outcome id")
 	}
 	o.Name, err = rulesetString(fields, "name", true)
@@ -119,7 +121,9 @@ func parseOutcomeSpec(fields map[string]any, indices map[string]int, index int, 
 	if len(spec.message) > maxOutcomeMessageBytes {
 		return spec, fmt.Errorf("outcome message exceeds %d bytes", maxOutcomeMessageBytes)
 	}
-	spec.compiled.next, err = nextActionStep(fields["next"], indices, index)
+	if indices != nil {
+		spec.compiled.next, err = nextActionStep(fields["next"], indices, index)
+	}
 	return spec, err
 }
 
@@ -146,15 +150,14 @@ func validActionOutcomes(outcomes []ActionOutcome) bool {
 }
 
 func (r *actionExecution) selectNamedOutcome(progress *actionProgress, step actionStep) (int, error) {
-	for _, branch := range step.outcomes {
-		if branch.when != nil {
-			match, err := r.frame.Evaluate(branch.when)
-			if err != nil {
-				return -1, err
-			}
-			if !match.flag {
-				continue
-			}
+	for i := range step.outcomes {
+		branch := step.outcomes[i]
+		match, _, err := r.matchesOutcome(step.id, &branch, step.id+"."+branch.outcome.ID+".")
+		if err != nil {
+			return -1, err
+		}
+		if !match {
+			continue
 		}
 		if err := r.callContext.recordResult(); err != nil {
 			return -1, err
@@ -179,4 +182,154 @@ func (r *actionExecution) selectNamedOutcome(progress *actionProgress, step acti
 		return branch.next, nil
 	}
 	return -1, fmt.Errorf("no outcome matched")
+}
+
+// Atomic outcomes share the workflow outcome identity and presentation. A missing
+// when is an optional final fallback; no matching case is a valid empty outcome.
+const atomicOutcomeStep = "action"
+
+func atomicOutcomePath(i int) string { return fmt.Sprintf("outcomes.%d.", i) }
+func parseAtomicOutcomes(raw any) ([]actionOutcomeSpec, []map[string]any, error) {
+	if raw == nil {
+		return nil, nil, nil
+	}
+	if list, ok := raw.([]any); ok && len(list) == 0 {
+		return nil, nil, nil
+	}
+	tables, err := actionStepTableList(raw, maxBranchOutcomes)
+	if err != nil {
+		return nil, nil, err
+	}
+	specs := make([]actionOutcomeSpec, 0, len(tables))
+	seen := map[string]bool{}
+	for i, fields := range tables {
+		if err := checkStepFields(fields, "id name color when message apply grant consume area"); err != nil {
+			return nil, nil, err
+		}
+		meta := map[string]any{}
+		for _, key := range []string{"id", "name", "color", "when"} {
+			if v, ok := fields[key]; ok {
+				meta[key] = v
+			}
+		}
+		_, conditional := meta["when"]
+		if !conditional && i != len(tables)-1 {
+			return nil, nil, fmt.Errorf("unconditional outcome must be last")
+		}
+		spec, err := parseOutcomeSpec(meta, nil, 0, conditional)
+		if err != nil {
+			return nil, nil, fmt.Errorf("outcomes.%d: %w", i, err)
+		}
+		id := spec.compiled.outcome.ID
+		if seen[id] {
+			return nil, nil, fmt.Errorf("duplicate outcome %q", id)
+		}
+		seen[id] = true
+		spec.compiled.outcome.StepID = atomicOutcomeStep
+		specs = append(specs, spec)
+	}
+	return specs, tables, nil
+}
+
+// Both action forms publish the same stable step/outcome pair.
+func outcomeKey(step, id string) string { return step + "/" + id }
+
+type objectOutcomeOption struct {
+	ActionOutcome
+	Conditional bool   `json:"conditional"`
+	Formula     string `json:"formula,omitempty"`
+}
+
+func newObjectOutcomeOption(o ActionOutcome, condition *Expression) objectOutcomeOption {
+	option := objectOutcomeOption{ActionOutcome: o, Conditional: condition != nil}
+	if condition != nil {
+		option.Formula = condition.traceFormula
+	}
+	return option
+}
+
+func (a compiledAction) objectOutcomeOptions() []objectOutcomeOption {
+	var out []objectOutcomeOption
+	for _, b := range a.outcomes {
+		out = append(out, newObjectOutcomeOption(b.outcome, b.when))
+	}
+	for _, step := range a.steps {
+		for _, b := range step.outcomes {
+			o := b.outcome
+			o.StepID = step.id
+			out = append(out, newObjectOutcomeOption(o, b.when))
+		}
+	}
+	return out
+}
+func (a compiledAction) atomicConsequenceBlocks() []actionConsequences {
+	out := []actionConsequences{a.direct}
+	for _, b := range a.outcomes {
+		out = append(out, b.consequences)
+	}
+	return out
+}
+func (a compiledAction) consequenceBlocks() []actionConsequences {
+	out := a.atomicConsequenceBlocks()
+	for _, step := range a.steps {
+		if step.kind == "apply" {
+			out = append(out, step.consequences)
+		}
+	}
+	return out
+}
+
+func (r *actionExecution) matchesOutcome(step string, b *actionOutcomeCase, prefix string) (bool, bool, error) {
+	program := b.when
+	if r.objectInteraction != nil && b.when != nil {
+		reaction := r.objectInteraction.Reactions[r.result.ActionID]
+		if formula := reaction.Conditions[outcomeKey(step, b.outcome.ID)]; formula != "" {
+			root, err := parseExpression(formula)
+			if err != nil {
+				return false, false, err
+			}
+			resolve := func(path []string) (exprType, error) {
+				address := rulesetPath(path)
+				if local := r.frame.Locals[address]; local != nil {
+					return local.Type, nil
+				}
+				raw, ok := expressionBinding(r.frame.Bindings, address, path)
+				if !ok && path[0] == "stat" {
+					raw, ok = expressionBinding(r.frame.Bindings, "actor."+address, append([]string{"actor"}, path...))
+				}
+				if !ok && path[0] == "actor" && len(path) > 2 && path[1] == "stat" {
+					raw, ok = expressionBinding(r.frame.Bindings, rulesetPath(path[1:]), path[1:])
+				}
+				if !ok {
+					return "", fmt.Errorf("unknown object condition reference %q", address)
+				}
+				v, err := exprScalar(raw)
+				return v.typ, err
+			}
+			program, err = checkExpression(root, resolve, false)
+			if err != nil {
+				return false, false, err
+			}
+			if !exprFits(program.Type, exprBool) {
+				return false, false, fmt.Errorf("object condition must be boolean")
+			}
+			program.Type = exprBool
+			program.traceName = prefix + "when"
+			program.traceFormula = formula
+		}
+	}
+	if program == nil {
+		return true, false, nil
+	}
+	if r.skip(prefix+"when", program.UsesOptionalTarget) {
+		return false, true, nil
+	}
+	value, err := r.frame.Evaluate(program)
+	if err != nil {
+		return false, false, err
+	}
+	if value.typ != exprBool {
+		return false, false, fmt.Errorf("outcome condition must be boolean")
+	}
+	return value.flag, false, nil
 }

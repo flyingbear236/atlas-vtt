@@ -50,8 +50,12 @@ cost = {ap = 1, mana = 99}
 message = "impossible"
 [action.half]
 cost = {ap = "stat.effort * 0.5"}
-success = "false"
 message = "half"
+outcomes = [
+  { id = "success", name = "Успех", when = "false" },
+  { id = "fail", name = "Неудача" },
+]
+
 [action.free]
 message = "free"
 [character.runner]
@@ -134,7 +138,7 @@ func TestCombatBudgetAtomicAlternativesAndRefill(t *testing.T) {
 	c.EffectIDs = []string{"slow"}
 	ss.CharacterInstances[c.ID] = c
 	out := apply("half")
-	if out.Success == nil || *out.Success || resource("ap").Number() != 1 {
+	if !hasTestOutcome(out.Outcomes, "fail") || resource("ap").Number() != 1 {
 		t.Fatal("failed roll must still pay modified cost")
 	}
 	if out, err := run("free"); err != nil || out.Plan != nil {

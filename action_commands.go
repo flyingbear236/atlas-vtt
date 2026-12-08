@@ -61,7 +61,6 @@ type ActionEvent struct {
 	Timestamp     time.Time            `json:"timestamp"`
 	Roll          *ActionExecutionRoll `json:"roll,omitempty"`
 	RollTotalText string               `json:"rollTotalText,omitempty"`
-	Success       *bool                `json:"success,omitempty"`
 	Messages      []string             `json:"messages,omitempty"`
 	ObjectText    string               `json:"objectText,omitempty"`
 	Trace         *ActionTrace         `json:"trace,omitempty"`
@@ -411,7 +410,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		ExecutionID: id(), SceneID: p.sceneID, CharacterID: req.CharacterID, ActionID: req.ActionID, Timestamp: s.rollService.now().UTC(),
 		ModeID: result.ModeID, ModeName: result.ModeName,
 		UserID: p.member.ID, AuthorName: p.member.Name, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: session.Ruleset.Registry.Actions[req.ActionID].Name,
-		Revision: session.ActionRevision + 1, Roll: result.Roll, Success: result.Success, Messages: result.Messages, Outcomes: result.Outcomes, Trace: result.Trace,
+		Revision: session.ActionRevision + 1, Roll: result.Roll, Messages: result.Messages, Outcomes: result.Outcomes, Trace: result.Trace,
 	}, Details: encoded, Stream: stream, Seq: c.Seq, Digest: digest, Target: result.Target, MessageAccess: messageAccess(result)}
 	if progress := result.progress; progress != nil {
 		if progress.PaymentCommit == "" && len(progress.Payment) != 0 {
@@ -429,7 +428,11 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
 	if result.Target != nil && result.Target.ElementID != "" && (result.progress == nil || result.progress.Status == "completed") {
 		e := a.scene.Elements[result.Target.ElementID]
-		response := objectReaction(e, req.ActionID, result.Success)
+		outcomes := result.Outcomes
+		if result.progress != nil {
+			outcomes = result.progress.Outcomes
+		}
+		response := objectReaction(e, req.ActionID, outcomes)
 		entry.ObjectResponse = &response
 	}
 	return &actionCommit{entry: entry, plan: result.Plan, progress: result.progress}, nil

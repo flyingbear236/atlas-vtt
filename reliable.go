@@ -166,6 +166,7 @@ type Command struct {
 	FloorProperties          FloorProperties            `json:"floorProperties,omitempty"`
 	Layer                    Layer                      `json:"layer,omitempty"`
 	LayerProperties          LayerProperties            `json:"layerProperties,omitempty"`
+	SceneObjectPresetID      string                     `json:"sceneObjectPresetId,omitempty"`
 	CopyElementID            string                     `json:"copyElementId,omitempty"`
 	CopyElementZOrder        *int                       `json:"copyElementZOrder,omitempty"`
 	Element                  SceneElement               `json:"element,omitempty"`

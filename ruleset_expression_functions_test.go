@@ -151,10 +151,7 @@ var.alive = "stat.hp.current > 0 AND target.stat.hp.current > 0"
 var.chance = "clamp(85 + stat.strength.bonus, 5, 95)"
 var.absorbed = "min(floor(roll * 0.15), 2)"
 var.damage = "max(0, roll - var.absorbed)"
-success = "var.alive AND var.chance >= 85"
-[action.weapon.damage.on.success]
-message = "Damage {var.damage}"
-apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)" }`
+outcomes = [{ id = "success", name = "Успех", when = "var.alive AND var.chance >= 85", message = "Damage {var.damage}", apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)" } }]`
 	source := strings.Replace(executorRules, old, newAction, 1)
 	if source == executorRules {
 		t.Fatal("test fixture changed")
@@ -172,7 +169,7 @@ apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Success == nil || !*out.Success || out.Roll == nil || out.Roll.Total != 7 || rng.next != 1 || out.Variables["var.alive"] != true || out.Variables["var.damage"] != int64(6) || !slices.Contains(out.Messages, "Damage 6") {
+	if !hasTestOutcome(out.Outcomes, "success") || out.Roll == nil || out.Roll.Total != 7 || rng.next != 1 || out.Variables["var.alive"] != true || out.Variables["var.damage"] != int64(6) || !slices.Contains(out.Messages, "Damage 6") {
 		t.Fatalf("unexpected result: %+v", out)
 	}
 	if out.Plan == nil || out.Plan.replacements["goblin"].ResourceCurrent["hp"].Integer() != 0 {

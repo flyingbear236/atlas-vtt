@@ -145,10 +145,10 @@ func (s *Server) finishDiagnosticOperation(ss *Session, p *peer, c Command, d *d
 
 func diagnosticActionStage(value string) string {
 	switch value {
-	case "context", "roll", "success", "plan":
+	case "context", "roll", "plan":
 		return value
 	}
-	for _, prefix := range []string{"on.success", "on.fail", "apply", "message", "effect", "set", "add", "remove"} {
+	for _, prefix := range []string{"outcomes", "apply", "message", "effect", "set", "add", "remove"} {
 		if value == prefix || strings.HasPrefix(value, prefix+".") {
 			return prefix
 		}
@@ -183,8 +183,8 @@ func (s *Server) diagnosticActionResult(c Command, result ActionExecutionResult,
 			changes = len(result.Plan.Changes)
 		}
 		args = append(args, "changes", changes, "has_roll", result.Roll != nil)
-		if result.Success != nil {
-			args = append(args, "branch", *result.Success)
+		if len(result.Outcomes) > 0 {
+			args = append(args, "outcome_count", len(result.Outcomes))
 		}
 		if tr := result.Trace; tr != nil {
 			args = append(args, "steps", len(tr.Steps), "effects", len(tr.Effects), "reads", len(tr.Reads), "trace_truncated", tr.Truncated)

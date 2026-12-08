@@ -7,6 +7,18 @@ function element(tag,text){
  return node;
 }
 
+// Preview only: no expression is executed on the client.
+export function phaseFormula(phase){
+ const known=knownActionFormula(phase),short=known?.text||shortActionFormula(phase);
+ if(short)return `${known?.partial?'≈ ':''}${short}`;
+ return phase.formula|| (phase.kind==='roll'?'При выполнении':'');
+}
+
+function phaseIcon(status){
+ const path={done:'<path d="m4 8 3 3 6-7"/>',current:'<path d="m6 4 5 4-5 4Z"/>',ready:'<path d="m6 4 5 4-5 4Z"/>',locked:'<rect x="4" y="7" width="8" height="6" rx="1"/><path d="M6 7V5a2 2 0 0 1 4 0v2"/>'}[status];
+ return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+}
+
 export function actionStepIntent(progress, choiceId='', cancel=false, sourceId=''){
  if(!progress?.id||!progress.stepId||!Number.isSafeInteger(progress.version)||progress.version<1)return null;
  const intent={executionId:progress.id,version:progress.version,stepId:progress.stepId};
@@ -35,13 +47,13 @@ export class ActionProgressPanel {
  constructor(parent,{inlineRoots=()=>[],submit,pickTarget,isPending,isStarting,notify}){
   Object.assign(this,{inlineRoots,submit,pickTarget,commandPending:isPending,isStarting,notify});
   this.sceneId='';this.rows=new Map();this.presentations=new Map();this.inline=new WeakMap();
-  this.firstRolls=new WeakMap();this.firstRollsAfterPresentation=new Map();
+  this.firstRolls=new WeakMap();this.firstRollsAfterPresentation=new Map();this.lastResults=new Map();
   this.root=element('section');this.root.className='action-progress-panel';this.root.hidden=true;
   this.root.setAttribute('aria-label','Ожидающие действия');
   parent.append(this.root);
  }
  attach(slot,action){this.inline.set(slot,action);slot.dataset.actionPhases='';}
- armFirstRoll(command,phaseId){if(command&&phaseId)this.firstRolls.set(command,phaseId);}
+ armFirstRoll(command,phaseId){if(command?.action)this.lastResults.delete(this.actionKey(command.action));if(command&&phaseId)this.firstRolls.set(command,phaseId);}
  isPending(id){
   const progress=this.rows.get(id);
   return this.presentations.has(id)||this.commandPending(id)||!!(progress&&this.isStarting?.(progress));
@@ -50,13 +62,13 @@ export class ActionProgressPanel {
   const next=visible?sceneId:'';
   if(this.sceneId===next)return;
   this.sceneId=next;
-  this.rows.clear();this.presentations.clear();this.firstRolls=new WeakMap();this.firstRollsAfterPresentation.clear();
+  this.rows.clear();this.presentations.clear();this.firstRolls=new WeakMap();this.firstRollsAfterPresentation.clear();this.lastResults.clear();
   this.render();
  }
  receive(message,defer){
   if(!this.sceneId||message.sceneId!==this.sceneId)return;
   if(message.type==='rollHistory'){
-   this.rows.clear();this.presentations.clear();this.firstRollsAfterPresentation.clear();
+   this.rows.clear();this.presentations.clear();this.firstRollsAfterPresentation.clear();this.lastResults.clear();
    for(const progress of message.pendingActions||[])this.rows.set(progress.id,progress);
   }else if(message.type==='actionProgress'){
    const id=message.executionId,version=message.progress?.version;
@@ -78,12 +90,20 @@ export class ActionProgressPanel {
   const first=this.firstRollsAfterPresentation.get(id);
   this.firstRollsAfterPresentation.delete(id);
   if(progress){
-   this.rows.set(id,progress);
+   this.rows.set(id,progress);this.lastResults.delete(this.actionKey(progress));
    if(first?.version===progress.version)this.submitFirstRoll(progress,first.phaseId);
    return;
   }
   const previous=this.rows.get(id);
   this.rows.delete(id);
+  if(message.completed){
+   const key=this.actionKey(message.completed);
+   this.lastResults.delete(key);
+   if(message.completed.rolls?.length){
+    this.lastResults.set(key,message.completed);
+    if(this.lastResults.size>64)this.lastResults.delete(this.lastResults.keys().next().value);
+   }
+  }
   if(previous?.canContinue&&reason)this.notify(reason,message.presentationId);
  }
  submitFirstRoll(progress,phaseId){
@@ -126,39 +146,63 @@ export class ActionProgressPanel {
   }
   for(const slot of slots){
    const action=this.inline.get(slot);if(!action)continue;
-   const progress=activeRows.get(this.actionKey(action));
+   const key=this.actionKey(action),progress=activeRows.get(key);
    const visible=!slot.closest('[hidden],[inert]');
    const starting=!!this.isStarting?.(action),pending=!!progress&&this.isPending(progress.id);
+   const last=!progress&&!starting?this.lastResults.get(key):undefined;
    if(progress&&visible)inlineRows.add(progress.id);
    const previous=action.rendered;
-   if(previous?.progress===progress&&previous?.starting===starting&&previous?.pending===pending&&previous?.visible===visible)continue;
-   action.rendered={progress,starting,pending,visible};
-   action.setStartingDisabled(action.disabled||!!progress||!!starting);
-   slot.replaceChildren();
-   const strip=element('div');strip.className='action-phase-strip';slot.append(strip);
-   let activeRoll=false;
+   if(previous?.progress===progress&&previous?.starting===starting&&previous?.pending===pending&&previous?.visible===visible&&previous?.last===last)continue;
+   action.rendered={progress,starting,pending,visible,last};
    const phases=action.phases.filter(phase=>phase.kind!=='target');
-   for(const [index,phase] of phases.entries()){
-    const current=!!progress&&phase.id===progress.phaseId;
-    const first=!progress&&index===0;
-    const row=element('div');row.className='action-phase-row';
-    if(action.manual||progress){
-     const button=element('button',phase.name);button.type='button';button.className='action-phase-button';
-     if(current)button.setAttribute('aria-current','step');
-     const roll=current&&progress.stepKind==='roll'&&progress.canContinue&&!action.disabled;
-     button.disabled=roll?pending:!first||action.disabled||starting;
-     if(roll){activeRoll=true;this.bindStepButton(button,progress,'');}
-     else if(first)button.onclick=()=>action.start(phase);
-     row.append(button);
-    }else row.append(element('span',phase.name));
-    const known=knownActionFormula(phase),formula=known?.text||shortActionFormula(phase);
-    const text=formula?`${known?.partial?'≈ ':''}${formula}`:phase.kind==='roll'?'При выполнении':'';
-    const hint=[phase.description,...(phase.notes||[])].filter(Boolean).join('\n');
-    if(hint)row.title=hint;
-    if(text||phase.conditional)row.append(element('small',[text,phase.conditional?'Условно':''].filter(Boolean).join(' · ')));
-    strip.append(row);
+   const single=phases.length<=1;
+   const currentPhase=phases.find(phase=>phase.id===progress?.phaseId);
+   const canRoll=progress?.stepKind==='roll'&&progress.canContinue&&!action.disabled;
+   // A single visible roll uses the action header itself, even if an earlier
+   // automatic step meant that the initial click could not submit that roll.
+   const headerRoll=single&&!!currentPhase&&canRoll&&!!action.setHeaderRoll;
+   const resume=headerRoll?()=>this.submitRoll(progress):undefined;
+   action.setStartingDisabled(action.disabled||!!progress||!!starting);
+   action.setHeaderRoll?.(resume,pending,progress);
+   slot.replaceChildren();
+   let activeRoll=headerRoll;
+   let matchedCurrent=false;
+   if(!single){
+    const strip=element('div');strip.className='action-phase-strip';slot.append(strip);
+    for(const [index,phase] of phases.entries()){
+     const current=!!progress&&phase.id===progress.phaseId;
+     const first=!progress&&index===0;
+     const completed=!current&&progress?.phaseResults?.[phase.id];
+     const roll=current&&progress.stepKind==='roll';
+     const buttonNeeded=action.manual||!!progress;
+     const row=element(buttonNeeded?'button':'div');row.className='action-phase-row'+(buttonNeeded?' action-phase-button':'');
+     const status=completed?'done':current?'current':first?'ready':'locked';
+     row.dataset.phaseState=status;
+     if(current){row.setAttribute('aria-current','step');matchedCurrent=true;}
+     if(buttonNeeded){
+      row.type='button';row.disabled=roll?!canRoll||pending:!first||action.disabled||starting;
+      if(roll){activeRoll=true;this.bindStepButton(row,progress,'');}
+      else if(first)row.onclick=()=>action.start(phase);
+     }
+     const icon=element('span');icon.className='action-phase-icon';icon.setAttribute('aria-hidden','true');
+     icon.innerHTML=phaseIcon(status);
+     const name=element('span',phase.name);name.className='action-phase-name';
+     if(phase.conditional){const hint=element('small','Условно');hint.className='action-phase-condition';name.append(hint);}
+     const formula=element('span',phaseFormula(phase));formula.className='action-phase-formula';
+     const hint=[phase.description,...(phase.notes||[])].filter(Boolean).join('\n');
+     if(hint)row.title=hint;
+     if(completed){
+      const total=completed.calculated??completed.total;
+      if(total!=null){const value=element('strong',total);value.className='action-phase-result';value.title=completed.calculated!=null?`Бросок: ${completed.total}; расчёт: ${completed.calculated}`:`Итог броска: ${completed.total}`;formula.append(value);}
+     }
+     row.append(icon,name,formula);strip.append(row);
+    }
    }
-   if(progress&&visible)slot.append(this.progressCard(progress,activeRoll,true,action.disabled));
+   if(progress&&visible)slot.append(this.progressCard(progress,activeRoll,true,action.disabled,matchedCurrent));
+   else if(last&&visible){
+    const summary=element('small',`Последний результат: ${last.rolls.map(roll=>`${roll.name} ${roll.total}`).join(' · ')}`);
+    summary.className='action-phase-last-result';slot.append(summary);
+   }
   }
   this.root.replaceChildren();
   for(const progress of this.rows.values()){
@@ -166,6 +210,11 @@ export class ActionProgressPanel {
   }
   this.root.hidden=!this.root.children.length;
   if(focused)[...this.root.querySelectorAll('button'),...slots.flatMap(slot=>[...slot.querySelectorAll('button')])].find(button=>button.dataset.stepControl===focused&&!button.disabled)?.focus({preventScroll:true});
+ }
+ submitRoll(progress){
+  if(this.isPending(progress.id))return;
+  const intent=actionStepIntent(progress);
+  if(intent&&this.submit(this.sceneId,intent))this.render();
  }
  actionKey({characterId,actionId,sourceId}){return [characterId,actionId,sourceId||''].join('\0');}
  bindStepButton(button,progress,choiceId,cancel=false){
@@ -176,12 +225,12 @@ export class ActionProgressPanel {
    if(intent&&this.submit(this.sceneId,intent))this.render();
   };
  }
- progressCard(progress,inlineRoll,inline,disabled){
+ progressCard(progress,inlineRoll,inline,disabled,matchedCurrent=false){
    const card=element('article');card.className=inline?'action-progress-inline':'action-progress-card';
    if(!inline)card.append(element('strong',[progress.name||'Действие',progress.modeName].filter(Boolean).join(' · ')));
-   if(!inlineRoll)card.append(element('span',progress.stepName));
+   if(!inlineRoll&&!matchedCurrent)card.append(element('span',progress.stepName));
    if(progress.payment?.length)card.append(element('small',`Оплачено · ${progress.payment.map(entry=>`${entry.name} ${entry.amount}`).join(', ')}`));
-   for(const roll of progress.rolls||[])card.append(element('small',`${roll.name} · ${roll.total}`));
+   if(!inline||!matchedCurrent)for(const roll of progress.rolls||[])card.append(element('small',`${roll.name} · ${roll.total}`));
    for(const outcome of progress.outcomes||[])card.append(outcomeText(outcome,outcome.name));
    if(progress.reason)card.append(element('small',progress.reason));
    if(progress.call)card.append(element('small',`Выполнено ${progress.call.done} из ${progress.call.count}`));
@@ -232,7 +281,7 @@ export class ActionProgressPanel {
      }
     }else for(const option of progress.options||[])add(option.name,option.id);
    }
-   add('Прервать','',true);
+   if(progress.canContinue)add('Прервать','',true);
    card.append(controls);return card;
  }
 }

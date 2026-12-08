@@ -184,7 +184,7 @@ func TestRulesetSpecExamplesThroughCommandsAndZIP(t *testing.T) {
 			command = actionCommandWire{Type: "actionExecute", Client: "examples", Seq: uint64(i + 1), SceneID: scene, Action: request}
 			sendCommand(t, ws, command)
 			last = actionACK(t, ws, false)
-			if last.Roll == nil || last.Roll.Total != row.total || !reflect.DeepEqual(last.Success, row.success) ||
+			if last.Roll == nil || last.Roll.Total != row.total || !reflect.DeepEqual(testOutcomeBool(last.Outcomes), row.success) ||
 				strings.Join(last.Messages, "") != row.message {
 				t.Fatalf("result %+v", last)
 			}
@@ -336,7 +336,7 @@ func TestRulesetSpecIndependentExamples(t *testing.T) {
 		}
 		return result
 	}
-	if r := execute("example", "", nil, 9); r.Plan != nil || r.Success == nil || !*r.Success || strings.Join(r.Messages, "|") != "Сложность: 8|Цель получает 5 урона" {
+	if r := execute("example", "", nil, 9); r.Plan != nil || !hasTestOutcome(r.Outcomes, "success") || strings.Join(r.Messages, "|") != "Сложность: 8|Цель получает 5 урона" {
 		t.Fatalf("no target: %+v", r)
 	}
 	if r := execute("example", "", &ActionInstanceRef{CharacterID: "other"}, 9); r.Plan == nil || r.Plan.Changes[0].Before.Integer() != 30 || r.Plan.Changes[0].After.Integer() != 25 {
@@ -345,7 +345,7 @@ func TestRulesetSpecIndependentExamples(t *testing.T) {
 	if r := execute("rest", "", nil, 0); r.Roll != nil || r.Plan == nil || r.Plan.Changes[0].After.Integer() != 32 {
 		t.Fatalf("self: %+v", r)
 	}
-	if r := execute("check_object", "", &ActionInstanceRef{ElementID: "stone"}, 0); r.Success == nil || *r.Success || strings.Join(r.Messages, "") != "verbatim user data" {
+	if r := execute("check_object", "", &ActionInstanceRef{ElementID: "stone"}, 0); !hasTestOutcome(r.Outcomes, "fail") || strings.Join(r.Messages, "") != "verbatim user data" {
 		t.Fatalf("object DC: %+v", r)
 	}
 	if r := execute("use_axe", "axe", nil, 3); r.Roll == nil || r.Roll.Total != 9 || r.Plan == nil || r.Plan.Changes[0].After.Integer() != 2 {
@@ -364,11 +364,10 @@ scope="source"
 formula="target + 1"`,
 		"branch roll": `[action.hit]
 roll="1d20"
-success="true"
-on.success={message="ok", roll="1d4"}`,
+outcomes=[{id="hit",name="Hit",when="true",message="ok",roll="1d4"}]`,
 		"unknown outcome": `[action.hit]
 roll="1d20"
-on.miss={message="ok"}`,
+outcomes=[{id="miss",name="Miss",unknown=true}]`,
 		"extra apply field": `[stat.hp]
 default=30
 resource=true
@@ -376,7 +375,7 @@ resource=true
 apply={path="actor.stat.hp.current", formula="value - 1", when="false"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseRulesetTOML([]byte(example)); err == nil || !strings.Contains(err.Error(), "unknown") && !strings.Contains(err.Error(), "scope source") {
+			if _, err := ParseRulesetTOML([]byte(example)); err == nil || !strings.Contains(err.Error(), "unknown") && !strings.Contains(err.Error(), "unexpected field") && !strings.Contains(err.Error(), "scope source") {
 				t.Fatalf("silently ignored mechanics: %v", err)
 			}
 		})

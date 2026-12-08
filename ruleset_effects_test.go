@@ -201,7 +201,11 @@ func TestEffectsActionInvocation(t *testing.T) {
 	const rules = `
 [action.weapon.hit]
 roll="1d20"
-success="roll == 12"
+outcomes = [
+  { id = "success", name = "Успех", when = "roll == 12" },
+  { id = "fail", name = "Неудача" },
+]
+
 [action.weapon.miss]
 roll="1"
 [effect.edge]
@@ -250,7 +254,7 @@ formula="target / 0"
 		}
 		rng := &deterministicDiceRNG{values: []int{4}, failAt: -1}
 		f := s.actionFrameWithEffects("weapon.hit", bindings, rng, active)
-		success, err := f.Evaluate(s.expressions["action.weapon.hit.success"])
+		success, err := f.Evaluate(s.expressions["action.weapon.hit.outcomes.0.when"])
 		if err != nil || success.flag != (tc.want == 12) {
 			t.Fatalf("%+v: success %v %v", tc, success, err)
 		}

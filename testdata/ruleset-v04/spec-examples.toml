@@ -153,13 +153,11 @@ name = "Атаковать оружием"
 name = "Попадание"
 target = "select(character)"
 roll = "1d20 + stat.basic.strength.bonus"
-success = "roll >= target.stat.ac"
 
-[action.weapon.attack.hit.on.success]
-message = "Попадание!"
-
-[action.weapon.attack.hit.on.fail]
-message = "Промах!"
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= target.stat.ac", message = "Попадание!" },
+  { id = "fail", name = "Неудача", message = "Промах!" },
+]
 
 [action.weapon.attack.damage]
 name = "Урон"
@@ -176,13 +174,11 @@ name = "Попадание"
 target = "select(character)"
 roll = "1d20 + stat.basic.intelligence.bonus"
 var.dc = "8 + stat.basic.proficiency + stat.basic.intelligence.bonus" # Доступно в hit и вложенных hit.on.*, но не в damage
-success = "roll >= target.stat.ac"
 
-[action.spell.shock.hit.on.success]
-message = "Попадание! Цели нужен спасбросок Силы, DC {var.dc}"
-
-[action.spell.shock.hit.on.fail]
-message = "Заклинание не попало"
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= target.stat.ac", message = "Попадание! Цели нужен спасбросок Силы, DC {var.dc}" },
+  { id = "fail", name = "Неудача", message = "Заклинание не попало" },
+]
 
 [action.spell.shock.damage]
 name = "Урон"

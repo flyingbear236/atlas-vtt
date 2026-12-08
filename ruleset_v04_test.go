@@ -40,13 +40,12 @@ name = "Attack"
 target = "select(character)"
 roll = "1d20 + stat.basic.strength.bonus"
 var."saving throw DC" = "8 + stat.proficiency"
-success = "roll >= target.stat.hp"
 rolls = "custom legacy name"
-[action.weapon.attack.hit.on.success]
-message = "Hit!"
-apply = { path = "target.stat.hp.current", formula = "value - roll" }
-[action.weapon.attack.hit.on.fail]
-message = "Miss!"
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= target.stat.hp", message = "Hit!", apply = { path = "target.stat.hp.current", formula = "value - roll" } },
+  { id = "fail", name = "Неудача", message = "Miss!" },
+]
+
 [action.weapon.attack.damage]
 roll = "dice(source.damage)"
 apply = { path = "actor.stat.basic.strength.base", formula = "value - 1" }
@@ -176,9 +175,10 @@ func TestRulesetV04Validation(t *testing.T) {
 		{"action invalid target", "[action.check]\ntarget = 'select(enemy)'\nroll = '1d20'\n", "target selector"},
 		{"action var type", "[action.check]\nroll = '1d20'\nvar.dc = 15\n", "var.dc"},
 		{"old rolls have no semantics", "[action.check]\nrolls = ['not a v0.4 roll']\n", "executable descendant"},
-		{"outcome needs parent success", "[action.check]\nroll = '1d20'\n[action.check.on.success]\nmessage = 'ok'\n", "parent success"},
-		{"outcome empty", "[action.check]\nroll = '1d20'\nsuccess = 'true'\n[action.check.on.fail]\ncustom = true\n", "on.fail"},
-		{"outcome not referenceable", "[action.check]\nroll = '1d20'\nsuccess = 'true'\n[action.check.on.fail]\nmessage = 'fail'\n[object.x]\nactions = ['action.check.on.fail']\n", "unknown action"},
+		{"legacy condition rejected", "[action.check]\nroll = '1d20'\nsuccess = 'true'\n", "obsolete"},
+		{"legacy branch rejected", "[action.check]\nroll = '1d20'\n[action.check.on.success]\nmessage = 'ok'\n", "obsolete"},
+		{"outcome invalid field", "[action.check]\nroll = '1d20'\noutcomes = [{id='hit',name='Hit',custom=true}]\n", "unexpected field"},
+		{"outcome not referenceable", "[action.check]\nroll = '1d20'\noutcomes = [{id='miss',name='Miss'}]\n[object.x]\nactions = ['action.check.miss']\n", "unknown action"},
 		{"apply missing formula", "[action.a]\napply = {path = 'actor.x'}\n", "formula"},
 		{"apply non-resource", "[stat.hp]\ndefault = 1\n[action.a]\napply = {path = 'actor.stat.hp.current', formula = 'value + 1'}\n", "resource current"},
 		{"object unknown action", "[object.x]\nactions = ['action.missing']\n", "unknown action"},

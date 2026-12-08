@@ -518,7 +518,6 @@ var diagnosticReasonPatterns = [...]struct{ fragment, template string }{
 	{"value has incompatible TOML type for", "value has incompatible TOML type for %q"},
 	{"must address a saved instance field", "apply.path %q must address a saved instance field"},
 	{"formula: incompatible target result", "effect.%s.formula: incompatible target result"},
-	{"requires a parent success condition", "on.%s requires a parent success condition"},
 	{"current has no preset initial value", "resource %q current has no preset initial value"},
 	{"ruleset file manifest exceeds limit", "ruleset file manifest exceeds limit %d"},
 	{"ruleset metadata is defined in both", "ruleset metadata is defined in both %q and %q"},

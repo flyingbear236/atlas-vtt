@@ -105,17 +105,18 @@ type RulesetMetadata struct {
 }
 
 type RulesetFileManifest struct {
-	Digest      string   `json:"digest"`
-	Source      string   `json:"source,omitempty"`
-	HasMetadata bool     `json:"hasMetadata,omitempty"`
-	HasSheet    bool     `json:"hasSheet,omitempty"`
-	Stats       []string `json:"stats,omitempty"`
-	Actions     []string `json:"actions,omitempty"`
-	Presets     []string `json:"presets,omitempty"`
-	V04         bool     `json:"v04,omitempty"`
-	Effects     []string `json:"effects,omitempty"`
-	Objects     []string `json:"objects,omitempty"`
-	Characters  []string `json:"characters,omitempty"`
+	Digest       string   `json:"digest"`
+	Source       string   `json:"source,omitempty"`
+	HasMetadata  bool     `json:"hasMetadata,omitempty"`
+	HasSheet     bool     `json:"hasSheet,omitempty"`
+	Stats        []string `json:"stats,omitempty"`
+	Actions      []string `json:"actions,omitempty"`
+	Presets      []string `json:"presets,omitempty"`
+	V04          bool     `json:"v04,omitempty"`
+	Effects      []string `json:"effects,omitempty"`
+	Objects      []string `json:"objects,omitempty"`
+	SceneObjects []string `json:"sceneObjects,omitempty"`
+	Characters   []string `json:"characters,omitempty"`
 }
 
 type RulesetSnapshot struct {
@@ -124,11 +125,12 @@ type RulesetSnapshot struct {
 	Files    map[string]RulesetFileManifest `json:"files,omitempty"`
 	Media    map[string]string              `json:"media,omitempty"`
 	// Source-owned v0.4 declarations live apart from the live CharacterInstances.
-	Characters  map[string]*RulesetFields `json:"characters,omitempty"`
-	SheetSource *RulesetFields            `json:"sheetSource,omitempty"`
-	sheetPlan   *rulesetSheetPlan
-	expressions map[string]*Expression
-	actionPlans map[string]compiledAction
+	Characters   map[string]*RulesetFields `json:"characters,omitempty"`
+	SceneObjects map[string]*RulesetFields `json:"sceneObjects,omitempty"`
+	SheetSource  *RulesetFields            `json:"sheetSource,omitempty"`
+	sheetPlan    *rulesetSheetPlan
+	expressions  map[string]*Expression
+	actionPlans  map[string]compiledAction
 }
 
 func (s *RulesetSnapshot) UnmarshalJSON(data []byte) error {
@@ -177,6 +179,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.Registry.statPlan = snapshot.Registry.statPlan
 	result.Registry.Effects = maps.Clone(snapshot.Registry.Effects)
 	result.Registry.Objects = maps.Clone(snapshot.Registry.Objects)
+	result.SceneObjects = maps.Clone(snapshot.SceneObjects)
 	for id, definition := range snapshot.Registry.Stats {
 		result.Registry.Stats[id] = cloneStatDefinition(definition)
 	}
@@ -194,6 +197,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 			manifest.Presets = slices.Clone(manifest.Presets)
 			manifest.Effects = slices.Clone(manifest.Effects)
 			manifest.Objects = slices.Clone(manifest.Objects)
+			manifest.SceneObjects = slices.Clone(manifest.SceneObjects)
 			manifest.Characters = slices.Clone(manifest.Characters)
 			result.Files[name] = manifest
 		}
@@ -209,7 +213,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 
 func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	if snapshot.Files == nil {
-		if snapshot.SheetSource != nil || len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters) != 0 {
+		if snapshot.SheetSource != nil || len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects) != 0 {
 			return errors.New("v0.4 definitions require TOML source owners")
 		}
 		for _, preset := range snapshot.Registry.Presets {
@@ -234,6 +238,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	}
 	statOwners, actionOwners, presetOwners := map[string]string{}, map[string]string{}, map[string]string{}
 	effectOwners, objectOwners, characterOwners := map[string]string{}, map[string]string{}, map[string]string{}
+	sceneObjectOwners := map[string]string{}
 	v04 := snapshot.usesV04()
 	sheetOwners := 0
 	checkIDs := func(name, kind string, ids []string, registryHas func(string) bool, owners map[string]string) error {
@@ -276,7 +281,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			return fmt.Errorf("ruleset file %q mixes legacy and v0.4 sources", name)
 		}
 		if v04 && (manifest.Source == "" || manifest.HasMetadata) ||
-			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters) != 0 {
+			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects) != 0 {
 			return fmt.Errorf("ruleset file %q has an invalid manifest for its format", name)
 		}
 		hasStat := func(id string) bool {
@@ -304,6 +309,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		}{
 			{"effect", manifest.Effects, snapshot.Registry.Effects, effectOwners},
 			{"object", manifest.Objects, snapshot.Registry.Objects, objectOwners},
+			{"scene_object", manifest.SceneObjects, snapshot.SceneObjects, sceneObjectOwners},
 			{"character", manifest.Characters, snapshot.Characters, characterOwners},
 		} {
 			if err := checkIDs(name, group.kind, group.ids, func(id string) bool { return group.fields[id] != nil }, group.owners); err != nil {
@@ -315,7 +321,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		return errors.New("ruleset file manifest must own sheet exactly once")
 	}
 	if len(statOwners) != len(snapshot.Registry.Stats) || len(actionOwners) != len(snapshot.Registry.Actions) || len(presetOwners) != len(snapshot.Registry.Presets) ||
-		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) {
+		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) || len(sceneObjectOwners) != len(snapshot.SceneObjects) {
 		return errors.New("ruleset file manifest does not own every definition")
 	}
 	return nil

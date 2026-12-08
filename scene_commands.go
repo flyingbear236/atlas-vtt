@@ -525,6 +525,18 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 				command.Element = source
 			}
+			if command.SceneObjectPresetID != "" {
+				if command.CopyElementID != "" {
+					issue = "Несовместимые источники объекта"
+					break
+				}
+				element, err := session.Ruleset.instantiateSceneObjectPreset(command.SceneObjectPresetID, command.Element)
+				if err != nil {
+					issue = err.Error()
+					break
+				}
+				command.Element = element
+			}
 			asset, ok := session.Assets[command.Element.AssetID]
 			if !ok || !isSceneRasterKind(asset.Kind) {
 				issue = "Изображение не найдено"
@@ -550,6 +562,18 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			if element.FloorID != layer.FloorID || layer.Kind != layerKindVisual {
 				issue = "Элемент можно поместить только в визуальный слой своего этажа"
 				break
+			}
+			if command.SceneObjectPresetID != "" {
+				if layer.Locked {
+					issue = "Слой заблокирован"
+					break
+				}
+				element.ZOrder = 0
+				for _, other := range scene.Elements {
+					if other.LayerID == layer.ID && other.ZOrder >= element.ZOrder {
+						element.ZOrder = other.ZOrder + 1
+					}
+				}
 			}
 			if element.Transform.Width <= 0 {
 				element.Transform.Width = float64(asset.Width)

@@ -113,7 +113,7 @@ export function recordReceipt(cmd,error,errorCode,receipt){
  if(error){const expected=errorCode==='movementBlocked'||errorCode==='previewContextChanged';diag(expected?'info':'warn','command.rejected',{...commandIntentMetadata(cmd),error_code:errorCode,server_reason:receipt?.diagnosticReason||'unclassified_error',outcome:'rejected',rejected:true});return;}
  if(journal.enabled('info'))diag('info','command.ack',{...base,revision:receipt.revision,registry_revision:receipt.registryRevision,character_revision:receipt.characterRevision,action_revision:receipt.actionRevision,replayed:!!receipt.replayed,outcome:'accepted',rejected:false});
  if(cmd.type==='actionExecute'&&journal.enabled('debug','action')){
-  const result=receipt.action;if(result)diag('debug','action.result',{...commandIntentMetadata(cmd),execution:result.executionId,success:result.success,has_roll:!!result.roll,messages:result.messages?.length,changes:receipt.details?.changes?.length,skipped:receipt.details?.skipped?.length,has_reaction:!!receipt.objectReaction,replayed:!!receipt.replayed});
+  const result=receipt.action;if(result)diag('debug','action.result',{...commandIntentMetadata(cmd),execution:result.executionId,outcome_count:result.outcomes?.length,has_roll:!!result.roll,messages:result.messages?.length,changes:receipt.details?.changes?.length,skipped:receipt.details?.skipped?.length,has_reaction:!!receipt.objectReaction,replayed:!!receipt.replayed});
   else diag('debug','action.result_not_projected',{...base,reason:'result_not_visible'});
  }
 }

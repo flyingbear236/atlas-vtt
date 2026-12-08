@@ -80,6 +80,7 @@ type LibraryFile struct {
 	PresetIDs       []string             `json:"presetIds,omitempty"`
 	EffectIDs       []string             `json:"effectIds,omitempty"`
 	ObjectIDs       []string             `json:"objectIds,omitempty"`
+	SceneObjectIDs  []string             `json:"sceneObjectIds,omitempty"`
 	CharacterIDs    []string             `json:"characterIds,omitempty"`
 	SourcePreserved bool                 `json:"sourcePreserved,omitempty"`
 	Name            string               `json:"name,omitempty"`
@@ -109,7 +110,7 @@ func libraryFiles(ss *Session) []LibraryFile {
 		files = append(files, LibraryFile{
 			Path: p, Type: "definitions", StatIDs: slices.Clone(m.Stats), ActionIDs: slices.Clone(m.Actions),
 			PresetIDs: slices.Clone(m.Presets), EffectIDs: slices.Clone(m.Effects), ObjectIDs: slices.Clone(m.Objects),
-			CharacterIDs: slices.Clone(m.Characters), SourcePreserved: m.Source != "",
+			CharacterIDs: slices.Clone(m.Characters), SceneObjectIDs: slices.Clone(m.SceneObjects), SourcePreserved: m.Source != "",
 		})
 	}
 	for id, instance := range ss.CharacterInstances {
@@ -521,6 +522,9 @@ func deleteLibraryFile(ss *Session, p string) error {
 		}
 		for _, id := range manifest.Characters {
 			delete(ss.Ruleset.Characters, id)
+		}
+		for _, id := range manifest.SceneObjects {
+			delete(ss.Ruleset.SceneObjects, id)
 		}
 		return nil
 	}

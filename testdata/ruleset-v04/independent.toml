@@ -7,12 +7,12 @@ resource = true
 target = "select(character)"
 roll = "1d20"
 var.dc = "8"
-success = "roll >= var.dc"
 message = "Сложность: {var.dc}"
 
-[action.example.on.success]
-apply = { path = "target.stat.hp.current", formula = "value - 5" }
-message = "Цель получает 5 урона"
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= var.dc", apply = { path = "target.stat.hp.current", formula = "value - 5" }, message = "Цель получает 5 урона" },
+  { id = "fail", name = "Неудача" },
+]
 
 [action.rest]
 target = "self"
@@ -21,8 +21,12 @@ apply = { path = "target.stat.hp.current", formula = "value + 2" }
 [action.check_object]
 target = "select(object)"
 roll = "1d20"
-success = "roll >= 5"
 message = "{target.name}"
+
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= 5" },
+  { id = "fail", name = "Неудача" },
+]
 
 [action.use_axe]
 target = "source"

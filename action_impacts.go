@@ -247,7 +247,7 @@ func sheetReferenceNames(session *Session, registry EffectiveRegistry, actions m
 	}
 	for id := range actions {
 		if plan, ok := session.Ruleset.actionPlans[id]; ok {
-			for _, block := range []actionConsequences{plan.direct, plan.onSuccess, plan.onFail} {
+			for _, block := range plan.consequenceBlocks() {
 				for _, apply := range block.apply {
 					add(rulesetPath(apply.path))
 				}

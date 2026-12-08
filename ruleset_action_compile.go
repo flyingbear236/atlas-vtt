@@ -7,18 +7,18 @@ import (
 )
 
 type compiledAction struct {
-	callOnly                  bool
-	compound                  bool
-	hasChoice                 bool
-	hasStagedRoll             bool
-	costs                     [][]actionCostEntry
-	modes                     []compiledActionMode
-	steps                     []actionStep
-	costScope                 string
-	selector                  string
-	rangeLimit                *distancePlan
-	success                   *Expression
-	direct, onSuccess, onFail actionConsequences
+	callOnly      bool
+	compound      bool
+	hasChoice     bool
+	hasStagedRoll bool
+	costs         [][]actionCostEntry
+	modes         []compiledActionMode
+	steps         []actionStep
+	costScope     string
+	selector      string
+	rangeLimit    *distancePlan
+	outcomes      []actionOutcomeCase
+	direct        actionConsequences
 }
 
 type actionConsequences struct {
@@ -111,7 +111,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		}
 		body := def.V04.values
 		owner := "action." + id
-		plan := compiledAction{success: c.programs[owner+".success"]}
+		plan := compiledAction{}
 		plan.callOnly, _ = body["call_only"].(bool)
 		plan.selector, _ = body["target"].(string)
 		plan.costScope, _ = body["cost_scope"].(string)
@@ -211,21 +211,24 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			plans[id] = plan
 			continue
 		}
-		outcomes, _ := body["on"].(map[string]any)
-		pass, _ := outcomes["success"].(map[string]any)
-		fail, _ := outcomes["fail"].(map[string]any)
-		for _, block := range []struct {
-			prefix string
-			fields map[string]any
-			dest   *actionConsequences
-		}{
-			{"", body, &plan.direct}, {"on.success.", pass, &plan.onSuccess}, {"on.fail.", fail, &plan.onFail},
-		} {
-			value, err := c.compileActionConsequences(site, block.prefix, block.fields)
+		var err error
+		plan.direct, err = c.compileActionConsequences(site, "", body)
+		if err != nil {
+			return nil, err
+		}
+		specs, tables, err := parseAtomicOutcomes(body["outcomes"])
+		if err != nil {
+			return nil, err
+		}
+		for i, spec := range specs {
+			b := spec.compiled
+			prefix := atomicOutcomePath(i)
+			b.when = c.programs[owner+"."+prefix+"when"]
+			b.consequences, err = c.compileActionConsequences(site, prefix, tables[i])
 			if err != nil {
 				return nil, err
 			}
-			*block.dest = value
+			plan.outcomes = append(plan.outcomes, b)
 		}
 		plans[id] = plan
 	}

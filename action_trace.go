@@ -10,7 +10,6 @@ import (
 type ActionTrace struct {
 	Steps             []ActionTraceStep      `json:"steps,omitempty"`
 	RollFormula       string                 `json:"rollFormula,omitempty"`
-	SuccessFormula    string                 `json:"successFormula,omitempty"`
 	SkippedOperations []ActionExecutionIssue `json:"skippedOperations,omitempty"`
 	RollBase          string                 `json:"rollBase,omitempty"`
 	RollTotal         string                 `json:"rollTotal,omitempty"`

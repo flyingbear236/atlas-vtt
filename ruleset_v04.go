@@ -15,7 +15,7 @@ import (
 
 const v04RollCommandIssue = "use actionExecute for Ruleset v0.4 actions"
 
-var rulesetV04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset"}
+var rulesetV04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset", "scene_object"}
 
 // RulesetFields is immutable. TOML encoding in persisted JSON preserves types
 // that JSON cannot distinguish, including integers, dates and non-finite floats.
@@ -144,12 +144,13 @@ func parseRulesetPath(path string) ([]string, error) {
 }
 
 var rulesetReservedFields = map[string][]string{
-	"stat":      {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states", "ui"},
-	"effect":    {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
-	"action":    {"name", "description", "target", "roll", "var", "success", "message", "apply", "on", "consume", "grant", "range", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
-	"object":    {"name", "description", "actions", "effects"},
-	"character": {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
-	"preset":    {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
+	"stat":         {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states", "ui"},
+	"effect":       {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
+	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
+	"object":       {"name", "description", "actions", "effects"},
+	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
+	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
+	"preset":       {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
 
 // Reserved subtables can imply a containing entity when the author uses only
@@ -173,7 +174,9 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 	case "action.apply", "effect.apply":
 		return table["path"] != nil || table["formula"] != nil
 	case "action.on":
-		return table["success"] != nil || table["fail"] != nil
+		return len(table) > 0 // reject the obsolete syntax as one field, never an action namespace
+	case "scene_object.attributes", "scene_object.reactions", "scene_object.hover":
+		return len(table) > 0
 	case "character.stat", "preset.stat":
 		return hasSavedStatFields(table)
 	}
@@ -318,7 +321,7 @@ func rulesetV04Manifest(source string, doc rulesetV04Document) RulesetFileManife
 		Digest: rulesetFileDigest(source), Source: source, V04: true, HasSheet: doc["sheet"]["layout"] != nil,
 		Stats: sortedDefinitionIDs(doc["stat"]), Actions: sortedDefinitionIDs(doc["action"]),
 		Effects: sortedDefinitionIDs(doc["effect"]), Objects: sortedDefinitionIDs(doc["object"]),
-		Characters: sortedDefinitionIDs(doc["character"]), Presets: sortedDefinitionIDs(doc["preset"]),
+		Characters: sortedDefinitionIDs(doc["character"]), Presets: sortedDefinitionIDs(doc["preset"]), SceneObjects: sortedDefinitionIDs(doc["scene_object"]),
 	}
 }
 
@@ -341,7 +344,7 @@ func encodeRulesetV04(doc rulesetV04Document) []byte {
 func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Document {
 	doc := rulesetV04Document{
 		"stat": {}, "action": {}, "effect": s.Registry.Effects,
-		"object": s.Registry.Objects, "character": s.Characters, "preset": {},
+		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects,
 	}
 	for id, stat := range s.Registry.Stats {
 		if stat.V04 != nil {
@@ -366,7 +369,7 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Do
 	}
 	for kind, ids := range map[string][]string{
 		"stat": manifest.Stats, "action": manifest.Actions, "effect": manifest.Effects,
-		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets,
+		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects,
 	} {
 		owned := make(map[string]*RulesetFields, len(ids))
 		for _, id := range ids {
@@ -882,18 +885,20 @@ func rulesetExecutable(f map[string]any) bool {
 	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
 		return true
 	}
-	outcomes, _ := f["on"].(map[string]any)
-	for _, raw := range outcomes {
-		block, _ := raw.(map[string]any)
-		if block["grant"] != nil || block["consume"] != nil || block["area"] != nil || block["apply"] != nil || block["message"] != nil {
-			return true
-		}
+	if f["outcomes"] != nil {
+		return true
 	}
 	return false
 }
 
 func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableChild bool) error {
 	f := action.values
+	if _, exists := f["success"]; exists {
+		return fmt.Errorf("success is obsolete; declare outcomes")
+	}
+	if _, exists := f["on"]; exists {
+		return fmt.Errorf("on is obsolete; declare outcomes")
+	}
 	executable := rulesetExecutable(f)
 	if raw, exists := f["call_only"]; exists {
 		if _, ok := raw.(bool); !ok || !executable {
@@ -904,7 +909,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		if !hasExecutableChild {
 			return fmt.Errorf("requires roll, message, apply or an executable descendant")
 		}
-		for _, field := range []string{"target", "var", "success", "on", "range"} {
+		for _, field := range []string{"target", "var", "outcomes", "range"} {
 			if _, exists := f[field]; exists {
 				return fmt.Errorf("group cannot define %s", field)
 			}
@@ -919,7 +924,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 			return fmt.Errorf("invalid target selector")
 		}
 	}
-	for _, key := range []string{"roll", "success"} {
+	for _, key := range []string{"roll"} {
 		if err := rulesetExpression(f, key); err != nil {
 			return err
 		}
@@ -984,33 +989,14 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 	if err := s.validateV04Consequences(f, selector); err != nil {
 		return err
 	}
-	if raw, exists := f["on"]; exists {
-		outcomes, ok := raw.(map[string]any)
-		if !ok {
-			return fmt.Errorf("on must be a table")
+	if raw, exists := f["outcomes"]; exists {
+		_, tables, err := parseAtomicOutcomes(raw)
+		if err != nil {
+			return err
 		}
-		for _, outcome := range sortedDefinitionIDs(outcomes) {
-			if outcome != "success" && outcome != "fail" {
-				return fmt.Errorf("unknown action outcome on.%s", outcome)
-			}
-			raw, exists := outcomes[outcome]
-			if !exists {
-				continue
-			}
-			fields, ok := raw.(map[string]any)
-			if !ok || (fields["message"] == nil && fields["apply"] == nil && fields["grant"] == nil && fields["consume"] == nil && fields["area"] == nil) {
-				return fmt.Errorf("on.%s requires message, apply, grant or consume", outcome)
-			}
-			for _, key := range sortedDefinitionIDs(fields) {
-				if key != "message" && key != "apply" && key != "grant" && key != "consume" && key != "area" {
-					return fmt.Errorf("unknown on.%s field %q", outcome, key)
-				}
-			}
-			if f["success"] == nil {
-				return fmt.Errorf("on.%s requires a parent success condition", outcome)
-			}
+		for i, fields := range tables {
 			if err := s.validateV04Consequences(fields, selector); err != nil {
-				return fmt.Errorf("on.%s: %w", outcome, err)
+				return fmt.Errorf("outcomes.%d: %w", i, err)
 			}
 		}
 	}
@@ -1182,6 +1168,8 @@ func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 					err = s.validateV04Effect(fields.values)
 				case "object":
 					err = s.validateV04Grants(fields.values, "equipment")
+				case "scene_object":
+					_, err = s.decodeSceneObjectPreset(id, fields)
 				case "character":
 					err = s.validateV04Character(fields.values)
 				case "preset":
@@ -1303,6 +1291,7 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 	snapshot.Registry.Effects = merged["effect"]
 	snapshot.Registry.Objects = merged["object"]
 	snapshot.Characters = merged["character"]
+	snapshot.SceneObjects = merged["scene_object"]
 	for _, id := range sortedDefinitionIDs(merged["preset"]) {
 		preset, err := snapshot.decodeV04Preset(id, merged["preset"][id])
 		if err != nil {

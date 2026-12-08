@@ -186,7 +186,7 @@ func TestActionPhasePreviewMarksOnlyTheConditionalPath(t *testing.T) {
 [action.sequence]
 steps = [
   {id="check", kind="roll", name="Бипки", formula="1d6", next="branch"},
-  {id="branch", kind="branch", formula="result.check >= 4", cases=[{value=true, next="option"}], next="last"},
+  {id="branch", kind="branch", cases=[{id="choice", name="Доступно", when="result.check >= 4", next="option"}], otherwise={id="skip",name="Пропуск",next="last"}},
   {id="option", kind="choice", name="Бопки", description="Доступно при результате от четырёх.", options=[{id="yes", name="Да", next="last"}]},
   {id="last", kind="roll", name="Попки", formula="1d4", next="done"},
   {id="done", kind="finish"},

@@ -15,7 +15,6 @@ const (
 
 type actionStepEdge struct {
 	id, name string
-	value    any
 	next     int
 }
 
@@ -86,67 +85,40 @@ func checkStepFields(table map[string]any, allowed string) error {
 	return nil
 }
 
-func parseStepEdges(raw any, indices map[string]int, index int, choices bool) ([]actionStepEdge, exprType, error) {
-	limit := maxBranchOutcomes - 1
-	if choices {
-		limit = maxStepChoices
-	}
-	tables, err := actionStepTableList(raw, limit)
+func parseStepChoices(raw any, indices map[string]int, index int) ([]actionStepEdge, error) {
+	tables, err := actionStepTableList(raw, maxStepChoices)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	edges := make([]actionStepEdge, 0, len(tables))
-	seen := map[any]bool{}
-	var typ exprType
+	seen := map[string]bool{}
 	for _, table := range tables {
+		if err := checkStepFields(table, "id name next"); err != nil {
+			return nil, err
+		}
 		edge := actionStepEdge{}
-		fields := "value name next"
-		if choices {
-			fields = "id name next"
+		edge.id, _ = table["id"].(string)
+		if err := validateID(edge.id); err != nil {
+			return nil, fmt.Errorf("choice id: %w", err)
 		}
-		if err := checkStepFields(table, fields); err != nil {
-			return nil, "", err
+		if len(edge.id) > maxStepValueSize || seen[edge.id] {
+			return nil, fmt.Errorf("choice id too long or duplicated")
 		}
-		edge.name, err = rulesetString(table, "name", choices)
+		seen[edge.id] = true
+		edge.name, err = rulesetString(table, "name", true)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		if err := validateText("name", edge.name, MaxDefinitionNameRunes, !choices); err != nil {
-			return nil, "", err
+		if err = validateText("name", edge.name, MaxDefinitionNameRunes, false); err != nil {
+			return nil, err
 		}
-		if choices {
-			edge.id, _ = table["id"].(string)
-			if err := validateID(edge.id); err != nil {
-				return nil, "", fmt.Errorf("choice id: %w", err)
-			}
-			if len(edge.id) > maxStepValueSize {
-				return nil, "", fmt.Errorf("choice id is too long")
-			}
-			edge.value = edge.id
-		} else {
-			edge.value = table["value"]
-			switch value := edge.value.(type) {
-			case string:
-				if len(value) > maxStepValueSize {
-					return nil, "", fmt.Errorf("case value is too long")
-				}
-			case bool, int64:
-			default:
-				return nil, "", fmt.Errorf("case value must be boolean, integer or text")
-			}
-		}
-		valueType := literalType(edge.value)
-		if seen[edge.value] || typ != "" && typ != valueType {
-			return nil, "", fmt.Errorf("cases or options must be unique and have the same type")
-		}
-		seen[edge.value], typ = true, valueType
 		edge.next, err = nextActionStep(table["next"], indices, index)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		edges = append(edges, edge)
 	}
-	return edges, typ, nil
+	return edges, nil
 }
 
 func nextActionStep(raw any, indices map[string]int, index int) (int, error) {
@@ -159,7 +131,7 @@ func nextActionStep(raw any, indices map[string]int, index int) (int, error) {
 }
 
 func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
-	for _, key := range []string{"roll", "success", "var", "apply", "area", "grant", "consume", "message", "on"} {
+	for _, key := range []string{"roll", "outcomes", "var", "apply", "area", "grant", "consume", "message"} {
 		if _, ok := body[key]; ok {
 			return nil, fmt.Errorf("%s must be declared in steps for a staged action", key)
 		}
@@ -173,6 +145,9 @@ func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
 		id, _ := table["id"].(string)
 		if err := validateID(id); err != nil {
 			return nil, fmt.Errorf("steps.%d.id: %w", i, err)
+		}
+		if strings.Contains(id, "/") {
+			return nil, fmt.Errorf("steps.%d.id must not contain /", i)
 		}
 		if _, exists := indices[id]; exists {
 			return nil, fmt.Errorf("duplicate step %q", id)
@@ -278,19 +253,13 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 		}
 		step.input = step.result
 	case "branch":
-		allowed += " cases"
-		if _, hasFormula := table["formula"]; hasFormula {
-			allowed += " formula"
-			step.edges, step.input, err = parseStepEdges(table["cases"], indices, i, false)
-		} else {
-			allowed += " otherwise"
-			step.outcomeSpecs, err = parseNamedBranch(table, indices, i)
-			step.result = exprText
-		}
+		allowed += " cases otherwise"
+		step.outcomeSpecs, err = parseNamedBranch(table, indices, i)
+		step.result = exprText
 	case "choice":
 		allowed += " options"
 		step.result = exprText
-		step.edges, _, err = parseStepEdges(table["options"], indices, i, true)
+		step.edges, err = parseStepChoices(table["options"], indices, i)
 	case "call":
 		allowed += " count candidates commit source target optional"
 		step.call, err = parseActionCall(table)

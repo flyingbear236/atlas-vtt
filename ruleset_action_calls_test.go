@@ -27,9 +27,11 @@ target = "select(character)"
 cost = {loads = 1}
 roll = "1d8"
 var.damage = "roll"
-success = "roll >= 3"
-on.success.apply = {path = "target.stat.hp.current", formula = "value - var.damage"}
-on.fail.message = "Промах {var.damage}"
+
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= 3", apply = {path = "target.stat.hp.current", formula = "value - var.damage"} },
+  { id = "fail", name = "Неудача", message = "Промах {var.damage}" },
+]
 
 [action.salvo]
 name = "Серия"

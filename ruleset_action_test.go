@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,15 +47,12 @@ roll = "1d20 + stat.strength.bonus"
 var.dc = "8 + stat.proficiency"
 var.total = "roll + var.dc"
 var.unused = "1d20"
-success = "roll >= target.stat.ac"
 message = "{actor.name} attacks"
 apply = { path = "actor.stat.hp.current", formula = "value - 1" }
-[action.weapon.hit.on.success]
-message = "Hit {target.name}: DC {var.dc}, total {var.total}"
-apply = { path = "target.stat.hp.current", formula = "value - 5" }
-[action.weapon.hit.on.fail]
-message = "Miss: {roll}"
-apply = { path = "target.stat.hp.current", formula = "value - 2" }
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= target.stat.ac", message = "Hit {target.name}: DC {var.dc}, total {var.total}", apply = { path = "target.stat.hp.current", formula = "value - 5" } },
+  { id = "fail", name = "Неудача", message = "Miss: {roll}", apply = { path = "target.stat.hp.current", formula = "value - 2" } },
+]
 
 [action.weapon.damage]
 target = "select(character)"
@@ -74,20 +72,21 @@ message = "Inspect {target.name}"
 [action.recover]
 target = "self"
 apply = { path = "actor.stat.hp.current", formula = "value + 3" }
-success = "target.stat.hp.current == 20"
-[action.recover.on.success]
-apply = { path = "target.stat.hp.current", formula = "value + 4" }
+outcomes = [
+  { id = "success", name = "Успех", when = "target.stat.hp.current == 20", apply = { path = "target.stat.hp.current", formula = "value + 4" } },
+  { id = "fail", name = "Неудача" },
+]
 
 [action.choose]
 target = "select(character)"
 roll = "1d20 + target.stat.ac"
 var.dc = "target.stat.ac"
 var.independent = "2 + 2"
-success = "true"
 message = "{var.dc}"
-[action.choose.on.success]
-message = "Independent {var.independent}"
-apply = { path = "actor.notes.count", formula = "value + 1" }
+outcomes = [
+  { id = "success", name = "Успех", when = "true", message = "Independent {var.independent}", apply = { path = "actor.notes.count", formula = "value + 1" } },
+  { id = "fail", name = "Неудача" },
+]
 
 [action.unknown]
 message = "{actor.missing}"
@@ -104,9 +103,10 @@ apply = { path = "actor.stat.strength.base", formula = "0" }
 [action.bad_branch]
 message = "A message"
 apply = { path = "actor.stat.hp.current", formula = "10" }
-success = "true"
-[action.bad_branch.on.success]
-apply = { path = "actor.notes.missing", formula = "1" }
+outcomes = [
+  { id = "success", name = "Успех", when = "true", apply = { path = "actor.notes.missing", formula = "1" } },
+  { id = "fail", name = "Неудача" },
+]
 
 [object.sword]
 name = "Sword"
@@ -202,8 +202,7 @@ func TestRulesetActionRollEffectsAndConsequences(t *testing.T) {
 				out.Roll.Dice[0].Sides != tc.side || !slices.Equal(out.Roll.Dice[0].Results, []int{tc.draw + 1}) || rng.next != 1 {
 				t.Fatalf("roll: %+v (%d draws)", out.Roll, rng.next)
 			}
-			if (tc.msg != "" && !slices.Contains(out.Messages, tc.msg)) || (tc.success == nil) != (out.Success == nil) ||
-				tc.success != nil && *out.Success != *tc.success {
+			if (tc.msg != "" && !slices.Contains(out.Messages, tc.msg)) || !reflect.DeepEqual(tc.success, testOutcomeBool(out.Outcomes)) {
 				t.Fatalf("unexpected consequences: %+v", out)
 			}
 			if tc.hpAfter == 0 && out.Plan != nil {
@@ -245,9 +244,9 @@ func TestRulesetActionOptionalTargetsAndSavedFields(t *testing.T) {
 		return out, rng
 	}
 	out, _ := run("weapon.hit", "blade", nil)
-	if out.Roll == nil || out.Roll.Total != 10 || out.Success != nil || !slices.Equal(out.Messages, []string{"Hero attacks"}) ||
+	if out.Roll == nil || out.Roll.Total != 10 || len(out.Outcomes) != 0 || !slices.Equal(out.Messages, []string{"Hero attacks"}) ||
 		out.Plan.replacements["hero"].ResourceCurrent["hp"].Integer() != 19 ||
-		!slices.ContainsFunc(out.Skipped, func(issue ActionExecutionIssue) bool { return issue.Operation == "on.success" }) {
+		!slices.ContainsFunc(out.Skipped, func(issue ActionExecutionIssue) bool { return issue.Operation == "outcomes.0.when" }) {
 		t.Fatalf("partial action: %+v", out)
 	}
 	out, _ = run("weapon.damage", "blade", nil)
@@ -256,7 +255,7 @@ func TestRulesetActionOptionalTargetsAndSavedFields(t *testing.T) {
 		t.Fatalf("damage with missing target: %+v", out)
 	}
 	out, rng := run("choose", "", nil)
-	if out.Roll != nil || rng.next != 0 || out.Success == nil || !*out.Success ||
+	if out.Roll != nil || rng.next != 0 || !hasTestOutcome(out.Outcomes, "success") ||
 		!slices.Equal(out.Messages, []string{"Independent 4"}) || out.Variables["var.independent"] != int64(4) ||
 		out.Plan.replacements["hero"].V04.values["notes"].(map[string]any)["count"] != int64(6) {
 		t.Fatalf("skipped dependent operations: %+v", out)
@@ -379,4 +378,17 @@ func TestApplyListValidation(t *testing.T) {
 			t.Fatalf("accepted apply %s", value)
 		}
 	}
+}
+
+func hasTestOutcome(outcomes []ActionOutcome, id string) bool {
+	return slices.ContainsFunc(outcomes, func(o ActionOutcome) bool { return o.ID == id })
+}
+func testOutcomeBool(outcomes []ActionOutcome) *bool {
+	if hasTestOutcome(outcomes, "success") {
+		return boolPointer(true)
+	}
+	if hasTestOutcome(outcomes, "fail") {
+		return boolPointer(false)
+	}
+	return nil
 }

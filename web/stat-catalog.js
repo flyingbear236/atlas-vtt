@@ -148,7 +148,7 @@ export function catalogActionRules(definition) {
  const visit=(value,path='',depth=0)=>{
   if(result.length>=40||depth>5||value==null)return;
   if(typeof value!=='object') {result.push({path,value:String(value)});return;}
-  if(Array.isArray(value)){for(const [i,item] of value.entries())visit(item,/(^|\.)apply$/.test(path)?`${path}.${i}`:path,depth+1);return;}
+  if(Array.isArray(value)){for(const [i,item] of value.entries())visit(item,/(^|\.)(apply|outcomes|steps|cases)$/.test(path)?`${path}.${i}`:path,depth+1);return;}
   for(const [key,item] of Object.entries(value)){
    if(!path&&['name','description','id','group','type'].includes(key))continue;
    visit(item,path?path+'.'+key:key,depth+1);

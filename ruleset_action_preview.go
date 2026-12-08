@@ -29,6 +29,7 @@ type actionPhasePreview struct {
 	Name        string              `json:"name"`
 	Kind        string              `json:"kind"`
 	Description string              `json:"description,omitempty"`
+	Formula     string              `json:"formula,omitempty"`
 	Conditional bool                `json:"conditional,omitempty"`
 	Parts       []ActionPreviewPart `json:"parts,omitempty"`
 	Notes       []string            `json:"notes,omitempty"`
@@ -70,6 +71,7 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 				appendPreviewExpression(&preview, roll.root, &frame, registry, 1)
 				preview.Notes = appendPreviewNote(preview.Notes, "Итог рассчитывается при выполнении")
 			}
+			phase.Formula = roll.traceFormula
 			phase.Parts, phase.Notes = preview.Parts, preview.Notes
 		case "call":
 			if !step.call.asks() {

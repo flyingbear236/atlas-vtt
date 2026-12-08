@@ -29,12 +29,15 @@ test('Definition without TOML keeps available description and no invented rules'
 });
 
 test('Action text includes nested conditional outcomes from TOML',()=>{
- const sample={id:'lab.aim',name:'Пробный выпад',v04:'roll = "12"\n[on.success]\nmessage = "Успех"\napply = { path = "target.stat.hp.current", formula = "value - 3" }'};
+ const sample={id:'lab.aim',name:'Пробный выпад',v04:'roll = "12"\noutcomes = [{ id = "hit", name = "Попадание", when = "roll >= 10", message = "Успех", apply = { path = "target.stat.hp.current", formula = "value - 3" } }]'};
  const result=actionReferenceModel(sample);
  assert.deepEqual(result.rules,[
   {path:'roll',value:'12'},
-  {path:'on.success.message',value:'Успех'},
-  {path:'on.success.apply.path',value:'target.stat.hp.current'},
-  {path:'on.success.apply.formula',value:'value - 3'}
+  {path:'outcomes.0.id',value:'hit'},
+  {path:'outcomes.0.name',value:'Попадание'},
+  {path:'outcomes.0.when',value:'roll >= 10'},
+  {path:'outcomes.0.message',value:'Успех'},
+  {path:'outcomes.0.apply.path',value:'target.stat.hp.current'},
+  {path:'outcomes.0.apply.formula',value:'value - 3'}
  ]);
 });

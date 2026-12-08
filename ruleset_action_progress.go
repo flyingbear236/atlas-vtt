@@ -227,25 +227,10 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		case "target":
 			// The initial target was verified by the shared execution entry point.
 		case "branch":
-			if len(step.outcomes) != 0 {
-				var err error
-				next, err = r.selectNamedOutcome(progress, step)
-				if err != nil {
-					return step.id, err
-				}
-			} else {
-				value, err := r.frame.Evaluate(step.program)
-				if err != nil {
-					return step.id, err
-				}
-				progress.Reason = step.name
-				for _, edge := range step.edges {
-					if value.scalar() == edge.value {
-						next, progress.Reason = edge.next, edge.name
-						break
-					}
-				}
-				r.appendTraceStep(ActionTraceStep{Kind: "branch", Name: step.name, Result: progress.Reason})
+			var err error
+			next, err = r.selectNamedOutcome(progress, step)
+			if err != nil {
+				return step.id, err
 			}
 		case "roll", "calculate":
 			var roll *ActionExecutionRoll

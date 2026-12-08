@@ -13,7 +13,6 @@ export function actionTraceSummary(event){
   time:event.timestamp||'',
   revision:event.actionRevision||0,
   roll:event.roll||null,
-  success:event.success,
   outcomes:event.outcomes||[],
   trace:event.trace,
   messages:event.messages||[],
@@ -154,7 +153,6 @@ export class ActionTraceJournal {
    if(trace.rollBase!==undefined&&trace.rollBase!=='')block.append(line('До эффектов на бросок',trace.rollBase));
    block.append(line('Итог',trace.rollTotal||entry.roll.total));
   }
-  if(trace.successFormula){const cond=section('Проверка успеха',legacy);cond.append(text('code',trace.successFormula));if(typeof entry.success==='boolean')cond.append(line('Результат',entry.success?'Успех':'Провал'));}
   if((trace.reads||[]).length){
    const block=section('Прочитанные значения',legacy);
    for(const row of trace.reads){
@@ -185,7 +183,6 @@ export class ActionTraceJournal {
   if((trace.skipped||[]).length){const block=section('Не применились',legacy);for(const skip of trace.skipped)block.append(line(`effect.${skip.effectId}`,skip.reason));}
   if((trace.variables&&Object.keys(trace.variables).length)){const block=section('Переменные действия',legacy);for(const [name,value] of Object.entries(trace.variables))block.append(line(name,valueText(value)));}
   if((trace.changes||[]).length){const block=section('Изменения после действия',legacy);for(const change of trace.changes)block.append(line([change.instance?.characterId,change.instance?.itemId,change.field].filter(Boolean).join(' · '),`${valueText(change.before)} → ${valueText(change.after)}`));}
-  if(typeof entry.success==='boolean')container.append(line('Исход действия',entry.success?'Успех':'Провал'));
   if(trace.truncated)container.append(text('p','Часть подробностей скрыта из-за ограничения размера журнала.','action-trace-empty'));
  }
  destroy(){document.removeEventListener('keydown',this.keyDown);this.panel.remove();}

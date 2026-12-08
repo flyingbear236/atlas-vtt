@@ -23,3 +23,16 @@
 .character-inheritance{margin:2px 0;display:block}.character-inheritance details>summary{cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}.character-inheritance-content{display:flex;flex-wrap:wrap;gap:4px 8px;padding:4px 0}.bestiary-card-control{position:absolute;bottom:3px;right:3px;width:25px;height:25px;padding:4px;background:#111b20;color:#e4e6d9;border:1px solid #ffffff30;border-radius:4px}.bestiary-card-control svg{width:100%;height:100%;display:block}
 
 .bestiary-card-delete{right:auto;left:3px}.bestiary-card-delete:hover{background:#713c3c;color:white}
+.inspector-frame.object-presets-open>.inspector{display:none!important}
+.inspector-frame.object-presets-open{display:flex;flex-direction:column;min-height:0}
+.object-preset-panel .bestiary-head strong{font-size:15px}
+.object-preset-panel .bestiary-tools button{font-size:13px}
+.object-preset-filters{padding:7px 8px;max-height:35%;overflow:auto;border-bottom:1px solid var(--border,#34453c)}
+.object-preset-filters[hidden]{display:none!important}
+.object-preset-filters>label{display:flex;align-items:center;gap:7px;padding:4px 0;font-size:12px;cursor:pointer}
+.object-preset-filters>label input{flex:none;width:auto;height:auto}
+.object-preset-filters>small{display:block;color:var(--muted,#a1b0a7);margin-bottom:5px}
+.object-preset-filters>button{margin-bottom:4px}
+.object-preset-panel .bestiary-art img{object-fit:contain}
+.scene-object-preset-controls{display:flex;gap:8px;justify-content:flex-end}
+.scene-context-menu button:disabled{opacity:.55;cursor:not-allowed;background:transparent}

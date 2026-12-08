@@ -233,11 +233,10 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 				summary.Outcome = &latest
 			}
 		}
-		if child.Success != nil {
-			summary.Note = "Успех"
-			if !*child.Success {
-				summary.Note = "Неудача"
-			}
+		if child.progress == nil && len(child.Outcomes) > 0 {
+			latest := child.Outcomes[len(child.Outcomes)-1]
+			latest.Message = ""
+			summary.Outcome = &latest
 		}
 		r.limits.History = append(r.limits.History, summary)
 		call.Child, call.Candidate = nil, ""

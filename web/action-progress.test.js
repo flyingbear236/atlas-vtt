@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionProgressPanel,actionStepIntent,stopCallIntent} from './action-progress.js';
+import {ActionProgressPanel,actionStepIntent,stopCallIntent,phaseFormula} from './action-progress.js';
 import {ActionVisualGate} from './action-visual-gate.js';
 
 const progress={id:'execution',version:2,stepId:'check',stepKind:'roll',canContinue:true};
@@ -42,9 +42,9 @@ test('inline phases enable only the presented step and keep cancellation on that
   {id:'hit\0damage',name:'Урон',kind:'roll',parts:[{label:'1d8'}]},
  ]});
  panel.setScene('arena');
- const buttons=()=>slot.children[0].children.map(row=>row.children[0]);
+ const buttons=()=>slot.children[0].children;
  const disabled=()=>buttons().map(button=>button.disabled);
- assert.deepEqual(buttons().map(button=>button.textContent),['Попадание','Урон']);
+ assert.deepEqual(buttons().map(button=>button.children[1].textContent),['Попадание','Урон']);
  assert.deepEqual(disabled(),[false,true]);
  buttons()[0].onclick();assert.equal(first,'hit\0check');
  const start={sceneId:'arena',action:{...identity,target:{characterId:'enemy'}}};
@@ -54,13 +54,13 @@ test('inline phases enable only the presented step and keep cancellation on that
  panel.receive(incoming);
  assert.equal(panel.root.hidden,true);
  assert.deepEqual(disabled(),[false,true]);
- assert.equal(slot.children[0].children[0].children[1].textContent,'d20');
+ assert.equal(buttons()[0].children[2].textContent,'d20');
  panel.receipt(start,{action:{workflowId:step.id}});
  panel.receipt(start,{action:{workflowId:step.id},replayed:true});
  assert.equal(submissions.length,1);
  const command=submissions[0];
  assert.deepEqual(command.intent,{executionId:step.id,version:2,stepId:'check'});
- const next={...step,version:3,stepId:'damage',phaseId:'hit\0damage',stepName:'Урон'};
+ const next={...step,version:3,stepId:'damage',phaseId:'hit\0damage',stepName:'Урон',phaseResults:{'hit\0check':{total:'17'}}};
  gate.hold('roll');
  panel.receive({...incoming,progress:next,presentationId:'roll'},(id,apply)=>gate.defer(id,apply));
  panel.receipt({sceneId:command.scene,actionStep:command.intent},{actionProgress:next});
@@ -68,6 +68,8 @@ test('inline phases enable only the presented step and keep cancellation on that
  assert.deepEqual(disabled(),[true,true]);
  gate.presentNow('roll');
  assert.deepEqual(disabled(),[true,false]);
+ assert.equal(buttons()[0].dataset.phaseState,'done');
+ assert.equal(buttons()[0].children[2].children[0].textContent,'17');
  slot.children.at(-1).children.at(-1).children.at(-1).onclick();
  assert.deepEqual(submissions.at(-1).intent,{executionId:step.id,version:3,stepId:'damage',cancel:true});
  panel.receive({...incoming,progress:null,presentationId:'damage-roll'},(id,apply)=>gate.defer(id,apply));
@@ -83,4 +85,28 @@ test('inline phases enable only the presented step and keep cancellation on that
  assert.equal(submissions.length,2);
  gate.presentNow('intro');
  assert.deepEqual(submissions.at(-1).intent,{executionId:deferred.id,version:2,stepId:'check'});
+});
+
+
+test('single roll uses its header, no extra phase row, and keeps last result',t=>{
+ const node=()=>({children:[],dataset:{},setAttribute(){},append(...children){this.children.push(...children);},replaceChildren(){this.children=[];},closest(){return null;}});
+ const previousDocument=globalThis.document;globalThis.document={createElement:node};t.after(()=>{globalThis.document=previousDocument;});
+ const slot=node(),submissions=[];let resume,headerDisabled;
+ const panel=new ActionProgressPanel(node(),{inlineRoots:()=>[{querySelectorAll:()=>[slot]}],submit:(scene,intent)=>{submissions.push(intent);return true;},isPending:()=>false,notify:()=>{}});
+ const identity={characterId:'hero',actionId:'check'};
+ panel.attach(slot,{...identity,disabled:false,manual:true,phases:[{id:'aim',kind:'target'},{id:'check',kind:'roll',name:'Проверка',parts:[{label:'1d20'}]}],start(){},setStartingDisabled:value=>{headerDisabled=value;},setHeaderRoll:(callback,pending)=>{resume=callback;if(callback)headerDisabled=pending;}});
+ panel.setScene('arena');assert.equal(slot.children.length,0);assert.equal(headerDisabled,false);
+ panel.receive({type:'actionProgress',sceneId:'arena',executionId:'execution',progress:{...progress,...identity,phaseId:'check',stepName:'Проверка'}});
+ assert.equal(headerDisabled,false);assert.equal(typeof resume,'function');assert.equal(slot.children[0].className,'action-progress-inline');
+ assert.equal(slot.children[0].children.at(-1).children.length,1); // only cancellation
+ resume();assert.deepEqual(submissions,[{executionId:'execution',version:2,stepId:'check'}]);
+ panel.receive({type:'actionProgress',sceneId:'arena',executionId:'execution',progress:null,completed:{...identity,rolls:[{name:'Проверка',total:'19'}]}});
+ assert.equal(headerDisabled,false);assert.equal(resume,undefined);assert.equal(slot.children[0].textContent,'Последний результат: Проверка 19');
+ panel.armFirstRoll({action:identity},'check');panel.render();assert.equal(slot.children.length,0);
+});
+
+test('phase formulas use known totals, mark partial previews and fall back to declared formula',()=>{
+ assert.equal(phaseFormula({kind:'roll',parts:[{label:'1d20'},{label:'Ловкость',value:'4'}]}),'d20 + 4');
+ assert.equal(phaseFormula({kind:'roll',parts:[{label:'1d20'}],notes:['Цель неизвестна']}),'≈ d20');
+ assert.equal(phaseFormula({kind:'roll',formula:'dice(source.damage)'}),'dice(source.damage)');
 });

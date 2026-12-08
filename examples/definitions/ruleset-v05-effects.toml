@@ -39,9 +39,10 @@ apply = { path = "target.stat.hp.current", formula = "value - 2" }
 [action.ignite]
 name = "Поджечь"
 target = "select(character)"
-success = "target.stat.hp.current > 0"
-[action.ignite.on.success]
-grant = { effect = "effect.burning", duration = 12 }
+outcomes = [
+  { id = "success", name = "Успех", when = "target.stat.hp.current > 0", grant = { effect = "effect.burning", duration = 12 } },
+  { id = "fail", name = "Неудача" },
+]
 
 [effect.blind]
 application = ['action']

@@ -116,15 +116,12 @@ target = "select(character)"
 roll = "12"
 var.dc = "10 + stat.mastery"
 var.margin = "roll - var.dc"
-success = "roll >= target.stat.armor && actor.training.ready"
 message = "DC {var.dc} · запас {var.margin}"
 
-[action.lab.aim.on.success]
-message = "Успех. Цель теряет 3 HP."
-apply = { path = "target.stat.hp.current", formula = "value - 3" }
-
-[action.lab.aim.on.fail]
-message = "Провал. Цель выдержала выпад."
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= target.stat.armor && actor.training.ready", message = "Успех. Цель теряет 3 HP.", apply = { path = "target.stat.hp.current", formula = "value - 3" } },
+  { id = "fail", name = "Неудача", message = "Провал. Цель выдержала выпад." },
+]
 
 [action.weapon.strike]
 name = "Удар оружием"
@@ -133,9 +130,11 @@ name = "Удар оружием"
 name = "Попадание"
 target = "select(character)"
 roll = "1d20 + stat.body.strength.bonus"
-success = "roll >= target.stat.armor"
-on.success = { message = "Оружие попало." }
-on.fail = { message = "Оружие промахнулось." }
+
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= target.stat.armor", message = "Оружие попало." },
+  { id = "fail", name = "Неудача", message = "Оружие промахнулось." },
+]
 
 [action.weapon.strike.damage]
 name = "Урон"
@@ -159,17 +158,21 @@ message = "Осмотр: {target.name}"
 name = "Исследовать объект"
 target = "select(object)"
 roll = "1d20"
-success = "roll >= 10"
-on.success = { message = "Калибровка прошла." }
-on.fail = { message = "Калибровка не прошла." }
+
+outcomes = [
+  { id = "success", name = "Успех", when = "roll >= 10", message = "Калибровка прошла." },
+  { id = "fail", name = "Неудача", message = "Калибровка не прошла." },
+]
 
 [action.lab.discharge]
 name = "Пуск катушки"
 target = "source"
-success = "source.state.charges > 0"
 message = "Проверка питания {source.name}"
-on.success = { apply = { path = "target.state.charges", formula = "value - 1" }, message = "Потрачен один заряд." }
-on.fail = { message = "Катушка разряжена." }
+
+outcomes = [
+  { id = "success", name = "Успех", when = "source.state.charges > 0", apply = { path = "target.state.charges", formula = "value - 1" }, message = "Потрачен один заряд." },
+  { id = "fail", name = "Неудача", message = "Катушка разряжена." },
+]
 
 [object.weapon.rune_blade]
 name = "Рунный клинок"
@@ -275,3 +278,9 @@ id = "coil-guard"
 object = "object.lab.coil"
 equipped = false
 state.charges = 9
+
+[scene_object.door]
+name = "Запертая дверь"
+attributes = { dc = 15, locked = true }
+reactions."lab.calibrate".conditions = { "action/success" = "roll >= target.object.dc && target.object.locked" }
+reactions."lab.calibrate".outcomes = { "action/success" = { text = "Замок поддаётся." }, "action/fail" = { text = "Замок не поддаётся." } }

@@ -245,19 +245,10 @@ export function diceNotation(event){return diceGroups(event).map(group=>`${group
 function numberText(value){return Number.isInteger(value)?String(value):String(Number(value));}
 function modifierText(value){return value>0?` + ${numberText(value)}`:value<0?` − ${numberText(-value)}`:'';}
 
-function appendActionOutcome(overlay,success){
-  if(typeof success!=='boolean')return;
-  const status=document.createElement('small');
-  status.className='dice-overlay-outcome';
-  status.dataset.outcome=success?'success':'failure';
-  status.textContent=success?'Успех':'Неудача';
-  overlay.append(status);
-}
-
 function appendActionOutcomes(container,event){
   if(event.outcomes?.length){
     for(const outcome of event.outcomes)container.append(...outcomeLines(outcome,'dice-overlay-outcome'));
-  }else appendActionOutcome(container,event.success);
+  }
 }
 
 function actionOverlayText(event){return (event.messages||[]).filter(Boolean).join(' · ');}
@@ -479,7 +470,6 @@ export class DiceRuntime {
       append(`${named.at(-1)?.name||'Результат'} ${event.rollTotalText??event.roll.total}${dice?` · ${dice}`:''}`);
     }
     if(event.outcomes?.length)for(const outcome of event.outcomes)lines.push(...outcomeLines(outcome));
-    else if(typeof event.success==='boolean')append(event.success?'Успех':'Провал');
     if(event.workflowId){
       if(event.workflowNote)append(event.workflowNote);
       if(event.iteration)append(`Вызов ${event.iteration}`,'small');
@@ -688,7 +678,6 @@ export class DiceRuntime {
       duration=actionOverlayDuration(message,current);
     }else{
       this.overlay.append(total,formula);
-      appendActionOutcome(this.overlay,current.success);
     }
     this.overlay.classList.remove('dice-total-animate');
     if(animated){void this.overlay.offsetWidth;this.overlay.classList.add('dice-total-animate');}

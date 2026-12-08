@@ -136,7 +136,7 @@ function previewDistance(spec,snapshot,sourceId){
 }
 
 export function localActionTargeting(snapshot,fields,sourceId,selector){
-  const area=fields.area??fields.on?.success?.area??fields.on?.fail?.area;
+  const area=fields.area??fields.outcomes?.find(o=>o.area)?.area;
   return {spatial:selector==='select(point)'||fields.range!=null,
     rangeMeters:previewDistance(fields.range,snapshot,sourceId),
     radiusMeters:previewDistance(area?.radius,snapshot,sourceId),

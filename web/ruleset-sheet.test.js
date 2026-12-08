@@ -81,7 +81,7 @@ test('unknown formula, missing resources and incomplete player projection defer 
 });
 test('literal/source/stat spatial previews preserve meters and unknown formulas stay unknown',()=>{
  const sheet=structuredClone(snapshot);sheet.effective.statValues['stat.range']='25/2';
- const fields=catalogDefinitionFields({v04:'range = { formula = "source.max_range", unit = "m" }\non = { success = { area = { radius = { formula = "source.blast_radius", unit = "ft" }, color = "#123456" } } }'});
+ const fields=catalogDefinitionFields({v04:'range = { formula = "source.max_range", unit = "m" }\noutcomes = [{ id = "hit", name = "Hit", area = { radius = { formula = "source.blast_radius", unit = "ft" }, color = "#123456" } }]'});
  assert.deepEqual(localActionTargeting(sheet,fields,'gun','select(point)'),{spatial:true,rangeMeters:80,radiusMeters:5*.3048,areaColor:'#123456'});
  assert.equal(localActionTargeting(sheet,{range:{formula:'stat.range',unit:'m'}},'gun','select(character)').rangeMeters,12.5);
  assert.equal(localActionTargeting(sheet,{range:{formula:'source.max_range * 2',unit:'m'}},'gun','select(character)').rangeMeters,null);

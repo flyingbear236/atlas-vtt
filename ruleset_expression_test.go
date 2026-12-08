@@ -87,7 +87,7 @@ func TestRulesetExpressionRuntimeLimits(t *testing.T) {
 	}
 }
 func TestRulesetExpressionExecutionFrame(t *testing.T) {
-	source := "[stat.ac]\ndefault=12\n[action.hit]\nroll='1d20 + dice(source.damage) + dice(\"1d8\")'\nvar.twice='roll + roll'\nsuccess='var.twice >= target.stat.ac'\n[effect.bonus]\napplication = ['equipment', 'character', 'action', 'area']\ntarget='stat.ac'\nformula='target + action.target.stat.ac'"
+	source := "[stat.ac]\ndefault=12\n[action.hit]\nroll='1d20 + dice(source.damage) + dice(\"1d8\")'\nvar.twice='roll + roll'\noutcomes=[{id='success',name='Успех',when='var.twice >= target.stat.ac'}]\n[effect.bonus]\napplication = ['equipment', 'character', 'action', 'area']\ntarget='stat.ac'\nformula='target + action.target.stat.ac'"
 	s, err := ParseRulesetTOML([]byte(source))
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestRulesetExpressionExecutionFrame(t *testing.T) {
 	s = cloneRulesetSnapshot(restored)
 	rng := &deterministicDiceRNG{values: []int{9, 2, 3}, failAt: -1}
 	frame := s.actionExpressionFrame("hit", map[string]any{"source.damage": "1d8", "target.stat.ac": int64(12)}, rng)
-	success := s.expressions["action.hit.success"]
+	success := s.expressions["action.hit.outcomes.0.when"]
 	if !success.UsesOptionalTarget || !success.UsesRandom || !slices.Contains(success.Dependencies, "target.stat.ac") {
 		t.Fatalf("dependencies: %+v", success)
 	}

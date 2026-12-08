@@ -212,27 +212,53 @@ type actionProgressCost struct {
 	Amount string `json:"amount"`
 }
 
+// Only completed, user-facing phases are projected. Calculations are not
+// independently exposed: arbitrary intermediate values can contain private data.
+type actionPhaseResult struct {
+	Total string `json:"total,omitempty"`
+}
+
+func projectedPhaseResults(action compiledAction, frame *actionProgress, prefix string) map[string]actionPhaseResult {
+	var results map[string]actionPhaseResult
+	for _, step := range action.steps {
+		value, ok := frame.Results[step.id]
+		if !ok || (step.kind != "roll" && step.kind != "choice") {
+			continue
+		}
+		if results == nil {
+			results = make(map[string]actionPhaseResult)
+		}
+		result := actionPhaseResult{}
+		if step.kind == "roll" {
+			result.Total = value.Text
+		}
+		results[prefix+step.id] = result
+	}
+	return results
+}
+
 type actionProgressView struct {
-	ID           string                 `json:"id"`
-	Version      uint64                 `json:"version"`
-	Name         string                 `json:"name"`
-	ActionID     string                 `json:"actionId"`
-	SourceID     string                 `json:"sourceId,omitempty"`
-	PhaseID      string                 `json:"phaseId"`
-	StepID       string                 `json:"stepId"`
-	StepName     string                 `json:"stepName"`
-	StepKind     string                 `json:"stepKind"`
-	ModeName     string                 `json:"modeName,omitempty"`
-	Reason       string                 `json:"reason,omitempty"`
-	CanContinue  bool                   `json:"canContinue"`
-	Options      []actionProgressOption `json:"options,omitempty"`
-	Rolls        []actionNamedRoll      `json:"rolls,omitempty"`
-	Outcomes     []ActionOutcome        `json:"outcomes,omitempty"`
-	Payment      []actionProgressCost   `json:"payment,omitempty"`
-	CharacterID  string                 `json:"characterId,omitempty"`
-	ActorTokenID string                 `json:"actorTokenId,omitempty"`
-	Call         *actionCallView        `json:"call,omitempty"`
-	History      []actionChildSummary   `json:"history,omitempty"`
+	ID           string                       `json:"id"`
+	Version      uint64                       `json:"version"`
+	Name         string                       `json:"name"`
+	ActionID     string                       `json:"actionId"`
+	SourceID     string                       `json:"sourceId,omitempty"`
+	PhaseID      string                       `json:"phaseId"`
+	StepID       string                       `json:"stepId"`
+	StepName     string                       `json:"stepName"`
+	StepKind     string                       `json:"stepKind"`
+	ModeName     string                       `json:"modeName,omitempty"`
+	Reason       string                       `json:"reason,omitempty"`
+	CanContinue  bool                         `json:"canContinue"`
+	Options      []actionProgressOption       `json:"options,omitempty"`
+	Rolls        []actionNamedRoll            `json:"rolls,omitempty"`
+	PhaseResults map[string]actionPhaseResult `json:"phaseResults,omitempty"`
+	Outcomes     []ActionOutcome              `json:"outcomes,omitempty"`
+	Payment      []actionProgressCost         `json:"payment,omitempty"`
+	CharacterID  string                       `json:"characterId,omitempty"`
+	ActorTokenID string                       `json:"actorTokenId,omitempty"`
+	Call         *actionCallView              `json:"call,omitempty"`
+	History      []actionChildSummary         `json:"history,omitempty"`
 }
 
 func projectActionProgress(session *Session, a actionAudience, current *actionProgress) *actionProgressView {
@@ -248,17 +274,20 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	action := session.Ruleset.actionPlans[active.Request.ActionID]
 	step := action.steps[active.Step]
 	phaseID := step.id
+	prefix := ""
 	if active != current {
 		var path []string
 		for frame := current; frame != active; frame = frame.Call.Child {
 			path = append(path, frame.StepID)
 		}
-		phaseID = strings.Join(append(path, step.id), "\x00")
+		prefix = strings.Join(path, "\x00") + "\x00"
+		phaseID = prefix + step.id
 	}
 	view := &actionProgressView{ID: current.ID, Version: current.Version, Name: current.ActionName,
 		ActionID: current.Request.ActionID, SourceID: current.Request.SourceID, CharacterID: current.Request.CharacterID,
 		StepID: step.id, PhaseID: phaseID, StepName: step.name, StepKind: step.kind, ModeName: current.ModeName,
-		CanContinue: current.OwnerID == a.peer.member.ID, Rolls: active.Rolls, Outcomes: active.Outcomes, Reason: active.Reason}
+		CanContinue: current.OwnerID == a.peer.member.ID, Rolls: active.Rolls, Outcomes: active.Outcomes, Reason: active.Reason,
+		PhaseResults: projectedPhaseResults(action, active, prefix)}
 	if current.Compound != nil {
 		if current != active {
 			view.Outcomes = nil
@@ -326,6 +355,13 @@ func (s *Server) publishActionProgress(session *Session, current *actionProgress
 		}
 		message := map[string]any{"type": "actionProgress", "sceneId": current.SceneID, "executionId": current.ID,
 			"progress": projectActionProgress(session, a, current), "status": current.Status, "reason": note}
+		// The terminal summary carries the same already-public roll totals as
+		// the journal. Keep it separate from resumable workflow state.
+		if current.Status == "completed" && len(current.Rolls) != 0 && a.validateActionActorTarget(current.Request) == nil {
+			if _, ok := a.project(presentation); ok {
+				message["completed"] = map[string]any{"characterId": current.Request.CharacterID, "actionId": current.Request.ActionID, "sourceId": current.Request.SourceID, "rolls": current.Rolls}
+			}
+		}
 		if id := a.presentationID(presentation); id != "" {
 			message["presentationId"] = id
 		}

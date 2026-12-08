@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,14 +22,16 @@ type ObjectMessage struct {
 	ImageAssetID string `json:"imageAssetId,omitempty"`
 }
 type ObjectReaction struct {
-	Any     ObjectMessage `json:"any,omitempty"`
-	Success ObjectMessage `json:"success,omitempty"`
-	Fail    ObjectMessage `json:"fail,omitempty"`
+	Any        ObjectMessage            `json:"any,omitempty"`
+	Outcomes   map[string]ObjectMessage `json:"outcomes,omitempty"`
+	Conditions map[string]string        `json:"conditions,omitempty"`
 }
 type ObjectInteraction struct {
-	Disabled  bool                      `json:"disabled,omitempty"`
-	Hover     ObjectMessage             `json:"hover,omitempty"`
-	Reactions map[string]ObjectReaction `json:"reactions,omitempty"`
+	AvailableActions []string                  `json:"availableActions,omitempty"`
+	Attributes       map[string]any            `json:"attributes,omitempty"`
+	Disabled         bool                      `json:"disabled,omitempty"`
+	Hover            ObjectMessage             `json:"hover,omitempty"`
+	Reactions        map[string]ObjectReaction `json:"reactions,omitempty"`
 }
 type ObjectGlowSettings struct {
 	Mode  string `json:"mode"`
@@ -63,7 +64,7 @@ func objectName(e SceneElement) string {
 func projectObjectElement(e SceneElement) SceneElement {
 	// Neither snapshots nor incremental scene deltas carry unrevealed messages.
 	if e.Interaction != nil {
-		e.Interaction = &ObjectInteraction{Disabled: e.Interaction.Disabled}
+		e.Interaction = &ObjectInteraction{Disabled: e.Interaction.Disabled, AvailableActions: objectActionIDs(e.Interaction)}
 	}
 	return e
 }
@@ -80,8 +81,9 @@ func objectMediaIDs(i *ObjectInteraction) []string {
 	add(i.Hover)
 	for _, r := range i.Reactions {
 		add(r.Any)
-		add(r.Success)
-		add(r.Fail)
+		for _, m := range r.Outcomes {
+			add(m)
+		}
 	}
 	return ids
 }
@@ -89,12 +91,15 @@ func validateObjectInteraction(ss *Session, i *ObjectInteraction) error {
 	if i == nil {
 		return nil
 	}
+	if len(i.AvailableActions) > 0 {
+		return fmt.Errorf("Список доступных действий вычисляется сервером")
+	}
 	if len(i.Reactions) > 512 {
 		return fmt.Errorf("Слишком много реакций объекта")
 	}
-	total := 0
+	total, slots := 0, 0
 	validate := func(m ObjectMessage) error {
-		total += len(m.Text)
+		total += len(m.Text) + len(m.ImageAssetID)
 		if utf8.RuneCountInString(m.Text) > 8192 || !utf8.ValidString(m.Text) || total > 256<<10 {
 			return fmt.Errorf("Слишком длинное описание объекта")
 		}
@@ -110,28 +115,120 @@ func validateObjectInteraction(ss *Session, i *ObjectInteraction) error {
 		return err
 	}
 	for key, r := range i.Reactions {
+		total += len(key)
+		slots += 1 + len(r.Outcomes) + len(r.Conditions)
+		if slots > 2048 {
+			return fmt.Errorf("Слишком много настроек исходов объекта")
+		}
 		if key == "" || len(key) > 512 {
 			return fmt.Errorf("Некорректный ID действия")
 		}
-		for _, m := range []ObjectMessage{r.Any, r.Success, r.Fail} {
+		if len(r.Outcomes) > maxActionSteps*maxBranchOutcomes || len(r.Conditions) > maxActionSteps*maxBranchOutcomes {
+			return fmt.Errorf("Слишком много исходов объекта")
+		}
+		if err := validate(r.Any); err != nil {
+			return err
+		}
+		for id, m := range r.Outcomes {
+			total += len(id)
+			if !validObjectOutcomeKey(id) {
+				return fmt.Errorf("Некорректный исход объекта")
+			}
 			if err := validate(m); err != nil {
 				return err
 			}
 		}
+		for id, formula := range r.Conditions {
+			if !validObjectOutcomeKey(id) || len(formula) > 4096 {
+				return fmt.Errorf("Некорректная формула исхода")
+			}
+			total += len(id) + len(formula)
+			if total > 256<<10 {
+				return fmt.Errorf("Слишком большой объём настроек объекта")
+			}
+			root, err := parseExpression(formula)
+			if err != nil {
+				return err
+			}
+			program, err := checkExpression(root, func(path []string) (exprType, error) {
+				if path[0] == "target" {
+					if len(path) == 2 && (path[1] == "name" || path[1] == "id") {
+						return exprText, nil
+					}
+					if len(path) == 3 && path[1] == "object" {
+						if raw, ok := i.Attributes[path[2]]; ok {
+							v, err := exprScalar(raw)
+							return v.typ, err
+						}
+						return "", fmt.Errorf("Неизвестная характеристика объекта %q", path[2])
+					}
+					return "", fmt.Errorf("Некорректное поле объекта")
+				}
+				switch path[0] {
+				case "roll", "var", "result", "stat", "actor", "source":
+					return exprDynamic, nil
+				}
+				return "", fmt.Errorf("Неизвестная ссылка в формуле: %s", rulesetPath(path))
+			}, false)
+			if err != nil {
+				return err
+			}
+			if !exprFits(program.Type, exprBool) {
+				return fmt.Errorf("Условие исхода должно быть логическим")
+			}
+			if plan, ok := ss.Ruleset.actionPlans[key]; ok {
+				found := false
+				for _, option := range plan.objectOutcomeOptions() {
+					if outcomeKey(option.StepID, option.ID) == id && option.Conditional {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return fmt.Errorf("Исход %q не имеет изменяемого условия", id)
+				}
+			}
+		}
 	}
-	return nil
+	if total > 256<<10 {
+		return fmt.Errorf("Слишком большой объём настроек объекта")
+	}
+	return validateObjectAttributes(i.Attributes)
 }
 func nonemptyObjectMessage(m ObjectMessage) bool {
 	return strings.TrimSpace(m.Text) != "" || m.ImageAssetID != ""
 }
-func objectReaction(e SceneElement, action string, success *bool) ObjectMessage {
+func validObjectOutcomeKey(key string) bool {
+	step, id, ok := strings.Cut(key, "/")
+	return ok && !strings.Contains(id, "/") && validateID(step) == nil && validateID(id) == nil
+}
+func validateObjectAttributes(attributes map[string]any) error {
+	if len(attributes) > 128 {
+		return fmt.Errorf("Слишком много характеристик объекта")
+	}
+	for key, raw := range attributes {
+		if validateID(key) != nil {
+			return fmt.Errorf("Некорректная характеристика объекта")
+		}
+		if text, ok := raw.(string); ok && len(text) > 4096 {
+			return fmt.Errorf("Слишком длинная характеристика объекта")
+		}
+		if n, ok := raw.(float64); ok && math.Abs(n) > 9007199254740991 {
+			return fmt.Errorf("Число превышает безопасный диапазон JSON")
+		}
+		if _, err := exprScalar(raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func objectReaction(e SceneElement, action string, outcomes []ActionOutcome) ObjectMessage {
 	if e.Interaction != nil {
 		r := e.Interaction.Reactions[action]
-		if success != nil {
-			m := r.Fail
-			if *success {
-				m = r.Success
-			}
+		// Prefer the last published matching outcome; Any is a fallback, as before.
+		for i := len(outcomes) - 1; i >= 0; i-- {
+			o := outcomes[i]
+			m := r.Outcomes[outcomeKey(o.StepID, o.ID)]
 			if nonemptyObjectMessage(m) {
 				m.Text = strings.TrimSpace(m.Text)
 				return m
@@ -288,26 +385,7 @@ func (s *Server) readSceneObject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Элемент не найден")
 		return
 	}
-	type option struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	actions := []option{}
-	for id, plan := range ss.Ruleset.actionPlans {
-		if plan.selector == "select(object)" {
-			name := ss.Ruleset.Registry.Actions[id].Name
-			if name == "" {
-				name = id
-			}
-			actions = append(actions, option{id, name})
-		}
-	}
-	slices.SortFunc(actions, func(a, b option) int {
-		if n := strings.Compare(a.Name, b.Name); n != 0 {
-			return n
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	actions := sceneObjectActionOptions(ss.Ruleset)
 	assets := map[string]Asset{}
 	for _, id := range append(objectMediaIDs(e.Interaction), e.AssetID) {
 		if a, ok := ss.Assets[id]; ok {

@@ -17,14 +17,14 @@ func addTestSceneObject(scene *Scene, id, name string) {
 }
 
 func TestSceneObjectReactionAndProjection(t *testing.T) {
-	e := SceneElement{Name: "Stone", Interaction: &ObjectInteraction{Hover: ObjectMessage{Text: "hidden hover"}, Reactions: map[string]ObjectReaction{"inspect": {Any: ObjectMessage{Text: "common"}, Success: ObjectMessage{ImageAssetID: "secret"}}}}}
+	e := SceneElement{Name: "Stone", Interaction: &ObjectInteraction{Hover: ObjectMessage{Text: "hidden hover"}, Reactions: map[string]ObjectReaction{"inspect": {Any: ObjectMessage{Text: "common"}, Outcomes: map[string]ObjectMessage{"action/hit": {ImageAssetID: "secret"}}}}}}
 	for _, row := range []struct {
-		success *bool
-		want    ObjectMessage
+		outcomes []ActionOutcome
+		want     ObjectMessage
 	}{
-		{nil, ObjectMessage{Text: "common"}}, {boolPointer(false), ObjectMessage{Text: "common"}}, {boolPointer(true), ObjectMessage{ImageAssetID: "secret"}},
+		{nil, ObjectMessage{Text: "common"}}, {[]ActionOutcome{{StepID: "action", ID: "miss"}}, ObjectMessage{Text: "common"}}, {[]ActionOutcome{{StepID: "action", ID: "hit"}}, ObjectMessage{ImageAssetID: "secret"}},
 	} {
-		if got := objectReaction(e, "inspect", row.success); got != row.want {
+		if got := objectReaction(e, "inspect", row.outcomes); got != row.want {
 			t.Fatalf("reaction: %+v", got)
 		}
 	}
@@ -81,4 +81,63 @@ func addUploadedTestObject(t *testing.T, f diceCommandFixture, credentials map[s
 	}
 	t.Fatal("uploaded element missing")
 	return ""
+}
+
+func TestObjectPresetIndependentNamedOutcomes(t *testing.T) {
+	ss, member := executorSession(t)
+	rs, err := ParseRulesetTOML([]byte(executorRules + `
+[action.open_door]
+name = "Open door"
+target = "select(object)"
+roll = "1d20"
+outcomes = [
+ {id="silent", name="Silent", when="roll >= 19"},
+ {id="opened", name="Opened", when="roll >= 10"},
+ {id="blocked", name="Blocked"}
+]
+[scene_object.door]
+name = "Door"
+attributes = { dc = 12, locked = true }
+reactions.open_door.conditions = {"action/opened" = "roll >= target.object.dc && target.object.locked"}
+reactions.open_door.outcomes = {"action/opened" = {text="Door opens"}, "action/blocked" = {text="Locked"}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	ss.CharacterInstances["hero"] = WithActionAdded(ss.CharacterInstances["hero"], "open_door")
+	scene := ss.Scenes["arena"]
+	addTestSceneObject(scene, "door2", "Door")
+	a, err := rs.instantiateSceneObjectPreset("door", scene.Elements["stone"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := rs.instantiateSceneObjectPreset("door", scene.Elements["door2"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Interaction.Attributes["dc"] = float64(17)
+	if a.Interaction.Attributes["dc"] != float64(12) {
+		t.Fatal("instances share attributes")
+	}
+	scene.Elements[a.ID], scene.Elements[b.ID] = a, b
+	scene.rebuildRuntime()
+	for _, tc := range []struct {
+		id                string
+		draw              int
+		outcome, response string
+	}{{a.ID, 14, "opened", "Door opens"}, {b.ID, 14, "blocked", "Locked"}, {a.ID, 19, "silent", "Door молчит."}} {
+		rng := &deterministicDiceRNG{values: []int{tc.draw}, failAt: 1}
+		result, err := ExecuteRulesetAction(ss, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: "open_door", Target: &ActionInstanceRef{ElementID: tc.id}}, rng)
+		if err != nil || len(result.Outcomes) != 1 || result.Outcomes[0].ID != tc.outcome || rng.next != 1 {
+			t.Fatalf("unexpected result: %+v %v", result, err)
+		}
+		if got := objectReaction(scene.Elements[tc.id], "open_door", result.Outcomes).Text; got != tc.response {
+			t.Fatal(got)
+		}
+	}
+	raw, _ := json.Marshal(projectObjectElement(a))
+	if strings.Contains(string(raw), "locked") || strings.Contains(string(raw), "dc") {
+		t.Fatal("private object fields exposed")
+	}
 }

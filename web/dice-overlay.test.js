@@ -58,7 +58,7 @@ test('live action messages without dice display a single message card; roll and 
   const dice=new DiceRuntime(root,{storage:{getItem:()=>null,setItem:()=>{}}});
   dice.setScene('scene','user');
   const action=(id,name,roll)=>({executionId:id,sceneId:'scene',userId:'user',actionName:name,actionId:id,roll});
-  const fixed={...action('fixed','Пробный выпад',{total:15,dice:[]}),success:true};
+  const fixed={...action('fixed','Пробный выпад',{total:15,dice:[]}),outcomes:[{stepId:"action",id:"hit",name:"Успех"}]};
   dice.handle({type:'actionRoll',event:fixed});
   assert.equal(overlay.classList.contains('dice-action-roll'),true);
   const [result,details]=overlay.querySelector('.dice-overlay-content').children;
@@ -66,16 +66,16 @@ test('live action messages without dice display a single message card; roll and 
   assert.equal(result.innerText,'15\n15');
   assert.equal(details.className,'dice-overlay-details');
   assert.equal(details.innerText,'Пробный выпад\nУспех');
-  assert.equal(details.querySelector('.dice-overlay-outcome').dataset.outcome,'success');
+  assert.equal(details.querySelector('.dice-overlay-outcome').textContent,'Успех');
   dice.handle({type:'actionMessage',index:0,message:'DC 13',event:fixed});
   assert.equal(details.innerText,'Пробный выпад\nУспех\nDC 13');
-  const report={...action('report','Сводка испытателя'),success:false};
+  const report={...action('report','Сводка испытателя'),outcomes:[{stepId:"action",id:"miss",name:"Неудача"}]};
   dice.handle({type:'actionMessage',index:0,message:'Испытатель · сила 16 → 20',event:report});
   const content=overlay.querySelector('.dice-overlay-content');
   assert.equal(overlay.classList.contains('dice-message-only'),true);
   assert.equal(overlay.classList.contains('dice-action-roll'),false);
   assert.equal(content.innerText,'Сводка испытателя\nНеудача\nИспытатель · сила 16 → 20');
-  assert.equal(overlay.querySelector('.dice-overlay-outcome').dataset.outcome,'failure');
+  assert.equal(overlay.querySelector('.dice-overlay-outcome').textContent,'Неудача');
   dice.handle({type:'actionMessage',index:1,message:'HP 18/24',event:report});
   assert.equal(overlay.querySelector('.dice-overlay-message')?.textContent,'Испытатель · сила 16 → 20 · HP 18/24');
   assert.equal(content.children.length,3);
@@ -131,7 +131,7 @@ test('new roll details refresh the reading time and duplicate messages keep the 
  try{
   const dice=runtimeFixture(),overlay=dice.overlay;
   const event={executionId:'shot',sceneId:'scene',userId:'user',actionName:'Одиночный выстрел',
-   roll:{total:34,dice:[{count:1,sides:10,results:[1]}]},success:false};
+   roll:{total:34,dice:[{count:1,sides:10,results:[1]}]},outcomes:[{stepId:"action",id:"miss",name:"Неудача"}]};
   dice.handle({type:'actionRoll',event});
   const before=dice.overlayCard.countdown;
   assert.equal(before.duration,3000);

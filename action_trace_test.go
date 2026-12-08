@@ -54,7 +54,11 @@ roll = "1d6"
 var.aim = "1d100"
 var.zone_roll = "1d100"
 var.zone = "floor((var.zone_roll + 100000 - 31) / 100000)"
-success = "var.aim <= 80 && var.zone >= 0"
+outcomes = [
+  { id = "success", name = "Успех", when = "var.aim <= 80 && var.zone >= 0" },
+  { id = "fail", name = "Неудача" },
+]
+
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +67,7 @@ success = "var.aim <= 80 && var.zone >= 0"
 	frame := snapshot.actionExpressionFrame("test", nil, rng)
 	var steps []ActionTraceStep
 	frame.observeStep = func(step ActionTraceStep) { steps = append(steps, step) }
-	program := snapshot.expressions["action.test.success"]
+	program := snapshot.expressions["action.test.outcomes.0.when"]
 	v, err := frame.Evaluate(program)
 	if err != nil || !v.flag || rng.next != 2 {
 		t.Fatalf("result %v, RNG %d, error %v", v, rng.next, err)
@@ -71,7 +75,7 @@ success = "var.aim <= 80 && var.zone >= 0"
 	if _, err := frame.Evaluate(program); err != nil || rng.next != 2 {
 		t.Fatal("cached expression re-evaluated")
 	}
-	if len(steps) != 4 || steps[0].Name != "var.aim" || steps[1].Name != "var.zone_roll" || steps[2].Name != "var.zone" || steps[3].Name != "success" {
+	if len(steps) != 4 || steps[0].Name != "var.aim" || steps[1].Name != "var.zone_roll" || steps[2].Name != "var.zone" || steps[3].Name != "outcomes.0.when" {
 		t.Fatalf("dependency order: %+v", steps)
 	}
 	if steps[0].Dice[0].Results[0] != 10 || steps[1].Dice[0].Results[0] != 23 || steps[2].Inputs["var.zone_roll"] != "23" || steps[3].Result != "true" {

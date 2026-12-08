@@ -10,11 +10,11 @@ test('field patches preserve untouched exact integer and sibling formula',()=>{
  draft.setText('area.radius.formula','source.radius');assert.equal(draft.edits.size,0);
 });
 test('removing a group removes its pending nested edits without touching siblings',()=>{
- const draft=new MechanicDraft({kind:'action',id:'test',fields:[row('on.success','{apply={}}'),row('on.success.apply.formula','"value - 2"','value - 2'),row('on.fail','{message="miss"}')]});
- draft.setText('on.success.apply.formula','value + 1');draft.removeGroup('on.success');
- assert.equal(draft.hasGroup('on.success'),false);assert.equal(draft.hasGroup('on.fail'),true);
- assert.deepEqual(draft.payload().fields,[{path:['on','success'],value:null}]);
- draft.showGroup('on.success');assert.equal(draft.hasGroup('on.success'),true);assert.equal(draft.edits.size,0);
+ const draft=new MechanicDraft({kind:'action',id:'test',fields:[row('grant','{apply={}}'),row('grant.apply.formula','"value - 2"','value - 2'),row('area','{message="miss"}')]});
+ draft.setText('grant.apply.formula','value + 1');draft.removeGroup('grant');
+ assert.equal(draft.hasGroup('grant'),false);assert.equal(draft.hasGroup('area'),true);
+ assert.deepEqual(draft.payload().fields,[{path:['grant'],value:null}]);
+ draft.showGroup('grant');assert.equal(draft.hasGroup('grant'),true);assert.equal(draft.edits.size,0);
 });
 test('new groups and quoted string literals round-trip as field edits',()=>{
  const draft=new MechanicDraft({kind:'effect',id:'burn',fields:[]});draft.showGroup('area_defaults');

@@ -45,11 +45,13 @@ test('Derived fields show evaluated values and preserve independent definitions'
 
 test('Action catalogue exposes roll, conditions and applied effects', async () => {
  const {catalogActionRules,catalogFullPath}=await import('./stat-catalog.js');
- const def={v04:{name:'Попадание',roll:'1d20 + stat.body.strength.bonus',success:'roll >= target.stat.armor',on:{success:{message:'Попал'}},apply:{path:'target.stat.hp.current',formula:'value - roll'}}};
+ const def={v04:{name:'Попадание',roll:'1d20 + stat.body.strength.bonus',outcomes:[{id:'hit',name:'Попадание',when:'roll >= target.stat.armor',message:'Попал'}],apply:{path:'target.stat.hp.current',formula:'value - roll'}}};
  assert.deepEqual(catalogActionRules(def),[
   {path:'roll',value:'1d20 + stat.body.strength.bonus'},
-  {path:'success',value:'roll >= target.stat.armor'},
-  {path:'on.success.message',value:'Попал'},
+  {path:'outcomes.0.id',value:'hit'},
+  {path:'outcomes.0.name',value:'Попадание'},
+  {path:'outcomes.0.when',value:'roll >= target.stat.armor'},
+  {path:'outcomes.0.message',value:'Попал'},
   {path:'apply.path',value:'target.stat.hp.current'},
   {path:'apply.formula',value:'value - roll'},
  ]);
@@ -81,10 +83,12 @@ test('Derived metadata and nested action rules are read from TOML strings', asyn
  assert.deepEqual(catalogDerivedFields({v04:'default = 10\nbonus = { name = "Бонус силы", type = "integer", formula = "floor(value / 2)" }'}),[
   {name:'bonus',formula:'floor(value / 2)',current:undefined,label:'Бонус силы',type:'integer'},
  ]);
- const action={v04:'name = "Проверка"\nroll = "1d20 + stat.body.strength.bonus"\n[on.success]\nmessage = "Попадание"'};
+ const action={v04:'name = "Проверка"\nroll = "1d20 + stat.body.strength.bonus"\noutcomes = [{id = "hit", name = "Попадание", message = "Попадание"}]'};
  assert.deepEqual(catalogActionRules(action),[
   {path:'roll',value:'1d20 + stat.body.strength.bonus'},
-  {path:'on.success.message',value:'Попадание'},
+  {path:'outcomes.0.id',value:'hit'},
+  {path:'outcomes.0.name',value:'Попадание'},
+  {path:'outcomes.0.message',value:'Попадание'},
  ]);
 });
 

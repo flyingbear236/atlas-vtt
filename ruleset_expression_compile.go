@@ -231,22 +231,28 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					}
 				}
 				add("roll", fields.values["roll"], exprNumber)
-				add("success", fields.values["success"], exprBool)
 				vars, _ := fields.values["var"].(map[string]any)
 				for name, raw := range vars {
 					add(rulesetPath([]string{"var", name}), raw, exprDynamic)
 				}
-				for _, block := range []string{"", "on.success.", "on.fail."} {
-					body := fields.values
-					if block != "" {
-						outcomes, _ := body["on"].(map[string]any)
-						body, _ = outcomes[strings.Split(block, ".")[1]].(map[string]any)
+				site := expressionSite{kind: "action", owner: owner, selector: selector}
+				if err := c.addActionConsequenceSites(site, "", fields.values); err != nil {
+					return err
+				}
+				specs, tables, err := parseAtomicOutcomes(fields.values["outcomes"])
+				if err != nil {
+					return fmt.Errorf("%s: %w", owner, err)
+				}
+				for i, spec := range specs {
+					prefix := atomicOutcomePath(i)
+					if spec.condition != "" {
+						add(prefix+"when", spec.condition, exprBool)
 					}
-					site := expressionSite{kind: "action", owner: owner, selector: selector}
-					if err := c.addActionConsequenceSites(site, block, body); err != nil {
+					if err := c.addActionConsequenceSites(site, prefix, tables[i]); err != nil {
 						return err
 					}
 				}
+
 			}
 		}
 	}
@@ -288,6 +294,11 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	}
 	s.actionPlans = actions
 	s.expressions = c.programs
+	for _, id := range sortedDefinitionIDs(s.SceneObjects) {
+		if _, err := s.decodeSceneObjectPreset(id, s.SceneObjects[id]); err != nil {
+			return fmt.Errorf("scene_object.%s: %w", id, err)
+		}
+	}
 	s.compileMechanics()
 	if len(c.stats.steps) != 0 {
 		plan := c.stats
@@ -387,7 +398,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 	c.level++
 	defer func() { delete(c.visiting, key); c.level-- }()
 	site := c.sites[key]
-	random := site.workflowRoll || site.kind == "action" && (site.field == "roll" || site.field == "success" || site.writePath != "" || strings.HasPrefix(site.field, "var."))
+	random := site.workflowRoll || site.kind == "action" && (site.field == "roll" || strings.HasPrefix(site.field, "outcomes.") && strings.HasSuffix(site.field, ".when") || site.writePath != "" || strings.HasPrefix(site.field, "var."))
 	root, err := parseExpression(site.source)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
@@ -549,6 +560,9 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 		if site.selector == "select(object)" {
 			if len(p) == 2 && (p[1] == "name" || p[1] == "id") {
 				return exprText, nil
+			}
+			if len(p) == 3 && p[1] == "object" && validateID(p[2]) == nil {
+				return exprDynamic, nil
 			}
 			return "", fmt.Errorf("unknown scene object field %q", address)
 		}

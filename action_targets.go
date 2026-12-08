@@ -70,7 +70,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			}
 			response["rangeMeters"] = meters
 		}
-		for _, block := range []actionConsequences{plan.direct, plan.onSuccess, plan.onFail} {
+		for _, block := range plan.atomicConsequenceBlocks() {
 			if block.area != nil {
 				meters, err := block.area.radius.meters(run.frame)
 				if err != nil {
