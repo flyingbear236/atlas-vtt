@@ -188,6 +188,8 @@ type InitiativeState struct {
 }
 type InitiativeCommand struct {
 	CombatSettings     *CombatSettings `json:"combatSettings,omitempty"`
+	ActionRollMode     string          `json:"actionRollMode,omitempty"`
+	TurnIndicator      string          `json:"turnIndicator,omitempty"`
 	TurnID             string          `json:"turnId,omitempty"`
 	Round              int             `json:"round,omitempty"`
 	MovementPolicy     *MovementPolicy `json:"movementPolicy,omitempty"`
@@ -201,9 +203,22 @@ type initiativeViewEntry struct {
 	InitiativeEntry
 	Name string `json:"name"`
 }
+type initiativePosition struct {
+	FloorID string  `json:"floorId"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	Size    float64 `json:"size"`
+}
+
+func turnPosition(scene *Scene, t Token) initiativePosition {
+	return initiativePosition{FloorID: tokenFloorID(scene, t), X: t.X, Y: t.Y, Size: t.Size}
+}
+
 type initiativeView struct {
 	SettingsRevision   uint64                `json:"settingsRevision"`
 	ActionRollMode     string                `json:"actionRollMode,omitempty"`
+	TurnIndicator      string                `json:"turnIndicator,omitempty"`
+	ActivePosition     *initiativePosition   `json:"activePosition,omitempty"`
 	TurnID             string                `json:"turnId,omitempty"`
 	MovementResource   string                `json:"movementResource,omitempty"`
 	MovementPolicy     MovementPolicy        `json:"movementPolicy"`
@@ -317,6 +332,10 @@ func applyInitiative(scene *Scene, c *InitiativeCommand) (InitiativeState, bool)
 		v.Processed = false
 	case "combatSettings":
 		if c.CombatSettings == nil {
+			return v, false
+		}
+	case "combatOptions":
+		if c.ActionRollMode == "" && c.TurnIndicator == "" {
 			return v, false
 		}
 	case "movementPolicy":
@@ -441,8 +460,25 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *InitiativeCommand, now 
 		if cmd.CombatSettings.Revision != ss.CombatSettings.Revision {
 			return old, fmt.Errorf("Настройки изменились, откройте их заново")
 		}
-		ss.CombatSettings = *cmd.CombatSettings
+		nextSettings := *cmd.CombatSettings
+		if nextSettings.ActionRollMode == "" {
+			nextSettings.ActionRollMode = ss.CombatSettings.ActionRollMode
+		}
+		if nextSettings.TurnIndicator == "" {
+			nextSettings.TurnIndicator = ss.CombatSettings.TurnIndicator
+		}
+		ss.CombatSettings = nextSettings
 		ss.CombatSettings.Revision++
+	case "combatOptions":
+		if err := validateCombatOptions(cmd.ActionRollMode, cmd.TurnIndicator); err != nil {
+			return old, err
+		}
+		if cmd.ActionRollMode != "" {
+			ss.CombatSettings.ActionRollMode = cmd.ActionRollMode
+		}
+		if cmd.TurnIndicator != "" {
+			ss.CombatSettings.TurnIndicator = cmd.TurnIndicator
+		}
 	case "movementPolicy":
 		if ss.CombatSceneID != "" {
 			return old, fmt.Errorf("Настройки перемещения изменяются вне боя")
@@ -562,12 +598,13 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	out.TurnID = v.TurnID
 	out.SettingsRevision = ss.CombatSettings.Revision
 	out.ActionRollMode = ss.CombatSettings.ActionRollMode
+	out.TurnIndicator = ss.CombatSettings.TurnIndicator
 	out.MovementResource = movementResourceID(ss.Ruleset.Registry.Stats)
 	out.MovementPolicy = ss.MovementPolicy
 	out.MovementTurn = v.MovementTurn
 	for _, e := range v.Entries {
-		t := scene.Tokens[e.TokenID]
-		if player && t.Hidden {
+		t, exists := scene.Tokens[e.TokenID]
+		if !exists || player && t.Hidden {
 			continue
 		}
 		name := ss.CharacterInstances[t.CharacterInstanceID].Name
@@ -583,6 +620,10 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 		}
 		if v.Active == e.TokenID {
 			out.Active = v.Active
+			if out.InCombat && out.TurnIndicator == "arrow" {
+				position := turnPosition(scene, t)
+				out.ActivePosition = &position
+			}
 		}
 	}
 	return out

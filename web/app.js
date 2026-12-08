@@ -10,7 +10,7 @@ import {actionFormulaPreviews,actionPreviewForSource} from './action-preview-ind
 import {canPatchCharacterSnapshot} from './character-live-update.js';
 import {itemActionsForInventory,nestInventoryFields} from './inventory-presentation.js';
 import {SpatialIndex,ArtworkCache,LimitedMap,MetadataTouchTracker,decodedSize,fitImageSize,fitPlansToBudget,resolveImageMemoryBudgetMiB,planLRUEviction} from './rendering.js';
-import {drawTokens,shortCharacterID} from './token-renderer.js';
+import {drawTokens,shortCharacterID,turnArrowGeometry} from './token-renderer.js';
 import {combatTokenError,effectiveCombatCost,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat-ui.js';
 import {Outbox, Drafts, CacheWriteBudget,blockedMoveCorrection,sameValue} from './reliability.js';
 import {ScenesRuntime,cameraCenter,cameraFromCenter,needsActiveTokenRequest} from './scenes.js';
@@ -479,25 +479,34 @@ const settingsHeader=settingsPanel.querySelector('header');
 settingsHeader.querySelector('small').textContent='КАМПАНИЯ';
 settingsHeader.querySelector('h2').textContent='Настройки кампании';
 const settingsTabs=document.createElement('nav');settingsTabs.className='campaign-settings-tabs';settingsTabs.setAttribute('aria-label','Раздел настроек кампании');settingsTabs.setAttribute('role','tablist');
-const resourceTab=document.createElement('button'),rulesetTab=document.createElement('button'),objectTab=document.createElement('button');
-for(const [tab,label] of [[rulesetTab,'Рулсеты и файлы'],[resourceTab,'Индикаторы характеристик'],[objectTab,'Интерактивные объекты']]){tab.type='button';tab.textContent=label;tab.setAttribute('role','tab');settingsTabs.append(tab);}
+const resourceTab=document.createElement('button'),rulesetTab=document.createElement('button'),objectTab=document.createElement('button'),combatTab=document.createElement('button');
+for(const [tab,label] of [[rulesetTab,'Рулсеты и файлы'],[combatTab,'Бой'],[resourceTab,'Индикаторы характеристик'],[objectTab,'Интерактивные объекты']]){tab.type='button';tab.textContent=label;tab.setAttribute('role','tab');settingsTabs.append(tab);}
 const rulesetView=document.createElement('section');rulesetView.className='campaign-settings-ruleset';
 for(const node of [...settingsPanel.children].filter(node=>node!==settingsHeader))rulesetView.append(node);
 const resourceView=document.createElement('section');resourceView.className='campaign-settings-resources';
+const combatSettingsView=document.createElement('section');combatSettingsView.className='campaign-settings-combat';combatSettingsView.hidden=true;
 const objectSettingsView=document.createElement('section');objectSettingsView.className='campaign-settings-objects';objectSettingsView.hidden=true;
 objectSettingsView.innerHTML='<div class="scene-object-settings-row"><label>Режим свечения<select data-object-glow-mode><option value="always">Всегда</option><option value="hover">При наведении</option><option value="never">Никогда</option></select></label><label>Цвет контура<input type="color" data-object-glow-color value="#ffbc93"></label></div><p>Общие настройки для всех интерактивных объектов кампании. Подсветка не влияет на доступность взаимодействия.</p><small data-object-glow-status></small>';
 const objectGlowMode=objectSettingsView.querySelector('[data-object-glow-mode]'),objectGlowColor=objectSettingsView.querySelector('[data-object-glow-color]'),objectGlowStatus=objectSettingsView.querySelector('[data-object-glow-status]');let objectGlowSaving=false;
 function syncObjectGlowControls(){const g=(state||campaign)?.objectGlow||{mode:'hover',color:'#ffbc93'};objectGlowMode.value=g.mode;objectGlowColor.value=g.color;}
 async function saveObjectGlow(){if(objectGlowSaving)return;objectGlowSaving=true;objectGlowMode.disabled=objectGlowColor.disabled=true;objectGlowStatus.textContent='Сохранение…';try{const query=new URLSearchParams({session:credentials.session});const g=await api(`/api/scene/object/glow?${query}`,{mode:objectGlowMode.value,color:objectGlowColor.value});if(state)state.objectGlow=g;if(campaign)campaign.objectGlow=g;dirty=true;objectGlowStatus.textContent='Сохранено';}catch(e){objectGlowStatus.textContent=e.message;syncObjectGlowControls();}finally{objectGlowSaving=false;objectGlowMode.disabled=objectGlowColor.disabled=false;}}
 objectGlowMode.onchange=objectGlowColor.onchange=saveObjectGlow;
-settingsPanel.append(settingsTabs,resourceView,objectSettingsView,rulesetView);
+settingsPanel.append(settingsTabs,resourceView,objectSettingsView,combatSettingsView,rulesetView);
 const resourceOverlayEditor=new ResourceOverlayEditor(resourceView,{save:resourceOverlays=>queueCommand('resourceOverlayConfigSet',{resourceOverlays}),toast});
-definitionsEditor.onBeforeClose=()=>resourceOverlayEditor.saving?false:!resourceOverlayEditor.isDirty()||confirm('Несохранённые настройки индикаторов будут потеряны. Закрыть?');
+definitionsEditor.onBeforeClose=()=>{
+ if(resourceOverlayEditor.saving||resourceOverlayEditor.isDirty()&&!confirm('Несохранённые настройки индикаторов будут потеряны. Закрыть?'))return false;
+ const field=document.activeElement;
+ if(combatSettingsView.contains(field))field.blur();
+ return true;
+};
 function showCampaignSettingsTab(tab){
- const resources=tab==='resources',objects=tab==='objects',rulesets=!resources&&!objects;resourceView.hidden=!resources;objectSettingsView.hidden=!objects;rulesetView.hidden=!rulesets;
- for(const [button,active] of [[resourceTab,resources],[rulesetTab,rulesets],[objectTab,objects]]){button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));}if(objects)syncObjectGlowControls();
+ for(const [name,button,view] of [['resources',resourceTab,resourceView],['rulesets',rulesetTab,rulesetView],['objects',objectTab,objectSettingsView],['combat',combatTab,combatSettingsView]]){
+  const active=tab===name;
+  view.hidden=!active;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));
+ }
+ if(tab==='objects')syncObjectGlowControls();
 }
-resourceTab.onclick=()=>showCampaignSettingsTab('resources');rulesetTab.onclick=()=>showCampaignSettingsTab('rulesets');objectTab.onclick=()=>showCampaignSettingsTab('objects');
+resourceTab.onclick=()=>showCampaignSettingsTab('resources');rulesetTab.onclick=()=>showCampaignSettingsTab('rulesets');objectTab.onclick=()=>showCampaignSettingsTab('objects');combatTab.onclick=()=>showCampaignSettingsTab('combat');
 $('definitionsOpen').onclick=async()=>{
  if(!isGM(state?.you||campaign?.you)||state?.playerPreview)return;
  const source=resourceOverlayState();
@@ -903,6 +912,12 @@ function connect(){
    return;
   }
   if(msg.type==='combatHud'){receiveCombatHud(()=>state,combatHudUpdateSeq,actionVisualGate,msg,()=>mapTools.refreshCombatHUD());return;}
+  if(msg.type==='initiativePosition'){
+   if(state?.scene?.id===msg.sceneId&&state.initiative?.active===msg.tokenId&&state.initiative?.turnIndicator==='arrow'){
+    state.initiative.activePosition=msg.position;dirty=true;
+   }
+   return;
+  }
   if(msg.type==='mapState'){
    if(state?.scene?.id===msg.sceneId){
     hideAreaInspection();
@@ -910,7 +925,7 @@ function connect(){
     const snapshot=sheetSnapshot(),token=snapshot&&actionActorToken(snapshot),priorError=combatTokenError(state,token);
     state.mapTools=msg.mapTools;state.initiative=msg.initiative;combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
     if(msg.combatSettings!==undefined)state.combatSettings=msg.combatSettings;
-    if(snapshot&&(priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision))renderCharacterPanel();
+    if(snapshot&&(priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode))renderCharacterPanel();
     else if(token&&(priorInitiative?.active!==state.initiative?.active||priorError!==combatTokenError(state,token)))refreshActionModePrices();
     cancelStaleMovement();if(priorUnit!==state.mapTools?.unit)refreshMovementSheet();
     if(Number.isSafeInteger(msg.revision))state.revision=Math.max(state.revision,msg.revision);
@@ -3574,6 +3589,24 @@ function loadImage(key,plan){
   if(installImage(key,bitmap))failures.delete(key);
  })().catch(e=>{if(e.name!=='AbortError'&&!controller.signal.aborted){diag('warn','asset.load_failed',{...failureMetadata(e),stage,asset:key.split('/')[1]});failures.set(key,Date.now()+5000);if(failures.size===1)toast('Не удалось загрузить изображения. Повтор через 5 секунд.');}}).finally(()=>{pending.delete(key);activeLoads--;dirty=true;});
 }
+const activeTurnArrow=document.createElement('div');
+activeTurnArrow.className='combat-turn-arrow';activeTurnArrow.hidden=true;
+activeTurnArrow.setAttribute('aria-hidden','true');$('stage').append(activeTurnArrow);
+function renderActiveTurnArrow(gm){
+ const turn=state?.initiative;
+ let arrow=null;
+ if(turn?.inCombat&&turn.turnIndicator==='arrow'&&turn.active){
+  const token=navigationToken(turn.active)||turn.activePosition;
+  if(token&&token.floorId===currentFloorID){
+   arrow=turnArrowGeometry(camera,viewport,token);
+   const floor=state.floors?.[currentFloorID];
+   if(arrow&&!gm&&floor?.renderBounds&&!renderBoundsResources.intersectsCircle(state,floor,token.x,token.y,token.size/2))arrow=null;
+  }
+ }
+ const hidden=!arrow;
+ if(activeTurnArrow.hidden!==hidden)activeTurnArrow.hidden=hidden;
+ if(arrow)activeTurnArrow.style.transform=`translate(${arrow.x}px,${arrow.y}px) rotate(${arrow.angle}rad)`;
+}
 function draw(now){dirty=false;imagePlans=new Map();fallbackWanted=new Set();const dpr=canvas.width/viewport.w;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#121c1d';ctx.fillRect(0,0,viewport.w,viewport.h);ctx.save();ctx.scale(camera.scale,camera.scale);ctx.translate(-camera.x,-camera.y);const right=camera.x+viewport.w/camera.scale,bottom=camera.y+viewport.h/camera.scale;ensureSceneRegion({left:camera.x,top:camera.y,right,bottom});let tokenAnimating=false,gm=false;
  const objectMaskRevision=objectMasks.revision;
  actionImpacts.update(now);
@@ -3585,9 +3618,9 @@ function draw(now){dirty=false;imagePlans=new Map();fallbackWanted=new Set();con
  drawCombatMovementGuide();
  if(gm){const token=mapTools.scaleOpen()?state.tokens?.[selected]:null,visual=token&&visuals.get(token.id);drawDimensionGuides(ctx,camera,state,currentFloorID,token&&visual?{...token,x:visual.x,y:visual.y}:token,state.elements?.[selectedElement]);}
  if(gm){drawWalkableEditor(ctx,state,currentFloorID,camera,{drag,selectedId:selectedWalkableComponent});drawRenderBoundsEditor(ctx,state,currentFloorID,camera,{tool:renderBoundsTool,draft:renderBoundsDraft,drag,selectedVertex:selectedRenderBoundsVertex});drawTransitionOverlay(ctx,state,currentFloorID,camera,{selectedId:selectedTransition,draft:transitionDraft,cursor:transitionCursor,drag:drag?.type?.startsWith('transition')?drag:null});}else {drawPlayerWalkableOverlay(ctx,state,currentFloorID,camera);drawPlayerTransitionMarkers(ctx,state?.transitionMarkers,currentFloorID,camera);}dirty=tokenAnimating||actionImpacts.active||areaBursts.active||dirty;
- ctx.restore();if(state&&objectPointer&&objectMaskRevision!==objectMasks.revision&&!drag){const rect=canvas.getBoundingClientRect(),x=camera.x+(objectPointer.x-rect.left)/camera.scale,y=camera.y+(objectPointer.y-rect.top)/camera.scale,alt=objectPresentation.alt;updatePresentationPointer(x,y,objectPointer.x,objectPointer.y,alt);}scheduleImages();$('zoom').textContent=`${Math.round(camera.scale*100)}%`;
+ ctx.restore();renderActiveTurnArrow(gm);if(state&&objectPointer&&objectMaskRevision!==objectMasks.revision&&!drag){const rect=canvas.getBoundingClientRect(),x=camera.x+(objectPointer.x-rect.left)/camera.scale,y=camera.y+(objectPointer.y-rect.top)/camera.scale,alt=objectPresentation.alt;updatePresentationPointer(x,y,objectPointer.x,objectPointer.y,alt);}scheduleImages();$('zoom').textContent=`${Math.round(camera.scale*100)}%`;
 }
-const mapTools=new MapToolsRuntime({dock:$('stage').querySelector('.quick-dice-dock'),board:canvas,getState:()=>state,getCamera:()=>camera,getFloor:()=>currentFloorID,getSelected:()=>navigationToken(selected),isGM:isEditorView,editAreaDefinition:(id,manualDefaults)=>openMechanicEditor('effect',id,{manualDefaults}),editAreaAction:id=>openMechanicEditor('action',id),send,queue:queueCommand,toast,changed:()=>{dirty=true;},resetGridPreference:()=>{grid=null;},beforeActivate:()=>{if(!state||previewSwitchPending||drag||actionTargetPicker.request)return false;if(transitionDraft)cancelTransitionDraft();if(walkableTool)setWalkableTool('');if(renderBoundsTool)setRenderBoundsTool('');if(assetAreaTool)setAssetAreaTool(false);objectPresentation.hideHover();hideAreaInspection();return true;}});
+const mapTools=new MapToolsRuntime({dock:$('stage').querySelector('.quick-dice-dock'),board:canvas,combatSettingsMount:combatSettingsView,getState:()=>state,getCamera:()=>camera,getFloor:()=>currentFloorID,getSelected:()=>navigationToken(selected),isGM:isEditorView,editAreaDefinition:(id,manualDefaults)=>openMechanicEditor('effect',id,{manualDefaults}),editAreaAction:id=>openMechanicEditor('action',id),send,queue:queueCommand,toast,changed:()=>{dirty=true;},resetGridPreference:()=>{grid=null;},beforeActivate:()=>{if(!state||previewSwitchPending||drag||actionTargetPicker.request)return false;if(transitionDraft)cancelTransitionDraft();if(walkableTool)setWalkableTool('');if(renderBoundsTool)setRenderBoundsTool('');if(assetAreaTool)setAssetAreaTool(false);objectPresentation.hideHover();hideAreaInspection();return true;}});
 function loop(now){mapTools.tick(now);processTokenDrag(now);if(!$('app').hidden&&(dirty||$('continuous').checked))draw(now);lastFrame=now;requestAnimationFrame(loop);}requestAnimationFrame(loop);
 setInterval(()=>{trimImages();if(failures.size)dirty=true;$('diagnostics').textContent=`RAM изображений ${((memoryBytes+artwork.bytes)/MIB).toFixed(1)} / ${memoryLimit/MIB} МБ${imageMemorySetting==='auto'?' · Auto':''}\nДиск ${(diskBytes/MIB).toFixed(1)} / ${DISK_LIMIT/MIB} МБ${diskEnabled?'':' · недоступен'} · R/W ${diskReads}/${diskWrites} · evict ${diskEvictions} · drop ${diskDrops}\nТайлы ↓ ${(tileBytes/MIB).toFixed(2)} МБ · кэш ${cacheHits} · LOD fallback ${lodFallbacks}\nDecode ${decodeCount} · ${decodeMs.toFixed(0)} мс суммарно · edge ${decodeEdge} · degrade ${imageDegradations}\nWS ↓ ${(bytesIn/1024).toFixed(1)} ↑ ${(bytesOut/1024).toFixed(1)} КБ\nЗагрузка ${activeLoads} · ошибки ${failures.size}`;},1000);
 

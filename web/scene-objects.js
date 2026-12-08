@@ -2,14 +2,36 @@ import {diag,failureMetadata} from './diagnostic-journal.js';
 import {inversePoint, tileAvailable} from './scene-content.js';
 
 export const isSceneObject = element => !!element?.interaction && !element.interaction.disabled;
+const hoverAction = {id:Symbol('hover'),name:'Alt + наведение'};
+const reactionViewKey = 'atlas-scene-object-reaction-view';
 const outcomeKey=o=>`${o.stepId}/${o.id}`;
-const branchesFor=action=>[['any','Любой исход'],...(action?.outcomes||[]).map(o=>[outcomeKey(o),`${o.name} (${o.stepId}/${o.id})`])];
+const outcomeLabel=o=>`${o.name} (${outcomeKey(o)})`;
+const branchesFor=action=>[['any','Любой исход'],...(action?.outcomes||[]).map(o=>[outcomeKey(o),outcomeLabel(o)])];
 const hasText = message => !!message?.text?.trim();
 const hasImage = message => !!message?.imageAssetId;
 const emptyMessage = message => !hasText(message) && !hasImage(message);
 const clone = value => structuredClone(value);
 const node = (tag, cls, text) => {const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 const button = (text, fn, cls='subtle') => {const e=node('button',cls,text);e.type='button';e.onclick=fn;return e;};
+
+function reactionRow({id,name}){
+  const row=node('tr'),label=node('th');
+  label.scope='row';
+  label.append(node('span','',name));
+  label.title=name;
+  if(id!==hoverAction.id)label.append(node('small','',id));
+  row.append(label);
+  return row;
+}
+
+function appendUnavailableOutcomes(row,count){
+  // HTML cells can span at most 1000 columns.
+  for(let remaining=count;remaining>0;remaining-=1000){
+    const gap=node('td','scene-object-outcome-gap');
+    gap.colSpan=Math.min(remaining,1000);
+    row.append(gap);
+  }
+}
 
 // One small mask per asset, including shared images. Keep a bounded LRU; paths
 // are constructed only on first draw, not on every pointer event or frame.
@@ -80,7 +102,7 @@ class MediaView {
 // the interaction flag, not the contents of the matrix.
 export class SceneObjectEditor {
   constructor({read,upload,pick,save,optimistic,fetchPart,toast,context,preset=false}){
-    Object.assign(this,{read,upload,pick,save,optimistic,toast,context,preset});this.avatarMedia=new MediaView(fetchPart);this.cellMedia=new MediaView(fetchPart);this.pending=new Map();this.request=0;this.model=null;this.active=['hover','any'];this.query='';this.busy=false;
+    Object.assign(this,{read,upload,pick,save,optimistic,toast,context,preset});this.avatarMedia=new MediaView(fetchPart);this.cellMedia=new MediaView(fetchPart);this.pending=new Map();this.request=0;this.model=null;this.active=[hoverAction.id,'any'];this.query='';this.busy=false;this.reactionView='list';
     this.dialog=node('dialog','scene-object-dialog');this.dialog.setAttribute('aria-label','Настройки объекта');document.body.append(this.dialog);
     this.dialog.addEventListener('cancel',e=>{e.preventDefault();this.close();});
     this.dialog.addEventListener('click',e=>{if(e.target===this.dialog){const r=this.dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)this.close();}});
@@ -91,15 +113,16 @@ export class SceneObjectEditor {
     const request=++this.request;try{await this.pending.get(this.key(scene,id))?.promise;const data=await this.read(scene,id);if(request!==this.request||scene!==this.context())return;
       const pending=this.pending.get(this.key(scene,id));this.model={scene,id,element:clone(pending?.element||data.element),actions:data.actions||[],assets:{...data.assets,...pending?.assets}};
       if(!this.model.element.interaction)this.model.element.interaction={};if(enable)this.model.element.interaction.disabled=false;
-      this.model.element.interaction.reactions||={};this.active=['hover','any'];this.query='';this.changed=!!enable||!!pending;this.render();this.dialog.showModal();
+      this.model.element.interaction.reactions||={};this.active=[hoverAction.id,'any'];this.query='';this.changed=!!enable||!!pending;this.render();this.dialog.showModal();
       // Conversion is immediate in the map; persistence follows the same
       // reliable close/save path as the rest of the form.
       if(enable)this.optimistic(this.model.element,this.model.assets);
     }catch(e){if(request===this.request){diag('warn','object.open_failed',failureMetadata(e));this.toast(e.message);}}
   }
-  async refresh(){const model=this.model;if(!model)return;try{const data=await this.read(model.scene,model.id);if(this.model!==model)return;model.actions=data.actions||[];if(this.active[0]!=='hover'&&!model.actions.some(a=>a.id===this.active[0]&&branchesFor(a).some(b=>b[0]===this.active[1])))this.active=['hover','any'];this.renderMatrix();this.renderCell();}catch(e){if(this.model===model)this.toast(e.message);}}
-  get message(){const [id,branch]=this.active,i=this.model.element.interaction;if(id==='hover')return i.hover||{};return (branch==='any'?i.reactions[id]?.any:i.reactions[id]?.outcomes?.[branch])||{};}
-  setMessage(message){const previous=this.message,changed=hasText(previous)!==hasText(message)||hasImage(previous)!==hasImage(message);const [id,branch]=this.active,i=this.model.element.interaction;if(id==='hover')i.hover=message;else{i.reactions[id]||={};if(branch==='any')i.reactions[id].any=message;else (i.reactions[id].outcomes||={})[branch]=message;}this.changed=true;if(changed)this.renderMatrix();}
+  async refresh(){const model=this.model;if(!model)return;try{const data=await this.read(model.scene,model.id);if(this.model!==model)return;model.actions=data.actions||[];if(this.active[0]!==hoverAction.id&&!model.actions.some(a=>a.id===this.active[0]&&branchesFor(a).some(b=>b[0]===this.active[1])))this.active=[hoverAction.id,'any'];this.renderReactions();this.renderCell();}catch(e){if(this.model===model)this.toast(e.message);}}
+  reactionMessage(id,branch){const i=this.model.element.interaction;if(id===hoverAction.id)return i.hover||{};return (branch==='any'?i.reactions[id]?.any:i.reactions[id]?.outcomes?.[branch])||{};}
+  get message(){return this.reactionMessage(...this.active);}
+  setMessage(message){const previous=this.message,changed=hasText(previous)!==hasText(message)||hasImage(previous)!==hasImage(message);const [id,branch]=this.active,i=this.model.element.interaction;if(id===hoverAction.id)i.hover=message;else{i.reactions[id]||={};if(branch==='any')i.reactions[id].any=message;else (i.reactions[id].outcomes||={})[branch]=message;}this.changed=true;if(changed)this.renderReactions();}
   render(){
     this.avatarMedia.clear();this.cellMedia.clear();this.dialog.replaceChildren();const e=this.model.element;
     const top=node('div','scene-object-heading');top.append(node('h2','', this.preset?'Пресет объекта':'Настройки объекта'),button('×',()=>this.close(),'icon subtle popup-close'));top.lastElementChild.setAttribute('aria-label','Закрыть');top.lastElementChild.title='Закрыть';this.dialog.append(top);
@@ -107,28 +130,138 @@ export class SceneObjectEditor {
     const title=node('label','scene-object-name','Название'),input=node('input');input.maxLength=120;input.value=e.name||'';input.placeholder='Объект';input.oninput=()=>{e.name=input.value;this.changed=true;};title.append(input);meta.append(title);this.dialog.append(meta);
     const attrLabel=node('label','','Характеристики объекта (JSON: числа, строки, true/false)');const attr=node('textarea');attr.rows=2;attr.value=JSON.stringify(e.interaction.attributes||{});attr.placeholder='{"dc":15,"locked":true}';attr.oninput=()=>{try{const v=JSON.parse(attr.value||'{}');if(!v||Array.isArray(v)||typeof v!=='object'||Object.values(v).some(x=>!['number','string','boolean'].includes(typeof x)||typeof x==='number'&&!Number.isFinite(x)))throw Error();e.interaction.attributes=v;attr.setCustomValidity('');this.changed=true;}catch{attr.setCustomValidity('Укажите JSON-объект со скалярными значениями');}};attrLabel.append(attr);this.attrInput=attr;this.dialog.append(attrLabel);
     const media=this.model.assets[e.assetId];if(media)this.avatarMedia.show({asset:media,editor:true},img,256,null,()=>{});
-    const toolbar=node('div','scene-object-toolbar');toolbar.append(node('strong','','Реакции'));const search=node('input');search.type='search';search.placeholder='Найти действие';search.value=this.query;search.oninput=()=>{this.query=search.value;this.renderMatrix();};toolbar.append(search);this.dialog.append(toolbar);
-    this.matrix=node('div','scene-object-matrix');this.cell=node('div','scene-object-cell-editor');this.dialog.append(this.matrix,this.cell);this.status=node('small','scene-object-status',this.preset?'Пресет сохраняется в ruleset.':'Изменения сохраняются при закрытии.');this.dialog.append(this.status);if(this.preset){const controls=node('div','scene-object-preset-controls');controls.append(button('Сохранить пресет',()=>this.savePreset(),'primary'),button('Отмена',()=>this.close()));this.dialog.append(controls);}this.renderMatrix();this.renderCell();
+    try{this.reactionView=localStorage.getItem(reactionViewKey)==='matrix'?'matrix':'list';}catch{}
+    const toolbar=node('div','scene-object-toolbar');
+    const viewButtons=node('div','scene-object-reaction-views');
+    viewButtons.setAttribute('role','group');
+    viewButtons.setAttribute('aria-label','Вид реакций');
+    for(const [view,label] of [['list','Список'],['matrix','Матрица']]){
+      const option=button(label,()=>{
+        if(view===this.reactionView)return;
+        this.reactionView=view;
+        try{localStorage.setItem(reactionViewKey,view);}catch{}
+        for(const candidate of viewButtons.children)candidate.setAttribute('aria-pressed',String(candidate===option));
+        this.reactions.scrollTop=0;
+        this.reactions.scrollLeft=0;
+        this.renderReactions();
+      });
+      option.setAttribute('aria-pressed',String(view===this.reactionView));
+      viewButtons.append(option);
+    }
+    const search=node('input');
+    search.type='search';
+    search.placeholder='Найти действие';
+    search.value=this.query;
+    search.oninput=()=>{this.query=search.value;this.renderReactions();};
+    toolbar.append(node('strong','','Реакции'),viewButtons,search);
+    this.dialog.append(toolbar);
+    this.reactions=node('div','scene-object-matrix');this.cell=node('div','scene-object-cell-editor');this.dialog.append(this.reactions,this.cell);this.status=node('small','scene-object-status',this.preset?'Пресет сохраняется в ruleset.':'Изменения сохраняются при закрытии.');this.dialog.append(this.status);if(this.preset){const controls=node('div','scene-object-preset-controls');controls.append(button('Сохранить пресет',()=>this.savePreset(),'primary'),button('Отмена',()=>this.close()));this.dialog.append(controls);}this.renderReactions();this.renderCell();
   }
-  renderMatrix(){
-    if(!this.matrix||!this.model)return;const scroll=this.matrix.scrollTop;this.matrix.replaceChildren();const table=node('table','scene-object-reactions'),head=node('thead'),header=node('tr');for(const label of ['Действие','Исход','Реакция'])header.append(node('th','',label));head.append(header);table.append(head);const body=node('tbody');
-    const add=(id,name,cells,branches)=>{for(const [branch,branchName] of branches){const tr=node('tr'),label=node('th');label.scope='row';label.append(node('span','',name));if(id!=='hover')label.append(node('small','',id));tr.append(label);
-      tr.append(node('td','',branchName));const td=node('td');{const m=(branch==='any'?cells?.any:cells?.outcomes?.[branch])||{},selected=this.active[0]===id&&this.active[1]===branch;const b=button('',()=>{this.active=[id,branch];this.renderMatrix();this.renderCell();},`scene-object-slot${selected?' active':''}${emptyMessage(m)?'':' filled'}`);b.title=[hasText(m)?'Текст':null,hasImage(m)?'Изображение':null].filter(Boolean).join(' и ')||'Добавить реакцию';b.setAttribute('aria-label',`${name} · ${branch} · ${b.title}`);if(emptyMessage(m))b.textContent='＋';else{if(hasText(m))b.append(node('span','scene-object-text-icon','Т'));if(hasImage(m))b.append(node('span','scene-object-image-icon','▧'));}td.append(b);}tr.append(td);body.append(tr);}};
-    add('hover','Alt + наведение',{any:this.model.element.interaction.hover},[['any','Наведение']]);
-    const q=this.query.trim().toLocaleLowerCase('ru');for(const a of this.model.actions)if(!q||`${a.name} ${a.id}`.toLocaleLowerCase('ru').includes(q))add(a.id,a.name,this.model.element.interaction.reactions[a.id],branchesFor(a));
-    if(!this.model.actions.length){const tr=node('tr'),td=node('td','scene-object-na','В ruleset нет действий с select(object).');td.colSpan=3;tr.append(td);body.append(tr);}table.append(body);this.matrix.append(table);this.matrix.scrollTop=scroll;
+  reactionSlot({id,name},branch,branchName){
+    const message=this.reactionMessage(id,branch);
+    const text=hasText(message),image=hasImage(message);
+    const selected=this.active[0]===id&&this.active[1]===branch;
+    const slot=button('',()=>{
+      this.reactions.querySelector('.scene-object-slot[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+      this.active=[id,branch];
+      slot.setAttribute('aria-pressed','true');
+      this.renderCell();
+    },`scene-object-slot${text||image?' filled':''}`);
+    slot.title=[text?'Текст':null,image?'Изображение':null].filter(Boolean).join(' и ')||'Добавить реакцию';
+    slot.setAttribute('aria-label',`${name} · ${branchName} · ${slot.title}`);
+    slot.setAttribute('aria-pressed',String(selected));
+    if(!text&&!image)slot.textContent='＋';
+    if(text)slot.append(node('span','scene-object-text-icon','Т'));
+    if(image)slot.append(node('span','scene-object-image-icon','▧'));
+    return slot;
+  }
+  renderReactionList(body,actions){
+    for(const action of actions){
+      const branches=action===hoverAction?[['any','Наведение']]:branchesFor(action);
+      for(const [branch,branchName] of branches){
+        const row=reactionRow(action),cell=node('td');
+        cell.append(this.reactionSlot(action,branch,branchName));
+        row.append(node('td','',branchName),cell);
+        body.append(row);
+      }
+    }
+  }
+  renderReactionMatrix(body,actions,columns){
+    for(const action of actions){
+      const row=reactionRow(action),common=node('td');
+      common.append(this.reactionSlot(action,'any',action===hoverAction?'Наведение':'Любой исход'));
+      row.append(common);
+      const groups=new Map();
+      for(const outcome of action.outcomes||[]){
+        const column=columns.get(outcome.name);
+        if(!groups.has(column))groups.set(column,[]);
+        groups.get(column).push(outcome);
+      }
+      let nextColumn=0;
+      for(const [column,outcomes] of [...groups].sort(([a],[b])=>a-b)){
+        appendUnavailableOutcomes(row,column-nextColumn);
+        const cell=node('td');
+        for(const outcome of outcomes){
+          const key=outcomeKey(outcome);
+          if(outcomes.length>1)cell.append(node('small','scene-object-outcome-key',key));
+          cell.append(this.reactionSlot(action,key,outcomeLabel(outcome)));
+        }
+        row.append(cell);
+        nextColumn=column+1;
+      }
+      appendUnavailableOutcomes(row,columns.size-nextColumn);
+      body.append(row);
+    }
+  }
+  renderReactions(){
+    if(!this.reactions||!this.model)return;
+    const {scrollTop,scrollLeft}=this.reactions;
+    const query=this.query.trim().toLocaleLowerCase('ru');
+    const actions=[hoverAction,...this.model.actions.filter(a=>!query||`${a.name} ${a.id}`.toLocaleLowerCase('ru').includes(query))];
+    const matrix=this.reactionView==='matrix',columns=new Map();
+    if(matrix){
+      for(const action of actions)for(const outcome of action.outcomes||[]){
+        if(!columns.has(outcome.name))columns.set(outcome.name,columns.size);
+      }
+    }
+    const labels=matrix?['Действие','Любой исход',...columns.keys()]:['Действие','Исход','Реакция'];
+    const table=node('table',matrix?'scene-object-reactions scene-object-reactions-matrix':'scene-object-reactions');
+    const head=node('thead'),header=node('tr'),body=node('tbody');
+    for(const label of labels){
+      const heading=node('th');
+      heading.scope='col';
+      heading.append(node('span','',label));
+      heading.title=label;
+      header.append(heading);
+    }
+    head.append(header);
+    if(matrix)this.renderReactionMatrix(body,actions,columns);
+    else this.renderReactionList(body,actions);
+    if(!this.model.actions.length){
+      const row=node('tr'),cell=node('td','scene-object-na','В ruleset нет действий с select(object).');
+      cell.colSpan=labels.length;
+      row.append(cell);
+      body.append(row);
+    }
+    table.append(head,body);
+    this.reactions.replaceChildren(table);
+    this.reactions.scrollTop=scrollTop;
+    this.reactions.scrollLeft=scrollLeft;
   }
   renderCell(){
-    this.cellMedia.clear();this.cell.replaceChildren();const [id,branch]=this.active,m=this.message,name=id==='hover'?'Alt + наведение':this.model.actions.find(a=>a.id===id)?.name||id;
-    const top=node('div','scene-object-cell-head');top.append(node('strong','',id==='hover'?name:`${name} · ${(branchesFor(this.model.actions.find(a=>a.id===id)).find(b=>b[0]===branch)?.[1]||branch)}`));this.cell.append(top);
-    if(id!=='hover'&&this.model.actions.find(a=>a.id===id)?.outcomes?.some(o=>outcomeKey(o)===branch&&o.conditional)){
-      const label=node('label','','Условие этого объекта (пусто — из рулсета)');const condition=node('input');condition.maxLength=4096;condition.placeholder=this.model.actions.find(a=>a.id===id)?.outcomes?.find(o=>outcomeKey(o)===branch)?.formula||'roll >= target.object.dc';condition.value=this.model.element.interaction.reactions[id]?.conditions?.[branch]||'';condition.oninput=()=>{const r=this.model.element.interaction.reactions[id]||={};const conditions=r.conditions||={};if(condition.value.trim())conditions[branch]=condition.value;else delete conditions[branch];this.changed=true;};label.append(condition);this.cell.append(label);
+    this.cellMedia.clear();this.cell.replaceChildren();const [id,branch]=this.active,m=this.message;
+    const action=id===hoverAction.id?hoverAction:this.model.actions.find(a=>a.id===id);
+    const name=action?.name||id,outcome=action?.outcomes?.find(o=>outcomeKey(o)===branch);
+    const branchName=outcome?outcomeLabel(outcome):branch==='any'?'Любой исход':branch;
+    const top=node('div','scene-object-cell-head');top.append(node('strong','',action===hoverAction?name:`${name} · ${branchName}`));this.cell.append(top);
+    if(outcome?.conditional){
+      const label=node('label','','Условие этого объекта (пусто — из рулсета)');const condition=node('input');condition.maxLength=4096;condition.placeholder=outcome.formula||'roll >= target.object.dc';condition.value=this.model.element.interaction.reactions[id]?.conditions?.[branch]||'';condition.oninput=()=>{const r=this.model.element.interaction.reactions[id]||={};const conditions=r.conditions||={};if(condition.value.trim())conditions[branch]=condition.value;else delete conditions[branch];this.changed=true;};label.append(condition);this.cell.append(label);
     }
     const fields=node('div','scene-object-cell-fields'),text=node('textarea');text.rows=3;text.maxLength=8192;text.placeholder='Текст сообщения (необязательно)';text.value=m.text||'';text.oninput=()=>this.setMessage({...this.message,text:text.value});fields.append(text);
     if(this.preset){this.cell.append(fields);return;}const image=node('div','scene-object-image-slot');if(m.imageAssetId){const preview=node('img');preview.alt='Изображение сообщения';image.append(preview);const controls=node('div','scene-object-image-controls');controls.append(button('Заменить',()=>this.pickFile('message')),button('×',()=>{this.setMessage({...this.message,imageAssetId:''});this.renderCell();},'subtle'));image.append(controls);const asset=this.model.assets[m.imageAssetId];if(asset)this.cellMedia.show({asset,editor:true},preview,192,null,e=>this.toast(e.message));}else image.append(button('＋ Артворк',()=>this.pickFile('message'),'scene-object-add-image subtle'));fields.append(image);this.cell.append(fields);
   }
   pickFile(kind){if(this.busy||!this.model)return;this.uploadFile(kind);}
-  async uploadFile(kind,file){const model=this.model,active=[...this.active];this.busy=true;this.status.textContent='Подготовка изображения…';try{const asset=this.pick?(await this.pick({title:kind==='avatar'?'Изображение объекта':'Артворк реакции',variant:kind==='avatar'?'scene':active[0]==='hover'?'hover.png':'artwork.png'}))?.asset:await this.upload(model.scene,file);if(this.model!==model||!asset)return;model.assets[asset.id]=asset;this.changed=true;if(kind==='avatar'){model.element.assetId=asset.id;this.optimistic(model.element,model.assets);this.avatarMedia.show({asset,editor:true},this.avatarImg,256,null,e=>this.toast(e.message));}else{const old=this.active;this.active=active;this.setMessage({...this.message,imageAssetId:asset.id});this.active=old;this.renderMatrix();this.renderCell();}}catch(e){this.toast(e.message);}finally{this.busy=false;if(this.model===model)this.status.textContent=this.preset?'Пресет сохраняется в ruleset.':'Изменения сохраняются при закрытии.';}}
+  async uploadFile(kind,file){const model=this.model,active=[...this.active];this.busy=true;this.status.textContent='Подготовка изображения…';try{const asset=this.pick?(await this.pick({title:kind==='avatar'?'Изображение объекта':'Артворк реакции',variant:kind==='avatar'?'scene':active[0]===hoverAction.id?'hover.png':'artwork.png'}))?.asset:await this.upload(model.scene,file);if(this.model!==model||!asset)return;model.assets[asset.id]=asset;this.changed=true;if(kind==='avatar'){model.element.assetId=asset.id;this.optimistic(model.element,model.assets);this.avatarMedia.show({asset,editor:true},this.avatarImg,256,null,e=>this.toast(e.message));}else{const old=this.active;this.active=active;this.setMessage({...this.message,imageAssetId:asset.id});this.active=old;this.renderReactions();this.renderCell();}}catch(e){this.toast(e.message);}finally{this.busy=false;if(this.model===model)this.status.textContent=this.preset?'Пресет сохраняется в ruleset.':'Изменения сохраняются при закрытии.';}}
   async savePreset(){
     const model=this.model;if(!this.preset||!model||this.busy||!this.attrInput.reportValidity())return;
     const e=clone(model.element);e.name=e.name.trim()||'Объект';const i=e.interaction;

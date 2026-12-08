@@ -17,6 +17,7 @@ type TokenStateRule struct {
 }
 type CombatSettings struct {
 	ActionRollMode string                        `json:"actionRollMode,omitempty"`
+	TurnIndicator  string                        `json:"turnIndicator,omitempty"`
 	Revision       uint64                        `json:"revision"`
 	TokenStates    []TokenStateRule              `json:"tokenStates,omitempty"`
 	Refills        map[string]string             `json:"refills,omitempty"`
@@ -317,8 +318,8 @@ func (ss *Session) tokenCombatError(scene *Scene, t Token) error {
 	return nil
 }
 func validateCombatSettings(ss *Session, c CombatSettings) error {
-	if c.ActionRollMode == "" && len(c.TokenStates) == 0 && len(c.Refills) == 0 && len(c.Costs) == 0 {
-		return nil
+	if len(c.TokenStates) == 0 && len(c.Refills) == 0 && len(c.Costs) == 0 {
+		return validateCombatOptions(c.ActionRollMode, c.TurnIndicator)
 	}
 	reg, err := rollRegistry(ss)
 	if err != nil {
@@ -326,9 +327,20 @@ func validateCombatSettings(ss *Session, c CombatSettings) error {
 	}
 	return validateCombatSettingsRegistry(ss.Ruleset, c, reg)
 }
-func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c CombatSettings, reg EffectiveRegistry) error {
-	if c.ActionRollMode != "" && c.ActionRollMode != "automatic" && c.ActionRollMode != "manual" {
+func validateCombatOptions(rollMode, turnIndicator string) error {
+	if rollMode != "" && rollMode != "automatic" && rollMode != "manual" {
 		return fmt.Errorf("неизвестный режим бросков действия")
+	}
+	switch turnIndicator {
+	case "", "none", "highlight", "arrow":
+		return nil
+	default:
+		return fmt.Errorf("неизвестный указатель хода")
+	}
+}
+func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c CombatSettings, reg EffectiveRegistry) error {
+	if err := validateCombatOptions(c.ActionRollMode, c.TurnIndicator); err != nil {
+		return err
 	}
 	if len(c.TokenStates) > maxTokenStateRules || len(c.Refills) > 64 || len(c.Costs) > 512 {
 		return fmt.Errorf("превышен предел настроек боя")
@@ -492,7 +504,7 @@ func canFinishCombatTurn(ss *Session, scene *Scene, member *Member, cmd *Initiat
 // Drop an entire invalid cost override rather than silently making an action cheaper.
 func pruneCombatSettings(ss *Session, reg EffectiveRegistry) CombatSettings {
 	old := ss.CombatSettings
-	next := CombatSettings{Revision: old.Revision + 1, Refills: map[string]string{}, Costs: map[string]map[string]float64{}, ActionRollMode: old.ActionRollMode}
+	next := CombatSettings{Revision: old.Revision + 1, Refills: map[string]string{}, Costs: map[string]map[string]float64{}, ActionRollMode: old.ActionRollMode, TurnIndicator: old.TurnIndicator}
 	for _, r := range old.TokenStates {
 		if validateTokenStateRule(r, reg.Stats[r.StatID]) == nil && (!r.Disabled || hasDefaultTokenState(reg, r)) {
 			next.TokenStates = append(next.TokenStates, r)

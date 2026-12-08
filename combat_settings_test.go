@@ -326,11 +326,20 @@ func TestTokenStateSettingsCanChangeDuringCombat(t *testing.T) {
 	b := effectClockBatch{ss: ss}
 	rule := TokenStateRule{ID: "empty", StatID: "mana", Operator: "<=", Value: tokenStateTestValue(IntegerStatValue(0)), Label: "Empty", Color: "#808080", Block: true}
 	settings := CombatSettings{Revision: ss.CombatSettings.Revision, TokenStates: []TokenStateRule{rule}, Refills: map[string]string{}, Costs: map[string]map[string]float64{}}
+	if _, err := b.initiative(scene, &InitiativeCommand{Operation: "combatOptions", ActionRollMode: "manual", TurnIndicator: "arrow"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if ss.CombatSettings.Revision != settings.Revision {
+		t.Fatal("presentation change invalidated a rules draft")
+	}
 	if _, err := b.initiative(scene, &InitiativeCommand{Operation: "combatSettings", CombatSettings: &settings}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if ss.CombatSettings.Revision != settings.Revision+1 || len(ss.CombatSettings.TokenStates) != 1 {
 		t.Fatal("state edit not persisted")
+	}
+	if ss.CombatSettings.ActionRollMode != "manual" || ss.CombatSettings.TurnIndicator != "arrow" {
+		t.Fatal("rules save overwrote independently changed options")
 	}
 	settings.Revision = ss.CombatSettings.Revision
 	settings.Refills = map[string]string{"mana": "turn_end"}

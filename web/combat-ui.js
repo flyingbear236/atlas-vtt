@@ -71,35 +71,83 @@ export function tokenStateMatches(rule,actual){
  switch(rule.operator){case '==':return a===b;case '!=':return a!==b;case '<':return a<b;case '<=':return a<=b;case '>':return a>b;case '>=':return a>=b;default:return false;}
 }
 export function tokenStateCondition(rule){const v=rule.value;return `${rule.operator||'=='} ${v?.type==='boolean'?(v.value?'Да':'Нет'):v?.type==='string'?JSON.stringify(v.value):v?.value??'—'}`;}
-export class CombatSettingsDialog {
- constructor({save,toast}){Object.assign(this,{save,toast});this.dialog=el('dialog','combat-config-dialog');this.dialog.addEventListener('cancel',e=>{if(this.saving)e.preventDefault();});document.body.append(this.dialog);}
- close(){this.saving=false;if(this.dialog.open)this.dialog.close();}
- receipt(error,view,locked=false){if(!this.saving)return;this.saving=false;this.body.inert=false;this.saveButton.disabled=false;
-  if(error){this.feedback.textContent=String(error);return;}
-  if(!view||!(view.overrides?.revision>(this.draft.revision||0))){this.feedback.textContent='Сохранено. Ожидается обновление настроек; при необходимости закройте и откройте окно.';this.saveButton.disabled=true;return;}
-  const scroll=this.dialog.scrollTop;this.open(view,this.selectedStat,locked);this.dialog.scrollTop=scroll;this.feedback.textContent='Изменения сохранены';
+export class CombatSettingsPanel {
+ constructor({mount,save}){Object.assign(this,{mount,save});}
+ update(view,locked){
+  const updatedView=this.view!==view;
+  const revision=view.overrides?.revision||0;
+  this.view=view;this.locked=locked;
+  if(!this.draft||revision!==this.draft.revision&&!this.saving&&!this.modified)this.open(view);
+  if(this.awaitingRevision&&revision>this.draft.revision)this.confirm(revision);
+  if(this.modified&&!this.saving&&revision!==this.draft.revision)this.showConflict();
+  this.refills.hidden=this.costs.hidden=locked;
+  if(updatedView&&this.queued&&!this.saving)this.commit();
  }
-
- open(view,initialStat='',locked=false){if(!view){this.toast('Настройки ещё не загружены');return;}this.view=view;this.draft=structuredClone(view.overrides||{});this.draft.tokenStates||=[];this.draft.refills||={};this.draft.costs||={};this.saving=false;this.dialog.replaceChildren();
-  const head=el('div','combat-config-heading');head.append(el('h2','','Настройки пошагового режима'),button('Закрыть',()=>{if(!this.saving)this.close();}));this.dialog.append(head);
-  this.dialog.append(el('p','muted','Настройки действуют на всю кампанию и переопределяют значения рулсета. Стоимость и восстановление ресурсов изменяются вне боя.'));
-  const body=el('div','combat-config-body');this.body=body;this.dialog.append(body);
-  const rollMode=select([['automatic','Автоматически'],['manual','По кнопке на каждом этапе']],this.draft.actionRollMode||'automatic');
-  rollMode.onchange=()=>{this.draft.actionRollMode=rollMode.value;};
-  body.append(label('Броски в многоэтапных действиях',rollMode));
+ confirm(revision){
+  const queued=this.queued;
+  this.modified=this.editedWhileSaving;
+  this.saving=this.awaitingRevision=this.editedWhileSaving=this.queued=false;
+  if(revision>this.draft.revision+1){
+   if(this.modified){this.showConflict();return;}
+   this.open(this.view);
+  }
+  else this.draft.revision=revision;
+  this.feedback.textContent='Изменения сохранены';
+  if(queued)this.commit();
+ }
+ receipt(error){
+  if(!this.saving)return;
+  if(error){
+   const queued=this.queued;
+   this.saving=this.awaitingRevision=this.editedWhileSaving=this.queued=false;
+   this.feedback.textContent=String(error);
+   if(queued)this.commit();
+   return;
+  }
+  const revision=this.view.overrides?.revision||0;
+  if(revision>this.draft.revision)this.confirm(revision);
+  else this.awaitingRevision=true;
+ }
+ markModified(){this.modified=true;if(this.saving)this.editedWhileSaving=true;}
+ showConflict(){
+  this.feedback.textContent='Настройки изменились. Обновите их перед дальнейшим редактированием.';
+  this.reload.hidden=false;
+ }
+ commit(){
+  this.markModified();
+  if(this.saving){this.queued=true;return;}
+  this.queued=false;
+  const {revision,tokenStates,refills,costs}=this.draft;
+  if(revision!==(this.view.overrides?.revision||0)){
+   this.showConflict();
+   return;
+  }
+  if(tokenStates.some(rule=>!validTokenStateDraft(rule,this.view.stats||{}))||Object.values(costs).some(cost=>Object.values(cost).some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0||n>1e9))){
+   this.feedback.textContent='Проверьте условия состояний и стоимость ресурсов';
+   return;
+  }
+  if(this.save(structuredClone({revision,tokenStates,refills,costs}))){
+   this.saving=true;
+   this.feedback.textContent='Сохранение…';
+  }else this.queued=true;
+ }
+ open(view){
+  const overrides=view.overrides||{};
+  this.draft={revision:overrides.revision||0,tokenStates:structuredClone(overrides.tokenStates||[]),refills:structuredClone(overrides.refills||{}),costs:structuredClone(overrides.costs||{})};
+  this.modified=false;
+  const body=el('div','combat-config-body');this.body=body;
   const states=el('section','combat-config-section');states.append(el('h3','','Условные состояния токенов'),el('p','muted','Условие проверяется по эффективному значению характеристики, у ресурса — по текущему значению. Надпись и оттенок видны и вне боя; запрет действий работает только в бою. Блокирующее состояние важнее остальных, затем выигрывает больший приоритет.'));
   const statOptions=Object.entries(view.stats||{}).map(([id,d])=>[id,`${d.name||id} (${id})`]);
   const defaults=view.tokenStateDefaults||[];
-  const firstRule=initialStat&&Object.hasOwn(view.stats||{},initialStat)?initialStat:(this.draft.tokenStates[0]||defaults[0])?.statId||'';
+  const firstRule=Object.hasOwn(view.stats||{},this.selectedStat)?this.selectedStat:(this.draft.tokenStates[0]||defaults[0])?.statId||'';
   const statePicker=select([['','Выберите характеристику…'],...statOptions],firstRule);this.selectedStat=firstRule;
   const openRules=new Set(),renderedRules=new Map();const keyFor=r=>JSON.stringify([r.statId,r.id]);
   const stateEditor=el('div','combat-config-section'),addBar=el('div','combat-config-cost-row');
-  const add=button('Добавить условие',()=>{const statId=statePicker.value;if(!statId)return;if(this.draft.tokenStates.length>=64){this.toast('Достигнут предел 64 собственных правил');return;}const type=view.stats[statId].type;let n=1;while([...defaults,...this.draft.tokenStates].some(r=>r.statId===statId&&r.id===`campaign-${n}`))n++;openRules.add(keyFor({statId,id:`campaign-${n}`}));this.draft.tokenStates.push({id:`campaign-${n}`,statId,operator:'==',value:tokenStateValue(type,type==='boolean'?'false':type==='string'?'':'0'),label:'Состояние',color:'#808080',block:false,priority:0});renderState();});
+  const add=button('Добавить условие',()=>{const statId=statePicker.value;if(!statId)return;if(this.draft.tokenStates.length>=64){this.feedback.textContent='Достигнут предел 64 собственных правил';return;}const type=view.stats[statId].type;let n=1;while([...defaults,...this.draft.tokenStates].some(r=>r.statId===statId&&r.id===`campaign-${n}`))n++;openRules.add(keyFor({statId,id:`campaign-${n}`}));this.draft.tokenStates.push({id:`campaign-${n}`,statId,operator:'==',value:tokenStateValue(type,type==='boolean'?'false':type==='string'?'':'0'),label:'Состояние',color:'#808080',block:false,priority:0});renderState();this.commit();});
   add.disabled=!firstRule;statePicker.onchange=()=>{this.selectedStat=statePicker.value;add.disabled=!statePicker.value;};
   addBar.append(label('Характеристика',statePicker),add);states.append(addBar,stateEditor);body.append(states);
   const findOwn=r=>this.draft.tokenStates.find(x=>sameTokenState(x,r));
   const replaceOwn=(key,value)=>{const index=this.draft.tokenStates.findIndex(x=>sameTokenState(x,key));if(index<0){if(value)this.draft.tokenStates.push(value);}else if(value)this.draft.tokenStates[index]=value;else this.draft.tokenStates.splice(index,1);};
-  let firstRender=true;
   const renderState=()=>{
    for(const [id,row] of renderedRules){if(row.open)openRules.add(id);else openRules.delete(id);}renderedRules.clear();stateEditor.replaceChildren();
    const ids=new Set([...defaults,...this.draft.tokenStates].map(r=>r.statId));
@@ -118,23 +166,69 @@ export class CombatSettingsDialog {
     if(type!=='boolean'){value.type=type==='string'?'text':'number';if(type!=='string')value.step=type==='integer'?'1':'any';else value.maxLength=4000;value.value=String(raw);}
     const mode=base?select([['inherit','Как в рулсете'],['custom','Переопределить'],['off','Отключить']],own?(own.disabled?'off':'custom'):'inherit'):null;
     const fields=el('div','combat-config-section');fields.append(label('Оператор',op),label('Значение',value),label('Красная надпись',name),label('Оттенок',color),label('Приоритет',priority),label('Запретить действия и игровое перемещение',block));
-    const summary=el('summary','',`${r?.label||key.id} · ${own?.disabled?'Отключено':tokenStateCondition(r||{})}`);row.open=openRules.has(keyFor(key))||firstRender&&statId===initialStat;renderedRules.set(keyFor(key),row);row.append(summary);
+    const summary=el('summary','',`${r?.label||key.id} · ${own?.disabled?'Отключено':tokenStateCondition(r||{})}`);row.open=openRules.has(keyFor(key));renderedRules.set(keyFor(key),row);row.append(summary);
     const controls=el('div','combat-config-section combat-state-fields');if(mode)controls.append(label('Источник',mode));controls.append(fields);row.append(controls);
     const store=()=>{const m=mode?.value||'custom';if(m==='inherit')replaceOwn(key,null);else if(m==='off')replaceOwn(key,{id:key.id,statId,disabled:true});else replaceOwn(key,{id:key.id,statId,operator:op.value,value:tokenStateValue(type,value.value),label:name.value,color:color.value,block:block.checked,priority:priority.value===''?null:Number(priority.value)});};
-    if(mode)mode.onchange=()=>{store();renderState();};else controls.append(button('Удалить правило',()=>{replaceOwn(key,null);renderState();}));
-    for(const input of [op,value,name,color,block,priority]){input.disabled=!!mode&&mode.value!=='custom';input.oninput=input.onchange=()=>{store();const next=findOwn(key);summary.textContent=`${next?.label||key.id} · ${tokenStateCondition(next||{})}`;};}
+    if(mode)mode.onchange=()=>{store();renderState();this.commit();};else controls.append(button('Удалить правило',()=>{replaceOwn(key,null);renderState();this.commit();}));
+    for(const input of [op,value,name,color,block,priority]){
+     input.disabled=!!mode&&mode.value!=='custom';
+     input.oninput=()=>{this.markModified();store();const next=findOwn(key);summary.textContent=`${next?.label||key.id} · ${tokenStateCondition(next||{})}`;};
+     input.onchange=()=>{input.oninput();this.commit();};
+    }
     fields.hidden=mode?.value==='off';group.append(row);
    }
    }
-   firstRender=false;
   };renderState();
-  const refills=el('section','combat-config-section');refills.append(el('h3','','Восстановление ресурсов'));
-  for(const [id,phase] of Object.entries(view.refills||{})){const s=select([['',`Как в рулсете (${phaseNames[phase]||phase})`],...Object.entries(phaseNames)],this.draft.refills[id]||'');s.onchange=()=>{if(s.value)Object.defineProperty(this.draft.refills,id,{value:s.value,writable:true,enumerable:true,configurable:true});else delete this.draft.refills[id];};refills.append(label(view.stats[id]?.name||id,s));}if(!Object.keys(view.refills||{}).length)refills.append(el('p','muted','В рулсете нет расходуемых ресурсов действия.'));if(!locked)body.append(refills);
-  const costs=el('section','combat-config-section');costs.append(el('h3','','Стоимость действий'),el('p','muted','Стоимость именованных способов задаётся в рулсете. Пустая собственная стоимость обычного действия делает его бесплатным. Формулы и альтернативы сохраняются при выборе «Как в рулсете».'));
-  const actionPicker=select([['','Выберите действие…'],...Object.entries(view.actions||{}).filter(([,action])=>!action.hasModes).map(([id,a])=>[id,`${a.name||id} (${id})`])],'');const costEditor=el('div','combat-config-section');costs.append(label('Действие',actionPicker),costEditor);if(!locked)body.append(costs);
+  const refills=this.refills=el('section','combat-config-section');refills.append(el('h3','','Восстановление ресурсов'));
+  for(const [id,phase] of Object.entries(view.refills||{})){
+   const s=select([['',`Как в рулсете (${phaseNames[phase]||phase})`],...Object.entries(phaseNames)],this.draft.refills[id]||'');
+   s.onchange=()=>{
+    if(s.value)Object.defineProperty(this.draft.refills,id,{value:s.value,writable:true,enumerable:true,configurable:true});
+    else delete this.draft.refills[id];
+    this.commit();
+   };
+   refills.append(label(view.stats[id]?.name||id,s));
+  }
+  if(!Object.keys(view.refills||{}).length)refills.append(el('p','muted','В рулсете нет расходуемых ресурсов действия.'));
+  const costs=this.costs=el('section','combat-config-section');costs.append(el('h3','','Стоимость действий'),el('p','muted','Стоимость именованных способов задаётся в рулсете. Пустая собственная стоимость обычного действия делает его бесплатным. Формулы и альтернативы сохраняются при выборе «Как в рулсете».'));
+  const actionPicker=select([['','Выберите действие…'],...Object.entries(view.actions||{}).filter(([,action])=>!action.hasModes).map(([id,a])=>[id,`${a.name||id} (${id})`])],'');const costEditor=el('div','combat-config-section');costs.append(label('Действие',actionPicker),costEditor);
   const budgets=statOptions.filter(([id])=>view.stats[id]?.resource&&['integer','number'].includes(view.stats[id]?.type));
-  const renderCost=()=>{costEditor.replaceChildren();const id=actionPicker.value;if(!id)return;const base=view.actions[id]?.cost;const own=Object.hasOwn(this.draft.costs,id);const mode=select([['inherit','Как в рулсете'],['custom','Собственная стоимость']],own?'custom':'inherit');const list=el('div','combat-config-section');costEditor.append(label('Режим',mode),el('p','muted',`Рулсет: ${base==null?'бесплатно':JSON.stringify(base)}`),el('p','muted',`Списание: ${costScopeNames[view.actions[id]?.costScope]||'По настройке каждого ресурса'}. Режим меняется в редакторе действия или рулсете.`),list);const rows=()=>{list.replaceChildren();list.hidden=mode.value!=='custom';if(list.hidden)return;for(const [stat,n] of Object.entries(this.draft.costs[id]||{})){const row=el('div','combat-config-cost-row'),input=el('input');input.type='number';input.min='0';input.max='1000000000';input.step='any';input.value=String(n);input.oninput=()=>{this.draft.costs[id][stat]=input.value===''?null:Number(input.value);};row.append(label(`${view.stats[stat]?.name||stat} · ${costScopeNames[view.actions[id]?.costScope||view.stats[stat]?.costScope]||'По рулсету'}`,input),button('Убрать',()=>{delete this.draft.costs[id][stat];rows();}));list.append(row);}const picker=select([['','Добавить ресурс…'],...budgets.filter(([stat])=>!Object.hasOwn(this.draft.costs[id]||{},stat))],'');picker.onchange=()=>{if(picker.value){Object.defineProperty(this.draft.costs[id],picker.value,{value:1,writable:true,enumerable:true,configurable:true});rows();}};list.append(picker);};mode.onchange=()=>{if(mode.value==='custom'){if(!Object.hasOwn(this.draft.costs,id))Object.defineProperty(this.draft.costs,id,{value:Object.create(null),writable:true,enumerable:true,configurable:true});}else delete this.draft.costs[id];rows();};rows();};actionPicker.onchange=renderCost;
-  this.feedback=el('p','muted');this.feedback.setAttribute('role','status');this.dialog.append(this.feedback);
-  const foot=el('div','combat-config-heading');this.saveButton=button('Сохранить',()=>{if(this.saving)return;if(this.draft.tokenStates.some(r=>!validTokenStateDraft(r,view.stats||{}))||Object.values(this.draft.costs).some(cost=>Object.values(cost).some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0||n>1e9))){this.toast('Проверьте условия состояний и стоимость ресурсов');return;}if(this.save(this.draft)){this.saving=true;this.body.inert=true;this.saveButton.disabled=true;this.feedback.textContent='Сохранение…';}});foot.append(button('Отмена',()=>{if(!this.saving)this.close();}),this.saveButton);this.dialog.append(foot);if(!this.dialog.open)this.dialog.showModal();
+  const renderCost=()=>{
+   costEditor.replaceChildren();const id=actionPicker.value;if(!id)return;
+   const action=view.actions[id],base=action?.cost;
+   const mode=select([['inherit','Как в рулсете'],['custom','Собственная стоимость']],Object.hasOwn(this.draft.costs,id)?'custom':'inherit');
+   const list=el('div','combat-config-section');
+   costEditor.append(label('Режим',mode),el('p','muted',`Рулсет: ${base==null?'бесплатно':JSON.stringify(base)}`),el('p','muted',`Списание: ${costScopeNames[action?.costScope]||'По настройке каждого ресурса'}. Режим меняется в редакторе действия или рулсете.`),list);
+   const rows=()=>{
+    list.replaceChildren();list.hidden=mode.value!=='custom';if(list.hidden)return;
+    for(const [stat,n] of Object.entries(this.draft.costs[id]||{})){
+     const row=el('div','combat-config-cost-row'),input=el('input');
+     input.type='number';input.min='0';input.max='1000000000';input.step='any';input.value=String(n);
+     input.oninput=()=>{this.markModified();this.draft.costs[id][stat]=input.value===''?null:Number(input.value);};
+     input.onchange=()=>{input.oninput();this.commit();};
+     row.append(label(`${view.stats[stat]?.name||stat} · ${costScopeNames[action?.costScope||view.stats[stat]?.costScope]||'По рулсету'}`,input),button('Убрать',()=>{delete this.draft.costs[id][stat];rows();this.commit();}));
+     list.append(row);
+    }
+    const picker=select([['','Добавить ресурс…'],...budgets.filter(([stat])=>!Object.hasOwn(this.draft.costs[id]||{},stat))],'');
+    picker.onchange=()=>{
+     if(!picker.value)return;
+     Object.defineProperty(this.draft.costs[id],picker.value,{value:1,writable:true,enumerable:true,configurable:true});
+     rows();this.commit();
+    };
+    list.append(picker);
+   };
+   mode.onchange=()=>{
+    if(mode.value==='custom')Object.defineProperty(this.draft.costs,id,{value:Object.create(null),writable:true,enumerable:true,configurable:true});
+    else delete this.draft.costs[id];
+    rows();this.commit();
+   };
+   rows();
+  };
+  actionPicker.onchange=renderCost;
+  this.feedback=el('p','muted');this.feedback.setAttribute('role','status');
+  this.reload=button('Загрузить сохранённые настройки',()=>this.open(this.view));this.reload.hidden=true;
+  refills.hidden=costs.hidden=!!this.locked;
+  body.append(refills,costs);
+  this.mount.replaceChildren(this.feedback,this.reload,body);
  }
 }

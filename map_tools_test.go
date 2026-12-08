@@ -120,8 +120,8 @@ func TestDefaultTokenSizeRescalesCalibratedScene(t *testing.T) {
 }
 
 func TestMapToolsInitiativeRoundsAndHiddenTokens(t *testing.T) {
-	scene := &Scene{Tokens: map[string]Token{"a": {ID: "a", Name: "A"}, "b": {ID: "b", Name: "B", Hidden: true}}}
-	ss := &Session{}
+	scene := &Scene{ID: "scene", Floors: map[string]Floor{"floor": {ID: "floor"}}, Tokens: map[string]Token{"a": {ID: "a", Name: "A", FloorID: "floor", X: 140, Y: 200, Size: 30}, "b": {ID: "b", Name: "B", Hidden: true}}}
+	ss := &Session{CombatSceneID: scene.ID, CombatSettings: CombatSettings{TurnIndicator: "arrow"}}
 	apply := func(op string, id string, score float64) {
 		t.Helper()
 		v, ok := applyInitiative(scene, &InitiativeCommand{Operation: op, TokenID: id, Score: score})
@@ -137,10 +137,18 @@ func TestMapToolsInitiativeRoundsAndHiddenTokens(t *testing.T) {
 		t.Fatalf("unexpected first turn %+v", scene.Initiative)
 	}
 	projected := projectInitiative(ss, scene, true)
-	if len(projected.Entries) != 1 || projected.Entries[0].TokenID != "a" || projected.Active != "" {
+	if len(projected.Entries) != 1 || projected.Entries[0].TokenID != "a" || projected.Active != "" || projected.ActivePosition != nil {
 		t.Fatalf("leaked hidden token %+v", projected)
 	}
 	apply("next", "", 0)
+	projected = projectInitiative(ss, scene, true)
+	if projected.Active != "a" || projected.ActivePosition == nil || *projected.ActivePosition != (initiativePosition{FloorID: "floor", X: 140, Y: 200, Size: 30}) {
+		t.Fatalf("arrow has no visible token position: %+v", projected)
+	}
+	ss.CombatSettings.TurnIndicator = "highlight"
+	if projectInitiative(ss, scene, true).ActivePosition != nil {
+		t.Fatal("highlight mode included an offscreen position")
+	}
 	apply("next", "", 0)
 	if scene.Initiative.Round != 2 || scene.Initiative.Active != "b" {
 		t.Fatal("round did not wrap")

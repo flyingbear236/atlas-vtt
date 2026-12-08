@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {combatTokenError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsDialog,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat-ui.js';
+import {combatTokenError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat-ui.js';
+import {turnArrowGeometry} from './token-renderer.js';
 import {MapToolsRuntime} from './map-tools.js';
 import {applyCharacterChanges} from './characters.js';
 
@@ -49,59 +50,89 @@ test('token state input preserves scalar types and rejects invalid comparisons',
  assert.equal(validTokenStateDraft({id:'vasya',statId:'state',disabled:true},stats),true);
 });
 
-test('campaign dialog edits multiple conditions independently and sends typed values',()=>{
+test('turn arrow follows the camera ray and disappears as the token enters the viewport',()=>{
+ const viewport={w:800,h:600},camera={x:0,y:0,scale:2},token={x:200,y:-50,size:10};
+ const above=turnArrowGeometry(camera,viewport,token);
+ assert.deepEqual([Math.round(above.x),Math.round(above.y),above.angle],[400,14,-Math.PI/2]);
+ const shifted=turnArrowGeometry({...camera,x:-100},viewport,token);
+ assert.deepEqual([Math.round(shifted.x),Math.round(shifted.y),shifted.angle],[543,14,Math.atan2(-400,200)]);
+ const right=turnArrowGeometry(camera,viewport,{...token,x:500,y:160});
+ assert.equal(Math.round(right.x),786);
+ assert.ok(right.y>300&&right.y<320);
+ assert.equal(turnArrowGeometry({...camera,y:-48},viewport,token),null);
+ const corner=turnArrowGeometry(camera,viewport,{x:-4,y:-4,size:10});
+ assert.ok(corner.x>14&&corner.x<30);
+});
+
+test('combat presentation changes queue independently and reconcile without a panel save',()=>{
+ const tools=Object.create(MapToolsRuntime.prototype),commands=[];
+ Object.assign(tools,{isGM:()=>true,pendingCombatOptions:{},refreshCombatSettings(){},queue:(type,payload)=>{commands.push({type,...payload});return true;}});
+ tools.setCombatOption('actionRollMode','manual');
+ tools.setCombatOption('actionRollMode','automatic');
+ tools.setCombatOption('turnIndicator','arrow');
+ assert.deepEqual(commands.map(c=>c.initiativeCommand),[
+  {operation:'combatOptions',actionRollMode:'manual'},{operation:'combatOptions',turnIndicator:'arrow'},
+ ]);
+ tools.initiativeReceipt(commands[0].initiativeCommand,'rejected');
+ assert.deepEqual(tools.pendingCombatOptions,{turnIndicator:'arrow'});
+ tools.initiativeReceipt(commands[1].initiativeCommand,null);
+ assert.deepEqual(tools.pendingCombatOptions,{});
+});
+
+test('combat settings autosave typed rules and merge edits made while saving',()=>{
  class Node {
   constructor(tag){this.tagName=tag;this.children=[];this.value='';this.textContent='';}
   append(...children){this.children.push(...children);}
   replaceChildren(...children){this.children=children;}
-  addEventListener(){}
   setAttribute(){}
-  showModal(){this.open=true;}
-  close(){this.open=false;}
  }
- const previous=globalThis.document;globalThis.document={createElement:tag=>new Node(tag),body:new Node('body')};
+ const previous=globalThis.document;globalThis.document={createElement:tag=>new Node(tag)};
  try{
-  const submitted=[],notices=[],dialog=new CombatSettingsDialog({save:d=>{submitted.push(structuredClone(d));return true;},toast:t=>notices.push(t)});
+  const submitted=[],panel=new CombatSettingsPanel({mount:new Node('section'),save:data=>{submitted.push(data);return true;}});
   const base={id:'dead',statId:'hp',operator:'<=',value:{type:'integer',value:0},label:'Умер',color:'#808080',block:true};
   const view={stats:{hp:{type:'integer',resource:true},madness:{type:'integer'},state:{type:'string'},alert:{type:'boolean'}},tokenStateDefaults:[base],overrides:{revision:7}};
-  dialog.open(view,'hp',true);
-  const section=()=>dialog.body.children.find(node=>node.children[0]?.textContent==='Условные состояния токенов'),picker=()=>section().children[2].children[0].children[1],editor=()=>section().children[3];
+  panel.update(view,true);
+  const section=()=>panel.body.children.find(node=>node.children[0]?.textContent==='Условные состояния токенов');
+  const picker=()=>section().children[2].children[0].children[1],editor=()=>section().children[3];
   const field=(node,title)=>node.children.find(n=>n.tagName==='label'&&n.children[0].textContent===title).children[1];
   const group=id=>editor().children.find(n=>n.children[0]?.textContent===`${id} (${id})`);
   const controls=(id,n=0)=>group(id).children[n+1].children[1];
   const fields=(id,n=0)=>controls(id,n).children.find(x=>x.className==='combat-config-section');
   const add=()=>section().children[2].children[1].onclick();
   const choose=id=>{picker().value=id;picker().onchange();};
-  assert.equal(picker().value,'hp');assert.equal(dialog.body.children.length,2);
-  const rollMode=field(dialog.body,'Броски в многоэтапных действиях');
-  assert.equal(rollMode.value,'automatic');rollMode.value='manual';rollMode.onchange();
+  assert.equal(picker().value,'hp');assert.equal(panel.refills.hidden,true);assert.equal(panel.costs.hidden,true);
   const source=field(controls('hp'),'Источник');source.value='off';source.onchange();
-  assert.deepEqual(dialog.draft.tokenStates,[{id:'dead',statId:'hp',disabled:true}]);
+  assert.deepEqual(submitted[0],{revision:7,tokenStates:[{id:'dead',statId:'hp',disabled:true}],refills:{},costs:{}});
   choose('madness');add();add();assert.equal(group('madness').children.length,3);
   const numeric=field(fields('madness'),'Значение');numeric.value='3';numeric.oninput();
   const threshold=field(fields('madness',1),'Значение');threshold.value='5';threshold.oninput();
   const op=field(fields('madness',1),'Оператор');op.value='>=';op.onchange();
   choose('state');add();const text=field(fields('state'),'Значение');text.value='Vasya';text.oninput();
   choose('alert');add();const bool=field(fields('alert'),'Значение');bool.value='true';bool.onchange();
-  // Every group remains accessible regardless of the add picker.
   assert.equal(editor().children.length,4);assert.equal(field(fields('madness'),'Значение').value,'3');
-  const invalid=field(fields('madness'),'Значение');invalid.value='3.5';invalid.oninput();dialog.saveButton.onclick();assert.equal(submitted.length,0);assert.equal(notices.length,1);
-  invalid.value='3';invalid.oninput();dialog.saveButton.onclick();assert.equal(submitted.length,1);
-  const rules=submitted[0].tokenStates;assert.equal(submitted[0].revision,7);assert.equal(submitted[0].actionRollMode,'manual');
+  const invalid=field(fields('madness'),'Значение');invalid.value='3.5';invalid.onchange();
+  assert.equal(submitted.length,1);
+  panel.receipt(null);
+  panel.update({...view,overrides:{...submitted[0],revision:8}},true);
+  assert.match(panel.feedback.textContent,/Проверьте/);assert.equal(submitted.length,1);
+  invalid.value='3';invalid.onchange();assert.equal(submitted.length,2);
+  const rules=submitted[1].tokenStates;assert.equal(submitted[1].revision,8);
   assert.deepEqual(rules.find(r=>r.statId==='state').value,{type:'string',value:'Vasya'});
   assert.deepEqual(rules.find(r=>r.statId==='alert').value,{type:'boolean',value:true});
   assert.equal(rules.filter(r=>r.statId==='madness').length,2);
   assert.equal(rules.find(r=>r.statId==='madness'&&r.operator==='>=').value.value,5);
   assert.equal(rules.find(r=>r.id==='dead').disabled,true);
-  // Save acknowledgement keeps the same modal open and replaces the revision.
-  dialog.receipt(null,{...view,overrides:{...submitted[0],revision:8}},true);
-  assert.equal(dialog.dialog.open,true);assert.equal(dialog.draft.revision,8);assert.equal(editor().children.length,4);
+  panel.update({...view,overrides:{...submitted[1],revision:9}},true);panel.receipt(null);
+  assert.equal(panel.draft.revision,9);assert.equal(editor().children.length,4);
   controls('state').children.find(x=>x.textContent==='Удалить правило').onclick();
   assert.equal(group('state'),undefined);assert.equal(editor().children.length,3);
   const inherit=field(controls('hp'),'Источник');inherit.value='inherit';inherit.onchange();
-  dialog.saveButton.onclick();assert.equal(submitted.length,2);assert.equal(submitted[1].revision,8);
-  assert.equal(submitted[1].tokenStates.some(r=>r.statId==='state'||r.statId==='hp'),false);
-  dialog.receipt('Конфликт',view,true);assert.equal(dialog.dialog.open,true);assert.equal(dialog.saveButton.disabled,false);assert.equal(dialog.feedback.textContent,'Конфликт');
+  assert.equal(submitted.length,3);assert.equal(submitted[2].revision,9);
+  panel.update({...view,overrides:{...submitted[2],revision:10}},false);panel.receipt(null);
+  assert.equal(submitted.length,4);assert.equal(submitted[3].revision,10);
+  assert.equal(submitted[3].tokenStates.some(r=>r.statId==='state'||r.statId==='hp'),false);
+  panel.receipt('Конфликт');assert.equal(panel.saving,false);assert.equal(panel.feedback.textContent,'Конфликт');
+  assert.equal(panel.refills.hidden,false);assert.equal(panel.costs.hidden,false);
  } finally{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;}
 });
 

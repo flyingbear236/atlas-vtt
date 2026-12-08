@@ -1058,15 +1058,16 @@ func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed b
 }
 
 func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token) {
+	scene := ss.Scenes[sceneID]
+	if scene == nil {
+		return
+	}
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
-	initiativeChanged := kind != "move" && initiativeContains(ss.Scenes[sceneID], t.ID)
+	initiativeChanged := kind != "move" && initiativeContains(scene, t.ID)
+	trackTurn := kind == "move" && ss.CombatSceneID == sceneID && ss.CombatSettings.TurnIndicator == "arrow" && activeInitiativeToken(scene) == t.ID
 	for p := range s.peers {
 		if p.session != ss.ID || p.sceneID != sceneID {
-			continue
-		}
-		scene := ss.Scenes[sceneID]
-		if scene == nil {
 			continue
 		}
 		s.publishTokenLocator(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
@@ -1089,6 +1090,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		// The separate catalog stream is only needed to keep off-region entries fresh.
 		if !newLoaded {
 			s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+			if trackTurn && peerUsesPlayerProjection(p) && scene.Published && tokenVisibleToPeer(p, t) && !tokenHasLocatorForPeer(t, p) {
+				s.send(p, map[string]any{"type": "initiativePosition", "sceneId": sceneID, "tokenId": t.ID, "position": turnPosition(scene, t)})
+			}
 		}
 		if !oldLoaded && !newLoaded {
 			continue

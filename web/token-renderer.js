@@ -40,6 +40,18 @@ function drawResourceOverlay(ctx,item,config,definitions,display,movementSetting
  else{const textY=baseY+(config.position==='top'?-4:-5),text=truncateOverlayText(ctx,presentation.text,172),width=Math.max(28,Math.min(180,ctx.measureText(text).width+8));ctx.fillStyle='#0c1517dd';ctx.fillRect(item.x-width/2,textY-7,width,14);ctx.fillStyle=presentation.color;ctx.textAlign='center';ctx.fillText(text,item.x,textY);}ctx.restore();
 }
 
+export function turnArrowGeometry(camera,viewport,token){
+ const {w,h}=viewport,{scale}=camera;
+ if(!(w>0&&h>0&&scale>0))return null;
+ const x=(token.x-camera.x)*scale,y=(token.y-camera.y)*scale,radius=token.size*scale/2;
+ const outsideX=Math.max(0,-x,x-w),outsideY=Math.max(0,-y,y-h);
+ if(Math.hypot(outsideX,outsideY)<=radius)return null;
+ const centerX=w/2,centerY=h/2,inset=Math.min(14,centerX/2,centerY/2);
+ const dx=x-centerX,dy=y-centerY;
+ const factor=1/Math.max(Math.abs(dx)/(centerX-inset),Math.abs(dy)/(centerY-inset));
+ return {x:centerX+factor*dx,y:centerY+factor*dy,angle:Math.atan2(dy,dx)};
+}
+
 export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
@@ -54,7 +66,7 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
  }
  artwork.begin(items.flatMap(i=>i.diameter>=24||i.t.id===selected?[i.spec.key,`label:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
  for(const item of items){const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
-  const display=characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(participants&&t.characterInstanceId&&!participants.has(t.id)),active=participants&&initiative.active===t.id;
+  const display=characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(participants&&t.characterInstanceId&&!participants.has(t.id)),active=participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id;
   if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||'#6d767a';ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
   if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#e7c56e';ctx.lineWidth=3;ctx.stroke();}
   if(t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?'#ff6b63':'#edf8d5';ctx.lineWidth=outside?3:2;ctx.stroke();}

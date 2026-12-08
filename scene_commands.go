@@ -820,7 +820,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				s.expireSessionActions(session, now)
 			}
 			switch command.InitiativeCommand.Operation {
-			case "start", "end", "interval", "movementPolicy", "effectTime", "combatSettings":
+			case "start", "end", "interval", "movementPolicy", "effectTime", "combatSettings", "combatOptions":
 				if command.InitiativeCommand.Operation == "combatSettings" {
 					s.publishResourceOverlayConfig(session)
 					s.refreshCharacterWatches(session, nil, true)

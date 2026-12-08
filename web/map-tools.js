@@ -1,4 +1,4 @@
-import {CombatHUD,CombatSettingsDialog} from './combat-ui.js';
+import {CombatHUD,CombatSettingsPanel} from './combat-ui.js';
 // The map and its camera use scene units. Physical units are a presentation
 // conversion; changing the camera or device pixel ratio cannot change distance.
 export const METERS_PER_UNIT=Object.freeze({m:1,ft:.3048,cm:.01});
@@ -87,10 +87,11 @@ export class SceneLoadWarning {
 const SCENE_ELEMENT_WARNING_COUNT=100000;
 
 export class MapToolsRuntime{
- constructor({dock,board,getState,getCamera,getFloor,getSelected,isGM,send,queue,toast,changed,beforeActivate,resetGridPreference=()=>{},editAreaDefinition=()=>{},editAreaAction=()=>{}}){
+ constructor({dock,board,combatSettingsMount,getState,getCamera,getFloor,getSelected,isGM,send,queue,toast,changed,beforeActivate,resetGridPreference=()=>{},editAreaDefinition=()=>{},editAreaAction=()=>{}}){
   Object.assign(this,{board,getState,getCamera,getFloor,getSelected,isGM,send,queue,toast,changed,beforeActivate,resetGridPreference,editAreaDefinition,editAreaAction});this.wizard=null;this.mode='';this.color=INK_COLORS[0];this.width=6;this.eraserWidth=24;this.batches=[];this.pending=new Map();this.remote=new Map();this.sequence=0;this.nonce=Array.from(crypto.getRandomValues(new Uint32Array(2)),n=>n.toString(36)).join('-');this.inkDirty=true;this.transientDirty=true;this.context=null;this.lastSync=0;this.ready=false;
   this.inkCanvas=el('canvas',{class:'map-ink-canvas','aria-hidden':'true'});this.transientCanvas=el('canvas',{class:'map-transient-canvas','aria-hidden':'true'});board.after(this.inkCanvas,this.transientCanvas);this.inkCtx=this.inkCanvas.getContext('2d');this.transientCtx=this.transientCanvas.getContext('2d');this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);
   this.buildUI(dock);
+  this.buildCombatSettings(combatSettingsMount);
   const warnings=el('div',{class:'scene-load-warnings'});
   const makeWarning=text=>{
    const node=el('div',{class:'scene-load-warning'}),warning=new SceneLoadWarning(node);
@@ -110,7 +111,6 @@ export class MapToolsRuntime{
   this.root.append(this.panels,strip);
   dock.append(this.root);
   this.combatHUD=new CombatHUD({parent:this.board.parentElement,getState:this.getState,isGM:this.isGM,complete:()=>this.finishTurn(),openTracker:()=>{this.tracker.hidden=false;this.initiativeButton.setAttribute('aria-expanded','true');}});
-  this.combatSettings=new CombatSettingsDialog({save:settings=>this.initiative({operation:'combatSettings',combatSettings:settings}),toast:this.toast});
   this.buttons={};
   for(const [mode,label,title] of [
    ['cursor','Курсор','Курсор — выделение'],
@@ -161,7 +161,32 @@ export class MapToolsRuntime{
   this.next=button('Начать бой','Начать бой или завершить текущий ход',()=>this.getState()?.initiative?.inCombat?this.finishTurn():this.initiative({operation:'start'}));
   this.endCombat=button('Завершить бой','Перейти к реальному времени',()=>this.initiative({operation:'end'}));
   this.clearCombat=button('Очистить','Очистить список инициативы',()=>{if(confirm('Очистить список инициативы?'))this.initiative({operation:'clear'});});
-  this.combatConfig=button('Настройки боя','Настройки пошагового режима кампании',()=>this.openCombatSettings());this.gmTracker.append(this.combatConfig);
+  this.trackerChecks=this.steppedChecksButton();
+  this.gmTracker.append(this.trackerChecks,this.previous,this.next,this.endCombat,this.clearCombat);
+  this.adminMovement=toolButton('movement','Административное перемещение без расхода','Административное перемещение без расхода',()=>{this.adminMoving=!this.adminMoving;this.refreshMovementControls();});
+  strip.append(this.adminMovement);
+  this.physicalLabel=el('label',{},'Диаметр выбранного токена');this.physicalInput=el('input',{type:'number',step:'any',min:'0','aria-label':'Диаметр выбранного токена'});this.physicalInput.disabled=true;this.physicalLabel.append(this.physicalInput);this.defaultSize.after(this.physicalLabel);this.physicalLabel.hidden=true;
+  this.physicalInput.onchange=()=>{const t=this.getSelected(),settings=settingsOf(this.getState()),size=worldSize(Number(this.physicalInput.value),settings);if(!t||!this.isGM()||!this.physicalInput.value||!validTokenSize(size)){this.toast('Недопустимый размер токена');this.refreshToken(true);return;}const control=document.getElementById('tokenSize');control.value=String(size);control.dispatchEvent(new Event('input',{bubbles:true}));control.dispatchEvent(new Event('change',{bubbles:true}));this.changed();};
+  document.getElementById('tokenSize').addEventListener('input',()=>this.refreshToken());
+ }
+ steppedChecksButton(){
+  const control=button('Пошаговые проверки','Останавливаться перед каждым этапом броска',()=>{
+   const mode=this.getState()?.initiative?.actionRollMode;
+   this.setCombatOption('actionRollMode',mode==='manual'?'automatic':'manual');
+  });
+  control.setAttribute('aria-label','Пошаговые проверки');
+  return control;
+ }
+ buildCombatSettings(mount){
+  this.pendingCombatOptions={};
+  this.combatSettingsUnavailable=el('p',{class:'muted'},'Откройте сцену, чтобы изменить настройки боя.');
+  this.combatSettingsContent=el('div',{class:'combat-config-body',hidden:''});
+  this.settingsChecks=this.steppedChecksButton();
+  const indicator=el('label',{class:'combat-config-field'});
+  this.turnIndicator=el('select');
+  for(const [value,name] of [['none','Нет'],['highlight','Подсветка'],['arrow','Стрелочка']])this.turnIndicator.append(el('option',{value},name));
+  this.turnIndicator.onchange=()=>this.setCombatOption('turnIndicator',this.turnIndicator.value);
+  indicator.append(el('span',{},'Показать, кто ходит'),this.turnIndicator);
   const setSeconds=(op,label,current,min)=>{
    const value=promptNumber(label,current);
    if(value===null)return;
@@ -171,15 +196,20 @@ export class MapToolsRuntime{
   this.duration=button('Ход','Длительность хода для эффектов',()=>setSeconds('duration','Длительность хода в секундах',this.getState()?.initiative?.roundSeconds||6,0.001));
   this.interval=button('Вне боя','Интервал периодических эффектов кампании',()=>setSeconds('interval','Интервал вне боя в секундах',(this.getState()?.initiative?.realIntervalMs||6000)/1000,1));
   this.effectTime=button('Время эффектов','Включить или выключить учёт времени в кампании',()=>this.initiative({operation:'effectTime',effectTimeDisabled:!this.getState()?.initiative?.effectTimeDisabled}));
- this.gmTracker.append(this.previous,this.next,this.endCombat,this.clearCombat,this.duration,this.interval,this.effectTime);
   this.movementEnabled=button('Лимит движения','Настройка кампании: ограничивать перемещение в бою',()=>this.setMovementPolicy('disabled'));
   this.movementOutside=button('Только свой ход','Настройка кампании: разрешать движение вне своего хода',()=>this.setMovementPolicy('allowOutsideTurn'));
   this.movementSingle=button('Несколько отрезков','Настройка кампании: один прямой отрезок за ход',()=>this.setMovementPolicy('singleSegment'));
-  this.adminMovement=toolButton('movement','Административное перемещение без расхода','Административное перемещение без расхода',()=>{this.adminMoving=!this.adminMoving;this.refreshMovementControls();});
-  this.gmTracker.append(this.movementEnabled,this.movementOutside,this.movementSingle);strip.append(this.adminMovement);
-  this.physicalLabel=el('label',{},'Диаметр выбранного токена');this.physicalInput=el('input',{type:'number',step:'any',min:'0','aria-label':'Диаметр выбранного токена'});this.physicalInput.disabled=true;this.physicalLabel.append(this.physicalInput);this.defaultSize.after(this.physicalLabel);this.physicalLabel.hidden=true;
-  this.physicalInput.onchange=()=>{const t=this.getSelected(),settings=settingsOf(this.getState()),size=worldSize(Number(this.physicalInput.value),settings);if(!t||!this.isGM()||!this.physicalInput.value||!validTokenSize(size)){this.toast('Недопустимый размер токена');this.refreshToken(true);return;}const control=document.getElementById('tokenSize');control.value=String(size);control.dispatchEvent(new Event('input',{bubbles:true}));control.dispatchEvent(new Event('change',{bubbles:true}));this.changed();};
-  document.getElementById('tokenSize').addEventListener('input',()=>this.refreshToken());
+  const time=el('section',{class:'combat-config-section'}),timeControls=el('div',{class:'map-initiative-controls'});
+  timeControls.append(this.duration,this.interval,this.effectTime);time.append(el('h3',{},'Время'),timeControls);
+  this.movementSettings=el('section',{class:'combat-config-section'});
+  const movementControls=el('div',{class:'map-initiative-controls'});
+  movementControls.append(this.movementEnabled,this.movementOutside,this.movementSingle);
+  this.movementSettings.append(el('h3',{},'Перемещение'),movementControls);
+  const rules=el('div');
+  this.combatSettings=new CombatSettingsPanel({mount:rules,save:settings=>this.initiative({operation:'combatSettings',combatSettings:settings})});
+  this.combatSettingsContent.append(this.settingsChecks,indicator,time,this.movementSettings,
+   el('p',{class:'muted'},'Стоимость действий и восстановление ресурсов изменяются вне боя.'),rules);
+  mount.append(this.combatSettingsUnavailable,this.combatSettingsContent);
  }
  buildWizard(){
   this.wizardPanel=el('section',{class:'map-tool-panel map-scale-wizard','aria-label':'Мастер настройки масштаба'});this.wizardPanel.hidden=true;this.panels.append(this.wizardPanel);
@@ -274,24 +304,52 @@ export class MapToolsRuntime{
  scaleOpen(){return !this.config.hidden||!!this.wizard;}
  administrativeMovement(){return this.isGM()&&!!this.adminMoving;}
  setMovementPolicy(key){const v=this.getState()?.initiative;if(!v||v.inCombat||v.otherCombat)return;const policy={...(v.movementPolicy||{})};policy[key]=!policy[key];this.initiative({operation:'movementPolicy',movementPolicy:policy});}
- refreshMovementControls(){const v=this.getState()?.initiative||{},policy=v.movementPolicy||{},gm=this.isGM(),limited=!!(v.movementResource&&!policy.disabled);if(!gm||!v.inCombat)this.adminMoving=false;for(const b of [this.movementEnabled,this.movementOutside,this.movementSingle]){b.hidden=!gm||!v.movementResource;b.disabled=!!(v.inCombat||v.otherCombat);}this.movementEnabled.textContent=policy.disabled?'Лимит: выключен':'Лимит: включён';this.movementOutside.textContent=policy.allowOutsideTurn?'Вне своего хода: да':'Только свой ход';this.movementSingle.textContent=policy.singleSegment?'Один отрезок':'Несколько отрезков';this.adminMovement.hidden=!gm||!v.inCombat;this.adminMovement.classList.toggle('active',!!this.adminMoving);this.adminMovement.setAttribute('aria-pressed',String(!!this.adminMoving));}
- openCombatSettings(statId=''){if(!this.isGM())return;const s=this.getState();this.combatSettings.open(s?.combatSettings,statId,!!(s?.initiative?.inCombat||s?.initiative?.otherCombat));}
+ refreshMovementControls(){const v=this.getState()?.initiative||{},policy=v.movementPolicy||{},gm=this.isGM();if(!gm||!v.inCombat)this.adminMoving=false;this.movementSettings.hidden=!gm||!v.movementResource;for(const b of [this.movementEnabled,this.movementOutside,this.movementSingle])b.disabled=!!(v.inCombat||v.otherCombat);this.movementEnabled.textContent=policy.disabled?'Лимит: выключен':'Лимит: включён';this.movementOutside.textContent=policy.allowOutsideTurn?'Вне своего хода: да':'Только свой ход';this.movementSingle.textContent=policy.singleSegment?'Один отрезок':'Несколько отрезков';this.adminMovement.hidden=!gm||!v.inCombat;this.adminMovement.classList.toggle('active',!!this.adminMoving);this.adminMovement.setAttribute('aria-pressed',String(!!this.adminMoving));}
+ setCombatOption(key,value){
+  if(this.pendingCombatOptions[key])return;
+  if(this.initiative({operation:'combatOptions',[key]:value}))this.pendingCombatOptions[key]=value;
+  this.refreshCombatSettings();
+ }
+ refreshCombatSettings(){
+  const state=this.getState(),v=state?.initiative,available=!!v&&this.isGM();
+  this.combatSettingsContent.hidden=!available;
+  this.combatSettingsUnavailable.hidden=available;
+  const rollMode=this.pendingCombatOptions.actionRollMode||v?.actionRollMode;
+  for(const control of [this.settingsChecks,this.trackerChecks]){
+   control.disabled=!available||!!this.pendingCombatOptions.actionRollMode;
+   control.textContent=`Пошаговые проверки: ${rollMode==='manual'?'вкл.':'выкл.'}`;
+   control.setAttribute('aria-pressed',String(rollMode==='manual'));
+  }
+  this.turnIndicator.disabled=!available||!!this.pendingCombatOptions.turnIndicator;
+  this.turnIndicator.value=this.pendingCombatOptions.turnIndicator||v?.turnIndicator||'highlight';
+  const view=available?state.combatSettings:null;
+  this.combatSettings.mount.hidden=!view;
+  if(view)this.combatSettings.update(view,!!(v.inCombat||v.otherCombat));
+ }
  initiative(command){if(this.isGM())return this.queue('initiativeUpdate',{initiativeCommand:command});return false;}
  finishTurn(){const state=this.getState(),v=state?.initiative;if(!v?.inCombat||(!this.isGM()&&(!v.active||!state.combatHud?.canEnd))||!v.entries?.length)return false;const key=`${state.scene.id}/${v.turnId||''}/${v.round}/${v.active}`;if(this.pendingTurn===key)return false;const queued=this.queue('initiativeUpdate',{initiativeCommand:{operation:'next',tokenId:v.active||'',round:v.round,turnId:v.turnId||''}});if(queued){this.pendingTurn=key;this.combatHUD.refresh(true);}return queued;}
- initiativeReceipt(command,error){if(command.operation==='next'){const v=this.getState()?.initiative,key=`${this.getState()?.scene?.id}/${v?.turnId||''}/${v?.round}/${v?.active}`;if(error||this.pendingTurn!==key)this.pendingTurn='';this.combatHUD.refresh(this.pendingTurn===key);}if(command.operation==='combatSettings')this.combatSettings.receipt(error,this.getState()?.combatSettings,!!(this.getState()?.initiative?.inCombat||this.getState()?.initiative?.otherCombat));}
+ initiativeReceipt(command,error){
+  if(command.operation==='next'){const v=this.getState()?.initiative,key=`${this.getState()?.scene?.id}/${v?.turnId||''}/${v?.round}/${v?.active}`;if(error||this.pendingTurn!==key)this.pendingTurn='';this.combatHUD.refresh(this.pendingTurn===key);}
+  if(command.operation==='combatSettings')this.combatSettings.receipt(error);
+  if(command.operation==='combatOptions'){
+   if(command.actionRollMode===this.pendingCombatOptions.actionRollMode)delete this.pendingCombatOptions.actionRollMode;
+   if(command.turnIndicator===this.pendingCombatOptions.turnIndicator)delete this.pendingCombatOptions.turnIndicator;
+   this.refreshCombatSettings();
+  }
+ }
  refreshCombatHUD(){const state=this.getState(),v=state?.initiative,key=`${state?.scene?.id}/${v?.turnId||''}/${v?.round}/${v?.active}`;if(this.pendingTurn&&this.pendingTurn!==key)this.pendingTurn='';this.combatHUD.refresh(this.pendingTurn===key);}
 
  editScore(id,name,score){const value=promptNumber(`Инициатива: ${name||'токен'}`,score);if(value===null)return;if(!Number.isFinite(value)||Math.abs(value)>1e9)return this.toast('Введите числовую инициативу');this.initiative({operation:'set',tokenId:id,score:value});}
  refreshToken(force=false){const settings=settingsOf(this.getState()),t=this.getSelected(),visible=this.isGM()&&!!t&&!!settings.calibration?.metersPerUnit;this.physicalLabel.hidden=!visible;this.physicalInput.disabled=!visible;this.addSelected.disabled=!this.isGM()||!t;if(!visible)return;this.physicalInput.setAttribute('aria-label',`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`);this.physicalLabel.firstChild.textContent=`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`;const size=Number(document.getElementById('tokenSize').value);this.physicalInput.min=String(physicalDistance(MIN_TOKEN_SIZE,settings));this.physicalInput.max=String(physicalDistance(MAX_TOKEN_SIZE,settings));if(force||this.physicalUnit!==settings.unit||document.activeElement!==this.physicalInput)this.physicalInput.value=String(physicalDistance(size||t.size,settings));this.physicalUnit=settings.unit;}
  refreshBrush(){this.brush.hidden=this.mode!=='pen'&&this.mode!=='erase';this.swatches.hidden=this.mode==='erase';this.widthInput.value=String(this.mode==='erase'?this.eraserWidth:this.width);this.widthOutput.value=this.widthInput.value;for(const b of this.swatches.children)b.classList.toggle('active',b.dataset.color===this.color);}
  allowed(mode){const settings=settingsOf(this.getState());if(!this.getState()||!this.context)return false;if(mode==='calibrate')return this.isGM();if(mode==='area')return this.isGM()&&settings.calibration?.metersPerUnit>0;if(mode==='pen'||mode==='erase')return this.ready&&(this.isGM()||!settings.blockDrawing);if(mode==='laser')return this.isGM()||!settings.blockLaser;return true;}
- refreshUI(){const state=this.getState(),settings=settingsOf(state),gm=this.isGM();this.root.hidden=!state;this.refreshCombatHUD();if(!state)return;const rulerKey=`${settings.calibration?.metersPerUnit}/${settings.unit}/${gm}`;if(this.rulerKey!==rulerKey){this.rulerKey=rulerKey;this.transientDirty=true;}this.settingsButton.hidden=!gm;this.areasButton.hidden=!gm;if(!gm)this.areaPanel.hidden=true;const areaKey=JSON.stringify([state.areas||[],gm]);if(areaKey!==this.areaKey){this.areaKey=areaKey;this.areaList.replaceChildren();if(gm){if(!state.areas?.length)this.areaList.append(el('p',{class:'muted'},'Нет активных областей'));for(const a of state.areas||[]){const row=el('div',{class:'map-initiative-row'});const label=el('span',{},`${a.inspection?.name||a.effectId||'Область'} · ${state.floors?.[a.floorId]?.name||'Этаж'} · ${a.radiusMeters} м · ${a.remainingMs<0?'∞':a.remainingMs/1000+' с'}${a.visible?'':' · скрыта'}${a.paused?' · приостановлена':''}`);row.append(label);if(a.actionId)row.append(button('Действие','Редактировать действие в рулсете',()=>this.editAreaAction(a.actionId)));if(a.effectId)row.append(button('Эффект','Редактировать эффект в рулсете',()=>this.editAreaDefinition(a.effectId)));row.append(button('×','Удалить область',()=>{if(confirm('Удалить область воздействия?'))this.queue('areaDelete',{areaId:a.id});}));this.areaList.append(row);}}}if(gm)this.refreshManualOptions(state.manualAreaOptions);this.config.hidden=!gm||this.config.hidden;this.calibrate.classList.toggle('active',this.mode==='calibrate');this.unit.value=settings.unit;this.scaleText.textContent=settings.calibration?.metersPerUnit?`Масштаб задан · клетка ${formatDistance(settings.calibration.cellSize,settings)}`:'Масштаб не задан';this.configureGrid.disabled=!settings.calibration?.metersPerUnit;this.rulerHelp.hidden=this.mode!=='ruler'||!!settings.calibration?.metersPerUnit;this.rulerHelpText.textContent=gm?'Масштаб не задан. Откройте «Масштаб» и задайте его по известному расстоянию.':'Масштаб сцены ещё не задан ведущим.';this.rulerHelpAction.hidden=!gm;this.resetScale.disabled=!settings.calibration?.metersPerUnit;this.defaultSize.disabled=!settings.calibration?.metersPerUnit;this.defaultSize.textContent=settings.calibration?.metersPerUnit?`Стандартный токен: ${formatDistance(settings.defaultTokenSize,settings)}`:'Стандартный токен';this.blockDraw.checked=settings.blockDrawing;this.blockLaser.checked=settings.blockLaser;this.clearInk.disabled=!this.ready;
+ refreshUI(){const state=this.getState(),settings=settingsOf(state),gm=this.isGM();this.root.hidden=!state;this.refreshCombatHUD();this.refreshCombatSettings();if(!state)return;const rulerKey=`${settings.calibration?.metersPerUnit}/${settings.unit}/${gm}`;if(this.rulerKey!==rulerKey){this.rulerKey=rulerKey;this.transientDirty=true;}this.settingsButton.hidden=!gm;this.areasButton.hidden=!gm;if(!gm)this.areaPanel.hidden=true;const areaKey=JSON.stringify([state.areas||[],gm]);if(areaKey!==this.areaKey){this.areaKey=areaKey;this.areaList.replaceChildren();if(gm){if(!state.areas?.length)this.areaList.append(el('p',{class:'muted'},'Нет активных областей'));for(const a of state.areas||[]){const row=el('div',{class:'map-initiative-row'});const label=el('span',{},`${a.inspection?.name||a.effectId||'Область'} · ${state.floors?.[a.floorId]?.name||'Этаж'} · ${a.radiusMeters} м · ${a.remainingMs<0?'∞':a.remainingMs/1000+' с'}${a.visible?'':' · скрыта'}${a.paused?' · приостановлена':''}`);row.append(label);if(a.actionId)row.append(button('Действие','Редактировать действие в рулсете',()=>this.editAreaAction(a.actionId)));if(a.effectId)row.append(button('Эффект','Редактировать эффект в рулсете',()=>this.editAreaDefinition(a.effectId)));row.append(button('×','Удалить область',()=>{if(confirm('Удалить область воздействия?'))this.queue('areaDelete',{areaId:a.id});}));this.areaList.append(row);}}}if(gm)this.refreshManualOptions(state.manualAreaOptions);this.config.hidden=!gm||this.config.hidden;this.calibrate.classList.toggle('active',this.mode==='calibrate');this.unit.value=settings.unit;this.scaleText.textContent=settings.calibration?.metersPerUnit?`Масштаб задан · клетка ${formatDistance(settings.calibration.cellSize,settings)}`:'Масштаб не задан';this.configureGrid.disabled=!settings.calibration?.metersPerUnit;this.rulerHelp.hidden=this.mode!=='ruler'||!!settings.calibration?.metersPerUnit;this.rulerHelpText.textContent=gm?'Масштаб не задан. Откройте «Масштаб» и задайте его по известному расстоянию.':'Масштаб сцены ещё не задан ведущим.';this.rulerHelpAction.hidden=!gm;this.resetScale.disabled=!settings.calibration?.metersPerUnit;this.defaultSize.disabled=!settings.calibration?.metersPerUnit;this.defaultSize.textContent=settings.calibration?.metersPerUnit?`Стандартный токен: ${formatDistance(settings.defaultTokenSize,settings)}`:'Стандартный токен';this.blockDraw.checked=settings.blockDrawing;this.blockLaser.checked=settings.blockLaser;this.clearInk.disabled=!this.ready;
   if(this.mode&&!this.allowed(this.mode))this.deactivate();for(const [mode,b] of Object.entries(this.buttons)){b.disabled=!this.allowed(mode);b.classList.toggle('active',(this.mode||'cursor')===mode);b.setAttribute('aria-pressed',String((this.mode||'cursor')===mode));}this.refreshBrush();this.refreshToken();
-  this.refreshMovementControls();const v=state.initiative||{entries:[],round:0,roundSeconds:6},key=JSON.stringify([v,gm]);this.gmTracker.hidden=!gm;this.combatConfig.disabled=!state.combatSettings;if(key!==this.trackerKey){this.trackerKey=key;this.roundLabel.textContent=v.inCombat?`Раунд ${v.round} · ${(v.elapsedMs||0)/1000} с прошло`:v.otherCombat?'Бой идёт на другой сцене':'Пошаговый режим · бой не начат';this.list.replaceChildren();if(!v.entries?.length)this.list.append(el('p',{class:'muted'},'Нет участников'));for(const e of v.entries||[]){const row=el('div',{class:`map-initiative-row${v.active===e.tokenId?' active':''}`});const name=el('span',{},`${e.name||'Токен'}${v.inCombat&&v.active===e.tokenId?' · Ход':''}`),score=gm?button(String(e.score),'Изменить инициативу',()=>this.editScore(e.tokenId,e.name,e.score)):el('span',{},String(e.score));row.append(name,score);if(gm)row.append(button('×','Исключить из боя',()=>this.initiative({operation:'remove',tokenId:e.tokenId})));this.list.append(row);}this.previous.disabled=v.inCombat||v.processed||!v.active||v.round<=1&&v.entries?.[0]?.tokenId===v.active;this.next.disabled=!v.entries?.length||v.otherCombat;this.next.textContent=v.inCombat?'Завершить ход':'Начать бой';this.endCombat.hidden=!v.inCombat;this.clearCombat.disabled=v.inCombat;this.interval.textContent=`Вне боя: ${(v.realIntervalMs||6000)/1000} с`;this.duration.textContent=`Ход: ${v.roundSeconds||6} с`;this.effectTime.textContent=v.effectTimeDisabled?"Время эффектов: выкл.":"Время эффектов: вкл.";this.effectTime.disabled=v.inCombat||v.otherCombat;}
+  this.refreshMovementControls();const v=state.initiative||{entries:[],round:0,roundSeconds:6},key=JSON.stringify([v,gm]);this.gmTracker.hidden=!gm;if(key!==this.trackerKey){this.trackerKey=key;this.roundLabel.textContent=v.inCombat?`Раунд ${v.round} · ${(v.elapsedMs||0)/1000} с прошло`:v.otherCombat?'Бой идёт на другой сцене':'Пошаговый режим · бой не начат';this.list.replaceChildren();if(!v.entries?.length)this.list.append(el('p',{class:'muted'},'Нет участников'));for(const e of v.entries||[]){const row=el('div',{class:`map-initiative-row${v.active===e.tokenId?' active':''}`});const name=el('span',{},`${e.name||'Токен'}${v.inCombat&&v.active===e.tokenId?' · Ход':''}`),score=gm?button(String(e.score),'Изменить инициативу',()=>this.editScore(e.tokenId,e.name,e.score)):el('span',{},String(e.score));row.append(name,score);if(gm)row.append(button('×','Исключить из боя',()=>this.initiative({operation:'remove',tokenId:e.tokenId})));this.list.append(row);}this.previous.disabled=v.inCombat||v.processed||!v.active||v.round<=1&&v.entries?.[0]?.tokenId===v.active;this.next.disabled=!v.entries?.length||v.otherCombat;this.next.textContent=v.inCombat?'Завершить ход':'Начать бой';this.endCombat.hidden=!v.inCombat;this.clearCombat.disabled=v.inCombat;this.interval.textContent=`Вне боя: ${(v.realIntervalMs||6000)/1000} с`;this.duration.textContent=`Ход: ${v.roundSeconds||6} с`;this.effectTime.textContent=v.effectTimeDisabled?"Время эффектов: выкл.":"Время эффектов: вкл.";this.effectTime.disabled=v.inCombat||v.otherCombat;}
  }
  activate(mode){if(mode==='cursor'){this.deactivate();this.refreshUI();return;}if(mode==='calibrate')return this.startWizard();if(this.mode===mode){this.deactivate();this.refreshUI();return;}if(!this.allowed(mode)||!this.beforeActivate())return;this.deactivate();this.mode=mode;this.board.style.cursor=mode==='hand'?'grab':'crosshair';this.board.focus();this.refreshUI();}
  deactivate(){if(!this.mode&&!this.gesture&&!this.wizard)return false;this.cancelGesture();const wasWizard=!!this.wizard;this.wizard=null;if(wasWizard){this.wizardPanel.hidden=true;this.config.hidden=!this.isGM();this.changed();}this.mode='';this.manualAreaDraft=null;this.board.style.cursor='';this.transientDirty=true;for(const b of Object.values(this.buttons))b.classList.remove('active');this.calibrate.classList.remove('active');this.rulerHelp.hidden=true;this.refreshBrush();return true;}
- reset(){this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatSettings.close();this.adminMoving=false;this.deactivate();this.config.hidden=true;this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.trackerKey='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
+ reset(){this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatSettingsContent.hidden=true;this.combatSettingsUnavailable.hidden=false;this.adminMoving=false;this.deactivate();this.config.hidden=true;this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.trackerKey='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
  syncContext(){const state=this.getState(),floor=this.getFloor();if(!state||!floor)return;const key=`${state.id}/${state.scene.id}/${floor}`;if(this.context?.key!==key){this.deactivate();this.context={key,sceneId:state.scene.id,floorId:floor};this.inkWarning.update(key,false);this.batches=[];this.pending.clear();this.remote.clear();this.ready=false;this.inkDirty=this.transientDirty=true;this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);this.lastSync=0;this.requestInk();}this.refreshUI();this.changed();}
  requestInk(){if(!this.context)return;this.lastSync=stamp();this.send({type:'mapSync',sceneId:this.context.sceneId,floorId:this.context.floorId});}
  event(event){if(!this.context||this.getFloor()!==this.context.floorId)return false;return this.send({type:'mapEvent',sceneId:this.context.sceneId,floorId:this.context.floorId,mapEvent:event});}
