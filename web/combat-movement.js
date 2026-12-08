@@ -33,7 +33,7 @@ export function movementStatus(state,drag,snapshot,floorId){
  else if(v.movementPolicy?.singleSegment&&v.movementUsed?.includes(token.id))reason='Перемещение уже использовано';
  else if(remaining===null)reason='Загрузка ресурса';
  else if(cost>remaining)reason='Недостаточно перемещения';
- else if(!canMoveTokenSegment(state,drag.floorId,m.from,to))reason='Путь перекрыт';
+ else if(!canMoveTokenSegment(state,drag.floorId,m.from,to,{ignoreObstacles:drag.ignoreObstacles}))reason='Путь перекрыт';
  const label=[distance===null?'':formatMovement(distance,settings),cost!==null&&cost!==distance?`Расход: ${formatMovement(cost,settings)}`:'',remaining===null?'':`Остаток: ${formatMovement(Math.max(0,remaining-(cost||0)),settings)}`,reason].filter(Boolean).join(' · ');
  return {allowed:!reason&&distance>0,cost,remaining,label};
 }

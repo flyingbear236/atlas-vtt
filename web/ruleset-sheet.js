@@ -1,4 +1,11 @@
 import {diag,journal} from './diagnostic-journal.js';
+// Player View is a playable projection of the confirmed active token.
+// A pending switch must not send commands for the previous actor.
+export function previewActionAllowed(state,actorTokenId,previewSwitchPending=false,pendingActiveSwitch=false){
+  if(previewSwitchPending)return false;
+  return !state?.playerPreview||(!pendingActiveSwitch&&!!state.activeTokenId&&actorTokenId===state.activeTokenId);
+}
+
 export function displayRulesetValue(value){
   if(typeof value==='boolean')return value?'Да':'Нет';
   return typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'');
@@ -106,15 +113,35 @@ export function selectableActionModes(preview){
   return preview?.modes?.filter(mode=>mode.applicable!==false)||[];
 }
 
-export function actionModePrice(mode,inCombat,statDefinitions,combatIssue='',wrongTurn=false){
-  const quote=inCombat===true?mode.combat:inCombat===false?mode.outsideCombat:undefined;
-  const costs=quote?.costs||[];
-  const price=quote?.costKnown
-    ? costs.map(({statId,amount})=>`${statDefinitions?.[statId]?.name||'Ресурс'}: ${amount}`).join(' + ')||'Без затрат'
-    : 'Стоимость при выполнении';
-  const reason=mode.reason||combatIssue||quote?.reason||
-    (wrongTurn&&quote?.available&&costs.length?'Платное действие доступно только в свой ход':'');
-  return {price,reason};
+// Presentation only: item consequences are not an extra payment. Keep OR
+// alternatives separate and never claim that a conditional write is a fixed cost.
+const costNumberFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6,useGrouping:false});
+export function formatActionCost(value){
+ const n=nonnegativeNumber(value);
+ if(n===null)return String(value??'');
+ const text=costNumberFormat.format(n);
+ return Number(text.replace(',','.'))===n?text:`≈${text}`;
+}
+export function actionCostPresentation({mode,preview,snapshot,initiative,options,declaredCost,showFree=false}){
+ const item=(preview?.itemSpends||[]).map(spend=>({text:spend.amount==null?`${spend.name}: возможно изменение`:`${spend.name} ${spend.conditional?'возможно −':'−'}${formatActionCost(spend.amount)}`,conditional:!!spend.conditional}));
+ const stat=(id,amount,base=false)=>{
+  const n=nonnegativeNumber(amount),resource=snapshot.effective?.resources?.[id];
+  const current=nonnegativeNumber(resource?.current?.value),maximum=nonnegativeNumber(resource?.initial?.value);
+  const insufficient=!base&&n!==null&&current!==null&&maximum!==null&&n-Math.min(current,maximum)>Number.EPSILON*8*Math.max(n,Math.min(current,maximum));
+  return {text:`${snapshot.statDefinitions?.[id]?.name||id} ${n===null?'по формуле':`−${formatActionCost(amount)}`}${base?' (баз.)':''}`,insufficient};
+ };
+ let groups=[],reason='';
+ if(mode){
+  const quote=initiative?.inCombat===true?mode.combat:initiative?.inCombat===false?mode.outsideCombat:undefined;
+  const costs=(quote?.costs||[]).filter(cost=>nonnegativeNumber(cost.amount)!==0).map(cost=>stat(cost.statId,cost.amount));
+  if(!quote?.costKnown)costs.push({text:'Стоимость при выполнении',conditional:true});
+  groups=[[...costs,...item]];if(showFree&&!groups[0].length)groups[0].push({text:'Без затрат'});reason=mode.reason||quote?.reason||'';
+ }else if(options?.length){
+  groups=options.map(option=>{const group=[...Object.entries(option).filter(([,v])=>nonnegativeNumber(v)!==0).map(([id,v])=>stat(id,v,true)),...item];return group.length||options.length===1?group:[{text:'Без затрат'}];});
+ }else{
+  groups=[[...(options===null&&declaredCost!=null?[{text:'Стоимость при выполнении',conditional:true}]:[]),...item]];
+ }
+ return {groups:groups.filter(group=>group.length),reason};
 }
 
 // Only resolve literal distances and single already-projected source/stat

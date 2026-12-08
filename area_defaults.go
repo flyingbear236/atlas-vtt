@@ -9,6 +9,7 @@ import (
 // Defaults for GM-created areas are authoring metadata. An area already placed
 // on a scene owns its geometry, duration and phase override independently.
 type manualAreaDefaults struct {
+	AreaSpatial
 	RadiusMeters float64 `json:"radiusMeters"`
 	DurationMS   int64   `json:"durationMs"`
 	Color        string  `json:"color"`
@@ -28,6 +29,9 @@ func readManualAreaDefaults(fields map[string]any) (manualAreaDefaults, error) {
 		return out, fmt.Errorf("area_defaults must be a table")
 	}
 	for key, v := range f {
+		if areaSpatialField(key) {
+			continue
+		}
 		valid := false
 		switch key {
 		case "radius_meters":
@@ -58,7 +62,9 @@ func readManualAreaDefaults(fields map[string]any) (manualAreaDefaults, error) {
 			return out, fmt.Errorf("invalid area_defaults.%s", key)
 		}
 	}
-	return out, nil
+	var err error
+	out.AreaSpatial, err = readAreaSpatial(f)
+	return out, err
 }
 
 func equalAreaEffectMechanics(a, b *RulesetFields) bool {

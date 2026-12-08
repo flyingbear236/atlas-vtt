@@ -104,6 +104,9 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		reply(w, map[string]any{"availableFiles": archive.fileNames()})
 		return
 	}
+	if opts.SkipObstacles {
+		archive.Obstacles = portableObstacleGeometry{}
+	}
 	hexDigest := hex.EncodeToString(digest.Sum(nil))
 	s.mu.Lock()
 	ss, member = s.auth(r)
@@ -187,7 +190,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	for _, warning := range snapshot.Ruleset.effectPriorityWarnings() {
 		snapshot.Preview.Warnings = appendImportIssue(snapshot.Preview.Warnings, "", warning)
 	}
-	if opts.Mode == "replace" {
+	{
 		s.mu.Lock()
 		live, actor := s.auth(r)
 		if live != ss || !memberIsGM(actor) || s.stopping || ss.RegistryRevision != regRev || ss.CharacterRevision != charRev || ss.CampaignRevision != campaignRev || ss.LibraryRevision != libRev {
@@ -195,9 +198,22 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите проверку")
 			return
 		}
-		snapshot.Preview.ReplacementImpact = planRulesetImpact(ss, snapshot.Ruleset, snapshot.RemovedCharacters, snapshot.RemovedOverlays, archive.Draft)
+		changes, obstacleErr := planPortableObstacles(ss, archive.Obstacles, snapshot.Ruleset)
+		for _, change := range changes {
+			snapshot.Preview.ObstacleScenes = append(snapshot.Preview.ObstacleScenes, archive.Obstacles.Scenes[change.id].Name)
+		}
+		if opts.Mode == "replace" {
+			snapshot.Preview.ReplacementImpact = planRulesetImpact(ss, snapshot.Ruleset, snapshot.RemovedCharacters, snapshot.RemovedOverlays, archive.Draft)
+		}
 		s.mu.Unlock()
-		if apply && !snapshot.Preview.ReplacementImpact.confirmed(r.FormValue("impactDigest")) {
+		if obstacleErr != nil {
+			if apply {
+				fail(w, http.StatusConflict, obstacleErr.Error())
+				return
+			}
+			snapshot.Preview.Errors = append(snapshot.Preview.Errors, portableImportIssue{File: portableObstacleFile, Message: obstacleErr.Error()})
+		}
+		if apply && opts.Mode == "replace" && !snapshot.Preview.ReplacementImpact.confirmed(r.FormValue("impactDigest")) {
 			fail(w, http.StatusConflict, "Последствия замены не подтверждены или изменились: повторите проверку")
 			return
 		}
@@ -275,6 +291,12 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		return
 	}
 	var impact *rulesetReplacementImpact
+	obstacleChanges, err := planPortableObstacles(ss, archive.Obstacles, next.Ruleset)
+	if err != nil {
+		s.mu.Unlock()
+		fail(w, http.StatusConflict, err.Error())
+		return
+	}
 	if opts.Mode == "replace" {
 		impact = planRulesetImpact(ss, next.Ruleset, next.RemovedCharacters, next.RemovedOverlays, archive.Draft)
 		if !impact.confirmed(r.FormValue("impactDigest")) {
@@ -310,6 +332,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	ss.ResourceOverlays = next.Overlays
 	ss.CombatSettings = next.CombatSettings
 	rollbackScenes, commitScenes := impact.stageSceneCleanup(ss)
+	rollbackObstacles, commitObstacles := stagePortableObstacles(ss, archive.Obstacles, obstacleChanges)
 	// Preserve catalog resources imported concurrently while the candidate was built.
 	for aid, asset := range oldAssets {
 		if _, exists := next.Assets[aid]; !exists {
@@ -324,6 +347,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
 	if err := s.saveLocked(); err != nil {
+		rollbackObstacles()
 		rollbackScenes()
 		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldChars, oldSources, oldAssets
 		ss.ResourceOverlays = oldOverlays
@@ -341,6 +365,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		s.publishMediaRevision(ss)
 	}
 	commitScenes(s)
+	commitObstacles(s)
 	s.publishRegistryChanged(ss)
 	s.refreshCharacterWatches(ss, nil, true)
 	newReg, newChar := ss.RegistryRevision, ss.CharacterRevision

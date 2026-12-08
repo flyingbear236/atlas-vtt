@@ -26,6 +26,7 @@ type portableImportOptions struct {
 	Characters    map[string]string `json:"characters,omitempty"` // existing ID: replace or skip
 	Media         map[string]string `json:"media,omitempty"`      // conflicting path: replace or keep
 	Unknown       map[string]string `json:"unknown,omitempty"`    // unknown TOML collision: keep or replace
+	SkipObstacles bool              `json:"skipObstacles,omitempty"`
 }
 type portableImportArchive struct {
 	Directories  []string
@@ -37,6 +38,7 @@ type portableImportArchive struct {
 	Diagnostics  []portableImportIssue
 	DraftSources map[string]string
 	Draft        *rulesetDraftPlan
+	Obstacles    portableObstacleGeometry
 }
 type portableImportIssue struct {
 	File     string               `json:"file,omitempty"`
@@ -69,6 +71,7 @@ type portableImportPreview struct {
 	ReplacementImpact     *rulesetReplacementImpact `json:"replacementImpact,omitempty"`
 	DraftSources          map[string]string         `json:"draftSources,omitempty"`
 	DraftChanges          []string                  `json:"draftChanges,omitempty"`
+	ObstacleScenes        []string                  `json:"obstacleScenes,omitempty"`
 }
 type portableImportCandidate struct {
 	Ruleset           RulesetSnapshot
@@ -165,6 +168,19 @@ func readPortableDraftArchive(reader *zip.Reader, collectDiagnostics bool, edits
 			return a, fmt.Errorf("suspicious compression ratio in %q", name)
 		}
 		switch strings.ToLower(path.Ext(name)) {
+		case ".json":
+			if name != portableObstacleFile {
+				a.Skipped = append(a.Skipped, name)
+				break
+			}
+			data, err := readImportEntry(f, maxPortableObstacleBytes)
+			if err != nil {
+				return a, err
+			}
+			a.Obstacles, err = readPortableObstacles(data)
+			if err != nil {
+				return a, fmt.Errorf("%s: %w", name, err)
+			}
 		case ".toml":
 			if f.UncompressedSize64 > MaxDefinitionDocumentBytes {
 				return a, fmt.Errorf("TOML %q exceeds size limit", name)

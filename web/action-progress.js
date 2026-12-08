@@ -43,6 +43,17 @@ export function stopCallIntent(progress){
  return {...intent,stop:true};
 }
 
+// A full sync has no executionId. A regular target selection has no workflowId.
+// Only a changed or removed workflow invalidates its outstanding target picker.
+export function actionTargetProgressChanged(aim,message){
+ if(!aim?.workflowId)return false;
+ if(message.type==='actionProgressSync'){
+  const progress=message.pendingActions?.find(p=>p.id===aim.workflowId);
+  return !progress||progress.version!==aim.workflowVersion;
+ }
+ return message.type==='actionProgress'&&aim.workflowId===message.executionId&&aim.workflowVersion!==message.progress?.version;
+}
+
 export class ActionProgressPanel {
  constructor(parent,{inlineRoots=()=>[],submit,pickTarget,isPending,isStarting,notify}){
   Object.assign(this,{inlineRoots,submit,pickTarget,commandPending:isPending,isStarting,notify});
@@ -67,7 +78,7 @@ export class ActionProgressPanel {
  }
  receive(message,defer){
   if(!this.sceneId||message.sceneId!==this.sceneId)return;
-  if(message.type==='rollHistory'){
+  if(message.type==='rollHistory'||message.type==='actionProgressSync'){
    this.rows.clear();this.presentations.clear();this.firstRollsAfterPresentation.clear();this.lastResults.clear();
    for(const progress of message.pendingActions||[])this.rows.set(progress.id,progress);
   }else if(message.type==='actionProgress'){

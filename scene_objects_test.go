@@ -136,8 +136,19 @@ reactions.open_door.outcomes = {"action/opened" = {text="Door opens"}, "action/b
 			t.Fatal(got)
 		}
 	}
-	raw, _ := json.Marshal(projectObjectElement(a))
-	if strings.Contains(string(raw), "locked") || strings.Contains(string(raw), "dc") {
-		t.Fatal("private object fields exposed")
+	raw, err := json.Marshal(projectObjectElement(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected SceneElement
+	if err := json.Unmarshal(raw, &projected); err != nil {
+		t.Fatal(err)
+	}
+	interaction := projected.Interaction
+	if interaction == nil || len(interaction.AvailableActions) != 1 || interaction.AvailableActions[0] != "open_door" {
+		t.Fatalf("available action missing from projection: %s", raw)
+	}
+	if len(interaction.Attributes) != 0 || len(interaction.Reactions) != 0 {
+		t.Fatalf("private object fields exposed: %s", raw)
 	}
 }

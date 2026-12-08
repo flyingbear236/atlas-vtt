@@ -30,3 +30,14 @@ test('movement preview charges the effective multiplier without changing physica
  snapshot.effective.statValues['stat.movement.cost_multiplier']='1/2';result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,2500);assert.equal(result.allowed,true);
  snapshot.effective.statValues['stat.movement.cost_multiplier']=0;result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,0);assert.equal(result.allowed,true);
 });
+
+test('a wall bypass in combat still checks the cost and floor geometry',()=>{
+ const {state,snapshot,drag}=fixture();
+ state.obstacles={floorId:'f',edges:[[15,0,15,50]]};
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
+ drag.ignoreObstacles=true;
+ assert.equal(movementStatus(state,drag,snapshot,'f').cost,5000);
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,true);
+ state.floors.f.walkableMode='restricted';
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
+});

@@ -1,0 +1,329 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func installVisionBarriers(sc *Scene, doorOpen bool) {
+	f := firstFloorID(sc)
+	floor := sc.Floors[f]
+	block := true
+	floor.Obstacles = &ObstacleGeometry{Nodes: map[string]ScenePoint{"a": {20, -30}, "b": {20, 10}, "c": {20, 30}},
+		Segments: map[string]ObstacleSegment{
+			"door":   {A: "a", B: "b", Kind: "door", Open: doorOpen, Overrides: ObstacleProperties{BlocksVision: &block, BlocksMovement: &block}},
+			"window": {A: "b", B: "c", Kind: "window", Overrides: ObstacleProperties{BlocksMovement: &block}},
+		}}
+	sc.Floors[f] = floor
+}
+
+func TestVisionDoorWindowAndSelectiveDelta(t *testing.T) {
+	ss, m, scene := spatialFixture(t)
+	floor := firstFloorID(scene)
+	installVisionBarriers(scene, false)
+	scene.ObstacleSettings.FieldOfView = true
+	scene.ObstacleSettings.Collisions = true
+	region := &SceneRegion{Left: -80, Top: -80, Right: 80, Bottom: 80}
+	p := &peer{member: m, session: ss.ID, sceneID: scene.ID, floorID: floor, activeTokenID: "a", region: region, out: make(chan any, 12)}
+	p.member.GM, p.member.Role = false, "player"
+	s := &Server{peers: map[*peer]bool{p: true}}
+	view := visionForPeer(ss, scene, p, floor)
+	if !view.seesPoint(floor, ScenePoint{40, 24}) || view.seesPoint(floor, ScenePoint{40, 0}) || view.seesPoint("else", ScenePoint{40, 24}) {
+		t.Fatal("broken visibility through a door, window or floor")
+	}
+	if scene.movementAllowed(floor, ScenePoint{0, 0}, ScenePoint{40, 24}, tokenMovementLimits{}) {
+		t.Fatal("transparent window should still block movement")
+	}
+	snapshot := s.snapshotSceneForPeer(ss, p).(map[string]any)
+	if _, ok := snapshot["tokens"].(map[string]Token)["t"]; ok {
+		t.Fatal("hidden token was sent")
+	}
+	a := audienceForAction(ss, p)
+	if a.seesActionTarget(ActionInstanceRef{CharacterID: "other"}) || a.seesTargetToken(scene.Tokens["t"]) {
+		t.Fatal("a direct target request could select the hidden character")
+	}
+	if _, ok := visibleCharacterHover(ss, p, "t"); ok || peerCanAccessVisionSheet(ss, p, "other") {
+		t.Fatal("hidden character details remained available")
+	}
+	if rollVisibleInVision(ss, p, RollEvent{CharacterInstanceID: "other"}) {
+		t.Fatal("a character-specific roll disclosed a hidden character")
+	}
+	installVisionBarriers(scene, true)
+	if !s.refreshVisionProjection(ss, scene, p, "") {
+		t.Fatal("opening the door did not update projection")
+	}
+	msg := (<-p.out).(map[string]any)
+	if msg["type"] != "visionPatch" || msg["tokens"].(map[string]Token)["t"].ID == "" {
+		t.Fatal("opening the door did not send the newly visible target")
+	}
+	installVisionBarriers(scene, false)
+	s.refreshVisionProjection(ss, scene, p, "")
+	msg = (<-p.out).(map[string]any)
+	removed := msg["removedTokens"].([]string)
+	if len(removed) != 2 {
+		t.Fatalf("expected both aliases to leave the projection, got %v", removed)
+	}
+	if _, ok := p.visionTokens["t"]; ok {
+		t.Fatal("hidden target remained delivered")
+	}
+}
+
+func TestVisionLensEffectsAndUnion(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	m.GM, m.Role = false, "player"
+	rules, err := ParseRulesetTOML([]byte(`
+[stat.sight_angle]
+type = "number"
+default = 90
+vision = "angle"
+[stat.sight_base]
+type = "number"
+default = 12
+[stat.sight_range]
+type = "number"
+default = {formula = "stat.sight_base * 2"}
+vision = "range"
+vision_unit = "m"
+[effect.blind]
+name = "Blind"
+application = ["character"]
+target = "stat.sight_range"
+formula = "0"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rules
+	ss.CharacterInstances = map[string]CharacterInstance{"hero": NewCharacterInstance("hero", nil), "other": NewCharacterInstance("other", nil)}
+	floor := firstFloorID(sc)
+	sc.ObstacleSettings.FieldOfView = true
+	t2 := sc.Tokens["t"]
+	t2.OwnerIDs = []string{m.ID}
+	t2.LookAngle = 180
+	sc.Tokens[t2.ID] = t2
+	sc.rebuildRuntime()
+	p := &peer{member: m, sceneID: sc.ID, activeTokenID: "a", floorID: floor}
+	first := visionForPeer(ss, sc, p, floor)
+	if !first.seesPoint(floor, ScenePoint{25, 0}) || first.seesPoint(floor, ScenePoint{-25, 0}) || first.seesPoint(floor, ScenePoint{250, 0}) {
+		t.Fatalf("effective cone or computed range is incorrect: %+v", first.eyes[0].key.lens)
+	}
+	p.visionMode = visionUnion
+	union := visionForPeer(ss, sc, p, floor)
+	if len(union.eyes) != 2 || !union.seesPoint(floor, ScenePoint{-25, 0}) || union.eyes[0] != first.eyes[0] {
+		t.Fatal("union did not add the second cone or rebuilt the first")
+	}
+	t2.LookAngle = 0
+	sc.Tokens[t2.ID] = t2
+	rotated := visionForPeer(ss, sc, p, floor)
+	if rotated.eyes[0] != union.eyes[0] || rotated.eyes[1] == union.eyes[1] || rotated.seesPoint(floor, ScenePoint{-25, 0}) {
+		t.Fatal("turning one observer did not selectively update the union")
+	}
+	c := ss.CharacterInstances["hero"]
+	c.EffectIDs = []string{"blind"}
+	ss.CharacterInstances[c.ID] = c
+	ss.CharacterRevision++
+	blinded := visionForPeer(ss, sc, p, floor)
+	if blinded.eyes[0].radius != 0 || !blinded.seesToken(sc, sc.Tokens["a"], true) {
+		t.Fatal("the blindness effect failed or hid the user's own token")
+	}
+	p.member = &Member{ID: "spectator", Role: "player"}
+	p.activeTokenID = ""
+	if v := visionForPeer(ss, sc, p, floor); !v.presentation().NoObserver || v.seesPoint(floor, ScenePoint{}) {
+		t.Fatal("unassigned spectator received visibility")
+	}
+}
+
+func TestVisionLookDirectionCommitsWithoutMovementCost(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	files := make(map[string]string, len(ss.Ruleset.Files)+1)
+	for name, file := range ss.Ruleset.Files {
+		files[name] = file.Source
+	}
+	files["vision.toml"] = "[stat.sight_angle]\ntype='number'\ndefault=90\nvision='angle'\n"
+	rules, err := CompileRulesetFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rules
+	scene.ObstacleSettings.FieldOfView = true
+	movementTurn(t, ss, scene, "start")
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	original := scene.Tokens["a"]
+	p := &peer{member: member, session: ss.ID, sceneID: scene.ID, floorID: original.FloorID, activeTokenID: original.ID, out: make(chan any, 8)}
+	angle := 135.
+	cmd := Command{Type: "visionDirection", Client: "look", Seq: 1, SceneID: scene.ID, Token: Token{ID: original.ID}, LookAngle: &angle}
+	s.command(ss, p, cmd)
+	next := scene.Tokens[original.ID]
+	if next.LookAngle != 135 || next.Rotation != original.Rotation || next.X != original.X ||
+		ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 9144 || len(scene.Initiative.MovementUsed) != 0 {
+		t.Fatal("look rotation was rejected or used the movement budget")
+	}
+	p.member = &Member{ID: "spectator", Role: "player"}
+	angle = 180
+	s.command(ss, p, cmd)
+	if scene.Tokens[original.ID].LookAngle != 135 || ss.Receipts["spectator:look"].Error == "" {
+		t.Fatal("a spectator could change another token's view")
+	}
+}
+
+func TestVisionRevokesHoverPortraitGrant(t *testing.T) {
+	ss, m, scene := spatialFixture(t)
+	m.GM, m.Role = false, "player"
+	f := firstFloorID(scene)
+	installVisionBarriers(scene, true)
+	scene.ObstacleSettings.FieldOfView = true
+	portrait := Asset{ID: "portrait-vision", Kind: assetKindScene, RepresentationVersion: universalRepresentationVersion}
+	ss.Assets = map[string]Asset{portrait.ID: portrait}
+	c := ss.CharacterInstances["other"]
+	c.PortraitAssetID = portrait.ID
+	ss.CharacterInstances[c.ID] = c
+	p := &peer{member: m, session: ss.ID, sceneID: scene.ID, floorID: f, activeTokenID: "a",
+		region: &SceneRegion{Left: -80, Top: -80, Right: 80, Bottom: 80}, out: make(chan any, 2)}
+	s := &Server{peers: map[*peer]bool{p: true}}
+	s.sendCharacterHover(ss, p, Command{SceneID: scene.ID, TokenID: "t"})
+	msg := (<-p.out).(map[string]any)
+	media, ok := msg["media"].(map[string]any)
+	if !ok {
+		t.Fatal("visible target did not provide its portrait")
+	}
+	grant := media["grant"].(string)
+	if !s.validVisionHoverMedia(ss, m, scene.ID, portrait.ID, grant) {
+		t.Fatal("visible portrait grant was rejected")
+	}
+	installVisionBarriers(scene, false)
+	if s.validVisionHoverMedia(ss, m, scene.ID, portrait.ID, grant) || validObjectMediaGrant(ss, m, portrait.ID, grant) {
+		t.Fatal("the retained grant could retrieve a hidden portrait")
+	}
+}
+
+func TestAreaSpatialPropagationAndTicks(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	f := firstFloorID(sc)
+	floor := sc.Floors[f]
+	windowPolicy := map[string]bool{"gas": true, "blast": false}
+	wallPolicy := map[string]bool{"gas": true, "blast": true}
+	floor.Obstacles = &ObstacleGeometry{Nodes: map[string]ScenePoint{"w1": {20, -100}, "w2": {20, 100}, "a": {40, -100}, "b": {40, 100}},
+		Segments: map[string]ObstacleSegment{
+			"window": {A: "w1", B: "w2", Kind: "window", Overrides: ObstacleProperties{Areas: &windowPolicy}},
+			"wall":   {A: "a", B: "b", Kind: "wall", Overrides: ObstacleProperties{Areas: &wallPolicy}},
+		}}
+	sc.Floors[f] = floor
+	base := AreaEffect{ID: "zone", Center: ScenePoint{}, FloorID: f, RadiusMeters: 6}
+	gas, blast, magic := base, base, base
+	gas.ID, gas.Category = "gas", "gas"
+	blast.ID, blast.Category = "blast", "blast"
+	magic.ID, magic.Category, magic.IgnoreObstacles = "magic", "blast", true
+	for _, tt := range []struct {
+		area                        AreaEffect
+		near, window, wall, clipped bool
+	}{{gas, true, false, false, true}, {blast, true, true, false, true}, {magic, true, true, true, false}} {
+		got := []bool{tt.area.containsPoint(sc, ScenePoint{10, 0}), tt.area.containsPoint(sc, ScenePoint{30, 0}), tt.area.containsPoint(sc, ScenePoint{50, 0}), len(tt.area.geometry(sc, nil).contour) > 0}
+		if !reflect.DeepEqual(got, []bool{tt.near, tt.window, tt.wall, tt.clipped}) {
+			t.Fatalf("%s: %v", tt.area.ID, got)
+		}
+	}
+	now := time.Now()
+	beforeHP := ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer()
+	req := &manualAreaRequest{EffectID: "burning", FloorID: f, Center: ScenePoint{}, RadiusMeters: 6, DurationMS: -1, Color: "#FF5522",
+		SourceFields: capturedFields{"source.damage": int64(3)}, AreaSpatial: AreaSpatial{Category: "gas", BlocksVision: true}}
+	batch := effectClockBatch{ss: ss}
+	if err := batch.createManualArea(sc, req, f, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(ss.CharacterInstances["other"].TimedEffects) != 0 {
+		t.Fatal("gas granted an effect through the window")
+	}
+	sc.ObstacleSettings.FieldOfView = true
+	view := visionForPeer(ss, sc, &peer{member: &Member{ID: "gm", GM: true}, visionMode: visionSelected, activeTokenID: "a"}, f)
+	if len(view.eyes) != 1 || view.eyes[0].radius != 0 {
+		t.Fatal("observer inside opaque gas should be blind")
+	}
+	geometry := *floor.Obstacles
+	geometry.Segments = map[string]ObstacleSegment{}
+	floor.Obstacles = &geometry
+	sc.Floors[f] = floor
+	batch = effectClockBatch{ss: ss, clockTime: now}
+	if err := batch.reconcileAreaModifiers(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.areaTickRecipients(sc.Areas[0], batch.areaRecipients(sc.Areas[0], sc, "")); err != nil {
+		t.Fatal(err)
+	}
+	if len(ss.CharacterInstances["other"].TimedEffects) != 1 || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != beforeHP-3 {
+		t.Fatal("opening the path did not update membership and tick through it")
+	}
+}
+
+func TestAreaSpatialTOMLValidation(t *testing.T) {
+	program := `
+[effect.smoke]
+name="Smoke"
+application=["area"]
+kind="periodic"
+apply={path="target.stat.hp.current",formula="0"}
+[effect.smoke.area_defaults]
+blocks_vision=true
+category="gas"
+ignore_obstacles=false
+actor_effects=["unknown"]
+[stat.hp]
+type="integer"
+resource=true
+default=10
+`
+	if _, err := ParseRulesetTOML([]byte(program)); err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("invalid effect not rejected: %v", err)
+	}
+	raw, err := json.Marshal(AreaSpatial{Category: "gas", BlocksVision: true})
+	if err != nil || !strings.Contains(string(raw), "\"blocksVision\":true") {
+		t.Fatalf("bad area wire format %s: %v", raw, err)
+	}
+}
+
+func BenchmarkVisionFourObservers512Walls(b *testing.B) {
+	sc := newScene("s", "Sight")
+	floorID := firstFloorID(sc)
+	floor := sc.Floors[floorID]
+	floor.Obstacles = &ObstacleGeometry{Nodes: map[string]ScenePoint{}, Segments: map[string]ObstacleSegment{}}
+	block := true
+	for i := range 512 {
+		a, z := fmt.Sprint("a", i), fmt.Sprint("b", i)
+		x, y := float64((i%32)*32), float64((i/32)*32)
+		floor.Obstacles.Nodes[a] = ScenePoint{x, y}
+		floor.Obstacles.Nodes[z] = ScenePoint{x + 12, y + 22}
+		floor.Obstacles.Segments[a] = ObstacleSegment{A: a, B: z, Kind: "wall", Overrides: ObstacleProperties{BlocksVision: &block}}
+	}
+	sc.Floors[floorID] = floor
+	sc.MapTools.Calibration = MapCalibration{MetersPerUnit: .1}
+	sc.ObstacleSettings.FieldOfView = true
+	p := &peer{member: &Member{ID: "player", Role: "player"}, visionMode: visionUnion}
+	for i := range 4 {
+		id := fmt.Sprint(i)
+		sc.Tokens[id] = Token{ID: id, FloorID: floorID, X: float64(200 + i*100), Y: 200, OwnerIDs: []string{p.member.ID}}
+	}
+	ss := &Session{}
+	v := visionForPeer(ss, sc, p, floorID)
+	b.Run("cachedQueries", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			v.seesPoint(floorID, ScenePoint{320, 228})
+		}
+	})
+	b.Run("movingObserver", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			t := sc.Tokens["0"]
+			t.X += .1
+			if t.X > 250 {
+				t.X = 200
+			}
+			sc.Tokens[t.ID] = t
+			visionForPeer(ss, sc, p, floorID)
+		}
+	})
+}

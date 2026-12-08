@@ -406,13 +406,13 @@ type CombatHUD struct {
 	Status    *CombatStatus       `json:"status,omitempty"`
 }
 
-func combatHUD(ss *Session, scene *Scene, member *Member, preview bool) CombatHUD {
+func combatHUD(ss *Session, scene *Scene, member *Member, p *peer) CombatHUD {
 	var hud CombatHUD
 	if ss.CombatSceneID != scene.ID {
 		return hud
 	}
 	t := scene.Tokens[activeInitiativeToken(scene)]
-	if t.ID == "" || preview || !memberCanControlToken(member, t) {
+	if t.ID == "" || !memberCanControlToken(member, t) || p != nil && p.playerPreview && !peerCanControlToken(p, t) {
 		return hud
 	}
 	hud.CanEnd = true
@@ -424,9 +424,9 @@ func combatHUD(ss *Session, scene *Scene, member *Member, preview bool) CombatHU
 	if err != nil {
 		return hud
 	}
-	p := reg.Presets[c.PresetID]
+	preset := reg.Presets[c.PresetID]
 	rules := ss.tokenStateRules(reg)
-	state, err := tokenStateProjection(c, &p, reg, rules)
+	state, err := tokenStateProjection(c, &preset, reg, rules)
 	if err != nil {
 		return hud
 	}

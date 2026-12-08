@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionProgressPanel,actionStepIntent,stopCallIntent,phaseFormula} from './action-progress.js';
+import {ActionProgressPanel,actionStepIntent,stopCallIntent,phaseFormula,actionTargetProgressChanged} from './action-progress.js';
 import {ActionVisualGate} from './action-visual-gate.js';
 
 const progress={id:'execution',version:2,stepId:'check',stepKind:'roll',canContinue:true};
@@ -110,3 +110,19 @@ test('phase formulas use known totals, mark partial previews and fall back to de
  assert.equal(phaseFormula({kind:'roll',parts:[{label:'1d20'}],notes:['Цель неизвестна']}),'≈ d20');
  assert.equal(phaseFormula({kind:'roll',formula:'dice(source.damage)'}),'dice(source.damage)');
 });
+
+ test('progress sync without an active picker is safe and only stale workflows close',()=>{
+  const sync={type:'actionProgressSync',pendingActions:[{id:'execution',version:2}]};
+  const aim={workflowId:'execution',workflowVersion:2};
+  assert.equal(actionTargetProgressChanged(undefined,sync),false);
+  assert.equal(actionTargetProgressChanged(null,sync),false);
+  assert.equal(actionTargetProgressChanged({actionId:'shoot'},sync),false);
+  assert.equal(actionTargetProgressChanged(aim,sync),false);
+  assert.equal(actionTargetProgressChanged(aim,{...sync,pendingActions:[]}),true);
+  assert.equal(actionTargetProgressChanged(aim,{...sync,pendingActions:[{id:'execution',version:3}]}),true);
+  const update={type:'actionProgress',executionId:'execution',progress:{version:2}};
+  assert.equal(actionTargetProgressChanged(aim,update),false);
+  assert.equal(actionTargetProgressChanged(aim,{...update,progress:{version:3}}),true);
+  assert.equal(actionTargetProgressChanged(aim,{...update,progress:undefined}),true);
+  assert.equal(actionTargetProgressChanged(aim,{...update,executionId:'other',progress:undefined}),false);
+ });

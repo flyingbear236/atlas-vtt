@@ -12,13 +12,15 @@ import (
 )
 
 func sceneContentCommand(commandType string) bool {
+	if geometryCommand(commandType) {
+		return true
+	}
 	switch commandType {
-	case "areaCreate", "areaDelete", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
+	case "areaCreate", "areaDelete", "areaGeometrySet", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
 		"transitionCreate", "transitionUpdate", "transitionDelete",
-		"assetRetention",
-		"addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds":
+		"assetRetention":
 		return true
 	}
 	return false
@@ -86,18 +88,37 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		issue = "Превышен лимит размера геометрической команды"
 		resyncOnIssue = true
 	}
-	playerTurn := command.Type == "initiativeUpdate" && command.InitiativeCommand != nil && command.InitiativeCommand.Operation == "next" && !memberIsGM(peer.member) && !peer.playerPreview
+	if issue == "" && command.Type == "initiativeUpdate" && !previewContextMatches(peer, command) {
+		issue = previewContextChangedIssue
+	}
+	playerTurn := command.Type == "initiativeUpdate" && command.InitiativeCommand != nil && command.InitiativeCommand.Operation == "next" && peerUsesPlayerProjection(peer)
 	if issue == "" && playerTurn {
 		c := command.InitiativeCommand
-		if peer.sceneID != scene.ID || !canFinishCombatTurn(session, scene, peer.member, c) {
+		if peer.sceneID != scene.ID || !canFinishCombatTurn(session, scene, peer.member, c) || !peerCanControlToken(peer, scene.Tokens[c.TokenID]) {
 			issue = "Ход изменился или недоступен"
 		}
 	}
-	if issue == "" && !playerTurn && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate") && peer.playerPreview)) {
+	if issue == "" && !playerTurn && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate" || command.Type == "areaGeometrySet" || command.Type == "patchObstacles" || command.Type == "setObstacleSettings") && peer.playerPreview)) {
 		issue = "Действие доступно ведущему"
 	}
 	if issue == "" {
 		switch command.Type {
+		case "areaGeometrySet":
+			if command.Seq == 0 || peer.sceneID != scene.ID {
+				issue = "Редактирование области требует надёжной команды на текущей сцене"
+				break
+			}
+			oldCharacter := session.CharacterRevision
+			if err := clock.editAreaGeometry(scene, command.AreaID, currentFloorForPeer(peer, scene), command.AreaGeometry); err != nil {
+				clock.rollback()
+				issue = err.Error()
+				break
+			}
+			changed = true
+			if len(clock.changed) > 0 {
+				session.CharacterRevision++
+			}
+			restore = func() { clock.rollback(); session.CharacterRevision = oldCharacter }
 		case "areaCreate":
 			if peer.sceneID != scene.ID {
 				issue = "Сцена изменилась"
@@ -198,7 +219,24 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 		case "elementFixRotation":
 			issue = "Фиксация ротации отключена"
-		case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds":
+		case "setObstacleSettings":
+			resyncOnIssue = true
+			if command.Seq == 0 || command.ObstacleSettings == nil || command.ExpectedObstacleSettingsRevision == nil {
+				issue = "Укажите настройки препятствий и их ревизию"
+				break
+			}
+			old, revision := scene.ObstacleSettings, scene.ObstacleSettingsRevision
+			if *command.ExpectedObstacleSettingsRevision != revision {
+				issue = "Настройки препятствий уже изменены"
+				break
+			}
+			if old != *command.ObstacleSettings {
+				scene.ObstacleSettings = *command.ObstacleSettings
+				scene.ObstacleSettingsRevision++
+				changed = true
+				restore = func() { scene.ObstacleSettings, scene.ObstacleSettingsRevision = old, revision }
+			}
+		case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "patchObstacles":
 			if command.Seq == 0 || command.Client == "" {
 				issue = "Изменение геометрии требует надёжной команды"
 				resyncOnIssue = true
@@ -224,6 +262,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			operationChanged := false
 			var operationErr error
 			switch command.Type {
+			case "patchObstacles":
+				floor.Obstacles, operationErr = patchObstacles(old.Obstacles, command.ObstaclePatch, session.Ruleset)
+				operationChanged = operationErr == nil
 			case "addWalkableRect", "subtractWalkableRect":
 				bounds, err := commandWalkableAABB(command.WalkableBounds)
 				if err != nil {
@@ -788,6 +829,21 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 
+	geometryChangesAreas := issue == "" && changed && command.Type == "patchObstacles" && session.sceneHasAreaModifiers(scene)
+	if geometryChangesAreas {
+		beforeCharacters := session.CharacterRevision
+		if err := clock.reconcileAreaModifiers(true); err != nil {
+			clock.rollback()
+			restore()
+			issue, changed, resyncOnIssue = err.Error(), false, true
+		} else {
+			if len(clock.changed) > 0 {
+				session.CharacterRevision++
+			}
+			restoreGeometry := restore
+			restore = func() { clock.rollback(); restoreGeometry(); session.CharacterRevision = beforeCharacters }
+		}
+	}
 	oldAssets := map[string]Asset(nil)
 	if issue == "" && changed {
 		if assetRefsChanged {
@@ -808,6 +864,12 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			scene.applyTokenRuntimeChange(oldToken, tokenExisted, nextToken, tokenExists)
 		} else if structural {
 			scene.rebuildRuntime()
+		} else if (command.Type == "patchObstacles" || command.Type == "setObstacleSettings") &&
+			scene.runtime != nil && scene.runtime.revision == oldRevision {
+			scene.runtime.revision = scene.Revision
+			if command.Type == "patchObstacles" {
+				delete(scene.runtime.preparedObstacles, command.FloorID)
+			}
 		}
 	}
 	if command.Seq > 0 {
@@ -872,8 +934,14 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			default:
 				s.publishMapState(session, scene)
 			}
-		case command.Type == "areaDelete" || command.Type == "areaCreate":
+		case command.Type == "areaDelete" || command.Type == "areaCreate" || command.Type == "areaGeometrySet":
 			clock.publish(s, time.Now())
+		case command.Type == "patchObstacles" && scene.ObstacleSettings.FieldOfView:
+			s.publishObstacleFloor(session, scene, command.FloorID)
+			s.publishAreaState(session, scene)
+			if geometryChangesAreas {
+				clock.publish(s, time.Now())
+			}
 		case command.Type == "mapToolsSet":
 			if structural {
 				var catalog map[string]GMTokenLocator
@@ -900,6 +968,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			s.publish(session, sceneID, "upsert", oldToken, tokenExisted, nextToken)
 		default:
 			s.publishSceneSnapshot(session, sceneID)
+			if geometryChangesAreas {
+				clock.publish(s, time.Now())
+			}
 		}
 	} else if issue != "" {
 		if command.Seq == 0 {
@@ -916,7 +987,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 
 func geometryCommand(commandType string) bool {
 	switch commandType {
-	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds":
+	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "patchObstacles", "setObstacleSettings":
 		return true
 	}
 	return false
@@ -958,6 +1029,17 @@ func (s *Server) publishElement(session *Session, sceneID string, old SceneEleme
 		}
 		oldLoaded := existed && elementLoadedForPeer(peer, scene, old)
 		newLoaded := nextExists && elementLoadedForPeer(peer, scene, next)
+		if v := visionForPeer(session, scene, peer, currentFloorForPeer(peer, scene)); v != nil {
+			_, oldLoaded = peer.visionElements[old.ID]
+			newLoaded = newLoaded && elementInVision(v, next)
+			if peer.visionElements != nil {
+				if newLoaded {
+					peer.visionElements[next.ID] = next
+				} else {
+					delete(peer.visionElements, old.ID)
+				}
+			}
+		}
 		gmCatalog := memberIsGM(peer.member) && !peer.playerPreview && !compact
 		if !oldLoaded && !newLoaded && !gmCatalog {
 			continue

@@ -15,7 +15,7 @@ import (
 
 const v04RollCommandIssue = "use actionExecute for Ruleset v0.4 actions"
 
-var rulesetV04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset", "scene_object"}
+var rulesetV04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset", "scene_object", "obstacle"}
 
 // RulesetFields is immutable. TOML encoding in persisted JSON preserves types
 // that JSON cannot distinguish, including integers, dates and non-finite floats.
@@ -144,11 +144,12 @@ func parseRulesetPath(path string) ([]string, error) {
 }
 
 var rulesetReservedFields = map[string][]string{
-	"stat":         {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states", "ui"},
+	"stat":         {"name", "description", "type", "default", "resource", "movement", "vision", "vision_unit", "budget", "refill", "cost_scope", "token_states", "ui"},
 	"effect":       {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
 	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
 	"object":       {"name", "description", "actions", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
+	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects"},
 	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 	"preset":       {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
@@ -177,6 +178,8 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 		return len(table) > 0 // reject the obsolete syntax as one field, never an action namespace
 	case "scene_object.attributes", "scene_object.reactions", "scene_object.hover":
 		return len(table) > 0
+	case "obstacle.actions", "obstacle.areas":
+		return true
 	case "character.stat", "preset.stat":
 		return hasSavedStatFields(table)
 	}
@@ -322,6 +325,7 @@ func rulesetV04Manifest(source string, doc rulesetV04Document) RulesetFileManife
 		Stats: sortedDefinitionIDs(doc["stat"]), Actions: sortedDefinitionIDs(doc["action"]),
 		Effects: sortedDefinitionIDs(doc["effect"]), Objects: sortedDefinitionIDs(doc["object"]),
 		Characters: sortedDefinitionIDs(doc["character"]), Presets: sortedDefinitionIDs(doc["preset"]), SceneObjects: sortedDefinitionIDs(doc["scene_object"]),
+		Obstacles: sortedDefinitionIDs(doc["obstacle"]),
 	}
 }
 
@@ -344,7 +348,7 @@ func encodeRulesetV04(doc rulesetV04Document) []byte {
 func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Document {
 	doc := rulesetV04Document{
 		"stat": {}, "action": {}, "effect": s.Registry.Effects,
-		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects,
+		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects, "obstacle": s.ObstaclePresets,
 	}
 	for id, stat := range s.Registry.Stats {
 		if stat.V04 != nil {
@@ -369,7 +373,7 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesetV04Do
 	}
 	for kind, ids := range map[string][]string{
 		"stat": manifest.Stats, "action": manifest.Actions, "effect": manifest.Effects,
-		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects,
+		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects, "obstacle": manifest.Obstacles,
 	} {
 		owned := make(map[string]*RulesetFields, len(ids))
 		for _, id := range ids {
@@ -642,7 +646,11 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 	if f["area_defaults"] != nil && !seen["area"] {
 		return fmt.Errorf("area_defaults requires application area")
 	}
-	if _, err := readManualAreaDefaults(f); err != nil {
+	defaults, err := readManualAreaDefaults(f)
+	if err != nil {
+		return err
+	}
+	if err := defaults.AreaSpatial.validate(s.Registry.Effects, true); err != nil {
 		return err
 	}
 	if v, ok := f["tick_at"]; ok && (f["kind"] != "periodic" || !validEffectPhase(v)) {
@@ -1309,6 +1317,7 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 	snapshot.Registry.Objects = merged["object"]
 	snapshot.Characters = merged["character"]
 	snapshot.SceneObjects = merged["scene_object"]
+	snapshot.ObstaclePresets = merged["obstacle"]
 	for _, id := range sortedDefinitionIDs(merged["preset"]) {
 		preset, err := snapshot.decodeV04Preset(id, merged["preset"][id])
 		if err != nil {

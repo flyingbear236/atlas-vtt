@@ -33,7 +33,13 @@ export class MechanicDraft {
 export function manualAreaEdits(settings){
  const {radiusMeters,durationMs,color,visible,tickAt,retainOnExit}=settings;
  if(!Number.isFinite(radiusMeters)||radiusMeters<=0||!Number.isSafeInteger(durationMs)||!(durationMs===-1||durationMs>0&&durationMs<=9223372036854)||!/^#[\da-f]{6}$/i.test(color)||!phases.some(([p])=>p===tickAt))throw Error('Проверьте радиус, длительность, цвет и фазу');
- return [['radius_meters',String(radiusMeters),String(radiusMeters)],['duration_ms',String(durationMs),String(durationMs)],['color',JSON.stringify(color),color],['visible',String(!!visible),String(!!visible)],['tick_at',tickAt?JSON.stringify(tickAt):null,tickAt],['retain_on_exit',String(!!retainOnExit),String(!!retainOnExit)]].map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
+ const fields=[['radius_meters',String(radiusMeters),String(radiusMeters)],['duration_ms',String(durationMs),String(durationMs)],['color',JSON.stringify(color),color],['visible',String(!!visible),String(!!visible)],['tick_at',tickAt?JSON.stringify(tickAt):null,tickAt],['retain_on_exit',String(!!retainOnExit),String(!!retainOnExit)]];
+ if(settings.blocksVision!==undefined||settings.ignoreObstacles!==undefined||settings.category!==undefined){
+  fields.push(['blocks_vision',String(!!settings.blocksVision),String(!!settings.blocksVision)],
+   ['ignore_obstacles',String(!!settings.ignoreObstacles),String(!!settings.ignoreObstacles)],
+   ['category',settings.category?JSON.stringify(settings.category):null,settings.category||'']);
+ }
+ return fields.map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
 }
 
 export class MechanicEditor {
@@ -170,6 +176,9 @@ export class MechanicEditor {
    this.field(section,draft,'area_defaults.duration_ms','Длительность (мс, −1 бессрочно)',{type:'number',placeholder:'18000'});
    this.field(section,draft,'area_defaults.color','Цвет',{type:'color'});
    this.field(section,draft,'area_defaults.visible','Видимость для игроков',{type:'boolean',options:yesNo});
+   this.field(section,draft,'area_defaults.blocks_vision','Блокировать зрение',{type:'boolean',options:yesNo});
+   this.field(section,draft,'area_defaults.category','Категория распространения');
+   this.field(section,draft,'area_defaults.ignore_obstacles','Игнорировать препятствия',{type:'boolean',options:yesNo});
    if(periodic)this.field(section,draft,'area_defaults.tick_at','Срабатывание',{options:phases});
    this.field(section,draft,'area_defaults.retain_on_exit','Сохранять после выхода',{type:'boolean',options:yesNo});
   },{hint:'Применяется к новым областям, созданным ведущим вручную. Радиус и длительность действия задаются в самом действии.'});

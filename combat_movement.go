@@ -178,7 +178,8 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 	if cost == 0 {
 		return bad("Укажите ненулевое перемещение")
 	}
-	if !CanMoveTokenSegment(scene, old.FloorID, m.From, to) {
+	limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan, ignoreObstacles: !peerUsesPlayerProjection(p) && c.IgnoreObstacles}
+	if !scene.movementAllowed(old.FloorID, m.From, to, limits) {
 		return bad(movementBlockedIssue)
 	}
 	registry, err := rollRegistry(ss)

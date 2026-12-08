@@ -65,6 +65,7 @@ type Floor struct {
 	WalkableComponents         []WalkableComponent `json:"walkableComponents"`
 	RenderBounds               *Polygon            `json:"renderBounds"`
 	GeometryRevision           uint64              `json:"geometryRevision"`
+	Obstacles                  *ObstacleGeometry   `json:"obstacles,omitempty"`
 }
 
 type Layer struct {
@@ -280,7 +281,7 @@ func (s *Server) setPeerPlayerPreview(peer *peer, enabled bool) {
 	delete(s.previewPeers, peer.previewAssetKey)
 	peer.playerPreview = enabled
 	peer.previewRevision++
-	peer.activeTokenID = ""
+	peer.previewChoicesSent = false
 	peer.previewAssetKey = ""
 	if enabled {
 		peer.previewAssetKey = id()
@@ -306,13 +307,17 @@ func activeTokenForPeer(peer *peer, scene *Scene, tokenID string) (Token, bool) 
 		return Token{}, false
 	}
 	if memberIsGM(peer.member) {
-		if !peer.playerPreview {
-			return Token{}, false
-		}
 		token, ok := scene.Tokens[tokenID]
-		return token, ok
+		return token, ok && (!peer.playerPreview || !scene.ObstacleSettings.FieldOfView || !token.Hidden)
 	}
 	return activeTokenForMember(scene, peer.member, tokenID)
+}
+
+func peerCanControlToken(p *peer, token Token) bool {
+	if p.playerPreview && memberIsGM(p.member) {
+		return token.ID != "" && token.ID == p.activeTokenID && !token.Hidden
+	}
+	return memberCanControlToken(p.member, token)
 }
 
 func currentFloorForPeer(peer *peer, scene *Scene) string {
@@ -320,6 +325,11 @@ func currentFloorForPeer(peer *peer, scene *Scene) string {
 		return firstFloorID(scene)
 	}
 	if peer.member == nil || (memberIsGM(peer.member) && !peer.playerPreview) {
+		if peer.activeTokenID != "" {
+			if _, ok := activeTokenForPeer(peer, scene, peer.activeTokenID); !ok {
+				peer.activeTokenID = ""
+			}
+		}
 		return currentFloorForMember(scene, peer.member, peer.floorID)
 	}
 	if token, ok := activeTokenForPeer(peer, scene, peer.activeTokenID); ok {
@@ -330,8 +340,9 @@ func currentFloorForPeer(peer *peer, scene *Scene) string {
 		return currentFloorForMember(scene, nil, peer.floorID)
 	}
 	owned := make([]Token, 0)
-	for _, token := range scene.Tokens {
-		if tokenOwnedBy(token, peer.member.ID) && !token.Hidden {
+	for id := range scene.ensureRuntime().ownedTokens[peer.member.ID] {
+		token := scene.Tokens[id]
+		if !token.Hidden {
 			owned = append(owned, token)
 		}
 	}
@@ -341,7 +352,7 @@ func currentFloorForPeer(peer *peer, scene *Scene) string {
 		return tokenFloorID(scene, owned[0])
 	}
 	peer.activeTokenID = ""
-	return currentFloorForMember(scene, peer.member, peer.floorID)
+	return currentFloorForMember(scene, nil, peer.floorID)
 }
 
 func elementIntersectsRenderBounds(element SceneElement, bounds *Polygon) bool {
@@ -558,7 +569,7 @@ func validateSceneStructure(scene *Scene, assets map[string]Asset, members map[s
 	for tokenID, token := range scene.Tokens {
 		layer := scene.Layers[token.LayerID]
 		invalidCharacter := len(characterSets) != 0 && (token.CharacterInstanceID == "" || characterSets[0][token.CharacterInstanceID].ID == "")
-		if token.ID != tokenID || scene.Floors[token.FloorID].ID == "" || layer.Kind != layerKindTokens || layer.FloorID != token.FloorID || !validNumber(token.X) || !validNumber(token.Y) || !validNumber(token.Opacity) || token.Opacity < 0 || token.Opacity > 1 || !validTokenSize(token.Size) || !validateTokenOwners(token, members) || (token.Asset != "" && (assets[token.Asset].ID == "" || !isCharacterArtworkAsset(assets[token.Asset]))) || invalidCharacter {
+		if token.ID != tokenID || scene.Floors[token.FloorID].ID == "" || layer.Kind != layerKindTokens || layer.FloorID != token.FloorID || !validNumber(token.X) || !validNumber(token.Y) || !validNumber(token.LookAngle) || token.LookAngle < 0 || token.LookAngle >= 360 || !validNumber(token.Opacity) || token.Opacity < 0 || token.Opacity > 1 || !validTokenSize(token.Size) || !validateTokenOwners(token, members) || (token.Asset != "" && (assets[token.Asset].ID == "" || !isCharacterArtworkAsset(assets[token.Asset]))) || invalidCharacter {
 			return false
 		}
 	}
@@ -571,6 +582,9 @@ func validateSceneStructure(scene *Scene, assets map[string]Asset, members map[s
 }
 
 func validFloorGeometry(floor Floor) bool {
+	if validateObstacleGeometry(floor.Obstacles) != nil {
+		return false
+	}
 	if (floor.WalkableMode != walkableModeUnrestricted && floor.WalkableMode != walkableModeRestricted) || floor.WalkableComponents == nil || !walkableGeometryWithinLimits(floor.WalkableComponents) {
 		return false
 	}

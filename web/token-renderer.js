@@ -41,17 +41,44 @@ function drawResourceOverlay(ctx,item,config,definitions,display,movementSetting
 }
 
 export function showsTokenEffects(display,mode){
- return display?.effectIndicator==='temporary'&&(mode==='temporary'||mode==='all')||display?.effectIndicator==='permanent'&&mode==='all';
+ const names=display?.effectNames;
+ if(mode==='temporary')return !!names?.temporary?.length;
+ return mode==='all'&&!!(names?.temporary?.length||names?.permanent?.length);
 }
 
-const EFFECT_BADGE_WIDTH=204,EFFECT_BADGE_HEIGHT=18;
-function drawTokenEffectBadge(ctx,item,top,badges,viewport){
- const left=item.x-EFFECT_BADGE_WIDTH/2,y=item.y+top-EFFECT_BADGE_HEIGHT;
- if(left>=viewport.w||left+EFFECT_BADGE_WIDTH<=0||y>=viewport.h||y+EFFECT_BADGE_HEIGHT<=0)return;
- ctx.fillStyle='#172d26';ctx.fillRect(left,y,EFFECT_BADGE_WIDTH,EFFECT_BADGE_HEIGHT);
- ctx.fillStyle='#e3efe3';ctx.font='11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
- ctx.fillText('Наложены эффекты. Подробнее: ALT',item.x,y+EFFECT_BADGE_HEIGHT/2,EFFECT_BADGE_WIDTH-10);
- badges.push({tokenId:item.t.id,left,top:y,right:left+EFFECT_BADGE_WIDTH,bottom:y+EFFECT_BADGE_HEIGHT});
+const EFFECT_BADGE_TEXT_WIDTH=194,EFFECT_BADGE_ROW_HEIGHT=16;
+const effectBadgeLayouts=new WeakMap();
+function tokenEffectBadgeLayout(ctx,names,mode){
+ let layouts=effectBadgeLayouts.get(names);
+ if(!layouts){layouts={};effectBadgeLayouts.set(names,layouts);}
+ if(layouts[mode])return layouts[mode];
+
+ const temporary=names.temporary||[];
+ const selectedNames=mode==='all'&&names.permanent?.length?temporary.concat(names.permanent):temporary;
+ let width=selectedNames.length>2?ctx.measureText(`+${selectedNames.length}`).width:0;
+ const lines=selectedNames.map(name=>{
+  const text=truncateOverlayText(ctx,name,EFFECT_BADGE_TEXT_WIDTH);
+  width=Math.max(width,ctx.measureText(text).width);
+  return text;
+ });
+ return layouts[mode]={lines,width:Math.ceil(width)+10};
+}
+
+function drawTokenEffectBadge(ctx,item,top,names,mode,badges,viewport){
+ ctx.font='11px system-ui';
+ const {lines,width}=tokenEffectBadgeLayout(ctx,names,mode);
+ const left=item.x-width/2,right=left+width,bottom=item.y+top;
+ if(left>=viewport.w||right<=0||bottom<=0)return;
+ const rows=Math.min(lines.length,Math.max(1,Math.floor((bottom-4)/EFFECT_BADGE_ROW_HEIGHT)));
+ const visibleNames=rows<lines.length&&rows>1?rows-1:rows;
+ const height=rows*EFFECT_BADGE_ROW_HEIGHT+4,y=bottom-height;
+ ctx.fillStyle='#172d26';ctx.fillRect(left,y,width,height);
+ ctx.fillStyle='#e3efe3';ctx.textAlign='left';ctx.textBaseline='middle';
+ for(let i=0;i<rows;i++){
+  const line=i<visibleNames?lines[i]:`+${lines.length-visibleNames}`;
+  ctx.fillText(line,left+5,y+2+(i+.5)*EFFECT_BADGE_ROW_HEIGHT);
+ }
+ badges.push({tokenId:item.t.id,left,top:y,right,bottom});
 }
 
 export function tokenEffectBadgeAt(badges,x,y){
@@ -101,7 +128,7 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
     effectTop=Math.min(effectTop,resourceOverlayOffset(layout,'top',config.slot)-16);
    }
   }
-  if(effectBadges&&item.alpha>0&&showsTokenEffects(display,effectMode))drawTokenEffectBadge(ctx,item,effectTop,effectBadges,viewport);
+  if(effectBadges&&item.alpha>0&&showsTokenEffects(display,effectMode))drawTokenEffectBadge(ctx,item,effectTop,display.effectNames,effectMode,effectBadges,viewport);
  }
  ctx.restore();return animating;
 }

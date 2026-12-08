@@ -526,6 +526,9 @@ func deleteLibraryFile(ss *Session, p string) error {
 		for _, id := range manifest.SceneObjects {
 			delete(ss.Ruleset.SceneObjects, id)
 		}
+		for _, id := range manifest.Obstacles {
+			delete(ss.Ruleset.ObstaclePresets, id)
+		}
 		return nil
 	}
 	for id, src := range ss.CharacterSources {
@@ -746,6 +749,9 @@ func applyLibraryOperation(ss *Session, req libraryRequest) error {
 		return err
 	}
 	if err := ValidateRulesetSnapshot(ss.Ruleset); err != nil {
+		return err
+	}
+	if err := validateCampaignObstacleReferences(ss.Scenes, ss.Ruleset); err != nil {
 		return err
 	}
 	if err := validateSessionCharacterState(ss); err != nil {

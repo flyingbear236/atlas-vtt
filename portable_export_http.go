@@ -19,6 +19,9 @@ func (s *Server) exportPortablePackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot := snapshotPortableExport(session)
+	if r.URL.Query().Get("includeObstacles") == "true" {
+		snapshot.Obstacles = snapshotPortableObstacles(session)
+	}
 	s.mu.Unlock()
 
 	includeMedia := r.URL.Query().Get("includeMedia") != "false"

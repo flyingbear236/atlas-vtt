@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTargetPicker,localActionBudgetError,localActionTargeting,selectableActionModes,actionModePrice} from './ruleset-sheet.js';
+import {ActionTargetPicker,localActionBudgetError,localActionTargeting,selectableActionModes,actionCostPresentation,formatActionCost,previewActionAllowed} from './ruleset-sheet.js';
 import {catalogDefinitionFields} from './stat-catalog.js';
 
 function fixture(t,accept=true){
@@ -111,11 +111,13 @@ test('named ways show server prices and resource shortages while omitting inappl
  const modes=selectableActionModes({modes:[cheap,heavy,{id:'hidden',applicable:false},unknown]});
  assert.deepEqual(modes,[cheap,heavy,unknown]);
  const definitions={time:{name:'Время'},stamina:{name:'Выносливость'}};
- assert.deepEqual(actionModePrice(heavy,true,definitions),{price:'Выносливость: 3 + Время: 2',reason:'Недостаточно ресурсов'});
- assert.match(actionModePrice(cheap,true,definitions,'',true).reason,/свой ход/);
- assert.deepEqual(actionModePrice(cheap,false,definitions),{price:'Без затрат',reason:''});
- assert.match(actionModePrice(unknown,true,definitions).reason,/проверяется/);
- assert.equal(actionModePrice(cheap,undefined,definitions).price,'Стоимость при выполнении');
+ const sheet={statDefinitions:definitions,effective:{resources:{stamina:{current:{value:2},initial:{value:4}},time:{current:{value:6},initial:{value:6}}}}};
+ const present=(mode,inCombat,extra={})=>actionCostPresentation({mode,snapshot:sheet,initiative:{inCombat},...extra});
+ assert.deepEqual(present(heavy,true),{groups:[[{text:'Выносливость −3',insufficient:true},{text:'Время −2',insufficient:false}]],reason:'Недостаточно ресурсов'});
+ assert.deepEqual(present(cheap,false),{groups:[],reason:''});
+ assert.deepEqual(present(cheap,false,{showFree:true}).groups,[[{text:'Без затрат'}]]);
+ assert.match(present(unknown,true).reason,/проверяется/);
+ assert.equal(present(cheap,undefined).groups[0][0].text,'Стоимость при выполнении');
 });
 
 test('the chosen way and source survive local targeting with no trusted price in the request',t=>{
@@ -143,3 +145,29 @@ test('choosing a target for a child invokes its continuation callback',t=>{
  assert.deepEqual(executions,[]);
  assert.deepEqual(steps,[['arena',{...continuation,target:{characterId:'target'},targetTokenId:'token'}]]);
 });
+
+
+test('item and character prices share a group; fractional and conditional costs stay honest',()=>{
+ const preview={itemSpends:[{name:'Патроны',amount:'3'},{name:'Заряд',conditional:true}]};
+ const mode={combat:{costKnown:true,costs:[{statId:'time',amount:'5/2'}]},outsideCombat:{costKnown:true}};
+ const sheet={...snapshot,statDefinitions:{time:{name:'Время (с)'}}};
+ const present=inCombat=>actionCostPresentation({mode,preview,snapshot:sheet,initiative:{inCombat}});
+ assert.deepEqual(present(true).groups[0].map(x=>x.text),['Время (с) −2,5','Патроны −3','Заряд: возможно изменение']);
+ assert.deepEqual(present(false).groups[0].map(x=>x.text),['Патроны −3','Заряд: возможно изменение']);
+ assert.equal(formatActionCost('1/3'),'≈0,333333');
+ const result=actionCostPresentation({snapshot:sheet,preview,options:[{time:1,ammo:2},{time:'stat.speed'}]});
+ assert.equal(result.groups.length,2);
+ assert.deepEqual(result.groups[0].slice(0,2).map(x=>x.text),['Время (с) −1 (баз.)','ammo −2 (баз.)']);
+ assert.equal(result.groups[1][0].text,'Время (с) по формуле (баз.)');
+});
+
+ test('GM Player View permits actions for the confirmed token only',()=>{
+  const preview={playerPreview:true,activeTokenId:'actor'};
+  assert.equal(previewActionAllowed(preview,'actor'),true);
+  assert.equal(previewActionAllowed(preview,'other'),false);
+  assert.equal(previewActionAllowed(preview,undefined),false);
+  assert.equal(previewActionAllowed({...preview,activeTokenId:''},''),false);
+  assert.equal(previewActionAllowed(preview,'actor',true),false);
+  assert.equal(previewActionAllowed(preview,'actor',false,{}),false);
+  assert.equal(previewActionAllowed({playerPreview:false},undefined),true);
+ });

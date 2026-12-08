@@ -80,7 +80,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	input := c.ActionStep
 	progress := session.PendingActions[input.ExecutionID]
 	if progress == nil || progress.SceneID != p.sceneID ||
-		progress.OwnerID != p.member.ID && !(input.Cancel && memberIsGM(p.member)) {
+		progress.OwnerID != p.member.ID && !(input.Cancel && peerCanReadTrace(p)) {
 		return nil, errActionProgressGone
 	}
 	active := activeActionProgress(progress)
@@ -89,6 +89,14 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	}
 	request := progress.Request
 	a := audienceForAction(session, p)
+	if p.playerPreview {
+		if !a.controlsActionActor(request) {
+			return nil, errActionProgressGone
+		}
+		if request.ActorTokenID == "" {
+			request.ActorTokenID = p.activeTokenID
+		}
+	}
 	if input.Cancel {
 		if input.ChoiceID != "" || hasCallSelection(input) {
 			return nil, errActionStepChoice
@@ -262,7 +270,7 @@ type actionProgressView struct {
 }
 
 func projectActionProgress(session *Session, a actionAudience, current *actionProgress) *actionProgressView {
-	if current.SceneID != a.peer.sceneID || a.peer.playerPreview ||
+	if current.SceneID != a.peer.sceneID ||
 		(current.OwnerID != a.peer.member.ID && !peerCanReadTrace(a.peer)) || current.Status != "waiting" ||
 		compoundContextInvalid(session, current, time.Now()) != "" || a.validateActionActorTarget(current.Request) != nil {
 		return nil
@@ -329,7 +337,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 }
 
 func pendingActionViews(session *Session, p *peer) []*actionProgressView {
-	if len(session.PendingActions) == 0 || p.playerPreview {
+	if len(session.PendingActions) == 0 {
 		return nil
 	}
 	a := audienceForAction(session, p)
@@ -344,11 +352,14 @@ func pendingActionViews(session *Session, p *peer) []*actionProgressView {
 
 func (s *Server) publishActionProgress(session *Session, current *actionProgress, presentation *actionJournalEntry) {
 	for p := range s.peers {
-		if p.session != session.ID || p.sceneID != current.SceneID || p.playerPreview ||
+		if p.session != session.ID || p.sceneID != current.SceneID ||
 			p.member.ID != current.OwnerID && !peerCanReadTrace(p) {
 			continue
 		}
 		a := audienceForAction(session, p)
+		if p.playerPreview && !a.controlsActionActor(current.Request) {
+			continue
+		}
 		note := ""
 		if current.Status == "interrupted" {
 			note = current.Reason

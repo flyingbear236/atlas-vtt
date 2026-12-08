@@ -2,6 +2,22 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
+test('map tools initialize before a scene loads and mount the optional token effect control',t=>{
+ const node=()=>({children:[],dataset:{},style:{},append(...children){this.children.push(...children);},
+  after(){},addEventListener(){},setAttribute(){},getContext(){return {};}});
+ const previous=globalThis.document;
+ globalThis.document={createElement:node,createTextNode:text=>text,getElementById:node};
+ t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
+
+ const createRuntime=tokenEffectControl=>{
+  const board=node();board.parentElement=node();
+  return new MapToolsRuntime({board,dock:node(),combatSettingsMount:node(),tokenEffectControl,getState:()=>null});
+ };
+ const control=node(),withControl=createRuntime(control),withoutControl=createRuntime();
+ assert.equal(withControl.tracker.children[0],control);
+ assert.equal(withoutControl.tracker.children[0],withoutControl.roundLabel);
+});
+
 test('calibration stores scene units; zoom and display-unit switches preserve the physical distance',()=>{
  const a={x:100,y:-50},b=orthogonalEnd(a,{x:300,y:-49});
  assert.deepEqual(b,{x:300,y:-50});
@@ -148,4 +164,26 @@ test('manual area is queued only after a calibrated GM picks a point; Escape can
  assert.equal(r.pointerDown(event),true);assert.equal(r.mode,'');assert.equal(queued.length,1);
  assert.deepEqual(queued[0],{type:'areaCreate',payload:{manualArea:{effectId:'burning',radiusMeters:3,durationMs:-1,color:'#FF5522',visible:false,tickAt:'turn_start',retainOnExit:true,sourceFields:{'source.damage':15},center:{x:12,y:34},floorId:'f'}}});
  assert.equal(r.pointerDown(event),false);assert.equal(queued.length,1);
+});
+
+// Exercise the actual canvas routing and shared token-drag setup without a browser.
+test('hand tool selects and drags allowed tokens; empty map and forced pan keep panning',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+ const start=source.indexOf('function beginTokenDrag('),end=source.indexOf('function cancelStaleMovement()',start);
+ assert.ok(start>=0&&end>start);
+ const token={id:'a',floorId:'f',x:10,y:15},calls=[];
+ const context={canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,drag:null,mapTools:{mode:'hand',gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
+  hideAreaInspection(){},point:e=>({x:e.x,y:e.y}),targetedTokenAt:()=>token,canMove:()=>true,isEditorView:()=>false,
+  captureMapPointer(){},objectPresentation:{hideHover(){}},obstacleEditor:{},startMapPan(){calls.push('pan');},
+  activatePlayerToken(t){context.selected=t.id;calls.push('select');},select(id){context.selected=id;calls.push('select');},combatTokenError:()=>'',movementLimited:()=>false,toast:msg=>calls.push(msg)};
+ runInNewContext(source.slice(start,end),context);
+ const down=(button=0)=>context.canvas.onpointerdown({button,x:12,y:18,preventDefault(){}});
+ down();assert.equal(context.selected,'a');assert.equal(context.drag.type,'token');assert.equal(context.drag.dx,2);assert.equal(context.drag.dy,3);assert.deepEqual(calls,['select']);
+ context.drag=null;context.canMove=()=>false;down();assert.equal(calls.at(-1),'pan');
+ context.canMove=()=>true;context.spacePressed=true;down();assert.equal(calls.at(-1),'pan');
+ context.spacePressed=false;down(1);assert.equal(calls.at(-1),'pan');
+ context.targetedTokenAt=()=>null;down();assert.equal(calls.at(-1),'pan');
+ context.targetedTokenAt=()=>token;context.combatTokenError=()=> 'Нельзя перемещаться';down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
 });

@@ -76,7 +76,7 @@ func visibleCharacterHover(ss *Session, p *peer, tokenID string) (CharacterInsta
 		return CharacterInstance{}, false
 	}
 	token, ok := scene.Tokens[tokenID]
-	if !ok || !tokenLoadedForPeer(p, scene, token) {
+	if !ok || !tokenLoadedForPeer(ss, p, scene, token) {
 		return CharacterInstance{}, false
 	}
 	if visibleFloorSet(scene, currentFloorForPeer(p, scene))[tokenFloorID(scene, token)] <= 0 {
@@ -125,6 +125,6 @@ func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 	}
 	response["text"] = text
 	if id := characterPortraitAsset(ss, instance); id != "" {
-		response["media"] = objectMediaPayload(ss, p.member, id)
+		response["media"] = visionHoverMedia(ss, p, id, "character", token.ID)
 	}
 }

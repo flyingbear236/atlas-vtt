@@ -649,7 +649,8 @@ func (s *Server) publishMapState(ss *Session, scene *Scene) {
 	}
 }
 func (s *Server) sendMapState(ss *Session, scene *Scene, p *peer) {
-	s.send(p, map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": normalizedMapTools(scene.MapTools), "initiative": projectInitiative(ss, scene, peerUsesPlayerProjection(p)), "combatHud": combatHUD(ss, scene, p.member, p.playerPreview)})
+	view := visionForPeer(ss, scene, p, currentFloorForPeer(p, scene))
+	s.send(p, map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": normalizedMapTools(scene.MapTools), "initiative": projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), view), "combatHud": combatHUD(ss, scene, p.member, p)})
 }
 
 // Shared drawing is intentionally runtime-only. A bounded, ordered log of

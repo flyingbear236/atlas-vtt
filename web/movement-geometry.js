@@ -1,3 +1,5 @@
+import {adjacentObstacles,obstacleContact} from './obstacle-collision.js';
+
 const SEGMENT_EPSILON=1e-9;
 const GEOMETRY_QUANTUM=.001;
 const SLIDE_INSET=2*GEOMETRY_QUANTUM;
@@ -94,18 +96,18 @@ function segmentLimitInPolygonUnion(from,to,polygons,connections){
   return ownersAt(polygons,to).length?{allowed:true,parameter:1}:{allowed:false,parameter:lastValid};
 }
 
-function movementLimit(state,floorId,from,to){
+function movementLimit(state,floorId,from,to,{ignoreObstacles=false,ignoreAreas=false}={}){
   if(![from?.x,from?.y,to?.x,to?.y].every(Number.isFinite))return {allowed:false,parameter:0,polygons:[]};
   const floor=state?.floors?.[floorId];if(!floor)return {allowed:false,parameter:0,polygons:[]};
   const prepared=prepareFloor(floor);
   const constraints=[];let endpointJunction=false;
-  if(floor.walkableMode==='restricted'){
+  if(!ignoreAreas&&floor.walkableMode==='restricted'){
     const segmentBounds={minX:Math.min(from.x,to.x),minY:Math.min(from.y,to.y),maxX:Math.max(from.x,to.x),maxY:Math.max(from.y,to.y)},candidates=prepared.components.filter(component=>boundsIntersect(component.bounds,segmentBounds));
     constraints.push({polygons:candidates,connections:prepared.connections});
     const endpointOwners=ownersAt(candidates,to);
     for(let i=0;i<endpointOwners.length&&!endpointJunction;i++)for(let j=i+1;j<endpointOwners.length;j++)if(!componentsConnect(candidates[endpointOwners[i]],candidates[endpointOwners[j]],prepared.connections)){endpointJunction=true;break;}
-  }else if(floor.walkableMode!=='unrestricted')return {allowed:false,parameter:0,polygons:[]};
-  if(prepared.renderBounds)constraints.push({polygons:[prepared.renderBounds],connections:null});
+  }else if(!ignoreAreas&&floor.walkableMode!=='unrestricted')return {allowed:false,parameter:0,polygons:[]};
+  if(!ignoreAreas&&prepared.renderBounds)constraints.push({polygons:[prepared.renderBounds],connections:null});
   let allowed=true,parameter=1,polygons=[];
   for(const constraint of constraints){
     const result=segmentLimitInPolygonUnion(from,to,constraint.polygons,constraint.connections);
@@ -114,9 +116,15 @@ function movementLimit(state,floorId,from,to){
     if(result.parameter<parameter-SEGMENT_EPSILON){parameter=result.parameter;polygons=constraint.polygons;}
     else if(Math.abs(result.parameter-parameter)<=SEGMENT_EPSILON)polygons.push(...constraint.polygons);
   }
+  const contact=ignoreObstacles?null:obstacleContact(movementObstacleEdges(state,floorId),from,to);
+  if(contact&&contact.parameter<=parameter+SEGMENT_EPSILON){
+    if(contact.parameter<parameter-SEGMENT_EPSILON)polygons=[];
+    return {allowed:false,parameter:Math.min(parameter,contact.parameter),polygons,walls:contact.edges};
+  }
   return {allowed,parameter,polygons,endpointJunction};
 }
 
+function movementObstacleEdges(state,floorId){return (!state.obstacles?.floorId||state.obstacles.floorId===floorId)?state.obstacles?.edges:undefined;}
 function interpolate(from,to,parameter){return {x:from.x+(to.x-from.x)*parameter,y:from.y+(to.y-from.y)*parameter};}
 function distanceSquared(a,b){const dx=a.x-b.x,dy=a.y-b.y;return dx*dx+dy*dy;}
 function closestPointOnEdge(point,a,b){const dx=b.x-a.x,dy=b.y-a.y,lengthSquared=dx*dx+dy*dy;if(!lengthSquared)return {point:{x:a.x,y:a.y},parameter:0};const parameter=Math.max(0,Math.min(1,((point.x-a.x)*dx+(point.y-a.y)*dy)/lengthSquared));return {point:{x:a.x+dx*parameter,y:a.y+dy*parameter},parameter};}
@@ -132,38 +140,58 @@ function collisionEdges(from,to,parameter,polygons){
 }
 function adjacentEdge(edge,atStart){const ring=edge.entry.rings[edge.ringIndex];if(!ring||ring.length<2)return null;const edgeIndex=atStart?(edge.edgeIndex-1+ring.length)%ring.length:(edge.edgeIndex+1)%ring.length;return {entry:edge.entry,ringIndex:edge.ringIndex,edgeIndex,a:ring[edgeIndex],b:ring[(edgeIndex+1)%ring.length]};}
 function tangentPoints(point,a,b){const dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy);if(length<=SEGMENT_EPSILON)return [];const step=Math.min(SLIDE_INSET*2,length/4),offsetX=dx*step/length,offsetY=dy*step/length;return [{x:point.x-offsetX,y:point.y-offsetY},{x:point.x+offsetX,y:point.y+offsetY}];}
-export function canMoveTokenSegment(state,floorId,from,to){return movementLimit(state,floorId,from,to).allowed;}
+export function canMoveTokenSegment(state,floorId,from,to,options){return movementLimit(state,floorId,from,to,options).allowed;}
+
+export function tokenPathHitsObstacle(state,floorId,from,to){
+ return !!obstacleContact(movementObstacleEdges(state,floorId),from,to);
+}
 
 // Keep the pointer gesture responsive at a boundary. A bounded local search
 // follows adjacent contour edges and edges of another active constraint, but
 // every result still has to be a server-valid straight segment from the
 // current network anchor.
-export function constrainTokenMovement(state,floorId,from,to){
-  let limit=movementLimit(state,floorId,from,to);
+export function constrainTokenMovement(state,floorId,from,to,options){
+  const check=(a,b)=>movementLimit(state,floorId,a,b,options);
+  let limit=check(from,to);
   if(limit.allowed&&!limit.endpointJunction)return {x:to.x,y:to.y};
   if(![from?.x,from?.y,to?.x,to?.y].every(Number.isFinite))return null;
   if(limit.allowed){const floor=state.floors[floorId];limit={allowed:false,parameter:1,polygons:prepareFloor(floor).components};}
   const contact=interpolate(from,to,Math.max(0,Math.min(1,limit.parameter))),fromDistance=distanceSquared(from,to);
   const edges=[],queued=new Set(),processed=[];
   const enqueue=(edge,edgeContact)=>{if(!edge)return;const key=edgeKey(edge.a,edge.b);if(queued.has(key)||edges.length>=MAX_SLIDE_EDGES)return;queued.add(key);edges.push({...edge,contact:edgeContact});};
-  for(const edge of collisionEdges(from,to,limit.parameter,limit.polygons))enqueue(edge,contact);
+  const addContactEdges=(candidate,result,at)=>{
+    for(const edge of collisionEdges(from,candidate,result.parameter,result.polygons))enqueue(edge,at);
+    for(const edge of result.walls||[])enqueue(edge,at);
+  };
+  addContactEdges(to,limit,contact);
   let bestStable=null,bestStableDistance=fromDistance,bestTransition=null,bestTransitionDistance=fromDistance;
-  const pointAllowed=point=>{const result=movementLimit(state,floorId,point,point);return result.allowed&&!result.endpointJunction;};
-  const enqueueBlockers=(candidate,result)=>{if(result.allowed||!result.polygons?.length)return;const blockedContact=interpolate(from,candidate,Math.max(0,Math.min(1,result.parameter)));for(const edge of collisionEdges(from,candidate,result.parameter,result.polygons))enqueue(edge,blockedContact);};
+  const pointAllowed=point=>{const result=check(point,point);return result.allowed&&!result.endpointJunction;};
+  const enqueueBlockers=(candidate,result)=>{if(!result.allowed)addContactEdges(candidate,result,interpolate(from,candidate,Math.max(0,Math.min(1,result.parameter))));};
   const consider=(point,edge,requireStable)=>{
     if(distanceSquared(point,from)<=SEGMENT_EPSILON)return;
-    const result=movementLimit(state,floorId,from,point);
+    const result=check(from,point);
     if(!result.allowed||result.endpointJunction){enqueueBlockers(point,result);return;}
     const targetDistance=distanceSquared(point,to);
     if(targetDistance+SEGMENT_EPSILON>=fromDistance)return;
-    const stable=requireStable&&tangentPoints(point,edge.a,edge.b).every(pointAllowed);
+    const stable=requireStable&&tangentPoints(point,edge.a,edge.b).every(
+      tangent=>pointAllowed(tangent)&&(edge.entry||check(point,tangent).allowed));
     if(stable){if(targetDistance<bestStableDistance){bestStable=point;bestStableDistance=targetDistance;}}
     else if(targetDistance<bestTransitionDistance){bestTransition=point;bestTransitionDistance=targetDistance;}
   };
   for(let cursor=0;cursor<edges.length&&cursor<MAX_SLIDE_EDGES;cursor++){
     const edge=edges[cursor],projection=closestPointOnEdge(to,edge.a,edge.b);processed.push(edge);
-    if(projection.parameter<=SEGMENT_EPSILON)enqueue(adjacentEdge(edge,true),edge.a);
-    if(projection.parameter>=1-SEGMENT_EPSILON)enqueue(adjacentEdge(edge,false),edge.b);
+    const atStart=projection.parameter<=SEGMENT_EPSILON,atEnd=projection.parameter>=1-SEGMENT_EPSILON;
+    if(atStart||atEnd){
+      const end=atStart?edge.a:edge.b;
+      if(edge.entry)enqueue(adjacentEdge(edge,atStart),end);
+      else {
+        const joined=adjacentObstacles(movementObstacleEdges(state,floorId),end);
+        for(const candidate of joined){enqueue(candidate,end);if(edges.length>=MAX_SLIDE_EDGES)break;}
+        const other=atStart?edge.b:edge.a,length=Math.hypot(end.x-other.x,end.y-other.y);
+        const beyond={x:end.x+(end.x-other.x)*SLIDE_INSET/length,y:end.y+(end.y-other.y)*SLIDE_INSET/length};
+        for(const candidate of insetPoints(beyond,edge.a,edge.b))consider(candidate,edge,false);
+      }
+    }
     const candidates=insetPoints(projection.point,edge.a,edge.b).sort((left,right)=>distanceSquared(left,to)-distanceSquared(right,to));
     for(const candidate of candidates)consider(candidate,edge,true);
   }

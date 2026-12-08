@@ -40,14 +40,14 @@ func (b *effectClockBatch) areaRecipients(a AreaEffect, scene *Scene, only strin
 	if only != "" {
 		for ref := range b.ss.characterReferences[only] {
 			if ref.SceneID == scene.ID {
-				if token, ok := scene.Tokens[ref.TokenID]; ok && a.contains(scene, token) {
+				if token, ok := scene.Tokens[ref.TokenID]; ok && a.contains(scene, token, b.ss.Ruleset.obstaclePlan) {
 					recipients = []string{only}
 					break
 				}
 			}
 		}
 	} else {
-		recipients = a.recipients(scene)
+		recipients = a.recipients(scene, b.ss.Ruleset.obstaclePlan)
 	}
 	return recipients
 }
@@ -368,7 +368,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 				continue
 			}
 			live[a.ID] = a
-			recipients := a.recipients(scene)
+			recipients := a.recipients(scene, ss.Ruleset.obstaclePlan)
 			added := 0
 			overflow := len(recipients) > maxAreaRecipients
 			for _, cid := range recipients {

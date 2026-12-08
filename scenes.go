@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -27,10 +28,12 @@ type Scene struct {
 	Tokens       map[string]Token        `json:"tokens"`
 	Transitions  map[string]Transition   `json:"transitions"`
 
-	Areas      []AreaEffect    `json:"areas,omitempty"`
-	MapTools   MapToolSettings `json:"mapTools,omitempty"`
-	Initiative InitiativeState `json:"initiative,omitempty"`
-	mapInk     map[string]*mapInkFloor
+	Areas                    []AreaEffect     `json:"areas,omitempty"`
+	MapTools                 MapToolSettings  `json:"mapTools,omitempty"`
+	Initiative               InitiativeState  `json:"initiative,omitempty"`
+	ObstacleSettings         ObstacleSettings `json:"obstacleSettings"`
+	ObstacleSettingsRevision uint64           `json:"obstacleSettingsRevision,omitempty"`
+	mapInk                   map[string]*mapInkFloor
 
 	// runtime is rebuilt from Tokens after startup and is never persisted. It
 	// keeps normal viewport work proportional to the requested region instead of
@@ -96,7 +99,12 @@ type sceneRuntime struct {
 	assetPublic        map[string]int
 	assetAllByFloor    map[string]map[string]int
 	assetPublicByFloor map[string]map[string]int
+	staticPublicAssets map[string]map[string]int
 	preparedWalkable   map[string]preparedWalkableGeometry
+	preparedObstacles  map[string]preparedObstacles
+	obstacleBuilds     uint64
+	spatial            *sceneSpatialGeometry
+	ownedTokens        map[string]map[string]bool
 	indexed            int
 	elementIndexed     int
 	revision           uint64
@@ -114,11 +122,32 @@ func newSceneRuntime(scene *Scene) *sceneRuntime {
 		assetPublic:        map[string]int{},
 		assetAllByFloor:    map[string]map[string]int{},
 		assetPublicByFloor: map[string]map[string]int{},
+		staticPublicAssets: map[string]map[string]int{},
 		preparedWalkable:   map[string]preparedWalkableGeometry{},
+		preparedObstacles:  map[string]preparedObstacles{},
+		ownedTokens:        map[string]map[string]bool{},
 		revision:           scene.Revision,
+	}
+	if scene.runtime != nil {
+		rt.spatial = scene.runtime.spatial
+		if rt.spatial != nil {
+			for floor := range rt.spatial.floors {
+				if _, ok := scene.Floors[floor]; !ok {
+					delete(rt.spatial.floors, floor)
+					delete(rt.spatial.opacity, floor)
+				}
+			}
+		}
+		rt.obstacleBuilds = scene.runtime.obstacleBuilds
+		for floorID, prepared := range scene.runtime.preparedObstacles {
+			if floor, ok := scene.Floors[floorID]; ok && floor.Obstacles == prepared.geometry {
+				rt.preparedObstacles[floorID] = prepared
+			}
+		}
 	}
 	for _, token := range scene.Tokens {
 		rt.add(token)
+		rt.addOwnedToken(token)
 	}
 	for _, element := range scene.Elements {
 		rt.addElement(element)
@@ -148,11 +177,18 @@ func (scene *Scene) applyTokenRuntimeChange(old Token, existed bool, next Token,
 		scene.rebuildRuntime()
 		return
 	}
+	ownersChanged := !existed || !nextExists || !slices.Equal(old.OwnerIDs, next.OwnerIDs)
 	if existed {
 		scene.runtime.remove(old)
+		if ownersChanged {
+			scene.runtime.removeOwnedToken(old)
+		}
 	}
 	if nextExists {
 		scene.runtime.add(next)
+		if ownersChanged {
+			scene.runtime.addOwnedToken(next)
+		}
 	}
 	scene.runtime.revision = scene.Revision
 }
@@ -173,6 +209,24 @@ func (scene *Scene) applyElementRuntimeChange(old SceneElement, existed bool, ne
 		scene.runtime.addElement(next)
 	}
 	scene.runtime.revision = scene.Revision
+}
+
+func (rt *sceneRuntime) addOwnedToken(token Token) {
+	for _, owner := range token.OwnerIDs {
+		if rt.ownedTokens[owner] == nil {
+			rt.ownedTokens[owner] = map[string]bool{}
+		}
+		rt.ownedTokens[owner][token.ID] = true
+	}
+}
+
+func (rt *sceneRuntime) removeOwnedToken(token Token) {
+	for _, owner := range token.OwnerIDs {
+		delete(rt.ownedTokens[owner], token.ID)
+		if len(rt.ownedTokens[owner]) == 0 {
+			delete(rt.ownedTokens, owner)
+		}
+	}
 }
 
 func (rt *sceneRuntime) add(token Token) {
@@ -307,6 +361,9 @@ func (rt *sceneRuntime) addElement(element SceneElement) {
 		if rt.elementPublic(element) {
 			rt.assetPublic[element.AssetID]++
 			incrementFloorAsset(rt.assetPublicByFloor, element.FloorID, element.AssetID)
+			if element.Interaction == nil {
+				incrementFloorAsset(rt.staticPublicAssets, element.FloorID, element.AssetID)
+			}
 		}
 	}
 }
@@ -339,6 +396,9 @@ func (rt *sceneRuntime) removeElement(element SceneElement) {
 				rt.assetPublic[element.AssetID]--
 			}
 			decrementFloorAsset(rt.assetPublicByFloor, element.FloorID, element.AssetID)
+			if element.Interaction == nil {
+				decrementFloorAsset(rt.staticPublicAssets, element.FloorID, element.AssetID)
+			}
 		}
 	}
 }
@@ -577,6 +637,9 @@ func tokenListAvatarsForPeer(session *Session, registry EffectiveRegistry, scene
 	}
 	avatars := make(map[string]string, len(scene.Tokens))
 	for tokenID, token := range scene.Tokens {
+		if scene.ObstacleSettings.FieldOfView && !visionOwnToken(peer, token) {
+			continue
+		}
 		if assetID := presentToken(session, registry, token).Asset; assetID != "" {
 			avatars[tokenID] = assetID
 		}
@@ -596,9 +659,28 @@ func tokenLocatorsForPeer(session *Session, registry EffectiveRegistry, scene *S
 		return locators
 	}
 	for tokenID, token := range scene.Tokens {
+		if scene.ObstacleSettings.FieldOfView && !visionOwnToken(peer, token) {
+			continue
+		}
 		locators[tokenID] = tokenLocator(presentToken(session, registry, token))
 	}
 	return locators
+}
+
+type previewTokenChoice struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	FloorID string `json:"floorId"`
+}
+
+func previewTokenRoster(ss *Session, scene *Scene) []previewTokenChoice {
+	choices := []previewTokenChoice{}
+	for _, token := range scene.Tokens {
+		if !token.Hidden {
+			choices = append(choices, previewTokenChoice{token.ID, ss.CharacterInstances[token.CharacterInstanceID].Name, tokenFloorID(scene, token)})
+		}
+	}
+	return choices
 }
 
 func (s *Server) snapshotScene(ss *Session, member *Member, sceneID string, region *SceneRegion) any {
@@ -610,7 +692,7 @@ func (s *Server) snapshotSceneAtFloor(ss *Session, member *Member, sceneID strin
 	return s.snapshotSceneAtFloorProjection(ss, member, sceneID, region, floorID, !memberIsGM(member), nil)
 }
 
-func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sceneID string, region *SceneRegion, floorID string, playerProjection bool, peer *peer) any {
+func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sceneID string, region *SceneRegion, floorID string, playerProjection bool, p *peer) any {
 	scene := ss.Scenes[sceneID]
 	if !sceneVisible(scene, member) {
 		return s.snapshotCampaign(ss, member)
@@ -619,6 +701,13 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		floorID = currentFloorForMember(scene, member, "")
 	}
 	visibleFloors := visibleFloorSet(scene, floorID)
+	if p == nil && playerProjection && scene.ObstacleSettings.FieldOfView {
+		p = &peer{member: member, sceneID: scene.ID, floorID: floorID, playerPreview: memberIsGM(member)}
+		if !memberIsGM(member) {
+			currentFloorForPeer(p, scene)
+		}
+	}
+	vision := visionForPeer(ss, scene, p, floorID)
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 	tokens := map[string]Token{}
 	elements := map[string]SceneElement{}
@@ -627,7 +716,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	if region != nil {
 		runtime := scene.ensureRuntime()
 		for _, token := range runtime.query(*region) {
-			if _, visible := visibleFloors[tokenFloorID(scene, token)]; visible && (!playerProjection || !token.Hidden) {
+			if _, visible := visibleFloors[tokenFloorID(scene, token)]; visible && (!playerProjection || !token.Hidden) && tokenInVision(p, scene, vision, token) {
 				presented := presentToken(ss, registry, token)
 				tokens[token.ID] = presented
 				if asset, ok := ss.Assets[presented.Asset]; ok {
@@ -640,6 +729,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 				continue
 			}
 			if playerProjection && !runtime.elementPublic(element) {
+				continue
+			}
+			if !elementInVision(vision, element) {
 				continue
 			}
 			elements[element.ID] = projectObjectElement(element)
@@ -695,6 +787,11 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		// on the server, so players do not need endpoint metadata.
 		transitions = map[string]Transition{}
 	}
+	floors := make(map[string]Floor, len(scene.Floors))
+	for key, floor := range scene.Floors {
+		floor.Obstacles = nil
+		floors[key] = floor
+	}
 	snapshot := map[string]any{
 		"type":              "snapshot",
 		"id":                ss.ID,
@@ -702,18 +799,19 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"scene":             metadata,
 		"revision":          scene.Revision,
 		"currentFloorId":    floorID,
-		"areas":             projectAreas(ss, scene, playerProjection, floorID, region),
+		"areas":             trackAreaContours(p, projectAreas(ss, scene, playerProjection, floorID, region, vision), false),
 		"mapTools":          normalizedMapTools(scene.MapTools),
-		"initiative":        projectInitiative(ss, scene, playerProjection),
-		"combatHud":         combatHUD(ss, scene, member, peer != nil && peer.playerPreview),
+		"initiative":        projectInitiativeForPeer(ss, scene, p, playerProjection, vision),
+		"combatHud":         combatHUD(ss, scene, member, p),
 		"objectGlow":        normalizedObjectGlow(ss.ObjectGlow),
-		"floors":            scene.Floors,
+		"floors":            floors,
+		"obstacles":         projectObstacles(ss, scene, floorID, playerProjection),
 		"layers":            layers,
 		"elements":          elements,
 		"tokens":            tokens,
-		"characterDisplays": characterDisplaysForViewer(ss, registry, tokens, member, peer != nil && peer.playerPreview),
+		"characterDisplays": characterDisplaysForViewer(ss, registry, tokens, member, p != nil && p.playerPreview),
 		"ownedTokens":       ownedTokenLocators(ss, registry, scene, member),
-		"tokenListAvatars":  tokenListAvatarsForPeer(ss, registry, scene, member, peer),
+		"tokenListAvatars":  tokenListAvatarsForPeer(ss, registry, scene, member, p),
 		"transitions":       transitions,
 		"transitionMarkers": markers,
 		"assets":            assets,
@@ -723,11 +821,27 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"region":            region,
 		"entry":             entry,
 	}
+	if vision != nil {
+		snapshot["vision"] = decorateVisionAngles(ss, p, vision, tokens)
+		p.visionSent, p.visionElements = vision, elements
+		p.visionTokens = make(map[string]Token, len(tokens))
+		for id := range tokens {
+			p.visionTokens[id] = scene.Tokens[id]
+		}
+	} else if p != nil {
+		p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+	}
+	if !playerProjection {
+		snapshot["obstacleSettings"] = scene.ObstacleSettings
+		snapshot["obstacleSettingsRevision"] = scene.ObstacleSettingsRevision
+		snapshot["obstaclePresets"] = obstaclePresetProjection(ss.Ruleset)
+		snapshot["registryRevision"] = ss.RegistryRevision
+	}
 	for key, value := range resourceOverlayPayload(ss, member, registry) {
 		snapshot[key] = value
 	}
-	if peer != nil {
-		snapshot["ownedTokens"] = tokenLocatorsForPeer(ss, registry, scene, peer)
+	if p != nil {
+		snapshot["ownedTokens"] = tokenLocatorsForPeer(ss, registry, scene, p)
 	}
 	if !playerProjection && region == nil {
 		snapshot["combatSettings"] = combatSettingsForMember(ss, member, false)
@@ -778,11 +892,27 @@ func (s *Server) snapshotSceneForPeer(ss *Session, p *peer) any {
 		if p.playerPreview {
 			value["previewAssetKey"] = p.previewAssetKey
 		}
+		if p.playerPreview && memberIsGM(p.member) && scene.ObstacleSettings.FieldOfView {
+			if !p.previewChoicesSent {
+				value["previewTokenChoices"] = previewTokenRoster(ss, scene)
+				p.previewChoicesSent = true
+			}
+		} else {
+			p.previewChoicesSent = false
+		}
+		if scene.ObstacleSettings.FieldOfView && peerUsesPlayerProjection(p) {
+			if p.visionAssetKey == "" {
+				p.visionAssetKey = id()
+			}
+			value["visionAssetKey"] = p.visionAssetKey
+		}
 		if token, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok {
 			// Only the authorized active character ID is exposed. Other player
 			// locators remain lightweight and do not disclose character links.
-			value["activeCharacterId"] = token.CharacterInstanceID
-			if p.region == nil {
+			if !p.playerPreview || peerCanControlToken(p, token) {
+				value["activeCharacterId"] = token.CharacterInstanceID
+			}
+			if p.region == nil && peerUsesPlayerProjection(p) {
 				value["entry"] = &ScenePoint{X: token.X, Y: token.Y}
 			}
 		}
@@ -862,6 +992,9 @@ func rasterVisibleToAtToken(ss *Session, member *Member, sceneID, assetID, activ
 		floorID = tokenFloorID(scene, token)
 	}
 	visibleFloors := visibleFloorSet(scene, floorID)
+	if scene.ObstacleSettings.FieldOfView {
+		return fovRasterVisible(ss, scene, member, nil, visibleFloors, assetID, includeTokens)
+	}
 	if includeTokens && isCharacterArtworkAsset(asset) {
 		registry, err := MergeDefinitionRegistries(sessionRegistries(ss))
 		if err == nil {
@@ -900,6 +1033,9 @@ func rasterVisibleToPeer(ss *Session, peer *peer, assetID string, includeTokens 
 		return runtime.assetAll[assetID] > 0
 	}
 	visibleFloors := visibleFloorSet(scene, currentFloorForPeer(peer, scene))
+	if scene.ObstacleSettings.FieldOfView {
+		return fovRasterVisible(ss, scene, peer.member, peer, visibleFloors, assetID, includeTokens)
+	}
 	for visibleFloorID := range visibleFloors {
 		if runtime.assetPublicByFloor[visibleFloorID][assetID] > 0 {
 			return true

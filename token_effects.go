@@ -24,44 +24,75 @@ func timedEffectIsSuppressed(active *ActiveEffects, def *compiledEffect, effect 
 	return false
 }
 
-// Only the kind of indicator travels with the token projection. In particular,
-// polling a visible region does not compute tick forecasts for every character.
-func tokenEffectIndicator(registry EffectiveRegistry, instance CharacterInstance) string {
+type tokenEffectNames struct {
+	Temporary []string `json:"temporary,omitempty"`
+	Permanent []string `json:"permanent,omitempty"`
+}
+
+// Keep descriptions and tick forecasts on the hover request.
+func tokenEffectNamesForCharacter(registry EffectiveRegistry, instance CharacterInstance) *tokenEffectNames {
 	mechanics := registry.mechanics
 	if mechanics == nil || len(mechanics.effects) == 0 {
-		return ""
+		return nil
 	}
 	instance = effectiveCharacterConfig(instance, registry)
-	var active *ActiveEffects
-	indexed, permanent := false, false
-	for _, effect := range instance.TimedEffects {
-		def := mechanics.effects[effect.EffectID]
-		if def == nil {
-			continue
+	var names tokenEffectNames
+	seen := map[string]bool{}
+	add := func(id string, permanent bool) {
+		fields := registry.Effects[id]
+		if fields == nil || mechanics.effects[id] == nil {
+			return
 		}
-		if def.unique && !def.sourceScope && def.periodic == nil {
-			if !indexed {
-				_, active, _ = registry.characterGrants(instance, nil, true)
-				indexed = true
-			}
-			if timedEffectIsSuppressed(active, def, effect) {
+		name, _ := fields.values["name"].(string)
+		if name == "" {
+			name = id
+		}
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		if permanent {
+			names.Permanent = append(names.Permanent, name)
+		} else {
+			names.Temporary = append(names.Temporary, name)
+		}
+	}
+
+	var active *ActiveEffects
+	indexed := false
+	// A name present in both groups is listed once, among temporary effects.
+	for _, permanent := range []bool{false, true} {
+		for _, effect := range instance.TimedEffects {
+			def := mechanics.effects[effect.EffectID]
+			if def == nil || effect.Permanent != permanent {
 				continue
 			}
+			if def.unique && !def.sourceScope && def.periodic == nil {
+				if !indexed {
+					_, active, _ = registry.characterGrants(instance, nil, true)
+					indexed = true
+				}
+				if timedEffectIsSuppressed(active, def, effect) {
+					continue
+				}
+			}
+			add(effect.EffectID, permanent)
 		}
-		if !effect.Permanent {
-			return "temporary"
-		}
-		permanent = true
-	}
-	if permanent || len(instance.EffectIDs) > 0 {
-		return "permanent"
 	}
 	for _, item := range instance.Inventory {
-		if item.Equipped && len(mechanics.objects[item.ObjectID].effects) > 0 {
-			return "permanent"
+		if item.Equipped {
+			for _, id := range mechanics.objects[item.ObjectID].effects {
+				add(id, true)
+			}
 		}
 	}
-	return ""
+	for _, id := range instance.EffectIDs {
+		add(id, true)
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return &names
 }
 
 func characterSheetEffectGrants(registry EffectiveRegistry, instance CharacterInstance) []EffectGrant {

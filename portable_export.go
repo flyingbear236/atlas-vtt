@@ -25,8 +25,9 @@ type portableExportPlan struct {
 }
 
 type portableExportSnapshot struct {
-	Session Session
-	Assets  map[string]Asset
+	Session   Session
+	Assets    map[string]Asset
+	Obstacles portableObstacleGeometry
 }
 
 // snapshotPortableExport is called under s.mu. It captures only the portable
@@ -336,6 +337,13 @@ func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot,
 	if err != nil {
 		return err
 	}
+	if len(snapshot.Obstacles.Scenes) > 0 {
+		data, err := encodePortableObstacles(snapshot.Obstacles)
+		if err != nil {
+			return err
+		}
+		files[portableObstacleFile] = data
+	}
 	entries := len(files) + len(plan.Directories)
 	if includeMedia {
 		entries += len(plan.MediaFiles)
@@ -429,7 +437,11 @@ func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entry, err := zw.Create(p)
+		method := uint16(zip.Deflate)
+		if p == portableObstacleFile {
+			method = zip.Store
+		}
+		entry, err := zw.CreateHeader(&zip.FileHeader{Name: p, Method: method})
 		if err != nil {
 			return err
 		}

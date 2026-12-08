@@ -14,6 +14,7 @@ import (
 // Only identifiers of server-side instances cross the command boundary.
 type actionCommandWire struct {
 	ActionGeneration uint64                  `json:"actionGeneration,omitempty"`
+	PreviewRevision  uint64                  `json:"previewRevision,omitempty"`
 	Type             string                  `json:"type"`
 	Client           string                  `json:"client"`
 	Seq              uint64                  `json:"seq"`
@@ -108,12 +109,15 @@ type actionAudience struct {
 	peer    *peer
 	scene   *Scene
 	floors  map[string]float64
+	vision  *peerVision
 }
 
 func audienceForAction(session *Session, p *peer) actionAudience {
 	a := actionAudience{session: session, peer: p, scene: session.Scenes[p.sceneID]}
 	if a.scene != nil && peerUsesPlayerProjection(p) {
-		a.floors = visibleFloorSet(a.scene, currentFloorForPeer(p, a.scene))
+		floor := currentFloorForPeer(p, a.scene)
+		a.floors = visibleFloorSet(a.scene, floor)
+		a.vision = visionForPeer(session, a.scene, p, floor)
 	}
 	return a
 }
@@ -135,7 +139,10 @@ func (a actionAudience) seesCharacter(characterID string, control bool) bool {
 				continue
 			}
 		}
-		if !control || !a.peer.playerPreview && memberCanControlToken(a.peer.member, t) {
+		if !a.vision.seesToken(a.scene, t, control && visionOwnToken(a.peer, t)) {
+			continue
+		}
+		if !control || peerCanControlToken(a.peer, t) {
 			return true
 		}
 	}
@@ -239,9 +246,12 @@ type actionDetails struct {
 }
 
 func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, digest string) (*actionCommit, error) {
-	if c.invalidActionDigest != "" || (c.Action == nil) == (c.ActionStep == nil) || c.SceneID != p.sceneID || p.playerPreview {
+	if c.invalidActionDigest != "" || (c.Action == nil) == (c.ActionStep == nil) || c.SceneID != p.sceneID {
 		s.diagnosticActionRejection(c, "invalid action command")
 		return nil, errors.New("invalid action command")
+	}
+	if !previewContextMatches(p, c) {
+		return nil, errors.New(previewContextChangedIssue)
 	}
 	if c.ActionStep != nil {
 		return s.prepareActionStep(session, p, c, stream, digest)
@@ -249,6 +259,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 
 	req := *c.Action
 	a := audienceForAction(session, p)
+	if p.playerPreview && req.ActorTokenID == "" {
+		req.ActorTokenID = p.activeTokenID
+	}
 	if err := a.validateActionActorTarget(req); err != nil {
 		s.diagnosticActionRejection(c, "actor or target unavailable")
 		return nil, err
@@ -278,7 +291,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		s.diagnosticActionResult(c, result, err, time.Since(started))
 	}
 	if err != nil {
-		if !memberIsGM(p.member) {
+		if peerUsesPlayerProjection(p) {
 			if reason := publicBudgetError(err); reason != nil {
 				return nil, reason
 			}
@@ -298,8 +311,13 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	return s.actionCommitFromResult(session, a, c, req, result, stream, digest)
 }
 
+func (a actionAudience) controlsActionActor(req ActionExecutionRequest) bool {
+	return (!a.peer.playerPreview || req.ActorTokenID == "" || req.ActorTokenID == a.peer.activeTokenID) &&
+		a.seesCharacter(req.CharacterID, true)
+}
+
 func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) error {
-	if !a.seesCharacter(req.CharacterID, true) || req.Target != nil && !a.seesActionTarget(*req.Target) {
+	if !a.controlsActionActor(req) || req.Target != nil && !a.seesActionTarget(*req.Target) {
 		return errors.New("actor or target unavailable")
 	}
 	return nil
@@ -316,7 +334,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			ok := a.seesCharacter(op.Instance.CharacterID, true)
 			if op.Kind == "areaGrant" || op.Kind == "areaApply" {
 				ok = true
-				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil && !memberIsGM(p.member) {
+				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil && peerUsesPlayerProjection(p) {
 					ok = areaPlayerWriteAllowed(session, tick)
 				}
 			}
@@ -333,7 +351,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			}
 		}
 		for _, area := range slices.Concat(plan.areas, plan.areaBursts) {
-			if tick := session.Ruleset.Registry.mechanics.effects[area.EffectID].periodic; tick != nil && !memberIsGM(p.member) && !areaPlayerWriteAllowed(session, tick) {
+			if tick := session.Ruleset.Registry.mechanics.effects[area.EffectID].periodic; tick != nil && peerUsesPlayerProjection(p) && !areaPlayerWriteAllowed(session, tick) {
 				return nil, errors.New("area operation denied")
 			}
 		}
@@ -439,7 +457,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 }
 
 func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change ActionChange) bool {
-	if memberIsGM(a.peer.member) {
+	if !peerUsesPlayerProjection(a.peer) {
 		return true
 	}
 	path, err := parseRulesetPath(change.Field)
@@ -591,7 +609,10 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 							continue
 						}
 					}
-					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "color": a.Color, "visible": a.Visible, "hasRoll": event.Roll != nil, "hasMessage": event.hasAnnouncement()})
+					if !areaInVision(scene, a, audience.vision, session.Ruleset.obstaclePlan) {
+						continue
+					}
+					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "color": a.Color, "visible": a.Visible, "contour": a.geometry(scene, session.Ruleset.obstaclePlan).contour, "hasRoll": event.Roll != nil, "hasMessage": event.hasAnnouncement()})
 				}
 			}
 		}

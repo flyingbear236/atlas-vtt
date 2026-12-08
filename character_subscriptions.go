@@ -764,6 +764,10 @@ func (s *Server) watchCharacter(session *Session, peer *peer, characterID string
 	peer.characterID = characterID
 	peer.characterDelta = delta
 	peer.characterBaseline = nil
+	if !peerCanAccessVisionSheet(session, peer, characterID) {
+		s.closeCharacterWatch(peer, session.CharacterRevision, "accessRevoked")
+		return
+	}
 	snapshot, err := buildCharacterSnapshot(session, peer.member, characterID, watch, !delta, nil, peer.playerPreview)
 	if err != nil {
 		s.diagnosticProjectionFailure("character.watch_failed", session, characterID, err)
@@ -793,7 +797,7 @@ func (s *Server) refreshCharacterWatches(session *Session, changed map[string]bo
 			continue
 		}
 		characterID := peer.characterID
-		if !memberCanAccessCharacter(session, peer.member, characterID) {
+		if !peerCanAccessVisionSheet(session, peer, characterID) {
 			s.closeCharacterWatch(peer, session.CharacterRevision, "accessRevoked")
 			continue
 		}
@@ -812,6 +816,24 @@ func (s *Server) refreshCharacterWatches(session *Session, changed map[string]bo
 			snapshot.ExecutionID = executionID[0]
 		}
 		s.sendCharacterProjection(peer, snapshot)
+	}
+}
+
+func peerCanAccessVisionSheet(ss *Session, p *peer, cid string) bool {
+	if !memberCanAccessCharacter(ss, p.member, cid) {
+		return false
+	}
+	scene := ss.Scenes[p.sceneID]
+	if !p.playerPreview {
+		return true
+	}
+	t, ok := activeTokenForPeer(p, scene, p.activeTokenID)
+	return ok && peerCanControlToken(p, t) && t.CharacterInstanceID == cid
+}
+
+func (s *Server) refreshCharacterWatchForSelection(ss *Session, p *peer) {
+	if p.characterID != "" {
+		s.watchCharacter(ss, p, p.characterID, p.characterWatch, p.characterDelta)
 	}
 }
 

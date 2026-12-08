@@ -116,6 +116,7 @@ type RulesetFileManifest struct {
 	Effects      []string `json:"effects,omitempty"`
 	Objects      []string `json:"objects,omitempty"`
 	SceneObjects []string `json:"sceneObjects,omitempty"`
+	Obstacles    []string `json:"obstacles,omitempty"`
 	Characters   []string `json:"characters,omitempty"`
 }
 
@@ -125,12 +126,15 @@ type RulesetSnapshot struct {
 	Files    map[string]RulesetFileManifest `json:"files,omitempty"`
 	Media    map[string]string              `json:"media,omitempty"`
 	// Source-owned v0.4 declarations live apart from the live CharacterInstances.
-	Characters   map[string]*RulesetFields `json:"characters,omitempty"`
-	SceneObjects map[string]*RulesetFields `json:"sceneObjects,omitempty"`
-	SheetSource  *RulesetFields            `json:"sheetSource,omitempty"`
-	sheetPlan    *rulesetSheetPlan
-	expressions  map[string]*Expression
-	actionPlans  map[string]compiledAction
+	Characters      map[string]*RulesetFields `json:"characters,omitempty"`
+	SceneObjects    map[string]*RulesetFields `json:"sceneObjects,omitempty"`
+	ObstaclePresets map[string]*RulesetFields `json:"obstaclePresets,omitempty"`
+	obstaclePlan    *compiledObstaclePresets
+	vision          rulesetVision
+	SheetSource     *RulesetFields `json:"sheetSource,omitempty"`
+	sheetPlan       *rulesetSheetPlan
+	expressions     map[string]*Expression
+	actionPlans     map[string]compiledAction
 }
 
 func (s *RulesetSnapshot) UnmarshalJSON(data []byte) error {
@@ -180,6 +184,9 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.Registry.Effects = maps.Clone(snapshot.Registry.Effects)
 	result.Registry.Objects = maps.Clone(snapshot.Registry.Objects)
 	result.SceneObjects = maps.Clone(snapshot.SceneObjects)
+	result.ObstaclePresets = maps.Clone(snapshot.ObstaclePresets)
+	result.obstaclePlan = snapshot.obstaclePlan
+	result.vision = snapshot.vision
 	for id, definition := range snapshot.Registry.Stats {
 		result.Registry.Stats[id] = cloneStatDefinition(definition)
 	}
@@ -198,6 +205,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 			manifest.Effects = slices.Clone(manifest.Effects)
 			manifest.Objects = slices.Clone(manifest.Objects)
 			manifest.SceneObjects = slices.Clone(manifest.SceneObjects)
+			manifest.Obstacles = slices.Clone(manifest.Obstacles)
 			manifest.Characters = slices.Clone(manifest.Characters)
 			result.Files[name] = manifest
 		}
@@ -213,7 +221,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 
 func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	if snapshot.Files == nil {
-		if snapshot.SheetSource != nil || len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects) != 0 {
+		if snapshot.SheetSource != nil || len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects)+len(snapshot.ObstaclePresets) != 0 {
 			return errors.New("v0.4 definitions require TOML source owners")
 		}
 		for _, preset := range snapshot.Registry.Presets {
@@ -239,6 +247,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	statOwners, actionOwners, presetOwners := map[string]string{}, map[string]string{}, map[string]string{}
 	effectOwners, objectOwners, characterOwners := map[string]string{}, map[string]string{}, map[string]string{}
 	sceneObjectOwners := map[string]string{}
+	obstacleOwners := map[string]string{}
 	v04 := snapshot.usesV04()
 	sheetOwners := 0
 	checkIDs := func(name, kind string, ids []string, registryHas func(string) bool, owners map[string]string) error {
@@ -281,7 +290,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			return fmt.Errorf("ruleset file %q mixes legacy and v0.4 sources", name)
 		}
 		if v04 && (manifest.Source == "" || manifest.HasMetadata) ||
-			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects) != 0 {
+			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects)+len(manifest.Obstacles) != 0 {
 			return fmt.Errorf("ruleset file %q has an invalid manifest for its format", name)
 		}
 		hasStat := func(id string) bool {
@@ -310,6 +319,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			{"effect", manifest.Effects, snapshot.Registry.Effects, effectOwners},
 			{"object", manifest.Objects, snapshot.Registry.Objects, objectOwners},
 			{"scene_object", manifest.SceneObjects, snapshot.SceneObjects, sceneObjectOwners},
+			{"obstacle", manifest.Obstacles, snapshot.ObstaclePresets, obstacleOwners},
 			{"character", manifest.Characters, snapshot.Characters, characterOwners},
 		} {
 			if err := checkIDs(name, group.kind, group.ids, func(id string) bool { return group.fields[id] != nil }, group.owners); err != nil {
@@ -321,7 +331,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		return errors.New("ruleset file manifest must own sheet exactly once")
 	}
 	if len(statOwners) != len(snapshot.Registry.Stats) || len(actionOwners) != len(snapshot.Registry.Actions) || len(presetOwners) != len(snapshot.Registry.Presets) ||
-		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) || len(sceneObjectOwners) != len(snapshot.SceneObjects) {
+		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) || len(sceneObjectOwners) != len(snapshot.SceneObjects) || len(obstacleOwners) != len(snapshot.ObstaclePresets) {
 		return errors.New("ruleset file manifest does not own every definition")
 	}
 	return nil
@@ -336,6 +346,15 @@ func ValidateRulesetSnapshot(snapshot RulesetSnapshot) error {
 
 func (s *RulesetSnapshot) prepareRulesetExpressions() error {
 	if err := validateRulesetStructure(*s); err != nil {
+		return err
+	}
+	plan, err := compileObstaclePresets(*s)
+	if err != nil {
+		return err
+	}
+	s.obstaclePlan = plan
+	s.vision, err = compileRulesetVision(s.Registry.Stats)
+	if err != nil {
 		return err
 	}
 	return s.compileExpressions()

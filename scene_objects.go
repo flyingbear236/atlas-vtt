@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -261,7 +262,7 @@ func (a actionAudience) seesObjectOnFloor(id string) bool {
 	if alpha, ok := visibleFloorSet(a.scene, currentFloorForPeer(a.peer, a.scene))[e.FloorID]; !ok || alpha <= 0 {
 		return false
 	}
-	return true
+	return a.vision.seesElement(e)
 }
 func (a actionAudience) seesObject(id string) bool {
 	return a.seesObjectOnFloor(id) && a.peer.region != nil && elementIntersectsRegion(a.scene.Elements[id], *a.peer.region)
@@ -311,11 +312,14 @@ func (a actionAudience) seesActionTarget(ref ActionInstanceRef) bool {
 		if !ok || t.CharacterInstanceID != ref.CharacterID || !tokenVisibleToPeer(a.peer, t) || t.Opacity <= 0 {
 			continue
 		}
+		if !a.vision.seesToken(a.scene, t, false) {
+			continue
+		}
 		floorID := tokenFloorID(a.scene, t)
 		if floors[floorID] <= 0 {
 			continue
 		}
-		if ref.ItemID != "" && !memberCanControlToken(a.peer.member, t) {
+		if ref.ItemID != "" && !peerCanControlToken(a.peer, t) {
 			continue
 		}
 		if peerUsesPlayerProjection(a.peer) && !tokenIntersectsTargetBounds(t, a.scene.Floors[floorID].RenderBounds) {
@@ -361,6 +365,58 @@ func validObjectMediaGrant(ss *Session, m *Member, assetID, grant string) bool {
 	raw, err := hex.DecodeString(signature)
 	return err == nil && hmac.Equal(raw, objectGrantMAC(ss, m, assetID, expiry))
 }
+
+func visionHoverMedia(ss *Session, p *peer, assetID, kind, targetID string) map[string]any {
+	scene := ss.Scenes[p.sceneID]
+	if scene == nil || !scene.ObstacleSettings.FieldOfView || !peerUsesPlayerProjection(p) {
+		return objectMediaPayload(ss, p.member, assetID)
+	}
+	a, ok := ss.Assets[assetID]
+	if !ok {
+		return nil
+	}
+	if p.visionAssetKey == "" {
+		p.visionAssetKey = id()
+	}
+	expiry := strconv.FormatInt(time.Now().Add(5*time.Minute).Unix(), 10)
+	scope := strings.Join([]string{"vision", p.visionAssetKey, kind, base64.RawURLEncoding.EncodeToString([]byte(targetID)), expiry}, ".")
+	return map[string]any{"asset": publicAsset(a), "grant": scope + "." + hex.EncodeToString(objectGrantMAC(ss, p.member, assetID, scope))}
+}
+
+func (s *Server) validVisionHoverMedia(ss *Session, m *Member, sceneID, assetID, grant string) bool {
+	parts := strings.Split(grant, ".")
+	if len(parts) != 6 || parts[0] != "vision" || len(parts[5]) != 64 {
+		return false
+	}
+	until, err := strconv.ParseInt(parts[4], 10, 64)
+	if err != nil || until < time.Now().Unix() {
+		return false
+	}
+	signature, err := hex.DecodeString(parts[5])
+	if err != nil || !hmac.Equal(signature, objectGrantMAC(ss, m, assetID, strings.Join(parts[:5], "."))) {
+		return false
+	}
+	target, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil {
+		return false
+	}
+	for p := range s.peers {
+		if p.visionAssetKey != parts[1] || p.session != ss.ID || p.member.ID != m.ID || p.sceneID != sceneID {
+			continue
+		}
+		switch parts[2] {
+		case "character":
+			c, ok := visibleCharacterHover(ss, p, string(target))
+			return ok && characterPortraitAsset(ss, c) == assetID
+		case "object":
+			if !audienceForAction(ss, p).seesObject(string(target)) {
+				return false
+			}
+			return ss.Scenes[sceneID].Elements[string(target)].Interaction.Hover.ImageAssetID == assetID
+		}
+	}
+	return false
+}
 func (s *Server) sendObjectHover(ss *Session, p *peer, c Command) {
 	response := map[string]any{"type": "objectHover", "sceneId": p.sceneID, "seq": c.Seq, "id": c.Element.ID}
 	defer func() { s.send(p, response) }()
@@ -370,7 +426,7 @@ func (s *Server) sendObjectHover(ss *Session, p *peer, c Command) {
 	e := ss.Scenes[p.sceneID].Elements[c.Element.ID]
 	response["text"] = e.Interaction.Hover.Text
 	if assetID := e.Interaction.Hover.ImageAssetID; assetID != "" {
-		response["media"] = objectMediaPayload(ss, p.member, assetID)
+		response["media"] = visionHoverMedia(ss, p, assetID, "object", e.ID)
 	}
 }
 func (s *Server) readSceneObject(w http.ResponseWriter, r *http.Request) {

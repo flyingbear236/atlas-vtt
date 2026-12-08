@@ -45,8 +45,23 @@ func CanOccupyTokenPoint(scene *Scene, floorID string, point ScenePoint) bool {
 }
 
 // CanMoveTokenSegment validates the token centre along the complete movement
-// segment. GM-only teleports and transition destinations remain separate paths.
+// segment for geometry with local properties. Session movement additionally
+// resolves preset properties and applies the viewer's movement permissions.
 func CanMoveTokenSegment(scene *Scene, floorID string, from, to ScenePoint) bool {
+	return scene.movementAllowed(floorID, from, to, tokenMovementLimits{})
+}
+
+type tokenMovementLimits struct {
+	presets                      *compiledObstaclePresets
+	ignoreAreas, ignoreObstacles bool
+}
+
+func (scene *Scene) movementAllowed(floorID string, from, to ScenePoint, limits tokenMovementLimits) bool {
+	return (limits.ignoreAreas || canMoveTokenThroughAreas(scene, floorID, from, to)) &&
+		(limits.ignoreObstacles || scene.obstaclesAllowMove(limits.presets, floorID, from, to))
+}
+
+func canMoveTokenThroughAreas(scene *Scene, floorID string, from, to ScenePoint) bool {
 	floor, ok := scene.Floors[floorID]
 	if !ok {
 		return false
@@ -88,12 +103,9 @@ func walkableAllowsSegment(scene *Scene, floor Floor, from, to ScenePoint) bool 
 		candidateCapacity = 8
 	}
 	polygons := make([]Polygon, 0, candidateCapacity)
-	segmentBounds := AABB{
-		MinX: math.Min(from.X, to.X), MinY: math.Min(from.Y, to.Y),
-		MaxX: math.Max(from.X, to.X), MaxY: math.Max(from.Y, to.Y),
-	}
+	bounds := segmentBounds(from, to)
 	for _, component := range prepared {
-		if component.Bounds.intersects(segmentBounds) {
+		if component.Bounds.intersects(bounds) {
 			polygons = append(polygons, component.Polygon)
 		}
 	}

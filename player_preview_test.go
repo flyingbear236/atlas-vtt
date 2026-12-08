@@ -230,3 +230,68 @@ func TestGMPlayerPreviewIsPerPeerFilteredAndMovementBound(t *testing.T) {
 		t.Fatalf("explicit reconnect did not restore preview context: enabled=%v active=%q", previewEnabled, activeTokenID)
 	}
 }
+
+func TestGMSelectionDrivesVisionAndPreviewActions(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	f.sceneA.ObstacleSettings.FieldOfView = true
+	f.sceneA.MapTools.Calibration = MapCalibration{MetersPerUnit: 0.1, CellSize: 10}
+	hidden := f.sceneA.Tokens["token-a"]
+	hidden.ID, hidden.Hidden = "hidden-hero", true
+	f.sceneA.Tokens[hidden.ID] = hidden
+	f.sceneA.rebuildRuntime()
+	rebuildCharacterReferences(f.session)
+	f.server.mu.Unlock()
+
+	conn := actionConnection(t, f, f.gm)
+	sceneID := f.sceneA.ID
+	sendCommand(t, conn, Command{Type: "activeToken", SceneID: sceneID, ActiveTokenID: "token-a"})
+	if msg := read(t, conn, "activeToken"); string(msg["activeTokenId"]) != `"token-a"` {
+		t.Fatalf("GM selection was not accepted: %v", msg)
+	}
+	sendCommand(t, conn, Command{Type: "visionMode", SceneID: sceneID, VisionMode: visionSelected})
+	var vision visionPresentation
+	if msg := read(t, conn, "visionPatch"); json.Unmarshal(msg["vision"], &vision) != nil || vision.Mode != visionSelected || vision.NoObserver {
+		t.Fatalf("GM selection did not become the FOV observer: %s", msg["vision"])
+	}
+
+	sendCommand(t, conn, Command{Type: "playerPreview", SceneID: sceneID, PreviewEnabled: boolPointer(true)})
+	snapshot := read(t, conn, "snapshot")
+	var revision uint64
+	if string(snapshot["activeTokenId"]) != `"token-a"` || json.Unmarshal(snapshot["previewRevision"], &revision) != nil {
+		t.Fatalf("preview lost GM selection: %v", snapshot)
+	}
+	if choices := snapshot["previewTokenChoices"]; !bytes.Contains(choices, []byte(`"token-bob-hero"`)) || bytes.Contains(choices, []byte(`"hidden-hero"`)) {
+		t.Fatalf("unexpected preview choices: %s", choices)
+	}
+	read(t, conn, "rollHistory")
+
+	region := SceneRegion{Left: -100, Top: -100, Right: 300, Bottom: 300}
+	sendCommand(t, conn, Command{Type: "activeToken", SceneID: sceneID, ActiveTokenID: "token-bob-hero", Region: &region, PreviewRevision: revision})
+	if msg := read(t, conn, "snapshot"); string(msg["activeTokenId"]) != `"token-bob-hero"` {
+		t.Fatalf("preview selection could not be changed: %v", msg)
+	}
+	move := Command{Type: "final", Client: "preview-movement", Seq: 1, SceneID: sceneID, PreviewRevision: revision, Token: Token{ID: "token-a", X: 60, Y: 60}}
+	sendCommand(t, conn, move)
+	if msg := read(t, conn, "ack"); string(msg["error"]) == `""` {
+		t.Fatalf("preview moved a different token: %v", msg)
+	}
+	move.Token.ID, move.Seq = "token-bob-hero", 2
+	sendCommand(t, conn, move)
+	if msg := read(t, conn, "ack"); string(msg["error"]) != `""` {
+		t.Fatalf("preview could not move the selected token: %v", msg)
+	}
+	denied := damageCommand(f, "hero", 1)
+	denied.PreviewRevision = revision
+	sendCommand(t, conn, denied)
+	if msg := read(t, conn, "ack"); string(msg["error"]) == `""` {
+		t.Fatalf("preview executed an action for a different actor: %v", msg)
+	}
+	allowed := damageCommand(f, "bob-hero", 2)
+	allowed.PreviewRevision = revision
+	allowed.Action.ActorTokenID = "token-bob-hero"
+	sendCommand(t, conn, allowed)
+	if result := actionACK(t, conn, false); result.CharacterID != "bob-hero" {
+		t.Fatalf("action ran for the wrong character: %+v", result)
+	}
+}

@@ -162,7 +162,7 @@ func cloneToken(token Token) Token {
 
 func tokensEqual(left, right Token) bool {
 	return left.ID == right.ID && left.Name == right.Name && left.FloorID == right.FloorID && left.LayerID == right.LayerID &&
-		left.X == right.X && left.Y == right.Y && left.Size == right.Size && left.Rotation == right.Rotation &&
+		left.X == right.X && left.Y == right.Y && left.Size == right.Size && left.Rotation == right.Rotation && left.LookAngle == right.LookAngle &&
 		left.Color == right.Color && left.Opacity == right.Opacity && slices.Equal(left.OwnerIDs, right.OwnerIDs) && left.Hidden == right.Hidden &&
 		left.Asset == right.Asset && left.CharacterInstanceID == right.CharacterInstanceID
 }

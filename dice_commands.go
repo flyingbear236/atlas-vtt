@@ -133,7 +133,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 	previousReceipt := session.Receipts[stream]
 	var payload any = command
 	if command.Type == "actionExecute" {
-		payload = actionCommandWire{Type: command.Type, Client: command.Client, Seq: command.Seq, SceneID: command.SceneID, Action: command.Action, ActionStep: command.ActionStep, ActionGeneration: command.ActionGeneration}
+		payload = actionCommandWire{Type: command.Type, Client: command.Client, Seq: command.Seq, SceneID: command.SceneID, Action: command.Action, ActionStep: command.ActionStep, ActionGeneration: command.ActionGeneration, PreviewRevision: command.PreviewRevision}
 	}
 	encoded, _ := json.Marshal(payload)
 	sum := sha256.Sum256(encoded)
@@ -160,9 +160,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 				}
 				response["actionProgress"] = progress
 			}
-			if receipt.Error != "" && !memberIsGM(peer.member) {
+			if receipt.Error != "" && peerUsesPlayerProjection(peer) {
 				switch receipt.Error {
-				case "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
+				case previewContextChangedIssue, "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
 					response["error"] = receipt.Error
 				default:
 					if !slices.ContainsFunc(publicBudgetErrors[:], func(reason error) bool { return receipt.Error == reason.Error() }) && !isPublicProgressError(receipt.Error) {
@@ -196,7 +196,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 					}
 					response["objectReaction"] = reaction
 				}
-				if (!e.SpatialArea || memberIsGM(peer.member)) && a.seesCharacter(e.CharacterID, true) && (e.Target == nil || e.Target.ElementID != "" && a.seesHistoricalTarget(*e.Target) || a.seesCharacter(e.Target.CharacterID, true)) {
+				if (!e.SpatialArea || peerCanReadTrace(peer)) && a.seesCharacter(e.CharacterID, true) && (e.Target == nil || e.Target.ElementID != "" && a.seesHistoricalTarget(*e.Target) || a.seesCharacter(e.Target.CharacterID, true)) {
 					response["details"] = e.Details
 				}
 			}
@@ -251,7 +251,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 	var actionRequest *ActionExecutionRequest
 	var selectedTarget string
 	if command.Type == "actionExecute" && command.invalidActionDigest == "" && (command.Action == nil) != (command.ActionStep == nil) &&
-		!peer.playerPreview && command.SceneID == peer.sceneID {
+		previewContextMatches(peer, command) && command.SceneID == peer.sceneID {
 		actionRequest = command.Action
 		if step := command.ActionStep; step != nil && !step.Cancel {
 			if progress := session.PendingActions[step.ExecutionID]; progress != nil && progress.OwnerID == peer.member.ID &&
@@ -261,6 +261,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 					selectedTarget = step.Target.CharacterID
 				}
 			}
+		}
+		if actionRequest != nil && peer.playerPreview && !audienceForAction(session, peer).controlsActionActor(*actionRequest) {
+			actionRequest = nil
 		}
 		if actionRequest != nil && (command.ActionStep != nil || len(session.Ruleset.actionPlans[actionRequest.ActionID].steps) != 0) {
 			s.expireSessionActions(session, time.Now())
@@ -326,6 +329,10 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		}
 	} else if command.Roll == nil {
 		issue = "Параметры броска не заданы"
+	} else if !previewContextMatches(peer, command) {
+		issue = previewContextChangedIssue
+	} else if peer.playerPreview && command.Roll.CharacterInstanceID != "" && !audienceForAction(session, peer).seesCharacter(command.Roll.CharacterInstanceID, true) {
+		issue = "Персонаж недоступен в режиме игрока"
 	} else {
 		rolled, err := s.rollService.Execute(session, sceneID, peer.member, *command.Roll)
 		if err != nil {
@@ -400,11 +407,22 @@ func (s *Server) publishRoll(session *Session, event RollEvent) {
 		if peer.session != session.ID || peer.sceneID != event.SceneID || !sceneVisible(scene, peer.member) {
 			continue
 		}
+		if !rollVisibleInVision(session, peer, event) {
+			continue
+		}
 		s.send(peer, map[string]any{
 			"type": "rollEvent", "sceneId": event.SceneID, "rollRevision": session.RollRevision,
 			"replayed": false, "event": cloneRollEvent(event),
 		})
 	}
+}
+
+func rollVisibleInVision(ss *Session, p *peer, event RollEvent) bool {
+	scene := ss.Scenes[p.sceneID]
+	if event.CharacterInstanceID == "" || scene == nil || !scene.ObstacleSettings.FieldOfView || !peerUsesPlayerProjection(p) {
+		return true
+	}
+	return audienceForAction(ss, p).seesCharacter(event.CharacterInstanceID, event.UserID == p.member.ID)
 }
 
 func rollHistoryForScene(session *Session, sceneID string) []RollEvent {
@@ -423,9 +441,13 @@ func (s *Server) sendRollHistory(session *Session, peer *peer) {
 		return
 	}
 	actions, hasMore := actionHistoryPageForPeer(session, peer, 0)
+	rolls := rollHistoryForScene(session, scene.ID)
+	if scene.ObstacleSettings.FieldOfView && peerUsesPlayerProjection(peer) {
+		rolls = slices.DeleteFunc(rolls, func(event RollEvent) bool { return !rollVisibleInVision(session, peer, event) })
+	}
 	s.send(peer, map[string]any{
 		"type": "rollHistory", "sceneId": scene.ID, "rollRevision": session.RollRevision,
-		"replayed": true, "events": rollHistoryForScene(session, scene.ID),
+		"replayed": true, "events": rolls,
 		"actionRevision": session.ActionRevision, "actionGeneration": session.ActionGeneration,
 		"actions": actions, "actionHistoryHasMore": hasMore,
 		"pendingActions": pendingActionViews(session, peer),

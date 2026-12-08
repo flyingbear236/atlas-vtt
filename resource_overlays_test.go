@@ -82,30 +82,35 @@ func TestTokenEffectOverlayProjectsOnlyAccessibleEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance := ss.CharacterInstances["other"]
-	if tokenEffectIndicator(batch.registry, instance) != "temporary" {
-		t.Fatal("missing temporary effect indicator")
-	}
-	if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, gm, false)[instance.ID]; display.EffectIndicator != "temporary" {
-		t.Fatalf("GM did not receive effect indicator: %+v", display)
+	temporary := &tokenEffectNames{Temporary: []string{"Горение"}}
+	if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, gm, false)[instance.ID]; !reflect.DeepEqual(display.EffectNames, temporary) {
+		t.Fatalf("GM did not receive the temporary effect name: %+v", display.EffectNames)
 	}
 	for _, viewer := range []*Member{player, gm} {
-		if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, viewer, viewer == gm)[instance.ID]; display.EffectIndicator != "" {
-			t.Fatalf("unowned character exposed effect indicator: %+v", display)
+		if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, viewer, viewer == gm)[instance.ID]; display.EffectNames != nil {
+			t.Fatalf("unowned character exposed effect names: %+v", display.EffectNames)
 		}
 	}
 	token := scene.Tokens["t"]
 	token.OwnerIDs = []string{player.ID}
 	scene.Tokens[token.ID] = token
-	if !canInspectTokenEffects(ss, player, false, instance.ID) {
-		t.Fatal("owner cannot inspect effects")
+	if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, player, false)[instance.ID]; !reflect.DeepEqual(display.EffectNames, temporary) {
+		t.Fatalf("owner did not receive the temporary effect name: %+v", display.EffectNames)
 	}
 	effects := tokenEffectsForHover(ss, player, batch.registry, instance, "temporary")
 	if len(effects) != 1 || !effects[0].RetainOnExit || !effects[0].TickAtStart || effects[0].TickIntervalMS != ss.realInterval() || len(effects[0].NextTick) != 1 {
 		t.Fatalf("area effect details: %+v", effects)
 	}
-	instance.TimedEffects = nil
+	instance.InheritEffects = false
 	instance.EffectIDs = []string{"blind"}
-	if tokenEffectIndicator(batch.registry, instance) != "permanent" || len(tokenEffectsForHover(ss, player, batch.registry, instance, "temporary")) != 0 {
+	instance.TimedEffects = append(instance.TimedEffects, TimedEffect{ID: "duplicate-blind", EffectID: "blind"})
+	mixed := &tokenEffectNames{Temporary: []string{"Горение"}, Permanent: []string{"Слепота"}}
+	if names := tokenEffectNamesForCharacter(batch.registry, instance); !reflect.DeepEqual(names, mixed) {
+		t.Fatalf("mixed effect names include a suppressed modifier or omit an active one: %+v", names)
+	}
+	instance.TimedEffects = nil
+	permanent := &tokenEffectNames{Permanent: []string{"Слепота"}}
+	if names := tokenEffectNamesForCharacter(batch.registry, instance); !reflect.DeepEqual(names, permanent) || len(tokenEffectsForHover(ss, player, batch.registry, instance, "temporary")) != 0 {
 		t.Fatal("direct modifier counted as temporary")
 	}
 	if all := tokenEffectsForHover(ss, player, batch.registry, instance, "all"); len(all) != 1 || len(all[0].Targets) != 1 || all[0].Targets[0] != "Зрение" {

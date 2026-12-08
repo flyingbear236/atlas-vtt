@@ -1,12 +1,12 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {arrangeResourceOverlays,resourceOverlayLabel,resourceOverlaySample} from './resource-overlay-editor.js';
-import {resourceOverlayPresentation,truncateOverlayText,tokenLabelLayout,resourceOverlayOffset,showsTokenEffects,tokenEffectBadgeAt} from './token-renderer.js';
+import {drawTokens,resourceOverlayPresentation,truncateOverlayText,tokenLabelLayout,resourceOverlayOffset,showsTokenEffects,tokenEffectBadgeAt} from './token-renderer.js';
 
 const overlay=(id,position,slot=1)=>({statId:id,position,slot,enabled:true,showName:true,color:'#ef963d',mode:'text'});
 
 test('token effect filters honor the projection and hover follows badge paint order',()=>{
- const temporary={effectIndicator:'temporary'},permanent={effectIndicator:'permanent'};
+ const temporary={effectNames:{temporary:['Горение']}},permanent={effectNames:{permanent:['Слепота']}};
  assert.equal(showsTokenEffects(temporary,'temporary'),true);
  assert.equal(showsTokenEffects(permanent,'temporary'),false);
  assert.equal(showsTokenEffects(permanent,'all'),true);
@@ -16,6 +16,40 @@ test('token effect filters honor the projection and hover follows badge paint or
  assert.equal(tokenEffectBadgeAt([badge,{...badge,tokenId:'over',left:30}],40,5),'over');
  assert.equal(tokenEffectBadgeAt([badge,{...badge,tokenId:'over',left:30}],15,5),'under');
  assert.equal(tokenEffectBadgeAt([badge],15,19),'');
+});
+
+test('the token badge lists filtered names and its full height responds to hover',()=>{
+ const token={id:'token',characterInstanceId:'character',floorId:'floor',name:'Токен',x:130,y:180,size:20};
+ const characterDisplays={character:{effectNames:{
+  temporary:['Горение','Длинное название эффекта '.repeat(5)],
+  permanent:['Слепота','Стойкость','Защита','Скорость'],
+ }}};
+ const draw=(effectMode,y=token.y)=>{
+  const lines=[],effectBadges=[];
+  const ctx={
+   save(){},restore(){},setTransform(){},drawImage(){},fillRect(){},
+   measureText:text=>({width:text.length*8}),
+   fillText:text=>lines.push(text),
+  };
+  drawTokens({
+   ctx,camera:{x:0,y:0,scale:1},viewport:{w:400,h:400},dpr:1,tokens:{token},
+   index:{query:()=>[{...token,y}]},visuals:new Map(),moving:new Set(),queue:[],
+   artwork:{begin(){},get:()=>({})},delta:0,floorId:'floor',characterDisplays,effectMode,effectBadges,
+  });
+  return {lines,effectBadges};
+ };
+ const temporary=draw('temporary');
+ assert.equal(temporary.lines.length,2);
+ assert.equal(temporary.lines[0],'Горение');
+ assert.ok(temporary.lines[1].endsWith('…'));
+ const all=draw('all');
+ assert.deepEqual(all.lines,[...temporary.lines,'Слепота','Стойкость','Защита','Скорость']);
+ assert.deepEqual(draw('all',100).lines,[...temporary.lines,'Слепота','+3']);
+ const [badge]=all.effectBadges;
+ assert.equal(tokenEffectBadgeAt(all.effectBadges,token.x,badge.top+1),token.id);
+ assert.equal(tokenEffectBadgeAt(all.effectBadges,token.x,badge.bottom-1),token.id);
+ assert.equal(tokenEffectBadgeAt(all.effectBadges,token.x,badge.top-1),'');
+ assert.deepEqual(draw('off'),{lines:[],effectBadges:[]});
 });
 
 test('four indicators are assigned unique slots, preserving each side order',()=>{

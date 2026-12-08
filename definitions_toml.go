@@ -101,6 +101,7 @@ type RulesetReplacementDiff struct {
 	Effects    DefinitionReplacementChanges `json:"effects"`
 	Objects    DefinitionReplacementChanges `json:"objects"`
 	Characters DefinitionReplacementChanges `json:"characters"`
+	Obstacles  DefinitionReplacementChanges `json:"obstacles"`
 }
 
 type RulesetDefinitionConflictError struct {
@@ -320,7 +321,7 @@ func rulesetSnapshotHasContent(snapshot RulesetSnapshot) bool {
 		len(snapshot.Registry.Stats) != 0 ||
 		len(snapshot.Registry.Actions) != 0 ||
 		len(snapshot.Registry.Presets) != 0 || len(snapshot.Registry.Effects) != 0 ||
-		len(snapshot.Registry.Objects) != 0 || len(snapshot.Characters) != 0 || len(snapshot.SceneObjects) != 0
+		len(snapshot.Registry.Objects) != 0 || len(snapshot.Characters) != 0 || len(snapshot.SceneObjects) != 0 || len(snapshot.ObstaclePresets) != 0
 }
 
 func rulesetFileRegistry(snapshot RulesetSnapshot, manifest RulesetFileManifest) CampaignRegistry {
@@ -469,6 +470,7 @@ func diffRulesetFields(old, next map[string]*RulesetFields) DefinitionReplacemen
 func diffRulesetSnapshots(old, next RulesetSnapshot) RulesetReplacementDiff {
 	diff := DiffRulesetRegistries(old.Registry, next.Registry)
 	diff.Characters = diffRulesetFields(old.Characters, next.Characters)
+	diff.Obstacles = diffRulesetFields(old.ObstaclePresets, next.ObstaclePresets)
 	return diff
 }
 

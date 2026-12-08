@@ -112,6 +112,9 @@ func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, camp
 	if err := validateRulesetMediaAssets(session, ruleset); err != nil {
 		return nil, err
 	}
+	if err := validateCampaignObstacleReferences(session.Scenes, ruleset); err != nil {
+		return nil, err
+	}
 	updates, err := seedRulesetCharacters(session.CharacterInstances, session.Ruleset.Characters, ruleset, next)
 	if err != nil {
 		return nil, err
@@ -585,6 +588,12 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 }
 
 func (s *Server) publishRegistryChanged(session *Session) {
+	for _, scene := range session.Scenes {
+		if session.sceneHasAreaModifiers(scene) {
+			session.areaModifiersDirty = true
+			break
+		}
+	}
 	if len(session.PendingActions) != 0 {
 		s.expireSessionActions(session, time.Now())
 	}
@@ -593,11 +602,25 @@ func (s *Server) publishRegistryChanged(session *Session) {
 			msg := map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision}
 			if !peerUsesPlayerProjection(peer) {
 				msg["manualAreaOptions"] = manualAreaOptions(session)
+				msg["obstaclePresets"] = obstaclePresetProjection(session.Ruleset)
+			}
+			scene := session.Scenes[peer.sceneID]
+			if sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) && scene.ObstacleSettings.Collisions {
+				floorID := currentFloorForPeer(peer, scene)
+				if scene.Floors[floorID].Obstacles != nil {
+					msg["obstacleCollision"] = projectObstacles(session, scene, floorID, true)
+					msg["obstacleSceneId"] = scene.ID
+				}
 			}
 			s.send(peer, msg)
-			if scene := session.Scenes[peer.sceneID]; sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
+			if sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
 				s.sendMapState(session, scene, peer)
 			}
+		}
+	}
+	for _, scene := range session.Scenes {
+		if scene.ObstacleSettings.FieldOfView || len(scene.Areas) > 0 {
+			s.publishAreaState(session, scene)
 		}
 	}
 	s.publishResourceOverlayConfig(session)
@@ -830,6 +853,9 @@ func prepareRulesetInstall(session *Session, snapshot RulesetSnapshot) (Session,
 		return next, nil, err
 	}
 	if err = validateRulesetMediaAssets(session, snapshot); err != nil {
+		return next, nil, err
+	}
+	if err = validateCampaignObstacleReferences(session.Scenes, snapshot); err != nil {
 		return next, nil, err
 	}
 	removed, overlays, err := prepareRulesetReplacement(session, &next, registry, nil, nil)

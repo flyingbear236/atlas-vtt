@@ -24,6 +24,7 @@ type distancePlan struct {
 	unit    string
 }
 type areaPlan struct {
+	AreaSpatial
 	radius                      *distancePlan
 	duration                    *Expression
 	effectID, color             string
@@ -70,8 +71,17 @@ func (s RulesetSnapshot) validateArea(raw any, selector string) error {
 		switch k {
 		case "shape", "radius", "duration", "effect", "color", "visible", "mode", "grant", "tick_at", "retain_on_exit":
 		default:
-			return fmt.Errorf("unknown area field %s", k)
+			if !areaSpatialField(k) {
+				return fmt.Errorf("unknown area field %s", k)
+			}
 		}
+	}
+	spatial, err := readAreaSpatial(f)
+	if err != nil {
+		return err
+	}
+	if err = spatial.validate(s.Registry.Effects, true); err != nil {
+		return err
 	}
 	if f["shape"] != "circle" {
 		return fmt.Errorf("area.shape must be circle")
@@ -160,6 +170,10 @@ func compileArea(f map[string]any, programs map[string]*Expression, prefix strin
 		return nil, err
 	}
 	a := &areaPlan{radius: radius, color: "#FF5522", visible: true, instant: f["mode"] == "instant"}
+	a.AreaSpatial, err = readAreaSpatial(f)
+	if err != nil {
+		return nil, err
+	}
 	a.tickAt, _ = f["tick_at"].(string)
 	a.retainOnExit, _ = f["retain_on_exit"].(bool)
 	if c, ok := f["color"].(string); ok {
@@ -268,33 +282,46 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 // Physical radius is independent of grid and camera. Each scene owns a bounded
 // collection; source reads survive consumption of the inventory item.
 type AreaEffect struct {
-	Manual       bool              `json:"manual,omitempty"`
-	TickAt       string            `json:"tickAt,omitempty"`
-	RetainOnExit bool              `json:"retainOnExit,omitempty"`
-	ID           string            `json:"id"`
-	FloorID      string            `json:"floorId"`
-	Center       ScenePoint        `json:"center"`
-	RadiusMeters float64           `json:"radiusMeters"`
-	EffectID     string            `json:"effectId"`
-	ActionID     string            `json:"actionId,omitempty"`
-	Source       ActionInstanceRef `json:"source"`
-	SourceFields capturedFields    `json:"sourceFields,omitempty"`
-	RemainingMS  int64             `json:"remainingMs"`
-	ProgressMS   int64             `json:"progressMs,omitempty"`
-	Color        string            `json:"color"`
-	Visible      bool              `json:"visible"`
-	Paused       bool              `json:"paused,omitempty"`
-	anchor       time.Time
+	AreaSpatial
+	GeometryRevision uint64            `json:"geometryRevision,omitempty"`
+	Manual           bool              `json:"manual,omitempty"`
+	TickAt           string            `json:"tickAt,omitempty"`
+	RetainOnExit     bool              `json:"retainOnExit,omitempty"`
+	ID               string            `json:"id"`
+	FloorID          string            `json:"floorId"`
+	Center           ScenePoint        `json:"center"`
+	RadiusMeters     float64           `json:"radiusMeters"`
+	EffectID         string            `json:"effectId"`
+	ActionID         string            `json:"actionId,omitempty"`
+	Source           ActionInstanceRef `json:"source"`
+	SourceFields     capturedFields    `json:"sourceFields,omitempty"`
+	RemainingMS      int64             `json:"remainingMs"`
+	ProgressMS       int64             `json:"progressMs,omitempty"`
+	Color            string            `json:"color"`
+	Visible          bool              `json:"visible"`
+	Paused           bool              `json:"paused,omitempty"`
+	anchor           time.Time
 }
 
 func (a AreaEffect) radiusWorld(scene *Scene) float64 {
 	return a.RadiusMeters / scene.MapTools.Calibration.MetersPerUnit
 }
-func (a AreaEffect) contains(scene *Scene, t Token) bool {
-	d, ok := scene.MapTools.Calibration.distanceMeters(a.Center, ScenePoint{t.X, t.Y})
-	return ok && tokenFloorID(scene, t) == a.FloorID && d <= a.RadiusMeters+1e-9
+func (a AreaEffect) contains(scene *Scene, t Token, rules ...*compiledObstaclePresets) bool {
+	return tokenFloorID(scene, t) == a.FloorID && a.containsPoint(scene, ScenePoint{t.X, t.Y}, rules...)
 }
-func (a AreaEffect) recipients(scene *Scene) []string {
+func (a AreaEffect) containsPoint(scene *Scene, point ScenePoint, rules ...*compiledObstaclePresets) bool {
+	d, ok := scene.MapTools.Calibration.distanceMeters(a.Center, point)
+	if !ok || d > a.RadiusMeters+1e-9 {
+		return false
+	}
+	var presets *compiledObstaclePresets
+	if len(rules) > 0 {
+		presets = rules[0]
+	}
+	geometry := a.geometry(scene, presets)
+	return geometry.contains(point)
+}
+func (a AreaEffect) recipients(scene *Scene, rules ...*compiledObstaclePresets) []string {
 	r := a.radiusWorld(scene)
 	if !(r > 0 && r <= maxAreaWorldRadius) {
 		return nil
@@ -302,7 +329,7 @@ func (a AreaEffect) recipients(scene *Scene) []string {
 	p := a.Center
 	ids := map[string]bool{}
 	for _, t := range scene.ensureRuntime().query(SceneRegion{Left: p.X - r, Right: p.X + r, Top: p.Y - r, Bottom: p.Y + r}) {
-		if t.CharacterInstanceID != "" && a.contains(scene, t) {
+		if t.CharacterInstanceID != "" && a.contains(scene, t, rules...) {
 			ids[t.CharacterInstanceID] = true
 			if len(ids) > maxAreaRecipients {
 				break
@@ -369,7 +396,8 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 	if p.immediate && def.periodic == nil {
 		return fmt.Errorf("instant area.effect requires a periodic apply definition")
 	}
-	recipients := a.recipients(scene)
+	a.AreaSpatial = p.AreaSpatial
+	recipients := a.recipients(scene, r.session.Ruleset.obstaclePlan)
 	if len(recipients) > maxAreaRecipients {
 		return fmt.Errorf("too many recipients in area")
 	}
@@ -464,6 +492,7 @@ func (a AreaEffect) timed(cid string, ms int64) TimedEffect {
 // The GM can place an area without an inventory provider. Required scalar
 // source fields for periodic effects are explicitly supplied at placement.
 type manualAreaRequest struct {
+	AreaSpatial
 	EffectID     string         `json:"effectId"`
 	TickAt       string         `json:"tickAt,omitempty"`
 	RetainOnExit bool           `json:"retainOnExit,omitempty"`
@@ -535,6 +564,9 @@ func (b *effectClockBatch) createManualArea(scene *Scene, req *manualAreaRequest
 		return fmt.Errorf("Нет скомпилированного рулсета")
 	}
 	def := registry.mechanics.effects[req.EffectID]
+	if err := req.AreaSpatial.validate(b.ss.Ruleset.Registry.Effects, true); err != nil {
+		return err
+	}
 	if req.TickAt != "" && (def == nil || def.periodic == nil) {
 		return fmt.Errorf("фаза требует периодического эффекта")
 	}
@@ -562,10 +594,11 @@ func (b *effectClockBatch) createManualArea(scene *Scene, req *manualAreaRequest
 		return fmt.Errorf("Превышен лимит областей")
 	}
 	a := AreaEffect{ID: id(), Manual: true, TickAt: req.TickAt, RetainOnExit: req.RetainOnExit, FloorID: floor, Center: req.Center, RadiusMeters: req.RadiusMeters, EffectID: req.EffectID, RemainingMS: req.DurationMS, Color: req.Color, Visible: req.Visible, SourceFields: req.SourceFields, anchor: now}
+	a.AreaSpatial = req.AreaSpatial
 	if !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) {
 		return fmt.Errorf("Задайте масштаб сцены и допустимый радиус")
 	}
-	if len(a.recipients(scene)) > maxAreaRecipients {
+	if len(a.recipients(scene, b.ss.Ruleset.obstaclePlan)) > maxAreaRecipients {
 		return fmt.Errorf("Слишком много целей в области")
 	}
 	b.areaStage(scene, append(slices.Clone(scene.Areas), a))
@@ -587,6 +620,9 @@ func validateAreas(ss *Session) error {
 		}
 		seen := map[string]bool{}
 		for _, a := range scene.Areas {
+			if err := a.AreaSpatial.validate(ss.Ruleset.Registry.Effects, true); err != nil {
+				return err
+			}
 			if a.TickAt != "" && !validEffectPhase(a.TickAt) || validateID(a.ID) != nil || seen[a.ID] || scene.Floors[a.FloorID].ID == "" || !validMapPoint(a.Center) || !regionNumber(a.RadiusMeters) || a.RadiusMeters <= 0 || !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) || (!a.Manual && validateID(a.Source.CharacterID) != nil || a.Manual && (a.Source.CharacterID != "" || a.Source.ItemID != "")) || a.Source.ElementID != "" || (a.Source.ItemID != "" && validateID(a.Source.ItemID) != nil) || !areaColorPattern.MatchString(a.Color) || a.RemainingMS == 0 || a.RemainingMS < -1 || a.RemainingMS > maxTimedMS || a.ProgressMS < 0 || a.ProgressMS >= 86400000 || ss.Ruleset.Registry.Effects[a.EffectID] == nil || len(a.SourceFields) > maxExpressionSteps {
 				return fmt.Errorf("invalid area %s", a.ID)
 			}
@@ -605,17 +641,21 @@ func validateAreas(ss *Session) error {
 }
 
 type areaView struct {
-	ID           string          `json:"id"`
-	FloorID      string          `json:"floorId"`
-	Center       ScenePoint      `json:"center"`
-	RadiusMeters float64         `json:"radiusMeters"`
-	Color        string          `json:"color"`
-	Visible      bool            `json:"visible"`
-	RemainingMS  int64           `json:"remainingMs"`
-	EffectID     string          `json:"effectId,omitempty"`
-	Paused       bool            `json:"paused,omitempty"`
-	ActionID     string          `json:"actionId,omitempty"`
-	Inspection   *areaInspection `json:"inspection,omitempty"`
+	ReuseContour     bool            `json:"reuseContour,omitempty"`
+	GeometryRevision uint64          `json:"geometryRevision,omitempty"`
+	Contour          []ScenePoint    `json:"contour,omitempty"`
+	Spatial          *AreaSpatial    `json:"spatial,omitempty"`
+	ID               string          `json:"id"`
+	FloorID          string          `json:"floorId"`
+	Center           ScenePoint      `json:"center"`
+	RadiusMeters     float64         `json:"radiusMeters"`
+	Color            string          `json:"color"`
+	Visible          bool            `json:"visible"`
+	RemainingMS      int64           `json:"remainingMs"`
+	EffectID         string          `json:"effectId,omitempty"`
+	Paused           bool            `json:"paused,omitempty"`
+	ActionID         string          `json:"actionId,omitempty"`
+	Inspection       *areaInspection `json:"inspection,omitempty"`
 }
 
 type areaInspection struct {
@@ -668,7 +708,7 @@ func inspectArea(ss *Session, a AreaEffect) *areaInspection {
 	return v
 }
 
-func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion) []areaView {
+func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion, views ...*peerVision) []areaView {
 	out := []areaView{}
 	for _, a := range scene.Areas {
 		if player && (!a.Visible || a.FloorID != floor) {
@@ -678,8 +718,14 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 		if player && region != nil && (a.Center.X+r < region.Left || a.Center.X-r > region.Right || a.Center.Y+r < region.Top || a.Center.Y-r > region.Bottom) {
 			continue
 		}
+		if player && len(views) > 0 && !areaInVision(scene, a, views[0], ss.Ruleset.obstaclePlan) {
+			continue
+		}
 		v := areaView{ID: a.ID, FloorID: a.FloorID, Center: a.Center, RadiusMeters: a.RadiusMeters, Color: a.Color, Visible: a.Visible, RemainingMS: a.RemainingMS}
+		v.Contour = a.geometry(scene, ss.Ruleset.obstaclePlan).contour
 		if !player {
+			v.GeometryRevision = a.GeometryRevision
+			v.Spatial = &a.AreaSpatial
 			v.EffectID = a.EffectID
 			v.Paused = a.Paused
 			v.ActionID = a.ActionID
@@ -688,6 +734,30 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 		out = append(out, v)
 	}
 	return out
+}
+
+func trackAreaContours(p *peer, areas []areaView, reuse bool) []areaView {
+	if p == nil {
+		return areas
+	}
+	var next map[string]*ScenePoint
+	for i := range areas {
+		a := &areas[i]
+		if len(a.Contour) == 0 {
+			continue
+		}
+		if next == nil {
+			next = make(map[string]*ScenePoint, len(areas))
+		}
+		first := &a.Contour[0]
+		next[a.ID] = first
+		if reuse && p.areaContours[a.ID] == first {
+			a.Contour = nil
+			a.ReuseContour = true
+		}
+	}
+	p.areaContours = next
+	return areas
 }
 
 func areaPlayerWriteAllowed(ss *Session, apply *actionApply) bool {
@@ -701,7 +771,7 @@ func (a actionAudience) seesTargetToken(t Token) bool {
 	if peerUsesPlayerProjection(a.peer) && !tokenIntersectsTargetBounds(t, a.scene.Floors[tokenFloorID(a.scene, t)].RenderBounds) {
 		return false
 	}
-	return true
+	return a.vision.seesToken(a.scene, t, false)
 }
 func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error {
 	plan := a.session.Ruleset.actionPlans[req.ActionID]
@@ -710,7 +780,7 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	}
 	if req.ActorTokenID != "" || plan.spatial() {
 		t, ok := a.scene.Tokens[req.ActorTokenID]
-		if !ok || t.CharacterInstanceID != req.CharacterID || !memberCanControlToken(a.peer.member, t) || !tokenVisibleToPeer(a.peer, t) {
+		if !ok || t.CharacterInstanceID != req.CharacterID || !peerCanControlToken(a.peer, t) || !tokenVisibleToPeer(a.peer, t) {
 			return fmt.Errorf("Токен исполнителя недоступен")
 		}
 		if plan.spatial() && tokenFloorID(a.scene, t) != currentFloorForPeer(a.peer, a.scene) {
@@ -728,7 +798,10 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 		if plan.selector != "select(point)" || p.FloorID != currentFloorForPeer(a.peer, a.scene) || !validMapPoint(p.ScenePoint) {
 			return fmt.Errorf("Точка недоступна")
 		}
-		if !memberIsGM(a.peer.member) {
+		if !a.vision.seesPoint(p.FloorID, p.ScenePoint) {
+			return fmt.Errorf("Точка недоступна")
+		}
+		if peerUsesPlayerProjection(a.peer) {
 			if bounds := a.scene.Floors[p.FloorID].RenderBounds; bounds != nil && !pointInPolygon(*bounds, p.ScenePoint) {
 				return fmt.Errorf("Точка недоступна")
 			}
@@ -740,9 +813,12 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	return nil
 }
 func (s *Server) publishAreaState(ss *Session, scene *Scene, presentation ...*actionJournalEntry) {
+	s.publishVisionChanges(ss, scene)
 	for p := range s.peers {
 		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) && (!p.playerPreview || scene.Published) {
-			message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": projectAreas(ss, scene, peerUsesPlayerProjection(p), currentFloorForPeer(p, scene), p.region)}
+			floor := currentFloorForPeer(p, scene)
+			areas := projectAreas(ss, scene, peerUsesPlayerProjection(p), floor, p.region, visionForPeer(ss, scene, p, floor))
+			message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": trackAreaContours(p, areas, true)}
 			if len(presentation) != 0 {
 				if id := audienceForAction(ss, p).presentationID(presentation[0]); id != "" {
 					message["executionId"] = id

@@ -140,8 +140,18 @@ type FloorProperties struct {
 	ShowWalkableToPlayers      *bool    `json:"showWalkableToPlayers,omitempty"`
 }
 type Command struct {
-	CombatMove               *CombatMove                `json:"combatMove,omitempty"`
-	AdministrativeMove       bool                       `json:"administrativeMove,omitempty"`
+	VisionMode   string             `json:"visionMode,omitempty"`
+	LookAngle    *float64           `json:"lookAngle,omitempty"`
+	AreaGeometry *areaGeometryPatch `json:"areaGeometry,omitempty"`
+
+	CombatMove         *CombatMove `json:"combatMove,omitempty"`
+	AdministrativeMove bool        `json:"administrativeMove,omitempty"`
+
+	IgnoreObstacles                  bool              `json:"ignoreObstacles,omitempty"`
+	ObstaclePatch                    *ObstaclePatch    `json:"obstaclePatch,omitempty"`
+	ObstacleSettings                 *ObstacleSettings `json:"obstacleSettings,omitempty"`
+	ExpectedObstacleSettingsRevision *uint64           `json:"expectedObstacleSettingsRevision,omitempty"`
+
 	ManualArea               *manualAreaRequest         `json:"manualArea,omitempty"`
 	AreaID                   string                     `json:"areaId,omitempty"`
 	MapToolPatch             *MapToolPatch              `json:"mapToolPatch,omitempty"`
@@ -381,7 +391,21 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	characterStateChanged := false
 	oldMovementUsed := scene.Initiative.MovementUsed
 	switch c.Type {
+	case "visionDirection":
+		if c.Seq == 0 || p.sceneID != sceneID || !exists || !previewContextMatches(p, c) ||
+			!scene.ObstacleSettings.FieldOfView || !peerCanControlToken(p, old) ||
+			(peerUsesPlayerProjection(p) && (old.Hidden || tokenFloorID(scene, old) != currentFloorForPeer(p, scene))) ||
+			c.LookAngle == nil || !validNumber(*c.LookAngle) || *c.LookAngle < 0 || *c.LookAngle >= 360 ||
+			resolveVisionLens(ss, old.CharacterInstanceID).angle >= 360 {
+			issue = "Направление взгляда недоступно"
+			break
+		}
+		t.LookAngle = *c.LookAngle
 	case "move", "final", "combatMove":
+		if p.playerPreview && !peerCanControlToken(p, old) {
+			issue = "Токен недоступен в режиме игрока"
+			break
+		}
 		if c.AdministrativeMove && (!gm || p.playerPreview || c.Type == "combatMove") {
 			issue = "Административное перемещение доступно ведущему"
 			break
@@ -435,9 +459,14 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			// it must neither move the teleported token nor surface a spurious error.
 			break
 		}
-		if c.Type != "combatMove" && peerUsesPlayerProjection(p) && !CanMoveTokenSegment(scene, old.FloorID, ScenePoint{X: old.X, Y: old.Y}, ScenePoint{X: c.Token.X, Y: c.Token.Y}) {
-			issue = movementBlockedIssue
-			break
+		if c.Type != "combatMove" && !c.AdministrativeMove {
+			from, to := ScenePoint{X: old.X, Y: old.Y}, ScenePoint{X: c.Token.X, Y: c.Token.Y}
+			player := peerUsesPlayerProjection(p)
+			limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan, ignoreAreas: !player, ignoreObstacles: !player && c.IgnoreObstacles}
+			if !scene.movementAllowed(old.FloorID, from, to, limits) {
+				issue = movementBlockedIssue
+				break
+			}
 		}
 		t.X = c.Token.X
 		t.Y = c.Token.Y
@@ -949,6 +978,10 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	if issue == "" {
 		s.diagnostic(slog.LevelInfo, "campaign.changed", "campaign", ss.ID, "operation", diagnosticCommand(c.Type), "scene", changedSceneID, "revision", ss.CampaignRevision, "scenes", len(ss.Scenes))
 		for peer := range s.peers {
+			if peer.session == ss.ID && changedMemberID != "" && peer.member.ID == changedMemberID && peer.playerPreview && !memberIsGM(peer.member) {
+				s.setPeerPlayerPreview(peer, false)
+				peer.activeTokenID = ""
+			}
 			if peer.session != ss.ID || peer.sceneID != changedSceneID {
 				continue
 			}
@@ -993,8 +1026,8 @@ func tokenVisibleToPeer(p *peer, token Token) bool {
 	return !peerUsesPlayerProjection(p) || !token.Hidden
 }
 
-func tokenLoadedForPeer(p *peer, scene *Scene, token Token) bool {
-	if !tokenVisibleToPeer(p, token) {
+func tokenLoadedForPeer(ss *Session, p *peer, scene *Scene, token Token) bool {
+	if !viewerCanSeeToken(ss, scene, p, token, true) {
 		return false
 	}
 	if _, visible := visibleFloorSet(scene, currentFloorForPeer(p, scene))[tokenFloorID(scene, token)]; !visible {
@@ -1073,7 +1106,17 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		if p.session != ss.ID || p.sceneID != sceneID {
 			continue
 		}
-		s.publishTokenLocator(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+		if !scene.ObstacleSettings.FieldOfView || !p.playerPreview || t.ID == p.activeTokenID {
+			s.publishTokenLocator(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+		}
+		if p.previewChoicesSent && p.playerPreview && memberIsGM(p.member) && kind != "move" &&
+			(!t.Hidden || existed && !old.Hidden) {
+			message := map[string]any{"type": "previewTokenChoice", "sceneId": scene.ID, "id": t.ID}
+			if kind != "delete" && !t.Hidden {
+				message["choice"] = previewTokenChoice{t.ID, presented.Name, tokenFloorID(scene, t)}
+			}
+			s.send(p, message)
+		}
 		if initiativeChanged && sceneVisible(scene, p.member) {
 			s.sendMapState(ss, scene, p)
 		}
@@ -1086,14 +1129,35 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		}
 		if peerUsesPlayerProjection(p) && previousActive != p.activeTokenID {
 			s.send(p, s.snapshotSceneForPeer(ss, p))
+			if scene.ObstacleSettings.FieldOfView {
+				continue
+			}
 		}
-		oldLoaded := existed && tokenLoadedForPeer(p, scene, old)
-		newLoaded := kind != "delete" && tokenLoadedForPeer(p, scene, t)
+		if s.refreshVisionProjection(ss, scene, p, t.ID) {
+			if memberIsGM(p.member) && !p.playerPreview {
+				s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+			}
+			continue
+		}
+		oldLoaded := existed && tokenLoadedForPeer(ss, p, scene, old)
+		newLoaded := kind != "delete" && tokenLoadedForPeer(ss, p, scene, t)
+		if p.visionSent != nil {
+			_, oldLoaded = p.visionTokens[old.ID]
+			newLoaded = newLoaded && tokenInVision(p, scene, p.visionSent, t)
+			if newLoaded {
+				p.visionTokens[t.ID] = t
+			} else {
+				delete(p.visionTokens, t.ID)
+			}
+			if trackTurn && (oldLoaded != newLoaded || existed && tokenInVision(p, scene, p.visionSent, old) != tokenInVision(p, scene, p.visionSent, t)) {
+				s.sendMapState(ss, scene, p)
+			}
+		}
 		// Loaded tokens already carry the same fields in their regular event.
 		// The separate catalog stream is only needed to keep off-region entries fresh.
 		if !newLoaded {
 			s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
-			if trackTurn && peerUsesPlayerProjection(p) && scene.Published && tokenVisibleToPeer(p, t) && !tokenHasLocatorForPeer(t, p) {
+			if trackTurn && peerUsesPlayerProjection(p) && scene.Published && viewerCanSeeToken(ss, scene, p, t, false) && !tokenHasLocatorForPeer(t, p) {
 				s.send(p, map[string]any{"type": "initiativePosition", "sceneId": sceneID, "tokenId": t.ID, "position": turnPosition(scene, t)})
 			}
 		}
@@ -1114,14 +1178,17 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 			} else {
 				v["type"] = "upsert"
 				v["token"] = presented
+				if p.visionSent != nil && visionOwnToken(p, t) {
+					v["visionAngle"] = resolveVisionLens(ss, t.CharacterInstanceID).angle
+				}
 				if presented.Asset != "" {
 					if asset, ok := ss.Assets[presented.Asset]; ok {
 						v["asset"] = publicAsset(asset)
 					}
 				}
 				if display, ok := characterDisplayForConfig(ss, registry, t.CharacterInstanceID); ok {
-					if display.EffectIndicator != "" && !canInspectTokenEffects(ss, p.member, p.playerPreview, t.CharacterInstanceID) {
-						display.EffectIndicator = ""
+					if len(registry.Effects) > 0 && canInspectTokenEffects(ss, p.member, p.playerPreview, t.CharacterInstanceID) {
+						display.EffectNames = tokenEffectNamesForCharacter(registry, ss.CharacterInstances[t.CharacterInstanceID])
 					}
 					v["characterDisplay"] = display
 				}

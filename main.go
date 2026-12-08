@@ -86,6 +86,7 @@ type Token struct {
 	Y                   float64  `json:"y"`
 	Size                float64  `json:"size"`
 	Rotation            float64  `json:"rotation"`
+	LookAngle           float64  `json:"lookAngle"`
 	Color               string   `json:"color"`
 	Opacity             float64  `json:"opacity"`
 	OwnerIDs            []string `json:"ownerIds"`
@@ -157,27 +158,35 @@ type Session struct {
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`
 }
 type peer struct {
-	conn              *websocket.Conn
-	member            *Member
-	session           string
-	out               chan any
-	sceneID           string
-	floorID           string
-	activeTokenID     string
-	region            *SceneRegion
-	delivery          uint64
-	playerPreview     bool
-	playerDetails     bool
-	previewRevision   uint64
-	previewAssetKey   string
-	characterID       string
-	characterWatch    uint64
-	characterDelta    bool
-	characterBaseline *characterSnapshot
-	mapEventAt        time.Time
-	mapSyncAt         time.Time
-	mapEventBudget    float64
-	mapSender         string
+	conn               *websocket.Conn
+	member             *Member
+	session            string
+	out                chan any
+	sceneID            string
+	floorID            string
+	activeTokenID      string
+	region             *SceneRegion
+	delivery           uint64
+	playerPreview      bool
+	playerDetails      bool
+	previewRevision    uint64
+	previewAssetKey    string
+	visionMode         string
+	visionAssetKey     string
+	previewChoicesSent bool
+	vision             *peerVision
+	visionSent         *peerVision
+	visionTokens       map[string]Token
+	visionElements     map[string]SceneElement
+	areaContours       map[string]*ScenePoint
+	characterID        string
+	characterWatch     uint64
+	characterDelta     bool
+	characterBaseline  *characterSnapshot
+	mapEventAt         time.Time
+	mapSyncAt          time.Time
+	mapEventBudget     float64
+	mapSender          string
 }
 type Server struct {
 	diag            *diagnosticLog
@@ -321,6 +330,9 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 			}
 			if !validateSceneStructure(scene, ss.Assets, ss.Members) {
 				return nil, fmt.Errorf("invalid scene %s in session %s", sceneID, sessionID)
+			}
+			if err := validateSceneObstacleReferences(scene, ss.Ruleset); err != nil {
+				return nil, fmt.Errorf("invalid scene %s in session %s: %w", sceneID, sessionID, err)
 			}
 			if ensureSceneStructure(scene) {
 				migrated = true
@@ -530,6 +542,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/definitions/file", s.readCurrentRulesetFile)
 	mux.HandleFunc("GET /api/definitions/file/download", s.downloadCurrentDefinitionFile)
 	mux.HandleFunc("GET /api/definitions/package/export", s.exportPortablePackage)
+	mux.HandleFunc("POST /api/definitions/obstacle-preset", s.saveObstaclePreset)
 	mux.HandleFunc("POST /api/definitions/package/preview", s.previewPortableImport)
 	mux.HandleFunc("POST /api/definitions/package/inventory", s.inventoryPortableImport)
 	mux.HandleFunc("POST /api/definitions/package/apply", s.applyPortableImport)
@@ -858,6 +871,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			if s.diag.enabled(slog.LevelDebug) {
 				s.diagnostic(slog.LevelDebug, "sync.requested", "campaign", p.session, "scene", diagnosticID(p.sceneID))
 			}
+			p.previewChoicesSent = false
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 			s.sendRollHistory(ss, p)
 		} else if msg.Type == "view" {
@@ -878,6 +892,10 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.region = &region
 				s.send(p, s.snapshotSceneForPeer(ss, p))
 			}
+		} else if msg.Type == "visionMode" {
+			s.setVisionMode(ss, p, msg)
+		} else if msg.Type == "visionAngle" {
+			s.sendVisionAngle(ss, p, msg)
 		} else if msg.Type == "playerPreview" {
 			if !memberIsGM(m) || msg.PreviewEnabled == nil {
 				s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
@@ -886,38 +904,61 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			} else {
 				changed := p.playerPreview != *msg.PreviewEnabled
 				s.setPeerPlayerPreview(p, *msg.PreviewEnabled)
+				if msg.ActiveTokenID != "" {
+					if token, ok := activeTokenForPeer(p, ss.Scenes[p.sceneID], msg.ActiveTokenID); ok {
+						p.activeTokenID = token.ID
+					}
+				}
 				if changed {
 					s.diagnostic(slog.LevelInfo, "scene.preview_changed", "campaign", p.session, "scene", diagnosticID(p.sceneID), "preview", p.playerPreview)
 					p.region = nil
 				}
-				p.floorID = currentFloorForPeer(p, ss.Scenes[p.sceneID])
+				scene := ss.Scenes[p.sceneID]
+				if token, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok {
+					p.floorID = tokenFloorID(scene, token)
+				}
 				s.send(p, s.snapshotSceneForPeer(ss, p))
-				if changed && len(ss.ActionHistory) > 0 {
+				if changed {
+					s.refreshCharacterWatchForSelection(ss, p)
 					s.sendRollHistory(ss, p)
 				}
 			}
 		} else if msg.Type == "activeToken" {
-			if p.sceneID == "" || msg.SceneID != p.sceneID || (memberIsGM(m) && !p.playerPreview) {
+			if scene := ss.Scenes[p.sceneID]; !sceneVisible(scene, m) || msg.SceneID != p.sceneID {
 				s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Токен нельзя сделать активным"})
-			} else if memberIsGM(m) && !previewContextMatches(p, msg) {
+			} else if !previewContextMatches(p, msg) {
 				s.send(p, map[string]any{"type": "error", "operation": "activeToken", "errorCode": previewContextChangedErrorCode, "message": previewContextChangedIssue, "previewRevision": p.previewRevision})
 				s.send(p, s.snapshotSceneForPeer(ss, p))
-			} else if token, ok := activeTokenForPeer(p, ss.Scenes[p.sceneID], msg.ActiveTokenID); !ok {
+			} else if token, ok := activeTokenForPeer(p, scene, msg.ActiveTokenID); !ok && !(memberIsGM(m) && msg.ActiveTokenID == "") {
 				s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Токен не принадлежит игроку"})
 			} else if msg.Region != nil && !msg.Region.valid() {
 				s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Некорректная область сцены"})
 			} else {
+				previousID, previousFloor := p.activeTokenID, p.floorID
 				p.activeTokenID = token.ID
-				p.floorID = tokenFloorID(ss.Scenes[p.sceneID], token)
+				if token.ID != "" {
+					p.floorID = tokenFloorID(scene, token)
+				}
 				if msg.Region != nil {
 					region := *msg.Region
-					if msg.Focus {
+					if msg.Focus && token.ID != "" {
 						width, height := region.Right-region.Left, region.Bottom-region.Top
 						region = SceneRegion{Left: token.X - width/2, Top: token.Y - height/2, Right: token.X + width/2, Bottom: token.Y + height/2}
 					}
 					p.region = &region
 				}
-				s.send(p, s.snapshotSceneForPeer(ss, p))
+				if memberIsGM(m) && !p.playerPreview && previousFloor == p.floorID && msg.Region == nil {
+					s.send(p, map[string]any{"type": "activeToken", "sceneId": scene.ID, "activeTokenId": token.ID})
+					if previousID != token.ID {
+						s.refreshVisionProjection(ss, scene, p, "", true)
+					}
+				} else {
+					s.send(p, s.snapshotSceneForPeer(ss, p))
+				}
+				if p.playerPreview && previousID != p.activeTokenID {
+					s.refreshCharacterWatchForSelection(ss, p)
+					s.send(p, map[string]any{"type": "actionProgressSync", "sceneId": scene.ID, "pendingActions": pendingActionViews(ss, p)})
+				}
 			}
 		} else if msg.Type == "subscribe" {
 			if msg.SceneID == "" {
@@ -929,12 +970,18 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.activeTokenID = ""
 				p.region = nil
 				p.delivery = 0
+				p.visionMode, p.previewChoicesSent = "", false
+				p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
 				s.send(p, s.snapshotCampaign(ss, m))
 			} else if msg.PreviewEnabled != nil && *msg.PreviewEnabled && !memberIsGM(m) {
 				s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
 			} else if scene := ss.Scenes[msg.SceneID]; scene == nil || (!memberIsGM(m) && !scene.Published) {
 				s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
 			} else {
+				if p.sceneID != msg.SceneID {
+					p.visionMode, p.previewChoicesSent = "", false
+					p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+				}
 				if msg.PreviewEnabled != nil {
 					s.setPeerPlayerPreview(p, *msg.PreviewEnabled)
 				}
@@ -944,6 +991,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.sceneID = msg.SceneID
 				s.diagnostic(slog.LevelInfo, "scene.opened", "campaign", p.session, "scene", diagnosticID(p.sceneID), "preview", p.playerPreview)
 				p.activeTokenID = msg.ActiveTokenID
+				if tok, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok && memberIsGM(m) && !p.playerPreview && msg.ViewFloorID == "" {
+					p.floorID = tokenFloorID(scene, tok)
+				}
 				if memberIsGM(m) && !p.playerPreview && scene.Floors[msg.ViewFloorID].ID != "" {
 					p.floorID = msg.ViewFloorID
 				}
@@ -1165,7 +1215,16 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	allowed := false
 	if ss != nil && m != nil {
 		previewKey := r.URL.Query().Get("previewKey")
-		if previewKey == "" {
+		viewKey := r.URL.Query().Get("visionKey")
+		if viewKey != "" {
+			for p := range s.peers {
+				if p.visionAssetKey == viewKey && p.session == ss.ID && p.member.ID == m.ID &&
+					p.sceneID == r.URL.Query().Get("scene") && peerUsesPlayerProjection(p) {
+					allowed = rasterVisibleToPeer(ss, p, parts[0], !universalMedia(ss.Assets[parts[0]]) || mediaPartSide(parts[1]) > 0 || parts[1] == "token.png")
+					break
+				}
+			}
+		} else if previewKey == "" {
 			a := ss.Assets[parts[0]]
 			if universalMedia(a) && mediaPartSide(parts[1]) == 0 && parts[1] != "token.png" {
 				allowed = sceneRasterVisibleToAtToken(ss, m, r.URL.Query().Get("scene"), parts[0], r.URL.Query().Get("activeTokenId"))
@@ -1186,8 +1245,11 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("objectEditor") == "1" && memberIsGM(m) {
 			allowed = true
 		}
-		if (!universalMedia(ss.Assets[parts[0]]) || mediaPartSide(parts[1]) > 0) && validObjectMediaGrant(ss, m, parts[0], r.URL.Query().Get("objectGrant")) {
-			allowed = true
+		if !universalMedia(ss.Assets[parts[0]]) || mediaPartSide(parts[1]) > 0 {
+			grant := r.URL.Query().Get("objectGrant")
+			if validObjectMediaGrant(ss, m, parts[0], grant) || s.validVisionHoverMedia(ss, m, r.URL.Query().Get("scene"), parts[0], grant) {
+				allowed = true
+			}
 		}
 	}
 	asset := Asset{}
@@ -1225,7 +1287,7 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	} else if name == "token.png" && asset.Kind == assetKindAvatar {
 		name = "avatar.png"
 	}
-	if r.URL.Query().Get("objectGrant") != "" || r.URL.Query().Get("objectEditor") != "" {
+	if r.URL.Query().Get("objectGrant") != "" || r.URL.Query().Get("objectEditor") != "" || r.URL.Query().Get("visionKey") != "" {
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
