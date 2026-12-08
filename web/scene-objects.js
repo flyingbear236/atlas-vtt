@@ -1,5 +1,6 @@
 import {diag,failureMetadata} from './diagnostic-journal.js';
 import {inversePoint, tileAvailable} from './scene-content.js';
+import {renderTokenEffectInspection} from './character-effects.js';
 
 export const isSceneObject = element => !!element?.interaction && !element.interaction.disabled;
 const hoverAction = {id:Symbol('hover'),name:'Alt + наведение'};
@@ -36,7 +37,7 @@ function appendUnavailableOutcomes(row,count){
 // One small mask per asset, including shared images. Keep a bounded LRU; paths
 // are constructed only on first draw, not on every pointer event or frame.
 export class ObjectMasks {
-  constructor(limit=8*1024*1024,edge=256){this.limit=limit;this.edge=edge;this.entries=new Map();this.bytes=0;this.revision=0;}
+  constructor(limit=8*1024*1024,edge=256,withCoverage=false){this.limit=limit;this.edge=edge;this.withCoverage=withCoverage;this.entries=new Map();this.bytes=0;this.revision=0;}
   clear(){this.entries.clear();this.bytes=0;this.revision++;}
   get(asset){const m=this.entries.get(asset?.id);if(m){this.entries.delete(asset.id);this.entries.set(asset.id,m);}return m;}
   prepare(asset,requestImage){
@@ -49,19 +50,28 @@ export class ObjectMasks {
     const scale=Math.min(1,this.edge/Math.max(asset.width,asset.height)),w=Math.max(1,Math.round(asset.width*scale)),h=Math.max(1,Math.round(asset.height*scale));
     const c=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(w,h):Object.assign(document.createElement('canvas'),{width:w,height:h});
     const ctx=c.getContext('2d',{willReadFrequently:true});if(bitmap)ctx.drawImage(bitmap,0,0,w,h);
-    const pixels=ctx.getImageData(0,0,w,h).data,alpha=new Uint8Array(Math.ceil(w*h/8));for(let i=0;i<w*h;i++)if(pixels[i*4+3]>0)alpha[i>>3]|=1<<(i&7);
-    const m={w,h,alpha,path:null,bytes:alpha.byteLength};this.entries.set(asset.id,m);this.revision++;this.bytes+=m.bytes;this.trim();return m;
+    const pixels=ctx.getImageData(0,0,w,h).data,alpha=new Uint8Array(Math.ceil(w*h/8)),coverage=this.withCoverage?new Uint8Array(w*h):null;for(let i=0;i<w*h;i++){const value=pixels[i*4+3];if(value>0)alpha[i>>3]|=1<<(i&7);if(coverage)coverage[i]=value;}
+    const m={w,h,alpha,coverage,path:null,bytes:alpha.byteLength+(coverage?.byteLength||0)};this.entries.set(asset.id,m);this.revision++;this.bytes+=m.bytes;this.trim();return m;
   }
   trim(){while(this.bytes>this.limit&&this.entries.size>1){const [id,m]=this.entries.entries().next().value;this.bytes-=m.bytes;this.entries.delete(id);}}
-  hit(element,asset,x,y){const m=this.get(asset);if(!m)return null;const p=inversePoint(element.transform,x,y),ix=Math.floor(p.x*m.w/element.transform.width),iy=Math.floor(p.y*m.h/element.transform.height);return ix>=0&&iy>=0&&ix<m.w&&iy<m.h&&!!(m.alpha[(iy*m.w+ix)>>3]&(1<<((iy*m.w+ix)&7)));}
+  hit(element,asset,x,y){if(!element.assetId){const p=inversePoint(element.transform,x,y);return p.x>=0&&p.y>=0&&p.x<=element.transform.width&&p.y<=element.transform.height;}const m=this.get(asset);if(!m)return null;const p=inversePoint(element.transform,x,y),ix=Math.floor(p.x*m.w/element.transform.width),iy=Math.floor(p.y*m.h/element.transform.height);return ix>=0&&iy>=0&&ix<m.w&&iy<m.h&&!!(m.alpha[(iy*m.w+ix)>>3]&(1<<((iy*m.w+ix)&7)));}
+  coverageAt(element,asset,x,y,requestImage,budget){
+    if(!element.assetId)return 255;
+    let m=this.get(asset);
+    if(!m&&requestImage){if(budget&&budget.remaining<=0){budget.deferred=true;return null;}if(budget)budget.remaining--;m=this.prepare(asset,requestImage);}
+    if(!m?.coverage)return null;
+    const p=inversePoint(element.transform,x,y),ix=Math.floor(p.x*m.w/element.transform.width),iy=Math.floor(p.y*m.h/element.transform.height);
+    return ix>=0&&iy>=0&&ix<m.w&&iy<m.h?m.coverage[iy*m.w+ix]:0;
+  }
   outline(m){
     if(m.path)return m.path;
-    const {w,h,alpha}=m,path=new Path2D();let segments=0;
+    const {w,h,alpha}=m;let path=new Path2D(),segments=0;const maxSegments=this.withCoverage?4096:Infinity;
     const solid=(x,y)=>x>=0&&y>=0&&x<w&&y<h&&!!(alpha[(y*w+x)>>3]&(1<<((y*w+x)&7)));
     // Merge consecutive edges into line segments. This bounds the usual path
     // size to perimeter rather than area, even for opaque images.
-    for(let y=0;y<=h;y++)for(let x=0;x<w;){if(solid(x,y-1)===solid(x,y)){x++;continue;}const start=x++;while(x<w&&solid(x,y-1)!==solid(x,y))x++;path.moveTo(start,y);path.lineTo(x,y);segments++;}
-    for(let x=0;x<=w;x++)for(let y=0;y<h;){if(solid(x-1,y)===solid(x,y)){y++;continue;}const start=y++;while(y<h&&solid(x-1,y)!==solid(x,y))y++;path.moveTo(x,start);path.lineTo(x,y);segments++;}
+    horizontal:for(let y=0;y<=h;y++)for(let x=0;x<w;){if(solid(x,y-1)===solid(x,y)){x++;continue;}const start=x++;while(x<w&&solid(x,y-1)!==solid(x,y))x++;path.moveTo(start,y);path.lineTo(x,y);if(++segments>=maxSegments)break horizontal;}
+    vertical:for(let x=0;segments<maxSegments&&x<=w;x++)for(let y=0;y<h;){if(solid(x-1,y)===solid(x,y)){y++;continue;}const start=y++;while(y<h&&solid(x-1,y)!==solid(x,y))y++;path.moveTo(x,start);path.lineTo(x,y);if(++segments>=maxSegments)break vertical;}
+    if(segments>=maxSegments){path=new Path2D();path.rect(0,0,w,h);segments=4;}
     m.path=path;m.bytes+=segments*64;this.bytes+=segments*64;this.trim();return path;
   }
   draw(ctx,element,asset,camera,requestImage,glow,hovered){
@@ -72,7 +82,7 @@ export class ObjectMasks {
     const m=this.prepare(asset,requestImage);if(!m||mode==='never'||mode==='hover'&&element.id!==hovered)return;
     const t=element.transform,sx=t.width/m.w,sy=t.height/m.h,scale=Math.sqrt(sx*sy)*camera.scale;
     ctx.save();ctx.scale(sx,sy);ctx.strokeStyle=glow?.color||'#ffbc93';ctx.lineCap='round';ctx.lineJoin='round';const path=this.outline(m);const base=ctx.globalAlpha;
-    ctx.globalAlpha=base*.22;ctx.lineWidth=7/scale;ctx.stroke(path);ctx.globalAlpha=base*.48;ctx.lineWidth=4/scale;ctx.stroke(path);ctx.globalAlpha=base;ctx.lineWidth=1.6/scale;ctx.stroke(path);ctx.restore();
+    if(element.id===hovered){ctx.globalAlpha=base*.18;ctx.lineWidth=14/scale;ctx.stroke(path);ctx.globalAlpha=base*.45;ctx.lineWidth=8/scale;ctx.stroke(path);ctx.globalAlpha=base;ctx.lineWidth=4/scale;ctx.stroke(path);ctx.strokeStyle='#fff4dc';ctx.globalAlpha=base*.95;ctx.lineWidth=1.4/scale;ctx.stroke(path);}else{ctx.globalAlpha=base*.22;ctx.lineWidth=7/scale;ctx.stroke(path);ctx.globalAlpha=base*.48;ctx.lineWidth=4/scale;ctx.stroke(path);ctx.globalAlpha=base;ctx.lineWidth=1.6/scale;ctx.stroke(path);}ctx.restore();
   }
 }
 
@@ -126,8 +136,8 @@ export class SceneObjectEditor {
   render(){
     this.avatarMedia.clear();this.cellMedia.clear();this.dialog.replaceChildren();const e=this.model.element;
     const top=node('div','scene-object-heading');top.append(node('h2','', this.preset?'Пресет объекта':'Настройки объекта'),button('×',()=>this.close(),'icon subtle popup-close'));top.lastElementChild.setAttribute('aria-label','Закрыть');top.lastElementChild.title='Закрыть';this.dialog.append(top);
-    const meta=node('div','scene-object-meta'),avatar=button('',()=>this.pickFile('avatar'),'scene-object-avatar subtle');avatar.title='Заменить изображение объекта';const img=node('img');img.alt='Изображение объекта';avatar.append(img);meta.append(avatar);this.avatarImg=img;
-    const title=node('label','scene-object-name','Название'),input=node('input');input.maxLength=120;input.value=e.name||'';input.placeholder='Объект';input.oninput=()=>{e.name=input.value;this.changed=true;};title.append(input);meta.append(title);this.dialog.append(meta);
+    const meta=node('div','scene-object-meta'),avatar=button('',()=>this.pickFile('avatar'),'scene-object-avatar subtle');avatar.title='Назначить или заменить изображение объекта';const img=node('img');img.alt='Изображение объекта';const fallback=node('span','scene-object-avatar-fallback','＋');img.hidden=!e.assetId;fallback.hidden=!!e.assetId;avatar.append(fallback,img);this.avatarFallback=fallback;meta.append(avatar);this.avatarImg=img;
+    const title=node('label','scene-object-name','Название'),input=node('input');input.maxLength=120;input.value=e.name||'';input.placeholder='Объект';input.oninput=()=>{e.name=input.value;this.changed=true;};title.append(input);meta.append(title);const clearAvatar=button('Убрать изображение',()=>{if(this.busy||!this.model)return;this.avatarMedia.clear();e.assetId='';this.changed=true;img.hidden=true;fallback.hidden=false;clearAvatar.hidden=true;this.optimistic?.(e,this.model.assets);},'subtle scene-object-clear-avatar');clearAvatar.hidden=!e.assetId;this.clearAvatar=clearAvatar;meta.append(clearAvatar);this.dialog.append(meta);
     const attrLabel=node('label','','Характеристики объекта (JSON: числа, строки, true/false)');const attr=node('textarea');attr.rows=2;attr.value=JSON.stringify(e.interaction.attributes||{});attr.placeholder='{"dc":15,"locked":true}';attr.oninput=()=>{try{const v=JSON.parse(attr.value||'{}');if(!v||Array.isArray(v)||typeof v!=='object'||Object.values(v).some(x=>!['number','string','boolean'].includes(typeof x)||typeof x==='number'&&!Number.isFinite(x)))throw Error();e.interaction.attributes=v;attr.setCustomValidity('');this.changed=true;}catch{attr.setCustomValidity('Укажите JSON-объект со скалярными значениями');}};attrLabel.append(attr);this.attrInput=attr;this.dialog.append(attrLabel);
     const media=this.model.assets[e.assetId];if(media)this.avatarMedia.show({asset:media,editor:true},img,256,null,()=>{});
     try{this.reactionView=localStorage.getItem(reactionViewKey)==='matrix'?'matrix':'list';}catch{}
@@ -261,7 +271,7 @@ export class SceneObjectEditor {
     if(this.preset){this.cell.append(fields);return;}const image=node('div','scene-object-image-slot');if(m.imageAssetId){const preview=node('img');preview.alt='Изображение сообщения';image.append(preview);const controls=node('div','scene-object-image-controls');controls.append(button('Заменить',()=>this.pickFile('message')),button('×',()=>{this.setMessage({...this.message,imageAssetId:''});this.renderCell();},'subtle'));image.append(controls);const asset=this.model.assets[m.imageAssetId];if(asset)this.cellMedia.show({asset,editor:true},preview,192,null,e=>this.toast(e.message));}else image.append(button('＋ Артворк',()=>this.pickFile('message'),'scene-object-add-image subtle'));fields.append(image);this.cell.append(fields);
   }
   pickFile(kind){if(this.busy||!this.model)return;this.uploadFile(kind);}
-  async uploadFile(kind,file){const model=this.model,active=[...this.active];this.busy=true;this.status.textContent='Подготовка изображения…';try{const asset=this.pick?(await this.pick({title:kind==='avatar'?'Изображение объекта':'Артворк реакции',variant:kind==='avatar'?'scene':active[0]===hoverAction.id?'hover.png':'artwork.png'}))?.asset:await this.upload(model.scene,file);if(this.model!==model||!asset)return;model.assets[asset.id]=asset;this.changed=true;if(kind==='avatar'){model.element.assetId=asset.id;this.optimistic(model.element,model.assets);this.avatarMedia.show({asset,editor:true},this.avatarImg,256,null,e=>this.toast(e.message));}else{const old=this.active;this.active=active;this.setMessage({...this.message,imageAssetId:asset.id});this.active=old;this.renderReactions();this.renderCell();}}catch(e){this.toast(e.message);}finally{this.busy=false;if(this.model===model)this.status.textContent=this.preset?'Пресет сохраняется в ruleset.':'Изменения сохраняются при закрытии.';}}
+  async uploadFile(kind,file){const model=this.model,active=[...this.active];this.busy=true;this.status.textContent='Подготовка изображения…';try{const asset=this.pick?(await this.pick({title:kind==='avatar'?'Изображение объекта':'Артворк реакции',variant:kind==='avatar'?'scene':active[0]===hoverAction.id?'hover.png':'artwork.png'}))?.asset:await this.upload(model.scene,file);if(this.model!==model||!asset)return;model.assets[asset.id]=asset;this.changed=true;if(kind==='avatar'){model.element.assetId=asset.id;this.avatarImg.hidden=false;this.avatarFallback.hidden=true;this.clearAvatar.hidden=false;this.optimistic(model.element,model.assets);this.avatarMedia.show({asset,editor:true},this.avatarImg,256,null,e=>this.toast(e.message));}else{const old=this.active;this.active=active;this.setMessage({...this.message,imageAssetId:asset.id});this.active=old;this.renderReactions();this.renderCell();}}catch(e){this.toast(e.message);}finally{this.busy=false;if(this.model===model)this.status.textContent=this.preset?'Пресет сохраняется в ruleset.':'Изменения сохраняются при закрытии.';}}
   async savePreset(){
     const model=this.model;if(!this.preset||!model||this.busy||!this.attrInput.reportValidity())return;
     const e=clone(model.element);e.name=e.name.trim()||'Объект';const i=e.interaction;
@@ -296,14 +306,52 @@ export class ObjectPresentation {
     if(!alt){this.hideHover();return;}
     if(!id){this.hideHover();return;}
     if(this.currentID===id&&this.currentScene===scene){if(!this.tooltip.hidden)this.position(x,y);return;}
-    this.hideHover();this.currentID=id;this.currentScene=scene;const seq=++this.seq;
-    this.openTimer=setTimeout(()=>{this.openTimer=null;if(this.alt&&this.hovered===id&&this.context()===scene)this.send(element?.characterTokenId?{type:'characterHover',sceneId:scene,seq,tokenId:element.characterTokenId}:{type:'objectHover',sceneId:scene,seq,element:{id}});},150);
+    this.hideHover();this.currentID=id;this.currentScene=scene;
+    this.scheduleHover(element,id,scene);
+  }
+  scheduleHover(element,id,scene){
+    const seq=++this.seq;
+    this.openTimer=setTimeout(()=>{
+      this.openTimer=null;
+      if(!this.alt||this.hovered!==id||this.context()!==scene)return;
+      if(element?.characterTokenId)this.send({type:'characterHover',sceneId:scene,seq,tokenId:element.characterTokenId,tokenEffects:element.tokenEffects});
+      else this.send({type:'objectHover',sceneId:scene,seq,element:{id}});
+    },150);
+  }
+  refreshTokenEffects(characterId){
+    const element=this.last?.element;
+    if(this.alt&&!this.openTimer&&this.currentID===element?.id&&element?.tokenEffects&&(!characterId||element.characterId===characterId)){
+      this.scheduleHover(element,this.currentID,this.currentScene);
+    }
+  }
+  scrollTokenEffects(delta){
+    if(this.tooltip.hidden||!this.last?.element?.tokenEffects)return false;
+    this.tooltip.scrollTop+=delta;
+    return true;
   }
   setAlt(value){if(value===this.alt)return;if(!value){this.alt=false;this.hideHover();}else if(this.last)this.pointer(this.last.element,this.last.x,this.last.y,true);else this.alt=true;}
   position(x,y){const r=this.tooltip.getBoundingClientRect();let left=x+16,top=y+16;if(left+r.width>innerWidth-8)left=x-r.width-12;if(top+r.height>innerHeight-8)top=y-r.height-12;this.tooltip.style.left=`${Math.max(8,Math.min(left,innerWidth-r.width-8))}px`;this.tooltip.style.top=`${Math.max(8,Math.min(top,innerHeight-r.height-8))}px`;}
   hideHover(){if(!this.currentID&&this.tooltip.hidden)return;clearTimeout(this.openTimer);this.openTimer=null;this.currentID='';this.currentScene='';this.seq++;this.tooltip.hidden=true;this.tooltip.replaceChildren();this.hoverMedia.clear();}
   handle(msg){
-    if(msg.type==='objectHover'){if(msg.sceneId!==this.context()||msg.seq!==this.seq||!this.alt||msg.id!==this.hovered)return true;if(!msg.text&&!msg.media)return true;this.tooltip.replaceChildren();if(msg.text)this.tooltip.append(node('div','scene-object-hover-text',msg.text));if(msg.media){const img=node('img');img.alt=msg.id.startsWith('character:')?'Артворк персонажа':'Описание объекта';this.tooltip.append(img);this.hoverMedia.show(msg.media,img,320,()=>{if(this.last)this.position(this.last.x,this.last.y);},()=>img.remove());}this.tooltip.hidden=false;if(this.last)this.position(this.last.x,this.last.y);return true;}
+    if(msg.type==='objectHover'){
+      if(msg.sceneId!==this.context()||msg.seq!==this.seq||!this.alt||msg.id!==this.hovered)return true;
+      const effects=!!this.last?.element?.tokenEffects;
+      this.tooltip.classList.toggle('token-effect-inspection',effects);
+      if(effects){
+        const scroll=this.tooltip.scrollTop;
+        this.tooltip.replaceChildren(renderTokenEffectInspection(msg.effects||[]));
+        this.tooltip.hidden=!msg.effects?.length;
+        this.tooltip.scrollTop=scroll;
+      }else{
+        if(!msg.text&&!msg.media)return true;
+        this.tooltip.replaceChildren();
+        if(msg.text)this.tooltip.append(node('div','scene-object-hover-text',msg.text));
+        if(msg.media){const img=node('img');img.alt=msg.id.startsWith('character:')?'Артворк персонажа':'Описание объекта';this.tooltip.append(img);this.hoverMedia.show(msg.media,img,320,()=>{if(this.last)this.position(this.last.x,this.last.y);},()=>img.remove());}
+        this.tooltip.hidden=false;
+      }
+      if(this.last&&!this.tooltip.hidden)this.position(this.last.x,this.last.y);
+      return true;
+    }
     if(msg.type==='objectImage'){if(msg.sceneId===this.context()&&!this.seenImages.has(msg.executionId)){if(msg.executionId){this.seenImages.add(msg.executionId);if(this.seenImages.size>128)this.seenImages.delete(this.seenImages.values().next().value);}if(this.dialog.open){if(this.imageQueue.length<8)this.imageQueue.push({...msg.media,reactionText:msg.text||''});}else this.showImage({...msg.media,reactionText:msg.text||''});}return true;}return false;
   }
   showImage(media){this.dialog.replaceChildren();const frame=node('div','scene-object-result-frame'),img=node('img');img.alt='Изображение результата действия';const status=node('span','scene-object-image-status','Загрузка изображения…');const close=button('×',()=>this.closeImage(),'scene-object-result-close subtle');close.setAttribute('aria-label','Закрыть');close.title='Закрыть';frame.append(close,status,img);if(media.reactionText)frame.append(node('div','scene-object-result-caption',media.reactionText));this.dialog.append(frame);this.dialog.showModal();this.resultMedia.show(media,img,1536,()=>status.remove(),e=>{status.textContent=e.message;});}

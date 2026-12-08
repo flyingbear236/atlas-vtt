@@ -84,9 +84,14 @@ type inventorySheetDetail struct {
 	Effects        []inventorySheetEffect `json:"effects,omitempty"`
 	Description    string                 `json:"description,omitempty"`
 	Fields         []inventorySheetField  `json:"fields,omitempty"`
+	Resources      []itemResourceView     `json:"resources,omitempty"`
 }
 
 func inventoryDetailsForSheet(registry EffectiveRegistry, items []InventoryItem, directGrants ...EffectGrant) map[string]inventorySheetDetail {
+	return inventorySheetDetails(registry, items, false, directGrants...)
+}
+
+func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, effectsOnly bool, directGrants ...EffectGrant) map[string]inventorySheetDetail {
 	if len(items) == 0 {
 		return nil
 	}
@@ -120,10 +125,9 @@ func inventoryDetailsForSheet(registry EffectiveRegistry, items []InventoryItem,
 		if object == nil {
 			continue
 		}
-		detail := inventorySheetDetail{}
-		detail.Description, _ = object.values["description"].(string)
+		var detail inventorySheetDetail
 		if mechanics := registry.mechanics; mechanics != nil {
-			if compiled, ok := mechanics.objects[item.ObjectID]; ok {
+			if compiled, ok := mechanics.objects[item.ObjectID]; ok && len(compiled.effects) > 0 && (!effectsOnly || item.Equipped) {
 				overrides := map[string]int64{}
 				if item.Fields != nil {
 					raw, ok := item.Fields.values["effect_overrides"].(map[string]any)
@@ -176,11 +180,19 @@ func inventoryDetailsForSheet(registry EffectiveRegistry, items []InventoryItem,
 				}
 			}
 		}
+		if effectsOnly {
+			if len(detail.Effects) > 0 {
+				result[item.ID] = detail
+			}
+			continue
+		}
+		detail.Resources = itemResourceViews(registry, item)
+		detail.Description, _ = object.values["description"].(string)
 		if len(detail.Description) > 2048 {
 			detail.Description = strings.ToValidUTF8(detail.Description[:2048], "�")
 		}
 		fields := registry.itemBindings(item)
-		for _, key := range []string{"id", "object", "equipped", "name", "description", "actions", "effects", "effect_overrides"} {
+		for _, key := range []string{"id", "object", "equipped", "name", "description", "actions", "effects", "effect_overrides", "resource_fields"} {
 			delete(fields, key)
 		}
 		var walk func(map[string]any, []string)
@@ -297,21 +309,24 @@ type characterPermissions struct {
 
 type timedEffectView struct {
 	inventorySheetEffect
-	DefinitionID    string         `json:"definitionId"`
-	Mechanic        string         `json:"mechanic,omitempty"`
-	Area            bool           `json:"area,omitempty"`
-	AreaRemainingMS *int64         `json:"areaRemainingMs,omitempty"`
-	AreaTimePaused  bool           `json:"areaTimePaused,omitempty"`
-	Permanent       bool           `json:"permanent,omitempty"`
-	TickIntervalMS  int64          `json:"tickIntervalMs,omitempty"`
-	Periodic        bool           `json:"periodic,omitempty"`
-	Immediate       bool           `json:"immediate,omitempty"`
-	TimeDisabled    bool           `json:"timeDisabled,omitempty"`
-	Realtime        bool           `json:"realtime,omitempty"`
-	TickAtStart     bool           `json:"tickAtStart,omitempty"`
-	NextTick        []actionImpact `json:"nextTick,omitempty"`
-	RemainingMS     int64          `json:"remainingMs"`
-	Paused          bool           `json:"paused,omitempty"`
+	DefinitionID         string         `json:"definitionId"`
+	Mechanic             string         `json:"mechanic,omitempty"`
+	Area                 bool           `json:"area,omitempty"`
+	AreaRemainingMS      *int64         `json:"areaRemainingMs,omitempty"`
+	AreaTimePaused       bool           `json:"areaTimePaused,omitempty"`
+	RetainOnExit         bool           `json:"retainOnExit,omitempty"`
+	RetainedOnExit       bool           `json:"retainedOnExit,omitempty"`
+	Permanent            bool           `json:"permanent,omitempty"`
+	TickIntervalMS       int64          `json:"tickIntervalMs,omitempty"`
+	CombatTickIntervalMS int64          `json:"combatTickIntervalMs,omitempty"`
+	Periodic             bool           `json:"periodic,omitempty"`
+	Immediate            bool           `json:"immediate,omitempty"`
+	TimeDisabled         bool           `json:"timeDisabled,omitempty"`
+	Realtime             bool           `json:"realtime,omitempty"`
+	TickAtStart          bool           `json:"tickAtStart,omitempty"`
+	NextTick             []actionImpact `json:"nextTick,omitempty"`
+	RemainingMS          int64          `json:"remainingMs"`
+	Paused               bool           `json:"paused,omitempty"`
 }
 
 // Source bindings may contain hidden characters or consumed items. Resolve only
@@ -346,6 +361,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 		return nil
 	}
 	now := time.Now()
+	combat := session.Scenes[session.CombatSceneID]
 	// Zone grants have no personal expiry. Resolve their clock from the
 	// authoritative areas on the character's referenced scenes, once per sheet.
 	var areas map[string]AreaEffect
@@ -389,7 +405,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				SourceKind: "timed", SourceName: timedEffectSourceName(session, member, registry, instance, e),
 				ArtworkAssetID: session.EffectArtwork[e.EffectID],
 			},
-			DefinitionID: "effect." + e.EffectID, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused, Permanent: e.Permanent,
+			DefinitionID: "effect." + e.EffectID, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused, Permanent: e.Permanent, RetainedOnExit: e.OriginAreaID != "" && e.AreaID == "",
 		}
 		if area, ok := areas[e.AreaID]; ok {
 			remaining := area.RemainingMS
@@ -398,6 +414,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 			}
 			view.AreaRemainingMS = &remaining
 			view.AreaTimePaused = area.Paused || session.EffectTimeDisabled
+			view.RetainOnExit = area.RetainOnExit
 		}
 		if e.Permanent {
 			view.SourceKind = "permanent"
@@ -410,7 +427,10 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				view.Periodic, view.Realtime, view.TickAtStart = true, realtime, e.atStart(def)
 				view.Immediate, view.TimeDisabled = e.immediate(def), session.EffectTimeDisabled
 				if !e.immediate(def) {
-					view.TickIntervalMS = def.tickIntervalMS
+					view.TickIntervalMS = def.interval(session.realInterval())
+					if combat != nil && combat.Initiative.RoundSpanMS > 0 {
+						view.CombatTickIntervalMS = def.interval(combat.Initiative.RoundSpanMS)
+					}
 				}
 				if raw, ok := fields.values["apply"].(map[string]any); ok {
 					if path, ok := raw["path"].(string); ok {
@@ -419,7 +439,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 						view.Mechanic = fmt.Sprintf("%s: %s", timedEffectTargetName(registry, path), formula)
 					}
 				}
-				if !e.Paused && !e.immediate(def) && !session.EffectTimeDisabled && !def.periodic.formula.UsesRandom {
+				if !e.Paused && !view.AreaTimePaused && !e.immediate(def) && !session.EffectTimeDisabled && !def.periodic.formula.UsesRandom {
 					if _, changes, err := periodicWriteChanges(session, registry, instance, e, def.periodic); err == nil {
 						ref := ActionInstanceRef{CharacterID: instance.ID}
 						view.NextTick = actionImpacts(&ActionChangePlan{Changes: changes}, &ref, registry.Stats)
@@ -435,13 +455,8 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				if def.sourceScope {
 					view.Scope = "source"
 				}
-				if def.unique && !def.sourceScope && len(def.targets) > 0 {
-					for _, group := range active.forTarget(def.targets[0]) {
-						if group.id == e.EffectID && len(group.sources) > 0 && group.sources[0].SourceID != "timed:"+e.ID {
-							view.Status, view.State = "Не складывается (unique)", "inactive"
-							break
-						}
-					}
+				if timedEffectIsSuppressed(active, def, e) {
+					view.Status, view.State = "Не складывается (unique)", "inactive"
 				}
 				if !e.Paused && view.State == "active" && (view.Condition != "" || def.needsSource || def.needsTarget || def.sourceScope) {
 					view.Status, view.State = "Условие проверяется при расчёте", "conditional"
@@ -679,18 +694,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	for _, item := range instance.Inventory {
 		itemNames[item.ID] = inventoryItemName(registry.Objects, item)
 	}
-	directEffects := make([]EffectGrant, 0, len(instance.EffectIDs))
-	for _, id := range instance.EffectIDs {
-		directEffects = append(directEffects, EffectGrant{EffectID: id, SourceID: instance.ID})
-	}
-	if registry.mechanics != nil {
-		for _, effect := range instance.TimedEffects {
-			if def := registry.mechanics.effects[effect.EffectID]; def != nil && def.periodic == nil {
-				directEffects = append(directEffects, EffectGrant{EffectID: effect.EffectID, SourceID: "timed:" + effect.ID})
-			}
-		}
-	}
-	itemDetails := inventoryDetailsForSheet(registry, instance.Inventory, directEffects...)
+	itemDetails := inventoryDetailsForSheet(registry, instance.Inventory, characterSheetEffectGrants(registry, instance)...)
 	direct := directCharacterEffectsForSheet(registry, instance, itemDetails)
 	for _, item := range instance.Inventory {
 		d, ok := itemDetails[item.ID]

@@ -88,12 +88,27 @@ func visibleCharacterHover(ss *Session, p *peer, tokenID string) (CharacterInsta
 
 func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 	response := map[string]any{"type": "objectHover", "sceneId": p.sceneID, "seq": c.Seq, "id": "character:" + c.TokenID}
+	if c.TokenEffects != "" {
+		response["id"] = "effects:" + c.TokenID + ":" + c.TokenEffects
+	}
 	defer func() { s.send(p, response) }()
 	if c.SceneID != p.sceneID {
 		return
 	}
 	instance, ok := visibleCharacterHover(ss, p, c.TokenID)
 	if !ok {
+		return
+	}
+	if c.TokenEffects != "" {
+		if (c.TokenEffects == "temporary" || c.TokenEffects == "all") && canInspectTokenEffects(ss, p.member, p.playerPreview, instance.ID) {
+			if registry, err := MergeDefinitionRegistries(sessionRegistries(ss)); err == nil {
+				viewer := *p.member
+				if p.playerPreview {
+					viewer.Role, viewer.GM = "player", false
+				}
+				response["effects"] = tokenEffectsForHover(ss, &viewer, registry, instance, c.TokenEffects)
+			}
+		}
 		return
 	}
 	text := strings.TrimSpace(instance.PortraitText)

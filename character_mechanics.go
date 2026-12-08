@@ -23,6 +23,7 @@ type ActionSource struct {
 
 type objectMechanics struct {
 	actions, effects []string
+	resources        map[string]itemResourceField
 }
 
 type rulesetMechanics struct {
@@ -43,7 +44,11 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 		if definition == nil {
 			return CharacterInstance{}, fmt.Errorf("unknown character definition %q", id)
 		}
-		return decodeNestedCharacter(id, definition, registry)
+		instance, err := decodeNestedCharacter(id, definition, registry)
+		if err == nil {
+			err = initializeInventoryResources(instance.Inventory, registry.Objects)
+		}
+		return instance, err
 	}
 	if cmd.PresetID != "" {
 		preset, exists := registry.Presets[cmd.PresetID]
@@ -92,7 +97,9 @@ func (s *RulesetSnapshot) compileMechanics() {
 	}
 	for id, definition := range s.Registry.Objects {
 		f := definition.values
-		m.objects[id] = objectMechanics{actions: rulesetGrantIDs(f["actions"]), effects: rulesetGrantIDs(f["effects"])}
+		grants := rulesetGrantIDs(f["actions"])
+		resources, _ := declaredItemResources(definition) // validated during compilation
+		m.objects[id] = objectMechanics{actions: grants, effects: rulesetGrantIDs(f["effects"]), resources: resources}
 	}
 	s.Registry.mechanics = m
 }
@@ -195,10 +202,15 @@ func (r EffectiveRegistry) characterGrants(instance CharacterInstance, directAct
 }
 
 func (r EffectiveRegistry) itemBindings(item InventoryItem) map[string]any {
-	fields := maps.Clone(r.Objects[item.ObjectID].values)
+	defaults := r.Objects[item.ObjectID].values
+	fields := maps.Clone(defaults)
 	if item.Fields != nil {
 		maps.Copy(fields, item.Fields.values)
+		if r.mechanics != nil {
+			mergeItemResourceTables(fields, defaults, item.Fields.values, r.mechanics.objects[item.ObjectID].resources)
+		}
 	}
+	delete(fields, "resource_fields")
 	fields["id"] = item.ID
 	fields["object"] = "object." + item.ObjectID
 	fields["equipped"] = item.Equipped

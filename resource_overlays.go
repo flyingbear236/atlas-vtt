@@ -30,9 +30,10 @@ type ResourceOverlayConfig struct {
 }
 
 type CharacterDisplay struct {
-	ID           string                       `json:"id"`
-	Resources    map[string]EffectiveResource `json:"resources"`
-	CombatStatus *CombatStatus                `json:"combatStatus,omitempty"`
+	ID              string                       `json:"id"`
+	Resources       map[string]EffectiveResource `json:"resources"`
+	CombatStatus    *CombatStatus                `json:"combatStatus,omitempty"`
+	EffectIndicator string                       `json:"effectIndicator,omitempty"`
 }
 
 func cloneResourceOverlayConfig(config []ResourceOverlayConfig) []ResourceOverlayConfig {
@@ -116,7 +117,7 @@ func characterDisplayForCombatRules(session *Session, registry EffectiveRegistry
 	if !exists {
 		return CharacterDisplay{}, false
 	}
-	display := CharacterDisplay{ID: characterID, Resources: map[string]EffectiveResource{}}
+	display := CharacterDisplay{ID: characterID, Resources: map[string]EffectiveResource{}, EffectIndicator: tokenEffectIndicator(registry, instance)}
 	var preset CharacterPresetDefinition
 	if instance.Materialized == nil && instance.PresetID != "" {
 		preset = registry.Presets[instance.PresetID]
@@ -177,10 +178,11 @@ func characterDisplayForCombatRules(session *Session, registry EffectiveRegistry
 	return display, true
 }
 
-func characterDisplaysForTokens(session *Session, registry EffectiveRegistry, tokens map[string]Token) map[string]CharacterDisplay {
+func characterDisplaysForViewer(session *Session, registry EffectiveRegistry, tokens map[string]Token, member *Member, preview bool) map[string]CharacterDisplay {
 	displays := map[string]CharacterDisplay{}
 	rules := session.tokenStateRules(registry)
-	if len(session.ResourceOverlays) == 0 && len(rules) == 0 {
+	shared := len(session.ResourceOverlays) > 0 || len(rules) > 0
+	if !shared && len(registry.Effects) == 0 {
 		return displays
 	}
 	for _, token := range tokens {
@@ -191,7 +193,17 @@ func characterDisplaysForTokens(session *Session, registry EffectiveRegistry, to
 		if _, exists := displays[characterID]; exists {
 			continue
 		}
+		inspect := len(registry.Effects) > 0 && canInspectTokenEffects(session, member, preview, characterID)
+		if !shared && !inspect {
+			continue
+		}
 		if display, exists := characterDisplayForCombatRules(session, registry, characterID, rules); exists {
+			if !inspect {
+				display.EffectIndicator = ""
+			}
+			if !shared && display.EffectIndicator == "" {
+				continue
+			}
 			displays[characterID] = display
 		}
 	}
@@ -287,14 +299,14 @@ func (s *Server) publishResourceOverlayConfig(session *Session) {
 					tokens[token.ID] = token
 				}
 			}
-			message["characterDisplays"] = characterDisplaysForTokens(session, registry, tokens)
+			message["characterDisplays"] = characterDisplaysForViewer(session, registry, tokens, peer.member, peer.playerPreview)
 		}
 		s.send(peer, message)
 	}
 }
 
 func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[string]bool, executionID ...string) {
-	if len(changed) == 0 || len(session.ResourceOverlays) == 0 && !session.hasTokenStateRules() && session.CombatSceneID == "" {
+	if len(changed) == 0 || len(session.ResourceOverlays) == 0 && !session.hasTokenStateRules() && session.CombatSceneID == "" && len(session.Ruleset.Registry.Effects) == 0 {
 		return
 	}
 	registry, err := MergeDefinitionRegistries(sessionRegistries(session))
@@ -303,6 +315,7 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 		return
 	}
 	rules := session.tokenStateRules(registry)
+	shared := len(session.ResourceOverlays) > 0 || len(rules) > 0
 	displays := map[string]CharacterDisplay{}
 	for peer := range s.peers {
 		if peer.session != session.ID || peer.sceneID == "" {
@@ -323,11 +336,15 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 				s.send(peer, message)
 			}
 		}
-		if peer.region == nil || len(session.ResourceOverlays) == 0 && len(rules) == 0 {
+		if peer.region == nil || !shared && len(registry.Effects) == 0 {
 			continue
 		}
 		for characterID, deleted := range changed {
 			if deleted {
+				continue
+			}
+			inspect := len(registry.Effects) > 0 && canInspectTokenEffects(session, peer.member, peer.playerPreview, characterID)
+			if !shared && !inspect {
 				continue
 			}
 			visible := false
@@ -351,6 +368,9 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 				}
 			}
 			if exists {
+				if !inspect {
+					display.EffectIndicator = ""
+				}
 				message := map[string]any{"type": "characterDisplayChanged", "sceneId": peer.sceneID, "characterId": characterID, "display": display}
 				if len(executionID) > 0 {
 					message["executionId"] = executionID[0]

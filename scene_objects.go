@@ -34,17 +34,24 @@ type ObjectInteraction struct {
 	Reactions        map[string]ObjectReaction `json:"reactions,omitempty"`
 }
 type ObjectGlowSettings struct {
-	Mode  string `json:"mode"`
-	Color string `json:"color"`
+	Mode               string `json:"mode"`
+	Color              string `json:"color"`
+	OcclusionThreshold int    `json:"occlusionThreshold"`
 }
 
 func normalizedObjectGlow(g ObjectGlowSettings) ObjectGlowSettings {
 	if g.Mode == "" {
-		return ObjectGlowSettings{Mode: "hover", Color: "#ffbc93"}
+		g.Mode, g.Color = "hover", "#ffbc93"
+	}
+	if g.OcclusionThreshold == 0 {
+		g.OcclusionThreshold = 85
 	}
 	return g
 }
 func validObjectGlow(g ObjectGlowSettings) bool {
+	if g.OcclusionThreshold < 1 || g.OcclusionThreshold > 100 {
+		return false
+	}
 	if g.Mode != "always" && g.Mode != "hover" && g.Mode != "never" {
 		return false
 	}
@@ -456,7 +463,7 @@ func (s *Server) saveSceneObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, ok := ss.Assets[req.AssetID]
-	if !ok || !isSceneRasterKind(a.Kind) {
+	if req.AssetID != "" && (!ok || !isSceneRasterKind(a.Kind)) {
 		fail(w, 400, "Изображение не найдено")
 		return
 	}

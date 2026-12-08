@@ -37,7 +37,29 @@ function drawResourceOverlay(ctx,item,config,definitions,display,movementSetting
  const resource=display?.resources?.[config.statId],definition=definitions?.[config.statId],presentation=resourceOverlayPresentation(definition,resource,config,movementSettings);if(!presentation)return;
  const baseY=item.y+resourceOverlayOffset(layout,config.position,config.slot,presentation.kind==='bar'&&!presentation.label);ctx.save();ctx.globalAlpha=item.alpha;ctx.font='10px system-ui';ctx.textBaseline='middle';
  if(presentation.kind==='bar'){const width=Math.max(36,Math.min(92,item.diameter)),height=7,left=item.x-width/2,y=baseY-height/2;ctx.fillStyle='#0c1517dd';ctx.fillRect(left-1,y-1,width+2,height+2);ctx.fillStyle='#33413f';ctx.fillRect(left,y,width,height);ctx.fillStyle=presentation.color;ctx.fillRect(left,y,width*presentation.ratio,height);if(presentation.label){ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.fillText(presentation.label,item.x,baseY-9);}}
- else{const textY=baseY+(config.position==='top'?-4:-5),text=truncateOverlayText(ctx,presentation.text,172),width=Math.max(28,Math.min(180,ctx.measureText(text).width+8));ctx.fillStyle='#0c1517dd';ctx.fillRect(item.x-width/2,textY-7,width,14);ctx.fillStyle=presentation.color;ctx.textAlign='center';ctx.fillText(text,item.x,textY);}ctx.restore();
+ else{const textY=baseY+(config.position==='top'?-4:-5),text=truncateOverlayText(ctx,presentation.text,172),width=Math.max(28,Math.min(180,ctx.measureText(text).width+8));ctx.fillStyle='#0c1517dd';ctx.fillRect(item.x-width/2,textY-7,width,14);ctx.fillStyle=presentation.color;ctx.textAlign='center';ctx.fillText(text,item.x,textY);}ctx.restore();return true;
+}
+
+export function showsTokenEffects(display,mode){
+ return display?.effectIndicator==='temporary'&&(mode==='temporary'||mode==='all')||display?.effectIndicator==='permanent'&&mode==='all';
+}
+
+const EFFECT_BADGE_WIDTH=204,EFFECT_BADGE_HEIGHT=18;
+function drawTokenEffectBadge(ctx,item,top,badges,viewport){
+ const left=item.x-EFFECT_BADGE_WIDTH/2,y=item.y+top-EFFECT_BADGE_HEIGHT;
+ if(left>=viewport.w||left+EFFECT_BADGE_WIDTH<=0||y>=viewport.h||y+EFFECT_BADGE_HEIGHT<=0)return;
+ ctx.fillStyle='#172d26';ctx.fillRect(left,y,EFFECT_BADGE_WIDTH,EFFECT_BADGE_HEIGHT);
+ ctx.fillStyle='#e3efe3';ctx.font='11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+ ctx.fillText('Наложены эффекты. Подробнее: ALT',item.x,y+EFFECT_BADGE_HEIGHT/2,EFFECT_BADGE_WIDTH-10);
+ badges.push({tokenId:item.t.id,left,top:y,right:left+EFFECT_BADGE_WIDTH,bottom:y+EFFECT_BADGE_HEIGHT});
+}
+
+export function tokenEffectBadgeAt(badges,x,y){
+ for(let i=badges.length-1;i>=0;i--){
+  const badge=badges[i];
+  if(x>=badge.left&&x<=badge.right&&y>=badge.top&&y<=badge.bottom)return badge.tokenId;
+ }
+ return '';
 }
 
 export function turnArrowGeometry(camera,viewport,token){
@@ -52,7 +74,7 @@ export function turnArrowGeometry(camera,viewport,token){
  return {x:centerX+factor*dx,y:centerY+factor*dy,angle:Math.atan2(dy,dx)};
 }
 
-export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets}){
+export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -73,7 +95,13 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
   const showName=diameter>=24||t.id===selected,layout=tokenLabelLayout(diameter,active?11:t.id===selected||outside?7:0,showName);
   if(showName){const width=Math.max(16,Math.min(650,name.length*9+10)),label=artwork.get(`label:${name}`,width,NAME_HEIGHT,g=>{g.font='11px system-ui';g.fillStyle='#0c1517cc';g.fillRect(0,0,width,NAME_HEIGHT);g.fillStyle='#e9eadc';g.textAlign='center';g.textBaseline='middle';g.fillText(name,width/2,NAME_HEIGHT/2);});if(label)ctx.drawImage(label,x-width/2,y+layout.nameTop);else{ctx.font='11px system-ui';ctx.fillStyle='#e9eadc';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(name,x,y+layout.nameTop+NAME_HEIGHT/2);}}
   if((status||outOfCombat)&&(diameter>=18||t.id===selected)){ctx.save();ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const text=truncateOverlayText(ctx,[status?.label,outOfCombat?'Вне боя':''].filter(Boolean).join(' · '),Math.max(70,Math.min(200,diameter+35))),width=ctx.measureText(text).width+8;ctx.fillStyle='#14191de6';ctx.fillRect(x-width/2,y-9,width,18);ctx.fillStyle=status?'#ff7373':'#e0e5e6';ctx.fillText(text,x,y);ctx.restore();}
-  for(const config of resourceOverlays||[])if(config.enabled)drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings,layout);
+  let effectTop=layout.topBar;
+  for(const config of resourceOverlays||[]){
+   if(config.enabled&&drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings,layout)&&config.position==='top'){
+    effectTop=Math.min(effectTop,resourceOverlayOffset(layout,'top',config.slot)-16);
+   }
+  }
+  if(effectBadges&&item.alpha>0&&showsTokenEffects(display,effectMode))drawTokenEffectBadge(ctx,item,effectTop,effectBadges,viewport);
  }
  ctx.restore();return animating;
 }

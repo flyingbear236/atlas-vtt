@@ -387,6 +387,9 @@ body.inspector-resizing, body.inspector-resizing * { cursor: ew-resize !importan
 .campaign-settings-tabs button{background:transparent;border-color:transparent;padding:8px 12px}
 .campaign-settings-tabs button.active{background:#2b3b34;border-color:#758e69;color:#e0f1c9}
 .campaign-settings-resources[hidden],.campaign-settings-ruleset[hidden]{display:none}
+.token-effect-display-setting{display:grid;gap:4px;margin:0;font-size:12px}
+.campaign-settings-resources>.token-effect-display-setting{max-width:250px;margin-bottom:16px}
+.token-effect-display-setting select{margin:0}
 .resource-config{min-width:0}
 .resource-config h3{margin:0 0 5px;font-size:17px;font-weight:600}
 .resource-config>.muted{margin:0 0 16px}
@@ -1632,3 +1635,14 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .action-progress-inline .action-progress-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:5px}
 .action-progress-inline .action-progress-controls button,.action-progress-inline .action-progress-controls select{min-height:42px;padding:8px 10px;font-size:13px}
 .action-phase-last-result{display:block;padding:6px 4px;border-top:1px solid #54746155;color:#b9d3b1;overflow-wrap:anywhere}
+
+/* Declared instance resources, shared by inventory and action source cards. */
+.character-item-resource-summary{display:flex;flex-wrap:wrap;gap:3px 10px;min-width:0;font-size:12px;line-height:1.4;color:inherit;opacity:.88}
+.character-item-resource-summary[hidden]{display:none}
+.character-item-resource-entry{display:inline-flex;align-items:baseline;gap:3px;max-width:100%;overflow-wrap:anywhere}
+.character-item-resource-entry strong{font-variant-numeric:tabular-nums;font-size:inherit!important;white-space:normal!important}
+.character-source-item>.character-item-resource-summary{padding:3px 9px 6px;background:#263b36}
+.character-item-drawer>.character-item-resource-summary{padding:4px 0}
+.character-source-roll .character-item-spend{flex:1 0 100%;white-space:normal;overflow-wrap:anywhere}
+
+.scene-tree .tree-layer-row.preset-drop-layer{box-shadow:inset 0 0 0 1px var(--accent,#c2d89b);background:var(--panel-2,#293a31);color:var(--accent,#c2d89b)}.scene-tree .tree-interactive-object .tree-item-name{color:var(--accent,#c2d89b)}

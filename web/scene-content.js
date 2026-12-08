@@ -161,10 +161,17 @@ function drawTiled(ctx,element,asset,view,camera,dpr,requestImage,peekImage,stat
 
 function drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline){
   if(!elementIntersectsView(element,view))return;const t=element.transform;if(resourceBounds&&!resourceBounds.intersectsRect(state,floor,element,'element',0,0,t.width,t.height))return;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.translate(-t.width/2,-t.height/2);
-  if(element.interaction&&!element.interaction.disabled)drawObjectOutline?.(element,asset);
+  const hoveredObject=element.interaction&&!element.interaction.disabled&&drawObjectOutline?.(element,asset);
   if(asset?.renderMode==='tiled')drawTiled(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds);
   else if(asset){const edge=Math.max(t.width,t.height)*camera.scale*dpr,bitmap=requestImage(`${asset.id}/image.png`,edge);if(bitmap)ctx.drawImage(bitmap,0,0,t.width,t.height);else{ctx.fillStyle='#33413d';ctx.fillRect(0,0,t.width,t.height);}}
-  else{ctx.fillStyle='#422';ctx.fillRect(0,0,t.width,t.height);}ctx.restore();
+  else if(!element.assetId&&element.interaction){
+    const scale=camera.scale,mode=state.objectGlow?.mode||'hover',hovered=mode!=='never'&&hoveredObject,always=mode==='always'&&!element.interaction.disabled,glow=state.objectGlow?.color||'#ffbc93';
+    const inset=Math.min(t.width,t.height,4/scale)*.5,w=t.width-2*inset,h=t.height-2*inset;
+    ctx.fillStyle='#192e36';ctx.strokeStyle=hovered||always?glow:'#a6b8bf';ctx.lineWidth=(hovered?3:1.5)/scale;
+    if(hovered||always){ctx.strokeStyle=glow+'55';ctx.lineWidth=(hovered?9:5)/scale;ctx.strokeRect(inset,inset,w,h);ctx.strokeStyle=glow;ctx.lineWidth=(hovered?3:1.5)/scale;}
+    ctx.fillRect(inset,inset,w,h);ctx.strokeRect(inset,inset,w,h);
+    ctx.save();ctx.beginPath();ctx.rect(0,0,t.width,t.height);ctx.clip();ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#f9eee2';ctx.font=`600 ${Math.min(13/scale,t.height*.24,t.width*.23)}px system-ui`;ctx.fillText(element.name||'Объект',t.width/2,t.height/2,Math.max(1,t.width-2*inset));ctx.restore();
+  }else{ctx.fillStyle='#422';ctx.fillRect(0,0,t.width,t.height);}ctx.restore();
 }
 
 function drawVisualLayer({ctx,state,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline}){

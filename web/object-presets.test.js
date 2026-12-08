@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {filterObjectPresets,objectActionChoices} from './object-presets.js';
-import {SceneObjectEditor} from './scene-objects.js';
+import {filterObjectPresets,objectActionChoices,objectPlacementLayer,objectAssignmentTarget} from './object-presets.js';
+import {SceneRenderIndex} from './scene-content.js';
+import {SceneObjectEditor,ObjectMasks} from './scene-objects.js';
 
 const entries=[{id:'door',name:'Дверь',actionIds:['open','inspect']},{id:'barrel',name:'Бочка',actionIds:['inspect']},{id:'iron',name:'Железная дверь',actionIds:['break']},{id:'rock',name:'Камень'}];
 test('object catalogue combines search with an OR action filter',()=>{
@@ -103,4 +104,57 @@ test('switching reaction views preserves the draft and keeps same-name outcomes 
  assert.deepEqual(saved.hover,{text:'Описание двери'});
  await editor.open('door');
  assert.deepEqual(headers(),['Действие','Любой исход','Успех','Находка']);
+});
+
+function placementFixture(){
+ const floor={id:'f',order:0,opacity:1};
+ const layer=(id,order,extra={})=>({id,floorId:'f',kind:'visual',order,visible:true,opacity:1,...extra});
+ const layers={base:layer('base',0),furniture:layer('furniture',1),tree:layer('tree',2,{opacity:.6}),tokens:layer('tokens',3,{kind:'tokens'}),locked:layer('locked',4,{locked:true}),hidden:layer('hidden',5,{visible:false})};
+ const asset=(id,layerId,extra={})=>({id,assetId:id,floorId:'f',layerId,zOrder:0,visible:true,opacity:1,transform:{x:0,y:0,width:20,height:20,rotation:0},...extra});
+ const state={floors:{f:floor},layers,elements:{chest:asset('chest','furniture'),tree:asset('tree','tree')}};
+ return {state,asset};
+}
+test('placement respects the chosen visual layer and falls back from tokens, hidden and locked layers',()=>{
+ const {state}=placementFixture();
+ assert.equal(objectPlacementLayer(state,'f','furniture').id,'furniture');
+ for(const id of ['tokens','locked','hidden','missing'])assert.equal(objectPlacementLayer(state,'f',id).id,'tree');
+ state.layers.tree.locked=true;state.layers.furniture.opacity=0;state.layers.base.locked=true;
+ assert.equal(objectPlacementLayer(state,'f','tokens'),null);
+});
+test('assignment uses deepest visible editable candidate and Shift selects top candidate',()=>{
+ const {state}=placementFixture();const index=new SceneRenderIndex();
+ const pick=(threshold=85,top=false,sample=()=>255)=>objectAssignmentTarget(state,'f',10,10,index,sample,threshold,top);
+ assert.equal(pick().target.id,'chest');assert.equal(pick(85,true).target.id,'tree');
+ assert.equal(pick(60).target.id,'tree');
+ state.layers.tree.opacity=1;assert.equal(pick().target.id,'tree');
+ assert.equal(pick(85,false,e=>e.id==='tree'?0:255).target.id,'chest');
+ state.layers.tree.locked=true;assert.equal(pick().target,null);
+ assert.equal(pick(85,false,e=>e.id==='tree'?128:255).target.id,'chest');
+ assert.equal(pick(85,false,e=>e.id==='tree'?null:255).loading,true);
+ state.layers.tree.visible=false;assert.equal(pick().target.id,'chest');
+ state.elements.chest.interaction={disabled:true};assert.equal(pick().target,null);
+});
+test('multiple translucent blockers accumulate; opacity and ordering use actual pixel alpha',()=>{
+ const {state,asset}=placementFixture();state.layers.tree.locked=true;
+ state.elements.tree2=asset('tree2','tree',{zOrder:1});state.elements.tree3=asset('tree3','tree',{zOrder:2});
+ const index=new SceneRenderIndex(),pick=threshold=>objectAssignmentTarget(state,'f',10,10,index,()=>255,threshold);
+ assert.equal(pick(85).target,null); // 1 - .4^3 = .936
+ assert.equal(pick(95).target.id,'chest');
+ state.elements.tree3.opacity=0;assert.equal(pick(85).target.id,'chest'); // 1 - .4^2 = .84
+ const result=objectAssignmentTarget(state,'f',10,10,index,()=>128,70);
+ assert.equal(result.target.id,'chest');
+});
+test('upper-floor images can occlude without becoming assignment targets',()=>{
+ const {state,asset}=placementFixture();state.floors.upper={id:'upper',order:1,opacity:1,opacityWhenViewedFromBelow:1};
+ state.layers.roof={id:'roof',floorId:'upper',kind:'visual',order:0,opacity:1,visible:true};
+ state.elements.roof=asset('roof','roof',{floorId:'upper'});const index=new SceneRenderIndex();
+ const pick=()=>objectAssignmentTarget(state,'f',10,10,index,()=>255,85);
+ assert.equal(pick().target,null);state.floors.upper.opacityWhenViewedFromBelow=.2;assert.equal(pick().target.id,'chest');
+});
+test('markers have geometry-based interaction without a bitmap; assignment samples cached alpha bytes',()=>{
+ const masks=new ObjectMasks(1024,256,true),element={assetId:'',interaction:{},transform:{x:0,y:0,width:20,height:10,rotation:0}};
+ assert.equal(masks.hit(element,undefined,10,5),true);assert.equal(masks.hit(element,undefined,21,5),false);
+ const a={id:'art'};masks.entries.set(a.id,{w:2,h:1,alpha:new Uint8Array([3]),coverage:new Uint8Array([40,220]),bytes:3});
+ const image={...element,assetId:a.id};assert.equal(masks.coverageAt(image,a,2,5),40);assert.equal(masks.coverageAt(image,a,18,5),220);
+ const budget={remaining:0,deferred:false};assert.equal(masks.coverageAt({...image,assetId:'unknown'},{id:'unknown'},1,1,()=>assert.fail('mask requested after budget exhausted'),budget),null);assert.equal(budget.deferred,true);
 });

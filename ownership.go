@@ -138,6 +138,10 @@ func memberCanAccessCharacter(session *Session, member *Member, characterID stri
 	if memberIsGM(member) {
 		return true
 	}
+	return memberOwnsPublishedCharacter(session, member, characterID)
+}
+
+func memberOwnsPublishedCharacter(session *Session, member *Member, characterID string) bool {
 	for reference := range session.characterReferences[characterID] {
 		scene := session.Scenes[reference.SceneID]
 		if scene == nil {

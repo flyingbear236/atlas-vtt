@@ -36,3 +36,5 @@
 .object-preset-panel .bestiary-art img{object-fit:contain}
 .scene-object-preset-controls{display:flex;gap:8px;justify-content:flex-end}
 .scene-context-menu button:disabled{opacity:.55;cursor:not-allowed;background:transparent}
+
+.object-preset-modes button{min-width:0;font-size:12px;padding:8px 5px}

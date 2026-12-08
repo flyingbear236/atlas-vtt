@@ -551,7 +551,7 @@ func validateSceneStructure(scene *Scene, assets map[string]Asset, members map[s
 	for elementID, element := range scene.Elements {
 		layer := scene.Layers[element.LayerID]
 		asset := assets[element.AssetID]
-		if element.ID != elementID || layer.ID == "" || layer.Kind != layerKindVisual || element.FloorID != layer.FloorID || asset.ID == "" || !isSceneRasterKind(asset.Kind) || !validTransform(element.Transform) || element.Opacity < 0 || element.Opacity > 1 {
+		if element.ID != elementID || layer.ID == "" || layer.Kind != layerKindVisual || element.FloorID != layer.FloorID || (!(element.AssetID == "" && element.Interaction != nil) && (asset.ID == "" || !isSceneRasterKind(asset.Kind))) || !validTransform(element.Transform) || element.Opacity < 0 || element.Opacity > 1 {
 			return false
 		}
 	}
@@ -663,7 +663,9 @@ func refreshAssetOrphans(session *Session, now time.Time) bool {
 	references := make(map[string]int, len(session.Assets))
 	for _, scene := range session.Scenes {
 		for _, element := range scene.Elements {
-			references[element.AssetID]++
+			if element.AssetID != "" {
+				references[element.AssetID]++
+			}
 			for _, assetID := range objectMediaIDs(element.Interaction) {
 				references[assetID]++
 			}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func overlay(statID, position string, slot int, mode string) ResourceOverlayConfig {
@@ -58,13 +59,57 @@ func TestCharacterDisplaysDeduplicateSharedCharacterAndConfiguredResources(t *te
 		"a": {ID: "a", CharacterInstanceID: instance.ID},
 		"b": {ID: "b", CharacterInstanceID: instance.ID},
 	}
-	displays := characterDisplaysForTokens(session, registry, tokens)
+	displays := characterDisplaysForViewer(session, registry, tokens, nil, false)
 	if len(displays) != 1 {
 		t.Fatalf("shared character was duplicated: %#v", displays)
 	}
 	resource := displays[instance.ID].Resources["hp"]
 	if resource.Current.Integer() != 4 || resource.Initial.Integer() != 10 || len(displays[instance.ID].Resources) != 1 {
 		t.Fatalf("compact resource display is wrong: %#v", displays[instance.ID])
+	}
+}
+
+func TestTokenEffectOverlayProjectsOnlyAccessibleEffects(t *testing.T) {
+	ss, player, scene := spatialFixture(t)
+	gm := &Member{ID: "gm", Role: "gm"}
+	batch := effectClockBatch{ss: ss}
+	request := &manualAreaRequest{
+		EffectID: "burning", FloorID: firstFloorID(scene), Center: ScenePoint{50, 0}, RadiusMeters: 4,
+		DurationMS: 18000, Color: "#FF5522", TickAt: "turn_start", RetainOnExit: true,
+		SourceFields: capturedFields{"source.damage": int64(3)},
+	}
+	if err := batch.createManualArea(scene, request, request.FloorID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	instance := ss.CharacterInstances["other"]
+	if tokenEffectIndicator(batch.registry, instance) != "temporary" {
+		t.Fatal("missing temporary effect indicator")
+	}
+	if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, gm, false)[instance.ID]; display.EffectIndicator != "temporary" {
+		t.Fatalf("GM did not receive effect indicator: %+v", display)
+	}
+	for _, viewer := range []*Member{player, gm} {
+		if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, viewer, viewer == gm)[instance.ID]; display.EffectIndicator != "" {
+			t.Fatalf("unowned character exposed effect indicator: %+v", display)
+		}
+	}
+	token := scene.Tokens["t"]
+	token.OwnerIDs = []string{player.ID}
+	scene.Tokens[token.ID] = token
+	if !canInspectTokenEffects(ss, player, false, instance.ID) {
+		t.Fatal("owner cannot inspect effects")
+	}
+	effects := tokenEffectsForHover(ss, player, batch.registry, instance, "temporary")
+	if len(effects) != 1 || !effects[0].RetainOnExit || !effects[0].TickAtStart || effects[0].TickIntervalMS != ss.realInterval() || len(effects[0].NextTick) != 1 {
+		t.Fatalf("area effect details: %+v", effects)
+	}
+	instance.TimedEffects = nil
+	instance.EffectIDs = []string{"blind"}
+	if tokenEffectIndicator(batch.registry, instance) != "permanent" || len(tokenEffectsForHover(ss, player, batch.registry, instance, "temporary")) != 0 {
+		t.Fatal("direct modifier counted as temporary")
+	}
+	if all := tokenEffectsForHover(ss, player, batch.registry, instance, "all"); len(all) != 1 || len(all[0].Targets) != 1 || all[0].Targets[0] != "Зрение" {
+		t.Fatalf("direct modifier details: %+v", all)
 	}
 }
 

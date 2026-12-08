@@ -481,7 +481,19 @@ func nativePresetFields(current CharacterPresetDefinition, req presetEditorSaveR
 	if len(p.Inventory) == 0 {
 		delete(fields, "inventory")
 	} else {
-		fields["inventory"] = inventoryTOML(p.Inventory)
+		items := slices.Clone(p.Inventory)
+		oldIDs := make(map[string]bool, len(current.Inventory))
+		for _, item := range current.Inventory {
+			oldIDs[item.ID] = true
+		}
+		for i := range items {
+			if !oldIDs[items[i].ID] {
+				if err := initializeItemResources(&items[i], registry.Objects[items[i].ObjectID]); err != nil {
+					return nil, err
+				}
+			}
+		}
+		fields["inventory"] = inventoryTOML(items)
 	}
 	return newRulesetFields(fields)
 }

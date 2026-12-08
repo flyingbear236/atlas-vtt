@@ -37,6 +37,9 @@ func (s RulesetSnapshot) decodeV04Preset(id string, fields *RulesetFields) (Char
 	if err != nil {
 		return p, err
 	}
+	if err := initializeInventoryResources(p.Inventory, s.Registry.Objects); err != nil {
+		return p, err
+	}
 	if table, ok := f["stat"].(map[string]any); ok {
 		var current string
 		err := s.walkV04CharacterStats(nil, table, func(id, key string, def StatDefinition, value StatValue) {

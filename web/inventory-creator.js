@@ -1,6 +1,6 @@
 // GM inventory authoring. Definitions are fetched only when the picker opens;
 // the ordinary character watch remains small and only holds owned items.
-const reservedProperties=new Set(['id','name','description','actions','effects','equipped','object','effect_overrides']);
+const reservedProperties=new Set(['id','name','description','actions','effects','equipped','object','effect_overrides','resource_fields']);
 
 function objectDraftPayload(draft, originalProperties=new Map()) {
  const name=String(draft.name||'').trim();

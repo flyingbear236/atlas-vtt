@@ -1,9 +1,22 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {arrangeResourceOverlays,resourceOverlayLabel,resourceOverlaySample} from './resource-overlay-editor.js';
-import {resourceOverlayPresentation,truncateOverlayText,tokenLabelLayout,resourceOverlayOffset} from './token-renderer.js';
+import {resourceOverlayPresentation,truncateOverlayText,tokenLabelLayout,resourceOverlayOffset,showsTokenEffects,tokenEffectBadgeAt} from './token-renderer.js';
 
 const overlay=(id,position,slot=1)=>({statId:id,position,slot,enabled:true,showName:true,color:'#ef963d',mode:'text'});
+
+test('token effect filters honor the projection and hover follows badge paint order',()=>{
+ const temporary={effectIndicator:'temporary'},permanent={effectIndicator:'permanent'};
+ assert.equal(showsTokenEffects(temporary,'temporary'),true);
+ assert.equal(showsTokenEffects(permanent,'temporary'),false);
+ assert.equal(showsTokenEffects(permanent,'all'),true);
+ assert.equal(showsTokenEffects(temporary,'off'),false);
+ assert.equal(showsTokenEffects({},'all'),false);
+ const badge={tokenId:'under',left:0,top:0,right:200,bottom:18};
+ assert.equal(tokenEffectBadgeAt([badge,{...badge,tokenId:'over',left:30}],40,5),'over');
+ assert.equal(tokenEffectBadgeAt([badge,{...badge,tokenId:'over',left:30}],15,5),'under');
+ assert.equal(tokenEffectBadgeAt([badge],15,19),'');
+});
 
 test('four indicators are assigned unique slots, preserving each side order',()=>{
  const input=[overlay('hp','bottom'),overlay('stamina','top'),overlay('mana','bottom'),overlay('luck','top')];

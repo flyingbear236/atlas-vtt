@@ -109,15 +109,16 @@ type Properties struct {
 }
 
 type ElementProperties struct {
-	AssetID     *string  `json:"assetId,omitempty"`
-	Interactive *bool    `json:"interactive,omitempty"`
-	Name        *string  `json:"name,omitempty"`
-	FloorID     *string  `json:"floorId,omitempty"`
-	LayerID     *string  `json:"layerId,omitempty"`
-	ZOrder      *int     `json:"zOrder,omitempty"`
-	Visible     *bool    `json:"visible,omitempty"`
-	Locked      *bool    `json:"locked,omitempty"`
-	Opacity     *float64 `json:"opacity,omitempty"`
+	AssetID           *string  `json:"assetId,omitempty"`
+	Interactive       *bool    `json:"interactive,omitempty"`
+	RemoveInteraction bool     `json:"removeInteraction,omitempty"`
+	Name              *string  `json:"name,omitempty"`
+	FloorID           *string  `json:"floorId,omitempty"`
+	LayerID           *string  `json:"layerId,omitempty"`
+	ZOrder            *int     `json:"zOrder,omitempty"`
+	Visible           *bool    `json:"visible,omitempty"`
+	Locked            *bool    `json:"locked,omitempty"`
+	Opacity           *float64 `json:"opacity,omitempty"`
 }
 
 type LayerProperties struct {
@@ -166,6 +167,7 @@ type Command struct {
 	FloorProperties          FloorProperties            `json:"floorProperties,omitempty"`
 	Layer                    Layer                      `json:"layer,omitempty"`
 	LayerProperties          LayerProperties            `json:"layerProperties,omitempty"`
+	SceneObjectWithoutAsset  bool                       `json:"sceneObjectWithoutAsset,omitempty"`
 	SceneObjectPresetID      string                     `json:"sceneObjectPresetId,omitempty"`
 	CopyElementID            string                     `json:"copyElementId,omitempty"`
 	CopyElementZOrder        *int                       `json:"copyElementZOrder,omitempty"`
@@ -210,6 +212,7 @@ type Command struct {
 	Equipped                 *bool                      `json:"equipped,omitempty"`
 	PresetID                 string                     `json:"presetId,omitempty"`
 	TokenID                  string                     `json:"tokenId,omitempty"`
+	TokenEffects             string                     `json:"tokenEffects,omitempty"`
 	StatID                   string                     `json:"statId,omitempty"`
 	StatValue                *StatValue                 `json:"statValue,omitempty"`
 	ActionID                 string                     `json:"actionId,omitempty"`
@@ -1117,6 +1120,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 					}
 				}
 				if display, ok := characterDisplayForConfig(ss, registry, t.CharacterInstanceID); ok {
+					if display.EffectIndicator != "" && !canInspectTokenEffects(ss, p.member, p.playerPreview, t.CharacterInstanceID) {
+						display.EffectIndicator = ""
+					}
 					v["characterDisplay"] = display
 				}
 			}

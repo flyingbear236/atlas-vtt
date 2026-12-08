@@ -11,17 +11,18 @@ import (
 // applying its consequences. Previews are projected from the same actor state
 // as the character sheet, so changing equipment requires no dependency index.
 type ActionPreview struct {
-	ActionID string               `json:"actionId"`
-	SourceID string               `json:"sourceId,omitempty"`
-	Formula  string               `json:"formula,omitempty"`
-	Parts    []ActionPreviewPart  `json:"parts,omitempty"`
-	Notes    []string             `json:"notes,omitempty"`
-	Named    []ActionPreview      `json:"named,omitempty"`
-	Label    string               `json:"label,omitempty"`
-	Modes    []actionModePreview  `json:"modes,omitempty"`
-	Staged   bool                 `json:"staged,omitempty"`
-	Phases   []actionPhasePreview `json:"phases,omitempty"`
-	work     int
+	ActionID   string               `json:"actionId"`
+	SourceID   string               `json:"sourceId,omitempty"`
+	Formula    string               `json:"formula,omitempty"`
+	Parts      []ActionPreviewPart  `json:"parts,omitempty"`
+	Notes      []string             `json:"notes,omitempty"`
+	Named      []ActionPreview      `json:"named,omitempty"`
+	Label      string               `json:"label,omitempty"`
+	Modes      []actionModePreview  `json:"modes,omitempty"`
+	ItemSpends []itemSpendView      `json:"itemSpends,omitempty"`
+	Staged     bool                 `json:"staged,omitempty"`
+	Phases     []actionPhasePreview `json:"phases,omitempty"`
+	work       int
 }
 
 type actionPhasePreview struct {
@@ -194,9 +195,11 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		base[address] = value
 	}
 	sources := make(map[string]map[string]any, len(instance.Inventory))
+	items := make(map[string]InventoryItem, len(instance.Inventory))
 	for _, item := range instance.Inventory {
 		if item.Equipped {
 			sources[item.ID] = registry.itemBindings(item)
+			items[item.ID] = item
 		}
 	}
 	self := maps.Clone(base)
@@ -241,6 +244,9 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 
 		preview.Formula, _ = registry.Actions[choice.ActionID].V04.values["roll"].(string)
 		frame := ruleset.actionFrameWithEffects(choice.ActionID, bindings, nil, nil)
+		if item, ok := items[choice.SourceID]; ok {
+			preview.ItemSpends = itemSpendPreviews(action, frame, registry, item)
+		}
 		// Never evaluate the roll program: doing so would draw random dice.
 		rollEffects := state.activeEffects.forTarget("action." + choice.ActionID + ".roll")
 		if roll != nil {
@@ -265,7 +271,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 				preview.Named = append(preview.Named, named)
 			}
 		}
-		if preview.Staged || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 {
+		if preview.Staged || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 || len(preview.ItemSpends) > 0 {
 			previews = append(previews, preview)
 		}
 	}

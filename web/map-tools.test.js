@@ -92,7 +92,8 @@ function wizardRuntime(){
  const {r}=runtime(),queued=[];let reset=0,gm=true,accept=true;
  const control=()=>({hidden:false,value:'',checked:false,disabled:false,textContent:'',classList:{remove(){}},focus(){},select(){}});
  Object.assign(r,{isGM:()=>gm,beforeActivate:()=>true,changed(){},queue(type,payload){if(!accept)return false;queued.push({type,payload});return true;},resetGridPreference(){reset++;},buttons:{},root:{hidden:false,contains:()=>true},mode:'',wizard:null,config:control(),calibrate:control(),rulerHelp:control(),wizardPanel:control(),wizardProgress:control(),wizardTitle:control(),wizardText:control(),wizardFields:control(),wizardGridOptions:control(),wizardBack:control(),wizardNext:control(),wizardLengthLabel:control(),wizardLength:control(),wizardUnit:control(),wizardVisible:control(),wizardMessage:control(),refreshBrush(){}});
- Object.assign(r.board,{style:{},focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
+ const style=new Map();
+ Object.assign(r.board,{style:{setProperty:(name,value)=>style.set(name,value),removeProperty:name=>style.delete(name),getPropertyValue:name=>style.get(name)||''},focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
  return {r,queued,reset:()=>reset,setGM:value=>gm=value,setAccept:value=>accept=value};
 }
 function pickReference(r){
@@ -100,6 +101,21 @@ function pickReference(r){
  assert.equal(r.pointerDown(evt(10,20)),true);assert.equal(r.pointerUp(evt(310,21),true),true);assert.equal(r.wizard.step,2);
  r.wizardLength.value='300';r.wizardUnit.value='cm';r.updateWizardInput();assert.equal(r.wizardNext.disabled,false);r.wizardNextStep();assert.equal(r.wizard.step,3);
 }
+test('Escape closes map panels without switching Hand to Cursor',()=>{
+ const {r}=wizardRuntime();
+ Object.assign(r,{areaPanel:{hidden:true},tracker:{hidden:true},settingsButton:{focus(){}}});
+ r.activate('hand');
+ assert.equal(r.mode,'hand');
+ assert.equal(r.escape({target:r.board}),true);
+ assert.equal(r.config.hidden,true);
+ assert.equal(r.escape({target:r.board}),false);
+ r.activate('hand');
+ assert.equal(r.mode,'hand');
+ assert.equal(r.board.style.getPropertyValue('--map-tool-cursor'),'grab');
+ r.activate('cursor');
+ assert.equal(r.mode,'');
+ assert.equal(r.board.style.getPropertyValue('--map-tool-cursor'),'');
+});
 test('wizard cancellation from every step (including Escape in input) sends no commands',()=>{
  const {r,queued}=wizardRuntime();r.startWizard();assert.equal(r.wizard.step,1);assert.equal(r.escape({target:r.board}),true);assert.equal(r.wizard,null);
  r.startWizard();pickReference(r);r.wizardBackStep();assert.equal(r.wizard.step,2);assert.equal(r.escape({target:r.wizardLength}),true);assert.equal(r.wizard,null);

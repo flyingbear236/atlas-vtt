@@ -147,7 +147,7 @@ var rulesetReservedFields = map[string][]string{
 	"stat":         {"name", "description", "type", "default", "resource", "movement", "budget", "refill", "cost_scope", "token_states", "ui"},
 	"effect":       {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
 	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
-	"object":       {"name", "description", "actions", "effects"},
+	"object":       {"name", "description", "actions", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
 	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 	"preset":       {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
@@ -157,7 +157,7 @@ var rulesetReservedFields = map[string][]string{
 // a nested header. The field's shape distinguishes it from a namespace segment.
 func implicitRulesetField(kind, key string, table map[string]any) bool {
 	switch kind + "." + key {
-	case "stat.ui", "action.ui":
+	case "stat.ui", "action.ui", "object.resource_fields":
 		return len(table) > 0
 	case "stat.default":
 		return table["formula"] != nil
@@ -1042,6 +1042,20 @@ func (s RulesetSnapshot) validateV04Character(f map[string]any) error {
 			if err := s.validateV04Reference("object", ref); err != nil {
 				return fmt.Errorf("inventory %q: %w", id, err)
 			}
+			objectPath, _ := parseRulesetPath(ref) // the reference was validated above
+			objectID := rulesetPath(objectPath[1:])
+			// Validate resource overrides without mutating the authored inventory.
+			if object := s.Registry.Objects[objectID]; object != nil && object.values["resource_fields"] != nil {
+				itemFields, err := newRulesetFields(fields)
+				if err != nil {
+					return err
+				}
+				candidate := InventoryItem{ID: id, ObjectID: objectID, Fields: itemFields}
+				if err := initializeItemResources(&candidate, object); err != nil {
+					return fmt.Errorf("inventory %q: %w", id, err)
+				}
+			}
+
 			if raw, exists := fields["equipped"]; exists {
 				if _, ok := raw.(bool); !ok {
 					return fmt.Errorf("inventory %q: equipped must be boolean", id)
@@ -1168,6 +1182,9 @@ func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 					err = s.validateV04Effect(fields.values)
 				case "object":
 					err = s.validateV04Grants(fields.values, "equipment")
+					if err == nil {
+						_, err = declaredItemResources(fields)
+					}
 				case "scene_object":
 					_, err = s.decodeSceneObjectPreset(id, fields)
 				case "character":

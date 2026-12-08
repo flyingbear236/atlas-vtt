@@ -23,3 +23,19 @@ export function nestInventoryFields(fields = []) {
   }
   return root;
 }
+
+// Named instance resources are explicit projections, never inferred from generic fields.
+export function itemResourceEntries(snapshot, itemId) {
+  return (snapshot.itemDetails?.[itemId]?.resources || []).map(resource => ({
+    name: resource.name, value: resource.value ?? 'Не задано', path: resource.path
+  }));
+}
+export function itemSpendLabel(spend) {
+  if (spend.conditional) return spend.amount == null ? `Возможно изменение: ${spend.name}` : `Возможный расход: ${spend.name} — ${spend.amount}`;
+  return `Расход: ${spend.name} — ${spend.amount}`;
+}
+export function nonResourceInventoryFields(snapshot,itemId) {
+  const detail = snapshot.itemDetails?.[itemId];
+  const paths = new Set((detail?.resources || []).map(resource => JSON.stringify(resource.path)));
+  return (detail?.fields || []).filter(field => !paths.has(JSON.stringify(field.path)));
+}

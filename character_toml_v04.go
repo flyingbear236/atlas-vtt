@@ -258,6 +258,9 @@ func seedRulesetCharacters(instances map[string]CharacterInstance, previous map[
 		if err != nil {
 			return nil, fmt.Errorf("character.%s: %w", id, err)
 		}
+		if err := initializeInventoryResources(instance.Inventory, registry.Objects); err != nil {
+			return nil, fmt.Errorf("character.%s: %w", id, err)
+		}
 		created[id] = instance
 	}
 	return created, nil

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {effectCounts,effectMatches,effectKey,effectStatus,effectTargetName,characterEffectsFromSnapshot,effectDefinitionId,effectDuration,areaDuration,effectTickLabel,renderEffectRow,EffectReferencePanel} from './character-effects.js';
+import {effectCounts,effectMatches,effectKey,effectStatus,effectTargetName,characterEffectsFromSnapshot,effectDefinitionId,effectDuration,areaDuration,effectTickLabel,renderEffectRow,EffectReferencePanel,tokenEffectInspectionLines} from './character-effects.js';
 const effects=[
  {name:'Сила',id:'effect.ring_strength',sourceName:'Кольцо',sourceId:'a',sourceKind:'item',targets:['stat.strength'],status:'Активен',state:'active',value:5},
  {name:'Фокус',id:'effect.ring_focus',sourceName:'Кольцо',sourceId:'b',sourceKind:'item',targets:['stat.focus'],status:'Не складывается (unique)',state:'inactive',value:3},
@@ -91,6 +91,16 @@ test('timed grants share the effects list while keeping instance identity and de
  assert.equal(effectTargetName(first.targets[0],{statDefinitions:{hp:{name:'Здоровье'}}}),'Здоровье · current');
  assert.equal(effectTargetName(first.targets[0],{statDefinitions:{hp:{name:'Здоровье'}}},false),'Здоровье');
  assert.equal(characterEffectsFromSnapshot(snapshot),entries);
+});
+
+test('token effect details include actual changes, timing and what happens on exit',()=>{
+ const burning={sourceKind:'timed',sourceName:'Область на карте',periodic:true,area:true,areaRemainingMs:12000,tickAtStart:true,combatTickIntervalMs:6000,tickIntervalMs:4000,targets:['Здоровье'],formula:'value - 3',nextTick:[{name:'Здоровье',negative:true,delta:'-3'}]};
+ const lines=tokenEffectInspectionLines(burning);
+ for(const line of ['Меняет: Здоровье','В начале хода','Интервал в бою · 6 с','Вне боя · каждые 4 с','Следующее срабатывание: −3 Здоровье','После выхода новые тики прекращаются'])assert.ok(lines.includes(line),line);
+ assert.ok(tokenEffectInspectionLines({...burning,retainOnExit:true}).includes('Сохраняется после выхода'));
+ assert.ok(tokenEffectInspectionLines({...burning,area:false,retainedOnExit:true,realtime:true,remainingMs:8000}).includes('Сохранился после выхода из области'));
+ assert.ok(tokenEffectInspectionLines({...burning,realtime:true}).includes('Срабатывает каждые 4 с'));
+ assert.ok(tokenEffectInspectionLines({...burning,periodic:false}).includes('Снимается при выходе'));
 });
 
 test('the shared inspector follows a timed instance, preserves artwork, and closes on removal',()=>{

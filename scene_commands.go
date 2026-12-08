@@ -535,10 +535,13 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 					issue = err.Error()
 					break
 				}
+				if command.SceneObjectWithoutAsset {
+					element.AssetID = ""
+				}
 				command.Element = element
 			}
 			asset, ok := session.Assets[command.Element.AssetID]
-			if !ok || !isSceneRasterKind(asset.Kind) {
+			if !(command.Element.AssetID == "" && command.Element.Interaction != nil) && (!ok || !isSceneRasterKind(asset.Kind)) {
 				issue = "Изображение не найдено"
 				break
 			}
@@ -564,8 +567,8 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			if command.SceneObjectPresetID != "" {
-				if layer.Locked {
-					issue = "Слой заблокирован"
+				if layer.Locked || !layer.Visible || layer.Opacity <= 0 || scene.Floors[layer.FloorID].Opacity <= 0 {
+					issue = "Нужен видимый незаблокированный визуальный слой"
 					break
 				}
 				element.ZOrder = 0
@@ -577,9 +580,15 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			if element.Transform.Width <= 0 {
 				element.Transform.Width = float64(asset.Width)
+				if element.AssetID == "" {
+					element.Transform.Width = 48
+				}
 			}
 			if element.Transform.Height <= 0 {
 				element.Transform.Height = float64(asset.Height)
+				if element.AssetID == "" {
+					element.Transform.Height = 48
+				}
 			}
 			if !validTransform(element.Transform) || element.Opacity < 0 || element.Opacity > 1 {
 				issue = "Некорректный элемент"
@@ -587,6 +596,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			if element.Name == "" {
 				element.Name = strings.TrimSuffix(asset.Filename, ".png")
+				if element.AssetID == "" {
+					element.Name = "Объект"
+				}
 			}
 			scene.Elements[element.ID] = element
 			oldElement, nextElement, elementExisted, elementExists = SceneElement{}, element, false, true
@@ -599,6 +611,25 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			old := element
+			if command.SceneObjectPresetID != "" {
+				layer := scene.Layers[element.LayerID]
+				if element.AssetID == "" || element.Interaction != nil || element.Locked || !element.Visible || element.Opacity <= 0 || layer.Locked || !layer.Visible || layer.Opacity <= 0 || scene.Floors[element.FloorID].Opacity <= 0 {
+					issue = "Нужен видимый незаблокированный ассет без настроенной интерактивности"
+					break
+				}
+				next, err := session.Ruleset.instantiateSceneObjectPreset(command.SceneObjectPresetID, element)
+				if err != nil {
+					issue = err.Error()
+					break
+				}
+				// Assign only gameplay data and the template name; preserve the placed image and geometry.
+				element = next
+				scene.Elements[element.ID] = element
+				oldElement, nextElement, elementExisted, elementExists = old, element, true, true
+				changed, assetRefsChanged = true, true
+				restore = func() { scene.Elements[old.ID] = old }
+				break
+			}
 			props := command.ElementProperties
 			if props.AssetID != nil {
 				asset, ok := session.Assets[*props.AssetID]
@@ -612,7 +643,13 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 				element.AssetID = asset.ID
 			}
-			if props.Interactive != nil {
+			if props.RemoveInteraction {
+				if element.AssetID == "" {
+					issue = "Сначала назначьте изображение объекту или удалите сам объект"
+					break
+				}
+				element.Interaction = nil
+			} else if props.Interactive != nil {
 				interaction := ObjectInteraction{}
 				if element.Interaction != nil {
 					interaction = *element.Interaction

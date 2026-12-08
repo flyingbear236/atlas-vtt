@@ -29,7 +29,7 @@ func editableObjectProperty(key string, value any) bool {
 		return false
 	}
 	switch key {
-	case "name", "description", "actions", "effects", "id", "equipped", "object", "effect_overrides":
+	case "name", "description", "actions", "effects", "id", "equipped", "object", "effect_overrides", "resource_fields":
 		return false
 	}
 	switch value := value.(type) {
@@ -311,7 +311,11 @@ func applyCharacterItemAdd(session *Session, command Command, mutation *characte
 	instance = ownCharacterInventory(instance, registry)
 	equipped := command.Equipped != nil && *command.Equipped
 	for i := 0; i < count; i++ {
-		instance.Inventory = append(instance.Inventory, InventoryItem{ID: "item_" + id(), ObjectID: objectID, Equipped: equipped})
+		item := InventoryItem{ID: "item_" + id(), ObjectID: objectID, Equipped: equipped}
+		if err := initializeItemResources(&item, session.Ruleset.Registry.Objects[objectID]); err != nil {
+			return err
+		}
+		instance.Inventory = append(instance.Inventory, item)
 	}
 	mutation.setInstance(instance)
 	mutation.resultCharacterID = instance.ID

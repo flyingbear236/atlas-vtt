@@ -897,3 +897,99 @@ func BenchmarkTokenPositionIndexUpdate(b *testing.B) {
 		scene.applyTokenRuntimeChange(old, true, token, true)
 	}
 }
+
+func TestSceneObjectMarkerStructureAndGlowThreshold(t *testing.T) {
+	scene := newScene("scene", "Markers")
+	floor := firstFloorID(scene)
+	marker := SceneElement{ID: "marker", FloorID: floor, LayerID: firstLayerID(scene, floor), Name: "Chest", Transform: Transform{Width: 48, Height: 48}, Visible: true, Opacity: 1, Interaction: &ObjectInteraction{}}
+	scene.Elements[marker.ID] = marker
+	if !validateSceneStructure(scene, nil, map[string]*Member{}) {
+		t.Fatal("assetless interactive marker rejected")
+	}
+	marker.Interaction = nil
+	scene.Elements[marker.ID] = marker
+	if validateSceneStructure(scene, nil, map[string]*Member{}) {
+		t.Fatal("assetless decorative image accepted")
+	}
+	g := normalizedObjectGlow(ObjectGlowSettings{})
+	if g.OcclusionThreshold != 85 || !validObjectGlow(g) {
+		t.Fatalf("bad default: %+v", g)
+	}
+	for _, n := range []int{1, 100} {
+		g.OcclusionThreshold = n
+		if !validObjectGlow(g) {
+			t.Fatalf("valid threshold rejected: %d", n)
+		}
+	}
+	for _, n := range []int{0, 101, -1} {
+		g.OcclusionThreshold = n
+		if validObjectGlow(g) {
+			t.Fatalf("invalid threshold accepted: %d", n)
+		}
+	}
+}
+
+func TestSceneObjectPresetMarkerAndAssignmentCommands(t *testing.T) {
+	server := testServer(t, t.TempDir())
+	host := httptest.NewServer(server.routes())
+	defer host.Close()
+	gm := post(t, host.URL+"/api/sessions", map[string]string{"name": "Objects"})
+	ws := dial(t, host.URL, gm)
+	defer ws.Close()
+	read(t, ws, "snapshot")
+	rules, err := ParseRulesetTOML([]byte(executorRules + `
+[scene_object.chest]
+name = "Chest"
+attributes = { dc = 12 }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	session := server.sessions[gm["session"]]
+	session.Ruleset = rules
+	scene := firstScene(session)
+	floor := firstFloorID(scene)
+	layer := firstLayerID(scene, floor)
+	asset := Asset{ID: "raster", Filename: "chest.png", Width: 64, Height: 64, Kind: assetKindScene, RenderMode: renderModeBitmap}
+	session.Assets[asset.ID] = asset
+	server.mu.Unlock()
+	sendCommand := func(c Command, success bool) SceneElement {
+		t.Helper()
+		c.Client = "object-placement"
+		c.SceneID = scene.ID
+		if err := ws.WriteJSON(c); err != nil {
+			t.Fatal(err)
+		}
+		var e SceneElement
+		if success {
+			e = elementFrom(t, read(t, ws, "elementUpsert"))
+		}
+		ack := read(t, ws, "ack")
+		if (string(ack["error"]) == `""` || string(ack["error"]) == "null") != success {
+			t.Fatalf("unexpected ack: %s", ack["error"])
+		}
+		return e
+	}
+	geometry := Transform{X: 100, Y: 100, Width: 60, Height: 50, Rotation: 35}
+	placement := SceneElement{FloorID: floor, LayerID: layer, Transform: geometry, Visible: true, Opacity: 1}
+	marker := sendCommand(Command{Type: "elementCreate", Seq: 1, SceneObjectPresetID: "chest", SceneObjectWithoutAsset: true, Element: placement}, true)
+	if marker.AssetID != "" || !activeObject(marker) || marker.Name != "Chest" {
+		t.Fatalf("bad marker: %+v", marker)
+	}
+	placement.AssetID = asset.ID
+	placement.Name = "Decoration"
+	placement.ZOrder = 17
+	placement.Opacity = .6
+	decoration := sendCommand(Command{Type: "elementCreate", Seq: 2, Element: placement}, true)
+	assigned := sendCommand(Command{Type: "elementUpdate", Seq: 3, SceneObjectPresetID: "chest", Element: SceneElement{ID: decoration.ID}}, true)
+	if !activeObject(assigned) || assigned.ID != decoration.ID || assigned.AssetID != decoration.AssetID || assigned.Transform != decoration.Transform || assigned.LayerID != decoration.LayerID || assigned.ZOrder != decoration.ZOrder || assigned.Opacity != decoration.Opacity {
+		t.Fatalf("assignment changed geometry: %+v", assigned)
+	}
+	sendCommand(Command{Type: "elementUpdate", Seq: 4, SceneObjectPresetID: "chest", Element: SceneElement{ID: assigned.ID}}, false)
+	reset := sendCommand(Command{Type: "elementUpdate", Seq: 5, Element: SceneElement{ID: assigned.ID}, ElementProperties: ElementProperties{RemoveInteraction: true}}, true)
+	if reset.Interaction != nil || reset.AssetID != asset.ID {
+		t.Fatalf("bad reset: %+v", reset)
+	}
+	sendCommand(Command{Type: "elementUpdate", Seq: 6, Element: SceneElement{ID: marker.ID}, ElementProperties: ElementProperties{RemoveInteraction: true}}, false)
+}

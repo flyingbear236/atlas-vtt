@@ -57,7 +57,7 @@ func objectCatalogForEditor(registry EffectiveRegistry, artwork map[string]strin
 		}
 		for _, key := range sortedDefinitionIDs(def.values) {
 			switch key {
-			case "name", "description", "actions", "effects":
+			case "name", "description", "actions", "effects", "resource_fields":
 				continue
 			}
 			value := def.values[key]

@@ -41,4 +41,9 @@
 
 .scene-object-tooltip{max-width:min(440px,calc(100vw - 16px));font-size:17px;line-height:1.55;padding:12px 14px;max-height:calc(100dvh - 16px);overflow:hidden}
 .scene-object-tooltip img{max-width:100%;max-height:min(300px,45dvh)}
+.scene-object-tooltip.token-effect-inspection{z-index:45;width:min(340px,calc(100vw - 20px));max-height:min(72vh,500px);overflow:auto;padding:10px 12px;border-color:#718d75;background:#172d26;color:#e3efe3;font-size:12px;line-height:1.4;white-space:normal}
+.token-effect-inspection section+section{margin-top:7px;padding-top:7px;border-top:1px solid #355443}
+.token-effect-inspection p{margin:2px 0;color:#d3e1d2}
 .scene-object-result-caption{font-size:18px;line-height:1.55}
+
+.scene-object-avatar img[hidden],.scene-object-avatar-fallback[hidden],.scene-object-clear-avatar[hidden]{display:none!important}.scene-object-avatar-fallback{font-size:27px;color:var(--muted,#a1b0a7)}.scene-object-clear-avatar{grid-column:2;font-size:11px;max-width:100%;white-space:normal}.scene-object-settings-row input[data-object-occlusion]{width:90px}

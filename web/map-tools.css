@@ -1,6 +1,11 @@
 /* Transparent canvases are independent of the map renderer and never intercept input. */
 .map-ink-canvas,.map-transient-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
 .map-transient-canvas{z-index:2}
+#board{cursor:var(--map-tool-cursor,default)}
+#board:active{cursor:var(--map-tool-cursor,grabbing)}
+#board.is-asset-area{cursor:crosshair}
+#stage #board.is-space-panning{cursor:grab}
+#stage #board.is-panning{cursor:grabbing}
 .map-tools-root{display:contents}
 .map-tools-root[hidden],.map-tools-root [hidden],.map-ink-canvas[hidden],.map-transient-canvas[hidden]{display:none!important}
 .map-tools-panels{display:flex;order:-1;flex-direction:column;align-items:center;gap:6px;min-height:0;max-width:100%;overflow:auto;overscroll-behavior:contain;pointer-events:auto}
