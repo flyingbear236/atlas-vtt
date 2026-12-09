@@ -483,6 +483,30 @@ func TestRegionSnapshotLoadsOnlyRequestedStateAndAssets(t *testing.T) {
 		t.Fatalf("region snapshot leaked unrelated asset metadata: %#v", assets)
 	}
 
+	// Overlapping view: retain the already delivered token and do not resend
+	// the participant list or scene metadata.
+	overlap := SceneRegion{Left: -100, Top: -100, Right: 500, Bottom: 500}
+	pc.WriteJSON(Command{Type: "view", SceneID: metadata.ID, Region: &overlap})
+	patch := read(t, pc, "regionPatch")
+	if string(patch["tokens"]) != "{}" || string(patch["assets"]) != "{}" || patch["members"] != nil || patch["scene"] != nil {
+		t.Fatalf("overlapping region retransmitted state: %s", patch)
+	}
+	var delivery uint64
+	json.Unmarshal(patch["delivery"], &delivery)
+	if delivery != 1 {
+		t.Fatalf("region patch delivery = %d", delivery)
+	}
+	farRegion := SceneRegion{Left: 19000, Top: 19000, Right: 21000, Bottom: 21000}
+	pc.WriteJSON(Command{Type: "view", SceneID: metadata.ID, Region: &farRegion})
+	patch = read(t, pc, "regionPatch")
+	var entered map[string]Token
+	var removed []string
+	json.Unmarshal(patch["tokens"], &entered)
+	json.Unmarshal(patch["removedTokens"], &removed)
+	json.Unmarshal(patch["delivery"], &delivery)
+	if len(entered) != 1 || entered["far"].ID == "" || len(removed) != 1 || removed[0] != "near" || delivery != 2 {
+		t.Fatalf("incorrect region delta: %s", patch)
+	}
 	tooWide := SceneRegion{Left: 0, Top: 0, Right: maxSceneRegionSpan + 1, Bottom: 100}
 	pc.WriteJSON(Command{Type: "view", SceneID: metadata.ID, Region: &tooWide})
 	read(t, pc, "error")

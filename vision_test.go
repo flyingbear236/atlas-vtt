@@ -328,7 +328,7 @@ func BenchmarkVisionFourObservers512Walls(b *testing.B) {
 	})
 }
 
-func TestVisionPredictionGeometryOnlyForEditorAndReusedAcrossPoseChanges(t *testing.T) {
+func TestVisionPredictionGeometryPolicyAndReuse(t *testing.T) {
 	ss, m, scene := spatialFixture(t)
 	m.GM, m.Role = true, "gm"
 	floor := firstFloorID(scene)
@@ -338,16 +338,19 @@ func TestVisionPredictionGeometryOnlyForEditorAndReusedAcrossPoseChanges(t *test
 	s := &Server{peers: map[*peer]bool{p: true}}
 	v := visionForPeer(ss, scene, p, floor)
 	initial := decorateVisionAngles(ss, p, v, scene.Tokens)
+	if initial.PredictionGeometryPublic {
+		t.Fatal("editor geometry must not be marked public")
+	}
 	if len(initial.PredictionEyes) != 1 || initial.PredictionEyes[0].ID != "a" || initial.PredictionEyes[0].Radius <= 0 || initial.PredictionGeometry == nil || len(initial.PredictionGeometry.Edges) == 0 {
 		t.Fatal("editor did not receive eye and prediction geometry")
 	}
 	p.visionSent = v
+	p.predictionGeometrySent = initial.PredictionGeometry
 	moved := scene.Tokens["a"]
 	moved.X += 1
 	scene.Tokens[moved.ID] = moved
 	scene.rebuildRuntime()
-	// Rebuilding the runtime also discards the opacity index; first update
-	// after that operation must deliver geometry rather than a reuse marker.
+	// Runtime rebuild may retain cached opacity; accept reuse or replacement.
 	if !s.refreshVisionProjection(ss, scene, p, moved.ID) {
 		t.Fatal("moving the eye did not refresh the projection")
 	}
@@ -367,20 +370,66 @@ func TestVisionPredictionGeometryOnlyForEditorAndReusedAcrossPoseChanges(t *test
 	if patch.PredictionGeometry != nil || !patch.ReusePredictionGeometry {
 		t.Fatal("unchanged prediction geometry was retransmitted")
 	}
-	// Player View is deliberately subject to the same data restriction as a
-	// real player, even though its authenticated member is a GM.
+	// Player View uses the same public policy as a real player, but a
+	// previous editor-only baseline must not be reused across that boundary.
 	p.playerPreview = true
 	v = visionForPeer(ss, scene, p, floor)
 	preview := decorateVisionAngles(ss, p, v, scene.Tokens)
-	if len(preview.PredictionEyes) != 1 || preview.PredictionGeometry != nil || preview.ReusePredictionGeometry {
-		t.Fatal("Player View got private geometry or lost own eye metadata")
+	if len(preview.PredictionEyes) != 1 || preview.PredictionGeometry == nil || !preview.PredictionGeometryPublic {
+		t.Fatal("Player View lacks public geometry")
 	}
 	m.GM, m.Role, p.playerPreview = false, "player", false
-	player := decorateVisionAngles(ss, p, visionForPeer(ss, scene, p, floor), scene.Tokens)
-	encoded, err := json.Marshal(player)
-	if err != nil || len(player.PredictionEyes) != 1 || strings.Contains(string(encoded), `"predictionGeometry"`) || strings.Contains(string(encoded), `"reusePredictionGeometry"`) {
-		t.Fatalf("restricted projection leaked private geometry: %s (%v)", encoded, err)
+	snapshot := s.snapshotSceneForPeer(ss, p).(map[string]any)
+	player := snapshot["vision"].(visionPresentation)
+	if !player.PredictionGeometryPublic || player.PredictionGeometry == nil || snapshot["tokens"].(map[string]Token)["t"].ID != "" {
+		t.Fatal("public geometry missing or protected token leaked")
 	}
+	if !s.refreshVisionProjection(ss, scene, p, "", true) {
+		t.Fatal("missing forced delta")
+	}
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if !patch.ReusePredictionGeometry || !patch.PredictionGeometryPublic || patch.PredictionGeometry != nil {
+		t.Fatal("public geometry was resent")
+	}
+	// Strict scene mode revokes the prediction resource, while keeping eye metadata.
+	scene.ObstacleSettings.StrictVisionPrediction = true
+	s.refreshVisionProjection(ss, scene, p, "", true)
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if patch.PredictionGeometry != nil || patch.ReusePredictionGeometry || patch.PredictionGeometryPublic || len(patch.PredictionEyes) != 1 || p.predictionGeometrySent != nil {
+		t.Fatal("strict policy did not revoke geometry")
+	}
+	scene.ObstacleSettings.StrictVisionPrediction = false
+	s.refreshVisionProjection(ss, scene, p, "", true)
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if patch.PredictionGeometry == nil || patch.ReusePredictionGeometry || !patch.PredictionGeometryPublic {
+		t.Fatal("geometry not resent after revocation")
+	}
+	// An invisible area blocks public prediction without serializing its shape.
+	scene.Areas = []AreaEffect{{ID: "secret-smoke", FloorID: floor, Center: ScenePoint{40, 0}, RadiusMeters: 2, AreaSpatial: AreaSpatial{BlocksVision: true}, Visible: false}}
+	s.refreshVisionProjection(ss, scene, p, "", true)
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if patch.PredictionGeometry != nil || patch.ReusePredictionGeometry || patch.PredictionGeometryPublic {
+		t.Fatal("invisible smoke leaked")
+	}
+	scene.Areas[0].Visible = true
+	s.refreshVisionProjection(ss, scene, p, "", true)
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if patch.PredictionGeometry == nil || !patch.PredictionGeometryPublic || len(patch.PredictionGeometry.Smoke) != 1 {
+		t.Fatal("public smoke change did not invalidate cache")
+	}
+	// The presence of a hidden door disables the public resource even if open.
+	installVisionBarriers(scene, true)
+	geometry := scene.Floors[floor].Obstacles
+	door := geometry.Segments["door"]
+	door.Hidden = true
+	geometry.Segments["door"] = door
+	s.refreshVisionProjection(ss, scene, p, "", true)
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	encoded, err := json.Marshal(patch)
+	if err != nil || strings.Contains(string(encoded), `"predictionGeometry"`) || strings.Contains(string(encoded), `"reusePredictionGeometry"`) || patch.PredictionGeometryPublic {
+		t.Fatalf("secret geometry leaked: %s (%v)", encoded, err)
+	}
+
 }
 
 func TestVisionDirectionPreviewReceiptBarrier(t *testing.T) {

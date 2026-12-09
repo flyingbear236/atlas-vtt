@@ -27,6 +27,7 @@ type spatialFloorGeometry struct {
 	source           *ObstacleGeometry
 	presets          *compiledObstaclePresets
 	vision           obstacleIndex
+	privateVision    bool
 	areas            obstacleIndex
 	categories       map[obstacleEdge]map[string]bool
 }
@@ -57,6 +58,10 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}, actionProperties: map[obstacleEdge][]actionObstacleProperties{}, doorIDs: map[obstacleEdge][]string{}}
 	if source != nil {
 		for id, segment := range source.Segments {
+			// A secret door may disclose its existence or state even when open.
+			if segment.Hidden {
+				current.privateVision = true
+			}
 			p := segment.properties(presets)
 			a, b := source.Nodes[segment.A], source.Nodes[segment.B]
 			if pointLess(b, a) {
@@ -345,13 +350,15 @@ type opaqueAreaKey struct {
 	radius   float64
 	category string
 	ignore   bool
+	visible  bool
 }
 
 type cachedOpacityGeometry struct {
-	prediction *visionPredictionGeometry
-	floor      *spatialFloorGeometry
-	keys       []opaqueAreaKey
-	index      obstacleIndex
+	prediction       *visionPredictionGeometry
+	publicPrediction bool
+	floor            *spatialFloorGeometry
+	keys             []opaqueAreaKey
+	index            obstacleIndex
 }
 
 func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePresets) *cachedOpacityGeometry {
@@ -361,15 +368,20 @@ func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePre
 	var keys []opaqueAreaKey
 	for _, a := range scene.Areas {
 		if a.FloorID == floorID && a.BlocksVision && !a.Paused {
-			keys = append(keys, opaqueAreaKey{a.ID, a.Center, a.radiusWorld(scene), a.Category, a.IgnoreObstacles})
+			keys = append(keys, opaqueAreaKey{a.ID, a.Center, a.radiusWorld(scene), a.Category, a.IgnoreObstacles, a.Visible})
 		}
 	}
 	if cached != nil && cached.floor == floor && slices.Equal(cached.keys, keys) {
 		return cached
 	}
-	next := &cachedOpacityGeometry{floor: floor, keys: keys}
+	next := &cachedOpacityGeometry{floor: floor, keys: keys, publicPrediction: !floor.privateVision}
+	for _, key := range keys {
+		if !key.visible {
+			next.publicPrediction = false
+		}
+	}
 	var smoke [][]ScenePoint
-	const predictionEdgeLimit = 2048
+	const predictionEdgeLimit = maxObstacleSegments // one bounded, complete floor; no partial geometry
 	for _, a := range scene.Areas {
 		if a.FloorID != floorID || !a.BlocksVision || a.Paused {
 			continue

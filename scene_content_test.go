@@ -428,6 +428,16 @@ func TestSceneElementRegionVisibilityAndAssetAccess(t *testing.T) {
 	if len(assets) != 1 || assets["near-element"].ID == "" || assets["far-element"].ID != "" || assets["hidden-element"].ID != "" {
 		t.Fatalf("region snapshot leaked element asset metadata: %#v", assets)
 	}
+	farRegion := SceneRegion{Left: 19000, Top: 19000, Right: 21000, Bottom: 21000}
+	ws.WriteJSON(Command{Type: "view", SceneID: scene.ID, Region: &farRegion})
+	patch := read(t, ws, "regionPatch")
+	var entered map[string]SceneElement
+	var removed []string
+	json.Unmarshal(patch["elements"], &entered)
+	json.Unmarshal(patch["removedElements"], &removed)
+	if len(entered) != 1 || entered["far"].ID == "" || len(removed) != 1 || removed[0] != "near" {
+		t.Fatalf("incorrect element region delta: %s", patch)
+	}
 	req, _ := http.NewRequest(http.MethodGet, host.URL+"/api/asset/hidden-element/token.png?session="+gm["session"]+"&scene="+scene.ID, nil)
 	req.Header.Set("Authorization", "Bearer "+player["key"])
 	res, err := http.DefaultClient.Do(req)

@@ -145,7 +145,15 @@ func TestBrowser(t *testing.T) {
    sceneSocket.snapshot=null;
    this.addEventListener('message',event=>{
     const message=JSON.parse(event.data);
-    if(connection===sceneSocket.connections&&message.type==='snapshot')sceneSocket.snapshot=message;
+    if(connection!==sceneSocket.connections)return;
+    if(message.type==='snapshot')sceneSocket.snapshot=message;
+    if(message.type==='regionPatch'&&sceneSocket.snapshot?.scene?.id===message.sceneId){
+     const snapshot=sceneSocket.snapshot;
+     for(const id of message.removedTokens||[])delete snapshot.tokens[id];
+     for(const id of message.removedElements||[])delete snapshot.elements[id];
+     Object.assign(snapshot.tokens,message.tokens);Object.assign(snapshot.elements,message.elements);
+     snapshot.region=message.region;snapshot.delivery=message.delivery;snapshot.revision=message.revision;
+    }
    });
   }
  };

@@ -198,7 +198,7 @@ const browserDraftScenario = `(async()=>{
  const locator=await wait(()=>remoteMessages.find(m=>m.type==='tokenLocatorUpsert'&&m.id===heroID)?.locator,'remote token locator');
  const region={left:Math.min(locator.x,700)-100,top:Math.min(locator.y,500)-100,right:Math.max(locator.x,800)+100,bottom:Math.max(locator.y,600)+100};
  ws.send(JSON.stringify({type:'view',sceneId:remoteScene,region}));
- await wait(()=>remoteMessages.some(m=>m.type==='snapshot'&&m.tokens?.[heroID]&&m.region?.left===region.left&&m.region?.right===region.right),'remote movement region');
+ await wait(()=>remoteMessages.some(m=>m.type==='regionPatch'&&m.region?.left===region.left&&m.region?.right===region.right),'remote movement region');
  const playerClient='browser-player',moveStart=remoteMessages.length;
  ws.send(JSON.stringify({type:'move',sceneId:remoteScene,client:playerClient,after:0,token:{id:heroID,x:700,y:500}}));
  await wait(()=>{

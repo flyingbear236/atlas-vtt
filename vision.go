@@ -66,8 +66,12 @@ type visionLens struct{ angle, meters float64 }
 
 func resolveVisionLens(ss *Session, cid string) visionLens {
 	lens := visionLens{360, defaultVisionMeters}
+	override := visionVisualSettings(ss).AngleOverride
+	if override > 0 {
+		lens.angle = float64(override)
+	}
 	config := ss.Ruleset.vision
-	if config.angle == "" && config.distance == "" {
+	if (config.angle == "" || override > 0) && config.distance == "" {
 		return lens
 	}
 	registry, err := rollRegistry(ss)
@@ -87,7 +91,7 @@ func resolveVisionLens(ss *Session, cid string) visionLens {
 		}
 		return 0
 	}
-	if config.angle != "" {
+	if config.angle != "" && override == 0 {
 		lens.angle = min(360, max(0, number(config.angle)))
 	}
 	if config.distance != "" {
@@ -156,6 +160,7 @@ type peerVision struct {
 	angles                              map[string]float64
 	lenses                              map[string]visionLens
 	characterRevision, registryRevision uint64
+	angleOverride                       int
 	buildMs                             float64
 }
 
@@ -175,18 +180,19 @@ type visionPredictionGeometry struct {
 }
 
 type visionPresentation struct {
-	PredictionEyes          []visionPredictionEye     `json:"predictionEyes,omitempty"`
-	PredictionGeometry      *visionPredictionGeometry `json:"predictionGeometry,omitempty"`
-	ReusePredictionGeometry bool                      `json:"reusePredictionGeometry,omitempty"`
-	Mode                    string                    `json:"mode"`
-	FloorID                 string                    `json:"floorId"`
-	Masks                   [][]ScenePoint            `json:"masks"`
-	HideOutsideVision       bool                      `json:"hideOutsideVision,omitempty"`
-	ReuseMasks              bool                      `json:"reuseMasks,omitempty"`
-	MaskChanges             map[int][]ScenePoint      `json:"maskChanges,omitempty"`
-	Angles                  map[string]float64        `json:"angles,omitempty"`
-	NoObserver              bool                      `json:"noObserver,omitempty"`
-	ObserverCenters         map[string]ScenePoint     `json:"observerCenters,omitempty"`
+	PredictionEyes           []visionPredictionEye     `json:"predictionEyes,omitempty"`
+	PredictionGeometry       *visionPredictionGeometry `json:"predictionGeometry,omitempty"`
+	PredictionGeometryPublic bool                      `json:"predictionGeometryPublic,omitempty"`
+	ReusePredictionGeometry  bool                      `json:"reusePredictionGeometry,omitempty"`
+	Mode                     string                    `json:"mode"`
+	FloorID                  string                    `json:"floorId"`
+	Masks                    [][]ScenePoint            `json:"masks"`
+	HideOutsideVision        bool                      `json:"hideOutsideVision,omitempty"`
+	ReuseMasks               bool                      `json:"reuseMasks,omitempty"`
+	MaskChanges              map[int][]ScenePoint      `json:"maskChanges,omitempty"`
+	Angles                   map[string]float64        `json:"angles,omitempty"`
+	NoObserver               bool                      `json:"noObserver,omitempty"`
+	ObserverCenters          map[string]ScenePoint     `json:"observerCenters,omitempty"`
 }
 
 func (v *peerVision) presentation() visionPresentation {
@@ -337,8 +343,9 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		opacity = scene.opacityGeometry(floorID, ss.Ruleset.obstaclePlan)
 	}
 	scale := scene.MapTools.Calibration.MetersPerUnit
+	angleOverride := visionVisualSettings(ss).AngleOverride
 	if old != nil && old.floorID == floorID && old.mode == mode && old.characterRevision == ss.CharacterRevision &&
-		old.registryRevision == ss.RegistryRevision && slices.Equal(old.ids, ids) {
+		old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride && slices.Equal(old.ids, ids) {
 		same := true
 		for i, id := range ids {
 			t := scene.Tokens[id]
@@ -353,14 +360,14 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 			return old
 		}
 	}
-	next := &peerVision{scene: scene, floorID: floorID, mode: mode, ids: ids, characterRevision: ss.CharacterRevision, registryRevision: ss.RegistryRevision}
+	next := &peerVision{scene: scene, floorID: floorID, mode: mode, ids: ids, characterRevision: ss.CharacterRevision, registryRevision: ss.RegistryRevision, angleOverride: angleOverride}
 	if len(ids) > 0 {
 		next.lenses = make(map[string]visionLens, len(ids))
 	}
 	for _, id := range ids {
 		t := scene.Tokens[id]
 		lens, cached := visionLens{}, false
-		if old != nil && old.characterRevision == ss.CharacterRevision && old.registryRevision == ss.RegistryRevision {
+		if old != nil && old.characterRevision == ss.CharacterRevision && old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride {
 			lens, cached = old.lenses[t.CharacterInstanceID]
 		}
 		if !cached {
@@ -387,7 +394,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 	}
 	if old != nil && old.floorID == floorID && old.mode == mode && slices.Equal(old.ids, ids) && slices.Equal(old.eyes, next.eyes) {
 		old.lenses = next.lenses
-		old.characterRevision, old.registryRevision = ss.CharacterRevision, ss.RegistryRevision
+		old.characterRevision, old.registryRevision, old.angleOverride = ss.CharacterRevision, ss.RegistryRevision, angleOverride
 		return old
 	}
 	next.buildMs = float64(time.Since(started).Microseconds()) / 1000
@@ -397,11 +404,18 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 
 func decorateVisionAngles(ss *Session, p *peer, v *peerVision, tokens map[string]Token) visionPresentation {
 	result := v.presentation()
-	// Player View uses the same restricted projection as an ordinary player.
-	// Hidden walls and smoke must never be serialized to either. The client
-	// can conservatively predict inside the already delivered eye polygons.
-	if memberIsGM(p.member) && !p.playerPreview && len(v.eyes) > 0 {
-		result.PredictionGeometry = v.eyes[0].key.opacity.prediction
+	// The public map geometry is a presentation resource, never an entity
+	// projection or authorization. Keep Player View identical to players.
+	// Secret occluders and explicitly strict scenes use the original clipping
+	// policy. Never serialize an incomplete set of blockers as a whole floor.
+	if len(v.eyes) > 0 {
+		opacity := v.eyes[0].key.opacity
+		if memberIsGM(p.member) && !p.playerPreview {
+			result.PredictionGeometry = opacity.prediction
+		} else if !v.scene.ObstacleSettings.StrictVisionPrediction && opacity.publicPrediction && opacity.prediction != nil {
+			result.PredictionGeometry = opacity.prediction
+			result.PredictionGeometryPublic = true
+		}
 	}
 	if v.mode == visionNone {
 		return result

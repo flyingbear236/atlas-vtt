@@ -4,6 +4,7 @@ const SETTINGS={
  collisions:'Коллизии препятствий',
  fieldOfView:'Поле зрения',
  hideOutsideVision:'Полностью скрывать карту вне поля зрения',
+ strictVisionPrediction:'Строгий FOV: раскрытие карты только по серверу',
  spatialActions:'Пространственные действия',
 };
 const DEFAULTS={blocksMovement:true,blocksVision:true};

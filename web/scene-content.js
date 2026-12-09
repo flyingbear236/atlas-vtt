@@ -122,6 +122,20 @@ export class FloorRenderBoundsResourceCache{
   }
 }
 
+// Hybrid players retain a larger region and request its replacement before
+// reaching the edge. Bound both axes by the protocol's existing span limit.
+export function scenePrefetchRegion(view,maxSpan,hybrid=false){
+  const width=view.right-view.left,height=view.bottom-view.top,cx=(view.left+view.right)/2,cy=(view.top+view.bottom)/2,factor=hybrid?3:2;
+  const w=Math.min(maxSpan,width*factor),h=Math.min(maxSpan,height*factor);
+  return {left:cx-w/2,top:cy-h/2,right:cx+w/2,bottom:cy+h/2};
+}
+export function scenePrefetchGuard(view,maxSpan){
+  const w=view.right-view.left,h=view.bottom-view.top;
+  // When the span is capped, never require more guard than a freshly
+  // centered region can satisfy. Avoid an endless request loop at low zoom.
+  const x=Math.max(0,Math.min(w*.35,(maxSpan-w)*.25)),y=Math.max(0,Math.min(h*.35,(maxSpan-h)*.25));
+  return {left:view.left-x,top:view.top-y,right:view.right+x,bottom:view.bottom+y};
+}
 export function elementIntersectsView(element,view){const t=element?.transform;if(!t||!view)return false;return rectIntersectsPolygon(0,0,t.width,t.height,viewportPolygon(t,view));}
 
 const tilePresenceCache=new WeakMap();
@@ -159,8 +173,13 @@ function drawTiled(ctx,element,asset,view,camera,dpr,requestImage,peekImage,stat
   for(const key of prefetch){const [x,y]=key.split(':').map(Number),left=x*tileW,top=y*tileH,right=Math.min(t.width,left+tileW),bottom=Math.min(t.height,top+tileH);if(resourceBounds&&!resourceBounds.intersectsRect(state,floor,element,`tile:${z}:${key}`,left,top,right,bottom))continue;if(tileAvailable(asset,z,x,y,nx))requestImage(`${asset.id}/${z}_${x}_${y}.png`,Math.max(1,512*screenScale*2**z),'prefetch');}
 }
 
-function drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline){
-  if(!elementIntersectsView(element,view))return;const t=element.transform;if(resourceBounds&&!resourceBounds.intersectsRect(state,floor,element,'element',0,0,t.width,t.height))return;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.translate(-t.width/2,-t.height/2);
+function drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline,publicPrefetch){
+  const visible=elementIntersectsView(element,view),t=element.transform;
+  const prefetch=publicPrefetch?.remaining>0&&asset&&!element.interaction&&!publicPrefetch.assets.has(element.assetId)&&(asset.renderMode==='tiled'||!visible)&&elementIntersectsView(element,publicPrefetch.view);
+  if(!visible&&!prefetch)return;
+  if(resourceBounds&&!resourceBounds.intersectsRect(state,floor,element,'element',0,0,t.width,t.height))return;
+  if(prefetch&&requestPublicRaster(element,asset,requestImage)){publicPrefetch.assets.add(element.assetId);publicPrefetch.remaining--;}
+  if(!visible)return;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.translate(-t.width/2,-t.height/2);
   const hoveredObject=element.interaction&&!element.interaction.disabled&&drawObjectOutline?.(element,asset);
   if(asset?.renderMode==='tiled')drawTiled(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds);
   else if(asset){const edge=Math.max(t.width,t.height)*camera.scale*dpr,bitmap=requestImage(`${asset.id}/image.png`,edge);if(bitmap)ctx.drawImage(bitmap,0,0,t.width,t.height);else{ctx.fillStyle='#33413d';ctx.fillRect(0,0,t.width,t.height);}}
@@ -174,9 +193,22 @@ function drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,st
   }else{ctx.fillStyle='#422';ctx.fillRect(0,0,t.width,t.height);}ctx.restore();
 }
 
-function drawVisualLayer({ctx,state,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline}){
+export function requestPublicRaster(element,asset,requestImage){
+  if(!asset||!element.visible||element.opacity<=0||element.interaction)return false;
+  if(asset.renderMode==='tiled'){
+    const z=asset.levels-1;
+    if(!Number.isInteger(z)||z<0||Math.ceil(asset.width/(512*2**z))!==1||Math.ceil(asset.height/(512*2**z))!==1||!tileAvailable(asset,z,0,0,1))return false;
+    requestImage(`${asset.id}/${z}_0_0.png`,512,'prefetch');return true;
+  }
+  // Bitmap mode sends the full PNG over HTTP even at a reduced decode size.
+  // Avoid speculative requests for large bitmaps.
+  if(!(asset.width>0&&asset.height>0)||asset.width*asset.height>512*512)return false;
+  requestImage(`${asset.id}/image.png`,256,'prefetch');return true;
+}
+function drawVisualLayer({ctx,state,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline,publicPrefetch,elementRevealAlpha}){
   if(!layer.visible||layer.opacity<=0)return;const elements=renderIndex?renderIndex.forLayer(state,layer.id):Object.values(state.elements||{}).filter(element=>element.layerId===layer.id).sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id));
-  for(const entry of elements){const element=renderIndex?state.elements?.[entry]:entry;if(!element||element.floorId!==layer.floorId||!element.visible||element.opacity<=0)continue;ctx.globalAlpha=floorAlpha*layer.opacity*element.opacity;drawElement(ctx,element,state.assets?.[element.assetId],view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline);}
+  for(const entry of elements){const element=renderIndex?state.elements?.[entry]:entry;if(!element||element.floorId!==layer.floorId||!element.visible||element.opacity<=0)continue;const asset=state.assets?.[element.assetId];
+    ctx.globalAlpha=floorAlpha*layer.opacity*element.opacity*(elementRevealAlpha?.(element.id)??1);drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline,publicPrefetch);}
 }
 
 function drawSelection(ctx,element,camera,showRotation){
@@ -263,11 +295,12 @@ export function drawRenderBoundsEditor(ctx,state,floorId,camera,{tool='',draft=n
   ctx.save();ctx.beginPath();traceRenderBounds(ctx,preview.outer,!incomplete);if(polygonDraft&&draft.cursor&&draft.points.length){ctx.moveTo(draft.points.at(-1).x,draft.points.at(-1).y);ctx.lineTo(draft.cursor.x,draft.cursor.y);if(draft.points.length>1)ctx.lineTo(draft.points[0].x,draft.points[0].y);}ctx.fillStyle=invalid?'#e66f6728':'#e2bf5b1f';ctx.strokeStyle=invalid?'#ff8178':'#e7c866';ctx.lineWidth=2/camera.scale;ctx.setLineDash((rectangle||edit||polygonDraft)?[8/camera.scale,5/camera.scale]:[]);if(!incomplete)ctx.fill('evenodd');ctx.stroke();ctx.setLineDash([]);if(tool&&preview.outer.length){const radius=4.5/camera.scale;for(let i=0;i<preview.outer.length;i++){const point=preview.outer[i];ctx.fillStyle=invalid?'#ff8178':i===selectedVertex?'#fff4c5':'#f3d77b';ctx.beginPath();ctx.arc(point.x,point.y,radius,0,Math.PI*2);ctx.fill();}if(tool==='edit'){ctx.strokeStyle='#d7be71aa';ctx.lineWidth=1.5/camera.scale;const size=5/camera.scale;for(let i=0;i<preview.outer.length;i++){const a=preview.outer[i],b=preview.outer[(i+1)%preview.outer.length],x=(a.x+b.x)/2,y=(a.y+b.y)/2;ctx.strokeRect(x-size/2,y-size/2,size,size);}}}ctx.restore();
 }
 
-export function drawSceneStack({ctx,state,currentFloorId,view,camera,dpr,requestImage,peekImage,selectedElement,editor,drawTokenLayer,renderIndex,renderBoundsPaths,resourceBounds,clipRenderBounds=!editor,showRotationHandle=true,drawObjectOutline}){
+export function drawSceneStack({ctx,state,currentFloorId,view,camera,dpr,requestImage,peekImage,selectedElement,editor,drawTokenLayer,renderIndex,renderBoundsPaths,resourceBounds,clipRenderBounds=!editor,showRotationHandle=true,drawObjectOutline,publicPrefetchView=null,elementRevealAlpha}){
+  const publicPrefetch=!editor&&publicPrefetchView?{view:publicPrefetchView,remaining:32,assets:new Set()}:null;
   for(const {floor,alpha}of compositeFloors(state,currentFloorId)){
     if(alpha<=0)continue;const clipped=clipRenderBounds&&floor.renderBounds;if(clipped){ctx.save();clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);}
     for(const layer of orderedLayers(state,floor.id)){
-      if(layer.kind==='visual')drawVisualLayer({ctx,state,layer,floor,floorAlpha:alpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds:clipped?resourceBounds:null,drawObjectOutline});
+      if(layer.kind==='visual')drawVisualLayer({ctx,state,layer,floor,floorAlpha:alpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds:clipped?resourceBounds:null,drawObjectOutline,publicPrefetch,elementRevealAlpha});
       else if(layer.kind==='tokens')drawTokenLayer(floor.id,alpha);
     }
     if(clipped)ctx.restore();

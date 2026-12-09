@@ -1,6 +1,6 @@
 // Presentation-only FOV. Never use these contours for selection, targeting,
 // requests or visibility of server-projected entities.
-const TAU=Math.PI*2, EPS=1e-7, MAX_EDGES=2048, MAX_RAYS=1024, ARC_RAYS=128;
+const TAU=Math.PI*2, EPS=1e-7, MAX_EDGES=8192, MAX_RESTRICTED_EDGES=2048, MAX_RAYS=1024, ARC_RAYS=128;
 const wrap=a=>((a%TAU)+TAU)%TAU;
 export const headingDistance=(a,b)=>Math.abs(((a-b+540)%360+360)%360-180);
 const finitePoint=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
@@ -68,18 +68,20 @@ function edgeInDisk(e,p,r){
  const half=Math.sqrt(remaining/d),lo=Math.max(0,c-half),hi=Math.min(1,c+half);
  return lo<=hi?[e[0]+lo*dx,e[1]+lo*dy,e[0]+hi*dx,e[1]+hi*dy]:null;
 }
-function radialContour(p,r,angle,heading,index){
+function radialContour(p,r,angle,heading,index,requireAllEvents=false){
  if(!finitePoint(p)||!(r>0&&angle>0)||!Number.isFinite(heading))return [];
  const span=Math.min(360,angle)*Math.PI/180,start=heading*Math.PI/180-span/2,near=[],events=[];
  diskEdges(index,p,r,near);
  for(const edge of near){
   const e=edgeInDisk(edge,p,r);if(!e)continue;
   for(let i=0;i<4;i+=2){const a=Math.atan2(e[i+1]-p.y,e[i]-p.x)-start;for(const delta of [-EPS,0,EPS]){const v=wrap(a+delta);if(v<span)events.push(v);}}
+  if(requireAllEvents&&events.length>MAX_RAYS*4)return null;
  }
  events.sort((a,b)=>a-b);
  const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),count=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),budget=MAX_RAYS-count-1;
  // A bounded local approximation. The restricted view is clipped again by
  // the server polygon, so downsampling cannot grant additional visibility.
+ if(requireAllEvents&&unique.length>budget)return null;
  const stride=Math.max(1,Math.ceil(unique.length/budget)),angles=[];
  for(let i=0;i<unique.length;i+=stride)angles.push(unique[i]);
  for(let i=0;i<=count;i++)angles.push(span*i/count);
@@ -92,17 +94,25 @@ function radialContour(p,r,angle,heading,index){
  return out;
 }
 
-// Cache exactly one observer's local calculation. No history of masks or
-// world geometry is retained, and complex scenes fall back to server masks.
+// Cache one current-floor geometry index and one observer calculation.
+// Public geometry is retained across idle frames and region changes; no history
+// of masks, secret entities or previously visited floors is stored.
 export class VisionPredictor{
  constructor({now=()=>performance.now()}={}){this.now=now;this.clear();}
  clear(){this.key=null;this.cache=null;this.geometry=null;this.index=null;this.indexValid=false;this.display=null;this.authoritative=null;this.lastConfirmation=0;this.lastBuild=-Infinity;this.interval=1000/30;this.cost=0;this.lastCalcMs=0;this.pending=false;}
  noteMaskCost(ms){if(!Number.isFinite(ms))return;const total=ms+this.lastCalcMs;this.cost=this.cost?this.cost*.8+total*.2:total;this.interval=this.cost>8?50:this.cost>3?1000/30:1000/60;}
- needsFrame(now){return this.pending||!!this.cache&&!this.cache.restricted&&now-this.lastConfirmation>1500;}
+ needsFrame(now){return this.pending||!!this.cache&&!this.cache.restricted&&!this.cache.publicGeometry&&!this.cache.pose.confirmed&&now-this.lastConfirmation>1500;}
  render(vision,pose,{context='',editor=false,enabled=true,connected=true,now=this.now(),diagnostics=null}={}){
   this.pending=false;this.lastCalcMs=0;
   const i=vision?.predictionEyes?.findIndex(e=>e.id===pose?.id)??-1;
-  if(!enabled||!connected||!pose||!finitePoint(pose)||i<0||vision.mode==='full'||vision.mode==='none'||vision.floorId!==pose.floorId){this.clear();return vision;}
+  if(!enabled||!connected||!vision||vision.mode==='full'||vision.mode==='none'){this.clear();return vision;}
+  if(!pose){
+   // No speculative movement (including combat drag). Retain only the index
+   // of the current allowed public geometry, never a speculative mask.
+   if(!vision.predictionGeometryPublic||this.geometry!==vision.predictionGeometry){this.clear();return vision;}
+   this.cache=null;this.display=null;return vision;
+  }
+  if(!finitePoint(pose)||i<0||vision.floorId!==pose.floorId){this.clear();return vision;}
   const eye=vision.predictionEyes[i],base=vision.masks?.[i];
   if(!eye||!finitePoint(eye.center)||!Number.isFinite(eye.heading)||!Number.isFinite(eye.radius)||!Number.isFinite(eye.angle)||!Array.isArray(vision.masks)){this.clear();return vision;}
   const key=JSON.stringify([context,vision.floorId,vision.mode,pose.id,editor,!!vision.hideOutsideVision]);
@@ -112,22 +122,24 @@ export class VisionPredictor{
    if(previous){diagnostics?.count('prediction_authoritative_update');if(!samePoint(eye.center,pose)||headingDistance(eye.heading,pose.heading)>.01)diagnostics?.count('prediction_confirmation_behind_input');}
    this.authoritative=eye;this.lastConfirmation=now;
   }
-  if(samePoint(eye.center,pose)&&(eye.angle>=360||headingDistance(eye.heading,pose.heading)<=.01)){this.cache=null;this.display=null;return vision;}
-  // Only an actual GM editor may receive complete walls/smoke. If the view
-  // stops updating, even the GM falls back to the conservative envelope.
-  const fullGeometry=editor&&now-this.lastConfirmation<=1500?vision.predictionGeometry:null;
+  if(samePoint(eye.center,pose)&&(eye.angle>=360||headingDistance(eye.heading,pose.heading)<=.01)){if(this.geometry!==vision.predictionGeometry){this.geometry=null;this.index=null;this.indexValid=false;}this.cache=null;this.display=null;return vision;}
+  // Public terrain is deliberately available before its discovery. Its
+  // revision comes from the ordered stream, independently of eye confirmations.
+  // The GM-only comparison retains its original stale-geometry fallback.
+  const publicGeometry=!editor&&vision.predictionGeometryPublic===true&&!!vision.predictionGeometry;
+  const fullGeometry=publicGeometry||editor&&(pose.confirmed||now-this.lastConfirmation<=1500)?vision.predictionGeometry:null;
   const restricted=!fullGeometry,source=fullGeometry||base;
   if(!source){this.cache=null;this.display=null;diagnostics?.count('prediction_no_geometry');return vision;}
   const changedSource=this.geometry!==source;
   const cache=this.cache;
-  const exact=cache&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted;
-  if(!changedSource&&exact){return this.compose(vision,i,cache.contour,restricted,cache.pose);}
-  if(!changedSource&&cache&&cache.restricted===restricted&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild<this.interval){this.pending=true;return this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  const exact=cache&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
+  if(!changedSource&&exact){return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  if(!changedSource&&cache&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   const started=this.now();
   if(changedSource){
    this.geometry=source;this.index=null;this.indexValid=false;
    const edges=[];
-   if(restricted){if(base.length<=MAX_EDGES)ringEdges(base,edges);else{this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}}
+   if(restricted){if(base.length<=MAX_RESTRICTED_EDGES)ringEdges(base,edges);else{this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}}
    else{
     const walls=source.edges||[],smoke=source.smoke||[];
     if(walls.length+smoke.reduce((n,p)=>n+(p?.length||0),0)>MAX_EDGES){this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}
@@ -143,10 +155,11 @@ export class VisionPredictor{
   // its boundary is also used as an occlusion index.
   const outside=restricted&&!polygonContains(base,pose);
   const blocked=!restricted&&(source.smoke||[]).some(poly=>polygonContains(poly,pose));
-  const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,pose.heading,outside?null:this.index);
+  const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,pose.heading,outside?null:this.index,publicGeometry);
   const ms=this.now()-started;
-  this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,restricted};
-  diagnostics?.count('prediction_calculated');diagnostics?.count(restricted?'prediction_restricted':'prediction_full_geometry');if(blocked)diagnostics?.count('prediction_blocked_origin');if(outside)diagnostics?.count('prediction_outside_envelope');diagnostics?.sample('prediction_cpu_ms',ms);diagnostics?.sample('prediction_vertices',contour.length);
+  this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,restricted,publicGeometry};
+  if(contour===null){this.display=null;this.noteMaskCost(0);diagnostics?.count('prediction_geometry_limit');diagnostics?.sample('prediction_fallback_cpu_ms',ms);return vision;}
+  diagnostics?.count('prediction_calculated');diagnostics?.count(restricted?'prediction_restricted':'prediction_full_geometry');if(publicGeometry)diagnostics?.count('prediction_public_geometry');if(blocked)diagnostics?.count('prediction_blocked_origin');if(outside)diagnostics?.count('prediction_outside_envelope');diagnostics?.sample('prediction_cpu_ms',ms);diagnostics?.sample('prediction_vertices',contour.length);
   return this.compose(vision,i,contour,restricted,this.cache.pose);
  }
  compose(vision,i,contour,restricted,pose){

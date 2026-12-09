@@ -200,3 +200,64 @@ test('owned foreground is bounded and removed with the opaque overlay',t=>{
  assert.equal(painted,1);const foreground=mask.foreground;assert.ok(foreground.width<=1024&&foreground.height<=1024);assert.equal(foreground.parentNode,mask.overlay);
  mask.clear();assert.deepEqual([foreground.width,foreground.height],[1,1]);assert.equal(foreground.parentNode,null);assert.equal(mount.children.length,0);
 });
+
+test('zoom reuses a fully covered world raster and schedules one final quality rebuild',t=>{
+ const {ctx,draws,operations}=mockMaskDOM(t),mask=new VisionMask();
+ const v={mode:'selected',floorId:'f',masks:[rectangle(0,0,20,20)]};
+ const draw=(x,y,scale,now,opts={})=>mask.draw(ctx,v,{x,y,scale},200,100,2,{now,...opts});
+ draw(0,0,1,0);
+ const zoom=draw(10,5,1.25,16);
+ assert.equal(zoom.status,'hit');assert.equal(zoom.zoomReused,true);
+ assert.deepEqual(draws.at(-1),[20,10,320,160,0,0,200,100]);
+ assert.equal(draw(10,5,1.25,155).status,'hit');assert.equal(mask.needsFrame(155),false);
+ assert.equal(mask.needsFrame(156),true);assert.equal(draw(10,5,1.25,156).reason,'zoom-settle');
+ assert.equal(mask.needsFrame(500),false);assert.equal(operations.filter(o=>o[0]==='clear').length,2);
+ assert.equal(draw(10,5,1.4,170,{mode:'viewport'}).reason,'mode');
+ assert.equal(draw(10,5,1.5,186,{mode:'viewport'}).reason,'zoom');
+});
+
+test('zoom-out expands bounded cache only when coverage is missing and geometry changes invalidate it immediately',t=>{
+ const {ctx,draws}=mockMaskDOM(t),mask=new VisionMask();
+ const v={mode:'selected',floorId:'f',masks:[rectangle(0,0,20,20)]};
+ const draw=(view,x,y,scale,now)=>mask.draw(ctx,view,{x,y,scale},200,100,2,{now});
+ draw(v,0,0,1,0);
+ const first=draw(v,-25,-12.5,.8,16);assert.equal(first.reason,'zoom');assert.equal(first.padded,true);
+ const second=draw(v,100-100/.7,50-50/.7,.7,32);assert.equal(second.status,'hit');assert.equal(second.zoomReused,true);
+ const [sx,sy,sw,sh]=draws.at(-1);assert.ok(sx>=0&&sy>=0&&sx+sw<=mask.canvas.width&&sy+sh<=mask.canvas.height);
+ const changed={...v,masks:[rectangle(2,2,20,20)]};assert.equal(draw(changed,100-100/.7,50-50/.7,.7,48).reason,'geometry');assert.equal(mask.needsFrame(1000),false);
+ // A large scale jump can never stretch or crop the old texture out of bounds.
+ assert.equal(draw(changed,0,0,.2,64).reason,'zoom');assert.equal(mask.cache.scale,.4);
+});
+
+test('opaque zoom requires a guarded raster and maintains exact overlay transform; revocation never waits for settle',t=>{
+ const {ctx,operations,mount}=mockMaskDOM(t),mask=new VisionMask(mount);
+ const v={mode:'selected',floorId:'f',masks:[rectangle(0,0,20,20)],hideOutsideVision:true};
+ const draw=(view,x,y,scale,now)=>mask.draw(ctx,view,{x,y,scale},200,100,2,{now});
+ draw(v,0,0,1,0);
+ const first=draw(v,10,5,1.1,16);assert.equal(first.reason,'zoom');assert.equal(first.padded,true);
+ assert.equal(operations.filter(o=>o[0]==='guard').length,4);
+ const second=draw(v,20,10,1.32,32);assert.equal(second.status,'hit');assert.equal(second.zoomReused,true);
+ const ratio=1.32/1.1,cache=mask.cache;
+ assert.ok(Math.abs(parseFloat(mask.canvas.style.width)-cache.w/2)<1e-8);
+ const sx=(20-cache.x)*cache.scale+cache.padX,sy=(10-cache.y)*cache.scale+cache.padY;
+ const transform=mask.canvas.style.transform.match(/translate\(([^p]+)px,([^p]+)px\) scale\(([^)]+)\)/);
+ assert.ok(Math.abs(Number(transform[3])-ratio)<1e-8);
+ assert.ok(Math.abs(Number(transform[1])+sx*ratio/2)<1e-8);assert.ok(Math.abs(Number(transform[2])+sy*ratio/2)<1e-8);
+ const revoked={...v,masks:[]};assert.equal(draw(revoked,20,10,1.32,48).reason,'geometry');assert.equal(mask.needsFrame(1000),false);
+ assert.equal(operations.filter(o=>o[0]==='cover').at(-1)[1],MAP_BACKGROUND);
+});
+
+
+test('visual mask uses bounded compositing buffers, preserves opaque overlay and does not rerasterize geometry for reveal frames',t=>{
+ const {ctx,mount,operations}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
+ const a={mode:'selected',floorId:'f',hideOutsideVision:true,masks:[rectangle(0,0,10,10)]},b={...a,masks:[rectangle(5,0,15,10)]};
+ const draw=(v,now,opts={})=>mask.draw(ctx,v,camera,200,100,1,{now,softEdges:true,smoothReveal:true,effectContext:'same',...opts});
+ let result=draw(a,0);assert.equal(result.polishActive,false);assert.equal(result.polishPixels,200*100*3);assert.equal(mask.presented.parentNode,mask.overlay);assert.notEqual(mask.presented,mask.canvas);
+ result=draw(b,16);assert.equal(result.reason,'geometry');assert.equal(result.polishActive,true);assert.ok(mask.needsFrame(32));
+ const cuts=operations.filter(x=>x[0]==='cut').length;
+ result=draw(b,32);assert.equal(result.status,'hit');assert.equal(operations.filter(x=>x[0]==='cut').length,cuts);assert.equal(result.polishActive,true);
+ result=draw(b,116);assert.equal(result.polishActive,false);assert.equal(mask.needsFrame(117),false);
+ const previous=mask.presented;mask.polish.invalidate();assert.equal(previous.parentNode,mask.overlay); // invalidate does not detach a live opaque layer between frames
+ result=draw(b,132,{softEdges:false,smoothReveal:false});assert.equal(result.polishPixels,0);assert.equal(mask.presented,mask.canvas);assert.equal(mask.canvas.parentNode,mask.overlay);assert.equal(previous.width,1);
+ mask.clear();assert.equal(mount.children.length,0);
+});

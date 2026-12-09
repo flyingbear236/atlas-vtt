@@ -765,7 +765,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 	}
 	if issue == "" && changed {
-		s.publish(ss, sceneID, kind, old, exists, t)
+		s.publish(ss, sceneID, kind, old, exists, t, c.Type == "combatMove" && old.FloorID == t.FloorID)
 		if c.Type == "create" || c.Type == "delete" || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs) || c.Type == "properties" && updatedCharacterID != "" {
 			s.publishBestiaryChanged(ss)
 		}
@@ -1094,12 +1094,13 @@ func tokenHasLocatorForPeer(token Token, peer *peer) bool {
 	return tokenHasLocator(token, peer.member)
 }
 
-func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed bool, t Token) {
+func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed bool, t Token, combatMove ...bool) {
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
-	s.publishWithRegistry(ss, registry, sceneID, kind, old, existed, t)
+	s.publishWithRegistry(ss, registry, sceneID, kind, old, existed, t, combatMove...)
 }
 
-func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token) {
+func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token, combatMove ...bool) {
+	animate := len(combatMove) > 0 && combatMove[0] && existed && (old.X != t.X || old.Y != t.Y)
 	scene := ss.Scenes[sceneID]
 	if scene == nil {
 		return
@@ -1142,7 +1143,7 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 				continue
 			}
 		}
-		if s.refreshVisionProjection(ss, scene, p, t.ID) {
+		if s.refreshSceneProjection(ss, scene, p, t.ID, false, false, nil, animate) {
 			if !headingOnly && memberIsGM(p.member) && !p.playerPreview {
 				s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
 			}
@@ -1192,6 +1193,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 			} else {
 				v["type"] = "upsert"
 				v["token"] = presented
+				if existed && !oldLoaded && visionVisualSettings(ss).EntityFade && peerUsesPlayerProjection(p) && restrictedVision(p.visionSent) && !visionOwnToken(p, t) && p.region != nil && tokenFloorID(scene, old) == tokenFloorID(scene, t) && tokenIntersectsRegion(old, *p.region) && !tokenInVision(p, scene, p.visionSent, old) {
+					v["revealed"] = true
+				}
 				if p.visionSent != nil && visionOwnToken(p, t) {
 					v["visionAngle"] = resolveVisionLens(ss, t.CharacterInstanceID).angle
 				}
@@ -1207,6 +1211,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 					v["characterDisplay"] = display
 				}
 			}
+		}
+		if animate && oldLoaded && newLoaded {
+			v["combatMoveToken"] = t.ID
 		}
 		p.delivery++
 		v["delivery"] = p.delivery

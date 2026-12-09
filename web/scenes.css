@@ -1746,3 +1746,11 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 @media(max-width:600px){#stage .render-diag-mount{top:68px;right:8px;width:min(270px,calc(100% - 16px));max-height:calc(100% - 120px)}}
 
 .render-diag-actions [data-export]{grid-column:1/-1}
+
+.campaign-settings-vision{padding:12px 0}
+.campaign-settings-vision h3{margin:0 0 12px;font-size:15px}
+.campaign-settings-vision label{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-bottom:1px solid var(--border);cursor:pointer}
+.campaign-settings-vision input[type=number]{width:92px}
+.campaign-settings-vision input{flex:none;margin-top:3px;accent-color:var(--accent,#8ea18a)}
+.campaign-settings-vision label span{display:grid;gap:4px}
+.campaign-settings-vision label small,.campaign-settings-vision p{font-size:12px;color:var(--muted,#a1b0a7);line-height:1.45}

@@ -1,3 +1,5 @@
+import {VisionPolish,MAX_POLISH_PIXELS} from './vision-polish.js';
+
 function node(tag,text=''){
  const n=document.createElement(tag);
  if(text)n.textContent=text;
@@ -62,10 +64,10 @@ export const MAP_BACKGROUND='#121c1d';
 
 // One raster around the viewport, never a texture of the whole world. Extra
 // cache area is bounded; on very large displays fall back to viewport size.
-const MASK_CACHE_PIXELS=8*1024*1024,MASK_CACHE_EDGE=4096;
-export function maskRasterSize(width,height,dpr,cached=true){
+const MASK_CACHE_PIXELS=8*1024*1024,MASK_CACHE_EDGE=4096,ZOOM_SETTLE_MS=140,MAX_ZOOM_REUSE=1.5;
+export function maskRasterSize(width,height,dpr,cached=true,pixelBudget=MASK_CACHE_PIXELS){
  const w=Math.max(1,Math.ceil(width*dpr)),h=Math.max(1,Math.ceil(height*dpr));
- const available=cached?Math.min(1.5,Math.sqrt(MASK_CACHE_PIXELS/(w*h)),MASK_CACHE_EDGE/w,MASK_CACHE_EDGE/h):1;
+ const available=cached?Math.min(1.5,Math.sqrt(pixelBudget/(w*h)),MASK_CACHE_EDGE/w,MASK_CACHE_EDGE/h):1;
  // A few pixels of padding would cause frequent, more expensive rebuilds.
  const factor=available>=1.12?available:1;
  const padX=Math.floor(w*(factor-1)/2),padY=Math.floor(h*(factor-1)/2);
@@ -73,17 +75,19 @@ export function maskRasterSize(width,height,dpr,cached=true){
 }
 
 export class VisionMask{
- constructor(mount=null){this.mount=mount;this.canvas=null;this.overlay=null;this.cache=null;this.lastView=null;this.lastPanAt=-Infinity;this.foreground=null;}
+ constructor(mount=null){this.mount=mount;this.canvas=null;this.overlay=null;this.cache=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.foreground=null;this.polish=new VisionPolish();this.presented=null;}
  clear(){
-  this.clearForeground();
+  this.clearForeground();this.polish.clear();this.presented=null;
   if(this.overlay){this.overlay.remove();this.overlay=null;}
   if(this.canvas){this.canvas.width=1;this.canvas.height=1;this.canvas=null;}
-  this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;
+  this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;
  }
- draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now()}={}){
+ needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS;}
+ draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,effectContext=''}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
   const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?vision.predictionClips:null;
-  const density=dpr*quality,scale=camera.scale*density;
+  smoothReveal=smoothReveal&&revealMs>0;
+  const solid=softEdges||smoothReveal, density=dpr*quality,scale=camera.scale*density;
   const old=this.cache,previousView=this.lastView;
   const panning=previousView&&previousView.floorId===floorId&&previousView.scale===camera.scale&&previousView.width===width&&previousView.height===height&&(previousView.x!==camera.x||previousView.y!==camera.y);
   if(previousView?.floorId!==floorId||previousView?.scale!==camera.scale)this.lastPanAt=-Infinity;
@@ -92,24 +96,34 @@ export class VisionMask{
   // the buffer on pan, retain its size briefly when inputs alternate.
   this.lastView={x:camera.x,y:camera.y,scale:camera.scale,width,height,floorId};
 
-  let reason=!old?'initial':old.floorId!==floorId?'floor':old.masks!==masks||old.clips!==clips?'geometry':old.opaque!==opaque?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.scale!==scale?'zoom':old.width!==width||old.height!==height?'viewport':null;
-  // Use camera-relative offsets, avoiding cancellation when world coordinates are large.
-  let sx=old?(camera.x-old.x)*scale+old.padX:0,sy=old?(camera.y-old.y)*scale+old.padY:0;
-  const sw=width*density,sh=height*density;
-  if(!reason&&(mode==='viewport'||!old.padX&&!old.padY?camera.x!==old.x||camera.y!==old.y:sx<0||sy<0||sx+sw>old.w||sy+sh>old.h))reason='camera';
+  const zooming=!!previousView&&previousView.floorId===floorId&&previousView.scale!==camera.scale;
+  if(zooming)this.lastZoomAt=now;
+  let reason=!old?'initial':old.floorId!==floorId?'floor':old.masks!==masks||old.clips!==clips?'geometry':old.opaque!==opaque||old.solid!==solid?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.width!==width||old.height!==height?'viewport':null;
+  // Map the current viewport into the ORIGINAL raster's world coordinates.
+  // Reuse is allowed only with full coverage and bounded magnification.
+  const rasterScale=old?.scale??scale;let ratio=scale/rasterScale;
+  let sx=old?(camera.x-old.x)*rasterScale+old.padX:0,sy=old?(camera.y-old.y)*rasterScale+old.padY:0;
+  let sw=width*density/ratio,sh=height*density/ratio;
+  const guard=opaque&&ratio!==1?2:0;
+  const covered=old&&sx>=guard&&sy>=guard&&sx+sw<=old.w-guard&&sy+sh<=old.h-guard;
+  if(!reason&&old.scale!==scale){
+   if(mode==='viewport'||opaque&&!old.padX&&!old.padY||ratio>MAX_ZOOM_REUSE||ratio<1/MAX_ZOOM_REUSE||!covered)reason='zoom';
+   else if(now-this.lastZoomAt>=ZOOM_SETTLE_MS)reason='zoom-settle';
+  }
+  if(!reason&&(mode==='viewport'||!old.padX&&!old.padY&&ratio===1?camera.x!==old.x||camera.y!==old.y:!covered))reason='camera';
   if(!this.canvas){this.canvas=node('canvas');this.canvas.className='vision-mask-raster';this.canvas.setAttribute('aria-hidden','true');}
   const c=this.canvas;
   if(reason){
-   const {w,h,padX,padY}=mode==='viewport'?{w:Math.max(1,Math.round(width*density)),h:Math.max(1,Math.round(height*density)),padX:0,padY:0}:maskRasterSize(width,height,density,(panning||now-this.lastPanAt<250)&&reason!=='zoom');
+   const {w,h,padX,padY}=mode==='viewport'?{w:Math.max(1,Math.round(width*density)),h:Math.max(1,Math.round(height*density)),padX:0,padY:0}:maskRasterSize(width,height,density,reason==='zoom'?(opaque||!!old&&scale<old.scale):reason!=='zoom-settle'&&(panning||now-this.lastPanAt<250),solid?MAX_POLISH_PIXELS:MASK_CACHE_PIXELS);
    if(c.width!==w)c.width=w;
    if(c.height!==h)c.height=h;
-   this.cache={x:camera.x,y:camera.y,scale,density,width,height,w,h,padX,padY,masks,clips,floorId,opaque,mode};this.masks=masks;
-   sx=padX;sy=padY;
+   this.cache={x:camera.x,y:camera.y,scale,density,width,height,w,h,padX,padY,masks,clips,floorId,opaque,mode,solid};this.masks=masks;
+   sx=padX;sy=padY;ratio=1;sw=width*density;sh=height*density;
    const mask=c.getContext('2d');
    mask.setTransform(1,0,0,1,0,0);
    mask.globalCompositeOperation='source-over';
    mask.clearRect(0,0,w,h);
-   mask.fillStyle=opaque?MAP_BACKGROUND:'rgba(6,12,16,.91)';
+   mask.fillStyle=opaque?MAP_BACKGROUND:solid?'#060c10':'rgba(6,12,16,.91)';
    mask.fillRect(0,0,w,h);
    mask.globalCompositeOperation='destination-out';
    mask.fillStyle='#000';
@@ -124,27 +138,29 @@ export class VisionMask{
     }else{polygonPath(mask,polygon);mask.fill();}
    }
    if(opaque&&(padX||padY)&&masks?.length){
-    // Resampling a translated opaque texture must not open a fringe beyond
+    // Resampling a translated or scaled opaque texture must not open a fringe beyond
     // the authorized contour. Expand the opaque union by two raster pixels
     // (not each polygon individually, which would add seams in overlaps).
     mask.setTransform(1,0,0,1,0,0);mask.globalCompositeOperation='source-over';
     mask.drawImage(c,2,0);mask.drawImage(c,-2,0);mask.drawImage(c,0,2);mask.drawImage(c,0,-2);
    }
   }
-  const raster=this.cache;
+  const raster=this.cache;this.zoomPending=ratio!==1;
+  const polishStarted=performance.now(),polished=this.polish.render(c,raster,{softEdges,smoothReveal,revealMs,context:effectContext,reason,now,color:opaque?MAP_BACKGROUND:'#060c10'}),shown=polished.canvas,polishMs=performance.now()-polishStarted;
   if(opaque&&this.mount){
-   if(!this.overlay){this.overlay=node('div');this.overlay.className='vision-occlusion';this.overlay.setAttribute('aria-hidden','true');this.overlay.append(c);this.mount.append(this.overlay);}
+   if(!this.overlay){this.overlay=node('div');this.overlay.className='vision-occlusion';this.overlay.setAttribute('aria-hidden','true');this.mount.append(this.overlay);}
+   if(this.presented!==shown||shown.parentNode!==this.overlay){this.presented?.remove();this.overlay.append(shown);if(this.foreground)this.overlay.append(this.foreground);this.presented=shown;}
    // Transform the existing texture without a second viewport-sized raster.
-   const w=`${mode==='viewport'?width:raster.w/density}px`,h=`${mode==='viewport'?height:raster.h/density}px`,transform=mode==='viewport'?'none':`translate(${-sx/density}px,${-sy/density}px)`;
-   if(c.style.width!==w)c.style.width=w;if(c.style.height!==h)c.style.height=h;if(c.style.transform!==transform)c.style.transform=transform;
+   const w=`${mode==='viewport'?width:raster.w/density}px`,h=`${mode==='viewport'?height:raster.h/density}px`,transform=mode==='viewport'?'none':`translate(${-sx*ratio/density}px,${-sy*ratio/density}px)${ratio===1?'':` scale(${ratio})`}`;
+   if(shown.style.width!==w)shown.style.width=w;if(shown.style.height!==h)shown.style.height=h;if(shown.style.transform!==transform)shown.style.transform=transform;
   }else{
-   if(this.overlay){this.clearForeground();this.overlay.remove();this.overlay=null;}
-   ctx.save();
-   if(mode==='viewport'){ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(c,0,0,Math.round(width*dpr),Math.round(height*dpr));}
-   else{ctx.setTransform(dpr,0,0,dpr,0,0);ctx.drawImage(c,sx,sy,sw,sh,0,0,width,height);}
+   if(this.overlay){this.clearForeground();this.overlay.remove();this.overlay=null;this.presented=null;}
+   ctx.save();if(solid&&!opaque)ctx.globalAlpha=(ctx.globalAlpha??1)*.91;
+   if(mode==='viewport'){ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(shown,0,0,Math.round(width*dpr),Math.round(height*dpr));}
+   else{ctx.setTransform(dpr,0,0,dpr,0,0);ctx.drawImage(shown,sx,sy,sw,sh,0,0,width,height);}
    ctx.restore();
   }
-  return {status:reason?'rebuild':'hit',reason,pixels:raster.w*raster.h,width:raster.w,height:raster.h,padded:!!(raster.padX||raster.padY)};
+  return {status:reason?'rebuild':'hit',reason,pixels:raster.w*raster.h,width:raster.w,height:raster.h,padded:!!(raster.padX||raster.padY),zoomReused:ratio!==1,polishPixels:polished.pixels,polishActive:polished.active,polishBypassed:polished.bypassed,polishMs};
  }
  clearForeground(){if(this.foreground){this.foreground.remove();this.foreground.width=this.foreground.height=1;this.foreground=null;}}
  // A small authorized marker/handle above the opaque mask. The map and

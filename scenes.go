@@ -506,14 +506,16 @@ func (s *Server) sceneList(ss *Session, member *Member) []SceneSummary {
 func (s *Server) snapshotCampaign(ss *Session, member *Member) any {
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 	snapshot := map[string]any{
-		"type":             "campaignSnapshot",
-		"id":               ss.ID,
-		"name":             ss.Name,
-		"campaignRevision": ss.CampaignRevision,
-		"objectGlow":       normalizedObjectGlow(ss.ObjectGlow),
-		"registryRevision": ss.RegistryRevision,
-		"scenes":           s.sceneList(ss, member),
-		"you":              *member,
+		"type":                 "campaignSnapshot",
+		"id":                   ss.ID,
+		"name":                 ss.Name,
+		"campaignRevision":     ss.CampaignRevision,
+		"objectGlow":           normalizedObjectGlow(ss.ObjectGlow),
+		"visionVisual":         visionVisualSettings(ss),
+		"visionVisualRevision": ss.CampaignRevision,
+		"registryRevision":     ss.RegistryRevision,
+		"scenes":               s.sceneList(ss, member),
+		"you":                  *member,
 	}
 	for key, value := range resourceOverlayPayload(ss, member, registry) {
 		snapshot[key] = value
@@ -807,6 +809,8 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"initiative":            projectInitiativeForPeer(ss, scene, p, playerProjection, vision),
 		"combatHud":             combatHUD(ss, scene, member, p),
 		"objectGlow":            normalizedObjectGlow(ss.ObjectGlow),
+		"visionVisual":          visionVisualSettings(ss),
+		"visionVisualRevision":  ss.CampaignRevision,
 		"floors":                floors,
 		"obstacles":             projectObstacles(ss, scene, floorID, playerProjection),
 		"actionDoors":           projectActionDoors(ss, scene, floorID, region, vision, playerProjection),
@@ -829,7 +833,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"entry":                 entry,
 	}
 	if vision != nil {
-		snapshot["vision"] = decorateVisionAngles(ss, p, vision, tokens)
+		presentation := decorateVisionAngles(ss, p, vision, tokens)
+		snapshot["vision"] = presentation
+		p.predictionGeometrySent, p.predictionGeometryPublicSent = presentation.PredictionGeometry, presentation.PredictionGeometryPublic
 		snapshot["visionDiagnostic"] = map[string]float64{"visionMs": visionMs, "buildMs": vision.buildMs}
 		p.visionSent, p.visionElements = vision, elements
 		p.visionTokens = make(map[string]Token, len(tokens))
@@ -838,6 +844,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		}
 	} else if p != nil {
 		p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+		p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 	}
 	if !playerProjection {
 		snapshot["obstacleSettings"] = scene.ObstacleSettings

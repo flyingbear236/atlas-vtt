@@ -1029,7 +1029,8 @@ func (s *Server) publishElement(session *Session, sceneID string, old SceneEleme
 		}
 		oldLoaded := existed && elementLoadedForPeer(peer, scene, old)
 		newLoaded := nextExists && elementLoadedForPeer(peer, scene, next)
-		if v := visionForPeer(session, scene, peer, currentFloorForPeer(peer, scene)); v != nil {
+		v := visionForPeer(session, scene, peer, currentFloorForPeer(peer, scene))
+		if v != nil {
 			_, oldLoaded = peer.visionElements[old.ID]
 			newLoaded = newLoaded && elementInVision(v, next)
 			if peer.visionElements != nil {
@@ -1059,6 +1060,9 @@ func (s *Server) publishElement(session *Session, sceneID string, old SceneEleme
 			message["transform"] = next.Transform
 		case newLoaded:
 			message["element"] = projectObjectElement(next)
+			if existed && !oldLoaded && visionVisualSettings(session).EntityFade && peerUsesPlayerProjection(peer) && restrictedVision(v) && old.Interaction != nil && next.Interaction != nil && old.FloorID == next.FloorID && peer.region != nil && elementIntersectsRegion(old, *peer.region) && !elementInVision(v, old) {
+				message["revealed"] = true
+			}
 			if asset, ok := session.Assets[next.AssetID]; ok {
 				message["asset"] = publicAsset(asset)
 			}

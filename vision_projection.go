@@ -67,12 +67,20 @@ func (s *Server) publishVisionCharacters(ss *Session, changed map[string]bool) {
 // The return value tells the token publisher whether the visibility delta
 // already delivered the changed token.
 func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, changedToken string, force ...bool) bool {
+	return s.refreshSceneProjection(ss, scene, p, changedToken, len(force) != 0, false, nil)
+}
+
+// A camera change uses the same visibility projection and ordered delivery as
+// FOV deltas. Without FOV, ordinary entity events maintain the old region, so
+// its membership can be reconstructed from the spatial index without a second
+// per-peer cache. The caller holds the session lock and has checked the floor.
+func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, changedToken string, force, regionChange bool, previousRegion *SceneRegion, combatMove ...bool) bool {
 	started := time.Now()
 	floorID := currentFloorForPeer(p, scene)
 	v := visionForPeer(ss, scene, p, floorID)
 	visionMs := float64(time.Since(started).Microseconds()) / 1000
 	was := p.visionSent
-	if v == nil || v == was && len(force) == 0 {
+	if !regionChange && (v == nil || v == was && !force) {
 		return false
 	}
 	if was != nil && was.scene != scene {
@@ -84,8 +92,25 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 	upsertTokens := map[string]Token{}
 	upsertElements := map[string]SceneElement{}
 	assets := map[string]Asset{}
-	var removedTokens, removedElements []string
+	var removedTokens, removedElements, revealedTokens, revealedElements []string
+	discovery := !regionChange && visionVisualSettings(ss).EntityFade && peerUsesPlayerProjection(p) && restrictedVision(was) && restrictedVision(v) && was.scene == scene && was.floorID == floorID && was.mode == v.mode && slices.Equal(was.ids, v.ids)
 	floors := visibleFloorSet(scene, floorID)
+	previousTokens, previousElements := p.visionTokens, p.visionElements
+	if regionChange && was == nil && previousRegion != nil {
+		previousTokens = map[string]Token{}
+		previousElements = map[string]SceneElement{}
+		runtime := scene.ensureRuntime()
+		for _, t := range runtime.query(*previousRegion) {
+			if _, ok := floors[tokenFloorID(scene, t)]; ok && tokenInVision(p, scene, nil, t) {
+				previousTokens[t.ID] = t
+			}
+		}
+		for _, e := range runtime.queryElements(*previousRegion) {
+			if _, ok := floors[e.FloorID]; ok && (!peerUsesPlayerProjection(p) || runtime.elementPublic(e)) {
+				previousElements[e.ID] = e
+			}
+		}
+	}
 	if p.region != nil {
 		runtime := scene.ensureRuntime()
 		view := *p.region
@@ -94,9 +119,12 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 				continue
 			}
 			tokens[t.ID] = t
-			if previous, ok := p.visionTokens[t.ID]; !ok || t.ID == changedToken || !tokensEqual(t, previous) {
+			if previous, ok := previousTokens[t.ID]; !ok || t.ID == changedToken || !tokensEqual(t, previous) {
 				presented := presentToken(ss, registry, t)
 				upsertTokens[t.ID] = presented
+				if discovery && !ok && !visionOwnToken(p, t) {
+					revealedTokens = append(revealedTokens, t.ID)
+				}
 				if asset, ok := ss.Assets[presented.Asset]; ok {
 					assets[asset.ID] = publicAsset(asset)
 				}
@@ -107,42 +135,58 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 				continue
 			}
 			elements[e.ID] = e
-			if _, ok := p.visionElements[e.ID]; !ok {
+			if _, ok := previousElements[e.ID]; !ok {
 				upsertElements[e.ID] = projectObjectElement(e)
+				if discovery && e.Interaction != nil {
+					revealedElements = append(revealedElements, e.ID)
+				}
 				if asset, ok := ss.Assets[e.AssetID]; ok {
 					assets[asset.ID] = publicAsset(asset)
 				}
 			}
 		}
 	}
-	for id := range p.visionTokens {
+	for id := range previousTokens {
 		if _, ok := tokens[id]; !ok {
 			removedTokens = append(removedTokens, id)
 		}
 	}
-	for id := range p.visionElements {
+	for id := range previousElements {
 		if _, ok := elements[id]; !ok {
 			removedElements = append(removedElements, id)
 		}
 	}
 	p.visionSent, p.visionTokens, p.visionElements = v, tokens, elements
-	presentation := decorateVisionAngles(ss, p, v, tokens)
-	if was != nil && was.scene == scene && was.floorID == floorID && was.mode == v.mode && slices.Equal(was.ids, v.ids) {
-		presentation.Masks = nil
-		presentation.ReuseMasks = true
-		if presentation.PredictionGeometry != nil && len(was.eyes) > 0 && was.eyes[0].key.opacity.prediction == presentation.PredictionGeometry {
-			presentation.PredictionGeometry = nil
-			presentation.ReusePredictionGeometry = true
-		}
-		for i, eye := range v.eyes {
-			if was.eyes[i] == eye {
-				continue
+	var presentation any
+	if v == nil {
+		p.visionTokens, p.visionElements = nil, nil
+	} else {
+		view := decorateVisionAngles(ss, p, v, tokens)
+		if was != nil && was.scene == scene && was.floorID == floorID && was.mode == v.mode && slices.Equal(was.ids, v.ids) {
+			view.Masks = nil
+			view.ReuseMasks = true
+			for i, eye := range v.eyes {
+				if was.eyes[i] == eye {
+					continue
+				}
+				if view.MaskChanges == nil {
+					view.MaskChanges = map[int][]ScenePoint{}
+				}
+				view.MaskChanges[i] = eye.contour
 			}
-			if presentation.MaskChanges == nil {
-				presentation.MaskChanges = map[int][]ScenePoint{}
-			}
-			presentation.MaskChanges[i] = eye.contour
 		}
+		// Reuse only geometry actually sent to this peer under the same policy.
+		// Store the new baseline even when geometry has been revoked.
+		geometry := view.PredictionGeometry
+		if geometry != nil && view.ReuseMasks && p.predictionGeometrySent == geometry && p.predictionGeometryPublicSent == view.PredictionGeometryPublic {
+			view.PredictionGeometry = nil
+			view.ReusePredictionGeometry = true
+		}
+		p.predictionGeometrySent, p.predictionGeometryPublicSent = geometry, view.PredictionGeometryPublic
+		presentation = view
+	}
+	if v == nil {
+		p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 	}
 	p.delivery++
 	message := map[string]any{
@@ -155,7 +199,28 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 		"initiative":        projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), v),
 		"areas":             trackAreaContours(p, projectAreas(ss, scene, peerUsesPlayerProjection(p), floorID, p.region, v), true),
 	}
-	message["visionDiagnostic"] = map[string]float64{"visionMs": visionMs, "buildMs": v.buildMs, "prepareMs": float64(time.Since(started).Microseconds()) / 1000}
+	if len(combatMove) > 0 && combatMove[0] {
+		if old, ok := previousTokens[changedToken]; ok {
+			if next, ok := upsertTokens[changedToken]; ok && old.FloorID == next.FloorID && (old.X != next.X || old.Y != next.Y) {
+				message["combatMoveToken"] = changedToken
+			}
+		}
+	}
+	if len(revealedTokens) != 0 {
+		message["revealedTokens"] = revealedTokens
+	}
+	if len(revealedElements) != 0 {
+		message["revealedElements"] = revealedElements
+	}
+	if v != nil {
+		message["visionDiagnostic"] = map[string]float64{"visionMs": visionMs, "buildMs": v.buildMs, "prepareMs": float64(time.Since(started).Microseconds()) / 1000}
+	}
+	if regionChange {
+		message["type"] = "regionPatch"
+		message["region"] = p.region
+		message["currentFloorId"] = floorID
+		message["regionDiagnostic"] = map[string]float64{"prepareMs": float64(time.Since(started).Microseconds()) / 1000}
+	}
 	s.send(p, message)
 	return true
 }

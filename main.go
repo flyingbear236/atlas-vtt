@@ -142,6 +142,7 @@ type Session struct {
 	MediaLibrary         CampaignMedia                         `json:"mediaLibrary,omitempty"`
 	LibraryDirectories   []string                              `json:"libraryDirectories,omitempty"`
 	UnknownTOML          map[string]string                     `json:"unknownToml,omitempty"`
+	VisionVisual         *VisionVisualSettings                 `json:"visionVisual,omitempty"`
 	ObjectGlow           ObjectGlowSettings                    `json:"objectGlow,omitempty"`
 	ResourceOverlays     []ResourceOverlayConfig               `json:"resourceOverlays,omitempty"`
 
@@ -158,35 +159,37 @@ type Session struct {
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`
 }
 type peer struct {
-	conn               *websocket.Conn
-	member             *Member
-	session            string
-	out                chan any
-	sceneID            string
-	floorID            string
-	activeTokenID      string
-	region             *SceneRegion
-	delivery           uint64
-	playerPreview      bool
-	playerDetails      bool
-	previewRevision    uint64
-	previewAssetKey    string
-	visionMode         string
-	visionAssetKey     string
-	previewChoicesSent bool
-	vision             *peerVision
-	visionSent         *peerVision
-	visionTokens       map[string]Token
-	visionElements     map[string]SceneElement
-	areaContours       map[string]*ScenePoint
-	characterID        string
-	characterWatch     uint64
-	characterDelta     bool
-	characterBaseline  *characterSnapshot
-	mapEventAt         time.Time
-	mapSyncAt          time.Time
-	mapEventBudget     float64
-	mapSender          string
+	conn                         *websocket.Conn
+	member                       *Member
+	session                      string
+	out                          chan any
+	sceneID                      string
+	floorID                      string
+	activeTokenID                string
+	region                       *SceneRegion
+	delivery                     uint64
+	playerPreview                bool
+	playerDetails                bool
+	previewRevision              uint64
+	previewAssetKey              string
+	visionMode                   string
+	visionAssetKey               string
+	previewChoicesSent           bool
+	vision                       *peerVision
+	visionSent                   *peerVision
+	predictionGeometrySent       *visionPredictionGeometry
+	predictionGeometryPublicSent bool
+	visionTokens                 map[string]Token
+	visionElements               map[string]SceneElement
+	areaContours                 map[string]*ScenePoint
+	characterID                  string
+	characterWatch               uint64
+	characterDelta               bool
+	characterBaseline            *characterSnapshot
+	mapEventAt                   time.Time
+	mapSyncAt                    time.Time
+	mapEventBudget               float64
+	mapSender                    string
 }
 type Server struct {
 	diag            *diagnosticLog
@@ -538,6 +541,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/scene/object-preset/prepare", s.prepareSceneObjectPreset)
 	mux.HandleFunc("POST /api/scene/object", s.saveSceneObject)
 	mux.HandleFunc("POST /api/scene/object/glow", s.setObjectGlow)
+	mux.HandleFunc("POST /api/campaign/vision-visual", s.setVisionVisual)
 	mux.HandleFunc("GET /api/definitions", s.readDefinitions)
 	mux.HandleFunc("GET /api/definitions/file", s.readCurrentRulesetFile)
 	mux.HandleFunc("GET /api/definitions/file/download", s.downloadCurrentDefinitionFile)
@@ -881,6 +885,12 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				s.send(p, map[string]string{"type": "error", "message": "Некорректная область сцены"})
 			} else {
 				scene := ss.Scenes[p.sceneID]
+				if !sceneVisible(scene, m) || p.playerPreview && !scene.Published {
+					s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
+					s.mu.Unlock()
+					continue
+				}
+				previousFloor, previousActive, previousRegion := p.floorID, p.activeTokenID, p.region
 				if memberIsGM(m) && !p.playerPreview && msg.ViewFloorID != "" {
 					if scene.Floors[msg.ViewFloorID].ID == "" {
 						s.send(p, map[string]string{"type": "error", "message": "Этаж не найден"})
@@ -892,7 +902,11 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.floorID = currentFloorForPeer(p, scene)
 				region := *msg.Region
 				p.region = &region
-				s.send(p, s.snapshotSceneForPeer(ss, p))
+				if previousRegion == nil || previousFloor != p.floorID || previousActive != p.activeTokenID {
+					s.send(p, s.snapshotSceneForPeer(ss, p))
+				} else {
+					s.refreshSceneProjection(ss, scene, p, "", true, true, previousRegion)
+				}
 			}
 		} else if msg.Type == "visionMode" {
 			s.setVisionMode(ss, p, msg)
@@ -974,6 +988,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				p.delivery = 0
 				p.visionMode, p.previewChoicesSent = "", false
 				p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+				p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 				s.send(p, s.snapshotCampaign(ss, m))
 			} else if msg.PreviewEnabled != nil && *msg.PreviewEnabled && !memberIsGM(m) {
 				s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
@@ -983,6 +998,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				if p.sceneID != msg.SceneID {
 					p.visionMode, p.previewChoicesSent = "", false
 					p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+					p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 				}
 				if msg.PreviewEnabled != nil {
 					s.setPeerPlayerPreview(p, *msg.PreviewEnabled)

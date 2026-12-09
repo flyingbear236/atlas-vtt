@@ -71,3 +71,22 @@ test('prediction A/B control is GM-only and exported independently from artifici
  diag.startRecording();diag.configurePrediction(false);assert.equal(diag.predictionEnabled(),false);assert.equal(diag.currentWindow(1000).prediction_enabled,false);assert.equal(diag.events.at(-1).type,'prediction_config');
  allowed=false;diag.updateUI();assert.equal(diag.predictionEnabled(),true);assert.equal(nodes.get('[data-prediction]').disabled,true);
 });
+
+test('region deltas have independent metrics and never export entity payloads',()=>{
+ const nodes=new Map(),mount={querySelector(key){if(!nodes.has(key))nodes.set(key,{value:'',textContent:''});return nodes.get(key);}};let now=0;
+ const diag=new RenderDiagnostics({mount,send:()=>false,context:()=>({}),now:()=>now});diag.startRecording();diag.sent('view',100);
+ const msg={type:'regionPatch',tokens:{secret:{name:'PRIVATE'}},elements:{},removedTokens:['old'],removedElements:['a','b'],regionDiagnostic:{prepareMs:1.5}};
+ diag.receive(msg,10,550,.1);now=220;diag.regionPatch(msg,10,2);
+ diag.maskResult({status:'hit',pixels:100,zoomReused:true},.1);diag.maskResult({status:'rebuild',reason:'zoom-settle',pixels:100},3);
+ const w=diag.currentWindow(1000);assert.equal(w.counts.region_requested,1);assert.equal(w.counts.region_received,1);assert.equal(w.counts.region_applied,1);assert.equal(w.counts.region_tokens_upserted,1);assert.equal(w.counts.region_elements_removed,2);assert.equal(w.counts.fov_applied,undefined);assert.equal(w.metrics.region_receive_to_apply_ms.mean,210);assert.equal(w.metrics.server_region_prepare_ms.mean,1.5);assert.equal(w.metrics.region_message_chars.mean,550);assert.equal(w.counts.mask_zoom_reused,1);assert.equal(w.counts['mask_rebuild_zoom-settle'],1);
+});
+
+
+test('coverage diagnostics integrate visible time independently of calculation frequency',()=>{
+ const nodes=new Map(),mount={querySelector(key){if(!nodes.has(key))nodes.set(key,{value:'',textContent:''});return nodes.get(key);}};let now=0;
+ const diag=new RenderDiagnostics({mount,send:()=>false,context:()=>({active:true}),now:()=>now});diag.startRecording();diag.frame(0,true);
+ diag.setPredictionCoverage({outside:true,public:false,unrestricted:false});diag.frame(20,true);diag.frame(40,true);
+ diag.setPredictionCoverage({outside:true,public:true,unrestricted:true});diag.frame(60,true);diag.frame(80,true);
+ diag.setPredictionCoverage({outside:false,public:true,unrestricted:true});diag.frame(100,true);diag.setPredictionCoverage(null);diag.frame(120,true);
+ const w=diag.currentWindow(120);assert.equal(w.counts.prediction_pose_ms,100);assert.equal(w.counts.prediction_outside_ms,80);assert.equal(w.counts.prediction_restricted_outside_ms,40);assert.equal(w.counts.prediction_public_pose_ms,60);assert.equal(w.metrics.prediction_outside_streak_ms.max,80);
+});

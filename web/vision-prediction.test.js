@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {VisionPredictor,headingDistance} from './vision-prediction.js';
 import {visionContains,updateVisionView} from './vision.js';
+import {scenePrefetchRegion,scenePrefetchGuard,requestPublicRaster} from './scene-content.js';
 const p=(x,y)=>({x,y});
 const rect=(l,t,r,b)=>[p(l,t),p(r,t),p(r,b),p(l,b)];
 const eye=(center=p(0,0),angle=360,heading=0,id='a')=>({id,center,radius:20,angle,heading});
@@ -22,7 +23,7 @@ test('GM predicts blocking smoke, including a locally predicted exit',()=>{
  const a=pred.render(v,pose(1,0),{editor:true,now:0});assert.equal(a.masks[0].length,0);
  const b=pred.render(v,pose(5,0),{editor:true,now:40});assert.ok(sees(b,10,0));assert.equal(sees(b,-5,0),false);
 });
-test('player and Player View cannot expand beyond the latest authoritative eye even if complete geometry is present',()=>{
+test('strict player and Player View cannot expand beyond the latest authoritative eye even if unmarked geometry is present',()=>{
  const pred=new VisionPredictor(),v=view(eye(),[rect(-10,-10,5,10)],{edges:[],smoke:[]});
  const a=pred.render(v,pose(3,0),{editor:false,now:0});assert.strictEqual(a.predictionClips[0],v.masks[0]);assert.equal(sees(a,8,0),false);assert.ok(sees(a,4,0));
  // The local observer has crossed the old envelope. Intersect the new lens
@@ -56,7 +57,7 @@ test('stale geometry, role/floor changes, disabled prediction and disconnect all
  assert.equal(sees(pred.render(v,local,{editor:false,context:'player',now:1700}),8,0),false);
 });
 test('too many edges fall back to server masks and never accidentally treat an invalid index as an empty map',()=>{
- const pred=new VisionPredictor(),v=view(eye(),[rect(-20,-20,5,20)],{edges:Array.from({length:2049},(_,i)=>[i,-10,i,10]),smoke:[]});
+ const pred=new VisionPredictor(),v=view(eye(),[rect(-20,-20,5,20)],{edges:Array.from({length:8193},(_,i)=>[i,-10,i,10]),smoke:[]});
  assert.strictEqual(pred.render(v,pose(3,0),{editor:true,now:0}),v);
  assert.strictEqual(pred.render(v,pose(4,0),{editor:true,now:40}),v);
 });
@@ -64,4 +65,63 @@ test('geometry delta keeps the exact reference on explicit reuse only and drops 
  const v=view(),next=updateVisionView(v,{...v,predictionGeometry:undefined,reusePredictionGeometry:true,reuseMasks:true,maskChanges:{0:rect(0,0,1,1)}});
  assert.strictEqual(next.predictionGeometry,v.predictionGeometry);
  assert.equal(updateVisionView(next,{mode:'selected',floorId:'f',reuseMasks:true}).predictionGeometry,undefined);
+});
+
+
+test('hybrid player crosses the last envelope immediately and keeps public geometry during delayed confirmations',()=>{
+ const pred=new VisionPredictor(),v={...view(eye(),[rect(-10,-10,5,10)],{edges:[[25,-100,25,100]],smoke:[]}),predictionGeometryPublic:true};
+ const a=pred.render(v,pose(15,0),{now:0});assert.equal(a.predictionClips,null);assert.ok(sees(a,20,0));assert.equal(sees(a,30,0),false);
+ const index=pred.index;
+ assert.strictEqual(pred.render(v,null,{now:10}),v);assert.strictEqual(pred.index,index); // no speculative combat/idle pose
+ const b=pred.render(v,pose(17,0),{now:2100});assert.ok(sees(b,21,0));assert.equal(sees(b,30,0),false);assert.strictEqual(pred.index,index);
+ assert.equal(pred.needsFrame(5000),false);
+ const oldConfirmation={...v,predictionEyes:[eye(p(1,0))],masks:[rect(-9,-10,6,10)]};
+ const c=pred.render(oldConfirmation,pose(17,0),{now:2200});assert.strictEqual(c.masks[0],b.masks[0]);assert.ok(sees(c,21,0));assert.equal(sees(oldConfirmation,21,0),false);
+});
+test('hybrid turn opens a new sector, geometry replacement blocks immediately, revocation restores strict clipping',()=>{
+ const pred=new VisionPredictor(),v={...view(eye(p(0,0),90),[rect(0,-10,10,10)],{edges:[],smoke:[]}),predictionGeometryPublic:true};
+ const a=pred.render(v,pose(0,0,90),{now:0});assert.ok(sees(a,0,10));assert.equal(sees(a,10,0),false);
+ const changed={...v,predictionGeometry:{edges:[[-100,5,100,5]],smoke:[]}};
+ const b=pred.render(changed,pose(0,0,90),{now:1});assert.equal(sees(b,0,10),false);
+ const revoked=updateVisionView(changed,{mode:'selected',floorId:'f',predictionEyes:v.predictionEyes,reuseMasks:true});
+ const c=pred.render(revoked,pose(0,0,90),{now:2});assert.ok(c.predictionClips);assert.equal(sees(c,-2,7),false);assert.notStrictEqual(pred.geometry,changed.predictionGeometry);
+ assert.strictEqual(pred.render(revoked,null,{now:3}),revoked);assert.equal(pred.index,null);
+});
+test('public smoke blocks local view and a predicted exit immediately restores it',()=>{
+ const pred=new VisionPredictor(),v={...view(eye(),[[]],{edges:[],smoke:[rect(-3,-3,3,3)]}),predictionGeometryPublic:true};
+ assert.equal(pred.render(v,pose(1,0),{now:0}).masks[0].length,0);
+ const b=pred.render(v,pose(5,0),{now:40});assert.ok(sees(b,10,0));assert.equal(sees(b,-5,0),false);
+});
+test('dense local geometry has a bounded, throttled authoritative fallback',()=>{
+ const pred=new VisionPredictor(),edges=Array.from({length:500},(_,i)=>{const a=i*.012,b=a+.002;return [10*Math.cos(a),10*Math.sin(a),11*Math.cos(b),11*Math.sin(b)];});
+ const v={...view(eye(),[rect(-10,-10,5,10)],{edges,smoke:[]}),predictionGeometryPublic:true};
+ assert.strictEqual(pred.render(v,pose(1,0),{now:0}),v);assert.equal(pred.cache.contour,null);
+ assert.strictEqual(pred.render(v,pose(1.1,0),{now:1}),v);assert.equal(pred.pending,true);
+ assert.strictEqual(pred.render(v,pose(1.1,0),{connected:false,now:2}),v);assert.equal(pred.index,null);
+});
+test('hybrid region margin stays bounded and refreshes before the viewport leaves the loaded region',()=>{
+ const view={left:0,top:0,right:100,bottom:100},contains=(a,b)=>a.left<=b.left&&a.top<=b.top&&a.right>=b.right&&a.bottom>=b.bottom;
+ const region=scenePrefetchRegion(view,1000,true);assert.deepEqual(region,{left:-100,top:-100,right:200,bottom:200});
+ assert.ok(contains(region,scenePrefetchGuard(view,1000)));
+ const moved={left:80,top:0,right:180,bottom:100};assert.ok(contains(region,moved));assert.equal(contains(region,scenePrefetchGuard(moved,1000)),false);
+ const capped=scenePrefetchRegion(view,110,true);assert.ok(contains(capped,scenePrefetchGuard(view,110)));assert.equal(capped.right-capped.left,110);
+});
+test('public prefetch requests only small static bitmaps or coarsest tiled fallbacks',()=>{
+ const e={visible:true,opacity:1,transform:{x:0,y:0,width:100,height:100,rotation:0}},calls=[],request=(...args)=>calls.push(args);
+ assert.equal(requestPublicRaster(e,{id:'map',renderMode:'tiled',width:4096,height:2048,levels:4},request),true);
+ assert.equal(requestPublicRaster(e,{id:'small',width:256,height:256},request),true);
+ assert.equal(requestPublicRaster(e,{id:'big',width:2048,height:1024},request),false);
+ assert.equal(requestPublicRaster({...e,interaction:{}},{id:'private',width:256,height:256},request),false);
+ assert.equal(requestPublicRaster({...e,visible:false},{id:'hidden',width:256,height:256},request),false);
+ assert.deepEqual(calls,[['map/3_0_0.png',512,'prefetch'],['small/image.png',256,'prefetch']]);
+});
+
+
+test('confirmed multi-second combat animation keeps GM geometry without granting strict-player access',()=>{
+ const pred=new VisionPredictor(),v=view(eye(p(10,0)),[rect(-10,-20,5,20)],{edges:[],smoke:[]});
+ const start={...pose(0,0),confirmed:true},middle={...pose(3,0),confirmed:true};
+ assert.equal(pred.render(v,start,{editor:true,now:0}).predictionClips,null);
+ const later=pred.render(v,middle,{editor:true,now:2100});assert.equal(later.predictionClips,null);assert.equal(later.predictedPose.x,3);assert.ok(sees(later,8,0));
+ assert.equal(pred.needsFrame(2500),false);
+ const strict=pred.render(v,middle,{editor:false,now:2200});assert.ok(strict.predictionClips);assert.equal(sees(strict,8,0),false);
 });
