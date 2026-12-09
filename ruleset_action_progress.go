@@ -40,30 +40,31 @@ type actionNamedRoll struct {
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
-	ID            string                     `json:"id"`
-	CampaignID    string                     `json:"campaignId"`
-	SceneID       string                     `json:"sceneId"`
-	OwnerID       string                     `json:"ownerId"`
-	Request       ActionExecutionRequest     `json:"request"`
-	Definition    uint64                     `json:"definitionRevision"`
-	Version       uint64                     `json:"version"`
-	Step          int                        `json:"step"`
-	StepID        string                     `json:"stepId"`
-	TurnID        string                     `json:"turnId,omitempty"`
-	InCombat      bool                       `json:"inCombat,omitempty"`
-	ManualRolls   bool                       `json:"manualRolls,omitempty"`
-	Deadline      time.Time                  `json:"deadline"`
-	ActionName    string                     `json:"actionName"`
-	ModeName      string                     `json:"modeName,omitempty"`
-	Status        string                     `json:"status"`
-	Reason        string                     `json:"reason,omitempty"`
-	Results       map[string]actionStepValue `json:"results,omitempty"`
-	Rolls         []actionNamedRoll          `json:"rolls,omitempty"`
-	Outcomes      []ActionOutcome            `json:"outcomes,omitempty"`
-	Payment       []ActionChange             `json:"payment,omitempty"`
-	PaymentCommit string                     `json:"paymentCommit,omitempty"`
-	Call          *actionCallState           `json:"call,omitempty"`
-	Compound      *actionCompoundState       `json:"compound,omitempty"`
+	ID             string                     `json:"id"`
+	CampaignID     string                     `json:"campaignId"`
+	SceneID        string                     `json:"sceneId"`
+	OwnerID        string                     `json:"ownerId"`
+	Request        ActionExecutionRequest     `json:"request"`
+	SpatialEffects *spatialActionEffects      `json:"spatialEffects,omitempty"`
+	Definition     uint64                     `json:"definitionRevision"`
+	Version        uint64                     `json:"version"`
+	Step           int                        `json:"step"`
+	StepID         string                     `json:"stepId"`
+	TurnID         string                     `json:"turnId,omitempty"`
+	InCombat       bool                       `json:"inCombat,omitempty"`
+	ManualRolls    bool                       `json:"manualRolls,omitempty"`
+	Deadline       time.Time                  `json:"deadline"`
+	ActionName     string                     `json:"actionName"`
+	ModeName       string                     `json:"modeName,omitempty"`
+	Status         string                     `json:"status"`
+	Reason         string                     `json:"reason,omitempty"`
+	Results        map[string]actionStepValue `json:"results,omitempty"`
+	Rolls          []actionNamedRoll          `json:"rolls,omitempty"`
+	Outcomes       []ActionOutcome            `json:"outcomes,omitempty"`
+	Payment        []ActionChange             `json:"payment,omitempty"`
+	PaymentCommit  string                     `json:"paymentCommit,omitempty"`
+	Call           *actionCallState           `json:"call,omitempty"`
+	Compound       *actionCompoundState       `json:"compound,omitempty"`
 }
 
 type actionCallState struct {
@@ -165,14 +166,23 @@ func (r *actionExecution) bindPaidActor() error {
 	}
 	draft := r.plan.replacements[r.refs["actor"].CharacterID]
 	preset := r.registry.Presets[draft.PresetID]
-	state, err := projectCharacterStatsWithTrace(draft, &preset, r.registry, nil, nil, false, r.statTraces)
+	state, err := projectSpatialCharacterStats(draft, &preset, r.registry, r.spatialEffects.Actor, r.statTraces)
 	if err != nil {
 		return err
 	}
 	selfTarget := r.result.Target != nil && *r.result.Target == r.refs["actor"]
 	for path, value := range state.StatValues {
 		r.frame.Bindings[path] = value
-		if selfTarget {
+		if selfTarget && len(r.spatialEffects.Actor) == 0 && len(r.spatialEffects.Target) == 0 {
+			r.frame.Bindings["target."+path] = value
+		}
+	}
+	if selfTarget && (len(r.spatialEffects.Actor) > 0 || len(r.spatialEffects.Target) > 0) {
+		target, err := projectSpatialCharacterStats(draft, &preset, r.registry, r.spatialEffects.Target, r.targetStatTraces)
+		if err != nil {
+			return err
+		}
+		for path, value := range target.StatValues {
 			r.frame.Bindings["target."+path] = value
 		}
 	}
@@ -190,8 +200,9 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			ID: id(), CampaignID: r.session.ID, SceneID: r.plan.SceneID, OwnerID: owner, Request: req,
 			Definition: r.session.RegistryRevision, Version: 1, Deadline: time.Now().Add(actionStepLifetime),
 			ActionName: r.registry.Actions[req.ActionID].Name, ModeName: r.result.ModeName, Payment: r.result.Payment,
-			InCombat:    r.session.CombatSceneID == r.plan.SceneID,
-			ManualRolls: r.session.CombatSettings.ActionRollMode == "manual", Results: map[string]actionStepValue{},
+			SpatialEffects: &r.spatialEffects,
+			InCombat:       r.session.CombatSceneID == r.plan.SceneID,
+			ManualRolls:    r.session.CombatSettings.ActionRollMode == "manual", Results: map[string]actionStepValue{},
 		}
 		if r.callContext != nil {
 			progress.ManualRolls = r.callContext.manual

@@ -321,7 +321,7 @@ func (a actionAudience) callRequest(parent *actionProgress, call *actionCall, in
 	req := ActionExecutionRequest{CharacterID: parent.Request.CharacterID, ActorTokenID: parent.Request.ActorTokenID,
 		ActionID: candidate.actionID, ModeID: candidate.modeID}
 	if input != nil && input.ActorTokenID != "" {
-		if !plan.spatial() || call.target != "choose" || req.ActorTokenID != "" && req.ActorTokenID != input.ActorTokenID {
+		if !plan.spatialIn(a.scene) || call.target != "choose" || req.ActorTokenID != "" && req.ActorTokenID != input.ActorTokenID {
 			return req, "", errCallSelection
 		}
 		req.ActorTokenID = input.ActorTokenID
@@ -368,12 +368,14 @@ func (a actionAudience) callRequest(parent *actionProgress, call *actionCall, in
 
 func validCallTarget(selector string, req ActionExecutionRequest) bool {
 	switch selector {
+	case "select(door)":
+		return req.Point == nil && req.TargetTokenID == "" && req.Target != nil && validDoorRef(*req.Target)
 	case "select(point)":
 		return req.Target == nil && req.TargetTokenID == "" && req.Point != nil
 	case "select(character)":
-		return req.Point == nil && req.Target != nil && req.Target.CharacterID != "" && req.Target.ItemID == "" && req.Target.ElementID == ""
+		return req.Point == nil && req.Target != nil && req.Target.CharacterID != "" && req.Target.ItemID == "" && req.Target.ElementID == "" && req.Target.DoorID == "" && req.Target.FloorID == ""
 	case "select(object)":
-		return req.Point == nil && req.TargetTokenID == "" && req.Target != nil && req.Target.ElementID != "" && req.Target.CharacterID == "" && req.Target.ItemID == ""
+		return req.Point == nil && req.TargetTokenID == "" && req.Target != nil && req.Target.ElementID != "" && req.Target.CharacterID == "" && req.Target.ItemID == "" && req.Target.DoorID == "" && req.Target.FloorID == ""
 	}
 	return false
 }
@@ -415,6 +417,12 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 		if current.plan != nil {
 			plan.Changes = append(plan.Changes, current.plan.Changes...)
 			plan.areas = append(plan.areas, current.plan.areas...)
+			if len(current.plan.doors) > 0 {
+				if plan.doors == nil {
+					plan.doors = map[ActionInstanceRef]bool{}
+				}
+				maps.Copy(plan.doors, current.plan.doors)
+			}
 		}
 	}
 	for _, earlier := range commit.earlier {
@@ -424,6 +432,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 		if event.plan != nil {
 			view := *event.plan
 			view.areas = nil
+			view.doors = nil
 			event.plan = &view
 		}
 		batch = append(batch, &event)
@@ -434,6 +443,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 	if final.plan != nil {
 		view := *final.plan
 		view.areas = nil
+		view.doors = nil
 		final.plan = &view
 	}
 	batch = append(batch, &final)

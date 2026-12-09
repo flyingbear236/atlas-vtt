@@ -203,7 +203,7 @@ func parseAtomicOutcomes(raw any) ([]actionOutcomeSpec, []map[string]any, error)
 	specs := make([]actionOutcomeSpec, 0, len(tables))
 	seen := map[string]bool{}
 	for i, fields := range tables {
-		if err := checkStepFields(fields, "id name color when message apply grant consume area"); err != nil {
+		if err := checkStepFields(fields, "id name color when message apply grant consume area door"); err != nil {
 			return nil, nil, err
 		}
 		meta := map[string]any{}

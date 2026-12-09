@@ -323,7 +323,11 @@ func (r *actionExecution) checkActionCombat() error {
 		if !r.combatParticipant {
 			return errBudgetNotInCombat
 		}
-		if status := combatStatusFor(r.session.tokenStateRules(r.registry), r.actorState); status != nil && status.Block {
+		state := r.actorState
+		if r.ordinaryActorState != nil {
+			state = *r.ordinaryActorState
+		}
+		if status := combatStatusFor(r.session.tokenStateRules(r.registry), state); status != nil && status.Block {
 			return errCombatTokenState
 		}
 	}
@@ -364,7 +368,11 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 			costs = [][]actionCostEntry{entries}
 		}
 	}
-	payment, err := action.selectPayment(costs, r.registry, r.actorState, frame, inCombat, false)
+	paymentState := r.actorState
+	if r.ordinaryActorState != nil {
+		paymentState.Resources = r.ordinaryActorState.Resources
+	}
+	payment, err := action.selectPayment(costs, r.registry, paymentState, frame, inCombat, false)
 	if err != nil {
 		if modeID != "" && publicBudgetError(err) == nil {
 			return fmt.Errorf("%w: %w", errActionModeCost, err)

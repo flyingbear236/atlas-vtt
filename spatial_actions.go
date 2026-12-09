@@ -216,66 +216,38 @@ func (d *distancePlan) meters(frame *ExpressionFrame) (float64, error) {
 	}
 	return n, nil
 }
-func (p compiledAction) spatial() bool { return p.rangeLimit != nil || p.selector == "select(point)" }
+func (p compiledAction) spatial() bool {
+	return p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") || p.spatialPolicy.enabled || p.spatialPolicy.category != ""
+}
+func (p compiledAction) spatialIn(scene *Scene) bool {
+	return p.spatial() || spatialSelector(p.selector) && scene != nil && (scene.ObstacleSettings.FieldOfView || !p.spatialPolicy.disabled && scene.ObstacleSettings.SpatialActions)
+}
 func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionRequest) error {
-	if !plan.spatial() {
+	scene := r.session.Scenes[r.plan.SceneID]
+	if !plan.spatialIn(scene) {
 		if req.Point != nil {
 			return fmt.Errorf("action does not select a point")
 		}
 		return nil
 	}
-	if plan.selector != "select(point)" && req.Point != nil {
-		return fmt.Errorf("action does not select a point")
+	if !r.spatial.hasPoint {
+		return fmt.Errorf("Выберите цель на карте")
 	}
-	scene := r.session.Scenes[r.plan.SceneID]
-	actor, ok := scene.Tokens[req.ActorTokenID]
-	if !ok || actor.CharacterInstanceID != req.CharacterID {
-		return fmt.Errorf("Выберите токен исполнителя на карте")
-	}
-	floor := tokenFloorID(scene, actor)
-	point := ActionMapPoint{FloorID: floor}
-	switch plan.selector {
-	case "select(point)":
-		if req.Point == nil || req.Target != nil {
-			return fmt.Errorf("Выберите точку на карте")
-		}
-		point = *req.Point
-	case "select(character)":
-		if req.Target == nil {
-			return fmt.Errorf("Выберите цель")
-		}
-		t, ok := scene.Tokens[req.TargetTokenID]
-		if !ok || t.CharacterInstanceID != req.Target.CharacterID {
-			return fmt.Errorf("Выберите токен цели")
-		}
-		point = ActionMapPoint{tokenFloorID(scene, t), ScenePoint{t.X, t.Y}}
-	case "select(object)":
-		if req.Target == nil {
-			return fmt.Errorf("Выберите цель")
-		}
-		e, ok := scene.Elements[req.Target.ElementID]
+	if plan.rangeLimit != nil || plan.selector == "select(point)" {
+		d, ok := scene.MapTools.Calibration.distanceMeters(ScenePoint{r.spatial.actor.X, r.spatial.actor.Y}, r.spatial.point.ScenePoint)
 		if !ok {
-			return fmt.Errorf("Цель недоступна")
+			return fmt.Errorf("Масштаб сцены не задан")
 		}
-		point = ActionMapPoint{e.FloorID, ScenePoint{e.Transform.X + e.Transform.Width/2, e.Transform.Y + e.Transform.Height/2}}
-	}
-	if point.FloorID != floor || scene.Floors[point.FloorID].ID == "" || !validMapPoint(point.ScenePoint) {
-		return fmt.Errorf("Цель должна быть на этаже исполнителя")
-	}
-	d, ok := scene.MapTools.Calibration.distanceMeters(ScenePoint{actor.X, actor.Y}, point.ScenePoint)
-	if !ok {
-		return fmt.Errorf("Масштаб сцены не задан")
-	}
-	if plan.rangeLimit != nil {
-		limit, err := plan.rangeLimit.meters(r.frame)
-		if err != nil {
-			return err
-		}
-		if d > limit+1e-9 {
-			return fmt.Errorf("Цель вне дальности действия")
+		if plan.rangeLimit != nil {
+			limit, err := plan.rangeLimit.meters(r.frame)
+			if err != nil {
+				return err
+			}
+			if d > limit+1e-9 {
+				return fmt.Errorf("Цель вне дальности действия")
+			}
 		}
 	}
-	r.spatial = actionSpatialContext{scene, actor, point, true}
 	return nil
 }
 
@@ -641,21 +613,22 @@ func validateAreas(ss *Session) error {
 }
 
 type areaView struct {
-	ReuseContour     bool            `json:"reuseContour,omitempty"`
-	GeometryRevision uint64          `json:"geometryRevision,omitempty"`
-	Contour          []ScenePoint    `json:"contour,omitempty"`
-	Spatial          *AreaSpatial    `json:"spatial,omitempty"`
-	ID               string          `json:"id"`
-	FloorID          string          `json:"floorId"`
-	Center           ScenePoint      `json:"center"`
-	RadiusMeters     float64         `json:"radiusMeters"`
-	Color            string          `json:"color"`
-	Visible          bool            `json:"visible"`
-	RemainingMS      int64           `json:"remainingMs"`
-	EffectID         string          `json:"effectId,omitempty"`
-	Paused           bool            `json:"paused,omitempty"`
-	ActionID         string          `json:"actionId,omitempty"`
-	Inspection       *areaInspection `json:"inspection,omitempty"`
+	ActionHint       *publicActionPolicy `json:"actionHint,omitempty"`
+	ReuseContour     bool                `json:"reuseContour,omitempty"`
+	GeometryRevision uint64              `json:"geometryRevision,omitempty"`
+	Contour          []ScenePoint        `json:"contour,omitempty"`
+	Spatial          *AreaSpatial        `json:"spatial,omitempty"`
+	ID               string              `json:"id"`
+	FloorID          string              `json:"floorId"`
+	Center           ScenePoint          `json:"center"`
+	RadiusMeters     float64             `json:"radiusMeters"`
+	Color            string              `json:"color"`
+	Visible          bool                `json:"visible"`
+	RemainingMS      int64               `json:"remainingMs"`
+	EffectID         string              `json:"effectId,omitempty"`
+	Paused           bool                `json:"paused,omitempty"`
+	ActionID         string              `json:"actionId,omitempty"`
+	Inspection       *areaInspection     `json:"inspection,omitempty"`
 }
 
 type areaInspection struct {
@@ -722,6 +695,10 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 			continue
 		}
 		v := areaView{ID: a.ID, FloorID: a.FloorID, Center: a.Center, RadiusMeters: a.RadiusMeters, Color: a.Color, Visible: a.Visible, RemainingMS: a.RemainingMS}
+		if player && a.PublicPreview && !a.Paused && scene.ObstacleSettings.SpatialActions {
+			hint := actionHintPolicy(a.Actions, a.ActorEffects, a.TargetEffects, a.Category)
+			v.ActionHint = &hint
+		}
 		v.Contour = a.geometry(scene, ss.Ruleset.obstaclePlan).contour
 		if !player {
 			v.GeometryRevision = a.GeometryRevision
@@ -778,12 +755,12 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	if a.scene == nil {
 		return fmt.Errorf("Сцена недоступна")
 	}
-	if req.ActorTokenID != "" || plan.spatial() {
+	if req.ActorTokenID != "" || plan.spatialIn(a.scene) {
 		t, ok := a.scene.Tokens[req.ActorTokenID]
 		if !ok || t.CharacterInstanceID != req.CharacterID || !peerCanControlToken(a.peer, t) || !tokenVisibleToPeer(a.peer, t) {
 			return fmt.Errorf("Токен исполнителя недоступен")
 		}
-		if plan.spatial() && tokenFloorID(a.scene, t) != currentFloorForPeer(a.peer, a.scene) {
+		if plan.spatialIn(a.scene) && tokenFloorID(a.scene, t) != currentFloorForPeer(a.peer, a.scene) {
 			return fmt.Errorf("Выберите токен исполнителя на текущем этаже")
 		}
 	}

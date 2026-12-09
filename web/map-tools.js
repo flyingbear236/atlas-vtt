@@ -222,6 +222,9 @@ export class MapToolsRuntime{
   this.wizardLength.oninput=()=>this.updateWizardInput();this.wizardUnit.onchange=()=>this.updateWizardInput();this.wizardVisible.onchange=()=>this.updateWizardInput();
   this.wizardPanel.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===this.wizardLength&&!e.isComposing){e.preventDefault();this.wizardNextStep();}});
  }
+ areaPolicyControls(field){return {actions:field('Категории действий (ID блокирует, !ID пропускает)',el('input',{type:'text'})),actorEffects:field('Эффекты на исполнителя (ID через запятую)',el('input',{type:'text'})),targetEffects:field('Эффекты на цель (ID через запятую)',el('input',{type:'text'})),publicPreview:field('Публичная подсказка прицеливания',el('input',{type:'checkbox'}))};}
+ fillAreaPolicy(controls,p={}){if(!controls)return;controls.actions.value=Object.entries(p.actions||{}).map(([id,block])=>block?id:'!'+id).join(', ');for(const k of ['actorEffects','targetEffects'])controls[k].value=(p[k]||[]).join(', ');controls.publicPreview.checked=!!p.publicPreview;}
+ readAreaPolicy(controls){if(!controls)return {};const ids=k=>controls[k].value.split(',').map(s=>s.trim()).filter(Boolean);return {actions:Object.fromEntries(ids('actions').map(id=>id.startsWith('!')?[id.slice(1),false]:[id,true])),actorEffects:ids('actorEffects'),targetEffects:ids('targetEffects'),publicPreview:controls.publicPreview.checked};}
  buildManualAreaUI(){
   this.manualAreaForm=el('div',{class:'map-tool-config map-area-form'});
   const field=(label,control)=>{const row=el('label',{},label);row.append(control);this.manualAreaForm.append(row);return control;};
@@ -233,6 +236,7 @@ export class MapToolsRuntime{
   this.manualAreaVision=field('Блокировать зрение',el('input',{type:'checkbox'}));
   this.manualAreaCategory=field('Категория распространения',el('input',{type:'text',maxlength:'128'}));
   this.manualAreaIgnore=field('Игнорировать препятствия',el('input',{type:'checkbox'}));
+  this.manualAreaPolicy=this.areaPolicyControls(field);
   this.manualAreaPhase=field('Срабатывание',el('select'));for(const [value,name] of [['','Из рулсета'],['immediate','Сразу при входе'],['turn_start','В начале хода'],['turn_end','В конце хода']])this.manualAreaPhase.append(el('option',{value},name));
   this.manualAreaRetain=field('Сохранять эффект после выхода',el('input',{type:'checkbox'}));
   this.manualAreaSource=el('div',{class:'map-tool-config'});this.manualAreaForm.append(this.manualAreaSource);
@@ -245,6 +249,7 @@ export class MapToolsRuntime{
   this.areaGeometryCategory=geometryField('Категория распространения',el('input',{maxlength:'128'}));
   this.areaGeometryVision=geometryField('Блокировать зрение',el('input',{type:'checkbox'}));
   this.areaGeometryIgnore=geometryField('Игнорировать препятствия',el('input',{type:'checkbox'}));
+  this.areaGeometryPolicy=this.areaPolicyControls(geometryField);
   this.areaGeometryForm.append(button('Указать центр','Применить геометрию области',()=>this.startAreaGeometry()),
     button('Отмена','Отменить правку области',()=>{this.areaGeometryForm.hidden=true;this.areaEdit=null;}));
  }
@@ -255,6 +260,7 @@ export class MapToolsRuntime{
   this.areaGeometryCategory.value=area.spatial?.category||'';
   this.areaGeometryVision.checked=!!area.spatial?.blocksVision;
   this.areaGeometryIgnore.checked=!!area.spatial?.ignoreObstacles;
+  this.fillAreaPolicy(this.areaGeometryPolicy,area.spatial);
   this.areaGeometryForm.hidden=false;
  }
  startAreaGeometry(){
@@ -264,7 +270,7 @@ export class MapToolsRuntime{
   if(!this.beforeActivate())return;
   this.deactivate();
   this.areaGeometryDraft={areaId:area.id,revision:area.geometryRevision||0,radiusMeters,...area.spatial,
-   category:this.areaGeometryCategory.value.trim(),blocksVision:this.areaGeometryVision.checked,ignoreObstacles:this.areaGeometryIgnore.checked};
+   category:this.areaGeometryCategory.value.trim(),blocksVision:this.areaGeometryVision.checked,ignoreObstacles:this.areaGeometryIgnore.checked,...this.readAreaPolicy(this.areaGeometryPolicy)};
   this.mode='areaGeometry';
   this.board.style.setProperty('--map-tool-cursor','crosshair');
   this.areaPanel.hidden=true;
@@ -281,6 +287,7 @@ export class MapToolsRuntime{
    this.manualAreaVision.checked=!!defaults.blocksVision;
    this.manualAreaCategory.value=defaults.category||'';
    this.manualAreaIgnore.checked=!!defaults.ignoreObstacles;
+   this.fillAreaPolicy(this.manualAreaPolicy,defaults);
   }
   this.manualEffectID=effect?.id;this.manualDefaultsKey=defaultsKey;this.manualAreaSource.replaceChildren();this.manualSourceInputs=[];this.manualAreaPhase.disabled=!effect?.periodic;if(!effect?.periodic)this.manualAreaPhase.value='';
   for(const key of effect?.sourceKeys||[]){const row=el('label',{},key),input=el('input',{type:'text',placeholder:'Число, true/false или текст'});input.value=values.get(key)||'';row.append(input);this.manualAreaSource.append(row);this.manualSourceInputs.push([key,input]);}
@@ -297,7 +304,8 @@ export class MapToolsRuntime{
   if(this.manualAreaVision?.checked)settings.blocksVision=true;
   if(this.manualAreaCategory?.value.trim())settings.category=this.manualAreaCategory.value.trim();
   if(this.manualAreaIgnore?.checked)settings.ignoreObstacles=true;
-  for(const key of ['actions','actorEffects','targetEffects'])if(defaults[key]!=null)settings[key]=defaults[key];
+  if(this.manualAreaPolicy)Object.assign(settings,this.readAreaPolicy(this.manualAreaPolicy));
+  else for(const key of ['actions','actorEffects','targetEffects','publicPreview'])if(defaults[key]!=null)settings[key]=defaults[key];
   return settings;
  }
  startManualArea(){

@@ -13,12 +13,22 @@ const (
 	rayAngleInset    = 1e-7
 )
 
+type actionObstacleProperties struct {
+	id, preset string
+	properties ObstacleProperties
+}
+
 type spatialFloorGeometry struct {
-	source     *ObstacleGeometry
-	presets    *compiledObstaclePresets
-	vision     obstacleIndex
-	areas      obstacleIndex
-	categories map[obstacleEdge]map[string]bool
+	actions          obstacleIndex
+	publicActions    int
+	doors            obstacleIndex
+	doorIDs          map[obstacleEdge][]string
+	actionProperties map[obstacleEdge][]actionObstacleProperties
+	source           *ObstacleGeometry
+	presets          *compiledObstaclePresets
+	vision           obstacleIndex
+	areas            obstacleIndex
+	categories       map[obstacleEdge]map[string]bool
 }
 
 type sceneSpatialGeometry struct {
@@ -44,15 +54,30 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 	if cached != nil && cached.source == source && (source == nil || cached.presets == presets) {
 		return cached
 	}
-	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}}
+	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}, actionProperties: map[obstacleEdge][]actionObstacleProperties{}, doorIDs: map[obstacleEdge][]string{}}
 	if source != nil {
-		for _, segment := range source.Segments {
+		for id, segment := range source.Segments {
 			p := segment.properties(presets)
 			a, b := source.Nodes[segment.A], source.Nodes[segment.B]
 			if pointLess(b, a) {
 				a, b = b, a
 			}
 			e := obstacleEdge{a.X, a.Y, b.X, b.Y}
+			if segment.Kind == "door" && !segment.Hidden {
+				if len(current.doorIDs[e]) == 0 {
+					current.doors.edges = append(current.doors.edges, e)
+				}
+				current.doorIDs[e] = append(current.doorIDs[e], id)
+			}
+			if p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil {
+				if len(current.actionProperties[e]) == 0 {
+					current.actions.edges = append(current.actions.edges, e)
+				}
+				if p.PublicPreview != nil && *p.PublicPreview && !segment.Hidden {
+					current.publicActions++
+				}
+				current.actionProperties[e] = append(current.actionProperties[e], actionObstacleProperties{id, segment.PresetID, p})
+			}
 			if p.BlocksVision != nil && *p.BlocksVision {
 				current.vision.edges = append(current.vision.edges, e)
 			}
@@ -70,6 +95,8 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 			}
 		}
 	}
+	current.actions.buildTree()
+	current.doors.buildTree()
 	current.vision.buildTree()
 	current.areas.buildTree()
 	geometry.floors[floorID] = current

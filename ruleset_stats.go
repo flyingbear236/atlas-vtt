@@ -71,6 +71,12 @@ func projectCharacterStatsWithTrace(instance CharacterInstance, preset *Characte
 	return projectCharacterStatsWithSelectedTrace(instance, preset, registry, effects, actorFields, resourcesOnly, trace, nil)
 }
 func projectCharacterStatsWithSelectedTrace(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, effects *ActiveEffects, actorFields map[string]any, resourcesOnly bool, trace map[string]*statCalculationTrace, addresses map[string]bool, extraOutputs ...string) (EffectiveCharacter, error) {
+	return projectCharacterStatsInternal(instance, preset, registry, effects, actorFields, resourcesOnly, trace, addresses, nil, extraOutputs...)
+}
+func projectSpatialCharacterStats(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, grants []EffectGrant, trace map[string]*statCalculationTrace) (EffectiveCharacter, error) {
+	return projectCharacterStatsInternal(instance, preset, registry, nil, nil, false, trace, nil, grants)
+}
+func projectCharacterStatsInternal(instance CharacterInstance, preset *CharacterPresetDefinition, registry EffectiveRegistry, effects *ActiveEffects, actorFields map[string]any, resourcesOnly bool, trace map[string]*statCalculationTrace, addresses map[string]bool, grants []EffectGrant, extraOutputs ...string) (EffectiveCharacter, error) {
 	state := characterSourceState(instance, preset, registry)
 	instance = effectiveCharacterConfig(instance, registry)
 	if registry.mechanics != nil {
@@ -81,6 +87,12 @@ func projectCharacterStatsWithSelectedTrace(instance CharacterInstance, preset *
 		state.ActionSources = actions
 		if effects == nil {
 			effects = active
+		}
+		if len(grants) != 0 {
+			effects, err = mergeSpatialEffects(registry.mechanics, effects, grants)
+			if err != nil {
+				return EffectiveCharacter{}, err
+			}
 		}
 		state.activeEffects = effects
 	}

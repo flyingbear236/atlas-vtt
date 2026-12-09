@@ -146,10 +146,10 @@ func parseRulesetPath(path string) ([]string, error) {
 var rulesetReservedFields = map[string][]string{
 	"stat":         {"name", "description", "type", "default", "resource", "movement", "vision", "vision_unit", "budget", "refill", "cost_scope", "token_states", "ui"},
 	"effect":       {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
-	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
+	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "spatial", "spatial_category", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
 	"object":       {"name", "description", "actions", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
-	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects"},
+	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview"},
 	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 	"preset":       {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
@@ -822,7 +822,7 @@ func (s RulesetSnapshot) validateV04Apply(raw any, selector string) error {
 	if len(parts) < 2 || !slices.Contains([]string{"target", "actor", "source"}, parts[0]) {
 		return fmt.Errorf("apply.path %q must address a saved instance field", path)
 	}
-	if selector == "select(point)" && parts[0] == "target" {
+	if (selector == "select(point)" || selector == "select(door)") && parts[0] == "target" {
 		return fmt.Errorf("point is not a writable instance")
 	}
 	if parts[1] != "stat" || objectWritePath(parts, selector) {
@@ -840,6 +840,10 @@ func (s RulesetSnapshot) validateV04Apply(raw any, selector string) error {
 }
 
 func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector string) error {
+	if v, ok := fields["door"]; ok && (selector != "select(door)" || v != "open" && v != "close") {
+		return fmt.Errorf("door requires select(door) and open or close")
+	}
+
 	if _, err := rulesetString(fields, "message", false); err != nil {
 		return err
 	}
@@ -865,7 +869,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		if _, err = grantDurationExpression(g["duration"]); err != nil {
 			return err
 		}
-		if selector == "select(object)" || selector == "select(point)" || selector == "source" {
+		if selector == "select(object)" || selector == "select(point)" || selector == "select(door)" || selector == "source" {
 			return fmt.Errorf("grant requires a character recipient")
 		}
 	}
@@ -890,7 +894,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil {
+	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil || f["door"] != nil {
 		return true
 	}
 	if f["outcomes"] != nil {
@@ -927,7 +931,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 	}
 	if raw, exists := f["target"]; exists {
 		switch raw {
-		case "select(character)", "select(object)", "select(point)", "self", "source":
+		case "select(character)", "select(object)", "select(point)", "select(door)", "self", "source":
 		default:
 			return fmt.Errorf("invalid target selector")
 		}
@@ -949,6 +953,9 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		}
 	}
 	selector, _ := f["target"].(string)
+	if err := validateActionSpatial(f, selector, executable); err != nil {
+		return err
+	}
 	if raw, exists := f["cost_scope"]; exists {
 		scope, ok := raw.(string)
 		if !ok || !validCostScope(scope) {
@@ -973,7 +980,7 @@ func (s RulesetSnapshot) validateV04Action(action *RulesetFields, hasExecutableC
 		}
 	}
 	if raw, ok := f["range"]; ok {
-		if selector != "select(character)" && selector != "select(object)" && selector != "select(point)" {
+		if !spatialSelector(selector) {
 			return fmt.Errorf("range requires a spatial target")
 		}
 		if err := validateDistanceFormula(raw); err != nil {

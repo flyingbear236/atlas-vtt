@@ -31,7 +31,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 	}
 	plan := session.Ruleset.actionPlans[request.ActionID]
 	selector := plan.selector
-	if selector != "select(character)" && selector != "select(object)" && selector != "select(point)" {
+	if !spatialSelector(selector) {
 		response["error"] = "Действие не использует выбор цели"
 		return
 	}
@@ -45,7 +45,11 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["error"] = "Действие или источник недоступны"
 		return
 	}
-	if err := run.chargeActionCosts(plan, request.ModeID); err != nil {
+	check := run.checkActionCombat
+	if !plan.spatialIn(a.scene) {
+		check = func() error { return run.chargeActionCosts(plan, request.ModeID) }
+	}
+	if err := check(); err != nil {
 		if reason := publicBudgetError(err); reason != nil {
 			response["error"] = reason.Error()
 		} else if memberIsGM(p.member) {
@@ -56,9 +60,9 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		}
 		return
 	}
-	response["spatial"] = plan.spatial()
-	if plan.spatial() {
-		if a.scene.MapTools.Calibration.MetersPerUnit <= 0 {
+	response["spatial"] = plan.spatialIn(a.scene)
+	if plan.spatialIn(a.scene) {
+		if (plan.rangeLimit != nil || selector == "select(point)") && a.scene.MapTools.Calibration.MetersPerUnit <= 0 {
 			response["error"] = "Масштаб сцены не задан"
 			return
 		}
@@ -88,6 +92,13 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["targets"] = options
 		return
 	}
+	if selector == "select(door)" {
+		for _, door := range projectActionDoors(session, a.scene, currentFloorForPeer(p, a.scene), p.region, a.vision, peerUsesPlayerProjection(p)) {
+			options = append(options, actionTargetOption{ActionInstanceRef: ActionInstanceRef{DoorID: door.ID, FloorID: door.FloorID}, Name: "Дверь"})
+		}
+		response["targets"] = options
+		return
+	}
 	if selector == "select(object)" {
 		// The region is already spatially indexed and bounded by the current subscription.
 		if p.region != nil {
@@ -103,10 +114,10 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 	seen := map[string]bool{}
 	addToken := func(token Token) {
 		id := token.CharacterInstanceID
-		if !plan.spatial() && seen[id] {
+		if !plan.spatialIn(a.scene) && seen[id] {
 			return
 		}
-		if plan.spatial() {
+		if plan.spatialIn(a.scene) {
 			if tokenFloorID(a.scene, token) != tokenFloorID(a.scene, a.scene.Tokens[request.ActorTokenID]) || !a.seesTargetToken(token) {
 				return
 			}
@@ -119,12 +130,12 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		}
 		seen[id] = true
 		option := actionTargetOption{ActionInstanceRef: ActionInstanceRef{CharacterID: id}, Name: instance.Name}
-		if plan.spatial() {
+		if plan.spatialIn(a.scene) {
 			option.TokenID = token.ID
 		}
 		options = append(options, option)
 	}
-	if plan.spatial() && p.region != nil {
+	if plan.spatialIn(a.scene) && p.region != nil {
 		for _, token := range a.scene.ensureRuntime().query(*p.region) {
 			addToken(token)
 		}

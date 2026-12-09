@@ -39,3 +39,30 @@ test('area inspection uses physical radius, floor and projected visibility',()=>
  assert.ok(areaInspectionLines(a,true).includes('Формула: value - 3'));assert.ok(areaInspectionLines(a,true).includes('Срабатывание: В начале хода'));
  assert.equal(areaInspectionLines(a,false).length,2);
 });
+
+import {traceActionGuide,actionDoorAt} from './spatial-actions.js';
+test('trajectory blocks by category, marks modifiers, excludes target door and ignores secret metadata',()=>{
+ const wall={a:'a',b:'b',kind:'door',presetId:'glass',overrides:{}},geometry={nodes:{a:{x:20,y:-10},b:{x:20,y:10}},segments:{door:wall}},state={spatialActionsEnabled:true,mapTools:settings,obstacles:{floorId:'f',geometry},obstaclePresets:{glass:{properties:{actions:{shot:true,magic:false},actorEffects:['penalty']}}}};
+ const a={x:0,y:0},b={x:40,y:0};
+ assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'shot'}).blocked,true);
+ assert.deepEqual(traceActionGuide(state,'f',a,b,{spatial_category:'magic'}).hits,[{t:.5,blocked:false,modified:true}]);
+ assert.deepEqual(traceActionGuide(state,'f',a,b,{spatial_category:'shot'},'door').hits,[]);
+ assert.deepEqual(traceActionGuide(state,'f',a,b,{ignore_obstacle_presets:['glass']}).hits,[]);
+ assert.deepEqual(traceActionGuide({...state,obstacles:{floorId:'f',edges:[[20,-10,20,10]]}},'f',a,b,{spatial_category:'shot'}).hits,[]);
+ assert.equal(actionDoorAt({actionDoors:[{id:'door',floorId:'f',a:geometry.nodes.a,b:geometry.nodes.b}]},'f',21,0,2).id,'door');
+});
+test('area intersections include endpoints once, respect actual contour and ignore categories',()=>{
+ const area={floorId:'f',center:{x:0,y:0},radiusMeters:2,spatial:{category:'gas',actorEffects:['penalty']}},state={spatialActionsEnabled:true,mapTools:settings,areas:[area]};
+ for(const [a,b] of [[{x:-30,y:0},{x:30,y:0}],[{x:0,y:0},{x:30,y:0}],[{x:-30,y:0},{x:0,y:0}],[{x:0,y:0},{x:1,y:0}]])assert.equal(traceActionGuide(state,'f',a,b).hits.length,1);
+ const contour=[{x:-10,y:-10},{x:0,y:-10},{x:0,y:10},{x:-10,y:10}];
+ assert.equal(traceActionGuide({...state,areas:[{...area,contour}]},'f',{x:5,y:-5},{x:5,y:5}).hits.length,0);
+ assert.equal(traceActionGuide(state,'f',{x:-30,y:0},{x:30,y:0},{ignore_area_categories:['gas']}).hits.length,0);
+});
+
+test('player hints expose only public block and modifier indicators',()=>{
+ const a={x:0,y:0},b={x:40,y:0},state={spatialActionsEnabled:true,mapTools:settings,actionHints:[{floorId:'f',a:{x:20,y:-10},b:{x:20,y:10},policy:{actions:{shot:true},modified:true}}]};
+ assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'shot'}).blocked,true);
+ assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'magic'}).modified,true);
+ assert.deepEqual(traceActionGuide(state,'other',a,b).hits,[]);
+ assert.equal(traceActionGuide({...state,actionHints:[],areas:[{floorId:'f',center:{x:20,y:0},radiusMeters:1,actionHint:{modified:true}}]},'f',a,b).modified,true);
+});

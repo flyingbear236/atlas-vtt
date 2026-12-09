@@ -15,6 +15,7 @@ type actionCallCandidateView struct {
 	ID       string                 `json:"id"`
 	Name     string                 `json:"name"`
 	Selector string                 `json:"selector,omitempty"`
+	Policy   map[string]any         `json:"policy,omitempty"`
 	Spatial  bool                   `json:"spatial,omitempty"`
 	Sources  []actionCallSourceView `json:"sources,omitempty"`
 }
@@ -60,7 +61,11 @@ func projectActionCall(session *Session, current *actionProgress, call *actionCa
 		}
 		if call.target == "choose" {
 			option.Selector = child.selector
-			option.Spatial = child.spatial()
+			option.Spatial = child.spatialIn(session.Scenes[current.SceneID])
+			if option.Spatial {
+				p := child.spatialPolicy
+				option.Policy = map[string]any{"spatial": !p.disabled, "spatial_category": p.category, "ignore_spatial": p.ignore, "ignore_obstacle_presets": p.ignorePresets, "ignore_area_categories": p.ignoreAreas}
+			}
 		}
 		switch call.source {
 		case "choose":
@@ -108,7 +113,7 @@ func validateActionCallState(root, frame *actionProgress, depth int) error {
 		frame.Definition != root.Definition || frame.InCombat != root.InCombat || frame.TurnID != root.TurnID ||
 		frame.ID == "" || frame.Status != "waiting" || frame.Step < 0 || frame.Step >= maxActionSteps ||
 		frame.StepID == "" || frame.Version == 0 || frame.Version > maxCompoundOps+maxActionCalls+2 ||
-		len(frame.Results) > maxActionSteps || len(frame.Rolls) > maxActionSteps || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) {
+		len(frame.Results) > maxActionSteps || len(frame.Rolls) > maxActionSteps || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
 		return fmt.Errorf("invalid saved subaction")
 	}
 	for _, result := range frame.Results {

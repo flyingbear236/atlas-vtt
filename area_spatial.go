@@ -9,6 +9,7 @@ import (
 // AreaSpatial is stored with each placement. Category policies belong to the
 // ruleset's obstacles; a placed area only names the category it propagates as.
 type AreaSpatial struct {
+	PublicPreview   bool             `json:"publicPreview,omitempty"`
 	BlocksVision    bool             `json:"blocksVision,omitempty"`
 	Category        string           `json:"category,omitempty"`
 	IgnoreObstacles bool             `json:"ignoreObstacles,omitempty"`
@@ -67,7 +68,7 @@ func (a AreaSpatial) validate(effects map[string]*RulesetFields, checkEffects bo
 
 func areaSpatialField(key string) bool {
 	switch key {
-	case "blocks_vision", "category", "ignore_obstacles", "actions", "actor_effects", "target_effects":
+	case "public_preview", "blocks_vision", "category", "ignore_obstacles", "actions", "actor_effects", "target_effects":
 		return true
 	}
 	return false
@@ -95,6 +96,7 @@ func readAreaSpatial(fields map[string]any) (AreaSpatial, error) {
 		return out, err
 	}
 	out.Actions, out.ActorEffects, out.TargetEffects = props.Actions, props.ActorEffects, props.TargetEffects
+	out.PublicPreview = props.PublicPreview != nil && *props.PublicPreview
 	out.BlocksVision = props.BlocksVision != nil && *props.BlocksVision
 	return out, out.validate(nil, false)
 }

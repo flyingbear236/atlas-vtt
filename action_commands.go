@@ -218,19 +218,21 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
-	entry             actionJournalEntry
-	plan              *ActionChangePlan
-	previous          map[string]CharacterInstance
-	changed           map[string]bool
-	previousHistory   []actionJournalEntry
-	previousAreas     []AreaEffect
-	progress          *actionProgress
-	previousProgress  *actionProgress
-	earlier           []*actionCommit
-	previousAreaDirty bool
-	areaClock         *effectClockBatch
-	publishAreas      map[string]bool
-	afterRoll         *actionJournalEntry
+	entry                     actionJournalEntry
+	plan                      *ActionChangePlan
+	previous                  map[string]CharacterInstance
+	changed                   map[string]bool
+	previousHistory           []actionJournalEntry
+	previousAreas             []AreaEffect
+	previousDoorFloors        map[string]Floor
+	previousDoorSceneRevision uint64
+	progress                  *actionProgress
+	previousProgress          *actionProgress
+	earlier                   []*actionCommit
+	previousAreaDirty         bool
+	areaClock                 *effectClockBatch
+	publishAreas              map[string]bool
+	afterRoll                 *actionJournalEntry
 }
 
 // Bound both retained history and the last result retained for each command stream.
@@ -301,8 +303,8 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			if result.diagnosticStage == "source_binding" {
 				return nil, errors.New("Действие или источник недоступны")
 			}
-			if result.Errors != nil && result.Errors[0].Operation == "spatial" {
-				return nil, errors.New("Цель недоступна, вне дальности или масштаб не задан")
+			if result.diagnosticStage == "spatial" || len(result.Errors) > 0 && result.Errors[0].Operation == "spatial" {
+				return nil, errors.New("Цель или траектория недоступна, вне дальности или масштаб не задан")
 			}
 			return nil, errors.New("action unavailable or calculation failed")
 		}
@@ -329,6 +331,11 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		if plan.SessionID != session.ID || plan.SceneID != a.scene.ID || plan.SceneRevision != a.scene.Revision || plan.CampaignRevision != session.CampaignRevision || plan.RegistryRevision != session.RegistryRevision || plan.CharacterRevision != session.CharacterRevision {
 			s.diagnosticActionRejection(c, "stale action plan")
 			return nil, errors.New("stale action plan")
+		}
+		for ref := range plan.doors {
+			if result.Target == nil || *result.Target != ref || !a.seesDoor(ref, true) {
+				return nil, errors.New("Дверь недоступна")
+			}
 		}
 		for _, op := range plan.Operations {
 			ok := a.seesCharacter(op.Instance.CharacterID, true)
@@ -443,7 +450,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	}
 	entry.SpatialArea = session.Ruleset.actionPlans[req.ActionID].selector == "select(point)"
 	player := &Member{}
-	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
+	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && result.Target.DoorID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
 	if result.Target != nil && result.Target.ElementID != "" && (result.progress == nil || result.progress.Status == "completed") {
 		e := a.scene.Elements[result.Target.ElementID]
 		outcomes := result.Outcomes
@@ -492,8 +499,13 @@ func (m *actionCommit) apply(session *Session) {
 		}
 	}
 	if m.plan != nil {
+		if len(m.plan.doors) > 0 {
+			m.applyDoors(session)
+		}
 		if len(m.plan.areas) > 0 {
-			m.previousAreaDirty = session.areaModifiersDirty
+			if len(m.plan.doors) == 0 {
+				m.previousAreaDirty = session.areaModifiersDirty
+			}
 			session.areaModifiersDirty = true
 			scene := session.Scenes[m.plan.SceneID]
 			m.previousAreas = scene.Areas
@@ -527,7 +539,7 @@ func (m *actionCommit) apply(session *Session) {
 }
 
 func (m *actionCommit) reconcileAreas(session *Session) error {
-	if m.plan == nil || len(m.plan.areas) == 0 {
+	if m.plan == nil || len(m.plan.areas) == 0 && len(m.plan.doors) == 0 {
 		return nil
 	}
 	now := time.Now()
@@ -563,6 +575,9 @@ func (m *actionCommit) rollback(session *Session) {
 		}
 	}
 	if m.plan != nil {
+		if len(m.plan.doors) > 0 {
+			m.rollbackDoors(session)
+		}
 		if len(m.plan.areas) > 0 {
 			session.Scenes[m.plan.SceneID].Areas = m.previousAreas
 			session.areaModifiersDirty = m.previousAreaDirty
@@ -577,6 +592,19 @@ func (m *actionCommit) rollback(session *Session) {
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
+	if m.plan != nil && len(m.plan.doors) > 0 {
+		scene := session.Scenes[m.plan.SceneID]
+		floors := map[string]bool{}
+		for ref := range m.plan.doors {
+			floors[ref.FloorID] = true
+		}
+		for floor := range floors {
+			s.publishObstacleFloor(session, scene, floor)
+		}
+		s.publishVisionChanges(session, scene)
+		s.publishAreaState(session, scene)
+	}
+
 	if m.plan != nil && len(m.plan.areas) > 0 {
 		s.publishAreaState(session, session.Scenes[m.plan.SceneID], &m.entry)
 	}

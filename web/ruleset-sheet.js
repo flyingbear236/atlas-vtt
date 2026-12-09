@@ -162,9 +162,10 @@ function previewDistance(spec,snapshot,sourceId){
   return n>0&&unit>0&&Number.isFinite(n*unit)?n*unit:null;
 }
 
-export function localActionTargeting(snapshot,fields,sourceId,selector){
+export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
   const area=fields.area??fields.outcomes?.find(o=>o.area)?.area;
-  return {spatial:selector==='select(point)'||fields.range!=null,
+  return {spatial:selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
+    ...(scene?{policy:fields}:{}),
     rangeMeters:previewDistance(fields.range,snapshot,sourceId),
     radiusMeters:previewDistance(area?.radius,snapshot,sourceId),
     areaColor:typeof area?.color==='string'&&/^#[0-9a-f]{6}$/i.test(area.color)?area.color:'#FF5522'};
@@ -190,7 +191,7 @@ export class ActionTargetPicker {
     this.close('replaced');
     this.selector=selector;this.request={sceneId,action,submit:targeting.submit};
     this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
-    this.spatial=!!targeting.spatial||selector==='select(point)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=targeting.areaColor||'#FF5522';
+    this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=targeting.areaColor||'#FF5522';
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.banner.hidden=false;this.onChange?.();
     return true;
@@ -214,6 +215,8 @@ export class ActionTargetPicker {
     if(this.spatial&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;
     return this.submit(action);
   }
+
+  chooseDoor(door){if(!this.request||this.selector!=='select(door)')return false;if(!door){this.status.textContent='Выберите дверь.';return true;}return this.submit({...this.request.action,target:{doorId:door.id,floorId:door.floorId}});}
 
   choosePoint(point){if(!this.request||this.selector!=='select(point)')return false;return this.submit({...this.request.action,point});}
 

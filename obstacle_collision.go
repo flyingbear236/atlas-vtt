@@ -180,6 +180,9 @@ func (s *Server) publishObstacleFloor(ss *Session, scene *Scene, floorID string)
 			"geometryRevision": scene.Floors[floorID].GeometryRevision}
 		if currentFloorForPeer(p, scene) == floorID {
 			message["obstacles"] = projectObstacles(ss, scene, floorID, peerUsesPlayerProjection(p))
+			v := visionForPeer(ss, scene, p, floorID)
+			message["actionDoors"] = projectActionDoors(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
+			message["actionHints"] = projectActionHints(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
 		}
 		s.send(p, message)
 	}

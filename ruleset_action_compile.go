@@ -17,12 +17,14 @@ type compiledAction struct {
 	costScope     string
 	selector      string
 	rangeLimit    *distancePlan
+	spatialPolicy actionSpatialPolicy
 	outcomes      []actionOutcomeCase
 	direct        actionConsequences
 }
 
 type actionConsequences struct {
 	consume bool
+	door    string
 	area    *areaPlan
 	grant   *effectGrantPlan
 	message *actionMessage
@@ -30,7 +32,7 @@ type actionConsequences struct {
 }
 
 func (b actionConsequences) hasOperations() bool {
-	return b.consume || b.area != nil || b.grant != nil || b.message != nil || len(b.apply) != 0
+	return b.door != "" || b.consume || b.area != nil || b.grant != nil || b.message != nil || len(b.apply) != 0
 }
 
 const maxActionApplies = 16
@@ -114,6 +116,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		plan := compiledAction{}
 		plan.callOnly, _ = body["call_only"].(bool)
 		plan.selector, _ = body["target"].(string)
+		plan.spatialPolicy = readActionSpatial(body)
 		plan.costScope, _ = body["cost_scope"].(string)
 		if raw, ok := body["cost"]; ok {
 			options, err := parseActionCosts(raw, nil)
@@ -239,6 +242,7 @@ func (c *expressionCompiler) compileActionConsequences(site expressionSite, pref
 	var out actionConsequences
 	key := site.owner + "." + prefix
 	out.consume = fields["consume"] == "source"
+	out.door, _ = fields["door"].(string)
 	if area, ok := fields["area"].(map[string]any); ok {
 		var err error
 		out.area, err = compileArea(area, c.programs, key+"area.")

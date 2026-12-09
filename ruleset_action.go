@@ -19,6 +19,8 @@ type ActionInstanceRef struct {
 	CharacterID string `json:"characterId"`
 	ItemID      string `json:"itemId,omitempty"`
 	ElementID   string `json:"elementId,omitempty"`
+	DoorID      string `json:"doorId,omitempty"`
+	FloorID     string `json:"floorId,omitempty"`
 }
 
 type ActionExecutionResult struct {
@@ -63,7 +65,10 @@ type actionExecution struct {
 	combatOwnTurn         bool
 	session               *Session
 	actorState            EffectiveCharacter
+	ordinaryActorState    *EffectiveCharacter
 	spatial               actionSpatialContext
+	spatialEffects        spatialActionEffects
+	spatialPrevious       *actionProgress
 	initialCharacter      *CharacterInstance // state immediately before an autonomous write
 	registry              EffectiveRegistry
 	frame                 *ExpressionFrame
@@ -87,7 +92,7 @@ func executeActionTransition(session *Session, sceneID string, member *Member, r
 }
 
 func executeActionFrame(session *Session, sceneID string, member *Member, req ActionExecutionRequest, rng DiceRNG, progress *actionProgress, input *actionStepRequest, call *actionCallContext) (ActionExecutionResult, error) {
-	run := actionExecution{callContext: call, result: ActionExecutionResult{ActionID: req.ActionID, Actor: ActionInstanceRef{CharacterID: req.CharacterID}}}
+	run := actionExecution{callContext: call, spatialPrevious: progress, result: ActionExecutionResult{ActionID: req.ActionID, Actor: ActionInstanceRef{CharacterID: req.CharacterID}}}
 	if err := run.prepare(session, sceneID, member, req, rng); err != nil {
 		return run.failure("context", err)
 	}
@@ -178,7 +183,7 @@ func (run *actionExecution) finish() (ActionExecutionResult, error) {
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
-	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 {
+	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 || len(run.plan.doors) > 0 {
 		run.result.Plan = &run.plan
 	}
 	run.collectVariables()
@@ -250,6 +255,11 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 			return prefix + "area", err
 		}
 	}
+	if block.door != "" {
+		if err := r.stageDoor(block.door == "open"); err != nil {
+			return prefix + "door", err
+		}
+	}
 	if block.consume {
 		if err := r.consumeSource(prefix); err != nil {
 			return prefix + "consume", err
@@ -296,7 +306,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	if plan.callOnly && (r.callContext == nil || !r.callContext.child) {
 		return fmt.Errorf("action %q is only available as a subaction", req.ActionID)
 	}
-	if plan.spatial() || req.ActorTokenID != "" {
+	if plan.spatialIn(scene) || req.ActorTokenID != "" {
 		t, ok := scene.Tokens[req.ActorTokenID]
 		if !ok || t.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, t) {
 			return fmt.Errorf("actor token is unavailable")
@@ -313,12 +323,23 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	if err != nil {
 		return err
 	}
+	r.result.diagnosticStage = "spatial"
+	if err := r.resolveSpatial(session, scene, member, plan, req); err != nil {
+		return err
+	}
 	r.result.diagnosticStage = "actor_stats"
 	r.statTraces = make(map[string]*statCalculationTrace)
 	preset := registry.Presets[actor.PresetID]
-	state, err := projectCharacterStatsWithTrace(actor, &preset, registry, nil, nil, false, r.statTraces)
+	state, err := projectSpatialCharacterStats(actor, &preset, registry, r.spatialEffects.Actor, r.statTraces)
 	if err != nil {
 		return err
+	}
+	if len(r.spatialEffects.Actor) > 0 {
+		baseline, err := projectCharacterStats(actor, &preset, registry, nil, nil, false)
+		if err != nil {
+			return err
+		}
+		r.ordinaryActorState = &baseline
 	}
 	r.result.diagnosticStage = "source_binding"
 	bindings, source, err := bindCharacterActionSource(actor, state, registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID}, plan.callOnly)
@@ -389,13 +410,27 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 			return fmt.Errorf("point target requires map coordinates")
 		}
 		return nil
+	case "select(door)":
+		if requested == nil {
+			r.missingOptionalTarget = true
+			return nil
+		}
+		ref = *requested
+		door, ok := actionDoor(scene, ref)
+		if !ok || door.Hidden {
+			return fmt.Errorf("Дверь недоступна")
+		}
+		bindings["target"] = map[string]any{"id": ref.DoorID, "name": "Дверь", "open": door.Open}
+		r.refs["target"] = ref
+		r.result.Target = &ref
+		return nil
 	case "select(object)":
 		if requested == nil {
 			r.missingOptionalTarget = true
 			return nil
 		}
 		ref = *requested
-		if ref.ElementID == "" || ref.CharacterID != "" || ref.ItemID != "" {
+		if ref.ElementID == "" || ref.CharacterID != "" || ref.ItemID != "" || ref.DoorID != "" || ref.FloorID != "" {
 			return fmt.Errorf("selected target has the wrong instance type")
 		}
 		element, ok := scene.Elements[ref.ElementID]
@@ -413,7 +448,7 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 			return nil
 		}
 		ref = *requested
-		if ref.ItemID != "" || ref.ElementID != "" {
+		if ref.ItemID != "" || ref.ElementID != "" || ref.DoorID != "" || ref.FloorID != "" {
 			return fmt.Errorf("selected target has the wrong instance type")
 		}
 		if !actionCharacterVisible(r.session, scene, member, ref.CharacterID) {
@@ -445,11 +480,11 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 	} else {
 		state := actor
 		r.targetStatTraces = r.statTraces
-		if ref.CharacterID != actor.ID {
+		if ref.CharacterID != actor.ID || len(r.spatialEffects.Target) != 0 || len(r.spatialEffects.Actor) != 0 {
 			var err error
 			r.targetStatTraces = make(map[string]*statCalculationTrace)
 			preset := r.registry.Presets[instance.PresetID]
-			state, err = projectCharacterStatsWithTrace(instance, &preset, r.registry, nil, nil, false, r.targetStatTraces)
+			state, err = projectSpatialCharacterStats(instance, &preset, r.registry, r.spatialEffects.Target, r.targetStatTraces)
 			if err != nil {
 				return fmt.Errorf("target: %w", err)
 			}

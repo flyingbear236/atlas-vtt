@@ -54,7 +54,11 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 		}
 	}
 	if req.Target != nil {
-		if req.Target.ElementID != "" {
+		if req.Target.DoorID != "" {
+			if door, ok := actionDoor(scene, *req.Target); !ok || door.Hidden {
+				return "Цель недоступна"
+			}
+		} else if req.Target.ElementID != "" {
 			element, ok := scene.Elements[req.Target.ElementID]
 			if !ok || !activeObject(element) || !scene.ensureRuntime().elementPublic(element) {
 				return "Цель недоступна"
@@ -390,7 +394,7 @@ func validatePendingActions(session *Session) error {
 			current.SceneID == "" || current.Request.ActionID == "" || current.Request.CharacterID == "" ||
 			current.Version == 0 || current.Version > maxCompoundOps+maxActionCalls+2 || current.Step < 0 || current.Step >= maxActionSteps ||
 			current.StepID == "" || current.Status != "waiting" || current.Deadline.IsZero() || owners[current.OwnerID] ||
-			len(current.Results) > maxActionSteps || len(current.Rolls) > maxActionSteps || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) {
+			len(current.Results) > maxActionSteps || len(current.Rolls) > maxActionSteps || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) || !validSavedSpatialEffects(current.SpatialEffects) {
 			return fmt.Errorf("invalid pending action %q", id)
 		}
 		for _, value := range current.Results {

@@ -268,6 +268,9 @@ func (a actionAudience) seesObject(id string) bool {
 	return a.seesObjectOnFloor(id) && a.peer.region != nil && elementIntersectsRegion(a.scene.Elements[id], *a.peer.region)
 }
 func (a actionAudience) seesHistoricalTarget(ref ActionInstanceRef) bool {
+	if ref.DoorID != "" {
+		return a.seesDoor(ref, false)
+	}
 	if ref.ElementID != "" {
 		return a.seesObjectOnFloor(ref.ElementID)
 	}
@@ -297,6 +300,9 @@ func tokenIntersectsTargetBounds(token Token, bounds *Polygon) bool {
 }
 
 func (a actionAudience) seesActionTarget(ref ActionInstanceRef) bool {
+	if ref.DoorID != "" {
+		return a.seesDoor(ref, true)
+	}
 	if ref.ElementID != "" {
 		return ref.CharacterID == "" && ref.ItemID == "" && a.seesObject(ref.ElementID)
 	}

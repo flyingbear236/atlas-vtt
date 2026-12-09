@@ -139,6 +139,8 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 	s.send(p, map[string]any{
 		"type": "visionPatch", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery,
 		"vision": presentation, "tokens": upsertTokens, "elements": upsertElements,
+		"actionDoors":   projectActionDoors(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p)),
+		"actionHints":   projectActionHints(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p)),
 		"removedTokens": removedTokens, "removedElements": removedElements, "assets": assets,
 		"characterDisplays": characterDisplaysForViewer(ss, registry, upsertTokens, p.member, p.playerPreview),
 		"initiative":        projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), v),

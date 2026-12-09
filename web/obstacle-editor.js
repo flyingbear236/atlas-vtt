@@ -4,7 +4,7 @@ const SETTINGS={
  collisions:'Коллизии препятствий',
  fieldOfView:'Поле зрения',
  hideOutsideVision:'Полностью скрывать карту вне поля зрения',
- spatialActions:'Пространственные действия (следующий этап)',
+ spatialActions:'Пространственные действия',
 };
 const DEFAULTS={blocksMovement:true,blocksVision:true};
 const MAX_CHAIN_EDGES=36;
@@ -96,6 +96,8 @@ function propertyInputs(parent,initial={}){
    initial[key]===undefined?'':String(initial[key])));
   readers[key]=()=>input.value===''?undefined:input.value==='true';
  }
+ const hint=labeled(parent,'Публичная подсказка прицеливания',select({'':'Наследовать / по умолчанию',true:'Показывать',false:'Скрывать'},initial.publicPreview===undefined?'':String(initial.publicPreview)));
+ readers.publicPreview=()=>hint.value===''?undefined:hint.value==='true';
  for(const [key,label,categories] of [
   ['actions','Категории действий',true],['areas','Категории областей',true],
   ['actorEffects','Эффекты на исполнителя',false],['targetEffects','Эффекты на цель',false]

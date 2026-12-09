@@ -132,6 +132,12 @@ func traceStatName(path string, registry EffectiveRegistry) string {
 }
 func traceItemName(instance CharacterInstance, registry EffectiveRegistry, grant EffectGrant) string {
 	if !grant.Item {
+		if strings.HasPrefix(grant.SourceID, "obstacle:") {
+			return "Препятствие: " + grant.SourceID
+		}
+		if strings.HasPrefix(grant.SourceID, "area:") {
+			return "Область: " + grant.SourceID
+		}
 		return "У персонажа"
 	}
 	for _, item := range effectiveCharacterConfig(instance, registry).Inventory {

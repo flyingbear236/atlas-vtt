@@ -26,6 +26,7 @@ type ObstacleSettings struct {
 // Nil fields inherit. A non-nil empty map or slice clears the inherited field.
 // Category values are true for blocked and false for explicitly allowed.
 type ObstacleProperties struct {
+	PublicPreview  *bool            `json:"publicPreview,omitempty"`
 	BlocksMovement *bool            `json:"blocksMovement,omitempty"`
 	BlocksVision   *bool            `json:"blocksVision,omitempty"`
 	Actions        *map[string]bool `json:"actions,omitempty"`
@@ -110,6 +111,12 @@ func validateObstacleProperties(p ObstacleProperties, effects map[string]*Rulese
 			if validateID(ref) != nil || seen[ref] || checkEffects && effects[ref] == nil {
 				return fmt.Errorf("invalid obstacle effect %q", ref)
 			}
+			if checkEffects {
+				f := effects[ref].values
+				if f["kind"] == "periodic" || f["scope"] == "source" {
+					return fmt.Errorf("spatial effect %q must be an actor-scoped modifier", ref)
+				}
+			}
 			seen[ref] = true
 		}
 	}
@@ -128,6 +135,9 @@ func (s ObstacleSegment) properties(presets *compiledObstaclePresets) ObstaclePr
 		properties = presets.values[s.PresetID].Properties
 	}
 	o := s.Overrides
+	if o.PublicPreview != nil {
+		properties.PublicPreview = o.PublicPreview
+	}
 	if o.BlocksMovement != nil {
 		properties.BlocksMovement = o.BlocksMovement
 	}
@@ -308,7 +318,7 @@ func compileObstaclePresets(s RulesetSnapshot) (*compiledObstaclePresets, error)
 
 func decodeObstaclePreset(fields *RulesetFields) (ObstaclePreset, error) {
 	f := fields.values
-	if err := checkStepFields(f, "name kind blocks_movement blocks_vision actions areas actor_effects target_effects"); err != nil {
+	if err := checkStepFields(f, "name kind blocks_movement blocks_vision actions areas actor_effects target_effects public_preview"); err != nil {
 		return ObstaclePreset{}, err
 	}
 	name, _ := f["name"].(string)
@@ -322,7 +332,7 @@ func decodeObstaclePreset(fields *RulesetFields) (ObstaclePreset, error) {
 
 func decodeSpatialProperties(f map[string]any) (ObstacleProperties, error) {
 	var props ObstacleProperties
-	for key, dest := range map[string]**bool{"blocks_movement": &props.BlocksMovement, "blocks_vision": &props.BlocksVision} {
+	for key, dest := range map[string]**bool{"public_preview": &props.PublicPreview, "blocks_movement": &props.BlocksMovement, "blocks_vision": &props.BlocksVision} {
 		if v, exists := f[key]; exists {
 			value, ok := v.(bool)
 			if !ok {
@@ -381,6 +391,9 @@ func compileObstaclePresetEdit(r RulesetSnapshot, key string, p ObstaclePreset) 
 	}
 	fields := map[string]any{"name": p.Name, "kind": p.Kind}
 	o := p.Properties
+	if o.PublicPreview != nil {
+		fields["public_preview"] = *o.PublicPreview
+	}
 	if o.BlocksMovement != nil {
 		fields["blocks_movement"] = *o.BlocksMovement
 	}

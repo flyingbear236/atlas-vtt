@@ -8,7 +8,7 @@ const starts=(path,prefix)=>prefix.every((p,i)=>path[i]===p);
 const phases=[['','Из рулсета / по умолчанию'],['immediate','Сразу'],['turn_start','В начале хода'],['turn_end','В конце хода']];
 const yesNo=[['','По умолчанию'],['true','Да'],['false','Нет']];
 const costScopes=[['','По настройке каждого ресурса'],['always','В любом режиме'],['combat','Только в пошаговом режиме'],['outside_combat','Только вне пошагового режима']];
-const targets=[['','По умолчанию'],['self','Сам персонаж'],['source','Источник / предмет'],['select(character)','Персонаж'],['select(object)','Объект'],['select(point)','Точка на карте']];
+const targets=[['','По умолчанию'],['self','Сам персонаж'],['source','Источник / предмет'],['select(character)','Персонаж'],['select(object)','Объект'],['select(point)','Точка на карте'],['select(door)','Дверь']];
 
 export class MechanicDraft {
  constructor(data){this.kind=data.kind;this.id=data.id;this.owner=data.owner;this.rows=new Map((data.fields||[]).map(row=>[key(row.path),row]));this.edits=new Map();this.groups=new Set();}
@@ -39,6 +39,9 @@ export function manualAreaEdits(settings){
    ['ignore_obstacles',String(!!settings.ignoreObstacles),String(!!settings.ignoreObstacles)],
    ['category',settings.category?JSON.stringify(settings.category):null,settings.category||'']);
  }
+ if(settings.publicPreview!==undefined)fields.push(['public_preview',String(!!settings.publicPreview),String(!!settings.publicPreview)]);
+ if(settings.actions!==undefined){const raw='{ '+Object.entries(settings.actions).map(([k,v])=>JSON.stringify(k)+' = '+String(!!v)).join(', ')+' }';fields.push(['actions',raw,raw]);}
+ for(const [k,name] of [['actorEffects','actor_effects'],['targetEffects','target_effects']])if(settings[k]!==undefined){const raw=JSON.stringify(settings[k]);fields.push([name,raw,raw]);}
  return fields.map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
 }
 
@@ -136,11 +139,19 @@ export class MechanicEditor {
   this.field(box,draft,`${prefix}.color`,'Цвет',{type:'color'});
   this.field(box,draft,`${prefix}.visible`,'Видимость для игроков',{type:'boolean',options:yesNo});
   this.field(box,draft,`${prefix}.tick_at`,'Срабатывание периодического эффекта',{options:phases});
+  this.field(box,draft,`${prefix}.blocks_vision`,'Блокирует зрение',{type:'boolean',options:yesNo});
+  this.field(box,draft,`${prefix}.category`,'Категория распространения');
+  this.field(box,draft,`${prefix}.ignore_obstacles`,'Игнорировать препятствия',{type:'boolean',options:yesNo});
+  this.field(box,draft,`${prefix}.public_preview`,'Публичная подсказка прицеливания',{type:'boolean',options:yesNo});
+  this.field(box,draft,`${prefix}.actions`,'Блокируемые категории действий (TOML)',{type:'raw'});
+  this.field(box,draft,`${prefix}.actor_effects`,'Эффекты на исполнителя (TOML)',{type:'raw'});
+  this.field(box,draft,`${prefix}.target_effects`,'Эффекты на цель (TOML)',{type:'raw'});
   this.field(box,draft,`${prefix}.retain_on_exit`,'Сохранять эффект после выхода',{type:'boolean',options:yesNo});
  },{hint:'Для длительной области — effect и duration. Для однократной — effect либо grant; фаза и сохранение после выхода применимы только к длительной области.'});}
  consequences(parent,draft,prefix=''){
   const at=name=>prefix?`${prefix}.${name}`:name;
   this.field(parent,draft,at('message'),'Сообщение',{type:'textarea'});
+  this.field(parent,draft,at('door'),'Состояние двери',{options:[['','Не изменять'],['open','Открыть'],['close','Закрыть']]});
   this.field(parent,draft,at('consume'),'Расход источника',{options:[['','Не расходовать'],['source','Расходовать предмет-источник']]});
   this.applyFields(parent,draft,at('apply'));this.grantFields(parent,draft,at('grant'));this.areaFields(parent,draft,at('area'));
  }
@@ -150,6 +161,11 @@ export class MechanicEditor {
   this.field(box,draft,'cost','Стоимость действия (TOML)',{type:'raw',placeholder:'{ ap = 1, mana = 2 }'});
   this.field(box,draft,'modes','Способы выполнения (TOML)',{type:'raw',placeholder:'{ normal = { name = "Обычный", cost = { time = 1 } }, quick = { name = "Быстрый", when = "stat.trained", cost = { stamina = 2 } } }'});
   this.field(box,draft,'steps','Этапы выполнения (TOML)',{type:'raw',placeholder:'[{ id = "test", kind = "roll", name = "Проверка", formula = "1d6", next = "outcome" }, { id = "outcome", kind = "branch", cases = [{ id = "slip", when = "result.test <= 2", name = "Срыв", color = "#AA66CC", message = "Опора подвела", next = "done" }], otherwise = { id = "balanced", name = "Устойчиво", next = "done" } }, { id = "done", kind = "finish" }]'});
+  this.field(box,draft,'spatial','Пространственная проверка',{type:'boolean',options:yesNo});
+  this.field(box,draft,'spatial_category','Категория действия');
+  this.field(box,draft,'ignore_spatial','Игнорировать препятствия и области',{type:'boolean',options:yesNo});
+  this.field(box,draft,'ignore_obstacle_presets','Игнорируемые пресеты (TOML)',{type:'raw'});
+  this.field(box,draft,'ignore_area_categories','Игнорируемые категории областей (TOML)',{type:'raw'});
   this.field(box,draft,'call_only','Внутреннее поддействие',{type:'boolean',options:yesNo});
   this.field(box,draft,'cost_scope','Когда списывать стоимость',{options:costScopes});
   this.field(box,draft,'var','Переменные (TOML)',{type:'raw'});
@@ -179,6 +195,10 @@ export class MechanicEditor {
    this.field(section,draft,'area_defaults.blocks_vision','Блокировать зрение',{type:'boolean',options:yesNo});
    this.field(section,draft,'area_defaults.category','Категория распространения');
    this.field(section,draft,'area_defaults.ignore_obstacles','Игнорировать препятствия',{type:'boolean',options:yesNo});
+   this.field(section,draft,'area_defaults.public_preview','Публичная подсказка прицеливания',{type:'boolean',options:yesNo});
+   this.field(section,draft,'area_defaults.actions','Категории действий (TOML)',{type:'raw'});
+   this.field(section,draft,'area_defaults.actor_effects','Эффекты на исполнителя (TOML)',{type:'raw'});
+   this.field(section,draft,'area_defaults.target_effects','Эффекты на цель (TOML)',{type:'raw'});
    if(periodic)this.field(section,draft,'area_defaults.tick_at','Срабатывание',{options:phases});
    this.field(section,draft,'area_defaults.retain_on_exit','Сохранять после выхода',{type:'boolean',options:yesNo});
   },{hint:'Применяется к новым областям, созданным ведущим вручную. Радиус и длительность действия задаются в самом действии.'});

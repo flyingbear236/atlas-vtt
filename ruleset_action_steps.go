@@ -131,7 +131,7 @@ func nextActionStep(raw any, indices map[string]int, index int) (int, error) {
 }
 
 func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
-	for _, key := range []string{"roll", "outcomes", "var", "apply", "area", "grant", "consume", "message"} {
+	for _, key := range []string{"roll", "outcomes", "var", "apply", "area", "grant", "consume", "message", "door"} {
 		if _, ok := body[key]; ok {
 			return nil, fmt.Errorf("%s must be declared in steps for a staged action", key)
 		}
@@ -270,8 +270,8 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 			err = rulesetExpression(table, "count")
 		}
 	case "apply":
-		allowed += " apply area grant consume message"
-		if table["apply"] == nil && table["area"] == nil && table["grant"] == nil && table["consume"] == nil && table["message"] == nil {
+		allowed += " apply area grant consume message door"
+		if table["apply"] == nil && table["area"] == nil && table["grant"] == nil && table["consume"] == nil && table["message"] == nil && table["door"] == nil {
 			return step, fmt.Errorf("apply requires at least one consequence")
 		}
 	case "finish":

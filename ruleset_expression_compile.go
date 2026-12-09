@@ -409,7 +409,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 		if err != nil {
 			return nil, err
 		}
-		if site.selector == "select(object)" && parts[0] == "target" {
+		if (site.selector == "select(object)" || site.selector == "select(door)") && parts[0] == "target" {
 			return nil, fmt.Errorf("%s: scene object fields are read-only", key)
 		}
 		want, err := c.resolve(site, parts, exprDynamic)
@@ -556,6 +556,17 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 		}
 		if site.selector == "select(point)" {
 			return "", fmt.Errorf("point target has no character or object fields")
+		}
+		if site.selector == "select(door)" {
+			if len(p) == 2 {
+				switch p[1] {
+				case "id", "name":
+					return exprText, nil
+				case "open":
+					return exprBool, nil
+				}
+			}
+			return "", fmt.Errorf("unknown door field %q", address)
 		}
 		if site.selector == "select(object)" {
 			if len(p) == 2 && (p[1] == "name" || p[1] == "id") {

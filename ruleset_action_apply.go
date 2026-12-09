@@ -22,6 +22,7 @@ type ActionChangePlan struct {
 	areas        []AreaEffect
 	areaBursts   []AreaEffect
 	areaWrites   map[int]bool
+	doors        map[ActionInstanceRef]bool
 }
 
 type ActionChange struct {
@@ -38,7 +39,7 @@ func (r *actionExecution) apply(apply *actionApply) error {
 	if !ok {
 		return fmt.Errorf("no instance at %s", address)
 	}
-	if ref.ElementID != "" {
+	if ref.ElementID != "" || ref.DoorID != "" {
 		return fmt.Errorf("scene object fields are read-only")
 	}
 	draft := r.draft(ref.CharacterID)

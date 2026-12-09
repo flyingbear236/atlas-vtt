@@ -106,3 +106,38 @@ export function areaInspectionLines(area,gm){
  if(area.paused||v.timeDisabled)lines.push(area.paused?'Область приостановлена':'Учёт времени отключён');
  return lines;
 }
+
+// Player hints contain only explicitly public reaction policies, never effect IDs.
+// The server always checks the trace.
+const cross=(ax,ay,bx,by)=>ax*by-ay*bx;
+function hitParameter(a,b,c,d,includeStart=false){
+ const rx=b.x-a.x,ry=b.y-a.y,sx=d.x-c.x,sy=d.y-c.y,den=cross(rx,ry,sx,sy);
+ if(Math.abs(den)<=Number.EPSILON*4*(Math.abs(rx*sy)+Math.abs(ry*sx)))return null;
+ const t=cross(c.x-a.x,c.y-a.y,sx,sy)/den,u=cross(c.x-a.x,c.y-a.y,rx,ry)/den;
+ return (includeStart?t>=0:t>0)&&t<=1&&u>=0&&u<=1?t:null;
+}
+function diskHit(a,b,c,r){const dx=b.x-a.x,dy=b.y-a.y,px=a.x-c.x,py=a.y-c.y,k=px*px+py*py-r*r;if(k<=0)return 0;const len=dx*dx+dy*dy;if(!len)return null;const p=px*dx+py*dy,disc=p*p-len*k;if(disc<0)return null;const t=(-p-Math.sqrt(disc))/len;return t>=0&&t<=1?t:null;}
+let geometryCache;
+function guideEdges(state,floor){
+ const geometry=state?.obstacles?.geometry,presets=state?.obstaclePresets,hints=state?.actionHints;
+ if(geometryCache?.geometry===geometry&&geometryCache?.presets===presets&&geometryCache?.floor===floor&&geometryCache?.hints===hints)return geometryCache.edges;
+ const edges=[];
+ if(geometry&&state.obstacles.floorId===floor)for(const [id,s] of Object.entries(geometry.segments||{})){
+  if(s.open)continue;const a=geometry.nodes[s.a],b=geometry.nodes[s.b],props={...presets?.[s.presetId]?.properties,...s.overrides};
+  if(a&&b&&(props.actions||props.actorEffects?.length||props.targetEffects?.length))edges.push({id,a,b,preset:s.presetId,props,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});
+ }
+ if(!geometry)for(const e of hints||[]){if(e.floorId!==floor)continue;const {a,b}=e;edges.push({id:e.doorId,a,b,preset:e.preset,props:e.policy,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});}
+ geometryCache={geometry,presets,floor,hints,edges};return edges;
+}
+export function traceActionGuide(state,floor,a,b,policy={},excludedDoor=''){
+ const hits=[];if(!state?.spatialActionsEnabled||policy.ignore_spatial||policy.spatial===false)return {hits};
+ const category=policy.spatial_category||'default';
+ const add=(t,p)=>{const blocked=!!(p.actions?.[category]??p.actions?.default),modified=!!(p.modified||p.actorEffects?.length||p.targetEffects?.length);if(blocked||modified)hits.push({t,blocked,modified});};
+ const left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y);
+ for(const e of guideEdges(state,floor)){if(e.id===excludedDoor||policy.ignore_obstacle_presets?.includes(e.preset)||e.left>right||e.right<left||e.top>bottom||e.bottom<top)continue;const t=hitParameter(a,b,e.a,e.b);if(t!==null)add(t,e.props);}
+ const scale=settingsOf(state).calibration?.metersPerUnit;
+ if(scale>0)for(const area of state.areas||[]){const p=area.spatial||area.actionHint;if(!p||area.paused||area.floorId!==floor||policy.ignore_area_categories?.includes(p.category))continue;const t=diskHit(a,b,area.center,area.radiusMeters/scale);if(t===null)continue;if(!area.contour?.length){add(t,p);continue;}let first=t===0&&insideAreaContour(area,a.x,a.y)?0:Infinity;for(let i=0;i<area.contour.length;i++){const h=hitParameter(a,b,area.contour[i],area.contour[(i+1)%area.contour.length],true);if(h!==null)first=Math.min(first,h);}if(first===Infinity&&insideAreaContour(area,b.x,b.y))first=1;if(first!==Infinity)add(first,p);}
+ hits.sort((a,b)=>a.t-b.t);return {hits,blocked:hits.some(h=>h.blocked),modified:hits.some(h=>h.modified)};
+}
+export function actionDoorAt(state,floor,x,y,scale){let found=null,best=8/scale;for(const d of state?.actionDoors||[]){if(d.floorId!==floor)continue;const dx=d.b.x-d.a.x,dy=d.b.y-d.a.y,t=Math.max(0,Math.min(1,((x-d.a.x)*dx+(y-d.a.y)*dy)/(dx*dx+dy*dy))),distance=Math.hypot(x-d.a.x-t*dx,y-d.a.y-t*dy);if(distance<=best){found=d;best=distance;}}return found;}
+export function drawActionDoors(ctx,state,floor,scale,view){ctx.save();ctx.lineWidth=3/scale;for(const d of state.actionDoors||[]){if(d.floorId!==floor||Math.max(d.a.x,d.b.x)<view.left||Math.min(d.a.x,d.b.x)>view.right||Math.max(d.a.y,d.b.y)<view.top||Math.min(d.a.y,d.b.y)>view.bottom)continue;ctx.strokeStyle=d.open?'#9abca0':'#bfa17e';ctx.setLineDash(d.open?[4/scale,4/scale]:[]);ctx.beginPath();ctx.moveTo(d.a.x,d.a.y);ctx.lineTo(d.b.x,d.b.y);ctx.stroke();}ctx.restore();}

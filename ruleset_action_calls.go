@@ -199,7 +199,7 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 	}
 	switch call.target {
 	case "none":
-		if child.selector == "select(character)" || child.selector == "select(object)" || child.selector == "select(point)" {
+		if spatialSelector(child.selector) {
 			return fmt.Errorf("action.%s requires a target", candidate.actionID)
 		}
 	case "same":
@@ -210,7 +210,7 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 			return fmt.Errorf("action.%s requires spatial targeting on the parent", candidate.actionID)
 		}
 	case "choose":
-		if child.selector != "select(character)" && child.selector != "select(object)" && child.selector != "select(point)" {
+		if !spatialSelector(child.selector) {
 			return fmt.Errorf("action.%s does not select a target", candidate.actionID)
 		}
 	}

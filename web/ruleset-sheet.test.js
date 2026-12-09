@@ -171,3 +171,10 @@ test('item and character prices share a group; fractional and conditional costs 
   assert.equal(previewActionAllowed(preview,'actor',false,{}),false);
   assert.equal(previewActionAllowed({playerPreview:false},undefined),true);
  });
+test('scene spatial settings activate targeting without range and doors use stable floor references',t=>{
+ const {picker,executions}=fixture(t);
+ const targeting=localActionTargeting(snapshot,{},'gun','select(character)',{spatialActionsEnabled:true});assert.equal(targeting.spatial,true);
+ assert.equal(localActionTargeting(snapshot,{spatial:false},'gun','select(character)',{spatialActionsEnabled:true}).spatial,false);
+ assert.equal(localActionTargeting(snapshot,{spatial:false},'gun','select(character)',{fieldOfViewEnabled:true}).spatial,true);
+ picker.open('dead',action,'select(door)');picker.chooseDoor(null);assert.equal(executions.length,0);picker.chooseDoor({id:'door',floorId:'floor'});assert.deepEqual(executions,[['dead',{...action,target:{doorId:'door',floorId:'floor'}}]]);
+});
