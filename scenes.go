@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"time"
 )
 
 const (
@@ -707,7 +708,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 			currentFloorForPeer(p, scene)
 		}
 	}
+	visionStarted := time.Now()
 	vision := visionForPeer(ss, scene, p, floorID)
+	visionMs := float64(time.Since(visionStarted).Microseconds()) / 1000
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 	tokens := map[string]Token{}
 	elements := map[string]SceneElement{}
@@ -827,6 +830,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	}
 	if vision != nil {
 		snapshot["vision"] = decorateVisionAngles(ss, p, vision, tokens)
+		snapshot["visionDiagnostic"] = map[string]float64{"visionMs": visionMs, "buildMs": vision.buildMs}
 		p.visionSent, p.visionElements = vision, elements
 		p.visionTokens = make(map[string]Token, len(tokens))
 		for id := range tokens {

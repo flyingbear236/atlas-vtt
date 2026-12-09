@@ -865,7 +865,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			return
 		}
-		if msg.Type == "mapEvent" || msg.Type == "mapSync" {
+		if msg.Type == "diagnosticPing" {
+			s.send(p, map[string]any{"type": "diagnosticPong", "diagnosticNonce": msg.DiagnosticNonce})
+		} else if msg.Type == "mapEvent" || msg.Type == "mapSync" {
 			s.mapEventCommand(ss, p, msg)
 		} else if msg.Type == "sync" {
 			if s.diag.enabled(slog.LevelDebug) {

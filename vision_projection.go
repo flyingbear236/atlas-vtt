@@ -1,6 +1,9 @@
 package main
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 func restrictedVision(v *peerVision) bool {
 	return v != nil && v.mode != visionFull
@@ -64,8 +67,10 @@ func (s *Server) publishVisionCharacters(ss *Session, changed map[string]bool) {
 // The return value tells the token publisher whether the visibility delta
 // already delivered the changed token.
 func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, changedToken string, force ...bool) bool {
+	started := time.Now()
 	floorID := currentFloorForPeer(p, scene)
 	v := visionForPeer(ss, scene, p, floorID)
+	visionMs := float64(time.Since(started).Microseconds()) / 1000
 	was := p.visionSent
 	if v == nil || v == was && len(force) == 0 {
 		return false
@@ -125,6 +130,10 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 	if was != nil && was.scene == scene && was.floorID == floorID && was.mode == v.mode && slices.Equal(was.ids, v.ids) {
 		presentation.Masks = nil
 		presentation.ReuseMasks = true
+		if presentation.PredictionGeometry != nil && len(was.eyes) > 0 && was.eyes[0].key.opacity.prediction == presentation.PredictionGeometry {
+			presentation.PredictionGeometry = nil
+			presentation.ReusePredictionGeometry = true
+		}
 		for i, eye := range v.eyes {
 			if was.eyes[i] == eye {
 				continue
@@ -136,7 +145,7 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 		}
 	}
 	p.delivery++
-	s.send(p, map[string]any{
+	message := map[string]any{
 		"type": "visionPatch", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery,
 		"vision": presentation, "tokens": upsertTokens, "elements": upsertElements,
 		"actionDoors":   projectActionDoors(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p)),
@@ -145,7 +154,9 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 		"characterDisplays": characterDisplaysForViewer(ss, registry, upsertTokens, p.member, p.playerPreview),
 		"initiative":        projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), v),
 		"areas":             trackAreaContours(p, projectAreas(ss, scene, peerUsesPlayerProjection(p), floorID, p.region, v), true),
-	})
+	}
+	message["visionDiagnostic"] = map[string]float64{"visionMs": visionMs, "buildMs": v.buildMs, "prepareMs": float64(time.Since(started).Microseconds()) / 1000}
+	s.send(p, message)
 	return true
 }
 

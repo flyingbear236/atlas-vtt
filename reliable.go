@@ -50,7 +50,7 @@ const (
 // storage. Future movable Scene Objects and Layers can use the same lifecycle.
 func commandPersistence(commandType string) persistenceClass {
 	switch commandType {
-	case "move":
+	case "move", "visionDirectionPreview":
 		return persistenceRealtime
 	case "elementPreview":
 		return persistenceRealtime
@@ -158,6 +158,7 @@ type Command struct {
 	InitiativeCommand        *InitiativeCommand         `json:"initiativeCommand,omitempty"`
 	MapEvent                 *MapEvent                  `json:"mapEvent,omitempty"`
 	Type                     string                     `json:"type"`
+	DiagnosticNonce          uint64                     `json:"diagnosticNonce,omitempty"`
 	Token                    Token                      `json:"token"`
 	Properties               Properties                 `json:"properties"`
 	Client                   string                     `json:"client"`
@@ -307,7 +308,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		sum := sha256.Sum256(encoded)
 		digest = hex.EncodeToString(sum[:])
 	}
-	if c.Type == "move" && c.Client != "" && c.After < receipt.Seq {
+	if (c.Type == "move" || c.Type == "visionDirectionPreview") && c.Client != "" && c.After < receipt.Seq {
 		return
 	}
 	ack := func(r Receipt) {
@@ -391,8 +392,13 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	characterStateChanged := false
 	oldMovementUsed := scene.Initiative.MovementUsed
 	switch c.Type {
-	case "visionDirection":
-		if c.Seq == 0 || p.sceneID != sceneID || !exists || !previewContextMatches(p, c) ||
+	case "visionDirection", "visionDirectionPreview":
+		if c.Type == "visionDirectionPreview" {
+			// Use the realtime publication path, avoiding a disk flush and
+			// unrelated initiative/catalog notifications on every turn sample.
+			kind = "move"
+		}
+		if (c.Type == "visionDirection" && c.Seq == 0) || (c.Type == "visionDirectionPreview" && (c.Seq != 0 || c.Client == "" || len(c.Client) > 80)) || p.sceneID != sceneID || !exists || !previewContextMatches(p, c) ||
 			!scene.ObstacleSettings.FieldOfView || !peerCanControlToken(p, old) ||
 			(peerUsesPlayerProjection(p) && (old.Hidden || tokenFloorID(scene, old) != currentFloorForPeer(p, scene))) ||
 			c.LookAngle == nil || !validNumber(*c.LookAngle) || *c.LookAngle < 0 || *c.LookAngle >= 360 ||
@@ -1101,12 +1107,15 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
 	initiativeChanged := kind != "move" && initiativeContains(scene, t.ID)
-	trackTurn := kind == "move" && ss.CombatSceneID == sceneID && ss.CombatSettings.TurnIndicator == "arrow" && activeInitiativeToken(scene) == t.ID
+	// Heading samples reuse compact movement delivery but do not change the
+	// position-only locators, catalog rows, or active turn position.
+	headingOnly := kind == "move" && existed && old.X == t.X && old.Y == t.Y && old.LookAngle != t.LookAngle
+	trackTurn := kind == "move" && !headingOnly && ss.CombatSceneID == sceneID && ss.CombatSettings.TurnIndicator == "arrow" && activeInitiativeToken(scene) == t.ID
 	for p := range s.peers {
 		if p.session != ss.ID || p.sceneID != sceneID {
 			continue
 		}
-		if !scene.ObstacleSettings.FieldOfView || !p.playerPreview || t.ID == p.activeTokenID {
+		if !headingOnly && (!scene.ObstacleSettings.FieldOfView || !p.playerPreview || t.ID == p.activeTokenID) {
 			s.publishTokenLocator(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
 		}
 		if p.previewChoicesSent && p.playerPreview && memberIsGM(p.member) && kind != "move" &&
@@ -1134,7 +1143,7 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 			}
 		}
 		if s.refreshVisionProjection(ss, scene, p, t.ID) {
-			if memberIsGM(p.member) && !p.playerPreview {
+			if !headingOnly && memberIsGM(p.member) && !p.playerPreview {
 				s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
 			}
 			continue
@@ -1156,7 +1165,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		// Loaded tokens already carry the same fields in their regular event.
 		// The separate catalog stream is only needed to keep off-region entries fresh.
 		if !newLoaded {
-			s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+			if !headingOnly {
+				s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
+			}
 			if trackTurn && peerUsesPlayerProjection(p) && scene.Published && viewerCanSeeToken(ss, scene, p, t, false) && !tokenHasLocatorForPeer(t, p) {
 				s.send(p, map[string]any{"type": "initiativePosition", "sceneId": sceneID, "tokenId": t.ID, "position": turnPosition(scene, t)})
 			}
@@ -1175,6 +1186,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 			if kind == "move" && oldLoaded {
 				v["x"] = t.X
 				v["y"] = t.Y
+				if t.LookAngle != old.LookAngle {
+					v["lookAngle"] = t.LookAngle
+				}
 			} else {
 				v["type"] = "upsert"
 				v["token"] = presented

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MAP_BACKGROUND, visionContains, lookAngle, lookHandle, hitLookHandle, VisionMask, VisionControls, updateVisionView} from './vision.js';
+import {MAP_BACKGROUND, visionContains, lookAngle, lookHandle, hitLookHandle, VisionMask, VisionControls, updateVisionView, maskRasterSize, visionUIChanged, visionAreaUIChanged, visionInitiativeUIChanged} from './vision.js';
 import {areasAtPoint, drawAreaShape, AreaProjection} from './spatial-actions.js';
 
 const p=(x,y)=>({x,y});
@@ -96,55 +96,75 @@ test('turning one observer replaces only that observer mask',()=>{
  assert.ok(previous.masks[1].length);
 });
 
-test('mask uses one viewport surface and keeps the raster while the world view stays fixed',()=>{
- const original=globalThis.document,operations=[];
- const g={setTransform(){},clearRect(){operations.push('clear');},fillRect(){},beginPath(){},
-  moveTo(){},lineTo(){},closePath(){},fill(){operations.push(this.globalCompositeOperation);}};
- const surface={width:0,height:0,setAttribute(){},getContext:()=>g};
- globalThis.document={createElement:()=>surface};
- try{
-  const mask=new VisionMask(),ctx={save(){},restore(){},setTransform(){},drawImage(){operations.push('draw');}};
-  const v={mode:'union',floorId:'f',masks:[rectangle(0,0,10,10),rectangle(5,5,15,15)]};
-  mask.draw(ctx,v,{x:0,y:0,scale:1},200,100,2);
-  mask.draw(ctx,v,{x:0,y:0,scale:1},200,100,2);
-  assert.deepEqual(operations,['clear','destination-out','destination-out','draw','draw']);
-  assert.deepEqual([surface.width,surface.height],[400,200]);
- }finally{globalThis.document=original;}
+function mockMaskDOM(t){
+ const prior=globalThis.document,operations=[],surfaces=[];
+ const node=tag=>({tag,style:{},width:0,height:0,parentNode:null,children:[],setAttribute(){},append(child){child.remove();child.parentNode=this;this.children.push(child);},remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;}}});
+ globalThis.document={createElement(tag){const n=node(tag);if(tag==='canvas'){
+  surfaces.push(n);const g={setTransform(...args){operations.push(['transform',...args]);},clearRect(){operations.push(['clear']);},fillRect(){operations.push(['cover',this.fillStyle]);},beginPath(){},moveTo(){},lineTo(){},closePath(){},save(){operations.push(['save']);},restore(){operations.push(['restore']);},clip(){operations.push(['clip']);},fill(){operations.push(['cut',this.globalCompositeOperation]);},drawImage(c,x,y){operations.push(['guard',x,y]);}};n.getContext=()=>g;
+ }return n;}};
+ t.after(()=>{globalThis.document=prior;});
+ const draws=[],ctx={save(){},restore(){},setTransform(){},drawImage(...args){draws.push(args.slice(1));}};
+ return {operations,surfaces,ctx,draws,mount:node('stage')};
+}
+
+test('pan reuses one bounded raster and crops it in world coordinates',t=>{
+ const {ctx,draws,surfaces,operations}=mockMaskDOM(t),mask=new VisionMask();
+ const v={mode:'union',floorId:'f',masks:[rectangle(0,0,10,10),rectangle(5,5,15,15)]},camera={x:0,y:0,scale:1};
+ const draw=(x,y,now)=>mask.draw(ctx,v,{...camera,x,y},200,100,2,{now});
+ assert.equal(draw(0,0,0).reason,'initial');assert.deepEqual([surfaces[0].width,surfaces[0].height],[400,200]);
+ assert.equal(draw(2,0,16).reason,'camera');assert.deepEqual([surfaces[0].width,surfaces[0].height],[600,300]);
+ assert.equal(draw(12,-5,32).status,'hit');assert.deepEqual(draws.at(-1),[120,40,400,200,0,0,200,100]);
+ assert.equal(draw(-48,0,48).status,'hit');assert.equal(draw(-49,0,64).reason,'camera');
+ assert.equal(surfaces.length,1);assert.equal(operations.filter(x=>x[0]==='clear').length,3);
+ const shifted=mask.draw(ctx,v,{...camera,x:-49,scale:2},200,100,2,{now:80});assert.equal(shifted.reason,'zoom');assert.equal(shifted.padded,false);
 });
 
-test('full hiding covers map annotations with the empty board color and releases the overlay',t=>{
- const document=globalThis.document, fills=[], cuts=[];
- const g={setTransform(){},clearRect(){},fillRect(){fills.push(this.fillStyle);},beginPath(){},
-  moveTo(){},lineTo(){},closePath(){},fill(){cuts.push(this.globalCompositeOperation);}};
- const surface={width:0,height:0,setAttribute(){},getContext:()=>g,remove(){this.parentNode=null;}};
- const mount={append(canvas){canvas.parentNode=this;}};
- globalThis.document={createElement:()=>surface};
- t.after(()=>{globalThis.document=document;});
- let boardDraws=0;
- const ctx={save(){},restore(){},setTransform(){},drawImage(){boardDraws++;}};
- const mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
+test('geometry updates replace stale raster and shrink stationary buffer after pan grace period',t=>{
+ const {ctx,operations}=mockMaskDOM(t),mask=new VisionMask(),v={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};
+ const draw=(view,x,now,opts={})=>mask.draw(ctx,view,{x,y:0,scale:1},200,100,2,{now,...opts});
+ draw(v,0,0);draw(v,10,16);
+ const next=updateVisionView(v,{...v,reuseMasks:true,maskChanges:{0:rectangle(1,0,11,10)}});
+ assert.equal(draw(next,10,40).reason,'geometry');assert.equal(mask.canvas.width,600);
+ const next2=updateVisionView(next,{...next,reuseMasks:true,maskChanges:{0:rectangle(2,0,12,10)}});
+ assert.equal(draw(next2,10,400).reason,'geometry');assert.equal(mask.canvas.width,400);
+ const cuts=operations.filter(x=>x[0]==='cut').length;
+ assert.equal(draw(next2,10,416,{floorId:'other'}).reason,'floor');assert.equal(operations.filter(x=>x[0]==='cut').length,cuts);
+ assert.equal(draw(next2,10,432,{floorId:'other'}).status,'hit');
+ assert.equal(draw(next2,10,448,{floorId:'f',quality:.5}).reason,'floor');assert.deepEqual([mask.canvas.width,mask.canvas.height],[200,100]);
+ assert.equal(draw(next2,10,464,{quality:1}).reason,'resolution');
+ assert.equal(draw(next2,10,480,{mode:'viewport'}).reason,'mode');assert.equal(draw(next2,11,496,{mode:'viewport'}).reason,'camera');
+});
+
+test('overscan is limited by pixel and edge budget, with viewport fallback for huge displays',()=>{
+ const small=maskRasterSize(803,767,1.575);assert.ok(small.padX>0);assert.ok(small.w*small.h<=8*1024*1024);
+ const large=maskRasterSize(1920,1080,2);assert.ok(large.w*large.h<=8*1024*1024);assert.ok(large.w<=4096);assert.equal(large.padX,0);
+ const huge=maskRasterSize(3840,2160,2);assert.deepEqual(huge,{w:7680,h:4320,padX:0,padY:0});
+});
+
+test('opaque overlay stays above annotations, guards translated edges and releases on disable or mode change',t=>{
+ const {ctx,draws,operations,mount,surfaces}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
  const dimmed={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};
- mask.draw(ctx,dimmed,camera,200,100,2);
  const opaque=updateVisionView(dimmed,{mode:'selected',floorId:'f',reuseMasks:true,hideOutsideVision:true});
- mask.draw(ctx,opaque,camera,200,100,2);
- mask.draw(ctx,opaque,camera,200,100,2);
- assert.deepEqual(fills,['rgba(6,12,16,.91)',MAP_BACKGROUND]);
- assert.deepEqual(cuts,['destination-out','destination-out']);
- assert.equal(boardDraws,1);
- assert.strictEqual(surface.parentNode,mount);
+ mask.draw(ctx,dimmed,camera,200,100,2,{now:0});mask.draw(ctx,opaque,camera,200,100,2,{now:16});
+ assert.equal(draws.length,1);assert.equal(mask.overlay.parentNode,mount);assert.equal(mask.canvas.parentNode,mask.overlay);
+ assert.equal(mask.canvas.style.transform,'translate(0px,0px)');
+ mask.draw(ctx,opaque,{...camera,x:5},200,100,2,{now:32});assert.equal(operations.filter(x=>x[0]==='guard').length,4);
+ const clearCount=operations.filter(x=>x[0]==='clear').length;
+ assert.equal(mask.draw(ctx,opaque,{...camera,x:10},200,100,2,{now:48}).status,'hit');assert.equal(mask.canvas.style.transform,'translate(-55px,-25px)');
+ assert.equal(operations.filter(x=>x[0]==='clear').length,clearCount);
+ const cuts=operations.filter(x=>x[0]==='cut').length;
+ mask.draw(ctx,{...opaque,masks:null},camera,200,100,2,{now:64});assert.equal(operations.filter(x=>x[0]==='cut').length,cuts);assert.equal(operations.filter(x=>x[0]==='cover').at(-1)[1],MAP_BACKGROUND);
+ mask.draw(ctx,dimmed,camera,200,100,2,{now:80});assert.equal(mount.children.length,0);assert.equal(draws.length,2);
+ mask.draw(ctx,opaque,camera,200,100,2,{now:96});const old=mask.canvas;
+ mask.draw(ctx,opaque,camera,200,100,2,{mode:'off',now:112});assert.equal(mount.children.length,0);assert.deepEqual([old.width,old.height],[1,1]);assert.equal(mask.canvas,null);
+ mask.draw(ctx,opaque,camera,200,100,2,{now:128});assert.equal(surfaces.length,2);mask.draw(ctx,{mode:'full'},camera,200,100,2,{now:144});assert.equal(mount.children.length,0);assert.equal(mask.canvas,null);
+});
 
- mask.draw(ctx,{...opaque,masks:null},camera,200,100,2);
- assert.equal(fills.at(-1),MAP_BACKGROUND);
- assert.equal(cuts.length,2);
- mask.draw(ctx,{mode:'full',hideOutsideVision:true},camera,200,100,2);
- assert.equal(surface.parentNode,null);
- assert.deepEqual([surface.width,surface.height],[1,1]);
-
- mask.draw(ctx,{...opaque,masks:null},camera,200,100,2);
- assert.equal(fills.length,4);
- mask.draw(ctx,dimmed,camera,200,100,2);
- assert.equal(surface.parentNode,null);
- assert.equal(boardDraws,2);
+test('FOV UI refresh only follows actual roster, initiative and editable area dependencies',()=>{
+ const v={mode:'selected',noObserver:false,masks:[]};assert.equal(visionUIChanged(v,{...v,masks:[rectangle(0,0,1,1)]}),false);assert.equal(visionUIChanged(v,{...v,noObserver:true}),true);assert.equal(visionUIChanged(v,{...v,mode:'none'}),true);
+ const initiative={active:'a',round:1,activePosition:{x:0,y:0}};assert.equal(visionInitiativeUIChanged(initiative,{...initiative,activePosition:{x:2,y:3}}),false);assert.equal(visionInitiativeUIChanged(initiative,{...initiative,active:'b'}),true);
+ const a={id:'a',floorId:'f',radiusMeters:2,remainingMs:1000,spatial:{blocksVision:true},contour:rectangle(0,0,2,2)};
+ assert.equal(visionAreaUIChanged([a],[{...a,contour:rectangle(0,0,3,3)}]),false);assert.equal(visionAreaUIChanged([a],[{...a,remainingMs:500}]),true);assert.equal(visionAreaUIChanged([a],[{...a,spatial:{blocksVision:false}}]),true);assert.equal(visionAreaUIChanged([a],[]),true);
 });
 
 test('clipped areas draw and inspect the same shape, including contour reuse after a tick',()=>{
@@ -160,4 +180,23 @@ test('clipped areas draw and inspect the same shape, including contour reuse aft
  const ctx={save(){},restore(){},beginPath(){},closePath(){},fill(){},stroke(){},lineTo(x,y){paths.push([x,y]);},moveTo(x,y){paths.push([x,y]);},globalAlpha:1};
  drawAreaShape(ctx,next[0],20,1,.5);
  assert.deepEqual(paths,[[-9,-5],[2.5,-5],[2.5,5],[-9,5]]);
+});
+
+
+test('restricted predicted raster clips each eye before cutting, and missing clips fail closed',t=>{
+ const {ctx,operations}=mockMaskDOM(t),mask=new VisionMask(),camera={x:0,y:0,scale:1};
+ const v={mode:'union',floorId:'f',masks:[rectangle(0,0,20,20),rectangle(30,30,40,40)],predictionClips:{0:rectangle(0,0,10,10)}};
+ mask.draw(ctx,v,camera,200,100,2,{now:0});
+ assert.deepEqual(operations.filter(o=>['save','clip','cut','restore'].includes(o[0])).map(o=>o[0]),['save','clip','cut','restore','cut']);
+ assert.equal(visionContains(v,'f',15,15),false);assert.equal(visionContains(v,'f',5,5),true);assert.equal(visionContains(v,'f',35,35),true);
+ operations.length=0;mask.draw(ctx,{...v,predictionClips:{0:null}},camera,200,100,2,{now:16});
+ assert.equal(operations.filter(o=>o[0]==='cut').length,1);
+});
+
+test('owned foreground is bounded and removed with the opaque overlay',t=>{
+ const {ctx,mount}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
+ mask.draw(ctx,{mode:'selected',floorId:'f',masks:[],hideOutsideVision:true},camera,3000,2000,2,{now:0});
+ let painted=0;mask.drawForeground(camera,3000,2000,2,{x:1500,y:1000,size:2000},()=>painted++);
+ assert.equal(painted,1);const foreground=mask.foreground;assert.ok(foreground.width<=1024&&foreground.height<=1024);assert.equal(foreground.parentNode,mask.overlay);
+ mask.clear();assert.deepEqual([foreground.width,foreground.height],[1,1]);assert.equal(foreground.parentNode,null);assert.equal(mount.children.length,0);
 });

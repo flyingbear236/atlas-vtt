@@ -348,9 +348,10 @@ type opaqueAreaKey struct {
 }
 
 type cachedOpacityGeometry struct {
-	floor *spatialFloorGeometry
-	keys  []opaqueAreaKey
-	index obstacleIndex
+	prediction *visionPredictionGeometry
+	floor      *spatialFloorGeometry
+	keys       []opaqueAreaKey
+	index      obstacleIndex
 }
 
 func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePresets) *cachedOpacityGeometry {
@@ -367,6 +368,8 @@ func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePre
 		return cached
 	}
 	next := &cachedOpacityGeometry{floor: floor, keys: keys}
+	var smoke [][]ScenePoint
+	const predictionEdgeLimit = 2048
 	for _, a := range scene.Areas {
 		if a.FloorID != floorID || !a.BlocksVision || a.Paused {
 			continue
@@ -374,6 +377,9 @@ func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePre
 		contour := a.geometry(scene, presets).contour
 		if len(contour) == 0 {
 			contour = radialContour(a.Center, a.radiusWorld(scene), 0, fullCircle)
+		}
+		if len(floor.vision.edges)+len(next.index.edges)+len(contour) <= predictionEdgeLimit {
+			smoke = append(smoke, contour)
 		}
 		for i, p := range contour {
 			q := contour[(i+1)%len(contour)]
@@ -383,6 +389,9 @@ func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePre
 		}
 	}
 	next.index.buildTree()
+	if len(floor.vision.edges)+len(next.index.edges) <= predictionEdgeLimit && len(smoke) == len(keys) {
+		next.prediction = &visionPredictionGeometry{Edges: floor.vision.edges, Smoke: smoke}
+	}
 	spatial.opacity[floorID] = next
 	return next
 }

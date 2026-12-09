@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 )
 
 const (
@@ -155,21 +156,55 @@ type peerVision struct {
 	angles                              map[string]float64
 	lenses                              map[string]visionLens
 	characterRevision, registryRevision uint64
+	buildMs                             float64
+}
+
+// The local renderer may predict the pose of an already authorized observer.
+// This metadata never grants access to additional scene entities.
+type visionPredictionEye struct {
+	ID      string     `json:"id"`
+	Center  ScenePoint `json:"center"`
+	Radius  float64    `json:"radius"`
+	Angle   float64    `json:"angle"`
+	Heading float64    `json:"heading"`
+}
+
+type visionPredictionGeometry struct {
+	Edges []obstacleEdge `json:"edges"`
+	Smoke [][]ScenePoint `json:"smoke"`
 }
 
 type visionPresentation struct {
-	Mode              string               `json:"mode"`
-	FloorID           string               `json:"floorId"`
-	Masks             [][]ScenePoint       `json:"masks"`
-	HideOutsideVision bool                 `json:"hideOutsideVision,omitempty"`
-	ReuseMasks        bool                 `json:"reuseMasks,omitempty"`
-	MaskChanges       map[int][]ScenePoint `json:"maskChanges,omitempty"`
-	Angles            map[string]float64   `json:"angles,omitempty"`
-	NoObserver        bool                 `json:"noObserver,omitempty"`
+	PredictionEyes          []visionPredictionEye     `json:"predictionEyes,omitempty"`
+	PredictionGeometry      *visionPredictionGeometry `json:"predictionGeometry,omitempty"`
+	ReusePredictionGeometry bool                      `json:"reusePredictionGeometry,omitempty"`
+	Mode                    string                    `json:"mode"`
+	FloorID                 string                    `json:"floorId"`
+	Masks                   [][]ScenePoint            `json:"masks"`
+	HideOutsideVision       bool                      `json:"hideOutsideVision,omitempty"`
+	ReuseMasks              bool                      `json:"reuseMasks,omitempty"`
+	MaskChanges             map[int][]ScenePoint      `json:"maskChanges,omitempty"`
+	Angles                  map[string]float64        `json:"angles,omitempty"`
+	NoObserver              bool                      `json:"noObserver,omitempty"`
+	ObserverCenters         map[string]ScenePoint     `json:"observerCenters,omitempty"`
 }
 
 func (v *peerVision) presentation() visionPresentation {
+	var centers map[string]ScenePoint
+	var eyes []visionPredictionEye
+	if len(v.eyes) > 0 {
+		centers = make(map[string]ScenePoint, len(v.eyes))
+		for i, eye := range v.eyes {
+			centers[v.ids[i]] = eye.key.center
+			radius := 0.0
+			if eye.key.scale > 0 {
+				radius = min(maxVisionWorldRadius, eye.key.lens.meters/eye.key.scale)
+			}
+			eyes = append(eyes, visionPredictionEye{v.ids[i], eye.key.center, radius, eye.key.lens.angle, eye.key.heading})
+		}
+	}
 	return visionPresentation{
+		ObserverCenters: centers, PredictionEyes: eyes,
 		Mode: v.mode, FloorID: v.floorID, Masks: v.masks, Angles: v.angles,
 		HideOutsideVision: v.scene.ObstacleSettings.HideOutsideVision,
 		NoObserver:        len(v.eyes) == 0 && v.mode != visionNone && v.mode != visionFull,
@@ -273,6 +308,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 	if scene == nil || !scene.ObstacleSettings.FieldOfView || p == nil || p.member == nil {
 		return nil
 	}
+	started := time.Now()
 	mode := peerVisionMode(p)
 	var ids []string
 	switch mode {
@@ -354,12 +390,19 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		old.characterRevision, old.registryRevision = ss.CharacterRevision, ss.RegistryRevision
 		return old
 	}
+	next.buildMs = float64(time.Since(started).Microseconds()) / 1000
 	p.vision = next
 	return next
 }
 
 func decorateVisionAngles(ss *Session, p *peer, v *peerVision, tokens map[string]Token) visionPresentation {
 	result := v.presentation()
+	// Player View uses the same restricted projection as an ordinary player.
+	// Hidden walls and smoke must never be serialized to either. The client
+	// can conservatively predict inside the already delivered eye polygons.
+	if memberIsGM(p.member) && !p.playerPreview && len(v.eyes) > 0 {
+		result.PredictionGeometry = v.eyes[0].key.opacity.prediction
+	}
 	if v.mode == visionNone {
 		return result
 	}

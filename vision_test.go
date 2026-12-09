@@ -327,3 +327,108 @@ func BenchmarkVisionFourObservers512Walls(b *testing.B) {
 		}
 	})
 }
+
+func TestVisionPredictionGeometryOnlyForEditorAndReusedAcrossPoseChanges(t *testing.T) {
+	ss, m, scene := spatialFixture(t)
+	m.GM, m.Role = true, "gm"
+	floor := firstFloorID(scene)
+	installVisionBarriers(scene, false)
+	scene.ObstacleSettings.FieldOfView = true
+	p := &peer{member: m, session: ss.ID, sceneID: scene.ID, floorID: floor, activeTokenID: "a", visionMode: visionSelected, region: &SceneRegion{Left: -80, Top: -80, Right: 80, Bottom: 80}, out: make(chan any, 12)}
+	s := &Server{peers: map[*peer]bool{p: true}}
+	v := visionForPeer(ss, scene, p, floor)
+	initial := decorateVisionAngles(ss, p, v, scene.Tokens)
+	if len(initial.PredictionEyes) != 1 || initial.PredictionEyes[0].ID != "a" || initial.PredictionEyes[0].Radius <= 0 || initial.PredictionGeometry == nil || len(initial.PredictionGeometry.Edges) == 0 {
+		t.Fatal("editor did not receive eye and prediction geometry")
+	}
+	p.visionSent = v
+	moved := scene.Tokens["a"]
+	moved.X += 1
+	scene.Tokens[moved.ID] = moved
+	scene.rebuildRuntime()
+	// Rebuilding the runtime also discards the opacity index; first update
+	// after that operation must deliver geometry rather than a reuse marker.
+	if !s.refreshVisionProjection(ss, scene, p, moved.ID) {
+		t.Fatal("moving the eye did not refresh the projection")
+	}
+	patch := (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if patch.PredictionGeometry == nil && !patch.ReusePredictionGeometry {
+		t.Fatal("editor delta lost the prediction geometry")
+	}
+	moved.X += 1
+	old := scene.Tokens[moved.ID]
+	scene.Tokens[moved.ID] = moved
+	scene.Revision++
+	scene.applyTokenRuntimeChange(old, true, moved, true)
+	if !s.refreshVisionProjection(ss, scene, p, moved.ID) {
+		t.Fatal("second move did not refresh the projection")
+	}
+	patch = (<-p.out).(map[string]any)["vision"].(visionPresentation)
+	if patch.PredictionGeometry != nil || !patch.ReusePredictionGeometry {
+		t.Fatal("unchanged prediction geometry was retransmitted")
+	}
+	// Player View is deliberately subject to the same data restriction as a
+	// real player, even though its authenticated member is a GM.
+	p.playerPreview = true
+	v = visionForPeer(ss, scene, p, floor)
+	preview := decorateVisionAngles(ss, p, v, scene.Tokens)
+	if len(preview.PredictionEyes) != 1 || preview.PredictionGeometry != nil || preview.ReusePredictionGeometry {
+		t.Fatal("Player View got private geometry or lost own eye metadata")
+	}
+	m.GM, m.Role, p.playerPreview = false, "player", false
+	player := decorateVisionAngles(ss, p, visionForPeer(ss, scene, p, floor), scene.Tokens)
+	encoded, err := json.Marshal(player)
+	if err != nil || len(player.PredictionEyes) != 1 || strings.Contains(string(encoded), `"predictionGeometry"`) || strings.Contains(string(encoded), `"reusePredictionGeometry"`) {
+		t.Fatalf("restricted projection leaked private geometry: %s (%v)", encoded, err)
+	}
+}
+
+func TestVisionDirectionPreviewReceiptBarrier(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	files := make(map[string]string, len(ss.Ruleset.Files)+1)
+	for name, file := range ss.Ruleset.Files {
+		files[name] = file.Source
+	}
+	files["vision.toml"] = "[stat.sight_angle]\ntype='number'\ndefault=90\nvision='angle'\n"
+	rules, err := CompileRulesetFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rules
+	scene.ObstacleSettings.FieldOfView = true
+	movementTurn(t, ss, scene, "start")
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	original := scene.Tokens["a"]
+	p := &peer{member: member, session: ss.ID, sceneID: scene.ID, floorID: original.FloorID, activeTokenID: original.ID, out: make(chan any, 8)}
+	angle := 90.
+	preview := Command{Type: "visionDirectionPreview", Client: "look", SceneID: scene.ID, Token: Token{ID: original.ID}, LookAngle: &angle}
+	s.command(ss, p, preview)
+	if scene.Tokens[original.ID].LookAngle != 90 || ss.Receipts[member.ID+":look"].Seq != 0 || len(p.out) != 0 {
+		t.Fatal("realtime heading preview did not use the unacknowledged path")
+	}
+	angle = 135
+	final := preview
+	final.Type, final.Seq = "visionDirection", 1
+	s.command(ss, p, final)
+	if scene.Tokens[original.ID].LookAngle != 135 || ss.Receipts[member.ID+":look"].Seq != 1 {
+		t.Fatal("final heading was not reliably committed")
+	}
+	angle = 180
+	s.command(ss, p, preview)
+	if scene.Tokens[original.ID].LookAngle != 135 {
+		t.Fatal("stale preview overwrote a newer reliable heading")
+	}
+	preview.After = 1
+	s.command(ss, p, preview)
+	next := scene.Tokens[original.ID]
+	if next.LookAngle != 180 || next.X != original.X || next.Y != original.Y || next.Rotation != original.Rotation || len(scene.Initiative.MovementUsed) != 0 || ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 9144 {
+		t.Fatal("look preview modified movement or did not follow the latest receipt")
+	}
+	p.member = &Member{ID: "spectator", Role: "player"}
+	angle = 200
+	s.command(ss, p, preview)
+	if scene.Tokens[original.ID].LookAngle != 180 {
+		t.Fatal("unauthorized peer changed another token's heading")
+	}
+}
