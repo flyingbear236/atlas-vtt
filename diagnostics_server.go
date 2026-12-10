@@ -22,7 +22,7 @@ func diagnosticCommand(s string) string {
 		return s
 	}
 	switch s {
-	case "sceneCreate", "sceneUpdate", "sceneDelete", "memberUpdate", "move", "final", "combatMove", "properties", "create", "delete", "roll", "actionExecute", "resourceOverlayConfigSet", "sync", "subscribe", "view", "playerPreview", "activeToken", "playerDetails", "characterWatch", "characterUnwatch", "characterHover", "objectHover", "actionTargets", "actionHistoryPage", "characterStatTrace":
+	case "sceneCreate", "sceneUpdate", "sceneDelete", "memberUpdate", "move", "final", "combatMove", "visionDirection", "visionDirectionPreview", "properties", "create", "delete", "roll", "actionExecute", "resourceOverlayConfigSet", "sync", "subscribe", "view", "playerPreview", "activeToken", "playerDetails", "characterWatch", "characterUnwatch", "characterHover", "objectHover", "actionTargets", "actionHistoryPage", "characterStatTrace":
 		return s
 	}
 	return "unknown"

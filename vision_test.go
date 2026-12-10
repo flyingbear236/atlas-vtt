@@ -481,3 +481,38 @@ func TestVisionDirectionPreviewReceiptBarrier(t *testing.T) {
 		t.Fatal("unauthorized peer changed another token's heading")
 	}
 }
+
+func TestCampaignVisionOverrideAllowsLookCommands(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	scene.ObstacleSettings.FieldOfView = true
+	ss.VisionVisual = &VisionVisualSettings{AngleOverride: 120}
+	movementTurn(t, ss, scene, "start")
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	original := scene.Tokens["a"]
+	p := &peer{member: member, session: ss.ID, sceneID: scene.ID, floorID: original.FloorID, activeTokenID: original.ID, out: make(chan any, 16)}
+	angle := 90.
+	preview := Command{Type: "visionDirectionPreview", Client: "look", SceneID: scene.ID, Token: Token{ID: original.ID}, LookAngle: &angle}
+	s.command(ss, p, preview)
+	if scene.Tokens[original.ID].LookAngle != 90 {
+		t.Fatal("campaign cone did not allow realtime rotation")
+	}
+	angle = 180
+	final := preview
+	final.Type, final.Seq = "visionDirection", 1
+	s.command(ss, p, final)
+	if scene.Tokens[original.ID].LookAngle != 180 || ss.Receipts[member.ID+":look"].Error != "" {
+		t.Fatal("campaign cone did not allow final rotation")
+	}
+	ss.VisionVisual.AngleOverride = 360
+	preview.After = 1
+	angle = 45
+	issue := visionDirectionIssue(ss, scene, p, preview, scene.ID, scene.Tokens[original.ID], true)
+	if issue != "Поворот взгляда: действующий угол обзора равен 360 градусам" || diagnosticReason(issue) != issue {
+		t.Fatalf("full-circle rejection not classified: %q", issue)
+	}
+	s.command(ss, p, preview)
+	if scene.Tokens[original.ID].LookAngle != 180 {
+		t.Fatal("full-circle look command changed heading")
+	}
+}

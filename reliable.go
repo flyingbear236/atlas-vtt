@@ -261,6 +261,29 @@ func (command *Command) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Preserve the same authorization checks for realtime and reliable turns,
+// but distinguish their failure reasons without recording private token data.
+func visionDirectionIssue(ss *Session, scene *Scene, p *peer, c Command, sceneID string, token Token, exists bool) string {
+	switch {
+	case (c.Type == "visionDirection" && c.Seq == 0) || (c.Type == "visionDirectionPreview" && (c.Seq != 0 || c.Client == "" || len(c.Client) > 80)):
+		return "Поворот взгляда: некорректный поток команд"
+	case p.sceneID != sceneID || !exists:
+		return "Поворот взгляда: токен недоступен в текущем контексте"
+	case !previewContextMatches(p, c):
+		return "Поворот взгляда: изменился режим просмотра"
+	case !scene.ObstacleSettings.FieldOfView:
+		return "Поворот взгляда: FOV выключен"
+	case !peerCanControlToken(p, token) || (peerUsesPlayerProjection(p) && (token.Hidden || tokenFloorID(scene, token) != currentFloorForPeer(p, scene))):
+		return "Поворот взгляда: токен недоступен в текущем контексте"
+	case c.LookAngle == nil || !validNumber(*c.LookAngle) || *c.LookAngle < 0 || *c.LookAngle >= 360:
+		return "Поворот взгляда: некорректный угол направления"
+	case resolveVisionLens(ss, token.CharacterInstanceID).angle >= 360:
+		return "Поворот взгляда: действующий угол обзора равен 360 градусам"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) command(ss *Session, p *peer, c Command) {
 	if c.Seq > 0 && s.diag.enabled(slog.LevelInfo) {
 		if operation := s.beginDiagnosticOperation(ss, p, c); operation != nil {
@@ -398,12 +421,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			// unrelated initiative/catalog notifications on every turn sample.
 			kind = "move"
 		}
-		if (c.Type == "visionDirection" && c.Seq == 0) || (c.Type == "visionDirectionPreview" && (c.Seq != 0 || c.Client == "" || len(c.Client) > 80)) || p.sceneID != sceneID || !exists || !previewContextMatches(p, c) ||
-			!scene.ObstacleSettings.FieldOfView || !peerCanControlToken(p, old) ||
-			(peerUsesPlayerProjection(p) && (old.Hidden || tokenFloorID(scene, old) != currentFloorForPeer(p, scene))) ||
-			c.LookAngle == nil || !validNumber(*c.LookAngle) || *c.LookAngle < 0 || *c.LookAngle >= 360 ||
-			resolveVisionLens(ss, old.CharacterInstanceID).angle >= 360 {
-			issue = "Направление взгляда недоступно"
+		if issue = visionDirectionIssue(ss, scene, p, c, sceneID, old, exists); issue != "" {
 			break
 		}
 		t.LookAngle = *c.LookAngle
@@ -794,7 +812,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, map[string]any{"type": "error", "operation": c.Type, "errorCode": previewContextChangedErrorCode, "message": issue, "previewRevision": p.previewRevision})
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 		} else {
-			s.send(p, map[string]string{"type": "error", "message": issue})
+			if c.Type == "visionDirectionPreview" || c.Type == "visionDirection" {
+				s.send(p, map[string]string{"type": "error", "operation": c.Type, "message": issue})
+			} else {
+				s.send(p, map[string]string{"type": "error", "message": issue})
+			}
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 		}
 	}

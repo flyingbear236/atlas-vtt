@@ -53,3 +53,11 @@ test('HTTP classification reads only safe reason header, never body',async()=>{
  const {journal,diagnosticFetch}=await import('./diagnostic-journal.js');const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  try{globalThis.location={origin:'http://localhost'};let reads=0;globalThis.fetch=async()=>({ok:false,status:400,headers:new Headers({'X-Atlas-Diagnostic-Reason':'division+by+zero'}),json(){reads++;throw Error('must not read');}});const res=await diagnosticFetch('/api/definitions',{method:'POST'});assert.equal(res.status,400);assert.equal(reads,0);assert.match(journal.problems.values(1)[0],/division by zero/);}finally{globalThis.fetch=oldFetch;globalThis.location=oldLocation;}
 });
+
+test('look direction rejections retain operation and classified reason',()=>{
+ const log=new DiagnosticJournal({now:()=>1000});
+ for(const operation of ['visionDirection','visionDirectionPreview']){
+  log.record('warn','protocol.rejected',{operation,server_reason:'Поворот взгляда: действующий угол обзора равен 360 градусам'});
+ }
+ const text=log.exportText();assert.match(text,/"operation":"visionDirection"/);assert.match(text,/"operation":"visionDirectionPreview"/);assert.match(text,/360 градусам/);
+});
