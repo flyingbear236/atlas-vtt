@@ -42,7 +42,7 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 	ss := s.sessions[gm["session"]]
 	defaults := visionVisualSettings(ss)
 	s.mu.Unlock()
-	if defaults != (VisionVisualSettings{SoftEdges: true, CombatMoveMS: 350, EntityFade: true}) {
+	if defaults != (VisionVisualSettings{SoftEdges: true, RevealMS: 0, CombatMoveMS: 500, EntityFade: true}) {
 		t.Fatal("wrong defaults")
 	}
 	set(gm["key"], disabled, 200)
@@ -147,11 +147,17 @@ func TestConfirmedCombatMovementProjectionMarker(t *testing.T) {
 	m.GM, m.Role = false, "player"
 	floor := firstFloorID(scene)
 	scene.ObstacleSettings.FieldOfView = true
+	ss.VisionVisual = &VisionVisualSettings{AngleOverride: 75}
+	a := scene.Tokens["a"]
+	a.LookAngle = 80
+	scene.Tokens[a.ID] = a
+	scene.rebuildRuntime()
 	p := &peer{member: m, session: ss.ID, sceneID: scene.ID, floorID: floor, activeTokenID: "a", region: &SceneRegion{Left: -80, Top: -80, Right: 80, Bottom: 80}, out: make(chan any, 8)}
 	s := &Server{peers: map[*peer]bool{p: true}}
-	s.snapshotSceneForPeer(ss, p)
-	a := scene.Tokens["a"]
+	snapshot := s.snapshotSceneForPeer(ss, p)
+	assertWireTokenHeading(t, snapshot, a.ID, 80)
 	a.X = 10
+	a.LookAngle = 270
 	scene.Tokens[a.ID] = a
 	scene.rebuildRuntime()
 	if !s.refreshSceneProjection(ss, scene, p, a.ID, false, false, nil, true) {
@@ -161,14 +167,48 @@ func TestConfirmedCombatMovementProjectionMarker(t *testing.T) {
 	if msg["combatMoveToken"] != a.ID {
 		t.Fatal("accepted combat marker missing")
 	}
+	assertWireTokenHeading(t, msg, a.ID, 270)
 	a.X = 20
+	a.LookAngle = 0
 	scene.Tokens[a.ID] = a
 	scene.rebuildRuntime()
 	if !s.refreshVisionProjection(ss, scene, p, a.ID) {
 		t.Fatal("missing ordinary movement projection")
 	}
 	msg = (<-p.out).(map[string]any)
+	assertWireTokenHeading(t, msg, a.ID, 0)
 	if _, ok := msg["combatMoveToken"]; ok {
 		t.Fatal("ordinary update incorrectly marked")
+	}
+}
+
+// Inspect the serialized payload, not the in-memory Token, because snapshots
+// and vision patches pass through Token.MarshalJSON before reaching the browser.
+func assertWireTokenHeading(t *testing.T, message any, id string, want float64) {
+	t.Helper()
+	data, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Tokens map[string]struct {
+			LookAngle *float64 `json:"lookAngle"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	angle := wire.Tokens[id].LookAngle
+	if angle == nil || *angle != want {
+		t.Fatalf("wire heading for %s = %v, want %v", id, angle, want)
+	}
+	var roundTrip struct {
+		Tokens map[string]Token `json:"tokens"`
+	}
+	if err := json.Unmarshal(data, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip.Tokens[id].LookAngle != want {
+		t.Fatalf("decoded heading = %v, want %v", roundTrip.Tokens[id].LookAngle, want)
 	}
 }

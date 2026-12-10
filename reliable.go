@@ -54,7 +54,7 @@ func commandPersistence(commandType string) persistenceClass {
 		return persistenceRealtime
 	case "elementPreview":
 		return persistenceRealtime
-	case "final", "elementTransform":
+	case "final", "visionDirectionFinal", "elementTransform":
 		return persistenceCoalesced
 	default:
 		return persistenceImmediate
@@ -261,29 +261,6 @@ func (command *Command) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Preserve the same authorization checks for realtime and reliable turns,
-// but distinguish their failure reasons without recording private token data.
-func visionDirectionIssue(ss *Session, scene *Scene, p *peer, c Command, sceneID string, token Token, exists bool) string {
-	switch {
-	case (c.Type == "visionDirection" && c.Seq == 0) || (c.Type == "visionDirectionPreview" && (c.Seq != 0 || c.Client == "" || len(c.Client) > 80)):
-		return "Поворот взгляда: некорректный поток команд"
-	case p.sceneID != sceneID || !exists:
-		return "Поворот взгляда: токен недоступен в текущем контексте"
-	case !previewContextMatches(p, c):
-		return "Поворот взгляда: изменился режим просмотра"
-	case !scene.ObstacleSettings.FieldOfView:
-		return "Поворот взгляда: FOV выключен"
-	case !peerCanControlToken(p, token) || (peerUsesPlayerProjection(p) && (token.Hidden || tokenFloorID(scene, token) != currentFloorForPeer(p, scene))):
-		return "Поворот взгляда: токен недоступен в текущем контексте"
-	case c.LookAngle == nil || !validNumber(*c.LookAngle) || *c.LookAngle < 0 || *c.LookAngle >= 360:
-		return "Поворот взгляда: некорректный угол направления"
-	case resolveVisionLens(ss, token.CharacterInstanceID).angle >= 360:
-		return "Поворот взгляда: действующий угол обзора равен 360 градусам"
-	default:
-		return ""
-	}
-}
-
 func (s *Server) command(ss *Session, p *peer, c Command) {
 	if c.Seq > 0 && s.diag.enabled(slog.LevelInfo) {
 		if operation := s.beginDiagnosticOperation(ss, p, c); operation != nil {
@@ -399,7 +376,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	// Ignore old realtime previews in combat without producing full-scene
 	// corrections on every pointer event. The final command reports rejection.
-	if c.Type == "move" && movementLimited(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
+	if c.Type == "move" && movementBudgetRequired(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
 		return
 	}
 	old, exists := scene.Tokens[c.Token.ID]
@@ -415,13 +392,32 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	characterStateChanged := false
 	oldMovementUsed := scene.Initiative.MovementUsed
 	switch c.Type {
-	case "visionDirection", "visionDirectionPreview":
+	case "visionDirection", "visionDirectionFinal", "visionDirectionPreview":
+		if paidTurns(ss, scene) {
+			issue = "Платный поворот требует боевого манёвра"
+			break
+		}
+		if ss.CombatSceneID == scene.ID {
+			if err := ss.tokenCombatError(scene, old); err != nil {
+				issue = err.Error()
+				break
+			}
+			if !ss.MovementPolicy.AllowOutsideTurn && scene.Initiative.Active != old.ID {
+				issue = "Сейчас не ваш ход"
+				break
+			}
+		}
 		if c.Type == "visionDirectionPreview" {
 			// Use the realtime publication path, avoiding a disk flush and
 			// unrelated initiative/catalog notifications on every turn sample.
 			kind = "move"
 		}
-		if issue = visionDirectionIssue(ss, scene, p, c, sceneID, old, exists); issue != "" {
+		if (c.Type != "visionDirectionPreview" && c.Seq == 0) || (c.Type == "visionDirectionPreview" && (c.Seq != 0 || c.Client == "" || len(c.Client) > 80)) || p.sceneID != sceneID || !exists || !previewContextMatches(p, c) ||
+			!scene.ObstacleSettings.FieldOfView || !peerCanControlToken(p, old) ||
+			(peerUsesPlayerProjection(p) && (old.Hidden || tokenFloorID(scene, old) != currentFloorForPeer(p, scene))) ||
+			!validLookAngle(c.LookAngle) ||
+			resolveVisionLens(ss, old.CharacterInstanceID).angle >= 360 {
+			issue = "Направление взгляда недоступно"
 			break
 		}
 		t.LookAngle = *c.LookAngle
@@ -434,7 +430,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Административное перемещение доступно ведущему"
 			break
 		}
-		if c.Type != "combatMove" && movementLimited(ss, scene) && !c.AdministrativeMove {
+		if c.Type != "combatMove" && movementBudgetRequired(ss, scene) && !c.AdministrativeMove {
 			issue = "Используйте боевое перемещение"
 			break
 		}
@@ -463,18 +459,24 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				break
 			}
 		}
+		if c.LookAngle != nil && (!validLookAngle(c.LookAngle) || !scene.ObstacleSettings.FieldOfView || resolveVisionLens(ss, old.CharacterInstanceID).angle >= 360 || c.Type != "combatMove" && paidTurns(ss, scene)) {
+			issue = "Направление взгляда недоступно"
+			break
+		}
 		if c.Type == "combatMove" {
 			next, err := validateCombatMove(ss, scene, p, c, old)
 			if err != nil {
 				issue = err.Error()
 				break
 			}
-			updatedCharacterID = next.ID
-			updatedCharacterBefore = ss.CharacterInstances[next.ID]
-			ss.CharacterInstances[next.ID] = next
-			characterStateChanged = true
-			if ss.MovementPolicy.SingleSegment {
-				scene.Initiative.MovementUsed = append(slices.Clone(oldMovementUsed), next.ID)
+			if next.ID != "" {
+				updatedCharacterID = next.ID
+				updatedCharacterBefore = ss.CharacterInstances[next.ID]
+				ss.CharacterInstances[next.ID] = next
+				characterStateChanged = true
+			}
+			if movementLimited(ss, scene) && ss.MovementPolicy.SingleSegment && (old.X != c.Token.X || old.Y != c.Token.Y) {
+				scene.Initiative.MovementUsed = append(slices.Clone(oldMovementUsed), old.CharacterInstanceID)
 			}
 		}
 		if c.Token.FloorID != "" && c.Token.FloorID != old.FloorID {
@@ -494,7 +496,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		t.X = c.Token.X
 		t.Y = c.Token.Y
-		if destination, ok := transitionForMove(scene, old, ScenePoint{X: t.X, Y: t.Y}); ok {
+		if c.LookAngle != nil {
+			t.LookAngle = *c.LookAngle
+		}
+		if destination, ok := transitionForMove(scene, old, ScenePoint{X: t.X, Y: t.Y}); ok && (old.X != t.X || old.Y != t.Y) {
 			t.FloorID = destination.FloorID
 			t.LayerID = layerIDByKind(scene, t.FloorID, layerKindTokens)
 			t.X, t.Y = destination.Position.X, destination.Position.Y
@@ -797,7 +802,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			}
 			s.publishCharacterDisplayChanged(ss, characters)
 		}
-		if c.Type == "combatMove" {
+		if c.Type == "combatMove" && updatedCharacterID != "" {
 			s.refreshCharacterWatches(ss, map[string]bool{updatedCharacterID: false}, false)
 		} else if characterWatchChanged || characterStateChanged {
 			s.refreshCharacterWatches(ss, nil, true)
@@ -812,11 +817,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, map[string]any{"type": "error", "operation": c.Type, "errorCode": previewContextChangedErrorCode, "message": issue, "previewRevision": p.previewRevision})
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 		} else {
-			if c.Type == "visionDirectionPreview" || c.Type == "visionDirection" {
-				s.send(p, map[string]string{"type": "error", "operation": c.Type, "message": issue})
-			} else {
-				s.send(p, map[string]string{"type": "error", "message": issue})
-			}
+			s.send(p, map[string]string{"type": "error", "message": issue})
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 		}
 	}
@@ -1122,7 +1123,7 @@ func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed b
 }
 
 func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token, combatMove ...bool) {
-	animate := len(combatMove) > 0 && combatMove[0] && existed && (old.X != t.X || old.Y != t.Y)
+	animate := len(combatMove) > 0 && combatMove[0] && existed && (old.X != t.X || old.Y != t.Y || old.LookAngle != t.LookAngle)
 	scene := ss.Scenes[sceneID]
 	if scene == nil {
 		return

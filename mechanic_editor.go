@@ -45,6 +45,8 @@ type mechanicChoice struct {
 
 func mechanicDefinition(s RulesetSnapshot, kind, id string) *RulesetFields {
 	switch kind {
+	case "stat":
+		return s.Registry.Stats[id].V04
 	case "action":
 		return s.Registry.Actions[id].V04
 	case "effect":
@@ -257,6 +259,16 @@ func compileMechanicEdits(ruleset RulesetSnapshot, edits []mechanicDefinitionEdi
 			return RulesetSnapshot{}, fmt.Errorf("Некорректное изменение %s", key)
 		}
 		seen[key] = true
+		if edit.Kind == "stat" {
+			if !ruleset.Registry.Stats[edit.ID].Movement || original.values["turn_cost_percent"] == nil {
+				return RulesetSnapshot{}, fmt.Errorf("Стоимость поворота должна быть задана в рулсете")
+			}
+			for _, field := range edit.Fields {
+				if len(field.Path) != 1 || (field.Path[0] != "turn_cost_percent" && field.Path[0] != "turn_cost_enabled") || field.Value == nil {
+					return RulesetSnapshot{}, fmt.Errorf("Недопустимое изменение стоимости поворота")
+				}
+			}
+		}
 		fields, err := editedMechanicFields(original, edit.Fields)
 		if err != nil {
 			return RulesetSnapshot{}, fmt.Errorf("%s: %w", key, err)
@@ -296,6 +308,14 @@ func (s *Server) saveMechanicEditor(w http.ResponseWriter, r *http.Request) {
 	if req.ExpectedRevision != ss.RegistryRevision {
 		fail(w, http.StatusConflict, "Рулсет изменился. Откройте актуальный редактор и повторите изменения")
 		return
+	}
+	if ss.CombatSceneID != "" {
+		for _, edit := range req.Definitions {
+			if edit.Kind == "stat" {
+				fail(w, http.StatusConflict, "Стоимость поворота можно изменять только вне боя")
+				return
+			}
+		}
 	}
 	next, err := compileMechanicEdits(ss.Ruleset, req.Definitions)
 	if err != nil {

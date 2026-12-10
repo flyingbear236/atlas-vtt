@@ -220,6 +220,7 @@ type initiativeView struct {
 	TurnIndicator      string                `json:"turnIndicator,omitempty"`
 	ActivePosition     *initiativePosition   `json:"activePosition,omitempty"`
 	TurnID             string                `json:"turnId,omitempty"`
+	TurnCost           *TurnCostRule         `json:"turnCost,omitempty"`
 	MovementResource   string                `json:"movementResource,omitempty"`
 	MovementPolicy     MovementPolicy        `json:"movementPolicy"`
 	MovementTurn       string                `json:"movementTurn,omitempty"`
@@ -600,6 +601,7 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	out.ActionRollMode = ss.CombatSettings.ActionRollMode
 	out.TurnIndicator = ss.CombatSettings.TurnIndicator
 	out.MovementResource = movementResourceID(ss.Ruleset.Registry.Stats)
+	out.TurnCost = rulesetTurnCost(ss)
 	out.MovementPolicy = ss.MovementPolicy
 	out.MovementTurn = v.MovementTurn
 	for _, e := range v.Entries {

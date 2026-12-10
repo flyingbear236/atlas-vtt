@@ -178,3 +178,83 @@ func TestCombatMoveAtomicReceiptAndRollback(t *testing.T) {
 	s.command(ss, p2, Command{Type: "characterResourceCurrentSet", Client: "edit", Seq: 1, CharacterID: "runner", StatID: "movement", StatValue: &val})
 	check(40, 5144)
 }
+
+func TestPaidRotationRuleAndSourceEdit(t *testing.T) {
+	ss, _, _ := movementFixture(t)
+	if rulesetTurnCost(ss) != nil {
+		t.Fatal("turn must be free by default")
+	}
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := ParseRulesetTOML([]byte(strings.Replace(string(data), "movement = true", "movement = true\nturn_cost_percent = 1.0", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	rule := rulesetTurnCost(ss)
+	if rule == nil || !rule.Enabled || rule.Percent != 1 || rule.Resource != "movement" {
+		t.Fatalf("unexpected turn rule: %+v", rule)
+	}
+	price, disabled := "2.5", "false"
+	next, err := compileMechanicEdits(rs, []mechanicDefinitionEdit{{Kind: "stat", ID: "movement", Fields: []mechanicFieldEdit{{Path: []string{"turn_cost_percent"}, Value: &price}, {Path: []string{"turn_cost_enabled"}, Value: &disabled}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = next
+	if rule := rulesetTurnCost(ss); rule == nil || rule.Enabled || rule.Percent != 2.5 {
+		t.Fatalf("unexpected edited turn rule: %+v", rule)
+	}
+	for _, tc := range []struct {
+		maximum           int64
+		from, to, percent float64
+		want              int64
+	}{{9144, 350, 10, 1, 366}, {9144, 0, 90, 2, 3292}, {9144, 0, 5, 1, 92}, {0, 0, 5, 1, 1}, {9144, 0, 90, 0, 0}} {
+		got, ok := turnCost(tc.maximum, tc.from, tc.to, tc.percent)
+		if !ok || got != tc.want {
+			t.Fatalf("turn price: %d != %d", got, tc.want)
+		}
+	}
+}
+
+func TestPaidRotationAtomicManoeuvre(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := ParseRulesetTOML([]byte(strings.Replace(string(data), "movement = true", "movement = true\nturn_cost_percent = 1.0", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	scene.ObstacleSettings.FieldOfView = true
+	ss.VisionVisual = &VisionVisualSettings{AngleOverride: 45}
+	ss.MovementPolicy.SingleSegment = true
+	movementTurn(t, ss, scene, "start")
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	p := &peer{member: member, session: ss.ID, sceneID: scene.ID, activeTokenID: "a", floorID: scene.Tokens["a"].FloorID, out: make(chan any, 64)}
+	from, to := 0.0, 90.0
+	s.command(ss, p, Command{Type: "visionDirectionPreview", Client: "preview", Token: Token{ID: "a"}, LookAngle: &to})
+	if scene.Tokens["a"].LookAngle != 0 {
+		t.Fatal("paid preview changed real heading")
+	}
+	cmd := movementCommand(scene, scene.Tokens["a"], 1, 0, 0)
+	cmd.LookAngle = &to
+	cmd.CombatMove.FromAngle = &from
+	expected := int64(1646)
+	cmd.CombatMove.ExpectedCost = &expected
+	s.command(ss, p, cmd)
+	if issue := ss.Receipts[member.ID+":movement"].Error; issue != "" {
+		t.Fatal(issue)
+	}
+	if scene.Tokens["a"].LookAngle != to || ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 7498 || len(scene.Initiative.MovementUsed) != 0 {
+		t.Fatal("rotation must charge once without using the movement segment")
+	}
+	s.command(ss, p, cmd)
+	if ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 7498 {
+		t.Fatal("duplicate receipt charged twice")
+	}
+}

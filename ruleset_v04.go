@@ -508,6 +508,17 @@ func decodeRulesetV04Stat(id string, fields *RulesetFields) (StatDefinition, err
 			return def, fmt.Errorf("movement requires an integer resource")
 		}
 	}
+	if raw, exists := f["turn_cost_percent"]; exists {
+		amount, ok := turnCostPercent(raw)
+		if !def.Movement || !ok || amount < 0 || amount > 100 {
+			return def, fmt.Errorf("turn_cost_percent requires a movement resource and a number between 0 and 100")
+		}
+	}
+	if raw, exists := f["turn_cost_enabled"]; exists {
+		if _, ok := raw.(bool); !ok || f["turn_cost_percent"] == nil || !def.Movement {
+			return def, fmt.Errorf("turn_cost_enabled requires turn_cost_percent and must be boolean")
+		}
+	}
 	if raw, exists := f["budget"]; exists {
 		value, ok := raw.(bool)
 		if !ok {

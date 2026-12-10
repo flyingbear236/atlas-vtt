@@ -125,3 +125,62 @@ test('confirmed multi-second combat animation keeps GM geometry without granting
  assert.equal(pred.needsFrame(2500),false);
  const strict=pred.render(v,middle,{editor:false,now:2200});assert.ok(strict.predictionClips);assert.equal(sees(strict,8,0),false);
 });
+
+
+test('controlled cone keeps the same contour when delayed authority catches up, and never ignores geometry revocation',()=>{
+ const pred=new VisionPredictor(),geometry={edges:[],smoke:[]},v=view(eye(p(0,0),75),[rect(-20,-20,20,20)],geometry);
+ const local={...pose(5,0,90),stable:true};
+ const a=pred.render(v,local,{editor:true,now:0});
+ const confirmed={...v,predictionEyes:[eye(p(5,0),75,90)],masks:[rect(-15,-20,25,20)]};
+ const b=pred.render(confirmed,local,{editor:true,now:16.6});
+ assert.strictEqual(b.masks[0],a.masks[0]);
+ assert.equal(pred.needsFrame(2000),false);
+ assert.strictEqual(pred.render(confirmed,local,{editor:true,now:2000}).masks[0],a.masks[0]);
+ const revoked={...confirmed,predictionGeometry:undefined};
+ assert.strictEqual(pred.render(revoked,local,{editor:true,now:2001}),revoked);
+ const player=new VisionPredictor();
+ const publicView={...v,predictionGeometryPublic:true};
+ const c=player.render(publicView,local,{now:0});
+ const publicConfirmed={...confirmed,predictionGeometryPublic:true};
+ assert.strictEqual(player.render(publicConfirmed,local,{now:17}).masks[0],c.masks[0]);
+ const privateView={...publicConfirmed,predictionGeometryPublic:false};
+ assert.strictEqual(player.render(privateView,local,{now:18}),privateView);
+ const ahead=player.render(privateView,{...local,x:8},{now:35});
+ assert.strictEqual(ahead.predictionClips[0],privateView.masks[0]);
+});
+
+test('a cheap cone follows nominal 60 Hz frames without missing alternate frames due to sub-millisecond timing jitter',()=>{
+ const pred=new VisionPredictor(),v=view(eye(p(0,0),75),[rect(-20,-20,20,20)],{edges:[],smoke:[]});
+ const initial={...pose(1,0,10),stable:true};
+ pred.render(v,initial,{editor:true,now:0});pred.noteMaskCost(.1);
+ for(let i=1;i<=12;i++){
+  const local={...initial,x:i+1,heading:10+i};
+  const shown=pred.render(v,local,{editor:true,now:i*16.65});
+  assert.equal(shown.predictedPose.x,local.x);
+  assert.equal(shown.predictedPose.heading,local.heading);
+  assert.equal(pred.pending,false);
+ }
+ const early=pred.render(v,{...initial,x:100},{editor:true,now:12*16.65+2});
+ assert.equal(early.predictedPose.x,13);assert.equal(pred.pending,true);
+});
+
+test('a held GM cone does not fall back toward an older east-facing server eye after the confirmation timeout',()=>{
+ const pred=new VisionPredictor(),geometry={edges:[],smoke:[]},v=view(eye(p(0,0),75,0),[rect(0,-10,20,10)],geometry);
+ const held={...pose(0,0,270),stable:true};
+ const a=pred.render(v,held,{editor:true,now:0});assert.ok(sees(a,0,-10));assert.equal(sees(a,10,0),false);
+ for(const now of [500,1000,1500,2000,6000]){
+  assert.equal(pred.needsFrame(now),false);const next=pred.render(v,held,{editor:true,now});assert.equal(next.predictedPose.heading,270);assert.strictEqual(next.masks[0],a.masks[0]);assert.equal(next.predictionClips,null);
+ }
+ const revoked={...v,predictionGeometry:undefined};const restricted=pred.render(revoked,held,{editor:true,now:6001});assert.strictEqual(restricted.predictionClips[0],v.masks[0]);assert.equal(sees(restricted,0,-15),false);
+ const player=new VisionPredictor();const strict=player.render(v,held,{editor:false,now:0});assert.strictEqual(strict.predictionClips[0],v.masks[0]);assert.equal(sees(strict,0,-15),false);
+ assert.strictEqual(pred.render(v,held,{editor:true,connected:false,now:6002}),v);
+});
+
+
+test('confirmed animation endpoint is rendered even within the prediction cadence interval',()=>{
+ const pred=new VisionPredictor(),v=view(eye(p(10,0),75,0),[rect(-20,-20,20,20)],{edges:[],smoke:[]});
+ const a=pred.render(v,{...pose(9,0,5),confirmed:true,stable:true},{editor:true,now:100});
+ assert.equal(a.predictedPose.heading,5);
+ const b=pred.render(v,{...pose(10,0,0),confirmed:true,stable:true,done:true},{editor:true,now:101});
+ assert.equal(b.predictedPose.heading,0);assert.equal(b.predictedPose.x,10);assert.equal(pred.pending,false);
+});

@@ -94,3 +94,20 @@ test('token names and resource overlays reserve disjoint compact rows even with 
   assert.ok(outer+4.5<top-14);
  }
 });
+
+
+test('controlled observer is painted once above fog using its ordinary artwork and label',()=>{
+ const token={id:'observer',floorId:'floor',name:'Observer',x:100,y:100,size:20};
+ const other={...token,id:'other',name:'Other',x:150};
+ const baseDraws=[],overlayDraws=[],makeCtx=arr=>({save(){},restore(){},setTransform(){},drawImage(...args){arr.push(args);},beginPath(){},arc(){},stroke(){}});
+ let foreground;
+ const visuals=new Map();
+ drawTokens({ctx:makeCtx(baseDraws),camera:{x:0,y:0,scale:1},viewport:{w:400,h:400},dpr:1,tokens:{observer:token,other},index:{query:()=>[token,other]},visuals,moving:new Set(),queue:[],artwork:{begin(){},get:key=>key},selected:'observer',delta:0,floorId:'floor',foregroundTokenId:'observer',deferForeground:(t,at,bounds,paint)=>{
+  assert.equal(t.id,'observer');assert.deepEqual(at,{x:100,y:100});foreground={bounds:bounds(),paint};return true;
+ }});
+ assert.equal(baseDraws.length,1);assert.ok(baseDraws[0][0].includes('O'));
+ assert.ok(foreground.bounds.width>token.size);assert.equal(overlayDraws.length,0);
+ foreground.paint(makeCtx(overlayDraws));
+ assert.equal(overlayDraws.length,2);assert.equal(overlayDraws[1][0],'label:Observer');
+ assert.equal(baseDraws.length,1);
+});

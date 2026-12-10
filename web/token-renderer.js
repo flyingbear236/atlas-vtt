@@ -101,9 +101,9 @@ export function turnArrowGeometry(camera,viewport,token){
  return {x:centerX+factor*dx,y:centerY+factor*dy,angle:Math.atan2(dy,dx)};
 }
 
-export function startConfirmedCombatMove(from,to,now,duration){return {fromX:from.x,fromY:from.y,toX:to.x,toY:to.y,start:now,duration};}
-export function confirmedCombatPose(move,now){const t=move.duration>0?Math.max(0,Math.min(1,(now-move.start)/move.duration)):1;return {x:move.fromX+(move.toX-move.fromX)*t,y:move.fromY+(move.toY-move.fromY)*t,done:t>=1};}
-export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges}){
+export function startConfirmedCombatMove(from,to,now,duration){return {fromX:from.x,fromY:from.y,toX:to.x,toY:to.y,start:now,duration,...(Number.isFinite(from.lookAngle)&&Number.isFinite(to.lookAngle)?{fromAngle:from.lookAngle,toAngle:to.lookAngle}:{})};}
+export function confirmedCombatPose(move,now){const t=move.duration>0?Math.max(0,Math.min(1,(now-move.start)/move.duration)):1;return {x:move.fromX+(move.toX-move.fromX)*t,y:move.fromY+(move.toY-move.fromY)*t,done:t>=1,...(Number.isFinite(move.fromAngle)?{heading:((move.fromAngle+((move.toAngle-move.fromAngle+540)%360-180)*t)%360+360)%360}:{})};}
+export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges,foregroundTokenId,deferForeground}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -111,12 +111,12 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
  for(const id of moving)if(tokens[id]?.floorId===floorId)candidates.set(id,tokens[id]);if(drag?.type==='token'&&tokens[drag.id]?.floorId===floorId)candidates.set(drag.id,tokens[drag.id]);
  const items=[];let animating=false;
  for(const t of candidates.values()){
-  const v=visuals.get(t.id)||{x:t.x,y:t.y},final=finals.get(t.id);if(drag?.id===t.id){v.x=drag.x;v.y=drag.y;}else if(final){v.x=final.x;v.y=final.y;}else if(confirmedCombatMoves?.has(t.id)){const at=confirmedCombatPose(confirmedCombatMoves.get(t.id),now);v.x=at.x;v.y=at.y;if(at.done){confirmedCombatMoves.delete(t.id);moving.delete(t.id);}else{animating=true;moving.add(t.id);}}else{const a=Math.min(1,delta/70);v.x+=(t.x-v.x)*a;v.y+=(t.y-v.y)*a;if(Math.abs(t.x-v.x)+Math.abs(t.y-v.y)>.1){animating=true;moving.add(t.id);}else{v.x=t.x;v.y=t.y;moving.delete(t.id);}}
+  const v=visuals.get(t.id)||{x:t.x,y:t.y},final=finals.get(t.id);if(drag?.id===t.id){v.x=drag.x;v.y=drag.y;}else if(confirmedCombatMoves?.has(t.id)){const at=confirmedCombatPose(confirmedCombatMoves.get(t.id),now);v.x=at.x;v.y=at.y;if(at.done){confirmedCombatMoves.delete(t.id);moving.delete(t.id);}else{animating=true;moving.add(t.id);}}else if(final){v.x=final.x;v.y=final.y;}else{const a=Math.min(1,delta/70);v.x+=(t.x-v.x)*a;v.y+=(t.y-v.y)*a;if(Math.abs(t.x-v.x)+Math.abs(t.y-v.y)>.1){animating=true;moving.add(t.id);}else{v.x=t.x;v.y=t.y;moving.delete(t.id);}}
   visuals.set(t.id,v);const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale+(impactOffsets?.get(t.id)||0),y=(v.y-camera.y)*camera.scale;if(x+diameter/2<0||y+diameter/2<0||x-diameter/2>viewport.w||y-diameter/2>viewport.h||resourceVisible&&!resourceVisible(v.x,v.y,t.size/2))continue;
   const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):null,spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);items.push({t,x,y,diameter,spec,outside,name,alpha:alpha*(t.hidden?.45:1)*(t.opacity??1)*(revealAlpha?.(t.id)??1)});
  }
  artwork.begin(items.flatMap(i=>i.diameter>=24||i.t.id===selected?[i.spec.key,`label:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
- for(const item of items){const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
+ const paintItem=(ctx,item)=>{const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
   const display=characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(participants&&t.characterInstanceId&&!participants.has(t.id)),active=participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id;
   if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||'#6d767a';ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
   if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#e7c56e';ctx.lineWidth=3;ctx.stroke();}
@@ -131,6 +131,23 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
    }
   }
   if(effectBadges&&item.alpha>0&&showsTokenEffects(display,effectMode))drawTokenEffectBadge(ctx,item,effectTop,display.effectNames,effectMode,effectBadges,viewport);
+ };
+ for(const item of items){
+  // The chosen observer is painted once, above the mask, with the same
+  // sprite and annotations as ordinary tokens. Never switch artwork based
+  // on a point-in-polygon test at the apex of a narrow cone.
+  if(item.t.id===foregroundTokenId&&deferForeground?.(item.t,visuals.get(item.t.id),()=>{
+   const {t,x,y,diameter,spec,name}=item,display=characterDisplays?.[t.characterInstanceId];
+   const radius=diameter/2+Math.max(14,spec.pad*diameter/spec.d);
+   const nameWidth=diameter>=24||t.id===selected?Math.max(16,Math.min(650,name.length*9+10)):0;
+   const hasResources=resourceOverlays?.some(c=>c.enabled&&display?.resources?.[c.statId]);
+   const effects=showsTokenEffects(display,effectMode)?(display.effectNames.temporary?.length||0)+(effectMode==='all'?(display.effectNames.permanent?.length||0):0):0;
+   const halfWidth=Math.max(radius,nameWidth/2+2,hasResources?92:0,effects?104:0,(visualCombatStatus(display)||participants&&t.characterInstanceId&&!participants.has(t.id))?105:0);
+   const top=radius+(hasResources?64:4)+Math.min(viewport.h,effects?effects*EFFECT_BADGE_ROW_HEIGHT+4:0);
+   const bottom=radius+(hasResources?88:NAME_HEIGHT+12);
+   return {left:x-halfWidth,top:y-top,width:2*halfWidth,height:top+bottom};
+  },g=>paintItem(g,item)))continue;
+  paintItem(ctx,item);
  }
  ctx.restore();return animating;
 }

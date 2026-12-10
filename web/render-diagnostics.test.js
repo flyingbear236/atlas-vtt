@@ -90,3 +90,25 @@ test('coverage diagnostics integrate visible time independently of calculation f
  diag.setPredictionCoverage({outside:false,public:true,unrestricted:true});diag.frame(100,true);diag.setPredictionCoverage(null);diag.frame(120,true);
  const w=diag.currentWindow(120);assert.equal(w.counts.prediction_pose_ms,100);assert.equal(w.counts.prediction_outside_ms,80);assert.equal(w.counts.prediction_restricted_outside_ms,40);assert.equal(w.counts.prediction_public_pose_ms,60);assert.equal(w.metrics.prediction_outside_streak_ms.max,80);
 });
+
+
+test('polish diagnostics separate contour, reveal, auxiliary costs and estimate frame cadence',()=>{
+ const nodes=new Map(),mount={querySelector(key){if(!nodes.has(key))nodes.set(key,{value:'',textContent:''});return nodes.get(key);}};
+ const diag=new RenderDiagnostics({mount,send:()=>false,context:()=>({}),now:()=>0});
+ diag.frame(0,true);diag.frame(33,true);assert.equal(diag.maskOptions().frameMs,33);diag.frame(66,true);
+ diag.maskResult({status:'rebuild',reason:'geometry',pixels:100,softMode:'contour',softMs:.3,polishMs:.4,polishPixels:0,auxPixels:0,shortReveal:true},1);
+ diag.maskResult({status:'rebuild',reason:'geometry',pixels:100,softMode:'union',softMs:.5,revealCpuMs:.7,auxMs:.2,composeMs:.4,auxPixels:20,polishPixels:120},2);
+ const w=diag.currentWindow(1000);assert.equal(w.counts.mask_soft_contour,1);assert.equal(w.counts.mask_soft_union,1);assert.equal(w.counts.mask_reveal_short_skipped,1);assert.equal(w.metrics.mask_soft_edges_cpu_ms.mean,.4);assert.equal(w.metrics.mask_reveal_cpu_ms.mean,.7);assert.equal(w.metrics.mask_aux_prepare_cpu_ms.mean,.2);assert.equal(w.metrics.mask_composite_cpu_ms.mean,.4);assert.equal(w.metrics.mask_polish_aux_pixels.mean,10);
+ diag.frame(1000,false);assert.equal(diag.maskOptions().frameMs,undefined);
+});
+
+test('heading diagnostics distinguish wraparound from a jump to the east and do not export identity',()=>{
+ const nodes=new Map(),mount={querySelector(key){if(!nodes.has(key))nodes.set(key,{value:'0',textContent:''});return nodes.get(key);}};
+ const diag=new RenderDiagnostics({mount,send:()=>false,context:()=>({}),now:()=>0});diag.startRecording();
+ diag.headingFrame('private-observer',{displayed:359,requested:359,authority:0,source:'local'});
+ diag.headingFrame('private-observer',{displayed:1,requested:1,authority:0,source:'local'});
+ diag.headingFrame('private-observer',{displayed:270,requested:270,authority:0,source:'local'});
+ diag.headingFrame('private-observer',{displayed:0,requested:270,authority:0,source:'server'});
+ const event=diag.events.at(-1);assert.equal(event.type,'fov_heading_jump');assert.equal(event.previous,270);assert.equal(event.displayed,0);assert.equal(event.requested,270);assert.equal(event.source,'server');assert.doesNotMatch(JSON.stringify(diag.events),/private-observer/);
+ assert.equal(diag.currentWindow(1000).counts.fov_heading_jump,2);
+});

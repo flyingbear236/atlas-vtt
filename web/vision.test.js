@@ -100,7 +100,7 @@ function mockMaskDOM(t){
  const prior=globalThis.document,operations=[],surfaces=[];
  const node=tag=>({tag,style:{},width:0,height:0,parentNode:null,children:[],setAttribute(){},append(child){child.remove();child.parentNode=this;this.children.push(child);},remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;}}});
  globalThis.document={createElement(tag){const n=node(tag);if(tag==='canvas'){
-  surfaces.push(n);const g={setTransform(...args){operations.push(['transform',...args]);},clearRect(){operations.push(['clear']);},fillRect(){operations.push(['cover',this.fillStyle]);},beginPath(){},moveTo(){},lineTo(){},closePath(){},save(){operations.push(['save']);},restore(){operations.push(['restore']);},clip(){operations.push(['clip']);},fill(){operations.push(['cut',this.globalCompositeOperation]);},drawImage(c,x,y){operations.push(['guard',x,y]);}};n.getContext=()=>g;
+  surfaces.push(n);const g={setTransform(...args){operations.push(['transform',...args]);},clearRect(){operations.push(['clear']);},fillRect(){operations.push(['cover',this.fillStyle]);},beginPath(){},moveTo(){},lineTo(){},closePath(){},save(){operations.push(['save']);},restore(){operations.push(['restore']);},clip(){operations.push(['clip']);},fill(){operations.push(['cut',this.globalCompositeOperation]);},stroke(){operations.push(['stroke',this.lineWidth,this.globalAlpha,this.globalCompositeOperation]);},drawImage(c,x,y){operations.push(['guard',x,y]);}};n.getContext=()=>g;
  }return n;}};
  t.after(()=>{globalThis.document=prior;});
  const draws=[],ctx={save(){},restore(){},setTransform(){},drawImage(...args){draws.push(args.slice(1));}};
@@ -119,12 +119,15 @@ test('pan reuses one bounded raster and crops it in world coordinates',t=>{
  const shifted=mask.draw(ctx,v,{...camera,x:-49,scale:2},200,100,2,{now:80});assert.equal(shifted.reason,'zoom');assert.equal(shifted.padded,false);
 });
 
-test('geometry updates replace stale raster and shrink stationary buffer after pan grace period',t=>{
+test('geometry changes discard overscan immediately and camera-only motion restores it after grace',t=>{
  const {ctx,operations}=mockMaskDOM(t),mask=new VisionMask(),v={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};
  const draw=(view,x,now,opts={})=>mask.draw(ctx,view,{x,y:0,scale:1},200,100,2,{now,...opts});
  draw(v,0,0);draw(v,10,16);
  const next=updateVisionView(v,{...v,reuseMasks:true,maskChanges:{0:rectangle(1,0,11,10)}});
- assert.equal(draw(next,10,40).reason,'geometry');assert.equal(mask.canvas.width,600);
+ assert.equal(draw(next,10,40).reason,'geometry');assert.equal(mask.canvas.width,400);
+ assert.equal(draw(next,12,56).padded,false);
+ assert.equal(draw(next,14,300).padded,true);assert.equal(mask.canvas.width,600);
+ assert.equal(draw(next,15,316).status,'hit');
  const next2=updateVisionView(next,{...next,reuseMasks:true,maskChanges:{0:rectangle(2,0,12,10)}});
  assert.equal(draw(next2,10,400).reason,'geometry');assert.equal(mask.canvas.width,400);
  const cuts=operations.filter(x=>x[0]==='cut').length;
@@ -252,7 +255,7 @@ test('visual mask uses bounded compositing buffers, preserves opaque overlay and
  const {ctx,mount,operations}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
  const a={mode:'selected',floorId:'f',hideOutsideVision:true,masks:[rectangle(0,0,10,10)]},b={...a,masks:[rectangle(5,0,15,10)]};
  const draw=(v,now,opts={})=>mask.draw(ctx,v,camera,200,100,1,{now,softEdges:true,smoothReveal:true,effectContext:'same',...opts});
- let result=draw(a,0);assert.equal(result.polishActive,false);assert.equal(result.polishPixels,200*100*3);assert.equal(mask.presented.parentNode,mask.overlay);assert.notEqual(mask.presented,mask.canvas);
+ let result=draw(a,0);assert.equal(result.polishActive,false);assert.ok(result.polishPixels<200*100*1.3);assert.ok(result.auxPixels<200*100/3);assert.equal(mask.presented.parentNode,mask.overlay);assert.notEqual(mask.presented,mask.canvas);
  result=draw(b,16);assert.equal(result.reason,'geometry');assert.equal(result.polishActive,true);assert.ok(mask.needsFrame(32));
  const cuts=operations.filter(x=>x[0]==='cut').length;
  result=draw(b,32);assert.equal(result.status,'hit');assert.equal(operations.filter(x=>x[0]==='cut').length,cuts);assert.equal(result.polishActive,true);
@@ -260,4 +263,42 @@ test('visual mask uses bounded compositing buffers, preserves opaque overlay and
  const previous=mask.presented;mask.polish.invalidate();assert.equal(previous.parentNode,mask.overlay); // invalidate does not detach a live opaque layer between frames
  result=draw(b,132,{softEdges:false,smoothReveal:false});assert.equal(result.polishPixels,0);assert.equal(mask.presented,mask.canvas);assert.equal(mask.canvas.parentNode,mask.overlay);assert.equal(previous.width,1);
  mask.clear();assert.equal(mount.children.length,0);
+});
+
+
+test('single-eye short reveal strokes only the contour, no extra buffers, no rerender on cache hit',t=>{
+ const {ctx,mount,operations,surfaces}=mockMaskDOM(t),mask=new VisionMask(mount);
+ const v={mode:'selected',floorId:'f',hideOutsideVision:true,masks:[rectangle(0,0,100,100)]},camera={x:0,y:0,scale:1};
+ const draw=(vision,x,now,opts={})=>mask.draw(ctx,vision,{...camera,x},1074,767,1.575,{now,softEdges:true,smoothReveal:true,revealMs:10,...opts});
+ let out=draw(v,0,0);assert.equal(out.softMode,'contour');assert.equal(out.shortReveal,true);assert.equal(out.polishPixels,0);assert.equal(out.auxPixels,0);assert.equal(surfaces.length,1);assert.equal(mask.presented,mask.canvas);
+ assert.deepEqual(operations.filter(o=>o[0]==='stroke').map(o=>[o[1],o[3]]),[[6,'source-over'],[4,'source-over'],[2,'source-over']]);
+ out=draw(v,0,16);assert.equal(out.status,'hit');assert.equal(operations.filter(o=>o[0]==='stroke').length,3);assert.equal(mask.needsFrame(16),false);
+ const next={...v,masks:[rectangle(1,0,101,100)]};out=draw(next,2,32);assert.equal(out.reason,'geometry');assert.equal(out.padded,false);assert.equal(surfaces.length,1);assert.equal(operations.filter(o=>o[0]==='stroke').length,6);
+ out=draw(next,2,48,{revealMs:100});assert.equal(out.reason,'opacity');assert.ok(out.auxPixels>0);assert.ok(mask.presented!==mask.canvas);
+ out=draw(next,2,64,{revealMs:10});assert.equal(out.reason,'opacity');assert.equal(out.auxPixels,0);assert.equal(mask.presented,mask.canvas);
+ mask.clear();assert.equal(mount.children.length,0);
+});
+
+test('slow-frame reveal bypass has hysteresis and does not oscillate near threshold',t=>{
+ const {ctx}=mockMaskDOM(t),mask=new VisionMask(),v={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]},camera={x:0,y:0,scale:1};
+ const draw=(now,frameMs)=>mask.draw(ctx,v,camera,200,100,1,{now,frameMs,smoothReveal:true,revealMs:25});
+ assert.equal(draw(0,17).shortReveal,false);
+ assert.equal(draw(30,30).shortReveal,true);
+ assert.equal(draw(52,22).shortReveal,true);
+ assert.equal(draw(69,17).shortReveal,false);
+});
+
+
+test('foreground sprite uses a stable bounded surface while crossing fractional viewport coordinates',t=>{
+ const {ctx,mount,operations}=mockMaskDOM(t),mask=new VisionMask(mount);
+ mask.draw(ctx,{mode:'selected',floorId:'f',masks:[],hideOutsideVision:true},{x:0,y:0,scale:1},300,200,2,{now:0});
+ mask.drawForegroundRect(300,200,2,{left:-10.25,top:12.75,width:80.5,height:90.25},()=>{});
+ const c=mask.foreground,dimensions=[c.width,c.height];
+ mask.drawForegroundRect(300,200,2,{left:-9.75,top:13.1,width:80.5,height:90.25},()=>{});
+ assert.strictEqual(mask.foreground,c);assert.deepEqual([c.width,c.height],dimensions);
+ assert.equal(c.style.left,'-9.75px');assert.equal(c.style.top,'13.1px');
+ const transform=operations.filter(o=>o[0]==='transform').at(-1);
+ assert.equal(transform[5],9.75*dimensions[0]/81);assert.equal(transform[6],-13.1*dimensions[1]/91);
+ mask.drawForegroundRect(300,200,2,{left:301,top:0,width:80,height:80},()=>assert.fail('offscreen'));
+ assert.equal(mask.foreground,null);
 });

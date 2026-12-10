@@ -1,6 +1,6 @@
 // Presentation-only FOV. Never use these contours for selection, targeting,
 // requests or visibility of server-projected entities.
-const TAU=Math.PI*2, EPS=1e-7, MAX_EDGES=8192, MAX_RESTRICTED_EDGES=2048, MAX_RAYS=1024, ARC_RAYS=128;
+const TAU=Math.PI*2, EPS=1e-7, MAX_EDGES=8192, MAX_RESTRICTED_EDGES=2048, MAX_RAYS=1024, ARC_RAYS=128, FRAME_JITTER_MS=.5;
 const wrap=a=>((a%TAU)+TAU)%TAU;
 export const headingDistance=(a,b)=>Math.abs(((a-b+540)%360+360)%360-180);
 const finitePoint=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
@@ -101,7 +101,7 @@ export class VisionPredictor{
  constructor({now=()=>performance.now()}={}){this.now=now;this.clear();}
  clear(){this.key=null;this.cache=null;this.geometry=null;this.index=null;this.indexValid=false;this.display=null;this.authoritative=null;this.lastConfirmation=0;this.lastBuild=-Infinity;this.interval=1000/30;this.cost=0;this.lastCalcMs=0;this.pending=false;}
  noteMaskCost(ms){if(!Number.isFinite(ms))return;const total=ms+this.lastCalcMs;this.cost=this.cost?this.cost*.8+total*.2:total;this.interval=this.cost>8?50:this.cost>3?1000/30:1000/60;}
- needsFrame(now){return this.pending||!!this.cache&&!this.cache.restricted&&!this.cache.publicGeometry&&!this.cache.pose.confirmed&&now-this.lastConfirmation>1500;}
+ needsFrame(now){return this.pending||!!this.cache&&!this.cache.restricted&&!this.cache.publicGeometry&&!this.cache.pose.confirmed&&!this.cache.pose.stable&&!this.cache.matched&&now-this.lastConfirmation>1500;}
  render(vision,pose,{context='',editor=false,enabled=true,connected=true,now=this.now(),diagnostics=null}={}){
   this.pending=false;this.lastCalcMs=0;
   const i=vision?.predictionEyes?.findIndex(e=>e.id===pose?.id)??-1;
@@ -122,19 +122,24 @@ export class VisionPredictor{
    if(previous){diagnostics?.count('prediction_authoritative_update');if(!samePoint(eye.center,pose)||headingDistance(eye.heading,pose.heading)>.01)diagnostics?.count('prediction_confirmation_behind_input');}
    this.authoritative=eye;this.lastConfirmation=now;
   }
-  if(samePoint(eye.center,pose)&&(eye.angle>=360||headingDistance(eye.heading,pose.heading)<=.01)){if(this.geometry!==vision.predictionGeometry){this.geometry=null;this.index=null;this.indexValid=false;}this.cache=null;this.display=null;return vision;}
+  const matched=samePoint(eye.center,pose)&&(eye.angle>=360||headingDistance(eye.heading,pose.heading)<=.01);
   // Public terrain is deliberately available before its discovery. Its
   // revision comes from the ordered stream, independently of eye confirmations.
-  // The GM-only comparison retains its original stale-geometry fallback.
+  // A controlled GM cone keeps current editor geometry while its eye is quiet
+  // or behind the cursor. Other transient predictions retain the stale fallback.
   const publicGeometry=!editor&&vision.predictionGeometryPublic===true&&!!vision.predictionGeometry;
-  const fullGeometry=publicGeometry||editor&&(pose.confirmed||now-this.lastConfirmation<=1500)?vision.predictionGeometry:null;
+  const fullGeometry=publicGeometry||editor&&(pose.confirmed||pose.stable||now-this.lastConfirmation<=1500)?vision.predictionGeometry:null;
+  if(matched&&!(pose.stable&&fullGeometry)){
+   if(this.geometry!==vision.predictionGeometry){this.geometry=null;this.index=null;this.indexValid=false;}
+   this.cache=null;this.display=null;return vision;
+  }
   const restricted=!fullGeometry,source=fullGeometry||base;
   if(!source){this.cache=null;this.display=null;diagnostics?.count('prediction_no_geometry');return vision;}
   const changedSource=this.geometry!==source;
   const cache=this.cache;
   const exact=cache&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
-  if(!changedSource&&exact){return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
-  if(!changedSource&&cache&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  if(!changedSource&&exact){cache.matched=matched;cache.pose.stable=!!pose.stable;cache.pose.confirmed=!!pose.confirmed;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  if(!pose.done&&!changedSource&&cache&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   const started=this.now();
   if(changedSource){
    this.geometry=source;this.index=null;this.indexValid=false;
@@ -157,7 +162,7 @@ export class VisionPredictor{
   const blocked=!restricted&&(source.smoke||[]).some(poly=>polygonContains(poly,pose));
   const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,pose.heading,outside?null:this.index,publicGeometry);
   const ms=this.now()-started;
-  this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,restricted,publicGeometry};
+  this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,restricted,publicGeometry,matched};
   if(contour===null){this.display=null;this.noteMaskCost(0);diagnostics?.count('prediction_geometry_limit');diagnostics?.sample('prediction_fallback_cpu_ms',ms);return vision;}
   diagnostics?.count('prediction_calculated');diagnostics?.count(restricted?'prediction_restricted':'prediction_full_geometry');if(publicGeometry)diagnostics?.count('prediction_public_geometry');if(blocked)diagnostics?.count('prediction_blocked_origin');if(outside)diagnostics?.count('prediction_outside_envelope');diagnostics?.sample('prediction_cpu_ms',ms);diagnostics?.sample('prediction_vertices',contour.length);
   return this.compose(vision,i,contour,restricted,this.cache.pose);

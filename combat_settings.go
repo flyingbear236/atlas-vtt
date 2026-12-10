@@ -433,7 +433,7 @@ func combatHUD(ss *Session, scene *Scene, member *Member, p *peer) CombatHUD {
 	hud.Status = combatStatusFor(rules, state)
 	for _, id := range sortedDefinitionIDs(reg.Stats) {
 		d := reg.Stats[id]
-		if !d.Budget && (!d.Movement || ss.MovementPolicy.Disabled) {
+		if !d.Budget && (!d.Movement || !movementBudgetRequired(ss, scene)) {
 			continue
 		}
 		if r, ok := state.Resources[id]; ok {

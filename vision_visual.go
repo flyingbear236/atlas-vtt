@@ -19,7 +19,7 @@ func visionVisualSettings(ss *Session) VisionVisualSettings {
 	if ss.VisionVisual != nil {
 		return *ss.VisionVisual
 	}
-	return VisionVisualSettings{SoftEdges: true, CombatMoveMS: 350, EntityFade: true}
+	return VisionVisualSettings{SoftEdges: true, RevealMS: 0, CombatMoveMS: 500, EntityFade: true}
 }
 
 func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {

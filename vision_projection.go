@@ -201,7 +201,7 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 	}
 	if len(combatMove) > 0 && combatMove[0] {
 		if old, ok := previousTokens[changedToken]; ok {
-			if next, ok := upsertTokens[changedToken]; ok && old.FloorID == next.FloorID && (old.X != next.X || old.Y != next.Y) {
+			if next, ok := upsertTokens[changedToken]; ok && old.FloorID == next.FloorID && (old.X != next.X || old.Y != next.Y || old.LookAngle != next.LookAngle) {
 				message["combatMoveToken"] = changedToken
 			}
 		}

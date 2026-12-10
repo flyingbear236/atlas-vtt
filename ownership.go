@@ -16,6 +16,7 @@ type tokenJSON struct {
 	Y                   float64         `json:"y"`
 	Size                float64         `json:"size"`
 	Rotation            float64         `json:"rotation"`
+	LookAngle           float64         `json:"lookAngle"`
 	Color               string          `json:"color"`
 	Opacity             *float64        `json:"opacity,omitempty"`
 	OwnerIDs            json.RawMessage `json:"ownerIds"`
@@ -36,7 +37,7 @@ func (token Token) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(tokenJSON{
 		ID: token.ID, Name: token.Name, FloorID: token.FloorID, LayerID: token.LayerID,
-		X: token.X, Y: token.Y, Size: token.Size, Rotation: token.Rotation, Color: token.Color, Opacity: &token.Opacity,
+		X: token.X, Y: token.Y, Size: token.Size, Rotation: token.Rotation, LookAngle: token.LookAngle, Color: token.Color, Opacity: &token.Opacity,
 		OwnerIDs: ownerJSON, Hidden: token.Hidden, Asset: token.Asset, CharacterInstanceID: token.CharacterInstanceID,
 	})
 }
@@ -72,7 +73,7 @@ func (token *Token) UnmarshalJSON(data []byte) error {
 	}
 	*token = Token{
 		ID: wire.ID, Name: wire.Name, FloorID: wire.FloorID, LayerID: wire.LayerID,
-		X: wire.X, Y: wire.Y, Size: wire.Size, Rotation: wire.Rotation, Color: wire.Color, Opacity: opacity,
+		X: wire.X, Y: wire.Y, Size: wire.Size, Rotation: wire.Rotation, LookAngle: wire.LookAngle, Color: wire.Color, Opacity: opacity,
 		OwnerIDs: owners, Hidden: wire.Hidden, Asset: wire.Asset, CharacterInstanceID: wire.CharacterInstanceID,
 		legacyOwnerField: wire.LegacyOwner != nil, legacyOpacity: wire.Opacity == nil,
 	}

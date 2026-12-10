@@ -491,7 +491,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		mutation.resultCharacterID = command.CharacterID
 	case "characterResourceCurrentSet":
-		if session.CombatSceneID != "" && (registry.Stats[command.StatID].Budget || !session.MovementPolicy.Disabled && registry.Stats[command.StatID].Movement) && !memberIsGM(member) {
+		if session.CombatSceneID != "" && (registry.Stats[command.StatID].Budget || registry.Stats[command.StatID].Movement && movementBudgetRequired(session, session.Scenes[session.CombatSceneID])) && !memberIsGM(member) {
 			return errors.New("боевой ресурс изменяется игровыми действиями")
 		}
 		if command.StatValue == nil {
@@ -526,7 +526,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		mutation.resultCharacterID = command.CharacterID
 	case "characterResourceCurrentReset":
-		if session.CombatSceneID != "" && (registry.Stats[command.StatID].Budget || !session.MovementPolicy.Disabled && registry.Stats[command.StatID].Movement) && !memberIsGM(member) {
+		if session.CombatSceneID != "" && (registry.Stats[command.StatID].Budget || registry.Stats[command.StatID].Movement && movementBudgetRequired(session, session.Scenes[session.CombatSceneID])) && !memberIsGM(member) {
 			return errors.New("боевой ресурс изменяется игровыми действиями")
 		}
 		if err := validateID(command.StatID); err != nil {

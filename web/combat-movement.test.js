@@ -41,3 +41,19 @@ test('a wall bypass in combat still checks the cost and floor geometry',()=>{
  state.floors.f.walkableMode='restricted';
  assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
 });
+
+test('paid turn combines effective rate with distance, stationary rotation does not consume single segment',()=>{
+ const {state,snapshot,drag}=fixture();state.initiative.turnCost={enabled:true,percent:1};
+ snapshot.effective.statValues={'stat.movement.turn_cost_percent':2};drag.angle=90;
+ let result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,8292);assert.equal(result.allowed,true);
+ drag.x=drag.y=0;state.initiative.movementPolicy.singleSegment=true;state.initiative.movementUsed=['a'];
+ result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,3292);assert.equal(result.allowed,true);
+ snapshot.effective.resources.movement.current.value=2000;assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
+ state.initiative.turnCost.enabled=false;assert.equal(movementStatus(state,drag,snapshot,'f').cost,0);
+});
+test('paid rotation works without map calibration, unmetered movement needs no stat',()=>{
+ const {state,snapshot,drag}=fixture();state.initiative.turnCost={enabled:true,percent:1};state.initiative.movementPolicy.disabled=true;state.mapTools.calibration.metersPerUnit=0;
+ drag.combat=movementContext(state,state.tokens.a);drag.x=drag.y=0;drag.angle=355;snapshot.effective.statValues={'stat.movement.turn_cost_percent':'1/2'};
+ assert.equal(movementStatus(state,drag,snapshot,'f').cost,46);
+ state.initiative.turnCost.enabled=false;state.initiative.movementResource='';drag.combat=movementContext(state,state.tokens.a);drag.x=10;assert.equal(movementStatus(state,drag,null,'f').allowed,true);
+});

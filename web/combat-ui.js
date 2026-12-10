@@ -25,7 +25,7 @@ export class CombatHUD {
   Object.assign(this,{getState,isGM});this.root=el('section','combat-hud');this.root.hidden=true;this.root.setAttribute('aria-label','Пошаговый режим');
   this.heading=el('div','combat-hud-heading');this.heading.setAttribute('aria-live','polite');
   this.mode=el('strong','combat-hud-mode');this.turn=el('span','combat-hud-turn');this.heading.append(this.mode,this.turn);
-  this.resources=el('div','combat-hud-resources');this.status=el('span','combat-hud-status');
+  this.resourceRows=new Map();this.resources=el('div','combat-hud-resources');this.status=el('span','combat-hud-status');
   this.end=button('Завершить ход',complete);this.end.className='combat-hud-end';this.tracker=button('Участники',openTracker);this.tracker.className='combat-hud-tracker';
   const controls=el('div','combat-hud-controls');controls.append(this.tracker,this.end);this.root.append(this.heading,this.status,this.resources,controls);parent.append(this.root);
  }
@@ -37,8 +37,19 @@ export class CombatHUD {
   this.root.classList.toggle('is-own-turn',own);this.mode.textContent=`Бой · раунд ${v.round||1}`;
   this.turn.textContent=own?`Ваш ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
   this.status.hidden=!hud.status;this.status.textContent=hud.status?.label||'';
-  this.resources.replaceChildren();for(const r of hud.resources||[]){const current=r.resource?.current?.value,maximum=r.resource?.initial?.value,box=el('div','combat-hud-resource'),title=el('span','combat-hud-resource-title',r.name||r.id),value=el('span','combat-hud-value',`${resourceValue(current,r.movement,unit)} / ${resourceValue(maximum,r.movement,unit)}`);const meter=el('div','combat-hud-meter'),fill=el('div','combat-hud-fill');fill.style.width=`${Number.isFinite(current)&&maximum>0?Math.max(0,Math.min(100,current/maximum*100)):0}%`;meter.append(fill);box.append(title,value,meter);this.resources.append(box);}this.resources.hidden=!this.resources.children.length;
+  this.previewRow=null;this.previewKey=null;this.resourceRows.clear();this.resources.replaceChildren();for(const r of hud.resources||[]){const current=r.resource?.current?.value,maximum=r.resource?.initial?.value,box=el('div','combat-hud-resource'),title=el('span','combat-hud-resource-title',r.name||r.id),value=el('span','combat-hud-value',`${resourceValue(current,r.movement,unit)} / ${resourceValue(maximum,r.movement,unit)}`);const meter=el('div','combat-hud-meter'),fill=el('div','combat-hud-fill');fill.style.width=`${Number.isFinite(current)&&maximum>0?Math.max(0,Math.min(100,current/maximum*100)):0}%`;meter.append(fill);box.append(title,value,meter);this.resources.append(box);this.resourceRows.set(r.id,{box,value,fill,current,maximum,movement:r.movement,unit});}this.resources.hidden=!this.resources.children.length;
   this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending;this.end.textContent=pending?'Завершение…':'Завершить ход';
+ }
+ setMovementPreview(preview){
+  const row=preview&&!this.root.hidden?this.resourceRows.get(preview.id):null;
+  const key=row?`${preview.cost}/${preview.allowed}`:'';
+  if(row===this.previewRow&&key===this.previewKey)return;
+  const restore=r=>{r.value.textContent=`${resourceValue(r.current,r.movement,r.unit)} / ${resourceValue(r.maximum,r.movement,r.unit)}`;r.fill.style.width=`${Number.isFinite(r.current)&&r.maximum>0?Math.max(0,Math.min(100,r.current/r.maximum*100)):0}%`;r.box.classList.remove('movement-preview','movement-preview-invalid');r.box.removeAttribute('title');};
+  if(this.previewRow)restore(this.previewRow);this.previewRow=row;this.previewKey=key;
+  if(!row||!Number.isFinite(preview.cost)||!Number.isFinite(row.current))return;
+  const after=Math.max(0,row.current-preview.cost);row.box.classList.add('movement-preview');row.box.classList.toggle('movement-preview-invalid',!preview.allowed);
+  row.value.textContent=`${resourceValue(after,row.movement,row.unit)} / ${resourceValue(row.maximum,row.movement,row.unit)}`;row.fill.style.width=`${row.maximum>0?Math.max(0,Math.min(100,after/row.maximum*100)):0}%`;
+  row.box.title=`Прогноз: расход ${resourceValue(preview.cost,row.movement,row.unit)}, текущий запас ${resourceValue(row.current,row.movement,row.unit)}`;
  }
 }
 const comparisonOptions=[['==','Равно'],['!=','Не равно'],['<','Меньше'],['<=','Меньше или равно'],['>','Больше'],['>=','Больше или равно']];

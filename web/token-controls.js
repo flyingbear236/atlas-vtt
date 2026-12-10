@@ -1,0 +1,53 @@
+// A single local gesture owns the heading. Angles are degrees, independent of
+// camera zoom. Accumulate actual travel before changing the target heading.
+export const normalizeHeading=value=>((value%360)+360)%360;
+export const headingStep=(from,to)=>normalizeHeading(to-from+180)-180;
+export function cursorHeading(at,cursor,scale,previous){
+ if(!cursor||Math.hypot(cursor.x-at.x,cursor.y-at.y)*scale<6)return previous;
+ return normalizeHeading(Math.atan2(cursor.y-at.y,cursor.x-at.x)*180/Math.PI);
+}
+export function movementHeading(steering,at,scale,enabled){
+ if(!enabled){steering.anchorX=at.x;steering.anchorY=at.y;steering.target=steering.angle;return;}
+ const dx=at.x-steering.anchorX,dy=at.y-steering.anchorY;
+ if(Math.hypot(dx,dy)*scale<8)return;
+ steering.target=normalizeHeading(Math.atan2(dy,dx)*180/Math.PI);
+ steering.anchorX=at.x;steering.anchorY=at.y;
+}
+export function steeringState(at,angle){return {anchorX:at.x,anchorY:at.y,angle,target:angle};}
+export function smoothHeading(steering,dt,halfLife=40){
+ const d=headingStep(steering.angle,steering.target);
+ const cap=900*dt;
+ if(Math.abs(d)<.15||!halfLife){steering.angle=steering.target;return false;}
+ steering.angle=normalizeHeading(steering.angle+Math.max(-cap,Math.min(cap,d*(1-Math.pow(2,-dt*1000/halfLife)))));
+ return true;
+}
+// The observer's heading belongs to the same projection as its polygon.
+export function confirmedLookHeading(token,eye){
+ const angle=eye?.id===token?.id&&Number.isFinite(eye?.heading)?eye.heading:token?.lookAngle;
+ return Number.isFinite(angle)?normalizeHeading(angle):0;
+}
+// Settling commits the angle without relinquishing local cursor control.
+export function commitAimHeading(aim,enqueue){
+ const angle=normalizeHeading(aim.steering.angle);
+ if(!aim.sent&&Math.abs(headingStep(aim.start,angle))<=.01)return false;
+ if(!enqueue(angle))return false;
+ aim.start=angle;aim.network=angle;aim.sent=false;
+ return true;
+}
+export function keyboardDirection(keys){const x=Number(keys.has('KeyD'))-Number(keys.has('KeyA')),y=Number(keys.has('KeyS'))-Number(keys.has('KeyW')),length=Math.hypot(x,y);return length?{x:x/length,y:y/length}:null;}
+// Mouse drag always supports manual rotation. Keyboard drafts use the wheel
+// only with cursor-follow disabled, so the next WASD frame cannot overwrite it.
+export function combatWheelHeading(gesture,following,heading,delta){
+ if(gesture!=='move'&&(gesture!=='keys'||following))return null;
+ return normalizeHeading(heading+Math.sign(delta)*5);
+}
+export function controlHints({combat,paid,cone,rpg,following,camera,gesture,pending,invalid}){
+ if(pending)return {label:'Ожидание',keys:[],tone:'pending'};
+ const look=cone?[['Shift',following?'Взгляд вкл.':'Взгляд выкл.',following]]:[];
+ const cam=rpg?[['C',camera?'Камера вкл.':'Камера выкл.',camera]]:[];
+ if(gesture==='look')return {label:invalid?'Поворот недоступен':'Поворот',keys:[['ЛКМ ↑','готово'],['Esc','отмена']],tone:invalid?'error':'plan'};
+ if(combat&&gesture==='keys')return {label:invalid?'Манёвр недоступен':'WASD',keys:[...look,...(cone&&!following?[['Колесо','поворот']]:[]),['Enter / ЛКМ','готово'],['Esc','отмена']],tone:invalid?'error':'plan'};
+ if(combat&&gesture==='move')return {label:invalid?'Манёвр недоступен':'Маршрут',keys:[...(cone?[['Колесо','поворот']]:[]),['ЛКМ ↑','готово'],['Esc','отмена']],tone:invalid?'error':'plan'};
+ if(combat&&paid)return {label:'Бой',keys:[['WASD','маршрут'],...(cone?[['Shift + ЛКМ','поворот']]:[])],tone:'neutral'};
+ return {label:rpg?'RPG':combat?'Бой':gesture==='move'?'Перемещение':'Мышь',keys:[...(rpg?[]:[['WASD',combat?'маршрут':'идти']]),...look,...cam,...(rpg?[['Esc','выход']]:[])],tone:rpg?'rpg':'neutral'};
+}

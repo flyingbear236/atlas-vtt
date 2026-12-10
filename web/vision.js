@@ -1,4 +1,4 @@
-import {VisionPolish,MAX_POLISH_PIXELS} from './vision-polish.js';
+import {VisionPolish,MAX_POLISH_PIXELS,MIN_REVEAL_MS,revealEnabled,singleEyePaths} from './vision-polish.js';
 
 function node(tag,text=''){
  const n=document.createElement(tag);
@@ -75,30 +75,34 @@ export function maskRasterSize(width,height,dpr,cached=true,pixelBudget=MASK_CAC
 }
 
 export class VisionMask{
- constructor(mount=null){this.mount=mount;this.canvas=null;this.overlay=null;this.cache=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.foreground=null;this.polish=new VisionPolish();this.presented=null;}
+ constructor(mount=null){this.mount=mount;this.canvas=null;this.overlay=null;this.cache=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.foreground=null;this.polish=new VisionPolish();this.presented=null;}
  clear(){
   this.clearForeground();this.polish.clear();this.presented=null;
   if(this.overlay){this.overlay.remove();this.overlay=null;}
   if(this.canvas){this.canvas.width=1;this.canvas.height=1;this.canvas=null;}
-  this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;
+  this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;
  }
  needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS;}
- draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,effectContext=''}={}){
+ draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext=''}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
   const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?vision.predictionClips:null;
-  smoothReveal=smoothReveal&&revealMs>0;
-  const solid=softEdges||smoothReveal, density=dpr*quality,scale=camera.scale*density;
   const old=this.cache,previousView=this.lastView;
+  // Avoid toggling history on/off around a single frame interval. After an
+  // automatic bypass, require a little headroom before enabling it again.
+  const sameReveal=old&&old.floorId===floorId&&old.requestedReveal===smoothReveal&&old.revealMs===revealMs;
+  const revealThreshold=sameReveal&&!old.effectiveReveal?frameMs*1.25:frameMs;
+  const effectiveReveal=revealEnabled(smoothReveal,revealMs,revealThreshold);
+  const solid=softEdges||effectiveReveal, density=dpr*quality,scale=camera.scale*density;
   const panning=previousView&&previousView.floorId===floorId&&previousView.scale===camera.scale&&previousView.width===width&&previousView.height===height&&(previousView.x!==camera.x||previousView.y!==camera.y);
   if(previousView?.floorId!==floorId||previousView?.scale!==camera.scale)this.lastPanAt=-Infinity;
   if(panning)this.lastPanAt=now;
-  // Avoid the 2.25x raster cost during stationary token drag or zoom. Grow
-  // the buffer on pan, retain its size briefly when inputs alternate.
+  // Only stable geometry benefits from a larger buffer during pan.
   this.lastView={x:camera.x,y:camera.y,scale:camera.scale,width,height,floorId};
 
   const zooming=!!previousView&&previousView.floorId===floorId&&previousView.scale!==camera.scale;
   if(zooming)this.lastZoomAt=now;
-  let reason=!old?'initial':old.floorId!==floorId?'floor':old.masks!==masks||old.clips!==clips?'geometry':old.opaque!==opaque||old.solid!==solid?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.width!==width||old.height!==height?'viewport':null;
+  let reason=!old?'initial':old.floorId!==floorId?'floor':old.masks!==masks||old.clips!==clips?'geometry':old.opaque!==opaque||old.solid!==solid||old.softEdges!==softEdges||old.effectiveReveal!==effectiveReveal?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.width!==width||old.height!==height?'viewport':null;
+  if(reason==='geometry')this.lastGeometryAt=now;else if(reason==='floor')this.lastGeometryAt=-Infinity;
   // Map the current viewport into the ORIGINAL raster's world coordinates.
   // Reuse is allowed only with full coverage and bounded magnification.
   const rasterScale=old?.scale??scale;let ratio=scale/rasterScale;
@@ -114,10 +118,15 @@ export class VisionMask{
   if(!this.canvas){this.canvas=node('canvas');this.canvas.className='vision-mask-raster';this.canvas.setAttribute('aria-hidden','true');}
   const c=this.canvas;
   if(reason){
-   const {w,h,padX,padY}=mode==='viewport'?{w:Math.max(1,Math.round(width*density)),h:Math.max(1,Math.round(height*density)),padX:0,padY:0}:maskRasterSize(width,height,density,reason==='zoom'?(opaque||!!old&&scale<old.scale):reason!=='zoom-settle'&&(panning||now-this.lastPanAt<250),solid?MAX_POLISH_PIXELS:MASK_CACHE_PIXELS);
+   // Padding pays off only while the world-space visibility geometry is stable.
+   const stableGeometry=reason!=='geometry'&&now-this.lastGeometryAt>=250;
+   const padded=stableGeometry&&(reason==='zoom'?(opaque||!!old&&scale<old.scale):reason!=='zoom-settle'&&(panning||now-this.lastPanAt<250));
+   const softPaths=softEdges?singleEyePaths(masks,clips):null;
+   const auxiliary=effectiveReveal||softEdges&&softPaths===null;
+   const {w,h,padX,padY}=mode==='viewport'?{w:Math.max(1,Math.round(width*density)),h:Math.max(1,Math.round(height*density)),padX:0,padY:0}:maskRasterSize(width,height,density,padded,auxiliary?MAX_POLISH_PIXELS:MASK_CACHE_PIXELS);
    if(c.width!==w)c.width=w;
    if(c.height!==h)c.height=h;
-   this.cache={x:camera.x,y:camera.y,scale,density,width,height,w,h,padX,padY,masks,clips,floorId,opaque,mode,solid};this.masks=masks;
+   this.cache={x:camera.x,y:camera.y,scale,density,width,height,w,h,padX,padY,masks,clips,floorId,opaque,mode,solid,softEdges,effectiveReveal,requestedReveal:smoothReveal,revealMs,softPaths};this.masks=masks;
    sx=padX;sy=padY;ratio=1;sw=width*density;sh=height*density;
    const mask=c.getContext('2d');
    mask.setTransform(1,0,0,1,0,0);
@@ -145,8 +154,8 @@ export class VisionMask{
     mask.drawImage(c,2,0);mask.drawImage(c,-2,0);mask.drawImage(c,0,2);mask.drawImage(c,0,-2);
    }
   }
-  const raster=this.cache;this.zoomPending=ratio!==1;
-  const polishStarted=performance.now(),polished=this.polish.render(c,raster,{softEdges,smoothReveal,revealMs,context:effectContext,reason,now,color:opaque?MAP_BACKGROUND:'#060c10'}),shown=polished.canvas,polishMs=performance.now()-polishStarted;
+  const raster=this.cache;raster.requestedReveal=smoothReveal;raster.revealMs=revealMs;this.zoomPending=ratio!==1;
+  const polishStarted=performance.now(),polished=this.polish.render(c,raster,{softEdges,smoothReveal,revealMs,frameMs,effectiveReveal,context:effectContext,reason,now,color:opaque?MAP_BACKGROUND:'#060c10'}),shown=polished.canvas,polishMs=performance.now()-polishStarted;
   if(opaque&&this.mount){
    if(!this.overlay){this.overlay=node('div');this.overlay.className='vision-occlusion';this.overlay.setAttribute('aria-hidden','true');this.mount.append(this.overlay);}
    if(this.presented!==shown||shown.parentNode!==this.overlay){this.presented?.remove();this.overlay.append(shown);if(this.foreground)this.overlay.append(this.foreground);this.presented=shown;}
@@ -160,23 +169,34 @@ export class VisionMask{
    else{ctx.setTransform(dpr,0,0,dpr,0,0);ctx.drawImage(shown,sx,sy,sw,sh,0,0,width,height);}
    ctx.restore();
   }
-  return {status:reason?'rebuild':'hit',reason,pixels:raster.w*raster.h,width:raster.w,height:raster.h,padded:!!(raster.padX||raster.padY),zoomReused:ratio!==1,polishPixels:polished.pixels,polishActive:polished.active,polishBypassed:polished.bypassed,polishMs};
+  return {status:reason?'rebuild':'hit',reason,pixels:raster.w*raster.h,width:raster.w,height:raster.h,padded:!!(raster.padX||raster.padY),zoomReused:ratio!==1,polishPixels:polished.pixels,polishActive:polished.active,polishBypassed:polished.bypassed,polishMs,softMs:polished.softMs,revealCpuMs:polished.revealCpuMs,composeMs:polished.composeMs,auxMs:polished.auxMs,auxPixels:polished.auxPixels,softMode:polished.softMode,shortReveal:polished.shortReveal};
  }
  clearForeground(){if(this.foreground){this.foreground.remove();this.foreground.width=this.foreground.height=1;this.foreground=null;}}
  // A small authorized marker/handle above the opaque mask. The map and
  // other entities remain in the lower, masked layers.
  drawForeground(camera,width,height,dpr,token,paint){
-  if(!this.overlay||!token){this.clearForeground();return;}
+  if(!token){this.clearForeground();return;}
   const x=(token.x-camera.x)*camera.scale,y=(token.y-camera.y)*camera.scale,r=token.size*camera.scale/2+24;
-  const left=Math.max(0,Math.floor(x-r)),top=Math.max(0,Math.floor(y-r)),right=Math.min(width,Math.ceil(x+r)),bottom=Math.min(height,Math.ceil(y+r));
-  if(right<=left||bottom<=top){this.clearForeground();return;}
-  const w=right-left,h=bottom-top,density=Math.min(dpr,1024/w,1024/h);
+  this.drawForegroundRect(width,height,dpr,{left:x-r,top:y-r,width:r*2,height:r*2},paint,camera);
+ }
+ // A bounded sprite-sized surface. Keep its dimensions stable as the token
+ // moves: clipping to the viewport on every subpixel move caused reallocations.
+ // The parent already clips to the stage. Clip very large sprites explicitly.
+ drawForegroundRect(width,height,dpr,bounds,paint,worldCamera=null){
+  if(!this.overlay||!bounds){this.clearForeground();return;}
+  let {left,top,width:w,height:h}=bounds;
+  if(!(w>0&&h>0)||left>=width||top>=height||left+w<=0||top+h<=0){this.clearForeground();return;}
+  if(w>width){const right=Math.min(width,left+w);left=Math.max(0,left);w=right-left;}
+  if(h>height){const bottom=Math.min(height,top+h);top=Math.max(0,top);h=bottom-top;}
+  w=Math.ceil(w);h=Math.ceil(h);
+  const density=Math.min(dpr,1024/w,1024/h);
   if(!this.foreground){this.foreground=node('canvas');this.foreground.setAttribute('aria-hidden','true');this.foreground.style.cssText='position:absolute;pointer-events:none;max-width:none;max-height:none;';this.overlay.append(this.foreground);}
-  const c=this.foreground,cw=Math.max(1,Math.ceil(w*density)),ch=Math.max(1,Math.ceil(h*density));
+  const c=this.foreground,cw=Math.max(1,Math.min(1024,Math.ceil(w*density))),ch=Math.max(1,Math.min(1024,Math.ceil(h*density)));
   if(c.width!==cw)c.width=cw;if(c.height!==ch)c.height=ch;
-  c.style.left=`${left}px`;c.style.top=`${top}px`;c.style.width=`${w}px`;c.style.height=`${h}px`;
-  const ctx=c.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cw,ch);
-  ctx.setTransform(camera.scale*cw/w,0,0,camera.scale*ch/h,(x-left-token.x*camera.scale)*cw/w,(y-top-token.y*camera.scale)*ch/h);
+  for(const [key,value] of [['left',`${left}px`],['top',`${top}px`],['width',`${w}px`],['height',`${h}px`]])if(c.style[key]!==value)c.style[key]=value;
+  const ctx=c.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.clearRect(0,0,cw,ch);
+  const scale=worldCamera?.scale??1;
+  ctx.setTransform(scale*cw/w,0,0,scale*ch/h,(-left-(worldCamera?.x??0)*scale)*cw/w,(-top-(worldCamera?.y??0)*scale)*ch/h);
   paint(ctx);
  }
 }
