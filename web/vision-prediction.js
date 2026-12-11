@@ -1,3 +1,4 @@
+import {visionShape} from './vision-shape.js';
 // Presentation-only FOV. Never use these contours for selection, targeting,
 // requests or visibility of server-projected entities.
 const TAU=Math.PI*2, EPS=1e-7, MAX_EDGES=8192, MAX_RESTRICTED_EDGES=2048, MAX_RAYS=1024, ARC_RAYS=128, FRAME_JITTER_MS=.5;
@@ -68,9 +69,9 @@ function edgeInDisk(e,p,r){
  const half=Math.sqrt(remaining/d),lo=Math.max(0,c-half),hi=Math.min(1,c+half);
  return lo<=hi?[e[0]+lo*dx,e[1]+lo*dy,e[0]+hi*dx,e[1]+hi*dy]:null;
 }
-function radialContour(p,r,angle,heading,index,requireAllEvents=false){
+function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=1,nearRadius=0,shapeOffset=0){
  if(!finitePoint(p)||!(r>0&&angle>0)||!Number.isFinite(heading))return [];
- const span=Math.min(360,angle)*Math.PI/180,start=heading*Math.PI/180-span/2,near=[],events=[];
+ const shape=visionShape(Math.min(360,angle),shapeMode,nearRadius,shapeOffset),span=shape.span,start=heading*Math.PI/180-span/2,near=[],events=[];
  diskEdges(index,p,r,near);
  for(const edge of near){
   const e=edgeInDisk(edge,p,r);if(!e)continue;
@@ -78,18 +79,19 @@ function radialContour(p,r,angle,heading,index,requireAllEvents=false){
   if(requireAllEvents&&events.length>MAX_RAYS*4)return null;
  }
  events.sort((a,b)=>a-b);
- const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),count=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),budget=MAX_RAYS-count-1;
+ const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),count=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),shapeEvents=shape.events(r),budget=MAX_RAYS-count-1-shapeEvents.length;
  // A bounded local approximation. The restricted view is clipped again by
  // the server polygon, so downsampling cannot grant additional visibility.
  if(requireAllEvents&&unique.length>budget)return null;
  const stride=Math.max(1,Math.ceil(unique.length/budget)),angles=[];
  for(let i=0;i<unique.length;i+=stride)angles.push(unique[i]);
+ angles.push(...shapeEvents);
  for(let i=0;i<=count;i++)angles.push(span*i/count);
  angles.sort((a,b)=>a-b);
- const full=angle>=360,out=full?[]:[{x:p.x,y:p.y}];
+ const full=span>=TAU,out=full?[]:[{x:p.x,y:p.y}];
  for(let i=0;i<angles.length;i++){
   const a=angles[i];if(i&&a-angles[i-1]<=1e-10||full&&a===span)continue;
-  const x=Math.cos(start+a),y=Math.sin(start+a),d=rayLength(index,p,x,y,r);out.push({x:p.x+d*x,y:p.y+d*y});
+  const x=Math.cos(start+a),y=Math.sin(start+a),limit=shape.mode===1?r:shape.limit(Math.abs(a-span/2),r),d=limit>0?rayLength(index,p,x,y,limit):0;out.push({x:p.x+d*x,y:p.y+d*y});
  }
  return out;
 }
@@ -136,10 +138,11 @@ export class VisionPredictor{
   const restricted=!fullGeometry,source=fullGeometry||base;
   if(!source){this.cache=null;this.display=null;diagnostics?.count('prediction_no_geometry');return vision;}
   const changedSource=this.geometry!==source;
-  const cache=this.cache;
-  const exact=cache&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
+  const cache=this.cache,shapeMode=eye.shapeMode??1,nearRadius=eye.nearRadius??0,shapeOffset=eye.shapeOffset??0;
+  const sameShape=cache&&cache.shapeMode===shapeMode&&cache.nearRadius===nearRadius&&cache.shapeOffset===shapeOffset;
+  const exact=sameShape&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
   if(!changedSource&&exact){cache.matched=matched;cache.pose.stable=!!pose.stable;cache.pose.confirmed=!!pose.confirmed;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
-  if(!pose.done&&!changedSource&&cache&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  if(!pose.done&&!changedSource&&sameShape&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   const started=this.now();
   if(changedSource){
    this.geometry=source;this.index=null;this.indexValid=false;
@@ -160,9 +163,9 @@ export class VisionPredictor{
   // its boundary is also used as an occlusion index.
   const outside=restricted&&!polygonContains(base,pose);
   const blocked=!restricted&&(source.smoke||[]).some(poly=>polygonContains(poly,pose));
-  const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,pose.heading,outside?null:this.index,publicGeometry);
+  const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,pose.heading,outside?null:this.index,publicGeometry,shapeMode,nearRadius,shapeOffset);
   const ms=this.now()-started;
-  this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,restricted,publicGeometry,matched};
+  this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,shapeMode,nearRadius,shapeOffset,restricted,publicGeometry,matched};
   if(contour===null){this.display=null;this.noteMaskCost(0);diagnostics?.count('prediction_geometry_limit');diagnostics?.sample('prediction_fallback_cpu_ms',ms);return vision;}
   diagnostics?.count('prediction_calculated');diagnostics?.count(restricted?'prediction_restricted':'prediction_full_geometry');if(publicGeometry)diagnostics?.count('prediction_public_geometry');if(blocked)diagnostics?.count('prediction_blocked_origin');if(outside)diagnostics?.count('prediction_outside_envelope');diagnostics?.sample('prediction_cpu_ms',ms);diagnostics?.sample('prediction_vertices',contour.length);
   return this.compose(vision,i,contour,restricted,this.cache.pose);

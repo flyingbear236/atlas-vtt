@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {VisionPredictor,headingDistance} from './vision-prediction.js';
+import {visionShape} from './vision-shape.js';
 import {visionContains,updateVisionView} from './vision.js';
 import {scenePrefetchRegion,scenePrefetchGuard,requestPublicRaster} from './scene-content.js';
 const p=(x,y)=>({x,y});
@@ -183,4 +184,35 @@ test('confirmed animation endpoint is rendered even within the prediction cadenc
  assert.equal(a.predictedPose.heading,5);
  const b=pred.render(v,{...pose(10,0,0),confirmed:true,stable:true,done:true},{editor:true,now:101});
  assert.equal(b.predictedPose.heading,0);assert.equal(b.predictedPose.x,10);assert.equal(pred.pending,false);
+});
+
+
+test('all six lab shapes use one central observer and retain their distinct boundaries',()=>{
+ const points=[[[15,0],[1,1,1,1,1,1]],[[-3,0],[0,1,1,0,1,0]],[[8,7],[0,0,1,0,1,0]],[[6,5.5],[0,0,1,0,1,1]],[[2,4],[0,1,1,1,1,1]],[[21,0],[0,0,0,0,0,0]]];
+ const pred=new VisionPredictor(),geometry={edges:[],smoke:[]},local={...pose(),stable:true};
+ for(const [i,mode] of [1,3,4,5,6,7].entries()){
+  const shape=visionShape(75,mode,8,5),v=view({...eye(p(0,0),75),shapeMode:mode,nearRadius:8,shapeOffset:5},[rect(-20,-20,20,20)],geometry);
+  // Changing shape at the same pose, within the throttle interval, must rebuild.
+  const result=pred.render(v,local,{editor:true,now:i});
+  for(const [[x,y],expected] of points){assert.equal(Math.hypot(x,y)<=shape.limit(Math.abs(Math.atan2(y,x)),20),!!expected[i],`analytic ${mode}: ${x},${y}`);assert.equal(sees(result,x,y),!!expected[i],`contour ${mode}: ${x},${y}`);}
+  const rotated=pred.render(v,{...local,heading:90,done:true},{editor:true,now:i+.1});
+  for(const [[x,y],expected] of points)assert.equal(sees(rotated,-y,x),!!expected[i],`rotated ${mode}: ${x},${y}`);
+ }
+});
+test('expanded shoulders respect walls, restricted authorization, range and token size changes',()=>{
+ const pred=new VisionPredictor(),local={...pose(),stable:true},base=rect(-20,-20,3,20),geometry={edges:[[3,-100,3,100]],smoke:[]};
+ for(const mode of [1,3,4,5,6,7]){
+  const e={...eye(p(0,0),75),shapeMode:mode,nearRadius:8,shapeOffset:5};
+  const v=view(e,[base],geometry),result=pred.render(v,local,{editor:true,now:0});
+  assert.ok(sees(result,2,0));assert.equal(sees(result,5,0),false);
+  const restricted=pred.render(v,{...local,x:1},{editor:false,now:1});assert.equal(sees(restricted,5,0),false);assert.strictEqual(restricted.predictionClips[0],base);
+ }
+ const e={...eye(p(0,0),75),shapeMode:4,nearRadius:8},g={edges:[],smoke:[]},v=view(e,[base],g);
+ assert.ok(sees(pred.render(v,local,{editor:true,now:2}),8,7));
+ assert.equal(sees(pred.render({...v,predictionEyes:[{...e,nearRadius:3.2}]},local,{editor:true,now:3}),8,7),false);
+ for(const angle of [1,75,180,240,359,360])for(const mode of [1,3,4,5,6,7])for(const radius of [1,20]){
+  const v=view({...e,angle,radius,shapeMode:mode,shapeOffset:5},[base],g),r=pred.render(v,{...local,done:true},{editor:true,now:4});
+  assert.ok(r.masks[0].length<=1024);for(const q of r.masks[0])assert.ok(Number.isFinite(q.x)&&Number.isFinite(q.y)&&Math.hypot(q.x,q.y)<=radius+1e-8);
+  if(angle===360)assert.ok(sees(r,-radius/2,0));
+ }
 });

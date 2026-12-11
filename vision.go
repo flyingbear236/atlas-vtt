@@ -107,17 +107,20 @@ type visionEyeKey struct {
 	heading, scale       float64
 	opacity              *cachedOpacityGeometry
 	budget               int
+	shape                visionShapeConfig
 }
 
 type visionEye struct {
 	key                  visionEyeKey
 	radius, angle, start float64
 	contour              []ScenePoint
+	shape                visionShape
 }
 
 func makeVisionEye(ss *Session, scene *Scene, token Token, lens visionLens, opacity *cachedOpacityGeometry, budget int) *visionEye {
-	key := visionEyeKey{tokenFloorID(scene, token), token.CharacterInstanceID, ScenePoint{token.X, token.Y}, lens, token.LookAngle, scene.MapTools.Calibration.MetersPerUnit, opacity, budget}
+	key := visionEyeKey{tokenFloorID(scene, token), token.CharacterInstanceID, ScenePoint{token.X, token.Y}, lens, token.LookAngle, scene.MapTools.Calibration.MetersPerUnit, opacity, budget, visionVisualSettings(ss).shapeConfig().world(token.Size)}
 	result := &visionEye{key: key, angle: lens.angle * math.Pi / 180}
+	result.shape = newVisionShape(key.shape, result.angle)
 	if key.scale <= 0 || lens.meters <= 0 || lens.angle <= 0 {
 		return result
 	}
@@ -128,7 +131,12 @@ func makeVisionEye(ss *Session, scene *Scene, token Token, lens visionLens, opac
 	}
 	result.radius = min(maxVisionWorldRadius, lens.meters/key.scale)
 	result.start = key.heading*math.Pi/180 - result.angle/2
-	result.contour = boundedRadialContour(key.center, result.radius, result.start, result.angle, budget, &opacity.floor.vision, &opacity.index)
+	if result.shape.mode == 1 {
+		result.contour = boundedRadialContour(key.center, result.radius, result.start, result.angle, budget, &opacity.floor.vision, &opacity.index)
+	} else {
+		span := result.shape.span()
+		result.contour = shapedRadialContour(key.center, result.radius, key.heading*math.Pi/180-span/2, span, budget, &result.shape, &opacity.floor.vision, &opacity.index)
+	}
 	return result
 }
 
@@ -142,8 +150,9 @@ func (e *visionEye) sees(point ScenePoint) bool {
 		return false
 	}
 	if (dx != 0 || dy != 0) && e.angle < fullCircle {
-		angle := wrapAngle(math.Atan2(dy, dx) - e.start)
-		if angle > e.angle+1e-10 && angle < fullCircle-1e-10 {
+		u := math.Abs(wrapAngle(math.Atan2(dy, dx)-e.start-e.angle/2+math.Pi) - math.Pi)
+		limit := e.shape.limit(u, e.radius)
+		if dx*dx+dy*dy > limit*limit {
 			return false
 		}
 	}
@@ -161,17 +170,21 @@ type peerVision struct {
 	lenses                              map[string]visionLens
 	characterRevision, registryRevision uint64
 	angleOverride                       int
+	shapeConfig                         visionShapeConfig
 	buildMs                             float64
 }
 
 // The local renderer may predict the pose of an already authorized observer.
 // This metadata never grants access to additional scene entities.
 type visionPredictionEye struct {
-	ID      string     `json:"id"`
-	Center  ScenePoint `json:"center"`
-	Radius  float64    `json:"radius"`
-	Angle   float64    `json:"angle"`
-	Heading float64    `json:"heading"`
+	ID          string     `json:"id"`
+	Center      ScenePoint `json:"center"`
+	Radius      float64    `json:"radius"`
+	Angle       float64    `json:"angle"`
+	Heading     float64    `json:"heading"`
+	ShapeMode   int        `json:"shapeMode"`
+	NearRadius  float64    `json:"nearRadius"`
+	ShapeOffset float64    `json:"shapeOffset"`
 }
 
 type visionPredictionGeometry struct {
@@ -206,7 +219,7 @@ func (v *peerVision) presentation() visionPresentation {
 			if eye.key.scale > 0 {
 				radius = min(maxVisionWorldRadius, eye.key.lens.meters/eye.key.scale)
 			}
-			eyes = append(eyes, visionPredictionEye{v.ids[i], eye.key.center, radius, eye.key.lens.angle, eye.key.heading})
+			eyes = append(eyes, visionPredictionEye{v.ids[i], eye.key.center, radius, eye.key.lens.angle, eye.key.heading, eye.key.shape.mode, eye.key.shape.near, eye.key.shape.offset})
 		}
 	}
 	return visionPresentation{
@@ -343,15 +356,17 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		opacity = scene.opacityGeometry(floorID, ss.Ruleset.obstaclePlan)
 	}
 	scale := scene.MapTools.Calibration.MetersPerUnit
-	angleOverride := visionVisualSettings(ss).AngleOverride
+	visual := visionVisualSettings(ss)
+	angleOverride := visual.AngleOverride
+	shapeConfig := visual.shapeConfig()
 	if old != nil && old.floorID == floorID && old.mode == mode && old.characterRevision == ss.CharacterRevision &&
-		old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride && slices.Equal(old.ids, ids) {
+		old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride && old.shapeConfig == shapeConfig && slices.Equal(old.ids, ids) {
 		same := true
 		for i, id := range ids {
 			t := scene.Tokens[id]
 			key := old.eyes[i].key
 			if key.center != (ScenePoint{t.X, t.Y}) || key.heading != t.LookAngle || key.characterID != t.CharacterInstanceID ||
-				key.scale != scale || key.opacity != opacity {
+				key.scale != scale || key.opacity != opacity || key.shape != shapeConfig.world(t.Size) {
 				same = false
 				break
 			}
@@ -360,7 +375,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 			return old
 		}
 	}
-	next := &peerVision{scene: scene, floorID: floorID, mode: mode, ids: ids, characterRevision: ss.CharacterRevision, registryRevision: ss.RegistryRevision, angleOverride: angleOverride}
+	next := &peerVision{scene: scene, floorID: floorID, mode: mode, ids: ids, characterRevision: ss.CharacterRevision, registryRevision: ss.RegistryRevision, angleOverride: angleOverride, shapeConfig: shapeConfig}
 	if len(ids) > 0 {
 		next.lenses = make(map[string]visionLens, len(ids))
 	}
@@ -381,7 +396,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 				candidate := old.eyes[index]
 				key := candidate.key
 				if key.characterID == t.CharacterInstanceID && key.center == (ScenePoint{t.X, t.Y}) && key.heading == t.LookAngle &&
-					key.scale == scene.MapTools.Calibration.MetersPerUnit && key.lens == lens && key.opacity == opacity && key.budget == budget {
+					key.scale == scene.MapTools.Calibration.MetersPerUnit && key.lens == lens && key.opacity == opacity && key.budget == budget && key.shape == shapeConfig.world(t.Size) {
 					eye = candidate
 				}
 			}
@@ -394,7 +409,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 	}
 	if old != nil && old.floorID == floorID && old.mode == mode && slices.Equal(old.ids, ids) && slices.Equal(old.eyes, next.eyes) {
 		old.lenses = next.lenses
-		old.characterRevision, old.registryRevision, old.angleOverride = ss.CharacterRevision, ss.RegistryRevision, angleOverride
+		old.characterRevision, old.registryRevision, old.angleOverride, old.shapeConfig = ss.CharacterRevision, ss.RegistryRevision, angleOverride, shapeConfig
 		return old
 	}
 	next.buildMs = float64(time.Since(started).Microseconds()) / 1000

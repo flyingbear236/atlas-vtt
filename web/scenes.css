@@ -1731,8 +1731,8 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .vision-avatar{display:grid;place-items:center;background:#3e5650;color:#e4edd8}
 .vision-message{margin:2px 3px;color:#c5d3c9;font-size:12px}
 
-/* Temporary render / network HUD; above vision mask, below modal windows. */
-#stage .render-diag-mount{position:absolute;top:12px;right:12px;z-index:11;width:min(294px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto;overscroll-behavior:contain;color:var(--text);font-size:11px;pointer-events:auto}
+/* Render / network diagnostics inside settings. */
+.render-diag-mount{width:100%;color:var(--text);font-size:12px}
 .render-diag{border:1px solid #536459;border-radius:7px;background:#172422f5;color:#e5eae1;box-shadow:0 3px 12px #0005}
 .render-diag>summary{cursor:pointer;padding:7px 9px;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;font-variant-numeric:tabular-nums}
 .render-diag>summary::-webkit-details-marker{display:none}
@@ -1743,8 +1743,6 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .render-diag-controls label{display:grid;gap:3px;min-width:0;font-size:10px;color:#cad5cd}
 .render-diag-controls select,.render-diag-actions button{width:100%;min-width:0;padding:5px;font-size:11px;line-height:1.3}
 .render-diag-body small{color:#a8b7ae;line-height:1.35}.render-diag-warning{color:#ffd39e}.render-diag-warning:empty{display:none}
-@media(max-width:600px){#stage .render-diag-mount{top:68px;right:8px;width:min(270px,calc(100% - 16px));max-height:calc(100% - 120px)}}
-
 .render-diag-actions [data-export]{grid-column:1/-1}
 
 .campaign-settings-vision{padding:12px 0}
@@ -1754,3 +1752,12 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .campaign-settings-vision input{flex:none;margin-top:3px;accent-color:var(--accent,#8ea18a)}
 .campaign-settings-vision label span{display:grid;gap:4px}
 .campaign-settings-vision label small,.campaign-settings-vision p{font-size:12px;color:var(--muted,#a1b0a7);line-height:1.45}
+
+.campaign-settings-vision label[hidden]{display:none}
+.campaign-settings-vision select[data-vision-visual]{max-width:min(310px,48%);min-width:0}
+.vision-diagnostics-dialog{width:min(640px,calc(100% - 32px))}
+
+.vision-diagnostics-settings{display:grid;gap:12px;padding:8px 0}
+.vision-diagnostics-settings .inspector-diagnostics{margin:0;padding:10px;border:1px solid var(--border);border-radius:7px}
+.vision-diagnostics-settings .inspector-diagnostics label{display:flex;align-items:center;gap:8px;margin:8px 0}
+.vision-diagnostics-settings .inspector-diagnostics button{margin:4px 0}

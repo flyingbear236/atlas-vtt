@@ -227,7 +227,7 @@ func actorSeesActionPoint(ss *Session, scene *Scene, actor Token, point ScenePoi
 	}
 	// Same analytic check as visionEye.sees, without building a render contour.
 	angle := lens.angle * math.Pi / 180
-	eye := visionEye{key: visionEyeKey{center: from, opacity: opacity}, radius: min(maxVisionWorldRadius, lens.meters/scale), angle: angle, start: actor.LookAngle*math.Pi/180 - angle/2}
+	eye := visionEye{key: visionEyeKey{center: from, opacity: opacity}, radius: min(maxVisionWorldRadius, lens.meters/scale), angle: angle, start: actor.LookAngle*math.Pi/180 - angle/2, shape: newVisionShape(visionVisualSettings(ss).shapeConfig().world(actor.Size), angle)}
 	return eye.sees(point)
 }
 

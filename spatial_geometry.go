@@ -226,6 +226,10 @@ func radialContour(origin ScenePoint, r, start, span float64, indices ...*obstac
 }
 
 func boundedRadialContour(origin ScenePoint, r, start, span float64, budget int, indices ...*obstacleIndex) []ScenePoint {
+	return shapedRadialContour(origin, r, start, span, budget, nil, indices...)
+}
+
+func shapedRadialContour(origin ScenePoint, r, start, span float64, budget int, shape *visionShape, indices ...*obstacleIndex) []ScenePoint {
 	if r <= 0 || span <= 0 {
 		return nil
 	}
@@ -251,7 +255,13 @@ func boundedRadialContour(origin ScenePoint, r, start, span float64, budget int,
 	slices.Sort(angles)
 	angles = uniqueParameters(angles)
 	arcSamples := min(radialArcSamples, max(3, budget/3))
-	eventBudget := max(1, budget-arcSamples-1)
+	var shapeEvents []float64
+	if shape != nil {
+		shapeEvents = shape.events(r)
+		// Keep symmetric transition pairs within the per-observer budget.
+		shapeEvents = shapeEvents[:min(len(shapeEvents), 2*max(0, (budget-arcSamples-2)/2))]
+	}
+	eventBudget := max(1, budget-arcSamples-1-len(shapeEvents))
 	if len(angles) > eventBudget {
 		step := (len(angles) + eventBudget - 1) / eventBudget
 		for i := 0; i*step < len(angles); i++ {
@@ -259,6 +269,7 @@ func boundedRadialContour(origin ScenePoint, r, start, span float64, budget int,
 		}
 		angles = angles[:(len(angles)+step-1)/step]
 	}
+	angles = append(angles, shapeEvents...)
 	count := max(2, int(math.Ceil(float64(arcSamples)*span/fullCircle)))
 	for i := 0; i <= count; i++ {
 		angles = append(angles, span*float64(i)/float64(count))
@@ -276,9 +287,14 @@ func boundedRadialContour(origin ScenePoint, r, start, span float64, budget int,
 		y, x := math.Sincos(start + angle)
 		ray := spatialRay{origin, x, y, 1 / x, 1 / y}
 		d := r
-		for _, ix := range indices {
-			if len(ix.nodes) > 0 {
-				d = ix.rayLength(len(ix.nodes)-1, ray, d)
+		if shape != nil {
+			d = shape.limit(math.Abs(angle-span/2), r)
+		}
+		if d > 0 {
+			for _, ix := range indices {
+				if len(ix.nodes) > 0 {
+					d = ix.rayLength(len(ix.nodes)-1, ray, d)
+				}
 			}
 		}
 		out = append(out, ScenePoint{origin.X + d*x, origin.Y + d*y})

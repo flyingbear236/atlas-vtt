@@ -503,8 +503,8 @@ const settingsHeader=settingsPanel.querySelector('header');
 settingsHeader.querySelector('small').textContent='КАМПАНИЯ';
 settingsHeader.querySelector('h2').textContent='Настройки кампании';
 const settingsTabs=document.createElement('nav');settingsTabs.className='campaign-settings-tabs';settingsTabs.setAttribute('aria-label','Раздел настроек кампании');settingsTabs.setAttribute('role','tablist');
-const resourceTab=document.createElement('button'),rulesetTab=document.createElement('button'),objectTab=document.createElement('button'),combatTab=document.createElement('button'),visionVisualTab=document.createElement('button');
-for(const [tab,label] of [[rulesetTab,'Рулсеты и файлы'],[combatTab,'Бой'],[resourceTab,'Индикаторы токенов'],[objectTab,'Интерактивные объекты'],[visionVisualTab,'Графика FOV']]){tab.type='button';tab.textContent=label;tab.setAttribute('role','tab');settingsTabs.append(tab);}
+const resourceTab=document.createElement('button'),rulesetTab=document.createElement('button'),objectTab=document.createElement('button'),combatTab=document.createElement('button'),visionVisualTab=document.createElement('button'),visionDiagnosticsTab=document.createElement('button');
+for(const [tab,label] of [[rulesetTab,'Рулсеты и файлы'],[combatTab,'Бой'],[resourceTab,'Индикаторы токенов'],[objectTab,'Интерактивные объекты'],[visionVisualTab,'Настройки FOV'],[visionDiagnosticsTab,'Диагностика FOV']]){tab.type='button';tab.textContent=label;tab.setAttribute('role','tab');settingsTabs.append(tab);}
 const rulesetView=document.createElement('section');rulesetView.className='campaign-settings-ruleset';
 for(const node of [...settingsPanel.children].filter(node=>node!==settingsHeader))rulesetView.append(node);
 const resourceView=document.createElement('section');resourceView.className='campaign-settings-resources';
@@ -533,14 +533,19 @@ const objectGlowMode=objectSettingsView.querySelector('[data-object-glow-mode]')
 function syncObjectGlowControls(){const g=(state||campaign)?.objectGlow||{mode:'hover',color:'#ffbc93'};objectGlowMode.value=g.mode;objectGlowColor.value=g.color;objectOcclusion.value=g.occlusionThreshold??85;}
 async function saveObjectGlow(){if(objectGlowSaving)return;if(!objectOcclusion.reportValidity())return;objectGlowSaving=true;objectGlowMode.disabled=objectGlowColor.disabled=objectOcclusion.disabled=true;objectGlowStatus.textContent='Сохранение…';try{const query=new URLSearchParams({session:credentials.session});const g=await api(`/api/scene/object/glow?${query}`,{mode:objectGlowMode.value,color:objectGlowColor.value,occlusionThreshold:Number(objectOcclusion.value)});if(state)state.objectGlow=g;if(campaign)campaign.objectGlow=g;dirty=true;objectGlowStatus.textContent='Сохранено';}catch(e){objectGlowStatus.textContent=e.message;syncObjectGlowControls();}finally{objectGlowSaving=false;objectGlowMode.disabled=objectGlowColor.disabled=objectOcclusion.disabled=false;}}
 objectGlowMode.onchange=objectGlowColor.onchange=objectOcclusion.onchange=saveObjectGlow;
+const visionDiagnosticsView=document.createElement('section');visionDiagnosticsView.hidden=true;
 const visionVisualView=document.createElement('section');visionVisualView.className='campaign-settings-vision';visionVisualView.hidden=true;
-visionVisualView.innerHTML=`<h3>Отображение поля зрения</h3>
+visionVisualView.innerHTML=`<h3>Геометрия поля зрения</h3>
+ <label><select data-vision-visual="shapeMode"><option value="1">01. Обычный конус</option><option value="3">03. Конус + круг 360°</option><option value="4">04. Круг + конус с прямыми плечами</option><option value="5">05. Конус с плавными плечами</option><option value="6">06. Смещённая форма</option><option value="7">07. Скруглённые прямые плечи</option></select><span><strong>Форма FOV</strong><small>Как в лаборатории FOV. Все формы проверяют препятствия из центра токена и ограничены дальностью из рулсета.</small></span></label>
+ <label data-shape-near><input type="number" min="0" max="4" step="0.1" required data-vision-visual="nearRadius"><span><strong>Ближняя зона, R</strong><small>В радиусах токена, включая сам токен. 0 — обычный конус.</small></span></label>
+ <label data-shape-offset><input type="number" min="0" max="1" step="0.05" required data-vision-visual="shapeOffset"><span><strong>Смещение вершины назад, R</strong><small>Только для формы 06. 1 — задний край токена; источник проверки стен остаётся в центре.</small></span></label>
+ <h3>Отображение поля зрения</h3>
  <label><input type="checkbox" data-vision-visual="softEdges"><span><strong>Мягкие границы видимости</strong><small>Плавный переход в затемнение вдоль внутренней границы FOV.</small></span></label>
  <label><input type="number" min="0" max="2000" step="1" required data-vision-visual="revealMs"><span><strong>Плавное раскрытие территории, мс</strong><small>0 — выключено. Потеря видимости происходит сразу.</small></span></label>
  <label><input type="number" min="0" max="360" step="1" required data-vision-visual="angleOverride"><span><strong>Угол зрения, °</strong><small>0 — по рулсету (по умолчанию 360°). 1–360 — общий угол для всех персонажей, переопределяет рулсет.</small></span></label>
  <label><input type="number" min="0" max="3000" step="1" required data-vision-visual="combatMoveMs"><span><strong>Анимация перемещения и поворота в бою, мс</strong><small>Движение и поворот выполняются одновременно после подтверждения сервером. 0 — мгновенно. Стоимость манёвра не меняется.</small></span></label>
  <label><input type="checkbox" data-vision-visual="entityFade"><span><strong>Плавное появление обнаруженных сущностей</strong><small>Персонажи и интерактивные объекты проявляются за 100 мс после обнаружения. Загрузка региона камеры не анимируется.</small></span></label>
- <p>Настройки сохраняются в кампании и применяются ко всем участникам. Угол зрения влияет на игровую видимость. Анимации не меняют правила.</p><small data-vision-visual-status role="status"></small>`;
+ <p>Настройки сохраняются в кампании и применяются ко всем участникам. Форма и угол зрения влияют на игровую видимость и проверки действий. Анимации не меняют правила.</p><small data-vision-visual-status role="status"></small>`;
 const combatAnimationSettings=document.createElement('section');combatAnimationSettings.className='campaign-settings-vision';
 combatAnimationSettings.innerHTML='<h3>Анимация перемещения и поворота</h3><label><input type="number" min="0" max="3000" step="1" required data-vision-visual="combatMoveMs"><span><strong>Длительность манёвра в бою, мс</strong><small>0 — мгновенно. Движение и поворот начинаются и заканчиваются одновременно после подтверждения сервером. Стоимость манёвра не меняется.</small></span></label><small data-vision-visual-status role="status"></small>';
 const turnCostSettings=document.createElement('section');turnCostSettings.className='campaign-settings-vision';
@@ -570,10 +575,10 @@ async function saveTurnSettings(){
 turnEnabled.onchange=turnPrice.onchange=saveTurnSettings;
 const visionVisualInputs=[...visionVisualView.querySelectorAll('[data-vision-visual]'),...combatAnimationSettings.querySelectorAll('[data-vision-visual]')],visionVisualStatuses=[visionVisualView.querySelector('[data-vision-visual-status]'),combatAnimationSettings.querySelector('[data-vision-visual-status]')];let visionVisualSaving=false;
 function visionVisualStatus(text){for(const node of visionVisualStatuses)node.textContent=text;}
-function syncVisionVisualControls(){for(const input of visionVisualInputs){const value=visionVisual[input.dataset.visionVisual];if(input.type==='checkbox')input.checked=!!value;else input.value=value;}}
+function syncVisionVisualControls(){for(const input of visionVisualInputs){const value=visionVisual[input.dataset.visionVisual];if(input.type==='checkbox')input.checked=!!value;else input.value=value;}visionVisualView.querySelector('[data-shape-near]').hidden=![3,4,5,7].includes(visionVisual.shapeMode);visionVisualView.querySelector('[data-shape-offset]').hidden=visionVisual.shapeMode!==6;}
 function acceptVisionVisual(config,revision){
  if(!config||!Number.isFinite(revision)||revision<visionVisualRevision)return;
- const maskChanged=visionVisual.softEdges!==config.softEdges||visionVisual.revealMs!==config.revealMs,changed=maskChanged||visionVisual.entityFade!==config.entityFade||visionVisual.combatMoveMs!==config.combatMoveMs||visionVisual.angleOverride!==config.angleOverride;
+ const maskChanged=visionVisual.softEdges!==config.softEdges||visionVisual.revealMs!==config.revealMs,changed=maskChanged||visionVisual.entityFade!==config.entityFade||visionVisual.combatMoveMs!==config.combatMoveMs||visionVisual.angleOverride!==config.angleOverride||visionVisual.shapeMode!==config.shapeMode||visionVisual.nearRadius!==config.nearRadius||visionVisual.shapeOffset!==config.shapeOffset;
  visionVisualRevision=revision;visionVisual={...DEFAULT_VISION_VISUAL,...config};
  if(campaign)campaign.visionVisual=visionVisual;if(state)state.visionVisual=visionVisual;
  if(!visionVisual.entityFade)entityReveals.clear();
@@ -583,14 +588,14 @@ function acceptVisionVisual(config,revision){
 async function saveVisionVisual(event){
  if(visionVisualSaving)return;
  const input=event.currentTarget;if(!input.reportValidity()){syncVisionVisualControls();return;}
- const config={...visionVisual,[input.dataset.visionVisual]:input.type==='checkbox'?input.checked:input.valueAsNumber};
+ const config={...visionVisual,[input.dataset.visionVisual]:input.type==='checkbox'?input.checked:input.tagName==='SELECT'?Number(input.value):input.valueAsNumber};
  visionVisualSaving=true;for(const input of visionVisualInputs)input.disabled=true;visionVisualStatus('Сохранение…');
  try{const query=new URLSearchParams({session:credentials.session}),result=await api(`/api/campaign/vision-visual?${query}`,config);acceptVisionVisual(result.visionVisual,result.campaignRevision);visionVisualStatus('Сохранено');}
  catch(e){visionVisualStatus(e.message);syncVisionVisualControls();}
  finally{visionVisualSaving=false;for(const input of visionVisualInputs)input.disabled=false;}
 }
 for(const input of visionVisualInputs)input.onchange=saveVisionVisual;
-settingsPanel.append(settingsTabs,resourceView,objectSettingsView,combatSettingsView,visionVisualView,rulesetView);
+settingsPanel.append(settingsTabs,resourceView,objectSettingsView,combatSettingsView,visionVisualView,visionDiagnosticsView,rulesetView);
 const resourceOverlayEditor=new ResourceOverlayEditor(resourceEditorMount,{save:resourceOverlays=>queueCommand('resourceOverlayConfigSet',{resourceOverlays}),toast});
 definitionsEditor.onBeforeClose=()=>{
  if(resourceOverlayEditor.saving||resourceOverlayEditor.isDirty()&&!confirm('Несохранённые настройки индикаторов будут потеряны. Закрыть?'))return false;
@@ -599,13 +604,13 @@ definitionsEditor.onBeforeClose=()=>{
  return true;
 };
 function showCampaignSettingsTab(tab){
- for(const [name,button,view] of [['resources',resourceTab,resourceView],['rulesets',rulesetTab,rulesetView],['objects',objectTab,objectSettingsView],['combat',combatTab,combatSettingsView],['vision',visionVisualTab,visionVisualView]]){
+ for(const [name,button,view] of [['resources',resourceTab,resourceView],['rulesets',rulesetTab,rulesetView],['objects',objectTab,objectSettingsView],['combat',combatTab,combatSettingsView],['vision',visionVisualTab,visionVisualView],['visionDiagnostics',visionDiagnosticsTab,visionDiagnosticsView]]){
   const active=tab===name;
   view.hidden=!active;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));
  }
  if(tab==='objects')syncObjectGlowControls();if(tab==='vision'||tab==='combat')syncVisionVisualControls();
 }
-resourceTab.onclick=()=>showCampaignSettingsTab('resources');rulesetTab.onclick=()=>showCampaignSettingsTab('rulesets');objectTab.onclick=()=>showCampaignSettingsTab('objects');combatTab.onclick=()=>showCampaignSettingsTab('combat');visionVisualTab.onclick=()=>showCampaignSettingsTab('vision');
+resourceTab.onclick=()=>showCampaignSettingsTab('resources');rulesetTab.onclick=()=>showCampaignSettingsTab('rulesets');objectTab.onclick=()=>showCampaignSettingsTab('objects');combatTab.onclick=()=>showCampaignSettingsTab('combat');visionVisualTab.onclick=()=>showCampaignSettingsTab('vision');visionDiagnosticsTab.onclick=()=>showCampaignSettingsTab('visionDiagnostics');
 $('definitionsOpen').onclick=async()=>{
  if(!isGM(state?.you||campaign?.you)||state?.playerPreview)return;
  const source=resourceOverlayState();
@@ -4547,7 +4552,15 @@ visionControls=new VisionControls({mount:visionMount,mode:sendVisionMode,avatar:
  if(state?.playerPreview){choosePreviewToken(id,!!id);return;}
  activatePlayerToken(navigationToken(id),focus);
 }});
-const diagnosticMount=document.createElement('section');diagnosticMount.className='render-diag-mount';diagnosticMount.setAttribute('aria-label','Диагностика отрисовки и сети');$('stage').append(diagnosticMount);
+const diagnosticMount=document.createElement('section');diagnosticMount.className='render-diag-mount';diagnosticMount.setAttribute('aria-label','Диагностика отрисовки и сети');const diagnosticSettings=document.createElement('div');diagnosticSettings.className='vision-diagnostics-settings';
+const inspectorDiagnostics=document.querySelector('.inspector-diagnostics');
+diagnosticSettings.append(diagnosticMount,inspectorDiagnostics,$('technicalLogToggle'));visionDiagnosticsView.append(diagnosticSettings);
+// The campaign settings are GM-only. Players and Player View retain access
+// to the same local diagnostic instance through the profile settings menu.
+const visionDiagnosticsDialog=document.createElement('dialog');visionDiagnosticsDialog.className='account-dialog vision-diagnostics-dialog';visionDiagnosticsDialog.setAttribute('aria-label','Диагностика FOV');
+visionDiagnosticsDialog.innerHTML='<h2>Диагностика FOV</h2><form method="dialog"><button type="submit">Закрыть</button></form>';document.body.append(visionDiagnosticsDialog);
+$('profileVisionDiagnostics').onclick=()=>{visionDiagnosticsDialog.insertBefore(diagnosticSettings,visionDiagnosticsDialog.querySelector('form'));visionDiagnosticsDialog.showModal();};
+visionDiagnosticsDialog.addEventListener('close',()=>visionDiagnosticsView.append(diagnosticSettings));
 const diagnosticsActive=()=>!document.hidden&&!$('app').hidden&&!$('workspace').hidden;
 const renderDiagnostics=new RenderDiagnostics({mount:diagnosticMount,send,canCompareMask:()=>!!state&&isGM(state.you)&&!previewSwitchPending,changed:()=>{dirty=true;},context:()=>({
  active:diagnosticsActive(),connected:socket?.readyState===WebSocket.OPEN,role:state?isEditorView()?'gm':state.playerPreview?'preview':'player':null,vision_mode:state?.vision?.mode??null,

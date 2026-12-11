@@ -35,23 +35,24 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 			t.Fatalf("status %d, want %d", resp.StatusCode, want)
 		}
 	}
-	const disabled = `{"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false}`
+	const disabled = `{"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false,"shapeMode":4,"nearRadius":2.1,"shapeOffset":0.5}`
 	set(player["key"], disabled, 403)
 	set(gm["key"], `{"softEdges":false}`, 400)
 	s.mu.Lock()
 	ss := s.sessions[gm["session"]]
 	defaults := visionVisualSettings(ss)
 	s.mu.Unlock()
-	if defaults != (VisionVisualSettings{SoftEdges: true, RevealMS: 0, CombatMoveMS: 500, EntityFade: true}) {
+	if defaults != (VisionVisualSettings{SoftEdges: true, RevealMS: 0, CombatMoveMS: 500, EntityFade: true, ShapeMode: 1, NearRadius: 1.6, ShapeOffset: 1}) {
 		t.Fatal("wrong defaults")
 	}
+	set(gm["key"], `{"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false,"shapeMode":2,"nearRadius":2.1,"shapeOffset":0.5}`, 400)
 	set(gm["key"], disabled, 200)
 	s.mu.Lock()
 	got := visionVisualSettings(ss)
 	rev := ss.CampaignRevision
 	snap := s.snapshotCampaign(ss, ss.Members[ss.Keys[player["key"]]]).(map[string]any)
 	s.mu.Unlock()
-	if got != (VisionVisualSettings{}) || snap["visionVisual"] != got || snap["visionVisualRevision"] != rev {
+	if got != (VisionVisualSettings{ShapeMode: 4, NearRadius: 2.1, ShapeOffset: .5}) || snap["visionVisual"] != got || snap["visionVisualRevision"] != rev {
 		t.Fatal("settings not delivered to player")
 	}
 	data, e := os.ReadFile(filepath.Join(root, "sessions.json"))

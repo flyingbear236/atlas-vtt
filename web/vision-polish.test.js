@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {DEFAULT_VISION_VISUAL,VisionPolish,EntityRevealFades,MAX_POLISH_PIXELS,auxiliaryRasterSize,revealEnabled,singleEyePaths} from './vision-polish.js';
 import {maskRasterSize} from './vision.js';
 
@@ -122,5 +124,17 @@ test('campaign reveal duration controls progress and zero disables temporal buff
 
 
 test('campaign visual defaults keep soft edges but disable territory reveal animation',()=>{
- assert.equal(DEFAULT_VISION_VISUAL.softEdges,true);assert.equal(DEFAULT_VISION_VISUAL.revealMs,0);assert.equal(DEFAULT_VISION_VISUAL.combatMoveMs,500);assert.equal(DEFAULT_VISION_VISUAL.angleOverride,0);
+ assert.equal(DEFAULT_VISION_VISUAL.softEdges,true);assert.equal(DEFAULT_VISION_VISUAL.revealMs,0);assert.equal(DEFAULT_VISION_VISUAL.combatMoveMs,500);assert.equal(DEFAULT_VISION_VISUAL.angleOverride,0);assert.equal(DEFAULT_VISION_VISUAL.shapeMode,1);assert.equal(DEFAULT_VISION_VISUAL.nearRadius,1.6);assert.equal(DEFAULT_VISION_VISUAL.shapeOffset,1);
+});
+
+
+test('campaign shape selector saves a numeric mode and only shows the relevant radius setting',async()=>{
+ const source=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+ const near={hidden:false},offset={hidden:false},select={tagName:'SELECT',type:'select-one',value:'4',dataset:{visionVisual:'shapeMode'},reportValidity:()=>true};
+ const sent=[];
+ const c={visionVisual:{...DEFAULT_VISION_VISUAL},visionVisualRevision:0,DEFAULT_VISION_VISUAL,visionVisualInputs:[select],visionVisualStatuses:[],visionVisualSaving:false,visionVisualView:{querySelector:s=>s==='[data-shape-near]'?near:offset},campaign:null,state:null,dirty:false,credentials:{session:'s'},URLSearchParams,entityReveals:{clear(){}},visionMask:{polish:{invalidate(){}}},api:async(url,config)=>{sent.push(config);return {visionVisual:config,campaignRevision:sent.length};}};
+ runInNewContext(source.slice(source.indexOf('function visionVisualStatus('),source.indexOf('for(const input of visionVisualInputs)input.onchange=saveVisionVisual;')),c);
+ c.syncVisionVisualControls();assert.equal(near.hidden,true);assert.equal(offset.hidden,true);
+ select.value='4';await c.saveVisionVisual({currentTarget:select});assert.equal(sent[0].shapeMode,4);assert.equal(near.hidden,false);assert.equal(offset.hidden,true);
+ select.value='6';await c.saveVisionVisual({currentTarget:select});assert.equal(sent[1].shapeMode,6);assert.equal(near.hidden,true);assert.equal(offset.hidden,false);
 });
