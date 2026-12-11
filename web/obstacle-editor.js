@@ -1,5 +1,5 @@
 const KINDS={wall:'Стена',window:'Окно',door:'Дверь',custom:'Препятствие'};
-const TOOLS={select:'Узлы и сегменты',chain:'Цепочка',split:'Разделить сегмент',door:'Вставить дверь',window:'Вставить окно'};
+const TOOLS={select:'Узлы и сегменты',chain:'Цепочка',rectangle:'Прямоугольник',circle:'Окружность',split:'Разделить сегмент',door:'Вставить дверь',window:'Вставить окно'};
 const SETTINGS={
  collisions:'Коллизии препятствий',
  fieldOfView:'Поле зрения',
@@ -165,6 +165,8 @@ export class ObstacleEditor{
   this.mode=labeled(this.tools,'Инструмент',select(TOOLS,'select'));
   this.mode.onchange=()=>{this.chain=null;this.nodeDrag=null;this.renderSelection();this.updateMode();this.focus();};
   this.kind=labeled(this.tools,'Вид нового сегмента',select(KINDS,'wall'));
+ this.visibleLine=checkbox(this.tools,'Видимый пунктир');this.lineColor=labeled(this.tools,'Цвет линии',el('input'));this.lineColor.type='color';this.lineColor.value='#83d9ec';
+ this.inward=checkbox(this.tools,'Видеть внутрь контура');this.hideInside=checkbox(this.tools,'Скрывать токены за входной гранью');
   this.preset=labeled(this.tools,'Пресет',select({'':'Без пресета'}));
   this.preset.onchange=()=>{
    const preset=this.presets()[this.preset.value];
@@ -274,7 +276,7 @@ export class ObstacleEditor{
  }
  newSegment(kind=this.kind.value){
   const presetId=this.preset.value;
-  return {kind,presetId,overrides:presetId?{}:{...DEFAULTS}};
+  return {kind,presetId,overrides:presetId?{}:{...DEFAULTS,blocksVision:kind!=='window'},color:this.visibleLine.checked?this.lineColor.value:undefined,visionSide:this.inward.checked?1:0,hideTokens:this.hideInside.checked};
  }
  nearestNode(point,geometry,radius,draft){
   let nearest=null,best=radius*radius;
@@ -298,6 +300,13 @@ export class ObstacleEditor{
   if(this.pending)return true;
   const geometry=this.geometry(),radius=10/this.getCamera().scale,mode=this.mode.value;
   if(mode==='chain'){this.chainPoint(point,geometry,radius);return true;}
+ if(mode==='rectangle'||mode==='circle'){
+ if(!this.chain){this.chain={nodes:{},segments:{},origin:point,preview:point,context:this.context()};this.changed();return true;}
+ const a=this.chain.origin,b=point,rad=distance(a,b);if(rad<.01)return true;
+ const points=mode==='circle'?Array.from({length:24},(_,i)=>({x:a.x+rad*Math.cos(i*Math.PI/12),y:a.y+rad*Math.sin(i*Math.PI/12)})):[{x:Math.min(a.x,b.x),y:Math.min(a.y,b.y)},{x:Math.max(a.x,b.x),y:Math.min(a.y,b.y)},{x:Math.max(a.x,b.x),y:Math.max(a.y,b.y)},{x:Math.min(a.x,b.x),y:Math.max(a.y,b.y)}];
+ if(mode==='rectangle'&&(Math.abs(a.x-b.x)<.01||Math.abs(a.y-b.y)<.01))return true;
+ const nodes={},segments={},ids=points.map(p=>{const id=newID();nodes[id]=p;return id;});ids.forEach((id,i)=>{segments[newID()]={...this.newSegment(),a:id,b:ids[(i+1)%ids.length]};});if(this.patch({nodes,segments},this.chain.context))this.chain=null;return true;
+ }
   const id=mode==='select'?this.nearestNode(point,geometry,radius):null;
   if(id){
    this.nodeDrag={id,pointerId:event.pointerId,context:this.context(),start:geometry.nodes[id],origin:point,point:geometry.nodes[id]};
@@ -315,6 +324,7 @@ export class ObstacleEditor{
  pointerMove(event,point){
   if(!this.editing())return false;
   if(this.nodeDrag?.pointerId===event.pointerId){this.nodeDrag.point=this.nodePosition(this.nodeDrag,point);this.changed();}
+  else if(this.chain?.origin){this.chain.preview=point;this.changed();}
   else if(this.chain){
    const geometry=this.geometry();
    const snap=this.nearestNode(point,geometry,10/this.getCamera().scale,this.chain.nodes);
@@ -361,6 +371,7 @@ export class ObstacleEditor{
  finishChain(){
   const chain=this.chain;
   if(!chain||!Object.keys(chain.segments).length)return;
+  if(chain.first===chain.last&&Object.values(chain.segments).some(e=>e.visionSide)){const node=id=>chain.nodes[id]||this.geometry().nodes[id];let area=0;for(const e of Object.values(chain.segments)){const a=node(e.a),b=node(e.b);area+=a.x*b.y-b.x*a.y;}for(const e of Object.values(chain.segments))if(e.visionSide)e.visionSide=area>=0?1:-1;}
   if(this.patch({nodes:chain.nodes,segments:chain.segments},chain.context)){
    this.chain=null;
    this.updateMode();
@@ -372,7 +383,7 @@ export class ObstacleEditor{
   if(event.key==='Escape'){
    if(this.chain||this.nodeDrag){this.chain=null;this.nodeDrag=null;this.updateMode();}
    else this.deactivate();
-  }else if(event.key==='Enter'&&this.chain)this.finishChain();
+  }else if(event.key==='Enter'&&this.chain&&!this.chain.origin)this.finishChain();
   else if(event.key==='Delete')this.removeSelected();
   else return false;
   event.preventDefault();
@@ -391,7 +402,10 @@ export class ObstacleEditor{
   this.selection.append(el('strong','Выбранный сегмент'));
   const kind=labeled(this.selection,'Вид',select(KINDS,segment.kind));
   const preset=labeled(this.selection,'Пресет',select(this.presetOptions(),segment.presetId||''));
-  const details=el('details');
+  const visible=checkbox(this.selection,'Видимый пунктир',!!segment.color),color=labeled(this.selection,'Цвет линии',el('input'));color.type='color';color.value=segment.color||'#83d9ec';
+ const side=labeled(this.selection,'Сторона перекрытия',select({'0':'Обе стороны','1':'Положительная сторона A–B','-1':'Отрицательная сторона A–B'},String(segment.visionSide||0)));
+ const hideTokens=checkbox(this.selection,'Скрывать токены за гранью',segment.hideTokens);
+ const details=el('details');
   details.append(el('summary','Переопределения'));
   const read=propertyInputs(details,segment.overrides);
   const door=el('div');
@@ -400,7 +414,7 @@ export class ObstacleEditor{
   door.hidden=kind.value!=='door';
   kind.onchange=()=>{door.hidden=kind.value!=='door';};
   this.selection.append(details,door,button('Сохранить сегмент',()=>this.patch({segments:{[id]:{
-   ...segment,kind:kind.value,presetId:preset.value,overrides:read(),
+   ...segment,kind:kind.value,presetId:preset.value,overrides:read(),color:visible.checked?color.value:undefined,visionSide:Number(side.value),hideTokens:hideTokens.checked,
    open:kind.value==='door'&&open.checked,hidden:kind.value==='door'&&hidden.checked
   }}})));
   if(segment.kind==='door')this.selection.append(button(segment.open?'Закрыть дверь':'Открыть дверь',
@@ -448,7 +462,7 @@ export class ObstacleEditor{
    const a=node(segment.a),b=node(segment.b);
    if(!a||!b||Math.min(a.x,b.x)>view.right+30*r||Math.max(a.x,b.x)<view.left-30*r||
     Math.min(a.y,b.y)>view.bottom+30*r||Math.max(a.y,b.y)<view.top-30*r)return;
-   ctx.strokeStyle=id===this.selected?'#ffdc9c':({wall:'#ded6be',window:'#83d9ec',door:'#e7b579',custom:'#c6a9ec'})[segment.kind];
+   ctx.strokeStyle=id===this.selected?'#ffdc9c':segment.color||({wall:'#ded6be',window:'#83d9ec',door:'#e7b579',custom:'#c6a9ec'})[segment.kind];
    ctx.lineWidth=(id===this.selected?3:2)*r;
    ctx.setLineDash(segment.hidden||segment.open?[5*r,3*r]:[]);
    line(a,b);
@@ -472,6 +486,7 @@ export class ObstacleEditor{
   for(const [id,segment] of prepared.segments)drawSegment(id,segment);
   for(const [id,segment] of entries(this.chain?.segments||{}))drawSegment(id,segment);
   ctx.setLineDash([]);
+  if(this.chain?.origin&&this.chain.preview){const a=this.chain.origin,b=this.chain.preview;ctx.strokeStyle='#ffdc9c';ctx.lineWidth=r;ctx.setLineDash([4*r,4*r]);ctx.beginPath();if(this.mode.value==='circle')ctx.arc(a.x,a.y,distance(a,b),0,Math.PI*2);else ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.stroke();ctx.setLineDash([]);}
   if(this.chain?.cursor){
    ctx.strokeStyle='#ffdc9c';ctx.lineWidth=r;ctx.setLineDash([4*r,4*r]);
    line(node(this.chain.last),this.chain.cursor);ctx.setLineDash([]);

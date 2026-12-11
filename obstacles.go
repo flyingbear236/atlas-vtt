@@ -44,13 +44,16 @@ type ObstaclePreset struct {
 }
 
 type ObstacleSegment struct {
-	A         string             `json:"a"`
-	B         string             `json:"b"`
-	Kind      string             `json:"kind"`
-	PresetID  string             `json:"presetId,omitempty"`
-	Overrides ObstacleProperties `json:"overrides"`
-	Open      bool               `json:"open,omitempty"`
-	Hidden    bool               `json:"hidden,omitempty"`
+	A          string             `json:"a"`
+	B          string             `json:"b"`
+	Kind       string             `json:"kind"`
+	PresetID   string             `json:"presetId,omitempty"`
+	Overrides  ObstacleProperties `json:"overrides"`
+	Open       bool               `json:"open,omitempty"`
+	Hidden     bool               `json:"hidden,omitempty"`
+	Color      string             `json:"color,omitempty"`
+	VisionSide int                `json:"visionSide,omitempty"`
+	HideTokens bool               `json:"hideTokens,omitempty"`
 }
 
 // The segment key is also the door's stable identity, scoped to scene/floor.
@@ -164,6 +167,9 @@ func (s ObstacleSegment) properties(presets *compiledObstaclePresets) ObstaclePr
 func validateObstacleSegment(g *ObstacleGeometry, key string, segment ObstacleSegment) error {
 	a, aOK := g.Nodes[segment.A]
 	b, bOK := g.Nodes[segment.B]
+	if segment.VisionSide < -1 || segment.VisionSide > 1 || segment.Color != "" && !validWallColor(segment.Color) {
+		return errInvalidGeometry
+	}
 	if validateID(key) != nil || !aOK || !bOK || samePoint(a, b) ||
 		!validObstacleKind(segment.Kind) || segment.Kind != "door" && (segment.Open || segment.Hidden) ||
 		segment.PresetID != "" && validateID(segment.PresetID) != nil {
@@ -179,6 +185,17 @@ func validateObstacleReferences(segment ObstacleSegment, rules RulesetSnapshot) 
 	return validateObstacleProperties(segment.Overrides, rules.Registry.Effects, true)
 }
 
+func validWallColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
 func validateObstacleGeometry(g *ObstacleGeometry) error {
 	if g == nil {
 		return nil

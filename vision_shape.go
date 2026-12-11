@@ -38,6 +38,8 @@ func (c visionShapeConfig) world(size float64) visionShapeConfig {
 	// Irrelevant parameters must not invalidate an ordinary cone.
 	if c.mode == 6 {
 		c.near = 0
+	} else if c.mode == 4 {
+		c.offset = min(c.offset, c.near)
 	} else {
 		c.offset = 0
 	}
@@ -53,6 +55,9 @@ type visionShape struct {
 }
 
 func newVisionShape(c visionShapeConfig, angle float64) visionShape {
+	if c.mode == 4 {
+		c.offset = min(c.offset, c.near)
+	}
 	s := visionShape{visionShapeConfig: c, half: angle / 2}
 	if angle >= fullCircle || c.mode == 6 && c.offset <= 0 || c.mode != 6 && c.near <= 0 || (c.mode == 5 || c.mode == 7) && s.half >= shoulderHalf {
 		s.mode = 1
@@ -95,9 +100,12 @@ func (s visionShape) limit(u, r float64) float64 {
 	case 3:
 		d = s.near
 	case 4:
-		d = s.near
+		d = s.offset*math.Cos(u) + math.Sqrt(max(0, s.near*s.near-s.offset*s.offset*math.Sin(u)*math.Sin(u)))
 		if s.half < math.Pi/2 && u < math.Pi/2 {
-			d = s.near / math.Sin(u)
+			lateral := s.near / math.Sin(u)
+			if lateral*math.Cos(u) >= s.offset {
+				d = max(d, lateral)
+			}
 		}
 	case 5, 7:
 		if u >= shoulderHalf {
@@ -125,7 +133,7 @@ func (s visionShape) events(r float64) []float64 {
 	values := []float64{s.half, s.half + rayAngleInset}
 	switch s.mode {
 	case 4:
-		values = append(values, math.Pi/2)
+		values = append(values, math.Pi/2, math.Atan2(s.near, s.offset))
 		if s.near < r {
 			values = append(values, math.Asin(s.near/r))
 		}

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MAP_BACKGROUND, visionContains, lookAngle, lookHandle, hitLookHandle, VisionMask, VisionControls, updateVisionView, maskRasterSize, visionUIChanged, visionAreaUIChanged, visionInitiativeUIChanged} from './vision.js';
+import {MAP_BACKGROUND, visibleWallIntervals, visionContains, lookAngle, lookHandle, hitLookHandle, VisionMask, VisionControls, updateVisionView, maskRasterSize, visionUIChanged, visionAreaUIChanged, visionInitiativeUIChanged} from './vision.js';
 import {areasAtPoint, drawAreaShape, AreaProjection} from './spatial-actions.js';
 
 const p=(x,y)=>({x,y});
@@ -302,3 +302,12 @@ test('foreground sprite uses a stable bounded surface while crossing fractional 
  mask.drawForegroundRect(300,200,2,{left:301,top:0,width:80,height:80},()=>assert.fail('offscreen'));
  assert.equal(mask.foreground,null);
 });
+
+ test('wall centreline includes visible boundary and excludes hidden extensions',()=>{
+ const v={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};
+ assert.deepEqual(visibleWallIntervals([-5,0,15,0],v,'f'),[[.25,.75]]);
+ assert.deepEqual(visibleWallIntervals([-5,5,15,5],v,'f'),[[.25,.75]]);
+ assert.deepEqual(visibleWallIntervals([-5,-1,15,-1],v,'f'),[]);
+ assert.deepEqual(visibleWallIntervals([-5,0,15,0],{...v,predictionClips:{0:rectangle(2,0,8,10)}},'f'),[[.35,.65]]);
+ assert.deepEqual(visibleWallIntervals([0,0,10,0],v,'other'),[]);
+ });

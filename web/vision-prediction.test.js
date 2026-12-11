@@ -191,7 +191,7 @@ test('all six lab shapes use one central observer and retain their distinct boun
  const points=[[[15,0],[1,1,1,1,1,1]],[[-3,0],[0,1,1,0,1,0]],[[8,7],[0,0,1,0,1,0]],[[6,5.5],[0,0,1,0,1,1]],[[2,4],[0,1,1,1,1,1]],[[21,0],[0,0,0,0,0,0]]];
  const pred=new VisionPredictor(),geometry={edges:[],smoke:[]},local={...pose(),stable:true};
  for(const [i,mode] of [1,3,4,5,6,7].entries()){
-  const shape=visionShape(75,mode,8,5),v=view({...eye(p(0,0),75),shapeMode:mode,nearRadius:8,shapeOffset:5},[rect(-20,-20,20,20)],geometry);
+  const shape=visionShape(75,mode,8,mode===4?0:5),v=view({...eye(p(0,0),75),shapeMode:mode,nearRadius:8,shapeOffset:mode===4?0:5},[rect(-20,-20,20,20)],geometry);
   // Changing shape at the same pose, within the throttle interval, must rebuild.
   const result=pred.render(v,local,{editor:true,now:i});
   for(const [[x,y],expected] of points){assert.equal(Math.hypot(x,y)<=shape.limit(Math.abs(Math.atan2(y,x)),20),!!expected[i],`analytic ${mode}: ${x},${y}`);assert.equal(sees(result,x,y),!!expected[i],`contour ${mode}: ${x},${y}`);}
@@ -216,3 +216,9 @@ test('expanded shoulders respect walls, restricted authorization, range and toke
   if(angle===360)assert.ok(sees(r,-radius/2,0));
  }
 });
+
+ test('forward circle and directed walls',()=>{
+ const shape=visionShape(75,4,8,5);assert.equal(shape.limit(Math.PI,20),3);assert.ok(shape.limit(Math.PI/2,20)<8);
+ const pred=new VisionPredictor(),local={...pose(),stable:true},v=view(eye(p(0,0),360),[rect(-20,-20,20,20)],{edges:[],directed:[[3,-20,3,20,-1],[9,-20,9,20,1]],smoke:[]});
+ const result=pred.render(v,local,{editor:true,now:0});assert.ok(sees(result,5,0));assert.equal(sees(result,12,0),false);
+ });

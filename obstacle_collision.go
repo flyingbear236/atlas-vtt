@@ -16,9 +16,10 @@ type obstacleIndexNode struct {
 }
 
 type obstacleIndex struct {
-	edges   []obstacleEdge
-	nodes   []obstacleIndexNode
-	version uint64
+	edges    []obstacleEdge
+	directed map[obstacleEdge]int
+	nodes    []obstacleIndexNode
+	version  uint64
 }
 
 type preparedObstacles struct {
@@ -93,6 +94,13 @@ func (scene *Scene) obstacleIndex(floor Floor, presets *compiledObstaclePresets)
 	return index
 }
 
+func (ix *obstacleIndex) allowsRay(e obstacleEdge, from ScenePoint) bool {
+	if ix.directed == nil {
+		return true
+	}
+	side := ix.directed[e]
+	return side == 0 || float64(side)*obstacleDeterminant(e[2]-e[0], e[3]-e[1], from.X-e[0], from.Y-e[1]) >= 0
+}
 func (ix obstacleIndex) blocks(from, to ScenePoint) bool {
 	return len(ix.nodes) > 0 && ix.query(len(ix.nodes)-1, segmentBounds(from, to), from, to)
 }
@@ -106,7 +114,7 @@ func (ix obstacleIndex) query(i int, bounds AABB, from, to ScenePoint) bool {
 		return ix.query(node.left, bounds, from, to) || ix.query(node.right, bounds, from, to)
 	}
 	for _, edge := range ix.edges[node.first:node.end] {
-		if edge.bounds().intersects(bounds) && edge.blocks(from, to) {
+		if ix.allowsRay(edge, from) && edge.bounds().intersects(bounds) && edge.blocks(from, to) {
 			return true
 		}
 	}
@@ -156,6 +164,12 @@ type obstacleProjection struct {
 	Version  uint64            `json:"version,omitempty"`
 	Edges    []obstacleEdge    `json:"edges,omitempty"`
 	Geometry *ObstacleGeometry `json:"geometry,omitempty"`
+	Lines    []wallLine        `json:"lines,omitempty"`
+}
+
+type wallLine struct {
+	Edge  obstacleEdge `json:"edge"`
+	Color string       `json:"color"`
 }
 
 func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) obstacleProjection {
@@ -163,6 +177,16 @@ func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) ob
 	view := obstacleProjection{FloorID: floorID}
 	if !player {
 		view.Geometry = floor.Obstacles
+	}
+	if floor.Obstacles != nil {
+		for _, id := range sortedDefinitionIDs(floor.Obstacles.Segments) {
+			s := floor.Obstacles.Segments[id]
+			if s.Color == "" || player && s.Hidden {
+				continue
+			}
+			a, b := floor.Obstacles.Nodes[s.A], floor.Obstacles.Nodes[s.B]
+			view.Lines = append(view.Lines, wallLine{obstacleEdge{a.X, a.Y, b.X, b.Y}, s.Color})
+		}
 	}
 	if scene.ObstacleSettings.Collisions {
 		index := scene.obstacleIndex(floor, ss.Ruleset.obstaclePlan)

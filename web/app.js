@@ -1,7 +1,7 @@
 import {RenderDiagnostics} from './render-diagnostics.js';
 import {VisionPredictor,headingDistance,polygonContains} from './vision-prediction.js';
 import {DEFAULT_VISION_VISUAL,EntityRevealFades} from './vision-polish.js';
-import {MAP_BACKGROUND,VisionControls,VisionMask,visionContains,updateVisionView,visionUIChanged,visionAreaUIChanged,visionInitiativeUIChanged} from './vision.js';
+import {MAP_BACKGROUND,VisionControls,VisionMask,VisibleWalls,visionContains,updateVisionView,visionUIChanged,visionAreaUIChanged,visionInitiativeUIChanged} from './vision.js';
 import {spatialTargetStatus,drawSceneAreas,drawAreaCircle,AreaProjection,AreaBursts,areasAtPoint,areaInspectionLines,traceActionGuide,actionDoorAt,drawActionDoors} from './spatial-actions.js';
 import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides,MIN_TOKEN_SIZE,MAX_TOKEN_SIZE} from './map-tools.js';
 import {initCampaignLobby,bindInvitationDialog} from './player-auth.js';
@@ -206,7 +206,7 @@ let visionControls,visionHoverID='',visionProbe=null;
 // command or geometry history is accumulated by the controls.
 let followLook=true,followCamera=false,rpgContext='',controlCursor=null,aimSession=null,planPan=null,controlFrame=0;
 const moveKeys=new Set(),movementKeys=new Set(['KeyW','KeyA','KeyS','KeyD']);
-const visionMask=new VisionMask($('stage')),visionPredictor=new VisionPredictor(),areaProjection=new AreaProjection(),entityReveals=new EntityRevealFades();
+const visibleWalls=new VisibleWalls(),visionMask=new VisionMask($('stage')),visionPredictor=new VisionPredictor(),areaProjection=new AreaProjection(),entityReveals=new EntityRevealFades();
 let visionVisual=DEFAULT_VISION_VISUAL,visionVisualRevision=-1;
 let visionFollow=null;
 const CONTENT_COMMANDS=new Set(['move','final','combatMove','visionDirection','visionDirectionFinal','visionDirectionPreview','properties','create','delete','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','transitionCreate','transitionUpdate','transitionDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','patchObstacles','setObstacleSettings','mapToolsSet','initiativeUpdate','areaCreate','areaDelete','areaGeometrySet']);
@@ -538,7 +538,7 @@ const visionVisualView=document.createElement('section');visionVisualView.classN
 visionVisualView.innerHTML=`<h3>Геометрия поля зрения</h3>
  <label><select data-vision-visual="shapeMode"><option value="1">01. Обычный конус</option><option value="3">03. Конус + круг 360°</option><option value="4">04. Круг + конус с прямыми плечами</option><option value="5">05. Конус с плавными плечами</option><option value="6">06. Смещённая форма</option><option value="7">07. Скруглённые прямые плечи</option></select><span><strong>Форма FOV</strong><small>Как в лаборатории FOV. Все формы проверяют препятствия из центра токена и ограничены дальностью из рулсета.</small></span></label>
  <label data-shape-near><input type="number" min="0" max="4" step="0.1" required data-vision-visual="nearRadius"><span><strong>Ближняя зона, R</strong><small>В радиусах токена, включая сам токен. 0 — обычный конус.</small></span></label>
- <label data-shape-offset><input type="number" min="0" max="1" step="0.05" required data-vision-visual="shapeOffset"><span><strong>Смещение вершины назад, R</strong><small>Только для формы 06. 1 — задний край токена; источник проверки стен остаётся в центре.</small></span></label>
+ <label data-shape-offset><input type="number" min="0" max="1" step="0.05" required data-vision-visual="shapeOffset"><span><strong>Смещение формы, R</strong><small>Для формы 06 — назад, для формы 04 — смещение круга вперёд. Источник проверки стен остаётся в центре.</small></span></label>
  <h3>Отображение поля зрения</h3>
  <label><input type="checkbox" data-vision-visual="softEdges"><span><strong>Мягкие границы видимости</strong><small>Плавный переход в затемнение вдоль внутренней границы FOV.</small></span></label>
  <label><input type="number" min="0" max="2000" step="1" required data-vision-visual="revealMs"><span><strong>Плавное раскрытие территории, мс</strong><small>0 — выключено. Потеря видимости происходит сразу.</small></span></label>
@@ -575,7 +575,7 @@ async function saveTurnSettings(){
 turnEnabled.onchange=turnPrice.onchange=saveTurnSettings;
 const visionVisualInputs=[...visionVisualView.querySelectorAll('[data-vision-visual]'),...combatAnimationSettings.querySelectorAll('[data-vision-visual]')],visionVisualStatuses=[visionVisualView.querySelector('[data-vision-visual-status]'),combatAnimationSettings.querySelector('[data-vision-visual-status]')];let visionVisualSaving=false;
 function visionVisualStatus(text){for(const node of visionVisualStatuses)node.textContent=text;}
-function syncVisionVisualControls(){for(const input of visionVisualInputs){const value=visionVisual[input.dataset.visionVisual];if(input.type==='checkbox')input.checked=!!value;else input.value=value;}visionVisualView.querySelector('[data-shape-near]').hidden=![3,4,5,7].includes(visionVisual.shapeMode);visionVisualView.querySelector('[data-shape-offset]').hidden=visionVisual.shapeMode!==6;}
+function syncVisionVisualControls(){for(const input of visionVisualInputs){const value=visionVisual[input.dataset.visionVisual];if(input.type==='checkbox')input.checked=!!value;else input.value=value;}visionVisualView.querySelector('[data-shape-near]').hidden=![3,4,5,7].includes(visionVisual.shapeMode);visionVisualView.querySelector('[data-shape-offset]').hidden=![4,6].includes(visionVisual.shapeMode);}
 function acceptVisionVisual(config,revision){
  if(!config||!Number.isFinite(revision)||revision<visionVisualRevision)return;
  const maskChanged=visionVisual.softEdges!==config.softEdges||visionVisual.revealMs!==config.revealMs,changed=maskChanged||visionVisual.entityFade!==config.entityFade||visionVisual.combatMoveMs!==config.combatMoveMs||visionVisual.angleOverride!==config.angleOverride||visionVisual.shapeMode!==config.shapeMode||visionVisual.nearRadius!==config.nearRadius||visionVisual.shapeOffset!==config.shapeOffset;
@@ -4458,9 +4458,12 @@ function draw(now){dirty=false;tokenEffectBadges.length=0;imagePlans=new Map();f
  const gridView=mapTools.gridPresentation(grid);if(grid&&grid.key!==gridView.key)grid=null;$('grid').classList.toggle('active',gridView.visible);if(gridView.visible){const {step,x:originX,y:originY}=gridSpec(gridView.settings);const screenStep=step*camera.scale;if(screenStep>=12){ctx.save();const floor=state?.floors?.[currentFloorID];if(!gm&&floor?.renderBounds)clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);ctx.strokeStyle=gridView.preview?'#c2d89b65':'#8ea18a16';ctx.lineWidth=1/camera.scale;ctx.beginPath();for(let x=originX+Math.floor((camera.x-originX)/step)*step;x<right;x+=step){ctx.moveTo(x,camera.y);ctx.lineTo(x,bottom);}for(let y=originY+Math.floor((camera.y-originY)/step)*step;y<bottom;y+=step){ctx.moveTo(camera.x,y);ctx.lineTo(right,y);}ctx.stroke();ctx.restore();}}
  if(gm){const group=selectedAssetElements();if(drag?.type==='assetGroup'&&drag.transforms){const transforms=new Map(drag.transforms.map(e=>[e.id,e.transform]));for(let i=0;i<group.length;i++)if(transforms.has(group[i].id))group[i]={...group[i],transform:transforms.get(group[i].id)};}if(group.length>1){const b=groupBounds(group);ctx.save();ctx.strokeStyle='#edf8d5';ctx.fillStyle='#edf8d5';ctx.lineWidth=2/camera.scale;ctx.strokeRect(b.left,b.top,b.right-b.left,b.bottom-b.top);ctx.setLineDash([4/camera.scale,4/camera.scale]);for(const e of group){const t=e.transform;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.strokeRect(-t.width/2,-t.height/2,t.width,t.height);ctx.restore();}ctx.setLineDash([]);ctx.beginPath();ctx.moveTo(b.x,b.top);ctx.lineTo(b.x,b.top-28/camera.scale);ctx.stroke();ctx.beginPath();ctx.arc(b.x,b.top-28/camera.scale,5/camera.scale,0,Math.PI*2);ctx.fill();ctx.restore();}if(drag?.type==='assetArea'&&drag.moved){const a=drag.start,b=drag.current;ctx.save();ctx.strokeStyle='#c2d89b';ctx.fillStyle='#c2d89b22';ctx.lineWidth=1/camera.scale;ctx.fillRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.strokeRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.restore();}}
  if(state&&(state.areas?.length||areaBursts.active)){ctx.save();if(!gm&&state.floors?.[currentFloorID]?.renderBounds)clipFloorRenderBounds(ctx,state,state.floors[currentFloorID],renderBoundsPaths);drawSceneAreas(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom});areaBursts.draw(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom},now);ctx.restore();}
+
  if(state&&!obstacleEditor.active)drawActionDoors(ctx,state,currentFloorID,camera.scale,{left:camera.x,top:camera.y,right,bottom});
+ let wallVision=null;
  if(state?.vision){
   const pose=predictionPose(now,confirmedPose),displayVision=visionPredictor.render(state.vision,pose,{context:predictionContext(),editor:gm,enabled:renderDiagnostics.predictionEnabled(),connected:socket?.readyState===WebSocket.OPEN,now,diagnostics:renderDiagnostics});
+  wallVision=displayVision;
   const maskStarted=performance.now();
   const maskResult=visionMask.draw(ctx,displayVision,camera,viewport.w,viewport.h,dpr,{...maskOptions,floorId:currentFloorID,now,softEdges:visionVisual.softEdges,smoothReveal:visionVisual.revealMs>0,revealMs:visionVisual.revealMs,effectContext:predictionContext()+visionPresentationContext(state.vision)});
   const maskMs=performance.now()-maskStarted;renderDiagnostics.maskResult(maskResult,maskMs);if(maskResult.polishPixels){renderDiagnostics.sample('mask_polish_cpu_ms',maskResult.polishMs);renderDiagnostics.sample('mask_polish_pixels',maskResult.polishPixels);}if(maskResult.polishActive)renderDiagnostics.count('mask_reveal_frames');if(maskResult.polishBypassed)renderDiagnostics.count('mask_polish_bypassed');
@@ -4499,6 +4502,7 @@ function draw(now){dirty=false;tokenEffectBadges.length=0;imagePlans=new Map();f
    if(foreground&&canMove(foreground)&&foreground.floorId===currentFloorID&&pointInRenderBounds(state,currentFloorID,at.x,at.y)&&renderDiagnostics.predictionEnabled()&&!visionContains(displayVision,currentFloorID,at.x,at.y))visionMask.drawForeground(camera,viewport.w,viewport.h,dpr,{...foreground,x:at.x,y:at.y},g=>drawOwnedVisionToken(g,foreground,at,dpr));else visionMask.clearForeground();
   }
  }else {renderDiagnostics.setPredictionCoverage(null);visionMask.draw(ctx,null,camera,viewport.w,viewport.h,dpr);}
+ visibleWalls.draw(ctx,state&&!obstacleEditor.active?state.obstacles?.lines:null,gm?null:wallVision,currentFloorID,camera,{right,bottom},visionMask.overlay);
  if(gm)drawPresetDropTarget();
  const guideStarted=performance.now();drawActionTargetGuide();
  drawCombatMovementGuide();renderDiagnostics.sample('spatial_guides_cpu_ms',performance.now()-guideStarted);

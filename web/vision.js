@@ -23,6 +23,63 @@ export function visionContains(vision,floor,x,y){
  }
  return false;
 }
+// Clip the centreline, including polygon boundaries, rather than clipping the
+// painted stroke. Restricted eyes must satisfy both of their contours.
+export function visibleWallIntervals(edge,vision,floor){
+ if(!vision||vision.mode==='full')return [[0,1]];
+ if(vision.floorId!==floor)return [];
+ const [x,y,a,b]=edge,dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
+ if(!len)return [];
+ const cross=(u,v)=>dx*v-dy*u,eps=1e-6;
+ const cuts=[0,1],polys=vision.masks||[],clips=vision.predictionClips||{};
+ const add=t=>{if(t>0&&t<1)cuts.push(t);};
+ const collect=poly=>{for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+  const p=poly[j],q=poly[i],u=p.x-x,v=p.y-y,s=q.x-p.x,t=q.y-p.y,den=cross(s,t);
+  if(Math.abs(den)>1e-12){const k=-cross(u,v)/den;if(k>=0&&k<=1)add((u*t-v*s)/den);}
+  else if(Math.abs(cross(u,v))<=eps*len){add((u*dx+v*dy)/(len*len));add(((q.x-x)*dx+(q.y-y)*dy)/(len*len));}
+ }};
+ const contains=(poly,px,py)=>{if(!poly?.length)return false;if(polygonContainsPoint(poly,px,py))return true;
+  for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+   const p=poly[j],q=poly[i],u=q.x-p.x,v=q.y-p.y,l=Math.hypot(u,v);if(!l)continue;
+   const xx=px-p.x,yy=py-p.y,d=xx*u+yy*v;
+   if(Math.abs(u*yy-v*xx)<=eps*l&&d>=-eps*l&&d<=l*l+eps*l)return true;
+  }return false;
+ };
+ for(let i=0;i<polys.length;i++){collect(polys[i]);if(clips[i])collect(clips[i]);}
+ cuts.sort((a,b)=>a-b);const result=[];
+ for(let i=1;i<cuts.length;i++){const lo=cuts[i-1],hi=cuts[i];if(hi-lo<1e-10)continue;const t=(lo+hi)/2,px=x+dx*t,py=y+dy*t;
+  if(polys.some((poly,j)=>contains(poly,px,py)&&(!(j in clips)||contains(clips[j],px,py)))){
+   const last=result.at(-1);if(last&&lo-last[1]<1e-10)last[1]=hi;else result.push([lo,hi]);
+  }
+ }return result;
+}
+
+// A vector overlay above the opaque mask; no additional viewport raster.
+export class VisibleWalls{
+ constructor(){this.svg=null;this.cache=new WeakMap();this.masks=null;this.clips=null;this.floor=null;}
+ draw(ctx,lines,vision,floor,camera,view,overlay){
+  if(this.masks!==vision?.masks||this.clips!==vision?.predictionClips||this.floor!==floor||this.mode!==vision?.mode){this.mode=vision?.mode;this.cache=new WeakMap();this.masks=vision?.masks;this.clips=vision?.predictionClips;this.floor=floor;}
+  if(this.svg&&this.svg.parentNode!==overlay){this.svg.remove();this.svg=null;}
+  const ns='http://www.w3.org/2000/svg',scale=camera.scale,r=1/scale;
+  if(overlay&&lines?.length&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
+  const svg=this.svg;if(svg){if(overlay.lastChild!==svg)overlay.append(svg);svg.setAttribute('viewBox',`${camera.x} ${camera.y} ${view.right-camera.x} ${view.bottom-camera.y}`);svg.replaceChildren();}
+  if(!lines?.length)return;
+  ctx.save();ctx.lineWidth=1.5*r;ctx.setLineDash([5*r,4*r]);
+  for(const line of lines){const [x,y,a,b]=line.edge;if(Math.min(x,a)>view.right||Math.max(x,a)<camera.x||Math.min(y,b)>view.bottom||Math.max(y,b)<camera.y)continue;
+   let intervals=this.cache.get(line);if(!intervals){intervals=visibleWallIntervals(line.edge,vision,floor);this.cache.set(line,intervals);}
+   const dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
+   for(const [lo,hi] of intervals){const x1=x+dx*lo,y1=y+dy*lo,x2=x+dx*hi,y2=y+dy*hi;
+    if(svg){const path=document.createElementNS(ns,'path');path.setAttribute('d',`M${x1} ${y1}L${x2} ${y2}`);path.setAttribute('stroke',line.color);path.setAttribute('stroke-width',1.5*r);path.setAttribute('stroke-dasharray',`${5*r} ${4*r}`);path.setAttribute('stroke-dashoffset',-lo*len);svg.append(path);}
+    else{ctx.strokeStyle=line.color;ctx.lineDashOffset=-lo*len;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
+    for(const t of [lo,hi]){if(t!==0&&t!==1)continue;const px=x+dx*t,py=y+dy*t;
+     if(svg){const c=document.createElementNS(ns,'circle');c.setAttribute('cx',px);c.setAttribute('cy',py);c.setAttribute('r',2*r);c.setAttribute('fill',line.color);svg.append(c);}
+     else{ctx.fillStyle=line.color;ctx.beginPath();ctx.arc(px,py,2*r,0,Math.PI*2);ctx.fill();}
+    }
+   }
+  }ctx.restore();
+ }
+}
+
 function polygonPath(ctx,polygon){
  ctx.beginPath();ctx.moveTo(polygon[0].x,polygon[0].y);
  for(let i=1;i<polygon.length;i++)ctx.lineTo(polygon[i].x,polygon[i].y);

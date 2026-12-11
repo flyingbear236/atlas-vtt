@@ -188,8 +188,9 @@ type visionPredictionEye struct {
 }
 
 type visionPredictionGeometry struct {
-	Edges []obstacleEdge `json:"edges"`
-	Smoke [][]ScenePoint `json:"smoke"`
+	Edges    []obstacleEdge `json:"edges"`
+	Directed [][5]float64   `json:"directed,omitempty"`
+	Smoke    [][]ScenePoint `json:"smoke"`
 }
 
 type visionPresentation struct {
@@ -256,7 +257,16 @@ func (v *peerVision) seesToken(scene *Scene, t Token, keepOwned bool) bool {
 	if keepOwned || slices.Contains(v.ids, t.ID) {
 		return true
 	}
-	return t.Opacity > 0 && v.seesPoint(floor, ScenePoint{t.X, t.Y})
+	if t.Opacity <= 0 {
+		return false
+	}
+	point := ScenePoint{t.X, t.Y}
+	for _, eye := range v.eyes {
+		if eye.sees(point) && !eye.key.opacity.floor.tokenVision.blocks(eye.key.center, point) {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *peerVision) seesElement(e SceneElement) bool {

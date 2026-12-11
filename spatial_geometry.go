@@ -27,6 +27,7 @@ type spatialFloorGeometry struct {
 	source           *ObstacleGeometry
 	presets          *compiledObstaclePresets
 	vision           obstacleIndex
+	tokenVision      obstacleIndex
 	privateVision    bool
 	areas            obstacleIndex
 	categories       map[obstacleEdge]map[string]bool
@@ -57,6 +58,7 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 	}
 	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}, actionProperties: map[obstacleEdge][]actionObstacleProperties{}, doorIDs: map[obstacleEdge][]string{}}
 	if source != nil {
+		visionSides := map[obstacleEdge]int{}
 		for id, segment := range source.Segments {
 			// A secret door may disclose its existence or state even when open.
 			if segment.Hidden {
@@ -85,6 +87,17 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 			}
 			if p.BlocksVision != nil && *p.BlocksVision {
 				current.vision.edges = append(current.vision.edges, e)
+				side := segment.VisionSide
+				if source.Nodes[segment.A] != a {
+					side = -side
+				}
+				if previous, ok := visionSides[e]; ok && previous != side {
+					side = 0
+				}
+				visionSides[e] = side
+				if segment.HideTokens && segment.VisionSide != 0 {
+					current.tokenVision.edges = append(current.tokenVision.edges, e)
+				}
 			}
 			if p.Areas != nil {
 				for category, blocked := range *p.Areas {
@@ -99,10 +112,12 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 				}
 			}
 		}
+		current.vision.directed = visionSides
 	}
 	current.actions.buildTree()
 	current.doors.buildTree()
 	current.vision.buildTree()
+	current.tokenVision.buildTree()
 	current.areas.buildTree()
 	geometry.floors[floorID] = current
 	return current
@@ -204,6 +219,9 @@ func (ix *obstacleIndex) rayLength(i int, ray spatialRay, limit float64) float64
 		return ix.rayLength(n.right, ray, ix.rayLength(n.left, ray, limit))
 	}
 	for _, e := range ix.edges[n.first:n.end] {
+		if !ix.allowsRay(e, ray.origin) {
+			continue
+		}
 		dx, dy := e[2]-e[0], e[3]-e[1]
 		qx, qy := e[0]-ray.origin.X, e[1]-ray.origin.Y
 		den := ray.x*dy - ray.y*dx
@@ -418,7 +436,14 @@ func (scene *Scene) opacityGeometry(floorID string, presets *compiledObstaclePre
 	}
 	next.index.buildTree()
 	if len(floor.vision.edges)+len(next.index.edges) <= predictionEdgeLimit && len(smoke) == len(keys) {
-		next.prediction = &visionPredictionGeometry{Edges: floor.vision.edges, Smoke: smoke}
+		next.prediction = &visionPredictionGeometry{Smoke: smoke}
+		for _, e := range floor.vision.edges {
+			if side := floor.vision.directed[e]; side != 0 {
+				next.prediction.Directed = append(next.prediction.Directed, [5]float64{e[0], e[1], e[2], e[3], float64(side)})
+			} else {
+				next.prediction.Edges = append(next.prediction.Edges, e)
+			}
+		}
 	}
 	spatial.opacity[floorID] = next
 	return next

@@ -18,7 +18,7 @@ export function visionShape(angle,mode=1,near=0,offset=0){
   let d=0;
   switch(mode){
    case 3:d=near;break;
-   case 4:d=half<PI/2&&u<PI/2?near/Math.sin(u):near;break;
+   case 4:{const o=Math.min(offset,near);d=o*Math.cos(u)+Math.sqrt(Math.max(0,near*near-o*o*Math.sin(u)**2));if(half<PI/2&&u<PI/2){const l=near/Math.sin(u);if(l*Math.cos(u)>=o)d=Math.max(d,l);}break;}
    case 5:case 7:if(u>=MAX)return 0;d=mode===7&&u<peak?width/Math.sin(u):shoulder(u);break;
    case 6:d=offsetNumerator/Math.sin(u-half);break;
   }
@@ -27,7 +27,7 @@ export function visionShape(angle,mode=1,near=0,offset=0){
  function events(r){
   if(mode===1)return [];
   const values=[half,half+EPS];
-  if(mode===4){values.push(PI/2);if(near<r)values.push(Math.asin(near/r));}
+  if(mode===4){values.push(PI/2,Math.atan2(near,Math.min(offset,near)));if(near<r)values.push(Math.asin(near/r));}
   if(mode===5||mode===7){values.push(MAX-PI/360);if(near>r)values.push(MAX-(MAX-half)*(r/near)**2);if(mode===7){values.push(peak);if(width<r)values.push(Math.asin(width/r));}}
   if(mode===6){const q=offsetNumerator/r;if(q<1){const a=Math.asin(q);values.push(half+a,half+PI-a);}}
   return values.filter(u=>u>0&&u<span/2).flatMap(u=>[span/2-u,span/2+u]);

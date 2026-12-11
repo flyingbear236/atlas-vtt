@@ -20,7 +20,11 @@ func TestVisionShapeLabGeometry(t *testing.T) {
 		{ScenePoint{21, 0}, [6]bool{}},
 	}
 	for i, mode := range []int{1, 3, 4, 5, 6, 7} {
-		shape := newVisionShape(visionShapeConfig{mode, 8, 5}, 75*math.Pi/180)
+		offset := 5.0
+		if mode == 4 {
+			offset = 0
+		}
+		shape := newVisionShape(visionShapeConfig{mode, 8, offset}, 75*math.Pi/180)
 		span := shape.span()
 		poly := Polygon{Outer: shapedRadialContour(ScenePoint{}, 20, -span/2, span, maxRadialSamples, &shape)}
 		for _, c := range points {
@@ -66,7 +70,7 @@ func TestVisionShapeInvalidatesProjectionAndActionVisibility(t *testing.T) {
 		t.Fatal("shape did not update projection and action visibility")
 	}
 	eye := second.presentation().PredictionEyes[0]
-	if eye.ShapeMode != 4 || eye.NearRadius != 8 || eye.ShapeOffset != 0 {
+	if eye.ShapeMode != 4 || eye.NearRadius != 8 || eye.ShapeOffset != 5 {
 		t.Fatalf("wrong prediction metadata: %+v", eye)
 	}
 	if visionForPeer(ss, scene, p, floor) != second {
@@ -92,5 +96,18 @@ func TestVisionShapeInvalidatesProjectionAndActionVisibility(t *testing.T) {
 		if v.seesPoint(floor, blocked) || actorSeesActionPoint(ss, scene, actor, blocked) {
 			t.Fatalf("mode %d revealed through a wall", mode)
 		}
+	}
+}
+
+func TestForwardCircleAndDirectedWalls(t *testing.T) {
+	s := newVisionShape(visionShapeConfig{4, 8, 5}, 75*math.Pi/180)
+	if s.limit(math.Pi, 20) != 3 {
+		t.Fatal("rear radius")
+	}
+	a, b := obstacleEdge{3, -20, 3, 20}, obstacleEdge{9, -20, 9, 20}
+	ix := obstacleIndex{edges: []obstacleEdge{a, b}, directed: map[obstacleEdge]int{a: -1, b: 1}}
+	ix.buildTree()
+	if ix.blocks(ScenePoint{}, ScenePoint{5, 0}) || !ix.blocks(ScenePoint{}, ScenePoint{12, 0}) {
+		t.Fatal("wrong directed occlusion")
 	}
 }

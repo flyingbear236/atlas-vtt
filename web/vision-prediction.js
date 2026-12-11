@@ -25,7 +25,7 @@ function ringEdges(poly,edges){
 }
 function edgeBounds(e){return [Math.min(e[0],e[2]),Math.min(e[1],e[3]),Math.max(e[0],e[2]),Math.max(e[1],e[3])];}
 function indexEdges(edges){
- const items=edges.filter(e=>e.length===4&&e.every(Number.isFinite)&&(e[0]!==e[2]||e[1]!==e[3])).map(e=>({e,b:edgeBounds(e)}));
+ const items=edges.filter(e=>(e.length===4||e.length===5)&&e.every(Number.isFinite)&&(e[0]!==e[2]||e[1]!==e[3])).map(e=>({e,b:edgeBounds(e)}));
  function branch(items){
   if(!items.length)return null;
   const b=[Infinity,Infinity,-Infinity,-Infinity];for(const item of items){b[0]=Math.min(b[0],item.b[0]);b[1]=Math.min(b[1],item.b[1]);b[2]=Math.max(b[2],item.b[2]);b[3]=Math.max(b[3],item.b[3]);}
@@ -53,7 +53,7 @@ function rayLength(node,p,x,y,limit){
  if(!node.items)return rayLength(node.right,p,x,y,rayLength(node.left,p,x,y,limit));
  for(const {e} of node.items){
   const dx=e[2]-e[0],dy=e[3]-e[1],qx=e[0]-p.x,qy=e[1]-p.y,den=x*dy-y*dx;
-  if(Math.abs(den)<1e-14)continue;
+  if(Math.abs(den)<1e-14||e[4]&&e[4]*(dx*(p.y-e[1])-dy*(p.x-e[0]))<0)continue;
   const t=(qx*dy-qy*dx)/den,u=(qx*y-qy*x)/den;
   if(t>1e-9&&t<limit&&u>=0&&u<=1)limit=t;
  }
@@ -149,7 +149,7 @@ export class VisionPredictor{
    const edges=[];
    if(restricted){if(base.length<=MAX_RESTRICTED_EDGES)ringEdges(base,edges);else{this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}}
    else{
-    const walls=source.edges||[],smoke=source.smoke||[];
+    const walls=[...(source.edges||[]),...(source.directed||[])],smoke=source.smoke||[];
     if(walls.length+smoke.reduce((n,p)=>n+(p?.length||0),0)>MAX_EDGES){this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}
     edges.push(...walls);for(const poly of smoke)if(poly?.length)ringEdges(poly,edges);
    }
