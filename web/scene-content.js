@@ -1,3 +1,4 @@
+import {previewElement} from './element-preview.js';
 export function orderedFloors(state){return Object.values(state?.floors||{}).sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));}
 export function orderedLayers(state,floorId){return Object.values(state?.layers||{}).filter(layer=>layer.floorId===floorId).sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));}
 
@@ -41,15 +42,15 @@ function worldPoint(transform,x,y){
   return {x:dx*Math.cos(angle)-dy*Math.sin(angle)+cx,y:dx*Math.sin(angle)+dy*Math.cos(angle)+cy};
 }
 
-export function hitElement(state,floorId,x,y,renderIndex,skipLocked=false){
-  return elementsAtPoint(state,floorId,x,y,renderIndex).find(element=>!skipLocked||!state.layers[element.layerId]?.locked)||null;
+export function hitElement(state,floorId,x,y,renderIndex,skipLocked=false,transforms=null){
+  return elementsAtPoint(state,floorId,x,y,renderIndex,false,transforms).find(element=>!skipLocked||!state.layers[element.layerId]?.locked)||null;
 }
 
-export function elementsAtPoint(state,floorId,x,y,renderIndex,objectsOnly=false){
+export function elementsAtPoint(state,floorId,x,y,renderIndex,objectsOnly=false,transforms=null){
   const result=[],layers=orderedLayers(state,floorId).filter(layer=>layer.kind==='visual'&&layer.visible&&layer.opacity>0);
   for(let layerIndex=layers.length-1;layerIndex>=0;layerIndex--){
     const layer=layers[layerIndex],elements=renderIndex?(objectsOnly?renderIndex.forObjectLayer(state,layer.id):renderIndex.forLayer(state,layer.id)):Object.values(state?.elements||{}).filter(element=>element.layerId===layer.id).sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id));
-    for(let elementIndex=elements.length-1;elementIndex>=0;elementIndex--){const element=renderIndex?state?.elements?.[elements[elementIndex]]:elements[elementIndex];if(!element||element.floorId!==floorId||!element.visible||element.opacity<=0||objectsOnly&&(!element.interaction||element.interaction.disabled))continue;const p=inversePoint(element.transform,x,y);if(p.x>=0&&p.y>=0&&p.x<=element.transform.width&&p.y<=element.transform.height)result.push(element);}
+    for(let elementIndex=elements.length-1;elementIndex>=0;elementIndex--){const element=previewElement(renderIndex?state?.elements?.[elements[elementIndex]]:elements[elementIndex],transforms);if(!element||element.floorId!==floorId||!element.visible||element.opacity<=0||objectsOnly&&(!element.interaction||element.interaction.disabled))continue;const p=inversePoint(element.transform,x,y);if(p.x>=0&&p.y>=0&&p.x<=element.transform.width&&p.y<=element.transform.height)result.push(element);}
   }
   return result;
 }
@@ -73,9 +74,11 @@ export function transformedFromDrag(start,handle,dx,dy,freeAspect=false){
 
 function viewportPolygon(transform,view){return [[view.left,view.top],[view.right,view.top],[view.right,view.bottom],[view.left,view.bottom]].map(([x,y])=>inversePoint(transform,x,y));}
 function polygonBounds(points){return {left:Math.min(...points.map(p=>p.x)),top:Math.min(...points.map(p=>p.y)),right:Math.max(...points.map(p=>p.x)),bottom:Math.max(...points.map(p=>p.y))};}
-export function renderBoundsAABB(polygon){const points=polygon?.outer;if(!points?.length)return null;const bounds=polygonBounds(points);return {...bounds,width:bounds.right-bounds.left,height:bounds.bottom-bounds.top};}
+export function floorRenderPolygons(floor){return floor?.renderBounds?.outer?.length?[floor.renderBounds,...(floor.renderBoundsExtra||[])]:[];}
+const renderAABBCache=new WeakMap();
+export function renderBoundsAABB(polygon){if(!polygon)return null;const cached=renderAABBCache.get(polygon);if(cached&&cached.revision===polygon.geometryRevision&&cached.primary===polygon.renderBounds)return cached.bounds;const points=polygon.outer||floorRenderPolygons(polygon).flatMap(p=>p.outer);let bounds=null;if(points?.length){const b=polygonBounds(points);bounds={...b,width:b.right-b.left,height:b.bottom-b.top};}renderAABBCache.set(polygon,{revision:polygon.geometryRevision,primary:polygon.renderBounds,bounds});return bounds;}
 export function floorCameraBounds(state,floorId){
-  const renderBounds=renderBoundsAABB(state?.floors?.[floorId]?.renderBounds);if(renderBounds)return renderBounds;
+  const renderBounds=renderBoundsAABB(state?.floors?.[floorId]);if(renderBounds)return renderBounds;
   const catalog=Object.values(state?.elementCatalog||{}),elements=catalog.length?catalog:Object.values(state?.elements||{}),points=[];
   for(const element of elements){if(element.floorId!==floorId||!element.transform)continue;const t=element.transform;for(const [x,y]of [[0,0],[t.width,0],[t.width,t.height],[0,t.height]])points.push(worldPoint(t,x,y));}
   for(const token of Object.values(state?.tokens||{})){if(token.floorId!==floorId)continue;const radius=(token.size||0)/2;points.push({x:token.x-radius,y:token.y-radius},{x:token.x+radius,y:token.y+radius});}
@@ -94,6 +97,8 @@ function rectIntersectsSimplePolygon(left,top,right,bottom,points,bounds=polygon
   return false;
 }
 
+function rectIntersectsArea(left,top,right,bottom,p){if(!rectIntersectsSimplePolygon(left,top,right,bottom,p.outer,p.bounds))return false;const corners=[{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}];for(const hole of p.holes||[]){if(!corners.every(c=>ringContains(hole,c.x,c.y)===1))continue;let crossing=false;for(let i=0;i<hole.length&&!crossing;i++)for(let j=0;j<4;j++)if(renderBoundsSegmentsIntersect(hole[i],hole[(i+1)%hole.length],corners[j],corners[(j+1)%4])){crossing=true;break;}if(!crossing)return false;}return true;}
+
 export class FloorRenderBoundsResourceCache{
   constructor(limit=8192,elementLimit=512){this.limit=limit;this.elementLimit=elementLimit;this.sceneId='';this.revisions=new Map();this.floors=new Map();this.elements=new Map();this.classifications=new Map();this.hits=0;this.misses=0;}
   clear(){this.sceneId='';this.revisions.clear();this.floors.clear();this.elements.clear();this.classifications.clear();}
@@ -107,18 +112,18 @@ export class FloorRenderBoundsResourceCache{
     const previous=this.revisions.get(floor.id),revision=floor.geometryRevision;if(previous===revision)return;if(previous!==undefined)this.invalidateFloor(floor.id);this.revisions.set(floor.id,revision);
   }
   floorBounds(state,floor){
-    this.sync(state,floor);let cached=this.floors.get(floor.id);if(cached)return cached;const points=floor.renderBounds?.outer||[];cached={points,bounds:points.length?polygonBounds(points):null};this.floors.set(floor.id,cached);return cached;
+    this.sync(state,floor);let cached=this.floors.get(floor.id);if(cached)return cached;const polygons=floorRenderPolygons(floor);cached={polygons};this.floors.set(floor.id,cached);return cached;
   }
   localBounds(state,floor,element){
     this.sync(state,floor);const t=element.transform,signature=`${floor.geometryRevision}:${t.x}:${t.y}:${t.width}:${t.height}:${t.rotation}`,key=`${floor.id}:${element.id}`,cached=this.elements.get(key);if(cached?.signature===signature){this.elements.delete(key);this.elements.set(key,cached);return cached;}
-    const points=(floor.renderBounds?.outer||[]).map(point=>inversePoint(t,point.x,point.y)),entry={floorId:floor.id,signature,points,bounds:points.length?polygonBounds(points):null};this.elements.delete(key);this.elements.set(key,entry);while(this.elements.size>this.elementLimit)this.elements.delete(this.elements.keys().next().value);return entry;
+    const polygons=floorRenderPolygons(floor).map(p=>{const outer=p.outer.map(point=>inversePoint(t,point.x,point.y));return {outer,holes:(p.holes||[]).map(r=>r.map(point=>inversePoint(t,point.x,point.y))),bounds:polygonBounds(outer)};}),entry={floorId:floor.id,signature,polygons};this.elements.delete(key);this.elements.set(key,entry);while(this.elements.size>this.elementLimit)this.elements.delete(this.elements.keys().next().value);return entry;
   }
   intersectsRect(state,floor,element,rectKey,left,top,right,bottom){
     if(!floor?.renderBounds)return true;const local=this.localBounds(state,floor,element),key=`${floor.id}:${element.id}:${local.signature}:${rectKey}`,cached=this.classifications.get(key);if(cached){this.hits++;this.classifications.delete(key);this.classifications.set(key,cached);return cached.result;}
-    this.misses++;const result=!!local.bounds&&rectIntersectsSimplePolygon(left,top,right,bottom,local.points,local.bounds);this.classifications.set(key,{floorId:floor.id,result});while(this.classifications.size>this.limit)this.classifications.delete(this.classifications.keys().next().value);return result;
+    this.misses++;const result=local.polygons.some(p=>rectIntersectsArea(left,top,right,bottom,p));this.classifications.set(key,{floorId:floor.id,result});while(this.classifications.size>this.limit)this.classifications.delete(this.classifications.keys().next().value);return result;
   }
   intersectsCircle(state,floor,x,y,radius){
-    if(!floor?.renderBounds)return true;const geometry=this.floorBounds(state,floor),bounds=geometry.bounds;if(!bounds||x+radius<bounds.left||x-radius>bounds.right||y+radius<bounds.top||y-radius>bounds.bottom)return false;if(ringContains(geometry.points,x,y))return true;for(let i=0;i<geometry.points.length;i++)if(renderBoundsEdgeDistance({x,y},geometry.points[i],geometry.points[(i+1)%geometry.points.length])<=radius)return true;return false;
+    if(!floor?.renderBounds)return true;const geometry=this.floorBounds(state,floor);for(const p of geometry.polygons){if(pointInWalkablePolygon(p,x,y))return true;for(const ring of [p.outer,...(p.holes||[])])for(let i=0;i<ring.length;i++)if(renderBoundsEdgeDistance({x,y},ring[i],ring[(i+1)%ring.length])<=radius)return true;}return false;
   }
 }
 
@@ -205,9 +210,9 @@ export function requestPublicRaster(element,asset,requestImage){
   if(!(asset.width>0&&asset.height>0)||asset.width*asset.height>512*512)return false;
   requestImage(`${asset.id}/image.png`,256,'prefetch');return true;
 }
-function drawVisualLayer({ctx,state,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline,publicPrefetch,elementRevealAlpha}){
+function drawVisualLayer({ctx,state,elementTransforms,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline,publicPrefetch,elementRevealAlpha}){
   if(!layer.visible||layer.opacity<=0)return;const elements=renderIndex?renderIndex.forLayer(state,layer.id):Object.values(state.elements||{}).filter(element=>element.layerId===layer.id).sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id));
-  for(const entry of elements){const element=renderIndex?state.elements?.[entry]:entry;if(!element||element.floorId!==layer.floorId||!element.visible||element.opacity<=0)continue;const asset=state.assets?.[element.assetId];
+  for(const entry of elements){const element=previewElement(renderIndex?state.elements?.[entry]:entry,elementTransforms);if(!element||element.floorId!==layer.floorId||!element.visible||element.opacity<=0)continue;const asset=state.assets?.[element.assetId];
     ctx.globalAlpha=floorAlpha*layer.opacity*element.opacity*(elementRevealAlpha?.(element.id)??1);drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline,publicPrefetch);}
 }
 
@@ -219,7 +224,7 @@ function drawSelection(ctx,element,camera,showRotation){
 
 function pointOnSegment(a,b,x,y){const cross=(b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);if(Math.abs(cross)>1e-7)return false;return x>=Math.min(a.x,b.x)-1e-7&&x<=Math.max(a.x,b.x)+1e-7&&y>=Math.min(a.y,b.y)-1e-7&&y<=Math.max(a.y,b.y)+1e-7;}
 function ringContains(ring,x,y){let inside=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const a=ring[j],b=ring[i];if(pointOnSegment(a,b,x,y))return 2;if((a.y>y)!==(b.y>y)&&x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x)inside=!inside;}return inside?1:0;}
-export function pointInRenderBounds(state,floorId,x,y){const polygon=state?.floors?.[floorId]?.renderBounds;return !polygon||!!ringContains(polygon.outer||[],x,y);}
+export function pointInRenderBounds(state,floorId,x,y){const floor=state?.floors?.[floorId];return !floor?.renderBounds||floorRenderPolygons(floor).some(p=>pointInWalkablePolygon(p,x,y));}
 export function pointInWalkablePolygon(polygon,x,y){const outer=ringContains(polygon?.outer||[],x,y);if(!outer)return false;if(outer===2)return true;for(const hole of polygon.holes||[]){const hit=ringContains(hole,x,y);if(hit===1)return false;if(hit===2)return true;}return true;}
 export function pointInPlayableArea(state,floorId,x,y){const floor=state?.floors?.[floorId];if(!floor||!pointInRenderBounds(state,floorId,x,y))return false;if(floor.walkableMode!=='restricted')return true;for(const component of floor.walkableComponents||[])if(pointInWalkablePolygon(component.polygon,x,y))return true;return false;}
 export function walkableComponentAt(state,floorId,x,y){const components=[...(state?.floors?.[floorId]?.walkableComponents||[])].sort((a,b)=>a.id.localeCompare(b.id));for(let i=components.length-1;i>=0;i--)if(pointInWalkablePolygon(components[i].polygon,x,y))return components[i];return null;}
@@ -236,13 +241,13 @@ export class FloorRenderBoundsPathCache{
   path(state,floor){
     const sceneId=state?.scene?.id||'';if(sceneId!==this.sceneId){this.sceneId=sceneId;this.entries.clear();}
     if(!floor?.renderBounds){this.entries.delete(floor?.id);return null;}const cached=this.entries.get(floor.id);if(cached?.revision===floor.geometryRevision)return cached.path;
-    const path=new Path2D(),points=floor.renderBounds.outer||[];if(points.length){path.moveTo(points[0].x,points[0].y);for(let i=1;i<points.length;i++)path.lineTo(points[i].x,points[i].y);path.closePath();}this.entries.set(floor.id,{revision:floor.geometryRevision,path});this.builds++;return path;
+    const path=new Path2D();for(const polygon of floorRenderPolygons(floor))traceWalkablePolygon(path,polygon);this.entries.set(floor.id,{revision:floor.geometryRevision,path});this.builds++;return path;
   }
 }
 
 export function abortUnwantedImageLoads(pending,wanted){let aborted=0;for(const [key,controller]of pending)if(!wanted.has(key)&&!controller.signal.aborted){controller.abort();aborted++;}return aborted;}
 const defaultRenderBoundsPaths=new FloorRenderBoundsPathCache();
-export function clipFloorRenderBounds(ctx,state,floor,paths=defaultRenderBoundsPaths){const path=paths.path(state,floor);if(!path)return false;ctx.clip(path);return true;}
+export function clipFloorRenderBounds(ctx,state,floor,paths=defaultRenderBoundsPaths){const path=paths.path(state,floor);if(!path)return false;ctx.clip(path,'evenodd');return true;}
 function validRenderBoundsBasics(polygon){
   const ring=polygon?.outer;if(!Array.isArray(ring)||ring.length<3||ring.length>10000||(polygon.holes?.length||0))return false;
   for(const point of ring)if(!Number.isFinite(point?.x)||!Number.isFinite(point?.y)||Math.abs(point.x)>1000000||Math.abs(point.y)>1000000)return false;
@@ -280,12 +285,12 @@ export class FloorWalkableOverlayPathCache{
   clear(){this.sceneId='';this.entries.clear();}
   path(state,floor){
     const sceneId=state?.scene?.id||'';if(sceneId!==this.sceneId){this.clear();this.sceneId=sceneId;}if(!floor?.renderBounds){this.entries.delete(floor?.id);return null;}const cached=this.entries.get(floor.id);if(cached?.revision===floor.geometryRevision)return cached;
-    const path=new Path2D(),bounds=new Path2D();traceWalkablePolygon(path,floor.renderBounds);traceWalkablePolygon(bounds,floor.renderBounds);for(const component of floor.walkableComponents||[])traceWalkablePolygon(path,component.polygon);const entry={revision:floor.geometryRevision,path,bounds};this.entries.set(floor.id,entry);this.builds++;return entry;
+    const path=new Path2D(),bounds=new Path2D();for(const polygon of floorRenderPolygons(floor)){traceWalkablePolygon(path,polygon);traceWalkablePolygon(bounds,polygon);}for(const component of floor.walkableComponents||[])traceWalkablePolygon(path,component.polygon);const entry={revision:floor.geometryRevision,path,bounds};this.entries.set(floor.id,entry);this.builds++;return entry;
   }
 }
 const defaultWalkableOverlayPaths=new FloorWalkableOverlayPathCache();
 export function drawPlayerWalkableOverlay(ctx,state,floorId,camera,paths=defaultWalkableOverlayPaths){
-  const floor=state?.floors?.[floorId];if(!floor?.showWalkableToPlayers||floor.walkableMode!=='restricted'||!floor.renderBounds)return false;const entry=paths.path(state,floor);if(!entry)return false;ctx.save();ctx.clip(entry.bounds);ctx.fillStyle='#d9606018';ctx.strokeStyle='#e77b7b88';ctx.lineWidth=1.5/camera.scale;ctx.fill(entry.path,'evenodd');ctx.stroke(entry.path);ctx.restore();return true;
+  const floor=state?.floors?.[floorId];if(!floor?.showWalkableToPlayers||floor.walkableMode!=='restricted'||!floor.renderBounds)return false;const entry=paths.path(state,floor);if(!entry)return false;ctx.save();ctx.clip(entry.bounds,'evenodd');ctx.fillStyle='#d9606018';ctx.strokeStyle='#e77b7b88';ctx.lineWidth=1.5/camera.scale;ctx.fill(entry.path,'evenodd');ctx.stroke(entry.path);ctx.restore();return true;
 }
 
 function traceRenderBounds(ctx,points,close=true){if(!points?.length)return;ctx.moveTo(points[0].x,points[0].y);for(let i=1;i<points.length;i++)ctx.lineTo(points[i].x,points[i].y);if(close)ctx.closePath();}
@@ -295,17 +300,17 @@ export function drawRenderBoundsEditor(ctx,state,floorId,camera,{tool='',draft=n
   ctx.save();ctx.beginPath();traceRenderBounds(ctx,preview.outer,!incomplete);if(polygonDraft&&draft.cursor&&draft.points.length){ctx.moveTo(draft.points.at(-1).x,draft.points.at(-1).y);ctx.lineTo(draft.cursor.x,draft.cursor.y);if(draft.points.length>1)ctx.lineTo(draft.points[0].x,draft.points[0].y);}ctx.fillStyle=invalid?'#e66f6728':'#e2bf5b1f';ctx.strokeStyle=invalid?'#ff8178':'#e7c866';ctx.lineWidth=2/camera.scale;ctx.setLineDash((rectangle||edit||polygonDraft)?[8/camera.scale,5/camera.scale]:[]);if(!incomplete)ctx.fill('evenodd');ctx.stroke();ctx.setLineDash([]);if(tool&&preview.outer.length){const radius=4.5/camera.scale;for(let i=0;i<preview.outer.length;i++){const point=preview.outer[i];ctx.fillStyle=invalid?'#ff8178':i===selectedVertex?'#fff4c5':'#f3d77b';ctx.beginPath();ctx.arc(point.x,point.y,radius,0,Math.PI*2);ctx.fill();}if(tool==='edit'){ctx.strokeStyle='#d7be71aa';ctx.lineWidth=1.5/camera.scale;const size=5/camera.scale;for(let i=0;i<preview.outer.length;i++){const a=preview.outer[i],b=preview.outer[(i+1)%preview.outer.length],x=(a.x+b.x)/2,y=(a.y+b.y)/2;ctx.strokeRect(x-size/2,y-size/2,size,size);}}}ctx.restore();
 }
 
-export function drawSceneStack({ctx,state,currentFloorId,view,camera,dpr,requestImage,peekImage,selectedElement,editor,drawTokenLayer,renderIndex,renderBoundsPaths,resourceBounds,clipRenderBounds=!editor,showRotationHandle=true,drawObjectOutline,publicPrefetchView=null,elementRevealAlpha}){
+export function drawSceneStack({ctx,state,elementTransforms,currentFloorId,view,camera,dpr,requestImage,peekImage,selectedElement,editor,drawTokenLayer,renderIndex,renderBoundsPaths,resourceBounds,clipRenderBounds=!editor,showRotationHandle=true,drawObjectOutline,publicPrefetchView=null,elementRevealAlpha}){
   const publicPrefetch=!editor&&publicPrefetchView?{view:publicPrefetchView,remaining:32,assets:new Set()}:null;
   for(const {floor,alpha}of compositeFloors(state,currentFloorId)){
     if(alpha<=0)continue;const clipped=clipRenderBounds&&floor.renderBounds;if(clipped){ctx.save();clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);}
     for(const layer of orderedLayers(state,floor.id)){
-      if(layer.kind==='visual')drawVisualLayer({ctx,state,layer,floor,floorAlpha:alpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds:clipped?resourceBounds:null,drawObjectOutline,publicPrefetch,elementRevealAlpha});
+      if(layer.kind==='visual')drawVisualLayer({ctx,state,elementTransforms,layer,floor,floorAlpha:alpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds:clipped?resourceBounds:null,drawObjectOutline,publicPrefetch,elementRevealAlpha});
       else if(layer.kind==='tokens')drawTokenLayer(floor.id,alpha);
     }
     if(clipped)ctx.restore();
   }
-  ctx.globalAlpha=1;if(editor){const selected=state.elements?.[selectedElement];if(selected?.floorId===currentFloorId)drawSelection(ctx,selected,camera,showRotationHandle);}
+  ctx.globalAlpha=1;if(editor){const selected=previewElement(state.elements?.[selectedElement],elementTransforms);if(selected?.floorId===currentFloorId)drawSelection(ctx,selected,camera,showRotationHandle);}
 }
 
 export function transitionContains(endpoint,x,y){return !!endpoint&&Math.hypot(x-endpoint.position.x,y-endpoint.position.y)<=endpoint.radius;}

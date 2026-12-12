@@ -22,6 +22,35 @@ test('camera toggle appears only in RPG and paid standing turn needs explicit ge
  assert.ok(controlHints({...paid,gesture:'keys'}).keys.some(([k])=>k==='Enter / ЛКМ'));
 });
 
+test('Shift toggles look with sidebar focus without taking text input or handling map keys twice',()=>{
+ const source=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+ const canvas={},sidebarButton={},token={id:'a'};
+ let shortcut,toggles=0,available=true,paid=false;
+ const context={canvas,document:{addEventListener(type,fn){assert.equal(type,'keydown');shortcut=fn;}},
+  controlledToken:()=>token,tokenInputAvailable:()=>available,probeLookAngle(){},canTurnLook:()=>true,
+  state:{},drag:null,paidTurn:()=>paid,toggleFollowLook:()=>{toggles++;}};
+ runInNewContext(source.slice(source.indexOf('function handleTokenControlKey('),source.indexOf('function tickTokenControls(')),context);
+ const event=(target,fields)=>({key:'Shift',code:'ShiftLeft',target,preventDefault(){this.defaultPrevented=true;},...fields});
+ const map=event(canvas);
+ assert.equal(context.handleTokenControlKey(map),true);
+ shortcut(map);
+ assert.equal(toggles,1);
+ const sidebar=event(sidebarButton);
+ shortcut(sidebar);
+ assert.equal(sidebar.defaultPrevented,true);
+ assert.equal(toggles,2);
+ shortcut(event(sidebarButton,{repeat:true}));
+ shortcut(event({closest:()=>true}));
+ shortcut(event({isContentEditable:true}));
+ shortcut(event(sidebarButton,{altKey:true}));
+ available=false;shortcut(event(sidebarButton));
+ available=true;paid=true;shortcut(event(sidebarButton));
+ assert.equal(toggles,2);
+ context.drag={type:'token',input:'keys',combat:{}};
+ shortcut(event(sidebarButton));
+ assert.equal(toggles,3);
+});
+
 test('confirmed cone heading is taken from its observer metadata, preserving legitimate zero',()=>{
  const token={id:'a',lookAngle:0};
  assert.equal(confirmedLookHeading(token,{id:'a',heading:270}),270);

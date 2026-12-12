@@ -23,15 +23,18 @@ export function visionContains(vision,floor,x,y){
  }
  return false;
 }
+function wallVisionMasks(vision,floor){
+ return vision&&vision.floorId===floor&&(vision.mode==='selected'||vision.mode==='union')?vision.masks:null;
+}
 // Clip the centreline, including polygon boundaries, rather than clipping the
 // painted stroke. Restricted eyes must satisfy both of their contours.
 export function visibleWallIntervals(edge,vision,floor){
- if(!vision||vision.mode==='full')return [[0,1]];
- if(vision.floorId!==floor)return [];
+ const polys=wallVisionMasks(vision,floor);
+ if(!polys?.length)return [];
  const [x,y,a,b]=edge,dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
  if(!len)return [];
  const cross=(u,v)=>dx*v-dy*u,eps=1e-6;
- const cuts=[0,1],polys=vision.masks||[],clips=vision.predictionClips||{};
+ const cuts=[0,1],clips=vision.predictionClips||{};
  const add=t=>{if(t>0&&t<1)cuts.push(t);};
  const collect=poly=>{for(let i=0,j=poly.length-1;i<poly.length;j=i++){
   const p=poly[j],q=poly[i],u=p.x-x,v=p.y-y,s=q.x-p.x,t=q.y-p.y,den=cross(s,t);
@@ -58,12 +61,14 @@ export function visibleWallIntervals(edge,vision,floor){
 export class VisibleWalls{
  constructor(){this.svg=null;this.cache=new WeakMap();this.masks=null;this.clips=null;this.floor=null;}
  draw(ctx,lines,vision,floor,camera,view,overlay){
-  if(this.masks!==vision?.masks||this.clips!==vision?.predictionClips||this.floor!==floor||this.mode!==vision?.mode){this.mode=vision?.mode;this.cache=new WeakMap();this.masks=vision?.masks;this.clips=vision?.predictionClips;this.floor=floor;}
-  if(this.svg&&this.svg.parentNode!==overlay){this.svg.remove();this.svg=null;}
+  const masks=lines?.length?wallVisionMasks(vision,floor):null;
+  const clips=masks?.length?vision.predictionClips:null;
+  if(this.masks!==masks||this.clips!==clips||this.floor!==floor){this.cache=new WeakMap();this.masks=masks;this.clips=clips;this.floor=floor;}
+  if(this.svg&&(!masks?.length||this.svg.parentNode!==overlay)){this.svg.remove();this.svg=null;}
+  if(!masks?.length)return;
   const ns='http://www.w3.org/2000/svg',scale=camera.scale,r=1/scale;
-  if(overlay&&lines?.length&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
+  if(overlay&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
   const svg=this.svg;if(svg){if(overlay.lastChild!==svg)overlay.append(svg);svg.setAttribute('viewBox',`${camera.x} ${camera.y} ${view.right-camera.x} ${view.bottom-camera.y}`);svg.replaceChildren();}
-  if(!lines?.length)return;
   ctx.save();ctx.setLineDash([5*r,4*r]);
   for(const line of lines){const [x,y,a,b]=line.edge,width=(line.lineWidth||1.5)*r,dot=Math.max(2*r,width/2),pad=dot;if(Math.min(x,a)>view.right+pad||Math.max(x,a)<camera.x-pad||Math.min(y,b)>view.bottom+pad||Math.max(y,b)<camera.y-pad)continue;
    ctx.lineWidth=width;

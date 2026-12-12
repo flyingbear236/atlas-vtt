@@ -1,3 +1,4 @@
+import {floorRenderPolygons} from './scene-content.js';
 import {adjacentObstacles,obstacleContact} from './obstacle-collision.js';
 
 const SEGMENT_EPSILON=1e-9;
@@ -45,7 +46,7 @@ function preparePolygon(polygon,index){const rings=[polygon.outer,...(polygon.ho
 function prepareFloor(floor){
   const cached=preparedFloors.get(floor);if(cached?.revision===floor.geometryRevision)return cached;
   const components=(floor.walkableComponents||[]).map((component,index)=>preparePolygon(component.polygon,index));
-  const prepared={revision:floor.geometryRevision,components,renderBounds:floor.renderBounds?preparePolygon(floor.renderBounds,0):null,connections:new Map()};preparedFloors.set(floor,prepared);return prepared;
+  const prepared={revision:floor.geometryRevision,components,renderBounds:floor.renderBounds?floorRenderPolygons(floor).map(preparePolygon):null,connections:new Map()};preparedFloors.set(floor,prepared);return prepared;
 }
 function samePoint(a,b){const ga=gridPoint(a),gb=gridPoint(b);return ga.x===gb.x&&ga.y===gb.y;}
 function edgeParameters(a,b,c,d){
@@ -107,7 +108,7 @@ function movementLimit(state,floorId,from,to,{ignoreObstacles=false,ignoreAreas=
     const endpointOwners=ownersAt(candidates,to);
     for(let i=0;i<endpointOwners.length&&!endpointJunction;i++)for(let j=i+1;j<endpointOwners.length;j++)if(!componentsConnect(candidates[endpointOwners[i]],candidates[endpointOwners[j]],prepared.connections)){endpointJunction=true;break;}
   }else if(!ignoreAreas&&floor.walkableMode!=='unrestricted')return {allowed:false,parameter:0,polygons:[]};
-  if(!ignoreAreas&&prepared.renderBounds)constraints.push({polygons:[prepared.renderBounds],connections:null});
+  if(!ignoreAreas&&prepared.renderBounds)constraints.push({polygons:prepared.renderBounds,connections:null});
   let allowed=true,parameter=1,polygons=[];
   for(const constraint of constraints){
     const result=segmentLimitInPolygonUnion(from,to,constraint.polygons,constraint.connections);

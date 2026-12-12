@@ -78,6 +78,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	resyncOnIssue := false
 	clock := effectClockBatch{ss: session}
 	var restore func()
+	var draftOnly bool
 	var oldElement, nextElement SceneElement
 	var elementExisted, elementExists bool
 	var oldToken, nextToken Token
@@ -98,7 +99,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			issue = "Ход изменился или недоступен"
 		}
 	}
-	if issue == "" && !playerTurn && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate" || command.Type == "areaGeometrySet" || command.Type == "patchObstacles" || command.Type == "setObstacleSettings") && peer.playerPreview)) {
+	if issue == "" && !playerTurn && (!memberIsGM(peer.member) || ((command.Type == "mapToolsSet" || command.Type == "initiativeUpdate" || command.Type == "areaDelete" || command.Type == "areaCreate" || command.Type == "areaGeometrySet" || geometryCommand(command.Type)) && peer.playerPreview)) {
 		issue = "Действие доступно ведущему"
 	}
 	if issue == "" {
@@ -252,7 +253,29 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				changed = true
 				restore = func() { scene.ObstacleSettings, scene.ObstacleSettingsRevision = old, revision }
 			}
-		case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "patchObstacles":
+		case "saveObstacleDraft":
+			floor, ok := scene.Floors[command.FloorID]
+			if !ok || command.Seq == 0 || !validObstacleDraft(floor, command.ObstacleDraft, session.Ruleset) {
+				issue = "Черновик препятствий устарел или некорректен"
+				break
+			}
+			old := floor
+			floor.ObstacleDraft = command.ObstacleDraft
+			scene.Floors[floor.ID] = floor
+			changed, draftOnly = true, true
+			restore = func() { scene.Floors[old.ID] = old }
+		case "saveAreaDraft":
+			floor, ok := scene.Floors[command.FloorID]
+			if !ok || command.Seq == 0 || !validAreaDraft(command.AreaKind, command.AreaDraft) {
+				issue = "Некорректный черновик границы"
+				break
+			}
+			old := floor
+			floor = withAreaDraft(floor, command.AreaKind, command.AreaDraft)
+			scene.Floors[floor.ID] = floor
+			changed, draftOnly = true, true
+			restore = func() { scene.Floors[old.ID] = old }
+		case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "editAreaGeometry", "patchObstacles":
 			if command.Seq == 0 || command.Client == "" {
 				issue = "Изменение геометрии требует надёжной команды"
 				resyncOnIssue = true
@@ -298,6 +321,8 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				floor.WalkableComponents, operationChanged, operationErr = deleteWalkableComponent(floor.WalkableComponents, command.ComponentID)
 			case "setWalkableMode":
 				floor, operationChanged, operationErr = setWalkableMode(floor, command.WalkableMode)
+			case "editAreaGeometry":
+				floor, operationChanged, operationErr = editAreaGeometry(floor, command, id)
 			case "setRenderBounds":
 				floor, operationChanged, operationErr = setRenderBounds(floor, command.RenderBounds)
 			case "clearRenderBounds":
@@ -308,8 +333,13 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				resyncOnIssue = true
 				break
 			}
+			if command.Type == "editAreaGeometry" && (command.AreaFinishDraft || command.AreaOperation == "clear") {
+				floor = withAreaDraft(floor, command.AreaKind, nil)
+				operationChanged = true
+			}
 			if operationChanged {
 				floor.GeometryRevision++
+				floor.ObstacleDraft = nil
 				scene.Floors[floor.ID] = floor
 				changed = true
 				restore = func() { scene.Floors[old.ID] = old }
@@ -861,7 +891,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 	oldAssets := map[string]Asset(nil)
-	if issue == "" && changed {
+	if issue == "" && changed && !draftOnly {
 		if assetRefsChanged {
 			oldAssets = assetsBeforeMutation
 			if oldAssets == nil {
@@ -923,7 +953,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	if command.Seq > 0 && pruneReceipts(session, stream) && (persistence == persistenceImmediate || issue != "" || changed) {
 		s.dirty = true
 	}
-	if issue == "" && changed {
+	if issue == "" && changed && !draftOnly {
 		if command.Type != "initiativeUpdate" && command.Type != "areaDelete" && command.Type != "areaCreate" && session.sceneHasAreaModifiers(scene) {
 			session.areaModifiersDirty = true
 		}
@@ -1003,7 +1033,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 
 func geometryCommand(commandType string) bool {
 	switch commandType {
-	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "patchObstacles", "setObstacleSettings":
+	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "editAreaGeometry", "saveAreaDraft", "saveObstacleDraft", "patchObstacles", "setObstacleSettings":
 		return true
 	}
 	return false

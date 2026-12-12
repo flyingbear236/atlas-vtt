@@ -54,7 +54,7 @@ func commandPersistence(commandType string) persistenceClass {
 		return persistenceRealtime
 	case "elementPreview":
 		return persistenceRealtime
-	case "final", "visionDirectionFinal", "elementTransform":
+	case "final", "visionDirectionFinal", "elementTransform", "saveAreaDraft", "saveObstacleDraft":
 		return persistenceCoalesced
 	default:
 		return persistenceImmediate
@@ -192,6 +192,16 @@ type Command struct {
 	FloorID                  string                     `json:"floorId,omitempty"`
 	ComponentID              string                     `json:"componentId,omitempty"`
 	WalkableBounds           *WalkableBounds            `json:"walkableBounds,omitempty"`
+	AreaKind                 string                     `json:"areaKind,omitempty"`
+	AreaOperation            string                     `json:"areaOperation,omitempty"`
+	AreaPolygon              *Polygon                   `json:"areaPolygon,omitempty"`
+	AreaComponentIndex       int                        `json:"areaComponentIndex,omitempty"`
+	AreaDraft                *AreaDraft                 `json:"areaDraft,omitempty"`
+	AreaRingIndex            int                        `json:"areaRingIndex,omitempty"`
+	AreaVertexIndex          int                        `json:"areaVertexIndex,omitempty"`
+	AreaPoint                *ScenePoint                `json:"areaPoint,omitempty"`
+	ObstacleDraft            *ObstacleDraft             `json:"obstacleDraft,omitempty"`
+	AreaFinishDraft          bool                       `json:"areaFinishDraft,omitempty"`
 	RenderBounds             *Polygon                   `json:"renderBounds,omitempty"`
 	WalkableMode             string                     `json:"walkableMode,omitempty"`
 	DeltaX                   float64                    `json:"deltaX,omitempty"`

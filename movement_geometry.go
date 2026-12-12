@@ -41,7 +41,7 @@ func CanOccupyTokenPoint(scene *Scene, floorID string, point ScenePoint) bool {
 	if !walkableAllowsPoint(floor, point) {
 		return false
 	}
-	return floor.RenderBounds == nil || pointInPolygon(*floor.RenderBounds, point)
+	return renderAllowsPoint(floor, point)
 }
 
 // CanMoveTokenSegment validates the token centre along the complete movement
@@ -72,7 +72,7 @@ func canMoveTokenThroughAreas(scene *Scene, floorID string, from, to ScenePoint)
 	if floor.RenderBounds == nil {
 		return true
 	}
-	return segmentContainedInPolygon(from, to, *floor.RenderBounds)
+	return segmentContainedInPolygonUnion(from, to, renderPolygons(floor))
 }
 
 func walkableAllowsPoint(floor Floor, point ScenePoint) bool {

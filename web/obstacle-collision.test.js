@@ -163,16 +163,24 @@ test('opening preview draws both proposed endpoints without modifying geometry',
  assert.equal(Object.keys(g.nodes).length,2);
 });
 
-test('preset groups, selection, brush toggle and separate pencil editor',t=>{
+function obstacleDOM(t){
  const old=globalThis.document;
- const node=tag=>({tag,children:[],dataset:{},attributes:{},classList:{add(){},toggle(){}},setAttribute(k,v){this.attributes[k]=v;},append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;}});
+ const node=tag=>({tag,children:[],dataset:{},attributes:{},style:{},classList:{add(){},toggle(){}},setAttribute(k,v){this.attributes[k]=v;},append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;}});
  globalThis.document={createElement:node,createTextNode:text=>({textContent:text})};t.after(()=>{globalThis.document=old;});
+ return node;
+}
+
+test('preset groups, selection, brush toggle and separate pencil editor',t=>{
+ const node=obstacleDOM(t);
  const preset={name:'Ящик',kind:'wall',properties:{blocksMovement:true}};let edited=null;
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:preset}}),presetsPanel:node('div'),mode:{value:'chain'},changed(){},focus(){},presetCard(id,p){edited=[id,p];}});
- editor.renderPresets();const [,,standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,6);
+ editor.renderPresets();const [,standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,6);
  const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,3);
- row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);assert.equal(editor.presetsPanel.children.length,6);
- assert.equal(editor.dashInput.attributes.role,'switch');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'true');assert.equal(editor.dashEnabled(),true);assert.equal(editor.newSegment().color,'#ded6be');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'false');assert.equal(editor.dashEnabled(),false);
+ const sample=row.children[0].children[0].children[1],glassSample=editor.presetDashSamples.get(' standard:window');assert.equal(sample.dataset.visible,'false');assert.equal(glassSample.style.color,'#83d9ec');assert.equal(glassSample.dataset.visible,'true');
+ row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);assert.equal(editor.presetsPanel.children.length,5);
+ assert.equal(editor.dashInput.attributes.role,'switch');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'true');assert.equal(editor.dashEnabled(),true);assert.equal(editor.newSegment().color,'#ded6be');assert.equal(sample.style.color,'#ded6be');assert.equal(sample.dataset.visible,'true');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'false');assert.equal(editor.dashEnabled(),false);assert.equal(sample.dataset.visible,'false');assert.equal(sample.style.color,'');assert.match(row.children[0].attributes['aria-description'],/Пунктир: скрыт/);
+ editor.setActivePreset(' standard:window');editor.dashInput.onclick();assert.equal(glassSample.dataset.visible,'false');editor.setActivePreset('crate');assert.equal(glassSample.style.color,'#83d9ec');
+ editor.mode.value='';editor.markPreset();assert.equal(row.children[0].attributes['aria-pressed'],'false');assert.equal(editor.brushOptions.hidden,true);
  row.children[1].onclick();assert.deepEqual(edited,['crate',preset]);
  standard.children[1].children[1].onclick();assert.deepEqual(edited,['',STANDARD_PRESETS[' standard:wall']]);
 });
@@ -229,4 +237,187 @@ test('painting can replace an existing opening and preserves the new brush direc
 test('closing a contour along an existing edge replaces it without duplicating it',()=>{
  const {editor,click,patches}=drawingEditor(' standard:roof');click(point(0,0));click(point(0,100));click(point(300,0));click(point(0,0));
  assert.equal(patches.length,1);const edges=Object.values(patches[0].segments);assert.equal(edges.length,3);assert.equal(patches[0].segments.wall.kind,'wall');assert.equal(patches[0].segments.wall.presetId,'');assert.ok(edges.every(e=>e.visionSide===-1));assert.equal(editor.chain,null);
+});
+
+function visionArrows(editor){
+ const arrows=[];let path;
+ const ctx={save(){},restore(){},setLineDash(){},fill(){},arc(){},rect(){},
+  beginPath(){path=[];},moveTo(x,y){path.push(point(x,y));},lineTo(x,y){path.push(point(x,y));},
+  stroke(){if(path.length===5)arrows.push(path.slice(0,2));}};
+ editor.draw(ctx,{left:0,top:60,right:350,bottom:300});
+ return arrows;
+}
+
+test('the pencil preview points to the same side as the directional wall being drawn',()=>{
+ for(const [a,b,delta] of [
+  [point(100,100),point(200,100),point(0,16)],
+  [point(200,100),point(100,100),point(0,-16)],
+  [point(100,200),point(100,100),point(16,0)]
+ ]){
+  const {editor,event,click}=drawingEditor(' standard:roof');
+  click(a);editor.pointerMove(event,b);
+  const [[base,tip]]=visionArrows(editor);
+  assert.deepEqual(tip,point(base.x+delta.x,base.y+delta.y));
+ }
+ const {editor,event,click}=drawingEditor(' standard:wall');
+ click(point(100,100));editor.pointerMove(event,point(200,100));
+ assert.deepEqual(visionArrows(editor),[]);
+});
+
+test('preview arrows match the final orientation of a snapped contour and a rectangle',()=>{
+ for(const mode of ['chain','rectangle']){
+  const {editor,g,event,click,patches}=drawingEditor(' standard:roof');
+  editor.mode.value=mode;
+  const first=point(50,80),opposite=point(150,180);
+  click(first);
+  if(mode==='chain'){click(point(50,180));click(opposite);}
+  const last=mode==='chain'?first:opposite;
+  editor.pointerMove(event,last);
+  const preview=visionArrows(editor);
+  assert.equal(preview.length,mode==='chain'?3:4);
+  click(last);
+  const patch=patches[0];
+  const published={nodes:{...g.nodes,...patch.nodes},segments:{...g.segments,...patch.segments}};
+  editor.geometry=()=>published;
+  assert.deepEqual(visionArrows(editor),preview);
+ }
+});
+
+test('Escape clears the tool but keeps five completed edges and resumes from the checkpoint',()=>{
+ const {editor,click,event,patches}=drawingEditor(' standard:wall');
+ const context={key:'floor',floorId:'f',revision:2},commands=[];
+ Object.assign(editor,{
+  context:()=>context,
+  queue:(type,payload)=>{commands.push({type,...structuredClone(payload)});return true;},
+  renderSelection(){},markPreset(){},focus(){}
+ });
+ const escape={key:'Escape',preventDefault(){}};
+ const drawPoint=i=>point(i*30,100);
+ for(let i=0;i<5;i++)click(drawPoint(i));
+ assert.equal(commands.length,0);
+ click(drawPoint(5));
+ assert.equal(commands[0].type,'saveObstacleDraft');
+ const first=commands[0].obstacleDraft;
+ assert.equal(Object.keys(first.segments).length,5);
+ click(drawPoint(6));
+ editor.pointerMove(event,drawPoint(7));
+ assert.equal(editor.keydown(escape),true);
+ assert.equal(editor.active,true);
+ assert.equal(editor.editing(),false);
+ assert.equal(editor.mode.value,'');
+ assert.deepEqual(editor.chain.segments,first.segments);
+ assert.deepEqual(editor.chain.cursor,drawPoint(5));
+ let strokes=0;
+ editor.draw({save(){},restore(){},beginPath(){},setLineDash(){},moveTo(){},lineTo(){},stroke(){strokes++;}},
+  {left:-10,top:-10,right:400,bottom:200});
+ assert.equal(strokes,7);
+ assert.equal(editor.pointerDown(event,drawPoint(7)),false);
+ assert.equal(editor.keydown(escape),false);
+ assert.equal(commands.length,1);
+ assert.equal(editor.chooseTool('chain'),true);
+ assert.equal(patches.length,0);
+ for(let i=6;i<=11;i++)click(drawPoint(i));
+ assert.deepEqual(commands.map(c=>Object.keys(c.obstacleDraft.segments).length),[5,10]);
+ editor.keydown(escape);
+ assert.deepEqual(editor.chain.cursor,drawPoint(10));
+ assert.equal(Object.keys(editor.chain.segments).length,10);
+ assert.equal(patches.length,0);
+ editor.chooseTool('chain');
+ editor.keydown({key:'Enter',preventDefault(){}});
+ assert.equal(Object.keys(patches[0].segments).length,10);
+});
+
+test('Escape leaves the obstacle panel open before the first checkpoint and from edit mode',()=>{
+ const {editor,click}=drawingEditor();
+ editor.renderSelection=()=>{};
+ click(point(0,100));click(point(30,100));
+ const escape={key:'Escape',preventDefault(){}};
+ editor.keydown(escape);
+ assert.equal(editor.chain,null);
+ assert.equal(editor.active,true);
+ assert.equal(editor.mode.value,'');
+ editor.mode.value='select';editor.multi.add('wall');
+ editor.keydown(escape);
+ assert.equal(editor.active,true);
+ assert.equal(editor.mode.value,'');
+ assert.equal(editor.multi.size,0);
+});
+
+test('selection frame catches crossing edges and Control adds a frame or toggles an edge',()=>{
+ const {editor,g,event}=drawingEditor();
+ editor.mode.value='select';
+ editor.renderSelection=()=>{};
+ const addEdge=(id,a,b)=>{g.nodes[id+'a']=a;g.nodes[id+'b']=b;g.segments[id]={a:id+'a',b:id+'b',kind:'wall'};};
+ addEdge('middle',point(0,45),point(300,45));
+ addEdge('upper',point(0,90),point(300,90));
+ addEdge('diagonal',point(10,80),point(80,10));
+ const drag=(start,end,ctrlKey=false,commit=true)=>{
+  const pointer={...event,ctrlKey};
+  editor.pointerDown(pointer,start);
+  editor.pointerMove(pointer,end);
+  editor.pointerUp(pointer,commit,end);
+ };
+ drag(point(30,15),point(65,57));
+ assert.deepEqual([...editor.multi],['middle','diagonal']);
+ drag(point(120,58),point(280,105),true,false);
+ assert.deepEqual([...editor.multi],['middle','diagonal']);
+ drag(point(280,105),point(120,58),true);
+ assert.deepEqual([...editor.multi],['middle','diagonal','upper']);
+ const click={...event,ctrlKey:true};
+ editor.pointerDown(click,point(150,45));editor.pointerUp(click,true,point(150,45));
+ assert.deepEqual([...editor.multi],['diagonal','upper']);
+ drag(point(28,78),point(54,63));
+ assert.deepEqual([...editor.multi],[]);
+});
+
+test('selected edge controls show mixed values and patch only the targeted property',t=>{
+ const node=obstacleDOM(t),patches=[];
+ const g={segments:{
+  wall:{kind:'wall',presetId:'preset',overrides:{blocksVision:true}},
+  glass:{kind:'window',overrides:{blocksMovement:false,actions:{projectile:true}}}
+ }};
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{
+  active:true,geometry:()=>g,multi:new Set(['wall','glass']),selection:node('div'),presetsPanel:node('div'),
+  getState:()=>({obstaclePresets:{preset:{kind:'wall',color:'#aabbcc',properties:{blocksMovement:true,actions:{default:true,projectile:false},publicPreview:true}}}}),
+  patchMany:parts=>{patches.push(Object.assign({},...parts.map(p=>p.segments)));return true;}
+ });
+ editor.renderSelection();
+ const [,dash,group]=editor.selection.children;
+ const [move,vision,action,preview]=group.children;
+ assert.equal(dash.attributes['aria-pressed'],'mixed');
+ assert.ok(group.children.every(b=>b.attributes['aria-pressed']==='mixed'));
+ dash.onclick();move.onclick();vision.onclick();action.onclick();preview.onclick();
+ assert.deepEqual(patches,[
+  {glass:{...g.segments.glass,color:'#83d9ec'}},
+  {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,blocksMovement:true}}},
+  {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,blocksVision:true}}},
+  {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,actions:{projectile:true,default:true}}}},
+  {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,publicPreview:true}}},
+ ]);
+ editor.multi=new Set(['wall']);
+ editor.renderSelection();
+ const [,wallDash,wallGroup]=editor.selection.children;
+ wallDash.onclick();wallGroup.children[2].onclick();
+ assert.deepEqual(patches.at(-2),{wall:{...g.segments.wall,color:''}});
+ assert.deepEqual(patches.at(-1),{wall:{...g.segments.wall,overrides:{blocksVision:true,actions:{default:false,projectile:false}}}});
+});
+
+test('a bulk update respects both byte and entry limits without dropping edges',()=>{
+ const encoder=new TextEncoder();
+ const segments=Object.fromEntries(Array.from({length:256},(_,i)=>[`edge${i}`,{
+  a:'a',b:'b',kind:'wall',overrides:i<150?{}:{actions:{[`mode${'ж'.repeat(35)}`]:true}}
+ }]));
+ let patches;
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{patchMany(parts){patches=parts;return true;}});
+ const ids=Object.keys(segments);
+ assert.equal(editor.updateSelected(ids,{segments},s=>({...s,color:'#ded6be'})),true);
+ assert.ok(patches.length>Math.ceil(ids.length/128));
+ assert.equal(Object.keys(patches[0].segments).length,128);
+ const updated=[];
+ for(const patch of patches){
+  assert.ok(Object.keys(patch.segments).length<=128);
+  assert.ok(encoder.encode(JSON.stringify(patch)).length<=11*1024);
+  updated.push(...Object.keys(patch.segments));
+ }
+ assert.deepEqual(updated,ids);
 });

@@ -745,7 +745,7 @@ func (a actionAudience) seesTargetToken(t Token) bool {
 	if !sceneVisible(a.scene, a.peer.member) || !tokenVisibleToPeer(a.peer, t) || t.Opacity <= 0 || tokenFloorID(a.scene, t) != currentFloorForPeer(a.peer, a.scene) {
 		return false
 	}
-	if peerUsesPlayerProjection(a.peer) && !tokenIntersectsTargetBounds(t, a.scene.Floors[tokenFloorID(a.scene, t)].RenderBounds) {
+	if peerUsesPlayerProjection(a.peer) && !renderAllowsToken(a.scene.Floors[tokenFloorID(a.scene, t)], t) {
 		return false
 	}
 	return a.vision.seesToken(a.scene, t, false)
@@ -779,7 +779,7 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 			return fmt.Errorf("Точка недоступна")
 		}
 		if peerUsesPlayerProjection(a.peer) {
-			if bounds := a.scene.Floors[p.FloorID].RenderBounds; bounds != nil && !pointInPolygon(*bounds, p.ScenePoint) {
+			if !renderAllowsPoint(a.scene.Floors[p.FloorID], p.ScenePoint) {
 				return fmt.Errorf("Точка недоступна")
 			}
 			if v := a.peer.region; v != nil && (p.X < v.Left || p.X > v.Right || p.Y < v.Top || p.Y > v.Bottom) {

@@ -64,7 +64,7 @@ func (a actionAudience) seesDoor(ref ActionInstanceRef, region bool) bool {
 	}
 	point := doorCenter(a.scene, ref, door)
 	if peerUsesPlayerProjection(a.peer) {
-		if bounds := a.scene.Floors[ref.FloorID].RenderBounds; bounds != nil && !pointInPolygon(*bounds, point) {
+		if !renderAllowsPoint(a.scene.Floors[ref.FloorID], point) {
 			return false
 		}
 		if !visionSeesDoor(a.vision, ref.FloorID, point) {
@@ -104,7 +104,7 @@ func projectActionDoors(ss *Session, scene *Scene, floor string, region *SceneRe
 			door := f.source.Segments[id]
 			ref := ActionInstanceRef{DoorID: id, FloorID: floor}
 			point := doorCenter(scene, ref, door)
-			if player && (!visionSeesDoor(v, floor, point) || scene.Floors[floor].RenderBounds != nil && !pointInPolygon(*scene.Floors[floor].RenderBounds, point)) {
+			if player && (!visionSeesDoor(v, floor, point) || !renderAllowsPoint(scene.Floors[floor], point)) {
 				continue
 			}
 			out = append(out, actionDoorView{id, floor, f.source.Nodes[door.A], f.source.Nodes[door.B], door.Open})

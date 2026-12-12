@@ -12,7 +12,7 @@ func restrictedVision(v *peerVision) bool {
 func tokenInVision(p *peer, scene *Scene, v *peerVision, t Token) bool {
 	owned := visionOwnToken(p, t)
 	if restrictedVision(v) && peerUsesPlayerProjection(p) && !owned &&
-		!tokenIntersectsTargetBounds(t, scene.Floors[tokenFloorID(scene, t)].RenderBounds) {
+		!renderAllowsToken(scene.Floors[tokenFloorID(scene, t)], t) {
 		return false
 	}
 	return tokenVisibleToPeer(p, t) && v.seesToken(scene, t, owned)

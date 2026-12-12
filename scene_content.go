@@ -55,17 +55,20 @@ type WalkableBounds struct {
 }
 
 type Floor struct {
-	ID                         string              `json:"id"`
-	Name                       string              `json:"name"`
-	Order                      int                 `json:"order"`
-	Opacity                    float64             `json:"opacity"`
-	OpacityWhenViewedFromBelow float64             `json:"opacityWhenViewedFromBelow"`
-	WalkableMode               string              `json:"walkableMode"`
-	ShowWalkableToPlayers      bool                `json:"showWalkableToPlayers"`
-	WalkableComponents         []WalkableComponent `json:"walkableComponents"`
-	RenderBounds               *Polygon            `json:"renderBounds"`
-	GeometryRevision           uint64              `json:"geometryRevision"`
-	Obstacles                  *ObstacleGeometry   `json:"obstacles,omitempty"`
+	ID                         string               `json:"id"`
+	Name                       string               `json:"name"`
+	Order                      int                  `json:"order"`
+	Opacity                    float64              `json:"opacity"`
+	OpacityWhenViewedFromBelow float64              `json:"opacityWhenViewedFromBelow"`
+	WalkableMode               string               `json:"walkableMode"`
+	ShowWalkableToPlayers      bool                 `json:"showWalkableToPlayers"`
+	WalkableComponents         []WalkableComponent  `json:"walkableComponents"`
+	RenderBounds               *Polygon             `json:"renderBounds"`
+	RenderBoundsExtra          []Polygon            `json:"renderBoundsExtra,omitempty"`
+	AreaDrafts                 map[string]AreaDraft `json:"areaDrafts,omitempty"`
+	ObstacleDraft              *ObstacleDraft       `json:"obstacleDraft,omitempty"`
+	GeometryRevision           uint64               `json:"geometryRevision"`
+	Obstacles                  *ObstacleGeometry    `json:"obstacles,omitempty"`
 }
 
 type Layer struct {
@@ -377,6 +380,11 @@ func elementIntersectsRenderBounds(element SceneElement, bounds *Polygon) bool {
 	if !elementBounds.intersects(polygonBounds(*bounds)) {
 		return false
 	}
+	for _, hole := range bounds.Holes {
+		if ringsIntersect(ring, hole) {
+			return true
+		}
+	}
 	if ringsIntersect(ring, bounds.Outer) || pointInPolygon(*bounds, ring[0]) {
 		return true
 	}
@@ -587,6 +595,11 @@ func validateSceneStructure(scene *Scene, assets map[string]Asset, members map[s
 }
 
 func validFloorGeometry(floor Floor) bool {
+	for kind, draft := range floor.AreaDrafts {
+		if !validAreaDraft(kind, &draft) {
+			return false
+		}
+	}
 	if validateObstacleGeometry(floor.Obstacles) != nil {
 		return false
 	}
@@ -606,15 +619,20 @@ func validFloorGeometry(floor Floor) bool {
 		ids[component.ID] = true
 		previousID = component.ID
 	}
-	if floor.RenderBounds != nil {
-		if len(floor.RenderBounds.Holes) != 0 {
-			return false
-		}
-		normalized, err := normalizePolygon(*floor.RenderBounds)
-		if err != nil || !polygonsEqual(normalized, *floor.RenderBounds) {
+	if floor.RenderBounds == nil || len(floor.RenderBounds.Outer) == 0 {
+		return len(floor.RenderBoundsExtra) == 0 && (floor.RenderBounds == nil || len(floor.RenderBounds.Holes) == 0)
+	}
+	polygons := renderPolygons(floor)
+	if len(polygons) > maxWalkableComponents || !polygonsWithinVertexLimit(polygons, maxGeometryResultVertices) {
+		return false
+	}
+	for _, polygon := range polygons {
+		normalized, err := normalizePolygon(polygon)
+		if err != nil || !polygonsEqual(normalized, polygon) {
 			return false
 		}
 	}
+
 	return true
 }
 

@@ -32,9 +32,9 @@ func projectActionHints(ss *Session, scene *Scene, floor string, region *SceneRe
 	if f.publicActions == 0 {
 		return out
 	}
-	bounds := scene.Floors[floor].RenderBounds
+	renderFloor := scene.Floors[floor]
 	visible := func(p ScenePoint) bool {
-		return (bounds == nil || pointInPolygon(*bounds, p)) && visionSeesDoor(v, floor, p)
+		return renderAllowsPoint(renderFloor, p) && visionSeesDoor(v, floor, p)
 	}
 	f.actions.within(AABB{MinX: region.Left, MinY: region.Top, MaxX: region.Right, MaxY: region.Bottom}, func(e obstacleEdge) {
 		a, b := ScenePoint{e[0], e[1]}, ScenePoint{e[2], e[3]}

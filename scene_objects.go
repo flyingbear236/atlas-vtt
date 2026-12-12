@@ -284,16 +284,18 @@ func tokenIntersectsTargetBounds(token Token, bounds *Polygon) bool {
 	if bounds == nil || pointInPolygon(*bounds, ScenePoint{X: token.X, Y: token.Y}) {
 		return true
 	}
-	for i, a := range bounds.Outer {
-		b := bounds.Outer[(i+1)%len(bounds.Outer)]
-		dx, dy := b.X-a.X, b.Y-a.Y
-		length := dx*dx + dy*dy
-		if length == 0 {
-			continue
-		}
-		u := math.Max(0, math.Min(1, ((token.X-a.X)*dx+(token.Y-a.Y)*dy)/length))
-		if math.Hypot(token.X-a.X-u*dx, token.Y-a.Y-u*dy) < token.Size/2 {
-			return true
+	for _, ring := range append([][]ScenePoint{bounds.Outer}, bounds.Holes...) {
+		for i, a := range ring {
+			b := ring[(i+1)%len(ring)]
+			dx, dy := b.X-a.X, b.Y-a.Y
+			length := dx*dx + dy*dy
+			if length == 0 {
+				continue
+			}
+			u := math.Max(0, math.Min(1, ((token.X-a.X)*dx+(token.Y-a.Y)*dy)/length))
+			if math.Hypot(token.X-a.X-u*dx, token.Y-a.Y-u*dy) < token.Size/2 {
+				return true
+			}
 		}
 	}
 	return false
@@ -328,7 +330,7 @@ func (a actionAudience) seesActionTarget(ref ActionInstanceRef) bool {
 		if ref.ItemID != "" && !peerCanControlToken(a.peer, t) {
 			continue
 		}
-		if peerUsesPlayerProjection(a.peer) && !tokenIntersectsTargetBounds(t, a.scene.Floors[floorID].RenderBounds) {
+		if peerUsesPlayerProjection(a.peer) && !renderAllowsToken(a.scene.Floors[floorID], t) {
 			continue
 		}
 		return true

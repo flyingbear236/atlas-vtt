@@ -310,10 +310,38 @@ test('foreground sprite uses a stable bounded surface while crossing fractional 
  assert.deepEqual(visibleWallIntervals([-5,-1,15,-1],v,'f'),[]);
  assert.deepEqual(visibleWallIntervals([-5,0,15,0],{...v,predictionClips:{0:rectangle(2,0,8,10)}},'f'),[[.35,.65]]);
  assert.deepEqual(visibleWallIntervals([0,0,10,0],v,'other'),[]);
+ assert.deepEqual(visibleWallIntervals([-5,0,45,0],{...v,mode:'union',masks:[...v.masks,rectangle(20,0,30,10)]},'f'),[[.1,.3],[.5,.7]]);
+ for(const vision of [null,{...v,mode:'full'},{...v,mode:'none'},{...v,masks:[]}]){
+  assert.deepEqual(visibleWallIntervals([0,0,10,0],vision,'f'),[]);
+ }
  });
 
 test('visible wall thickness remains constant in screen pixels and defaults to 1.5',()=>{
  const walls=new VisibleWalls(),widths=[],dots=[],ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){widths.push(this.lineWidth);},arc(x,y,r){dots.push(r);},fill(){}};
- walls.draw(ctx,[{edge:[0,0,10,0],color:'#123456',lineWidth:6},{edge:[0,1,10,1],color:'#123456'}],null,'f',{x:0,y:0,scale:2},{right:20,bottom:20},null);
+ const vision={mode:'selected',floorId:'f',masks:[rectangle(-1,-1,11,2)]};
+ walls.draw(ctx,[{edge:[0,0,10,0],color:'#123456',lineWidth:6},{edge:[0,1,10,1],color:'#123456'}],vision,'f',{x:0,y:0,scale:2},{right:20,bottom:20},null);
  assert.deepEqual(widths,[3,.75]);assert.deepEqual(dots,[1.5,1.5,1,1]);
+});
+
+test('wall overlay clears when the view loses its active field of vision or changes floors',t=>{
+ const document=globalThis.document;
+ const element=()=>({
+  style:{},children:[],attributes:{},
+  get lastChild(){return this.children.at(-1);},
+  append(child){this.children.push(child);child.parentNode=this;},
+  replaceChildren(){this.children=[];},
+  setAttribute(name,value){this.attributes[name]=value;},
+  remove(){this.parentNode.children=this.parentNode.children.filter(child=>child!==this);this.parentNode=null;}
+ });
+ globalThis.document={createElementNS:element};
+ t.after(()=>{globalThis.document=document;});
+ const walls=new VisibleWalls(),overlay=element(),ctx={save(){},restore(){},setLineDash(){}};
+ const lines=[{edge:[-5,5,15,5],color:'#123456'}],vision={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};
+ const draw=(view,floor='f')=>walls.draw(ctx,lines,view,floor,{x:0,y:0,scale:1},{right:20,bottom:20},overlay);
+ for(const [view,floor] of [[{...vision,mode:'none'},'f'],[{...vision,mode:'full'},'f'],[null,'f'],[vision,'other']]){
+  draw(vision);
+  assert.deepEqual(overlay.lastChild.children.map(node=>node.attributes.d),['M0 5L10 5']);
+  draw(view,floor);
+  assert.equal(overlay.children.length,0);
+ }
 });

@@ -319,7 +319,7 @@ func elementCells(element SceneElement) ([]spatialCell, bool) {
 func (rt *sceneRuntime) elementPublic(element SceneElement) bool {
 	layer, ok := rt.scene.Layers[element.LayerID]
 	floor := rt.scene.Floors[element.FloorID]
-	return ok && layer.Kind == layerKindVisual && element.Visible && layer.Visible && element.Opacity > 0 && layer.Opacity > 0 && elementIntersectsRenderBounds(element, floor.RenderBounds)
+	return ok && layer.Kind == layerKindVisual && element.Visible && layer.Visible && element.Opacity > 0 && layer.Opacity > 0 && renderAllowsElement(floor, element)
 }
 
 func incrementFloorAsset(index map[string]map[string]int, floorID, assetID string) {
@@ -795,6 +795,10 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	floors := make(map[string]Floor, len(scene.Floors))
 	for key, floor := range scene.Floors {
 		floor.Obstacles = nil
+		if playerProjection {
+			floor.AreaDrafts = nil
+			floor.ObstacleDraft = nil
+		}
 		floors[key] = floor
 	}
 	snapshot := map[string]any{

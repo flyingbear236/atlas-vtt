@@ -28,6 +28,14 @@ func addWalkableRect(components []WalkableComponent, rectangle AABB, generateID 
 	if err != nil {
 		return nil, false, err
 	}
+	return addWalkablePolygon(components, added, generateID)
+}
+
+func addWalkablePolygon(components []WalkableComponent, added Polygon, generateID componentIDGenerator) ([]WalkableComponent, bool, error) {
+	if !walkableGeometryWithinLimits(components) {
+		return nil, false, errGeometryLimitExceeded
+	}
+	var err error
 	addedBounds := polygonBounds(added)
 
 	existingIDs := make(map[string]bool, len(components)+1)
@@ -100,6 +108,13 @@ func subtractWalkableRect(components []WalkableComponent, rectangle AABB, genera
 	cut, err := rectanglePolygon(rectangle)
 	if err != nil {
 		return nil, false, err
+	}
+	return subtractWalkablePolygon(components, cut, generateID)
+}
+
+func subtractWalkablePolygon(components []WalkableComponent, cut Polygon, generateID componentIDGenerator) ([]WalkableComponent, bool, error) {
+	if !walkableGeometryWithinLimits(components) {
+		return nil, false, errGeometryLimitExceeded
 	}
 	cutBounds := polygonBounds(cut)
 	existingIDs, err := componentIDs(components)

@@ -472,7 +472,7 @@ func viewerCanSeeToken(ss *Session, scene *Scene, p *peer, t Token, own bool) bo
 	}
 	v := visionForPeer(ss, scene, p, currentFloorForPeer(p, scene))
 	if restrictedVision(v) && !(own && visionOwnToken(p, t)) &&
-		!tokenIntersectsTargetBounds(t, scene.Floors[tokenFloorID(scene, t)].RenderBounds) {
+		!renderAllowsToken(scene.Floors[tokenFloorID(scene, t)], t) {
 		return false
 	}
 	return v.seesToken(scene, t, own && visionOwnToken(p, t))
