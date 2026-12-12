@@ -87,7 +87,8 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 			}
 			if p.BlocksVision != nil && *p.BlocksVision {
 				current.vision.edges = append(current.vision.edges, e)
-				side := segment.VisionSide
+				_, side, hideTokens := segment.visual(presets)
+				hideTokens = hideTokens && side != 0
 				if source.Nodes[segment.A] != a {
 					side = -side
 				}
@@ -95,7 +96,7 @@ func (s *Scene) spatialFloor(floorID string, presets *compiledObstaclePresets) *
 					side = 0
 				}
 				visionSides[e] = side
-				if segment.HideTokens && segment.VisionSide != 0 {
+				if hideTokens {
 					current.tokenVision.edges = append(current.tokenVision.edges, e)
 				}
 			}

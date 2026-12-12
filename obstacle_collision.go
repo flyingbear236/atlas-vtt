@@ -168,8 +168,9 @@ type obstacleProjection struct {
 }
 
 type wallLine struct {
-	Edge  obstacleEdge `json:"edge"`
-	Color string       `json:"color"`
+	Edge      obstacleEdge `json:"edge"`
+	Color     string       `json:"color"`
+	LineWidth float64      `json:"lineWidth,omitempty"`
 }
 
 func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) obstacleProjection {
@@ -181,11 +182,16 @@ func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) ob
 	if floor.Obstacles != nil {
 		for _, id := range sortedDefinitionIDs(floor.Obstacles.Segments) {
 			s := floor.Obstacles.Segments[id]
-			if s.Color == "" || player && s.Hidden {
+			color, _, _ := s.visual(ss.Ruleset.obstaclePlan)
+			if color == "" || player && s.Hidden {
 				continue
 			}
 			a, b := floor.Obstacles.Nodes[s.A], floor.Obstacles.Nodes[s.B]
-			view.Lines = append(view.Lines, wallLine{obstacleEdge{a.X, a.Y, b.X, b.Y}, s.Color})
+			width := s.lineWidth(ss.Ruleset.obstaclePlan)
+			if width == 1.5 {
+				width = 0
+			} // Omit the default from the wire representation.
+			view.Lines = append(view.Lines, wallLine{Edge: obstacleEdge{a.X, a.Y, b.X, b.Y}, Color: color, LineWidth: width})
 		}
 	}
 	if scene.ObstacleSettings.Collisions {

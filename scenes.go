@@ -850,6 +850,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		snapshot["obstacleSettings"] = scene.ObstacleSettings
 		snapshot["obstacleSettingsRevision"] = scene.ObstacleSettingsRevision
 		snapshot["obstaclePresets"] = obstaclePresetProjection(ss.Ruleset)
+		if region == nil {
+			snapshot["obstacleOptions"] = obstacleEditorOptions(ss.Ruleset)
+		}
 		snapshot["registryRevision"] = ss.RegistryRevision
 	}
 	for key, value := range resourceOverlayPayload(ss, member, registry) {

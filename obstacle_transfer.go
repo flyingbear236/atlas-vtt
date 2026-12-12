@@ -123,13 +123,17 @@ func planPortableObstacles(ss *Session, archive portableObstacleGeometry, rules 
 	for _, id := range sortedDefinitionIDs(archive.Scenes) {
 		source := archive.Scenes[id]
 		existing := ss.Scenes[id]
-		change := portableObstacleChange{id: id, scene: existing, settings: source.Settings}
+		settings := source.Settings
+		if existing == nil || existing.MapTools.Calibration.MetersPerUnit <= 0 {
+			settings.FieldOfView, settings.SpatialActions = false, false
+		}
+		change := portableObstacleChange{id: id, scene: existing, settings: settings}
 		if existing == nil {
 			change.floors = make(map[string]Floor, len(source.Floors))
 			change.changed = true
 		} else {
 			change.floors = maps.Clone(existing.Floors)
-			if existing.ObstacleSettings != source.Settings && source.Settings != (ObstacleSettings{}) {
+			if existing.ObstacleSettings != settings && settings != (ObstacleSettings{}) {
 				if existing.ObstacleSettings != (ObstacleSettings{}) {
 					return nil, fmt.Errorf("Настройки препятствий сцены %q уже заданы", existing.Name)
 				}
@@ -203,6 +207,9 @@ func stagePortableObstacles(ss *Session, archive portableObstacleGeometry, chang
 		scene.Floors = change.floors
 		for _, floorID := range change.newFloors {
 			addFloorLayers(scene, floorID)
+		}
+		if scene.MapTools.Calibration.MetersPerUnit <= 0 {
+			change.settings.FieldOfView, change.settings.SpatialActions = false, false
 		}
 		if scene.ObstacleSettings != change.settings {
 			scene.ObstacleSettings = change.settings

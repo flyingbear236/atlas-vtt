@@ -138,6 +138,11 @@ func TestObstacleMovementProjectionAndRestart(t *testing.T) {
 			t.Fatalf("%s ack: %s", c.Type, got["error"])
 		}
 	}
+	run(Command{Type: "setObstacleSettings", Client: "obstacles-unscaled", Seq: 1, SceneID: scene.ID, ExpectedObstacleSettingsRevision: &expected,
+		ObstacleSettings: &ObstacleSettings{Collisions: true, FieldOfView: true}}, false)
+	s.mu.Lock()
+	scene.MapTools.Calibration = MapCalibration{MetersPerUnit: .01, CellSize: 100}
+	s.mu.Unlock()
 	run(Command{Type: "setObstacleSettings", Client: "obstacles", Seq: 1, SceneID: scene.ID, ExpectedObstacleSettingsRevision: &expected,
 		ObstacleSettings: &ObstacleSettings{Collisions: true, FieldOfView: true}}, true)
 	req := httptest.NewRequest(http.MethodPost, "/api/definitions/obstacle-preset?session="+ss.ID,
@@ -288,7 +293,7 @@ func TestPortableObstacleArchiveRoundTrip(t *testing.T) {
 	server.mu.Lock()
 	imported := server.sessions[gm["session"]].Scenes[scene.ID]
 	server.mu.Unlock()
-	if imported == nil || !reflect.DeepEqual(imported.Floors[floorID].Obstacles, floor.Obstacles) || imported.ObstacleSettings != scene.ObstacleSettings {
+	if imported == nil || !reflect.DeepEqual(imported.Floors[floorID].Obstacles, floor.Obstacles) || imported.ObstacleSettings != (ObstacleSettings{Collisions: true}) {
 		t.Fatal("package API did not apply obstacle data")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(data.Bytes()), int64(data.Len()))
@@ -307,7 +312,7 @@ func TestPortableObstacleArchiveRoundTrip(t *testing.T) {
 	rollback, _ := stagePortableObstacles(target, archive.Obstacles, changes)
 	restored := target.Scenes[scene.ID]
 	if !validateSceneStructure(restored, nil, nil) || !reflect.DeepEqual(restored.Floors[floorID].Obstacles, floor.Obstacles) ||
-		restored.ObstacleSettings != scene.ObstacleSettings {
+		restored.ObstacleSettings != (ObstacleSettings{Collisions: true}) {
 		t.Fatalf("archive lost scene geometry: %+v", restored)
 	}
 	changed := archive.Obstacles.Scenes[scene.ID].Floors[floorID].Geometry
@@ -362,5 +367,57 @@ func BenchmarkObstacleQuery8192(b *testing.B) {
 				i++
 			}
 		})
+	}
+}
+
+func TestObstacleVisualPresetInheritance(t *testing.T) {
+	p := &compiledObstaclePresets{values: map[string]ObstaclePreset{"glass": {Color: "#123456", VisionSide: 1, HideTokens: true}}}
+	segment := ObstacleSegment{PresetID: "glass"}
+	if color, side, hide := segment.visual(p); color != "#123456" || side != 1 || !hide {
+		t.Fatal("preset visuals not inherited")
+	}
+	color, side, hide := "", 0, false
+	segment.Color, segment.VisionSide, segment.HideTokens = &color, &side, &hide
+	if c, d, h := segment.visual(p); c != "" || d != 0 || h {
+		t.Fatal("explicit zero values must override preset")
+	}
+}
+
+func TestObstacleLineWidth(t *testing.T) {
+	rules, err := ParseRulesetTOML([]byte(`
+[obstacle.glass]
+name = "Glass"
+kind = "window"
+color = "#123456"
+line_width = 3.5
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	segment := ObstacleSegment{PresetID: "glass"}
+	if got := segment.lineWidth(rules.obstaclePlan); got != 3.5 {
+		t.Fatalf("inherited width: %v", got)
+	}
+	width := 1.5
+	segment.LineWidth = &width
+	if got := segment.lineWidth(rules.obstaclePlan); got != 1.5 {
+		t.Fatalf("override width: %v", got)
+	}
+	preset := rules.obstaclePlan.values["glass"]
+	preset.LineWidth = 6
+	next, err := compileObstaclePresetEdit(rules, "glass", preset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segment.LineWidth = nil
+	if got := segment.lineWidth(next.obstaclePlan); got != 6 {
+		t.Fatalf("edited width: %v", got)
+	}
+	preset.LineWidth = 9
+	if _, err := compileObstaclePresetEdit(next, "glass", preset); err == nil {
+		t.Fatal("invalid width accepted")
+	}
+	if got := (ObstacleSegment{}).lineWidth(nil); got != 1.5 {
+		t.Fatalf("default width: %v", got)
 	}
 }

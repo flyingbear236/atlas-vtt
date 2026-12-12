@@ -173,14 +173,26 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 			}
 			oldTokens := scene.Tokens
+			oldObstacleSettings, oldObstacleRevision := scene.ObstacleSettings, scene.ObstacleSettingsRevision
 			resized := rescaleSceneTokens(old, &next, oldTokens)
 			if next != old {
 				scene.MapTools = next
+				if next.Calibration.MetersPerUnit <= 0 {
+					scene.ObstacleSettings.FieldOfView = false
+					scene.ObstacleSettings.SpatialActions = false
+					if scene.ObstacleSettings != oldObstacleSettings {
+						scene.ObstacleSettingsRevision++
+						structural = true
+					}
+				}
 				if resized != nil {
 					scene.Tokens, structural = resized, true
 				}
 				changed = true
-				restore = func() { scene.MapTools, scene.Tokens = old, oldTokens }
+				restore = func() {
+					scene.MapTools, scene.Tokens = old, oldTokens
+					scene.ObstacleSettings, scene.ObstacleSettingsRevision = oldObstacleSettings, oldObstacleRevision
+				}
 			}
 		case "initiativeUpdate":
 			old := scene.Initiative
@@ -228,6 +240,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			old, revision := scene.ObstacleSettings, scene.ObstacleSettingsRevision
 			if *command.ExpectedObstacleSettingsRevision != revision {
 				issue = "Настройки препятствий уже изменены"
+				break
+			}
+			if (command.ObstacleSettings.FieldOfView || command.ObstacleSettings.SpatialActions) && (!(scene.MapTools.Calibration.MetersPerUnit > 0) || !validMapTools(scene.MapTools)) {
+				issue = "Сначала задайте масштаб сцены"
 				break
 			}
 			if old != *command.ObstacleSettings {

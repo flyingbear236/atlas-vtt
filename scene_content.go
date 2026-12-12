@@ -466,6 +466,11 @@ func ensureSceneStructure(scene *Scene) bool {
 		return false
 	}
 	changed := removeLegacyWalkableLayers(scene)
+	if scene.MapTools.Calibration.MetersPerUnit <= 0 && (scene.ObstacleSettings.FieldOfView || scene.ObstacleSettings.SpatialActions) {
+		scene.ObstacleSettings.FieldOfView, scene.ObstacleSettings.SpatialActions = false, false
+		scene.ObstacleSettingsRevision++
+		changed = true
+	}
 	if scene.Tokens == nil {
 		scene.Tokens = map[string]Token{}
 		changed = true

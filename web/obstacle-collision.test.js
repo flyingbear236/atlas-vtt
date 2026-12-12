@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canMoveTokenSegment,constrainTokenMovement} from './movement-geometry.js';
 import {obstacleContact} from './obstacle-collision.js';
-import {ObstacleEditor,splitObstacle} from './obstacle-editor.js';
+import {ObstacleEditor,splitObstacle,insertOpening,openingEnd,slideNode,segmentDistance,presetIndicators,presetHint,STANDARD_PRESETS} from './obstacle-editor.js';
 
 const point=(x,y)=>({x,y});
 function scene(edges){
@@ -70,7 +70,7 @@ test('inserting a door preserves both wall spans and connects shared nodes',()=>
  const wall={a:'a',b:'b',kind:'wall',presetId:'masonry',overrides:{blocksMovement:true}};
  const geometry={nodes:{a:point(0,0),b:point(200,0)},segments:{original:wall}};
  let sequence=0;
- const patch=splitObstacle(geometry,'original',point(100,5),{kind:'door',presetId:'wooden',overrides:{}},()=>String(++sequence));
+ const patch=insertOpening(geometry,'original',.34,.66,{kind:'door',presetId:'wooden',overrides:{}},()=>String(++sequence));
  assert.deepEqual(Object.values(patch.nodes),[point(68,0),point(132,0)]);
  const door=Object.values(patch.segments).find(s=>s.kind==='door');
  const tail=Object.values(patch.segments).find(s=>s.b==='b');
@@ -96,4 +96,137 @@ test('a chain can continue and close by snapping to existing nodes',()=>{
  const [first,second,third]=Object.values(patches[0].segments);
  assert.deepEqual([first.a,first.b,second.a,second.b,third.a,third.b],['start',shared,shared,'end','end','start']);
  assert.equal(editor.chain,null);
+});
+
+
+test('standard opening width follows either direction, Shift allows free width',()=>{
+ const a=point(0,0),b=point(300,0);assert.equal(openingEnd(a,b,.5,point(180,30),150),1);assert.equal(openingEnd(a,b,.5,point(120,30),150),0);assert.equal(openingEnd(a,b,.5,point(180,30),150,true),.6);
+ const g={nodes:{a,b},segments:{wall:{a:'a',b:'b',kind:'wall'}}};let n=0;const p=insertOpening(g,'wall',.5,0,{kind:'window',overrides:{}},()=>String(++n));assert.equal(Object.keys(p.nodes).length,1);assert.equal(p.segments.wall.a,'a');assert.equal(p.segments.wall.kind,'window');assert.equal(Object.values(p.segments).find(s=>s.kind==='wall').b,'b');
+});
+test('sliding a vertex preserves the wall axis and avoids collapsing neighbours',()=>{
+ const a=point(0,0),b=point(100,0),p=point(40,0);assert.deepEqual(slideNode(p,point(70,50),a,b),point(70,0));assert.ok(slideNode(p,point(200,20),a,b).x<100);
+});
+test('fast eraser sweep detects crossings between pointer samples',()=>{
+ assert.equal(segmentDistance(point(0,0),point(100,0),point(50,-10),point(50,10)),0);assert.equal(segmentDistance(point(0,0),point(100,0),point(50,8),point(50,10)),8);
+});
+test('split preserves original obstacle properties and shares a vertex',()=>{
+ const g={nodes:{a:point(0,0),b:point(100,0)},segments:{wall:{a:'a',b:'b',kind:'wall',visionSide:-1,color:'#123456'}}};let n=0;const p=splitObstacle(g,'wall',point(40,2),null,()=>String(++n));assert.deepEqual(p.nodes['1'],point(40,0));assert.equal(p.segments.wall.b,p.segments['2'].a);assert.equal(p.segments['2'].visionSide,-1);
+});
+
+test('editor uses physical calibration for fixed window width and refuses a shortened stamp',()=>{
+ const g={nodes:{a:point(0,0),b:point(300,0)},segments:{wall:{a:'a',b:'b',kind:'wall'}}};
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{geometry:()=>g,getState:()=>({mapTools:{calibration:{metersPerUnit:.01}}}),mode:{value:'window'},windowWidth:1.5,opening:{id:'wall',start:.75}});
+ const short=editor.openingPoint(point(290,0),false);assert.equal(short,1);assert.equal(editor.openingFits(short,false),false);
+ const standard=editor.openingPoint(point(180,0),false);assert.equal(standard,.25);assert.equal(editor.openingFits(standard,false),true);
+ assert.equal(editor.openingFits(short,true),true);
+});
+
+test('standard brushes work without ruleset and ruleset brushes retain inheritance',()=>{
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:{name:'Ящик',kind:'wall',color:'#ff8800',lineWidth:4,properties:{blocksMovement:true}},door:{name:'Дверь',kind:'door',properties:{blocksMovement:true}}}}),activePreset:'crate'});
+ assert.equal(Object.keys(editor.presetOptions()).length,7);
+ const wall=editor.newSegment();assert.equal(wall.presetId,'crate');assert.equal(wall.kind,'wall');assert.equal(editor.effectiveVisual(wall).lineWidth,4);
+ assert.equal(editor.effectiveVisual({...wall,lineWidth:2}).lineWidth,2);
+ const door=editor.newSegment('door');assert.equal(door.presetId,'');assert.equal(door.kind,'door');assert.equal(door.overrides.actions.default,true);
+ editor.getState=()=>({});editor.activePreset=' standard:roof';const roof=editor.newSegment();assert.equal(roof.presetId,'');assert.equal(roof.visionSide,1);assert.equal(roof.hideTokens,false);assert.equal(roof.overrides.blocksVision,true);
+ editor.activePreset=' standard:window';const glass=editor.newSegment();assert.equal(glass.overrides.blocksMovement,true);assert.equal(glass.overrides.blocksVision,false);assert.equal(glass.overrides.actions,undefined);assert.equal(glass.color,'#83d9ec');
+ editor.activePreset=' standard:barrier';const barrier=editor.newSegment();assert.equal(barrier.overrides.blocksVision,false);assert.equal(barrier.overrides.actions.default,true);assert.equal(barrier.color,'');
+});
+
+test('brush dash override only affects new edges, never ruleset or old edges',()=>{
+ const p={name:'Ящик',kind:'wall',color:'#ff8800',lineWidth:4,properties:{blocksMovement:true}};
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:p}}),activePreset:'crate'});
+ const old=editor.newSegment();editor.dashOverride=false;const next=editor.newSegment();assert.equal(next.color,'');assert.equal(next.presetId,'crate');assert.equal(editor.effectiveVisual(old).color,'#ff8800');assert.equal(editor.effectiveVisual(next).color,'');assert.equal(p.color,'#ff8800');
+ editor.setActivePreset(' standard:wall');assert.equal(editor.dashOverride,null);assert.equal(editor.newSegment().color,'');editor.dashOverride=true;assert.equal(editor.newSegment().color,'#ded6be');assert.equal(STANDARD_PRESETS[' standard:wall'].color,undefined);
+ editor.setActivePreset(' standard:window');assert.equal(editor.newSegment().color,'#83d9ec');editor.dashOverride=false;assert.equal(editor.newSegment().color,'');
+ assert.equal(editor.segmentFromPreset(' standard:barrier').overrides.actions.default,true);
+});
+
+test('preset indicators distinguish directional vision, mixed policies and projectile exceptions',()=>{
+ const options={actions:{projectile:'projectile'}};
+ const status=p=>Object.fromEntries(presetIndicators(p,options));
+ assert.deepEqual(status(STANDARD_PRESETS[' standard:roof']),{move:'blocked',vision:'oneway',action:'allowed',projectile:'allowed'});
+ assert.deepEqual(status(STANDARD_PRESETS[' standard:wall']),{move:'blocked',vision:'blocked',action:'blocked',projectile:'blocked'});
+ const p={properties:{blocksMovement:true,actions:{default:true,projectile:false},targetEffects:['cover']}};
+ assert.equal(status(p).action,'modified');assert.equal(status(p).projectile,'modified');assert.match(presetHint(p,options),/cover/);
+ assert.equal(status({properties:{actions:{default:true,projectile:false}}}).projectile,'allowed');
+ assert.equal(status({properties:{actions:{default:false,projectile:true},actorEffects:['cover']}}).projectile,'blocked');
+ assert.equal(status({properties:{actions:{projectile:true}}}).action,'modified');
+ assert.equal(presetIndicators({properties:{}}).length,3);
+});
+
+test('opening preview draws both proposed endpoints without modifying geometry',()=>{
+ const g={nodes:{a:point(0,0),b:point(300,0)},segments:{wall:{a:'a',b:'b',kind:'wall'}}};
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,geometry:()=>g,getState:()=>({mapTools:{calibration:{metersPerUnit:.01}}}),getCamera:()=>({scale:2}),multi:new Set(),mode:{value:'window'},windowWidth:1.5,opening:{id:'wall',start:.25,point:point(200,0),free:false}});
+ const arcs=[],ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},fillText(){},arc(x,y,r){arcs.push([x,y,r]);}};
+ editor.draw(ctx,{left:-10,top:-10,right:310,bottom:10});
+ assert.deepEqual(arcs.slice(-2),[[75,0,2.5],[225,0,2.5]]);
+ assert.equal(Object.keys(g.nodes).length,2);
+});
+
+test('preset groups, selection, brush toggle and separate pencil editor',t=>{
+ const old=globalThis.document;
+ const node=tag=>({tag,children:[],dataset:{},attributes:{},classList:{add(){},toggle(){}},setAttribute(k,v){this.attributes[k]=v;},append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;}});
+ globalThis.document={createElement:node,createTextNode:text=>({textContent:text})};t.after(()=>{globalThis.document=old;});
+ const preset={name:'Ящик',kind:'wall',properties:{blocksMovement:true}};let edited=null;
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:preset}}),presetsPanel:node('div'),mode:{value:'chain'},changed(){},focus(){},presetCard(id,p){edited=[id,p];}});
+ editor.renderPresets();const [,,standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,6);
+ const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,3);
+ row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);assert.equal(editor.presetsPanel.children.length,6);
+ assert.equal(editor.dashInput.attributes.role,'switch');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'true');assert.equal(editor.dashEnabled(),true);assert.equal(editor.newSegment().color,'#ded6be');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'false');assert.equal(editor.dashEnabled(),false);
+ row.children[1].onclick();assert.deepEqual(edited,['crate',preset]);
+ standard.children[1].children[1].onclick();assert.deepEqual(edited,['',STANDARD_PRESETS[' standard:wall']]);
+});
+
+test('tool HUD follows editor activation and mode without changing the map',()=>{
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,tools:{},selection:{},floorButtons:new Map(),toolButtons:{},help:{},helpTitle:{},helpText:{},mode:{value:'chain'},getState:()=>({}),renderToolOptions(){},changed(){}});
+ editor.updateMode();assert.equal(editor.help.hidden,false);assert.equal(editor.helpTitle.textContent,'Рисование');assert.match(editor.helpText.textContent,/разделить ребро/);
+ editor.mode.value='select';editor.updateMode();assert.equal(editor.helpTitle.textContent,'Редактирование');assert.match(editor.helpText.textContent,/выбрать ребро/);
+ editor.active=false;editor.updateMode();assert.equal(editor.help.hidden,true);
+});
+
+function drawingEditor(preset=' standard:window'){
+ const wall={a:'a',b:'b',kind:'wall',presetId:'concrete',overrides:{blocksVision:true,actions:{default:true}},color:'#ff8800',lineWidth:4,visionSide:-1};
+ const g={nodes:{a:point(0,0),b:point(300,0)},segments:{wall}};
+ const patches=[];
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,geometry:()=>g,getState:()=>({obstaclePresets:{concrete:{kind:'wall',properties:{blocksMovement:true}},customGlass:{kind:'window',properties:{blocksMovement:true,blocksVision:false,actions:{projectile:false}},color:'#aabbcc',lineWidth:6}}}),getCamera:()=>({scale:1}),context:()=>({key:'floor',revision:2}),mode:{value:'chain'},activePreset:preset,multi:new Set(),changed(){},updateMode(){},patch(p){patches.push(p);return true;}});
+ const event={button:0,pointerId:1,preventDefault(){}};
+ const click=p=>{editor.pointerDown(event,p);editor.pointerUp(event,true,p);};
+ const result=()=>{assert.equal(patches.length,1);const p=patches[0],nodes={...g.nodes,...p.nodes};return Object.values({...g.segments,...p.segments}).map(s=>({s,lo:Math.min(nodes[s.a].x,nodes[s.b].x),hi:Math.max(nodes[s.a].x,nodes[s.b].x)})).sort((a,b)=>a.lo-b.lo);};
+ return {editor,g,wall,patches,click,event,result};
+}
+
+test('two drawing clicks inside a wall replace exactly the selected span with glass',()=>{
+ for(const [start,end] of [[60,180],[180,60],[0,180],[180,300],[300,0]]){
+  const {editor,g,wall,patches,click,result}=drawingEditor();
+  editor.dashOverride=false;click(point(start,0));assert.equal(patches.length,0);click(point(end,0));
+  const lo=Math.min(start,end),hi=Math.max(start,end),edges=result();
+  assert.deepEqual(edges.map(e=>[e.lo,e.hi]),[...(lo>0?[[0,lo]]:[]),[lo,hi],...(hi<300?[[hi,300]]:[])]);
+  for(const {s,lo:l,hi:h} of edges){if(l===lo&&h===hi){assert.equal(s.kind,'window');assert.equal(s.presetId,'');assert.equal(s.overrides.blocksVision,false);assert.equal(s.overrides.actions,undefined);assert.equal(s.color,'');assert.equal(s.visionSide,0);}else{const {a,b,...rest}=s;const {a:oa,b:ob,...original}=wall;assert.deepEqual(rest,original);}}
+  assert.equal(editor.chain,null);assert.equal(g.segments.wall,wall);
+ }
+});
+
+test('painting with a ruleset brush keeps inheritance and direction, not old wall overrides',()=>{
+ const {editor,click,result}=drawingEditor('customGlass');click(point(220,0));click(point(80,0));
+ const middle=result()[1].s;assert.equal(middle.kind,'window');assert.equal(middle.presetId,'customGlass');assert.deepEqual(middle.overrides,{});assert.equal(middle.color,undefined);assert.equal(editor.effectiveVisual(middle).lineWidth,6);
+});
+
+test('a staged split can be committed alone, dragged, or extended away from the wall',()=>{
+ const first=drawingEditor();first.click(point(90,0));first.editor.finishChain();assert.deepEqual(first.result().map(e=>[e.lo,e.hi]),[[0,90],[90,300]]);
+ const drag=drawingEditor();drag.editor.pointerDown(drag.event,point(90,0));drag.editor.pointerMove(drag.event,point(90,35));drag.editor.pointerUp(drag.event,true,point(90,35));assert.deepEqual(Object.values(drag.patches[0].nodes),[point(90,35)]);assert.equal(drag.editor.chain,undefined);
+ const staged=drawingEditor();staged.click(point(90,0));staged.editor.pointerDown(staged.event,point(90,0));staged.editor.pointerUp(staged.event,true,point(90,35));assert.deepEqual(Object.values(staged.patches[0].nodes),[point(90,35)]);assert.equal(staged.editor.chain,null);
+ const branch=drawingEditor();branch.click(point(90,0));branch.click(point(90,80));branch.editor.finishChain();const p=branch.patches[0];assert.equal(Object.keys(p.segments).length,3);const newEdge=Object.values(p.segments).find(e=>e.kind==='window');assert.deepEqual(p.nodes[newEdge.a],point(90,0));assert.deepEqual(p.nodes[newEdge.b],point(90,80));
+});
+
+
+test('painting can replace an existing opening and preserves the new brush direction',()=>{
+ const {editor,g,click,result,patches}=drawingEditor(' standard:roof');g.segments.wall.kind='door';g.segments.wall.open=true;g.segments.wall.hidden=true;
+ click(point(210,0));click(point(70,0));const middle=result()[1].s;
+ assert.equal(middle.kind,'wall');assert.equal(middle.open,undefined);assert.equal(middle.hidden,undefined);assert.equal(middle.visionSide,1);assert.equal(middle.hideTokens,false);
+ const nodes={...g.nodes,...patches[0].nodes};assert.equal(nodes[middle.a].x,210);assert.equal(nodes[middle.b].x,70);assert.equal(g.segments.wall.open,true);
+});
+
+test('closing a contour along an existing edge replaces it without duplicating it',()=>{
+ const {editor,click,patches}=drawingEditor(' standard:roof');click(point(0,0));click(point(0,100));click(point(300,0));click(point(0,0));
+ assert.equal(patches.length,1);const edges=Object.values(patches[0].segments);assert.equal(edges.length,3);assert.equal(patches[0].segments.wall.kind,'wall');assert.equal(patches[0].segments.wall.presetId,'');assert.ok(edges.every(e=>e.visionSide===-1));assert.equal(editor.chain,null);
 });

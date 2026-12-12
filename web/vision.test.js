@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MAP_BACKGROUND, visibleWallIntervals, visionContains, lookAngle, lookHandle, hitLookHandle, VisionMask, VisionControls, updateVisionView, maskRasterSize, visionUIChanged, visionAreaUIChanged, visionInitiativeUIChanged} from './vision.js';
+import {MAP_BACKGROUND, VisibleWalls, visibleWallIntervals, visionContains, lookAngle, lookHandle, hitLookHandle, VisionMask, VisionControls, updateVisionView, maskRasterSize, visionUIChanged, visionAreaUIChanged, visionInitiativeUIChanged} from './vision.js';
 import {areasAtPoint, drawAreaShape, AreaProjection} from './spatial-actions.js';
 
 const p=(x,y)=>({x,y});
@@ -311,3 +311,9 @@ test('foreground sprite uses a stable bounded surface while crossing fractional 
  assert.deepEqual(visibleWallIntervals([-5,0,15,0],{...v,predictionClips:{0:rectangle(2,0,8,10)}},'f'),[[.35,.65]]);
  assert.deepEqual(visibleWallIntervals([0,0,10,0],v,'other'),[]);
  });
+
+test('visible wall thickness remains constant in screen pixels and defaults to 1.5',()=>{
+ const walls=new VisibleWalls(),widths=[],dots=[],ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){widths.push(this.lineWidth);},arc(x,y,r){dots.push(r);},fill(){}};
+ walls.draw(ctx,[{edge:[0,0,10,0],color:'#123456',lineWidth:6},{edge:[0,1,10,1],color:'#123456'}],null,'f',{x:0,y:0,scale:2},{right:20,bottom:20},null);
+ assert.deepEqual(widths,[3,.75]);assert.deepEqual(dots,[1.5,1.5,1,1]);
+});

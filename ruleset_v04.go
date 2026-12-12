@@ -149,7 +149,7 @@ var rulesetReservedFields = map[string][]string{
 	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "spatial", "spatial_category", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
 	"object":       {"name", "description", "actions", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
-	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview"},
+	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview", "color", "line_width", "vision_side", "hide_tokens"},
 	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 	"preset":       {"name", "kind", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }

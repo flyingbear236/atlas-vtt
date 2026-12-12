@@ -1,14 +1,22 @@
 const KINDS={wall:'Стена',window:'Окно',door:'Дверь',custom:'Препятствие'};
-const TOOLS={select:'Узлы и сегменты',chain:'Цепочка',rectangle:'Прямоугольник',circle:'Окружность',split:'Разделить сегмент',door:'Вставить дверь',window:'Вставить окно'};
-const SETTINGS={
- collisions:'Коллизии препятствий',
- fieldOfView:'Поле зрения',
- hideOutsideVision:'Полностью скрывать карту вне поля зрения',
- strictVisionPrediction:'Строгий FOV: раскрытие карты только по серверу',
- spatialActions:'Пространственные действия',
-};
+const TOOLS={chain:'Рисование',select:'Редактирование',erase:'Ластик',rectangle:'Прямоугольник',door:'Дверь',window:'Окно'};
+const ICONS={chain:'<path d="m4 19 4-1 12-12-3-3L5 15zM14 6l3 3"/>',select:'<path d="M5 3l14 11-7 1-3 6z"/>',erase:'<path d="m4 14 9-10 7 6-9 10H9zM8 10l8 7M11 20h10"/>',edit:'<path d="m4 19 4-1 12-12-3-3L5 15zM14 6l3 3"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'};
+function iconButton(name,icon,click){const b=button('',click);b.classList.add('obstacle-icon-button');b.title=name;b.setAttribute('aria-label',name);b.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon]}</svg>`;return b;}
 const DEFAULTS={blocksMovement:true,blocksVision:true};
-const MAX_CHAIN_EDGES=36;
+// Built-in brushes are materialized as ordinary segment overrides. Their UI-only
+// IDs never enter the ruleset, network protocol or persisted geometry.
+const standardProperties=(blocksVision,blocksActions)=>({blocksMovement:true,blocksVision,...(blocksActions?{actions:{default:true}}:{}),publicPreview:true});
+export const STANDARD_PRESETS={
+ ' standard:wall':{name:'Стена',kind:'wall',properties:standardProperties(true,true)},
+ ' standard:door':{name:'Дверь',kind:'door',properties:standardProperties(true,true)},
+ ' standard:window':{name:'Стекло',kind:'window',properties:standardProperties(false,false),color:'#83d9ec'},
+ ' standard:roof':{name:'Граница крыши',kind:'wall',properties:standardProperties(true,false),visionSide:1,hideTokens:false},
+ ' standard:barrier':{name:'Невидимый барьер',kind:'custom',properties:standardProperties(false,true)}
+};
+const STANDARD_BY_KIND={wall:' standard:wall',door:' standard:door',window:' standard:window',custom:' standard:barrier'};
+const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
+const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
+const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетаскивание — двигать вершину. Enter / ПКМ — завершить.',select:'Щелчок — выбрать ребро. Shift — добавить к выбору или двигать вершину вдоль стены.',rectangle:'Укажите два угла прямоугольника.',door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
 const MAX_PATCH_BYTES=11*1024;
 const encoder=new TextEncoder();
 const emptyGeometry={nodes:{},segments:{}};
@@ -62,132 +70,145 @@ function project(p,a,b){
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const entries=Object.entries;
 const own=(map,key)=>Object.hasOwn(map,key)?map[key]:undefined;
-const fitsPatch=patch=>encoder.encode(JSON.stringify(patch)).length<=MAX_PATCH_BYTES;
-
-export function splitObstacle(geometry,key,point,insertion,createID=newID){
+const fitsPatch=patch=>Object.keys(patch.nodes||{}).length+Object.keys(patch.segments||{}).length+(patch.remove?.length||0)<=128&&encoder.encode(JSON.stringify(patch)).length<=MAX_PATCH_BYTES;
+const MIN_SPAN=.002;
+const at=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
+export function openingEnd(a,b,start,cursor,width,free=false){
+ const length=distance(a,b),t=project(cursor,a,b).t;
+ if(!length)return start;
+ if(free)return t;
+ const step=width/length;
+ const sign=t<start?-1:1;
+ return Math.max(0,Math.min(1,start+sign*step));
+}
+export function replaceObstacleSpan(geometry,key,start,end,insertion,createID=newID){
  const old=own(geometry.segments,key);
- if(!old||insertion&&(old.kind==='door'||old.kind==='window'))return null;
- const a=geometry.nodes[old.a],b=geometry.nodes[old.b],hit=project(point,a,b),length=distance(a,b);
+ if(!old)return null;
+ const a=geometry.nodes[old.a],b=geometry.nodes[old.b],length=distance(a,b);
+ let lo=Math.min(start,end),hi=Math.max(start,end);
+ if(lo*length<MIN_SPAN)lo=0;if((1-hi)*length<MIN_SPAN)hi=1;
+ if((hi-lo)*length<MIN_SPAN)return null;
  const nodes={},segments={};
- function node(t){
-  const id=createID();
-  nodes[id]={x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
-  return id;
- }
- if(!insertion){
-  if(hit.t*length<.002||(1-hit.t)*length<.002)return null;
-  const mid=node(hit.t);
-  segments[key]={...old,b:mid};
-  segments[createID()]={...old,a:mid};
- }else{
-  const half=Math.min(32/length,hit.t*.85,(1-hit.t)*.85);
-  if(half*length<.002)return null;
-  const start=node(hit.t-half),end=node(hit.t+half);
-  segments[key]={...old,b:start};
-  segments[createID()]={...insertion,a:start,b:end};
-  segments[createID()]={...old,a:end};
- }
+ const node=t=>{if(t===0)return old.a;if(t===1)return old.b;const id=createID();nodes[id]=at(a,b,t);return id;};
+ const left=node(lo),right=node(hi);
+ if(lo>0)segments[key]={...old,b:left};
+ segments[lo>0?createID():key]={...insertion,a:start<=end?left:right,b:start<=end?right:left};
+ if(hi<1)segments[createID()]={...old,a:right};
  return {nodes,segments};
 }
+export function insertOpening(geometry,key,start,end,insertion,createID=newID){
+ const old=own(geometry.segments,key);
+ if(!old||old.kind==='door'||old.kind==='window')return null;
+ return replaceObstacleSpan(geometry,key,Math.min(start,end),Math.max(start,end),insertion,createID);
+}
+export function slideNode(start,point,a,b){
+ const length=distance(a,b);if(length<2*MIN_SPAN)return start;
+ const t=project(point,a,b).t;
+ return at(a,b,Math.max(MIN_SPAN/length,Math.min(1-MIN_SPAN/length,t)));
+}
+export function segmentDistance(a,b,c,d){
+ const cross=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+ if(Math.max(a.x,b.x)>=Math.min(c.x,d.x)&&Math.max(c.x,d.x)>=Math.min(a.x,b.x)&&Math.max(a.y,b.y)>=Math.min(c.y,d.y)&&Math.max(c.y,d.y)>=Math.min(a.y,b.y)&&cross(a,b,c)*cross(a,b,d)<=0&&cross(c,d,a)*cross(c,d,b)<=0)return 0;
+ return Math.min(distance(a,project(a,c,d)),distance(b,project(b,c,d)),distance(c,project(c,a,b)),distance(d,project(d,a,b)));
+}
+function pref(key,fallback){try{const n=Number(localStorage.getItem('atlas-obstacle-'+key));return n>0&&n<=100?n:fallback;}catch{return fallback;}}
+function savePref(key,value){try{localStorage.setItem('atlas-obstacle-'+key,String(value));}catch{}}
+const DEFAULT_PRESETS={wall:{kind:'wall',properties:DEFAULTS},window:{kind:'window',properties:{blocksMovement:true,blocksVision:false},color:'#83d9ec'},door:{kind:'door',properties:DEFAULTS}};
+const visualOf=p=>({color:p?.color||'',visionSide:p?.visionSide||0,hideTokens:!!p?.hideTokens,lineWidth:p?.lineWidth||1.5});
+const inheritVisual=()=>({color:undefined,visionSide:undefined,hideTokens:undefined,lineWidth:undefined});
+// Match traceSpatialAction: explicit category overrides default; effects apply
+// to allowed crossings. A mixed policy must not be labelled fully blocked.
+export function presetIndicators(p,options={}){
+ const v=p.properties||{},actions=v.actions||{},effects=!!(v.actorEffects?.length||v.targetEffects?.length);
+ const defaultBlocked=actions.default===true,values=[defaultBlocked,...Object.entries(actions).filter(([k])=>k!=='default').map(([,blocked])=>blocked===true)];
+ const actionState=values.every(Boolean)?'blocked':values.some(Boolean)||effects?'modified':'allowed';
+ const result=[['move',v.blocksMovement?'blocked':'allowed'],['vision',v.blocksVision?(p.visionSide?'oneway':'blocked'):'allowed'],['action',actionState]];
+ if(Object.hasOwn(options?.actions||{},'projectile')||Object.hasOwn(actions,'projectile'))result.push(['projectile',(actions.projectile??defaultBlocked)?'blocked':effects?'modified':'allowed']);
+ return result;
+}
+const INDICATOR_NAMES={move:'Перемещение',vision:'Зрение',action:'Действия',projectile:'Прострел (projectile)'};
+const STATUS_NAMES={allowed:'разрешено',blocked:'блокируется',oneway:'одностороннее перекрытие',modified:'ограничения или эффекты'};
+const statusName=(key,status)=>key==='projectile'&&status==='modified'?'модифицируется':STATUS_NAMES[status];
+const STATUS_MARKS={allowed:'✓',blocked:'×',oneway:'◐',modified:'±'};
+const INDICATOR_ICONS={move:'<circle cx="13" cy="4" r="2"/><path d="m7 21 4-7-2-4 4-3 3 5h4M4 13l4-3m3 4 5 3 2 4"/>',vision:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',action:'<path d="m13 2-9 12h7l-1 8 10-13h-7z"/>',projectile:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/>'};
+function indicatorIcon(key){const icon=el('span');icon.className='obstacle-indicator-icon';icon.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${INDICATOR_ICONS[key]}</svg>`;return icon;}
+function indicator(key,status){const item=el('span');item.className='obstacle-indicator';item.dataset.status=status;item.title=`${INDICATOR_NAMES[key]}: ${statusName(key,status)}`;item.append(indicatorIcon(key),el('span',STATUS_MARKS[status]));return item;}
+export function presetHint(p,options={}){
+ options??={};const v=p.properties||{},lines=presetIndicators(p,options).map(([key,status])=>`${INDICATOR_NAMES[key]}: ${statusName(key,status)}`);
+ if(p.kind==='door')lines.push('Свойства закрытой двери');
+ if(p.hideTokens)lines.push('Токены: скрываются за гранью');
+ lines.push(p.color?`Пунктир: ${p.color}, ${p.lineWidth||1.5} px`:'Пунктир: скрыт');
+ for(const [key,label] of [['actions','Действия'],['areas','Области']])if(Object.keys(v[key]||{}).length)lines.push(label+': '+entries(v[key]).map(([k,b])=>`${options[key]?.[k]||k} — ${b?'блок':'пропуск'}`).join(', '));
+ for(const [key,label] of [['actorEffects','На исполнителя'],['targetEffects','На цель']])if(v[key]?.length)lines.push(label+': '+v[key].map(id=>options.effects?.[id]||id).join(', '));
+ if(v.publicPreview!==undefined)lines.push('Подсказка прицеливания: '+(v.publicPreview?'да':'нет'));
+ return lines.join('\n');
+}
 
-function propertyInputs(parent,initial={}){
+
+export function splitObstacle(geometry,key,point,insertion=null,createID=newID){
+ const old=own(geometry.segments,key);if(!old||insertion)return null;
+ const a=geometry.nodes[old.a],b=geometry.nodes[old.b],hit=project(point,a,b),length=distance(a,b);
+ if(hit.t*length<MIN_SPAN||(1-hit.t)*length<MIN_SPAN)return null;
+ const mid=createID();return {nodes:{[mid]:at(a,b,hit.t)},segments:{[key]:{...old,b:mid},[createID()]:{...old,a:mid}}};
+}
+
+function propertyInputs(parent,initial={},options={}){
  const readers={};
- for(const [key,label] of [['blocksMovement','Перемещение'],['blocksVision','Видимость']]){
-  const input=labeled(parent,label,select({'':'Наследовать / по умолчанию',true:'Блокировать',false:'Пропускать'},
-   initial[key]===undefined?'':String(initial[key])));
+ for(const [key,label] of [['blocksMovement','Перемещение'],['blocksVision','Видимость'],['publicPreview','Публичная подсказка прицеливания']]){
+  const input=labeled(parent,label,select({'':'Наследовать / по умолчанию',true:key==='publicPreview'?'Показывать':'Блокировать',false:key==='publicPreview'?'Скрывать':'Пропускать'},initial[key]===undefined?'':String(initial[key])));
   readers[key]=()=>input.value===''?undefined:input.value==='true';
  }
- const hint=labeled(parent,'Публичная подсказка прицеливания',select({'':'Наследовать / по умолчанию',true:'Показывать',false:'Скрывать'},initial.publicPreview===undefined?'':String(initial.publicPreview)));
- readers.publicPreview=()=>hint.value===''?undefined:hint.value==='true';
- for(const [key,label,categories] of [
-  ['actions','Категории действий',true],['areas','Категории областей',true],
-  ['actorEffects','Эффекты на исполнителя',false],['targetEffects','Эффекты на цель',false]
- ]){
-  const value=initial[key];
-  const override=checkbox(parent,label,value!==undefined);
-  const input=el('input');
-  input.setAttribute('aria-label',label);
-  input.placeholder=categories?'ID блокирует, !ID пропускает':'ID через запятую';
-  input.value=(categories?entries(value||{}).map(([id,block])=>block?id:'!'+id):value||[]).join(', ');
-  input.hidden=!override.checked;
-  override.onchange=()=>{input.hidden=!override.checked;};
-  parent.append(input);
-  readers[key]=()=>{
-   if(!override.checked)return undefined;
-   const ids=input.value.split(',').map(id=>id.trim()).filter(Boolean);
-   return categories?Object.fromEntries(ids.map(id=>id.startsWith('!')?[id.slice(1),false]:[id,true])):ids;
-  };
+ const details=el('details');details.append(el('summary','Действия, области и эффекты'));parent.append(details);
+ for(const [key,label,categories] of [['actions','Категории действий',true],['areas','Категории областей',true],['actorEffects','Эффекты на исполнителя',false],['targetEffects','Эффекты на цель',false]]){
+  const value=initial[key],override=checkbox(details,label,value!==undefined),group=el('div');group.hidden=!override.checked;details.append(group);override.onchange=()=>{group.hidden=!override.checked;};
+  const names={...(options?.[categories?key:'effects']||{})};for(const id of categories?Object.keys(value||{}):value||[])names[id]??=id;
+  const controls=[];for(const [id,name] of entries(names)){
+   const input=categories?labeled(group,name,select({'':'Не задано',true:'Блокировать',false:'Пропускать'},value?.[id]===undefined?'':String(value[id]))):checkbox(group,name,(value||[]).includes(id));controls.push([id,input]);
+  }
+  readers[key]=()=>!override.checked?undefined:categories?Object.fromEntries(controls.filter(([,i])=>i.value!=='').map(([id,i])=>[id,i.value==='true'])):controls.filter(([,i])=>i.checked).map(([id])=>id);
  }
- return ()=>Object.fromEntries(entries(readers).flatMap(([key,read])=>{
-  const value=read();
-  return value===undefined?[]:[[key,value]];
- }));
+ return ()=>Object.fromEntries(entries(readers).flatMap(([key,read])=>{const value=read();return value===undefined?[]:[[key,value]];}));
+}
+function visualInputs(parent,initial={}){
+ const visible=checkbox(parent,'Видимый пунктир',!!initial.color),style=el('div');style.className='obstacle-line-style';parent.append(style);
+ const color=labeled(style,'Цвет линии',el('input'));color.type='color';color.value=initial.color||'#83d9ec';
+ const width=el('select'),initialWidth=initial.lineWidth||1.5;for(const n of [...new Set([1,1.5,2,2.5,3,3.5,4,4.5,5,5.5,6,6.5,7,7.5,8,initialWidth])].sort((a,b)=>a-b)){const option=el('option',String(n));option.value=String(n);width.append(option);}width.value=String(initialWidth);labeled(style,'Толщина (px)',width);
+ style.hidden=!visible.checked;visible.onchange=()=>{style.hidden=!visible.checked;};
+ const side=labeled(parent,'Перекрытие зрения',select({'0':'С обеих сторон','1':'С отмеченной стороны','-1':'С противоположной стороны'},String(initial.visionSide||0)));
+ const hide=checkbox(parent,'Скрывать токены за гранью',initial.hideTokens);
+ return ()=>({color:visible.checked?color.value:'',visionSide:Number(side.value),hideTokens:hide.checked,lineWidth:Number(width.value)||1.5});
 }
 
 export class ObstacleEditor{
- constructor({mount,getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus}){
-  Object.assign(this,{getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus});
-  this.mount=mount;
-  this.mount.classList.add('obstacle-tools');
-  this.toggle=button('Препятствия',()=>{
-   this.panel.hidden=!this.panel.hidden;
-   if(this.panel.hidden)this.deactivate();
-   this.toggle.setAttribute('aria-expanded',String(!this.panel.hidden));
-  });
-  this.toggle.setAttribute('aria-expanded','false');
-  this.panel=el('div');
-  this.panel.className='obstacle-panel';
-  this.panel.hidden=true;
-  mount.append(this.toggle,this.panel);
-  const details=el('details');
-  details.append(el('summary','Настройки сцены'));
-  this.settings={};
-  for(const [key,label] of entries(SETTINGS))this.settings[key]=checkbox(details,label);
-  details.append(button('Сохранить настройки',()=>{
-   const state=this.getState();
-   if(state&&this.allowed())this.queue('setObstacleSettings',{
-    obstacleSettings:Object.fromEntries(entries(this.settings).map(([key,input])=>[key,input.checked])),
-    expectedObstacleSettingsRevision:state.obstacleSettingsRevision||0
-   });
-  }));
-  this.panel.append(details);
-  this.ignore=checkbox(this.panel,'Игнорировать препятствия при движении ГМа');
-  this.edit=button('Редактировать на карте',()=>{
-   if(this.active){this.deactivate();return;}
-   if(!this.allowed()||!this.activate())return;
-   this.active=true;
-   this.updateMode();
-   this.focus();
-  });
-  this.panel.append(this.edit);
-  this.tools=el('div');
-  this.tools.className='obstacle-panel';
-  this.mode=labeled(this.tools,'Инструмент',select(TOOLS,'select'));
-  this.mode.onchange=()=>{this.chain=null;this.nodeDrag=null;this.renderSelection();this.updateMode();this.focus();};
-  this.kind=labeled(this.tools,'Вид нового сегмента',select(KINDS,'wall'));
- this.visibleLine=checkbox(this.tools,'Видимый пунктир');this.lineColor=labeled(this.tools,'Цвет линии',el('input'));this.lineColor.type='color';this.lineColor.value='#83d9ec';
- this.inward=checkbox(this.tools,'Видеть внутрь контура');this.hideInside=checkbox(this.tools,'Скрывать токены за входной гранью');
-  this.preset=labeled(this.tools,'Пресет',select({'':'Без пресета'}));
-  this.preset.onchange=()=>{
-   const preset=this.presets()[this.preset.value];
-   if(preset)this.kind.value=preset.kind;
-   this.presetEdit.disabled=!preset;
-  };
-  this.presetEdit=button('Изменить пресет',()=>this.editPreset(this.preset.value));
-  this.tools.append(button('Новый пресет',()=>this.editPreset('')),this.presetEdit);
-  this.finish=button('Сохранить цепочку',()=>this.finishChain());
-  this.help=el('small','Щёлкните вдоль цепочки. Enter сохраняет, Esc отменяет.');
-  this.tools.append(this.finish,this.help);
-  this.hide=checkbox(this.tools,'Скрыть геометрию');
-  this.hide.onchange=()=>this.updateMode();
-  this.selection=el('div');
-  this.selection.className='obstacle-panel';
-  this.tools.append(this.selection);
-  this.panel.append(this.tools);
-  this.dialog=el('dialog');
-  this.dialog.className='obstacle-dialog';
-  mount.append(this.dialog);
-  this.updateMode();
+ constructor({mount,hudMount,getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement}){
+  Object.assign(this,{getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement});
+  this.mount=mount;mount.classList.add('obstacle-tools');mount.closest('.sidebar')?.addEventListener('scroll',()=>this.hidePresetHint(),{passive:true});this.panel=el('div');this.panel.className='obstacle-panel';mount.append(this.panel);
+  this.floor=el('div');this.floor.className='obstacle-floor-buttons';this.floor.setAttribute('role','group');this.floor.setAttribute('aria-label','Этаж');this.floorButtons=new Map();this.panel.append(this.floor);
+  this.tools=el('div');this.tools.className='obstacle-panel';this.panel.append(this.tools);
+  this.mode={value:'chain'};this.toolButtons={};const tools=el('div');tools.className='obstacle-tool-grid';this.tools.append(tools);
+  for(const [key,name] of entries(TOOLS)){const click=()=>this.chooseTool(key);const b=ICONS[key]?iconButton(name,key,click):button(name,click);this.toolButtons[key]=b;tools.append(b);}
+  this.help=el('div');this.help.className='obstacle-tool-hud';this.help.hidden=true;this.help.setAttribute('role','status');this.helpTitle=el('strong');this.helpText=el('span');this.help.append(this.helpTitle,this.helpText);(hudMount||mount).append(this.help);
+  this.toolOptions=el('div');this.toolOptions.className='obstacle-panel';this.tools.append(this.toolOptions);
+  this.doorWidth=pref('door-width',.9);this.windowWidth=pref('window-width',1.5);this.eraserWidth=24;
+  this.activePreset=STANDARD_BY_KIND.wall;this.dashOverride=null;this.multi=new Set();
+  this.presetsPanel=el('div');this.presetsPanel.className='obstacle-panel';this.selection=el('div');this.selection.className='obstacle-panel';this.tools.append(this.presetsPanel,this.selection);
+  this.renderPresets();this.updateMode();
+ }
+ chooseTool(key){
+  if(this.chain&&!this.chain.origin&&(this.chain.basePatch||Object.keys(this.chain.segments).length)){this.finishChain();if(this.chain)return false;}
+  this.cancelDraft();this.mode.value=key;this.selected='';this.multi=new Set();
+  if((key==='door'||key==='window')&&this.presetValue(this.activePreset)?.kind!==key)this.setActivePreset(STANDARD_BY_KIND[key]);
+  else if((key==='chain'||key==='rectangle')&&!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);
+  this.renderSelection();this.markPreset();this.updateMode();this.focus();return true;
+ }
+ open(){if(this.active)return true;if(!this.allowed()||!this.activate())return false;this.active=true;this.refresh();this.focus();return true;}
+ cancelDraft(){this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.hover=null;}
+ renderToolOptions(){
+  this.toolOptions.replaceChildren();const mode=this.mode.value;
+  if(mode==='door'||mode==='window'){
+   const input=labeled(this.toolOptions,'Ширина по умолчанию (м)',el('input'));input.type='number';input.min='.05';input.max='100';input.step='.05';const key=mode+'Width';input.value=this[key];input.onchange=()=>{const v=Number(input.value);if(v>=.05&&v<=100){this[key]=v;savePref(mode+'-width',v);}else input.value=this[key];};
+   if(!(this.getState()?.mapTools?.calibration?.metersPerUnit>0))this.toolOptions.append(el('small','Задайте масштаб для стандартной ширины. Без масштаба ширина выбирается курсором.'));
+  }else if(mode==='erase'){const input=labeled(this.toolOptions,'Диаметр ластика (px)',el('input'));input.type='range';input.min='8';input.max='100';input.value=this.eraserWidth;input.oninput=()=>{this.eraserWidth=Number(input.value);this.changed();};}
  }
  presets(){return this.getState()?.obstaclePresets||{};}
  geometry(){return this.getState()?.obstacles?.geometry||emptyGeometry;}
@@ -201,149 +222,164 @@ export class ObstacleEditor{
   const state=this.getState(),floorId=this.getFloor(),floor=state?.floors?.[floorId];
   return floor?{key:`${state.id}/${state.scene.id}/${floorId}`,floorId,revision:floor.geometryRevision}:null;
  }
- ignoreMovement(){return this.allowed()&&this.ignore.checked;}
- editing(){return this.active&&this.allowed()&&!this.hide.checked;}
+ editing(){return this.active&&this.allowed();}
  updateMode(){
-  this.tools.hidden=!this.active;
-  this.edit.setAttribute('aria-pressed',String(!!this.active));
-  this.edit.textContent=this.active?'Выйти из редактора':'Редактировать на карте';
-  this.finish.hidden=this.help.hidden=this.mode.value!=='chain';
-  this.finish.disabled=!this.chain||!Object.keys(this.chain.segments).length||this.pending;
-  this.changed();
+  this.tools.hidden=!this.active;this.selection.inert=!!this.pending;for(const b of this.floorButtons.values())b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
+  this.help.hidden=!this.editing();if(this.helpMode!==this.mode.value){this.helpMode=this.mode.value;this.helpTitle.textContent=TOOLS[this.mode.value];this.helpText.textContent=TOOL_HELP[this.mode.value];}
+  this.updateBrushOptions();
+  const key=this.mode.value+'/'+!!this.getState()?.mapTools?.calibration?.metersPerUnit;if(this.toolKey!==key){this.toolKey=key;this.renderToolOptions();}this.changed();
  }
- deactivate(){
-  this.active=false;
-  this.chain=null;
-  this.nodeDrag=null;
-  this.selected='';
-  this.prepared=null;
-  this.renderSelection();
-  this.updateMode();
- }
- reset(){
-  this.deactivate();
-  this.ignore.checked=false;
-  this.pending=false;
-  this.panel.hidden=true;
-  this.toggle.setAttribute('aria-expanded','false');
-  this.dialog.close();
-  this.lastContext=null;
-  this.settingsKey=null;
-  this.prepared=null;
- }
+ deactivate(){const was=this.active;this.hidePresetHint();this.presetDialog?.close();this.active=false;this.cancelDraft();this.selected='';this.multi.clear();this.prepared=null;this.renderSelection();this.updateMode();if(was)this.onDeactivate?.();}
+ reset(){this.deactivate();this.pending=false;this.batch=null;this.erasedPending=null;this.lastContext=null;this.registryKey=null;this.prepared=null;}
  refresh(){
-  const state=this.getState(),context=this.context();
-  this.mount.hidden=!context||!this.allowed();
-  if(this.mount.hidden){if(this.active||this.dialog.open)this.reset();return;}
-  if(context.key!==this.lastContext?.key){
-   this.chain=null;this.nodeDrag=null;this.selected='';this.pending=false;
-   this.prepared=null;
-  }else if(context.revision!==this.lastContext.revision){
-   if(this.chain||this.nodeDrag)this.toast('Геометрия этажа изменилась');
-   this.chain=null;this.nodeDrag=null;
-  }
-  const settingsKey=`${state.id}/${state.scene.id}/${state.obstacleSettingsRevision||0}`;
-  if(this.settingsKey!==settingsKey){
-   for(const [key,input] of entries(this.settings))input.checked=!!state.obstacleSettings?.[key];
-   this.settingsKey=settingsKey;
-  }
+  const state=this.getState(),context=this.context();this.mount.hidden=!context||!this.allowed();if(this.mount.hidden){if(this.active)this.reset();return;}
+  const changedContext=context.key!==this.lastContext?.key,changedRevision=context.revision!==this.lastContext?.revision;
+  if(changedContext){this.cancelDraft();this.selected='';this.multi.clear();this.batch=null;this.erasedPending=null;this.prepared=null;}
+  else if(changedRevision){if(this.chain||this.nodeDrag||this.opening||this.eraseDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
+  const floors=Object.values(state.floors||{}).sort((a,b)=>(a.order||0)-(b.order||0));const floorKey=JSON.stringify(floors.map(f=>[f.id,f.name]));if(this.floorKey!==floorKey){this.floorKey=floorKey;this.floor.replaceChildren();this.floorButtons.clear();for(const f of floors){const b=button(f.name,()=>{if(this.pending||f.id===this.getFloor())return;this.cancelDraft();this.setFloor(f.id);});b.title=f.name;this.floorButtons.set(f.id,b);this.floor.append(b);}}for(const [id,b] of this.floorButtons){b.classList.toggle('active',id===context.floorId);b.setAttribute('aria-pressed',String(id===context.floorId));}
   const registryKey=`${state.id}/${state.registryRevision||0}`;
-  if(this.registryKey!==registryKey){
-   const value=this.preset.value;
-   this.preset.replaceChildren(...select(this.presetOptions()).children);
-   this.preset.value=own(this.presets(),value)?value:'';
-   this.presetEdit.disabled=!this.preset.value;
-   this.registryKey=registryKey;
-   this.renderSelection();
-  }else if(context.key!==this.lastContext?.key||context.revision!==this.lastContext?.revision)this.renderSelection();
-  this.lastContext=context;
-  this.updateMode();
+  if(this.registryKey!==registryKey){this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
+  else if(changedContext||changedRevision)this.renderSelection();
+  this.lastContext=context;this.updateMode();
  }
- ack(){
-  this.pending=false;
-  this.updateMode();
- }
- presetOptions(){
-  return Object.fromEntries([['','Без пресета'],...entries(this.presets()).map(([id,p])=>[id,p.name])]);
- }
+ ack(error){this.pending=false;const batch=this.batch;if(batch){if(error||batch.key!==this.context()?.key||this.context()?.revision!==batch.revision){this.batch=null;if(!error)this.toast('Геометрия изменилась, оставшиеся изменения отменены');}else if(batch.patches.length){const next=batch.patches.shift();batch.revision++;if(!this.patch(next))this.batch=null;}else this.batch=null;}if(!this.batch)this.erasedPending=null;this.updateMode();}
+ presetValue(id){return own(STANDARD_PRESETS,id)||own(this.presets(),id);}
+ presetOptions(){return Object.fromEntries([...entries(STANDARD_PRESETS).map(([id,p])=>[id,'Стандартный: '+p.name]),...entries(this.presets()).map(([id,p])=>[id,p.name])]);}
+ setActivePreset(id){if(id!==this.activePreset){this.activePreset=id;this.dashOverride=null;}this.markPreset();}
+ dashEnabled(){return this.dashOverride??!!this.presetValue(this.activePreset)?.color;}
+ updateBrushOptions(){if(!this.brushOptions)return;const p=this.presetValue(this.activePreset);this.brushOptions.hidden=!p||['select','erase'].includes(this.mode.value);const enabled=this.dashEnabled();this.dashInput.setAttribute('aria-checked',String(enabled));this.dashInput.classList.toggle('active',enabled);this.dashInput.disabled=!!this.pending;}
+ segmentFromPreset(id){const p=this.presetValue(id);if(!p)return null;const inherited=!isStandard(id);return {kind:p.kind,presetId:inherited?id:'',overrides:inherited?{}:{...p.properties},...(inherited?inheritVisual():visualOf(p))};}
  patch(patch,context=this.context()){
   if(!context||context.key!==this.context()?.key||this.pending||!this.allowed())return false;
   if(!fitsPatch(patch)){this.toast('Изменение препятствий превышает лимит размера');return false;}
   if(!this.queue('patchObstacles',{floorId:context.floorId,expectedGeometryRevision:context.revision,obstaclePatch:patch}))return false;
-  this.pending=true;
-  this.updateMode();
-  return true;
+  this.pending=true;this.updateMode();return true;
  }
- newSegment(kind=this.kind.value){
-  const presetId=this.preset.value;
-  return {kind,presetId,overrides:presetId?{}:{...DEFAULTS,blocksVision:kind!=='window'},color:this.visibleLine.checked?this.lineColor.value:undefined,visionSide:this.inward.checked?1:0,hideTokens:this.hideInside.checked};
+ patchMany(patches){if(!patches.length||this.pending)return false;const c=this.context();if(!c)return false;this.batch={key:c.key,revision:c.revision+1,patches:patches.slice(1)};if(!this.patch(patches[0],c)){this.batch=null;return false;}return true;}
+ removeMany(ids){const patches=[];for(let i=0;i<ids.length;i+=128)patches.push({remove:ids.slice(i,i+128)});return this.patchMany(patches);}
+ newSegment(kind){
+  let id=this.activePreset,p=this.presetValue(id);
+  if(!p||kind&&p.kind!==kind){id=STANDARD_BY_KIND[kind||'wall'];p=this.presetValue(id);}
+  const segment=this.segmentFromPreset(id);
+  if(id===this.activePreset&&this.dashOverride!=null&&this.dashOverride!==!!p.color)segment.color=this.dashOverride?(p.color||DASH_COLORS[p.kind]):'';
+  return segment;
  }
+ effectiveVisual(s){const p=this.presets()[s.presetId];return {color:s.color??p?.color??'',visionSide:s.visionSide??p?.visionSide??0,hideTokens:s.hideTokens??p?.hideTokens??false,lineWidth:s.lineWidth??(p?.lineWidth||1.5)};}
  nearestNode(point,geometry,radius,draft){
   let nearest=null,best=radius*radius;
-  for(const nodes of [this.geometryEntries(geometry).nodes,entries(draft||{})])for(const [id,p] of nodes){
+  for(const nodes of [this.geometryEntries(geometry).nodes,entries(draft||{})])for(const [id,original] of nodes){
+   const p=draft?.[id]||original;
    const x=p.x-point.x,y=p.y-point.y,delta=x*x+y*y;
    if(delta<=best){nearest=id;best=delta;}
   }
   return nearest;
  }
- nearestSegment(point,geometry,radius){
+ nearestSegment(point,geometry,radius,opening=false,draft){
   let nearest=null,best=radius;
   for(const [id,s] of this.geometryEntries(geometry).segments){
-   const delta=distance(project(point,geometry.nodes[s.a],geometry.nodes[s.b]),point);
+   if(opening&&(s.kind==='door'||s.kind==='window'))continue;
+   const a=draft?.[s.a]||geometry.nodes[s.a],b=draft?.[s.b]||geometry.nodes[s.b];if(point.x<Math.min(a.x,b.x)-best||point.x>Math.max(a.x,b.x)+best||point.y<Math.min(a.y,b.y)-best||point.y>Math.max(a.y,b.y)+best)continue;
+   const delta=distance(project(point,a,b),point);
    if(delta<=best){nearest=id;best=delta;}
   }
   return nearest;
  }
  pointerDown(event,point){
-  if(!this.editing()||event.button!==0||event.altKey)return false;
-  event.preventDefault();
-  if(this.pending)return true;
-  const geometry=this.geometry(),radius=10/this.getCamera().scale,mode=this.mode.value;
-  if(mode==='chain'){this.chainPoint(point,geometry,radius);return true;}
- if(mode==='rectangle'||mode==='circle'){
- if(!this.chain){this.chain={nodes:{},segments:{},origin:point,preview:point,context:this.context()};this.changed();return true;}
- const a=this.chain.origin,b=point,rad=distance(a,b);if(rad<.01)return true;
- const points=mode==='circle'?Array.from({length:24},(_,i)=>({x:a.x+rad*Math.cos(i*Math.PI/12),y:a.y+rad*Math.sin(i*Math.PI/12)})):[{x:Math.min(a.x,b.x),y:Math.min(a.y,b.y)},{x:Math.max(a.x,b.x),y:Math.min(a.y,b.y)},{x:Math.max(a.x,b.x),y:Math.max(a.y,b.y)},{x:Math.min(a.x,b.x),y:Math.max(a.y,b.y)}];
- if(mode==='rectangle'&&(Math.abs(a.x-b.x)<.01||Math.abs(a.y-b.y)<.01))return true;
- const nodes={},segments={},ids=points.map(p=>{const id=newID();nodes[id]=p;return id;});ids.forEach((id,i)=>{segments[newID()]={...this.newSegment(),a:id,b:ids[(i+1)%ids.length]};});if(this.patch({nodes,segments},this.chain.context))this.chain=null;return true;
- }
-  const id=mode==='select'?this.nearestNode(point,geometry,radius):null;
-  if(id){
-   this.nodeDrag={id,pointerId:event.pointerId,context:this.context(),start:geometry.nodes[id],origin:point,point:geometry.nodes[id]};
-   return true;
+  if(!this.editing()||event.button!==0||event.altKey)return false;event.preventDefault();if(this.pending)return true;
+  const geometry=this.chainGeometry(),radius=10/this.getCamera().scale,mode=this.mode.value;
+  if(mode==='erase'){this.eraseDrag={pointerId:event.pointerId,point,ids:new Set(),context:this.context()};this.eraseAt(point);return true;}
+  if(mode==='door'||mode==='window'){
+   if(this.opening){const o=this.opening;const end=this.openingPoint(point,event.shiftKey);if(!this.openingFits(end,event.shiftKey)){this.toast('Недостаточно места для стандартной ширины. Выберите другую сторону или удерживайте Shift.');return true;}const patch=insertOpening(geometry,o.id,o.start,end,this.newSegment(mode));if(patch&&this.patch(patch,o.context))this.opening=null;this.changed();return true;}
+   const id=this.nearestSegment(point,geometry,radius,true);if(id){const e=geometry.segments[id],a=geometry.nodes[e.a],b=geometry.nodes[e.b];this.opening={id,start:project(point,a,b).t,context:this.context(),point,free:!!event.shiftKey};this.changed();}return true;
   }
-  const segment=this.nearestSegment(point,geometry,radius);
-  if(mode==='select'){this.selected=segment||'';this.renderSelection();this.changed();return true;}
-  if(segment){
-   const patch=splitObstacle(geometry,segment,point,mode==='split'?null:this.newSegment(mode));
-   if(patch)this.patch(patch);
-   else this.toast(mode==='split'?'Выберите точку внутри сегмента':'Выберите точку внутри стены или кастомного сегмента');
+  if(mode==='rectangle'){
+   if(!this.chain){this.chain={nodes:{},segments:{},origin:point,preview:point,context:this.context()};this.changed();return true;}
+   const a=this.chain.origin,b=point;if(Math.abs(a.x-b.x)<.01||Math.abs(a.y-b.y)<.01)return true;
+   const points=[{x:Math.min(a.x,b.x),y:Math.min(a.y,b.y)},{x:Math.max(a.x,b.x),y:Math.min(a.y,b.y)},{x:Math.max(a.x,b.x),y:Math.max(a.y,b.y)},{x:Math.min(a.x,b.x),y:Math.max(a.y,b.y)}],nodes={},segments={},ids=points.map(p=>{const id=newID();nodes[id]=p;return id;});ids.forEach((id,i)=>{const s=this.newSegment();segments[newID()]={...s,visionSide:this.effectiveVisual(s).visionSide?1:undefined,a:id,b:ids[(i+1)%4]};});if(this.patch({nodes,segments},this.chain.context))this.chain=null;return true;
   }
+  const id=this.nearestNode(point,geometry,radius,this.chain?.nodes);
+  const segment=this.nearestSegment(point,geometry,radius,false,this.chain?.nodes);
+  if(mode==='chain'&&this.chain){
+   if(id){const start=this.chain.nodes[id]||geometry.nodes[id];this.nodeDrag={id,pointerId:event.pointerId,context:this.context(),start,origin:point,point:start,axis:this.nodeAxis(id,geometry),inChain:true};return true;}
+   this.chainTarget(point,geometry,radius,null,segment);return true;
+  }
+  if(id){this.nodeDrag={id,pointerId:event.pointerId,context:this.context(),start:geometry.nodes[id],origin:point,point:geometry.nodes[id],axis:this.nodeAxis(id,geometry),startChain:mode==='chain'};return true;}
+  if(mode==='chain'){
+   if(segment){const split=splitObstacle(geometry,segment,point,null);if(split){const id=Object.keys(split.nodes)[0],start=split.nodes[id];this.nodeDrag={id,pointerId:event.pointerId,context:this.context(),start,origin:point,point:start,split,axis:[geometry.nodes[geometry.segments[segment].a],geometry.nodes[geometry.segments[segment].b]]};}return true;}
+   this.chainPoint(point,geometry,radius);return true;
+  }
+  if(mode==='select'){if(!event.shiftKey)this.multi.clear();if(segment){if(event.shiftKey&&this.multi.has(segment))this.multi.delete(segment);else this.multi.add(segment);}this.selected=[...this.multi].at(-1)||'';this.renderSelection();this.changed();return true;}
   return true;
  }
+ openingFits(end,shift){const o=this.opening,g=this.geometry(),e=g.segments[o.id],factor=this.getState()?.mapTools?.calibration?.metersPerUnit;if(shift||!(factor>0))return true;return Math.abs(end-o.start)*distance(g.nodes[e.a],g.nodes[e.b])*factor+1e-8>=this[this.mode.value+'Width'];}
+ openingPoint(point,shift){const o=this.opening,g=this.geometry(),e=g.segments[o.id],a=g.nodes[e.a],b=g.nodes[e.b],factor=this.getState()?.mapTools?.calibration?.metersPerUnit;return openingEnd(a,b,o.start,point,this[this.mode.value+'Width']/factor,shift||!(factor>0));}
+ nodeAxis(id,g){const adjacent=[];for(const [,s] of this.geometryEntries(g).segments){if(s.a===id)adjacent.push(g.nodes[s.b]);else if(s.b===id)adjacent.push(g.nodes[s.a]);}if(adjacent.length!==2)return null;const p=g.nodes[id],a=adjacent[0],b=adjacent[1];return distance(p,project(p,a,b))<=MIN_SPAN?adjacent:null;}
+ eraseAt(point){const d=this.eraseDrag,g=this.geometry(),radius=this.eraserWidth/2/this.getCamera().scale;for(const [id,s] of this.geometryEntries(g).segments){if(!d.ids.has(id)){const a=g.nodes[s.a],b=g.nodes[s.b];if(Math.min(a.x,b.x)>Math.max(d.point.x,point.x)+radius||Math.max(a.x,b.x)<Math.min(d.point.x,point.x)-radius||Math.min(a.y,b.y)>Math.max(d.point.y,point.y)+radius||Math.max(a.y,b.y)<Math.min(d.point.y,point.y)-radius)continue;if(segmentDistance(d.point,point,a,b)<=radius)d.ids.add(id);}}d.point=point;this.hover=point;this.changed();}
  pointerMove(event,point){
   if(!this.editing())return false;
-  if(this.nodeDrag?.pointerId===event.pointerId){this.nodeDrag.point=this.nodePosition(this.nodeDrag,point);this.changed();}
-  else if(this.chain?.origin){this.chain.preview=point;this.changed();}
-  else if(this.chain){
-   const geometry=this.geometry();
-   const snap=this.nearestNode(point,geometry,10/this.getCamera().scale,this.chain.nodes);
-   this.chain.cursor=snap?(this.chain.nodes[snap]||geometry.nodes[snap]):point;
-   this.changed();
-  }
-  return true;
+  if(this.eraseDrag?.pointerId===event.pointerId){this.eraseAt(point);return true;}
+  if(this.nodeDrag?.pointerId===event.pointerId){this.nodeDrag.point=this.nodePosition(this.nodeDrag,point,event.shiftKey);this.changed();return true;}
+  if(this.opening){this.opening.point=point;this.opening.free=!!event.shiftKey;this.changed();return true;}
+  if(this.chain?.origin){this.chain.preview=point;this.changed();return true;}
+  const g=this.chainGeometry(),radius=10/this.getCamera().scale,mode=this.mode.value;
+  if(mode==='erase')this.hover=point;
+  else{const node=this.nearestNode(point,g,radius,this.chain?.nodes),id=this.nearestSegment(point,g,radius,mode==='door'||mode==='window',this.chain?.nodes),e=g.segments[id];this.hover={id,node,point:e?project(point,this.chain?.nodes[e.a]||g.nodes[e.a],this.chain?.nodes[e.b]||g.nodes[e.b]):point};if(this.chain)this.chain.cursor=node?(this.chain.nodes[node]||g.nodes[node]):e?this.hover.point:point;}
+  this.changed();return true;
  }
  pointerUp(event,commit,point){
-  const drag=this.nodeDrag;
-  if(!drag||drag.pointerId!==event.pointerId)return false;
-  this.nodeDrag=null;
-  if(commit&&distance(point,drag.origin)*this.getCamera().scale>=2)
-   this.patch({nodes:{[drag.id]:this.nodePosition(drag,point)}},drag.context);
-  this.changed();
-  return true;
+  if(this.eraseDrag?.pointerId===event.pointerId){const d=this.eraseDrag;if(commit&&point)this.eraseAt(point);this.eraseDrag=null;if(commit&&d.ids.size&&this.removeMany([...d.ids]))this.erasedPending=d.ids;this.changed();return true;}
+  const drag=this.nodeDrag;if(!drag||drag.pointerId!==event.pointerId)return false;this.nodeDrag=null;
+  if(commit){
+   const moved=distance(point,drag.origin)*this.getCamera().scale>=2;
+   if(drag.inChain){
+    if(moved){
+     const c=this.chain,g=this.chainGeometry();c.nodes[drag.id]=this.nodePosition(drag,point,event.shiftKey);c.cursor=c.nodes[c.last]||g.nodes[c.last];
+     if(!Object.keys(c.segments).length&&own(g.nodes,drag.id)){
+      if(c.basePatch)this.finishChain();
+      else if(this.patch({nodes:{[drag.id]:c.nodes[drag.id]}},c.context)){this.chain=null;this.updateMode();}
+     }
+    }else this.chainTarget(drag.start,this.chainGeometry(),10/this.getCamera().scale,drag.id,null);
+   }else if(drag.split){
+    if(moved){drag.split.nodes[drag.id]=this.nodePosition(drag,point,event.shiftKey);this.patch(drag.split,drag.context);}
+    else this.startSplitChain(drag);
+   }else if(moved){
+    const next=this.nodePosition(drag,point,event.shiftKey);
+    if(event.shiftKey&&!drag.axis)this.toast('У вершины нет единственной прямой оси');
+    else if(distance(next,drag.start)>=MIN_SPAN)this.patch({nodes:{[drag.id]:next}},drag.context);
+   }else if(drag.startChain)this.chainPoint(drag.start,this.geometry(),10/this.getCamera().scale);
+  }
+  this.changed();return true;
  }
- nodePosition(drag,point){
-  return {x:drag.start.x+point.x-drag.origin.x,y:drag.start.y+point.y-drag.origin.y};
+ nodePosition(drag,point,shift=false){const p={x:drag.start.x+point.x-drag.origin.x,y:drag.start.y+point.y-drag.origin.y};return shift?(drag.axis?slideNode(drag.start,p,...drag.axis):drag.start):p;}
+ // A click on a wall stages its split until the next drawing action. Dragging
+ // still commits a moved vertex immediately; Enter commits a plain split.
+ chainGeometry(){return this.chain?.baseGeometry||this.geometry();}
+ startSplitChain(drag){
+  const g=this.geometry(),basePatch=drag.split;
+  this.chain={nodes:{},segments:{},first:drag.id,last:drag.id,cursor:drag.start,context:drag.context,basePatch,baseGeometry:{nodes:{...g.nodes,...basePatch.nodes},segments:{...g.segments,...basePatch.segments}}};
+  this.updateMode();
+ }
+ chainPatch(extra={}){const c=this.chain;return {nodes:{...c.basePatch?.nodes,...c.nodes,...extra.nodes},segments:{...c.basePatch?.segments,...c.segments,...extra.segments}};}
+ chainTarget(point,geometry,radius,snap,segment){
+  const c=this.chain;if(snap===c.last)return;
+  // Resolve the shared edge by topology, not just cursor proximity (at a
+  // junction the closest edge may be a different one).
+  if(snap){segment=null;for(const [id,e] of this.geometryEntries(geometry).segments){if(e.a===c.last&&e.b===snap||e.b===c.last&&e.a===snap){segment=id;break;}}}
+  const e=segment&&geometry.segments[segment];
+  if(e){
+   const g={nodes:{[e.a]:c.nodes[e.a]||geometry.nodes[e.a],[e.b]:c.nodes[e.b]||geometry.nodes[e.b]},segments:geometry.segments};
+   if(e.a===c.last||e.b===c.last){
+    const start=e.a===c.last?0:1,end=snap?(e.a===snap?0:1):project(point,g.nodes[e.a],g.nodes[e.b]).t;
+    const replacement=replaceObstacleSpan(g,segment,start,end,this.newSegment());
+    if(replacement){
+     if(snap===c.first&&Object.keys(c.segments).length>1)this.orientClosedSegments({...c.segments,...replacement.segments},id=>c.nodes[id]||geometry.nodes[id]);
+     if(this.patch(this.chainPatch(replacement),c.context)){this.chain=null;this.updateMode();}
+    }
+    return;
+   }
+   if(!snap){const split=splitObstacle(g,segment,point);if(split){const mid=Object.keys(split.nodes)[0];split.segments[newID()]={...this.newSegment(),a:c.last,b:mid};if(this.patch(this.chainPatch(split),c.context)){this.chain=null;this.updateMode();}return;}}
+  }
+  this.chainPoint(point,geometry,radius);
  }
  chainPoint(point,geometry,radius){
   if(!this.chain)this.chain={nodes:{},segments:{},first:null,last:null,context:this.context()};
@@ -351,14 +387,15 @@ export class ObstacleEditor{
   const snap=this.nearestNode(point,geometry,radius,chain.nodes);
   const key=snap||newID();
   if(key===chain.last)return;
+  if(chain.last&&distance(snap?(chain.nodes[snap]||geometry.nodes[snap]):point,chain.nodes[chain.last]||geometry.nodes[chain.last])<MIN_SPAN)return;
   if(!snap)chain.nodes[key]=point;
   if(chain.last){
    const edge=newID();
    chain.segments[edge]={...this.newSegment(),a:chain.last,b:key};
-   if(!fitsPatch({nodes:chain.nodes,segments:chain.segments})){
+   if(!fitsPatch(this.chainPatch())){
     delete chain.segments[edge];
     if(!snap)delete chain.nodes[key];
-    this.finishChain();
+    this.toast('Достигнут лимит цепочки. Завершите её Enter и продолжите от последней вершины.');
     return;
    }
   }
@@ -366,22 +403,28 @@ export class ObstacleEditor{
   chain.last=key;
   chain.cursor=snap?(chain.nodes[snap]||geometry.nodes[snap]):point;
   this.updateMode();
-  if(Object.keys(chain.segments).length>=MAX_CHAIN_EDGES||(key===chain.first&&Object.keys(chain.segments).length>1))this.finishChain();
+  if(key===chain.first&&Object.keys(chain.segments).length>1)this.finishChain();
+ }
+ orientClosedSegments(segments,node){
+  const edges=Object.values(segments),directed=e=>e.visionSide??(e.presetId?this.effectiveVisual(e).visionSide:0);if(!edges.some(directed))return;
+  let area=0;for(const e of edges){const a=node(e.a),b=node(e.b);area+=a.x*b.y-b.x*a.y;}
+  for(const e of edges)if(directed(e))e.visionSide=area>=0?1:-1;
  }
  finishChain(){
   const chain=this.chain;
-  if(!chain||!Object.keys(chain.segments).length)return;
-  if(chain.first===chain.last&&Object.values(chain.segments).some(e=>e.visionSide)){const node=id=>chain.nodes[id]||this.geometry().nodes[id];let area=0;for(const e of Object.values(chain.segments)){const a=node(e.a),b=node(e.b);area+=a.x*b.y-b.x*a.y;}for(const e of Object.values(chain.segments))if(e.visionSide)e.visionSide=area>=0?1:-1;}
-  if(this.patch({nodes:chain.nodes,segments:chain.segments},chain.context)){
+  if(!chain)return;
+  if(!chain.basePatch&&!Object.keys(chain.segments).length){this.chain=null;this.updateMode();return;}
+  if(chain.first===chain.last)this.orientClosedSegments(chain.segments,id=>chain.nodes[id]||this.chainGeometry().nodes[id]);
+  if(this.patch(this.chainPatch(),chain.context)){
    this.chain=null;
    this.updateMode();
   }
  }
  keydown(event){
   if(!this.active)return false;
-  if(this.hide.checked&&event.key!=='Escape')return false;
+
   if(event.key==='Escape'){
-   if(this.chain||this.nodeDrag){this.chain=null;this.nodeDrag=null;this.updateMode();}
+   if(this.chain||this.nodeDrag||this.opening||this.eraseDrag){this.cancelDraft();this.updateMode();}
    else this.deactivate();
   }else if(event.key==='Enter'&&this.chain&&!this.chain.origin)this.finishChain();
   else if(event.key==='Delete')this.removeSelected();
@@ -389,84 +432,97 @@ export class ObstacleEditor{
   event.preventDefault();
   return true;
  }
- removeSelected(){
-  if(this.selected&&own(this.geometry().segments,this.selected)&&this.patch({remove:[this.selected]})){
-   this.selected='';
-   this.renderSelection();
-  }
- }
+ removeSelected(){const ids=[...this.multi].filter(id=>own(this.geometry().segments,id));if(ids.length&&this.removeMany(ids)){this.multi.clear();this.selected='';this.renderSelection();}}
  renderSelection(){
-  this.selection.replaceChildren();
-  const id=this.selected,segment=own(this.geometry().segments,id);
+  this.hidePresetHint();this.selection.onchange=null;this.selection.replaceChildren();const g=this.geometry(),ids=[...this.multi].filter(id=>own(g.segments,id));this.multi=new Set(ids);this.selected=ids.at(-1)||'';const segment=g.segments[this.selected];this.presetsPanel.hidden=!!segment;
   if(!this.active||!segment)return;
-  this.selection.append(el('strong','Выбранный сегмент'));
-  const kind=labeled(this.selection,'Вид',select(KINDS,segment.kind));
-  const preset=labeled(this.selection,'Пресет',select(this.presetOptions(),segment.presetId||''));
-  const visible=checkbox(this.selection,'Видимый пунктир',!!segment.color),color=labeled(this.selection,'Цвет линии',el('input'));color.type='color';color.value=segment.color||'#83d9ec';
- const side=labeled(this.selection,'Сторона перекрытия',select({'0':'Обе стороны','1':'Положительная сторона A–B','-1':'Отрицательная сторона A–B'},String(segment.visionSide||0)));
- const hideTokens=checkbox(this.selection,'Скрывать токены за гранью',segment.hideTokens);
- const details=el('details');
-  details.append(el('summary','Переопределения'));
-  const read=propertyInputs(details,segment.overrides);
-  const door=el('div');
-  const hidden=checkbox(door,'Скрытая дверь',segment.hidden);
-  const open=checkbox(door,'Дверь открыта',segment.open);
-  door.hidden=kind.value!=='door';
-  kind.onchange=()=>{door.hidden=kind.value!=='door';};
-  this.selection.append(details,door,button('Сохранить сегмент',()=>this.patch({segments:{[id]:{
-   ...segment,kind:kind.value,presetId:preset.value,overrides:read(),color:visible.checked?color.value:undefined,visionSide:Number(side.value),hideTokens:hideTokens.checked,
-   open:kind.value==='door'&&open.checked,hidden:kind.value==='door'&&hidden.checked
-  }}})));
-  if(segment.kind==='door')this.selection.append(button(segment.open?'Закрыть дверь':'Открыть дверь',
-   ()=>this.patch({segments:{[id]:{...segment,open:!segment.open}}})));
-  this.selection.append(button('Удалить сегмент',()=>this.removeSelected()));
+  this.selection.append(el('strong',ids.length>1?`Выбрано: ${ids.length}`:'Свойства ребра'));
+  const preset=labeled(this.selection,'Назначить пресет',select({'':'Без привязки к ruleset',...this.presetOptions()},segment.presetId||''));
+  const apply=transform=>{const patches=[];let segments={};for(const id of ids){const next=transform(g.segments[id]);if(!fitsPatch({segments:{...segments,[id]:next}})){if(Object.keys(segments).length)patches.push({segments});segments={};}segments[id]=next;}if(Object.keys(segments).length)patches.push({segments});this.patchMany(patches);};
+  preset.onchange=()=>{const next=this.segmentFromPreset(preset.value);if(next)apply(s=>({...s,...next,open:false,hidden:false}));};
+  const readVisual=visualInputs(this.selection,this.effectiveVisual(segment)),read=propertyInputs(this.selection,segment.overrides,this.getState()?.obstacleOptions);
+  const door=el('div'),hidden=checkbox(door,'Скрытая дверь',segment.hidden),open=checkbox(door,'Дверь открыта',segment.open);door.hidden=segment.kind!=='door';this.selection.append(door);
+  // Only the changed property is applied to a multi-selection; preserve other overrides.
+  let before={...readVisual(),...read(),hidden:hidden.checked,open:open.checked};
+  this.selection.onchange=event=>{if(this.pending||event.target===preset)return;const next={...readVisual(),...read(),hidden:hidden.checked,open:open.checked},delta=Object.fromEntries([...new Set([...Object.keys(before),...Object.keys(next)])].filter(k=>JSON.stringify(before[k])!==JSON.stringify(next[k])).map(k=>[k,next[k]]));if(!Object.keys(delta).length)return;apply(s=>{const out={...s,overrides:{...s.overrides}};for(const [k,v] of entries(delta)){if(['color','visionSide','hideTokens','lineWidth','hidden','open'].includes(k))out[k]=v;else if(v===undefined)delete out.overrides[k];else out.overrides[k]=v;}if(out.kind!=='door'){out.open=false;out.hidden=false;}return out;});before=next;};
+  if(ids.every(id=>g.segments[id].presetId))this.selection.append(button('Сбросить переопределения',()=>apply(s=>({...s,overrides:{},...inheritVisual()}))));
+  this.selection.append(button('Удалить',()=>this.removeSelected()));
  }
- editPreset(id){
-  if(!this.allowed())return;
-  const preset=own(this.presets(),id),revision=this.getState().registryRevision||0,form=el('form');
-  form.className='obstacle-panel';
-  form.append(el('h3',id?'Редактировать пресет':'Новый пресет'));
-  const name=labeled(form,'Название',el('input'));
-  name.required=true;name.maxLength=120;name.value=preset?.name||'';
-  const kind=labeled(form,'Вид',select(KINDS,preset?.kind||this.kind.value));
-  const read=propertyInputs(form,preset?.properties||DEFAULTS);
-  const submit=el('button','Сохранить пресет');
-  form.append(submit,button('Отмена',()=>this.dialog.close()));
-  form.onsubmit=async event=>{
-   event.preventDefault();
-   if(submit.disabled||!this.allowed())return;
-   submit.disabled=true;
-   try{
-    const saved=await this.savePreset({id,registryRevision:revision,preset:{name:name.value,kind:kind.value,properties:read()}});
-    if(!this.allowed()||!this.dialog.open)return;
-    this.dialog.close();
-    if(![...this.preset.options].some(option=>option.value===saved.id)){
-     const option=el('option',saved.preset.name);option.value=saved.id;this.preset.append(option);
-    }
-    this.preset.value=saved.id;
-    this.kind.value=saved.preset.kind;
-    this.presetEdit.disabled=false;
-   }catch(error){this.toast(error.message);}
-   finally{submit.disabled=false;}
+ hidePresetHint(){if(this.presetTooltip)this.presetTooltip.hidden=true;}
+ showPresetHint(button,preset){
+  if(!this.editing()||this.presetDialog?.open)return;
+  if(!this.presetTooltip){const tip=el('div');tip.className='obstacle-preset-tooltip';tip.setAttribute('role','tooltip');tip.id='obstaclePresetTooltip';document.body.append(tip);this.presetTooltip=tip;}
+  const tip=this.presetTooltip;tip.replaceChildren(el('strong',preset.name),el('div',presetHint(preset,this.indicatorOptions||this.getState()?.obstacleOptions)));tip.hidden=false;
+  const anchor=button.getBoundingClientRect(),bounds=tip.getBoundingClientRect(),gap=8;
+  const left=anchor.right+gap+bounds.width<=window.innerWidth?anchor.right+gap:Math.max(gap,anchor.left-gap-bounds.width);
+  tip.style.left=`${left}px`;tip.style.top=`${Math.max(gap,Math.min(anchor.top,window.innerHeight-bounds.height-gap))}px`;
+ }
+ markPreset(){for(const [id,b] of this.presetButtons||[]){b.classList.toggle('active',id===this.activePreset);b.setAttribute('aria-pressed',String(id===this.activePreset));}this.updateBrushOptions();}
+ renderPresets(){
+  this.hidePresetHint();this.presetsPanel.replaceChildren();this.presetsPanel.append(el('strong','Пресеты рисования'));this.presetButtons=new Map();
+  this.brushOptions=el('div');this.brushOptions.className='obstacle-brush-options';this.dashInput=button('',()=>{this.dashOverride=!this.dashEnabled();this.updateBrushOptions();this.changed();});this.dashInput.classList.add('obstacle-dash-switch');this.dashInput.setAttribute('role','switch');this.dashInput.append(el('span','В игре виден пунктир'),el('span'));this.brushOptions.append(this.dashInput);this.presetsPanel.append(this.brushOptions);
+  const options=this.getState()?.obstacleOptions||{},showProjectile=Object.hasOwn(options.actions||{},'projectile')||entries(this.presets()).some(([,p])=>Object.hasOwn(p.properties?.actions||{},'projectile'));
+  const indicatorOptions=showProjectile?{...options,actions:{...options.actions,projectile:'projectile'}}:options;this.indicatorOptions=indicatorOptions;
+  const group=(title,presets,standard)=>{
+   const section=el('div');section.className='obstacle-preset-group';section.append(el('h3',title));
+   for(const [id,p] of entries(presets)){
+    const row=el('div');row.className='obstacle-preset-row';
+    const b=button('',()=>{this.hidePresetHint();if(this.pending)return;const mode=this.mode.value;if(mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
+    const name=el('span',p.name);name.className='obstacle-preset-name';const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,status] of presetIndicators(p,indicatorOptions))indicators.append(indicator(key,status));b.append(name,indicators);
+    b.onpointerenter=()=>this.showPresetHint(b,p);b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,p);b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);b.setAttribute('aria-description',presetHint(p,indicatorOptions));this.presetButtons.set(id,b);
+    const edit=iconButton(standard?'Создать пресет ruleset на основе: '+p.name:'Редактировать '+p.name,standard?'copy':'edit',()=>this.presetCard(standard?'':id,p));row.append(b,edit);section.append(row);
+   }
+   if(!Object.keys(presets).length)section.append(el('small','В ruleset пока нет пресетов'));
+   this.presetsPanel.append(section);
   };
-  this.dialog.replaceChildren(form);
-  this.dialog.showModal();
+  group('Стандартные',STANDARD_PRESETS,true);group('Из ruleset',this.presets(),false);
+  this.presetsPanel.append(button('+ Новый пресет',()=>{const kind=['door','window'].includes(this.mode.value)?this.mode.value:'wall';this.presetCard('',{...DEFAULT_PRESETS[kind],name:''});}));
+  const legend=el('div');legend.className='obstacle-preset-legend';legend.append(el('strong','Обозначения'));
+  const types=el('div');types.className='obstacle-legend-types';for(const key of ['move','vision','action',...(showProjectile?['projectile']:[])]){const item=el('span');item.append(indicatorIcon(key),el('span',INDICATOR_NAMES[key]));types.append(item);}legend.append(types);
+  const statuses=el('div');statuses.className='obstacle-legend-statuses';for(const [status,label] of entries({allowed:'Разрешено',blocked:'Блокируется',oneway:'С одной стороны',modified:'Ограничения / эффекты'})){const item=el('span');item.dataset.status=status;item.append(el('b',STATUS_MARKS[status]),el('span',label));statuses.append(item);}legend.append(statuses);this.presetsPanel.append(legend);
+  this.markPreset();
+ }
+ presetCard(id,p){
+  if(this.presetDialog?.open)return;this.hidePresetHint();
+  const state=this.getState(),revision=state?.registryRevision||0,session=state?.id;
+  const dialog=el('dialog');dialog.className='character-item-create-dialog obstacle-preset-dialog';dialog.setAttribute('aria-label','Пресет препятствия');this.presetDialog=dialog;
+  const header=el('header');header.className='item-create-header';const close=button('×',()=>dialog.close());close.classList.add('item-create-close');close.setAttribute('aria-label','Закрыть');header.append(el('h2',id?'Редактирование пресета':`Новый пресет: ${KINDS[p.kind]}`),close);
+  const card=el('div');card.className='item-create-content obstacle-panel';
+  const name=labeled(card,'Название',el('input'));name.value=p.name;name.maxLength=120;name.required=true;
+  const readVisual=visualInputs(card,p),read=propertyInputs(card,p.properties,state?.obstacleOptions);
+  const error=el('p');error.className='item-create-error';error.setAttribute('role','alert');error.hidden=true;
+  const footer=el('footer');footer.className='item-create-footer';const cancel=button('Отмена',()=>dialog.close());
+  const save=button(id?'Сохранить в рулсет':'Создать пресет',async()=>{
+   if(this.savingPreset||!name.reportValidity())return;
+   if(!name.value.trim()){error.textContent='Укажите название';error.hidden=false;return;}
+   if(!this.allowed()||this.getState()?.id!==session||(this.getState()?.registryRevision||0)!==revision){error.textContent='Рулсет изменился. Откройте пресет заново.';error.hidden=false;return;}
+   const next={name:name.value.trim(),kind:p.kind,properties:read(),...readVisual()};this.savingPreset=true;card.inert=true;save.disabled=cancel.disabled=close.disabled=true;error.hidden=true;
+   try{const saved=await this.savePreset({id,registryRevision:revision,preset:next});if(dialog.open){if(!id){this.setActivePreset(saved.id);}dialog.close();}}
+   catch(e){if(dialog.open){error.textContent=e.message;error.hidden=false;}}
+   finally{this.savingPreset=false;card.inert=false;save.disabled=cancel.disabled=close.disabled=false;}
+  });save.className='primary';footer.append(cancel,save);dialog.append(header,card,error,footer);
+  dialog.addEventListener('cancel',e=>{if(this.savingPreset)e.preventDefault();});dialog.addEventListener('close',()=>{dialog.remove();if(this.presetDialog===dialog)this.presetDialog=null;if(this.editing())this.focus();},{once:true});
+  document.body.append(dialog);dialog.showModal();
  }
  draw(ctx,view){
   if(!this.editing())return;
-  const geometry=this.geometry(),scale=this.getCamera().scale,r=1/scale;
+  const geometry=this.chainGeometry(),scale=this.getCamera().scale,r=1/scale;
   const prepared=this.geometryEntries(geometry);
   const node=id=>this.nodeDrag?.id===id?this.nodeDrag.point:this.chain?.nodes[id]||geometry.nodes[id];
   function line(a,b){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}
   const drawSegment=(id,segment)=>{
+   if(this.eraseDrag?.ids.has(id)||this.erasedPending?.has(id))return;
    const a=node(segment.a),b=node(segment.b);
    if(!a||!b||Math.min(a.x,b.x)>view.right+30*r||Math.max(a.x,b.x)<view.left-30*r||
     Math.min(a.y,b.y)>view.bottom+30*r||Math.max(a.y,b.y)<view.top-30*r)return;
-   ctx.strokeStyle=id===this.selected?'#ffdc9c':segment.color||({wall:'#ded6be',window:'#83d9ec',door:'#e7b579',custom:'#c6a9ec'})[segment.kind];
-   ctx.lineWidth=(id===this.selected?3:2)*r;
-   ctx.setLineDash(segment.hidden||segment.open?[5*r,3*r]:[]);
+   const visual=this.effectiveVisual(segment);
+   ctx.strokeStyle=this.multi.has(id)?'#ffdc9c':this.hover?.id===id?'#fff0c8':visual.color||({wall:'#ded6be',window:'#83d9ec',door:'#e7b579',custom:'#c6a9ec'})[segment.kind];
+   ctx.lineWidth=Math.max(this.multi.has(id)||this.hover?.id===id?3:2,visual.color?visual.lineWidth:0)*r;
+   ctx.setLineDash(segment.hidden||segment.open||visual.color?[5*r,3*r]:[]);
    line(a,b);
    const length=distance(a,b);
+   if(length>0&&visual.visionSide){const m=at(a,b,.5),dx=-(b.y-a.y)/length*visual.visionSide*9*r,dy=(b.x-a.x)/length*visual.visionSide*9*r;line(m,{x:m.x+dx,y:m.y+dy});}
+
    if(length>0&&segment.kind==='window'){
     const x=(b.y-a.y)/length*4*r,y=(a.x-b.x)/length*4*r;
     line({x:a.x+x,y:a.y+y},{x:b.x+x,y:b.y+y});
@@ -483,15 +539,16 @@ export class ObstacleEditor{
   };
   ctx.save();
   ctx.lineCap='round';
-  for(const [id,segment] of prepared.segments)drawSegment(id,segment);
+  for(const [id,segment] of prepared.segments)if(!this.nodeDrag?.split?.segments[id])drawSegment(id,segment);
+  for(const [id,segment] of entries(this.nodeDrag?.split?.segments||{}))drawSegment(id,segment);
   for(const [id,segment] of entries(this.chain?.segments||{}))drawSegment(id,segment);
   ctx.setLineDash([]);
-  if(this.chain?.origin&&this.chain.preview){const a=this.chain.origin,b=this.chain.preview;ctx.strokeStyle='#ffdc9c';ctx.lineWidth=r;ctx.setLineDash([4*r,4*r]);ctx.beginPath();if(this.mode.value==='circle')ctx.arc(a.x,a.y,distance(a,b),0,Math.PI*2);else ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.stroke();ctx.setLineDash([]);}
-  if(this.chain?.cursor){
-   ctx.strokeStyle='#ffdc9c';ctx.lineWidth=r;ctx.setLineDash([4*r,4*r]);
+  if(this.chain?.origin&&this.chain.preview){const a=this.chain.origin,b=this.chain.preview;ctx.strokeStyle='#ffdc9c';ctx.lineWidth=r;ctx.setLineDash([4*r,4*r]);ctx.beginPath();ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.stroke();ctx.setLineDash([]);}
+  if(this.chain?.cursor&&this.chain.last){
+   const brush=this.presetValue(this.activePreset);ctx.strokeStyle=brush?.color||DASH_COLORS[brush?.kind]||'#ffdc9c';ctx.lineWidth=Math.max(3,brush?.lineWidth||0)*r;ctx.setLineDash([4*r,4*r]);
    line(node(this.chain.last),this.chain.cursor);ctx.setLineDash([]);
   }
-  for(const nodes of [prepared.nodes,entries(this.chain?.nodes||{})]){
+  for(const nodes of [prepared.nodes,entries(this.chain?.nodes||{}),entries(this.nodeDrag?.split?.nodes||{})]){
    for(const [id] of nodes){
     const p=node(id);
     if(p.x<view.left-6*r||p.x>view.right+6*r||p.y<view.top-6*r||p.y>view.bottom+6*r)continue;
@@ -500,6 +557,9 @@ export class ObstacleEditor{
     ctx.beginPath();ctx.arc(p.x,p.y,5*r,0,Math.PI*2);ctx.fill();ctx.stroke();
    }
   }
+  if(this.opening){const o=this.opening,e=geometry.segments[o.id];if(e){const a=geometry.nodes[e.a],b=geometry.nodes[e.b],end=this.openingPoint(o.point,o.free),p=at(a,b,o.start),q=at(a,b,end);ctx.strokeStyle=!this.openingFits(end,o.free)?'#ff7777':this.mode.value==='window'?'#83d9ec':'#e7b579';ctx.lineWidth=5*r;line(p,q);const stroke=ctx.strokeStyle;for(const v of [p,q]){ctx.beginPath();ctx.arc(v.x,v.y,5*r,0,Math.PI*2);ctx.fillStyle='#1c2927';ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=1.5*r;ctx.stroke();}const factor=this.getState()?.mapTools?.calibration?.metersPerUnit;if(factor>0){ctx.font=`${12*r}px system-ui`;ctx.fillStyle='#fff';ctx.fillText(`${(distance(p,q)*factor).toFixed(2)} м`,(p.x+q.x)/2,(p.y+q.y)/2-12*r);}}}
+  else if(this.hover&&this.mode.value==='erase'){ctx.strokeStyle='#ff7777';ctx.lineWidth=r;ctx.beginPath();ctx.arc(this.hover.x,this.hover.y,this.eraserWidth*r/2,0,Math.PI*2);ctx.stroke();}
+  else if(this.hover?.id&&['chain','door','window'].includes(this.mode.value)){const p=this.hover.point;ctx.fillStyle='#ffdc9c';ctx.beginPath();ctx.arc(p.x,p.y,4*r,0,Math.PI*2);ctx.fill();}
   ctx.restore();
  }
 }

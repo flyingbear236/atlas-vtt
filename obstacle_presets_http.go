@@ -14,6 +14,72 @@ func obstaclePresetProjection(rules RulesetSnapshot) map[string]ObstaclePreset {
 	return rules.obstaclePlan.values
 }
 
+// Categories are identifiers, not separately named definitions. Expose their
+// actual IDs and the names of effects accepted by obstacle policies.
+func obstacleEditorOptions(r RulesetSnapshot) map[string]map[string]string {
+	actions, areas, effects := map[string]string{"default": "По умолчанию"}, map[string]string{}, map[string]string{}
+	var scan func(any)
+	scan = func(raw any) {
+		switch v := raw.(type) {
+		case map[string]any:
+			if id, ok := v["spatial_category"].(string); ok && id != "" {
+				actions[id] = id
+			}
+			if id, ok := v["category"].(string); ok && id != "" {
+				areas[id] = id
+			}
+			for _, key := range []string{"area", "area_defaults", "modes", "steps"} {
+				if x, ok := v[key]; ok {
+					scan(x)
+					if m, ok := x.(map[string]any); ok && (key == "modes" || key == "steps") {
+						for _, item := range m {
+							scan(item)
+						}
+					}
+				}
+			}
+		case []any:
+			for _, item := range v {
+				scan(item)
+			}
+		}
+	}
+	for _, a := range r.Registry.Actions {
+		if a.V04 != nil {
+			scan(a.V04.values)
+		}
+	}
+	for id, e := range r.Registry.Effects {
+		if e == nil {
+			continue
+		}
+		scan(e.values)
+		if e.values["kind"] == "periodic" || e.values["scope"] == "source" {
+			continue
+		}
+		name, _ := e.values["name"].(string)
+		if name == "" {
+			name = id
+		}
+		effects[id] = name
+	}
+	for _, p := range obstaclePresetProjection(r) {
+		if p.Properties.Actions != nil {
+			for id := range *p.Properties.Actions {
+				if _, ok := actions[id]; !ok {
+					actions[id] = id
+				}
+			}
+		}
+		if p.Properties.Areas != nil {
+			for id := range *p.Properties.Areas {
+				areas[id] = id
+			}
+		}
+	}
+	return map[string]map[string]string{"actions": actions, "areas": areas, "effects": effects}
+}
+
 func (s *Server) saveObstaclePreset(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		ID       string         `json:"id"`

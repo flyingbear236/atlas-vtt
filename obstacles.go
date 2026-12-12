@@ -41,6 +41,10 @@ type ObstaclePreset struct {
 	Name       string             `json:"name"`
 	Kind       string             `json:"kind"`
 	Properties ObstacleProperties `json:"properties"`
+	Color      string             `json:"color,omitempty"`
+	LineWidth  float64            `json:"lineWidth,omitempty"`
+	VisionSide int                `json:"visionSide,omitempty"`
+	HideTokens bool               `json:"hideTokens,omitempty"`
 }
 
 type ObstacleSegment struct {
@@ -51,9 +55,10 @@ type ObstacleSegment struct {
 	Overrides  ObstacleProperties `json:"overrides"`
 	Open       bool               `json:"open,omitempty"`
 	Hidden     bool               `json:"hidden,omitempty"`
-	Color      string             `json:"color,omitempty"`
-	VisionSide int                `json:"visionSide,omitempty"`
-	HideTokens bool               `json:"hideTokens,omitempty"`
+	Color      *string            `json:"color,omitempty"`
+	LineWidth  *float64           `json:"lineWidth,omitempty"`
+	VisionSide *int               `json:"visionSide,omitempty"`
+	HideTokens *bool              `json:"hideTokens,omitempty"`
 }
 
 // The segment key is also the door's stable identity, scoped to scene/floor.
@@ -164,10 +169,42 @@ func (s ObstacleSegment) properties(presets *compiledObstaclePresets) ObstaclePr
 	return properties
 }
 
+func (s ObstacleSegment) visual(presets *compiledObstaclePresets) (color string, side int, hide bool) {
+	if presets != nil {
+		p := presets.values[s.PresetID]
+		color, side, hide = p.Color, p.VisionSide, p.HideTokens
+	}
+	if s.Color != nil {
+		color = *s.Color
+	}
+	if s.VisionSide != nil {
+		side = *s.VisionSide
+	}
+	if s.HideTokens != nil {
+		hide = *s.HideTokens
+	}
+	return
+}
+
+// Line thickness is a screen-space presentation property, never collision geometry.
+func validObstacleLineWidth(width float64) bool { return width >= 1 && width <= 8 }
+
+func (s ObstacleSegment) lineWidth(presets *compiledObstaclePresets) float64 {
+	if s.LineWidth != nil {
+		return *s.LineWidth
+	}
+	if presets != nil {
+		if width := presets.values[s.PresetID].LineWidth; width != 0 {
+			return width
+		}
+	}
+	return 1.5
+}
+
 func validateObstacleSegment(g *ObstacleGeometry, key string, segment ObstacleSegment) error {
 	a, aOK := g.Nodes[segment.A]
 	b, bOK := g.Nodes[segment.B]
-	if segment.VisionSide < -1 || segment.VisionSide > 1 || segment.Color != "" && !validWallColor(segment.Color) {
+	if segment.LineWidth != nil && !validObstacleLineWidth(*segment.LineWidth) || segment.VisionSide != nil && (*segment.VisionSide < -1 || *segment.VisionSide > 1) || segment.Color != nil && *segment.Color != "" && !validWallColor(*segment.Color) {
 		return errInvalidGeometry
 	}
 	if validateID(key) != nil || !aOK || !bOK || samePoint(a, b) ||
@@ -337,7 +374,7 @@ func compileObstaclePresets(s RulesetSnapshot) (*compiledObstaclePresets, error)
 
 func decodeObstaclePreset(fields *RulesetFields) (ObstaclePreset, error) {
 	f := fields.values
-	if err := checkStepFields(f, "name kind blocks_movement blocks_vision actions areas actor_effects target_effects public_preview"); err != nil {
+	if err := checkStepFields(f, "name kind blocks_movement blocks_vision actions areas actor_effects target_effects public_preview color line_width vision_side hide_tokens"); err != nil {
 		return ObstaclePreset{}, err
 	}
 	name, _ := f["name"].(string)
@@ -346,7 +383,45 @@ func decodeObstaclePreset(fields *RulesetFields) (ObstaclePreset, error) {
 		return ObstaclePreset{}, fmt.Errorf("invalid obstacle name or kind")
 	}
 	props, err := decodeSpatialProperties(f)
-	return ObstaclePreset{Name: name, Kind: kind, Properties: props}, err
+	p := ObstaclePreset{Name: name, Kind: kind, Properties: props}
+	if err != nil {
+		return p, err
+	}
+	if v, exists := f["color"]; exists {
+		var ok bool
+		p.Color, ok = v.(string)
+		if !ok || p.Color != "" && !validWallColor(p.Color) {
+			return p, errInvalidGeometry
+		}
+	}
+	if v, exists := f["line_width"]; exists {
+		switch n := v.(type) {
+		case int64:
+			p.LineWidth = float64(n)
+		case float64:
+			p.LineWidth = n
+		default:
+			return p, errInvalidGeometry
+		}
+		if !validObstacleLineWidth(p.LineWidth) {
+			return p, errInvalidGeometry
+		}
+	}
+	if v, exists := f["vision_side"]; exists {
+		n, ok := v.(int64)
+		if !ok || n < -1 || n > 1 {
+			return p, errInvalidGeometry
+		}
+		p.VisionSide = int(n)
+	}
+	if v, exists := f["hide_tokens"]; exists {
+		var ok bool
+		p.HideTokens, ok = v.(bool)
+		if !ok {
+			return p, errInvalidGeometry
+		}
+	}
+	return p, nil
 }
 
 func decodeSpatialProperties(f map[string]any) (ObstacleProperties, error) {
@@ -408,7 +483,22 @@ func compileObstaclePresetEdit(r RulesetSnapshot, key string, p ObstaclePreset) 
 	if err := validateObstacleProperties(p.Properties, r.Registry.Effects, true); err != nil {
 		return RulesetSnapshot{}, err
 	}
+	if p.LineWidth != 0 && !validObstacleLineWidth(p.LineWidth) || p.VisionSide < -1 || p.VisionSide > 1 || p.Color != "" && !validWallColor(p.Color) {
+		return RulesetSnapshot{}, errInvalidGeometry
+	}
 	fields := map[string]any{"name": p.Name, "kind": p.Kind}
+	if p.Color != "" {
+		fields["color"] = p.Color
+	}
+	if p.LineWidth != 0 {
+		fields["line_width"] = p.LineWidth
+	}
+	if p.VisionSide != 0 {
+		fields["vision_side"] = int64(p.VisionSide)
+	}
+	if p.HideTokens {
+		fields["hide_tokens"] = true
+	}
 	o := p.Properties
 	if o.PublicPreview != nil {
 		fields["public_preview"] = *o.PublicPreview

@@ -64,16 +64,17 @@ export class VisibleWalls{
   if(overlay&&lines?.length&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
   const svg=this.svg;if(svg){if(overlay.lastChild!==svg)overlay.append(svg);svg.setAttribute('viewBox',`${camera.x} ${camera.y} ${view.right-camera.x} ${view.bottom-camera.y}`);svg.replaceChildren();}
   if(!lines?.length)return;
-  ctx.save();ctx.lineWidth=1.5*r;ctx.setLineDash([5*r,4*r]);
-  for(const line of lines){const [x,y,a,b]=line.edge;if(Math.min(x,a)>view.right||Math.max(x,a)<camera.x||Math.min(y,b)>view.bottom||Math.max(y,b)<camera.y)continue;
+  ctx.save();ctx.setLineDash([5*r,4*r]);
+  for(const line of lines){const [x,y,a,b]=line.edge,width=(line.lineWidth||1.5)*r,dot=Math.max(2*r,width/2),pad=dot;if(Math.min(x,a)>view.right+pad||Math.max(x,a)<camera.x-pad||Math.min(y,b)>view.bottom+pad||Math.max(y,b)<camera.y-pad)continue;
+   ctx.lineWidth=width;
    let intervals=this.cache.get(line);if(!intervals){intervals=visibleWallIntervals(line.edge,vision,floor);this.cache.set(line,intervals);}
    const dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
    for(const [lo,hi] of intervals){const x1=x+dx*lo,y1=y+dy*lo,x2=x+dx*hi,y2=y+dy*hi;
-    if(svg){const path=document.createElementNS(ns,'path');path.setAttribute('d',`M${x1} ${y1}L${x2} ${y2}`);path.setAttribute('stroke',line.color);path.setAttribute('stroke-width',1.5*r);path.setAttribute('stroke-dasharray',`${5*r} ${4*r}`);path.setAttribute('stroke-dashoffset',-lo*len);svg.append(path);}
+    if(svg){const path=document.createElementNS(ns,'path');path.setAttribute('d',`M${x1} ${y1}L${x2} ${y2}`);path.setAttribute('stroke',line.color);path.setAttribute('stroke-width',width);path.setAttribute('stroke-dasharray',`${5*r} ${4*r}`);path.setAttribute('stroke-dashoffset',-lo*len);svg.append(path);}
     else{ctx.strokeStyle=line.color;ctx.lineDashOffset=-lo*len;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
     for(const t of [lo,hi]){if(t!==0&&t!==1)continue;const px=x+dx*t,py=y+dy*t;
-     if(svg){const c=document.createElementNS(ns,'circle');c.setAttribute('cx',px);c.setAttribute('cy',py);c.setAttribute('r',2*r);c.setAttribute('fill',line.color);svg.append(c);}
-     else{ctx.fillStyle=line.color;ctx.beginPath();ctx.arc(px,py,2*r,0,Math.PI*2);ctx.fill();}
+     if(svg){const c=document.createElementNS(ns,'circle');c.setAttribute('cx',px);c.setAttribute('cy',py);c.setAttribute('r',dot);c.setAttribute('fill',line.color);svg.append(c);}
+     else{ctx.fillStyle=line.color;ctx.beginPath();ctx.arc(px,py,dot,0,Math.PI*2);ctx.fill();}
     }
    }
   }ctx.restore();

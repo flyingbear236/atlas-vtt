@@ -603,9 +603,10 @@ func (s *Server) publishRegistryChanged(session *Session) {
 			if !peerUsesPlayerProjection(peer) {
 				msg["manualAreaOptions"] = manualAreaOptions(session)
 				msg["obstaclePresets"] = obstaclePresetProjection(session.Ruleset)
+				msg["obstacleOptions"] = obstacleEditorOptions(session.Ruleset)
 			}
 			scene := session.Scenes[peer.sceneID]
-			if sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) && scene.ObstacleSettings.Collisions {
+			if sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
 				floorID := currentFloorForPeer(peer, scene)
 				if scene.Floors[floorID].Obstacles != nil {
 					msg["obstacleCollision"] = projectObstacles(session, scene, floorID, true)
