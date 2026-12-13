@@ -37,7 +37,7 @@ function determinant(x,y,dx,dy){
  return Math.abs(d)<=4*Number.EPSILON*(Math.abs(a)+Math.abs(b))?0:d;
 }
 
-function intersection([ax,ay,bx,by],from,to){
+export function obstacleIntersectionParameter([ax,ay,bx,by],from,to){
  const sx=bx-ax,sy=by-ay;
  const p=determinant(sx,sy,from.x-ax,from.y-ay),q=determinant(sx,sy,to.x-ax,to.y-ay);
  if(p===0||(p>0&&q>0)||(p<0&&q<0))return null;
@@ -59,7 +59,7 @@ export function obstacleContact(edges,from,to){
    if(!overlaps(edge.bounds,path))continue;
    const [ax,ay,bx,by,side=0]=edge.coordinates;
    if(side===2||side&&Math.sign(determinant(bx-ax,by-ay,from.x-ax,from.y-ay))!==side)continue;
-   const t=intersection(edge.coordinates,from,to);
+   const t=obstacleIntersectionParameter(edge.coordinates,from,to);
    if(t===null||t>parameter)continue;
    if(t<parameter){parameter=t;hit=[];}
    if(hit.length<MAX_CONTACT_EDGES)hit.push(edge);
@@ -83,7 +83,7 @@ export function obstacleIntersections(edges,from,to){
    if(!overlaps(edge.bounds,path))continue;
    const [ax,ay,bx,by,side=0]=edge.coordinates;
    if(side&&Math.sign(determinant(bx-ax,by-ay,from.x-ax,from.y-ay))!==side)continue;
-   if(intersection(edge.coordinates,from,to)!==null)hits.push(edge.coordinates);
+   if(obstacleIntersectionParameter(edge.coordinates,from,to)!==null)hits.push(edge.coordinates);
   }
  }
  visit(index.root);return hits;

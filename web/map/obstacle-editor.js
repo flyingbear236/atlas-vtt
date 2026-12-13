@@ -19,8 +19,8 @@ const STANDARD_BY_KIND={wall:' standard:wall',door:' standard:door',window:' sta
 const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
 const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
 const DIRECTION_KEYS=['movementSide','actionSide','effectSide','movementEffectSide'];
-const VISION_ARROW_HELP='Стрелки показывают разрешённые направления; жёлтый знак «+» — пространственный эффект. R — развернуть, J — показать все направления.';
-const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + протягивание — прямоугольник. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl + щелчок или Shift + рамка — дополнить выбор. Ctrl + протягивание — прямоугольник. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла прямоугольника. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
+const VISION_ARROW_HELP='Зелёный — пропуск, жёлтый — модификация, красный — блокировка. R — развернуть, J — показать все направления.';
+const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — выделение. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла прямоугольника. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
 const MAX_PATCH_ENTRIES=128;
 const MAX_PATCH_BYTES=11*1024;
 const CHECKPOINT_EDGES=5;
@@ -182,27 +182,48 @@ const inheritVisual=()=>({color:undefined,visionSide:undefined,hideTokens:undefi
 // Match traceSpatialAction: explicit category overrides default; effects apply
 // to allowed crossings. A mixed policy must not be labelled fully blocked.
 export function presetIndicators(p,options={}){
- const v=p.properties||{},actions=v.actions||{},effects=!!(v.actorEffects?.length||v.targetEffects?.length||v.crossingEffects?.some(r=>r.event==='action'));
- const defaultBlocked=actions.default===true,values=[defaultBlocked,...Object.entries(actions).filter(([k])=>k!=='default').map(([,blocked])=>blocked===true)];
- const actionState=values.every(Boolean)?'blocked':values.some(Boolean)||effects?'modified':'allowed';
- const result=[['move',v.blocksMovement?(v.movementSide?'oneway':'blocked'):v.crossingEffects?.some(r=>r.event==='move')?'modified':'allowed'],['vision',v.blocksVision?(p.visionSide?'oneway':'blocked'):'allowed'],['action',v.actionSide&&values.some(Boolean)?'oneway':actionState]];
- if(Object.hasOwn(options?.actions||{},'projectile')||Object.hasOwn(actions,'projectile'))result.push(['projectile',(actions.projectile??defaultBlocked)?(v.actionSide?'oneway':'blocked'):effects?'modified':'allowed']);
- return result;
+ const rows=directionalIndicators(p);
+ return rows.filter(([key])=>key!=='projectile'||Object.hasOwn(options?.actions||{},'projectile')||Object.hasOwn(p.properties?.actions||{},'projectile')).map(([key,[a,b]])=>[key,a===b?a:a==='blocked'||b==='blocked'?'oneway':'modified']);
+}
+// Each pair is ordered by the origin side of the crossing (-1, +1).
+// Blocked takes precedence over a grant; a mixed action policy is conditional.
+export function directionalIndicators(p,open=false,factor=1){
+ const v=open?{}:p.properties||{},visualSide=open?0:p.visionSide,actions=v.actions||{};
+ const rules=v.crossingEffects||[],actionRules=rules.filter(r=>r.event==='action');
+ const effect=!!(v.actorEffects?.length||v.targetEffects?.length);
+ const applies=(side,origin)=>!side||side===origin;
+ const actionState=(origin,category)=>{
+  const blocked=applies(v.actionSide,origin),fallback=actions.default===true;
+  if(category){if(blocked&&(actions[category]??fallback))return 'blocked';}
+  else if(blocked&&fallback&&Object.values(actions).every(Boolean))return 'blocked';
+  const partial=!category&&blocked&&(fallback||Object.values(actions).some(Boolean));
+  const grant=applies(v.effectSide,origin)&&(effect||actionRules.some(r=>!category||!r.category||r.category===category));
+  return partial||grant?'modified':'allowed';
+ };
+ return [['move',origin=>v.blocksMovement&&applies(v.movementSide,origin)?'blocked':rules.some(r=>r.event==='move')&&applies(v.movementEffectSide,origin)?'modified':'allowed'],
+  ['vision',origin=>v.blocksVision&&applies(visualSide,origin)?'blocked':'allowed'],
+  ['action',origin=>actionState(origin)],['projectile',origin=>actionState(origin,'projectile')]].map(([key,read])=>[key,[-1,1].map(side=>read(side*factor))]);
+}
+const DIRECTION_COLORS={allowed:'ok',modified:'warning',blocked:'bad'};
+const DIRECTION_PATHS={move:'M13 2a2 2 0 1 0 0 4 2 2 0 1 0 0-4 M7 21l4-7-2-4 4-3 3 5h4M4 13l4-3m3 4 5 3 2 4',vision:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',action:'m13 2-9 12h7l-1 8 10-13h-7z',projectile:'M19 12a7 7 0 1 0-14 0 7 7 0 1 0 14 0 M12 2v5m0 10v5M2 12h5m10 0h5'};
+function compactIndicator(key,pair){
+ const item=el('span');item.className='obstacle-direction-indicator';item.title=directionDescription(key,pair);
+ const arrow=(x,y,d,status,thin)=>thin?`<path d="M-4 0H4M0 -3L4 0L0 3" transform="translate(${x} ${y}) scale(${d} 1)" fill="none" stroke="var(--${status==='allowed'?'ok':status==='blocked'?'bad':'warning'})" stroke-width="1.6" stroke-linecap="round"/>`:`<path d="M${x-d*2.7} ${y-3.5}L${x+d*3.3} ${y}L${x-d*2.7} ${y+3.5}Z" fill="var(--${status==='allowed'?'ok':status==='blocked'?'bad':'warning'})"/>`;
+ const same=pair[0]===pair[1];item.innerHTML=`<svg viewBox="0 0 56 22" aria-hidden="true"><g transform="translate(8 1) scale(.83)" fill="none" stroke="var(--muted)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${DIRECTION_PATHS[key]}"/></g>${arrow(36,same?11:7,-1,pair[0],same)}${arrow(45,same?11:15,1,pair[1],same)}</svg>`;return item;
 }
 const INDICATOR_NAMES={move:'Перемещение',vision:'Зрение',action:'Действия',projectile:'Прострел (projectile)'};
 const PUBLIC_PREVIEW_HINT='Показывать игрокам блокировку или модификаторы действия при пересечении видимого препятствия. Если действие проходит без изменений, подсказки нет.';
 const STATUS_NAMES={allowed:'разрешено',blocked:'блокируется',oneway:'одностороннее перекрытие',modified:'ограничения или эффекты'};
-const statusName=(key,status)=>key==='projectile'&&status==='modified'?'модифицируется':STATUS_NAMES[status];
+const directionDescription=(key,pair)=>`${INDICATOR_NAMES[key]}: ${pair[0]===pair[1]?STATUS_NAMES[pair[0]]:`слева от A к B — ${STATUS_NAMES[pair[0]]}; справа от A к B — ${STATUS_NAMES[pair[1]]}`}`;
 const STATUS_MARKS={allowed:'✓',blocked:'×',oneway:'◐',modified:'±'};
 const INDICATOR_ICONS={move:'<circle cx="13" cy="4" r="2"/><path d="m7 21 4-7-2-4 4-3 3 5h4M4 13l4-3m3 4 5 3 2 4"/>',vision:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',action:'<path d="m13 2-9 12h7l-1 8 10-13h-7z"/>',projectile:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/>'};
 function indicatorIcon(key){const icon=el('span');icon.className='obstacle-indicator-icon';icon.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${INDICATOR_ICONS[key]}</svg>`;return icon;}
 function setDashSample(sample,color){sample.dataset.visible=String(!!color);sample.style.color=color||'';sample.textContent=color?'':'нет';sample.title=color?`Цвет пунктира: ${color}`:'Пунктир в игре скрыт';sample.setAttribute('aria-label',sample.title);}
-function indicator(key,status){const item=el('span');item.className='obstacle-indicator';item.dataset.status=status;item.title=`${INDICATOR_NAMES[key]}: ${statusName(key,status)}`;item.append(indicatorIcon(key),el('span',STATUS_MARKS[status]));return item;}
 function sharedToggle(values){
  return values.every(Boolean)?'true':values.some(Boolean)?'mixed':'false';
 }
 export function presetHint(p,options={}){
- options??={};const v=p.properties||{},lines=presetIndicators(p,options).map(([key,status])=>`${INDICATOR_NAMES[key]}: ${statusName(key,status)}`);
+ options??={};const v=p.properties||{},lines=directionalIndicators(p).map(([key,pair])=>directionDescription(key,pair));
  if(p.kind==='door')lines.push('Свойства закрытой двери');
  if(p.hideTokens)lines.push('Токены: скрываются за гранью');
  lines.push(p.color?`Пунктир: ${p.color}, ${p.lineWidth||1.5} px`:'Пунктир: скрыт');
@@ -239,7 +260,7 @@ export function crossingEffectInputs(parent,initial,options={}){
  const plus=button('Добавить эффект',()=>{if(rows.length<16){enabled.checked=true;group.hidden=false;add({});}});group.append(plus);
  group.onchange=e=>e.stopPropagation();enabled.onchange=e=>{group.hidden=!enabled.checked;e.stopPropagation();};
  parent.append(button('Применить эффекты',()=>parent.dispatchEvent(new Event('change',{bubbles:true}))));
- return ()=>enabled.checked?rows.map(read):undefined;
+ return ()=>enabled.checked?rows.map(read=>read()):undefined;
 }
 function propertyInputs(parent,initial={},options={}){
  const readers={};
@@ -277,7 +298,17 @@ function visualInputs(parent,initial={},editVisibility=true){
 }
 
 let glyphs;
-function directionGlyphs(){return glyphs??={vision:new Path2D('M-7 0 Q0 -8 7 0 Q0 8 -7 0 Z M2 0 A2 2 0 1 1 -2 0 A2 2 0 1 1 2 0'),move:new Path2D('M-3 -6 C-7 -4 -6 1 -4 3 C-1 4 0 0 -1 -4 Z M3 -2 C0 1 1 6 4 7 C7 6 8 1 6 -1 Z'),action:new Path2D('M-5 -6 Q5 0 -5 6 L-1 0 Z M-7 0 H7 M3 -3 L7 0 L3 3')};}
+function directionGlyphs(){return glyphs??=Object.fromEntries(entries(DIRECTION_PATHS).map(([key,d])=>[key,new Path2D(d)]));}
+const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+// Standard brushes are persisted as ordinary properties; compare effective
+// semantics, not an imaginary persisted UI-only preset ID or dash colour.
+function canonical(value){if(Array.isArray(value))return value.map(canonical);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().filter(k=>value[k]!==undefined).map(k=>[k,canonical(value[k])]));return value;}
+function presetSignature(kind,properties,visual,factor=1){
+ const p={...properties};for(const k of DIRECTION_KEYS){if(p[k])p[k]*=factor;else delete p[k];}
+ for(const k of ['actions','areas','actorEffects','targetEffects','crossingEffects'])if(p[k]&&Object.keys(p[k]).length===0)delete p[k];
+ return JSON.stringify(canonical([kind,p,(visual.visionSide||0)*factor,!!visual.hideTokens]));
+}
+const standardSignatures=new Map(entries(STANDARD_PRESETS).map(([id,p])=>[presetSignature(p.kind,p.properties,p),id]));
 export class ObstacleEditor{
  constructor({mount,hudMount,getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement}){
   Object.assign(this,{getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement});
@@ -290,7 +321,7 @@ export class ObstacleEditor{
   this.toolOptions=el('div');this.toolOptions.className='obstacle-panel';this.tools.append(this.toolOptions);
   this.doorWidth=pref('door-width',.9);this.windowWidth=pref('window-width',1.5);this.eraserWidth=24;
   this.activePreset=STANDARD_BY_KIND.wall;this.dashOverride=null;this.multi=new Set();
-  this.presetsPanel=el('div');this.presetsPanel.className='obstacle-panel';this.selection=el('div');this.selection.className='obstacle-panel';this.tools.append(this.presetsPanel,this.selection);
+  this.presetsPanel=el('div');this.presetsPanel.className='obstacle-panel';this.selection=el('div');this.selection.className='obstacle-panel';this.selectionSummary=el('div');this.selectionSummary.className='obstacle-selection-summary';this.selectionSummary.hidden=true;this.tools.append(this.selectionSummary,this.presetsPanel,this.selection);
   this.renderPresets();this.updateMode();
  }
  chooseTool(key){
@@ -307,7 +338,7 @@ export class ObstacleEditor{
   this.renderSelection();this.markPreset();this.updateMode();this.focus();return true;
  }
  open(){if(this.active)return true;if(!this.allowed()||!this.activate())return false;this.active=true;this.restoreChainOnOpen=true;this.refresh();this.focus();return true;}
- cancelDraft(){this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.rectangleDrag=null;this.selectionDrag=null;this.hover=null;}
+ cancelDraft(){this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.selectionDrag=null;this.hover=null;}
  renderToolOptions(){
   this.toolOptions.replaceChildren();const mode=this.mode.value;
   if(mode==='door'||mode==='window'){
@@ -329,7 +360,7 @@ export class ObstacleEditor{
  }
  editing(){return this.active&&this.allowed()&&!!this.mode.value;}
  updateMode(){
-  this.tools.hidden=!this.active;this.selection.inert=!!this.pending;for(const b of this.floorButtons.values())b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
+  this.tools.hidden=!this.active;this.selection.inert=!!this.pending;if(this.selectionSummary)this.selectionSummary.inert=!!this.pending;for(const b of this.presetButtons?.values()||[])b.disabled=!!this.pending;for(const b of this.floorButtons.values())b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
   this.help.hidden=!this.editing();if(this.helpMode!==this.mode.value){this.helpMode=this.mode.value;this.helpTitle.textContent=TOOLS[this.mode.value]||'';this.helpText.textContent=TOOL_HELP[this.mode.value]||'';}
   this.updateBrushOptions();
   const key=this.mode.value+'/'+!!this.getState()?.mapTools?.calibration?.metersPerUnit;if(this.toolKey!==key){this.toolKey=key;this.renderToolOptions();}this.changed();
@@ -344,7 +375,7 @@ export class ObstacleEditor{
   }
   const changedContext=context.key!==this.lastContext?.key,changedRevision=context.revision!==this.lastContext?.revision;
   if(changedContext){this.cancelDraft();this.selected='';this.multi.clear();this.batch=null;this.erasedPending=null;this.prepared=null;}
-  else if(changedRevision){if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.rectangleDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
+  else if(changedRevision){if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
   const floors=Object.values(state.floors||{}).sort((a,b)=>(a.order||0)-(b.order||0));const floorKey=JSON.stringify(floors.map(f=>[f.id,f.name]));if(this.floorKey!==floorKey){this.floorKey=floorKey;this.floor.replaceChildren();this.floorButtons.clear();for(const f of floors){const b=button(f.name,()=>{if(this.pending||f.id===this.getFloor())return;this.checkpointChain();this.cancelDraft();this.setFloor(f.id);});b.title=f.name;this.floorButtons.set(f.id,b);this.floor.append(b);}}for(const [id,b] of this.floorButtons){b.classList.toggle('active',id===context.floorId);b.setAttribute('aria-pressed',String(id===context.floorId));}
   const registryKey=`${state.id}/${state.registryRevision||0}`;
   if(this.registryKey!==registryKey){this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
@@ -366,16 +397,29 @@ export class ObstacleEditor{
   if(error&&this.active&&!this.chain&&(!this.mode.value||this.mode.value==='chain'))this.restoreChain(context);
   if(!this.batch){
    this.erasedPending=null;
-   if(batch||error)this.renderSelection();
+   if(batch||error||this.multi.size)this.renderSelection();
   }
   this.updateMode();
  }
  presetValue(id){return own(STANDARD_PRESETS,id)||own(this.presets(),id);}
- presetOptions(){return Object.fromEntries([...entries(STANDARD_PRESETS).map(([id,p])=>[id,'Стандартный: '+p.name]),...entries(this.presets()).map(([id,p])=>[id,p.name])]);}
+ segmentPresetID(s){
+  if(s.presetId&&this.presetValue(s.presetId))return s.presetId;
+  const p=this.effectiveProperties(s),v=this.effectiveVisual(s);
+  return standardSignatures.get(presetSignature(s.kind,p,v))||standardSignatures.get(presetSignature(s.kind,p,v,-1))||'';
+ }
+ selectedPresetID(){const g=this.geometry(),ids=[...this.multi||[]];if(!ids.length)return this.activePreset;const first=g.segments[ids[0]],id=first&&this.segmentPresetID(first);return id&&ids.every(key=>g.segments[key]&&this.segmentPresetID(g.segments[key])===id)?id:'';}
+ applyPreset(id){
+  if(this.pending||this.selectedPresetID()===id)return false;
+  const g=this.geometry(),ids=[...this.multi].filter(key=>own(g.segments,key)),next=this.segmentFromPreset(id);
+  if(!next||!ids.length)return false;
+  // Retain topology. The replacement uses the preset's native direction and
+  // visual inheritance; door state belongs only to a surviving door.
+  return this.updateSelected(ids,g,s=>({...next,a:s.a,b:s.b,...(s.kind==='door'&&next.kind==='door'?{open:!!s.open,hidden:!!s.hidden}:{})}));
+ }
  setActivePreset(id){if(id!==this.activePreset){this.activePreset=id;this.dashOverride=null;this.brushReversed=false;}this.markPreset();}
  dashEnabled(){return this.dashOverride??!!this.presetValue(this.activePreset)?.color;}
- brushPreview(id,p){return this.mode.value&&id===this.activePreset&&this.dashOverride!=null?{...p,color:this.dashOverride?p.color||DASH_COLORS[p.kind]:''}:p;}
- updateBrushOptions(){if(!this.brushOptions)return;const p=this.presetValue(this.activePreset);this.brushOptions.hidden=!p||!this.mode.value||['select','erase'].includes(this.mode.value);const enabled=this.dashEnabled();this.dashInput.setAttribute('aria-checked',String(enabled));this.dashInput.classList.toggle('active',enabled);this.dashInput.disabled=!!this.pending;}
+ brushPreview(id,p){return ['chain','rectangle','door','window'].includes(this.mode.value)&&!this.multi?.size&&id===this.activePreset&&this.dashOverride!=null?{...p,color:this.dashOverride?p.color||DASH_COLORS[p.kind]:''}:p;}
+ updateBrushOptions(){if(!this.brushOptions)return;const p=this.presetValue(this.activePreset);this.brushOptions.hidden=!p||!this.mode.value||!!this.multi?.size||['select','erase'].includes(this.mode.value);const enabled=this.dashEnabled();this.dashInput.setAttribute('aria-checked',String(enabled));this.dashInput.classList.toggle('active',enabled);this.dashInput.disabled=!!this.pending;}
  segmentFromPreset(id){const p=this.presetValue(id);if(!p)return null;const inherited=!isStandard(id);return {kind:p.kind,presetId:inherited?id:'',overrides:inherited?{}:{...p.properties},...(inherited?inheritVisual():visualOf(p))};}
  patch(patch,context=this.context()){
   if(!context||context.key!==this.context()?.key||this.pending||!this.allowed())return false;
@@ -400,6 +444,12 @@ export class ObstacleEditor{
  }
  effectiveVisual(s){const p=this.presets()[s.presetId];return {color:s.color??p?.color??'',visionSide:s.visionSide??p?.visionSide??0,hideTokens:s.hideTokens??p?.hideTokens??false,lineWidth:s.lineWidth??(p?.lineWidth||1.5)};}
  effectiveProperties(s){return {...this.presets()[s.presetId]?.properties,...s.overrides};}
+ directionStates(s,visual,factor=1){
+  this.directionCache??=new WeakMap();const preset=this.presets()[s.presetId],cached=this.directionCache.get(s);
+  if(cached?.preset===preset&&cached?.factor===factor&&cached?.open===!!s.open)return cached.rows;
+  const rows=directionalIndicators({properties:this.effectiveProperties(s),visionSide:visual.visionSide},s.open,factor);
+  this.directionCache.set(s,{preset,factor,open:!!s.open,rows});return rows;
+ }
  nearestNode(point,geometry,radius,draft,exclude){
   let nearest=null,best=radius*radius;
   for(const nodes of [this.geometryEntries(geometry).nodes,entries(draft||{})])for(const [id,original] of nodes){
@@ -434,17 +484,20 @@ export class ObstacleEditor{
  pointerDown(event,point){
   if(!this.editing()||event.altKey||event.button!==0&&event.button!==2)return false;
   event.preventDefault();
-  if(this.pending||this.nodeDrag||this.eraseDrag||this.rectangleDrag||this.selectionDrag)return true;
+  if(this.pending||this.nodeDrag||this.eraseDrag||this.selectionDrag)return true;
   const mode=this.mode.value,context=this.context();
+  if(event.button===0&&(event.ctrlKey||event.metaKey)){
+   if(mode!=='select'){
+    if(!this.chooseTool('select')||this.pending){this.toast?.('Дождитесь сохранения нарисованных рёбер и повторите выделение');return true;}
+   }
+   this.selectionDrag={pointerId:event.pointerId,start:point,current:point,additive:!!event.shiftKey,control:true};
+   this.hover=null;this.changed();return true;
+  }
   if(event.button===2||mode==='erase'){
    const temporary=event.button===2;
    this.eraseDrag={pointerId:event.pointerId,point,origin:point,temporary,started:!temporary,ids:new Set(),context};
    if(!temporary)this.eraseAt(point);
    return true;
-  }
-  if((event.ctrlKey||event.metaKey)&&['chain','rectangle','select'].includes(mode)){
-   this.rectangleDrag={pointerId:event.pointerId,origin:point,preview:point,context};
-   this.hover=null;this.changed();return true;
   }
   const geometry=this.chainGeometry(),radius=10/this.getCamera().scale;
   if(mode==='door'||mode==='window'){
@@ -537,7 +590,6 @@ export class ObstacleEditor{
  }
  pointerMove(event,point){
   if(!this.editing())return false;
-  if(this.rectangleDrag?.pointerId===event.pointerId){this.rectangleDrag.preview=point;this.changed();return true;}
   if(this.selectionDrag?.pointerId===event.pointerId){this.selectionDrag.current=point;this.changed();return true;}
   if(this.eraseDrag?.pointerId===event.pointerId){this.eraseAt(point);return true;}
   if(this.nodeDrag?.pointerId===event.pointerId){this.positionNode(this.nodeDrag,point,event.shiftKey);this.changed();return true;}
@@ -549,25 +601,15 @@ export class ObstacleEditor{
   this.changed();return true;
  }
  pointerUp(event,commit,point){
-  if(this.rectangleDrag?.pointerId===event.pointerId){
-   const {origin,context}=this.rectangleDrag;this.rectangleDrag=null;
-   if(commit&&point){
-    if(distance(origin,point)*this.getCamera().scale>=3)this.drawRectangle(origin,point,context);
-    else if(this.mode.value==='select'){
-     const id=this.nearestSegment(point,this.geometry(),10/this.getCamera().scale);
-     if(id)this.selectEdge(id,true);
-    }
-   }
-   this.changed();return true;
-  }
   if(this.selectionDrag?.pointerId===event.pointerId){
-   const {start,additive}=this.selectionDrag;this.selectionDrag=null;
-   if(commit){
-    if(!additive)this.multi.clear();
-    if(distance(start,point)*this.getCamera().scale>=2){
-     const geometry=this.geometry();
+   const {start,additive,control}=this.selectionDrag;this.selectionDrag=null;
+   if(commit&&point){
+    const geometry=this.geometry();
+    if(distance(start,point)*this.getCamera().scale>=3){
+     if(!additive)this.multi.clear();
      for(const id of edgesInSelection(this.geometryEntries(geometry).segments,geometry.nodes,start,point))this.multi.add(id);
-    }
+    }else if(control){const id=this.nearestSegment(point,geometry,10/this.getCamera().scale);if(id){if(this.multi.has(id))this.multi.delete(id);else this.multi.add(id);}else if(!additive)this.multi.clear();}
+    else if(!additive)this.multi.clear();
     this.renderSelection();
    }
    this.changed();return true;
@@ -710,6 +752,7 @@ export class ObstacleEditor{
     else if(['chain','rectangle','door','window'].includes(this.mode.value)){this.brushReversed=!this.brushReversed;this.changed();}
    }
   }else if(event.key==='Escape'){
+   if(this.mode.value==='select'&&(this.multi.size||this.selectionDrag)){this.selectionDrag=null;this.multi.clear();this.renderSelection();this.changed();event.preventDefault();return true;}
    this.cancelDraft();
    if(!this.pending)this.restoreChain(this.context());
    this.mode.value='';
@@ -784,20 +827,20 @@ export class ObstacleEditor{
   this.selection.append(group);
  }
  renderSelection(){
-  this.hidePresetHint();this.selection.onchange=null;this.selection.replaceChildren();const g=this.geometry(),ids=[...this.multi].filter(id=>own(g.segments,id));this.multi=new Set(ids);this.selected=ids.at(-1)||'';const segment=g.segments[this.selected];this.presetsPanel.hidden=!!segment;
+  this.hidePresetHint();const wasOpen=!!this.selectionDetails?.open;this.selectionDetails=null;this.selection.onchange=null;this.selection.replaceChildren();const g=this.geometry(),ids=[...this.multi].filter(id=>own(g.segments,id));this.multi=new Set(ids);this.selected=ids.at(-1)||'';const segment=g.segments[this.selected];this.presetsPanel.hidden=false;this.markPreset();
+  if(this.selectionSummary){this.selectionSummary.replaceChildren();this.selectionSummary.hidden=!this.active||!segment;if(this.active&&segment){const common=this.selectedPresetID();this.selectionSummary.append(el('span',`Выбрано: ${ids.length}${common?'':' · разные или изменённые типы'}`));const controls=el('span');controls.className='obstacle-selection-actions';const flip=button('⇄',()=>this.updateSelected(ids,g,s=>this.reverseSegment(s)));flip.title='Развернуть направления (R)';flip.setAttribute('aria-label',flip.title);const clear=button('×',()=>{this.multi.clear();this.renderSelection();this.changed();});clear.title='Снять выделение (Esc)';clear.setAttribute('aria-label',clear.title);controls.append(flip,clear);this.selectionSummary.append(controls);}}
   if(!this.active||!segment)return;
   this.selection.append(el('strong',ids.length>1?`Свойства рёбер · выбрано ${ids.length}`:'Свойства ребра'));
   const apply=transform=>this.updateSelected(ids,g,transform);
   this.selectionToggles(ids.map(id=>g.segments[id]),apply);
-  const preset=labeled(this.selection,'Назначить пресет',select({'':'Без привязки к ruleset',...this.presetOptions()},segment.presetId||''));
-  preset.onchange=()=>{const next=this.segmentFromPreset(preset.value);if(next)apply(s=>({...s,...next,open:false,hidden:false}));};
   const readVisual=visualInputs(this.selection,this.effectiveVisual(segment),false),read=propertyInputs(this.selection,segment.overrides,this.getState()?.obstacleOptions);
   const door=el('div'),hidden=checkbox(door,'Скрытая дверь',segment.hidden),open=checkbox(door,'Дверь открыта',segment.open);door.hidden=segment.kind!=='door';this.selection.append(door);
   // Only the changed property is applied to a multi-selection; preserve other overrides.
   let before={...readVisual(),...read(),hidden:hidden.checked,open:open.checked};
-  this.selection.onchange=event=>{if(this.pending||event.target===preset)return;const next={...readVisual(),...read(),hidden:hidden.checked,open:open.checked},delta=Object.fromEntries([...new Set([...Object.keys(before),...Object.keys(next)])].filter(k=>JSON.stringify(before[k])!==JSON.stringify(next[k])).map(k=>[k,next[k]]));if(!Object.keys(delta).length)return;apply(s=>{const out={...s,overrides:{...s.overrides}};for(const [k,v] of entries(delta)){if(['color','visionSide','hideTokens','lineWidth','hidden','open'].includes(k))out[k]=v;else if(v===undefined)delete out.overrides[k];else out.overrides[k]=v;}if(out.kind!=='door'){out.open=false;out.hidden=false;}return out;});before=next;};
+  this.selection.onchange=event=>{if(this.pending)return;const next={...readVisual(),...read(),hidden:hidden.checked,open:open.checked},delta=Object.fromEntries([...new Set([...Object.keys(before),...Object.keys(next)])].filter(k=>JSON.stringify(before[k])!==JSON.stringify(next[k])).map(k=>[k,next[k]]));if(!Object.keys(delta).length)return;apply(s=>{const out={...s,overrides:{...s.overrides}};for(const [k,v] of entries(delta)){if(['color','visionSide','hideTokens','lineWidth','hidden','open'].includes(k))out[k]=v;else if(v===undefined)delete out.overrides[k];else out.overrides[k]=v;}if(out.kind!=='door'){out.open=false;out.hidden=false;}return out;});before=next;};
   if(ids.every(id=>g.segments[id].presetId))this.selection.append(button('Сбросить переопределения',()=>apply(s=>({...s,overrides:{},...inheritVisual()}))));
-  this.selection.append(button('Развернуть направления (R)',()=>apply(s=>this.reverseSegment(s))),button('Удалить',()=>this.removeSelected()));
+  this.selection.append(button('Удалить',()=>this.removeSelected()));
+  const details=el('details');details.className='obstacle-selection-details';details.open=wasOpen;this.selectionDetails=details;details.append(el('summary','Дополнительные свойства'));const content=el('div');content.className='obstacle-panel';content.append(...Array.from(this.selection.childNodes||this.selection.children));details.append(content);this.selection.replaceChildren(details);
  }
  hidePresetHint(){if(this.presetTooltip)this.presetTooltip.hidden=true;}
  showPresetHint(button,preset){
@@ -808,18 +851,17 @@ export class ObstacleEditor{
   const left=anchor.right+gap+bounds.width<=window.innerWidth?anchor.right+gap:Math.max(gap,anchor.left-gap-bounds.width);
   tip.style.left=`${left}px`;tip.style.top=`${Math.max(gap,Math.min(anchor.top,window.innerHeight-bounds.height-gap))}px`;
  }
- markPreset(){for(const [id,b] of this.presetButtons||[]){const active=!!this.mode.value&&id===this.activePreset,p=this.presetValue(id);b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));const sample=this.presetDashSamples?.get(id);if(sample&&p){const preview=this.brushPreview(id,p);setDashSample(sample,preview.color);b.setAttribute('aria-description',presetHint(preview,this.indicatorOptions));}}this.updateBrushOptions();}
+ markPreset(){const chosen=this.multi?.size?this.selectedPresetID():this.activePreset;for(const [id,b] of this.presetButtons||[]){const active=!!this.mode.value&&id===chosen,p=this.presetValue(id);b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));const sample=this.presetDashSamples?.get(id);if(sample&&p){const preview=this.brushPreview(id,p);setDashSample(sample,preview.color);b.setAttribute('aria-description',presetHint(preview,this.indicatorOptions));}}this.updateBrushOptions();}
  renderPresets(){
   this.hidePresetHint();this.presetsPanel.replaceChildren();this.presetButtons=new Map();this.presetDashSamples=new Map();
   this.brushOptions=el('div');this.brushOptions.className='obstacle-brush-options';this.dashInput=dashButton(()=>{this.dashOverride=!this.dashEnabled();this.markPreset();this.changed();});this.dashInput.setAttribute('role','switch');this.brushOptions.append(this.dashInput);this.presetsPanel.append(this.brushOptions);
-  const options=this.getState()?.obstacleOptions||{},showProjectile=Object.hasOwn(options.actions||{},'projectile')||entries(this.presets()).some(([,p])=>Object.hasOwn(p.properties?.actions||{},'projectile'));
-  const indicatorOptions=showProjectile?{...options,actions:{...options.actions,projectile:'projectile'}}:options;this.indicatorOptions=indicatorOptions;
+  this.indicatorOptions=this.getState()?.obstacleOptions||{};
   const group=(title,presets,standard)=>{
    const section=el('div');section.className='obstacle-preset-group';section.append(el('h3',title));
    for(const [id,p] of entries(presets)){
     const row=el('div');row.className='obstacle-preset-row';
-    const b=button('',()=>{this.hidePresetHint();if(this.pending)return;const mode=this.mode.value;if(!mode||mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
-    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';this.presetDashSamples.set(id,sample);head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,status] of presetIndicators(p,indicatorOptions))indicators.append(indicator(key,status));b.append(head,indicators);
+    const b=button('',()=>{this.hidePresetHint();if(this.pending)return;if(this.multi?.size){this.applyPreset(id);this.focus();return;}const mode=this.mode.value;if(!mode||mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
+    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';this.presetDashSamples.set(id,sample);head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))indicators.append(compactIndicator(key,pair));b.append(head,indicators);
     b.onpointerenter=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);this.presetButtons.set(id,b);
     const edit=iconButton(standard?'Создать пресет ruleset на основе: '+p.name:'Редактировать '+p.name,standard?'copy':'edit',()=>this.presetCard(standard?'':id,p));row.append(b,edit);section.append(row);
    }
@@ -829,7 +871,7 @@ export class ObstacleEditor{
   group('Стандартные',STANDARD_PRESETS,true);group('Из ruleset',this.presets(),false);
   this.presetsPanel.append(button('+ Новый пресет',()=>{const kind=['door','window'].includes(this.mode.value)?this.mode.value:'wall';this.presetCard('',{...DEFAULT_PRESETS[kind],name:''});}));
   const legend=el('div');legend.className='obstacle-preset-legend';
-  const statuses=el('div');statuses.className='obstacle-legend-statuses';for(const [status,label] of entries({allowed:'Разрешено',blocked:'Блок',oneway:'Одностороннее',modified:'Модификация'})){const item=el('span');item.dataset.status=status;item.append(el('b',STATUS_MARKS[status]),el('span',label));statuses.append(item);}legend.append(statuses);this.presetsPanel.append(legend);
+  const statuses=el('div');statuses.className='obstacle-legend-statuses';for(const [status,label] of entries({allowed:'Разрешено',modified:'Модифицируется',blocked:'Запрещено'})){const item=el('span');item.dataset.status=status;const mark=el('b');mark.className='obstacle-legend-arrow';item.append(mark,el('span',label));statuses.append(item);}legend.append(statuses);this.presetsPanel.append(legend);
   this.markPreset();
  }
  presetCard(id,p){
@@ -862,41 +904,35 @@ export class ObstacleEditor{
   function line(a,b){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}
   // Positive normal points to the right of A→B in screen coordinates.
 
-  function passArrows(a,b,visual,p,open=false,factor=1,force=false){
+  function passArrows(a,b,rows,force=false){
    const length=distance(a,b);if(!length)return;
-   const tx=(b.x-a.x)/length,ty=(b.y-a.y)/length,nx=-ty,ny=tx;
-   const actionValues=[p.actions?.default===true,...entries(p.actions||{}).filter(([k])=>k!=='default').map(([,v])=>v===true)];
-   const allAction=actionValues.every(Boolean),someAction=actionValues.some(Boolean),effect=!!(p.actorEffects?.length||p.targetEffects?.length||p.crossingEffects?.some(r=>r.event==='action'));
-   const rows=[['vision',p.blocksVision,visual.visionSide],['move',p.blocksMovement,p.movementSide],['action',allAction,p.actionSide]];
-   for(let i=0;i<rows.length;i++){
-    const [key,blocked,side]=rows[i];
-    if(!force&&!(blocked&&side||key==='move'&&p.crossingEffects?.some(r=>r.event==='move')||key==='action'&&(someAction&&p.actionSide||effect&&p.effectSide)))continue;
-    const offset=(i-1)*Math.min(21,Math.max(9,length/r/3))*r;
-    for(const dir of [-1,1]){
-     const origin=-dir*factor;if(!open&&blocked&&(!side||side===origin))continue;
-     const modified=!open&&(key==='move'&&p.crossingEffects?.some(r=>r.event==='move')&&(!p.movementEffectSide||p.movementEffectSide===origin)||key==='action'&&(someAction&&(!p.actionSide||p.actionSide===origin)||effect&&(!p.effectSide||p.effectSide===origin)));
-     const x=(a.x+b.x)/2+tx*offset,y=(a.y+b.y)/2+ty*offset,dx=nx*dir*r,dy=ny*dir*r;
-     ctx.save();ctx.setLineDash([]);ctx.lineWidth=1.5*r;ctx.strokeStyle=modified?paint.warning:paint.ok;
-     ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+13*dx,y+13*dy);ctx.moveTo(x+9*dx+3*tx*r,y+9*dy+3*ty*r);ctx.lineTo(x+13*dx,y+13*dy);ctx.lineTo(x+9*dx-3*tx*r,y+9*dy-3*ty*r);ctx.stroke();
-     ctx.translate(x+22*dx,y+22*dy);ctx.scale(r,r);ctx.lineWidth=1.4;ctx.stroke(directionGlyphs()[key]);
-     if(modified){ctx.fillStyle=paint.warning;ctx.font='10px sans-serif';ctx.fillText('+',6,-5);}
-     ctx.restore();
-    }
+   const screenLength=length*scale;
+   const alpha=force?1:smooth(.12,.65,scale)*smooth(24,78,screenLength);
+   if(alpha<.005)return;
+   let angle=Math.atan2(b.y-a.y,b.x-a.x)-Math.PI/2,flip=false;
+   if(angle<-Math.PI/2){angle+=Math.PI;flip=true;}else if(angle>Math.PI/2){angle-=Math.PI;flip=true;}
+   const size=(force?Math.max(.83,Math.min(1.05,scale)):Math.min(1.05,scale*.86))*r;
+   ctx.save();ctx.translate((a.x+b.x)/2,(a.y+b.y)/2);ctx.rotate(angle);ctx.scale(size,size);ctx.globalAlpha*=alpha;ctx.setLineDash([]);
+   ctx.beginPath();ctx.roundRect(-12,-38,24,76,6);ctx.fillStyle=paint.panel;ctx.fill();ctx.strokeStyle=paint.muted;ctx.lineWidth=.85;ctx.stroke();
+   for(const [i,[key,pair]] of rows.entries()){
+    const y=-27+i*18;
+    ctx.save();ctx.translate(-9,y-9);ctx.scale(.75,.75);ctx.strokeStyle=paint.muted;ctx.lineWidth=1.65;ctx.stroke(directionGlyphs()[key]);ctx.restore();
+    for(const dir of [-1,1]){const x=dir*20,status=pair[(dir===1)!==flip?1:0];ctx.beginPath();ctx.moveTo(x-dir*2.7,y-3.6);ctx.lineTo(x+dir*3.3,y);ctx.lineTo(x-dir*2.7,y+3.6);ctx.closePath();ctx.fillStyle=paint[DIRECTION_COLORS[status]];ctx.fill();}
    }
+   ctx.restore();
   }
   const chainEdges=entries(this.chain?.segments||{});
-  const cursor=!this.rectangleDrag&&!this.eraseDrag&&this.mode.value==='chain'?this.chain?.cursor:null,start=cursor&&this.chain.last&&node(this.chain.last);
+  const cursor=!this.selectionDrag&&!this.eraseDrag&&this.mode.value==='chain'?this.chain?.cursor:null,start=cursor&&this.chain.last&&node(this.chain.last);
   const closing=start&&!this.nodeDrag&&this.hover?.node===this.chain.first&&this.chain.last!==this.chain.first&&chainEdges.length>=2;
   const closingSide=closing?contourVisionSide(Object.values(this.chain.segments),node,edgeArea(start,cursor)):0;
-  const forceDirection=id=>!!this.chain?.segments[id];
   const drawSegment=(id,segment,selected=false,previewSide=0)=>{
    if(this.eraseDrag?.ids.has(id)||this.erasedPending?.has(id))return;
    const a=node(segment.a),b=node(segment.b);
-   if(!a||!b||Math.min(a.x,b.x)>view.right+36*r||Math.max(a.x,b.x)<view.left-36*r||
-    Math.min(a.y,b.y)>view.bottom+36*r||Math.max(a.y,b.y)<view.top-36*r)return;
+   if(!a||!b||Math.min(a.x,b.x)>view.right+48*r||Math.max(a.x,b.x)<view.left-48*r||
+    Math.min(a.y,b.y)>view.bottom+48*r||Math.max(a.y,b.y)<view.top-48*r)return;
    const visual=this.effectiveVisual(segment);
    const width=Math.max(this.hover?.id===id?3:2,visual.color?visual.lineWidth:0);
-   if(!this.active&&!this.showWalls){if(this.showDirections)passArrows(a,b,visual,this.effectiveProperties(segment),segment.open,1,true);return;}
+   if(!this.active&&!this.showWalls){if(this.showDirections&&scale>.12&&distance(a,b)*scale>24)passArrows(a,b,this.directionStates(segment,visual));return;}
    if(!selected&&this.active&&this.mode.value){
     // Soft edge under the stroke follows the same dash pattern and zoom.
     ctx.setLineDash(segment.hidden||segment.open||visual.color?[5*r,3*r]:[]);
@@ -927,8 +963,8 @@ export class ObstacleEditor{
     if(segment.open){ctx.setLineDash([]);line(a,swing);}
    }
    if(this.showDirections||this.active&&this.mode.value){
-    const force=!!this.showDirections||selected||forceDirection(id),p=this.effectiveProperties(segment);
-    if(force||!segment.open&&(visual.visionSide||p.movementSide||p.actionSide||p.effectSide||p.movementEffectSide||p.crossingEffects?.length))passArrows(a,b,visual,p,segment.open,previewSide||1,force);
+    const force=(selected&&this.multi.size===1)||this.hover?.id===id;
+    if(force||scale>.12&&length*scale>24){const rows=this.chain?.segments[id]?directionalIndicators({properties:this.effectiveProperties(segment),visionSide:visual.visionSide},segment.open,previewSide||1):this.directionStates(segment,visual,previewSide||1);passArrows(a,b,rows,force);}
    }
   };
   ctx.save();
@@ -944,30 +980,34 @@ export class ObstacleEditor{
    ctx.fillStyle=paint.accent+'26';ctx.strokeStyle=paint.accent;ctx.lineWidth=1.5*r;
    ctx.beginPath();ctx.rect(start.x,start.y,current.x-start.x,current.y-start.y);ctx.fill();ctx.stroke();
   }
-  const rectangle=this.rectangleDrag||(this.chain?.origin?this.chain:null);
+  const rectangle=this.chain?.origin?this.chain:null;
   const brush=start||rectangle?this.newSegment():null;
-  const brushVisual=brush&&this.effectiveVisual(brush),brushProps=brush&&this.effectiveProperties(brush);
+  const brushVisual=brush&&this.effectiveVisual(brush),brushRows=brush&&directionalIndicators({properties:this.effectiveProperties(brush),visionSide:brushVisual.visionSide},false,closingSide||1);
   if(rectangle?.preview){
    const a=rectangle.origin,b=rectangle.preview;
    ctx.strokeStyle=paint.warning;ctx.lineWidth=1.5*r;ctx.setLineDash([4*r,4*r]);
    ctx.beginPath();ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.stroke();ctx.setLineDash([]);
    if(brush&&Math.abs(a.x-b.x)>=.01&&Math.abs(a.y-b.y)>=.01){
     const corners=rectangleCorners(a,b);
-    for(let i=0;i<corners.length;i++)passArrows(corners[i],corners[(i+1)%corners.length],brushVisual,brushProps,false,1,true);
+    for(let i=0;i<corners.length;i++)passArrows(corners[i],corners[(i+1)%corners.length],brushRows,true);
    }
   }
   if(start){
    ctx.strokeStyle=brushVisual?.color||DASH_COLORS[brush?.kind]||paint.warning;ctx.lineWidth=Math.max(3,brushVisual?.lineWidth||0)*r;ctx.setLineDash([4*r,4*r]);
    line(start,cursor);ctx.setLineDash([]);
-   if(brush)passArrows(start,cursor,brushVisual,brushProps,false,closingSide||1,true);
+   if(brush)passArrows(start,cursor,brushRows,true);
   }
+  const selectedEdge=this.multi.size===1?geometry.segments[this.multi.values().next().value]:null;
+  const nodeAlpha=smooth(.08,.45,scale);
   for(const nodes of [prepared.nodes,entries(this.chain?.nodes||{}),entries(this.nodeDrag?.split?.nodes||{})]){
    for(const [id] of nodes){
     const p=node(id);
     if(p.x<view.left-6*r||p.x>view.right+6*r||p.y<view.top-6*r||p.y>view.bottom+6*r)continue;
-    ctx.fillStyle=this.nodeDrag?.id===id||this.nodeDrag?.snap===id?paint.accent:paint.panel;
+    const focused=this.nodeDrag?.id===id||this.nodeDrag?.snap===id||this.hover?.node===id||this.chain?.last===id||selectedEdge&&(selectedEdge.a===id||selectedEdge.b===id);
+    if(!focused&&nodeAlpha<.005)continue;
+    ctx.save();ctx.globalAlpha*=focused?1:nodeAlpha;ctx.fillStyle=focused?paint.accent:paint.panel;
     ctx.strokeStyle=paint.text;ctx.lineWidth=1.5*r;
-    ctx.beginPath();ctx.arc(p.x,p.y,5*r,0,Math.PI*2);ctx.fill();ctx.stroke();
+    ctx.beginPath();ctx.arc(p.x,p.y,(focused?4:Math.min(4,4*scale))*r,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.restore();
    }
   }
   if(this.opening){const o=this.opening,e=geometry.segments[o.id];if(e){const a=geometry.nodes[e.a],b=geometry.nodes[e.b],end=this.openingPoint(o.point,o.free),p=at(a,b,o.start),q=at(a,b,end);ctx.strokeStyle=!this.openingFits(end,o.free)?paint.bad:this.mode.value==='window'?'#83d9ec':'#e7b579';ctx.lineWidth=5*r;line(p,q);const stroke=ctx.strokeStyle;for(const v of [p,q]){ctx.beginPath();ctx.arc(v.x,v.y,5*r,0,Math.PI*2);ctx.fillStyle=paint.panel;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=1.5*r;ctx.stroke();}const factor=this.getState()?.mapTools?.calibration?.metersPerUnit;if(factor>0){ctx.font=`${12*r}px system-ui`;ctx.fillStyle=paint.text;ctx.fillText(`${(distance(p,q)*factor).toFixed(2)} м`,(p.x+q.x)/2,(p.y+q.y)/2-12*r);}}}

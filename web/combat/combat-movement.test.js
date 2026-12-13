@@ -143,3 +143,12 @@ test('late spatial preview is accepted across endpoint changes but not source or
  drag.x=10;assert.equal(acceptMovementCrossingPreview(state,drag,request,message),false);
  drag.x=30;drag.crossingGeneration=1;assert.equal(acceptMovementCrossingPreview(state,drag,request,message),false);
 });
+
+test('movement crossing markers use the actual entry point, preserve direction and never guess clipped or private geometry',()=>{
+ const {state,drag}=fixture();drag.x=100;drag.y=0;
+ state.movementWalls={complete:true,edges:[[30,-10,30,10,1],[30,-10,30,10,1],[40,-10,40,10,-1]]};
+ state.movementAreas={complete:true,areas:[{id:'fire',center:{x:70,y:0},radiusMeters:1}]};
+ const plan=movementCrossingPlan(state,drag);assert.deepEqual(plan.markers,[{t:.3,kind:'wall'},{t:.6,kind:'area'}]);
+ state.movementAreas.areas[0].clipped=true;assert.equal(movementCrossingPlan(state,drag).markers,undefined);
+ state.movementAreas.areas[0].clipped=false;state.movementWalls.complete=false;assert.equal(movementCrossingPlan(state,drag).markers,undefined);
+});

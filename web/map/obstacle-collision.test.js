@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canMoveTokenSegment,constrainTokenMovement} from './movement-geometry.js';
 import {obstacleContact} from './obstacle-collision.js';
-import {ObstacleEditor,splitObstacle,insertOpening,openingEnd,slideNode,segmentDistance,presetIndicators,presetHint,STANDARD_PRESETS} from './obstacle-editor.js';
+import {paint} from '../themes/theme.js';
+import {ObstacleEditor,splitObstacle,insertOpening,openingEnd,slideNode,segmentDistance,presetIndicators,directionalIndicators,presetHint,STANDARD_PRESETS} from './obstacle-editor.js';
 
 const point=(x,y)=>({x,y});
 function scene(edges){
@@ -123,7 +124,7 @@ test('editor uses physical calibration for fixed window width and refuses a shor
 
 test('standard brushes work without ruleset and ruleset brushes retain inheritance',()=>{
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:{name:'Ящик',kind:'wall',color:'#ff8800',lineWidth:4,properties:{blocksMovement:true}},door:{name:'Дверь',kind:'door',properties:{blocksMovement:true}}}}),activePreset:'crate'});
- assert.equal(Object.keys(editor.presetOptions()).length,8);
+ assert.ok(editor.presetValue(' standard:wall'));assert.ok(editor.presetValue('crate'));
  const wall=editor.newSegment();assert.equal(wall.presetId,'crate');assert.equal(wall.kind,'wall');assert.equal(editor.effectiveVisual(wall).lineWidth,4);
  assert.equal(editor.effectiveVisual({...wall,lineWidth:2}).lineWidth,2);
  const door=editor.newSegment('door');assert.equal(door.presetId,'');assert.equal(door.kind,'door');assert.equal(door.overrides.actions.default,true);
@@ -157,7 +158,8 @@ test('preset indicators distinguish directional vision, mixed policies and proje
 test('opening preview draws both proposed endpoints without modifying geometry',()=>{
  const g={nodes:{a:point(0,0),b:point(300,0)},segments:{wall:{a:'a',b:'b',kind:'wall'}}};
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,geometry:()=>g,getState:()=>({mapTools:{calibration:{metersPerUnit:.01}}}),getCamera:()=>({scale:2}),multi:new Set(),mode:{value:'window'},windowWidth:1.5,opening:{id:'wall',start:.25,point:point(200,0),free:false}});
- const arcs=[],ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},fillText(){},arc(x,y,r){arcs.push([x,y,r]);}};
+ globalThis.Path2D??=class {constructor(d){this.d=d;}};
+ const arcs=[],ctx={globalAlpha:1,save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},fillText(){},translate(){},rotate(){},scale(){},roundRect(){},closePath(){},arc(x,y,r){arcs.push([x,y,r]);}};
  editor.draw(ctx,{left:-10,top:-10,right:310,bottom:10});
  assert.deepEqual(arcs.slice(-2),[[75,0,2.5],[225,0,2.5]]);
  assert.equal(Object.keys(g.nodes).length,2);
@@ -175,7 +177,7 @@ test('preset groups, selection, brush toggle and separate pencil editor',t=>{
  const preset={name:'Ящик',kind:'wall',properties:{blocksMovement:true}};let edited=null;
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:preset}}),presetsPanel:node('div'),mode:{value:'chain'},changed(){},focus(){},presetCard(id,p){edited=[id,p];}});
  editor.renderPresets();const [,standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,7);
- const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,3);
+ const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,4);
  const sample=row.children[0].children[0].children[1],glassSample=editor.presetDashSamples.get(' standard:window');assert.equal(sample.dataset.visible,'false');assert.equal(glassSample.style.color,'#83d9ec');assert.equal(glassSample.dataset.visible,'true');
  row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);assert.equal(editor.presetsPanel.children.length,5);
  assert.equal(editor.dashInput.attributes.role,'switch');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'true');assert.equal(editor.dashEnabled(),true);assert.equal(editor.newSegment().color,'#ded6be');assert.equal(sample.style.color,'#ded6be');assert.equal(sample.dataset.visible,'true');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'false');assert.equal(editor.dashEnabled(),false);assert.equal(sample.dataset.visible,'false');assert.equal(sample.style.color,'');assert.match(row.children[0].attributes['aria-description'],/Пунктир: скрыт/);
@@ -240,25 +242,26 @@ test('closing a contour along an existing edge replaces it without duplicating i
 });
 
 function visionArrows(editor){
- const arrows=[];let path,lastArrow;
+ const arrows=[],stack=[];let path=[],matrix=[1,0,0,1,0,0];
+ const transform=(x,y)=>point(matrix[0]*x+matrix[2]*y+matrix[4],matrix[1]*x+matrix[3]*y+matrix[5]);
+ const mul=(a,b,c,d,e,f)=>{const [A,B,C,D,E,F]=matrix;matrix=[A*a+C*b,B*a+D*b,A*c+C*d,B*c+D*d,A*e+C*f+E,B*e+D*f+F];};
  globalThis.Path2D??=class {constructor(d){this.d=d;}};
- const ctx={save(){},restore(){},setLineDash(){},fill(){},arc(){},rect(){},translate(){},scale(){},fillText(){},
-  beginPath(){path=[];},moveTo(x,y){path.push(point(x,y));},lineTo(x,y){path.push(point(x,y));},
-  stroke(glyph){if(glyph){if(glyph.d.startsWith('M-7 0 Q0')&&lastArrow)arrows.push(lastArrow);lastArrow=null;}else if(path.length===5)lastArrow=path.slice(0,2);}};
+ const ctx={globalAlpha:1,save(){stack.push([matrix.slice(),this.globalAlpha]);},restore(){[matrix,this.globalAlpha]=stack.pop();},setLineDash(){},arc(){},rect(){},roundRect(){},closePath(){},translate(x,y){mul(1,0,0,1,x,y);},rotate(a){mul(Math.cos(a),Math.sin(a),-Math.sin(a),Math.cos(a),0,0);},scale(x,y){mul(x,0,0,y,0,0);},fillText(){},
+  beginPath(){path=[];},moveTo(x,y){path.push(point(x,y));},lineTo(x,y){path.push(point(x,y));},stroke(){},
+  fill(){if(path.length!==3||Math.abs(path[1].y+9)>1e-8||this.fillStyle!==paint.ok)return;const from=transform((path[0].x+path[2].x)/2,path[1].y),to=transform(path[1].x,path[1].y),center=transform(0,0);arrows.push({center:point(Math.round(center.x),Math.round(center.y)),dir:point(Math.round((to.x-from.x)/Math.hypot(to.x-from.x,to.y-from.y)),Math.round((to.y-from.y)/Math.hypot(to.x-from.x,to.y-from.y)))});}};
  editor.draw(ctx,{left:0,top:60,right:350,bottom:300});
- return arrows;
+ return arrows.map(a=>({center:a.center,dir:point(a.dir.x||0,a.dir.y||0)})).sort((a,b)=>a.center.x-b.center.x||a.center.y-b.center.y||a.dir.x-b.dir.x||a.dir.y-b.dir.y);
 }
 
 test('the pencil preview points to the same side as the directional wall being drawn',()=>{
- for(const [a,b,delta] of [
-  [point(100,100),point(200,100),point(0,13)],
-  [point(200,100),point(100,100),point(0,-13)],
-  [point(100,200),point(100,100),point(13,0)]
+ for(const [a,b,dir] of [
+  [point(100,100),point(200,100),point(0,1)],
+  [point(200,100),point(100,100),point(0,-1)],
+  [point(100,200),point(100,100),point(1,0)]
  ]){
   const {editor,event,click}=drawingEditor(' standard:roof');
   click(a);editor.pointerMove(event,b);
-  const [[base,tip]]=visionArrows(editor);
-  assert.deepEqual(tip,point(base.x+delta.x,base.y+delta.y));
+  assert.deepEqual(visionArrows(editor),[{center:point((a.x+b.x)/2,(a.y+b.y)/2),dir}]);
  }
  const {editor,event,click}=drawingEditor(' standard:wall');
  click(point(100,100));editor.pointerMove(event,point(200,100));
@@ -340,8 +343,9 @@ test('Escape leaves the obstacle panel open before the first checkpoint and from
  editor.mode.value='select';editor.multi.add('wall');
  editor.keydown(escape);
  assert.equal(editor.active,true);
- assert.equal(editor.mode.value,'');
+ assert.equal(editor.mode.value,'select');
  assert.equal(editor.multi.size,0);
+ editor.keydown(escape);assert.equal(editor.mode.value,'');
 });
 
 test('selection frame catches crossing edges, Shift adds a frame and Control toggles an edge',()=>{
@@ -383,7 +387,7 @@ test('selected edge controls show mixed values and patch only the targeted prope
   patchMany:parts=>{patches.push(Object.assign({},...parts.map(p=>p.segments)));return true;}
  });
  editor.renderSelection();
- const [,dash,group]=editor.selection.children;
+ const [,dash,group]=editor.selection.children[0].children[1].children;
  const [move,vision,action,preview]=group.children;
  assert.equal(dash.attributes['aria-pressed'],'mixed');
  assert.ok(group.children.every(b=>b.attributes['aria-pressed']==='mixed'));
@@ -397,7 +401,7 @@ test('selected edge controls show mixed values and patch only the targeted prope
  ]);
  editor.multi=new Set(['wall']);
  editor.renderSelection();
- const [,wallDash,wallGroup]=editor.selection.children;
+ const [,wallDash,wallGroup]=editor.selection.children[0].children[1].children;
  wallDash.onclick();wallGroup.children[2].onclick();
  assert.deepEqual(patches.at(-2),{wall:{...g.segments.wall,color:''}});
  assert.deepEqual(patches.at(-1),{wall:{...g.segments.wall,overrides:{blocksVision:true,actions:{default:false,projectile:false}}}});
@@ -472,23 +476,27 @@ test('right drag sweeps across walls, click completes the chain, cancellation le
  assert.equal(patches[1].remove,undefined);
 });
 
-test('Ctrl drag creates a closed rectangle in either direction without switching tools',()=>{
- for(const mode of ['select','chain','rectangle']){
+test('Ctrl drag selects crossing edges from any tool without drawing a rectangle',()=>{
+ for(const mode of ['select','chain','rectangle','door','window','erase']){
   const {editor,event,patches}=drawingEditor(' standard:wall');
-  editor.mode.value=mode;
+  Object.assign(editor,{renderSelection(){},markPreset(){},focus(){}});editor.mode.value=mode;
   const ctrl={...event,ctrlKey:true};
-  editor.pointerDown(ctrl,point(150,90));editor.pointerUp(event,false);
-  assert.equal(patches.length,0);
-  editor.pointerDown(ctrl,point(150,90));editor.pointerMove(event,point(20,25));editor.pointerUp(event,true,point(20,25));
-  assert.deepEqual(Object.values(patches[0].nodes),[point(20,25),point(150,25),point(150,90),point(20,90)]);
-  const edges=Object.values(patches[0].segments);
-  assert.equal(edges.length,4);
-  for(let i=0;i<4;i++)assert.equal(edges[i].b,edges[(i+1)%4].a);
-  assert.equal(editor.mode.value,mode);
+  editor.pointerDown(ctrl,point(150,-30));editor.pointerUp(event,false);
+  assert.equal(patches.length,0);assert.equal(editor.multi.size,0);
+  editor.pointerDown(ctrl,point(150,-30));editor.pointerMove(event,point(20,25));editor.pointerUp(event,true,point(20,25));
+  assert.deepEqual([...editor.multi],['wall']);assert.equal(patches.length,0);assert.equal(editor.mode.value,'select');
  }
 });
 
- test('directional collision and non-blocking edges',()=>{
+test('dedicated rectangle tool still creates a closed contour',()=>{
+ const {editor,click,patches}=drawingEditor(' standard:wall');editor.mode.value='rectangle';
+ click(point(150,90));click(point(20,25));
+ assert.deepEqual(Object.values(patches[0].nodes),[point(20,25),point(150,25),point(150,90),point(20,90)]);
+ const edges=Object.values(patches[0].segments);assert.equal(edges.length,4);
+ for(let i=0;i<4;i++)assert.equal(edges[i].b,edges[(i+1)%4].a);
+});
+
+test('directional collision and non-blocking edges',()=>{
  const wall=[0,0,100,0,-1],from=point(50,10),to=point(50,-10);
  assert.equal(obstacleContact([wall],from,to),null);assert.ok(obstacleContact([wall],to,from));
  assert.equal(obstacleContact([[0,0,100,0,2]],to,from),null);
@@ -515,3 +523,43 @@ test('Ctrl drag creates a closed rectangle in either direction without switching
  assert.equal(visionArrows(editor).length,1);editor.showDirections=false;assert.equal(visionArrows(editor).length,0);
  editor.showDirections=true;editor.allowed=()=>false;assert.equal(visionArrows(editor).length,0);
  });
+
+
+test('compact indicators show the actual two directions, including blocking priority and category-specific modifiers',()=>{
+ const read=(p,open=false,factor=1)=>Object.fromEntries(directionalIndicators(p,open,factor));
+ const roof=STANDARD_PRESETS[' standard:roof'],ledge=STANDARD_PRESETS[' standard:ledge'];
+ assert.deepEqual(read(roof).move,['blocked','allowed']);assert.deepEqual(read(roof).vision,['allowed','blocked']);
+ assert.deepEqual(read(ledge).move,['blocked','modified']);assert.deepEqual(read(ledge,false,-1).move,['modified','blocked']);
+ const p={properties:{actions:{default:true,projectile:false},actionSide:1,effectSide:-1,crossingEffects:[{event:'action',category:'projectile',effect:'cover'}]}};
+ assert.deepEqual(read(p).projectile,['modified','allowed']);assert.deepEqual(read(p).action,['modified','modified']);
+ assert.ok(Object.values(read(p,true)).every(pair=>pair.every(s=>s==='allowed')));
+});
+
+test('selected standard presets survive reversal and selecting a new preset replaces every selected edge',t=>{
+ const node=obstacleDOM(t),patches=[];
+ const {editor,g}=drawingEditor(' standard:ledge');
+ const second={...editor.newSegment(),a:'b',b:'a'};
+ g.segments.wall={...editor.newSegment(),a:'a',b:'b'};g.segments.second=editor.reverseSegment(second);
+ Object.assign(editor,{presetsPanel:node('div'),selection:node('div'),selectionSummary:node('div'),mode:{value:'select'},focus(){},patchMany(parts){patches.push(Object.assign({},...parts.map(p=>p.segments)));return true;}});
+ editor.multi=new Set(['wall','second']);editor.renderPresets();editor.renderSelection();
+ assert.equal(editor.presetsPanel.hidden,false);assert.equal(editor.selectedPresetID(),' standard:ledge');
+ assert.equal(editor.presetButtons.get(' standard:ledge').attributes['aria-pressed'],'true');
+ editor.presetButtons.get('customGlass').onclick();
+ assert.deepEqual(Object.keys(patches[0]),['wall','second']);
+ for(const [id,s] of Object.entries(patches[0])){assert.equal(s.presetId,'customGlass');assert.deepEqual(s.overrides,{});assert.equal(s.color,undefined);assert.equal(s.visionSide,undefined);assert.equal(s.a,g.segments[id].a);assert.equal(s.b,g.segments[id].b);}
+ Object.assign(g.segments,patches[0]);editor.renderSelection();assert.equal(editor.presetButtons.get('customGlass').attributes['aria-pressed'],'true');
+ g.segments.second=second;editor.renderSelection();assert.equal(editor.selectedPresetID(),'');assert.ok([...editor.presetButtons.values()].every(b=>b.attributes['aria-pressed']==='false'));
+});
+
+test('at far zoom ordinary capsules disappear while a selected edge remains readable',()=>{
+ const {editor}=drawingEditor(' standard:roof');editor.active=false;editor.showDirections=true;
+ editor.geometry=()=>({nodes:{a:point(40,100),b:point(180,100)},segments:{wall:{a:'a',b:'b',kind:'wall',visionSide:1,overrides:{blocksVision:true}}}});
+ editor.getCamera=()=>({scale:.1});assert.equal(visionArrows(editor).length,0);
+ editor.active=true;editor.mode.value='select';editor.multi.add('wall');assert.equal(visionArrows(editor).length,1);
+});
+
+test('movement constraint reports the original collision point without changing the slide result',()=>{
+ const state=scene([[20,-50,20,50]]),from=point(0,0),to=point(40,10);let contact;
+ const plain=constrainTokenMovement(state,'f',from,to),preview=constrainTokenMovement(state,'f',from,to,{},p=>{contact=p;});
+ assert.deepEqual(preview,plain);assert.deepEqual(contact,point(20,5));
+});

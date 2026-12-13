@@ -151,13 +151,14 @@ export function tokenPathHitsObstacle(state,floorId,from,to){
 // follows adjacent contour edges and edges of another active constraint, but
 // every result still has to be a server-valid straight segment from the
 // current network anchor.
-export function constrainTokenMovement(state,floorId,from,to,options){
+export function constrainTokenMovement(state,floorId,from,to,options,onContact){
   const check=(a,b)=>movementLimit(state,floorId,a,b,options);
   let limit=check(from,to);
   if(limit.allowed&&!limit.endpointJunction)return {x:to.x,y:to.y};
   if(![from?.x,from?.y,to?.x,to?.y].every(Number.isFinite))return null;
   if(limit.allowed){const floor=state.floors[floorId];limit={allowed:false,parameter:1,polygons:prepareFloor(floor).components};}
   const contact=interpolate(from,to,Math.max(0,Math.min(1,limit.parameter))),fromDistance=distanceSquared(from,to);
+  onContact?.(contact);
   const edges=[],queued=new Set(),processed=[];
   const enqueue=(edge,edgeContact)=>{if(!edge)return;const key=edgeKey(edge.a,edge.b);if(queued.has(key)||edges.length>=MAX_SLIDE_EDGES)return;queued.add(key);edges.push({...edge,contact:edgeContact});};
   const addContactEdges=(candidate,result,at)=>{

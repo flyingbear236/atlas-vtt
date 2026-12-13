@@ -29,6 +29,7 @@ import {SceneTreeRuntime} from './scene/scene-tree.js';
 import {ObjectMasks,SceneObjectEditor,ObjectPresentation,isSceneObject} from './scene/scene-objects.js';
 import {constrainTokenMovement,tokenPathHitsObstacle} from './map/movement-geometry.js';
 import {ObstacleEditor} from './map/obstacle-editor.js';
+import {movementGuideModel,layoutMovementCards} from './combat/movement-guide.js';
 import {movementLimited,paidTurn,formatMovement,movementContext,movementContextValid,movementStatus,movementPreviewKey,acceptMovementCrossingPreview} from './combat/combat-movement.js';
 import {normalizeHeading,headingStep,cursorHeading,movementHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints,currentTokenPosition,transitionView} from './tokens/token-controls.js';
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters/characters.js';
@@ -3989,7 +3990,7 @@ function handleMapToolShortcut(e){
  if(!state||previewSwitchPending||mediaLibrary.pendingPlacement)return false;
  if(e.code==='Space'){
   e.preventDefault();
-  if(!spacePressed&&!e.repeat&&!drag&&!obstacleEditor.nodeDrag&&!obstacleEditor.eraseDrag&&!obstacleEditor.rectangleDrag&&!mapTools.gesture){
+  if(!spacePressed&&!e.repeat&&!drag&&!obstacleEditor.nodeDrag&&!obstacleEditor.eraseDrag&&!obstacleEditor.selectionDrag&&!mapTools.gesture){
    spacePressed=true;
    canvas.classList.add('is-space-panning');
    objectPointer=null;hideAreaInspection();objectPresentation.pointer(null,0,0,false);
@@ -4084,13 +4085,28 @@ function actionGuideSource(){const action=actionTargetPicker.request?.action;if(
 function actionGuideTarget(hover){if(hover?.door){const d=hover.door;return{x:(d.a.x+d.b.x)/2,y:(d.a.y+d.b.y)/2,floorId:d.floorId};}if(hover?.object?.transform){const t=hover.object.transform;return{x:t.x+t.width/2,y:t.y+t.height/2,floorId:hover.object.floorId};}return hover?.token||hover;}
 function actionGuideStatus(hover){const source=actionGuideSource(),target=actionGuideTarget(hover),status=spatialTargetStatus(source,target,settingsOf(state),actionTargetPicker.rangeMeters,false);if(actionTargetPicker.spatial&&(!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;const trace=actionTargetPicker.spatial&&source&&target?traceActionGuide(state,currentFloorID,source,target,actionTargetPicker.policy,hover?.door?.id):{hits:[]};if(trace.blocked){status.allowed=false;status.label='Траектория заблокирована';}else if(trace.modified){status.label+=' · Модификатор';}return {...status,...trace};}
 function drawCombatMovementGuide(){
- const g=drag,status=g?.movementStatus,visible=!!(g?.combat&&g.moved&&status&&state?.tokens?.[g.id]&&g.floorId===currentFloorID);combatGuide.toggleAttribute('hidden',!visible);if(!visible){combatGuideKey='';return;}
- const c=camera.scale,source=g.combat.from,a={x:(source.x-camera.x)*c,y:(source.y-camera.y)*c},b={x:(g.x-camera.x)*c,y:(g.y-camera.y)*c},token=state.tokens[g.id],r=Math.max(8,token.size*c/2),color=status.allowed?paint.ok:paint.bad,angle=lookAngleForToken(token),label=viewport.w<450?(status.reason|| (Number.isFinite(status.cost)?formatMovement(status.cost,settingsOf(state)):'…')):status.label;
- const key=JSON.stringify([a,b,r,color,angle,g.angle,label,viewport.w,viewport.h]);if(key===combatGuideKey)return;combatGuideKey=key;
+ const g=drag,status=g?.movementStatus,visible=!!(g?.combat&&(g.moved||g.blockedPreview)&&status&&state?.tokens?.[g.id]&&g.floorId===currentFloorID);combatGuide.toggleAttribute('hidden',!visible);if(!visible){combatGuideKey=null;return;}
+ const c=camera.scale,screen=p=>({x:(p.x-camera.x)*c,y:(p.y-camera.y)*c}),a=screen(g.combat.from),b=screen(g),token=state.tokens[g.id],r=Math.max(8,token.size*c/2),angle=lookAngleForToken(token);
+ // The collision index also contains non-public walls. Do not mark an exact
+ // point outside the player's authoritative vision on top of the fog.
+ const collision=g.blockedPreview,contactVisible=!!collision&&(isEditorView()||pointInRenderBounds(state,currentFloorID,collision.point.x,collision.point.y)&&(!state.vision||visionContains(state.vision,currentFloorID,collision.point.x,collision.point.y)));
+ const key=[status,collision,contactVisible,a.x,a.y,b.x,b.y,c,r,angle,g.angle,viewport.w,viewport.h,paint];if(combatGuideKey&&key.every((v,i)=>v===combatGuideKey[i]))return;combatGuideKey=key;
+ const contact=contactVisible?{point:screen(collision.point),target:screen(collision.target)}:null,model=movementGuideModel(a,b,status,contact),color=paint[model.tone]||paint.ok;
  combatGuide.setAttribute('viewBox',`0 0 ${viewport.w} ${viewport.h}`);combatGuide.setAttribute('color',color);
- guideLine.setAttribute('d',`M${a.x} ${a.y}L${b.x} ${b.y}`);guideCircle.setAttribute('cx',b.x);guideCircle.setAttribute('cy',b.y);guideCircle.setAttribute('r',r);
+ guideLine.setAttribute('d',`M${a.x} ${a.y}L${b.x} ${b.y}`);const first=model.hits.find(h=>h.tone==='warning');if(first&&model.tone==='ok')guideEffectLine.setAttribute('d',`M${first.point.x} ${first.point.y}L${b.x} ${b.y}`);else guideEffectLine.removeAttribute('d');guideCircle.setAttribute('cx',b.x);guideCircle.setAttribute('cy',b.y);guideCircle.setAttribute('r',r);
+ if(contact){guideBlockedLine.setAttribute('d',`M${contact.point.x} ${contact.point.y}L${contact.target.x} ${contact.target.y}`);}else guideBlockedLine.removeAttribute('d');
  if(Number.isFinite(angle)&&angle>0&&angle<360){const radius=Math.max(48,r+58),h=g.angle*Math.PI/180,half=angle*Math.PI/360,x1=b.x+Math.cos(h-half)*radius,y1=b.y+Math.sin(h-half)*radius,x2=b.x+Math.cos(h+half)*radius,y2=b.y+Math.sin(h+half)*radius;guideCone.setAttribute('d',`M${b.x} ${b.y}L${x1} ${y1}A${radius} ${radius} 0 ${angle>180?1:0} 1 ${x2} ${y2}Z`);}else guideCone.removeAttribute('d');
- guideLabel.textContent=label;const labelPad=Math.min(viewport.w/2,Math.max(8,label.length*3.4+6));guideLabel.setAttribute('x',Math.max(labelPad,Math.min(viewport.w-labelPad,(a.x+b.x)/2)));guideLabel.setAttribute('y',Math.max(16,Math.min(viewport.h-16,(a.y+b.y)/2-(Math.hypot(a.x-b.x,a.y-b.y)<r?r+12:12))));
+ guideDetails.replaceChildren();
+ const add=(name,attrs,text)=>{const n=document.createElementNS(svgNS,name);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;guideDetails.append(n);return n;};
+ for(const hit of model.hits){const {x,y}=hit.point,stroke=paint[hit.tone];add('circle',{cx:x,cy:y,r:9,fill:paint.panel,'fill-opacity':'.9',stroke,'stroke-width':1.5});add('path',{d:hit.tone==='bad'?`M${x-3} ${y-3}l6 6m0 -6l-6 6`:`M${x-3.5} ${y}h7m-3.5 -3.5v7`,stroke,'stroke-width':1.5,'stroke-linecap':'round'});}
+ for(const card of layoutMovementCards(model,viewport.w,viewport.h,a,r)){
+  const stroke=paint[card.tone],{x,y,w,h,point:p}=card,anchorX=Math.max(x,Math.min(x+w,p.x)),anchorY=Math.max(y,Math.min(y+h,p.y));
+  add('path',{d:`M${p.x} ${p.y}L${anchorX} ${anchorY}`,stroke,'stroke-width':1,'stroke-dasharray':'3 3',opacity:'.85',fill:'none'});
+  add('rect',{x,y,width:w,height:h,rx:5,fill:paint.panel,'fill-opacity':'.96',stroke:paint.border,'stroke-width':1});
+  add('path',{d:`M${x+1} ${y+5}V${y+h-5}`,stroke,'stroke-width':2,'stroke-linecap':'round'});
+  add('text',{x:x+10,y:y+15,fill:stroke,'font-size':11,'font-weight':600},card.title);
+  for(const [i,line] of card.lines.entries())add('text',{x:x+10,y:y+30+i*15,fill:paint.text,'font-size':12},line);
+ }
 }
 function drawActionTargetGuide(){
  if(!state||!actionTargetPicker.request||!targetHover)return;
@@ -4289,7 +4305,7 @@ canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||pre
   if(drag.combat){if(drag.commitWhenPreview)return;if(e.button===1){captureMapPointer(e);e.preventDefault();planPan={id:e.pointerId,at:point(e),x:camera.x,y:camera.y};return;}if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();if(followLook&&canTurnLook(state.tokens[drag.id]))drag.angle=cursorHeading(drag,cursorWorld(),camera.scale,drag.angle);drag.pointerDirty=true;endDrag(true);return;}return;}
   moveKeys.clear();endDrag(true);
  }
- if(drag||obstacleEditor.nodeDrag||obstacleEditor.eraseDrag||obstacleEditor.rectangleDrag||mapTools.gesture)return;
+ if(drag||obstacleEditor.nodeDrag||obstacleEditor.eraseDrag||obstacleEditor.selectionDrag||mapTools.gesture)return;
  if(e.button===0||e.button===1)flushIdleAim();
  const canSelectToken=token=>token&&(canMove(token)||state.playerPreview&&!token.hidden);
  if(e.button===1||e.button===0&&spacePressed){
@@ -4361,7 +4377,7 @@ function processTokenDrag(now=performance.now(),dt=0){
   if(!g.pointerDirty||g.commitWhenPreview){requestCrossingPreview(g,now);return;}g.pointerDirty=false;
   const from=g.combat.from;
   if(g.input!=='look'){
-   const target={x:g.pointerX,y:g.pointerY},position=constrainTokenMovement(state,g.floorId,from,target,{ignoreObstacles:g.ignoreObstacles});
+   const target={x:g.pointerX,y:g.pointerY};g.blockedPreview=null;const position=constrainTokenMovement(state,g.floorId,from,target,{ignoreObstacles:g.ignoreObstacles},point=>{g.blockedPreview={point,target};});
    if(position){g.x=position.x;g.y=position.y;}
    if(g.input==='keys'&&followLook&&cone&&controlCursor&&!planPan)g.angle=cursorHeading(g,cursorWorld(),camera.scale,g.angle);
   }
@@ -4683,7 +4699,7 @@ const controlHint=document.createElement('div');controlHint.className='token-con
 let controlHintKey='';
 const svgNS='http://www.w3.org/2000/svg',combatGuide=document.createElementNS(svgNS,'svg');combatGuide.classList.add('combat-movement-guide');combatGuide.setAttribute('aria-hidden','true');combatGuide.setAttribute('hidden','');$('stage').append(combatGuide);
 function guideNode(name,attrs){const n=document.createElementNS(svgNS,name);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,v);combatGuide.append(n);return n;}
-const guideLine=guideNode('path',{fill:'none',stroke:'currentColor','stroke-width':'2','stroke-dasharray':'6 4'}),guideCone=guideNode('path',{fill:'currentColor','fill-opacity':'.08',stroke:'currentColor','stroke-width':'1.5','stroke-dasharray':'5 4'}),guideCircle=guideNode('circle',{fill:'currentColor','fill-opacity':'.12',stroke:'currentColor','stroke-width':'2'}),guideLabel=guideNode('text',{'font-size':'12','text-anchor':'middle',fill:'currentColor',stroke:'var(--panel)','stroke-width':'4','paint-order':'stroke', 'stroke-linejoin':'round'});let combatGuideKey='';
+const guideLine=guideNode('path',{fill:'none',stroke:'currentColor','stroke-width':'2'}),guideEffectLine=guideNode('path',{fill:'none',stroke:'var(--warning)','stroke-width':'2'}),guideBlockedLine=guideNode('path',{fill:'none',stroke:'var(--bad)','stroke-width':'1.7','stroke-dasharray':'5 5',opacity:'.8'}),guideCone=guideNode('path',{fill:'currentColor','fill-opacity':'.08',stroke:'currentColor','stroke-width':'1.5','stroke-dasharray':'5 4'}),guideCircle=guideNode('circle',{fill:'currentColor','fill-opacity':'.12',stroke:'currentColor','stroke-width':'2'}),guideDetails=guideNode('g',{});let combatGuideKey=null;
 function updateTokenControlUI(){
  const t=controlledToken(),g=drag?.type==='token'?drag:null,v=state?.initiative,rpg=!!t&&rpgContext===controlContext(t)&&!v?.inCombat,visible=!!t&&tokenInputAvailable(),preview=g?.combat&&g.moved?g.movementStatus:null;
  controlHint.hidden=!visible;mapTools.combatHUD.setMovementPreview(preview&&g.id===v?.active?{id:g.combat.resource,cost:preview.cost,allowed:preview.allowed}:null);
