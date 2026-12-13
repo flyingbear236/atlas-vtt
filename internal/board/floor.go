@@ -1,0 +1,39 @@
+package board
+
+import (
+	geom "planar/internal/geometry"
+)
+
+const (
+	WalkableModeUnrestricted = "unrestricted"
+	WalkableModeRestricted   = "restricted"
+)
+
+type WalkableBounds struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type Floor struct {
+	ID                         string                   `json:"id"`
+	Name                       string                   `json:"name"`
+	Order                      int                      `json:"order"`
+	Opacity                    float64                  `json:"opacity"`
+	OpacityWhenViewedFromBelow float64                  `json:"opacityWhenViewedFromBelow"`
+	WalkableMode               string                   `json:"walkableMode"`
+	ShowWalkableToPlayers      bool                     `json:"showWalkableToPlayers"`
+	WalkableComponents         []geom.WalkableComponent `json:"walkableComponents"`
+	RenderBounds               *geom.Polygon            `json:"renderBounds"`
+	RenderBoundsExtra          []geom.Polygon           `json:"renderBoundsExtra,omitempty"`
+	AreaDrafts                 map[string]AreaDraft     `json:"areaDrafts,omitempty"`
+	ObstacleDraft              *ObstacleDraft           `json:"obstacleDraft,omitempty"`
+	GeometryRevision           uint64                   `json:"geometryRevision"`
+	Obstacles                  *ObstacleGeometry        `json:"obstacles,omitempty"`
+}
+
+func validWalkableBounds(bounds WalkableBounds) bool {
+	return geom.ValidNumber(bounds.X) && geom.ValidNumber(bounds.Y) && geom.ValidNumber(bounds.Width) && geom.ValidNumber(bounds.Height) &&
+		bounds.Width > 0 && bounds.Height > 0 && bounds.Width <= geom.MaxSceneDimension && bounds.Height <= geom.MaxSceneDimension
+}

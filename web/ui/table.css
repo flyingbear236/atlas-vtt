@@ -1,0 +1,121 @@
+/* Table navigation from the vertical-toolbar layout. */
+#app{--table-header-height:62px}
+.table-header{
+ --table-control-height:40px;
+ display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+ height:var(--table-header-height);padding:0 20px;gap:14px;z-index:18;
+}
+.table-header .brand{display:grid;place-items:center;width:var(--table-control-height);height:var(--table-control-height);font-size:27px;line-height:1;letter-spacing:0}
+.table-location,.scene-location,.table-header .header-right{display:flex;align-items:center;gap:10px;min-width:0}
+.table-header .header-right{margin:0;gap:10px}
+.table-header .header-menu{position:relative;min-width:0;padding:0;border:0}
+.table-location > .header-menu{max-width:50%}
+.table-location:has(#sceneLocation[hidden]) > .header-menu{max-width:100%}
+.table-header .header-menu > summary,.table-header .journal-button,.scene-location-name{
+ display:flex;align-items:center;gap:8px;height:var(--table-control-height);padding:0 10px;border:1px solid transparent;border-radius:7px;
+ background:transparent;color:var(--text);font-size:14px;font-weight:650;line-height:1.25;white-space:nowrap;list-style:none;
+}
+.table-header .header-menu > summary{cursor:pointer}
+.table-header .header-menu > summary::-webkit-details-marker{display:none}
+.table-header .header-menu > summary:hover,.table-header .header-menu[open] > summary{background:var(--hover);border-color:var(--border)}
+.table-header :is(.brand,summary,button):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.table-header :is(#sessionTitle,#headerSceneName,.scene-location-name,#roleBadge,#connection,#saveStatus){display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.table-header .scene-location-name{line-height:calc(var(--table-control-height) - 2px)}
+.scene-location-divider{flex:none;color:var(--muted)}
+.header-chevron{width:7px;height:7px;flex:none;margin:0 2px 3px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg)}
+.table-header .header-menu-content{
+ position:absolute;top:100%;left:0;min-width:226px;max-width:min(310px,calc(100vw - 16px));padding:6px;
+ background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 30px var(--shadow-ink);
+}
+.table-header .profile-menu .header-menu-content{left:auto;right:0}
+.table-header :is(.header-menu-content,.header-scene-list) > button{
+ display:flex;align-items:center;gap:9px;width:100%;padding:9px 10px;background:transparent;border-color:transparent;color:var(--text);text-align:left;
+ font-size:13px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;
+}
+.table-header :is(.header-menu-content,.header-scene-list) > button:hover{background:var(--hover)}
+.table-header .header-menu-content > .header-menu-leave{margin-top:4px;border-top-color:var(--border)}
+.header-menu-icon{width:17px;height:17px;flex:none;color:var(--text)}
+.header-menu-label{padding:6px 10px 4px;color:var(--muted);font-size:11px}
+.header-scene-list{max-height:min(40vh,320px);overflow:auto}
+.table-header #viewMode{position:static;transform:none;width:auto;height:auto;min-height:36px;margin:3px 3px 4px}
+.table-header .profile-menu > summary{padding-inline:4px 8px}
+.table-header #roleBadge{max-width:155px}
+.profile-avatar{display:grid;place-items:center;width:30px;height:30px;flex:none;border-radius:50%;background:var(--raised);color:var(--text);font-size:12px;font-weight:700}
+.table-header .journal-anchor{position:relative;flex:none}
+.table-header .journal-button{padding-inline:13px;background:var(--raised);border-color:var(--border);color:var(--accent)}
+.table-header .journal-button:hover,.table-header .journal-button.active{background:var(--selected);border-color:var(--accent)}
+.table-header .journal-button svg{width:20px;height:20px;flex:none}
+.table-header .dice-journal-popover{position:absolute;top:calc(100% + 6px);right:0}
+.table-header #connection{position:relative;width:110px;padding-inline-start:14px;line-height:var(--table-control-height);color:var(--muted)}
+.table-header #connection::before{content:'';position:absolute;inset-inline-start:0;top:50%;transform:translateY(-50%);width:7px;height:7px;border-radius:50%;background:currentColor}
+.table-header #connection.connected::before{background:var(--ok)}
+.table-header #saveStatus{max-width:min(14vw,170px)}
+#workspace.workspace{height:calc(100dvh - var(--table-header-height))}
+#campaignHome.campaign-home{min-height:calc(100dvh - var(--table-header-height))}
+.inspector-diagnostics{margin-top:auto}
+.inspector-diagnostics #diagnostics{overflow:auto;font:11px/1.5 ui-monospace,monospace}
+
+#workspace > .scene-rail{
+ display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:9px;width:80px;flex:0 0 80px;
+ margin:0;padding:12px 6px;background:var(--inset);border-right:1px solid var(--border);overflow-y:auto;overflow-x:hidden;z-index:4;
+}
+#workspace.media-full > .scene-rail{order:-2}
+#workspace > .scene-rail .scene-tab{
+ display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;min-height:73px;
+ flex:none;padding:7px 2px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:7px;
+}
+#workspace > .scene-rail .scene-tab svg{width:24px;height:24px;flex:none}
+#workspace > .scene-rail :is(#mapTab,#definitionsOpen) span{white-space:normal;text-align:center;overflow-wrap:anywhere}
+#workspace > .scene-rail .scene-tab.active{color:var(--accent);background:var(--selected);border-color:var(--accent-border)}
+#workspace > .scene-rail .rail-help{margin-top:auto}
+.sidebar-section > .panel-heading{padding-right:28px;gap:6px}
+#sidebarToggle.popup-close{position:absolute;top:21px;right:11px;background:transparent;border-color:transparent;box-shadow:none;border-radius:6px}
+#sidebarToggle.popup-close:hover{background:var(--hover)}
+
+#sidebarObjects #characterIDToggle{padding:5px 8px;font-size:11px}
+#sidebarObjects #characterIDToggle.active{color:var(--accent);border-color:var(--accent)}
+#stage .canvas-tools{padding:6px;gap:5px;max-width:100%}
+#stage .canvas-tools button{min-width:38px;min-height:40px;padding:4px 8px;font-size:22px}
+#stage .canvas-tools output{font-size:13px;min-width:46px}
+@container (max-width:330px){#stage .canvas-tools{gap:2px;padding:4px}
+#stage .canvas-tools button{min-width:28px;min-height:34px;padding:3px 4px;font-size:18px}
+#stage .canvas-tools output{min-width:35px;font-size:11px}
+#stage .canvas-tools>span{margin:0}}
+@container (max-width:215px){#stage .canvas-tools{flex-wrap:wrap;justify-content:center}
+#stage .canvas-tools>span{display:none}}
+
+.table-help{width:min(470px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:22px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:9px}
+.table-help::backdrop{background:var(--backdrop)}
+.table-help h2{margin:0 34px 14px 0;font-size:18px}
+.table-help dl{margin:0}
+.table-help dt{font-weight:650;margin-top:10px}
+.table-help dd{margin:3px 0;color:var(--muted)}
+
+@media(max-width:1100px){
+ #sidebarToggle.popup-close{top:16px;right:7px}
+ .table-header{gap:10px;padding-inline:12px}
+ .table-header .header-right{gap:8px}
+}
+@media(max-width:760px){
+ #sidebarToggle.popup-close{top:10px;right:5px}
+ .table-header{--table-control-height:36px;gap:6px;padding-inline:8px}
+ .table-header :is(.header-menu > summary,.journal-button,.scene-location-name){font-size:12px;gap:5px;padding-inline:5px}
+ .table-header .header-right,.table-location,.scene-location{gap:5px}
+ .table-header #connection{width:74px}
+ .profile-avatar{width:26px;height:26px}
+ #workspace > .scene-rail{width:64px;flex-basis:64px;padding-inline:3px;gap:6px}
+ #workspace > .scene-rail .scene-tab{font-size:9px;min-height:56px}
+ #workspace > .scene-rail .scene-tab svg{width:21px;height:21px}
+}
+@media(max-width:560px){
+ .table-header .dice-journal-popover,.table-location .header-menu-content{position:fixed;top:var(--table-header-height)}
+ .table-header .dice-journal-popover{right:8px;width:min(390px,calc(100vw - 16px))}
+ .table-location .header-menu-content{left:8px}
+ .table-header #connection{width:8px;padding:0;font-size:0}
+}
+@media(max-width:480px){
+ .table-header .journal-button span{display:none}
+ .table-header .profile-menu > summary{padding:3px 5px}
+ .table-header #roleBadge{display:none}
+ .table-header .header-menu-content{min-width:196px}
+}

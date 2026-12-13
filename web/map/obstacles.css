@@ -1,0 +1,38 @@
+.obstacle-tools {
+  margin: .65rem 0;
+}
+.obstacle-panel {
+  display: grid;
+  gap: .45rem;
+  margin-top: .45rem;
+}
+.obstacle-tools [hidden] {
+  display: none;
+}
+.obstacle-panel label:not(.check) {
+  display: grid;
+  gap: .25rem;
+}
+.obstacle-panel .check {
+  display: flex;
+  align-items: baseline;
+  gap: .45rem;
+}
+.obstacle-panel :is(input:not([type=checkbox]), select) {
+  width: 100%;
+  min-width: 0;
+}
+.obstacle-panel details > :not(summary) {
+  margin: .4rem 0;
+}
+.obstacle-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: .55rem;
+}
+
+#stage .canvas-tools #showGMObstacles,#stage .canvas-tools #showGMObstacleDirections{font-size:12px;white-space:nowrap;padding-inline:6px}

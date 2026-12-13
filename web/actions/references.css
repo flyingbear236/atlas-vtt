@@ -1,0 +1,80 @@
+/* GM-only action computation journal; separate from the dice history. */
+.action-trace-toggle.active{border-color:var(--accent);background:var(--selected);color:var(--accent)}
+.action-trace-panel{position:fixed;z-index:75;left:18px;top:76px;bottom:18px;width:min(440px,calc(100vw - 36px));background:var(--panel);color:var(--text);border:1px solid var(--accent-border);border-radius:14px;box-shadow:0 20px 54px var(--shadow-ink);display:flex;flex-direction:column;overflow:hidden;font-size:14px}
+.action-trace-panel[hidden]{display:none!important}
+.action-trace-header{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;background:var(--raised);border-bottom:1px solid var(--border)}
+.action-trace-header strong{font-size:17px}
+.action-trace-close{width:34px;height:34px;font-size:20px;padding:0;border-radius:50%}
+.action-trace-list{flex:0 0 auto;max-height:24%;min-height:74px;overflow-y:auto;display:grid;align-content:start;gap:4px;padding:9px;border-bottom:1px solid var(--border)}
+.action-trace-entry{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px 8px;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--raised);text-align:left;color:var(--text)}
+.action-trace-more{width:100%;min-height:34px;color:var(--text);border:1px solid var(--border);border-radius:7px}
+.action-trace-entry.active{background:var(--selected);border-color:var(--accent)}
+.action-trace-entry strong{font-size:13px}
+.action-trace-entry small{font-size:11px;color:var(--muted)}
+.action-trace-entry b{font-size:12px;color:var(--accent)}
+.action-trace-detail{flex:1;min-height:0;overflow-y:auto;padding:14px 15px 18px;overscroll-behavior:contain}
+.action-trace-detail h2{font-size:18px;margin:0 0 12px}
+.action-trace-section{border-top:1px solid var(--border);padding:12px 0}
+.action-trace-section h3{margin:0 0 10px;font-size:14px;color:var(--text)}
+.action-trace-section code,.action-trace-read code,.action-trace-effect code{display:block;font:12px/1.5 ui-monospace,monospace;color:var(--text);overflow-wrap:anywhere;white-space:pre-wrap;margin:6px 0}
+.action-trace-formula{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+.action-trace-line{display:flex;justify-content:space-between;gap:12px;margin:7px 0;color:var(--text);overflow-wrap:anywhere}
+.action-trace-line strong{color:var(--text);text-align:right}
+.action-trace-read,.action-trace-effect{padding:9px 0;border-bottom:1px solid var(--border)}
+.action-trace-read summary{display:flex;justify-content:space-between;gap:10px;cursor:pointer;font-size:13px}
+.action-trace-read summary b{color:var(--accent);white-space:nowrap}
+.action-trace-effect>strong,.action-trace-effect>small{display:block}
+.action-trace-effect>small{font:11px/1.5 ui-monospace,monospace;color:var(--muted);overflow-wrap:anywhere}
+.action-trace-empty{font-size:12px;color:var(--text)}
+@media(max-width:740px){.action-trace-panel{left:8px;right:8px;width:auto;top:66px;bottom:8px}}
+
+.character-item-effects{display:grid;gap:7px;margin:6px 0 14px}
+.character-item-effect{padding:10px;border-radius:8px;background:var(--raised);border:1px solid var(--border);display:grid;gap:3px;overflow-wrap:normal;word-break:normal}
+.character-item-effect-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.character-item-effect-heading strong{font-size:14px}
+.character-item-effect-heading b{font-size:18px;color:var(--accent);white-space:nowrap}
+.character-item-effect small,.character-item-effect code{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.character-item-effect-status{color:var(--text);font-size:12px}
+.character-item-effect>div:not(.character-item-effect-heading){font-size:12px;color:var(--text)}
+
+.action-trace-origin{margin-top:8px;padding:9px;border-left:2px solid var(--accent-border);background:var(--raised);border-radius:0 8px 8px 0}
+
+/* The GM can open the ruleset reference from the action name. */
+.action-reference-trigger{
+ cursor:pointer;text-decoration:underline dotted var(--accent);text-underline-offset:4px;
+}
+#characterPanel .action-reference-trigger:hover,
+.character-item-drawer .action-reference-trigger:hover{color:var(--accent);text-decoration-color:var(--accent)}
+#characterPanel .action-reference-trigger:focus-visible,
+.character-item-drawer .action-reference-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+
+/* One reference component in the catalogue and the floating inspector. */
+.action-reference-content{display:flex;flex-direction:column;gap:10px;min-width:0;color:var(--text)}
+.action-reference-content h3{margin:0;font-size:21px;font-weight:750;line-height:1.3}
+.action-reference-id{margin:0;font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--text);overflow-wrap:anywhere}
+.action-reference-info{display:flex;flex-direction:column;gap:11px;min-width:0}
+.action-reference-info h4{margin:9px 0 0;font-size:14px;color:var(--text)}
+.action-reference-phases{display:grid;gap:6px;margin:0;padding-inline-start:20px;overflow-wrap:anywhere}
+.action-reference-group{display:flex;flex-direction:column;gap:3px;padding:9px 11px;border-left:3px solid var(--accent-border);border-radius:0 7px 7px 0;background:var(--raised);color:var(--text);font-size:12px}
+.action-reference-group strong{font:12px ui-monospace,Consolas,monospace;color:var(--text);overflow-wrap:anywhere}
+.action-reference-group span{color:var(--text)}
+.action-reference-description{margin:0;font-size:13px;line-height:1.5;color:var(--text)}
+.action-reference-source{box-sizing:border-box;max-width:100%;max-height:240px;margin:0;padding:12px 14px;overflow:auto;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);white-space:pre;font:12px/1.6 ui-monospace,Consolas,monospace;tab-size:2}
+.action-reference-rule{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px 14px;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px}
+.action-reference-rule>span{color:var(--text);font-weight:650}
+.action-reference-rule>code{color:var(--text);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.character-stat-catalog-detail.action-reference-catalog{background:var(--raised)}
+.character-stat-catalog-detail.action-reference-catalog>button{position:sticky;bottom:0;align-self:stretch;margin-top:8px;padding:11px 14px;border-radius:8px;z-index:1}
+.action-reference-shell{position:fixed;z-index:130;pointer-events:none;max-width:calc(100vw - 28px)}
+.action-reference-shell[hidden]{display:none}
+.action-reference-card{max-height:min(82dvh,790px);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:19px 20px 22px;border:1px solid var(--accent-border);border-radius:14px;background:var(--raised);color:var(--text);box-shadow:0 20px 58px var(--shadow-ink);scrollbar-width:thin;scrollbar-color:var(--muted) transparent;pointer-events:auto}
+.action-reference-note{margin:0 20px 12px 0;font-size:11px;color:var(--text)}
+.action-reference-close{position:absolute;right:-12px;top:-14px;width:42px;height:42px;display:grid;place-items:center;border:1px solid var(--accent-border);border-radius:50%;background:var(--selected);color:var(--text);font-size:27px;line-height:1;box-shadow:0 6px 18px var(--shadow-ink);pointer-events:auto;cursor:pointer}
+.action-reference-close:hover{background:var(--hover)}
+@media(max-width:600px){.action-reference-card{max-height:calc(100dvh - 100px);padding:15px}
+.action-reference-source{max-height:200px}}
+
+/* Only the trace window frame changes; its content and scrolling stay intact. */
+.action-trace-panel .action-trace-header{flex:none;cursor:grab;touch-action:none;user-select:none}
+.action-trace-panel .action-trace-header:active{cursor:grabbing}
+.action-trace-resize{position:absolute;bottom:2px;right:2px;width:18px;height:18px;cursor:nwse-resize;touch-action:none;z-index:2;background:linear-gradient(135deg,transparent 52%,var(--accent) 53% 59%,transparent 60% 70%,var(--accent) 71% 77%,transparent 78%)}

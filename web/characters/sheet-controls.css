@@ -1,0 +1,44 @@
+/* Use the inspector's existing top padding: the artwork frame stays in place. */
+#characterPanel .character-topbar{position:relative;margin:-19px 0 -1px;z-index:2;height:20px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#characterPanel .character-topbar a{color:var(--muted);font-size:12px;text-decoration:none;white-space:nowrap;line-height:1.2}
+#characterPanel .character-topbar a:hover{color:var(--text);text-decoration:underline}
+#characterPanel .character-topbar #characterMechanicsToggle{width:auto;height:20px;min-height:0;padding:2px 7px;font-size:12px;line-height:1.15;font-weight:600;background:transparent;border-color:transparent;color:var(--muted);white-space:nowrap}
+#characterPanel .character-topbar #characterMechanicsToggle:hover,#characterPanel .character-topbar #characterMechanicsToggle.active{color:var(--accent);border-color:var(--border);background:var(--panel)}
+#characterPanel .character-head-text{min-width:0;overflow-wrap:anywhere;align-self:center}
+#characterPanel .character-head-text :is(#characterName,#characterSubtitle){max-width:100%;overflow-wrap:anywhere}
+#characterPanel .character-head{margin-bottom:10px}
+#characterPanel .character-tabs-strip{display:grid;grid-template-columns:19px minmax(0,1fr) 19px;align-items:stretch;gap:3px;margin:0 0 9px;min-width:0}
+#characterPanel .character-tabs-strip .character-layout-tabs{margin:0;min-width:0}
+#characterPanel .character-tabs-strip .character-layout-tabs>button{min-width:0;padding:8px 10px}
+#characterPanel .character-tabs-arrow{display:grid;place-items:center;min-width:0;width:19px;margin:0;padding:0;border:1px solid var(--border);border-radius:6px;color:var(--accent);background:var(--panel);font-size:20px;line-height:1}
+#characterPanel .character-tabs-arrow:not(:disabled):hover{background:var(--selected);border-color:var(--accent)}
+#characterPanel .character-tabs-arrow:disabled{opacity:.28;cursor:default}
+#characterPanel .sheet-drag-preview-heading{font-size:12px;color:var(--muted);padding:4px 0}
+#characterPanel .sheet-drag-preview-list{min-height:44px;padding-bottom:8px;margin-bottom:8px}
+@media(max-width:800px){#characterPanel .character-topbar{margin:-16px 0 -2px;height:18px}
+#characterPanel .character-topbar #characterMechanicsToggle{height:18px}}
+
+#characterPanel .character-layout-tabs>button:not([role=tab]),#characterPanel .character-action-section-tabs>.sheet-section-add{flex:0 0 auto}
+#characterPanel .sheet-source-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
+#characterPanel .sheet-rule-section-title{font-size:12px;color:var(--muted);margin:7px 0 5px}
+
+#characterPanel .sheet-grid.sheet-rule-grid>.sheet-entry-stat{grid-column:auto;min-width:0}
+.sheet-section-insert-before,.sheet-section-insert-after{position:relative}
+.sheet-section-insert-before::before,.sheet-section-insert-after::after{content:'';position:absolute;left:0;right:0;height:3px;background:var(--accent);z-index:3;pointer-events:none;border-radius:2px}
+.sheet-section-insert-before::before{top:-3px}
+.sheet-section-insert-after::after{bottom:-3px}
+.sheet-section-add{align-self:flex-start;margin:2px 0 5px}
+
+/* Global character-sheet search: keep the field outside the live result subtree. */
+#characterPanel .character-global-search{display:flex;align-items:center;gap:8px;min-width:0;margin:0 0 9px;padding:0 8px;border:1px solid var(--accent-border);border-radius:7px;background:var(--panel);color:var(--text)}
+#characterPanel .character-global-search[hidden],#characterPanel #characterSearchClear[hidden]{display:none!important}
+#characterPanel .character-global-search:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-border)}
+#characterPanel .character-global-search>svg{flex:none}
+#characterPanel #characterGlobalSearch{flex:1;min-width:0;width:100%;height:36px;margin:0;padding:6px 0;border:0;border-radius:0;background:transparent;color:inherit;outline:0;box-shadow:none;font-size:13px}
+#characterPanel #characterGlobalSearch::-webkit-search-cancel-button{display:none}
+#characterPanel #characterSearchClear{flex:none;min-width:28px;width:28px;min-height:28px;padding:0;border:0;background:transparent;font-size:20px;line-height:1}
+#characterPanel .character-search-summary{font-size:12px;color:var(--text);margin:10px 0 12px}
+#characterPanel .character-search-group{min-width:0;margin-bottom:14px}
+#characterPanel .character-search-group .character-effects-section{padding:0;margin:0;border:0;background:transparent}
+#characterPanel .character-search-match{color:var(--text);background:var(--selected);border-radius:2px}
+#characterPanel .character-search-empty{padding:12px 4px;line-height:1.5}

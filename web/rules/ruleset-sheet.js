@@ -1,0 +1,224 @@
+import {diag,journal} from '../diagnostics/diagnostic-journal.js';
+// Player View is a playable projection of the confirmed active token.
+// A pending switch must not send commands for the previous actor.
+export function previewActionAllowed(state,actorTokenId,previewSwitchPending=false,pendingActiveSwitch=false){
+  if(previewSwitchPending)return false;
+  return !state?.playerPreview||(!pendingActiveSwitch&&!!state.activeTokenId&&actorTokenId===state.activeTokenId);
+}
+
+export function displayRulesetValue(value){
+  if(typeof value==='boolean')return value?'Да':'Нет';
+  return typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'');
+}
+
+export function appendStatFields(card,fields,description,baseInput){
+  if(!fields)return;
+  if(description)card.title=description;
+  const list=document.createElement('dl');
+  list.className='ruleset-stat-fields';
+  const add=(label,value)=>{
+    const name=document.createElement('dt'),shown=document.createElement('dd');
+    name.textContent=label;
+    if(value instanceof HTMLElement)shown.append(value);
+    else shown.textContent=displayRulesetValue(value);
+    list.append(name,shown);
+  };
+  add('Базовое',baseInput||fields.base);
+  for(const field of fields.derived||[])add(field.name,field.value);
+  card.append(list);
+}
+
+// A conservative local preflight: unknown information is left to actionExecute.
+// StatValues may contain exact rational strings (e.g. "10/7").
+function nonnegativeNumber(value){
+  if(typeof value==='string'){
+    const fraction=/^(\d+)\/(\d+)$/.exec(value);
+    if(fraction)value=Number(fraction[1])/Number(fraction[2]);
+    else if(/^(?:\d+(?:\.\d+)?)(?:e[+-]?\d+)?$/i.test(value))value=Number(value);
+    else return null;
+  }
+  return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=Number.MAX_SAFE_INTEGER?value:null;
+}
+
+function localTurnError(initiative,characterId,tokenFor,completeInitiative){
+  const active=initiative.active?tokenFor(initiative.active):null;
+  if(active?.characterInstanceId===characterId)return '';
+  // Player locators intentionally omit character IDs, and a hidden active token
+  // may not be projected at all. Never infer absence from incomplete data.
+  const knownOther=!!active?.characterInstanceId;
+  if(completeInitiative&&Array.isArray(initiative.entries)){
+    const entries=initiative.entries.map(entry=>tokenFor(entry.tokenId));
+    if(entries.every(Boolean)&&!entries.some(token=>token.characterInstanceId===characterId))return 'Персонаж не участвует в бою';
+    if(!initiative.active||active)return 'Платное действие доступно только в свой ход';
+  }
+  return knownOther?'Платное действие доступно только в свой ход':'';
+}
+
+// Unknown metadata is not evidence that an action is unaffordable. The
+// server uses the same scope filtering before selecting an alternative.
+export function activeActionCostOptions(snapshot,fields,initiative){
+  if(fields?.cost==null)return [];
+  if(typeof initiative?.inCombat!=='boolean')return null;
+  const options=Array.isArray(fields.cost)?fields.cost:[fields.cost],active=[];
+  for(const option of options){
+    if(!option||typeof option!=='object'||Array.isArray(option))return null;
+    const entries=[];
+    for(const [stat,raw] of Object.entries(option)){
+      const d=snapshot.statDefinitions?.[stat];
+      if(!fields.cost_scope&&!d)return null;
+      const scope=fields.cost_scope||d?.costScope||(d?.budget||d?.movement?'combat':'always');
+      if(!['always','combat','outside_combat'].includes(scope))return null;
+      if(scope==='always'||scope==='combat'&&initiative.inCombat||scope==='outside_combat'&&!initiative.inCombat)entries.push([stat,raw]);
+    }
+    if(entries.length)active.push(Object.fromEntries(entries));
+  }
+  return active;
+}
+
+export function localActionBudgetError(snapshot,fields,initiative,tokenFor,completeInitiative=false){
+  const options=activeActionCostOptions(snapshot,fields,initiative);
+  if(!options?.length)return '';
+  const effective=snapshot.effective;
+  if(!effective?.resources||!effective.statValues||!options.length)return '';
+  for(const option of options){
+    if(!option||typeof option!=='object'||Array.isArray(option)||!Object.keys(option).length)return '';
+    let paid=false,unaffordable=false,unknown=false;
+    for(const [stat,raw] of Object.entries(option)){
+      // Formula costs are deliberately not evaluated on the client.
+      if(typeof raw!=='number'){unknown=true;continue;}
+      const base=nonnegativeNumber(raw),mult=nonnegativeNumber(effective.statValues[`stat.${stat}.cost_multiplier`]??1);
+      if(base===null||mult===null){unknown=true;continue;}
+      const cost=base*mult;
+      if(!Number.isFinite(cost)||cost>Number.MAX_SAFE_INTEGER){unknown=true;continue;}
+      if(cost===0)continue;
+      paid=true;
+      const resource=effective.resources[stat];
+      const current=nonnegativeNumber(resource?.current?.value),maximum=nonnegativeNumber(resource?.initial?.value);
+      if(current===null||maximum===null){unknown=true;continue;}
+      // For an integer resource, ceil(cost) <= available is equivalent to
+      // cost <= available. Allow borderline float comparisons on the server.
+      const available=Math.min(current,maximum),tolerance=Number.EPSILON*8*Math.max(cost,available);
+      if(cost-available>tolerance)unaffordable=true;
+      else if(cost>available||options.length>1&&Math.abs(cost-available)<=tolerance&&!(Number.isSafeInteger(base)&&Number.isSafeInteger(mult)&&Number.isSafeInteger(available)))unknown=true;
+    }
+    if(unaffordable)continue;
+    if(unknown)return '';
+    if(!paid)return '';
+    return initiative.inCombat?localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative):'';
+  }
+  return 'Недостаточно ресурсов для действия';
+}
+
+export function selectableActionModes(preview){
+  return preview?.modes?.filter(mode=>mode.applicable!==false)||[];
+}
+
+// Presentation only: item consequences are not an extra payment. Keep OR
+// alternatives separate and never claim that a conditional write is a fixed cost.
+const costNumberFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6,useGrouping:false});
+export function formatActionCost(value){
+ const n=nonnegativeNumber(value);
+ if(n===null)return String(value??'');
+ const text=costNumberFormat.format(n);
+ return Number(text.replace(',','.'))===n?text:`≈${text}`;
+}
+export function actionCostPresentation({mode,preview,snapshot,initiative,options,declaredCost,showFree=false}){
+ const item=(preview?.itemSpends||[]).map(spend=>({text:spend.amount==null?`${spend.name}: возможно изменение`:`${spend.name} ${spend.conditional?'возможно −':'−'}${formatActionCost(spend.amount)}`,conditional:!!spend.conditional}));
+ const stat=(id,amount,base=false)=>{
+  const n=nonnegativeNumber(amount),resource=snapshot.effective?.resources?.[id];
+  const current=nonnegativeNumber(resource?.current?.value),maximum=nonnegativeNumber(resource?.initial?.value);
+  const insufficient=!base&&n!==null&&current!==null&&maximum!==null&&n-Math.min(current,maximum)>Number.EPSILON*8*Math.max(n,Math.min(current,maximum));
+  return {text:`${snapshot.statDefinitions?.[id]?.name||id} ${n===null?'по формуле':`−${formatActionCost(amount)}`}${base?' (баз.)':''}`,insufficient};
+ };
+ let groups=[],reason='';
+ if(mode){
+  const quote=initiative?.inCombat===true?mode.combat:initiative?.inCombat===false?mode.outsideCombat:undefined;
+  const costs=(quote?.costs||[]).filter(cost=>nonnegativeNumber(cost.amount)!==0).map(cost=>stat(cost.statId,cost.amount));
+  if(!quote?.costKnown)costs.push({text:'Стоимость при выполнении',conditional:true});
+  groups=[[...costs,...item]];if(showFree&&!groups[0].length)groups[0].push({text:'Без затрат'});reason=mode.reason||quote?.reason||'';
+ }else if(options?.length){
+  groups=options.map(option=>{const group=[...Object.entries(option).filter(([,v])=>nonnegativeNumber(v)!==0).map(([id,v])=>stat(id,v,true)),...item];return group.length||options.length===1?group:[{text:'Без затрат'}];});
+ }else{
+  groups=[[...(options===null&&declaredCost!=null?[{text:'Стоимость при выполнении',conditional:true}]:[]),...item]];
+ }
+ return {groups:groups.filter(group=>group.length),reason};
+}
+
+// Only resolve literal distances and single already-projected source/stat
+// references. Complex formulas are neither evaluated nor guessed.
+function previewDistance(spec,snapshot,sourceId){
+  const formula=spec?.formula;
+  if(typeof formula!=='string')return null;
+  const expression=formula.trim();
+  let value;
+  if(expression.startsWith('source.')){
+    const path=expression.slice(7).split('.');
+    value=snapshot.itemDetails?.[sourceId]?.fields?.find(field=>field.path.length===path.length&&field.path.every((part,i)=>part===path[i]))?.value;
+  }else if(expression.startsWith('stat.'))value=snapshot.effective?.statValues?.[expression];
+  else value=expression;
+  // Do not interpret arbitrary expressions as a numeric literal.
+  if(typeof value==='string'&&!/^(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|\d+\/\d+)$/i.test(value))return null;
+  const n=nonnegativeNumber(value),unit={m:1,cm:.01,ft:.3048}[spec.unit];
+  return n>0&&unit>0&&Number.isFinite(n*unit)?n*unit:null;
+}
+
+export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
+  const area=fields.area??fields.outcomes?.find(o=>o.area)?.area;
+  return {spatial:selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
+    ...(scene?{policy:fields}:{}),
+    rangeMeters:previewDistance(fields.range,snapshot,sourceId),
+    radiusMeters:previewDistance(area?.radius,snapshot,sourceId),
+    areaColor:typeof area?.color==='string'&&/^#[0-9a-f]{6}$/i.test(area.color)?area.color:'#FF5522'};
+}
+
+// Target selection is purely local; only confirming a target enqueues the
+// authoritative action. No preliminary target request or network timer.
+export class ActionTargetPicker {
+  constructor(execute,onError=()=>{}){
+    this.execute=execute;this.onError=onError;this.request=null;this.onChange=null;
+    this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';
+    this.banner=document.createElement('section');
+    this.banner.className='character-action-target-prompt';this.banner.hidden=true;
+    this.banner.setAttribute('role','status');
+    this.title=document.createElement('strong');this.title.textContent='Выберите цель';
+    this.status=document.createElement('small');
+    this.banner.append(this.title,this.status);
+    (document.getElementById('stage')||document.body).append(this.banner);
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&this.request&&!document.querySelector('dialog:modal')){event.preventDefault();this.close();}});
+  }
+
+  open(sceneId,action,selector="select(character)",targeting={}){
+    this.close('replaced');
+    this.selector=selector;this.request={sceneId,action,submit:targeting.submit};
+    this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
+    this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=targeting.areaColor||'#FF5522';
+    this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    this.banner.hidden=false;this.onChange?.();
+    return true;
+  }
+
+  submit(action){
+    const send=this.request.submit||this.execute;
+    if(send(this.request.sceneId,action))this.close('submitted');
+    else{this.close('send_failed');this.onError('Действие недоступно');}
+    return true;
+  }
+
+  // A click on empty map space executes with the optional target omitted.
+  choose(targetId='',tokenId=''){
+    if(!this.request||this.selector==='select(point)')return false;
+    if(!targetId){
+      if(this.required){this.status.textContent='Выберите доступную цель.';return true;}
+      return this.submit({...this.request.action});
+    }
+    const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};
+    if(this.spatial&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;
+    return this.submit(action);
+  }
+
+  chooseDoor(door){if(!this.request||this.selector!=='select(door)')return false;if(!door){this.status.textContent='Выберите дверь.';return true;}return this.submit({...this.request.action,target:{doorId:door.id,floorId:door.floorId}});}
+
+  choosePoint(point){if(!this.request||this.selector!=='select(point)')return false;return this.submit({...this.request.action,point});}
+
+  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.banner.hidden=true;this.onChange?.();}
+}

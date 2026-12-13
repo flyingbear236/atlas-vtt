@@ -1,0 +1,18 @@
+#technicalLogToggle{position:static;font-size:11px;padding:5px 9px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;opacity:.92}
+#technicalLogToggle.has-errors{color:var(--bad);border-color:var(--bad-border);background:var(--bad-surface)}
+#technicalLogPanel{position:fixed;inset:auto 12px 42px auto;margin:0;box-sizing:border-box;width:min(760px,calc(100vw - 24px));max-height:calc(100vh - 60px);z-index:9001;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:9px;padding:14px;box-shadow:0 12px 40px var(--shadow-ink);overflow:auto}
+#technicalLogPanel:not([open]){display:none}
+#technicalLogPanel::backdrop{background:var(--backdrop)}
+.technical-log-head,.technical-log-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.technical-log-head strong{flex:1}
+.technical-log-controls label{display:flex;align-items:center;gap:6px;font-size:12px}
+.technical-log-controls select{width:auto}
+.technical-log-controls button{margin-left:auto}
+#technicalLogOutput{background:var(--inset);border:1px solid var(--border);border-radius:5px;max-height:42vh;min-height:110px;overflow:auto;padding:10px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:11px/1.5 monospace;color:var(--text)}
+#technicalLogPanel small{color:var(--muted);display:block;line-height:1.4}
+#sceneLoadStatus{margin:12px 0;color:var(--text);font-size:13px}
+
+.technical-log-status{font-size:11px;color:var(--text);line-height:1.5;margin:6px 0}
+
+#technicalLogToggle.has-problems{color:var(--warning);border-color:var(--warning-border);background:var(--warning-surface)}
+#technicalLogGMTrace[hidden]{display:none}

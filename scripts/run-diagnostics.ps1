@@ -53,17 +53,17 @@ try {
     }
     Add-Report ('Browser=' + $env:ATLAS_CHROME)
     if (-not $env:ATLAS_CHROME) { Add-Report 'SKIP: real browser checks require Chrome or Edge (ATLAS_CHROME).' }
-    Run-Check 'Server diagnostics (synthetic fixtures, not production data)' 'go' @('test','-run','^TestAtlasPerformanceDiagnostics$','-count=1','-timeout=20m','-v','.')
+    Run-Check 'Server diagnostics (synthetic fixtures, not production data)' 'go' @('test','-run','^TestAtlasPerformanceDiagnostics$','-count=1','-timeout=20m','-v','./internal/server')
     Run-Check 'Go functional and integration tests' 'go' @('test','-run','Test','-skip','^TestAtlasPerformanceDiagnostics$','-count=1','-timeout=20m','-v','./...')
-    $js = @(Get-ChildItem -Path web -Filter '*.test.js' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+    $js = @(Get-ChildItem -Path web -Filter '*.test.js' -File -Recurse | Sort-Object FullName | ForEach-Object { $_.FullName })
     if ($js.Count -gt 0) { Run-Check 'JavaScript tests' 'node' (@('--test') + $js) }
     else { Add-Report 'ERROR: no JavaScript test files'; $script:failed = $true }
-    Run-Check 'Existing map index benchmarks (ns/op, B/op, allocs/op)' 'go' @('test','-run','^$','-bench','^Benchmark(SceneElementSpatialIndex|OversizedElementQuery|TokenPositionIndexUpdate)$','-benchmem','-benchtime=300ms','-count=3','-timeout=10m','.')
+    Run-Check 'Existing map index benchmarks (ns/op, B/op, allocs/op)' 'go' @('test','-run','^$','-bench','^Benchmark(SceneElementSpatialIndex|OversizedElementQuery|TokenPositionIndexUpdate)$','-benchmem','-benchtime=300ms','-count=3','-timeout=10m','./internal/server')
     if ($env:ATLAS_CHROME -and -not $SkipBrowserProfile) {
         New-Item -ItemType Directory -Path $profile -Force | Out-Null
         $env:ATLAS_PROFILE = $profile
         $env:ATLAS_PROFILE_SKIP_MAPS = '1'
-        Run-Check 'Existing browser/map profile (4096 map subset)' 'go' @('test','-run','^TestProfileAtlas$','-count=1','-timeout=30m','-v','.')
+        Run-Check 'Existing browser/map profile (4096 map subset)' 'go' @('test','-run','^TestProfileAtlas$','-count=1','-timeout=30m','-v','./internal/server')
         try {
             $results = Get-Content -LiteralPath (Join-Path $profile 'results.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             $measurements = @($results.rows | ForEach-Object { $_.clients } | Where-Object { $_.metrics.frame.count -gt 0 })

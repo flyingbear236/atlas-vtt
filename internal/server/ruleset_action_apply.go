@@ -1,0 +1,515 @@
+package server
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	defs "planar/internal/definition"
+	"planar/internal/rulesource"
+)
+
+type ActionChangePlan struct {
+	SessionID         string            `json:"sessionId"`
+	SceneID           string            `json:"sceneId"`
+	SceneRevision     uint64            `json:"sceneRevision"`
+	CampaignRevision  uint64            `json:"campaignRevision"`
+	RegistryRevision  uint64            `json:"registryRevision"`
+	CharacterRevision uint64            `json:"characterRevision"`
+	Operations        []ActionOperation `json:"operations,omitempty"`
+	Changes           []ActionChange    `json:"changes"`
+
+	// Keep the validated copies for the atomic server commit. The
+	// public change list describes the declared writes in execution order.
+	replacements map[string]CharacterInstance
+	areas        []AreaEffect
+	areaBursts   []AreaEffect
+	areaWrites   map[int]bool
+	doors        map[ActionInstanceRef]bool
+}
+
+type ActionChange struct {
+	Instance ActionInstanceRef `json:"instance"`
+	Field    string            `json:"field"`
+	Before   defs.StatValue    `json:"before"`
+	After    defs.StatValue    `json:"after"`
+}
+
+func (r *actionExecution) apply(apply *actionApply) error {
+	path := apply.path[1:]
+	address := rulesource.Path(apply.path)
+	ref, ok := r.refs[apply.path[0]]
+	if !ok {
+		return fmt.Errorf("no instance at %s", address)
+	}
+	if ref.ElementID != "" || ref.DoorID != "" {
+		return fmt.Errorf("scene object fields are read-only")
+	}
+	draft := r.draft(ref.CharacterID)
+	before, write, err := r.savedField(&draft, ref, path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", address, err)
+	}
+	r.frame.Bindings["value"] = before.Interface()
+	value, err := r.frame.Evaluate(apply.formula)
+	delete(r.frame.Bindings, "value")
+	if err != nil {
+		return err
+	}
+	after, err := tomlStatValue(value.scalar(), before.Type())
+	if err != nil {
+		return fmt.Errorf("%s: %w", address, err)
+	}
+	if err := write(after); err != nil {
+		return fmt.Errorf("%s: %w", address, err)
+	}
+	r.plan.replacements[ref.CharacterID] = draft
+	r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesource.Path(path), Before: before, After: after})
+	r.appendTraceStep(ActionTraceStep{Kind: "change", Name: address, Before: traceScalar(before.Interface()), Result: traceScalar(after.Interface())})
+	return nil
+}
+
+type savedFieldWriter func(defs.StatValue) error
+
+func (r *actionExecution) savedField(draft *CharacterInstance, ref ActionInstanceRef, path []string) (defs.StatValue, savedFieldWriter, error) {
+	if ref.ItemID != "" {
+		items := effectiveCharacterConfig(*draft, r.registry).Inventory
+		i := slices.IndexFunc(items, func(item InventoryItem) bool { return item.ID == ref.ItemID })
+		if i < 0 {
+			return defs.StatValue{}, nil, fmt.Errorf("unknown item instance")
+		}
+		item := items[i]
+		save := func() { *draft = ownCharacterInventory(*draft, r.registry); draft.Inventory[i] = item }
+		switch path[0] {
+		case "equipped":
+			if len(path) == 1 {
+				return defs.BooleanStatValue(item.Equipped), func(v defs.StatValue) error {
+					if item.Equipped != v.Boolean() {
+						item.Equipped = v.Boolean()
+						save()
+					}
+					return nil
+				}, nil
+			}
+		case "id", "object", "actions", "effects":
+			return defs.StatValue{}, nil, fmt.Errorf("item field is read-only")
+		default:
+			before, write, err := customSavedField(&item.Fields, path)
+			if err != nil {
+				return defs.StatValue{}, nil, err
+			}
+			return before, func(v defs.StatValue) error {
+				if v == before {
+					return nil
+				}
+				if err := write(v); err != nil {
+					return err
+				}
+				save()
+				return nil
+			}, nil
+		}
+		return defs.StatValue{}, nil, fmt.Errorf("unknown item field")
+	}
+	switch path[0] {
+	case "stat":
+		return r.savedStat(draft, path)
+	case "name":
+		if len(path) == 1 {
+			return defs.StringStatValue(draft.Name), func(v defs.StatValue) error {
+				if err := defs.ValidateText("character name", v.String(), defs.MaxDefinitionNameRunes, true); err != nil {
+					return err
+				}
+				draft.Name = v.String()
+				return nil
+			}, nil
+		}
+	case "id", "inventory", "actions", "effects":
+		return defs.StatValue{}, nil, fmt.Errorf("character field is read-only")
+	default:
+		fields := effectiveCharacterConfig(*draft, r.registry).V04
+		before, write, err := customSavedField(&fields, path)
+		if err != nil {
+			return defs.StatValue{}, nil, err
+		}
+		return before, func(v defs.StatValue) error {
+			if v == before {
+				return nil
+			}
+			if err := write(v); err != nil {
+				return err
+			}
+			draft.V04, draft.InheritFields = fields, false
+			return nil
+		}, nil
+	}
+	return defs.StatValue{}, nil, fmt.Errorf("unknown character field")
+}
+
+func (r *actionExecution) savedStat(draft *CharacterInstance, path []string) (defs.StatValue, savedFieldWriter, error) {
+	if len(path) < 3 {
+		return defs.StatValue{}, nil, fmt.Errorf("expected an editable stat base or resource current")
+	}
+	id, field := rulesource.Path(path[1:len(path)-1]), path[len(path)-1]
+	def := r.registry.Stats[id]
+	if def.V04 == nil {
+		return defs.StatValue{}, nil, fmt.Errorf("unknown v0.4 stat %q", id)
+	}
+	preset := r.registry.Presets[draft.PresetID]
+	switch field {
+	case "current":
+		if def.IsResource() {
+			before, exists := draft.ResourceCurrent[id]
+			if !exists {
+				// The initially projected current is independent of a staged
+				// base or equipment change and can be initialized only once.
+				instance := r.session.CharacterInstances[draft.ID]
+				if r.initialCharacter != nil {
+					instance = *r.initialCharacter
+				}
+				state, err := resourceState(instance, &preset, r.registry)
+				if err != nil {
+					return defs.StatValue{}, nil, err
+				}
+				before = state.Resources[id].Current
+			}
+			return before, func(v defs.StatValue) error {
+				if draft.ResourceCurrent == nil {
+					draft.ResourceCurrent = map[string]defs.StatValue{}
+				}
+				draft.ResourceCurrent[id] = v
+				return nil
+			}, nil
+		}
+	case "base":
+		if def.Default != nil {
+			if draft.Materialized == nil {
+				*draft = MaterializeCharacter(*draft, &preset, r.registry)
+			}
+			values := draft.Materialized.Stats
+			if def.IsResource() {
+				values = draft.Materialized.ResourceInitial
+			}
+			before, ok := values[id]
+			if !ok {
+				before = *def.Default
+			}
+			return before, func(v defs.StatValue) error { values[id] = v; return nil }, nil
+		}
+	}
+	return defs.StatValue{}, nil, fmt.Errorf("expected an editable stat base or resource current")
+}
+
+func customSavedField(fields **defs.RulesetFields, path []string) (defs.StatValue, savedFieldWriter, error) {
+	if *fields == nil {
+		return defs.StatValue{}, nil, fmt.Errorf("no saved instance field")
+	}
+	raw := (*fields).Values()
+	var ancestors []map[string]any
+	for _, key := range path[:len(path)-1] {
+		ancestors = append(ancestors, raw)
+		child, _ := raw[key].(map[string]any)
+		if child == nil {
+			return defs.StatValue{}, nil, fmt.Errorf("no saved instance field")
+		}
+		raw = child
+	}
+	key := path[len(path)-1]
+	old := raw[key]
+	if rulesetStatType(old) == "" {
+		return defs.StatValue{}, nil, fmt.Errorf("expected an existing saved scalar field")
+	}
+	before, err := tomlStatValue(old, rulesetStatType(old))
+	if err != nil {
+		return defs.StatValue{}, nil, err
+	}
+	return before, func(v defs.StatValue) error {
+		child := maps.Clone(raw)
+		child[key] = v.Interface()
+		for i := len(ancestors) - 1; i >= 0; i-- {
+			parent := maps.Clone(ancestors[i])
+			parent[path[i]] = child
+			child = parent
+		}
+		next, err := defs.NewRulesetFields(child)
+		if err == nil {
+			*fields = next
+		}
+		return err
+	}, nil
+}
+
+func (r *actionExecution) validatePlan() error {
+	for _, id := range defs.SortedIDs(r.plan.replacements) {
+		draft := r.plan.replacements[id]
+		if err := ValidateCharacterInstance(draft, r.registry); err != nil {
+			return fmt.Errorf("character %q: %w", id, err)
+		}
+		draft, _, err := preserveResourceCurrents(r.session.CharacterInstances[id], r.registry, draft, r.registry, "")
+		if err != nil {
+			return fmt.Errorf("character %q: %w", id, err)
+		}
+		r.plan.replacements[id] = draft
+	}
+	if len(r.plan.Operations) > 0 {
+		total := 0
+		for id := range r.session.timedRecipients {
+			if _, staged := r.plan.replacements[id]; !staged {
+				total += len(r.session.CharacterInstances[id].TimedEffects)
+			}
+		}
+		for _, draft := range r.plan.replacements {
+			total += len(draft.TimedEffects)
+		}
+		if total > maxCampaignTimedEffects {
+			return fmt.Errorf("campaign timed effect limit reached")
+		}
+	}
+	for _, op := range r.plan.Operations {
+		if op.Kind != "grant" && op.Kind != "areaGrant" {
+			continue
+		}
+		def := r.registry.mechanics.effects[op.EffectID]
+		if def.periodic == nil {
+			continue
+		}
+		c := r.plan.replacements[op.Instance.CharacterID]
+		for _, e := range c.TimedEffects {
+			if e.ID == op.TimedID {
+				if e.immediate(def) || r.session.EffectTimeDisabled {
+					break
+				}
+				if _, err := periodicWrite(r.session, r.registry, c, e, def.periodic); err != nil {
+					return fmt.Errorf("invalid periodic apply: %w", err)
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+const (
+	maxActionCallDepth  = 4
+	maxActionCallRepeat = 8
+	maxActionCalls      = 24
+	maxCompoundOps      = 192
+	maxCompoundResults  = 64
+	maxCallSources      = 16
+)
+
+type actionCallCandidate struct {
+	id, name, actionID, modeID string
+	objects                    []string
+}
+
+type actionCall struct {
+	source, target, commit string
+	optional               bool
+	candidates             []actionCallCandidate
+}
+
+func callReference(raw any, kind string) (string, error) {
+	ref, _ := raw.(string)
+	parts, err := rulesource.ParsePath(ref)
+	if err != nil || len(parts) < 2 || parts[0] != kind {
+		return "", fmt.Errorf("expected a %s reference, got %q", kind, ref)
+	}
+	return rulesource.Path(parts[1:]), nil
+}
+
+func parseActionCall(table map[string]any) (*actionCall, error) {
+	call := &actionCall{}
+	call.source, _ = table["source"].(string)
+	call.target, _ = table["target"].(string)
+	call.commit, _ = table["commit"].(string)
+	for _, field := range []struct {
+		name  string
+		value string
+	}{{"source", call.source}, {"target", call.target}} {
+		if field.value != "none" && field.value != "same" && field.value != "choose" {
+			return nil, fmt.Errorf("%s must be none, same or choose", field.name)
+		}
+	}
+	if call.commit != "each" && call.commit != "sum" {
+		return nil, fmt.Errorf("commit must be each or sum")
+	}
+	if call.commit == "sum" && call.target != "same" {
+		return nil, fmt.Errorf("sum requires target = 'same'")
+	}
+	if raw, exists := table["optional"]; exists {
+		var ok bool
+		call.optional, ok = raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("optional must be boolean")
+		}
+	}
+	tables, err := actionStepTableList(table["candidates"], maxStepChoices)
+	if err != nil {
+		return nil, fmt.Errorf("candidates: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, fields := range tables {
+		if err := defs.CheckStepFields(fields, "id name action mode objects"); err != nil {
+			return nil, err
+		}
+		candidate := actionCallCandidate{}
+		candidate.id, _ = fields["id"].(string)
+		if err := defs.ValidateID(candidate.id); err != nil {
+			return nil, fmt.Errorf("candidate id: %w", err)
+		}
+		if seen[candidate.id] {
+			return nil, fmt.Errorf("duplicate candidate %q", candidate.id)
+		}
+		seen[candidate.id] = true
+		candidate.name, err = rulesource.String(fields, "name", false)
+		if err != nil {
+			return nil, err
+		}
+		if err := defs.ValidateText("name", candidate.name, defs.MaxDefinitionNameRunes, true); err != nil {
+			return nil, err
+		}
+		candidate.actionID, err = callReference(fields["action"], "action")
+		if err != nil {
+			return nil, err
+		}
+		candidate.modeID, err = rulesource.String(fields, "mode", false)
+		if err != nil {
+			return nil, err
+		}
+		if raw, ok := fields["objects"]; ok {
+			objects, err := rulesource.Strings(raw, "objects", false)
+			if err != nil || len(objects) == 0 || len(objects) > maxStepChoices || call.source == "none" {
+				return nil, fmt.Errorf("objects requires 1–%d references and an item source", maxStepChoices)
+			}
+			for _, ref := range objects {
+				objectID, err := callReference(ref, "object")
+				if err != nil {
+					return nil, err
+				}
+				if slices.Contains(candidate.objects, objectID) {
+					return nil, fmt.Errorf("duplicate object %q", objectID)
+				}
+				candidate.objects = append(candidate.objects, objectID)
+			}
+		}
+		call.candidates = append(call.candidates, candidate)
+	}
+	return call, nil
+}
+
+func (c actionCall) asks() bool {
+	return c.optional || len(c.candidates) > 1 || c.source == "choose" || c.target == "choose"
+}
+
+func validateActionCallGraph(plans map[string]compiledAction, objects map[string]*defs.RulesetFields) error {
+	depths := make(map[string]int, len(plans))
+	visiting := map[string]bool{}
+	var visit func(string, int) (int, error)
+	visit = func(id string, depth int) (int, error) {
+		if visiting[id] {
+			return 0, fmt.Errorf("cyclic action call at action.%s", id)
+		}
+		if depth > maxActionCallDepth {
+			return 0, fmt.Errorf("action calls exceed depth %d", maxActionCallDepth)
+		}
+		if known := depths[id]; known != 0 {
+			return known, nil
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		parent := plans[id]
+		height := 1
+		for _, step := range parent.steps {
+			parent.hasChoice = parent.hasChoice || step.kind == "choice"
+			parent.hasStagedRoll = parent.hasStagedRoll || step.kind == "roll"
+			if step.call == nil {
+				continue
+			}
+			parent.hasChoice = parent.hasChoice || step.call.asks()
+			for _, candidate := range step.call.candidates {
+				child, ok := plans[candidate.actionID]
+				if !ok {
+					return 0, fmt.Errorf("action.%s step %s: unknown executable action.%s", id, step.id, candidate.actionID)
+				}
+				if err := validateActionCallCandidate(parent, child, step.call, candidate, objects); err != nil {
+					return 0, fmt.Errorf("action.%s step %s: %w", id, step.id, err)
+				}
+				next, err := visit(candidate.actionID, depth+1)
+				if err != nil {
+					return 0, err
+				}
+				resolved := plans[candidate.actionID]
+				parent.hasChoice = parent.hasChoice || resolved.hasChoice
+				parent.hasStagedRoll = parent.hasStagedRoll || resolved.hasStagedRoll
+				height = max(height, next+1)
+			}
+		}
+		if height > maxActionCallDepth {
+			return 0, fmt.Errorf("action.%s exceeds call depth %d", id, maxActionCallDepth)
+		}
+		depths[id] = height
+		plans[id] = parent
+		return height, nil
+	}
+	for _, id := range defs.SortedIDs(plans) {
+		if _, err := visit(id, 1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateActionCallCandidate(parent, child compiledAction, call *actionCall, candidate actionCallCandidate, objects map[string]*defs.RulesetFields) error {
+	if len(child.modes) != 0 || candidate.modeID != "" {
+		mode, err := child.mode(candidate.modeID)
+		if err != nil {
+			return fmt.Errorf("invalid mode of action.%s: %w", candidate.actionID, err)
+		}
+		if call.source == "none" && mode.needsSource {
+			return fmt.Errorf("mode of action.%s requires an item source", candidate.actionID)
+		}
+	}
+	for _, id := range candidate.objects {
+		if objects[id] == nil {
+			return fmt.Errorf("unknown object.%s", id)
+		}
+	}
+	if (call.source == "choose" || child.callOnly && call.source == "same") && len(candidate.objects) == 0 {
+		return fmt.Errorf("action.%s requires an explicit object allowlist", candidate.actionID)
+	}
+	if call.source == "none" && child.selector == "source" {
+		return fmt.Errorf("action.%s requires an item source", candidate.actionID)
+	}
+	switch call.target {
+	case "none":
+		if spatialSelector(child.selector) {
+			return fmt.Errorf("action.%s requires a target", candidate.actionID)
+		}
+	case "same":
+		if parent.selector != child.selector || parent.selector == "" || parent.selector == "source" {
+			return fmt.Errorf("action.%s must use the same target selector as its parent", candidate.actionID)
+		}
+		if child.spatial() && !parent.spatial() {
+			return fmt.Errorf("action.%s requires spatial targeting on the parent", candidate.actionID)
+		}
+	case "choose":
+		if !spatialSelector(child.selector) {
+			return fmt.Errorf("action.%s does not select a target", candidate.actionID)
+		}
+	}
+	if call.commit == "sum" {
+		if parent.selector != "select(character)" && parent.selector != "self" {
+			return fmt.Errorf("sum requires one character target")
+		}
+		if !child.callOnly || len(child.costs) != 0 || len(child.modes) != 0 || len(child.steps) == 0 {
+			return fmt.Errorf("sum requires a costless internal action with steps")
+		}
+		for _, step := range child.steps {
+			if step.kind == "apply" || step.kind == "call" || step.kind == "finish" && step.program == nil {
+				return fmt.Errorf("sum requires a numeric output on every finish of a computation without writes")
+			}
+		}
+	}
+	return nil
+}

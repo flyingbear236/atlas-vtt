@@ -1,0 +1,66 @@
+/* One action surface; the interactive phases share its width and separators. */
+.character-source-roll,.character-item-drawer .character-source-roll,#characterPanel .character-source-roll{
+ grid-template-columns:minmax(0,1fr) auto;column-gap:4px;row-gap:0;padding:4px 8px;align-items:start;
+}
+button.character-source-roll,#characterPanel button.character-source-roll{grid-template-columns:minmax(0,1fr)}
+.character-source-body{gap:0;padding:0 6px 6px}
+.character-source-body>.character-source-roll{border:0;border-bottom:1px solid var(--border);border-radius:0;background:transparent}
+.character-source-body>.character-source-roll:last-child{border-bottom:0}
+.character-source-roll .character-source-roll-content,.character-source-roll button.character-source-roll-content{
+ display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:4px 8px;
+ width:100%;min-width:0;min-height:44px;padding:8px 4px;border-radius:5px;text-align:left;
+}
+.character-source-roll button.character-source-roll-content:not(:disabled):hover{background:var(--hover)}
+.character-source-roll .character-source-roll-name{flex:1 1 105px;font-size:14px;min-width:0;line-height:1.35}
+.character-source-roll .character-source-roll-content>.character-source-roll-total{margin-left:auto;max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:14px}
+.character-source-roll .character-source-roll-content>.character-formula,.character-source-roll .character-source-roll-content>.character-mode-summary,.character-source-roll .character-source-roll-content>.muted{flex:1 0 100%}
+.character-source-roll .action-reference-info{width:36px;height:44px;display:grid;place-items:center;padding:0;border:0;border-radius:5px;background:none;color:var(--text);text-decoration:none}
+.character-source-roll .action-reference-info:hover{background:var(--hover);color:var(--text)}
+.character-source-roll .action-reference-info svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.character-action-phases{gap:0}
+.character-action-phases:empty{display:none}
+.action-phase-strip{display:grid;grid-template-columns:minmax(0,1fr);gap:0;padding-bottom:3px}
+.action-phase-row,.action-phase-button{
+ display:grid;grid-template-columns:18px minmax(0,1fr) minmax(0,auto);align-items:center;gap:8px;
+ width:100%;min-width:0;min-height:46px;padding:8px 9px;border:1px solid transparent;border-top-color:var(--strong-border);
+ border-radius:4px;background:transparent;color:var(--text);text-align:left;line-height:1.35;font-size:13px;
+}
+.action-phase-row:disabled{opacity:1;color:var(--muted);cursor:default}
+.action-phase-row[data-phase-state=done]{color:var(--text)}
+.action-phase-row[data-phase-state=done] .action-phase-icon{color:var(--ok)}
+.action-phase-row[data-phase-state=current],.action-phase-row[data-phase-state=ready]{color:var(--text)}
+.action-phase-button:not(:disabled){background:var(--selected);border-color:var(--accent-border);color:var(--text);cursor:pointer}
+.action-phase-button:not(:disabled):hover{background:var(--hover);border-color:var(--accent)}
+.action-phase-button:focus-visible,.character-source-roll button.character-source-roll-content:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.action-phase-icon{width:16px;height:16px;display:grid;place-items:center;flex:none;color:inherit}
+.action-phase-icon svg{width:100%;height:100%}
+.action-phase-name{min-width:0;font-weight:650;overflow-wrap:anywhere}
+.action-phase-condition{display:block;font-size:10px;font-weight:400;color:var(--muted)}
+.action-phase-formula{min-width:0;max-width:145px;font-size:12px;line-height:1.3;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.action-phase-result{display:block;font-size:15px;color:var(--text);font-weight:750}
+.action-progress-inline{gap:5px;padding:6px 4px;border-top:1px solid var(--strong-border)}
+.action-progress-inline .action-progress-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:5px}
+.action-progress-inline .action-progress-controls button,.action-progress-inline .action-progress-controls select{min-height:42px;padding:8px 10px;font-size:13px}
+.action-phase-last-result{display:block;padding:6px 4px;border-top:1px solid var(--strong-border);color:var(--text);overflow-wrap:anywhere}
+
+/* Declared instance resources, shared by inventory and action source cards. */
+.character-item-resource-summary{display:flex;flex-wrap:wrap;gap:3px 10px;min-width:0;font-size:12px;line-height:1.4;color:inherit;opacity:.88}
+.character-item-resource-summary[hidden]{display:none}
+.character-item-resource-entry{display:inline-flex;align-items:baseline;gap:3px;max-width:100%;overflow-wrap:anywhere}
+.character-item-resource-entry strong{font-variant-numeric:tabular-nums;font-size:inherit!important;white-space:normal!important}
+.character-source-item>.character-item-resource-summary{padding:3px 9px 6px;background:var(--raised)}
+.character-item-drawer>.character-item-resource-summary{padding:4px 0}
+.character-source-roll .character-item-spend{flex:1 0 100%;white-space:normal;overflow-wrap:anywhere}
+
+/* Unified resource prices: compact, wrapping labels, including arbitrary ruleset names. */
+.character-source-roll .character-costs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;max-width:100%;flex:1 0 100%;font-size:12px;line-height:1.35}
+.character-source-roll .character-costs[hidden],.character-combat-notice[hidden]{display:none}
+.character-cost-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
+.character-cost-chip{background:var(--raised);color:var(--text);border-radius:3px;padding:2px 6px;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;font-weight:400}
+.character-cost-chip.insufficient{background:var(--bad-surface);color:var(--bad)}
+.character-cost-chip.conditional{border:1px dashed var(--strong-border);padding:1px 5px}
+.character-cost-or{color:var(--text);font-size:11px}
+.character-cost-reason{flex:1 0 100%;color:var(--warning);overflow-wrap:anywhere}
+.character-combat-notice{margin:4px 0 8px;padding:5px 8px;background:var(--warning-surface);border-radius:4px;color:var(--warning);font-size:12px;line-height:1.4}
+.character-mode-summary:has(>.character-costs:only-child){display:flex;flex-wrap:wrap}
+.character-mode-summary:has(>.character-costs[hidden]:only-child){display:none}

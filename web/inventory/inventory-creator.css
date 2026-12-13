@@ -1,0 +1,90 @@
+/* Inventory GM grant/create modal: the ordinary item drawer is unchanged. */
+.character-inventory-title{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.character-inventory-title h3{margin:0!important}
+.character-inventory-title button{font-size:12px;padding:7px 10px;white-space:nowrap}
+.character-item-create-dialog{color:var(--text);background:var(--raised);border:1px solid var(--accent-border);border-radius:14px;width:min(860px,calc(100vw - 24px));max-height:min(790px,calc(100dvh - 28px));padding:0;box-shadow:0 20px 80px var(--shadow-ink);overflow:hidden}
+.character-item-create-dialog[open]{display:flex;flex-direction:column}
+.character-item-create-dialog::backdrop{background:var(--backdrop)}
+.character-item-create-dialog button,.character-item-create-dialog input,.character-item-create-dialog textarea{font:inherit}
+.item-create-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 21px 10px}
+.item-create-header h2{margin:0;font-size:20px}
+.item-create-header small{display:block;font-size:12px;color:var(--muted);margin-top:5px}
+.item-create-close{font-size:25px!important;line-height:1;width:34px;height:34px;border-radius:50%!important}
+.item-create-tabs{display:flex;flex-wrap:wrap;gap:7px;padding:8px 21px 14px;border-bottom:1px solid var(--border)}
+.item-create-tabs button[aria-pressed=true]{background:var(--selected);border-color:var(--accent);color:var(--accent)}
+.item-create-header,.item-create-tabs,.item-create-footer,.item-create-error{flex:none}
+.item-create-content{overflow:auto;max-height:550px;min-height:0;padding:17px 21px;overscroll-behavior:contain}
+.item-create-existing>input{width:100%;box-sizing:border-box;margin-bottom:12px;background:var(--inset);border:1px solid var(--strong-border);color:var(--text);border-radius:8px;padding:10px}
+.item-create-split{display:grid;grid-template-columns:minmax(180px,.85fr) minmax(0,1.15fr);gap:12px;min-height:270px}
+.item-create-list{max-height:390px;overflow-y:auto;display:grid;align-content:start;gap:6px;padding-right:5px}
+.item-create-catalog-row{display:block;width:100%;text-align:left;padding:10px 12px;background:var(--raised);border:1px solid var(--border);border-radius:8px;color:var(--text);cursor:pointer}
+.item-create-catalog-row:hover,.item-create-catalog-row[aria-pressed=true]{background:var(--selected);border-color:var(--accent)}
+.item-create-catalog-row strong,.item-create-catalog-row small{display:block;overflow-wrap:anywhere}
+.item-create-catalog-row small{font-size:10px;color:var(--muted);margin-top:3px}
+.item-create-preview{min-width:0;border:1px solid var(--border);border-radius:9px;background:var(--panel);padding:13px;overflow-y:auto;max-height:390px}
+.item-create-preview h3{font-size:17px;margin:0 0 4px}
+.item-create-preview h4{font-size:13px;color:var(--text);margin:12px 0 5px}
+.item-create-preview>small{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.item-create-preview p{line-height:1.4;font-size:13px}
+.item-create-catalog-detail{font-size:12px;border-bottom:1px solid var(--border);padding:5px 0;color:var(--text);overflow-wrap:anywhere}
+.item-create-new{display:grid;gap:12px}
+.item-create-field{display:grid;gap:5px;font-size:12px;color:var(--text)}
+.item-create-artwork{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.item-create-artwork .character-table-icon{width:42px;height:42px}
+.item-create-error{margin:0 21px 8px;color:var(--bad)}
+.item-create-field input:not([type=checkbox]),.item-create-field textarea,.item-create-attribute input,.item-create-grant-picker input[type=search]{width:100%;box-sizing:border-box;border-radius:7px;border:1px solid var(--border);padding:9px;background:var(--inset);color:var(--text);min-width:0}
+.item-create-section-title{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.item-create-attrs{display:grid;gap:6px}
+.item-create-attribute{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr) 32px;gap:6px}
+.item-create-grants{display:grid;gap:8px}
+.item-create-grant-picker{border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+.item-create-grant-picker summary{cursor:pointer;font-weight:650;font-size:13px;margin-bottom:6px}
+.item-create-grant-items{display:grid;gap:3px;max-height:150px;overflow:auto;margin-top:6px}
+.item-create-grant-row{display:flex;align-items:center;gap:9px;padding:5px;font-size:12px;color:var(--text);overflow-wrap:anywhere}
+.item-create-grant-row[hidden]{display:none}
+.item-create-grant-row input{flex:none}
+.item-create-footer{display:flex;align-items:end;justify-content:flex-end;gap:14px;padding:13px 21px;border-top:1px solid var(--border);flex-wrap:wrap}
+.item-create-footer .item-create-field input{width:80px}
+.item-create-check{display:flex;align-items:center;gap:8px;flex-direction:row-reverse;justify-content:flex-end}
+.item-create-check input{width:17px;height:17px}
+@media(max-width:600px){.item-create-split{grid-template-columns:1fr;grid-template-rows:minmax(80px,180px) minmax(140px,240px)}
+.item-create-list,.item-create-preview{max-height:240px}
+.item-create-footer{gap:8px}
+.item-create-header,.item-create-tabs,.item-create-content,.item-create-footer{padding-inline:12px}}
+
+/* Compact character identity, inventory artwork and effect details. */
+#characterPanel .character-head{margin:5px 0 9px;gap:10px;align-items:center}
+#characterPanel .character-head-text :is(#characterName,#characterSubtitle){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#characterPanel .character-avatar-wrap{flex:0 0 64px;align-self:center}
+#characterPanel .character-avatar-wrap .character-avatar{width:64px;height:64px}
+#characterPanel #characterSubtitle{margin:3px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.35}
+#characterPanel #characterDescriptionRow{display:block;margin:4px 0 0;font-size:0}
+#characterPanel #characterDescriptionRow[hidden],#characterPanel #characterSubtitle[hidden]{display:none}
+#characterPanel #characterDescription{box-sizing:border-box;width:100%;min-width:0;max-width:100%;font:inherit;font-size:12px;line-height:1.4;padding:5px 8px;resize:vertical;color:var(--text);background:var(--panel);border:1px solid var(--accent-border);border-radius:7px}
+.character-item-intro{gap:10px;margin-bottom:12px}
+.character-item-square-art{flex-basis:124px;width:124px;gap:0;align-items:stretch;justify-content:stretch}
+.character-item-square-art .character-artwork-preview{flex:1;min-height:0}
+.character-item-equipment{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:7px}
+.character-item-about .character-item-equipment .character-source-equipped{margin:0}
+.character-item-equip-action{font-size:11px;min-height:27px;padding:4px 8px}
+.character-effect-card-body{display:grid;min-width:0;gap:5px}
+.character-effect-card.with-artwork{grid-template-columns:66px minmax(0,1fr);align-items:start;gap:9px}
+.character-effect-card.with-artwork>.character-table-icon{width:66px;height:66px}
+.character-effect-row>.character-table-icon{width:48px;height:48px;flex-basis:48px}
+.character-effect-inspector .action-reference-card{padding:14px 15px 16px}
+.character-effect-reference-header{display:grid;align-items:center;gap:12px;padding:0 0 5px;min-width:0}
+.character-effect-reference-header.with-artwork{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.character-effect-reference-title{min-width:0;overflow-wrap:anywhere}
+.character-effect-reference-title h3{margin:0;font-size:19px;line-height:1.25;overflow-wrap:anywhere}
+.character-effect-reference-title p{margin:4px 0 0;overflow-wrap:anywhere}
+.character-effect-reference-block{padding:8px 0}
+.character-effect-reference-block h4{margin-bottom:5px}
+.character-effect-reference-line{padding:4px 0}
+@media(max-width:430px){.character-item-square-art{flex-basis:104px;width:104px}}
+
+.character-effect-reference-header.with-artwork-placeholder{grid-template-columns:78px minmax(0,1fr)}
+.character-effect-reference-header.with-artwork-placeholder .character-artwork-preview .character-table-icon{width:30px;height:30px;border:0;background:transparent}
+.character-effect-reference-header.with-artwork-placeholder .character-artwork-preview small{font-size:10px}
+
+#groupAssetProperties label{display:block;margin:10px 0}
+#groupAssetProperties button{margin-top:7px}

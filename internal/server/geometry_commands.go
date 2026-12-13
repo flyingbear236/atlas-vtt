@@ -1,0 +1,286 @@
+package server
+
+import (
+	"fmt"
+
+	"planar/internal/board"
+	defs "planar/internal/definition"
+	geom "planar/internal/geometry"
+)
+
+// A nil primary polygon means unrestricted. An explicitly empty primary
+// polygon means the last visible component was subtracted.
+func renderPolygons(floor board.Floor) []geom.Polygon {
+	if floor.RenderBounds == nil || len(floor.RenderBounds.Outer) == 0 {
+		return nil
+	}
+	if len(floor.RenderBoundsExtra) == 0 {
+		return []geom.Polygon{*floor.RenderBounds}
+	}
+	return append([]geom.Polygon{*floor.RenderBounds}, floor.RenderBoundsExtra...)
+}
+
+func renderAllowsPoint(floor board.Floor, point geom.ScenePoint) bool {
+	if floor.RenderBounds == nil {
+		return true
+	}
+	if len(floor.RenderBounds.Outer) == 0 {
+		return false
+	}
+	if geom.PointInPolygon(*floor.RenderBounds, point) {
+		return true
+	}
+	for _, p := range floor.RenderBoundsExtra {
+		if geom.PointInPolygon(p, point) {
+			return true
+		}
+	}
+	return false
+}
+
+func renderAllowsToken(floor board.Floor, token Token) bool {
+	if floor.RenderBounds == nil {
+		return true
+	}
+	if len(floor.RenderBounds.Outer) == 0 {
+		return false
+	}
+	if tokenIntersectsTargetBounds(token, floor.RenderBounds) {
+		return true
+	}
+	for _, p := range floor.RenderBoundsExtra {
+		if tokenIntersectsTargetBounds(token, &p) {
+			return true
+		}
+	}
+	return false
+}
+
+func renderAllowsElement(floor board.Floor, element SceneElement) bool {
+	if floor.RenderBounds == nil {
+		return true
+	}
+	if len(floor.RenderBounds.Outer) == 0 {
+		return false
+	}
+	if elementIntersectsRenderBounds(element, floor.RenderBounds) {
+		return true
+	}
+	for _, p := range floor.RenderBoundsExtra {
+		if elementIntersectsRenderBounds(element, &p) {
+			return true
+		}
+	}
+	return false
+}
+
+func areaComponents(floor board.Floor, kind string) []geom.WalkableComponent {
+	if kind == "movement" {
+		return floor.WalkableComponents
+	}
+	result := []geom.WalkableComponent{}
+	for i, p := range renderPolygons(floor) {
+		result = append(result, geom.WalkableComponent{ID: fmt.Sprintf("%06d", i), Polygon: p})
+	}
+	return result
+}
+
+func setAreaComponents(floor board.Floor, kind string, components []geom.WalkableComponent, unrestricted bool) board.Floor {
+	if kind == "movement" {
+		wasEmpty := len(floor.WalkableComponents) == 0
+		floor.WalkableComponents = append([]geom.WalkableComponent{}, components...)
+		if unrestricted {
+			floor.WalkableMode = board.WalkableModeUnrestricted
+		} else if wasEmpty && len(components) > 0 {
+			floor.WalkableMode = board.WalkableModeRestricted
+		}
+		return floor
+	}
+	floor.RenderBoundsExtra = nil
+	floor.RenderBounds = nil
+	if !unrestricted {
+		empty := geom.Polygon{Outer: []geom.ScenePoint{}}
+		floor.RenderBounds = &empty
+		if len(components) > 0 {
+			first := components[0].Polygon
+			floor.RenderBounds = &first
+			for _, c := range components[1:] {
+				floor.RenderBoundsExtra = append(floor.RenderBoundsExtra, c.Polygon)
+			}
+		}
+	}
+	return floor
+}
+
+func editAreaGeometry(floor board.Floor, command Command, generateID board.ComponentIDGenerator) (board.Floor, bool, error) {
+	kind, op := command.AreaKind, command.AreaOperation
+	if kind != "render" && kind != "movement" {
+		return floor, false, geom.ErrInvalidGeometry
+	}
+	old := areaComponents(floor, kind)
+	var next []geom.WalkableComponent
+	var err error
+	var changed bool
+	switch op {
+	case "clear":
+		return setAreaComponents(floor, kind, nil, true), len(old) > 0 || kind == "render" && floor.RenderBounds != nil || kind == "movement" && floor.WalkableMode != board.WalkableModeUnrestricted, nil
+	case "moveVertex", "insertVertex", "deleteVertex":
+		index := command.AreaComponentIndex
+		if index < 0 || index >= len(old) {
+			return floor, false, geom.ErrInvalidGeometry
+		}
+		polygon := old[index].Polygon
+		polygon.Holes = append([][]geom.ScenePoint(nil), polygon.Holes...)
+		ringIndex := command.AreaRingIndex
+		if ringIndex < 0 || ringIndex > len(polygon.Holes) {
+			return floor, false, geom.ErrInvalidGeometry
+		}
+		ring := polygon.Outer
+		if ringIndex > 0 {
+			ring = polygon.Holes[ringIndex-1]
+		}
+		ring = append([]geom.ScenePoint(nil), ring...)
+		vertex := command.AreaVertexIndex
+		if vertex < 0 || vertex > len(ring) || (op != "insertVertex" && vertex == len(ring)) {
+			return floor, false, geom.ErrInvalidGeometry
+		}
+		if op == "deleteVertex" {
+			if len(ring) <= 3 {
+				return floor, false, geom.ErrInvalidGeometry
+			}
+			ring = append(ring[:vertex], ring[vertex+1:]...)
+		} else {
+			if command.AreaPoint == nil {
+				return floor, false, geom.ErrInvalidGeometry
+			}
+			if op == "insertVertex" {
+				ring = append(ring, geom.ScenePoint{})
+				copy(ring[vertex+1:], ring[vertex:])
+			}
+			ring[vertex] = *command.AreaPoint
+		}
+		if ringIndex == 0 {
+			polygon.Outer = ring
+		} else {
+			polygon.Holes[ringIndex-1] = ring
+		}
+		normalized, e := geom.NormalizePolygon(polygon)
+		if e != nil {
+			return floor, false, e
+		}
+		remaining := append([]geom.WalkableComponent{}, old[:index]...)
+		remaining = append(remaining, old[index+1:]...)
+		next, _, err = board.AddWalkablePolygon(remaining, normalized, generateID)
+		changed = true
+	case "add", "subtract", "replace":
+		if command.AreaPolygon == nil {
+			return floor, false, geom.ErrInvalidGeometry
+		}
+		input := *command.AreaPolygon
+		if op != "replace" {
+			if err = geom.ValidateGeometryInputPolygon(input); err != nil {
+				return floor, false, err
+			}
+		} else if _, ok := geom.PolygonVertexCountWithin(input, geom.MaxGeometryResultVertices); !ok {
+			return floor, false, geom.ErrGeometryLimitExceeded
+		}
+		polygon, e := geom.NormalizePolygon(input)
+		if e != nil {
+			return floor, false, e
+		}
+		if op == "replace" {
+			index := command.AreaComponentIndex
+			if index < 0 || index >= len(old) {
+				return floor, false, geom.ErrInvalidGeometry
+			}
+			remaining := append([]geom.WalkableComponent{}, old[:index]...)
+			remaining = append(remaining, old[index+1:]...)
+			next, _, err = board.AddWalkablePolygon(remaining, polygon, generateID)
+			changed = true
+		} else if op == "add" {
+			next, changed, err = board.AddWalkablePolygon(old, polygon, generateID)
+		} else {
+			next, changed, err = board.SubtractWalkablePolygon(old, polygon, generateID)
+		}
+	default:
+		return floor, false, geom.ErrInvalidGeometry
+	}
+	if err != nil {
+		return floor, false, err
+	}
+	if !changed {
+		return floor, false, nil
+	}
+	return setAreaComponents(floor, kind, next, false), true, nil
+}
+
+func validAreaDraft(kind string, draft *board.AreaDraft) bool {
+	if kind != "render" && kind != "movement" {
+		return false
+	}
+	if draft == nil {
+		return true
+	}
+	if len(draft.Points) == 0 || len(draft.Points) > geom.MaxGeometryInputVertices || (draft.Operation != "add" && draft.Operation != "subtract") {
+		return false
+	}
+	for _, point := range draft.Points {
+		if _, err := geom.QuantizePoint(point); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func withAreaDraft(floor board.Floor, kind string, draft *board.AreaDraft) board.Floor {
+	drafts := make(map[string]board.AreaDraft, len(floor.AreaDrafts)+1)
+	for key, value := range floor.AreaDrafts {
+		drafts[key] = value
+	}
+	if draft == nil {
+		delete(drafts, kind)
+	} else {
+		drafts[kind] = *draft
+	}
+	floor.AreaDrafts = drafts
+	return floor
+}
+
+func validObstacleDraft(floor board.Floor, draft *board.ObstacleDraft, rules RulesetSnapshot) bool {
+	if draft == nil {
+		return true
+	}
+	if draft.Revision != floor.GeometryRevision || defs.ValidateID(draft.First) != nil || defs.ValidateID(draft.Last) != nil {
+		return false
+	}
+	count := len(draft.Nodes) + len(draft.Segments)
+	if draft.BasePatch != nil {
+		count += len(draft.BasePatch.Nodes) + len(draft.BasePatch.Segments) + len(draft.BasePatch.Remove)
+	}
+	if count > board.MaxObstaclePatchEntries {
+		return false
+	}
+	for key, p := range draft.Nodes {
+		if _, err := geom.QuantizePoint(p); err != nil || defs.ValidateID(key) != nil {
+			return false
+		}
+	}
+	for key, e := range draft.Segments {
+		if defs.ValidateID(key) != nil || validateObstacleReferences(e, rules) != nil {
+			return false
+		}
+	}
+	if draft.BasePatch != nil {
+		for key, p := range draft.BasePatch.Nodes {
+			if _, err := geom.QuantizePoint(p); err != nil || defs.ValidateID(key) != nil {
+				return false
+			}
+		}
+		for key, e := range draft.BasePatch.Segments {
+			if defs.ValidateID(key) != nil || validateObstacleReferences(e, rules) != nil {
+				return false
+			}
+		}
+	}
+	return true
+}

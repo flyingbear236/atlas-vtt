@@ -1,0 +1,83 @@
+/* Read-only GM stat inspector; never captures clicks or drags. */
+.character-stat-inspection{position:fixed;z-index:45;width:min(340px,calc(100vw - 20px));max-height:min(76vh,520px);overflow:hidden;pointer-events:none;
+ padding:13px 15px;display:flex;flex-direction:column;gap:6px;border:1px solid var(--accent-border);border-radius:11px;background:var(--panel);color:var(--text);
+ box-shadow:0 12px 36px var(--shadow-ink);font-size:12px;line-height:1.4;overflow-wrap:normal;word-break:normal}
+.character-stat-inspection[hidden]{display:none}
+.character-stat-inspection-title{font-size:17px;color:var(--text)}
+.character-stat-inspection small,.character-stat-inspection>span{color:var(--muted)}
+.character-stat-inspection p{margin:2px 0;color:var(--text)}
+.character-stat-inspection-value{font-size:13px;font-weight:700;color:var(--accent)}
+.character-stat-inspection-default{color:var(--text)}
+.character-stat-inspection-derived{display:flex;flex-wrap:wrap;gap:4px 9px;padding-top:6px;border-top:1px solid var(--border)}
+.character-stat-inspection-derived b{color:var(--text)}
+.character-stat-inspection-derived span{flex:1 1 100%;font-family:ui-monospace,monospace;color:var(--text)}
+.character-stat-inspection-derived strong{color:var(--accent)}
+.character-stat-catalog-description{margin:0;color:var(--text);font-size:13px;line-height:1.5}
+.character-stat-catalog-derived-type{font-family:ui-monospace,monospace;color:var(--text);font-size:12px}
+.character-stat-catalog-reference{border-bottom:1px dotted var(--accent-border);text-decoration:none;cursor:help;color:var(--text)}
+.character-stat-catalog-reference:hover{color:var(--text);border-bottom-color:var(--accent)}
+.character-stat-catalog-derived>code{white-space:pre-wrap;overflow-wrap:normal;word-break:normal}
+
+/* GM values keep their read-only inspection affordance in both sheet modes. */
+#characterPanel .character-stat-inspect-source:not(.character-stat-clickable){
+ text-decoration:underline dotted var(--accent);
+ text-decoration-thickness:1px;
+ text-underline-offset:5px;
+ cursor:help;
+}
+#characterPanel .character-stat-derived-value.character-stat-inspect-source{cursor:help}
+.character-stat-catalog-action-group{display:flex;align-items:baseline;gap:6px 9px;flex-wrap:wrap;
+ padding:8px 11px;border-left:2px solid var(--accent-border);background:var(--raised);border-radius:0 7px 7px 0;
+ font-size:12px;color:var(--text)}
+.character-stat-catalog-action-group strong{color:var(--text);font:600 12px ui-monospace,monospace;overflow-wrap:normal;word-break:normal}
+.character-stat-catalog-action-group span{color:var(--text)}
+.character-stat-catalog-action-source{margin:0;padding:12px 14px;max-width:100%;box-sizing:border-box;
+ border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text);
+ overflow-x:auto;white-space:pre;tab-size:2;font:12px/1.6 ui-monospace,monospace}
+
+/* GM's detailed, editable calculation inspector. The small hover tooltip stays. */
+.character-trace-shell{position:fixed;z-index:64;pointer-events:none;overflow:visible;max-width:calc(100vw - 36px)}
+.character-trace-shell[hidden]{display:none}
+.character-trace-card{pointer-events:auto;max-height:min(78vh,730px);overflow-y:auto;overflow-x:hidden;background:var(--raised);border:1px solid var(--accent-border);border-radius:14px;box-shadow:0 18px 50px var(--shadow-ink);padding:17px;color:var(--text);scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
+.character-trace-close{pointer-events:auto;position:absolute;right:-13px;top:-14px;z-index:2;border:1px solid var(--accent-border);background:var(--raised);border-radius:50%;height:42px;width:42px;display:grid;place-items:center;font-size:25px;line-height:1;color:var(--text);box-shadow:0 5px 15px var(--shadow-ink);cursor:pointer}
+.character-trace-header{padding:0 24px 12px 0}
+.character-trace-header h2{margin:0;font-size:20px;line-height:1.25}
+.character-trace-header small{display:block;color:var(--muted);font-size:12px;overflow-wrap:normal;word-break:normal}
+.character-trace-header p{font-size:13px;color:var(--text);margin:9px 0 0}
+.character-trace-calculation{background:var(--panel);border:1px solid var(--border);padding:11px 13px;border-radius:10px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.character-trace-caption{color:var(--muted);font-size:12px}
+.character-trace-calculation>strong{font-size:24px;line-height:1.2;color:var(--text)}
+.character-trace-calculation-formula,.character-trace-formula{display:block;padding:7px 8px;border:1px solid var(--border);border-radius:7px;background:var(--panel);color:var(--text);font-size:12px;font-family:ui-monospace,Consolas,monospace;white-space:normal;overflow-wrap:normal;word-break:normal}
+.character-trace-calculation-formula{margin-top:3px}
+.character-trace-sources{display:grid;gap:0}
+.character-trace-source{display:grid;grid-template-columns:minmax(68px,auto) minmax(0,1fr);align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--border)}
+.character-trace-source:last-child{border-bottom:0}
+.character-trace-value-box{min-width:72px;min-height:43px;display:grid;place-items:center;padding:6px;border:1px solid var(--accent-border);border-radius:9px;background:var(--panel);color:var(--text);font-size:18px;font-weight:760;font-variant-numeric:tabular-nums}
+.character-trace-change{border:0;background:none;color:inherit;font:inherit;padding:2px 5px;border-bottom:1px dashed var(--accent-border);max-width:90px;overflow-wrap:normal;word-break:normal}
+.character-trace-input{width:80px;max-width:100%;font:inherit;text-align:center;border:1px solid var(--accent-border);border-radius:6px;color:var(--text);background:var(--inset);outline:0}
+.character-trace-source-text{display:flex;flex-direction:column;min-width:0;gap:2px}
+.character-trace-source-text>strong{font-size:14px;overflow-wrap:normal;word-break:normal}
+.character-trace-source-text span{font-size:12px;color:var(--text)}
+.character-trace-source-text code{color:var(--text);font-size:11px;overflow-wrap:normal;word-break:normal}
+.character-trace-divider{border:0;border-top:1px solid var(--border);margin:15px 0}
+.character-trace-derived{margin-bottom:13px}
+.character-trace-derived-head{display:flex;align-items:start;justify-content:space-between;gap:8px}
+.character-trace-derived-head strong{font-size:16px}
+.character-trace-derived-head small{display:block;font:11px/1.4 ui-monospace,Consolas,monospace;color:var(--muted);overflow-wrap:normal;word-break:normal}
+.character-trace-derived-value{min-width:60px;text-align:center;border:1px solid var(--accent-border);background:var(--panel);border-radius:8px;padding:6px 9px;font-size:18px;color:var(--text);font-variant-numeric:tabular-nums}
+.character-trace-derived .character-trace-formula{margin-top:8px}
+.character-trace-ref{cursor:help;border-bottom:1px dotted var(--accent-border);text-decoration:none}
+.character-trace-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:13px;flex-wrap:wrap}
+.character-trace-actions span{margin-right:auto;font-size:12px;color:var(--warning)}
+.character-trace-actions button{border:1px solid var(--accent-border);background:transparent;color:var(--text);border-radius:8px;padding:9px 13px}
+.character-trace-actions button:disabled{opacity:.45;cursor:default}
+
+.character-trace-substitution{display:block;margin:4px 0 1px;color:var(--text);font:12px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:normal;word-break:normal}
+
+/* Calculation provenance: distinguish a formula from the successive effects. */
+.character-trace-explanation{display:block;margin:5px 0 8px;color:var(--text);font-size:12px;line-height:1.5}
+.character-trace-transition{font-size:12px;color:var(--text);font-variant-numeric:tabular-nums}
+.character-trace-source-text .character-trace-effect-formula{color:var(--text);font:12px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:normal;word-break:normal}
+.character-trace-resource-max{border-top:1px solid var(--border);padding-top:12px;margin-top:11px}
+
+.character-trace-preview{display:block;margin-top:6px;color:var(--text);font-size:12px;font-weight:650;line-height:1.45}

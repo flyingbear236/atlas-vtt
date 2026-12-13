@@ -84,14 +84,14 @@ go vet ./...
 
 Интеграционные тесты используют настоящий HTTP/WebSocket сервер: права и синхронизация токенов, floors/layers/elements, transforms, transitions, region loading, скрытые слои и assets, persistence/reconnect, asset retention, уровни и крайние тайлы.
 
-Измерение выбора representation запускается отдельно: `$env:ATLAS_REPRESENTATION_PROFILE='1'; go test -run TestProfileRepresentationPolicy -v`. На текущей машине подготовка bitmap была дешевле для 512² и 1024², а tiled LOD добавлял стоимость подготовки, но ограничивал будущую загрузку и декодирование крупного изображения viewport-тайлами. Поэтому порог основан на декодированной памяти, а не на времени подготовки.
+Измерение выбора representation запускается отдельно: `$env:ATLAS_REPRESENTATION_PROFILE='1'; go test -run TestProfileRepresentationPolicy -v ./internal/server`. На текущей машине подготовка bitmap была дешевле для 512² и 1024², а tiled LOD добавлял стоимость подготовки, но ограничивал будущую загрузку и декодирование крупного изображения viewport-тайлами. Поэтому порог основан на декодированной памяти, а не на времени подготовки.
 
 Дополнительная проверка в настоящем Chrome или Edge:
 
 ```powershell
 $env:ATLAS_CHROME='C:\Program Files\Google\Chrome\Application\chrome.exe'
 $env:ATLAS_SCREENSHOT='C:\projects\my-game\prototype.png'
-go test -run TestBrowser -v
+go test -run TestBrowser -v ./internal/server
 ```
 
 Она создаёт временный профиль и временную сессию, проверяет навигацию сцены и сворачивание левой панели, загружает тестовую карту через обычный upload endpoint, изменяет токен, переподключается, проверяет ошибки JavaScript и сохраняет снимок. Без `ATLAS_CHROME` браузерная проверка пропускается.
@@ -124,7 +124,9 @@ Atlas рассчитан на небольшую доверенную групп
 
 Не закрывайте вкладку до подтверждения: `sessionStorage` не гарантирует сохранение очереди после закрытия вкладки. Несохранённый черновик формы живёт в памяти страницы. Одновременные изменения одного и того же свойства или перемещения ведущего и владельца разрешаются порядком приёма сервером. Гарантия записи предполагает исправный диск и файловую систему; резервная копия `data/` по-прежнему нужна.
 
-Файлы: `main.go` — Campaign persistence и HTTP/WS lifecycle; `scenes.go` — snapshots, region loading и доступ к ассетам; `scene_content.go` — модель floors/layers/elements/transitions; `scene_commands.go` — их команды; `reliable.go` — reliable transport и токены; `image_pipeline.go` — общие raster representations; `derived_pipeline.go` и `rotation_jobs.go` — preprocessing и durable lifecycle фиксации ротации; `web/scene-content.js` — Canvas-геометрия и рендер; `web/scene-tree.js` — дерево сцены; `web/app.js` — интеграция; `scene_content_test.go`, `rotation_jobs_test.go` — серверные проверки; `browser_test.go`, `browser_scenarios_test.go` — Chrome/Edge через DevTools.
+Точка входа — `main.go`. В `internal/server/` находятся маршруты HTTP и WebSocket, сессии, хранение кампаний и обработчики команд. Геометрия и границы вынесены в `internal/geometry/` и `internal/board/`, поле зрения — в `internal/vision/`, общие типы правил и разбор TOML — в `internal/definition/`, `internal/rulesource/` и `internal/tomledit/`.
+
+Клиент встраивается через `web/embed.go`. `web/app.js` связывает модули, `web/scene/` отвечает за сцену. Семь палитр находятся в `web/themes/theme.js`. Они задают общие цвета для CSS и Canvas. Выбор в меню «Профиль» → «Настройки интерфейса» сохраняется в браузере.
 
 ## Профилирование третьей итерации
 
@@ -132,7 +134,7 @@ Atlas рассчитан на небольшую доверенную групп
 
 Добавлены пространственный индекс токенов и кэш готовой графики в пределах прежних 64 МБ. При дальнем масштабе подписи скрыты, кроме выбранного токена; остальные появляются при диаметре от 24 px. Нарезка перенесена в libvips; Go больше не хранит полную декодированную карту. Формат тайлов сохранён. В текущей версии лимит карты поднят до 150 млн пикселей, а лимит исходного файла — до 256 МиБ; лимит стороны остаётся 32768 px. Незавершённый специальный обработчик interlaced PNG удалён.
 
-Основные файлы: `web/rendering.js`, `web/token-renderer.js`, `image_pipeline.go`, `image_process_windows.go`, `image_process_other.go`; проверки — `image_pipeline_test.go`, `image_processing_test.go`, `profile*_test.go`.
+Клиентская отрисовка находится в `web/scene/rendering.js` и `web/tokens/token-renderer.js`. Подготовка изображений и её тесты — в `internal/raster/`. Профилирование — в `internal/server/profile*_test.go`.
 
 libvips ищется через ATLAS_VIPS, затем в vips/bin рядом с atlas.exe, в локальной .deps и в PATH. Для переноса на другой ПК копируйте весь каталог vips-dev-8.18 под именем vips рядом с atlas.exe, включая DLL и лицензии. Для Linux/macOS установите libvips из пакетов системы. Без него сохранённые сцены открываются, а новая загрузка выдаёт понятную ошибку. Официальные пакеты: https://www.libvips.org/install.html .
 

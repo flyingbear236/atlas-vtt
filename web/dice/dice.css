@@ -1,0 +1,89 @@
+.dice-panel{border-top:1px solid var(--border);padding:12px 0}
+.dice-panel .panel-heading{padding-bottom:8px}
+.dice-manual{display:grid;grid-template-columns:32px 46px 32px 48px 1fr;gap:5px;align-items:center}
+.dice-manual input{text-align:center;min-width:0;padding:7px 3px}
+.dice-manual button{padding:7px 4px}
+.dice-sides{font-weight:700}
+.dice-animation{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px;margin-top:10px}
+.dice-animation select{margin:0}
+.roll-journal{margin-top:10px}
+.roll-journal summary{cursor:pointer}
+.roll-entries{display:flex;flex-direction:column;gap:7px;max-height:320px;overflow:auto;margin-top:8px}
+.roll-entry{display:grid;gap:2px;padding:7px;border:1px solid var(--border);border-radius:6px;background:var(--inset)}
+.roll-entry strong,.roll-entry span{overflow-wrap:anywhere}
+.roll-source{font-size:11px;color:var(--muted)}
+.roll-notation{font-family:monospace}
+.roll-result{font-weight:700}
+.character-roll{display:block;width:100%;margin-top:5px;text-align:left}
+.dice-overlay{position:fixed;inset:0;z-index:15;pointer-events:none}
+.dice-stage,.dice-stage canvas{width:100%;height:100%;pointer-events:none}
+.dice-stage canvas{display:block}
+
+/* Dice quick roll and journal */
+.dice-manual{display:flex;flex-direction:column;gap:12px}
+.dice-label{font-size:11px;color:var(--muted)}
+.dice-formula-row{display:flex;align-items:center;gap:6px;width:100%}
+.dice-formula-row .dice-expression-label{flex:1;min-width:0}
+.dice-options{display:grid;width:100%;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+.dice-options > .dice-pick{
+ display:grid;grid-template-rows:26px 22px 12px;place-items:center;gap:2px;min-width:0;padding:4px 2px;
+ border:1px solid var(--border);border-radius:8px;background:var(--inset);color:var(--text);line-height:1;user-select:none;
+}
+.dice-options > .dice-pick.active{border-color:var(--accent);background:var(--selected);color:var(--accent)}
+.dice-options > .dice-pick:hover:not(:disabled){border-color:var(--accent);background:var(--hover);color:var(--accent)}
+.dice-pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dice-pick-count{
+ grid-row:1;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;
+ background:var(--accent);color:var(--on);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;
+}
+.dice-pick svg{grid-row:2;width:22px;height:22px}
+.dice-pick-label{grid-row:3;font-size:11px;white-space:nowrap}
+.dice-count-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dice-count-row label{font-size:12px}
+.dice-count-row small{display:block;color:var(--muted);font-size:10px}
+.dice-stepper{display:flex;align-items:center;gap:6px}
+.dice-stepper button{width:32px;height:34px;padding:4px}
+.dice-stepper input{width:45px;min-width:0;text-align:center;padding:6px 2px;appearance:textfield}
+.dice-stepper input::-webkit-inner-spin-button,.dice-stepper input::-webkit-outer-spin-button{appearance:none}
+.ruleset-stat-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:4px 8px;margin:8px 0 0;font-size:11px;width:100%;overflow-wrap:anywhere}
+.ruleset-stat-fields dt{color:var(--muted)}
+.ruleset-stat-fields dd{margin:0}
+.ruleset-stat-fields input:not([type=checkbox]){width:100%;margin:0;padding:4px}
+.ruleset-inventory-item{margin:8px 0}
+.character-action-target{width:min(420px,calc(100vw - 32px));padding:18px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px}
+.character-action-target::backdrop{background:var(--backdrop)}
+.character-action-target h3{margin:0 0 12px}
+[data-action-last] strong{font-size:15px}
+.roll-entry span{overflow-wrap:anywhere}
+.dice-manual .dice-submit{align-self:center;min-width:min(112px,100%);max-width:100%;min-height:36px;padding:7px 16px}
+.dice-last-result{display:grid;justify-items:center;gap:2px;width:fit-content;max-width:100%;padding:5px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--border);margin:6px auto 0;text-align:center}
+.dice-last-result strong{font-size:28px;line-height:1.1}
+.dice-last-result span{font-size:11px;overflow-wrap:anywhere}
+.dice-expression-label{width:100%;margin:0}
+.dice-expression-label input{margin-top:5px;text-align:left;padding:9px;font-family:ui-monospace,monospace}
+.dice-expression-label small{display:block;margin-top:4px}
+.dice-group-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dice-group-toolbar>span:last-child{display:flex;gap:4px}
+.dice-group-toolbar button{padding:5px 8px}
+.swatch{overflow:hidden}
+.swatch img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.swatch>span{display:grid;place-items:center;width:100%;height:100%}
+.dice-journal-popover{position:fixed;right:16px;top:65px;width:min(390px,calc(100vw - 32px));max-height:min(75vh,700px);z-index:22;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 42px var(--shadow-ink);padding:12px}
+.dice-journal-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.dice-journal-header button{padding:5px 9px}
+.dice-journal-popover .roll-entries{max-height:min(65vh,620px)}
+.dice-total-overlay{
+  --dice-overlay-center:29dvh;
+  position:fixed;left:50%;top:var(--dice-overlay-center);z-index:19;
+  translate:-50% clamp(calc(12px - var(--dice-overlay-center)),-50%,calc(100dvh - var(--dice-overlay-center) - 12px - 100%));
+  transform-origin:top center;max-height:calc(100dvh - 24px);max-width:calc(100vw - 32px);overflow:auto;overscroll-behavior:contain;
+  text-align:center;text-shadow:0 3px 16px var(--shadow-ink);background:var(--inset);border:1px solid var(--accent-border);border-radius:18px;padding:16px 36px;box-shadow:0 12px 55px var(--shadow-ink)
+}
+.dice-total-overlay small{display:block;color:var(--muted)}
+.dice-total-overlay strong{display:block;font-weight:800;font-size:clamp(55px,10vw,110px);color:var(--text);line-height:1.15}
+.dice-total-animate{animation:atlas-roll-reveal 1.9s ease-out both}
+@keyframes atlas-roll-reveal{0%{opacity:0;transform:scale(.6)}16%{opacity:1;transform:scale(1.1)}27%{transform:scale(1)}82%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.dice-total-animate{animation:none}}
+
+.dice-manual .dice-error{color:var(--bad)}
+.dice-expression-label input:invalid{border-color:var(--bad-border)}

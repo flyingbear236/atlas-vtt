@@ -1,0 +1,68 @@
+/* Character effects: the compact single list and the inventory drawer share
+   the same item-effect model, states and reference inspector. */
+#characterPanel .character-effects-section{min-width:0;padding-bottom:20px}
+.character-effects-header h3{margin:0 0 3px;font-size:16px;color:var(--text)}
+.character-effects-header p{margin:0;color:var(--text);font-size:12px;line-height:1.5}
+.character-effects-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:12px 0 12px}
+#characterPanel .character-effects-filters button{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;min-height:46px;padding:8px 10px;border:1px solid var(--accent-border);border-radius:8px;background:var(--raised);color:var(--text);text-align:left;font-size:12px;line-height:1.3}
+#characterPanel .character-effects-filters button strong{font-size:18px;line-height:1.1;font-variant-numeric:tabular-nums;color:var(--text);flex:none}
+#characterPanel .character-effects-filters button[aria-pressed=true]{border-color:var(--accent);background:var(--selected);color:var(--accent);box-shadow:inset 0 -2px var(--accent-border)}
+.character-effects-group{margin-bottom:13px}
+.character-effects-group>h4{margin:0 0 8px;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--text)}
+.character-effects-group>h4:after{content:"";flex:1;height:1px;background:var(--strong-border)}
+.character-effects-list{display:grid;gap:7px}
+.character-effects-empty{padding:15px 5px;font-size:12px}
+.character-effect-card,.character-effect-row{box-sizing:border-box;width:100%;min-width:0;color:var(--text);border:1px solid var(--border);border-radius:9px;background:var(--raised);cursor:pointer;text-align:left;font:inherit}
+.character-effect-card:hover,.character-effect-row:hover{background:var(--hover);border-color:var(--accent)}
+.character-effect-card:focus-visible,.character-effect-row:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.character-effect-card{display:grid;gap:5px;padding:10px 11px}
+.character-effect-card-head{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.character-effect-name{font-size:13px;font-weight:750;color:var(--text);min-width:0;overflow-wrap:anywhere}
+.character-effect-value{font-size:18px;font-weight:800;line-height:1.2;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
+.character-effect-id{font:11px/1.4 ui-monospace,Consolas,monospace;color:var(--text);overflow-wrap:anywhere}
+.character-effect-card-meta{display:flex;gap:6px;flex-wrap:wrap}
+.character-effect-status{font-size:11px;color:var(--text);line-height:1.4}
+.character-effect-status.is-inactive{color:var(--text)}
+.character-effect-target{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--text);overflow-wrap:anywhere}
+.character-effect-formula{display:block;max-width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font:11px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.character-effect-when{color:var(--text);font-size:11px;overflow-wrap:anywhere}
+.character-effect-field-label{color:var(--text);font:inherit;font-weight:600}
+.character-effect-card.is-inactive,.character-effect-row.is-inactive{opacity:.72}
+.character-effect-card.is-inactive .character-effect-value,.character-effect-row.is-inactive .character-effect-value{color:var(--text)}
+.character-effect-row{display:flex;align-items:center;gap:9px;min-height:69px;padding:9px 10px}
+.character-effect-row-actions{display:flex;align-items:center;gap:6px;min-width:0}
+.character-effect-row-actions[hidden]{display:none}
+.character-effect-row-actions>.character-effect-row{flex:1;min-width:0}
+.character-effect-remove{flex:none;font-size:11px}
+.character-effect-value.is-negative{color:var(--bad)}
+.character-effect-description,.character-effect-reference-description{font-size:12px;line-height:1.5;color:var(--text);overflow-wrap:anywhere;white-space:pre-wrap}
+.character-effect-reference-description{margin:0 0 4px}
+.character-effect-row-info{display:grid;flex:1;gap:2px;min-width:0}
+.character-effect-origin{font-size:11px;color:var(--text);overflow-wrap:anywhere}
+.character-effect-row-right{display:grid;gap:4px;justify-items:end;text-align:right;max-width:40%;min-width:55px}
+.character-effect-row-right .character-effect-status{font-size:10px;white-space:normal}
+.character-effect-reference{display:grid;gap:7px;color:var(--text)}
+.character-effect-reference>h3{font-size:21px;margin:0}
+.character-effect-reference>p.character-effect-id{margin:0 0 10px}
+.character-effect-reference-block{padding:12px 0;border-top:1px solid var(--border);min-width:0}
+.character-effect-reference-block h4{margin:0 0 10px;color:var(--text);font-size:14px}
+.character-effect-reference-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;min-width:0;padding:6px 0;color:var(--text);font-size:12px}
+.character-effect-reference-line strong{font-size:12px;color:var(--text);text-align:right;overflow-wrap:anywhere;font-weight:650}
+.character-effect-reference-target{display:inline-flex;align-items:baseline;justify-content:flex-end;flex-wrap:wrap;gap:3px 7px}
+.character-effect-reference-target code{font:11px/1.4 ui-monospace,Consolas,monospace;color:var(--text);overflow-wrap:anywhere}
+/* The font's multiplication glyph is not optically centered; draw the X. */
+.character-effect-inspector .action-reference-close{font-size:0}
+.character-effect-inspector .action-reference-close::before,.character-effect-inspector .action-reference-close::after{content:"";position:absolute;top:50%;left:50%;width:18px;height:2px;border-radius:2px;background:currentColor;transform:translate(-50%,-50%) rotate(45deg)}
+.character-effect-inspector .action-reference-close::after{transform:translate(-50%,-50%) rotate(-45deg)}
+.character-effect-reference-formula{display:block;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text);font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.character-effect-reference-condition,.character-effect-reference-note{color:var(--text);font-size:11px;line-height:1.6}
+.character-effect-source-link{margin:5px 0;width:100%;font-size:12px}
+@media(max-width:390px){#characterPanel .character-effects-filters button{padding:7px;font-size:11px}
+.character-effect-row-right{max-width:35%}}
+
+/* Known additive roll headline; original source terms remain immediately below. */
+.character-source-roll-content{flex-direction:column;align-items:flex-start;justify-content:center;gap:5px}
+.character-action-preview-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;max-width:100%}
+.character-action-preview-head .character-source-roll-total{font-size:19px;margin:0;line-height:1.2}
+.character-action-preview-head .character-formula-uncertain{font-size:11px}
+.character-action-preview-headline{display:block;color:var(--text);font-size:16px;margin:3px 0}

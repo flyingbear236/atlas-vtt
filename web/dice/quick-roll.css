@@ -1,0 +1,63 @@
+/* Map quick-roll and compact equipment controls. */
+#stage .quick-d20{position:absolute;right:18px;bottom:18px;z-index:8;width:62px;height:62px;padding:4px;border:1px solid var(--accent-border);border-radius:17px;background:var(--panel);color:var(--text);box-shadow:0 6px 20px var(--shadow-ink);display:grid;place-items:center}
+#stage .quick-d20 svg{width:100%;height:100%;display:block}
+#stage .quick-d20:hover,#stage .quick-d20.active{background:var(--selected);color:var(--accent);border-color:var(--accent)}
+#stage .quick-dice-dock{position:absolute;inset:auto 12px 14px;z-index:9;max-height:calc(100% - 26px);display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;container-type:inline-size}
+#stage .quick-dice-controls{position:relative;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;flex:none}
+#stage .quick-dice-controls>.canvas-tools{position:static;transform:none;flex:none;pointer-events:auto}
+#stage .quick-dice-controls>.quick-d20{right:6px;bottom:0;pointer-events:auto}
+@container (max-width:500px){#stage .quick-dice-controls{flex-wrap:wrap}
+#stage .quick-dice-controls>.quick-d20{position:static;width:44px;height:44px;flex:none;border-radius:10px}}
+#stage #dicePanel.quick-dice-popover{position:absolute;right:18px;bottom:92px;z-index:9;width:min(380px,calc(100% - 36px));max-height:calc(100% - 110px);overflow:auto;background:var(--panel);border:1px solid var(--accent-border);border-radius:13px;padding:8px;box-shadow:0 12px 38px var(--shadow-ink)}
+#stage .quick-dice-dock>#dicePanel.quick-dice-popover{position:static;width:min(380px,100%);max-height:none;min-height:0;flex:0 1 auto;pointer-events:auto;overscroll-behavior:contain}
+#stage .quick-dice-popover .dice-animation{margin-top:8px}
+.action-trace-messages{margin:0 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--raised);color:var(--text);font-size:14px;line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap}
+.action-trace-messages p{margin:0}
+.action-trace-messages p+p{margin-top:7px}
+#stage .quick-d20[hidden],#stage #dicePanel[hidden]{display:none!important}
+#characterPanel .character-inventory-row,.character-inventory-head{grid-template-columns:minmax(0,1fr) 116px}
+.equipment-switch{display:flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:7px 9px;border:1px solid var(--border);border-radius:10px;background:var(--raised);color:var(--text);font-size:13px;font-weight:650;white-space:nowrap}
+.equipment-switch[aria-checked=true]{background:var(--strong-border);border-color:var(--accent-border);color:var(--text)}
+.equipment-track{position:relative;width:35px;height:20px;flex:none;border-radius:14px;background:var(--inset);border:1px solid var(--accent-border)}
+.equipment-track::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--text);transition:transform .12s ease}
+.equipment-switch[aria-checked=true] .equipment-track::after{transform:translateX(15px);background:var(--text)}
+.scene-tree .tree-floor.tree-drop-target{outline:2px solid var(--accent);outline-offset:-2px;background:var(--selected)}
+.token-context-field{display:flex;flex-direction:column;gap:5px;padding:8px 11px;font-size:13px}
+.token-context-field input{width:100%;min-width:0}
+.roll-entry.has-action-trace{cursor:pointer}
+.roll-entry.has-action-trace:hover,.roll-entry.has-action-trace:focus-within{border-color:var(--accent);background:var(--selected)}
+.journal-trace-open{align-self:flex-start;font-size:12px;padding:5px 10px;margin-top:5px}
+.journal-history-more{width:100%;margin-top:8px}
+.action-trace-panel .action-trace-detail{flex:1;min-height:0;overflow:auto}
+.action-trace-panel .action-trace-list[hidden]{display:none!important}
+
+.trace-step{border-left:2px solid var(--accent-border);margin:0 0 12px;padding:5px 10px;background:var(--raised);border-radius:4px}
+.trace-step>.action-trace-line:first-child{margin-top:0;font-size:14px}
+.trace-step-check,.trace-step-branch{border-color:var(--warning)}
+.trace-step-change{border-color:var(--accent-border)}
+.trace-step-roll{border-color:var(--accent-border)}
+.trace-step small{display:block;color:var(--muted);margin:6px 0}
+.trace-legacy{margin-top:12px;padding:8px 0}
+.trace-legacy>summary{cursor:pointer;color:var(--text)}
+.trace-step-expression{padding:7px;background:var(--panel);border-radius:5px}
+
+@media(max-width:600px){#stage .quick-d20{right:10px;bottom:72px;width:50px;height:50px;z-index:10}
+#stage > #dicePanel.quick-dice-popover{right:10px;bottom:132px;max-height:calc(100% - 150px)}}
+
+/* Compact dice formula and responsive card row. */
+#stage .quick-dice-popover .dice-manual{gap:6px}
+#stage .quick-dice-popover .dice-expression-label{position:relative;display:block;margin:0}
+#stage .quick-dice-popover .dice-expression-label input{margin:0;padding:7px 30px 7px 8px;min-height:34px;cursor:text;font-size:13px}
+.dice-expression-edit{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:18px;height:18px;color:var(--muted);pointer-events:none}
+#stage .quick-dice-popover [data-dice-error][hidden]{display:none!important}
+@container (max-width:330px){#stage .quick-dice-popover .dice-options{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container (max-width:215px){#stage .quick-dice-popover .dice-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#stage .scene-label{min-width:175px;padding:10px 12px;max-width:calc(100% - 8px);align-items:stretch}
+#stage .scene-label-heading{pointer-events:auto;cursor:grab;touch-action:none;user-select:none;white-space:normal;font-size:12px}
+#stage .scene-label-heading:active{cursor:grabbing}
+#stage .floor-buttons button{font-size:14px;min-height:38px;padding:7px 12px}
+.scene-tree .tree-layer.tree-drop-target{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
+.scene-tree .tree-floor-row{cursor:grab}
+
+/* A held result remains local; the next result can still be presented. */
+.dice-total-overlay.dice-overlay-secondary{--dice-overlay-center:68dvh}

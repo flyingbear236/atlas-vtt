@@ -98,7 +98,7 @@ try {
     $log = Join-Path $scratch 'go-test.log'
     try {
         $ErrorActionPreference = 'Continue'
-        go test -run $filter -count=1 -timeout=15m -v . 2>&1 | Tee-Object -FilePath $log
+        go test -run $filter -count=1 -timeout=15m -v ./internal/server 2>&1 | Tee-Object -FilePath $log
         $testExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = 'Stop' }
     if ($testExit -ne 0) { throw "Load tests exited with code $testExit. See $log" }

@@ -1,0 +1,24 @@
+.vision-occlusion{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:3}
+.vision-occlusion>.vision-mask-raster{position:absolute;left:0;top:0;max-width:none;max-height:none;pointer-events:none;transform-origin:0 0;}
+.vision-dock{
+  position:absolute;
+  z-index:4;
+  right:12px;
+  bottom:12px;
+  width:max-content;
+  max-width:min(420px,65%);
+  padding:6px;
+  display:grid;
+  gap:5px;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:var(--panel);
+}
+.vision-dock[hidden],.vision-dock [hidden]{display:none}
+.vision-modes,.vision-roster{display:flex;gap:4px;flex-wrap:wrap}
+.vision-roster{max-height:125px;overflow:auto}
+.vision-dock button{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;font-size:12px}
+.vision-dock button[aria-pressed=true]{border-color:var(--accent);background:var(--selected);color:var(--accent)}
+.vision-dock img,.vision-avatar{width:24px;height:24px;border-radius:50%;object-fit:cover}
+.vision-avatar{display:grid;place-items:center;background:var(--selected);color:var(--text)}
+.vision-message{margin:2px 3px;color:var(--text);font-size:12px}

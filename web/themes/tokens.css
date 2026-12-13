@@ -1,0 +1,21 @@
+/* Theme values come from theme.js before the table loads. Mix related states
+   here so a new palette only needs to define its own surfaces and ink. */
+:root {
+  color-scheme:var(--scheme);
+  background:var(--bg);
+  color:var(--text);
+  --strong-border:color-mix(in srgb,var(--border),var(--text) 32%);
+  --accent-border:color-mix(in srgb,var(--border),var(--accent) 60%);
+  --hover:color-mix(in srgb,var(--raised),var(--accent) 10%);
+  --accent-hover:color-mix(in srgb,var(--accent),var(--text) 13%);
+  --bad-surface:color-mix(in srgb,var(--panel),var(--bad) 9%);
+  --bad-border:color-mix(in srgb,var(--border),var(--bad) 62%);
+  --warning-surface:color-mix(in srgb,var(--panel),var(--warning) 9%);
+  --warning-border:color-mix(in srgb,var(--border),var(--warning) 62%);
+  --glow:color-mix(in srgb,var(--accent) 8%,transparent);
+  --grid-line:color-mix(in srgb,var(--mapline) 26%,transparent);
+  --shadow:0 12px 38px var(--shadow-ink);
+  --backdrop:rgb(0 0 0 / 56%);
+  --mask-ink:black;
+}
+::selection{background:var(--accent);color:var(--on)}

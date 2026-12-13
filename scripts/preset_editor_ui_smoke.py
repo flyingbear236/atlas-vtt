@@ -15,8 +15,8 @@ def serve_page(route):
     if path == "/":
         route.fulfill(content_type="text/html", body="<!doctype html><title>ATLAS smoke</title>")
         return
-    module = WEB / path.rsplit("/", 1)[-1]
-    if module.suffix == ".js" and module.is_file():
+    module = (WEB / path.lstrip("/")).resolve()
+    if module.is_relative_to(WEB) and module.suffix == ".js" and module.is_file():
         route.fulfill(content_type="text/javascript; charset=utf-8", path=module)
     else:
         route.fulfill(status=404)
@@ -31,7 +31,7 @@ def main():
         page.route(f"{ORIGIN}/**", serve_page)
         page.goto(f"{ORIGIN}/")
         result = page.evaluate('''async()=>{
-            const {PresetEditor}=await import('/preset-editor.js');
+            const {PresetEditor}=await import('/rules/preset-editor.js');
             const data={preset:{id:'wolf',name:'Wolf',kind:'monster',stats:{hp:{type:'integer',value:55},alive:{type:'boolean',value:true},note:{type:'string',value:'original'}},actionIds:['bite'],artwork:''},owner:'monsters.toml',registryRevision:7,linked:2,materialized:1,statDefinitions:{hp:{type:'integer',kind:'resource'},alive:{type:'boolean',kind:'resource'},note:{type:'string',kind:'resource'}},actions:{bite:{name:'Bite'}},artwork:{status:'placeholder'}};
             const submissions=[];let uploadCount=0;
             const editor=new PresetEditor({request:async(path,body)=>{if(body){submissions.push(body);return {registryRevision:8};}if(path.includes('media/assets'))return {assets:[{id:'A'}],rulesetMedia:{}};if(path.includes('media/path'))return {path:'media/wolf.png'};return data;},upload:async()=>{uploadCount++;return {asset:{id:'B'},suggestedPath:'media/new.png'};},thumbnail:async()=>new Blob(['x'],{type:'image/png'}),toast:()=>{},onSaved:()=>{}});
@@ -53,7 +53,7 @@ def main():
         assert result["submissions"] == 1 and result["closed"], result
 
         page.evaluate('''async()=>{
-            const {LibraryBrowser}=await import('/library-explorer.js');
+            const {LibraryBrowser}=await import('/library/library-explorer.js');
             const mediaPath='media/old.png',mount=document.createElement('div');
             document.body.append(mount);
             const state={previews:[],applies:0,committed:{[mediaPath]:'A'}};
