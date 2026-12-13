@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canMoveTokenSegment,constrainTokenMovement} from './movement-geometry.js';
-import {obstacleContact,obstacleCrossingCost} from './obstacle-collision.js';
+import {obstacleContact} from './obstacle-collision.js';
 import {ObstacleEditor,splitObstacle,insertOpening,openingEnd,slideNode,segmentDistance,presetIndicators,presetHint,STANDARD_PRESETS} from './obstacle-editor.js';
 
 const point=(x,y)=>({x,y});
@@ -488,19 +488,16 @@ test('Ctrl drag creates a closed rectangle in either direction without switching
  }
 });
 
- test('directional collision, cost-only edges, and shared vertex charge',()=>{
- const wall=[0,0,100,0,-1,1000,0],from=point(50,10),to=point(50,-10);
+ test('directional collision and non-blocking edges',()=>{
+ const wall=[0,0,100,0,-1],from=point(50,10),to=point(50,-10);
  assert.equal(obstacleContact([wall],from,to),null);assert.ok(obstacleContact([wall],to,from));
- assert.equal(obstacleCrossingCost([wall],from,to),1000);assert.equal(obstacleCrossingCost([wall],to,from),0);
- const split=[[0,0,50,0,-1,1000,0],[50,0,100,0,-1,1000,0]];
- assert.equal(obstacleCrossingCost(split,from,to),1000);
- assert.equal(obstacleContact([[0,0,100,0,2,1000,1000]],to,from),null);
+ assert.equal(obstacleContact([[0,0,100,0,2]],to,from),null);
  });
  test('R reverses every independent directional policy without mutating the preset',()=>{
  const {editor}=drawingEditor(' standard:ledge');const original=editor.newSegment();
- assert.equal(original.overrides.movementSide,-1);assert.equal(original.overrides.costSide,1);
+ assert.equal(original.overrides.movementSide,-1);assert.equal(original.overrides.movementEffectSide,1);
  editor.keydown({code:'KeyR',preventDefault(){}});const reversed=editor.newSegment();
- assert.equal(reversed.overrides.movementSide,1);assert.equal(reversed.overrides.costSide,-1);assert.equal(reversed.overrides.crossingCost,1000);
+ assert.equal(reversed.overrides.movementSide,1);assert.equal(reversed.overrides.movementEffectSide,-1);assert.equal(reversed.overrides.crossingEffects[0].effect,'atlas_ledge_descent');
  assert.equal(editor.reverseSegment({...original,visionSide:1,overrides:{...original.overrides,actionSide:1,effectSide:-1}}).overrides.effectSide,1);
  assert.equal(STANDARD_PRESETS[' standard:ledge'].properties.movementSide,-1);
  });

@@ -72,3 +72,10 @@ test('action blocks and effects can apply in opposite directions',()=>{
  const blocked=traceActionGuide(state,'f',a,b),allowed=traceActionGuide(state,'f',b,a);
  assert.equal(blocked.blocked,true);assert.equal(blocked.modified,false);assert.equal(allowed.blocked,false);assert.equal(allowed.modified,true);
 });
+
+test('crossing effect hint is limited to the configured action category',()=>{
+ const state={spatialActionsEnabled:true,mapTools:{calibration:{metersPerUnit:1}},actionHints:[{floorId:'f',a:{x:5,y:-5},b:{x:5,y:5},policy:{modifiedCategories:['electric']}}]};
+ const a={x:0,y:0},b={x:10,y:0};
+ assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'electric'}).modified,true);
+ assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'shot'}).modified,false);
+});

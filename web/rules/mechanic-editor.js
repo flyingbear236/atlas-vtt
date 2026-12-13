@@ -42,6 +42,7 @@ export function manualAreaEdits(settings){
  if(settings.publicPreview!==undefined)fields.push(['public_preview',String(!!settings.publicPreview),String(!!settings.publicPreview)]);
  if(settings.actions!==undefined){const raw='{ '+Object.entries(settings.actions).map(([k,v])=>JSON.stringify(k)+' = '+String(!!v)).join(', ')+' }';fields.push(['actions',raw,raw]);}
  for(const [k,name] of [['actorEffects','actor_effects'],['targetEffects','target_effects']])if(settings[k]!==undefined){const raw=JSON.stringify(settings[k]);fields.push([name,raw,raw]);}
+ if(settings.crossingEffects!==undefined){const raw='['+settings.crossingEffects.map(rule=>'{ '+Object.entries(rule).map(([k,v])=>k+' = '+JSON.stringify(v)).join(', ')+' }').join(', ')+']';fields.push(['crossing_effects',raw,raw]);}
  return fields.map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
 }
 
@@ -144,6 +145,7 @@ export class MechanicEditor {
   this.field(box,draft,`${prefix}.ignore_obstacles`,'Игнорировать препятствия',{type:'boolean',options:yesNo});
   this.field(box,draft,`${prefix}.public_preview`,'Публичная подсказка прицеливания',{type:'boolean',options:yesNo});
   this.field(box,draft,`${prefix}.actions`,'Блокируемые категории действий (TOML)',{type:'raw'});
+  this.field(box,draft,`${prefix}.crossing_effects`,'Эффекты пересечения (TOML)',{type:'raw'});
   this.field(box,draft,`${prefix}.actor_effects`,'Эффекты на исполнителя (TOML)',{type:'raw'});
   this.field(box,draft,`${prefix}.target_effects`,'Эффекты на цель (TOML)',{type:'raw'});
   this.field(box,draft,`${prefix}.retain_on_exit`,'Сохранять эффект после выхода',{type:'boolean',options:yesNo});
@@ -197,6 +199,7 @@ export class MechanicEditor {
    this.field(section,draft,'area_defaults.ignore_obstacles','Игнорировать препятствия',{type:'boolean',options:yesNo});
    this.field(section,draft,'area_defaults.public_preview','Публичная подсказка прицеливания',{type:'boolean',options:yesNo});
    this.field(section,draft,'area_defaults.actions','Категории действий (TOML)',{type:'raw'});
+   this.field(section,draft,'area_defaults.crossing_effects','Эффекты пересечения (TOML)',{type:'raw'});
    this.field(section,draft,'area_defaults.actor_effects','Эффекты на исполнителя (TOML)',{type:'raw'});
    this.field(section,draft,'area_defaults.target_effects','Эффекты на цель (TOML)',{type:'raw'});
    if(periodic)this.field(section,draft,'area_defaults.tick_at','Срабатывание',{options:phases});

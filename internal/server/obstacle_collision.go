@@ -26,12 +26,10 @@ type obstacleIndex struct {
 	version  uint64
 	movement map[obstacleEdge]movementRule
 	wire     [][]float64
-	hasCosts bool
 }
 
 type movementRule struct {
-	side                       int
-	positiveCost, negativeCost int64
+	side int
 } // side 2 = no block
 func originSide(e obstacleEdge, from geom.ScenePoint) int {
 	d := obstacleDeterminant(e[2]-e[0], e[3]-e[1], from.X-e[0], from.Y-e[1])
@@ -106,15 +104,14 @@ func (scene *Scene) obstacleIndex(floor board.Floor, presets *board.CompiledObst
 		segment := floor.Obstacles.Segments[key]
 		p := segment.Properties(presets)
 		blocked := p.BlocksMovement != nil && *p.BlocksMovement
-		cost := int64(board.Side(p.CrossingCost))
-		if !blocked && cost == 0 {
+		if !blocked {
 			continue
 		}
 		a, b := floor.Obstacles.Nodes[segment.A], floor.Obstacles.Nodes[segment.B]
-		side, costSide := board.Side(p.MovementSide), board.Side(p.CostSide)
+		side := board.Side(p.MovementSide)
 		if geom.PointLess(b, a) {
 			a, b = b, a
-			side, costSide = -side, -costSide
+			side = -side
 		}
 		e := obstacleEdge{a.X, a.Y, b.X, b.Y}
 		rule, exists := index.movement[e]
@@ -129,24 +126,15 @@ func (scene *Scene) obstacleIndex(floor board.Floor, presets *board.CompiledObst
 				rule.side = 0
 			}
 		}
-		if costSide >= 0 {
-			rule.positiveCost += cost
-		}
-		if costSide <= 0 {
-			rule.negativeCost += cost
-		}
 		index.movement[e] = rule
 	}
 	for _, e := range index.edges {
 		rule := index.movement[e]
 		coords := []float64{e[0], e[1], e[2], e[3]}
-		if rule.side != 0 || rule.positiveCost != 0 || rule.negativeCost != 0 {
-			coords = append(coords, float64(rule.side), float64(rule.positiveCost), float64(rule.negativeCost))
+		if rule.side != 0 {
+			coords = append(coords, float64(rule.side))
 		}
 		index.wire = append(index.wire, coords)
-		if rule.positiveCost != 0 || rule.negativeCost != 0 {
-			index.hasCosts = true
-		}
 		if rule == (movementRule{}) {
 			delete(index.movement, e)
 		}
@@ -234,47 +222,6 @@ func (scene *Scene) obstaclesAllowMove(presets *board.CompiledObstaclePresets, f
 	return !scene.obstacleIndex(floor, presets).blocks(from, to)
 }
 
-func (scene *Scene) obstacleCrossingCost(presets *board.CompiledObstaclePresets, floorID string, from, to geom.ScenePoint) int64 {
-	if !scene.ObstacleSettings.Collisions {
-		return 0
-	}
-	ix := scene.obstacleIndex(scene.Floors[floorID], presets)
-	if !ix.hasCosts {
-		return 0
-	}
-	var cost int64
-	var vertices map[geom.ScenePoint]int64
-	ix.within(segmentBounds(from, to), func(e obstacleEdge) {
-		r := ix.movement[e]
-		if r.positiveCost == 0 && r.negativeCost == 0 || !e.blocks(from, to) {
-			return
-		}
-		charge := r.negativeCost
-		if originSide(e, from) > 0 {
-			charge = r.positiveCost
-		}
-		if charge == 0 {
-			return
-		}
-		// A split wall or a contour corner charges once at the shared vertex.
-		for i := 0; i < 4; i += 2 {
-			p := geom.ScenePoint{X: e[i], Y: e[i+1]}
-			if obstacleDeterminant(to.X-from.X, to.Y-from.Y, p.X-from.X, p.Y-from.Y) == 0 {
-				if vertices == nil {
-					vertices = map[geom.ScenePoint]int64{}
-				}
-				vertices[p] = max(vertices[p], charge)
-				return
-			}
-		}
-		cost += charge
-	})
-	for _, charge := range vertices {
-		cost += charge
-	}
-	return cost
-}
-
 type obstacleProjection struct {
 	FloorID  string                  `json:"floorId"`
 	Version  uint64                  `json:"version,omitempty"`
@@ -327,6 +274,7 @@ func (s *Server) publishObstacleFloor(ss *Session, scene *Scene, floorID string)
 		if currentFloorForPeer(p, scene) == floorID {
 			message["obstacles"] = projectObstacles(ss, scene, floorID, peerUsesPlayerProjection(p))
 			v := visionForPeer(ss, scene, p, floorID)
+			message["movementWalls"] = projectMovementWalls(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
 			message["actionDoors"] = projectActionDoors(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
 			message["actionHints"] = projectActionHints(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
 		}

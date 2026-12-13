@@ -12,14 +12,14 @@ export const STANDARD_PRESETS={
  ' standard:door':{name:'Дверь',kind:'door',properties:standardProperties(true,true)},
  ' standard:window':{name:'Стекло',kind:'window',properties:standardProperties(false,false),color:'#83d9ec'},
  ' standard:roof':{name:'Граница крыши',kind:'wall',properties:{...standardProperties(true,false),movementSide:-1},visionSide:1,hideTokens:false},
- ' standard:ledge':{name:'Высокий уступ',kind:'wall',properties:{...standardProperties(false,false),movementSide:-1,crossingCost:1000,costSide:1}},
+ ' standard:ledge':{name:'Высокий уступ',kind:'wall',properties:{...standardProperties(false,false),movementSide:-1,movementEffectSide:1,crossingEffects:[{event:"move",effect:"atlas_ledge_descent"}]}},
  ' standard:barrier':{name:'Невидимый барьер',kind:'custom',properties:standardProperties(false,true)}
 };
 const STANDARD_BY_KIND={wall:' standard:wall',door:' standard:door',window:' standard:window',custom:' standard:barrier'};
 const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
 const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
-const DIRECTION_KEYS=['movementSide','actionSide','effectSide','costSide'];
-const VISION_ARROW_HELP='Стрелки показывают разрешённые направления; жёлтый знак «+» — доплата или эффект. R — развернуть, J — показать все направления.';
+const DIRECTION_KEYS=['movementSide','actionSide','effectSide','movementEffectSide'];
+const VISION_ARROW_HELP='Стрелки показывают разрешённые направления; жёлтый знак «+» — пространственный эффект. R — развернуть, J — показать все направления.';
 const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + протягивание — прямоугольник. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl + щелчок или Shift + рамка — дополнить выбор. Ctrl + протягивание — прямоугольник. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла прямоугольника. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
 const MAX_PATCH_ENTRIES=128;
 const MAX_PATCH_BYTES=11*1024;
@@ -182,10 +182,10 @@ const inheritVisual=()=>({color:undefined,visionSide:undefined,hideTokens:undefi
 // Match traceSpatialAction: explicit category overrides default; effects apply
 // to allowed crossings. A mixed policy must not be labelled fully blocked.
 export function presetIndicators(p,options={}){
- const v=p.properties||{},actions=v.actions||{},effects=!!(v.actorEffects?.length||v.targetEffects?.length);
+ const v=p.properties||{},actions=v.actions||{},effects=!!(v.actorEffects?.length||v.targetEffects?.length||v.crossingEffects?.some(r=>r.event==='action'));
  const defaultBlocked=actions.default===true,values=[defaultBlocked,...Object.entries(actions).filter(([k])=>k!=='default').map(([,blocked])=>blocked===true)];
  const actionState=values.every(Boolean)?'blocked':values.some(Boolean)||effects?'modified':'allowed';
- const result=[['move',v.blocksMovement?(v.movementSide?'oneway':'blocked'):v.crossingCost?'modified':'allowed'],['vision',v.blocksVision?(p.visionSide?'oneway':'blocked'):'allowed'],['action',v.actionSide&&values.some(Boolean)?'oneway':actionState]];
+ const result=[['move',v.blocksMovement?(v.movementSide?'oneway':'blocked'):v.crossingEffects?.some(r=>r.event==='move')?'modified':'allowed'],['vision',v.blocksVision?(p.visionSide?'oneway':'blocked'):'allowed'],['action',v.actionSide&&values.some(Boolean)?'oneway':actionState]];
  if(Object.hasOwn(options?.actions||{},'projectile')||Object.hasOwn(actions,'projectile'))result.push(['projectile',(actions.projectile??defaultBlocked)?(v.actionSide?'oneway':'blocked'):effects?'modified':'allowed']);
  return result;
 }
@@ -208,7 +208,7 @@ export function presetHint(p,options={}){
  lines.push(p.color?`Пунктир: ${p.color}, ${p.lineWidth||1.5} px`:'Пунктир: скрыт');
  for(const [key,label] of [['actions','Действия'],['areas','Области']])if(Object.keys(v[key]||{}).length)lines.push(label+': '+entries(v[key]).map(([k,b])=>`${options[key]?.[k]||k} — ${b?'блок':'пропуск'}`).join(', '));
  for(const [key,label] of [['actorEffects','На исполнителя'],['targetEffects','На цель']])if(v[key]?.length)lines.push(label+': '+v[key].map(id=>options.effects?.[id]||id).join(', '));
- if(v.crossingCost)lines.push(`Доплата за пересечение: ${v.crossingCost/1000} м`);
+ for(const r of v.crossingEffects||[])lines.push(`${r.event==='move'?'Перемещение':'Действие'}${r.category?' ('+r.category+')':''}: ${options.crossingEffects?.[r.effect]||r.effect}${r.duration===undefined?' · контекст':r.duration===0?' · мгновенно':r.duration===-1?' · бессрочно':' · '+r.duration+' с'}`);
  if(v.publicPreview!==undefined)lines.push('Подсказка прицеливания: '+(v.publicPreview?'да':'нет'));
  return lines.join('\n');
 }
@@ -221,6 +221,26 @@ export function splitObstacle(geometry,key,point,insertion=null,createID=newID){
  const mid=createID();return {nodes:{[mid]:at(a,b,hit.t)},segments:{[key]:{...old,b:mid},[createID()]:{...old,a:mid}}};
 }
 
+export function crossingEffectInputs(parent,initial,options={}){
+ const container=el('div');parent.append(container);parent=container;
+ const enabled=checkbox(parent,'Эффекты пересечения',initial!==undefined),group=el('div');group.hidden=!enabled.checked;parent.append(group);enabled.onchange=()=>{group.hidden=!enabled.checked;};
+ const rows=[];const add=rule=>{
+  const row=el('div');group.append(row);
+  const event=labeled(row,'Событие',select({move:'Перемещение',action:'Действие'},rule.event||'move'));
+  const category=labeled(row,'Категория действия (пусто — любая)',el('input'));category.value=rule.category||'';category.disabled=event.value!=='action';event.onchange=()=>{category.disabled=event.value!=='action';};
+  const names={...(options.crossingEffects||{})};if(rule.effect)names[rule.effect]??=rule.effect;
+  const effect=labeled(row,'Эффект',select(names,rule.effect||Object.keys(names)[0]||''));
+  const mode=labeled(row,'Применение',select({local:'В контексте',instant:'Мгновенно',timed:'На время',permanent:'Бессрочно'},rule.duration===undefined?'local':rule.duration===0?'instant':rule.duration===-1?'permanent':'timed'));
+  const duration=labeled(row,'Длительность, с',el('input'));duration.type='number';duration.min='1';duration.max='86400';duration.step='1';duration.value=rule.duration>0?String(rule.duration):'6';duration.disabled=mode.value!=='timed';mode.onchange=()=>{duration.disabled=mode.value!=='timed';};
+  const read=()=>({event:event.value,effect:effect.value,...(event.value==='action'&&category.value.trim()?{category:category.value.trim()}:{}),...(mode.value==='local'?{}:{duration:mode.value==='instant'?0:mode.value==='permanent'?-1:Math.max(1,Math.min(86400,Math.round(Number(duration.value)||1)))})});
+  rows.push(read);row.append(button('Удалить эффект',()=>{rows.splice(rows.indexOf(read),1);row.remove();}));
+ };
+ for(const r of initial||[])add(r);
+ const plus=button('Добавить эффект',()=>{if(rows.length<16){enabled.checked=true;group.hidden=false;add({});}});group.append(plus);
+ group.onchange=e=>e.stopPropagation();enabled.onchange=e=>{group.hidden=!enabled.checked;e.stopPropagation();};
+ parent.append(button('Применить эффекты',()=>parent.dispatchEvent(new Event('change',{bubbles:true}))));
+ return ()=>enabled.checked?rows.map(read):undefined;
+}
 function propertyInputs(parent,initial={},options={}){
  const readers={};
  for(const [key,label] of [['blocksMovement','Перемещение'],['blocksVision','Видимость'],['publicPreview','Публичная подсказка прицеливания']]){
@@ -229,12 +249,11 @@ function propertyInputs(parent,initial={},options={}){
   readers[key]=()=>input.value===''?undefined:input.value==='true';
  }
  const details=el('details');details.append(el('summary','Действия, области и эффекты'));parent.append(details);
- for(const [key,label] of [['movementSide','Сторона блокировки движения'],['actionSide','Сторона блокировки действий'],['effectSide','Сторона применения эффектов'],['costSide','Сторона доплаты за движение']]){
-  const input=labeled(key==='movementSide'||key==='costSide'?parent:details,label,select({'':'Наследовать','0':'Обе стороны','1':'Справа от A к B','-1':'Слева от A к B'},initial[key]===undefined?'':String(initial[key])));
+ for(const [key,label] of [['movementSide','Сторона блокировки движения'],['actionSide','Сторона блокировки действий'],['effectSide','Сторона применения эффектов'],['movementEffectSide','Сторона применения эффектов движения']]){
+  const input=labeled(key==='movementSide'?parent:details,label,select({'':'Наследовать','0':'Обе стороны','1':'Справа от A к B','-1':'Слева от A к B'},initial[key]===undefined?'':String(initial[key])));
   readers[key]=()=>input.value===''?undefined:Number(input.value);
  }
- const cost=labeled(parent,'Доплата за пересечение, м',el('input'));cost.type='number';cost.min='0';cost.max='1000';cost.step='0.001';cost.placeholder='Наследовать';cost.value=initial.crossingCost===undefined?'':String(initial.crossingCost/1000);
- readers.crossingCost=()=>cost.value===''?undefined:Math.round(Math.max(0,Math.min(1000,Number(cost.value)||0))*1000);
+ readers.crossingEffects=crossingEffectInputs(details,initial.crossingEffects,options);
  for(const [key,label,categories] of [['actions','Категории действий',true],['areas','Категории областей',true],['actorEffects','Эффекты на исполнителя',false],['targetEffects','Эффекты на цель',false]]){
   const value=initial[key],override=checkbox(details,label,value!==undefined),group=el('div');group.hidden=!override.checked;details.append(group);override.onchange=()=>{group.hidden=!override.checked;};
   const names={...(options?.[categories?key:'effects']||{})};for(const id of categories?Object.keys(value||{}):value||[])names[id]??=id;
@@ -847,15 +866,15 @@ export class ObstacleEditor{
    const length=distance(a,b);if(!length)return;
    const tx=(b.x-a.x)/length,ty=(b.y-a.y)/length,nx=-ty,ny=tx;
    const actionValues=[p.actions?.default===true,...entries(p.actions||{}).filter(([k])=>k!=='default').map(([,v])=>v===true)];
-   const allAction=actionValues.every(Boolean),someAction=actionValues.some(Boolean),effect=!!(p.actorEffects?.length||p.targetEffects?.length);
+   const allAction=actionValues.every(Boolean),someAction=actionValues.some(Boolean),effect=!!(p.actorEffects?.length||p.targetEffects?.length||p.crossingEffects?.some(r=>r.event==='action'));
    const rows=[['vision',p.blocksVision,visual.visionSide],['move',p.blocksMovement,p.movementSide],['action',allAction,p.actionSide]];
    for(let i=0;i<rows.length;i++){
     const [key,blocked,side]=rows[i];
-    if(!force&&!(blocked&&side||key==='move'&&p.crossingCost||key==='action'&&(someAction&&p.actionSide||effect&&p.effectSide)))continue;
+    if(!force&&!(blocked&&side||key==='move'&&p.crossingEffects?.some(r=>r.event==='move')||key==='action'&&(someAction&&p.actionSide||effect&&p.effectSide)))continue;
     const offset=(i-1)*Math.min(21,Math.max(9,length/r/3))*r;
     for(const dir of [-1,1]){
      const origin=-dir*factor;if(!open&&blocked&&(!side||side===origin))continue;
-     const modified=!open&&(key==='move'&&p.crossingCost&&(!p.costSide||p.costSide===origin)||key==='action'&&(someAction&&(!p.actionSide||p.actionSide===origin)||effect&&(!p.effectSide||p.effectSide===origin)));
+     const modified=!open&&(key==='move'&&p.crossingEffects?.some(r=>r.event==='move')&&(!p.movementEffectSide||p.movementEffectSide===origin)||key==='action'&&(someAction&&(!p.actionSide||p.actionSide===origin)||effect&&(!p.effectSide||p.effectSide===origin)));
      const x=(a.x+b.x)/2+tx*offset,y=(a.y+b.y)/2+ty*offset,dx=nx*dir*r,dy=ny*dir*r;
      ctx.save();ctx.setLineDash([]);ctx.lineWidth=1.5*r;ctx.strokeStyle=modified?paint.warning:paint.ok;
      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+13*dx,y+13*dy);ctx.moveTo(x+9*dx+3*tx*r,y+9*dy+3*ty*r);ctx.lineTo(x+13*dx,y+13*dy);ctx.lineTo(x+9*dx-3*tx*r,y+9*dy-3*ty*r);ctx.stroke();
@@ -909,7 +928,7 @@ export class ObstacleEditor{
    }
    if(this.showDirections||this.active&&this.mode.value){
     const force=!!this.showDirections||selected||forceDirection(id),p=this.effectiveProperties(segment);
-    if(force||!segment.open&&(visual.visionSide||p.movementSide||p.actionSide||p.effectSide||p.crossingCost))passArrows(a,b,visual,p,segment.open,previewSide||1,force);
+    if(force||!segment.open&&(visual.visionSide||p.movementSide||p.actionSide||p.effectSide||p.movementEffectSide||p.crossingEffects?.length))passArrows(a,b,visual,p,segment.open,previewSide||1,force);
    }
   };
   ctx.save();

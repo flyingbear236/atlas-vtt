@@ -43,6 +43,7 @@ type peer struct {
 	characterWatch               uint64
 	characterDelta               bool
 	characterBaseline            *characterSnapshot
+	movementPreviewAt            time.Time
 	mapEventAt                   time.Time
 	mapSyncAt                    time.Time
 	mapEventBudget               float64
@@ -266,11 +267,21 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		s.diagnostic(slog.LevelWarn, "websocket.handshake_failed")
 		return
 	}
-	s.mu.Lock()
+	// Track this handler's lock ownership so a panic during a command can
+	// unwind without the disconnect cleanup trying to lock the same mutex.
+	locked := false
+	lock := func() { s.mu.Lock(); locked = true }
+	unlock := func() { locked = false; s.mu.Unlock() }
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+	lock()
 	ss := s.sessions[hello.Session]
 	if ss == nil {
 		s.diagnostic(slog.LevelWarn, "websocket.unknown_campaign")
-		s.mu.Unlock()
+		unlock()
 		c.WriteJSON(map[string]string{"type": "fatal", "message": "Сессия удалена или не существует"})
 		return
 	}
@@ -289,12 +300,12 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	}
 	if m == nil || m.Revoked {
 		s.diagnostic(slog.LevelWarn, "websocket.auth_failed")
-		s.mu.Unlock()
+		unlock()
 		c.WriteJSON(map[string]string{"type": "fatal", "message": "Нет доступа к кампании. Вернитесь к списку кампаний и войдите снова"})
 		return
 	}
 	if s.stopping {
-		s.mu.Unlock()
+		unlock()
 		return
 	}
 	s.peerWG.Add(1)
@@ -307,20 +318,15 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		previewRevision: 1,
 	}
 	s.peers[p] = true
-	s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)
-	s.send(p, s.snapshotCampaign(ss, p.member))
-	if s.storageDegraded {
-		s.send(p, map[string]string{"type": "storageError", "message": storageDegradedMessage})
-	}
-	s.publishPresence(ss, m, true, p)
-	s.mu.Unlock()
 	defer func() {
-		s.mu.Lock()
+		if !locked {
+			lock()
+		}
+		defer unlock()
 		delete(s.previewPeers, p.previewAssetKey)
 		delete(s.peers, p)
 		s.diagnostic(slog.LevelInfo, "websocket.disconnected", "campaign", p.session)
 		if s.sessions[ss.ID] != ss {
-			s.mu.Unlock()
 			return
 		}
 		stillOnline := false
@@ -331,8 +337,14 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.publishPresence(ss, m, stillOnline, nil)
-		s.mu.Unlock()
 	}()
+	s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)
+	s.send(p, s.snapshotCampaign(ss, p.member))
+	if s.storageDegraded {
+		s.send(p, map[string]string{"type": "storageError", "message": storageDegradedMessage})
+	}
+	s.publishPresence(ss, m, true, p)
+	unlock()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -380,9 +392,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		if msg.Seq > 0 && s.diag.Enabled(slog.LevelWarn) {
 			receivedAt = time.Now()
 		}
-		s.mu.Lock()
+		lock()
 		if s.stopping || m.Revoked || (player != nil && (player.Version != playerVersion || time.Now().Unix() >= playerExpiry)) {
-			s.mu.Unlock()
+			unlock()
 			return
 		}
 		if msg.Type == "diagnosticPing" {
@@ -403,14 +415,14 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				scene := ss.Scenes[p.sceneID]
 				if !sceneVisible(scene, m) || p.playerPreview && !scene.Published {
 					s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
-					s.mu.Unlock()
+					unlock()
 					continue
 				}
 				previousFloor, previousActive, previousRegion := p.floorID, p.activeTokenID, p.region
 				if memberIsGM(m) && !p.playerPreview && msg.ViewFloorID != "" {
 					if scene.Floors[msg.ViewFloorID].ID == "" {
 						s.send(p, map[string]string{"type": "error", "message": "Этаж не найден"})
-						s.mu.Unlock()
+						unlock()
 						continue
 					}
 					p.floorID = msg.ViewFloorID
@@ -579,6 +591,6 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		s.mu.Unlock()
+		unlock()
 	}
 }

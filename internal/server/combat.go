@@ -685,9 +685,26 @@ func (b *effectClockBatch) beginMovementTurn(scene *Scene, old maptools.Initiati
 // Validates before any mutation. The caller commits both state changes and the
 // reliable receipt together; no intermediate movement is sent or persisted.
 func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token) (CharacterInstance, error) {
+	return planCombatMove(ss, scene, p, c, old, nil)
+}
+
+type movementPreviewModel struct {
+	Multiplier  string   `json:"multiplier"`
+	TurnPercent *float64 `json:"turnPercent,omitempty"`
+	Remaining   int64    `json:"remaining"`
+	Maximum     int64    `json:"maximum"`
+}
+
+type movementPreviewResult struct {
+	Cost    int64                 `json:"cost"`
+	Effects []string              `json:"effects,omitempty"`
+	Model   *movementPreviewModel `json:"model,omitempty"`
+}
+
+func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, preview *movementPreviewResult) (CharacterInstance, error) {
 	bad := func(msg string) (CharacterInstance, error) { return CharacterInstance{}, fmt.Errorf("%s", msg) }
 	m := c.CombatMove
-	if c.Seq == 0 || m == nil || ss.CombatSceneID != scene.ID || p.sceneID != scene.ID {
+	if c.Seq == 0 && preview == nil || m == nil || ss.CombatSceneID != scene.ID || p.sceneID != scene.ID {
 		return bad("Боевое перемещение недоступно")
 	}
 	if old.ID == "" || !memberCanControlToken(p.member, old) || peerUsesPlayerProjection(p) && old.Hidden {
@@ -732,7 +749,17 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 	if moved && !scene.movementAllowed(old.FloorID, m.From, to, limits) {
 		return bad(movementBlockedIssue)
 	}
-	if !limited && !paid {
+	hits, err := movementCrossings(ss, scene, old.FloorID, m.From, to, limits.ignoreObstacles)
+	if err != nil {
+		return CharacterInstance{}, err
+	}
+	if preview != nil {
+		preview.Effects = crossingNames(ss, hits, !peerUsesPlayerProjection(p))
+	}
+	if !limited && !paid && len(hits) == 0 {
+		if preview != nil {
+			preview.Model = &movementPreviewModel{Multiplier: "1"}
+		}
 		return CharacterInstance{}, nil
 	}
 	registry, err := rollRegistry(ss)
@@ -742,8 +769,16 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 	instance := ss.CharacterInstances[cid]
 	var cost, remaining, maximum int64
 	var effective EffectiveCharacter
-	def := registry.Stats[stat]
-	if paid && turned || limited && def.V04 != nil && def.V04.Values()["cost_multiplier"] != nil {
+	if !limited && !paid {
+		if preview != nil {
+			if !peerUsesPlayerProjection(p) || !slices.ContainsFunc(hits, func(h crossingHit) bool { return !h.Public }) {
+				preview.Model = &movementPreviewModel{Multiplier: "1"}
+			}
+			return CharacterInstance{}, nil
+		}
+		return applyCrossingGrants(ss, registry, instance, hits)
+	}
+	if paid && (turned || preview != nil) || limited && registry.statPlan != nil {
 		effective, err = characterStatsForRegistry(instance, registry)
 		if err != nil {
 			return CharacterInstance{}, err
@@ -755,22 +790,26 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 	if err != nil {
 		return CharacterInstance{}, err
 	}
+	multiplierText := "1"
 	if limited && moved {
 		cost, ok = movementCost(scene.MapTools.Calibration, m.From, to)
 		if !ok {
 			return bad("Масштаб сцены не задан")
 		}
-		if !limits.ignoreObstacles {
-			extra := scene.obstacleCrossingCost(limits.presets, old.FloorID, m.From, to)
-			if extra > defs.MaxSafeInteger-cost {
-				return bad("Стоимость перемещения слишком велика")
+		if local := localCrossingGrants(hits); len(local) > 0 {
+			preset := registry.Presets[instance.PresetID]
+			effective, err = projectSpatialCharacterStats(instance, &preset, registry, local, nil)
+			if err != nil {
+				return CharacterInstance{}, err
 			}
-			cost += extra
 		}
-		if def.V04 != nil && def.V04.Values()["cost_multiplier"] != nil {
+		if registry.statPlan != nil {
 			multiplier, err := budgetMultiplier(effective, stat)
 			if err != nil {
 				return CharacterInstance{}, err
+			}
+			if preview != nil {
+				multiplierText = multiplier.RatString()
 			}
 			amount := new(big.Rat).Mul(big.NewRat(cost, 1), multiplier)
 			q, rem := new(big.Int), new(big.Int)
@@ -795,14 +834,34 @@ func validateCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token
 		}
 		cost += rotation
 	}
+	if preview != nil {
+		preview.Cost = cost
+		model := &movementPreviewModel{Multiplier: multiplierText, Remaining: remaining, Maximum: maximum}
+		if paid {
+			if percent, valid := turnCostPercent(effective.StatValues["stat."+stat+".turn_cost_percent"]); valid {
+				model.TurnPercent = &percent
+			} else {
+				model = nil
+			}
+		}
+		if !peerUsesPlayerProjection(p) || !slices.ContainsFunc(hits, func(h crossingHit) bool { return !h.Public }) {
+			preview.Model = model
+		}
+	}
 	if m.ExpectedCost != nil && *m.ExpectedCost != cost {
 		return bad("Стоимость манёвра изменилась. Повторите манёвр")
 	}
 	if cost > remaining {
 		return bad("Недостаточно ресурса перемещения")
 	}
-	if cost == 0 {
+	if preview != nil {
 		return CharacterInstance{}, nil
 	}
-	return WithResourceCurrent(instance, stat, defs.IntegerStatValue(remaining-cost)), nil
+	if cost == 0 && !slices.ContainsFunc(hits, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+		return CharacterInstance{}, nil
+	}
+	if cost != 0 {
+		instance = WithResourceCurrent(instance, stat, defs.IntegerStatValue(remaining-cost))
+	}
+	return applyCrossingGrants(ss, registry, instance, hits)
 }

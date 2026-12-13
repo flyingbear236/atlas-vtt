@@ -78,8 +78,9 @@ func readActionSpatial(f map[string]any) actionSpatialPolicy {
 // Stored only in the pending execution, not in the character or public view.
 // A nil snapshot means no trajectory was acquired; empty is a valid snapshot.
 type spatialActionEffects struct {
-	Actor  []EffectGrant `json:"actor,omitempty"`
-	Target []EffectGrant `json:"target,omitempty"`
+	Crossing []crossingHit `json:"crossing,omitempty"`
+	Actor    []EffectGrant `json:"actor,omitempty"`
+	Target   []EffectGrant `json:"target,omitempty"`
 }
 
 func mergeSpatialEffects(mechanics *rulesetMechanics, base *ActiveEffects, extra []EffectGrant) (*ActiveEffects, error) {
@@ -292,9 +293,13 @@ func traceSpatialAction(ss *Session, scene *Scene, floor string, from, to geom.S
 				props.Actions = nil
 			}
 			if !appliesOnSide(board.Side(props.EffectSide), edge, from) {
-				props.ActorEffects, props.TargetEffects = nil, nil
+				props.ActorEffects, props.TargetEffects, props.CrossingEffects = nil, nil, nil
 			}
 			if err := add("obstacle:"+floor+":"+hit.id, props); err != nil {
+				failure = err
+				return
+			}
+			if err := collectCrossing(&out.Crossing, props.CrossingEffects, "action", category, "obstacle:"+floor+":"+hit.id, props.PublicPreview != nil && *props.PublicPreview); err != nil {
 				failure = err
 				return
 			}
@@ -304,14 +309,21 @@ func traceSpatialAction(ss *Session, scene *Scene, floor string, from, to geom.S
 		return spatialActionEffects{}, failure
 	}
 	for _, a := range scene.Areas {
-		if a.FloorID != floor || a.Paused || slices.Contains(policy.ignoreAreas, a.Category) || a.Actions == nil && a.ActorEffects == nil && a.TargetEffects == nil {
+		if a.FloorID != floor || a.Paused || slices.Contains(policy.ignoreAreas, a.Category) || a.Actions == nil && a.ActorEffects == nil && a.TargetEffects == nil && !board.HasCrossingEvent(a.CrossingEffects, "action") {
 			continue
 		}
 		if areaIntersectsAction(a, scene, ss.Ruleset.obstaclePlan, from, to) {
 			if err := add("area:"+a.ID, board.ObstacleProperties{Actions: a.Actions, ActorEffects: a.ActorEffects, TargetEffects: a.TargetEffects}); err != nil {
 				return spatialActionEffects{}, err
 			}
+			if err := collectCrossing(&out.Crossing, a.CrossingEffects, "action", category, "area:"+a.ID, a.Visible && a.PublicPreview); err != nil {
+				return spatialActionEffects{}, err
+			}
 		}
+	}
+	out.Actor = append(out.Actor, localCrossingGrants(out.Crossing)...)
+	if len(out.Actor) > maxSpatialGrants {
+		return spatialActionEffects{}, fmt.Errorf("Слишком много пространственных эффектов")
 	}
 	return out, nil
 }
@@ -319,6 +331,9 @@ func traceSpatialAction(ss *Session, scene *Scene, floor string, from, to geom.S
 func validSavedSpatialEffects(e *spatialActionEffects) bool {
 	if e == nil {
 		return true
+	}
+	if !validCrossingHits(e.Crossing) {
+		return false
 	}
 	for _, grants := range [][]EffectGrant{e.Actor, e.Target} {
 		if len(grants) > maxSpatialGrants {

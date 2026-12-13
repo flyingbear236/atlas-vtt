@@ -191,6 +191,9 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 	if v == nil {
 		p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 	}
+	player := peerUsesPlayerProjection(p)
+	areas := projectAreas(ss, scene, player, floorID, p.region, v)
+	movementAreas := projectMovementAreas(scene, floorID, p.region, player, areas)
 	p.delivery++
 	message := map[string]any{
 		"type": "visionPatch", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery,
@@ -200,7 +203,11 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 		"removedTokens": removedTokens, "removedElements": removedElements, "assets": assets,
 		"characterDisplays": characterDisplaysForViewer(ss, registry, upsertTokens, p.member, p.playerPreview),
 		"initiative":        projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), v),
-		"areas":             trackAreaContours(p, projectAreas(ss, scene, peerUsesPlayerProjection(p), floorID, p.region, v), true),
+		"areas":             trackAreaContours(p, areas, true),
+		"movementAreas":     movementAreas,
+	}
+	if player && ss.CombatSceneID == scene.ID {
+		message["movementWalls"] = projectMovementWalls(ss, scene, floorID, p.region, v, true)
 	}
 	if len(combatMove) > 0 && combatMove[0] {
 		if old, ok := previousTokens[changedToken]; ok {

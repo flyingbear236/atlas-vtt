@@ -29,7 +29,7 @@ function build(edges){
   node.right=branch(items.slice(middle));
   return node;
  }
- return {root:branch(entries),joins,hasCosts:edges.some(e=>e[5]||e[6])};
+ return {root:branch(entries),joins};
 }
 
 function determinant(x,y,dx,dy){
@@ -69,19 +69,26 @@ export function obstacleContact(edges,from,to){
  return hit.length?{parameter,edges:hit}:null;
 }
 
-export function adjacentObstacles(edges,point){
- return indices.get(edges)?.joins.get(pointKey(point.x,point.y))||[];
+// Unlike collision contact, a spatial-effect trace needs every crossed edge,
+// including coincident edges and the shared endpoint of split walls.
+export function obstacleIntersections(edges,from,to){
+ if(!edges?.length)return [];
+ let index=indices.get(edges);
+ if(!index){index=build(edges);indices.set(edges,index);}
+ const path=bounds(from.x,from.y,to.x,to.y),hits=[];
+ function visit(node){
+  if(!overlaps(node.bounds,path))return;
+  if(!node.items){visit(node.left);visit(node.right);return;}
+  for(const edge of node.items){
+   if(!overlaps(edge.bounds,path))continue;
+   const [ax,ay,bx,by,side=0]=edge.coordinates;
+   if(side&&Math.sign(determinant(bx-ax,by-ay,from.x-ax,from.y-ay))!==side)continue;
+   if(intersection(edge.coordinates,from,to)!==null)hits.push(edge.coordinates);
+  }
+ }
+ visit(index.root);return hits;
 }
 
-// Costs use the same cached spatial index as collision queries, with no scan of distant edges.
-export function obstacleCrossingCost(edges,from,to){
- if(!edges?.length)return 0;
- let index=indices.get(edges);if(!index){index=build(edges);indices.set(edges,index);}
- if(!index.hasCosts)return 0;
- const path=bounds(from.x,from.y,to.x,to.y);let cost=0,vertices;
- function visit(node){if(!overlaps(node.bounds,path))return;if(!node.items){visit(node.left);visit(node.right);return;}
-  for(const edge of node.items){const [ax,ay,bx,by,,positive=0,negative=0]=edge.coordinates;if(!positive&&!negative||!overlaps(edge.bounds,path)||intersection(edge.coordinates,from,to)===null)continue;const charge=determinant(bx-ax,by-ay,from.x-ax,from.y-ay)>0?positive:negative;if(!charge)continue;
-   const atA=determinant(to.x-from.x,to.y-from.y,ax-from.x,ay-from.y)===0,atB=determinant(to.x-from.x,to.y-from.y,bx-from.x,by-from.y)===0;
-   if(atA||atB){vertices??=new Map();const key=atA?pointKey(ax,ay):pointKey(bx,by);vertices.set(key,Math.max(vertices.get(key)||0,charge));}else cost+=charge;}
- }visit(index.root);if(vertices)for(const charge of vertices.values())cost+=charge;return cost;
+export function adjacentObstacles(edges,point){
+ return indices.get(edges)?.joins.get(pointKey(point.x,point.y))||[];
 }

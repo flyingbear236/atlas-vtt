@@ -29,18 +29,41 @@ type ObstacleSettings struct {
 // Nil fields inherit. A non-nil empty map or slice clears the inherited field.
 // Category values are true for blocked and false for explicitly allowed.
 type ObstacleProperties struct {
-	MovementSide   *int             `json:"movementSide,omitempty"`
-	ActionSide     *int             `json:"actionSide,omitempty"`
-	EffectSide     *int             `json:"effectSide,omitempty"`
-	CostSide       *int             `json:"costSide,omitempty"`
-	CrossingCost   *int             `json:"crossingCost,omitempty"`
-	PublicPreview  *bool            `json:"publicPreview,omitempty"`
-	BlocksMovement *bool            `json:"blocksMovement,omitempty"`
-	BlocksVision   *bool            `json:"blocksVision,omitempty"`
-	Actions        *map[string]bool `json:"actions,omitempty"`
-	Areas          *map[string]bool `json:"areas,omitempty"`
-	ActorEffects   *[]string        `json:"actorEffects,omitempty"`
-	TargetEffects  *[]string        `json:"targetEffects,omitempty"`
+	MovementSide       *int              `json:"movementSide,omitempty"`
+	ActionSide         *int              `json:"actionSide,omitempty"`
+	EffectSide         *int              `json:"effectSide,omitempty"`
+	MovementEffectSide *int              `json:"movementEffectSide,omitempty"`
+	CrossingEffects    *[]CrossingEffect `json:"crossingEffects,omitempty"`
+	PublicPreview      *bool             `json:"publicPreview,omitempty"`
+	BlocksMovement     *bool             `json:"blocksMovement,omitempty"`
+	BlocksVision       *bool             `json:"blocksVision,omitempty"`
+	Actions            *map[string]bool  `json:"actions,omitempty"`
+	Areas              *map[string]bool  `json:"areas,omitempty"`
+	ActorEffects       *[]string         `json:"actorEffects,omitempty"`
+	TargetEffects      *[]string         `json:"targetEffects,omitempty"`
+}
+
+// CrossingEffect is a grant to the actor whose movement or action intersects geometry.
+// A missing duration is a trajectory-local modifier; zero is an immediate write;
+// positive durations are seconds, and -1 is unlimited.
+const StandardLedgeEffectID = "atlas_ledge_descent"
+
+type CrossingEffect struct {
+	Event    string `json:"event"`
+	Category string `json:"category,omitempty"`
+	Effect   string `json:"effect"`
+	Duration *int64 `json:"duration,omitempty"`
+}
+
+func HasCrossingEvent(refs *[]CrossingEffect, event string) bool {
+	if refs != nil {
+		for _, r := range *refs {
+			if r.Event == event {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type ObstaclePreset struct {
@@ -99,13 +122,10 @@ func ValidObstacleKind(kind string) bool {
 }
 
 func ValidateObstacleProperties(p ObstacleProperties, effects map[string]*defs.RulesetFields, checkEffects bool) error {
-	for _, side := range []*int{p.MovementSide, p.ActionSide, p.EffectSide, p.CostSide} {
+	for _, side := range []*int{p.MovementSide, p.ActionSide, p.EffectSide, p.MovementEffectSide} {
 		if side != nil && (*side < -1 || *side > 1) {
 			return geom.ErrInvalidGeometry
 		}
-	}
-	if p.CrossingCost != nil && (*p.CrossingCost < 0 || *p.CrossingCost > 1000000) {
-		return geom.ErrInvalidGeometry
 	}
 	totalBytes := 0
 	for _, categories := range []*map[string]bool{p.Actions, p.Areas} {
@@ -144,6 +164,31 @@ func ValidateObstacleProperties(p ObstacleProperties, effects map[string]*defs.R
 			seen[ref] = true
 		}
 	}
+	if p.CrossingEffects != nil {
+		if len(*p.CrossingEffects) > MaxObstacleReferences {
+			return geom.ErrGeometryLimitExceeded
+		}
+		for _, r := range *p.CrossingEffects {
+			totalBytes += len(r.Effect) + len(r.Category) + len(r.Event)
+			if (r.Event != "move" && r.Event != "action") || defs.ValidateID(r.Effect) != nil || r.Category != "" && (r.Event != "action" || defs.ValidateID(r.Category) != nil) || r.Duration != nil && (*r.Duration < -1 || *r.Duration > 86400) {
+				return fmt.Errorf("invalid crossing effect %q", r.Effect)
+			}
+			if checkEffects {
+				def := effects[r.Effect]
+				if def == nil {
+					if r.Effect == StandardLedgeEffectID && r.Event == "move" && r.Duration == nil {
+						continue
+					}
+					return fmt.Errorf("unknown crossing effect %q", r.Effect)
+				}
+				f := def.Values()
+				periodic := f["kind"] == "periodic"
+				if f["scope"] == "source" || r.Duration == nil && periodic || r.Duration != nil && *r.Duration == 0 && !periodic || r.Duration != nil && *r.Duration != 0 && f["tick_at"] == "immediate" {
+					return fmt.Errorf("invalid crossing effect lifetime %q", r.Effect)
+				}
+			}
+		}
+	}
 	if totalBytes > maxObstacleReferenceBytes {
 		return geom.ErrGeometryLimitExceeded
 	}
@@ -168,11 +213,11 @@ func (s ObstacleSegment) Properties(presets *CompiledObstaclePresets) ObstaclePr
 	if o.EffectSide != nil {
 		properties.EffectSide = o.EffectSide
 	}
-	if o.CostSide != nil {
-		properties.CostSide = o.CostSide
+	if o.MovementEffectSide != nil {
+		properties.MovementEffectSide = o.MovementEffectSide
 	}
-	if o.CrossingCost != nil {
-		properties.CrossingCost = o.CrossingCost
+	if o.CrossingEffects != nil {
+		properties.CrossingEffects = o.CrossingEffects
 	}
 
 	if o.PublicPreview != nil {
@@ -288,6 +333,9 @@ func ValidateObstacleGeometry(g *ObstacleGeometry) error {
 				totalReferences += len(*refs)
 			}
 		}
+		if p.CrossingEffects != nil {
+			totalReferences += len(*p.CrossingEffects)
+		}
 		if totalReferences > maxFloorObstacleReferences {
 			return geom.ErrGeometryLimitExceeded
 		}
@@ -300,7 +348,7 @@ func ValidateObstacleGeometry(g *ObstacleGeometry) error {
 
 func DecodeObstaclePreset(fields *defs.RulesetFields) (ObstaclePreset, error) {
 	f := fields.Values()
-	if err := defs.CheckStepFields(f, "name kind blocks_movement blocks_vision actions areas actor_effects target_effects public_preview color line_width vision_side hide_tokens movement_side action_side effect_side cost_side crossing_cost"); err != nil {
+	if err := defs.CheckStepFields(f, "name kind blocks_movement blocks_vision actions areas actor_effects target_effects public_preview color line_width vision_side hide_tokens movement_side action_side effect_side movement_effect_side crossing_effects"); err != nil {
 		return ObstaclePreset{}, err
 	}
 	name, _ := f["name"].(string)
@@ -352,10 +400,10 @@ func DecodeObstaclePreset(fields *defs.RulesetFields) (ObstaclePreset, error) {
 
 func DecodeSpatialProperties(f map[string]any) (ObstacleProperties, error) {
 	var props ObstacleProperties
-	for key, dest := range map[string]**int{"movement_side": &props.MovementSide, "action_side": &props.ActionSide, "effect_side": &props.EffectSide, "cost_side": &props.CostSide, "crossing_cost": &props.CrossingCost} {
+	for key, dest := range map[string]**int{"movement_side": &props.MovementSide, "action_side": &props.ActionSide, "effect_side": &props.EffectSide, "movement_effect_side": &props.MovementEffectSide} {
 		if v, exists := f[key]; exists {
 			n, ok := v.(int64)
-			if !ok || (key == "crossing_cost" && (n < 0 || n > 1000000)) || (key != "crossing_cost" && (n < -1 || n > 1)) {
+			if !ok || n < -1 || n > 1 {
 				return props, geom.ErrInvalidGeometry
 			}
 			value := int(n)
@@ -406,7 +454,41 @@ func DecodeSpatialProperties(f map[string]any) (ObstacleProperties, error) {
 			*dest = &values
 		}
 	}
-	return props, nil
+	if raw, exists := f["crossing_effects"]; exists {
+		rows, ok := raw.([]any)
+		if !ok || len(rows) > MaxObstacleReferences {
+			return props, fmt.Errorf("crossing_effects must be an array of tables")
+		}
+		values := make([]CrossingEffect, 0, len(rows))
+		for _, row := range rows {
+			m, ok := row.(map[string]any)
+			if !ok {
+				return props, fmt.Errorf("invalid crossing effect")
+			}
+			if err := defs.CheckStepFields(m, "event category effect duration"); err != nil {
+				return props, err
+			}
+			r := CrossingEffect{}
+			r.Event, _ = m["event"].(string)
+			r.Effect, _ = m["effect"].(string)
+			if v, exists := m["category"]; exists {
+				r.Category, ok = v.(string)
+				if !ok {
+					return props, fmt.Errorf("invalid crossing category")
+				}
+			}
+			if v, exists := m["duration"]; exists {
+				n, ok := v.(int64)
+				if !ok {
+					return props, fmt.Errorf("crossing duration must be integer seconds")
+				}
+				r.Duration = &n
+			}
+			values = append(values, r)
+		}
+		props.CrossingEffects = &values
+	}
+	return props, ValidateObstacleProperties(props, nil, false)
 }
 
 // Side returns zero for a symmetric policy.

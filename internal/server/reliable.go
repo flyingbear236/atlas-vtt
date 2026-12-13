@@ -172,6 +172,7 @@ type Command struct {
 	InitiativeCommand        *maptools.InitiativeCommand `json:"initiativeCommand,omitempty"`
 	MapEvent                 *maptools.MapEvent          `json:"mapEvent,omitempty"`
 	Type                     string                      `json:"type"`
+	MovementPreviewID        uint64                      `json:"movementPreviewId,omitempty"`
 	DiagnosticNonce          uint64                      `json:"diagnosticNonce,omitempty"`
 	Token                    Token                       `json:"token"`
 	Properties               Properties                  `json:"properties"`
@@ -312,6 +313,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if operation := s.beginDiagnosticOperation(ss, p, c); operation != nil {
 			defer s.finishDiagnosticOperation(ss, p, c, operation)
 		}
+	}
+	if c.Type == "movementPreview" {
+		s.sendMovementPreview(ss, p, c)
+		return
 	}
 	if c.Type == "roll" || c.Type == "actionExecute" {
 		s.diceCommand(ss, p, c)
@@ -534,6 +539,28 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if !scene.movementAllowed(old.FloorID, from, to, limits) {
 				issue = movementBlockedIssue
 				break
+			}
+			hits, err := movementCrossings(ss, scene, old.FloorID, from, to, limits.ignoreObstacles)
+			if err != nil {
+				issue = err.Error()
+				break
+			}
+			if old.CharacterInstanceID != "" && slices.ContainsFunc(hits, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+				registry, err := rollRegistry(ss)
+				if err != nil {
+					issue = err.Error()
+					break
+				}
+				before := ss.CharacterInstances[old.CharacterInstanceID]
+				next, err := applyCrossingGrants(ss, registry, before, hits)
+				if err != nil {
+					issue = err.Error()
+					break
+				}
+				updatedCharacterID = next.ID
+				updatedCharacterBefore = before
+				ss.CharacterInstances[next.ID] = next
+				characterStateChanged = true
 			}
 		}
 		t.X = c.Token.X
@@ -832,6 +859,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 	}
 	if issue == "" && changed {
+		if updatedCharacterID != "" {
+			ss.trackTimedCharacter(updatedCharacterID, time.Now())
+		}
 		s.publish(ss, sceneID, kind, old, exists, t, c.Type == "combatMove" && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID)
 		if c.Type == "create" || c.Type == "delete" || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs) || c.Type == "properties" && updatedCharacterID != "" {
 			s.publishBestiaryChanged(ss)

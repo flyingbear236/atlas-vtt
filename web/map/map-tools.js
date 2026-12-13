@@ -1,3 +1,4 @@
+import {crossingEffectInputs} from './obstacle-editor.js';
 import {paint} from '../themes/theme.js';
 import {CombatHUD,CombatSettingsPanel} from '../combat/combat-ui.js';
 // The map and its camera use scene units. Physical units are a presentation
@@ -227,9 +228,9 @@ export class MapToolsRuntime{
   this.wizardLength.oninput=()=>this.updateWizardInput();this.wizardUnit.onchange=()=>this.updateWizardInput();this.wizardVisible.onchange=()=>this.updateWizardInput();
   this.wizardPanel.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===this.wizardLength&&!e.isComposing){e.preventDefault();this.wizardNextStep();}});
  }
- areaPolicyControls(field){return {actions:field('Категории действий (ID блокирует, !ID пропускает)',el('input',{type:'text'})),actorEffects:field('Эффекты на исполнителя (ID через запятую)',el('input',{type:'text'})),targetEffects:field('Эффекты на цель (ID через запятую)',el('input',{type:'text'})),publicPreview:field('Публичная подсказка прицеливания',el('input',{type:'checkbox'}))};}
- fillAreaPolicy(controls,p={}){if(!controls)return;controls.actions.value=Object.entries(p.actions||{}).map(([id,block])=>block?id:'!'+id).join(', ');for(const k of ['actorEffects','targetEffects'])controls[k].value=(p[k]||[]).join(', ');controls.publicPreview.checked=!!p.publicPreview;}
- readAreaPolicy(controls){if(!controls)return {};const ids=k=>controls[k].value.split(',').map(s=>s.trim()).filter(Boolean);return {actions:Object.fromEntries(ids('actions').map(id=>id.startsWith('!')?[id.slice(1),false]:[id,true])),actorEffects:ids('actorEffects'),targetEffects:ids('targetEffects'),publicPreview:controls.publicPreview.checked};}
+ areaPolicyControls(field){return {actions:field('Категории действий (ID блокирует, !ID пропускает)',el('input',{type:'text'})),actorEffects:field('Эффекты на исполнителя (ID через запятую)',el('input',{type:'text'})),targetEffects:field('Эффекты на цель (ID через запятую)',el('input',{type:'text'})),crossingEffects:field('Эффекты пересечения',el('div')),publicPreview:field('Публичная подсказка прицеливания',el('input',{type:'checkbox'}))};}
+ fillAreaPolicy(controls,p={}){if(!controls)return;controls.actions.value=Object.entries(p.actions||{}).map(([id,block])=>block?id:'!'+id).join(', ');for(const k of ['actorEffects','targetEffects'])controls[k].value=(p[k]||[]).join(', ');controls.crossingEffects.replaceChildren();controls.readCrossings=crossingEffectInputs(controls.crossingEffects,p.crossingEffects,{crossingEffects:this.getState()?.obstacleOptions?.crossingEffects||{}});controls.publicPreview.checked=!!p.publicPreview;}
+ readAreaPolicy(controls){if(!controls)return {};const ids=k=>controls[k].value.split(',').map(s=>s.trim()).filter(Boolean);return {actions:Object.fromEntries(ids('actions').map(id=>id.startsWith('!')?[id.slice(1),false]:[id,true])),actorEffects:ids('actorEffects'),targetEffects:ids('targetEffects'),crossingEffects:controls.readCrossings?.()||[],publicPreview:controls.publicPreview.checked};}
  buildManualAreaUI(){
   this.manualAreaForm=el('div',{class:'map-tool-config map-area-form'});
   const field=(label,control)=>{const row=el('label',{},label);row.append(control);this.manualAreaForm.append(row);return control;};
@@ -310,7 +311,7 @@ export class MapToolsRuntime{
   if(this.manualAreaCategory?.value.trim())settings.category=this.manualAreaCategory.value.trim();
   if(this.manualAreaIgnore?.checked)settings.ignoreObstacles=true;
   if(this.manualAreaPolicy)Object.assign(settings,this.readAreaPolicy(this.manualAreaPolicy));
-  else for(const key of ['actions','actorEffects','targetEffects','publicPreview'])if(defaults[key]!=null)settings[key]=defaults[key];
+  else for(const key of ['actions','actorEffects','targetEffects','crossingEffects','publicPreview'])if(defaults[key]!=null)settings[key]=defaults[key];
   return settings;
  }
  startManualArea(){

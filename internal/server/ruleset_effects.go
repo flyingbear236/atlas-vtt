@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"planar/internal/board"
 	defs "planar/internal/definition"
 	"planar/internal/maptools"
 	"planar/internal/rulesource"
@@ -91,6 +92,12 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 			}
 		}
 		effects[id] = e
+	}
+	if stat := movementResourceID(s.Registry.Stats); stat != "" && effects[board.StandardLedgeEffectID] == nil {
+		id := board.StandardLedgeEffectID
+		if p := s.expressions["effect."+id+".formula"]; p != nil {
+			effects[id] = &compiledEffect{id: id, targets: []string{"stat." + stat + ".cost_multiplier"}, formula: p, formulaSource: "target * 2", unique: true, priority: 100, manualAreaBlocked: true}
+		}
 	}
 	return effects
 }

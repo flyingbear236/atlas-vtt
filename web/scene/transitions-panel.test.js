@@ -35,6 +35,21 @@ test('panel selects an endpoint, switches floors in visual order, edits both lab
  state.floors.upper.order=-1;panel.render(state,selectedId,selectedKey);assert.deepEqual(byClass(mount,'transition-floor-label').map(n=>n.textContent),['Низ','Верх','Низ','Верх']);
 });
 
+test('floor names move only the chosen endpoint; active names and drafting do not send updates',t=>{
+ const prior=globalThis.document;globalThis.document={createElement:fakeNode};t.after(()=>{if(prior)globalThis.document=prior;else delete globalThis.document;});
+ const state=makeState(),mount=fakeNode('section'),calls=[];
+ const panel=new TransitionsPanel(mount,{focus(){},update:(id,patch)=>{calls.push([id,patch]);state.transitions[id]={...state.transitions[id],...patch};panel.render(state,'t','endpointA');},create(){},close(){},menu(){}});
+ panel.render(state,'t','endpointA');
+ const labels=()=>byClass(mount,'transition-floor-label');
+ assert.equal(labels()[0].tag,'button');assert.equal(labels()[0].attrs['aria-pressed'],'true');
+ labels()[0].onclick();assert.equal(calls.length,0);
+ labels()[1].onclick();assert.equal(calls.length,1);assert.deepEqual(state.transitions.t.endpointA,{...a,floorId:'lower'});assert.deepEqual(state.transitions.t.endpointB,b);
+ assert.equal(labels()[1].attrs['aria-pressed'],'true');assert.equal(byClass(mount,'transition-floor-switch')[0].attrs['aria-checked'],'true');
+ labels()[2].onclick();assert.equal(state.transitions.t.endpointB.floorId,'upper');assert.equal(state.transitions.t.endpointA.floorId,'lower');
+ byClass(mount,'transition-floor-switch')[0].onclick();assert.equal(state.transitions.t.endpointA.floorId,'upper');
+ panel.render(state,'t','endpointA',true);assert.ok(labels().every(n=>n.disabled));labels()[1].onclick();assert.equal(calls.length,3);
+});
+
 test('application commits every transformed geometry field, preserving the endpoint label',async()=>{
  const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8'),state=makeState(),calls=[];

@@ -28,6 +28,7 @@ func obstaclePresetProjection(rules RulesetSnapshot) map[string]board.ObstaclePr
 // actual IDs and the names of effects accepted by obstacle policies.
 func obstacleEditorOptions(r RulesetSnapshot) map[string]map[string]string {
 	actions, areas, effects := map[string]string{"default": "По умолчанию"}, map[string]string{}, map[string]string{}
+	crossing := map[string]string{board.StandardLedgeEffectID: "Спуск с высокого уступа"}
 	var scan func(any)
 	scan = func(raw any) {
 		switch v := raw.(type) {
@@ -64,14 +65,17 @@ func obstacleEditorOptions(r RulesetSnapshot) map[string]map[string]string {
 			continue
 		}
 		scan(e.Values())
-		if e.Values()["kind"] == "periodic" || e.Values()["scope"] == "source" {
+		if e.Values()["scope"] == "source" {
 			continue
 		}
 		name, _ := e.Values()["name"].(string)
 		if name == "" {
 			name = id
 		}
-		effects[id] = name
+		crossing[id] = name
+		if e.Values()["kind"] != "periodic" {
+			effects[id] = name
+		}
 	}
 	for _, p := range obstaclePresetProjection(r) {
 		if p.Properties.Actions != nil {
@@ -87,7 +91,7 @@ func obstacleEditorOptions(r RulesetSnapshot) map[string]map[string]string {
 			}
 		}
 	}
-	return map[string]map[string]string{"actions": actions, "areas": areas, "effects": effects}
+	return map[string]map[string]string{"actions": actions, "areas": areas, "effects": effects, "crossingEffects": crossing}
 }
 
 func (s *Server) saveObstaclePreset(w http.ResponseWriter, r *http.Request) {
@@ -492,8 +496,8 @@ func compileObstaclePresets(s RulesetSnapshot) (*board.CompiledObstaclePresets, 
 		compiled.Values[key] = preset
 		p := preset.Properties
 		// Include inherited sides even when blocking is overridden on an edge.
-		if p.BlocksMovement != nil && *p.BlocksMovement || board.Side(p.MovementSide) != 0 || board.Side(p.CrossingCost) != 0 || board.Side(p.CostSide) != 0 {
-			fmt.Fprintf(&movement, "%q:%t:%d:%d:%d;", key, p.BlocksMovement != nil && *p.BlocksMovement, board.Side(p.MovementSide), board.Side(p.CrossingCost), board.Side(p.CostSide))
+		if p.BlocksMovement != nil && *p.BlocksMovement || board.Side(p.MovementSide) != 0 {
+			fmt.Fprintf(&movement, "%q:%t:%d;", key, p.BlocksMovement != nil && *p.BlocksMovement, board.Side(p.MovementSide))
 		}
 	}
 	compiled.Movement = movement.String()
@@ -537,11 +541,22 @@ func compileObstaclePresetEdit(r RulesetSnapshot, key string, p board.ObstaclePr
 	if o.EffectSide != nil {
 		fields["effect_side"] = int64(*o.EffectSide)
 	}
-	if o.CostSide != nil {
-		fields["cost_side"] = int64(*o.CostSide)
+	if o.MovementEffectSide != nil {
+		fields["movement_effect_side"] = int64(*o.MovementEffectSide)
 	}
-	if o.CrossingCost != nil {
-		fields["crossing_cost"] = int64(*o.CrossingCost)
+	if o.CrossingEffects != nil {
+		rows := make([]any, 0, len(*o.CrossingEffects))
+		for _, r := range *o.CrossingEffects {
+			m := map[string]any{"event": r.Event, "effect": r.Effect}
+			if r.Category != "" {
+				m["category"] = r.Category
+			}
+			if r.Duration != nil {
+				m["duration"] = *r.Duration
+			}
+			rows = append(rows, m)
+		}
+		fields["crossing_effects"] = rows
 	}
 
 	if o.PublicPreview != nil {

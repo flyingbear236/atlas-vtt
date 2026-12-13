@@ -125,7 +125,7 @@ function guideEdges(state,floor){
  const edges=[];
  if(geometry&&state.obstacles.floorId===floor)for(const [id,s] of Object.entries(geometry.segments||{})){
   if(s.open)continue;const a=geometry.nodes[s.a],b=geometry.nodes[s.b],props={...presets?.[s.presetId]?.properties,...s.overrides};
-  if(a&&b&&(props.actions||props.actorEffects?.length||props.targetEffects?.length))edges.push({id,a,b,preset:s.presetId,props,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});
+  if(a&&b&&(props.actions||props.actorEffects?.length||props.targetEffects?.length||props.crossingEffects?.some(r=>r.event==='action')))edges.push({id,a,b,preset:s.presetId,props,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});
  }
  if(!geometry)for(const e of hints||[]){if(e.floorId!==floor)continue;const {a,b}=e;edges.push({id:e.doorId,a,b,preset:e.preset,props:e.policy,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});}
  geometryCache={geometry,presets,floor,hints,edges};return edges;
@@ -133,7 +133,7 @@ function guideEdges(state,floor){
 export function traceActionGuide(state,floor,a,b,policy={},excludedDoor=''){
  const hits=[];if(!state?.spatialActionsEnabled||policy.ignore_spatial||policy.spatial===false)return {hits};
  const category=policy.spatial_category||'default';
- const add=(t,p,side=0)=>{const blocked=(!p.actionSide||p.actionSide===side)&&!!(p.actions?.[category]??p.actions?.default),modified=(!p.effectSide||p.effectSide===side)&&!!(p.modified||p.actorEffects?.length||p.targetEffects?.length);if(blocked||modified)hits.push({t,blocked,modified});};
+ const add=(t,p,side=0)=>{const blocked=(!p.actionSide||p.actionSide===side)&&!!(p.actions?.[category]??p.actions?.default),modified=(!p.effectSide||p.effectSide===side)&&!!(p.modified||p.modifiedCategories?.includes(category)||p.actorEffects?.length||p.targetEffects?.length||p.crossingEffects?.some(r=>r.event==='action'&&(!r.category||r.category===category)));if(blocked||modified)hits.push({t,blocked,modified});};
  const left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y);
  for(const e of guideEdges(state,floor)){if(e.id===excludedDoor||policy.ignore_obstacle_presets?.includes(e.preset)||e.left>right||e.right<left||e.top>bottom||e.bottom<top)continue;const t=hitParameter(a,b,e.a,e.b);if(t!==null)add(t,e.props,Math.sign(cross(e.b.x-e.a.x,e.b.y-e.a.y,a.x-e.a.x,a.y-e.a.y)));}
  const scale=settingsOf(state).calibration?.metersPerUnit;

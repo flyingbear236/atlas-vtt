@@ -610,11 +610,12 @@ func validateActionCallState(root, frame *actionProgress, depth int) error {
 // A GM explicitly opts in to exposing reactions for visible geometry. Effect
 // identifiers and formulas remain server-side even for public reactions.
 type publicActionPolicy struct {
-	ActionSide int             `json:"actionSide,omitempty"`
-	EffectSide int             `json:"effectSide,omitempty"`
-	Actions    map[string]bool `json:"actions,omitempty"`
-	Modified   bool            `json:"modified,omitempty"`
-	Category   string          `json:"category,omitempty"`
+	ActionSide         int             `json:"actionSide,omitempty"`
+	EffectSide         int             `json:"effectSide,omitempty"`
+	Actions            map[string]bool `json:"actions,omitempty"`
+	Modified           bool            `json:"modified,omitempty"`
+	ModifiedCategories []string        `json:"modifiedCategories,omitempty"`
+	Category           string          `json:"category,omitempty"`
 }
 
 type publicActionEdge struct {
@@ -632,6 +633,23 @@ func actionHintPolicy(actions *map[string]bool, actor, target *[]string, categor
 		p.Actions = *actions
 	}
 	return p
+}
+
+func (p *publicActionPolicy) addCrossing(rules *[]board.CrossingEffect) {
+	if rules == nil {
+		return
+	}
+	for _, r := range *rules {
+		if r.Event != "action" {
+			continue
+		}
+		if r.Category == "" {
+			p.Modified = true
+		} else if !slices.Contains(p.ModifiedCategories, r.Category) {
+			p.ModifiedCategories = append(p.ModifiedCategories, r.Category)
+		}
+	}
+	slices.Sort(p.ModifiedCategories)
 }
 
 func projectActionHints(ss *Session, scene *Scene, floor string, region *SceneRegion, v *peerVision, player bool) []publicActionEdge {
@@ -659,6 +677,7 @@ func projectActionHints(ss *Session, scene *Scene, floor string, region *SceneRe
 				continue
 			}
 			hint := publicActionEdge{FloorID: floor, A: a, B: b, Preset: hit.preset, Policy: actionHintPolicy(p.Actions, p.ActorEffects, p.TargetEffects, "")}
+			hint.Policy.addCrossing(p.CrossingEffects)
 			hint.Policy.ActionSide, hint.Policy.EffectSide = board.Side(p.ActionSide), board.Side(p.EffectSide)
 			if segment.Kind == "door" {
 				hint.DoorID = hit.id

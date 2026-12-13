@@ -413,26 +413,84 @@ line_width = 3.5
 	}
 }
 
-func TestDirectionalMovementAndCrossingCost(t *testing.T) {
+func TestDirectionalMovementAndCrossingEffects(t *testing.T) {
 	scene := newScene("direction", "Direction")
 	id := firstFloorID(scene)
 	floor := scene.Floors[id]
-	yes, blockedSide, costSide, cost := true, -1, 1, 1000
-	props := board.ObstacleProperties{BlocksMovement: &yes, MovementSide: &blockedSide, CostSide: &costSide, CrossingCost: &cost}
-	floor.Obstacles = &board.ObstacleGeometry{Nodes: map[string]geom.ScenePoint{"a": {X: 0, Y: 0}, "b": {X: 50, Y: 0}, "c": {X: 100, Y: 0}}, Segments: map[string]board.ObstacleSegment{"left": {A: "a", B: "b", Kind: "wall", Overrides: props}, "right": {A: "c", B: "b", Kind: "wall", Overrides: board.ObstacleProperties{BlocksMovement: &yes, MovementSide: &costSide, CostSide: &blockedSide, CrossingCost: &cost}}}}
+	yes, blockedSide, effectSide := true, -1, 1
+	rules := []board.CrossingEffect{{Event: "move", Effect: board.StandardLedgeEffectID}}
+	props := board.ObstacleProperties{BlocksMovement: &yes, MovementSide: &blockedSide, MovementEffectSide: &effectSide, CrossingEffects: &rules}
+	floor.Obstacles = &board.ObstacleGeometry{Nodes: map[string]geom.ScenePoint{"a": {X: 0, Y: 0}, "b": {X: 50, Y: 0}, "c": {X: 100, Y: 0}}, Segments: map[string]board.ObstacleSegment{"left": {A: "a", B: "b", Kind: "wall", Overrides: props}, "right": {A: "c", B: "b", Kind: "wall", Overrides: board.ObstacleProperties{BlocksMovement: &yes, MovementSide: &effectSide, MovementEffectSide: &blockedSide, CrossingEffects: &rules}}}}
 	scene.Floors[id] = floor
 	scene.ObstacleSettings.Collisions = true
 	high, low := geom.ScenePoint{X: 50, Y: 10}, geom.ScenePoint{X: 50, Y: -10}
 	if !scene.obstaclesAllowMove(nil, id, high, low) || scene.obstaclesAllowMove(nil, id, low, high) {
 		t.Fatal("directional collision mismatch")
 	}
-	if got := scene.obstacleCrossingCost(nil, id, high, low); got != 1000 {
-		t.Fatalf("shared vertex charged %d", got)
+	ss := &Session{}
+	if got, err := movementCrossings(ss, scene, id, high, low, false); err != nil || len(got) != 1 {
+		t.Fatalf("shared vertex effects: %v %v", got, err)
 	}
-	if got := scene.obstacleCrossingCost(nil, id, low, high); got != 0 {
-		t.Fatalf("wrong direction charged %d", got)
+	if got, err := movementCrossings(ss, scene, id, low, high, false); err != nil || len(got) != 0 {
+		t.Fatalf("wrong direction effects: %v %v", got, err)
 	}
-	if got := scene.obstacleIndex(floor, nil).wire; len(got) != 2 || len(got[0]) != 7 {
+	if got := scene.obstacleIndex(floor, nil).wire; len(got) != 2 || len(got[0]) != 5 {
 		t.Fatalf("missing directional projection: %v", got)
+	}
+}
+
+func TestMovementGuideCoverageAndPrivateSources(t *testing.T) {
+	scene := newScene("guide", "Guide")
+	floorID := firstFloorID(scene)
+	floor := scene.Floors[floorID]
+	yes, side := true, 1
+	rules := []board.CrossingEffect{{Event: "move", Effect: board.StandardLedgeEffectID}}
+	geometry := &board.ObstacleGeometry{Nodes: map[string]geom.ScenePoint{"a": {X: 100, Y: 0}, "b": {X: 100, Y: 50}}, Segments: map[string]board.ObstacleSegment{"e": {A: "a", B: "b", Kind: "wall", Overrides: board.ObstacleProperties{CrossingEffects: &rules, PublicPreview: &yes, MovementEffectSide: &side}}}}
+	floor.Obstacles = geometry
+	scene.Floors[floorID] = floor
+	scene.ObstacleSettings.Collisions = true
+	ss := &Session{}
+	near := &SceneRegion{Left: 0, Top: 0, Right: 50, Bottom: 50}
+	far := &SceneRegion{Left: 50, Top: -10, Right: 150, Bottom: 60}
+	guide := projectMovementWalls(ss, scene, floorID, near, nil, true)
+	if !guide.Complete || guide.Region == nil || *guide.Region != *near || len(guide.Edges) != 0 {
+		t.Fatalf("unrelated public wall: %+v", guide)
+	}
+	guide = projectMovementWalls(ss, scene, floorID, far, nil, true)
+	if !guide.Complete || guide.Region != nil || len(guide.Edges) != 1 || guide.Edges[0][4] != 1 {
+		t.Fatalf("public directional wall: %+v", guide)
+	}
+	hidden := geometry.Segments["e"]
+	hidden.Hidden = true
+	floor.Obstacles = &board.ObstacleGeometry{Nodes: geometry.Nodes, Segments: map[string]board.ObstacleSegment{"e": hidden}}
+	scene.Floors[floorID] = floor
+	for _, region := range []*SceneRegion{near, far} {
+		guide = projectMovementWalls(ss, scene, floorID, region, nil, true)
+		if guide.Complete || guide.Region != nil || len(guide.Edges) != 0 {
+			t.Fatalf("private wall leaked: %+v", guide)
+		}
+	}
+	if guide = projectMovementWalls(ss, scene, floorID, nil, nil, false); !guide.Complete || len(guide.Edges) != 1 {
+		t.Fatalf("GM guide: %+v", guide)
+	}
+	scene.ObstacleSettings.Collisions = false
+	if guide = projectMovementWalls(ss, scene, floorID, near, nil, true); !guide.Complete || len(guide.Edges) != 0 {
+		t.Fatalf("disabled collisions: %+v", guide)
+	}
+	scene.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: 1}
+	scene.Areas = []AreaEffect{{ID: "area", FloorID: floorID, Center: geom.ScenePoint{X: 100, Y: 20}, RadiusMeters: 10, Visible: true, AreaSpatial: AreaSpatial{PublicPreview: true, CrossingEffects: &rules}}}
+	areas := projectMovementAreas(scene, floorID, near, true, nil)
+	if !areas.Complete || areas.Region == nil || len(areas.Areas) != 0 {
+		t.Fatalf("distant public area: %+v", areas)
+	}
+	views := []areaView{{ID: "area", FloorID: floorID, Contour: []geom.ScenePoint{{X: 100, Y: 20}}}}
+	areas = projectMovementAreas(scene, floorID, far, true, views)
+	if !areas.Complete || len(areas.Areas) != 1 || !areas.Areas[0].Clipped {
+		t.Fatalf("public area contour: %+v", areas)
+	}
+	scene.Areas[0].Visible = false
+	areas = projectMovementAreas(scene, floorID, near, true, nil)
+	if areas.Complete || areas.Region != nil || len(areas.Areas) != 0 {
+		t.Fatalf("private area leaked: %+v", areas)
 	}
 }

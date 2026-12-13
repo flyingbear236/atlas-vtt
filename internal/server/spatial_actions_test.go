@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"planar/internal/board"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
 )
@@ -37,6 +38,38 @@ func spatialFixture(t *testing.T) (*Session, *Member, *Scene) {
 	sc.rebuildRuntime()
 	rebuildCharacterReferences(ss)
 	return ss, m, sc
+}
+
+// A movement ruleset has an internal compiled descent effect without a TOML
+// definition. Opening a scene must not expose it as a manual area effect.
+func TestManualAreaOptionsWithBuiltinDescent(t *testing.T) {
+	snapshot, err := ParseRulesetTOML([]byte(`
+[stat.movement]
+default = 6000
+resource = true
+movement = true
+[stat.hp]
+default = 10
+[effect.test_area]
+name = "Test area"
+application = ['area']
+target = 'stat.hp'
+formula = 'target + 1'
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtin := snapshot.Registry.mechanics.effects[board.StandardLedgeEffectID]
+	if builtin == nil || snapshot.Registry.Effects[board.StandardLedgeEffectID] != nil {
+		t.Fatal("expected compiled-only descent effect")
+	}
+	if _, ok := manualAreaEffectKeys(builtin); ok {
+		t.Fatal("builtin descent must not be offered as a manual area")
+	}
+	options := manualAreaOptions(&Session{Ruleset: snapshot})
+	if len(options) != 1 || options[0].ID != "test_area" || options[0].Name != "Test area" {
+		t.Fatalf("unexpected manual area options: %+v", options)
+	}
 }
 
 func TestSpatialRangeRejectsBeforeRoll(t *testing.T) {

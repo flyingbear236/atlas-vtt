@@ -534,16 +534,20 @@ func manualAreaOptions(ss *Session) []manualAreaOption {
 	if ss.Ruleset.Registry.mechanics == nil {
 		return out
 	}
-	for _, eid := range defs.SortedIDs(ss.Ruleset.Registry.mechanics.effects) {
+	for _, eid := range defs.SortedIDs(ss.Ruleset.Registry.Effects) {
+		fields := ss.Ruleset.Registry.Effects[eid]
+		if fields == nil {
+			continue
+		}
 		keys, ok := manualAreaEffectKeys(ss.Ruleset.Registry.mechanics.effects[eid])
 		if !ok {
 			continue
 		}
-		name, _ := ss.Ruleset.Registry.Effects[eid].Values()["name"].(string)
+		name, _ := fields.Values()["name"].(string)
 		if name == "" {
 			name = eid
 		}
-		defaults, err := readManualAreaDefaults(ss.Ruleset.Registry.Effects[eid].Values())
+		defaults, err := readManualAreaDefaults(fields.Values())
 		if err != nil {
 			continue
 		}
@@ -726,6 +730,7 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 		v := areaView{ID: a.ID, FloorID: a.FloorID, Center: a.Center, RadiusMeters: a.RadiusMeters, Color: a.Color, Visible: a.Visible, RemainingMS: a.RemainingMS}
 		if player && a.PublicPreview && !a.Paused && scene.ObstacleSettings.SpatialActions {
 			hint := actionHintPolicy(a.Actions, a.ActorEffects, a.TargetEffects, a.Category)
+			hint.addCrossing(a.CrossingEffects)
 			v.ActionHint = &hint
 		}
 		v.Contour = a.geometry(scene, ss.Ruleset.obstaclePlan).contour
@@ -827,7 +832,8 @@ func (s *Server) publishAreaState(ss *Session, scene *Scene, presentation ...*ac
 		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) && (!p.playerPreview || scene.Published) {
 			floor := currentFloorForPeer(p, scene)
 			areas := projectAreas(ss, scene, peerUsesPlayerProjection(p), floor, p.region, visionForPeer(ss, scene, p, floor))
-			message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": trackAreaContours(p, areas, true)}
+			movementAreas := projectMovementAreas(scene, floor, p.region, peerUsesPlayerProjection(p), areas)
+			message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": trackAreaContours(p, areas, true), "movementAreas": movementAreas}
 			if len(presentation) != 0 {
 				if id := audienceForAction(ss, p).presentationID(presentation[0]); id != "" {
 					message["executionId"] = id

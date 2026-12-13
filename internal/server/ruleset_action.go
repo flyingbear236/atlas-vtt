@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 
 	defs "planar/internal/definition"
 	"planar/internal/dice"
@@ -185,6 +186,17 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 }
 
 func (run *actionExecution) finish() (ActionExecutionResult, error) {
+	// Only a completed action crosses the trajectory; waiting previews and
+	// intermediate workflow steps must not grant an effect twice.
+	if (run.result.progress == nil || run.result.progress.Status == "completed") && slices.ContainsFunc(run.spatialEffects.Crossing, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+		c := run.draft(run.result.Actor.CharacterID)
+		next, err := applyCrossingGrants(run.session, run.registry, c, run.spatialEffects.Crossing, run)
+		if err != nil {
+			return run.failure("spatial", err)
+		}
+		run.plan.replacements[next.ID] = next
+	}
+
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}

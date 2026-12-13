@@ -28,9 +28,10 @@ export class TransitionsPanel {
     const shape=button('transition-icon transition-shape '+(endpoint.shape==='rect'?'rect':'circle'),endpoint.shape==='rect'?'Прямоугольник — изменить форму':'Круг — изменить форму',e=>this.shapeMenu(t.id,endpointKey,e),null,true);shape.append(node('i'));shape.disabled=drafting;shape.oncontextmenu=e=>{e.preventDefault();if(!drafting)this.shapeMenu(t.id,endpointKey,e);};
     head.append(go,this.rename(endpoint.name||'',`Точка ${label}`,name=>this.update(t.id,{[endpointKey]:{...this.currentEndpoint(t.id,endpointKey),name}}),drafting),shape);card.append(head);
     const floorRow=node('div','transition-floor-row'),labels=node('div','transition-floor-labels');const current=floors.findIndex(f=>f.id===endpoint.floorId);
-    const changeFloor=()=>{const other=floors.find(f=>f.id!==endpoint.floorId);if(other){const latest=this.currentEndpoint(t.id,endpointKey);if(latest)this.update(t.id,{[endpointKey]:{...latest,floorId:other.id}});}};
+    const moveToFloor=floorId=>{const latest=this.currentEndpoint(t.id,endpointKey);if(!drafting&&latest&&latest.floorId!==floorId)this.update(t.id,{[endpointKey]:{...latest,floorId}});};
+    const changeFloor=()=>{const latest=this.currentEndpoint(t.id,endpointKey);if(!latest)return;const other=floors.find(f=>f.id!==latest.floorId);if(other)moveToFloor(other.id);};
     const toggle=button('transition-floor-switch'+(current===1?' lower':''),'Изменить этаж точки '+label,changeFloor,null,true);toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(current===1));toggle.disabled=drafting||floors.length<2;
-    for(const f of floors)labels.append(node('span','transition-floor-label'+(f.id===endpoint.floorId?' active':''),f.name));floorRow.append(toggle,labels);card.append(floorRow);group.append(card);
+    for(const f of floors){const active=f.id===endpoint.floorId;const floorLabel=button('transition-floor-label'+(active?' active':''),f.name,()=>moveToFloor(f.id));floorLabel.setAttribute('aria-pressed',String(active));floorLabel.disabled=drafting;labels.append(floorLabel);}floorRow.append(toggle,labels);card.append(floorRow);group.append(card);
    }
    list.append(group);
   });

@@ -16,18 +16,21 @@ type actionObstacleProperties struct {
 }
 
 type spatialFloorGeometry struct {
-	actions          obstacleIndex
-	publicActions    int
-	doors            obstacleIndex
-	doorIDs          map[obstacleEdge][]string
-	actionProperties map[obstacleEdge][]actionObstacleProperties
-	source           *board.ObstacleGeometry
-	presets          *board.CompiledObstaclePresets
-	vision           obstacleIndex
-	tokenVision      obstacleIndex
-	privateVision    bool
-	areas            obstacleIndex
-	categories       map[obstacleEdge]map[string]bool
+	actions            obstacleIndex
+	movements          obstacleIndex
+	movementProperties map[obstacleEdge][]actionObstacleProperties
+	publicActions      int
+	privateMovements   bool
+	doors              obstacleIndex
+	doorIDs            map[obstacleEdge][]string
+	actionProperties   map[obstacleEdge][]actionObstacleProperties
+	source             *board.ObstacleGeometry
+	presets            *board.CompiledObstaclePresets
+	vision             obstacleIndex
+	tokenVision        obstacleIndex
+	privateVision      bool
+	areas              obstacleIndex
+	categories         map[obstacleEdge]map[string]bool
 }
 
 type sceneSpatialGeometry struct {
@@ -53,7 +56,7 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 	if cached != nil && cached.source == source && (source == nil || cached.presets == presets) {
 		return cached
 	}
-	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}, actionProperties: map[obstacleEdge][]actionObstacleProperties{}, doorIDs: map[obstacleEdge][]string{}}
+	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}, actionProperties: map[obstacleEdge][]actionObstacleProperties{}, movementProperties: map[obstacleEdge][]actionObstacleProperties{}, doorIDs: map[obstacleEdge][]string{}}
 	if source != nil {
 		visionSides := map[obstacleEdge]int{}
 		for id, segment := range source.Segments {
@@ -73,7 +76,7 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 				}
 				current.doorIDs[e] = append(current.doorIDs[e], id)
 			}
-			if p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil {
+			if p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil || board.HasCrossingEvent(p.CrossingEffects, "action") {
 				if len(current.actionProperties[e]) == 0 {
 					current.actions.edges = append(current.actions.edges, e)
 				}
@@ -85,6 +88,19 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 					p.ActionSide, p.EffectSide = &actionSide, &effectSide
 				}
 				current.actionProperties[e] = append(current.actionProperties[e], actionObstacleProperties{id, segment.PresetID, p})
+			}
+			if board.HasCrossingEvent(p.CrossingEffects, "move") {
+				if segment.Hidden || p.PublicPreview == nil || !*p.PublicPreview {
+					current.privateMovements = true
+				}
+				if len(current.movementProperties[e]) == 0 {
+					current.movements.edges = append(current.movements.edges, e)
+				}
+				if source.Nodes[segment.A] != a {
+					side := -board.Side(p.MovementEffectSide)
+					p.MovementEffectSide = &side
+				}
+				current.movementProperties[e] = append(current.movementProperties[e], actionObstacleProperties{id, segment.PresetID, p})
 			}
 			if p.BlocksVision != nil && *p.BlocksVision {
 				current.vision.edges = append(current.vision.edges, e)
@@ -117,6 +133,7 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 		current.vision.directed = visionSides
 	}
 	current.actions.buildTree()
+	current.movements.buildTree()
 	current.doors.buildTree()
 	current.vision.buildTree()
 	current.tokenVision.buildTree()

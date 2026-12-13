@@ -803,6 +803,8 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		}
 		floors[key] = floor
 	}
+	areas := projectAreas(ss, scene, playerProjection, floorID, region, vision)
+	movementAreas := projectMovementAreas(scene, floorID, region, playerProjection, areas)
 	snapshot := map[string]any{
 		"type":                  "snapshot",
 		"id":                    ss.ID,
@@ -810,7 +812,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"scene":                 metadata,
 		"revision":              scene.Revision,
 		"currentFloorId":        floorID,
-		"areas":                 trackAreaContours(p, projectAreas(ss, scene, playerProjection, floorID, region, vision), false),
+		"areas":                 trackAreaContours(p, areas, false),
+		"movementAreas":         movementAreas,
+		"movementWalls":         projectMovementWalls(ss, scene, floorID, region, vision, playerProjection),
 		"mapTools":              maptools.NormalizedMapTools(scene.MapTools),
 		"initiative":            projectInitiativeForPeer(ss, scene, p, playerProjection, vision),
 		"combatHud":             combatHUD(ss, scene, member, p),

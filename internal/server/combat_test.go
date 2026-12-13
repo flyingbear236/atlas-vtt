@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"planar/internal/board"
 	defs "planar/internal/definition"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
@@ -598,5 +599,46 @@ func TestPaidRotationAtomicManoeuvre(t *testing.T) {
 	s.command(ss, p, cmd)
 	if ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 7498 {
 		t.Fatal("duplicate receipt charged twice")
+	}
+}
+
+func TestMovementPreviewReturnsReusableSpatialCost(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	floorID := firstFloorID(scene)
+	floor := scene.Floors[floorID]
+	yes, no := true, false
+	rules := []board.CrossingEffect{{Event: "move", Effect: board.StandardLedgeEffectID}}
+	floor.Obstacles = &board.ObstacleGeometry{Nodes: map[string]geom.ScenePoint{"a": {X: 15, Y: -50}, "b": {X: 15, Y: 50}}, Segments: map[string]board.ObstacleSegment{"e": {A: "a", B: "b", Kind: "wall", Overrides: board.ObstacleProperties{CrossingEffects: &rules, BlocksMovement: &no, PublicPreview: &yes}}}}
+	scene.Floors[floorID] = floor
+	scene.ObstacleSettings.Collisions = true
+	movementTurn(t, ss, scene, "start")
+	token := scene.Tokens["a"]
+	p := &peer{member: member, sceneID: scene.ID, activeTokenID: token.ID, floorID: floorID}
+	before := ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer()
+	preview := movementPreviewResult{}
+	_, err := planCombatMove(ss, scene, p, movementCommand(scene, token, 0, 30, 40), token, &preview)
+	if err == nil || preview.Cost != 10000 || preview.Model == nil || preview.Model.Multiplier != "2" || preview.Model.Remaining != 9144 || len(preview.Effects) != 1 {
+		t.Fatalf("expensive preview: %+v, %v", preview, err)
+	}
+	if got := ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer(); got != before {
+		t.Fatalf("preview spent movement: %d != %d", got, before)
+	}
+	preview = movementPreviewResult{}
+	_, err = planCombatMove(ss, scene, p, movementCommand(scene, token, 0, 30, 0), token, &preview)
+	if err != nil || preview.Cost != 6000 || preview.Model == nil || preview.Model.Multiplier != "2" {
+		t.Fatalf("shorter preview: %+v, %v", preview, err)
+	}
+	// The final command still recomputes the authoritative cost.
+	command := movementCommand(scene, token, 1, 30, 0)
+	wrong := int64(3000)
+	command.CombatMove.ExpectedCost = &wrong
+	if _, err = validateCombatMove(ss, scene, p, command, token); err == nil {
+		t.Fatal("incorrect cached cost accepted")
+	}
+	correct := int64(6000)
+	command.CombatMove.ExpectedCost = &correct
+	next, err := validateCombatMove(ss, scene, p, command, token)
+	if err != nil || next.ResourceCurrent["movement"].Integer() != 3144 {
+		t.Fatalf("commit: %v", err)
 	}
 }

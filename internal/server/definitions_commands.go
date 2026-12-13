@@ -612,6 +612,7 @@ func (s *Server) publishRegistryChanged(session *Session) {
 			scene := session.Scenes[peer.sceneID]
 			if sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
 				floorID := currentFloorForPeer(peer, scene)
+				msg["movementWalls"] = projectMovementWalls(session, scene, floorID, peer.region, visionForPeer(session, scene, peer, floorID), peerUsesPlayerProjection(peer))
 				if scene.Floors[floorID].Obstacles != nil {
 					msg["obstacleCollision"] = projectObstacles(session, scene, floorID, true)
 					msg["obstacleSceneId"] = scene.ID

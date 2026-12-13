@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"planar/internal/board"
 	defs "planar/internal/definition"
 	"planar/internal/dice"
 	"planar/internal/rulesource"
@@ -259,6 +260,21 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				}
 
 			}
+		}
+	}
+	// Standard brushes use the same local effect program as authored rules.
+	// Supply a neutral movement multiplier if the ruleset omitted that field.
+	if stat := movementResourceID(s.Registry.Stats); stat != "" {
+		target := "stat." + stat + ".cost_multiplier"
+		if _, ok := c.sites[target]; !ok {
+			if _, ok := c.scalars[target]; !ok {
+				c.scalars[target] = exprNumber
+				c.stats.constants[target] = int64(1)
+			}
+		}
+		if s.Registry.Effects[board.StandardLedgeEffectID] == nil {
+			owner := "effect." + board.StandardLedgeEffectID
+			c.sites[owner+".formula"] = expressionSite{kind: "effect", owner: owner, field: "formula", source: "target * 2", expected: exprNumber, targets: []string{target}}
 		}
 	}
 	slices.SortFunc(c.stats.steps, func(a, b statStep) int { return strings.Compare(a.id, b.id) })

@@ -29,7 +29,7 @@ import {SceneTreeRuntime} from './scene/scene-tree.js';
 import {ObjectMasks,SceneObjectEditor,ObjectPresentation,isSceneObject} from './scene/scene-objects.js';
 import {constrainTokenMovement,tokenPathHitsObstacle} from './map/movement-geometry.js';
 import {ObstacleEditor} from './map/obstacle-editor.js';
-import {movementLimited,paidTurn,formatMovement,movementContext,movementContextValid,movementStatus} from './combat/combat-movement.js';
+import {movementLimited,paidTurn,formatMovement,movementContext,movementContextValid,movementStatus,movementPreviewKey,acceptMovementCrossingPreview} from './combat/combat-movement.js';
 import {normalizeHeading,headingStep,cursorHeading,movementHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints,currentTokenPosition,transitionView} from './tokens/token-controls.js';
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters/characters.js';
 import {DefinitionsEditor} from './rules/definitions.js';
@@ -1080,6 +1080,12 @@ function connect(){
  };
  const handleMessage=(msg,received)=>{
   if(mapTools.handle(msg))return;
+  if(msg.type==='movementPreview'){
+   const g=drag,request=g?.crossingRequest;if(!g?.combat||!request||msg.sceneId!==g.sceneId||msg.nonce!==request.nonce)return;
+   g.crossingRequest=null;if(!acceptMovementCrossingPreview(state,g,request,msg))return;
+   g.movementStatus=movementStatus(state,g,characterWatch.snapshot,currentFloorID);dirty=true;
+   if(g.commitWhenPreview&&g.movementStatus.reason!=='Расчёт пространственных эффектов'){g.commitWhenPreview=0;endDrag(true);}return;
+  }
   if(msg.type==='areaState'){
    if(state?.scene?.id!==msg.sceneId)return;
    const sequence=++areaUpdateReceived,areas=areaProjection.accept(msg.areas);
@@ -1090,7 +1096,7 @@ function connect(){
      const previous=new Set((state.areas||[]).map(area=>area.id));
      for(const area of areas)if(!previous.has(area.id)&&area.floorId===currentFloorID){areaBursts.add({...area,executionId:msg.executionId},performance.now());}
     }
-    state.areas=areas;mapTools.refreshUI();if(!areaInspectTip.hidden)refreshPresentationPointer(objectPresentation.alt);objectPresentation.refreshTokenEffects();dirty=true;
+    state.areas=areas;acceptMovementGuides(msg);if(drag?.combat&&state.movementAreas?.complete!==true)invalidateCrossingPreview();mapTools.refreshUI();if(!areaInspectTip.hidden)refreshPresentationPointer(objectPresentation.alt);objectPresentation.refreshTokenEffects();dirty=true;
    };
    if(!actionVisualGate.defer(msg.executionId,apply))apply();
    return;
@@ -1108,6 +1114,7 @@ function connect(){
    state.revision=msg.revision;
    if(msg.floorId===currentFloorID&&msg.actionDoors)state.actionDoors=msg.actionDoors;
  if(msg.floorId===currentFloorID&&msg.actionHints)state.actionHints=msg.actionHints;
+   if(msg.floorId===currentFloorID)acceptMovementGuides(msg);
    if(msg.obstacles&&msg.floorId===currentFloorID){
     const before=state.obstacles,after=msg.obstacles;
     if(before?.floorId===after.floorId&&before.version===after.version)after.edges=before.edges;
@@ -1122,7 +1129,7 @@ function connect(){
     hideAreaInspection();
     const priorUnit=state.mapTools?.unit,priorInitiative=state.initiative;
     const snapshot=sheetSnapshot(),token=snapshot&&actionActorToken(snapshot),priorError=combatTokenError(state,token);
-    state.mapTools=msg.mapTools;state.initiative=msg.initiative;combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
+    acceptMovementGuides(msg);state.mapTools=msg.mapTools;state.initiative=msg.initiative;combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
     if(msg.combatSettings!==undefined)state.combatSettings=msg.combatSettings;
     if(snapshot&&(priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode))renderCharacterPanel();
     else if(token&&(priorInitiative?.active!==state.initiative?.active||priorError!==combatTokenError(state,token)))refreshCharacterCombatNotice(sheetSnapshot());
@@ -1141,7 +1148,7 @@ function connect(){
   if(msg.type==='storageRecovered'){diag('info','storage.recovered');storageDegraded='';updateCommandStatus();return;}
   if(characterWatch.receive(msg,(id,apply)=>actionVisualGate.defer(id,apply),id=>actionVisualGate.release(id)))return;
   if(msg.type==='registryChanged'){
-   visionProbe=null;
+   visionProbe=null;if(state)acceptMovementGuides(msg);
    if(state&&msg.obstacleSceneId===state.scene.id&&msg.obstacleCollision?.floorId===currentFloorID){
     const collision=msg.obstacleCollision;
     const changedEdges=collision.version!==state.obstacles?.version||collision.floorId!==state.obstacles?.floorId;
@@ -1373,6 +1380,7 @@ function applyVisionPatch(msg){
  const priorVision=state.vision,priorAreas=state.areas||[],priorInitiative=state.initiative,priorSelected=selected,priorSelectedToken=navigationToken(selected);
  if(msg.actionDoors)state.actionDoors=msg.actionDoors;
  if(msg.actionHints)state.actionHints=msg.actionHints;
+ acceptMovementGuides(msg);
  state.vision=updateVisionView(state.vision,msg.vision);state.delivery=msg.delivery;state.revision=msg.revision;if(!regionUpdate)visionProbe=null;
  state.areas=areaProjection.accept(msg.areas);areaUpdateApplied=++areaUpdateReceived;state.initiative=msg.initiative||state.initiative;
  Object.assign(state.assets,msg.assets);
@@ -1657,7 +1665,7 @@ function characterEditFields({portraitAssetId,portraitPath,portraitText,...field
 function sameCharacterEditInstance(expected,actual){return sameVisibleData(characterEditFields(expected),characterEditFields(actual));}
 function onCharacterWatchChange(snapshot,reason,characterID){
  if(presetSheetState){characterWatchReason=snapshot?'':reason;return;}
- if(drag?.combat){drag.pointerDirty=true;dirty=true;}
+ if(drag?.combat){invalidateCrossingPreview();dirty=true;}
  const d=characterEditSession;
  if(snapshot&&d?.characterId===snapshot.characterId&&!d.saving&&(d.registryRevision!==snapshot.registryRevision||!sameCharacterEditInstance(d.expectedInstance,snapshot.instance))){
   if(characterEditHasChanges()||d.invalid.size)d.conflict=true;
@@ -4099,7 +4107,7 @@ function sampleBitmapAlpha(bitmap,x,y){if(!bitmap||x<0||y<0||x>=bitmap.width||y>
 function elementAlphaAt(element,x,y){if(!element.assetId&&element.interaction)return 255;const asset=state?.assets?.[element.assetId];if(!asset)return null;const local=inversePoint(element.transform,x,y),u=local.x/element.transform.width*asset.width,v=local.y/element.transform.height*asset.height;if(u<0||v<0||u>=asset.width||v>=asset.height)return 0;if(asset.renderMode==='tiled'){for(let z=0;z<asset.levels;z++){const unit=512*2**z,tx=Math.floor(u/unit),ty=Math.floor(v/unit),entry=memory.get(cacheKey(`${asset.id}/${z}_${tx}_${ty}.png`));if(!entry)continue;const spanX=Math.min(unit,asset.width-tx*unit),spanY=Math.min(unit,asset.height-ty*unit),px=(u-tx*unit)/spanX*entry.bitmap.width,py=(v-ty*unit)/spanY*entry.bitmap.height;return sampleBitmapAlpha(entry.bitmap,px,py);}return null;}const entry=memory.get(cacheKey(`${asset.id}/image.png`));if(!entry)return null;return sampleBitmapAlpha(entry.bitmap,u/asset.width*entry.bitmap.width,v/asset.height*entry.bitmap.height);}
  const TRANSITION_DEFAULT_RADIUS=48;
  function placeTransitionPoint(x,y){if(!transitionDraft||transitionDraft.phase==='awaitingCreate')return;const endpoint={floorId:currentFloorID,position:{x,y},radius:TRANSITION_DEFAULT_RADIUS};if(transitionDraft.phase==='placingA'){transitionDraft={...transitionDraft,endpointA:endpoint,phase:'placingB'};transitionCursor={x,y};toast('Поставьте точку B перехода');}else if(transitionDraft.phase==='placingB'){const completed={...transitionDraft,endpointB:endpoint},payload={name:'',endpointA:cloneTransitionEndpoint(completed.endpointA),endpointB:cloneTransitionEndpoint(endpoint),direction:'bidirectional',showToPlayers:false,showName:false};transitionDraft=completed;if(queueCommand('transitionCreate',{transition:payload}))transitionDraft={...completed,phase:'awaitingCreate',priorIds:Object.keys(state?.transitions||{})};}fillTransitionProperties();dirty=true;}
-canvas.onwheel=e=>{e.preventDefault();const heading=drag?.combat&&canTurnLook(state?.tokens?.[drag.id])&&!planPan?combatWheelHeading(drag.input,followLook,drag.angle,e.deltaY):null;if(heading!==null){if(heading!==drag.angle){drag.angle=heading;drag.pointerDirty=true;dirty=true;}return;}if(e.altKey&&objectPresentation.scrollTokenEffects(e.deltaY))return;const p=point(e);zoom(Math.exp(-e.deltaY*.001),p.x,p.y);};
+canvas.onwheel=e=>{e.preventDefault();if(drag?.commitWhenPreview)return;const heading=drag?.combat&&canTurnLook(state?.tokens?.[drag.id])&&!planPan?combatWheelHeading(drag.input,followLook,drag.angle,e.deltaY):null;if(heading!==null){if(heading!==drag.angle){drag.angle=heading;drag.pointerDirty=true;dirty=true;}return;}if(e.altKey&&objectPresentation.scrollTokenEffects(e.deltaY))return;const p=point(e);zoom(Math.exp(-e.deltaY*.001),p.x,p.y);};
 function lookTokenPose(token){const v=token&&visuals.get(token.id);return v?{...token,x:v.x,y:v.y}:token;}
 function controlPreferenceKey(name){return `atlas-control/${credentials?.session||''}/${campaignStorageID()}/${name}`;}
 function loadControlPreferences(){followLook=true;followCamera=false;try{followLook=localStorage.getItem(controlPreferenceKey('look'))!=='0';followCamera=localStorage.getItem(controlPreferenceKey('camera'))==='1';}catch{}}
@@ -4278,7 +4286,7 @@ function beginTokenDrag(t,wx,wy,gm,input='move'){
 canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||previewSwitchPending)return;
  if(transitionFollow)return;
  if(drag?.input==='keys'){
-  if(drag.combat){if(e.button===1){captureMapPointer(e);e.preventDefault();planPan={id:e.pointerId,at:point(e),x:camera.x,y:camera.y};return;}if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();if(followLook&&canTurnLook(state.tokens[drag.id]))drag.angle=cursorHeading(drag,cursorWorld(),camera.scale,drag.angle);drag.pointerDirty=true;endDrag(true);return;}return;}
+  if(drag.combat){if(drag.commitWhenPreview)return;if(e.button===1){captureMapPointer(e);e.preventDefault();planPan={id:e.pointerId,at:point(e),x:camera.x,y:camera.y};return;}if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();if(followLook&&canTurnLook(state.tokens[drag.id]))drag.angle=cursorHeading(drag,cursorWorld(),camera.scale,drag.angle);drag.pointerDirty=true;endDrag(true);return;}return;}
   moveKeys.clear();endDrag(true);
  }
  if(drag||obstacleEditor.nodeDrag||obstacleEditor.eraseDrag||obstacleEditor.rectangleDrag||mapTools.gesture)return;
@@ -4320,7 +4328,27 @@ canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||pre
 function cancelStaleMovement(){
  if(drag?.type!=='token')return;const token=state?.tokens?.[drag.id];
  if(!token||!canMove(token)||drag.sceneId!==state.scene.id||drag.floorId!==currentFloorID||drag.previewRevision!==(state.previewRevision||0)||!drag.administrativeMove&&combatTokenError(state,token)|| (drag.combat?!movementContextValid(state,drag,currentFloorID):state.initiative?.inCombat&&!drag.administrativeMove)){drag=null;moveKeys.clear();dirty=true;return;}
- if(drag.combat)drag.pointerDirty=true;
+ if(drag.combat){invalidateCrossingPreview();drag.pointerDirty=true;}
+}
+let movementPreviewNonce=0;
+function invalidateCrossingPreview(){if(drag?.combat){drag.crossingPreview=null;drag.crossingModel=null;drag.crossingExactCandidate=null;drag.crossingGeneration=(drag.crossingGeneration||0)+1;drag.pointerDirty=true;}}
+function acceptMovementGuides(msg){
+ let changed=false;
+ for(const field of ['movementWalls','movementAreas'])if(msg[field]!==undefined&&!sameVisibleData(state[field],msg[field])){state[field]=msg[field];changed=true;}
+ if(changed)invalidateCrossingPreview();
+}
+function requestCrossingPreview(g,now){
+ if(g.movementStatus?.reason!=='Расчёт пространственных эффектов'){g.crossingExactCandidate=null;return;}
+ const plan=g.movementStatus.previewPlan,key=movementPreviewKey(g);
+ // A hidden or geometrically ambiguous crossing cannot be cached safely.
+ // Wait for the pointer to settle, but never delay an explicit confirmation.
+ if(!plan?.reusable){
+  if(g.crossingExactCandidate?.key!==key)g.crossingExactCandidate={key,at:now};
+  if(!g.commitWhenPreview&&now-g.crossingExactCandidate.at<120)return;
+ }else g.crossingExactCandidate=null;
+ if(g.crossingRequest&&now-g.crossingRequest.at<2000||now-(g.crossingLastSent??-Infinity)<100)return;
+ const nonce=++movementPreviewNonce,angle=canTurnLook(state?.tokens?.[g.id])&&headingDistance(g.angle,g.combat.fromAngle)>.000001?normalizeHeading(g.angle):undefined;
+ if(send({type:'movementPreview',sceneId:g.sceneId,token:{id:g.id,floorId:g.floorId,x:g.x,y:g.y},combatMove:g.combat,lookAngle:angle,ignoreObstacles:!!g.ignoreObstacles,previewRevision:g.previewRevision,movementPreviewId:nonce})){g.crossingRequest={nonce,key,planKey:plan?.key,reusable:!!plan?.reusable,at:now,generation:g.crossingGeneration||0};g.crossingLastSent=now;}
 }
 function processTokenDrag(now=performance.now(),dt=0){
  const g=drag;if(g?.type!=='token')return;const token=state?.tokens?.[g.id];
@@ -4328,7 +4356,9 @@ function processTokenDrag(now=performance.now(),dt=0){
  const cone=canTurnLook(token),gm=isEditorView();
  if(g.combat){
   if(!movementContextValid(state,g,currentFloorID)){drag=null;moveKeys.clear();dirty=true;return;}
-  if(!g.pointerDirty)return;g.pointerDirty=false;
+  if(g.commitWhenPreview&&now-g.commitWhenPreview>2500){drag=null;moveKeys.clear();toast('Не получен расчёт перемещения');dirty=true;return;}
+  if(g.commitWhenPreview&&g.pointerDirty){g.pointerDirty=false;g.movementStatus=movementStatus(state,g,characterWatch.snapshot,currentFloorID);if(g.movementStatus.reason!=='Расчёт пространственных эффектов'){g.commitWhenPreview=0;endDrag(true);return;}}
+  if(!g.pointerDirty||g.commitWhenPreview){requestCrossingPreview(g,now);return;}g.pointerDirty=false;
   const from=g.combat.from;
   if(g.input!=='look'){
    const target={x:g.pointerX,y:g.pointerY},position=constrainTokenMovement(state,g.floorId,from,target,{ignoreObstacles:g.ignoreObstacles});
@@ -4336,7 +4366,7 @@ function processTokenDrag(now=performance.now(),dt=0){
    if(g.input==='keys'&&followLook&&cone&&controlCursor&&!planPan)g.angle=cursorHeading(g,cursorWorld(),camera.scale,g.angle);
   }
   g.moved=g.x!==from.x||g.y!==from.y||cone&&headingDistance(g.angle,g.combat.fromAngle)>.000001;
-  g.movementStatus=movementStatus(state,g,characterWatch.snapshot,currentFloorID);dirty=true;return;
+  g.movementStatus=movementStatus(state,g,characterWatch.snapshot,currentFloorID);requestCrossingPreview(g,now);dirty=true;return;
  }
  if(!g.pointerDirty&&!cone)return;
  const beforeX=g.x,beforeY=g.y,beforeAngle=g.angle;
@@ -4391,13 +4421,13 @@ function tickTokenControls(now,active){
  if(!active)return;
  if(drag?.input==='keys'){
   if(!t||t.id!==drag.id||!tokenInputAvailable()||socket?.readyState!==WebSocket.OPEN){moveKeys.clear();if(!drag.combat)endDrag(true);else if(!t||t.id!==drag.id||socket?.readyState!==WebSocket.OPEN)endDrag(false);}
-  if(drag?.input==='keys'&&moveKeys.size&&!planPan){const direction=keyboardDirection(moveKeys);if(direction&&dt){const speed=Math.max(1,Math.min(10000,t.size*2.5));drag.pointerX=drag.x+direction.x*speed*dt;drag.pointerY=drag.y+direction.y*speed*dt;drag.pointerDirty=true;}}
+  if(drag?.input==='keys'&&moveKeys.size&&!planPan&&!drag.commitWhenPreview){const direction=keyboardDirection(moveKeys);if(direction&&dt){const speed=Math.max(1,Math.min(10000,t.size*2.5));drag.pointerX=drag.x+direction.x*speed*dt;drag.pointerY=drag.y+direction.y*speed*dt;drag.pointerDirty=true;}}
  }
  processTokenDrag(now,dt);
  if(!drag)processIdleLook(now,dt);
 }
 canvas.onpointermove=e=>{
- setControlCursor(e);
+ setControlCursor(e);if(drag?.commitWhenPreview)return;
  if(transitionFollow){const g=transitionFollow.resume;if(g?.input==='move'){if(!(e.buttons&1))g.released=true;else{const p=point(e),prior=g.pendingCursor;if(prior){g.pointerX+=(p.x-prior.x)/camera.scale;g.pointerY+=(p.y-prior.y)/camera.scale;}g.pendingCursor=p;}}return;}
  if(planPan){if(e.pointerId===planPan.id){const p=point(e);camera.x=planPan.x-(p.x-planPan.at.x)/camera.scale;camera.y=planPan.y-(p.y-planPan.at.y)/camera.scale;scheduleViewportSave();dirty=true;}return;}
  if(drag?.input==='keys'){if(drag.combat&&followLook&&canTurnLook(state?.tokens?.[drag.id])&&controlCursor){drag.angle=cursorHeading(drag,cursorWorld(),camera.scale,drag.angle);drag.pointerDirty=true;}dirty=true;return;}
@@ -4414,6 +4444,7 @@ function endDrag(commit=true){
  if(completed?.combat){
   moveKeys.clear();if(commit&&completed.moved){
    const status=movementStatus(state,completed,characterWatch.snapshot,currentFloorID),angle=canTurnLook(state?.tokens?.[completed.id])&&headingDistance(completed.angle,completed.combat.fromAngle)>.000001?normalizeHeading(completed.angle):undefined;
+   if(status.reason==='Расчёт пространственных эффектов'){completed.commitWhenPreview=performance.now();completed.movementStatus=status;requestCrossingPreview(completed,performance.now());dirty=true;return;}
    if(!status.allowed||positionOutbox?.data.queue.length||outbox?.data.queue.some(actorCommandPending)){toast(status.reason||'Дождитесь подтверждения предыдущей команды');if(completed.input==='keys'){dirty=true;return;}}
    else queueCommand('combatMove',{token:{id:completed.id,floorId:completed.floorId,x:completed.x,y:completed.y},combatMove:{...completed.combat,expectedCost:status.cost},...(angle===undefined?{}:{lookAngle:angle}),ignoreObstacles:!!completed.ignoreObstacles,previewRevision:state?.previewRevision||0});
   }

@@ -484,8 +484,14 @@ func (s *Server) publishMapState(ss *Session, scene *Scene) {
 }
 
 func (s *Server) sendMapState(ss *Session, scene *Scene, p *peer) {
-	view := visionForPeer(ss, scene, p, currentFloorForPeer(p, scene))
-	s.send(p, map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": maptools.NormalizedMapTools(scene.MapTools), "initiative": projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), view), "combatHud": combatHUD(ss, scene, p.member, p)})
+	floor := currentFloorForPeer(p, scene)
+	view := visionForPeer(ss, scene, p, floor)
+	player := peerUsesPlayerProjection(p)
+	message := map[string]any{"type": "mapState", "sceneId": scene.ID, "revision": scene.Revision, "mapTools": maptools.NormalizedMapTools(scene.MapTools), "initiative": projectInitiativeForPeer(ss, scene, p, player, view), "combatHud": combatHUD(ss, scene, p.member, p)}
+	if ss.CombatSceneID == scene.ID {
+		message["movementWalls"] = projectMovementWalls(ss, scene, floor, p.region, view, player)
+	}
+	s.send(p, message)
 }
 
 // A per-connection token bucket limits incoming fan-out without involving the
