@@ -1,0 +1,798 @@
+package server
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"math/big"
+	"slices"
+	"strconv"
+	"time"
+
+	defs "planar/internal/definition"
+	"planar/internal/dice"
+	geom "planar/internal/geometry"
+	"planar/internal/maptools"
+)
+
+// One operation can wait in a scene. All fields are server-owned and only
+// the peer-specific response card is projected to clients.
+type combatManeuver struct {
+	ID               string
+	Version          uint64
+	Author           string
+	Client           string
+	Sequence         uint64
+	Turn             string
+	RegistryRevision uint64
+	GeometryRevision uint64
+	Scale            float64
+	Resource         string
+	IgnoreObstacles  bool
+	Path             auraPath
+	Fraction         float64
+	RawCost          string
+	Paid             int64
+	Seen             []crossingHit
+	Stops            []maneuverStop
+	Wait             *maneuverWait
+	Boundary         []auraEvent
+	Stopped          bool
+	Phase            string
+	Choice           bool
+}
+
+type maneuverStop struct {
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Angle    float64 `json:"angle"`
+	Fraction float64 `json:"fraction"`
+	Paid     int64   `json:"paid"`
+}
+
+type maneuverWait struct {
+	Event            auraEvent
+	Action           string
+	GeometryRevision uint64
+	FloorRevision    uint64
+	Scale            float64
+	Responder        string
+	Policy           string
+}
+
+type maneuverAnswer struct {
+	ID      string `json:"id"`
+	Version uint64 `json:"version"`
+	Step    string `json:"step"`
+	Choice  string `json:"choice,omitempty"`
+	Cancel  bool   `json:"cancel,omitempty"`
+}
+
+const maxManeuverBoundaries = 256
+const waitingManeuverIssue = "Манёвр приостановлен. Сначала разрешите проверку или завершите манёвр"
+
+func combatAuraPeriod(scene *Scene) (string, string) {
+	v := scene.Initiative
+	return v.TurnID, strconv.FormatInt(v.ElapsedMS, 10) + ":" + strconv.Itoa(v.Round)
+}
+
+func sortCombatAuraEvents(scene *Scene, events []auraEvent) {
+	type order struct {
+		priority   int64
+		initiative int
+	}
+	ranks := map[string]int{}
+	for i, e := range scene.Initiative.Entries {
+		ranks[e.TokenID] = i + 1
+	}
+	rules := map[string]order{}
+	for _, a := range scene.Areas {
+		if a.Aura != nil {
+			rank := ranks[a.Aura.TokenID]
+			if rank == 0 {
+				rank = len(ranks) + 1
+			}
+			rules[a.ID] = order{a.Aura.Priority, rank}
+		}
+	}
+	slices.SortStableFunc(events, func(a, b auraEvent) int {
+		if d := cmp.Compare(a.Fraction, b.Fraction); d != 0 {
+			return d
+		}
+		x, y := rules[a.AreaID], rules[b.AreaID]
+		if d := cmp.Compare(y.priority, x.priority); d != 0 {
+			return d
+		}
+		return cmp.Compare(x.initiative, y.initiative)
+	})
+}
+
+func findAura(scene *Scene, id string) (AreaEffect, bool) {
+	for _, a := range scene.Areas {
+		if a.ID == id && a.Aura != nil {
+			return a, true
+		}
+	}
+	return AreaEffect{}, false
+}
+
+func (m *combatManeuver) waitFor(ss *Session, scene *Scene, a AreaEffect, e auraEvent) {
+	t := scene.Tokens[e.Target.ID]
+	responder := ""
+	if !ss.auraNPC(t) {
+		for _, id := range t.OwnerIDs {
+			if p := ss.Members[id]; p != nil && !p.Revoked && !memberIsGM(p) {
+				responder = id
+				break
+			}
+		}
+	}
+	m.Version++
+	m.Wait = &maneuverWait{Event: e, Action: a.Aura.Action, GeometryRevision: a.GeometryRevision, FloorRevision: scene.Floors[t.FloorID].GeometryRevision, Scale: scene.MapTools.Calibration.MetersPerUnit, Responder: responder, Policy: a.Aura.Continuation}
+}
+
+func maneuverPath(old Token, c Command) auraPath {
+	to := old
+	to.X, to.Y = c.Token.X, c.Token.Y
+	if c.LookAngle != nil {
+		to.LookAngle = *c.LookAngle
+	}
+	return auraPath{From: old, To: to}
+}
+
+func (b *effectClockBatch) beginManeuver(scene *Scene, p *peer, c Command, path auraPath, events []auraEvent) (Token, error) {
+	// Existing validation owns authority, turn, heading, geometry and the
+	// quoted price. The executor checks affordability as the route unfolds.
+	quote := movementPreviewResult{validateIntent: true}
+	if _, err := planCombatMove(b.ss, scene, p, c, path.From, &quote); err != nil {
+		return path.From, err
+	}
+	if c.Seq == 0 {
+		return path.From, fmt.Errorf("Для манёвра нужна надёжная команда")
+	}
+	b.maneuver = &combatManeuver{
+		ID: id(), Author: p.member.ID, Client: c.Client, Sequence: c.Seq, Turn: scene.Initiative.TurnID, RegistryRevision: b.ss.RegistryRevision,
+		GeometryRevision: c.CombatMove.GeometryRevision, Scale: c.CombatMove.Scale, Resource: c.CombatMove.Resource,
+		Path: path, RawCost: "0", IgnoreObstacles: !peerUsesPlayerProjection(p) && c.IgnoreObstacles,
+	}
+	return b.advanceManeuver(scene, path.From, events)
+}
+
+// Cumulative unrounded price. Allocate the original millimetre distance
+// over fractions of the route, so splitting a neutral route cannot charge
+// extra units. Re-evaluate the multiplier after each committed consequence.
+func (b *effectClockBatch) maneuverPrice(scene *Scene, from, to Token) (*big.Rat, int64, error) {
+	m := b.maneuver
+	reg, err := b.areaRegistry()
+	if err != nil {
+		return nil, 0, err
+	}
+	if !movementLimited(b.ss, scene) && !paidTurns(b.ss, scene) {
+		return new(big.Rat), 0, nil
+	}
+	c := b.ss.CharacterInstances[from.CharacterInstanceID]
+	state, err := characterStatsForRegistry(c, reg)
+	if err != nil {
+		return nil, 0, err
+	}
+	remaining, maximum, err := movementBudgetFromState(state, m.Resource)
+	if err != nil {
+		return nil, 0, err
+	}
+	rate := new(big.Rat)
+	if movementLimited(b.ss, scene) && auraPoint(m.Path.From) != auraPoint(m.Path.To) {
+		distance, ok := movementCost(scene.MapTools.Calibration, auraPoint(m.Path.From), auraPoint(m.Path.To))
+		if !ok {
+			return nil, 0, fmt.Errorf("Некорректная длина манёвра")
+		}
+		mult, err := budgetMultiplier(state, m.Resource)
+		if err != nil {
+			return nil, 0, err
+		}
+		// Static local modifiers retain their ordinary segment semantics.
+		hits, err := movementCrossings(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles)
+		if err != nil {
+			return nil, 0, err
+		}
+		if grants := localCrossingGrants(hits); len(grants) > 0 {
+			preset := reg.Presets[c.PresetID]
+			local, err := projectSpatialCharacterStats(c, &preset, reg, grants, nil)
+			if err != nil {
+				return nil, 0, err
+			}
+			mult, err = budgetMultiplier(local, m.Resource)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
+		rate.Mul(big.NewRat(distance, 1), mult)
+	}
+	if paidTurns(b.ss, scene) && headingChange(m.Path.From.LookAngle, m.Path.To.LookAngle) > 0 {
+		percent, ok := turnCostPercent(state.StatValues["stat."+m.Resource+".turn_cost_percent"])
+		turn, valid := turnCost(maximum, m.Path.From.LookAngle, m.Path.To.LookAngle, percent)
+		if !ok || !valid {
+			return nil, 0, fmt.Errorf("Некорректная стоимость поворота")
+		}
+		rate.Add(rate, big.NewRat(turn, 1))
+	}
+	return rate, remaining, nil
+}
+
+func ceilManeuverCost(cost *big.Rat) (int64, error) {
+	n, rem := new(big.Int), new(big.Int)
+	n.QuoRem(cost.Num(), cost.Denom(), rem)
+	if rem.Sign() > 0 {
+		n.Add(n, big.NewInt(1))
+	}
+	if !n.IsInt64() || n.Int64() > defs.MaxSafeInteger {
+		return 0, fmt.Errorf("Стоимость манёвра слишком велика")
+	}
+	return n.Int64(), nil
+}
+
+// Returns the actually affordable fraction. It may end before the next
+// event after a slow, a resource write or a change to turn cost.
+func (b *effectClockBatch) payManeuver(scene *Scene, from Token, goal float64) (float64, error) {
+	m := b.maneuver
+	rate, remaining, err := b.maneuverPrice(scene, from, m.Path.at(goal))
+	if err != nil {
+		return m.Fraction, err
+	}
+	raw, ok := new(big.Rat).SetString(m.RawCost)
+	if !ok {
+		return m.Fraction, fmt.Errorf("Некорректная сохранённая стоимость")
+	}
+	step := new(big.Rat).Sub(new(big.Rat).SetFloat64(goal), new(big.Rat).SetFloat64(m.Fraction))
+	amount := new(big.Rat).Add(raw, new(big.Rat).Mul(step, rate))
+	available := big.NewRat(m.Paid+remaining, 1)
+	if amount.Cmp(available) > 0 {
+		if rate.Sign() <= 0 {
+			return m.Fraction, nil
+		}
+		span := new(big.Rat).Quo(new(big.Rat).Sub(available, raw), rate)
+		f, _ := span.Float64()
+		actual := m.Fraction + f
+		if actual <= m.Fraction {
+			return m.Fraction, nil
+		}
+		goal = min(actual, math.Nextafter(goal, m.Fraction))
+		amount = available
+	}
+	cumulative, err := ceilManeuverCost(amount)
+	if err != nil {
+		return m.Fraction, err
+	}
+	charge := cumulative - m.Paid
+	if charge > 0 {
+		c := b.ss.CharacterInstances[from.CharacterInstanceID]
+		b.stage(WithResourceCurrent(c, m.Resource, defs.IntegerStatValue(remaining-charge)))
+		b.markMechanical(c.ID)
+	}
+	m.Paid, m.Fraction, m.RawCost = cumulative, goal, amount.RatString()
+	return goal, nil
+}
+
+func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token) error {
+	m := b.maneuver
+	hits, err := movementCrossings(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles)
+	if err != nil {
+		return err
+	}
+	var added []crossingHit
+	for _, h := range hits {
+		if h.Rule.Duration == nil || slices.ContainsFunc(m.Seen, func(p crossingHit) bool {
+			return p.Rule.Effect == h.Rule.Effect && *p.Rule.Duration == *h.Rule.Duration
+		}) {
+			continue
+		}
+		m.Seen = append(m.Seen, h)
+		added = append(added, h)
+	}
+	if len(m.Seen) > maxSpatialGrants {
+		return fmt.Errorf("Слишком много пространственных эффектов")
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	reg, err := b.areaRegistry()
+	if err != nil {
+		return err
+	}
+	c, err := applyCrossingGrants(b.ss, reg, b.ss.CharacterInstances[from.CharacterInstanceID], added)
+	if err != nil {
+		return err
+	}
+	b.stage(c)
+	b.markMechanical(c.ID)
+	return nil
+}
+
+// The segment planner can also supply another participant's event here.
+// One transaction publishes the endpoint of all executed automatic segments.
+func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []auraEvent) (Token, error) {
+	m := b.maneuver
+	b.sweeping = true
+	defer func() { b.sweeping = false }()
+	if events == nil {
+		path := auraPath{From: from, To: m.Path.To}
+		events = b.ss.auraEvents(scene, &path, "move")
+	}
+	atBoundary := m.Boundary
+	m.Boundary = nil
+	if stop, err := b.applyManeuverBoundary(scene, from, atBoundary); stop || err != nil {
+		return from, err
+	}
+	if m.Fraction == 1 {
+		return from, b.validateAuraMove()
+	}
+	limits := tokenMovementLimits{presets: b.ss.Ruleset.obstaclePlan, ignoreObstacles: m.IgnoreObstacles}
+	base := m.Fraction
+	for {
+		goal := 1.0
+		if len(events) > 0 {
+			goal = base + (1-base)*events[0].Fraction
+		}
+		end := m.Path.at(goal)
+		if !scene.movementAllowed(from.FloorID, auraPoint(from), auraPoint(end), limits) {
+			return from, nil
+		}
+		actual, err := b.payManeuver(scene, from, goal)
+		if err != nil {
+			return from, err
+		}
+		end = m.Path.at(actual)
+		if err := b.maneuverStaticPrefix(scene, from, end); err != nil {
+			return from, err
+		}
+		if len(m.Stops) >= maxManeuverBoundaries {
+			return from, fmt.Errorf("Слишком много границ на пути")
+		}
+		m.Stops = append(m.Stops, maneuverStop{end.X, end.Y, end.LookAngle, actual, m.Paid})
+		if actual < goal {
+			return end, b.validateAuraMove()
+		}
+		n := 0
+		for n < len(events) && base+(1-base)*events[n].Fraction == goal {
+			n++
+		}
+		if stop, err := b.applyManeuverBoundary(scene, end, events[:n]); stop || err != nil {
+			return end, err
+		}
+		events = events[n:]
+		if blocked, err := b.blockedDuringMove(end); blocked || err != nil {
+			m.Stopped = blocked
+			if err != nil {
+				return end, err
+			}
+			return end, b.validateAuraMove()
+		}
+		if goal == 1 {
+			return end, b.validateAuraMove()
+		}
+		from = end
+	}
+}
+
+func sameManeuverPoint(a, b Token) bool {
+	return math.Abs(a.X-b.X) <= 1e-8 && math.Abs(a.Y-b.Y) <= 1e-8
+}
+
+func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events []auraEvent) (bool, error) {
+	m := b.maneuver
+	for i, e := range events {
+		a, ok := findAura(scene, e.AreaID)
+		if !ok {
+			continue
+		}
+		source, target := scene.Tokens[e.Source.ID], scene.Tokens[e.Target.ID]
+		if source.ID == at.ID {
+			source = at
+		}
+		if target.ID == at.ID {
+			target = at
+		}
+		if !b.ss.auraTarget(a.Aura, source, target, true) || source.FloorID != target.FloorID ||
+			!sameManeuverPoint(source, e.Source) || !sameManeuverPoint(target, e.Target) {
+			continue
+		}
+		ready := b.auraEligible(scene, a, e, a.Aura.Contacts[target.CharacterInstanceID], b.auraClock(scene, a))
+		changed, err := b.applyAuraEvent(scene, e)
+		if err != nil {
+			return false, err
+		}
+		blocked, err := b.blockedDuringMove(at)
+		if err != nil {
+			return false, err
+		}
+		if m.Wait != nil || changed && ready && a.Aura.Continuation == "choice" && !blocked && m.Fraction < 1 {
+			if m.Wait == nil {
+				m.Version++
+				m.Choice = true
+			}
+			if m.Fraction == 1 {
+				m.Boundary = slices.Clone(events[i+1:])
+			}
+			return true, b.validateAuraMove()
+		}
+		if blocked || changed && ready && a.Aura.Continuation == "stop" {
+			m.Stopped = true
+			return true, b.validateAuraMove()
+		}
+	}
+	return false, nil
+}
+
+func (m *combatManeuver) step() string {
+	if m.Choice {
+		return "continue"
+	}
+	return "roll"
+}
+
+func (m *combatManeuver) actionStillValid(ss *Session, scene *Scene) (AreaEffect, bool) {
+	if m.Wait == nil || m.RegistryRevision != ss.RegistryRevision || m.Turn != scene.Initiative.TurnID {
+		return AreaEffect{}, false
+	}
+	w := m.Wait
+	a, ok := findAura(scene, w.Event.AreaID)
+	if !ok || a.Paused || !a.Aura.active(true) || a.GeometryRevision != w.GeometryRevision || a.Aura.Action != w.Action {
+		return AreaEffect{}, false
+	}
+	source, ok := a.auraSource(scene)
+	target := scene.Tokens[w.Event.Target.ID]
+	if !ok || target.ID == "" || source.ID != w.Event.Source.ID || target.CharacterInstanceID != w.Event.Target.CharacterInstanceID ||
+		!ss.auraTarget(a.Aura, source, target, true) || source.FloorID != target.FloorID ||
+		w.Scale != scene.MapTools.Calibration.MetersPerUnit || w.FloorRevision != scene.Floors[target.FloorID].GeometryRevision ||
+		!sameManeuverPoint(source, w.Event.Source) || !sameManeuverPoint(target, w.Event.Target) {
+		return AreaEffect{}, false
+	}
+	return a, true
+}
+
+func (b *effectClockBatch) answerManeuver(scene *Scene, p *peer, c Command, rng dice.DiceRNG) (Token, error) {
+	saved := scene.Maneuver
+	answer := c.ManeuverAnswer
+	if saved == nil || saved.Wait == nil && !saved.Choice || answer == nil || c.Seq == 0 || saved.ID != answer.ID || saved.Version != answer.Version || saved.step() != answer.Step ||
+		b.ss.CombatSceneID != scene.ID || p.sceneID != scene.ID || !previewContextMatches(p, c) {
+		return Token{}, fmt.Errorf("Ответ устарел")
+	}
+	m := *saved
+	m.Seen = slices.Clone(saved.Seen)
+	m.Stops = slices.Clone(saved.Stops)
+	from := scene.Tokens[m.Path.From.ID]
+	gm := memberIsGM(p.member) && !p.playerPreview
+	if m.Choice {
+		if !gm && (p.member.ID != m.Author || !peerCanControlToken(p, from)) {
+			return from, fmt.Errorf("Решение доступно автору манёвра")
+		}
+		if answer.Choice != "continue" && answer.Choice != "stop" && !answer.Cancel {
+			return from, fmt.Errorf("Выберите продолжение или остановку")
+		}
+	} else {
+		target := scene.Tokens[m.Wait.Event.Target.ID]
+		if !gm && (m.Wait.Responder != p.member.ID || !peerCanControlToken(p, target) || b.ss.auraNPC(target)) {
+			return from, fmt.Errorf("Проверка назначена другому участнику")
+		}
+		if answer.Choice != "" || answer.Cancel && !gm {
+			return from, fmt.Errorf("Обязательную проверку может закрыть ведущий")
+		}
+	}
+	b.maneuver = &m
+	m.Choice = false
+	if answer.Cancel || answer.Choice == "stop" {
+		m.Wait = nil
+		m.Stopped = true
+		if m.Phase == "turn_start" || m.Phase == "turn_end" {
+			return from, b.turnAuraEvents(scene, from, m.Phase)
+		}
+		return from, nil
+	}
+	policy := ""
+	if m.Wait != nil {
+		a, valid := m.actionStillValid(b.ss, scene)
+		if !valid {
+			m.Wait = nil
+			if m.Phase == "turn_start" || m.Phase == "turn_end" {
+				return from, b.turnAuraEvents(scene, from, m.Phase)
+			}
+			return from, nil
+		}
+		policy = m.Wait.Policy
+		if err := b.resolveAuraAction(scene, m.Wait.Event.Target.CharacterInstanceID, a.Aura.Action, p.member, rng); err != nil {
+			return from, err
+		}
+		m.Wait = nil
+	}
+	if m.Phase == "contact" {
+		t := scene.Tokens[scene.Initiative.Active]
+		m.Phase = "turn_start"
+		m.Path = auraPath{From: t, To: t}
+		return from, b.turnAuraEvents(scene, t, m.Phase)
+	}
+	if m.Phase != "" {
+		return from, b.turnAuraEvents(scene, from, m.Phase)
+	}
+	blocked, err := b.blockedDuringMove(from)
+	if err != nil {
+		return from, err
+	}
+	if policy == "stop" || blocked || !m.canResume(b.ss, scene, from) {
+		m.Stopped = true
+		return from, nil
+	}
+	if policy == "choice" && m.Fraction < 1 {
+		m.Version++
+		m.Choice = true
+		return from, nil
+	}
+	return b.advanceManeuver(scene, from, nil)
+}
+
+func (m *combatManeuver) canResume(ss *Session, scene *Scene, from Token) bool {
+	author := ss.Members[m.Author]
+	if author == nil || author.Revoked || !memberCanControlToken(author, from) || ss.tokenCombatError(scene, from) != nil {
+		return false
+	}
+	at := m.Path.at(m.Fraction)
+	return m.Turn == scene.Initiative.TurnID && m.RegistryRevision == ss.RegistryRevision && m.Scale == scene.MapTools.Calibration.MetersPerUnit &&
+		m.GeometryRevision == scene.Floors[from.FloorID].GeometryRevision && from.FloorID == at.FloorID &&
+		auraPoint(from) == auraPoint(at) && from.LookAngle == at.LookAngle
+}
+
+func (b *effectClockBatch) recordManeuverCheck(scene *Scene, author *Member, r ActionExecutionResult) {
+	entry := actionJournalEntry{
+		ActionEvent: ActionEvent{
+			ExecutionID: id(), SceneID: scene.ID, CharacterID: r.Actor.CharacterID, ActionID: r.ActionID,
+			UserID: author.ID, AuthorName: author.Name, CharacterName: b.ss.CharacterInstances[r.Actor.CharacterID].Name,
+			ActionName: b.ss.Ruleset.Registry.Actions[r.ActionID].Name, Timestamp: time.Now().UTC(),
+			WorkflowID: b.maneuver.ID, WorkflowState: "completed", Roll: r.Roll, Outcomes: r.Outcomes, Messages: r.Messages,
+		},
+		Details: []byte("{}"), Target: r.Target, MessageAccess: messageAccess(r), Checkpoint: true,
+	}
+	b.checks = append(b.checks, entry)
+}
+
+func (b *effectClockBatch) commitManeuverChecks() {
+	for i := range b.checks {
+		e := &b.checks[i]
+		e.Revision = b.ss.ActionRevision + 1
+		(&actionCommit{entry: *e}).apply(b.ss)
+	}
+}
+
+func (b *effectClockBatch) turnAuraEvents(scene *Scene, t Token, phase string) error {
+	if t.ID == "" || !scene.hasAuras() {
+		return nil
+	}
+	var events []auraEvent
+	for _, a := range scene.Areas {
+		if a.Aura == nil || a.Paused || !a.Aura.active(true) || a.Aura.Trigger != phase || !a.Aura.Contacts[t.CharacterInstanceID].Inside {
+			continue
+		}
+		if source, ok := a.auraSource(scene); ok {
+			events = append(events, auraEvent{AreaID: a.ID, Source: source, Target: t, Enter: true, Reason: phase})
+		}
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	sortAuraEvents(events)
+	sortCombatAuraEvents(scene, events)
+	if b.maneuver == nil {
+		b.maneuver = &combatManeuver{ID: id(), Turn: scene.Initiative.TurnID, RegistryRevision: b.ss.RegistryRevision, Path: auraPath{t, t}, Phase: phase, RawCost: "0"}
+	}
+	for _, e := range events {
+		if _, err := b.applyAuraEvent(scene, e); err != nil {
+			return err
+		}
+		if b.maneuver.Wait != nil {
+			return nil
+		}
+	}
+	return b.validateAuraMove()
+}
+
+func (b *effectClockBatch) beginCombatAtAura(scene *Scene, stopped Token) (maptools.InitiativeState, error) {
+	e := *b.realtimeCheck
+	a, ok := findAura(scene, e.AreaID)
+	old := scene.Initiative
+	if !ok {
+		return old, fmt.Errorf("Источник ауры недоступен")
+	}
+	// Keep the existing roster and enroll the tokens directly involved.
+	draft := old
+	draft.Entries = slices.Clone(draft.Entries)
+	for _, t := range []Token{stopped, e.Target, e.Source} {
+		if !slices.ContainsFunc(draft.Entries, func(v maptools.InitiativeEntry) bool { return v.TokenID == t.ID }) {
+			draft.Entries = append(draft.Entries, maptools.InitiativeEntry{TokenID: t.ID})
+		}
+	}
+	scene.Initiative = draft
+	original := scene.Tokens[stopped.ID]
+	rt := scene.ensureRuntime()
+	rt.remove(original)
+	scene.Tokens[stopped.ID] = stopped
+	rt.add(stopped)
+	defer func() {
+		rt.remove(stopped)
+		scene.Tokens[original.ID] = original
+		rt.add(original)
+		scene.Initiative = old
+	}()
+	b.realtimeCheck = nil
+	// Starting combat advances the clock. Do not retry the boundary while
+	// that transition is preparing the first turn.
+	b.sweeping = true
+	defer func() { b.sweeping = false }()
+	next, err := b.initiative(scene, &maptools.InitiativeCommand{Operation: "start"}, b.clockTime)
+	if err != nil {
+		return old, err
+	}
+	scene.Initiative = next
+	b.maneuver = &combatManeuver{ID: id(), Turn: next.TurnID, RegistryRevision: b.ss.RegistryRevision, Path: auraPath{stopped, stopped}, Phase: "contact", RawCost: "0"}
+	b.maneuver.waitFor(b.ss, scene, a, e)
+	b.sweeping = false
+	if err := b.reconcileAreaModifiers(true); err != nil {
+		return old, err
+	}
+	return next, nil
+}
+
+func (m *combatManeuver) involves(tokenID string) bool {
+	return m.Path.From.ID == tokenID || m.Wait != nil && (m.Wait.Event.Source.ID == tokenID || m.Wait.Event.Target.ID == tokenID)
+}
+
+func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.InitiativeCommand, now time.Time) (maptools.InitiativeState, error) {
+	old := scene.Initiative
+	if cmd == nil || !scene.hasAuras() {
+		next, err := b.initiative(scene, cmd, now)
+		if err == nil && cmd.Operation == "end" {
+			scene.Maneuver = nil
+		}
+		return next, err
+	}
+	b.clockTime = now
+	if b.ss.CombatSceneID == scene.ID && (cmd.Operation == "next" || cmd.Operation == "remove" && old.Active == cmd.TokenID) {
+		if err := b.turnAuraEvents(scene, scene.Tokens[old.Active], "turn_end"); err != nil {
+			return old, err
+		}
+		if b.maneuver != nil && b.maneuver.Wait != nil {
+			scene.Maneuver = b.maneuver
+			return old, nil
+		}
+		b.maneuver = nil
+	}
+	next, err := b.initiative(scene, cmd, now)
+	if err != nil {
+		return old, err
+	}
+	scene.Maneuver = nil
+	if cmd.Operation == "end" {
+		// A new battle starts new per-turn and per-round eligibility.
+		for i, a := range scene.Areas {
+			if a.Aura == nil {
+				continue
+			}
+			for cid, c := range a.Aura.Contacts {
+				if c.Turn != "" || c.Round != "" || c.Phase != "" {
+					c.Turn, c.Round, c.Phase = "", "", ""
+					b.mutableAura(scene, i).Contacts[cid] = c
+				}
+			}
+		}
+		return next, nil
+	}
+	if next.TurnID != old.TurnID && b.ss.CombatSceneID == scene.ID {
+		scene.Initiative = next
+		if err := b.turnAuraEvents(scene, scene.Tokens[next.Active], "turn_start"); err != nil {
+			return old, err
+		}
+		if b.maneuver != nil && b.maneuver.Wait != nil {
+			scene.Maneuver = b.maneuver
+		}
+	}
+	return next, nil
+}
+
+type maneuverView struct {
+	CanResume bool   `json:"canResume,omitempty"`
+	Obsolete  bool   `json:"obsolete,omitempty"`
+	ID        string `json:"id"`
+	Version   uint64 `json:"version"`
+	Step      string `json:"step"`
+	TokenID   string `json:"tokenId,omitempty"`
+	Responder string `json:"responder,omitempty"`
+	Name      string `json:"name,omitempty"`
+	CanAnswer bool   `json:"canAnswer,omitempty"`
+	CanCancel bool   `json:"canCancel,omitempty"`
+	Paid      int64  `json:"paid,omitempty"`
+}
+
+func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuverView {
+	m := scene.Maneuver
+	if m == nil || ss.CombatSceneID != scene.ID {
+		return nil
+	}
+	gm := memberIsGM(p.member) && !p.playerPreview
+	t := scene.Tokens[m.Path.From.ID]
+	out := &maneuverView{Step: m.step()}
+	if gm || t.ID != "" && t.Opacity > 0 && tokenFloorID(scene, t) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, t) {
+		out.TokenID = t.ID
+	}
+	responder := m.Author
+	if m.Wait != nil {
+		responder = m.Wait.Responder
+	}
+	respondent := t
+	if m.Wait != nil {
+		respondent = scene.Tokens[m.Wait.Event.Target.ID]
+	}
+	canAnswer := gm || respondent.ID != "" && responder == p.member.ID && peerCanControlToken(p, respondent)
+	if gm || responder == p.member.ID || respondent.ID != "" && respondent.Opacity > 0 && tokenFloorID(scene, respondent) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, respondent) {
+		if member := ss.Members[responder]; member != nil && !member.Revoked {
+			out.Responder = member.Name
+		}
+	}
+	if responder == "" {
+		out.Responder = "Ведущий"
+	}
+	if canAnswer {
+		out.ID, out.Version = m.ID, m.Version
+		out.CanAnswer, out.CanCancel = true, gm || m.Choice
+		out.Paid = m.Paid
+		out.CanResume = m.Choice && m.canResume(ss, scene, t)
+		if m.Wait != nil {
+			if _, valid := m.actionStillValid(ss, scene); valid {
+				out.Name = ss.Ruleset.Registry.Actions[m.Wait.Action].Name
+			} else {
+				out.Name = "Условия проверки изменились"
+				out.Obsolete = true
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) publishManeuverState(ss *Session, scene *Scene, t Token, stops []maneuverStop) {
+	s.publishMapState(ss, scene)
+	if len(stops) == 0 {
+		return
+	}
+	for p := range s.peers {
+		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) && peerCanControlToken(p, t) {
+			s.send(p, map[string]any{"type": "maneuverStops", "sceneId": scene.ID, "tokenId": t.ID, "floorId": t.FloorID, "stops": stops})
+		}
+	}
+}
+
+// Validate the persisted execution envelope without requiring its original
+// ruleset or target to still exist. Such windows close through the regular
+// answer path when their conditions changed while waiting.
+func validateManeuvers(ss *Session) error {
+	for _, scene := range ss.Scenes {
+		m := scene.Maneuver
+		if m == nil {
+			continue
+		}
+		if ss.CombatSceneID != scene.ID || m.ID == "" || m.Version == 0 || m.Choice == (m.Wait != nil) ||
+			m.Turn == "" || scene.Tokens[m.Path.From.ID].ID == "" || !geom.ValidNumber(m.Fraction) || m.Fraction < 0 || m.Fraction > 1 ||
+			len(m.RawCost) > 4096 || len(m.Stops) > maxManeuverBoundaries || len(m.Seen) > maxSpatialGrants || len(m.Boundary) > maxManeuverBoundaries ||
+			m.Paid < 0 || m.Paid > defs.MaxSafeInteger {
+			return fmt.Errorf("invalid stored maneuver on scene %s", scene.ID)
+		}
+		amount, ok := new(big.Rat).SetString(m.RawCost)
+		if !ok || amount.Sign() < 0 {
+			return fmt.Errorf("invalid stored maneuver price")
+		}
+		paid, err := ceilManeuverCost(amount)
+		if err != nil || m.Paid != paid {
+			return fmt.Errorf("stored maneuver price does not match debit")
+		}
+		for _, hit := range m.Seen {
+			if hit.Rule.Duration == nil {
+				return fmt.Errorf("invalid stored crossing grant")
+			}
+		}
+	}
+	return nil
+}

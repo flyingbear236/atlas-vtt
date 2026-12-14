@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {tokenMovementError} from '../combat/combat-ui.js';
 import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
 test('map tools initialize before a scene loads and mount the optional token effect control',t=>{
@@ -166,6 +167,21 @@ test('manual area is queued only after a calibrated GM picks a point; Escape can
  assert.equal(r.pointerDown(event),false);assert.equal(queued.length,1);
 });
 
+test('manual aura needs a selected character and queues its identity without a map click',()=>{
+ const {r,queued}=wizardRuntime();
+ r.getState().mapTools={...settingsOf(null),calibration:{metersPerUnit:.1,cellSize:10,origin:{x:0,y:0}}};
+ Object.assign(r,{areaPanel:{hidden:false},manualAreaSelect:{value:'burning'},manualOptions:[{id:'burning',periodic:true}],
+  manualAreaRadius:{value:'2'},manualAreaDuration:{value:'-1'},manualAreaColor:{value:'#e2a36e'},manualAreaVisible:{checked:true},
+  manualAreaPhase:{value:'turn_start'},manualAreaRetain:{checked:true},auraTrigger:{value:'enter'},auraTargets:{value:'players'},
+  auraIncludeSelf:{checked:false},auraRepeat:{value:'interval'},auraInterval:{value:'1.25'},getSelected:()=>null});
+ r.startManualArea();assert.equal(queued.length,0);
+ r.getSelected=()=>({id:'ghost',floorId:'f',characterInstanceId:'npc',x:10,y:15});
+ r.startManualArea();assert.equal(queued.length,1);assert.equal(r.mode,'');
+ const a=queued[0].payload.manualArea;
+ assert.equal(a.anchorTokenId,'ghost');assert.equal(a.tickAt,'');assert.equal(a.retainOnExit,false);
+ assert.deepEqual(a.aura,{trigger:'enter',targets:'players',includeSelf:false,repeat:'interval',intervalMs:1250,disabled:false});
+});
+
 // Exercise the actual canvas routing and shared token-drag setup without a browser.
 test('hand tool selects and drags allowed tokens; empty map and forced pan keep panning',async()=>{
  const {readFileSync}=await import('node:fs');
@@ -173,14 +189,14 @@ test('hand tool selects and drags allowed tokens; empty map and forced pan keep 
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const start=source.indexOf('function beginTokenDrag('),end=source.indexOf('function cancelStaleMovement()',start);
  assert.ok(start>=0&&end>start);
- const token={id:'a',floorId:'f',x:10,y:15},calls=[];
+ const token={id:'a',characterInstanceId:'hero',floorId:'f',x:10,y:15},calls=[];
  const context={canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
   socket:{readyState:1},WebSocket:{OPEN:1},pendingActiveSwitch:null,confirmedCombatMoves:new Set(),outbox:null,positionOutbox:null,
   setControlCursor(){},flushIdleAim(){},controlledToken:()=>null,lookTokenPose:t=>t,queuedPose:()=>null,
   pendingLookAngle:()=>0,probeLookAngle(){},steeringState:()=>({}),rpgContext:'',
   hideAreaInspection(){},point:e=>({x:e.x,y:e.y}),targetedTokenAt:()=>token,canMove:()=>true,isEditorView:()=>false,
   captureMapPointer(){},objectPresentation:{hideHover(){}},obstacleEditor:{},startMapPan(){calls.push('pan');},
-  activatePlayerToken(t){context.selected=t.id;calls.push('select');},select(id){context.selected=id;calls.push('select');},combatTokenError:()=>'',movementLimited:()=>false,toast:msg=>calls.push(msg)};
+  activatePlayerToken(t){context.selected=t.id;calls.push('select');},select(id){context.selected=id;calls.push('select');},tokenMovementError,showMovementNotice:(_,msg)=>calls.push(msg)};
  runInNewContext(source.slice(start,end),context);
  const down=(button=0)=>context.canvas.onpointerdown({button,x:12,y:18,preventDefault(){}});
  down();assert.equal(context.selected,'a');assert.equal(context.drag.type,'token');assert.equal(context.drag.dx,2);assert.equal(context.drag.dy,3);assert.deepEqual(calls,['select']);
@@ -188,5 +204,5 @@ test('hand tool selects and drags allowed tokens; empty map and forced pan keep 
  context.canMove=()=>true;context.spacePressed=true;down();assert.equal(calls.at(-1),'pan');
  context.spacePressed=false;down(1);assert.equal(calls.at(-1),'pan');
  context.targetedTokenAt=()=>null;down();assert.equal(calls.at(-1),'pan');
- context.targetedTokenAt=()=>token;context.combatTokenError=()=> 'Нельзя перемещаться';down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
+ context.targetedTokenAt=()=>token;context.state.characterDisplays={hero:{combatStatus:{block:true,label:'Нельзя перемещаться'}}};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
 });

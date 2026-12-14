@@ -321,6 +321,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		}
 	}
 	s.compileMechanics()
+	if err := s.validateAuraCalls(); err != nil {
+		return err
+	}
 	if len(c.stats.steps) != 0 {
 		plan := c.stats
 		plan.index(s.Registry.Stats)

@@ -22,6 +22,17 @@ test('new groups and quoted string literals round-trip as field edits',()=>{
  assert.deepEqual(draft.payload().fields.map(f=>f.value),['"#aa0000"','false',JSON.stringify('value + "текст"')]);
  draft.removeGroup('area_defaults');assert.equal(draft.edits.size,1);
 });
+test('aura settings reopen as typed nested fields and can be reverted to a static circle',()=>{
+ const settings={radiusMeters:1,durationMs:-1,color:'#b9d18a',visible:true,tickAt:'',aura:{trigger:'enter',repeat:'interval',intervalMs:1200,includeSelf:false}};
+ const draft=new MechanicDraft({kind:'effect',id:'burn',fields:[]});
+ for(const e of manualAreaEdits(settings))draft.set(e.path,e.raw,e.text);
+ assert.equal(draft.text('area_defaults.aura.trigger'),'enter');
+ assert.equal(draft.text('area_defaults.aura.interval_ms',true),'1200');
+ assert.equal(draft.text('area_defaults.aura.include_self',true),'false');
+ const saved=new MechanicDraft({kind:'effect',id:'burn',fields:[row('area_defaults.aura','{}'),...draft.edits.values()]});
+ for(const e of manualAreaEdits({...settings,aura:null}))saved.set(e.path,e.raw,e.text);
+ assert.deepEqual(saved.payload().fields,[{path:['area_defaults','aura'],value:null}]);
+});
 test('manual placement defaults are typed and phase can be cleared',()=>{
  const settings={radiusMeters:4.5,durationMs:-1,color:'#b9d18a',visible:false,tickAt:'',retainOnExit:true};
  const edits=manualAreaEdits(settings);assert.deepEqual(edits.map(e=>e.raw),['4.5','-1','"#b9d18a"','false',null,'true']);

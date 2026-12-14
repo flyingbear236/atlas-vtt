@@ -87,6 +87,9 @@ func sessionRegistries(session *Session) DefinitionRegistries {
 func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, campaign CampaignRegistry) (map[string]CharacterInstance, error) {
 	for _, scene := range session.Scenes {
 		for _, a := range scene.Areas {
+			if a.Aura != nil && a.Aura.Action != "" && ruleset.validateAuraAction(a.Aura.Action) != nil {
+				return nil, fmt.Errorf("Сначала удалите ауры действия %s", a.Aura.Action)
+			}
 			if !equalAreaEffectMechanics(session.Ruleset.Registry.Effects[a.EffectID], ruleset.Registry.Effects[a.EffectID]) {
 				return nil, fmt.Errorf("Сначала удалите области воздействия эффекта %s", a.EffectID)
 			}

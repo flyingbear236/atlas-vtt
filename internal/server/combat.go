@@ -328,6 +328,9 @@ func (a compiledAction) previewUnaffordablePayment(option []actionCostEntry, reg
 }
 
 func (r *actionExecution) checkActionCombat() error {
+	if r.callContext != nil && r.callContext.forcedCheck {
+		return nil
+	}
 	if r.session.CombatSceneID != "" && r.session.CombatSceneID == r.plan.SceneID {
 		if !r.combatParticipant {
 			return errBudgetNotInCombat
@@ -696,9 +699,10 @@ type movementPreviewModel struct {
 }
 
 type movementPreviewResult struct {
-	Cost        int64                 `json:"cost"`
-	AreaEntries []string              `json:"areaEntries"`
-	Model       *movementPreviewModel `json:"model,omitempty"`
+	validateIntent bool
+	Cost           int64                 `json:"cost"`
+	AreaEntries    []string              `json:"areaEntries"`
+	Model          *movementPreviewModel `json:"model,omitempty"`
 }
 
 func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, preview *movementPreviewResult) (CharacterInstance, error) {
@@ -862,7 +866,7 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	if m.ExpectedCost != nil && *m.ExpectedCost != cost {
 		return bad("Стоимость манёвра изменилась. Повторите манёвр")
 	}
-	if cost > remaining {
+	if cost > remaining && (preview == nil || !preview.validateIntent) {
 		return bad("Недостаточно ресурса перемещения")
 	}
 	if preview != nil {

@@ -126,3 +126,23 @@ test('phase formulas use known totals, mark partial previews and fall back to de
   assert.equal(actionTargetProgressChanged(aim,{...update,progress:undefined}),true);
   assert.equal(actionTargetProgressChanged(aim,{...update,executionId:'other',progress:undefined}),false);
  });
+
+test('maneuver uses the roll card with a versioned response and hides mandatory cancellation from the player',t=>{
+ const node=()=>({children:[],dataset:{},setAttribute(){},append(...children){this.children.push(...children);},replaceChildren(){this.children=[];}});
+ const previous=globalThis.document;globalThis.document={createElement:node};t.after(()=>{globalThis.document=previous;});
+ const submissions=[];
+ const panel=new ActionProgressPanel(node(),{submit:(scene,intent,progress)=>{submissions.push({scene,intent,maneuver:progress.maneuver});return true;},isPending:()=>false});
+ panel.setScene('arena');
+ panel.setManeuver({step:'roll',responder:'Игрок'});
+ assert.equal(panel.root.children[0].children.at(-1).children.length,0);
+ panel.setManeuver({id:'m',version:2,step:'roll',canAnswer:true,canCancel:false});
+ const buttons=panel.root.children[0].children.at(-1).children;
+ assert.equal(buttons.length,1);
+ buttons[0].onclick();
+ assert.deepEqual(submissions,[{scene:'arena',intent:{executionId:'m',version:2,stepId:'roll'},maneuver:true}]);
+ panel.setManeuver({id:'m',version:3,step:'continue',canAnswer:true,canCancel:true,canResume:true});
+ panel.root.children[0].children.at(-1).children[0].onclick();
+ assert.equal(submissions.at(-1).intent.choiceId,'continue');
+ panel.setScene('other');
+ assert.equal(panel.root.hidden,true);
+});

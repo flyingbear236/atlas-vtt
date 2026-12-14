@@ -242,6 +242,7 @@ function initOutbox(){
       dirty=true;
       dice.handleReceipt(cmd,receipt);
       if(cmd.actionStep||cmd.action)actionProgressPanel.receipt(cmd,receipt);
+      if(cmd.maneuverAnswer)actionProgressPanel.render();
       if(receipt.objectReaction){const reaction=receipt.objectReaction;objectReactionGate.defer(reaction.executionId,()=>{if(reaction.sceneId!==objectContext())return;dice.showObjectReaction(reaction);if(reaction.media)objectPresentation.handle({...reaction,type:'objectImage'});});}
       if(Number.isSafeInteger(receipt.actionGeneration))actionGeneration=receipt.actionGeneration;
       if(cmd.type==='actionExecute'&&!error){const result=receipt.action;if(result&&!result.workflowId&&!result.roll&&!result.messages?.length&&!receipt.details?.changes?.length&&!receipt.objectReaction)toast('Действие выполнено');}
@@ -343,8 +344,15 @@ function updateJournalHistoryButton(){journalHistoryButton.hidden=!actionTraceJo
 let actionGeneration=null;
 const actionProgressPanel=new ActionProgressPanel($('stage'),{
  inlineRoots:()=>inventoryDrawer.hidden?[$('characterPanel')]:[inventoryDrawer,$('characterPanel')],
- submit:(sceneId,actionStep)=>state?.scene.id===sceneId&&!previewSwitchPending&&!(state.playerPreview&&pendingActiveSwitch)&&actionGeneration!==null&&
-  queueCommand('actionExecute',{sceneId,actionGeneration,actionStep,previewRevision:state.previewRevision||0}),
+ submit:(sceneId,actionStep,progress)=>{
+  if(state?.scene.id!==sceneId||previewSwitchPending||state.playerPreview&&pendingActiveSwitch)return false;
+  const previewRevision=state.previewRevision||0;
+  if(progress?.maneuver){
+   const {executionId:id,version,stepId:step,choiceId:choice,cancel}=actionStep;
+   return queueCommand('maneuverAnswer',{sceneId,previewRevision,maneuverAnswer:{id,version,step,choice,cancel}});
+  }
+  return actionGeneration!==null&&queueCommand('actionExecute',{sceneId,actionGeneration,actionStep,previewRevision});
+ },
  pickTarget:(sceneId,progress,candidate,intent)=>{
   if(state?.scene.id!==sceneId||previewSwitchPending||state.playerPreview&&pendingActiveSwitch)return;
   const actorTokenId=progress.actorTokenId||actionActorToken({characterId:progress.characterId})?.id;
@@ -362,7 +370,7 @@ const actionProgressPanel=new ActionProgressPanel($('stage'),{
    },
   }))canvas.focus();
  },
- isPending:executionId=>!!outbox?.data.queue.some(command=>command.actionStep?.executionId===executionId),
+ isPending:executionId=>!!outbox?.data.queue.some(command=>command.actionStep?.executionId===executionId||command.maneuverAnswer?.id===executionId),
  isStarting:action=>!!outbox?.data.queue.some(({action:queued})=>queued?.characterId===action.characterId&&queued.actionId===action.actionId&&(queued.sourceId||'')===(action.sourceId||'')),
  notify:(reason,presentationId)=>{
   if(!presentationId){toast(reason);return;}
@@ -1139,7 +1147,7 @@ function connect(){
     hideAreaInspection();
     const priorUnit=state.mapTools?.unit,priorInitiative=state.initiative;
     const snapshot=sheetSnapshot(),token=snapshot&&actionActorToken(snapshot),priorError=combatTokenError(state,token);
-    acceptMovementGuides(msg);state.mapTools=msg.mapTools;state.initiative=msg.initiative;combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
+    acceptMovementGuides(msg);state.mapTools=msg.mapTools;state.initiative=msg.initiative;actionProgressPanel.setManeuver(state.initiative?.maneuver);combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
     if(msg.combatSettings!==undefined)state.combatSettings=msg.combatSettings;
     if(snapshot&&(priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode))renderCharacterPanel();
     else if(token&&(priorInitiative?.active!==state.initiative?.active||priorError!==combatTokenError(state,token)))refreshCharacterCombatNotice(sheetSnapshot());
@@ -1249,7 +1257,7 @@ function connect(){
    obstacleProjectionSocket=socket;
    msg.areas=areaProjection.accept(msg.areas);
    const draggedFloor=drag?.type==='token'?state?.tokens?.[drag.id]?.floorId:'',priorCatalog=state?.elementCatalog,priorTokenCatalog=state?.tokenCatalog,priorPreviewChoices=state?.scene.id===msg.scene.id?state.previewTokenChoices:null,priorActiveTokenID=confirmedActiveTokenID,priorCatalogVersion=state?._catalogVersion||0,wasPreview=!!state?.playerPreview;const initialRegion=msg.region==null,priorAreaOptions=state?.id===msg.id?state.manualAreaOptions:[],priorObstacleOptions=state?.id===msg.id?state.obstacleOptions:null,priorCombatSettings=state?.id===msg.id?state.combatSettings:null;if(state?.scene.id===msg.scene.id&&wasPreview===!!msg.playerPreview){const id=drag?.type==='token'?drag.id:selected||state.activeTokenId;const before=navigationToken(id),after=msg.tokens?.[id]||msg.tokenCatalog?.[id]||msg.ownedTokens?.[id];if(before&&after)acceptTokenTransition(before,after);}state=msg;if(isEditorView()&&!state.obstacleOptions)state.obstacleOptions=priorObstacleOptions;if(state.playerPreview&&state.vision)state.previewTokenChoices=Array.isArray(msg.previewTokenChoices)?new Map(msg.previewTokenChoices.map(t=>[t.id,t])):priorPreviewChoices||new Map();if(state.combatSettings===undefined&&isEditorView())state.combatSettings=priorCombatSettings;if(isEditorView()&&!Array.isArray(state.manualAreaOptions))state.manualAreaOptions=priorAreaOptions||[];if(isEditorView()&&!state.tokenCatalog)state.tokenCatalog=priorTokenCatalog||{};if(isGM(state.you)&&!state.playerPreview){if(state.elementCatalog)state._catalogVersion=priorCatalogVersion+1;else{state.elementCatalog=priorCatalog||{};state._catalogVersion=priorCatalogVersion;}}else{state.elementCatalog={};state._catalogVersion=0;}if(!initialRegion)regionInFlight=false;desiredSceneID=msg.scene.id;scenes.update(campaign);scenes.showScene(state.scene);retry=0;
-   preferredPlayerPreview=!!state.playerPreview;if(wasPreview!==preferredPlayerPreview){hideAreaInspection();mechanicEditor.close(true);actionTargetPicker.close();impactGate.clear();actionImpacts.clear();areaBursts.clear();}if(previewSwitchPending&&previewSwitchPending.enabled===preferredPlayerPreview)previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;$('connection').textContent='В сети';$('connection').className='status connected';$('sessionTitle').textContent=msg.name;dice.setScene(msg.scene.id,msg.you.id);if(wasPreview!==state.playerPreview||state.playerPreview&&priorActiveTokenID!==(state.activeTokenId||''))actionProgressPanel.setScene('');actionProgressPanel.setScene(msg.scene.id);renderInteractionMode();
+   preferredPlayerPreview=!!state.playerPreview;if(wasPreview!==preferredPlayerPreview){hideAreaInspection();mechanicEditor.close(true);actionTargetPicker.close();impactGate.clear();actionImpacts.clear();areaBursts.clear();}if(previewSwitchPending&&previewSwitchPending.enabled===preferredPlayerPreview)previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;$('connection').textContent='В сети';$('connection').className='status connected';$('sessionTitle').textContent=msg.name;dice.setScene(msg.scene.id,msg.you.id);if(wasPreview!==state.playerPreview||state.playerPreview&&priorActiveTokenID!==(state.activeTokenId||''))actionProgressPanel.setScene('');actionProgressPanel.setScene(msg.scene.id);actionProgressPanel.setManeuver(state.initiative?.maneuver);renderInteractionMode();
    const previousFloorID=confirmedFloorID;
    currentFloorID=msg.currentFloorId||orderedFloors(state)[0]?.id||'';
    if(previousFloorID!==currentFloorID){resetMapPan();areaEditor.selected=null;areaEditor.gesture=null;areaEditor.cursor=null;}
@@ -1423,7 +1431,7 @@ function applyVisionPatch(msg,received){
  if(msg.actionHints)state.actionHints=msg.actionHints;
  acceptMovementGuides(msg);
  state.vision=updateVisionView(state.vision,msg.vision);state.delivery=msg.delivery;state.revision=msg.revision;if(!regionUpdate)visionProbe=null;
- state.areas=areaProjection.accept(msg.areas);areaUpdateApplied=++areaUpdateReceived;state.initiative=msg.initiative||state.initiative;
+ state.areas=areaProjection.accept(msg.areas);areaUpdateApplied=++areaUpdateReceived;state.initiative=msg.initiative||state.initiative;actionProgressPanel.setManeuver(state.initiative?.maneuver);
  Object.assign(state.assets,msg.assets);
  Object.assign(state.characterDisplays??={},msg.characterDisplays);
  const assets=new Set(),departing=new Set();
@@ -1483,7 +1491,7 @@ function refreshVisionControls(){visionControls?.refresh(state,isEditorView(),se
 function sendVisionMode(mode){if(state?.vision&&!previewSwitchPending)send({type:'visionMode',sceneId:state.scene.id,visionMode:mode});}
 function canMove(t){return !!state&&!previewSwitchPending&&(isEditorView()||!t.hidden&&(state.playerPreview?t.id===state.activeTokenId&&!pendingActiveSwitch:t.ownerIds?.includes(state.you.id)));}
 function navigationToken(id){const token=state?.tokens?.[id]||state?.tokenCatalog?.[id]||state?.ownedTokens?.[id];return token&&id===state?.activeTokenId&&state?.activeCharacterId&&!token.characterInstanceId?{...token,characterInstanceId:state.activeCharacterId}:token;}
-function actorCommandPending(command){return ['actionExecute','combatMove','initiativeUpdate','roll','visionDirection'].includes(command.type);}
+function actorCommandPending(command){return ['actionExecute','combatMove','maneuverAnswer','initiativeUpdate','roll','visionDirection'].includes(command.type);}
 function choosePreviewToken(id,focus){
  if(!state?.playerPreview||previewSwitchPending||pendingActiveSwitch)return false;
  if(id===state.activeTokenId&&!focus){if(id&&selected!==id)select(id,false,true);return true;}
@@ -4121,7 +4129,7 @@ function updatePresentationPointer(x,y,cx,cy,alt,effect=alt?tokenEffectHoverAt(x
  const token=alt?characterHoverTokenAt(x,y):null;
  const gm=isEditorView(),hits=alt&&!token&&!drag&&!actionTargetPicker.request&&!mapTools.mode&&state&&
   (gm?!hiddenByVision(x,y):pointInRenderBounds(state,currentFloorID,x,y)&&visionContains(state.vision,currentFloorID,x,y))?
-  areasAtPoint(state,currentFloorID,x,y,gm):[];
+  areasAtPoint(state,currentFloorID,x,y,gm,visuals):[];
  if(hits.length){objectPresentation.pointer(null,cx,cy,alt);showAreaInspection(hits,cx,cy,gm);return;}hideAreaInspection();
  const element=token?{id:`character:${token.id}`,characterTokenId:token.id}:targetedObjectAt(x,y);
  objectPresentation.pointer(element?.loading?null:element,cx,cy,alt);
@@ -4257,21 +4265,21 @@ function tokenInputAvailable(){
  return !document.querySelector('dialog:modal');
 }
 function lookToolAvailable(){return !!state?.vision&&!actionTargetPicker.request&&tokenInputAvailable();}
-function combatOwnTurn(token){const v=state?.initiative;return !v?.inCombat||(!combatTokenError(state,token)&&(v.movementPolicy?.allowOutsideTurn||v.active===token?.id));}
+function combatOwnTurn(token){const v=state?.initiative;return !v?.inCombat||(!v.maneuver&&!combatTokenError(state,token)&&(v.movementPolicy?.allowOutsideTurn||v.active===token?.id));}
 function lookAngleForToken(token){return state?.vision?.angles?.[token?.id]??(visionProbe?.id===token?.id?visionProbe?.angle:undefined)??(visionVisual.angleOverride||undefined);}
 function canTurnLook(token){const angle=lookAngleForToken(token);return !!(token&&state?.vision&&Number.isFinite(angle)&&angle<360&&canMove(token)&&token.floorId===currentFloorID);}
 function probeLookAngle(token){if(token&&state?.vision&&isEditorView()&&lookAngleForToken(token)===undefined&&visionProbe?.id!==token.id){if(send({type:'visionAngle',sceneId:state.scene.id,tokenId:token.id}))visionProbe={id:token.id};}}
 function queuedPose(token){
  if(!token||!state?.initiative?.inCombat&&tokenMovementError(state,token))return null;
  const queue=positionOutbox?.data.queue||[];let pose=null;
- for(let i=queue.length-1;i>=0;i--){const c=queue[i];if(c.type==='final'&&c.sceneId===state?.scene?.id&&c.token?.id===token.id&&currentTokenPosition(c,token)&&(c.previewRevision||0)===(state?.previewRevision||0)){pose=c.token;break;}}
+ for(let i=queue.length-1;i>=0;i--){const c=queue[i];if(c.type==='final'&&c.sceneId===state?.scene?.id&&c.token?.id===token.id&&currentTokenPosition(c,token,state?.initiative?.realtimeMoveEpoch)&&(c.previewRevision||0)===(state?.previewRevision||0)){pose=c.token;break;}}
  return pose;
 }
 function pendingLookAngle(token){
  if(!token)return 0;
  if(aimSession?.context===controlContext(token))return aimSession.steering.angle;
  const queue=positionOutbox?.data.queue||[];
- for(let i=queue.length-1;i>=0;i--){const c=queue[i];if((c.type==='visionDirectionFinal'||c.type==='final')&&currentTokenPosition(c,token)&&c.sceneId===state?.scene?.id&&c.token?.id===token.id&&(c.previewRevision||0)===(state?.previewRevision||0)&&Number.isFinite(c.lookAngle))return c.lookAngle;}
+ for(let i=queue.length-1;i>=0;i--){const c=queue[i];if((c.type==='visionDirectionFinal'||c.type==='final')&&currentTokenPosition(c,token,state?.initiative?.realtimeMoveEpoch)&&c.sceneId===state?.scene?.id&&c.token?.id===token.id&&(c.previewRevision||0)===(state?.previewRevision||0)&&Number.isFinite(c.lookAngle))return c.lookAngle;}
  const eye=state?.vision?.floorId===token.floorId?state.vision.predictionEyes?.find(e=>e.id===token.id):null;
  return confirmedLookHeading(token,eye);
 }
@@ -4403,8 +4411,8 @@ function predictionPose(now,confirmedPose=confirmedVisionPose(now)){
   // Hold the local heading until the ordered reliable receipt arrives too.
   const turns=positionOutbox?.data.queue||[],positions=turns;
   let turn=null,final=null;
-  for(let i=turns.length-1;i>=0;i--){const c=turns[i];if((c.type==='visionDirectionFinal'||c.type==='final')&&currentTokenPosition(c,state.tokens[c.token?.id])&&Number.isFinite(c.lookAngle)&&c.sceneId===state.scene.id&&(c.previewRevision||0)===(state.previewRevision||0)&&eligible(c.token?.id)){turn=c;break;}}
-  for(let i=positions.length-1;i>=0;i--){const c=positions[i];if(c.type==='final'&&c.sceneId===state.scene.id&&(c.previewRevision||0)===(state.previewRevision||0)&&c.token?.floorId===currentFloorID&&currentTokenPosition(c,eligible(c.token.id))){final=c;break;}}
+  for(let i=turns.length-1;i>=0;i--){const c=turns[i];if((c.type==='visionDirectionFinal'||c.type==='final')&&currentTokenPosition(c,state.tokens[c.token?.id],state.initiative?.realtimeMoveEpoch)&&Number.isFinite(c.lookAngle)&&c.sceneId===state.scene.id&&(c.previewRevision||0)===(state.previewRevision||0)&&eligible(c.token?.id)){turn=c;break;}}
+  for(let i=positions.length-1;i>=0;i--){const c=positions[i];if(c.type==='final'&&c.sceneId===state.scene.id&&(c.previewRevision||0)===(state.previewRevision||0)&&c.token?.floorId===currentFloorID&&currentTokenPosition(c,eligible(c.token.id),state.initiative?.realtimeMoveEpoch)){final=c;break;}}
   t=eligible(aimSession?.id||final?.token.id||turn?.token.id);
   if(t){const at=final?.token.id===t.id?final.token:visuals.get(t.id)||t;pose={id:t.id,floorId:t.floorId,x:at.x,y:at.y,heading:pendingLookAngle(t)};}
  }
@@ -4430,13 +4438,14 @@ function beginTokenDrag(t,wx,wy,gm,input='move'){
  if(blocked){showMovementNotice(t,blocked,{x:wx,y:wy});return false;}
  const initialAngle=pendingLookAngle(t);flushIdleAim();
  const combat=state.initiative?.inCombat&&!administrativeMove?movementContext(state,t):null;
+ if(state.initiative?.maneuver){showMovementNotice(t,'Сначала разрешите проверку или завершите манёвр',{x:wx,y:wy});return false;}
  if(combat&&(!combatOwnTurn(t)||outbox?.data.queue.some(actorCommandPending)||positionOutbox?.data.queue.some(c=>c.type!=='visionDirectionFinal'||paidTurn(state))||confirmedCombatMoves.has(t.id))){showMovementNotice(t,!combatOwnTurn(t)?'Сейчас не ваш ход':'Дождитесь подтверждения предыдущего манёвра');return false;}
  if(!combat&&outbox?.data.queue.some(c=>c.type==='combatMove'))return false;
  movementNotice=null;
  const queued=queuedPose(t),network=queued||t,at=combat?t:queued||lookTokenPose(t);
  probeLookAngle(t);const steering=steeringState(at,initialAngle);
  if(input==='keys'&&!combat)rpgContext=controlContext(t);else rpgContext='';
- drag={type:'token',input,id:t.id,floorId:t.floorId,expectedTransitionRevision:t.transitionRevision||0,sceneId:state.scene.id,previewRevision:state.previewRevision||0,combat,administrativeMove,ignoreObstacles:gm&&obstacleEditor.ignoreMovement(),dx:wx-at.x,dy:wy-at.y,x:at.x,y:at.y,networkX:combat?at.x:network.x,networkY:combat?at.y:network.y,networkAngle:initialAngle,pointerX:at.x,pointerY:at.y,pointerDirty:false,moved:false,angle:initialAngle,startAngle:initialAngle,steering,angleTouched:false};
+ drag={type:'token',input,id:t.id,floorId:t.floorId,expectedTransitionRevision:t.transitionRevision||0,realtimeMoveEpoch:state.initiative?.realtimeMoveEpoch||0,sceneId:state.scene.id,previewRevision:state.previewRevision||0,combat,administrativeMove,ignoreObstacles:gm&&obstacleEditor.ignoreMovement(),dx:wx-at.x,dy:wy-at.y,x:at.x,y:at.y,networkX:combat?at.x:network.x,networkY:combat?at.y:network.y,networkAngle:initialAngle,pointerX:at.x,pointerY:at.y,pointerDirty:false,moved:false,angle:initialAngle,startAngle:initialAngle,steering,angleTouched:false};
  if(combat){drag.angle=combat.fromAngle;drag.startAngle=drag.angle;drag.steering=steeringState(at,drag.angle);}
  objectPresentation.hideHover();dirty=true;return true;
 }
@@ -4485,7 +4494,7 @@ canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||pre
  }else if(e.button===0){selectElement(null);selectedTransition='';fillTransitionProperties();startMapPan(e);}dirty=true;};
 function cancelStaleMovement(){
  if(drag?.type!=='token')return;const token=state?.tokens?.[drag.id];
- if(!token||!canMove(token)||drag.sceneId!==state.scene.id||drag.floorId!==currentFloorID||drag.previewRevision!==(state.previewRevision||0)|| (drag.combat?!movementContextValid(state,drag,currentFloorID):state.initiative?.inCombat&&!drag.administrativeMove)){drag=null;moveKeys.clear();dirty=true;return;}
+ if(!token||!canMove(token)||drag.sceneId!==state.scene.id||drag.floorId!==currentFloorID||drag.previewRevision!==(state.previewRevision||0)|| (!drag.administrativeMove&&!drag.combat&&(drag.realtimeMoveEpoch||0)!==(state.initiative?.realtimeMoveEpoch||0))|| (drag.combat?!movementContextValid(state,drag,currentFloorID):state.initiative?.inCombat&&!drag.administrativeMove)){drag=null;moveKeys.clear();dirty=true;return;}
  const blocked=drag.administrativeMove?'':drag.input==='look'?combatTokenError(state,token):tokenMovementError(state,token);
  if(blocked){showMovementNotice(token,blocked,{x:drag.pointerX,y:drag.pointerY});drag=null;moveKeys.clear();dirty=true;return;}
  if(drag.combat){invalidateCrossingPreview();drag.pointerDirty=true;}
@@ -4558,7 +4567,7 @@ function processTokenDrag(now=performance.now(),dt=0){
  if(g.x!==beforeX||g.y!==beforeY||g.angle!==beforeAngle){g.moved=true;dirty=true;}
  const changed=g.x!==g.networkX||g.y!==g.networkY;
  const headingDue=cone&&g.angleTouched&&!g.administrativeMove&&headingDistance(g.angle,g.networkAngle)>.75&&now-(g.lastHeadingSent??-Infinity)>=260;
- if(g.moved&&(changed||headingDue)&&now-lastMove>50&&!positionOutbox?.hasQueuedBehindInflight()&&socket?.bufferedAmount<65536&&send({type:'move',expectedTransitionRevision:g.expectedTransitionRevision,administrativeMove:!!g.administrativeMove,ignoreObstacles:!!g.ignoreObstacles,token:{id:g.id,floorId:g.floorId,x:g.x,y:g.y},...(headingDue?{lookAngle:normalizeHeading(g.angle)}:{})})){
+ if(g.moved&&(changed||headingDue)&&now-lastMove>50&&!positionOutbox?.hasQueuedBehindInflight()&&socket?.bufferedAmount<65536&&send({type:'move',expectedTransitionRevision:g.expectedTransitionRevision,realtimeMoveEpoch:g.realtimeMoveEpoch,administrativeMove:!!g.administrativeMove,ignoreObstacles:!!g.ignoreObstacles,token:{id:g.id,floorId:g.floorId,x:g.x,y:g.y},...(headingDue?{lookAngle:normalizeHeading(g.angle)}:{})})){
   g.networkX=g.x;g.networkY=g.y;lastMove=now;
   if(headingDue){g.networkAngle=g.angle;g.lastHeadingSent=now;}
   if(g.x!==g.pointerX||g.y!==g.pointerY)g.pointerDirty=true;
@@ -4648,7 +4657,7 @@ function endDrag(commit=true){
   const token=state?.tokens?.[completed.id];
   moveKeys.clear();if(completed.moved&&token&&(completed.administrativeMove||!tokenMovementError(state,token))){
    const angle=completed.angleTouched&&canTurnLook(token)&&!completed.administrativeMove?normalizeHeading(completed.angle):undefined;
-   queuePosition({expectedTransitionRevision:completed.expectedTransitionRevision,administrativeMove:!!completed.administrativeMove,ignoreObstacles:!!completed.ignoreObstacles,token:{id:completed.id,floorId:completed.floorId,x:completed.x,y:completed.y},...(angle===undefined?{}:{lookAngle:angle})});
+   queuePosition({expectedTransitionRevision:completed.expectedTransitionRevision,realtimeMoveEpoch:completed.realtimeMoveEpoch,administrativeMove:!!completed.administrativeMove,ignoreObstacles:!!completed.ignoreObstacles,token:{id:completed.id,floorId:completed.floorId,x:completed.x,y:completed.y},...(angle===undefined?{}:{lookAngle:angle})});
    // Finish the last local turn after release, using the same ordered heading stream.
    if(followLook&&angle!==undefined&&headingDistance(completed.steering.target,angle)>.15)aimSession={id:token.id,context:controlContext(token),transitionRevision:token.transitionRevision||0,start:angle,steering:{...completed.steering},network:angle,lastSent:-Infinity,sent:false};
   }
@@ -4800,12 +4809,20 @@ activeTurnArrow.setAttribute('aria-hidden','true');$('stage').append(activeTurnA
 function renderActiveTurnArrow(gm){
  const turn=state?.initiative;
  let arrow=null;
- if(turn?.inCombat&&turn.turnIndicator==='arrow'&&turn.active){
-  const token=navigationToken(turn.active)||turn.activePosition;
+ const stopped=turn?.maneuver?.tokenId;
+ if(turn?.inCombat&&(stopped||turn.turnIndicator==='arrow'&&turn.active)){
+  const token=navigationToken(stopped||turn.active)||(!stopped?turn.activePosition:null);
   if(token&&token.floorId===currentFloorID){
    arrow=turnArrowGeometry(camera,viewport,token);
    const floor=state.floors?.[currentFloorID];
-   if(arrow&&(hiddenByVision(token.x,token.y)||!gm&&floor?.renderBounds&&!renderBoundsResources.intersectsCircle(state,floor,token.x,token.y,token.size/2)))arrow=null;
+   const concealed=hiddenByVision(token.x,token.y)||!gm&&floor?.renderBounds&&!renderBoundsResources.intersectsCircle(state,floor,token.x,token.y,token.size/2);
+   if(concealed){
+    arrow=null;
+   }else if(stopped&&!arrow){
+    const x=(token.x-camera.x)*camera.scale,y=(token.y-camera.y)*camera.scale;
+    ctx.save();ctx.beginPath();ctx.setLineDash([4,3]);ctx.lineWidth=2;ctx.strokeStyle=paint.accent;
+    ctx.arc(x,y,token.size*camera.scale/2+6,0,Math.PI*2);ctx.stroke();ctx.restore();
+   }
   }
  }
  const hidden=!arrow;
@@ -4855,7 +4872,7 @@ function draw(now){
  const gridView=mapTools.gridPresentation(grid);if(grid&&grid.key!==gridView.key)grid=null;$('grid').classList.toggle('active',gridView.visible);if(gridView.visible){const {step,x:originX,y:originY}=gridSpec(gridView.settings);const screenStep=step*camera.scale;if(screenStep>=12){ctx.save();const floor=state?.floors?.[currentFloorID];if(!gm&&floor?.renderBounds)clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);ctx.strokeStyle=gridView.preview?paint.accent+'65':paint.mapline+'47';ctx.lineWidth=1/camera.scale;ctx.beginPath();for(let x=originX+Math.floor((camera.x-originX)/step)*step;x<right;x+=step){ctx.moveTo(x,camera.y);ctx.lineTo(x,bottom);}for(let y=originY+Math.floor((camera.y-originY)/step)*step;y<bottom;y+=step){ctx.moveTo(camera.x,y);ctx.lineTo(right,y);}ctx.stroke();ctx.restore();}}
  if(gm){const group=selectedAssetElements();if(drag?.type==='assetGroup'&&drag.transforms){const transforms=new Map(drag.transforms.map(e=>[e.id,e.transform]));for(let i=0;i<group.length;i++)if(transforms.has(group[i].id))group[i]={...group[i],transform:transforms.get(group[i].id)};}if(group.length>1){const b=groupBounds(group);ctx.save();ctx.strokeStyle=paint.accent;ctx.fillStyle=paint.accent;ctx.lineWidth=2/camera.scale;ctx.strokeRect(b.left,b.top,b.right-b.left,b.bottom-b.top);ctx.setLineDash([4/camera.scale,4/camera.scale]);for(const e of group){const t=e.transform;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.strokeRect(-t.width/2,-t.height/2,t.width,t.height);ctx.restore();}ctx.setLineDash([]);ctx.beginPath();ctx.moveTo(b.x,b.top);ctx.lineTo(b.x,b.top-28/camera.scale);ctx.stroke();ctx.beginPath();ctx.arc(b.x,b.top-28/camera.scale,5/camera.scale,0,Math.PI*2);ctx.fill();ctx.restore();}if(drag?.type==='assetArea'&&drag.moved){const a=drag.start,b=drag.current;ctx.save();ctx.strokeStyle=defaultTokenColor;ctx.fillStyle=paint.accent+'22';ctx.lineWidth=1/camera.scale;ctx.fillRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.strokeRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.restore();}}
  guideAreaLabels.length=0;
- if(state&&(state.areas?.length||areaBursts.active)){ctx.save();if(!gm&&state.floors?.[currentFloorID]?.renderBounds)clipFloorRenderBounds(ctx,state,state.floors[currentFloorID],renderBoundsPaths);drawSceneAreas(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom},guideAreaLabels);areaBursts.draw(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom},now);ctx.restore();}
+ if(state&&(state.areas?.length||areaBursts.active)){ctx.save();if(!gm&&state.floors?.[currentFloorID]?.renderBounds)clipFloorRenderBounds(ctx,state,state.floors[currentFloorID],renderBoundsPaths);drawSceneAreas(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom},guideAreaLabels,visuals,gm);areaBursts.draw(ctx,state,camera,currentFloorID,{left:camera.x,top:camera.y,right,bottom},now);ctx.restore();}
 
  if(state&&!obstacleEditor.active&&!(gm&&obstacleEditor.showWalls))drawActionDoors(ctx,state,currentFloorID,camera.scale,{left:camera.x,top:camera.y,right,bottom});
  let wallVision=null;

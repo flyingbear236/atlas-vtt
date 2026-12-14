@@ -1,0 +1,2514 @@
+# ATLAS VTT — Counter-Strike 2 / Competitive: настольная адаптация v9 — ауры и прерываемые манёвры
+# Контракт ATLAS: руководство v5, движок с этапами 1–2 по аурам и манёврам; редакция 14.12.2026. Самостоятельный TOML, UTF-8.
+# Это авторская пошаговая модель компьютерной игры, а не физическая симуляция.
+#
+# НАСТРОЙКА ГМа
+# 1. Импортировать единственным комплектом в чистую кампанию. Калибровать карту
+#    в метрах; включить время эффектов, пошаговый лимит движения и раунд 6 с.
+#    Каждый боец получает 6 с действий и 12 м независимого перемещения за ход.
+#    Стоимость действий не продвигает часы; время вне боя не списывается.
+# 2. Разместить бойцов из шаблонов; для стандартного матча выбрать 5 на 5.
+#    Шаблоны экипированы по роли; это готовые варианты закупки, а не бесплатные
+#    покупки. Для честной стартовой экономики взять пистолетные шаблоны, $800.
+#    В остальных шаблонах остаток денег условный; ГМ исправляет по истории матча.
+#    Игровые модели оружия, цены и емкости — по CS2, срез 01.12.2026:
+#    https://cs2.gs/weapons/ (неофициальная база игровых данных).
+#    Урон, бронепробитие, дальность карты, меткость, длительность действий,
+#    эффекты и число попаданий — адаптация для ATLAS. Не реальные параметры.
+# 3. При выдаче нового оружия движок автоматически инициализирует ресурсы
+#    экземпляра из stock.loaded и stock.reserve, объявленных в resource_fields.
+#    По умолчанию оружие заряжено, резерв соответствует initial_reserve.
+#    Для магазинного оружия резерв — число полных магазинов; для поштучного
+#    пополнения — число запасных зарядов. Остатки видны в инвентаре и группе
+#    действий оружия; расход отображается у соответствующего действия.
+#    Готовые шаблоны сохраняют явно заданные остатки, включая нулевые значения.
+#    При замене магазина остаток патронов теряется; резерв уменьшается на один.
+#    Игровое обновление Valve 18.03.2026: магазин заменяется целиком;
+#    https://www.counter-strike.net/newsentry/532126482488623360
+#    Поштучное пополнение здесь по одному заряду за действие. Для R8 —
+#    настольное пополнение по одному заряду, без моделирования барабана.
+#    Zeus: новый предмет получает один заряд; после применения ГМ отсчитывает
+#    30 с и возвращает stock.loaded=1; автоматический таймер предмета недоступен.
+# 4. Экипированное оружие доступно; ГМ контролирует один основной и один
+#    дополнительный слот, одну броню, не более 4 гранат, не более 2 световых.
+#    Выбор оружия из доступного комплекта свободен; смена активного оружия,
+#    покупка, подбор, передача и выбрасывание — вручную. Не создавать бесплатные
+#    копии при передаче. Заряды сохранять; экипировка не пополняет их.
+#    При покупке брони выставить base/current брони 100; при снятии сохранить
+#    ее остаток по решению ГМа; защита без экипировки не действует.
+# 5. Включить коллизии, FOV и пространственные действия в настройках сцены.
+#    В редакторе препятствий выбрать пресеты из этого рулсета. Тонкая стена
+#    пропускает игровые снаряды, но дает цели +15 к укрытию; толстая стена
+#    блокирует их. Обе непрозрачны; для проверки с включенным FOV есть
+#    прозрачные полигонные варианты стен. Обычный дым оставляет цель видимой и дает -25 к броску
+#    при выстреле из, в или через него. Плотный дым блокирует FOV; стрельба
+#    вслепую не предусмотрена. Газ обрезается стенами; стекло пропускает
+#    категорию blast. Дверь открывается и закрывается игровыми действиями.
+#    Для проверки новых механизмов использовать два шаблона «Полигон».
+#    Диагностические действия доступны только этим шаблонам; не наносят урон.
+#    Автоматического тушения огня дымом пока нет.
+# 6. Режим обезвреживания C4: 115 с до установки, затем 40 с; ГМ ведет общий
+#    таймер по раундам (6 с), считает победы и контролирует непрерывность.
+#    Установка 3.2 с; обезвреживание 5 с с набором, без набора два этапа по 5 с.
+#    Второй этап только в следующий ход у той же бомбы, без перемещения и
+#    иных действий между этапами; при прерывании сбросить stat.defusing.base.
+#    После успешной установки разместить объект «Установленная C4»; после
+#    обезвреживания изменить active=false/убрать объект; взрыв и конец раунда
+#    определяет ГМ. Реакции объектов не записывают атрибуты. На карте можно
+#    поставить пресеты A/B, двери, ящики, укрытия и терминал закупки.
+#    Тайминги игрового режима: https://csgo.info/blog/cs2-round-bomb-and-defuse-timers-explained-and-when-they-changed
+# 7. Экономика: stat.cash.base — баланс $0..16000 (сохраняемый стат, не бюджет).
+#    Оружейные устранения противника начисляют награду; гранаты/огонь, штрафы
+#    за союзников, выплаты раунда и покупки проводит ГМ. Стандартные выплаты:
+#    победа 3250/3500; поражение 1400/1900/2400/2900/3400 по счетчику серии;
+#    точные события и переходы определяет ГМ. В начале следующего раунда
+#    восстановить HP до 100, время и движение; снять временные эффекты/зоны,
+#    сбросить defusing/cover; у выживших сохранить экипировку и броню,
+#    у выбывших восстановить стартовый комплект по правилам матча.
+# 8. Оверлей токенов: HP и броня по желанию; у выбывшего блок боя. Один
+#    раунд ATLAS — один цикл инициативы, а не целый раунд CS2. При 6 с
+#    остатки глобального таймера между границами фаз ГМ разрешает вручную.
+#    Два дополнительных шаблона полигона размещаются ГМом вручную.
+# 9. Тестовая адаптация: импорт и игровой рантайм требуют проверки в ATLAS.
+#    Для новых сценариев и ожидаемых результатов см. комментарии в конце файла.
+# 10. Угол обзора 120°, дальность 60 м (5 м при ослеплении).
+#     Поворот: 0,5% максимума движения за каждые 5°, при 12 м это 1,08 м за 90°.
+#     Включить FOV, режим платного поворота и не переопределять угол в кампании.
+#     Теги, строки предпросмотра и палитра не изменяют формулы сами по себе.
+#     Плашки должны использовать публичные метаданные; отрисовка зависит от сборки.
+
+# 11. Ауры и прерываемые манёвры проверяй на отдельном полигоне из конца файла.
+#     Размести оператора и участника. Назначь владельца-игрока участнику.
+#     Пульт и новые эффекты не входят в закупку обычного матча.
+
+[sheet]
+default_tab = "actions"
+tab_order = ["actions", "stats", "tactics", "inventory", "effects"]
+
+[sheet.tabs.actions]
+name = "Бой"
+
+[sheet.tabs.tactics]
+name = "Тактика"
+hide_empty = true
+
+[sheet.tabs.stats]
+name = "Характеристики"
+
+[stat.hp]
+name = "Здоровье"
+description = "100 HP; при нуле боец выбывает из раунда."
+default = 100
+resource = true
+refill = "never"
+cost_scope = "always"
+ui = { tab = "stats", section = "Состояние", order = 10, view = "list" }
+
+[[stat.hp.token_states]]
+id = "wounded"
+operator = "<"
+value = 25
+label = "Тяжело ранен"
+color = "#D5A445"
+blocks_combat = false
+priority = 10
+
+[[stat.hp.token_states]]
+id = "dead"
+operator = "<="
+value = 0
+label = "Выбыл"
+color = "#888888"
+blocks_combat = true
+priority = 100
+
+[stat.armor]
+name = "Броня"
+description = "Запас защиты 0–100; расходуется при поглощении урона. Без экипировки защита не действует."
+default = 0
+resource = true
+refill = "never"
+cost_scope = "always"
+ui = { tab = "stats", section = "Состояние", order = 20, view = "list", visibility = "conditional", visible_when = "stat.vest OR stat.armor.current > 0" }
+
+[stat.time]
+name = "Время действий (с)"
+description = "6 секунд за ход; расходуется независимо от движения."
+type = "number"
+default = 6.0
+resource = true
+budget = true
+cost_scope = "combat"
+refill = "turn_end"
+ui = { tab = "stats", section = "Ход", order = 30, view = "list" }
+
+[stat.movement]
+name = "Перемещение"
+description = "12 м за ход; движение и поворот используют общий запас. Внутреннее значение в миллиметрах."
+type = "integer"
+default = 12000
+resource = true
+movement = true
+cost_scope = "combat"
+refill = "turn_start"
+cost_multiplier = 1
+turn_cost_percent = 0.5
+turn_cost_enabled = true
+ui = { tab = "stats", section = "Ход", order = 40, view = "list", derived = "hidden" }
+
+[stat.cash]
+name = "Деньги ($)"
+description = "Баланс 0–16000. Закупки и выплаты раунда учитывает ГМ."
+default = 800
+ui = { tab = "stats", section = "Экономика", order = 50, view = "list" }
+
+[stat.team]
+name = "Команда"
+description = "Т или КТ; определяет начисление награды и доступ к цели раунда."
+default = "КТ"
+ui = { tab = "stats", section = "Боец", order = 60, view = "list" }
+
+[stat.aim]
+name = "Меткость"
+description = "Бонус к броску d100. Обычный боец: 0; штрафы эффектов применяются автоматически."
+default = 0
+ui = { tab = "stats", section = "Боец", order = 70, view = "list" }
+
+[stat.cover]
+name = "Укрытие"
+description = "Базовое укрытие: 0, 15 или 30 по решению ГМа. Пространственные эффекты временно увеличивают значение; оружейные формулы ограничивают итоговый штраф 30. Непроходимая траектория блокируется отдельно."
+default = 0
+ui = { tab = "stats", section = "Боец", order = 80, view = "list", visibility = "conditional", visible_when = "stat.cover != 0" }
+
+[stat.vest]
+name = "Бронежилет"
+description = "Защита корпуса."
+default = false
+ui = { tab = "stats", section = "Состояние", order = 90, view = "list", visibility = "conditional", visible_when = "stat.vest" }
+
+[stat.helmet]
+name = "Шлем"
+description = "Защита головы."
+default = false
+ui = { tab = "stats", section = "Состояние", order = 90, view = "list", visibility = "conditional", visible_when = "stat.helmet" }
+
+[stat.kit]
+name = "Набор сапера"
+description = "Позволяет завершить обезвреживание за один этап."
+default = false
+ui = { tab = "stats", section = "Состояние", order = 90, view = "list", visibility = "conditional", visible_when = "stat.kit" }
+
+[stat.defusing]
+name = "Обезвреживание начато"
+description = "ГМ сбрасывает при прерывании, смене цели или конце раунда."
+default = false
+ui = { tab = "stats", section = "Состояние", order = 90, view = "list", visibility = "conditional", visible_when = "stat.defusing" }
+
+[stat.blind]
+name = "Ослеплен"
+description = "Световая граната: штраф к проверкам атаки и сокращение дальности обзора."
+default = false
+ui = { tab = "effects", section = "Активные условия", order = 10, view = "list", visibility = "conditional", visible_when = "stat.blind" }
+
+[stat.smoked]
+name = "В дыму"
+description = "Признак дыма; при нахождении в зоне или локально при пересечении выстрелом. Штраф к проверке — 25."
+default = false
+ui = { tab = "effects", section = "Активные условия", order = 10, view = "list", visibility = "conditional", visible_when = "stat.smoked" }
+
+[effect.vest]
+name = "Бронежилет"
+tags = ["effect.armor"]
+preview_text = "Защита корпуса"
+description = "Экипированная защита корпуса."
+application = ["equipment"]
+kind = "modifier"
+target = "stat.vest"
+formula = "true"
+stack = "unique"
+
+[effect.helmet]
+name = "Шлем"
+tags = ["effect.armor"]
+preview_text = "Защита головы"
+description = "Экипированная защита головы."
+application = ["equipment"]
+kind = "modifier"
+target = "stat.helmet"
+formula = "true"
+stack = "unique"
+
+[effect.kit]
+name = "Набор сапера"
+tags = ["effect.buff"]
+preview_text = "Обезвреживание за 5 с"
+description = "Экипированный комплект для быстрого обезвреживания."
+application = ["equipment"]
+kind = "modifier"
+target = "stat.kit"
+formula = "true"
+stack = "unique"
+
+[effect.flash]
+name = "Ослепление"
+tags = ["effect.blind", "effect.accuracy"]
+primary_tag = "effect.blind"
+preview_text = "Проверка −45 · обзор до 5 м"
+description = "Штраф 45 к проверкам атаки и ограничение дальности обзора до 5 м на 6 секунд, в том числе после ухода из зоны."
+application = ["area"]
+kind = "modifier"
+target = "stat.blind"
+formula = "true"
+stack = "unique"
+
+[effect.smoke]
+name = "Дым"
+tags = ["effect.smoke", "effect.accuracy"]
+primary_tag = "effect.smoke"
+preview_text = "Проверка атаки −{penalty}"
+preview_vars = { penalty = 25 }
+description = "Прозрачная тестовая зона: -25 к проверке выстрела из, в или через дым. Повторный источник не удваивает штраф."
+application = ["area", "action"]
+kind = "modifier"
+target = "stat.smoked"
+formula = "true"
+stack = "unique"
+area_defaults = { radius_meters = 5, duration_ms = 18000, color = "#b9c1c1", visible = true, retain_on_exit = false, category = "gas", blocks_vision = false, public_preview = true, actor_effects = ["smoke"] }
+
+[effect.fire]
+name = "Огонь"
+tags = ["effect.burning", "effect.damage"]
+primary_tag = "effect.burning"
+preview_text = "−{damage} HP каждые 2 с внутри"
+preview_vars = { damage = 8 }
+description = "Детерминированный урон HP в зоне; после выхода тики прекращаются. Броня не участвует."
+application = ["area"]
+kind = "periodic"
+tick_at = "turn_start"
+tick_interval = 2
+apply = { path = "target.stat.hp.current", formula = "max(0, value - 8)" }
+area_defaults = { radius_meters = 3, duration_ms = 6000, color = "#e2a36e", visible = true, public_preview = true, tick_at = "turn_start", retain_on_exit = false, category = "fire" }
+
+[effect.he]
+name = "Осколочное воздействие"
+tags = ["effect.damage"]
+preview_text = "45 HP без брони / 25 с бронёй"
+description = "Однократный условный урон в игровой зоне: 45 HP без защиты, 25 HP с действующей броней. Износ брони и перепады дистанции упрощены."
+application = ["area"]
+kind = "periodic"
+tick_at = "immediate"
+apply = { path = "target.stat.hp.current", formula = "max(0, value - if(stat.vest AND stat.armor.current > 0, 25, 45))" }
+
+[effect.slow]
+name = "Труднопроходимый участок"
+tags = ["effect.difficult_terrain", "effect.slow"]
+primary_tag = "effect.difficult_terrain"
+preview_text = "Стоимость движения ×2"
+description = "Движение внутри участка стоит вдвое дороже. После выхода штраф снимается."
+application = ["area"]
+kind = "modifier"
+target = "stat.movement.cost_multiplier"
+formula = "target * 2"
+stack = "unique"
+area_defaults = { radius_meters = 3, duration_ms = -1, color = "#e4bf70", visible = true, public_preview = true, retain_on_exit = false }
+
+[action.gun]
+name = "Оружие"
+ui = { tab = "actions", section = "Оружие", view = "list" }
+
+[action.gun.tap]
+name = "Одиночный выстрел"
+tags = ["action.shoot"]
+description = "До 1 заряда из конкретного магазина; 1.5 с. Видимость и траекторию проверяет движок при включенных настройках сцены. Каждый выстрел имеет собственную проверку; броня учитывается суммарно. При пустом магазине запуск запрещен."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Выстрел", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 1.5 } } }
+roll = "1d100 + stat.aim + source.accuracy - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30)", head_dc = "95 + clamp(target.stat.cover, 0, 30)", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+ui = { order = 10, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888", message = "{actor.name}: цель уже выбыла; израсходовано {var.rounds}." }, { id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+
+[action.gun.aim]
+name = "Прицельный выстрел"
+tags = ["action.shoot", "action.aim"]
+primary_tag = "action.shoot"
+description = "До 1 заряда из конкретного магазина; 2.5 с. Видимость и траекторию проверяет движок при включенных настройках сцены. Каждый выстрел имеет собственную проверку; броня учитывается суммарно. При пустом магазине запуск запрещен."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Выстрел", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 2.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30)", head_dc = "95 + clamp(target.stat.cover, 0, 30)", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+ui = { order = 20, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888", message = "{actor.name}: цель уже выбыла; израсходовано {var.rounds}." }, { id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+
+[action.gun.burst]
+name = "Короткая очередь"
+tags = ["action.shoot"]
+description = "До 3 зарядов из конкретного магазина; 2.5 с. Видимость и траекторию проверяет движок при включенных настройках сцены. Каждый выстрел имеет собственную проверку; броня учитывается суммарно. При пустом магазине запуск запрещен."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Выстрел", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 2.5 } } }
+roll = "1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { rounds = "min(3, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30)", head_dc = "95 + clamp(target.stat.cover, 0, 30)", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.r2 >= var.head_dc, 1, 0) + if(var.r3 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+ui = { order = 30, preview = { "Первый бросок" = "roll", "Базовый урон" = "var.base_damage" } }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888", message = "{actor.name}: цель уже выбыла; израсходовано {var.rounds}." }, { id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+
+[action.gun.spray]
+name = "Длинная очередь"
+tags = ["action.shoot"]
+description = "До 6 зарядов из конкретного магазина; 4 с. Видимость и траекторию проверяет движок при включенных настройках сцены. Каждый выстрел имеет собственную проверку; броня учитывается суммарно. При пустом магазине запуск запрещен."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Выстрел", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 4.0 } } }
+roll = "1d100 + stat.aim + source.accuracy - 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { rounds = "min(6, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30)", head_dc = "95 + clamp(target.stat.cover, 0, 30)", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r4 = "if(var.rounds >= 4, 1d100 + stat.aim + source.accuracy - 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r5 = "if(var.rounds >= 5, 1d100 + stat.aim + source.accuracy - 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r6 = "if(var.rounds >= 6, 1d100 + stat.aim + source.accuracy - 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.r2 >= var.head_dc, 1, 0) + if(var.r3 >= var.head_dc, 1, 0) + if(var.r4 >= var.head_dc, 1, 0) + if(var.r5 >= var.head_dc, 1, 0) + if(var.r6 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0) + if(var.r4 >= var.hit_dc AND var.r4 < var.head_dc, 1, 0) + if(var.r5 >= var.hit_dc AND var.r5 < var.head_dc, 1, 0) + if(var.r6 >= var.hit_dc AND var.r6 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+ui = { order = 40, preview = { "Первый бросок" = "roll", "Базовый урон" = "var.base_damage" } }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888", message = "{actor.name}: цель уже выбыла; израсходовано {var.rounds}." }, { id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+
+[action.gun.reload]
+name = "Заменить магазин"
+tags = ["action.reload"]
+description = "Заменяет магазин целиком; оставшиеся в нем патроны теряются. Резерв измеряется полными магазинами."
+target = "source"
+modes = { standard = { name = "Перезарядить", when = "stat.hp.current > 0 AND source.stock.loaded >= 0 AND source.stock.loaded < source.capacity AND source.stock.reserve > 0", cost = { time = "source.reload_s" } } }
+var = { discarded = "source.stock.loaded" }
+apply = [{ path = "source.stock.loaded", formula = "source.capacity" }, { path = "source.stock.reserve", formula = "value - 1" }]
+message = "{actor.name}: {source.name} — новый магазин, потеряно {var.discarded} патронов."
+ui = { order = 90 }
+
+[action.gun.load_one]
+name = "Добавить заряд"
+tags = ["action.reload"]
+description = "Поштучное пополнение: один заряд из резерва в оружие."
+target = "source"
+modes = { standard = { name = "Перезарядить", when = "stat.hp.current > 0 AND source.stock.loaded >= 0 AND source.stock.loaded < source.capacity AND source.stock.reserve > 0", cost = { time = "source.reload_s" } } }
+apply = [{ path = "source.stock.loaded", formula = "value + 1" }, { path = "source.stock.reserve", formula = "value - 1" }]
+message = "{actor.name}: {source.name} — добавлен один заряд."
+ui = { order = 90 }
+
+[action.knife]
+name = "Нож"
+ui = { tab = "actions", section = "Оружие", view = "list" }
+
+[action.knife.slash]
+name = "Быстрый удар"
+tags = ["action.melee"]
+description = "Ближняя игровая атака; броня и направление удара упрощены."
+target = "select(character)"
+spatial_category = "melee"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Удар", when = "stat.hp.current > 0", cost = { time = 1.0 } } }
+roll = "1d100 + stat.aim - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { raw = "35", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 50, preview = { "Проверка" = "roll", "Урон" = "var.raw" } }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888" }, { id = "kill", name = "Устранение", when = "roll >= 38 AND var.loss >= target.stat.hp.current", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "roll >= 38", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах по {target.name}." }]
+
+[action.knife.stab]
+name = "Сильный удар"
+tags = ["action.melee"]
+description = "Ближняя игровая атака; броня и направление удара упрощены."
+target = "select(character)"
+spatial_category = "melee"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Удар", when = "stat.hp.current > 0", cost = { time = 2.0 } } }
+roll = "1d100 + stat.aim - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { raw = "65", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 50, preview = { "Проверка" = "roll", "Урон" = "var.raw" } }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888" }, { id = "kill", name = "Устранение", when = "roll >= 48 AND var.loss >= target.stat.hp.current", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "roll >= 48", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах по {target.name}." }]
+
+[action.zeus]
+name = "Применить Zeus"
+tags = ["action.melee", "action.use"]
+primary_tag = "action.melee"
+description = "Один игровой заряд; при попадании цель теряет до 100 HP. Броня упрощена. ГМ возвращает заряд спустя 30 игровых секунд."
+target = "select(character)"
+spatial_category = "melee"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Применить", when = "stat.hp.current > 0 AND source.stock.loaded == 1", cost = { time = 2 } } }
+roll = "1d100 + stat.aim - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { loss = "min(max(0, target.stat.hp.current), source.damage)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+apply = { path = "source.stock.loaded", formula = "value - 1" }
+outcomes = [{ id = "down", name = "Цель уже выбыла", when = "target.stat.hp.current <= 0", color = "#888888", message = "Цель уже выбыла; заряд израсходован." }, { id = "hit", name = "Попадание", when = "roll >= 55 + clamp(target.stat.cover, 0, 30)", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах; заряд Zeus израсходован." }]
+ui = { tab = "actions", section = "Оружие", order = 60, view = "list", preview = { "Проверка" = "roll" } }
+
+[action.he]
+name = "Бросить осколочную"
+tags = ["action.throw", "action.area"]
+primary_tag = "action.throw"
+description = "Мгновенный урон всем в игровой зоне, включая союзников. Распространение учитывает препятствия категории blast; награды вручную."
+target = "select(point)"
+spatial_category = "grenade"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Бросить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+area = { mode = "instant", effect = "effect.he", shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "blast" }
+consume = "source"
+message = "{actor.name}: использована {source.name}."
+ui = { tab = "actions", section = "Гранаты", order = 10, view = "list" }
+
+[action.flash]
+name = "Бросить световую"
+tags = ["action.throw", "action.area"]
+primary_tag = "action.throw"
+description = "Ослепление всех в зоне на 6 секунд: −45 к проверкам атаки и обзор до 5 м; распространение учитывает препятствия категории blast; направление взгляда ГМ учитывает вручную."
+target = "select(point)"
+spatial_category = "grenade"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Бросить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+area = { mode = "instant", grant = { effect = "effect.flash", duration = 6 }, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "blast" }
+consume = "source"
+message = "{actor.name}: использована {source.name}."
+ui = { tab = "actions", section = "Гранаты", order = 10, view = "list" }
+
+[action.smoke]
+name = "Бросить дымовую"
+tags = ["action.throw", "action.area"]
+primary_tag = "action.throw"
+description = "Создает прозрачную тестовую зону дыма на 18 секунд; штраф -25 действует из, в и через дым."
+target = "select(point)"
+spatial_category = "grenade"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Бросить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+area = { mode = "persistent", effect = "effect.smoke", duration = 18, retain_on_exit = false, color = "#b9c1c1", visible = true, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "gas", blocks_vision = false, public_preview = true, actor_effects = ["smoke"] }
+consume = "source"
+message = "{actor.name}: использована {source.name}."
+ui = { tab = "actions", section = "Гранаты", order = 10, view = "list" }
+
+[action.fire]
+name = "Бросить зажигательную"
+tags = ["action.throw", "action.area"]
+primary_tag = "action.throw"
+description = "Огонь на 6 секунд, 8 HP за 2 секунды внутри зоны; броня не учитывается."
+target = "select(point)"
+spatial_category = "grenade"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Бросить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+area = { mode = "persistent", effect = "effect.fire", duration = 6, tick_at = "turn_start", retain_on_exit = false, color = "#e2a36e", visible = true, public_preview = true, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "fire" }
+consume = "source"
+message = "{actor.name}: использована {source.name}."
+ui = { tab = "actions", section = "Гранаты", order = 10, view = "list" }
+
+[action.decoy]
+name = "Бросить ложную гранату"
+tags = ["action.throw"]
+description = "Имитирует шум в выбранной точке. ГМ разрешает отвлечение и возможный слабый урон вручную."
+target = "select(point)"
+spatial_category = "grenade"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Бросить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+consume = "source"
+message = "{actor.name}: использована ложная граната; шум определяет ГМ."
+ui = { tab = "actions", section = "Гранаты", order = 20, view = "list" }
+
+[action.inspect]
+name = "Осмотреть объект"
+tags = ["action.inspect"]
+description = "Проверка обнаружения сведений; без настроенных условий решение остается за ГМом."
+target = "select(object)"
+spatial_category = "interaction"
+range = { formula = "3", unit = "m" }
+modes = { standard = { name = "Осмотреть", when = "stat.hp.current > 0", cost = { time = 1 } } }
+roll = "1d100 + stat.aim - if(stat.blind, 45, 0)"
+message = "{actor.name}: осмотр, результат {roll}."
+ui = { tab = "tactics", section = "Взаимодействия", order = 10, view = "list" }
+outcomes = [{ id = "found", name = "Обнаружено", when = "false", color = "#43A76C" }, { id = "missed", name = "Не обнаружено", when = "false", color = "#B96262" }]
+
+[action.interact]
+name = "Взаимодействовать"
+tags = ["action.interact"]
+description = "Использование объекта, укрытия или терминала. ГМ изменяет объект вручную."
+target = "select(object)"
+spatial_category = "interaction"
+range = { formula = "2", unit = "m" }
+modes = { standard = { name = "Взаимодействовать", when = "stat.hp.current > 0", cost = { time = 1 } } }
+message = "{actor.name}: взаимодействие с {target.name}."
+ui = { tab = "tactics", section = "Взаимодействия", order = 20, view = "list" }
+outcomes = [{ id = "available", name = "Доступно", when = "false", color = "#43A76C" }, { id = "blocked", name = "Недоступно", when = "false", color = "#B96262" }]
+
+[action.plant]
+name = "Установить C4"
+tags = ["action.interact", "action.use"]
+primary_tag = "action.interact"
+description = "Игровая установка на разрешенной точке за 3,2 с. При успехе расходует переносимую C4; ГМ размещает объект установленной C4 и запускает таймер."
+target = "select(object)"
+spatial_category = "interaction"
+range = { formula = "2", unit = "m" }
+modes = { standard = { name = "Установка", when = "stat.hp.current > 0 AND stat.team == 'Т'", cost = { time = 3.2 } } }
+message = "{actor.name}: попытка установки C4."
+ui = { tab = "tactics", section = "Цель раунда", order = 30, view = "list" }
+outcomes = [{ id = "planted", name = "Установлена", when = "false", color = "#43A76C", consume = "source", message = "C4 установлена. ГМ размещает объект и запускает таймер." }, { id = "invalid", name = "Установка невозможна", when = "false", color = "#B96262" }]
+
+[action.defuse]
+name = "Обезвредить C4"
+tags = ["action.interact"]
+description = "5 с с набором; без набора два непрерывных этапа по 5 с. ГМ контролирует тот же объект, следующий ход, отсутствие перемещения и иных действий. После завершения ГМ убирает бомбу."
+target = "select(object)"
+spatial_category = "interaction"
+range = { formula = "2", unit = "m" }
+modes = { standard = { name = "Обезвреживание", when = "stat.hp.current > 0 AND stat.team == 'КТ'", cost = { time = 5 } } }
+message = "{actor.name}: попытка обезвреживания C4."
+ui = { tab = "tactics", section = "Цель раунда", order = 40, view = "list" }
+outcomes = [{ id = "finished", name = "Обезврежена", when = "false", color = "#43A76C", apply = { path = "actor.stat.defusing.base", formula = "false" }, message = "Обезвреживание завершено. ГМ проверяет таймер и завершает раунд." }, { id = "started", name = "Первый этап завершен", when = "false", color = "#6397C5", apply = { path = "actor.stat.defusing.base", formula = "true" }, message = "Начато обезвреживание без набора. Продолжить в следующий ход." }, { id = "invalid", name = "Обезвреживание невозможно", when = "false", color = "#B96262", apply = { path = "actor.stat.defusing.base", formula = "false" } }]
+
+[action.cancel_defuse]
+name = "Прервать обезвреживание"
+tags = ["action.interact"]
+description = "Сбрасывает личный прогресс; ГМ также сбрасывает его при прерывании другими действиями."
+target = "self"
+modes = { standard = { name = "Прервать", when = "stat.team == 'КТ' AND stat.defusing", cost = {  } } }
+apply = { path = "actor.stat.defusing.base", formula = "false" }
+message = "{actor.name}: обезвреживание прервано."
+ui = { tab = "tactics", section = "Цель раунда", order = 50, view = "list", visibility = "conditional", visible_when = "stat.defusing" }
+
+[object.glock]
+name = "Glock-18"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Т; $200. Емкость 20; начальный резерв 3 полных магазинов."
+category = "Пистолет"
+buy_team = "Т"
+price = 200
+reward = 300
+damage = 30
+armor_ratio = 47
+head_factor = 4
+capacity = 20
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 20, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.reload"]
+
+[object.p2000]
+name = "P2000"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: КТ; $200. Емкость 13; начальный резерв 4 полных магазинов."
+category = "Пистолет"
+buy_team = "КТ"
+price = 200
+reward = 300
+damage = 35
+armor_ratio = 51
+head_factor = 4
+capacity = 13
+initial_reserve = 4
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 13, reserve = 4 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.usp]
+name = "USP-S"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: КТ; $200. Емкость 12; начальный резерв 2 полных магазинов."
+category = "Пистолет"
+buy_team = "КТ"
+price = 200
+reward = 300
+damage = 35
+armor_ratio = 51
+head_factor = 4
+capacity = 12
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 12, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.dual]
+name = "Dual Berettas"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Обе; $300. Емкость 30; начальный резерв 2 полных магазинов."
+category = "Пистолет"
+buy_team = "Обе"
+price = 300
+reward = 300
+damage = 38
+armor_ratio = 58
+head_factor = 4
+capacity = 30
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 30, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.p250]
+name = "P250"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Обе; $300. Емкость 13; начальный резерв 3 полных магазинов."
+category = "Пистолет"
+buy_team = "Обе"
+price = 300
+reward = 300
+damage = 38
+armor_ratio = 64
+head_factor = 4
+capacity = 13
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 13, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.cz]
+name = "CZ75-Auto"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Обе; $500. Емкость 12; начальный резерв 2 полных магазинов."
+category = "Пистолет"
+buy_team = "Обе"
+price = 500
+reward = 300
+damage = 31
+armor_ratio = 78
+head_factor = 4
+capacity = 12
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 12, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.five]
+name = "Five-SeveN"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: КТ; $500. Емкость 20; начальный резерв 2 полных магазинов."
+category = "Пистолет"
+buy_team = "КТ"
+price = 500
+reward = 300
+damage = 32
+armor_ratio = 91
+head_factor = 4
+capacity = 20
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 20, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.tec]
+name = "Tec-9"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Т; $500. Емкость 18; начальный резерв 3 полных магазинов."
+category = "Пистолет"
+buy_team = "Т"
+price = 500
+reward = 300
+damage = 33
+armor_ratio = 91
+head_factor = 4
+capacity = 18
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 18, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.r8]
+name = "R8 Revolver"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Обе; $600. Емкость 8; начальный резерв 16 зарядов."
+category = "Пистолет"
+buy_team = "Обе"
+price = 600
+reward = 300
+damage = 86
+armor_ratio = 93
+head_factor = 4
+capacity = 8
+initial_reserve = 16
+reserve_kind = "заряды"
+range_m = 20
+accuracy = 0
+reload_s = 0.8
+stock = { loaded = 8, reserve = 16 }
+resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one"]
+
+[object.deagle]
+name = "Desert Eagle"
+tags = ["item.firearm"]
+description = "Пистолет. Закупка: Обе; $700. Емкость 7; начальный резерв 3 полных магазинов."
+category = "Пистолет"
+buy_team = "Обе"
+price = 700
+reward = 300
+damage = 53
+armor_ratio = 93
+head_factor = 3.9
+capacity = 7
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 20
+accuracy = 0
+reload_s = 1.5
+stock = { loaded = 7, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.mac10]
+name = "MAC-10"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: Т; $1050. Емкость 30; начальный резерв 3 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "Т"
+price = 1050
+reward = 600
+damage = 29
+armor_ratio = 58
+head_factor = 4
+capacity = 30
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 30, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.ump]
+name = "UMP-45"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: Обе; $1200. Емкость 25; начальный резерв 3 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "Обе"
+price = 1200
+reward = 600
+damage = 35
+armor_ratio = 65
+head_factor = 4
+capacity = 25
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 25, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.mp9]
+name = "MP9"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: КТ; $1250. Емкость 30; начальный резерв 2 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "КТ"
+price = 1250
+reward = 600
+damage = 26
+armor_ratio = 60
+head_factor = 4
+capacity = 30
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 30, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.bizon]
+name = "PP-Bizon"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: Обе; $1300. Емкость 64; начальный резерв 2 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "Обе"
+price = 1300
+reward = 600
+damage = 27
+armor_ratio = 63
+head_factor = 4
+capacity = 64
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 64, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.mp5]
+name = "MP5-SD"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: Обе; $1400. Емкость 30; начальный резерв 3 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "Обе"
+price = 1400
+reward = 600
+damage = 28
+armor_ratio = 63
+head_factor = 4
+capacity = 30
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 30, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.mp7]
+name = "MP7"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: Обе; $1400. Емкость 30; начальный резерв 3 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "Обе"
+price = 1400
+reward = 600
+damage = 30
+armor_ratio = 63
+head_factor = 4
+capacity = 30
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 30, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.p90]
+name = "P90"
+tags = ["item.firearm"]
+description = "Пистолет-пулемет. Закупка: Обе; $2350. Емкость 50; начальный резерв 2 полных магазинов."
+category = "Пистолет-пулемет"
+buy_team = "Обе"
+price = 2350
+reward = 300
+damage = 26
+armor_ratio = 69
+head_factor = 4
+capacity = 50
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 25
+accuracy = 2
+reload_s = 2
+stock = { loaded = 50, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.galil]
+name = "Galil AR"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: Т; $1800. Емкость 35; начальный резерв 4 полных магазинов."
+category = "Винтовка"
+buy_team = "Т"
+price = 1800
+reward = 300
+damage = 30
+armor_ratio = 78
+head_factor = 4
+capacity = 35
+initial_reserve = 4
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 35, reserve = 4 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.famas]
+name = "FAMAS"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: КТ; $1950. Емкость 25; начальный резерв 4 полных магазинов."
+category = "Винтовка"
+buy_team = "КТ"
+price = 1950
+reward = 300
+damage = 30
+armor_ratio = 70
+head_factor = 4
+capacity = 25
+initial_reserve = 4
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 25, reserve = 4 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.ak]
+name = "AK-47"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: Т; $2700. Емкость 30; начальный резерв 3 полных магазинов."
+category = "Винтовка"
+buy_team = "Т"
+price = 2700
+reward = 300
+damage = 36
+armor_ratio = 78
+head_factor = 4
+capacity = 30
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 30, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.m4s]
+name = "M4A1-S"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: КТ; $2900. Емкость 20; начальный резерв 3 полных магазинов."
+category = "Винтовка"
+buy_team = "КТ"
+price = 2900
+reward = 300
+damage = 38
+armor_ratio = 70
+head_factor = 3.5
+capacity = 20
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 20, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.m4]
+name = "M4A4"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: КТ; $2900. Емкость 30; начальный резерв 4 полных магазинов."
+category = "Винтовка"
+buy_team = "КТ"
+price = 2900
+reward = 300
+damage = 33
+armor_ratio = 70
+head_factor = 4
+capacity = 30
+initial_reserve = 4
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 30, reserve = 4 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.sg]
+name = "SG 553"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: Т; $3000. Емкость 30; начальный резерв 3 полных магазинов."
+category = "Винтовка"
+buy_team = "Т"
+price = 3000
+reward = 300
+damage = 30
+armor_ratio = 100
+head_factor = 4
+capacity = 30
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 30, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.aug]
+name = "AUG"
+tags = ["item.firearm"]
+description = "Винтовка. Закупка: КТ; $3300. Емкость 30; начальный резерв 3 полных магазинов."
+category = "Винтовка"
+buy_team = "КТ"
+price = 3300
+reward = 300
+damage = 28
+armor_ratio = 90
+head_factor = 4
+capacity = 30
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 40
+accuracy = 7
+reload_s = 2.5
+stock = { loaded = 30, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.ssg]
+name = "SSG 08"
+tags = ["item.firearm"]
+description = "Снайперская винтовка. Закупка: Обе; $1700. Емкость 10; начальный резерв 2 полных магазинов."
+category = "Снайперская винтовка"
+buy_team = "Обе"
+price = 1700
+reward = 300
+damage = 88
+armor_ratio = 85
+head_factor = 4
+capacity = 10
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 60
+accuracy = 9
+reload_s = 3
+stock = { loaded = 10, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.awp]
+name = "AWP"
+tags = ["item.firearm"]
+description = "Снайперская винтовка. Закупка: Обе; $4750. Емкость 5; начальный резерв 2 полных магазинов."
+category = "Снайперская винтовка"
+buy_team = "Обе"
+price = 4750
+reward = 100
+damage = 115
+armor_ratio = 98
+head_factor = 4
+capacity = 5
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 60
+accuracy = 9
+reload_s = 3
+stock = { loaded = 5, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.g3]
+name = "G3SG1"
+tags = ["item.firearm"]
+description = "Снайперская винтовка. Закупка: Т; $5000. Емкость 20; начальный резерв 2 полных магазинов."
+category = "Снайперская винтовка"
+buy_team = "Т"
+price = 5000
+reward = 300
+damage = 80
+armor_ratio = 83
+head_factor = 4
+capacity = 20
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 60
+accuracy = 9
+reload_s = 3
+stock = { loaded = 20, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.scar]
+name = "SCAR-20"
+tags = ["item.firearm"]
+description = "Снайперская винтовка. Закупка: КТ; $5000. Емкость 20; начальный резерв 2 полных магазинов."
+category = "Снайперская винтовка"
+buy_team = "КТ"
+price = 5000
+reward = 300
+damage = 80
+armor_ratio = 83
+head_factor = 4
+capacity = 20
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 60
+accuracy = 9
+reload_s = 3
+stock = { loaded = 20, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.nova]
+name = "Nova"
+tags = ["item.firearm"]
+description = "Дробовик. Закупка: Обе; $1050. Емкость 8; начальный резерв 32 зарядов. Урон за выстрел агрегирован, без отдельных дробин."
+category = "Дробовик"
+buy_team = "Обе"
+price = 1050
+reward = 900
+damage = 72
+armor_ratio = 50
+head_factor = 1.4
+capacity = 8
+initial_reserve = 32
+reserve_kind = "заряды"
+range_m = 12
+accuracy = 4
+reload_s = 0.8
+stock = { loaded = 8, reserve = 32 }
+resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one"]
+
+[object.sawed]
+name = "Sawed-Off"
+tags = ["item.firearm"]
+description = "Дробовик. Закупка: Т; $1100. Емкость 7; начальный резерв 32 зарядов. Урон за выстрел агрегирован, без отдельных дробин."
+category = "Дробовик"
+buy_team = "Т"
+price = 1100
+reward = 900
+damage = 80
+armor_ratio = 75
+head_factor = 1.4
+capacity = 7
+initial_reserve = 32
+reserve_kind = "заряды"
+range_m = 12
+accuracy = 4
+reload_s = 0.8
+stock = { loaded = 7, reserve = 32 }
+resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one"]
+
+[object.mag7]
+name = "MAG-7"
+tags = ["item.firearm"]
+description = "Дробовик. Закупка: КТ; $1300. Емкость 5; начальный резерв 3 полных магазинов. Урон за выстрел агрегирован, без отдельных дробин."
+category = "Дробовик"
+buy_team = "КТ"
+price = 1300
+reward = 900
+damage = 75
+armor_ratio = 75
+head_factor = 1.4
+capacity = 5
+initial_reserve = 3
+reserve_kind = "магазины"
+range_m = 12
+accuracy = 4
+reload_s = 2.5
+stock = { loaded = 5, reserve = 3 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload"]
+
+[object.xm]
+name = "XM1014"
+tags = ["item.firearm"]
+description = "Дробовик. Закупка: Обе; $2000. Емкость 7; начальный резерв 32 зарядов. Урон за выстрел агрегирован, без отдельных дробин."
+category = "Дробовик"
+buy_team = "Обе"
+price = 2000
+reward = 600
+damage = 60
+armor_ratio = 80
+head_factor = 1.4
+capacity = 7
+initial_reserve = 32
+reserve_kind = "заряды"
+range_m = 12
+accuracy = 4
+reload_s = 0.8
+stock = { loaded = 7, reserve = 32 }
+resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one"]
+
+[object.negev]
+name = "Negev"
+tags = ["item.firearm"]
+description = "Пулемет. Закупка: Обе; $1700. Емкость 150; начальный резерв 2 полных магазинов."
+category = "Пулемет"
+buy_team = "Обе"
+price = 1700
+reward = 300
+damage = 35
+armor_ratio = 71
+head_factor = 4
+capacity = 150
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 35
+accuracy = 0
+reload_s = 4
+stock = { loaded = 150, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.m249]
+name = "M249"
+tags = ["item.firearm"]
+description = "Пулемет. Закупка: Обе; $5200. Емкость 100; начальный резерв 2 полных магазинов."
+category = "Пулемет"
+buy_team = "Обе"
+price = 5200
+reward = 300
+damage = 32
+armor_ratio = 80
+head_factor = 4
+capacity = 100
+initial_reserve = 2
+reserve_kind = "магазины"
+range_m = 35
+accuracy = 0
+reload_s = 4
+stock = { loaded = 100, reserve = 2 }
+resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload"]
+
+[object.zeus]
+name = "Zeus x27"
+tags = ["item.melee_weapon", "effect.shock"]
+primary_tag = "item.melee_weapon"
+description = "Игровое устройство с одним зарядом. ГМ возвращает заряд через 30 игровых секунд. Закупка: обе команды, $200."
+price = 200
+reward = 100
+damage = 100
+range_m = 2
+capacity = 1
+initial_reserve = 0
+stock = { loaded = 1, reserve = 0 }
+resource_fields = { "stock.loaded" = "Заряды" }
+actions = ["action.zeus"]
+
+[object.knife]
+name = "Нож"
+tags = ["item.melee_weapon"]
+description = "Стартовый предмет обеих команд. Два самостоятельных действия ближнего боя."
+price = 0
+reward = 1500
+range_m = 1.5
+actions = ["action.knife"]
+
+[object.he]
+name = "Осколочная граната"
+tags = ["item.throwable_area", "item.consumable", "effect.damage"]
+primary_tag = "item.throwable_area"
+description = "Одноразовый игровой предмет. Закупка: Обе; $300."
+price = 300
+buy_team = "Обе"
+range_m = 20
+radius = 4
+actions = ["action.he"]
+
+[object.flash]
+name = "Световая граната"
+tags = ["item.throwable_area", "item.consumable", "effect.blind"]
+primary_tag = "item.throwable_area"
+description = "Одноразовый игровой предмет. Закупка: Обе; $200."
+price = 200
+buy_team = "Обе"
+range_m = 20
+radius = 6
+actions = ["action.flash"]
+
+[object.smoke]
+name = "Дымовая граната"
+tags = ["item.throwable_area", "item.consumable", "effect.smoke"]
+primary_tag = "item.throwable_area"
+description = "Одноразовый игровой предмет. Закупка: Обе; $300."
+price = 300
+buy_team = "Обе"
+range_m = 20
+radius = 5
+actions = ["action.smoke"]
+
+[object.molotov]
+name = "Коктейль Молотова"
+tags = ["item.throwable_area", "item.consumable", "effect.burning"]
+primary_tag = "item.throwable_area"
+description = "Одноразовый игровой предмет. Закупка: Т; $400."
+price = 400
+buy_team = "Т"
+range_m = 20
+radius = 3
+actions = ["action.fire"]
+
+[object.incendiary]
+name = "Зажигательная граната"
+tags = ["item.throwable_area", "item.consumable", "effect.burning"]
+primary_tag = "item.throwable_area"
+description = "Одноразовый игровой предмет. Закупка: КТ; $500."
+price = 500
+buy_team = "КТ"
+range_m = 20
+radius = 3
+actions = ["action.fire"]
+
+[object.decoy]
+name = "Ложная граната"
+tags = ["item.throwable_area", "item.consumable"]
+primary_tag = "item.throwable_area"
+description = "Одноразовый игровой предмет. Закупка: Обе; $50."
+price = 50
+buy_team = "Обе"
+range_m = 20
+actions = ["action.decoy"]
+
+[object.vest]
+name = "Бронежилет"
+tags = ["item.armor", "effect.armor"]
+primary_tag = "item.armor"
+description = "Защита корпуса; ГМ устанавливает остаток брони при покупке. Не складывается с комплектом со шлемом."
+price = 650
+effects = ["effect.vest"]
+
+[object.helmet_vest]
+name = "Бронежилет со шлемом"
+tags = ["item.armor", "effect.armor"]
+primary_tag = "item.armor"
+description = "Защита корпуса и головы. ГМ устанавливает остаток брони при покупке."
+price = 1000
+effects = ["effect.vest", "effect.helmet"]
+
+[object.kit]
+name = "Набор сапера"
+tags = ["item.gear"]
+description = "Сокращает обезвреживание игровой C4 до одного этапа."
+price = 400
+buy_team = "КТ"
+effects = ["effect.kit"]
+
+[object.c4]
+name = "C4"
+tags = ["item.gear", "item.consumable"]
+primary_tag = "item.gear"
+description = "Игровой предмет цели раунда. Только один на команду Т; ГМ передает или размещает вручную."
+price = 0
+buy_team = "Т"
+actions = ["action.plant"]
+
+[preset.t_pistol]
+name = "Т — стартовый боец"
+kind = "character"
+description = "Пистолетный раунд; без закупки. ГМ назначает носителя C4."
+stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_pistol.inventory]]
+id = "glock_1"
+object = "object.glock"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.t_pistol.inventory]]
+id = "knife_2"
+object = "object.knife"
+equipped = true
+
+[preset.ct_pistol]
+name = "КТ — стартовый боец"
+kind = "character"
+description = "Пистолетный раунд; без закупки."
+stat = { team = { base = "КТ" }, cash = { base = 800 }, armor = { base = 0 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_pistol.inventory]]
+id = "usp_1"
+object = "object.usp"
+equipped = true
+stock = { loaded = 12, reserve = 2 }
+
+[[preset.ct_pistol.inventory]]
+id = "knife_2"
+object = "object.knife"
+equipped = true
+
+[preset.t_carrier]
+name = "Т — носитель C4"
+kind = "character"
+description = "Стартовый боец с единственной C4 команды."
+stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_carrier.inventory]]
+id = "glock_1"
+object = "object.glock"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.t_carrier.inventory]]
+id = "knife_2"
+object = "object.knife"
+equipped = true
+
+[[preset.t_carrier.inventory]]
+id = "c4_3"
+object = "object.c4"
+equipped = true
+
+[preset.t_rifle]
+name = "Т — стрелок"
+kind = "character"
+description = "Основной комплект с дымом и световой гранатой."
+stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_rifle.inventory]]
+id = "ak_1"
+object = "object.ak"
+equipped = true
+stock = { loaded = 30, reserve = 3 }
+
+[[preset.t_rifle.inventory]]
+id = "glock_2"
+object = "object.glock"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.t_rifle.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.t_rifle.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.t_rifle.inventory]]
+id = "smoke_5"
+object = "object.smoke"
+equipped = true
+
+[[preset.t_rifle.inventory]]
+id = "flash_6"
+object = "object.flash"
+equipped = true
+
+[preset.ct_rifle]
+name = "КТ — стрелок"
+kind = "character"
+description = "Основной комплект с дымом и осколочной гранатой."
+stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_rifle.inventory]]
+id = "m4s_1"
+object = "object.m4s"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.ct_rifle.inventory]]
+id = "usp_2"
+object = "object.usp"
+equipped = true
+stock = { loaded = 12, reserve = 2 }
+
+[[preset.ct_rifle.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.ct_rifle.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.ct_rifle.inventory]]
+id = "smoke_5"
+object = "object.smoke"
+equipped = true
+
+[[preset.ct_rifle.inventory]]
+id = "he_6"
+object = "object.he"
+equipped = true
+
+[preset.t_entry]
+name = "Т — штурмовик"
+kind = "character"
+description = "Подвижный комплект с MAC-10 и гранатами."
+stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_entry.inventory]]
+id = "mac10_1"
+object = "object.mac10"
+equipped = true
+stock = { loaded = 30, reserve = 3 }
+
+[[preset.t_entry.inventory]]
+id = "glock_2"
+object = "object.glock"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.t_entry.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.t_entry.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.t_entry.inventory]]
+id = "flash_5"
+object = "object.flash"
+equipped = true
+
+[[preset.t_entry.inventory]]
+id = "flash_6"
+object = "object.flash"
+equipped = true
+
+[[preset.t_entry.inventory]]
+id = "molotov_7"
+object = "object.molotov"
+equipped = true
+
+[preset.ct_entry]
+name = "КТ — штурмовик"
+kind = "character"
+description = "Комплект с MP9 и гранатами."
+stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_entry.inventory]]
+id = "mp9_1"
+object = "object.mp9"
+equipped = true
+stock = { loaded = 30, reserve = 2 }
+
+[[preset.ct_entry.inventory]]
+id = "usp_2"
+object = "object.usp"
+equipped = true
+stock = { loaded = 12, reserve = 2 }
+
+[[preset.ct_entry.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.ct_entry.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.ct_entry.inventory]]
+id = "flash_5"
+object = "object.flash"
+equipped = true
+
+[[preset.ct_entry.inventory]]
+id = "incendiary_6"
+object = "object.incendiary"
+equipped = true
+
+[preset.t_sniper]
+name = "Т — снайпер"
+kind = "character"
+description = "Снайперский комплект с AWP."
+stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_sniper.inventory]]
+id = "awp_1"
+object = "object.awp"
+equipped = true
+stock = { loaded = 5, reserve = 2 }
+
+[[preset.t_sniper.inventory]]
+id = "glock_2"
+object = "object.glock"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.t_sniper.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.t_sniper.inventory]]
+id = "vest_4"
+object = "object.vest"
+equipped = true
+
+[[preset.t_sniper.inventory]]
+id = "smoke_5"
+object = "object.smoke"
+equipped = true
+
+[preset.ct_sniper]
+name = "КТ — снайпер"
+kind = "character"
+description = "Снайперский комплект с AWP."
+stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_sniper.inventory]]
+id = "awp_1"
+object = "object.awp"
+equipped = true
+stock = { loaded = 5, reserve = 2 }
+
+[[preset.ct_sniper.inventory]]
+id = "usp_2"
+object = "object.usp"
+equipped = true
+stock = { loaded = 12, reserve = 2 }
+
+[[preset.ct_sniper.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.ct_sniper.inventory]]
+id = "vest_4"
+object = "object.vest"
+equipped = true
+
+[[preset.ct_sniper.inventory]]
+id = "smoke_5"
+object = "object.smoke"
+equipped = true
+
+[preset.ct_defuser]
+name = "КТ — сапер"
+kind = "character"
+description = "Винтовка и набор обезвреживания."
+stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_defuser.inventory]]
+id = "m4_1"
+object = "object.m4"
+equipped = true
+stock = { loaded = 30, reserve = 4 }
+
+[[preset.ct_defuser.inventory]]
+id = "usp_2"
+object = "object.usp"
+equipped = true
+stock = { loaded = 12, reserve = 2 }
+
+[[preset.ct_defuser.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.ct_defuser.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.ct_defuser.inventory]]
+id = "kit_5"
+object = "object.kit"
+equipped = true
+
+[[preset.ct_defuser.inventory]]
+id = "smoke_6"
+object = "object.smoke"
+equipped = true
+
+[[preset.ct_defuser.inventory]]
+id = "flash_7"
+object = "object.flash"
+equipped = true
+
+[preset.t_support]
+name = "Т — поддержка"
+kind = "character"
+description = "Galil и набор гранат."
+stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_support.inventory]]
+id = "galil_1"
+object = "object.galil"
+equipped = true
+stock = { loaded = 35, reserve = 4 }
+
+[[preset.t_support.inventory]]
+id = "glock_2"
+object = "object.glock"
+equipped = true
+stock = { loaded = 20, reserve = 3 }
+
+[[preset.t_support.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.t_support.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.t_support.inventory]]
+id = "he_5"
+object = "object.he"
+equipped = true
+
+[[preset.t_support.inventory]]
+id = "smoke_6"
+object = "object.smoke"
+equipped = true
+
+[[preset.t_support.inventory]]
+id = "flash_7"
+object = "object.flash"
+equipped = true
+
+[[preset.t_support.inventory]]
+id = "molotov_8"
+object = "object.molotov"
+equipped = true
+
+[preset.ct_support]
+name = "КТ — поддержка"
+kind = "character"
+description = "FAMAS и набор гранат."
+stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_support.inventory]]
+id = "famas_1"
+object = "object.famas"
+equipped = true
+stock = { loaded = 25, reserve = 4 }
+
+[[preset.ct_support.inventory]]
+id = "usp_2"
+object = "object.usp"
+equipped = true
+stock = { loaded = 12, reserve = 2 }
+
+[[preset.ct_support.inventory]]
+id = "knife_3"
+object = "object.knife"
+equipped = true
+
+[[preset.ct_support.inventory]]
+id = "helmet_vest_4"
+object = "object.helmet_vest"
+equipped = true
+
+[[preset.ct_support.inventory]]
+id = "he_5"
+object = "object.he"
+equipped = true
+
+[[preset.ct_support.inventory]]
+id = "smoke_6"
+object = "object.smoke"
+equipped = true
+
+[[preset.ct_support.inventory]]
+id = "flash_7"
+object = "object.flash"
+equipped = true
+
+[[preset.ct_support.inventory]]
+id = "incendiary_8"
+object = "object.incendiary"
+equipped = true
+
+[preset.t_eco]
+name = "Т — экономный комплект"
+kind = "character"
+description = "Desert Eagle, нож и Zeus; остаток денег задает ГМ."
+stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 0 } }
+actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door"]
+
+[[preset.t_eco.inventory]]
+id = "deagle_1"
+object = "object.deagle"
+equipped = true
+stock = { loaded = 7, reserve = 3 }
+
+[[preset.t_eco.inventory]]
+id = "knife_2"
+object = "object.knife"
+equipped = true
+
+[[preset.t_eco.inventory]]
+id = "zeus_3"
+object = "object.zeus"
+equipped = true
+stock = { loaded = 1, reserve = 0 }
+
+[preset.ct_eco]
+name = "КТ — экономный комплект"
+kind = "character"
+description = "P250 и нож; остаток денег задает ГМ."
+stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 0 } }
+actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door"]
+
+[[preset.ct_eco.inventory]]
+id = "p250_1"
+object = "object.p250"
+equipped = true
+stock = { loaded = 13, reserve = 3 }
+
+[[preset.ct_eco.inventory]]
+id = "knife_2"
+object = "object.knife"
+equipped = true
+
+[scene_object.site_a]
+name = "Точка A"
+description = "Допустимая игровая точка установки. ГМ вручную контролирует активный раунд."
+attributes = { plant_allowed = true, site = "A" }
+hover = { text = "Точка установки A." }
+reactions = { plant = { conditions = { "action/planted" = "target.object.plant_allowed", "action/invalid" = "NOT target.object.plant_allowed" }, outcomes = { "action/planted" = { text = "Точка A: установка разрешена." }, "action/invalid" = { text = "Точка закрыта для установки." } } } }
+
+[scene_object.site_b]
+name = "Точка B"
+description = "Допустимая игровая точка установки. ГМ вручную контролирует активный раунд."
+attributes = { plant_allowed = true, site = "B" }
+hover = { text = "Точка установки B." }
+reactions = { plant = { conditions = { "action/planted" = "target.object.plant_allowed", "action/invalid" = "NOT target.object.plant_allowed" }, outcomes = { "action/planted" = { text = "Точка B: установка разрешена." }, "action/invalid" = { text = "Точка закрыта для установки." } } } }
+
+[scene_object.planted_c4]
+name = "Установленная C4"
+description = "Пресет игровой цели раунда. После обезвреживания или взрыва ГМ меняет active/удаляет объект."
+attributes = { active = true }
+hover = { text = "Установленная C4." }
+reactions = { defuse = { conditions = { "action/finished" = "target.object.active AND (stat.kit OR stat.defusing)", "action/started" = "target.object.active AND NOT stat.kit AND NOT stat.defusing", "action/invalid" = "NOT target.object.active" }, outcomes = { "action/finished" = { text = "Обезвреживание завершено; ГМ проверяет таймер." }, "action/started" = { text = "Продолжите в следующий ход без прерывания." }, "action/invalid" = { text = "C4 уже не активна." } } } }
+
+[scene_object.door]
+name = "Дверь"
+description = "Декоративный объект для проверки замка. Игровое открытие и закрытие геометрии выполняется отдельной нативной дверью; автоматической связи нет."
+attributes = { locked = false, concealed = false, dc = 60 }
+hover = { text = "Дверь." }
+reactions = { interact = { conditions = { "action/available" = "NOT target.object.locked", "action/blocked" = "target.object.locked" }, outcomes = { "action/available" = { text = "Дверь доступна. ГМ меняет положение." }, "action/blocked" = { text = "Дверь заперта." } } }, inspect = { conditions = { "action/found" = "roll >= target.object.dc AND target.object.concealed", "action/missed" = "NOT (roll >= target.object.dc AND target.object.concealed)" }, outcomes = { "action/found" = { text = "Обнаружена необычная деталь двери; ГМ уточняет." }, "action/missed" = { text = "Ничего необычного не замечено." } } } }
+
+[scene_object.crate]
+name = "Ящик с припасами"
+description = "ГМ определяет содержимое, выдает предметы и изменяет состояние вручную."
+attributes = { dc = 55, has_supplies = true, accessible = true }
+hover = { text = "Ящик." }
+reactions = { inspect = { conditions = { "action/found" = "target.object.has_supplies AND roll >= target.object.dc", "action/missed" = "NOT (target.object.has_supplies AND roll >= target.object.dc)" }, outcomes = { "action/found" = { text = "Обнаружены припасы; ГМ сообщает содержимое." }, "action/missed" = { text = "Припасы не обнаружены." } } }, interact = { conditions = { "action/available" = "target.object.accessible", "action/blocked" = "NOT target.object.accessible" }, outcomes = { "action/available" = { text = "Ящик доступен; ГМ разрешает взаимодействие." }, "action/blocked" = { text = "Ящик недоступен." } } } }
+
+[scene_object.cover]
+name = "Укрытие"
+description = "ГМ выставляет стат «Укрытие» 15/30 по геометрии и положению бойца."
+attributes = { accessible = true, cover_value = 15 }
+hover = { text = "Укрытие." }
+reactions = { interact = { conditions = { "action/available" = "target.object.accessible", "action/blocked" = "NOT target.object.accessible" }, outcomes = { "action/available" = { text = "Укрытие доступно. ГМ назначает защиту по позиции." }, "action/blocked" = { text = "Укрытие недоступно." } } } }
+
+[scene_object.buy_t]
+name = "Точка закупки — Т"
+description = "ГМ контролирует фазу закупки, баланс и выдачу вещей. Взаимодействие только подтверждает доступ."
+attributes = { team = "Т", open = true }
+hover = { text = "Зона закупки." }
+reactions = { interact = { conditions = { "action/available" = "target.object.open AND stat.team == target.object.team", "action/blocked" = "NOT (target.object.open AND stat.team == target.object.team)" }, outcomes = { "action/available" = { text = "Закупка доступна; ГМ списывает цену и выдает предмет." }, "action/blocked" = { text = "Закупка сейчас недоступна." } } } }
+
+[scene_object.buy_ct]
+name = "Точка закупки — КТ"
+description = "ГМ контролирует фазу закупки, баланс и выдачу вещей. Взаимодействие только подтверждает доступ."
+attributes = { team = "КТ", open = true }
+hover = { text = "Зона закупки." }
+reactions = { interact = { conditions = { "action/available" = "target.object.open AND stat.team == target.object.team", "action/blocked" = "NOT (target.object.open AND stat.team == target.object.team)" }, outcomes = { "action/available" = { text = "Закупка доступна; ГМ списывает цену и выдает предмет." }, "action/blocked" = { text = "Закупка сейчас недоступна." } } } }
+
+
+
+# --- Пространственный полигон ---
+[stat.sight_angle]
+name = "Угол обзора (°)"
+type = "number"
+default = 120
+vision = "angle"
+ui = { tab = "stats", section = "Зрение", order = 100, view = "list" }
+
+[stat.sight_range]
+name = "Дальность обзора (м)"
+description = "60 м в норме, 5 м при ослеплении."
+type = "number"
+default.formula = "if(stat.blind, 5, 60)"
+vision = "range"
+vision_unit = "m"
+ui = { tab = "stats", section = "Зрение", order = 110, view = "list" }
+
+[effect.thin_wall_cover]
+name = "Прострел через тонкую стену"
+tags = ["effect.armor"]
+preview_text = "Укрытие цели +{cover}"
+preview_vars = { cover = 15 }
+application = ["action"]
+kind = "modifier"
+target = "stat.cover"
+formula = "target + 15"
+stack = "repeat"
+
+[effect.glass_cover]
+name = "Прострел через стекло"
+tags = ["effect.armor"]
+preview_text = "Укрытие цели +{cover}"
+preview_vars = { cover = 10 }
+application = ["action"]
+kind = "modifier"
+target = "stat.cover"
+formula = "target + 10"
+stack = "repeat"
+
+[effect.dense_smoke]
+name = "Плотный дым (блокирует FOV)"
+tags = ["effect.smoke", "effect.blind"]
+primary_tag = "effect.smoke"
+preview_text = "Блокирует обзор · проверка атаки −25"
+description = "Непрозрачный вариант дыма; для проверки видимости. Штраф при выключенном FOV остается тем же."
+application = ["area"]
+kind = "modifier"
+target = "stat.smoked"
+formula = "true"
+stack = "unique"
+area_defaults = { radius_meters = 5, duration_ms = 18000, color = "#808080", visible = true, retain_on_exit = false, category = "gas", blocks_vision = true, public_preview = true, actor_effects = ["smoke"] }
+
+[effect.projectile_screen]
+name = "Полигон: поле блокировки снарядов"
+tags = ["effect.blocked"]
+preview_text = "Снаряды не проходят"
+description = "Прозрачная область, которая блокирует projectile, не мешает видеть и ходить."
+application = ["area"]
+kind = "modifier"
+target = "stat.cover"
+formula = "target"
+stack = "unique"
+area_defaults = { radius_meters = 2, duration_ms = -1, color = "#9bc7df", visible = true, retain_on_exit = false, category = "screen", blocks_vision = false, ignore_obstacles = true, actions = { projectile = true }, public_preview = true }
+
+[obstacle.solid_wall]
+name = "Бетонная стена — блокирует выстрел"
+kind = "wall"
+blocks_movement = true
+blocks_vision = true
+actions = { default = true }
+areas = { gas = true, blast = true, fire = true }
+public_preview = true
+
+[obstacle.thin_wall]
+name = "Тонкая стена — прострел, укрытие +15"
+kind = "wall"
+blocks_movement = true
+blocks_vision = true
+actions = { default = true, projectile = false }
+areas = { gas = true, blast = true, fire = true }
+target_effects = ["thin_wall_cover"]
+public_preview = true
+
+[obstacle.test_wall]
+name = "Полигон: прозрачная стена — прострел +15"
+kind = "wall"
+blocks_movement = true
+blocks_vision = false
+actions = { default = true, projectile = false }
+areas = { gas = true, blast = true, fire = true }
+target_effects = ["thin_wall_cover"]
+public_preview = true
+
+[obstacle.test_blocker]
+name = "Полигон: прозрачная непробиваемая стена"
+kind = "wall"
+blocks_movement = true
+blocks_vision = false
+actions = { default = true }
+areas = { gas = true, blast = true, fire = true }
+public_preview = true
+
+[obstacle.glass]
+name = "Стекло — прострел +10, газ блокируется"
+kind = "window"
+blocks_movement = true
+blocks_vision = false
+actions = { default = true, projectile = false }
+areas = { gas = true, blast = false, fire = true }
+target_effects = ["glass_cover"]
+public_preview = true
+
+[obstacle.door]
+name = "Дверь — закрытая блокирует"
+kind = "door"
+blocks_movement = true
+blocks_vision = true
+actions = { default = true }
+areas = { gas = true, blast = true, fire = true }
+public_preview = true
+
+[action.open_door]
+name = "Открыть дверь"
+tags = ["action.interact"]
+target = "select(door)"
+spatial_category = "interaction"
+range = { formula = "2", unit = "m" }
+modes = { standard = { name = "Открыть", when = "stat.hp.current > 0", cost = { time = 1 } } }
+door = "open"
+ui = { tab = "tactics", section = "Взаимодействия", order = 22, view = "list" }
+
+[action.close_door]
+name = "Закрыть дверь"
+tags = ["action.interact"]
+target = "select(door)"
+spatial_category = "interaction"
+range = { formula = "2", unit = "m" }
+modes = { standard = { name = "Закрыть", when = "stat.hp.current > 0", cost = { time = 1 } } }
+door = "close"
+ui = { tab = "tactics", section = "Взаимодействия", order = 23, view = "list" }
+
+[action.dense_smoke]
+name = "Бросить плотный дым"
+tags = ["action.throw", "action.area"]
+primary_tag = "action.throw"
+description = "На 18 секунд перекрывает FOV; действует категория gas."
+target = "select(point)"
+spatial_category = "grenade"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Бросить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+area = { mode = "persistent", effect = "effect.dense_smoke", duration = 18, retain_on_exit = false, color = "#808080", visible = true, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "gas", blocks_vision = true, public_preview = true, actor_effects = ["smoke"] }
+consume = "source"
+message = "{actor.name}: размещен плотный дым."
+ui = { tab = "actions", section = "Гранаты", order = 11, view = "list" }
+
+[object.dense_smoke]
+name = "Плотная дымовая граната (тест)"
+tags = ["item.throwable_area", "item.consumable", "effect.smoke"]
+primary_tag = "item.throwable_area"
+description = "Демонстрационная граната для проверки FOV."
+range_m = 20
+radius = 5
+actions = ["action.dense_smoke"]
+
+[action.spatial_probe]
+name = "Полигон: проверка траектории"
+tags = ["action.aim"]
+description = "Без урона и патронов. Бросок d100, штраф дыма 25, вычитание укрытия цели. Стоимость 1 с, при пересечении дыма 2 с."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "60", unit = "m" }
+cost = { time = "if(stat.smoked, 2, 1)" }
+roll = "1d100 + stat.aim - if(stat.smoked, 25, 0) - target.stat.cover"
+var = { smoke_penalty = "if(stat.smoked, 25, 0)", cover = "target.stat.cover", aim = "stat.aim" }
+message = "Полигон: {actor.name}, {target.name}; штраф дыма {var.smoke_penalty}, укрытие {var.cover}, меткость {var.aim}; результат {roll}."
+ui = { tab = "tactics", section = "Полигон", order = 100, view = "list" }
+
+[action.spatial_probe_ignore]
+name = "Полигон: игнорировать препятствия и области"
+tags = ["action.aim"]
+description = "Контроль: пропускает трассировку, сохраняя видимость, этаж и дальность. Постоянные эффекты персонажа продолжают действовать."
+target = "select(character)"
+spatial_category = "projectile"
+ignore_spatial = true
+range = { formula = "60", unit = "m" }
+cost = { time = 1 }
+roll = "1d100 + stat.aim - if(stat.smoked, 25, 0) - target.stat.cover"
+var = { smoke_penalty = "if(stat.smoked, 25, 0)", cover = "target.stat.cover" }
+message = "Полигон (без трассировки): штраф дыма {var.smoke_penalty}, укрытие {var.cover}; результат {roll}."
+ui = { tab = "tactics", section = "Полигон", order = 110, view = "list" }
+
+[action.spatial_probe_steps]
+name = "Полигон: два этапа трассировки"
+tags = ["action.aim"]
+description = "Ручной режим бросков: две проверки с одним набором пространственных модификаторов. Не наносит урон."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "60", unit = "m" }
+cost = { time = 1 }
+steps = [{ id = "target", kind = "target", next = "aim" }, { id = "aim", kind = "roll", name = "Первая проверка", formula = "1d100 + stat.aim - if(stat.smoked, 25, 0) - target.stat.cover", next = "again" }, { id = "again", kind = "roll", name = "Вторая проверка", formula = "1d100 + stat.aim - if(stat.smoked, 25, 0) - target.stat.cover", next = "done" }, { id = "done", kind = "finish" }]
+ui = { tab = "tactics", section = "Полигон", order = 120, view = "list" }
+
+[preset.spatial_shooter]
+name = "Полигон — стрелок"
+kind = "character"
+stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
+actions = ["action.open_door", "action.close_door", "action.spatial_probe", "action.spatial_probe_ignore", "action.spatial_probe_steps", "action.spatial_probe_selective"]
+
+[[preset.spatial_shooter.inventory]]
+id = "ak_1"
+object = "object.ak"
+equipped = true
+stock = { loaded = 30, reserve = 3 }
+
+[[preset.spatial_shooter.inventory]]
+id = "smoke_1"
+object = "object.smoke"
+equipped = true
+
+[[preset.spatial_shooter.inventory]]
+id = "dense_smoke_1"
+object = "object.dense_smoke"
+equipped = true
+
+[[preset.spatial_shooter.inventory]]
+id = "he_1"
+object = "object.he"
+equipped = true
+
+[preset.spatial_target]
+name = "Полигон — мишень"
+kind = "character"
+stat = { team = { base = "КТ" }, cash = { base = 800 }, armor = { base = 0 } }
+actions = ["action.open_door", "action.close_door", "action.spatial_probe", "action.spatial_probe_ignore", "action.spatial_probe_steps", "action.spatial_probe_selective"]
+
+
+# Денежная зона из ранее выданного дополнения.
+[effect.cash_zone]
+name = "Денежная зона"
+tags = ["effect.buff"]
+preview_text = "+$50 в конце своего хода"
+description = "В конце своего хода каждый персонаж внутри зоны получает 50 долларов (до 16000)."
+application = ["area"]
+kind = "periodic"
+tick_at = "turn_end"
+apply = { path = "target.stat.cash.base", formula = "min(16000, value + 50)" }
+area_defaults = { radius_meters = 2, duration_ms = -1, color = "#a6d8ad", visible = true, public_preview = true, tick_at = "turn_end", retain_on_exit = false }
+
+# --- v8: направленные и пересекаемые преграды, отдельные тестовые зоны ---
+# Знаки сторон считаются относительно ориентированного ребра A→B.
+# На горизонтальном A=(0,0), B=(10,0) сторона 1 имеет y>0, сторона -1 — y<0.
+# Проверять оба направления; для полигона не размещать эти опасности на обычной карте
+# без решения ГМа. Ни один новый пресет сам по себе не создаёт геометрию.
+
+[effect.ledge_descent]
+name = "Спуск с уступа"
+description = "Локальный множитель стоимости подтверждаемого отрезка, не остаётся на персонаже."
+application = ["action"]
+tags = ["effect.difficult_terrain", "effect.slow"]
+primary_tag = "effect.difficult_terrain"
+kind = "modifier"
+target = "stat.movement.cost_multiplier"
+formula = "target * 2"
+stack = "unique"
+priority = 100
+preview_text = "Стоимость движения ×2"
+
+[effect.crossing_shock]
+name = "Электрический контакт"
+description = "Условная полигонная ловушка: однократно уменьшает HP при подтверждённом пересечении."
+application = ["action"]
+tags = ["effect.shock", "effect.damage"]
+primary_tag = "effect.shock"
+kind = "periodic"
+tick_at = "immediate"
+apply = { path = "target.stat.hp.current", formula = "max(0, value - 5)" }
+preview_text = "−{damage} HP"
+preview_vars = { damage = 5 }
+
+[effect.crossing_burn]
+name = "Остаточное горение"
+description = "При пересечении выдаётся личный эффект на 6 с, независимо от последующего положения. 4 HP за каждые 2 с."
+application = ["action"]
+tags = ["effect.burning", "effect.damage"]
+primary_tag = "effect.burning"
+kind = "periodic"
+tick_at = "turn_start"
+tick_interval = 2
+apply = { path = "target.stat.hp.current", formula = "max(0, value - 4)" }
+preview_text = "−{damage} HP / 2 с · {duration} с"
+preview_vars = { damage = 4 }
+
+[effect.hot_boundary]
+name = "Полигон: горячая зона"
+description = "При входе накладывает остаточное горение; само нахождение не добавляет второго тика."
+application = ["area"]
+tags = ["effect.burning"]
+kind = "modifier"
+target = "stat.cover"
+formula = "target"
+stack = "unique"
+preview_text = "Горение · 6 с"
+area_defaults = { radius_meters = 3, duration_ms = -1, color = "#e2a36e", visible = true, category = "fire", public_preview = true, crossing_effects = [{ event = "move", effect = "crossing_burn", duration = 6 }] }
+
+[effect.mystery_contact]
+name = "Неизвестное воздействие"
+description = "Полигон: одноразовое воздействие при подтверждённом входе. Природа не раскрывается в строке предпросмотра."
+application = ["action"]
+tags = ["effect.unknown"]
+kind = "periodic"
+tick_at = "immediate"
+apply = { path = "target.stat.hp.current", formula = "max(0, value - 3)" }
+preview_text = "???"
+
+[effect.mystery_zone]
+name = "Неизвестная зона"
+description = "Полигон для проверки произвольной строки предпросмотра."
+application = ["area"]
+tags = ["effect.unknown"]
+kind = "modifier"
+target = "stat.cover"
+formula = "target"
+stack = "unique"
+preview_text = "???"
+area_defaults = { radius_meters = 2, duration_ms = -1, color = "#c7a8e7", visible = true, public_preview = true, crossing_effects = [{ event = "move", effect = "mystery_contact", duration = 0, preview_text = "???" }] }
+
+[effect.one_way_aim]
+name = "Направленная помеха"
+description = "Локальный штраф меткости только для проходящих снарядов; не сохраняется у исполнителя."
+application = ["action"]
+tags = ["effect.accuracy"]
+kind = "modifier"
+target = "stat.aim"
+formula = "target - 15"
+stack = "unique"
+preview_text = "Проверка −{penalty}"
+preview_vars = { penalty = 15 }
+
+[obstacle.high_ledge]
+name = "Уступ — спуск ×2, подъём запрещён"
+kind = "wall"
+blocks_movement = true
+movement_side = -1
+blocks_vision = false
+actions = { default = false }
+movement_effect_side = 1
+crossing_effects = [{ event = "move", effect = "ledge_descent" }]
+public_preview = true
+
+[obstacle.one_way_screen]
+name = "Полигон: направленный барьер снарядов"
+kind = "custom"
+blocks_movement = false
+blocks_vision = false
+actions = { projectile = true }
+action_side = -1
+effect_side = 1
+crossing_effects = [{ event = "action", category = "projectile", effect = "one_way_aim" }]
+public_preview = true
+
+[obstacle.one_way_view]
+name = "Полигон: односторонняя завеса"
+kind = "custom"
+blocks_movement = false
+blocks_vision = true
+vision_side = -1
+hide_tokens = true
+actions = { default = false }
+public_preview = true
+
+[obstacle.electric_boundary]
+name = "Полигон: электрическая граница"
+kind = "custom"
+blocks_movement = false
+blocks_vision = false
+actions = { default = false }
+crossing_effects = [{ event = "move", effect = "crossing_shock", duration = 0 }]
+public_preview = true
+
+[obstacle.hot_boundary]
+name = "Полигон: горячая граница"
+kind = "custom"
+blocks_movement = false
+blocks_vision = false
+actions = { default = false }
+crossing_effects = [{ event = "move", effect = "crossing_burn", duration = 6 }]
+public_preview = true
+
+[action.spatial_probe_selective]
+name = "Полигон: выборочное исключение"
+description = "Проверка без урона: игнорирует только тестовый направленный барьер и зоны категории screen. Остальные преграды, эффекты, FOV и дальность сохраняются."
+tags = ["action.aim"]
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "60", unit = "m" }
+ignore_obstacle_presets = ["one_way_screen"]
+ignore_area_categories = ["screen"]
+cost = { time = 1 }
+roll = "1d100 + stat.aim - if(stat.smoked, 25, 0) - target.stat.cover"
+var = { aim = "stat.aim", smoke_penalty = "if(stat.smoked, 25, 0)", cover = "target.stat.cover" }
+message = "Полигон: меткость {var.aim}, штраф дыма {var.smoke_penalty}, укрытие {var.cover}; итог {roll}."
+ui = { tab = "tactics", section = "Полигон", order = 130, view = "list" }
+
+# --- Приёмка v8 ---
+# 1. В чистой кампании разместить полигонные шаблоны, направить их друг на друга.
+#    Действия probe не расходуют патроны и не наносят урон. У обычных шаблонов
+#    нет диагностических действий. В режиме игрока проверить видимость цели.
+# 2. Прозрачная тонкая стена: +15 к укрытию цели; стекло: +10.
+#    Два источника складываются до ограничения 30 в реальных оружейных формулах.
+#    Непробиваемая прозрачная стена и поле screen отклоняют обычный выстрел.
+# 3. Направленный барьер: с -1 projectile блокируется; с +1 проходит с -15
+#    к меткости. Повторить с выборочным исключением: этот барьер и screen
+#    игнорируются, прочие стены и дым продолжают работать.
+# 4. Уступ: с -1 движение запрещено, с +1 цена отрезка удваивается.
+#    Проверить обратное направление, разворот ребра, множественное выделение,
+#    применение другого пресета, угасание индикаторов при отдалении.
+# 5. Электрическая граница: при планировании HP не меняются, при подтверждении
+#    списывается до 5 HP. Горячая граница и зона: эффект на 6 с с тиками по 4 HP;
+#    вход, полный проход сквозь зону и выход проверяются отдельно. Продолжение
+#    движения изнутри не выдаёт новый crossing-эффект. Одинаковые crossing-правила
+#    с одним ID и сроком дедуплицируются в пределах подтверждённого отрезка.
+# 6. Неизвестная зона: плашка "???", нейтральное имя и значок вопроса,
+#    без раскрытия размера урона в предпросмотре. Реальное изменение HP
+#    после подтверждения видно по правилам игры; это не механизм полной тайны.
+# 7. Дым: -25 к проверке из, в или через зону, без удвоения. Плотный дым
+#    блокирует FOV; огонь сохраняет прежние тики. Палитра областей ограничена.
+# 8. При максимуме движения 12000 мм поворот на 90° стоит 1080 мм; движение
+#    и поворот совместно расходуют запас. При ослеплении радиус обзора 5 м.
+# 9. Проверить теги, аватарки/пиктограммы в инвентаре и списке эффектов, строки
+#    плашек при движении/прицеливании; плашки над конечной точкой не нужны.
+#    Если интерфейс текущей сборки ещё не подключён к каталогу, сами TOML-данные
+#    остаются корректными метаданными, но визуальную приёмку следует отложить.
+
+# --- Полигон аур и прерываемых манёвров v9 ---
+# Учебные устройства предназначены для отдельного полигона. Не выдавать их
+# обычным бойцам и не включать в закупку матча.
+
+[action.aura_lab]
+name = "Пульт полигона"
+description = "Управление круговыми полями для проверки движения, проверок и границ хода."
+ui = { tab = "tactics", section = "Полигон аур", order = 140, view = "list" }
+
+[action.aura_lab.drag_field]
+name = "Включить поле замедления"
+description = "В бою движение внутри радиуса 2 м стоит вдвое дороже. Поле следует за оператором и действует 24 с."
+tags = ["action.area", "effect.slow"]
+primary_tag = "action.area"
+target = "self"
+cost = { time = 1 }
+area.shape = "circle"
+area.radius = { formula = "2", unit = "m" }
+area.duration = 24
+area.effect = "effect.slow"
+area.visible = true
+area.color = "#e4bf70"
+area.aura = { trigger = "inside", targets = "players", combat = "auto", outside = "off" }
+ui = { tab = "tactics", section = "Полигон аур", order = 141, view = "list" }
+
+[action.aura_lab.challenge]
+name = "Включить контур проверки"
+description = "При первом входе за время жизни контура получатель бросает d20. В свободном режиме пересечение начинает бой, если в кампании ещё нет боя."
+tags = ["action.area", "effect.damage"]
+primary_tag = "action.area"
+target = "self"
+cost = { time = 1 }
+area.shape = "circle"
+area.radius = { formula = "2", unit = "m" }
+area.duration = 24
+area.visible = true
+area.color = "#9bc7df"
+area.category = "gas"
+area.aura = { trigger = "enter", targets = "players", repeat = "once", combat = "manual", outside = "start_combat", continuation = "choice", priority = 10, action = "action.aura_lab_resistance" }
+ui = { tab = "tactics", section = "Полигон аур", order = 142, view = "list" }
+
+[action.aura_lab_resistance]
+name = "Проверка устойчивости"
+description = "Получатель контура бросает d20. При результате от 11 не теряет HP. При меньшем результате теряет до 12 HP."
+tags = ["action.support", "effect.damage"]
+primary_tag = "action.support"
+target = "self"
+call_only = true
+roll = "1d20"
+var = { loss = "min(max(0, target.stat.hp.current), 12)" }
+outcomes = [
+  { id = "hold", name = "Выдержал", when = "roll >= 11", color = "#43A76C", message = "{actor.name} выдерживает воздействие контура." },
+  { id = "stagger", name = "Не выдержал", color = "#B96262", apply = { path = "target.stat.hp.current", formula = "value - var.loss" }, message = "{actor.name} теряет {var.loss} HP." },
+]
+
+[effect.aura_lab_recovery]
+name = "Импульс восстановления"
+description = "Восстанавливает до 8 HP бойцу с положительным здоровьем и запасом ниже 100 HP."
+tags = ["effect.heal", "effect.area"]
+primary_tag = "effect.heal"
+application = ["area"]
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "if(value <= 0 OR value >= 100, value, min(100, value + 8))" }
+
+[action.aura_lab.recovery]
+name = "Включить поле восстановления"
+description = "В начале хода получателя поле восстанавливает до 8 HP. Требуется находиться внутри круга в момент начала хода."
+tags = ["action.area", "action.support", "effect.heal"]
+primary_tag = "action.support"
+target = "self"
+cost = { time = 1 }
+area.shape = "circle"
+area.radius = { formula = "3", unit = "m" }
+area.duration = 24
+area.effect = "effect.aura_lab_recovery"
+area.visible = true
+area.color = "#a6d8ad"
+area.aura = { trigger = "turn_start", targets = "players", combat = "auto", outside = "off", limit = "round" }
+ui = { tab = "tactics", section = "Полигон аур", order = 143, view = "list" }
+
+[effect.aura_lab_exit]
+name = "Контрольная метка на выходе"
+description = "ГМ размещает эту ауру на выбранном токене. На выходе цель теряет до 3 HP, с интервалом 4 с на персонажа."
+tags = ["effect.damage", "effect.area"]
+primary_tag = "effect.damage"
+application = ["area"]
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "max(0, value - 3)" }
+area_defaults = { radius_meters = 2, duration_ms = -1, color = "#e2a36e", visible = true, category = "gas", aura = { trigger = "exit", targets = "opposite", repeat = "interval", interval_ms = 4000, outside = "auto", combat = "off" } }
+
+[object.aura_lab_console]
+name = "Пульт учебных полей"
+description = "Оборудование полигона. Включает поля замедления, обязательной проверки и восстановления. Удалять прежнюю область перед повтором одного сценария."
+tags = ["item.gear"]
+actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.aura_lab.recovery"]
+
+[preset.aura_lab_operator]
+name = "Полигон аур — оператор"
+description = "NPC-источник полей. Разместить на карте с масштабом. ГМ может перемещать источник."
+kind = "npc"
+stat = { team = { base = "Т" }, cash = { base = 0 } }
+actions = ["action.open_door", "action.close_door"]
+
+[[preset.aura_lab_operator.inventory]]
+id = "aura_console_1"
+object = "object.aura_lab_console"
+equipped = true
+
+[preset.aura_lab_runner]
+name = "Полигон аур — участник"
+description = "Назначить владельца-игрока. Для прогона без блокировки начальные HP и движение оставь полными. Для проверки остановки выставь 12 текущих HP."
+kind = "character"
+stat = { team = { base = "КТ" }, cash = { base = 0 } }
+actions = ["action.open_door", "action.close_door"]
+
+# Прогон новых механик
+# 1. Размести оператора и участника на одном откалиброванном этаже.
+#    Назначь владельца-игрока участнику. У оператора оставь тип NPC.
+#    Включи лимит движения и учёт времени эффектов. Для прогона с восстановлением
+#    используй цикл инициативы 6 с и проводи ходы до истечения поля.
+#    Выполняй сценарии по одному. Перед повтором удали область и восстанови
+#    ресурсы хода, чтобы не спутать повтор с новым экземпляром ауры.
+# 2. Замедление. Начни бой с 12 м движения. Поставь оператора на отметку 6 м,
+#    участника на 0 м, включи поле и проведи участника к отметке 10 м без
+#    поворота. До 4 м цена обычная, следующие 4 м стоят 8 м. Токен должен
+#    остановиться примерно на 8 м. Проверь снятие модификатора при выходе
+#    или удалении поля. Поворот одного оператора границу не сдвигает.
+# 3. Проверка в бою. Поставь контур на пути участника. При пересечении проверь
+#    остановку на границе и окно броска у владельца. С полным HP оба исхода
+#    оставляют участника способным двигаться. Выбери продолжение и проверь,
+#    что повторного броска на той же границе нет. Повтори с 12 HP и выпавшим
+#    результатом ниже 11. Токен должен выбыть на границе. Проверь, что ГМ
+#    может разрешить ожидание после отключения игрока.
+# 4. Начало боя. Заверши бой и включи новый контур. Пересеки его в свободном
+#    режиме. На границе должен начаться бой с одной обязательной проверкой.
+#    После ответа выдай новый боевой манёвр по текущей инициативе.
+# 5. Восстановление. Включи поле в бою и поставь внутрь участника с 90 HP.
+#    В начале его хода ожидай 98 HP. На выходе и в конце хода прибавки нет.
+#    При следующем начале хода ожидай максимум 100 HP. Цель при 0 HP
+#    остаётся выбывшей.
+# 6. Ручная аура. Вне боя привяжи «Контрольную метку на выходе» к оператору
+#    из панели областей. Пройди круг насквозь. При выходе ожидай один
+#    урон до 3 HP. Немедленно повтори вход и выход, затем повтори после
+#    четырёх секунд игрового времени. Во втором проходе урона нет, в третьем
+#    он снова доступен. Проверь дверь с правилом areas.gas и удаление
+#    источника. Неподвижный источник можно поворачивать без новых контактов.

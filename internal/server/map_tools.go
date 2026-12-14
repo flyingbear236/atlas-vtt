@@ -69,6 +69,8 @@ func turnPosition(scene *Scene, t Token) initiativePosition {
 }
 
 type initiativeView struct {
+	RealtimeMoveEpoch  uint64                  `json:"realtimeMoveEpoch,omitempty"`
+	Maneuver           *maneuverView           `json:"maneuver,omitempty"`
 	SettingsRevision   uint64                  `json:"settingsRevision"`
 	ActionRollMode     string                  `json:"actionRollMode,omitempty"`
 	TurnIndicator      string                  `json:"turnIndicator,omitempty"`
@@ -263,6 +265,11 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 			return old, err
 		}
 		ss.CombatSceneID = scene.ID
+		if scene.hasAuras() {
+			if err := b.reconcileAreaModifiers(true); err != nil {
+				return old, err
+			}
+		}
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 	case "end":
 		if !active {
@@ -283,6 +290,11 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		}
 		b.resetAreaAnchors(now)
 		ss.CombatSceneID = ""
+		if scene.hasAuras() {
+			if err := b.reconcileAreaModifiers(true); err != nil {
+				return old, err
+			}
+		}
 	case "combatSettings":
 		if ss.CombatSceneID != "" && (!maps.Equal(cmd.CombatSettings.Refills, ss.CombatSettings.Refills) || !maps.EqualFunc(cmd.CombatSettings.Costs, ss.CombatSettings.Costs, func(a, b map[string]float64) bool { return maps.Equal(a, b) })) {
 			return old, fmt.Errorf("Стоимость и восстановление ресурсов изменяются вне боя")
@@ -429,6 +441,7 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
 	out.TurnID = v.TurnID
+	out.RealtimeMoveEpoch = scene.RealtimeMoveEpoch
 	out.SettingsRevision = ss.CombatSettings.Revision
 	out.ActionRollMode = ss.CombatSettings.ActionRollMode
 	out.TurnIndicator = ss.CombatSettings.TurnIndicator

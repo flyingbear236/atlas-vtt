@@ -178,7 +178,7 @@ func planRulesetImpact(ss *Session, ruleset RulesetSnapshot, removed map[string]
 	for id, scene := range ss.Scenes {
 		for _, area := range scene.Areas {
 			fromDeletedItem := draft != nil && draft.items[area.Source]
-			if fromDeletedItem || removed[area.Source.CharacterID] != "" || !equalAreaEffectMechanics(ss.Ruleset.Registry.Effects[area.EffectID], ruleset.Registry.Effects[area.EffectID]) {
+			if fromDeletedItem || area.Aura != nil && (removed[area.Aura.CharacterID] != "" || ruleset.validateAuraAction(area.Aura.Action) != nil) || removed[area.Source.CharacterID] != "" || !equalAreaEffectMechanics(ss.Ruleset.Registry.Effects[area.EffectID], ruleset.Registry.Effects[area.EffectID]) {
 				change := sceneChange(id)
 				change.Areas = append(change.Areas, area.ID)
 				impact.Areas++

@@ -35,9 +35,10 @@ export function commitAimHeading(aim,enqueue){
  return true;
 }
 // A reliable final can still be waiting for its receipt after a portal jump.
-export function currentTokenPosition(command,token){
+export function currentTokenPosition(command,token,realtimeMoveEpoch=0){
  return !!token&&command.token?.id===token.id&&command.token.floorId===token.floorId&&
-  (command.expectedTransitionRevision==null||command.expectedTransitionRevision===(token.transitionRevision||0));
+  (command.expectedTransitionRevision==null||command.expectedTransitionRevision===(token.transitionRevision||0))&&
+  (command.type!=='final'||command.administrativeMove||(command.realtimeMoveEpoch||0)===realtimeMoveEpoch);
 }
 
 // Cut directly to the exit. Preserve the on-screen anchor unless the user

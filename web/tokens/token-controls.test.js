@@ -255,6 +255,9 @@ test('a same-floor portal discards the old final and interpolation but keeps the
  assert.deepEqual([visuals.get('a').x,visuals.get('a').y],[exit.x,exit.y]);
  assert.equal(c.queuedPose(exit),null);assert.equal(currentTokenPosition({...cmd,expectedTransitionRevision:77},exit),true);
  assert.equal(currentTokenPosition({...cmd,token:{...before,floorId:'second'}},before),false);
+ const final={...cmd,type:'final',expectedTransitionRevision:77,realtimeMoveEpoch:2};
+ assert.equal(currentTokenPosition(final,exit,3),false);
+ assert.equal(currentTokenPosition(final,exit,2),true);
 });
 
 test('follow does not react to ordinary positions, unrelated tokens, disabled follow or a new selection',()=>{

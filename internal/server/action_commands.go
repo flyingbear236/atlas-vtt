@@ -346,7 +346,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			if op.Kind == "areaGrant" || op.Kind == "areaApply" {
 				ok = true
 				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil && peerUsesPlayerProjection(p) {
-					ok = areaPlayerWriteAllowed(session, tick)
+					ok = session.Ruleset.areaPlayerWriteAllowed(tick)
 				}
 			}
 			if op.Kind == "grant" {
@@ -362,7 +362,13 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			}
 		}
 		for _, area := range slices.Concat(plan.areas, plan.areaBursts) {
-			if tick := session.Ruleset.Registry.mechanics.effects[area.EffectID].periodic; tick != nil && peerUsesPlayerProjection(p) && !areaPlayerWriteAllowed(session, tick) {
+			if area.Aura != nil && area.Aura.Action != "" {
+				if err := session.Ruleset.validateAuraAction(area.Aura.Action); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if tick := session.Ruleset.Registry.mechanics.effects[area.EffectID].periodic; tick != nil && peerUsesPlayerProjection(p) && !session.Ruleset.areaPlayerWriteAllowed(tick) {
 				return nil, errors.New("area operation denied")
 			}
 		}

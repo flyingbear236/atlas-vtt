@@ -239,10 +239,10 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
  const finals=new Map(),headings=new Map();
  for(const c of queue){
   if(c.token?.floorId!==floorId)continue;
-  const token=tokens[c.token.id];if(!currentTokenPosition(c,token))continue;
+  const token=tokens[c.token.id];if(!currentTokenPosition(c,token,initiative?.realtimeMoveEpoch))continue;
   const display=characterDisplays[token.characterInstanceId],blocked=!initiative?.inCombat&&(display?.combatStatus?.block||display?.movementBlocked);
   if(c.type==='final'){
-   if(blocked&&!c.administrativeMove)continue;
+   if((blocked||initiative?.maneuver)&&!c.administrativeMove)continue;
    finals.set(token.id,c.token);candidates.set(token.id,token);
   }
   if((c.type==='final'||c.type==='visionDirectionFinal')&&Number.isFinite(c.lookAngle))headings.set(token.id,c.lookAngle);

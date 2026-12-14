@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import {spatialTargetStatus,drawSceneAreas,AreaBursts,areasAtPoint,areaInspectionLines} from './spatial-actions.js';
 
 const settings={unit:'m',calibration:{metersPerUnit:.1}};
+test('aura inspection follows the visible pose, stops on floor change and respects concealment',()=>{
+ const token={id:'s',x:50,y:0,floorId:'f'},area={id:'a',anchorTokenId:'s',center:{x:0,y:0},visible:true,radiusMeters:1};
+ const state={mapTools:settings,tokens:{s:token},areas:[area]},visuals=new Map([['s',{x:25,y:0,floorId:'f'}]]);
+ const hit=(x,gm=false,floor='f')=>areasAtPoint(state,floor,x,0,gm,visuals).length;
+ assert.equal(hit(25),1);assert.equal(hit(0),0);assert.equal(hit(50),0);
+ token.hidden=true;assert.equal(hit(25),0);assert.equal(hit(25,true),1);
+ token.hidden=false;token.floorId='g';assert.equal(hit(25),0);assert.equal(hit(50,false,'g'),1);
+ area.paused=true;assert.equal(hit(50,true,'g'),0);
+ area.paused=false;delete state.tokens.s;assert.equal(hit(50,true,'g'),0);
+ assert.deepEqual(area.center,{x:0,y:0});
+});
 test('range uses scene coordinates and canonical meters, including exact boundary',()=>{
  const a={x:0,y:0},b={x:30,y:40};
  assert.equal(spatialTargetStatus(a,b,settings,5,true).allowed,true);

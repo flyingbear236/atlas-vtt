@@ -91,9 +91,10 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
-	limits *actionCompoundState
-	child  bool
-	manual bool
+	forcedCheck bool
+	limits      *actionCompoundState
+	child       bool
+	manual      bool
 }
 
 func (c *actionCallContext) recordResult() error {

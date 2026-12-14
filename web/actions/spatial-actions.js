@@ -43,10 +43,21 @@ export function drawAreaShape(ctx,area,r,scale,growth=1){
  paintArea(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible,false);
  ctx.restore();
 }
-export function drawSceneAreas(ctx,state,camera,floor,view,labels=[]){
+// An aura follows the same pose as the token. Never fall back to a
+// previously delivered centre after a visibility change or a floor switch.
+export function areaAtSource(area,state,visuals,gm=false){
+ if(!area.anchorTokenId)return area;
+ const token=state.tokens?.[area.anchorTokenId];
+ if(!token||area.paused||!gm&&(!area.visible||token.hidden||token.opacity===0))return null;
+ const pose=visuals?.get(token.id);
+ const center=pose&&pose.floorId===token.floorId&&(pose.transitionRevision??0)===(token.transitionRevision??0)?pose:token;
+ return {...area,center,floorId:token.floorId};
+}
+export function drawSceneAreas(ctx,state,camera,floor,view,labels=[],visuals,gm=false){
  const factor=settingsOf(state).calibration?.metersPerUnit;if(!(factor>0))return;
- for(const a of state?.areas||[]){
-  if(a.floorId!==floor)continue;
+ for(const raw of state?.areas||[]){
+  const a=areaAtSource(raw,state,visuals,gm);
+  if(!a||a.floorId!==floor)continue;
   const r=a.radiusMeters/factor,{x,y}=a.center;
   if(x+r<view.left||x-r>view.right||y+r<view.top||y-r>view.bottom)continue;
   drawAreaShape(ctx,a,r,camera.scale);
@@ -121,9 +132,9 @@ export class AreaProjection {
 }
 
 // Only the already projected scene areas are inspected. No network request.
-export function areasAtPoint(state,floor,x,y,gm){
+export function areasAtPoint(state,floor,x,y,gm,visuals){
  const factor=settingsOf(state).calibration?.metersPerUnit;if(!(factor>0))return [];
- return (state?.areas||[]).filter(a=>a.floorId===floor&&(gm||a.visible)&&Math.hypot(x-a.center.x,y-a.center.y)*factor<=a.radiusMeters+1e-9&&insideAreaContour(a,x,y));
+ return (state?.areas||[]).map(a=>areaAtSource(a,state,visuals,gm)).filter(a=>a&&a.floorId===floor&&(gm||a.visible)&&Math.hypot(x-a.center.x,y-a.center.y)*factor<=a.radiusMeters+1e-9&&insideAreaContour(a,x,y));
 }
 
 function insideAreaContour(a,x,y){
@@ -138,6 +149,14 @@ function insideAreaContour(a,x,y){
 }
 export function areaInspectionLines(area,gm){
  const lines=[`Радиус: ${area.radiusMeters} м`, `Осталось: ${area.remainingMs<0?'бессрочно':area.remainingMs/1000+' с'}`];
+ if(gm&&area.aura){
+  const a=area.aura;
+  lines.push(({inside:'Пока внутри',enter:'При входе',exit:'При выходе',turn_start:'В начале хода цели',turn_end:'В конце хода цели'})[a.trigger]);
+  if(a.action)lines.push('Действие · '+a.action);
+  if(a.repeat==='once')lines.push('Один раз на персонажа');
+  if(a.repeat==='interval')lines.push('Интервал · '+a.intervalMs/1000+' с');
+  if(a.trigger!=='inside')return lines;
+ }
  const v=gm?area.inspection:null;if(!v)return lines;
  const phases={immediate:'Сразу при входе',turn_start:'В начале хода',turn_end:'В конце хода',membership:'При входе, пока персонаж в области'};
  lines.push(`${v.kind==='periodic'?'Изменение характеристики':'Модификатор'}: ${(v.targets||[]).join(', ')}`);
@@ -230,7 +249,7 @@ export function traceActionGuide(state,floor,a,b,policy={},excludedDoor=''){
  const scale=settingsOf(state).calibration?.metersPerUnit;
  if(scale>0)for(const area of state.areas||[]){
   const p=area.spatial||area.actionHint;
-  if(!p||area.paused||area.floorId!==floor||policy.ignore_area_categories?.includes(p.category))continue;
+  if(area.anchorTokenId||!p||area.paused||area.floorId!==floor||policy.ignore_area_categories?.includes(p.category))continue;
   const t=areaHit(area,a,b,scale,false);
   if(t!==null)add(t,p,'area:'+area.id,area);
  }

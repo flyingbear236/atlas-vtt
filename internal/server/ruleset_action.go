@@ -329,6 +329,10 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 			return fmt.Errorf("actor token is unavailable")
 		}
 	}
+	if plan.selector == "self" && req.ActorTokenID != "" {
+		r.spatial.scene = scene
+		r.spatial.actor = scene.Tokens[req.ActorTokenID]
+	}
 	if req.TargetTokenID != "" {
 		t, ok := scene.Tokens[req.TargetTokenID]
 		if !ok || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || t.Hidden && !memberIsGM(member) {

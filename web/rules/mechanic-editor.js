@@ -44,7 +44,15 @@ export function manualAreaEdits(settings){
  if(settings.actions!==undefined){const raw='{ '+Object.entries(settings.actions).map(([k,v])=>JSON.stringify(k)+' = '+String(!!v)).join(', ')+' }';fields.push(['actions',raw,raw]);}
  for(const [k,name] of [['actorEffects','actor_effects'],['targetEffects','target_effects']])if(settings[k]!==undefined){const raw=JSON.stringify(settings[k]);fields.push([name,raw,raw]);}
  if(settings.crossingEffects!==undefined){const raw='['+settings.crossingEffects.map(rule=>'{ '+Object.entries(rule).map(([k,v])=>(k==='previewText'?'preview_text':k)+' = '+JSON.stringify(v)).join(', ')+' }').join(', ')+']';fields.push(['crossing_effects',raw,raw]);}
- return fields.map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
+ const edits=fields.map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
+ if(settings.aura){
+  for(const name of ['actions','actor_effects','target_effects','crossing_effects'])edits.push({path:['area_defaults',name],raw:null,text:''});
+  const a=settings.aura;
+  for(const [name,value] of Object.entries({trigger:a.trigger,targets:a.targets,include_self:a.includeSelf,repeat:a.repeat,interval_ms:a.intervalMs,grant_seconds:a.grantSeconds,disabled:a.disabled,combat:a.combat,outside:a.outside,continuation:a.continuation,limit:a.limit,priority:a.priority})){
+   edits.push({path:['area_defaults','aura',name],raw:value==null?null:JSON.stringify(value),text:value==null?'':String(value)});
+  }
+ }else if(settings.aura===null)edits.push({path:['area_defaults','aura'],raw:null,text:''});
+ return edits;
 }
 
 export class MechanicEditor {
@@ -130,6 +138,24 @@ export class MechanicEditor {
   this.field(box,draft,`${prefix}.effect`,'Эффект',{list:this.catalog.effects,link:true});
   this.field(box,draft,`${prefix}.duration`,'Длительность, секунды / выражение',{type:'raw',placeholder:'12 или "stat.duration"'});
  });}
+ auraFields(parent,draft,prefix,allowAction){
+  this.group(parent,draft,prefix,'Круговая аура',box=>{
+   this.field(box,draft,prefix+'.trigger','Воздействие',{options:[['','Выберите режим'],['inside','Пока внутри'],['enter','При входе'],['exit','При выходе'],['turn_start','В начале хода цели'],['turn_end','В конце хода цели']]});
+   this.field(box,draft,prefix+'.targets','Цели',{options:[['','По умолчанию'],['opposite','Игрок ↔ NPC'],['players','Игроки от NPC'],['npc','NPC'],['all','Все в бою']]});
+   this.field(box,draft,prefix+'.include_self','Включая источник',{type:'boolean',options:yesNo});
+   this.field(box,draft,prefix+'.repeat','Повтор на одну цель',{options:[['','По умолчанию'],['each','Каждый раз'],['once','Один раз за срок ауры'],['interval','С интервалом']]});
+   this.field(box,draft,prefix+'.interval_ms','Интервал повторов (мс)',{type:'number',placeholder:'6000'});
+   this.field(box,draft,prefix+'.grant_seconds','Модификатор при входе или выходе (с)',{type:'number',placeholder:'12 или -1'});
+   this.field(box,draft,prefix+'.disabled','Отключить вне боя',{type:'boolean',options:yesNo});
+   this.field(box,draft,prefix+'.combat','В бою',{options:[['','По умолчанию'],['auto','Автоматически'],...(allowAction?[['manual','Запросить бросок']]:[]),['off','Отключено']]});
+   this.field(box,draft,prefix+'.outside','Вне боя',{options:[['','Автоматически'],['off','Отключено'],...(allowAction?[['start_combat','Начать бой и запросить бросок']]:[])]});
+   this.field(box,draft,prefix+'.continuation','После проверки',{options:[['','Продолжить'],['stop','Остановить'],['choice','Спросить автора манёвра']]});
+   this.field(box,draft,prefix+'.limit','Лимит на цель',{options:[['','Без лимита'],['turn','Раз за текущий ход'],['round','Раз за раунд']]});
+   this.field(box,draft,prefix+'.priority','Приоритет на одной границе',{type:'number',placeholder:'0'});
+   if(allowAction)this.field(box,draft,prefix+'.action','Проверка вместо эффекта',{placeholder:'action.save'});
+  },{hint:(allowAction?'Цель действия — сам персонаж. На входе, выходе или границе хода вместо эффекта можно вызвать внутреннее действие self без этапов и стоимости, от лица получателя. ':'Источник — выбранный токен. ')+
+   'Укажите режим. Пока внутри действует эффект области. При входе и выходе изменение ресурса применяется один раз, а модификатор требует длительности. По умолчанию воздействию мешают преграды обзора, при выборе категории учитываются преграды этой категории.'});
+ }
  areaFields(parent,draft,prefix){this.group(parent,draft,prefix,'Площадь воздействия',box=>{
   this.field(box,draft,`${prefix}.shape`,'Форма',{options:[['','Выберите форму'],['circle','Круг']]});
   this.field(box,draft,`${prefix}.radius.formula`,'Радиус: формула',{placeholder:'3 или source.blast_radius'});
@@ -138,6 +164,7 @@ export class MechanicEditor {
   this.field(box,draft,`${prefix}.duration`,'Длительность, секунды / выражение',{type:'raw',placeholder:'18 или -1'});
   this.field(box,draft,`${prefix}.effect`,'Эффект области',{list:this.catalog.effects,link:true});
   this.grantFields(box,draft,`${prefix}.grant`);
+  this.auraFields(box,draft,prefix+'.aura',true);
   this.field(box,draft,`${prefix}.color`,'Цвет',{type:'color'});
   this.field(box,draft,`${prefix}.visible`,'Видимость для игроков',{type:'boolean',options:yesNo});
   this.field(box,draft,`${prefix}.tick_at`,'Срабатывание периодического эффекта',{options:phases});
@@ -191,6 +218,7 @@ export class MechanicEditor {
    this.field(box,draft,'stack','Наложение',{options:[['','По умолчанию'],['repeat','Повторяется'],['unique','Уникальный']]});
   }
   this.group(box,draft,'area_defaults','Настройки ручного размещения области',section=>{
+   this.auraFields(section,draft,'area_defaults.aura',false);
    this.field(section,draft,'area_defaults.radius_meters','Радиус (м)',{type:'number',placeholder:'3'});
    this.field(section,draft,'area_defaults.duration_ms','Длительность (мс, −1 бессрочно)',{type:'number',placeholder:'18000'});
    this.field(section,draft,'area_defaults.color','Цвет',{type:'color'});

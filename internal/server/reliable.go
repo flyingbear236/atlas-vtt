@@ -153,13 +153,15 @@ type FloorProperties struct {
 }
 
 type Command struct {
-	VisionMode   string             `json:"visionMode,omitempty"`
-	LookAngle    *float64           `json:"lookAngle,omitempty"`
-	AreaGeometry *areaGeometryPatch `json:"areaGeometry,omitempty"`
+	RealtimeMoveEpoch uint64             `json:"realtimeMoveEpoch,omitempty"`
+	VisionMode        string             `json:"visionMode,omitempty"`
+	LookAngle         *float64           `json:"lookAngle,omitempty"`
+	AreaGeometry      *areaGeometryPatch `json:"areaGeometry,omitempty"`
 
-	ExpectedTransitionRevision *uint64     `json:"expectedTransitionRevision,omitempty"`
-	CombatMove                 *CombatMove `json:"combatMove,omitempty"`
-	AdministrativeMove         bool        `json:"administrativeMove,omitempty"`
+	ExpectedTransitionRevision *uint64         `json:"expectedTransitionRevision,omitempty"`
+	CombatMove                 *CombatMove     `json:"combatMove,omitempty"`
+	ManeuverAnswer             *maneuverAnswer `json:"maneuverAnswer,omitempty"`
+	AdministrativeMove         bool            `json:"administrativeMove,omitempty"`
 
 	IgnoreObstacles                  bool                    `json:"ignoreObstacles,omitempty"`
 	ObstaclePatch                    *board.ObstaclePatch    `json:"obstaclePatch,omitempty"`
@@ -434,8 +436,14 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	// Ignore old realtime previews in combat without producing full-scene
 	// corrections on every pointer event. The final command reports rejection.
+	if c.Type == "move" && (scene.Maneuver != nil || !c.AdministrativeMove && (c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || ss.CombatSceneID == scene.ID && scene.hasAuras())) {
+		return
+	}
 	if c.Type == "move" && movementBudgetRequired(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
 		return
+	}
+	if c.Type == "maneuverAnswer" && scene.Maneuver != nil {
+		c.Token.ID = scene.Maneuver.Path.From.ID
 	}
 	old, exists := scene.Tokens[c.Token.ID]
 	old = cloneToken(old)
@@ -448,11 +456,31 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	updatedCharacterID := ""
 	var updatedCharacterBefore CharacterInstance
 	var moveEffects *effectClockBatch
+	var stoppedByState bool
 	realtimeMove := (c.Type == "move" || c.Type == "final") && !c.AdministrativeMove && ss.CombatSceneID != scene.ID
 	characterStateChanged := false
-	oldMovementUsed := scene.Initiative.MovementUsed
+	oldInitiative, oldCombat, oldManeuver := scene.Initiative, ss.CombatSceneID, scene.Maneuver
+	oldEpoch := scene.RealtimeMoveEpoch
+	oldHistory, oldActionRevision, oldRollRevision := ss.ActionHistory, ss.ActionRevision, ss.RollRevision
+	oldMovementUsed := oldInitiative.MovementUsed
+	maneuverChanged := false
+	maneuverStops := []maneuverStop(nil)
 	switch c.Type {
+	case "maneuverAnswer":
+		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+		next, err := moveEffects.answerManeuver(scene, p, c, s.rollService.rng)
+		if err != nil {
+			issue = err.Error()
+			break
+		}
+		t = next
+		maneuverChanged = true
+		characterStateChanged = len(moveEffects.changed) > 0
 	case "visionDirection", "visionDirectionFinal", "visionDirectionPreview":
+		if scene.Maneuver != nil {
+			issue = waitingManeuverIssue
+			break
+		}
 		if paidTurns(ss, scene) {
 			issue = "Платный поворот требует боевого манёвра"
 			break
@@ -483,6 +511,14 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		t.LookAngle = *c.LookAngle
 	case "move", "final", "combatMove":
+		if c.Type != "combatMove" && !c.AdministrativeMove && c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch {
+			issue = "Режим сцены изменился. Укажите перемещение заново"
+			break
+		}
+		if scene.Maneuver != nil {
+			issue = waitingManeuverIssue
+			break
+		}
 		if p.playerPreview && !peerCanControlToken(p, old) {
 			issue = "Токен недоступен в режиме игрока"
 			break
@@ -491,7 +527,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Административное перемещение доступно ведущему"
 			break
 		}
-		if c.Type != "combatMove" && movementBudgetRequired(ss, scene) && !c.AdministrativeMove {
+		if c.Type != "combatMove" && (movementBudgetRequired(ss, scene) || ss.CombatSceneID == scene.ID && scene.hasAuras()) && !c.AdministrativeMove {
 			issue = "Используйте боевое перемещение"
 			break
 		}
@@ -531,6 +567,27 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			break
 		}
 		if c.Type == "combatMove" {
+			path := maneuverPath(old, c)
+			var auraEvents []auraEvent
+			if scene.hasAuras() {
+				auraEvents = ss.auraEvents(scene, &path, "move")
+			}
+			if len(auraEvents) > 0 {
+				if !previewContextMatches(p, c) {
+					issue = previewContextChangedIssue
+					break
+				}
+				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+				var err error
+				t, err = moveEffects.beginManeuver(scene, p, c, path, auraEvents)
+				if err != nil {
+					issue = err.Error()
+					break
+				}
+				maneuverChanged = true
+				characterStateChanged = len(moveEffects.changed) > 0
+				break
+			}
 			next, err := validateCombatMove(ss, scene, p, c, old)
 			if err != nil {
 				issue = err.Error()
@@ -546,6 +603,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				scene.Initiative.MovementUsed = append(slices.Clone(oldMovementUsed), old.CharacterInstanceID)
 			}
 		}
+		swept := false
 		if c.Type != "combatMove" && !c.AdministrativeMove {
 			from, to := geom.ScenePoint{X: old.X, Y: old.Y}, geom.ScenePoint{X: c.Token.X, Y: c.Token.Y}
 			player := peerUsesPlayerProjection(p)
@@ -554,42 +612,78 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				issue = movementBlockedIssue
 				break
 			}
-			hits, err := movementCrossings(ss, scene, old.FloorID, from, to, limits.ignoreObstacles)
-			if err != nil {
-				issue = err.Error()
-				break
+			if realtimeMove && old.CharacterInstanceID != "" && scene.hasAuras() && from != to {
+				path := auraPath{From: old, To: old}
+				path.To.X, path.To.Y = to.X, to.Y
+				if c.LookAngle != nil {
+					path.To.LookAngle = *c.LookAngle
+				}
+				if events := ss.auraEvents(scene, &path, "move"); len(events) > 0 {
+					swept = true
+					moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+					var err error
+					t, stoppedByState, err = moveEffects.applyAuraMove(scene, path, events, limits.ignoreObstacles)
+					if err != nil {
+						issue = err.Error()
+						break
+					}
+					if moveEffects.realtimeCheck != nil {
+						tInitiative, err := moveEffects.beginCombatAtAura(scene, t)
+						if err != nil {
+							issue = err.Error()
+							break
+						}
+						scene.Initiative = tInitiative
+						scene.RealtimeMoveEpoch = scene.Revision + 1
+						kind = "upsert"
+						maneuverChanged = true
+					}
+				}
 			}
-			if old.CharacterInstanceID != "" && slices.ContainsFunc(hits, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
-				registry, err := rollRegistry(ss)
+			if !swept {
+				hits, err := movementCrossings(ss, scene, old.FloorID, from, to, limits.ignoreObstacles)
 				if err != nil {
 					issue = err.Error()
 					break
 				}
-				before := ss.CharacterInstances[old.CharacterInstanceID]
-				next, err := applyCrossingGrants(ss, registry, before, hits)
-				if err != nil {
-					issue = err.Error()
-					break
+				if old.CharacterInstanceID != "" && slices.ContainsFunc(hits, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+					registry, err := rollRegistry(ss)
+					if err != nil {
+						issue = err.Error()
+						break
+					}
+					before := ss.CharacterInstances[old.CharacterInstanceID]
+					next, err := applyCrossingGrants(ss, registry, before, hits)
+					if err != nil {
+						issue = err.Error()
+						break
+					}
+					moveEffects = &effectClockBatch{ss: ss, registry: registry}
+					moveEffects.stage(next)
+					moveEffects.markMechanical(next.ID)
 				}
-				moveEffects = &effectClockBatch{ss: ss, registry: registry}
-				moveEffects.stage(next)
-				moveEffects.markMechanical(next.ID)
 			}
 		}
-		t.X = c.Token.X
-		t.Y = c.Token.Y
-		if c.LookAngle != nil {
-			t.LookAngle = *c.LookAngle
+		if !swept {
+			t.X = c.Token.X
+			t.Y = c.Token.Y
+			if c.LookAngle != nil {
+				t.LookAngle = *c.LookAngle
+			}
 		}
-		if destination, ok := transitionForMove(scene, old, geom.ScenePoint{X: t.X, Y: t.Y}); ok && (old.X != t.X || old.Y != t.Y) {
+		if destination, ok := transitionForMove(scene, old, geom.ScenePoint{X: t.X, Y: t.Y}); ok && !stoppedByState && !maneuverChanged && (old.X != t.X || old.Y != t.Y) {
 			t.TransitionRevision = scene.Revision + 1
 			t.FloorID = destination.FloorID
 			t.LayerID = layerIDByKind(scene, t.FloorID, layerKindTokens)
 			t.X, t.Y = destination.Position.X, destination.Position.Y
 			kind = "upsert"
 		}
-		if realtimeMove {
+		if realtimeMove && !maneuverChanged && (!swept || t.TransitionRevision != old.TransitionRevision) {
 			boundary, transit := ss.realtimeAreaEntries(scene, old, t)
+			if t.TransitionRevision != old.TransitionRevision && scene.hasAuras() {
+				boundary = true
+				transit = nil
+			}
 			if boundary || len(transit) > 0 {
 				if moveEffects == nil {
 					moveEffects = &effectClockBatch{ss: ss}
@@ -600,7 +694,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				}
 			}
 		}
-		characterStateChanged = characterStateChanged || moveEffects != nil && moveEffects.hasChanges()
+		characterStateChanged = characterStateChanged || moveEffects != nil && len(moveEffects.changed) > 0
 	case "properties", "create":
 		if !gm {
 			issue = "Действие доступно ведущему"
@@ -757,7 +851,19 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Изображение не найдено"
 			break
 		}
+		if scene.Maneuver != nil && c.Type == "properties" && scene.Maneuver.involves(t.ID) {
+			if slices.Equal(old.OwnerIDs, t.OwnerIDs) {
+				issue = waitingManeuverIssue
+				break
+			}
+			moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+			maneuverChanged = true
+		}
 	case "delete":
+		if scene.Maneuver != nil && scene.Maneuver.involves(t.ID) {
+			issue = waitingManeuverIssue
+			break
+		}
 		if !gm {
 			issue = "Действие доступно ведущему"
 			break
@@ -774,6 +880,50 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	default:
 		issue = "Неизвестное событие"
 	}
+	if issue == "" && maneuverChanged {
+		scene.Maneuver = nil
+		if m := moveEffects.maneuver; m != nil {
+			if m.Phase == "" && auraPoint(old) != auraPoint(t) && movementLimited(ss, scene) && ss.MovementPolicy.SingleSegment &&
+				!slices.Contains(oldMovementUsed, t.CharacterInstanceID) {
+				scene.Initiative.MovementUsed = append(slices.Clone(oldMovementUsed), t.CharacterInstanceID)
+			}
+			if m.Phase == "" && m.Fraction == 1 && !m.Stopped && m.Wait == nil && !m.Choice && auraPoint(old) != auraPoint(t) {
+				if dst, ok := transitionForMove(scene, old, auraPoint(t)); ok {
+					t.TransitionRevision = scene.Revision + 1
+					t.FloorID = dst.FloorID
+					t.LayerID = layerIDByKind(scene, t.FloorID, layerKindTokens)
+					t.X, t.Y = dst.Position.X, dst.Position.Y
+					if err := moveEffects.reconcileTokenPose(scene, t, true); err != nil {
+						issue = err.Error()
+					}
+					characterStateChanged = characterStateChanged || len(moveEffects.changed) > 0
+				}
+			}
+			maneuverStops = m.Stops
+			if oldManeuver != nil {
+				maneuverStops = maneuverStops[len(oldManeuver.Stops):]
+			}
+			if m.Wait != nil || m.Choice {
+				scene.Maneuver = m
+			}
+		}
+		if issue == "" {
+			moveEffects.commitManeuverChecks()
+		}
+		if oldCombat != ss.CombatSceneID {
+			persistence = persistenceImmediate
+		}
+	}
+	poseChanged := (!maneuverChanged || c.Type == "properties") && !realtimeMove && (!exists || kind == "delete" || old.X != t.X || old.Y != t.Y || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs))
+	if issue == "" && poseChanged && scene.hasAuras() {
+		if moveEffects == nil {
+			moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+		}
+		if err := moveEffects.reconcileTokenPose(scene, t, kind != "delete"); err != nil {
+			issue = err.Error()
+		}
+		characterStateChanged = characterStateChanged || len(moveEffects.changed) > 0
+	}
 	revision, dirty := scene.Revision, s.dirty
 	changed := false
 	characterWatchChanged := false
@@ -784,7 +934,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if kind == "delete" {
 			delete(scene.Tokens, t.ID)
 			changed = true
-		} else if !exists || !tokensEqual(t, old) {
+		} else if t.ID != "" && (!exists || !tokensEqual(t, old)) {
 			scene.Tokens[t.ID] = t
 			changed = true
 		}
@@ -792,7 +942,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			scene.Revision++
 			s.dirty = true
 			scene.applyTokenRuntimeChange(old, exists, t, kind != "delete")
-			if !realtimeMove && ss.sceneHasAreaModifiers(scene) && (!exists || kind == "delete" || old.X != t.X || old.Y != t.Y || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID) {
+			if poseChanged && (moveEffects == nil || !moveEffects.areaReconciled) && ss.sceneHasAreaModifiers(scene) {
 				ss.areaModifiersDirty = true
 			}
 			updateCharacterReference(ss, sceneID, old, exists, t, kind != "delete")
@@ -815,7 +965,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if characterWatchChanged || characterStateChanged {
 			ss.CharacterRevision++
 		}
-		if characterStateChanged && !changed {
+		if (characterStateChanged || maneuverChanged) && !changed {
 			scene.Revision++
 			s.dirty = true
 			changed = true
@@ -825,7 +975,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if moveEffects != nil {
 			moveEffects.rollback()
 		}
-		scene.Initiative.MovementUsed = oldMovementUsed
+		scene.Initiative, ss.CombatSceneID, scene.Maneuver, scene.RealtimeMoveEpoch = oldInitiative, oldCombat, oldManeuver, oldEpoch
+		ss.ActionHistory, ss.ActionRevision, ss.RollRevision = oldHistory, oldActionRevision, oldRollRevision
 		if createdCharacterID != "" {
 			delete(ss.CharacterInstances, createdCharacterID)
 		}
@@ -843,13 +994,13 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && c.Seq > 0)
 	if immediateSave {
 		if err := s.saveLocked(); err != nil {
+			if issue == "" && changed && collectedCharacterExists {
+				ss.CharacterInstances[collectedCharacter.ID] = collectedCharacter
+			}
 			if moveEffects != nil {
 				moveEffects.rollback()
 			}
 			if issue == "" && changed {
-				if collectedCharacterExists {
-					ss.CharacterInstances[collectedCharacter.ID] = collectedCharacter
-				}
 				if c.Type == "create" {
 					delete(scene.Tokens, t.ID)
 				} else if exists {
@@ -867,7 +1018,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if assetsBeforeReferences != nil {
 				ss.Assets = assetsBeforeReferences
 			}
-			scene.Initiative.MovementUsed = oldMovementUsed
+			scene.Initiative, ss.CombatSceneID, scene.Maneuver, scene.RealtimeMoveEpoch = oldInitiative, oldCombat, oldManeuver, oldEpoch
+			ss.ActionHistory, ss.ActionRevision, ss.RollRevision = oldHistory, oldActionRevision, oldRollRevision
 			scene.Revision = revision
 			ss.CharacterRevision = oldCharacterRevision
 			scene.rebuildRuntime()
@@ -894,7 +1046,24 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if updatedCharacterID != "" {
 			ss.trackTimedCharacter(updatedCharacterID, time.Now())
 		}
-		s.publish(ss, sceneID, kind, old, exists, t, c.Type == "combatMove" && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID)
+		if t.ID != "" {
+			s.publish(ss, sceneID, kind, old, exists, t, (c.Type == "combatMove" || c.Type == "maneuverAnswer") && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID)
+		}
+		if maneuverChanged {
+			s.publishManeuverState(ss, scene, t, maneuverStops)
+			if oldCombat != ss.CombatSceneID {
+				for viewer := range s.peers {
+					if viewer.session == ss.ID && viewer.sceneID != sceneID {
+						if sc := ss.Scenes[viewer.sceneID]; sceneVisible(sc, viewer.member) {
+							s.sendMapState(ss, sc, viewer)
+						}
+					}
+				}
+			}
+		}
+		if stoppedByState {
+			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": t.ID, "floorId": t.FloorID, "x": t.X, "y": t.Y, "message": errCombatTokenState.Error(), "stateBlocked": true})
+		}
 		if moveEffects != nil {
 			moveEffects.publish(s, time.Now())
 		}
@@ -1357,6 +1526,10 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		p.delivery++
 		v["delivery"] = p.delivery
 		s.send(p, v)
+		if peerUsesPlayerProjection(p) && (oldLoaded != newLoaded || (old.Opacity == 0) != (t.Opacity == 0) || old.Hidden != t.Hidden) &&
+			slices.ContainsFunc(scene.Areas, func(a AreaEffect) bool { return a.Aura != nil && a.Aura.TokenID == t.ID }) {
+			s.sendAreaState(ss, scene, p)
+		}
 	}
 }
 

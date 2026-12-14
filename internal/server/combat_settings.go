@@ -411,7 +411,7 @@ func combatHUD(ss *Session, scene *Scene, member *Member, p *peer) CombatHUD {
 	if t.ID == "" || !memberCanControlToken(member, t) || p != nil && p.playerPreview && !peerCanControlToken(p, t) {
 		return hud
 	}
-	hud.CanEnd = true
+	hud.CanEnd = scene.Maneuver == nil
 	c := ss.CharacterInstances[t.CharacterInstanceID]
 	if c.ID == "" {
 		return hud

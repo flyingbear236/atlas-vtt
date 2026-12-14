@@ -22,18 +22,20 @@ const (
 // Scene owns mutable play state. Assets themselves remain campaign-owned and
 // are referenced by ID, so sharing an image never duplicates its storage.
 type Scene struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	Published    bool                    `json:"published"`
-	Revision     uint64                  `json:"revision"`
-	ModelVersion int                     `json:"modelVersion"`
-	Bounds       SceneBounds             `json:"bounds"`
-	Floors       map[string]board.Floor  `json:"floors"`
-	Layers       map[string]Layer        `json:"layers"`
-	Elements     map[string]SceneElement `json:"elements"`
-	Tokens       map[string]Token        `json:"tokens"`
-	Transitions  map[string]Transition   `json:"transitions"`
+	RealtimeMoveEpoch uint64                  `json:"realtimeMoveEpoch,omitempty"`
+	ID                string                  `json:"id"`
+	Name              string                  `json:"name"`
+	Published         bool                    `json:"published"`
+	Revision          uint64                  `json:"revision"`
+	ModelVersion      int                     `json:"modelVersion"`
+	Bounds            SceneBounds             `json:"bounds"`
+	Floors            map[string]board.Floor  `json:"floors"`
+	Layers            map[string]Layer        `json:"layers"`
+	Elements          map[string]SceneElement `json:"elements"`
+	Tokens            map[string]Token        `json:"tokens"`
+	Transitions       map[string]Transition   `json:"transitions"`
 
+	Maneuver                 *combatManeuver          `json:"maneuver,omitempty"`
 	Areas                    []AreaEffect             `json:"areas,omitempty"`
 	MapTools                 maptools.MapToolSettings `json:"mapTools,omitempty"`
 	Initiative               maptools.InitiativeState `json:"initiative,omitempty"`

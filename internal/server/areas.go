@@ -25,6 +25,7 @@ func (b *effectClockBatch) areaStage(scene *Scene, areas []AreaEffect) {
 	if _, ok := b.areaBefore[scene]; !ok {
 		b.areaBefore[scene] = scene.Areas
 	}
+	delete(b.contactsOnly, scene)
 	scene.Areas = areas
 }
 
@@ -49,6 +50,18 @@ func (b *effectClockBatch) markMechanical(cid string) {
 }
 
 func (b *effectClockBatch) areaRecipients(a AreaEffect, scene *Scene, only string) []string {
+	if a.Aura != nil {
+		if !a.Aura.active(b.ss.CombatSceneID == scene.ID) {
+			return nil
+		}
+		if only == "" {
+			return a.auraRecipients()
+		}
+		if a.Aura.Trigger == "inside" && a.Aura.Contacts[only].Inside {
+			return []string{only}
+		}
+		return nil
+	}
 	var recipients []string
 	if only != "" {
 		for ref := range b.ss.characterReferences[only] {
@@ -127,17 +140,21 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 				a.anchor = now
 			}
 			def := b.ss.Ruleset.Registry.mechanics.effects[a.EffectID]
+			if a.Aura != nil && a.Aura.Action != "" {
+				def = &compiledEffect{}
+			}
 			if def == nil {
 				return fmt.Errorf("unknown area effect")
 			}
 			interval := def.interval(b.ss.realInterval())
-			periodic := def.periodic != nil && !a.immediate(def)
+			periodic := def.periodic != nil && !a.immediate(def) && (a.Aura == nil || a.Aura.Trigger == "inside")
 			elapsed := max(int64(0), now.Sub(a.anchor).Milliseconds())
 			due := a.RemainingMS
 			if periodic && (due < 0 || interval-a.ProgressMS < due) {
 				due = interval - a.ProgressMS
 			}
-			if !reset && !force && (due < 0 || elapsed < due) && (a.RemainingMS < 0 && !periodic || elapsed < 6000) {
+			cooldowns := a.Aura != nil && a.Aura.IntervalMS > 0 && len(a.Aura.Contacts) > 0
+			if !reset && !force && (due < 0 || elapsed < due) && (a.RemainingMS < 0 && !periodic && !cooldowns || elapsed < 6000) {
 				if a.anchor != original.anchor {
 					changed = true
 				}
@@ -174,6 +191,22 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 					continue
 				}
 				a.ProgressMS = (a.ProgressMS + debit) % interval
+			}
+			if a.Aura != nil && a.Aura.IntervalMS > 0 {
+				r := *a.Aura
+				r.ElapsedMS += debit
+				// Cooldowns can expire even if nobody moves near this source again.
+				cloned := false
+				for cid, c := range r.Contacts {
+					if !c.Inside && c.NextMS <= r.ElapsedMS {
+						if !cloned {
+							r.Contacts = maps.Clone(r.Contacts)
+							cloned = true
+						}
+						delete(r.Contacts, cid)
+					}
+				}
+				a.Aura = &r
 			}
 			if a.RemainingMS >= 0 {
 				a.RemainingMS -= debit
@@ -214,7 +247,7 @@ func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span in
 		if start {
 			phase = "turn_start"
 		}
-		if !a.Paused && def != nil && def.periodic != nil && a.timedPhase(def, phase) {
+		if (a.Aura == nil || a.Aura.active(true) && a.Aura.Trigger == "inside") && !a.Paused && def != nil && def.periodic != nil && a.timedPhase(def, phase) {
 			debit := span
 			if a.RemainingMS >= 0 {
 				debit = min(debit, a.RemainingMS)
@@ -255,7 +288,18 @@ func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) {
 	next := make([]AreaEffect, 0, len(scene.Areas))
 	changed := false
 	for _, a := range scene.Areas {
-		if !a.Paused {
+		if a.Aura != nil && a.Aura.active(true) && !a.Paused {
+			if a.RemainingMS >= 0 {
+				a.RemainingMS = max(0, a.RemainingMS-span)
+				changed = true
+			}
+			if a.Aura.IntervalMS > 0 {
+				r := *a.Aura
+				r.ElapsedMS += span
+				a.Aura = &r
+				changed = true
+			}
+		} else if a.Aura == nil && !a.Paused {
 			debit := span
 			if a.RemainingMS >= 0 {
 				debit = min(debit, a.RemainingMS)
@@ -305,6 +349,11 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 	ss := b.ss
 	if !force && (!ss.areaModifiersDirty || b.areaReconciled) {
 		return nil
+	}
+	if !b.sweeping {
+		if err := b.reconcileAuras(); err != nil {
+			return err
+		}
 	}
 	desired := map[string]map[string]AreaEffect{}
 	live := map[string]AreaEffect{}
@@ -381,7 +430,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		var next []AreaEffect
 		for i, a := range scene.Areas {
 			def := ss.Ruleset.Registry.mechanics.effects[a.EffectID]
-			if a.Paused || def == nil {
+			if a.Paused || def == nil || a.Aura != nil && !a.Aura.active(ss.CombatSceneID == scene.ID) {
 				continue
 			}
 			live[a.ID] = a
@@ -423,11 +472,14 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 	}
 	// Existing index includes only characters with timed effects. Also consider
 	// staged grants from this transaction, which are not indexed until publish.
+	if total > maxCampaignTimedEffects {
+		return fmt.Errorf("Превышен лимит эффектов кампании")
+	}
 	for cid := range desired {
 		candidates[cid] = true
 	}
 	if len(candidates) == 0 {
-		b.areaReconciled = true
+		b.areaReconciled = b.areaReconciled || !b.sweeping
 		b.areaMembershipChanged = false
 		return nil
 	}
@@ -485,24 +537,31 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 			continue
 		}
 		c.TimedEffects = kept
-		next, _, err := preserveResourceCurrents(old, r, c, r, "")
+		if err := b.stageAreaGrants(old, c, r, entryTicks); err != nil {
+			return err
+		}
+	}
+	b.areaReconciled = b.areaReconciled || !b.sweeping
+	b.areaMembershipChanged = false
+	return nil
+}
+
+func (b *effectClockBatch) stageAreaGrants(old, c CharacterInstance, r EffectiveRegistry, entryTicks []TimedEffect) error {
+	next, _, err := preserveResourceCurrents(old, r, c, r, "")
+	if err != nil {
+		return err
+	}
+	for _, e := range entryTicks {
+		next, err = periodicWrite(b.ss, r, next, e, r.mechanics.effects[e.EffectID].periodic)
 		if err != nil {
 			return err
 		}
-		for _, e := range entryTicks {
-			next, err = periodicWrite(ss, r, next, e, r.mechanics.effects[e.EffectID].periodic)
-			if err != nil {
-				return err
-			}
-		}
-		if err := ValidateCharacterInstance(next, r); err != nil {
-			return err
-		}
-		b.stage(next)
-		b.markMechanical(cid)
 	}
-	b.areaReconciled = true
-	b.areaMembershipChanged = false
+	if err := ValidateCharacterInstance(next, r); err != nil {
+		return err
+	}
+	b.stage(next)
+	b.markMechanical(c.ID)
 	return nil
 }
 
@@ -521,7 +580,7 @@ func (ss *Session) realtimeAreaEntries(scene *Scene, old, next Token) (bool, []A
 	var boundary bool
 	var transit []AreaEffect
 	for _, area := range scene.Areas {
-		if area.Paused || area.FloorID != old.FloorID && area.FloorID != next.FloorID {
+		if area.Aura != nil || area.Paused || area.FloorID != old.FloorID && area.FloorID != next.FloorID {
 			continue
 		}
 		radius := (area.RadiusMeters + 1e-9) / scale
@@ -559,14 +618,33 @@ func (b *effectClockBatch) reconcileRealtimeMove(scene *Scene, old, next Token, 
 	if !boundary {
 		return nil
 	}
+	return b.reconcileTokenPose(scene, next, true)
+}
+
+// Administrative changes and transitions compare endpoints. Make the same
+// draft visible to the spatial index and the normal action target resolver.
+func (b *effectClockBatch) reconcileTokenPose(scene *Scene, next Token, present bool) error {
 	runtime := scene.ensureRuntime()
-	runtime.remove(old)
-	runtime.add(next)
-	scene.Tokens[next.ID] = next
+	original, exists := scene.Tokens[next.ID]
+	if exists {
+		runtime.remove(original)
+		delete(scene.Tokens, original.ID)
+	}
+	if present {
+		scene.Tokens[next.ID] = next
+		runtime.add(next)
+	}
+	updateCharacterReference(b.ss, scene.ID, original, exists, next, present)
 	defer func() {
-		scene.Tokens[old.ID] = old
-		runtime.remove(next)
-		runtime.add(old)
+		updateCharacterReference(b.ss, scene.ID, next, present, original, exists)
+		if present {
+			runtime.remove(next)
+			delete(scene.Tokens, next.ID)
+		}
+		if exists {
+			scene.Tokens[original.ID] = original
+			runtime.add(original)
+		}
 	}()
 	return b.reconcileAreaModifiers(true)
 }
@@ -604,7 +682,7 @@ func (ss *Session) sceneHasAreaModifiers(scene *Scene) bool {
 		return false
 	}
 	for _, a := range scene.Areas {
-		if d := ss.Ruleset.Registry.mechanics.effects[a.EffectID]; !a.Paused && d != nil {
+		if d := ss.Ruleset.Registry.mechanics.effects[a.EffectID]; a.Aura != nil || !a.Paused && d != nil {
 			return true
 		}
 	}
@@ -614,6 +692,7 @@ func (ss *Session) sceneHasAreaModifiers(scene *Scene) bool {
 // Defaults for GM-created areas are authoring metadata. An area already placed
 // on a scene owns its geometry, duration and phase override independently.
 type manualAreaDefaults struct {
+	Aura *auraRule `json:"aura,omitempty"`
 	AreaSpatial
 	RadiusMeters float64 `json:"radiusMeters"`
 	DurationMS   int64   `json:"durationMs"`
@@ -634,7 +713,7 @@ func readManualAreaDefaults(fields map[string]any) (manualAreaDefaults, error) {
 		return out, fmt.Errorf("area_defaults must be a table")
 	}
 	for key, v := range f {
-		if areaSpatialField(key) {
+		if areaSpatialField(key) || key == "aura" {
 			continue
 		}
 		valid := false
@@ -669,6 +748,16 @@ func readManualAreaDefaults(fields map[string]any) (manualAreaDefaults, error) {
 	}
 	var err error
 	out.AreaSpatial, err = readAreaSpatial(f)
+	if err != nil {
+		return out, err
+	}
+	out.Aura, err = readAuraRule(f)
+	if err == nil && out.Aura != nil {
+		if out.Aura.Action != "" {
+			return out, fmt.Errorf("Для ручного размещения ауры выберите эффект")
+		}
+		err = out.Aura.validate(out.AreaSpatial, out.RetainOnExit, out.TickAt, fields["kind"] == "periodic")
+	}
 	return out, err
 }
 
@@ -703,6 +792,7 @@ type AreaSpatial struct {
 }
 
 type areaGeometryPatch struct {
+	AuraDisabled *bool `json:"auraDisabled,omitempty"`
 	AreaSpatial
 	Center       geom.ScenePoint `json:"center"`
 	RadiusMeters float64         `json:"radiusMeters"`
@@ -722,6 +812,17 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 	}
 	a := scene.Areas[i]
 	a.Center, a.RadiusMeters, a.AreaSpatial = patch.Center, patch.RadiusMeters, patch.AreaSpatial
+	if a.Aura != nil {
+		if patch.AuraDisabled != nil {
+			r := *a.Aura
+			r.Disabled = *patch.AuraDisabled
+			a.Aura = &r
+		}
+		if err := a.validateAura(b.ss); err != nil {
+			return err
+		}
+		a.Center = scene.Areas[i].Center
+	}
 	a.GeometryRevision++
 	a.Paused = false
 	if !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) ||
@@ -734,6 +835,11 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 	b.areaStage(scene, next)
 	if err := b.reconcileAreaModifiers(true); err != nil {
 		return err
+	}
+	// Reconciliation can also remove areas whose source disappeared.
+	i = slices.IndexFunc(scene.Areas, func(a AreaEffect) bool { return a.ID == id })
+	if i < 0 {
+		return fmt.Errorf("Источник области больше недоступен")
 	}
 	if scene.Areas[i].Paused {
 		return fmt.Errorf("Превышен лимит активных эффектов")
@@ -828,6 +934,12 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // One transaction per wakeup. The same draft is used by the initiative command,
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
+	maneuver              *combatManeuver
+	checks                []actionJournalEntry
+	realtimeCheck         *auraEvent
+	auraWrites            map[*auraBinding]int
+	contactsOnly          map[*Scene]bool
+	sweeping              bool
 	ss                    *Session
 	registry              EffectiveRegistry
 	before                map[string]CharacterInstance
@@ -874,11 +986,16 @@ func (b *effectClockBatch) rollback() {
 }
 
 func (b *effectClockBatch) publish(s *Server, now time.Time) {
+	for _, e := range b.checks {
+		s.publishAction(b.ss, &actionCommit{entry: e})
+	}
 	if b.areaReconciled {
 		b.ss.areaModifiersDirty = false
 	}
 	for scene := range b.areaBefore {
-		s.publishAreaState(b.ss, scene)
+		if !b.contactsOnly[scene] {
+			s.publishAreaState(b.ss, scene)
+		}
 	}
 	for id := range b.changed {
 		b.ss.trackTimedCharacter(id, now)

@@ -503,6 +503,9 @@ func validateSessionCharacterState(session *Session) error {
 	if err := validateAreas(session); err != nil {
 		return err
 	}
+	if err := validateManeuvers(session); err != nil {
+		return err
+	}
 	if err := validateSessionResourceOverlays(session); err != nil {
 		return err
 	}
