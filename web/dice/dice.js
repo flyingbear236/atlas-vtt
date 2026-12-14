@@ -13,8 +13,8 @@ export const MAX_DICE_GROUPS=16;
 function eventDiceCount(event){return Array.isArray(event?.groups)&&event.groups.length?event.groups.reduce((sum,group)=>sum+Number(group.count||0),0):Number(event?.count);}
 
 export class DiceAnimator {
-  constructor({createRenderer,timeoutMs=ROLL_ANIMATION_TIMEOUT_MS,onError=()=>{},onFinished=()=>{}}={}){
-    this.createRenderer=createRenderer;this.timeoutMs=timeoutMs;this.onError=onError;this.onFinished=onFinished;this.sceneId='';this.userId='';this.policy='all';this.pending=[];this.active=null;this.renderer=null;this.working=false;this.generation=0;this.cancelCurrent=null;this.warming=null;
+  constructor({createRenderer,timeoutMs=ROLL_ANIMATION_TIMEOUT_MS,onError=()=>{},onFinished=()=>{},waitForAction=()=>true}={}){
+    this.createRenderer=createRenderer;this.timeoutMs=timeoutMs;this.onError=onError;this.onFinished=onFinished;this.waitForAction=waitForAction;this.sceneId='';this.userId='';this.policy='all';this.pending=[];this.active=null;this.renderer=null;this.working=false;this.generation=0;this.cancelCurrent=null;this.warming=null;
   }
 
   setContext(sceneId,userId=''){
@@ -79,6 +79,7 @@ export class DiceAnimator {
       while(this.pending.length){
         const event=this.pending.shift(),generation=this.generation;
         if(event.sceneId!==this.sceneId)continue;
+        if(event.afterRollId&&(!await this.waitForAction(event.afterRollId)||generation!==this.generation))continue;
         this.active=event;
         let animated=false,timeout,cancelReason='',renderer;
         if(this.#eligible(event)){
@@ -348,6 +349,10 @@ export class DiceRuntime {
   }
 
   handle(message){
+    if(message?.type==='actionExchange'){
+      if(message.sceneId===this.sceneId)this.#receiveActionExchange(message);
+      return true;
+    }
     if(message?.type==='actionRoll'||message?.type==='actionMessage'||message?.type==='actionStageEvent'){
       const action=message.event;
       if(action?.sceneId===this.sceneId)this.#updateAction(action,message.type==='actionRoll',message);
@@ -400,7 +405,29 @@ export class DiceRuntime {
     if(message.rollEvent)this.#receiveManual(message.rollEvent,!!message.replayed);
   }
 
-  finishAnimation(event,animated=true){if(event?.userId===this.userId)this.#lastResult(event);return this.showTotal(event,animated);}
+  finishAnimation(event,animated=true){
+    if(event?.exchange)return this.#showExchange(event,animated);
+    if(event?.userId===this.userId)this.#lastResult(event);
+    return this.showTotal(event,animated);
+  }
+
+  #receiveActionExchange(message){
+    const actions=message.events;
+    if(!Array.isArray(actions)||actions.length!==2||actions[0]?.executionId===actions[1]?.executionId||
+      actions.some(action=>!action?.executionId||action.sceneId!==this.sceneId||this.liveActionRolls.has(action.executionId)||this.liveActionNotices.has(action.executionId)))return;
+    const exchange=actions.map(action=>this.#updateAction(action,false,null,undefined,false,false));
+    for(const event of exchange){
+      const live=event.roll?this.liveActionRolls:this.liveActionNotices;
+      live.add(event.id);if(live.size>128)live.delete(live.values().next().value);
+      this.onActionQueued(event.id);
+    }
+    const rolls=exchange.filter(event=>this.#shouldAnimate(event)&&event.groups.length&&event.groups.every(group=>DICE_SIDES.includes(group.sides)));
+    const groups=rolls.flatMap(event=>event.groups);
+    const userId=rolls.find(event=>event.userId===this.userId)?.userId??rolls[0]?.userId;
+    const combined={id:exchange[0].id,sceneId:this.sceneId,userId,exchange,groups,results:groups.flatMap(group=>group.results),afterRollId:message.afterRollId};
+    if(groups.length&&this.animator?.enqueue(combined))return;
+    void this.finishAnimation(combined,false);
+  }
 
   #actionEvent(action){
     const groups=action.roll?.dice||[];
@@ -410,7 +437,7 @@ export class DiceRuntime {
       total:action.roll?.total,results:groups.flatMap(group=>group.results||[])};
   }
 
-  #updateAction(action,liveRoll,message,changes,replayed=false){
+  #updateAction(action,liveRoll,message,changes,replayed=false,present=true){
     const event=this.#actionEvent(action);
     const index=this.events.findIndex(item=>item.id===event.id);
     const previous=this.events[index];
@@ -432,6 +459,7 @@ export class DiceRuntime {
     // Do not duplicate them underneath the quick-roll panel.
     this.lastAction.hidden=true;
     if(event.userId===this.userId)this.last.hidden=true;
+    if(!present)return event;
     for(const card of [this.overlayCard,this.heldOverlay]){
       if(!card?.actionId||card.actionId!==event.id||card.node.hidden)continue;
       const content=card.node.querySelector('.dice-overlay-content');
@@ -571,17 +599,16 @@ export class DiceRuntime {
     card.countdown?.cancel();card.countdown=null;card.progress=null;
     card.actionId='';card.hovered=false;card.entryPoint=null;card.node.hidden=true;
     card.node.classList.remove('dice-total-animate');
-    card.node.classList.remove('dice-overlay-secondary');
+    card.node.classList.remove('dice-overlay-secondary','dice-overlay-exchange');
     if(this.heldOverlay===card){card.node.remove();this.heldOverlay=null;}
   }
   #clearOverlays(){
     this.#closeOverlay(this.overlayCard);
     if(this.heldOverlay)this.#closeOverlay(this.heldOverlay);
   }
-  #openOverlay(actionId){
-    if(this.overlayCard.hovered&&!this.overlay.hidden){
-      // Keep at most one old card under the pointer. New rolls continue to
-      // show locally and on other clients without waiting for this reader.
+  #openOverlay(actionId,keepPrevious=false){
+    if((keepPrevious||this.overlayCard.hovered)&&!this.overlay.hidden){
+      // Keep one previous result while showing the next card.
       if(this.heldOverlay)this.#closeOverlay(this.heldOverlay);
       this.heldOverlay=this.overlayCard;
       const node=document.createElement('div');node.className='dice-total-overlay';node.setAttribute('aria-live','polite');
@@ -612,6 +639,32 @@ export class DiceRuntime {
     if(ready&&typeof ready.then==='function')return ready.then(finish);
     return finish(ready);
   }
+  async #showExchange({exchange,afterRollId,sceneId},animated){
+    const generation=this.presentationGeneration;
+    const ready=await this.onBeforeActionPresented(exchange.map(event=>event.id),afterRollId);
+    const present=(event,keepPrevious)=>{
+      if(generation!==this.presentationGeneration||sceneId!==this.sceneId)return;
+      let card;
+      if(this.#shouldAnimate(event)||event.userId===this.userId){
+        if(event.roll)card=this.#renderTotal(event,animated,keepPrevious);
+        else if(event.outcomes?.length||event.messages?.some(Boolean))card=this.#renderNotice(event,keepPrevious);
+      }
+      this.onActionPresented(event.id);
+      return card;
+    };
+    if(ready===false)return;
+    const first=present(exchange[0]);
+    if(first){
+      const cardGapMs=240;
+      await new Promise(resolve=>setTimeout(resolve,cardGapMs));
+    }
+    const firstVisible=first?.actionId===exchange[0].id&&!first.node.hidden;
+    const second=present(exchange[1],firstVisible&&first===this.overlayCard);
+    if(second&&firstVisible&&first.actionId===exchange[0].id&&!first.node.hidden){
+      first.node.classList.add('dice-overlay-exchange');
+      second.node.classList.add('dice-overlay-exchange');
+    }
+  }
   #updateOverlayMessage(container,text){
     let message=container.querySelector('.dice-overlay-message');
     if(!text){message?.remove();return false;}
@@ -633,8 +686,8 @@ export class DiceRuntime {
     if(!this.sceneId||event.sceneId!==this.sceneId)return;
     return this.#afterVisuals(event,notify,()=>this.#renderNotice(notify?this.events.find(row=>row.id===event.id)||event:event));
   }
-  #renderNotice(event){
-    const card=this.#openOverlay(event.id);
+  #renderNotice(event,keepPrevious){
+    const card=this.#openOverlay(event.id,keepPrevious);
     this.overlay.classList.remove('dice-total-animate');
     this.overlay.classList.add('dice-message-only');
     this.overlay.classList.remove('dice-action-roll');
@@ -651,16 +704,17 @@ export class DiceRuntime {
       content.append(details);
     }
     this.#scheduleOverlay(card,actionOverlayDuration(text,event));
+    return card;
   }
   showTotal(event,animated=true){
     if(!this.sceneId||event.sceneId!==this.sceneId)return;
     return this.#afterVisuals(event,!!event.actionExecution,()=>this.#renderTotal(event,animated));
   }
-  #renderTotal(event,animated){
+  #renderTotal(event,animated,keepPrevious){
     const current=event.actionExecution?this.events.find(row=>row.id===event.id)||event:event;
     const key=[current.actor?.characterId||'',current.actionId||'',current.source?.itemId||''].join('\0');
     const preview=current.actionExecution?this.actionPreviews.get(key):null;
-    const card=this.#openOverlay(current.actionExecution?current.id:'');
+    const card=this.#openOverlay(current.actionExecution?current.id:'',keepPrevious);
     this.overlay.classList.remove('dice-message-only');
     this.overlay.classList.toggle('dice-action-roll',!!current.actionExecution);
     const total=document.createElement('strong');total.textContent=current.rollTotalText??numberText(current.total);
@@ -682,6 +736,7 @@ export class DiceRuntime {
     this.overlay.classList.remove('dice-total-animate');
     if(animated){void this.overlay.offsetWidth;this.overlay.classList.add('dice-total-animate');}
     this.#scheduleOverlay(card,duration);
+    return card;
   }
   #adjustDice(sides,delta){
     const parsed=this.expression.value.trim()?parseDiceFormula(this.expression.value):{groups:[],modifier:0},next=changeDiceCount(parsed,sides,delta);

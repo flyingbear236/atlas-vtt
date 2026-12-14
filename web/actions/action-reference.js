@@ -1,6 +1,7 @@
 import {humanTargetName} from '../rules/ruleset-presentation.js';
 import {catalogActionRules,catalogActionSource,catalogDefinitionFields,catalogFullPath} from '../rules/stat-catalog.js';
-import {actionFormulaPreviews} from './action-preview-index.js';
+import {actionFormulaPreviews,actionPreviewForSource} from './action-preview-index.js';
+import {reactionCardModel} from './reaction-card.js';
 
 // The catalogue and the floating inspector consume the same model and DOM.
 export function actionReferenceModel(definition,group=null){
@@ -15,7 +16,10 @@ export function actionReferenceModel(definition,group=null){
  };
 }
 
-export function renderActionReference(definition,group=null,detailed=true,snapshot=null){
+function referencePreview(snapshot,id,sourceID){
+ return snapshot?(sourceID===null?actionFormulaPreviews(snapshot,id)[0]:actionPreviewForSource(snapshot,id,sourceID)):undefined;
+}
+export function renderActionReference(definition,group=null,detailed=true,snapshot=null,sourceID=null){
  const data=actionReferenceModel(definition,group);
  const root=document.createElement('div');root.className='action-reference-content';
  const heading=document.createElement('h3');heading.textContent=data.name;
@@ -30,7 +34,23 @@ export function renderActionReference(definition,group=null,detailed=true,snapsh
   info.append(affiliation);
  }
  if(data.description){const description=document.createElement('p');description.className='action-reference-description';description.textContent=data.description;info.append(description);}
- const phases=snapshot?actionFormulaPreviews(snapshot,definition?.id)[0]?.phases?.filter(phase=>phase.kind!=='target'):null;
+ const preview=referencePreview(snapshot,definition?.id,sourceID),fields=catalogDefinitionFields(definition),rule=fields.reaction;
+ if(rule&&preview?.reactionQuotes?.length){
+  const heading=document.createElement('h4');heading.textContent='Подготовленная реакция';info.append(heading);
+  const quotes=preview.reactionQuotes,options={rule,quotes,statDefinitions:snapshot.statDefinitions,executionOverride:!fields.modes&&Object.hasOwn(snapshot.combatCostOverrides||{},definition.id)?'По настройкам кампании':undefined};
+  const details=document.createElement('p');details.className='action-reference-description';details.textContent=reactionCardModel(options).detail.replaceAll('\n',' · ');info.append(details);
+  const table=document.createElement('div');table.className='reaction-reference-quotes';
+  for(const quote of quotes){
+   const m=reactionCardModel({...options,radius:quote.radius});
+   const row=document.createElement('div');row.className='reaction-reference-quote';
+   const radius=document.createElement('strong');radius.textContent=m.geometry;
+   const result=document.createElement('span');result.textContent=m.metrics.map(v=>`${v.label}: ${v.text}`).join(' · ');result.title=m.metrics.map(v=>v.detail).join('\n\n');
+   const costs=document.createElement('small');costs.textContent=`Подготовка ${m.preparation} · Реакция ${m.execution}`;costs.title=[m.preparationDetail,m.executionDetail].join('\n');
+   row.append(radius);if(result.textContent)row.append(result);row.append(costs);table.append(row);
+  }
+  info.append(table);
+ }
+ const phases=preview?.phases?.filter(phase=>phase.kind!=='target');
  if(phases?.length){
   const title=document.createElement('h4');title.textContent='Этапы';info.append(title);
   const list=document.createElement('ul');list.className='action-reference-phases';
@@ -68,7 +88,7 @@ export function renderActionReference(definition,group=null,detailed=true,snapsh
 export class ActionReferencePanel{
  constructor({detailed=()=>true,editDefinition=null}={}){
   this.editDefinition=editDefinition;
-  this.detailed=detailed;this.openId='';this.characterId='';this.registryRevision=-1;
+  this.detailed=detailed;this.openId='';this.characterId='';this.registryRevision=-1;this.sourceID=null;this.quoteSignature='';
   this.host=document.createElement('aside');this.host.className='action-reference-shell';
   this.host.hidden=true;this.host.setAttribute('aria-label','Справочник действия');
   const close=document.createElement('button');close.type='button';close.className='action-reference-close';
@@ -78,27 +98,28 @@ export class ActionReferencePanel{
   this.host.append(close,this.card);document.body.append(this.host);
   window.addEventListener('resize',()=>this.position());
  }
- open(snapshot,definition,group){
+ open(snapshot,definition,group,sourceID=null){
   if(!snapshot?.characterId||!definition?.id)return false;
-  this.characterId=snapshot.characterId;this.openId=definition.id;this.registryRevision=snapshot.registryRevision;
+  this.characterId=snapshot.characterId;this.openId=definition.id;this.registryRevision=snapshot.registryRevision;this.sourceID=sourceID;
   this.render(definition,group,snapshot);this.host.hidden=false;this.position();return true;
  }
  render(definition,group,snapshot){
   const note=document.createElement('div');note.className='action-reference-note';
   note.textContent=this.detailed()?'Справочник действия · данные из рулсета':'Справочник действия';
-  this.card.replaceChildren(note,renderActionReference(definition,group,this.detailed(),snapshot));
+  this.quoteSignature=JSON.stringify(referencePreview(snapshot,definition.id,this.sourceID)?.reactionQuotes||[]);
+  this.card.replaceChildren(note,renderActionReference(definition,group,this.detailed(),snapshot,this.sourceID));
   if(this.editDefinition&&definition.v04&&snapshot.permissions?.manage&&this.detailed()){const edit=document.createElement('button');edit.type='button';edit.className='subtle';edit.textContent='Редактировать действие в рулсете';edit.onclick=()=>this.editDefinition(definition.id);this.card.prepend(edit);}
  }
  refresh(snapshot,definition,group){
   if(this.host.hidden)return;
   if(!snapshot||snapshot.characterId!==this.characterId||!definition){this.close();return;}
-  if(snapshot.registryRevision!==this.registryRevision){
+  if(snapshot.registryRevision!==this.registryRevision||this.quoteSignature!==JSON.stringify(referencePreview(snapshot,definition.id,this.sourceID)?.reactionQuotes||[])){
    const scroll=this.card.scrollTop;this.registryRevision=snapshot.registryRevision;
    this.render(definition,group,snapshot);this.card.scrollTop=scroll;
   }
   this.position();
  }
- close(){this.host.hidden=true;this.openId='';this.characterId='';this.card.replaceChildren();}
+ close(){this.host.hidden=true;this.openId='';this.characterId='';this.sourceID=null;this.quoteSignature='';this.card.replaceChildren();}
  position(){
   if(this.host.hidden)return;
   const inspector=document.querySelector('.inspector');const rect=inspector?.getBoundingClientRect();

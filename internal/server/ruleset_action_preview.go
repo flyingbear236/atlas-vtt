@@ -14,18 +14,19 @@ import (
 // applying its consequences. Previews are projected from the same actor state
 // as the character sheet, so changing equipment requires no dependency index.
 type ActionPreview struct {
-	ActionID   string               `json:"actionId"`
-	SourceID   string               `json:"sourceId,omitempty"`
-	Formula    string               `json:"formula,omitempty"`
-	Parts      []ActionPreviewPart  `json:"parts,omitempty"`
-	Notes      []string             `json:"notes,omitempty"`
-	Named      []ActionPreview      `json:"named,omitempty"`
-	Label      string               `json:"label,omitempty"`
-	Modes      []actionModePreview  `json:"modes,omitempty"`
-	ItemSpends []itemSpendView      `json:"itemSpends,omitempty"`
-	Staged     bool                 `json:"staged,omitempty"`
-	Phases     []actionPhasePreview `json:"phases,omitempty"`
-	work       int
+	ActionID       string                `json:"actionId"`
+	SourceID       string                `json:"sourceId,omitempty"`
+	Formula        string                `json:"formula,omitempty"`
+	Parts          []ActionPreviewPart   `json:"parts,omitempty"`
+	Notes          []string              `json:"notes,omitempty"`
+	Named          []ActionPreview       `json:"named,omitempty"`
+	Label          string                `json:"label,omitempty"`
+	Modes          []actionModePreview   `json:"modes,omitempty"`
+	ItemSpends     []itemSpendView       `json:"itemSpends,omitempty"`
+	Staged         bool                  `json:"staged,omitempty"`
+	Phases         []actionPhasePreview  `json:"phases,omitempty"`
+	ReactionQuotes []reactionRadiusQuote `json:"reactionQuotes,omitempty"`
+	work           int
 }
 
 type actionPhasePreview struct {
@@ -119,12 +120,13 @@ func previewContainsDicePart(parts []ActionPreviewPart) bool {
 }
 
 type actionModePreview struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	Applicable    *bool            `json:"applicable,omitempty"`
-	Reason        string           `json:"reason,omitempty"`
-	Combat        *actionModeQuote `json:"combat,omitempty"`
-	OutsideCombat *actionModeQuote `json:"outsideCombat,omitempty"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	Applicable       *bool            `json:"applicable,omitempty"`
+	Reason           string           `json:"reason,omitempty"`
+	Combat           *actionModeQuote `json:"combat,omitempty"`
+	OutsideCombat    *actionModeQuote `json:"outsideCombat,omitempty"`
+	ReserveAvailable *bool            `json:"reserveAvailable,omitempty"`
 }
 
 type actionModeQuote struct {
@@ -186,6 +188,127 @@ type ActionPreviewPart struct {
 	Sign  string `json:"sign,omitempty"`
 }
 
+// Bounded authoritative formula previews for selectable preparation radii. The
+// client selects exactly one of these radii, never interpolates a formula.
+type reactionRadiusQuote struct {
+	Radius           float64             `json:"radius"`
+	Preparation      actionModeQuote     `json:"preparation"`
+	Execution        *actionModeQuote    `json:"execution,omitempty"`
+	ReserveAvailable *bool               `json:"reserveAvailable,omitempty"`
+	Modes            []actionModePreview `json:"modes,omitempty"`
+	Result           ActionPreview       `json:"result"`
+}
+
+func previewReactionPayment(action compiledAction, costs [][]actionCostEntry, bindings map[string]any, state EffectiveCharacter, registry EffectiveRegistry) actionModeQuote {
+	frame := ExpressionFrame{Bindings: bindings, RNG: previewNoDiceRNG{}}
+	payment, err := action.selectPayment(costs, registry, state, &frame, true, true)
+	view := actionModeQuote{Costs: payment.costs, CostKnown: payment.costKnown}
+	if err == nil {
+		available := true
+		view.Available = &available
+	} else if reason := publicBudgetError(err); reason != nil {
+		available := false
+		view.Available = &available
+		view.Reason = reason.Error()
+	} else {
+		view.Reason = "Стоимость определяется при выполнении"
+	}
+	return view
+}
+
+func reactionRadiusPreviews(ruleset RulesetSnapshot, actionID string, action compiledAction, bindings map[string]any, state EffectiveCharacter, registry EffectiveRegistry, item InventoryItem) []reactionRadiusQuote {
+	r := action.reaction
+	if r == nil {
+		return nil
+	}
+	intervals := 0
+	if r.spatialTrigger() && r.MinRadius < r.Radius {
+		intervals = 8
+	}
+	quotes := make([]reactionRadiusQuote, 0, intervals+1)
+	local := maps.Clone(bindings)
+	for i := 0; i <= intervals; i++ {
+		radius := r.Radius
+		if i < intervals {
+			radius = r.MinRadius + (r.Radius-r.MinRadius)*float64(i)/float64(intervals)
+		}
+		params := reactionParameters{Radius: radius, MinRadius: r.MinRadius, MaxRadius: r.Radius, Angle: r.Angle}
+		bindReactionParameters(local, r, &params)
+		q := reactionRadiusQuote{Radius: radius, Preparation: previewReactionPayment(compiledAction{costScope: "always"}, r.PrepareCosts, local, state, registry)}
+		// A reservation is evaluated at preparation time; the execution
+		// price is evaluated with the reaction context, independently of it.
+		if r.Reserve && len(action.modes) == 0 {
+			reserved := previewReactionPayment(action, action.costs, local, state, registry)
+			q.ReserveAvailable = reserved.Available
+		}
+		for _, mode := range action.modes {
+			view := actionModePreview{ID: mode.id, Name: mode.name}
+			frame := ExpressionFrame{Bindings: local, RNG: previewNoDiceRNG{}}
+			if applicable, err := mode.applicable(&frame); err == nil {
+				view.Applicable = &applicable
+				if applicable && r.Reserve {
+					reserved := previewReactionPayment(action, mode.costs, local, state, registry)
+					view.ReserveAvailable = reserved.Available
+				} else if !applicable {
+					view.Reason = errActionModeInapplicable.Error()
+				}
+			} else {
+				view.Reason = "Условие проверяется при выполнении"
+			}
+			q.Modes = append(q.Modes, view)
+		}
+		params.Active = true
+		bindReactionParameters(local, r, &params)
+		// The actual trigger distance is unknown. A formula reading it must
+		// remain partial, rather than evaluating a fictional zero distance.
+		delete(local["reaction"].(map[string]any), "distance")
+		if len(action.modes) == 0 {
+			price := previewReactionPayment(action, action.costs, local, state, registry)
+			q.Execution = &price
+		} else {
+			for i, mode := range action.modes {
+				view := &q.Modes[i]
+				if view.Applicable == nil || *view.Applicable {
+					price := previewReactionPayment(action, mode.costs, local, state, registry)
+					view.Combat = &price
+				}
+			}
+		}
+		frame := ruleset.actionFrameWithEffects(actionID, local, previewNoDiceRNG{}, nil)
+		if item.ID != "" {
+			q.Result.ItemSpends = itemSpendPreviews(action, frame, registry, item)
+		}
+		rollEffects := state.activeEffects.forTarget("action." + actionID + ".roll")
+		if roll := ruleset.expressions["action."+actionID+".roll"]; roll != nil {
+			appendPreviewExpression(&q.Result, roll.root, frame, registry, 1)
+			appendPreviewEffects(&q.Result, rollEffects, frame, registry)
+		}
+		if len(action.steps) > 0 {
+			q.Result.Phases = appendActionPhases(nil, ruleset, actionID, registry, local, "", false)
+		}
+		if ruleset.sheetPlan != nil {
+			entry := ruleset.sheetPlan.entries["action:"+actionID]
+			for _, label := range defs.SortedIDs(entry.Preview) {
+				ref := entry.Preview[label]
+				program := ruleset.expressions["action."+actionID+"."+ref]
+				if program == nil {
+					continue
+				}
+				named := ActionPreview{Label: label}
+				appendPreviewExpression(&named, program.root, frame, registry, 1)
+				if ref == "roll" {
+					appendPreviewEffects(&named, rollEffects, frame, registry)
+				} else if len(rollEffects) > 0 {
+					named.Notes = appendPreviewNote(named.Notes, "Модификаторы броска учитываются при выполнении")
+				}
+				q.Result.Named = append(q.Result.Named, named)
+			}
+		}
+		quotes = append(quotes, q)
+	}
+	return quotes
+}
+
 func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance, state EffectiveCharacter, registry EffectiveRegistry) []ActionPreview {
 	if len(state.ActionSources) == 0 || len(ruleset.actionPlans) == 0 {
 		return nil
@@ -231,6 +354,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 			}
 			bindings["source"] = source
 		}
+		bindReactionParameters(bindings, action.reaction, nil)
 		preview.Modes = actionModePreviews(action, bindings, state, registry)
 		// A self/source selector is already determined by the actor. A selected
 		// target is deliberately unknown until the player chooses one.
@@ -274,7 +398,8 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 				preview.Named = append(preview.Named, named)
 			}
 		}
-		if preview.Staged || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 || len(preview.ItemSpends) > 0 {
+		preview.ReactionQuotes = reactionRadiusPreviews(ruleset, choice.ActionID, action, bindings, state, registry, items[choice.SourceID])
+		if preview.Staged || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 || len(preview.ItemSpends) > 0 || len(preview.ReactionQuotes) > 0 {
 			previews = append(previews, preview)
 		}
 	}

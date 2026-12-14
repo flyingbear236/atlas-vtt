@@ -271,3 +271,48 @@ test('a later compound announcement names the roll it must wait for',async t=>{
  assert.match(dice.overlay.innerText,/Готово/);
  dice.setScene('other','user');
 });
+
+for(const sides of [20,100])test(`a d${sides} shot exchange finishes both animations before showing the cards in attack order`,async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),createDocumentFragment:()=>new Node('fragment'),body:new Node('body')};globalThis.CSS={escape:value=>value};
+ t.after(()=>{globalThis.document=previousDocument;globalThis.CSS=previousCSS;});
+ const queued=[],shown=[];
+ let finishEffects;
+ const dice=runtimeFixture({
+  animator:{setPolicy(){},setContext(){},warmup(){},enqueue:event=>{queued.push(event);return true;}},
+  onBeforeActionPresented:ids=>{
+   assert.deepEqual(ids,['attack','counter']);
+   return new Promise(resolve=>{finishEffects=resolve;});
+  },
+  onActionPresented:id=>shown.push(id)
+ });
+ t.after(()=>dice.setScene('other','user'));
+ const event=(executionId,total,message)=>({executionId,sceneId:'scene',userId:'user',actionName:executionId,
+  roll:{total,dice:[{count:1,sides,results:[total]}]},messages:[message]});
+ const message={type:'actionExchange',sceneId:'scene',events:[event('attack',12,'Первый выстрел'),event('counter',9,'Ответный выстрел')]};
+ dice.handle(message);dice.handle(message);
+ assert.equal(queued.length,sides===20?1:0);
+ if(queued.length)assert.deepEqual(queued[0].results,[12,9]);
+ assert.equal(dice.overlay.hidden,true);
+ const presentation=queued.length?dice.finishAnimation(queued[0],true):Promise.resolve();
+ assert.equal(dice.overlay.hidden,true);
+ finishEffects(true);await Promise.resolve();
+ assert.deepEqual(shown,['attack']);
+ const first=dice.overlay;
+ assert.match(first.innerText,/Первый выстрел/);
+ first.emit('pointerenter');first.emit('pointermove');
+ t.mock.timers.tick(239);await Promise.resolve();
+ assert.deepEqual(shown,['attack']);
+ t.mock.timers.tick(1);await presentation;
+ assert.deepEqual(shown,['attack','counter']);
+ assert.equal(first.hidden,false);
+ assert.equal(first.classList.contains('dice-overlay-exchange'),true);
+ assert.match(first.innerText,/Первый выстрел/);
+ assert.notEqual(dice.overlay,first);
+ assert.equal(dice.overlay.classList.contains('dice-overlay-secondary'),true);
+ assert.match(dice.overlay.innerText,/Ответный выстрел/);
+ assert.doesNotMatch(dice.overlay.innerText,/Первый выстрел/);
+ first.querySelector('.dice-overlay-close').click();
+ assert.equal(dice.overlay.hidden,false);
+});

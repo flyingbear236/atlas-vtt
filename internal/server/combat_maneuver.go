@@ -277,9 +277,9 @@ func (b *effectClockBatch) payManeuver(scene *Scene, from Token, goal float64) (
 	return goal, nil
 }
 
-func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token) error {
+func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token, start float64) error {
 	m := b.maneuver
-	hits, err := movementCrossings(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles)
+	hits, err := movementCrossingsAt(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles, true)
 	if err != nil {
 		return err
 	}
@@ -303,12 +303,25 @@ func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token) er
 	if err != nil {
 		return err
 	}
-	c, err := applyCrossingGrants(b.ss, reg, b.ss.CharacterInstances[from.CharacterInstanceID], added)
-	if err != nil {
-		return err
+	slices.SortStableFunc(added, func(a, b crossingHit) int {
+		if n := cmp.Compare(a.Fraction, b.Fraction); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(a.Rule.Effect, b.Rule.Effect); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.Source, b.Source)
+	})
+	for _, h := range added {
+		c, err := applyCrossingGrants(b.ss, reg, b.ss.CharacterInstances[from.CharacterInstanceID], []crossingHit{h})
+		if err != nil {
+			return err
+		}
+		b.stage(c)
+		b.markMechanical(c.ID)
+		fraction := start + (m.Fraction-start)*h.Fraction
+		b.captureImpact("", "", c.ID, []string{c.ID}, &fraction)
 	}
-	b.stage(c)
-	b.markMechanical(c.ID)
 	return nil
 }
 
@@ -359,12 +372,13 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		if !scene.movementAllowed(from.FloorID, auraPoint(from), auraPoint(end), limits) {
 			return from, nil
 		}
+		start := m.Fraction
 		actual, err := b.payManeuver(scene, from, goal)
 		if err != nil {
 			return from, err
 		}
 		end = m.Path.at(actual)
-		if err := b.maneuverStaticPrefix(scene, from, end); err != nil {
+		if err := b.maneuverStaticPrefix(scene, from, end, start); err != nil {
 			return from, err
 		}
 		if len(m.Stops) >= maxManeuverBoundaries {
@@ -426,6 +440,10 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 		changed, err := b.applyAuraEvent(scene, e)
 		if err != nil {
 			return false, err
+		}
+		if changed && m.Phase == "" {
+			fraction := m.Fraction
+			b.captureImpact("", "", target.CharacterInstanceID, []string{target.CharacterInstanceID}, &fraction)
 		}
 		blocked, err := b.blockedDuringMove(at)
 		if err != nil {
@@ -493,6 +511,7 @@ func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Com
 		b.ss.CombatSceneID != scene.ID || p.sceneID != scene.ID || !previewContextMatches(p, c) {
 		return Token{}, fmt.Errorf("Ответ устарел")
 	}
+	b.movementStart = saved.Fraction
 	m := *saved
 	m.Seen = slices.Clone(saved.Seen)
 	m.Stops = slices.Clone(saved.Stops)
@@ -777,7 +796,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 		respondent = scene.Tokens[m.Wait.Event.Target.ID]
 	}
 	canAnswer := gm || respondent.ID != "" && responder == p.member.ID && peerCanControlToken(p, respondent)
-	if gm || responder == p.member.ID || respondent.ID != "" && respondent.Opacity > 0 && tokenFloorID(scene, respondent) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, respondent) {
+	if responder != "" {
 		if member := ss.Members[responder]; member != nil && !member.Revoked {
 			out.Responder = member.Name
 		}
@@ -786,7 +805,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 		out.Responder = "Ведущий"
 	}
 	if !canAnswer && m.Wait != nil && m.Wait.Reaction != nil {
-		return &maneuverView{Step: "waiting", TokenID: out.TokenID}
+		return &maneuverView{Step: "waiting", TokenID: out.TokenID, Responder: out.Responder}
 	}
 	if canAnswer {
 		out.ID, out.Version = m.ID, m.Version

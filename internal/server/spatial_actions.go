@@ -912,7 +912,7 @@ func (a actionAudience) seesTargetToken(t Token) bool {
 	if peerUsesPlayerProjection(a.peer) && !renderAllowsToken(a.scene.Floors[tokenFloorID(a.scene, t)], t) {
 		return false
 	}
-	return a.vision.seesToken(a.scene, t, false)
+	return a.seesActionToken(t, false)
 }
 
 func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error {

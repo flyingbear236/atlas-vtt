@@ -221,6 +221,22 @@ test('lobby warmup survives scene changes, including cancellation of an active r
  await animator.cancel();assert.equal(cleaned,1);
 });
 
+test('a resumed roll waits for the preceding action presentation even without a queued 3D roll',async t=>{
+ const started=[];
+ let finishReaction;
+ const reaction=new Promise(resolve=>{finishReaction=resolve;});
+ const animator=new DiceAnimator({waitForAction:id=>{assert.equal(id,'counter');return reaction;},
+  createRenderer:()=>({renderPredetermined:async event=>{started.push(event.id);},cleanup:async()=>{}})});
+ t.after(()=>animator.cancel());
+ animator.setContext('scene','user');
+ assert.equal(animator.enqueue({id:'attack',sceneId:'scene',userId:'user',count:1,afterRollId:'counter'}),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(started,[]);
+ finishReaction(true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(started,['attack']);
+});
+
 test('timeout releases the roll, preserves warm renderer and keeps following presentations ordered',async()=>{
  let created=0,cancelled=0;const started=[],finished=[],errors=[];let releasePresentation;
  const animator=new DiceAnimator({timeoutMs:20,createRenderer:()=>{

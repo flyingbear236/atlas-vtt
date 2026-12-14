@@ -27,7 +27,7 @@ export class ActionVisualGate {
     const entry=this.pending.get(executionId);
     if(entry){clearTimeout(entry.timer);entry.timer=setTimeout(()=>this.release(executionId),this.holdMs);}
   }
-  presentNow(executionId){this.present(executionId);this.release(executionId);}
+  presentNow(executionId,context){this.present(executionId);this.release(executionId,context);}
   present(executionId){
     if(!executionId)return;
     this.held.delete(executionId);
@@ -38,13 +38,13 @@ export class ActionVisualGate {
     const entry=this.pending.get(executionId);
     if(entry){clearTimeout(entry.timer);entry.timer=setTimeout(()=>this.release(executionId),this.afterPresentationMs);}
   }
-  release(executionId){
+  release(executionId,context){
     this.held.delete(executionId);
     const entry=this.pending.get(executionId);
     if(!entry)return;
     this.pending.delete(executionId);
     clearTimeout(entry.timer);
-    for(const apply of entry.callbacks)apply();
+    for(const apply of entry.callbacks)apply(context);
   }
   clear(){
     for(const entry of this.pending.values())clearTimeout(entry.timer);
@@ -100,6 +100,10 @@ export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthor
  const id=msg.characterId,sequence=sequences.get(id)||{received:0,applied:0},seq=++sequence.received;
  sequences.set(id,sequence);state.characterDisplays||={};
  const prior=state.characterDisplays[id];
+ if(msg.visualOnly){
+  const apply=()=>{const current=getState();if(current?.scene?.id!==msg.sceneId||sequences.get(id)!==sequence||sequence.applied>=seq||!current.characterDisplays?.[id])return;sequence.applied=seq;const display=current.characterDisplays[id];current.characterDisplays[id]={...display,resources:msg.display?.resources??display.resources};onPresented();};
+  if(!gate.defer(msg.executionId,apply))apply();return;
+ }
  state.characterDisplays[id]={...prior,combatStatus:msg.display?.combatStatus,visualCombatStatus:visualCombatStatus(prior)??null};
  delete state.characterDisplays[id].movementBlocked;
  onAuthoritative();

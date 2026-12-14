@@ -235,6 +235,14 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, cid, action string, a
 			b.stage(c)
 			b.markMechanical(id)
 		}
+		if b.maneuver != nil && len(b.checks) > 0 {
+			var fraction *float64
+			if b.sweeping && b.maneuver.Phase == "" {
+				v := b.maneuver.Fraction
+				fraction = &v
+			}
+			b.captureImpact(b.checks[len(b.checks)-1].ExecutionID, "", cid, []string{cid}, fraction)
+		}
 	}
 	return nil
 }

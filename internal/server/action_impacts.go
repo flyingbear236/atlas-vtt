@@ -272,19 +272,174 @@ func effectiveStatImpacts(before, after CharacterInstance, registry EffectiveReg
 // Only send deltas for loaded, visible token representations. No source IDs
 // or coordinates of hidden areas are sent. A single event per character and
 // commit also coalesces multiple periodic writes and derived changes.
+type maneuverImpactTiming struct {
+	SceneID  string  `json:"-"`
+	TokenID  string  `json:"tokenId"`
+	FloorID  string  `json:"floorId"`
+	Progress float64 `json:"progress"`
+}
+
+type batchImpactEvent struct {
+	id, actor, target string
+	changes           map[string][]actionImpact
+	displays          map[string]CharacterDisplay
+	fraction          *float64
+	projectile        *batchProjectile
+}
+
+type impactProjectile struct {
+	FloorID string          `json:"floorId"`
+	From    geom.ScenePoint `json:"from"`
+	To      geom.ScenePoint `json:"to"`
+}
+
+type batchProjectile struct {
+	path  impactProjectile
+	peers map[*peer]bool
+}
+
+// The maneuver can move the target out of sight before the committed batch is
+// published. Capture just the trajectory for peers who saw both ends here.
+func (s *Server) captureProjectile(ss *Session, scene *Scene, req ActionExecutionRequest) *batchProjectile {
+	if ss.Ruleset.actionPlans[req.ActionID].spatialPolicy.category != "projectile" {
+		return nil
+	}
+	from, to := scene.Tokens[req.ActorTokenID], scene.Tokens[req.TargetTokenID]
+	floor := tokenFloorID(scene, from)
+	if from.ID == "" || to.ID == "" || from.ID == to.ID || floor != tokenFloorID(scene, to) {
+		return nil
+	}
+	shot := &batchProjectile{path: impactProjectile{FloorID: floor, From: auraPoint(from), To: auraPoint(to)}}
+	for p := range s.peers {
+		if p.session != ss.ID || p.sceneID != scene.ID || p.region == nil || p.playerPreview && !scene.Published ||
+			!tokenIntersectsRegion(from, *p.region) || !tokenIntersectsRegion(to, *p.region) {
+			continue
+		}
+		a := audienceForAction(ss, p)
+		if !a.seesTargetToken(from) || !a.seesTargetToken(to) {
+			continue
+		}
+		if shot.peers == nil {
+			shot.peers = map[*peer]bool{}
+		}
+		shot.peers[p] = true
+	}
+	return shot
+}
+
+// Capture after the authoritative write, not while planning geometry. Keep
+// only visual snapshots and the last baseline for deduplication.
+func (b *effectClockBatch) captureImpact(execution, actor, target string, ids []string, fraction *float64) {
+	b.captureActionImpact(batchImpactEvent{id: execution, actor: actor, target: target, fraction: fraction}, ids)
+}
+
+func (b *effectClockBatch) captureActionImpact(event batchImpactEvent, ids []string) {
+	if len(b.impactEvents) >= maxManeuverBoundaries {
+		return
+	}
+	if len(ids) > 0 {
+		b.captureImpactChanges(&event, ids)
+	}
+	if len(event.changes) > 0 || event.projectile != nil && len(event.projectile.peers) > 0 {
+		if event.id == "" {
+			event.id = id()
+		}
+		b.impactEvents = append(b.impactEvents, event)
+	}
+}
+
+func (b *effectClockBatch) captureImpactChanges(event *batchImpactEvent, ids []string) {
+	reg, err := b.areaRegistry()
+	if err != nil {
+		return
+	}
+	event.changes = map[string][]actionImpact{}
+	event.displays = map[string]CharacterDisplay{}
+	for _, cid := range ids {
+		previous := b.before[cid]
+		if captured, ok := b.impactAfter[cid]; ok {
+			previous = captured
+		}
+		after := b.ss.CharacterInstances[cid]
+		changes := effectiveStatImpacts(previous, after, reg)
+		if len(changes) == 0 {
+			continue
+		}
+		event.changes[cid] = changes
+		if b.impactAfter == nil {
+			b.impactAfter = map[string]CharacterInstance{}
+		}
+		b.impactAfter[cid] = after
+		if event.fraction != nil && len(b.ss.ResourceOverlays) > 0 {
+			if display, ok := characterDisplayForConfig(b.ss, reg, cid); ok {
+				event.displays[cid] = CharacterDisplay{ID: display.ID, Resources: display.Resources}
+			}
+		}
+	}
+}
+
+func (b *effectClockBatch) publishBatchImpacts(s *Server) map[string]string {
+	last := map[string]string{}
+	if len(b.impactEvents) == 0 {
+		return last
+	}
+	entries := make(map[string]*actionJournalEntry, len(b.checks))
+	for i := range b.checks {
+		entries[b.checks[i].ExecutionID] = &b.checks[i]
+	}
+	for _, event := range b.impactEvents {
+		entry := entries[event.id]
+		var timing *maneuverImpactTiming
+		if m := b.maneuver; event.fraction != nil && m != nil && m.Phase == "" && m.Fraction > b.movementStart {
+			// Do not attach stale coordinates across a floor transition. The
+			// receiver maps this progress onto its confirmed move, not a timer
+			// based on the length of the original unexecuted path.
+			if scene := b.ss.Scenes[b.ss.CombatSceneID]; scene != nil && scene.Tokens[m.Path.From.ID].FloorID == m.Path.From.FloorID {
+				timing = &maneuverImpactTiming{SceneID: scene.ID, TokenID: m.Path.From.ID, FloorID: m.Path.From.FloorID, Progress: max(0, min(1, (*event.fraction-b.movementStart)/(m.Fraction-b.movementStart)))}
+			}
+		}
+		s.publishEffectiveImpacts(b.ss, event.changes, event.id, event.actor, event.target, entry, &batchImpactProjection{timing: timing, displays: event.displays, projectile: event.projectile})
+		for cid := range event.changes {
+			last[cid] = event.id
+		}
+	}
+	return last
+}
+
+type batchImpactProjection struct {
+	timing     *maneuverImpactTiming
+	displays   map[string]CharacterDisplay
+	projectile *batchProjectile
+}
+
 type effectiveImpactTarget struct {
 	TargetID string         `json:"targetId"`
 	ActorID  string         `json:"actorId,omitempty"`
 	Changes  []actionImpact `json:"changes"`
 }
 
-func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actionImpact, executionID, actorID, selectedTarget string, action *actionJournalEntry) {
-	if len(changed) == 0 {
+func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actionImpact, executionID, actorID, selectedTarget string, action *actionJournalEntry, projections ...*batchImpactProjection) {
+	var projection *batchImpactProjection
+	var projectile *batchProjectile
+	if len(projections) > 0 {
+		projection = projections[0]
+		if projection != nil {
+			projectile = projection.projectile
+		}
+	}
+	if len(changed) == 0 && projectile == nil {
 		return
 	}
 	ids := defs.SortedIDs(changed)
 	for p := range s.peers {
 		if p.session != ss.ID || p.sceneID == "" || p.region == nil || action != nil && action.GMOnly && peerUsesPlayerProjection(p) {
+			continue
+		}
+		var shot *impactProjectile
+		if projectile != nil && projectile.peers[p] {
+			shot = &projectile.path
+		}
+		if len(changed) == 0 && shot == nil {
 			continue
 		}
 		a := audienceForAction(ss, p)
@@ -295,7 +450,7 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 		if action != nil && p.sceneID == action.SceneID {
 			if event, ok := a.project(action); ok {
 				hasRoll, hasMessage = event.Roll != nil, event.hasAnnouncement()
-				if actorID != "" && a.seesCharacter(actorID, false) {
+				if projectile == nil && actorID != "" && a.seesCharacter(actorID, false) {
 					source = actorID
 				}
 			}
@@ -328,8 +483,26 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 				break
 			}
 		}
-		if len(targets) > 0 {
-			s.send(p, map[string]any{"type": "actionImpactBatch", "executionId": executionID, "sceneId": p.sceneID, "targets": targets, "hasRoll": hasRoll, "hasMessage": hasMessage})
+		if len(targets) > 0 || shot != nil {
+			message := map[string]any{"type": "actionImpactBatch", "executionId": executionID, "sceneId": p.sceneID, "targets": targets, "hasRoll": hasRoll, "hasMessage": hasMessage}
+			if shot != nil {
+				message["projectile"] = shot
+			}
+			if projection != nil && projection.timing != nil {
+				timing := projection.timing
+				t := a.scene.Tokens[timing.TokenID]
+				if timing.SceneID == p.sceneID && t.ID != "" && t.FloorID == timing.FloorID && tokenLoadedForPeer(ss, p, a.scene, t) && a.seesTargetToken(t) {
+					message["movement"] = timing
+				}
+			}
+			s.send(p, message)
+			if projection != nil {
+				for _, t := range targets {
+					if display, ok := projection.displays[t.TargetID]; ok {
+						s.send(p, map[string]any{"type": "characterDisplayChanged", "sceneId": p.sceneID, "characterId": t.TargetID, "display": display, "executionId": executionID, "visualOnly": true})
+					}
+				}
+			}
 		}
 	}
 }

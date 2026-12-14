@@ -715,7 +715,7 @@ type movementPreviewResult struct {
 	Model          *movementPreviewModel `json:"model,omitempty"`
 }
 
-func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, preview *movementPreviewResult) (CharacterInstance, error) {
+func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, preview *movementPreviewResult, crossings ...*[]crossingHit) (CharacterInstance, error) {
 	bad := func(msg string) (CharacterInstance, error) { return CharacterInstance{}, fmt.Errorf("%s", msg) }
 	m := c.CombatMove
 	if c.Seq == 0 && preview == nil || m == nil || ss.CombatSceneID != scene.ID || p.sceneID != scene.ID {
@@ -781,6 +781,9 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	hits, err := movementCrossings(ss, scene, old.FloorID, m.From, to, limits.ignoreObstacles, entered)
 	if err != nil {
 		return CharacterInstance{}, err
+	}
+	if len(crossings) > 0 {
+		*crossings[0] = hits
 	}
 	if !limited && !paid {
 		if preview != nil {

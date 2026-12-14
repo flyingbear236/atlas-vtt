@@ -659,6 +659,20 @@ func (s *Server) publishResourceOverlayConfig(session *Session) {
 }
 
 func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[string]bool, executionID ...string) {
+	fallback := ""
+	if len(executionID) > 0 {
+		fallback = executionID[0]
+	}
+	s.publishCharacterDisplayChangedWithIDs(session, changed, nil, fallback)
+}
+func (s *Server) publishCharacterDisplayChangedWithIDs(session *Session, changed map[string]bool, executionIDs map[string]string, fallback string) {
+	executionFor := func(cid string) string {
+		if v, ok := executionIDs[cid]; ok {
+			return v
+		}
+		return fallback
+	}
+
 	if len(changed) > 0 {
 		s.publishVisionCharacters(session, changed)
 	}
@@ -687,8 +701,8 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 			token := scene.Tokens[active]
 			if _, ok := changed[token.CharacterInstanceID]; ok && token.ID != "" && peerCanControlToken(peer, token) {
 				message := map[string]any{"type": "combatHud", "sceneId": scene.ID, "turnId": scene.Initiative.TurnID, "active": active, "round": scene.Initiative.Round, "combatHud": combatHUD(session, scene, peer.member, peer)}
-				if len(executionID) > 0 {
-					message["executionId"] = executionID[0]
+				if v := executionFor(token.CharacterInstanceID); v != "" {
+					message["executionId"] = v
 				}
 				s.send(peer, message)
 			}
@@ -734,8 +748,8 @@ func (s *Server) publishCharacterDisplayChanged(session *Session, changed map[st
 					display.EffectNames = names
 				}
 				message := map[string]any{"type": "characterDisplayChanged", "sceneId": peer.sceneID, "characterId": characterID, "display": display}
-				if len(executionID) > 0 {
-					message["executionId"] = executionID[0]
+				if v := executionFor(characterID); v != "" {
+					message["executionId"] = v
 				}
 				s.send(peer, message)
 			}

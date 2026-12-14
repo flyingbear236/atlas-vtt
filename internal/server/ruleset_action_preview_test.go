@@ -200,3 +200,113 @@ steps = [
 		t.Fatalf("unexpected conditional phase preview: %+v", phases)
 	}
 }
+
+func TestReactionRadiusPreviewsQuoteExactCostsAndUnknownDistance(t *testing.T) {
+	rules, err := ParseRulesetTOML([]byte(`
+[stat.ap]
+type = "number"
+default = 2.0
+resource = true
+[action.ambush]
+name = "Засада"
+target = "select(character)"
+roll = "1d20 + round(10 - 20 * (reaction.radius - reaction.min_radius) / (reaction.max_radius - reaction.min_radius)) + if(reaction.active, 2, 0) + reaction.distance"
+modes.standard = { name = "Обычный", cost = { ap = "5 - reaction.radius / 5" } }
+modes.near = { name = "Ближний", when = "reaction.radius <= 12.5", cost = {} }
+reaction = { only = true, trigger = "enter", radius = 20, min_radius = 5, prepare_cost = { ap = "reaction.radius / 5" } }
+[character.guard]
+name = "Страж"
+actions = ["action.ambush"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: rules.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := decodeNestedCharacter("guard", rules.Characters["guard"], registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := mustEffectiveCharacter(t, instance, nil, registry)
+	preview := findActionPreview(t, actionPreviewsForSheet(rules, instance, state, registry), "ambush")
+	if len(preview.ReactionQuotes) != 9 {
+		t.Fatalf("quotes: %#v", preview.ReactionQuotes)
+	}
+	for _, tc := range []struct {
+		index                      int
+		radius                     float64
+		prepare, execute, modifier string
+		affordable, near           bool
+	}{
+		{0, 5, "1", "4", "10", true, true},
+		{4, 12.5, "5/2", "5/2", "0", false, true},
+		{8, 20, "4", "1", "-10", false, false},
+	} {
+		q := preview.ReactionQuotes[tc.index]
+		if q.Radius != tc.radius || !q.Preparation.CostKnown || len(q.Preparation.Costs) != 1 || q.Preparation.Costs[0].Amount != tc.prepare || q.Preparation.Available == nil || *q.Preparation.Available != tc.affordable {
+			t.Fatalf("preparation: %#v", q)
+		}
+		for _, m := range q.Modes {
+			if m.ID == "standard" && (m.Combat == nil || !m.Combat.CostKnown || len(m.Combat.Costs) != 1 || m.Combat.Costs[0].Amount != tc.execute) {
+				t.Fatalf("execution: %#v", m)
+			}
+			if m.ID == "near" && (m.Applicable == nil || *m.Applicable != tc.near) {
+				t.Fatalf("near mode: %#v", m)
+			}
+		}
+		if len(q.Result.Parts) != 3 || q.Result.Parts[0].Label != "1d20" || q.Result.Parts[1].Value != tc.modifier || q.Result.Parts[2].Value != "2" || len(q.Result.Notes) == 0 {
+			t.Fatalf("result: %#v", q.Result)
+		}
+	}
+}
+
+func TestReactionPreviewFixedAndDefendUseExecutionContext(t *testing.T) {
+	rules, err := ParseRulesetTOML([]byte(`
+[stat.ap]
+type = "integer"
+default = 3
+resource = true
+[action.fixed]
+name = "Засада"
+target = "select(character)"
+roll = "1d20 + reaction.radius"
+modes.standard = { name = "Обычный", cost = { ap = "if(reaction.active, 2, 1)" } }
+reaction = { only = true, trigger = "enter", radius = 20, prepare_cost = { ap = 1 }, reserve_cost = true }
+[action.defend]
+name = "Защита"
+target = "self"
+roll = "1d20 + reaction.distance"
+modes.standard = { name = "Обычный", cost = { ap = "if(reaction.active, reaction.distance, 1)" } }
+reaction = { only = true, trigger = "defend", visibility = false, prepare_cost = { ap = 1 } }
+[character.guard]
+name = "Страж"
+actions = ["action.fixed", "action.defend"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: rules.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := decodeNestedCharacter("guard", rules.Characters["guard"], registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := mustEffectiveCharacter(t, instance, nil, registry)
+	previews := actionPreviewsForSheet(rules, instance, state, registry)
+	fixed := findActionPreview(t, previews, "fixed").ReactionQuotes
+	if len(fixed) != 1 || fixed[0].Radius != 20 || !fixed[0].Preparation.CostKnown || len(fixed[0].Modes) != 1 {
+		t.Fatalf("fixed: %#v", fixed)
+	}
+	m := fixed[0].Modes[0]
+	if m.ReserveAvailable == nil || !*m.ReserveAvailable || m.Combat == nil || !m.Combat.CostKnown || len(m.Combat.Costs) != 1 || m.Combat.Costs[0].Amount != "2" {
+		t.Fatalf("execution and reservation: %#v", m)
+	}
+	defend := findActionPreview(t, previews, "defend").ReactionQuotes
+	if len(defend) != 1 || defend[0].Radius != 0 || !defend[0].Preparation.CostKnown || len(defend[0].Modes) != 1 || defend[0].Modes[0].Combat == nil || defend[0].Modes[0].Combat.CostKnown || len(defend[0].Result.Notes) == 0 {
+		t.Fatalf("defend: %#v", defend)
+	}
+}

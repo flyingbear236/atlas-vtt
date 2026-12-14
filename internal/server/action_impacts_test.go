@@ -44,3 +44,39 @@ func TestEffectiveImpactsModifierGainAndRemoval(t *testing.T) {
 		t.Fatalf("gain %+v, loss %+v", gain, loss)
 	}
 }
+
+func TestPreparedProjectileKeepsVisibleFiringPoseWithoutStatChanges(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	actor := scene.Tokens["a"]
+	target := actor
+	target.ID, target.X, target.OwnerIDs = "target", 30, nil
+	scene.Tokens[target.ID] = target
+	scene.ObstacleSettings.FieldOfView = true
+	ss.Ruleset.actionPlans["shot"] = compiledAction{spatialPolicy: actionSpatialPolicy{category: "projectile"}}
+	region := &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}
+	visible := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: &Member{GM: true}, region: region, out: make(chan any, 1)}
+	hidden := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: member, region: region, out: make(chan any, 1)}
+	s := testServer(t, t.TempDir())
+	s.peers[visible], s.peers[hidden] = true, true
+
+	req := ActionExecutionRequest{ActionID: "shot", ActorTokenID: actor.ID, TargetTokenID: target.ID}
+	b := effectClockBatch{ss: ss}
+	b.captureActionImpact(batchImpactEvent{id: "miss", projectile: s.captureProjectile(ss, scene, req)}, nil)
+	target.X = 300
+	scene.Tokens[target.ID] = target
+	b.publishBatchImpacts(s)
+
+	select {
+	case raw := <-visible.out:
+		msg := raw.(map[string]any)
+		path, ok := msg["projectile"].(*impactProjectile)
+		if msg["type"] != "actionImpactBatch" || msg["executionId"] != "miss" || !ok || path.To.X != 30 {
+			t.Fatalf("expected the projectile at the firing position, got %+v", msg)
+		}
+	default:
+		t.Fatal("miss did not publish a projectile")
+	}
+	if len(hidden.out) != 0 {
+		t.Fatal("projectile disclosed a firing position outside the viewer's FOV")
+	}
+}

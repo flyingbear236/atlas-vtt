@@ -166,6 +166,7 @@ test('only visible tokens retain their markers above the mask in both viewer rol
  const headingWedges=[marker,{...marker,id:'outside',x:70}];
  const context={
   ctx:{},tokenHeadingOverlay,visionMask:{overlay:mask},headingWedges,visionContains,dpr:1,currentFloorID:'f',state:{},
+  camera:{x:0,y:0,scale:1},viewport:{w:100,h:100},now:0,actionImpacts:{drawForeground(options,overlay){assert.equal(overlay,mask);assert.equal(options.visible({x:70,y:50}),false);}},
   visuals:new Map(headingWedges.map(({id,x,y})=>[id,{x,y}])),pointInRenderBounds:()=>true,
   wallVision:{mode:'selected',floorId:'f',masks:[[{x:28,y:0},{x:65,y:0},{x:65,y:100},{x:28,y:100}]]}
  };

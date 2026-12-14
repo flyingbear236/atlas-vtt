@@ -937,6 +937,10 @@ type effectClockBatch struct {
 	maneuver              *combatManeuver
 	reactionNotices       []reactionNotice
 	checks                []actionJournalEntry
+	shotExchanges         map[int]int
+	impactEvents          []batchImpactEvent
+	impactAfter           map[string]CharacterInstance
+	movementStart         float64
 	realtimeCheck         *auraEvent
 	auraWrites            map[*auraBinding]int
 	contactsOnly          map[*Scene]bool
@@ -988,8 +992,24 @@ func (b *effectClockBatch) rollback() {
 
 func (b *effectClockBatch) publish(s *Server, now time.Time) {
 	publishReactionNotices(s, b.ss, b.reactionNotices)
-	for _, e := range b.checks {
-		s.publishAction(b.ss, &actionCommit{entry: e})
+	lastVisual := b.publishBatchImpacts(s)
+	var previous *actionJournalEntry
+	for i := range b.checks {
+		e := &b.checks[i]
+		commit := actionCommit{entry: *e}
+		if other, ok := b.shotExchanges[i]; ok {
+			commit.exchange = &b.checks[other]
+			commit.exchangeAttack = i > other
+		}
+		if e.WorkflowID != "" && previous != nil && previous.WorkflowID == e.WorkflowID {
+			commit.afterRoll = previous
+		}
+		s.publishAction(b.ss, &commit)
+		if commit.exchangeAttack {
+			previous = commit.exchange
+		} else if commit.exchange == nil && (e.Roll != nil || e.hasAnnouncement()) {
+			previous = e
+		}
 	}
 	if b.areaReconciled {
 		b.ss.areaModifiersDirty = false
@@ -1018,13 +1038,20 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 		if b.registry.Stats != nil {
 			changes := map[string][]actionImpact{}
 			for cid := range b.mechanical {
-				if v := effectiveStatImpacts(b.before[cid], b.ss.CharacterInstances[cid], b.registry); len(v) > 0 {
+				before := b.before[cid]
+				if previous, ok := b.impactAfter[cid]; ok {
+					before = previous
+				}
+				if v := effectiveStatImpacts(before, b.ss.CharacterInstances[cid], b.registry); len(v) > 0 {
 					changes[cid] = v
+					delete(lastVisual, cid)
 				}
 			}
 			s.publishEffectiveImpacts(b.ss, changes, id(), "", "", nil)
 		}
-		s.publishCharacterDisplayChanged(b.ss, b.mechanical)
+		// One final authoritative projection per character. Captured resource
+		// snapshots are cosmetic and use the same presentation IDs as hits.
+		s.publishCharacterDisplayChangedWithIDs(b.ss, b.mechanical, lastVisual, "")
 	}
 	// Area clocks can advance without changing any character instance (for
 	// example smoke). Refresh only open sheets with affected zone grants.

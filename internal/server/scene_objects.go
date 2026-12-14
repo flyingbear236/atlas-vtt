@@ -341,7 +341,7 @@ func (a actionAudience) seesActionTarget(ref ActionInstanceRef) bool {
 		if !ok || t.CharacterInstanceID != ref.CharacterID || !tokenVisibleToPeer(a.peer, t) || t.Opacity <= 0 {
 			continue
 		}
-		if !a.vision.seesToken(a.scene, t, false) {
+		if !a.seesActionToken(t, false) {
 			continue
 		}
 		floorID := tokenFloorID(a.scene, t)

@@ -2,9 +2,11 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"testing"
+	"time"
 
 	defs "planar/internal/definition"
 	"planar/internal/maptools"
@@ -54,12 +56,21 @@ func TestReactionFindsNarrowOpeningBetweenInvisibleEndpoints(t *testing.T) {
 }
 
 func TestPreparedEntryPausesAndDeclineResumesOnce(t *testing.T) {
+	testPreparedEntry(t, false)
+}
+
+func TestPreparedPlayerEntryExecutesAutomaticallyOnce(t *testing.T) {
+	testPreparedEntry(t, true)
+}
+
+func testPreparedEntry(t *testing.T, automatic bool) {
+	t.Helper()
 	ss, sc, member := movementFixture(t)
 	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, err := ParseRulesetTOML(append(data, []byte(`
+	rs, err := ParseRulesetTOML(append(data, fmt.Sprintf(`
 [stat.team]
 default = "КТ"
 [action.ready_test]
@@ -67,13 +78,13 @@ name = "Подготовка"
 target = "select(character)"
 roll = "1d20"
 cost = { movement = 100 }
-reaction = { trigger = "enter", radius = 1, targets = "all", target_when = "target.stat.team != stat.team", only = true, reserve_cost = true, prepare_cost = { movement = 100 } }
+reaction = { trigger = "enter", radius = 1, targets = "all", target_when = "target.stat.team != stat.team", only = true, auto = %t, reserve_cost = true, prepare_cost = { movement = 100 } }
 [character.guard]
 name = "Страж"
 stat.speed.base = 30
 stat.team.base = "Т"
 actions = ["action.ready_test"]
-`)...))
+`, automatic)...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,13 +97,16 @@ actions = ["action.ready_test"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	gm := &Member{ID: "gm", Name: "GM", GM: true, Secret: "gm-secret"}
-	ss.Members[gm.ID] = gm
-	ss.Keys[gm.Secret] = gm.ID
+	owner := &Member{ID: "guard-owner", Name: "Guard owner", GM: !automatic, Secret: "guard-key"}
+	ss.Members[owner.ID] = owner
+	ss.Keys[owner.Secret] = owner.ID
 	guard := sc.Tokens["a"]
 	guard.ID = "guard"
 	guard.CharacterInstanceID = "guard"
 	guard.OwnerIDs = nil
+	if automatic {
+		guard.OwnerIDs = []string{owner.ID}
+	}
 	guard.X = 50
 	sc.Tokens[guard.ID] = guard
 	runner := sc.Tokens["a"]
@@ -109,15 +123,15 @@ actions = ["action.ready_test"]
 	rng := &deterministicDiceRNG{values: []int{8}, failAt: -1}
 	s.rollService = NewRollService(rng)
 	s.sessions[ss.ID] = ss
-	gp := &peer{member: gm, session: ss.ID, sceneID: sc.ID, floorID: guard.FloorID, activeTokenID: guard.ID, out: make(chan any, 64)}
+	guardPeer := &peer{member: owner, session: ss.ID, sceneID: sc.ID, floorID: guard.FloorID, activeTokenID: guard.ID, out: make(chan any, 64)}
 	p := &peer{member: member, session: ss.ID, sceneID: sc.ID, floorID: guard.FloorID, activeTokenID: "a", out: make(chan any, 64)}
 	// The reaction-only body cannot be invoked through an ordinary request,
 	// including by a GM. No roll or payment may occur.
 	direct := ActionExecutionRequest{CharacterID: "guard", ActionID: "ready_test", ActorTokenID: guard.ID, Target: &ActionInstanceRef{CharacterID: "runner"}, TargetTokenID: "a"}
-	if _, err := ExecuteRulesetAction(ss, sc.ID, gm, direct, rng); !errors.Is(err, errReactionOnly) || rng.next != 0 {
+	if _, err := ExecuteRulesetAction(ss, sc.ID, owner, direct, rng); !errors.Is(err, errReactionOnly) || rng.next != 0 {
 		t.Fatalf("direct reaction-only execution: %v", err)
 	}
-	s.command(ss, gp, Command{Type: "prepareReaction", SceneID: sc.ID, Client: "prepare", Seq: 1, Preparation: &preparationCommand{TurnID: sc.Initiative.TurnID, Request: ActionExecutionRequest{CharacterID: "guard", ActionID: "ready_test", ActorTokenID: guard.ID}}})
+	s.command(ss, guardPeer, Command{Type: "prepareReaction", SceneID: sc.ID, Client: "prepare", Seq: 1, Preparation: &preparationCommand{TurnID: sc.Initiative.TurnID, Request: ActionExecutionRequest{CharacterID: "guard", ActionID: "ready_test", ActorTokenID: guard.ID}}})
 	if len(sc.Preparations) != 1 || sc.Preparations[0].Reserved["movement"] != 100 || sc.Maneuver != nil || rng.next != 0 {
 		t.Fatalf("preparation not created: %+v", sc.Preparations)
 	}
@@ -137,10 +151,18 @@ actions = ["action.ready_test"]
 	if sc.Maneuver != nil || sc.Tokens["a"].X != 62 || len(sc.Preparations) != 1 || rng.next != 0 {
 		t.Fatal("ally triggered reaction")
 	}
-	// The same token becomes an enemy; a later genuine entry is offered.
+	// The same token becomes an enemy; the next entry triggers its preparation.
 	ss.CharacterInstances["runner"] = WithStatOverride(ss.CharacterInstances["runner"], "team", defs.StringStatValue("КТ"))
 	ss.CharacterRevision++
-	s.command(ss, p, movementCommand(sc, sc.Tokens["a"], 4, 38, 0))
+	move := movementCommand(sc, sc.Tokens["a"], 4, 38, 0)
+	s.command(ss, p, move)
+	if automatic {
+		s.command(ss, p, move)
+		if sc.Maneuver != nil || math.Abs(sc.Tokens["a"].X-38) > 1e-6 || len(sc.Preparations) != 0 || rng.next != 1 || len(ss.ActionHistory) != 1 {
+			t.Fatalf("expected one automatic response before resuming movement, got %+v, %d preparations, %d rolls and %d entries", sc.Maneuver, len(sc.Preparations), rng.next, len(ss.ActionHistory))
+		}
+		return
+	}
 	if sc.Maneuver == nil || sc.Maneuver.step() != "reaction" || math.Abs(sc.Tokens["a"].X-60) > 1e-6 || rng.next != 0 {
 		t.Fatalf("unexpected stop: %+v", sc.Maneuver)
 	}
@@ -150,8 +172,8 @@ actions = ["action.ready_test"]
 	if sc.Maneuver == nil {
 		t.Fatal("foreign response accepted")
 	}
-	s.command(ss, gp, cmd)
-	s.command(ss, gp, cmd)
+	s.command(ss, guardPeer, cmd)
+	s.command(ss, guardPeer, cmd)
 	if sc.Maneuver != nil || sc.Tokens["a"].X != 38 || rng.next != 0 {
 		t.Fatal("decline did not resume exactly once")
 	}
@@ -218,6 +240,116 @@ message = "Защита"
 	}
 }
 
+func TestAutomaticDefensiveReactionExecutesAgainstInitiatorOutsideFOV(t *testing.T) {
+	ss, defender, scene := spatialFixture(t)
+	defender.GM, defender.Role = false, "player"
+	gm := &Member{ID: "gm", GM: true}
+	ss.Members[gm.ID] = gm
+	rules, err := ParseRulesetTOML([]byte(`
+[stat.sight_angle]
+type = "number"
+default = 90
+vision = "angle"
+[stat.hp]
+default = 100
+resource = true
+[character.hero]
+name = "Защитник"
+actions = ["action.counter"]
+[character.other]
+name = "Нападающий"
+actions = ["action.attack"]
+[action.counter]
+name = "Ответ"
+target = "select(character)"
+spatial_category = "projectile"
+apply = { path = "target.stat.hp.current", formula = "value - 10" }
+message = "Ответ по {target.name}"
+reaction = { trigger = "defend", targets = "all", only = true, visibility = true, auto = true }
+[action.attack]
+name = "Атака"
+target = "select(character)"
+spatial_category = "projectile"
+message = "Атака"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rules
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.CharacterInstances, err = seedRulesetCharacters(nil, nil, rules, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attacker := scene.Tokens["t"]
+	attacker.X = -50
+	scene.Tokens[attacker.ID] = attacker
+	delete(scene.Tokens, "alias")
+	scene.ObstacleSettings.FieldOfView = true
+	scene.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "a", Score: 20}, {TokenID: "t", Score: 10}}
+	scene.rebuildRuntime()
+	rebuildCharacterReferences(ss)
+	movementTurn(t, ss, scene, "start")
+	p := &peer{member: defender, session: ss.ID, sceneID: scene.ID, floorID: attacker.FloorID, activeTokenID: "a"}
+	if audienceForAction(ss, p).seesTargetToken(attacker) {
+		t.Fatal("initiator must be outside the defender's FOV")
+	}
+	prep := &effectClockBatch{ss: ss}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "a", ActionID: "counter"}
+	if err := prep.prepareReaction(scene, p, Command{Seq: 1, Preparation: &preparationCommand{Request: req, TurnID: scene.Initiative.TurnID}}); err != nil {
+		t.Fatal(err)
+	}
+	movementTurn(t, ss, scene, "next")
+	attack := ActionExecutionRequest{CharacterID: "other", ActorTokenID: "t", ActionID: "attack", Target: &ActionInstanceRef{CharacterID: "hero"}, TargetTokenID: "a"}
+	m := deferForDefense(ss, audienceForAction(ss, &peer{member: gm, sceneID: scene.ID, floorID: attacker.FloorID}), attack)
+	if m == nil || m.Wait == nil || m.Wait.Reaction == nil || !m.Wait.Reaction.Auto {
+		t.Fatal("attack failed to trigger the automatic response")
+	}
+	commit := &actionCommit{deferred: m, deferredScene: scene}
+	commit.apply(ss)
+	s := testServer(t, t.TempDir())
+	gmView := &peer{member: gm, session: ss.ID, sceneID: scene.ID, floorID: attacker.FloorID,
+		region: &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}, out: make(chan any, 16)}
+	s.peers[gmView] = true
+	if err := commit.resolveAutomaticDefense(ss, s); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := characterStatsForRegistry(ss.CharacterInstances["other"], reg)
+	if err != nil || stats.Resources["hp"].Current.Integer() != 90 || len(scene.Preparations) != 0 || scene.Maneuver != nil {
+		t.Fatalf("defensive response did not commit: %+v, %v", stats.Resources["hp"], err)
+	}
+	if len(ss.ActionHistory) != 2 || ss.ActionHistory[0].ActionID != "counter" || ss.ActionHistory[1].ActionID != "attack" {
+		t.Fatal("expected the counter followed by the resumed attack")
+	}
+	if _, visible := audienceForAction(ss, p).project(&ss.ActionHistory[0]); visible {
+		t.Fatal("result projection disclosed the hidden initiator")
+	}
+	commit.deferredBatch.publish(s, time.Now())
+	exchanges := 0
+	for len(gmView.out) > 0 {
+		msg, ok := (<-gmView.out).(map[string]any)
+		if !ok {
+			continue
+		}
+		switch msg["type"] {
+		case "actionRoll", "actionMessage":
+			t.Fatalf("exchange sent a standalone presentation: %+v", msg)
+		case "actionExchange":
+			exchanges++
+			events := msg["events"].([2]ActionEvent)
+			if events[0].ActionID != "attack" || events[1].ActionID != "counter" {
+				t.Fatalf("expected the attack card before the response, got %+v", events)
+			}
+		}
+	}
+	if exchanges != 1 {
+		t.Fatalf("expected one exchange presentation, got %d", exchanges)
+	}
+}
+
 func TestPreparedPathDoesNotTriggerExistingOccupancy(t *testing.T) {
 	inside := func(f float64) bool { return f <= .7 }
 	if _, ok := firstPathEntry([]float64{0, .7, 1}, inside); ok {
@@ -230,5 +362,87 @@ func TestPreparedPathDoesNotTriggerExistingOccupancy(t *testing.T) {
 	at, ok := firstPathEntry([]float64{0, .2, .8, 1}, predicate)
 	if !ok || math.Abs(at-.8) > 1e-8 {
 		t.Fatalf("real re-entry lost: %v %v", at, ok)
+	}
+}
+
+func TestPreparedRadiusBounds(t *testing.T) {
+	for _, tc := range []struct {
+		min     any
+		want    float64
+		invalid bool
+	}{{nil, 20, false}, {int64(5), 5, false}, {float64(.75), .75, false}, {int64(0), 0, true}, {int64(21), 0, true}} {
+		raw := map[string]any{"trigger": "appearance", "radius": int64(20)}
+		if tc.min != nil {
+			raw["min_radius"] = tc.min
+		}
+		rule, err := parseReaction(raw, nil)
+		if tc.invalid {
+			if err == nil {
+				t.Fatal("accepted invalid minimum")
+			}
+			continue
+		}
+		if err != nil || rule.MinRadius != tc.want {
+			t.Fatalf("invalid minimum: %v %v", rule, err)
+		}
+		for _, n := range []float64{0, tc.want, 20} {
+			if _, err := rule.selectedRadius(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, n := range []float64{tc.want / 2, 20.01, -1} {
+			if _, err := rule.selectedRadius(n); err == nil {
+				t.Fatalf("accepted radius %v", n)
+			}
+		}
+	}
+}
+
+func TestReactionFormulaContext(t *testing.T) {
+	rules, err := ParseRulesetTOML([]byte(`
+[stat.ap]
+default = 10
+resource = true
+[action.ambush]
+name = "Ambush"
+target = "select(character)"
+roll = "1d20 + var.bonus"
+var.bonus = "round(10 - 20 * (reaction.radius - reaction.min_radius) / (reaction.max_radius - reaction.min_radius))"
+var.distance = "if(reaction.active, reaction.distance, 0)"
+message = "{var.bonus}"
+cost = { ap = "reaction.radius / 5" }
+reaction = { trigger = "enter", radius = 20, min_radius = 5, prepare_cost = { ap = "reaction.radius / 5" } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := rules.actionPlans["ambush"]
+	for _, tc := range []struct{ radius, want float64 }{{5, 10}, {12.5, 0}, {20, -10}} {
+		bindings := map[string]any{}
+		bindReactionParameters(bindings, plan.reaction, &reactionParameters{Radius: tc.radius, MinRadius: 5, MaxRadius: 20, Angle: 360, Active: true, Distance: 3})
+		frame := rules.actionFrameWithEffects("ambush", bindings, nil, nil)
+		for key, want := range map[string]float64{"var.bonus": tc.want, "var.distance": 3} {
+			val, err := frame.Evaluate(rules.expressions["action.ambush."+key])
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := val.num.Float64()
+			if math.Abs(n-want) > 1e-8 {
+				t.Fatalf("%s: %v != %v", key, n, want)
+			}
+		}
+		for _, entry := range []actionCostEntry{plan.costs[0][0], plan.reaction.PrepareCosts[0][0]} {
+			if entry.program == nil {
+				t.Fatal("missing compiled cost")
+			}
+			v, err := frame.Evaluate(entry.program)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := v.num.Float64()
+			if math.Abs(n-tc.radius/5) > 1e-8 {
+				t.Fatalf("cost: %v", n)
+			}
+		}
 	}
 }

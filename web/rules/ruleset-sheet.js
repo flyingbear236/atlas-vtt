@@ -1,3 +1,5 @@
+import {renderReactionCard} from '../actions/reaction-card.js';
+import {knownActionFormula,shortActionFormula} from '../actions/action-groups.js';
 import {areaColor} from './tag-icons.js';
 import {diag,journal} from '../diagnostics/diagnostic-journal.js';
 // Player View is a playable projection of the confirmed active token.
@@ -174,28 +176,59 @@ export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
 
 // A reaction sector is centered on the actor's confirmed pose and facing.
 // A map point selects distance only; it is never an attack target.
-export function preparationRadius(origin,point,metersPerUnit,maximum){
+export function preparationRadius(origin,point,metersPerUnit,maximum,minimum=maximum){
  if(!(Number.isFinite(maximum)&&maximum>0&&Number.isFinite(metersPerUnit)&&metersPerUnit>0))return null;
+ if(!(Number.isFinite(minimum)&&minimum>0&&minimum<=maximum))return null;
  if(!point)return maximum;
  if(point.floorId!==origin.floorId||![origin.x,origin.y,point.x,point.y].every(Number.isFinite))return null;
- const radius=Math.min(maximum,Math.hypot(point.x-origin.x,point.y-origin.y)*metersPerUnit);
- return radius>0?radius:null;
+ return Math.max(minimum,Math.min(maximum,Math.hypot(point.x-origin.x,point.y-origin.y)*metersPerUnit));
+}
+
+// The map and submission snap to the same server-calculated option. No
+// interpolation of nonlinear formulas and no client expression interpreter.
+export function preparationQuoteForRadius(quotes,radius){
+ if(radius===null||!quotes?.length)return null;
+ return quotes.reduce((best,q)=>Math.abs(q.radius-radius)<Math.abs(best.radius-radius)?q:best);
+}
+export function selectedPreparationRadius(p,point){
+ const raw=preparationRadius(p.origin,point,p.metersPerUnit,p.maximum,p.minimum);
+ return raw===null?null:preparationQuoteForRadius(p.quotes,raw)?.radius??raw;
+}
+export function preparationQuoteAvailable(quote,modeID,reserve=false){
+ if(!quote)return true;
+ const mode=quote.modes?.find(m=>m.id===modeID);
+ return quote.preparation?.available!==false&&mode?.applicable!==false&&(!reserve||(mode?.reserveAvailable??quote.reserveAvailable)!==false);
+}
+export function preparationQuoteText(quote,modeID,statDefinitions={},executionOverride){
+ if(!quote)return '';
+ const price=q=>!q?.costKnown?'уточняется':q.costs?.length?q.costs.map(c=>`${statDefinitions[c.statId]?.name||c.statId} −${formatActionCost(c.amount)}`).join(', '):'без затрат';
+ const mode=quote.modes?.find(m=>m.id===modeID),execution=mode?.combat||quote.execution;
+ const text=p=>{const known=knownActionFormula(p);return known?`${known.partial?'≈ ':''}${known.text}`:shortActionFormula(p)||'при выполнении';};
+ const result=quote.result||{},named=result.named||[];
+ const parts=[`Подготовка: ${price(quote.preparation)}`,`Реакция: ${mode?.applicable===false?'способ недоступен':executionOverride??price(execution)}`];
+ if(result.itemSpends?.length)parts.push(...result.itemSpends.map(s=>`${s.name}: ${s.amount==null?'возможно изменение':`${s.conditional?'возможно ':''}−${formatActionCost(s.amount)}`}`));
+ if(named.length)parts.push(...named.map(p=>`${p.label}: ${text(p)}`));
+ else if(result.parts?.length||result.notes?.length)parts.push(`Проверка: ${text(result)}`);
+ if(result.phases?.length)parts.push(...result.phases.filter(p=>p.kind==='roll').map(p=>`${p.name||'Бросок'}: ${text(p)}`));
+ if(quote.preparation?.available===false)parts.push('Недостаточно ресурсов для подготовки');
+ return parts.join(' · ');
 }
 
 // Target selection is purely local; only confirming a target enqueues the
 // authoritative action. No preliminary target request or network timer.
 export class ActionTargetPicker {
   constructor(execute,onError=()=>{}){
-    this.execute=execute;this.onError=onError;this.request=null;this.onChange=null;
+    this.execute=execute;this.onError=onError;this.request=null;this.onChange=null;this.onPreparationChange=null;
     this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';
     this.banner=document.createElement('section');
     this.banner.className='character-action-target-prompt';this.banner.hidden=true;
     this.banner.setAttribute('role','status');
     this.title=document.createElement('strong');this.title.textContent='Выберите цель';
     this.status=document.createElement('small');
+    this.preparationCard=document.createElement('span');this.preparationCard.className='reaction-card-summary reaction-target-preview';this.preparationCard.hidden=true;
     this.maximumButton=document.createElement('button');this.maximumButton.type='button';this.maximumButton.hidden=true;
     this.maximumButton.textContent='Подготовить весь сектор';this.maximumButton.onclick=()=>this.confirmPreparation();
-    this.banner.append(this.title,this.status,this.maximumButton);
+    this.banner.append(this.title,this.preparationCard,this.status,this.maximumButton);
     (document.getElementById('stage')||document.body).append(this.banner);
   }
 
@@ -206,8 +239,8 @@ export class ActionTargetPicker {
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     if(targeting.preparation){
-      this.request.preparation=targeting.preparation;
-      this.title.textContent='Выберите радиус подготовки';this.maximumButton.hidden=false;
+      this.request.preparation={...targeting.preparation,selectedRadius:undefined};
+      this.title.textContent=targeting.preparation.minimum===targeting.preparation.maximum?'Подтвердите область подготовки':'Выберите радиус подготовки';this.maximumButton.hidden=false;this.maximumButton.textContent=targeting.preparation.minimum===targeting.preparation.maximum?'Подготовить область':'Подготовить весь сектор';
       this.updatePreparation(null);
     }
     this.banner.hidden=false;this.onChange?.();
@@ -239,16 +272,28 @@ export class ActionTargetPicker {
 
   updatePreparation(point){
     const p=this.request?.preparation;if(!p)return null;
-    const radius=preparationRadius(p.origin,point,p.metersPerUnit,p.maximum);
-    this.status.textContent=radius===null?'Выберите точку на этаже персонажа, дальше его центра.':`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м · ${p.angle}°. Клик — подготовить, Esc — отмена.`;
+    const radius=selectedPreparationRadius(p,point);
+    if(p.selectedRadius===radius)return radius;
+    p.selectedRadius=radius;
+    const quote=preparationQuoteForRadius(p.quotes,radius);
+    const details=p.rule?'':preparationQuoteText(quote,this.request.action.modeId,p.statDefinitions,p.executionOverride);
+    if(p.rule){
+      this.preparationCard.hidden=radius===null;
+      if(radius!==null)renderReactionCard(this.preparationCard,{rule:p.rule,quotes:p.quotes,modeID:this.request.action.modeId,statDefinitions:p.statDefinitions,radius,scale:p.scale??p.maximum,executionOverride:p.executionOverride});
+    }
+    this.maximumButton.disabled=!preparationQuoteAvailable(preparationQuoteForRadius(p.quotes,p.maximum),this.request.action.modeId,p.reserve);
+    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'}, Esc — отмена.`;
+    this.onPreparationChange?.(this.request.action);
     return radius;
   }
   confirmPreparation(point=null){
     if(!this.request?.preparation)return false;
     const radius=this.updatePreparation(point);
     if(radius===null)return false;
+    const p=this.request.preparation;
+    if(!preparationQuoteAvailable(preparationQuoteForRadius(p.quotes,radius),this.request.action.modeId,p.reserve))return false;
     return this.submit({...this.request.action,radius});
   }
 
-  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.maximumButton.hidden=true;this.banner.hidden=true;this.onChange?.();}
+  close(reason='cancelled'){const preparationAction=this.request?.preparation?this.request.action:null;if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.maximumButton.hidden=true;this.preparationCard.hidden=true;if(preparationAction)this.preparationCard.replaceChildren();this.banner.hidden=true;if(preparationAction)this.onPreparationChange?.(preparationAction);this.onChange?.();}
 }

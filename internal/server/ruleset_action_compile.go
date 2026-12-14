@@ -126,6 +126,12 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		plan.reaction = reaction
 		if reaction != nil {
 			reaction.TargetFilter = c.programs[owner+".reaction.target_when"]
+			for i, option := range reaction.PrepareCosts {
+				for j := range option {
+					entry := &option[j]
+					entry.program = c.programs[owner+".reaction.prepare_"+costProgramKey(i, entry.stat)]
+				}
+			}
 		}
 		plan.callOnly, _ = body["call_only"].(bool)
 		plan.selector, _ = body["target"].(string)

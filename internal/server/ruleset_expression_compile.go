@@ -24,14 +24,15 @@ type expressionSite struct {
 }
 
 type expressionCompiler struct {
-	stats         statPlan
-	sites         map[string]expressionSite
-	scalars       map[string]exprType
-	aliases       map[string]string
-	instanceTypes map[string]map[string]exprType
-	programs      map[string]*Expression
-	visiting      map[string]bool
-	level         int
+	stats           statPlan
+	sites           map[string]expressionSite
+	scalars         map[string]exprType
+	aliases         map[string]string
+	instanceTypes   map[string]map[string]exprType
+	programs        map[string]*Expression
+	visiting        map[string]bool
+	level           int
+	reactionActions map[string]bool
 }
 
 func (c *expressionCompiler) addFields(kind, owner string, path []string, raw any) {
@@ -161,6 +162,18 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					reaction, err := parseReaction(raw, s.Registry.Stats)
 					if err != nil {
 						return fmt.Errorf("%s: %w", owner, err)
+					}
+					if c.reactionActions == nil {
+						c.reactionActions = map[string]bool{}
+					}
+					c.reactionActions[owner] = true
+					for i, option := range reaction.PrepareCosts {
+						for _, entry := range option {
+							if formula, ok := entry.raw.(string); ok {
+								field := "reaction.prepare_" + costProgramKey(i, entry.stat)
+								c.sites[owner+"."+field] = expressionSite{kind: "reactionPrice", owner: owner, field: field, source: formula, expected: exprNumber}
+							}
+						}
 					}
 					if reaction.TargetWhen != "" {
 						c.sites[owner+".reaction.target_when"] = expressionSite{kind: "reactionFilter", owner: owner, field: "reaction.target_when", source: reaction.TargetWhen, expected: exprBool, selector: "select(character)"}
@@ -554,10 +567,25 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && p[1] == "stat") {
 		return "", fmt.Errorf("reaction.target_when may only read actor and target stats: %q", address)
 	}
-	if site.kind == "actionMode" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && p[1] == "stat") {
+	if (site.kind == "actionMode" || site.kind == "reactionPrice") && p[0] != "reaction" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && p[1] == "stat") {
 		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
 	}
 	switch p[0] {
+	case "reaction":
+		if c.reactionActions[site.owner] && len(p) == 2 && (site.kind == "action" || site.kind == "workflow" || site.kind == "actionMode" || site.kind == "reactionPrice") {
+			switch p[1] {
+			case "radius", "min_radius", "max_radius", "angle":
+				return exprNumber, nil
+			case "distance":
+				if (site.kind == "action" || site.kind == "workflow") && !strings.HasPrefix(site.field, "cost.") && site.field != "range.formula" {
+					return exprNumber, nil
+				}
+			case "active":
+				if (site.kind == "action" || site.kind == "workflow") && !strings.HasPrefix(site.field, "cost.") && site.field != "range.formula" {
+					return exprBool, nil
+				}
+			}
+		}
 	case "result":
 		if site.kind == "workflow" && len(p) == 2 {
 			if typ, ok := site.results[p[1]]; ok {

@@ -5,8 +5,8 @@ import {catalogDefinitionFields} from './stat-catalog.js';
 
 function fixture(t,accept=true){
  const oldDocument=globalThis.document;
- const node=()=>({hidden:false,append(){},setAttribute(){}});
- globalThis.document={createElement:node,getElementById:node,addEventListener(){}};
+ const node=()=>({ownerDocument:globalThis.document,hidden:false,children:[],classList:{add(){}},append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},setAttribute(){}});
+ globalThis.document={createElement:node,createElementNS:node,getElementById:node,addEventListener(){}};
  const errors=[],executions=[];
  const picker=new ActionTargetPicker((...args)=>{executions.push(args);return accept;},message=>errors.push(message));
  t.after(()=>{picker.close();globalThis.document=oldDocument;});
@@ -181,15 +181,54 @@ test('scene spatial settings activate targeting without range and doors use stab
 
 test('preparation uses authored maximum by default, map distance is capped, and no attack target is submitted',t=>{
  const {picker,executions}=fixture(t),sent=[];
- const prep={origin:{x:10,y:20,floorId:'f',heading:90},metersPerUnit:.1,maximum:40,angle:90};
+ const prep={origin:{x:10,y:20,floorId:'f',heading:90},metersPerUnit:.1,maximum:40,minimum:1,angle:90};
  const open=()=>picker.open('arena',action,'select(point)',{preparation:prep,submit:(...args)=>{sent.push(args);return true;}});
  open();assert.match(picker.status.textContent,/40 м из 40 м/);assert.equal(picker.maximumButton.hidden,false);
- assert.equal(picker.updatePreparation({x:13,y:24,floorId:'f'}),.5);
- assert.equal(picker.updatePreparation({x:10,y:20,floorId:'f'}),null);
+ assert.equal(picker.updatePreparation({x:13,y:24,floorId:'f'}),1);
+ assert.equal(picker.updatePreparation({x:10,y:20,floorId:'f'}),1);
  assert.equal(picker.choosePoint({x:13,y:24,floorId:'elsewhere'}),false);assert.equal(sent.length,0);
  picker.close();assert.equal(sent.length,0);assert.equal(picker.maximumButton.hidden,true);
  open();picker.choosePoint({x:10,y:120,floorId:'f'});assert.deepEqual(sent[0],['arena',{...action,radius:10}]);
  open();picker.choosePoint({x:1000,y:20,floorId:'f'});assert.deepEqual(sent[1],['arena',{...action,radius:40}]);
  open();picker.maximumButton.onclick();assert.deepEqual(sent[2],['arena',{...action,radius:40}]);
  assert.deepEqual(executions,[]);
+});
+
+test('radius preview shows server prices and result; drawn and submitted radius use same option',t=>{
+ const {picker,executions}=fixture(t),sent=[];
+ const quote=(radius,amount,bonus,available)=>({radius,preparation:{costKnown:true,costs:[{statId:'time',amount}],available},modes:[{id:'standard',applicable:true,combat:{costKnown:true,costs:[{statId:'time',amount:'7/2'}],available:false}}],result:{parts:[{label:'1d100'},{label:'Число',value:String(bonus)}],itemSpends:[{name:'Патроны',amount:'1'}]}});
+ const prep={origin:{x:0,y:0,floorId:'f'},metersPerUnit:1,maximum:60,minimum:15,angle:90,quotes:[quote(15,'1',10,true),quote(37.5,'2',0,true),quote(60,'3',-10,false)],statDefinitions:{time:{name:'Время'}}};
+ picker.open('arena',{...action,modeId:'standard'},'select(point)',{preparation:prep,submit:(...args)=>{sent.push(args);return true;}});
+ assert.equal(picker.maximumButton.disabled,true);
+ assert.match(picker.status.textContent,/Подготовка: Время −3/);
+ assert.match(picker.status.textContent,/d100 − 10/);
+ assert.equal(picker.choosePoint({x:60,y:0,floorId:'f'}),false);assert.equal(sent.length,0);
+ assert.equal(picker.updatePreparation({x:35,y:0,floorId:'f'}),37.5);
+ assert.match(picker.status.textContent,/Подготовка: Время −2/);
+ assert.match(picker.status.textContent,/Реакция: Время −3,5/);
+ assert.match(picker.status.textContent,/Патроны: −1/);
+ assert.equal(picker.choosePoint({x:35,y:0,floorId:'f'}),true);
+ assert.deepEqual(sent,[['arena',{...action,modeId:'standard',radius:37.5}]]);
+ assert.deepEqual(executions,[]);
+});
+
+test('preparation callback updates only when snapped radius changes and resets on close',t=>{
+ const {picker}=fixture(t),changes=[];
+ const prep={origin:{x:0,y:0,floorId:'f'},metersPerUnit:1,maximum:40,minimum:10,angle:90,quotes:[{radius:10},{radius:25},{radius:40}]};
+ picker.onPreparationChange=()=>changes.push(picker.request?.preparation.selectedRadius??null);
+ picker.open('arena',action,'select(point)',{preparation:prep});
+ picker.updatePreparation({x:39,y:0,floorId:'f'});picker.updatePreparation({x:25,y:0,floorId:'f'});picker.updatePreparation({x:26,y:0,floorId:'f'});picker.close();
+ assert.deepEqual(changes,[40,25,null]);
+ picker.open('arena',action,'select(point)',{preparation:prep});assert.equal(changes.at(-1),40);
+});
+
+
+test('map prompt uses compact server quote card and resets it after confirmation',t=>{
+ const {picker}=fixture(t),sent=[];
+ const rule={trigger:'appearance',radius:40,min_radius:10,angle:90,auto:true};
+ const quote=radius=>({radius,preparation:{costKnown:true,costs:[{statId:'time',amount:'1'}],available:true},execution:{costKnown:true,costs:[]},result:{parts:[{label:'1d20'}]}});
+ const prep={rule,origin:{x:0,y:0,floorId:'f'},metersPerUnit:1,maximum:40,minimum:10,angle:90,quotes:[quote(10),quote(40)]};
+ picker.open('arena',action,'select(point)',{preparation:prep,submit:(...args)=>{sent.push(args);return true;}});
+ assert.equal(picker.preparationCard.hidden,false);assert.equal(picker.preparationCard.children.length,2);assert.equal(picker.status.textContent,'Клик — подготовить · Esc — отмена');
+ picker.choosePoint({x:10,y:0,floorId:'f'});assert.equal(sent[0][1].radius,10);assert.equal(picker.preparationCard.hidden,true);assert.equal(picker.preparationCard.children.length,0);
 });

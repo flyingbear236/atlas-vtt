@@ -64,3 +64,36 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .character-combat-notice{margin:4px 0 8px;padding:5px 8px;background:var(--warning-surface);border-radius:4px;color:var(--warning);font-size:12px;line-height:1.4}
 .character-mode-summary:has(>.character-costs:only-child){display:flex;flex-wrap:wrap}
 .character-mode-summary:has(>.character-costs[hidden]:only-child){display:none}
+
+/* Reaction choices share the normal action surface, including its focus and hover. */
+.character-source-roll.reaction-only-card{position:relative}
+#characterPanel .character-source-roll.reaction-only-card{grid-template-columns:minmax(0,1fr)}
+.character-source-roll.reaction-only-card>.character-source-roll-content{grid-column:1/-1;gap:7px}
+.character-source-roll.reaction-only-card .character-source-roll-name{flex:1 0 100%;padding-right:30px}
+.character-source-roll.reaction-only-card>.action-reference-info{position:absolute;top:3px;right:5px;width:30px;height:32px}
+.reaction-card-summary{flex:1 0 100%;display:grid;gap:7px;min-width:0;max-width:100%;text-align:left;color:var(--text);font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+.reaction-main{display:grid;grid-template-columns:58px minmax(0,1fr);gap:8px;align-items:center;min-width:0}
+.reaction-miniature{display:block;width:58px;height:58px;color:var(--accent);overflow:visible}
+.reaction-sector-outline{stroke:currentColor;stroke-width:1;stroke-opacity:.55;stroke-dasharray:3 2;fill:currentColor;fill-opacity:.035}
+.reaction-sector-fill{stroke:currentColor;stroke-width:1.1;fill:currentColor;fill-opacity:.21}
+.reaction-sector-origin{fill:currentColor}
+.reaction-shield{fill:currentColor;fill-opacity:.12;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+.reaction-shield-mark{stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.reaction-data{display:grid;gap:4px;min-width:0}
+.reaction-geometry{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;font-size:14px}
+.reaction-auto{width:15px;height:15px;flex:none;color:var(--accent);stroke:currentColor;stroke-width:1.5;fill:currentColor;fill-opacity:.18;stroke-linejoin:round}
+.reaction-metrics{display:flex;align-items:baseline;justify-content:space-between;gap:3px 9px;flex-wrap:wrap;min-width:0}
+.reaction-metric{display:inline-flex;align-items:baseline;gap:4px;min-width:0;max-width:100%;flex-wrap:wrap}
+.reaction-metric small,.reaction-price small{font-size:11px;color:var(--muted);font-weight:400}
+.reaction-metric strong,.reaction-price strong{font-variant-numeric:tabular-nums;font-weight:700;min-width:0}
+.reaction-prices{display:flex;justify-content:space-between;align-items:baseline;gap:3px 10px;flex-wrap:wrap;font-size:12px;min-width:0}
+.reaction-price{display:inline-flex;gap:4px;align-items:baseline;min-width:0;flex-wrap:wrap}
+.reaction-price.insufficient,.reaction-price.insufficient strong{color:var(--bad)}
+.reaction-unavailable{flex:1 0 100%;font-size:11px;color:var(--muted)}
+#stage .reaction-target-preview[hidden]{display:none}
+#stage .reaction-target-preview{margin:7px 0 0;text-align:left}
+#stage .reaction-target-preview strong{display:inline;font-size:inherit;font-weight:700}
+#stage .reaction-target-preview small{display:inline;margin:0;font-size:11px}
+.reaction-reference-quotes{display:grid;gap:4px;min-width:0}
+.reaction-reference-quote{display:grid;gap:3px;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-size:12px;overflow-wrap:anywhere}
+.reaction-reference-quote>small{color:var(--muted);font-size:11px}

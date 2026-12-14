@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -14,12 +15,13 @@ import (
 // A trajectory collects effects without changing a character. The same grant
 // evaluator is used by action commits and both kinds of movement.
 type crossingHit struct {
-	Rule   board.CrossingEffect `json:"rule"`
-	Source string               `json:"source"`
-	Public bool                 `json:"public,omitempty"`
+	Rule     board.CrossingEffect `json:"rule"`
+	Source   string               `json:"source"`
+	Public   bool                 `json:"public,omitempty"`
+	Fraction float64              `json:"fraction,omitempty"`
 }
 
-func collectCrossing(out *[]crossingHit, refs *[]board.CrossingEffect, event, category, source string, public bool) error {
+func collectCrossing(out *[]crossingHit, refs *[]board.CrossingEffect, event, category, source string, public bool, position ...float64) error {
 	if refs == nil {
 		return nil
 	}
@@ -29,15 +31,22 @@ func collectCrossing(out *[]crossingHit, refs *[]board.CrossingEffect, event, ca
 		}
 		// One application per identical effect/lifetime per trajectory, including a
 		// shared vertex of split edges. Distinct effects can coexist.
-		if slices.ContainsFunc(*out, func(h crossingHit) bool {
+		fraction := 0.0
+		if len(position) > 0 {
+			fraction = position[0]
+		}
+		if i := slices.IndexFunc(*out, func(h crossingHit) bool {
 			return h.Rule.Effect == rule.Effect && (h.Rule.Duration == nil && rule.Duration == nil || h.Rule.Duration != nil && rule.Duration != nil && *h.Rule.Duration == *rule.Duration)
-		}) {
+		}); i >= 0 {
+			if len(position) > 0 && fraction < (*out)[i].Fraction {
+				(*out)[i] = crossingHit{Rule: rule, Source: source, Public: public, Fraction: fraction}
+			}
 			continue
 		}
 		if len(*out) >= maxSpatialGrants {
 			return fmt.Errorf("Слишком много пространственных эффектов")
 		}
-		*out = append(*out, crossingHit{rule, source, public})
+		*out = append(*out, crossingHit{Rule: rule, Source: source, Public: public, Fraction: fraction})
 	}
 	return nil
 }
@@ -53,6 +62,10 @@ func localCrossingGrants(hits []crossingHit) []EffectGrant {
 }
 
 func movementCrossings(ss *Session, scene *Scene, floor string, from, to geom.ScenePoint, ignore bool, entered ...func(AreaEffect)) ([]crossingHit, error) {
+	return movementCrossingsAt(ss, scene, floor, from, to, ignore, false, entered...)
+}
+
+func movementCrossingsAt(ss *Session, scene *Scene, floor string, from, to geom.ScenePoint, ignore, locate bool, entered ...func(AreaEffect)) ([]crossingHit, error) {
 	if from == to {
 		return nil, nil
 	}
@@ -67,7 +80,11 @@ func movementCrossings(ss *Session, scene *Scene, floor string, from, to geom.Sc
 			for _, hit := range f.movementProperties[e] {
 				p := hit.properties
 				if appliesOnSide(board.Side(p.MovementEffectSide), e, from) {
-					failure = collectCrossing(&out, p.CrossingEffects, "move", "", "obstacle:"+floor+":"+hit.id, p.PublicPreview != nil && *p.PublicPreview && !scene.Floors[floor].Obstacles.Segments[hit.id].Hidden)
+					var at []float64
+					if locate && board.HasCrossingEvent(p.CrossingEffects, "move") {
+						at = []float64{crossingEdgeFraction(from, to, e)}
+					}
+					failure = collectCrossing(&out, p.CrossingEffects, "move", "", "obstacle:"+floor+":"+hit.id, p.PublicPreview != nil && *p.PublicPreview && !scene.Floors[floor].Obstacles.Segments[hit.id].Hidden, at...)
 					if failure != nil {
 						return
 					}
@@ -90,7 +107,11 @@ func movementCrossings(ss *Session, scene *Scene, floor string, from, to geom.Sc
 		if len(entered) > 0 && entered[0] != nil {
 			entered[0](a)
 		}
-		if err := collectCrossing(&out, a.CrossingEffects, "move", "", "area:"+a.ID, a.PublicPreview && a.Visible); err != nil {
+		var at []float64
+		if locate {
+			at = []float64{crossingAreaFraction(a, ss, scene, from, to)}
+		}
+		if err := collectCrossing(&out, a.CrossingEffects, "move", "", "area:"+a.ID, a.PublicPreview && a.Visible, at...); err != nil {
 			return nil, err
 		}
 	}
@@ -345,4 +366,43 @@ func (s *Server) sendMovementPreview(ss *Session, p *peer, c Command) {
 		reason = err.Error()
 	}
 	s.send(p, map[string]any{"type": "movementPreview", "sceneId": scene.ID, "nonce": c.MovementPreviewID, "result": result, "reason": reason})
+}
+
+// Parameter along the accepted straight segment. Collinear contacts use the
+// first projected endpoint. Geometry checks already established intersection.
+func crossingEdgeFraction(from, to geom.ScenePoint, e obstacleEdge) float64 {
+	dx, dy := to.X-from.X, to.Y-from.Y
+	ex, ey := e[2]-e[0], e[3]-e[1]
+	denom := dx*ey - dy*ex
+	if denom != 0 {
+		return max(0, min(1, ((e[0]-from.X)*ey-(e[1]-from.Y)*ex)/denom))
+	}
+	l := dx*dx + dy*dy
+	if l == 0 {
+		return 0
+	}
+	return max(0, min(1, min(((e[0]-from.X)*dx+(e[1]-from.Y)*dy)/l, ((e[2]-from.X)*dx+(e[3]-from.Y)*dy)/l)))
+}
+func crossingAreaFraction(a AreaEffect, ss *Session, scene *Scene, from, to geom.ScenePoint) float64 {
+	// Use the clipped contour when present; analytic disk entry otherwise.
+	geometry := a.geometry(scene, ss.Ruleset.obstaclePlan)
+	if len(geometry.contour) > 0 {
+		first := 1.0
+		for i, p := range geometry.contour {
+			q := geometry.contour[(i+1)%len(geometry.contour)]
+			if geom.SegmentsIntersect(from, to, p, q) {
+				first = min(first, crossingEdgeFraction(from, to, obstacleEdge{p.X, p.Y, q.X, q.Y}))
+			}
+		}
+		return first
+	}
+	dx, dy := to.X-from.X, to.Y-from.Y
+	l := dx*dx + dy*dy
+	if l == 0 {
+		return 0
+	}
+	t := ((a.Center.X-from.X)*dx + (a.Center.Y-from.Y)*dy) / l
+	x, y := from.X+t*dx-a.Center.X, from.Y+t*dy-a.Center.Y
+	r := a.radiusWorld(scene)
+	return max(0, min(1, t-math.Sqrt(max(0, (r*r-x*x-y*y)/l))))
 }

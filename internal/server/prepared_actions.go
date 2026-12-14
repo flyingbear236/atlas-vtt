@@ -26,6 +26,7 @@ var errReactionOnly = fmt.Errorf("Действие доступно только
 type reactionRule struct {
 	Trigger          string
 	Radius, Angle    float64
+	MinRadius        float64
 	Visibility, Auto bool
 	Reserve, Only    bool
 	TargetWhen       string
@@ -33,6 +34,10 @@ type reactionRule struct {
 	Targets          string
 	Priority, Uses   int64
 	PrepareCosts     [][]actionCostEntry
+}
+
+func (r *reactionRule) spatialTrigger() bool {
+	return r.Trigger == "appearance" || r.Trigger == "enter"
 }
 
 func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule, error) {
@@ -49,7 +54,7 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 		switch key {
 		case "trigger":
 			r.Trigger, valid = value.(string)
-		case "radius", "angle":
+		case "radius", "angle", "min_radius":
 			var n float64
 			switch v := value.(type) {
 			case int64:
@@ -62,6 +67,8 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 			valid = valid && geom.ValidNumber(n)
 			if key == "radius" {
 				r.Radius = n
+			} else if key == "min_radius" {
+				r.MinRadius = n
 			} else {
 				r.Angle = n
 			}
@@ -87,13 +94,6 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 			if err != nil {
 				return nil, err
 			}
-			for _, option := range costs {
-				for _, entry := range option {
-					if _, ok := entry.raw.(string); ok {
-						return nil, fmt.Errorf("reaction.prepare_cost requires fixed numeric costs")
-					}
-				}
-			}
 			r.PrepareCosts = costs
 		default:
 			valid = false
@@ -101,6 +101,11 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 		if !valid {
 			return nil, fmt.Errorf("invalid reaction.%s", key)
 		}
+	}
+	if _, exists := f["min_radius"]; !exists {
+		r.MinRadius = r.Radius
+	} else if r.Trigger == "defend" || r.MinRadius <= 0 || r.MinRadius > r.Radius {
+		return nil, fmt.Errorf("invalid reaction.min_radius")
 	}
 	if r.Trigger != "appearance" && r.Trigger != "enter" && r.Trigger != "defend" || r.Radius < 0 || r.Radius > maxVisionWorldRadius || r.Trigger != "defend" && r.Radius <= 0 || r.Angle <= 0 || r.Angle > 360 || r.Uses < 1 || r.Uses > 16 || r.Priority < -10000 || r.Priority > 10000 || r.Targets != "opposite" && r.Targets != "all" && r.Targets != "players" && r.Targets != "npc" || r.Trigger == "appearance" && !r.Visibility || r.Reserve && r.Uses != 1 {
 		return nil, fmt.Errorf("invalid reaction parameters")
@@ -143,7 +148,7 @@ type preparationCommand struct {
 	Request  ActionExecutionRequest `json:"request"`
 	CancelID string                 `json:"cancelId,omitempty"`
 	TurnID   string                 `json:"turnId,omitempty"`
-	// Zero uses the authored radius; a smaller circle/sector can be selected.
+	// Zero uses the authored radius; resizing requires an authored minimum.
 	Radius float64 `json:"radius,omitempty"`
 }
 
@@ -215,19 +220,28 @@ func projectPreparations(ss *Session, scene *Scene, p *peer) []preparationView {
 	return out
 }
 
-type reactionNotice struct{ Owner, Scene, Message string }
+type reactionNotice struct {
+	Owner, Scene, Message string
+	After                 *actionJournalEntry
+}
 
 func publishReactionNotices(s *Server, ss *Session, notices []reactionNotice) {
 	for _, n := range notices {
 		for p := range s.peers {
 			if p.session == ss.ID && p.sceneID == n.Scene && (p.member.ID == n.Owner || memberIsGM(p.member) && !p.playerPreview) {
-				s.send(p, map[string]any{"type": "reactionNotice", "sceneId": n.Scene, "message": n.Message})
+				message := map[string]any{"type": "reactionNotice", "sceneId": n.Scene, "message": n.Message}
+				if n.After != nil {
+					if after := audienceForAction(ss, p).presentationID(n.After); after != "" {
+						message["afterRollId"] = after
+					}
+				}
+				s.send(p, message)
 			}
 		}
 	}
 }
 func (b *effectClockBatch) reactionNotice(scene *Scene, owner, message string) {
-	b.reactionNotices = append(b.reactionNotices, reactionNotice{owner, scene.ID, message})
+	b.reactionNotices = append(b.reactionNotices, reactionNotice{Owner: owner, Scene: scene.ID, Message: message})
 }
 func prunePreparations(ss *Session, scene *Scene) []reactionNotice {
 	if len(scene.Preparations) == 0 {
@@ -247,7 +261,7 @@ func prunePreparations(ss *Session, scene *Scene) []reactionNotice {
 			reason = "наступил следующий ход"
 		}
 		name := ss.Ruleset.Registry.Actions[p.Request.ActionID].Name
-		notices = append(notices, reactionNotice{p.Owner, scene.ID, "Подготовка «" + name + "» снята: " + reason})
+		notices = append(notices, reactionNotice{Owner: p.Owner, Scene: scene.ID, Message: "Подготовка «" + name + "» снята: " + reason})
 	}
 	if len(next) != len(scene.Preparations) {
 		scene.Preparations = next
@@ -284,21 +298,18 @@ func (b *effectClockBatch) prepareReaction(scene *Scene, peer *peer, c Command) 
 	if len(scene.Preparations) >= maxPreparedActions || slices.ContainsFunc(scene.Preparations, func(v preparedAction) bool { return v.Request.CharacterID == t.CharacterInstanceID }) {
 		return fmt.Errorf("У персонажа уже есть подготовка или достигнут лимит")
 	}
+	radius, err := r.selectedRadius(p.Radius)
+	if err != nil {
+		return err
+	}
 	var run actionExecution
+	run.callContext = &actionCallContext{reactionParams: &reactionParameters{Radius: radius, MaxRadius: r.Radius, MinRadius: r.MinRadius, Angle: r.Angle}}
 	if err := run.prepare(b.ss, scene.ID, peer.member, req, nil); err != nil {
 		return err
 	}
-	// Check the selected mode and source. An unreserved execution can be
-	// funded by a later refill; only its actual execution requires payment.
+	// Unreserved execution may be funded by a later refill.
 	if err := run.chargeActionCosts(a, req.ModeID); err != nil && (r.Reserve || !errors.Is(err, errBudgetInsufficient)) {
 		return err
-	}
-	radius := r.Radius
-	if p.Radius != 0 {
-		if !geom.ValidNumber(p.Radius) || p.Radius <= 0 || p.Radius > radius {
-			return fmt.Errorf("Недопустимый радиус подготовки")
-		}
-		radius = p.Radius
 	}
 	if r.Trigger != "defend" && scene.MapTools.Calibration.MetersPerUnit <= 0 {
 		return fmt.Errorf("Масштаб сцены не задан")
@@ -611,7 +622,7 @@ func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []prepare
 			continue
 		}
 		_, owner, r, ok := preparationOwner(b.ss, scene, p)
-		if !ok || r.Trigger == "defend" || !preparationArmed(scene, p, r) || !reactionTarget(b.ss, scene, owner, path.From, r) {
+		if !ok || !r.spatialTrigger() || !preparationArmed(scene, p, r) || !reactionTarget(b.ss, scene, owner, path.From, r) {
 			continue
 		}
 		scale := scene.MapTools.Calibration.MetersPerUnit
@@ -677,7 +688,34 @@ func comparePreparations(ss *Session, scene *Scene, a, c string) int {
 // A suspended frame is server-owned; the client only receives an offer or a
 // roll button with the maneuver version. One defensive frame may nest inside
 // the original or prepared attack; defensive frames never trigger another.
+// Values are authoritative and frozen at the offer, including across nested answers.
+type reactionParameters struct {
+	Radius, MaxRadius, MinRadius, Angle, Distance float64
+	Active                                        bool
+}
+
+func (r *reactionRule) selectedRadius(request float64) (float64, error) {
+	if request == 0 {
+		return r.Radius, nil
+	}
+	if r.Trigger == "defend" || !geom.ValidNumber(request) || request < r.MinRadius || request > r.Radius || request <= 0 {
+		return 0, fmt.Errorf("Недопустимый радиус подготовки")
+	}
+	return request, nil
+}
+func bindReactionParameters(bindings map[string]any, r *reactionRule, p *reactionParameters) {
+	if r == nil {
+		delete(bindings, "reaction")
+		return
+	}
+	if p == nil {
+		p = &reactionParameters{Radius: r.Radius, MaxRadius: r.Radius, MinRadius: r.MinRadius, Angle: r.Angle}
+	}
+	bindings["reaction"] = map[string]any{"radius": p.Radius, "max_radius": p.MaxRadius, "min_radius": p.MinRadius, "angle": p.Angle, "distance": p.Distance, "active": p.Active}
+}
+
 type reactionFrame struct {
+	Parameters    reactionParameters
 	PreparationID string
 	Owner         string
 	Request       ActionExecutionRequest
@@ -685,6 +723,15 @@ type reactionFrame struct {
 	Reaction      bool
 	Auto          bool
 	TargetToken   string
+}
+
+// Only an event-selected initiator can bypass the actor's FOV. The normal
+// audience used to publish the result still filters tokens and details.
+func (f reactionFrame) eventTargetTokenID(r *reactionRule) string {
+	if f.Reaction && r != nil && !r.spatialTrigger() && f.Request.TargetTokenID == f.TargetToken {
+		return f.TargetToken
+	}
+	return ""
 }
 
 func reactionRequest(ss *Session, p preparedAction, target Token) ActionExecutionRequest {
@@ -707,10 +754,12 @@ func reactionPreflight(ss *Session, scene *Scene, f reactionFrame) error {
 func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost, error) {
 	p := reactionPeer(ss, scene, f)
 	req := f.Request
-	if p.member == nil || p.member.Revoked || !reactionFrameSupported(ss.Ruleset.actionPlans[req.ActionID]) {
+	plan := ss.Ruleset.actionPlans[req.ActionID]
+	if p.member == nil || p.member.Revoked || !reactionFrameSupported(plan) {
 		return nil, fmt.Errorf("Действие недоступно")
 	}
 	a := audienceForAction(ss, p)
+	a.eventTargetTokenID = f.eventTargetTokenID(plan.reaction)
 	if err := a.validateActionActorTarget(req); err != nil {
 		return nil, err
 	}
@@ -721,11 +770,13 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 		return nil, fmt.Errorf("Исполнитель недоступен")
 	}
 	var run actionExecution
-	run.callContext = &actionCallContext{reaction: f.Reaction, reservation: f.PreparationID}
+	run.callContext = &actionCallContext{reaction: f.Reaction, reservation: f.PreparationID, reactionParams: &f.Parameters, eventTargetTokenID: a.eventTargetTokenID}
+	if !f.Reaction {
+		run.callContext.reactionParams = nil
+	}
 	if err := run.prepare(ss, scene.ID, p.member, req, nil); err != nil {
 		return nil, err
 	}
-	plan := ss.Ruleset.actionPlans[req.ActionID]
 	if plan.reaction != nil && plan.reaction.Only && !f.Reaction {
 		return nil, errReactionOnly
 	}
@@ -756,10 +807,11 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 
 func (m *combatManeuver) offerReaction(scene *Scene, ss *Session, p preparedAction, target Token) bool {
 	owner, t, r, ok := preparationOwner(ss, scene, p)
-	if !ok || !preparationArmed(scene, p, r) || !reactionTarget(ss, scene, t, target, r) || !reactionTargetMatches(ss, t, target, r) || r.Visibility && !reactionSees(ss, scene, t, target) {
+	if !ok || !preparationArmed(scene, p, r) || !reactionTarget(ss, scene, t, target, r) || !reactionTargetMatches(ss, t, target, r) || r.spatialTrigger() && r.Visibility && !reactionSees(ss, scene, t, target) {
 		return false
 	}
-	f := reactionFrame{PreparationID: p.ID, Owner: owner.ID, Request: reactionRequest(ss, p, target), Reaction: true, Auto: r.Auto && ss.auraNPC(t) && memberIsGM(owner), TargetToken: target.ID}
+	f := reactionFrame{PreparationID: p.ID, Owner: owner.ID, Request: reactionRequest(ss, p, target), Reaction: true, Auto: r.Auto, TargetToken: target.ID}
+	f.Parameters = reactionParameters{Radius: p.Radius, MaxRadius: r.Radius, MinRadius: r.MinRadius, Angle: r.Angle, Distance: math.Hypot(target.X-t.X, target.Y-t.Y) * scene.MapTools.Calibration.MetersPerUnit, Active: true}
 	if reactionPreflight(ss, scene, f) != nil {
 		return false
 	}
@@ -806,7 +858,7 @@ func defensivePreparation(ss *Session, scene *Scene, f reactionFrame) (preparedA
 	target := scene.Tokens[req.TargetTokenID]
 	for _, p := range scene.Preparations {
 		_, t, r, ok := preparationOwner(ss, scene, p)
-		if ok && preparationArmed(scene, p, r) && r.Trigger == "defend" && t.ID == target.ID && reactionTarget(ss, scene, t, actor, r) && reactionTargetMatches(ss, t, actor, r) && (!r.Visibility || reactionSees(ss, scene, t, actor)) {
+		if ok && preparationArmed(scene, p, r) && r.Trigger == "defend" && t.ID == target.ID && reactionTarget(ss, scene, t, actor, r) && reactionTargetMatches(ss, t, actor, r) {
 			return p, true
 		}
 	}
@@ -819,6 +871,10 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	}
 	p := reactionPeer(b.ss, scene, f)
 	ctx := &actionCallContext{reaction: f.Reaction, reservation: f.PreparationID, manual: !f.Auto && (f.Reaction && !b.ss.auraNPC(scene.Tokens[f.Request.ActorTokenID]) || b.ss.CombatSettings.ActionRollMode == "manual"), limits: &actionCompoundState{}}
+	ctx.eventTargetTokenID = f.eventTargetTokenID(b.ss.Ruleset.actionPlans[f.Request.ActionID].reaction)
+	if f.Reaction {
+		ctx.reactionParams = &f.Parameters
+	}
 	var input *actionStepRequest
 	if f.Progress != nil && roll {
 		input = &actionStepRequest{ExecutionID: f.Progress.ID, Version: f.Progress.Version, StepID: f.Progress.StepID}
@@ -830,17 +886,25 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	if result.progress != nil && result.progress.Status != "waiting" && result.progress.Status != "completed" {
 		return nil, fmt.Errorf("Недопустимая фаза реакции")
 	}
-	commit, err := s.actionCommitFromResult(b.ss, audienceForAction(b.ss, p), Command{}, f.Request, result, "", "")
+	audience := audienceForAction(b.ss, p)
+	audience.eventTargetTokenID = ctx.eventTargetTokenID
+	commit, err := s.actionCommitFromResult(b.ss, audience, Command{}, f.Request, result, "", "")
 	if err != nil {
 		return nil, err
 	}
+	if result.Plan != nil && (len(result.Plan.areas) > 0 || len(result.Plan.areaBursts) > 0 || len(result.Plan.doors) > 0) {
+		return nil, fmt.Errorf("Реакция не поддерживает изменение карты")
+	}
+	var shot *batchProjectile
+	if len(b.impactEvents) < maxManeuverBoundaries && (result.progress == nil || result.progress.Status == "completed") {
+		shot = s.captureProjectile(b.ss, scene, f.Request)
+	}
+	var impacted []string
 	if result.Plan != nil {
-		if len(result.Plan.areas) > 0 || len(result.Plan.areaBursts) > 0 || len(result.Plan.doors) > 0 {
-			return nil, fmt.Errorf("Реакция не поддерживает изменение карты")
-		}
 		for _, c := range result.Plan.replacements {
 			b.stage(c)
 			b.markMechanical(c.ID)
+			impacted = append(impacted, c.ID)
 			delete(b.ss.combatBlockCache, c.ID)
 		}
 	}
@@ -854,6 +918,16 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	if entry.Roll != nil || entry.hasAnnouncement() || result.progress == nil || result.progress.Status != "waiting" {
 		b.checks = append(b.checks, entry)
 	}
+	var fraction *float64
+	if f.Auto && b.maneuver.Phase == "" {
+		v := b.maneuver.Fraction
+		fraction = &v
+	}
+	target := ""
+	if result.Target != nil {
+		target = result.Target.CharacterID
+	}
+	b.captureActionImpact(batchImpactEvent{id: entry.ExecutionID, actor: result.Actor.CharacterID, target: target, fraction: fraction, projectile: shot}, impacted)
 	if result.progress != nil && result.progress.Status == "waiting" {
 		return result.progress, nil
 	}
@@ -882,7 +956,8 @@ func (m *combatManeuver) reactionFrameValid(ss *Session, scene *Scene, f reactio
 	}
 	_, owner, r, ready := preparationOwner(ss, scene, prep)
 	target := scene.Tokens[f.TargetToken]
-	return ready && preparationArmed(scene, prep, r) && reactionTarget(ss, scene, owner, target, r) && reactionTargetMatches(ss, owner, target, r) && (!r.Visibility || reactionSees(ss, scene, owner, target)) && (r.Trigger == "defend" || inPreparedZone(scene, prep, r, target))
+	return ready && preparationArmed(scene, prep, r) && reactionTarget(ss, scene, owner, target, r) && reactionTargetMatches(ss, owner, target, r) &&
+		(!r.spatialTrigger() || inPreparedZone(scene, prep, r, target) && (!r.Visibility || reactionSees(ss, scene, owner, target)))
 }
 
 func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Command, from Token, rng dice.DiceRNG) (Token, error) {
@@ -903,6 +978,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 		return from, fmt.Errorf("Выберите реакцию или отказ")
 	}
 	m.Wait = nil
+	firstCheck := len(b.checks)
 	if answer.Choice == "decline" || answer.Cancel {
 		b.reactionNotice(scene, f.Owner, "Реакция отклонена")
 	}
@@ -939,6 +1015,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 		m.Suspended = nil
 		// Recheck the attack after the defensive result; invalidated attacks do not pay.
 		if m.reactionFrameValid(b.ss, scene, root) && reactionPreflight(b.ss, scene, root) == nil {
+			attackCheck := len(b.checks)
 			progress, err := b.runReactionFrame(scene, s, root, false, rng)
 			if err != nil {
 				return from, err
@@ -951,8 +1028,22 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 				m.waitFrame(scene, root)
 				return from, nil
 			}
+			// Only reciprocal shots resolved in this transaction share playback.
+			if attackCheck == firstCheck+1 && len(b.checks) == attackCheck+1 &&
+				f.Request.ActorTokenID == root.Request.TargetTokenID && f.Request.TargetTokenID == root.Request.ActorTokenID &&
+				b.ss.Ruleset.actionPlans[f.Request.ActionID].spatialPolicy.category == "projectile" &&
+				b.ss.Ruleset.actionPlans[root.Request.ActionID].spatialPolicy.category == "projectile" {
+				if b.shotExchanges == nil {
+					b.shotExchanges = map[int]int{}
+				}
+				b.shotExchanges[firstCheck], b.shotExchanges[attackCheck] = attackCheck, firstCheck
+			}
 		} else {
-			b.reactionNotice(scene, root.Owner, "Действие закрыто: условия изменились после защитного ответа")
+			notice := reactionNotice{Owner: root.Owner, Scene: scene.ID, Message: "Действие закрыто: условия изменились после защитного ответа"}
+			if len(b.checks) > firstCheck {
+				notice.After = &b.checks[len(b.checks)-1]
+			}
+			b.reactionNotices = append(b.reactionNotices, notice)
 		}
 	}
 	if m.Phase == "action" {
@@ -969,8 +1060,8 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 	return b.advanceManeuver(scene, from, nil)
 }
 
-// Automatic NPC responses still use the same validated frame and movement
-// prefix. No synthetic websocket command or independent roll path is used.
+// Automatic responses use the same validated frame and movement prefix as
+// manual responses, with the permissions of the preparation's owner.
 func (b *effectClockBatch) autoPrepared(scene *Scene, s *Server, at Token) (Token, error) {
 	if b.maneuver == nil {
 		return at, nil
@@ -988,7 +1079,7 @@ func (b *effectClockBatch) autoPrepared(scene *Scene, s *Server, at Token) (Toke
 		}
 		f := *m.Wait.Reaction
 		owner := b.ss.Members[f.Owner]
-		if owner == nil || !memberIsGM(owner) {
+		if owner == nil || owner.Revoked || !memberCanControlToken(owner, scene.Tokens[f.Request.ActorTokenID]) {
 			return at, nil
 		}
 		scene.Tokens[at.ID] = at
@@ -1002,7 +1093,7 @@ func (b *effectClockBatch) autoPrepared(scene *Scene, s *Server, at Token) (Toke
 		}
 		at = next
 	}
-	// The remaining offer is safely left to the GM rather than recursing.
+	// An offer beyond the batch limit can still be answered manually.
 	return at, nil
 }
 

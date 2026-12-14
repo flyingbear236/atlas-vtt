@@ -91,12 +91,14 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
-	reaction    bool
-	reservation string
-	forcedCheck bool
-	limits      *actionCompoundState
-	child       bool
-	manual      bool
+	eventTargetTokenID string
+	reactionParams     *reactionParameters
+	reaction           bool
+	reservation        string
+	forcedCheck        bool
+	limits             *actionCompoundState
+	child              bool
+	manual             bool
 }
 
 func (c *actionCallContext) recordResult() error {

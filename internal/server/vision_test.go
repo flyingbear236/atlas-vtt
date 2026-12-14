@@ -107,6 +107,11 @@ name = "Blind"
 application = ["character"]
 target = "stat.sight_range"
 formula = "0"
+[effect.optics]
+name = "Optics"
+application = ["character"]
+target = "stat.sight_range"
+formula = "target + 20"
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +142,12 @@ formula = "0"
 		t.Fatal("turning one observer did not selectively update the union")
 	}
 	c := ss.CharacterInstances["hero"]
+	c.EffectIDs = []string{"optics"}
+	ss.CharacterInstances[c.ID] = c
+	ss.CharacterRevision++
+	if lens := resolveVisionLens(ss, c.ID); lens.meters != 44 {
+		t.Fatalf("range bonus not applied: %v", lens.meters)
+	}
 	c.EffectIDs = []string{"blind"}
 	ss.CharacterInstances[c.ID] = c
 	ss.CharacterRevision++

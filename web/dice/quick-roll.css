@@ -61,3 +61,6 @@
 
 /* A held result remains local; the next result can still be presented. */
 .dice-total-overlay.dice-overlay-secondary{--dice-overlay-center:68dvh}
+.dice-total-overlay.dice-overlay-exchange{--dice-overlay-center:29dvh}
+.dice-total-overlay.dice-overlay-exchange.dice-overlay-secondary{--dice-overlay-center:68dvh}
+.dice-overlay-exchange .dice-overlay-content{max-height:calc(39dvh - 16px)}

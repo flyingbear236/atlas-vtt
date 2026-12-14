@@ -1,9 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionImpacts,impactLabel,impactShake} from './action-impacts.js';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {ActionImpacts,impactLabel,impactShake,movementImpactTime} from './action-impacts.js';
+import {ActionVisualGate} from './action-visual-gate.js';
 
 const tokens={a:{id:'a',characterInstanceId:'attacker',floorId:'f',x:0,y:0},b:{id:'b',characterInstanceId:'victim',floorId:'f',x:60,y:0}};
 const hit={executionId:'hit',actorId:'attacker',targetId:'victim',changes:[{name:'Здоровье',delta:'-2',negative:true}]};
+const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const impactHandler=app.slice(app.indexOf("  if(msg.type==='actionImpact'||msg.type==='actionImpactBatch'){"),app.indexOf('  if(dice.handle(msg))return;'));
+const presentationCallback=app.slice(app.indexOf('onBeforeActionPresented:async'),app.indexOf('},onActionPresented:')+1);
 test('confirmed damage flies, shakes only the target, expires and deduplicates',()=>{
  const effects=new ActionImpacts();
  assert.equal(impactLabel(hit.changes[0]),'−2 Здоровье');
@@ -33,4 +39,116 @@ test('one committed action animates multiple recipients without duplicate delive
  assert.equal(effects.entries.length,2);
  assert.equal(effects.addBatch(batch,{...tokens,...extra},10),false);
  assert.equal(effects.entries.length,2);
+});
+
+test('movement impact is synchronized to the confirmed prefix, not its endpoint',()=>{
+ const effects=new ActionImpacts(), now=100, hitAt=movementImpactTime({progress:.5},{start:100,duration:800},now);
+ assert.equal(hitAt,500);assert.equal(movementImpactTime({progress:.5},null,now),now);
+ assert.equal(effects.add({...hit,hitAt},tokens,now),true);
+ assert.equal(effects.timeUntilHit('hit',now),400);
+ effects.update(490);assert.equal(effects.offsets.size,0);
+ effects.update(550);assert.notEqual(effects.offsets.get('b'),0);
+ assert.equal(effects.add({...hit,hitAt},tokens,550),false);
+});
+
+test('a prepared miss plays once above opaque fog from its confirmed positions',t=>{
+ const effects=new ActionImpacts(),projectile={floorId:'f',from:{x:10,y:15},to:{x:70,y:15}};
+ const now=100;
+ assert.equal(effects.addProjectile('miss',projectile,now,now),true);
+ assert.equal(effects.addProjectile('miss',projectile,now,now),false);
+ assert.equal(effects.timeUntilHit('miss',now),260);
+ const points=[];
+ const foregroundCtx={setTransform(){},save(){},restore(){},clearRect(){},
+  createRadialGradient(){return {addColorStop(){}};},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},
+  arc(x,y){points.push({x,y});}
+ };
+ const overlay={append(canvas){this.canvas=canvas;canvas.parentNode=this;}};
+ const document=globalThis.document;
+ globalThis.document={createElement:()=>({style:{},getContext:()=>foregroundCtx,remove(){delete this.parentNode.canvas;}})};
+ t.after(()=>{globalThis.document=document;});
+ const options={camera:{x:0,y:0,scale:1},viewport:{w:100,h:100},dpr:1,tokens:{},visuals:new Map(),floorId:'f',visible:p=>p.x<=40};
+ effects.drawForeground({...options,now:230},overlay);
+ assert.deepEqual(points,[{x:40,y:15}]);
+ assert.equal(overlay.canvas,effects.foreground);
+ effects.drawForeground({...options,now:300},overlay);
+ assert.equal(points.length,1);
+ effects.update(360);
+ effects.drawForeground({...options,now:360},overlay);
+ assert.equal(effects.active,false);
+ assert.equal(effects.offsets.size,0);
+ assert.equal(overlay.canvas,undefined);
+});
+
+test('an announced reaction at a movement stop waits for its roll and then for the hit effect',async t=>{
+ const actionImpacts=new ActionImpacts(),impactGate=new ActionVisualGate(),actionVisualGate=new ActionVisualGate();
+ t.after(()=>{impactGate.clear();actionVisualGate.clear();});
+ let now=100;
+ const delays=[];
+ const context={
+  state:{scene:{id:'scene'},tokens},dirty:false,performance:{now:()=>now},actionImpacts,impactGate,actionVisualGate,
+  areaBursts:{remaining:()=>0},movementImpactTime,confirmedCombatMoves:new Map([['b',{start:100,duration:500}]]),
+  actionPresentation:{generation:0,wait:async()=>true,delay:ms=>new Promise(resolve=>delays.push({ms,resolve}))},
+  msg:{type:'actionImpactBatch',sceneId:'scene',executionId:'counter',hasRoll:true,movement:{tokenId:'b',floorId:'f',progress:.5},
+   projectile:{floorId:'f',from:{x:0,y:0},to:{x:60,y:0}},targets:[{...hit,actorId:undefined}]}
+ };
+ runInNewContext(`(msg=>{${impactHandler}})(msg)`,context);
+ assert.equal(actionImpacts.active,false);
+ now=600;
+ const beforeMessage=runInNewContext(`({${presentationCallback}}).onBeforeActionPresented`,context);
+ let mayShow=false;
+ const complete=beforeMessage('counter').then(ready=>{mayShow=ready;});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(actionImpacts.timeUntilHit('counter',now),260);
+ assert.equal(mayShow,false);
+ const flight=delays.shift();
+ assert.equal(flight.ms,260);
+ now+=flight.ms;flight.resolve(true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(mayShow,false);
+ const impact=delays.shift();
+ assert.equal(impact.ms,1350);
+ now+=impact.ms;impact.resolve(true);
+ await complete;
+ assert.equal(mayShow,true);
+});
+
+test('the response follows the first shot and both effects finish before the messages',async t=>{
+ const actionImpacts=new ActionImpacts(),impactGate=new ActionVisualGate(),actionVisualGate=new ActionVisualGate();
+ t.after(()=>{impactGate.clear();actionVisualGate.clear();});
+ const delays=[];
+ let now=100;
+ const context={state:{scene:{id:'scene'},tokens},dirty:false,performance:{now:()=>now},actionImpacts,impactGate,actionVisualGate,
+  areaBursts:{remaining:()=>0},movementImpactTime,confirmedCombatMoves:new Map([['b',{start:100,duration:800}]]),
+  actionPresentation:{generation:0,wait:async()=>true,delay:ms=>new Promise(resolve=>delays.push({ms,resolve}))}
+ };
+ const to={x:60,y:0},from={x:0,y:0};
+ const packet={type:'actionImpactBatch',sceneId:'scene',hasRoll:true,movement:{tokenId:'b',floorId:'f',progress:.8}};
+ for(const msg of [
+  {...packet,executionId:'counter',projectile:{floorId:'f',from:to,to:from},targets:[]},
+  {...packet,executionId:'attack',projectile:{floorId:'f',from,to},targets:[{...hit,actorId:undefined}]}
+ ]){
+  context.msg=msg;
+  runInNewContext(`(msg=>{${impactHandler}})(msg)`,context);
+ }
+ assert.equal(actionImpacts.active,false);
+ const beforeMessage=runInNewContext(`({${presentationCallback}}).onBeforeActionPresented`,context);
+ let completed=false;
+ const finish=beforeMessage(['attack','counter']).then(ready=>{completed=ready;});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(actionImpacts.entries.filter(entry=>entry.projectile).map(entry=>[entry.executionId,entry.start]),[['attack',100],['counter',460]]);
+ assert.deepEqual(delays.map(delay=>delay.ms),[260,620]);
+ const [attackFlight,responseFlight]=delays.splice(0);
+ now=360;
+ attackFlight.resolve(true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(completed,false);
+ now=720;
+ responseFlight.resolve(true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(completed,false);
+ const damage=delays.shift();
+ assert.equal(damage.ms,1350);
+ now=360+damage.ms;damage.resolve(true);
+ await finish;
+ assert.equal(completed,true);
 });

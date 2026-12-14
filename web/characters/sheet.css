@@ -81,8 +81,8 @@
 .character-source-item{min-width:0;overflow:hidden;border:1px solid var(--border);border-radius:9px;background:var(--panel)}
 .character-source-heading{display:flex;align-items:center;gap:8px;min-height:48px;background:var(--raised);padding:5px 9px}
 #characterPanel .character-source-toggle{min-width:0;flex:1;display:flex;align-items:center;gap:9px;padding:3px 0;border:0;background:none;text-align:left}
-.character-source-icon{flex:0 0 31px;width:31px;height:31px;display:grid;place-items:center;background:var(--raised);border:1px solid var(--accent-border);border-radius:7px;color:var(--text)}
-.character-source-icon svg,.character-source-roll-name svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+#characterPanel .character-source-icon{flex-basis:31px;width:31px;height:31px;background:var(--raised);border:1px solid var(--accent-border);border-radius:7px}
+.character-source-icon svg{width:20px;height:20px}
 .character-source-name{min-width:0;flex:1;color:var(--text);font-size:17px;font-weight:750;line-height:1.24;overflow-wrap:normal;word-break:normal;hyphens:none}
 .character-source-chevron{flex:none;color:var(--text);font-size:19px;line-height:1;transition:transform .15s}
 .character-source-toggle[aria-expanded=false] .character-source-chevron{transform:rotate(-90deg)}
@@ -96,7 +96,6 @@
 .character-source-roll.damage.is-runnable:hover{background:var(--hover);border-color:var(--accent)}
 .character-source-roll:focus-visible,.character-source-roll:has(.character-source-roll-content:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
 .character-source-roll-name{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text);font-size:14px;font-weight:750;overflow-wrap:anywhere}
-.character-source-roll-name svg{width:17px;height:17px;flex:none;color:var(--text)}
 .character-source-roll-name button,.character-source-roll button.character-source-roll-content{margin:0;padding:0;border:0;background:none;color:inherit;text-align:left}
 .character-source-roll-name button{min-width:0;font:inherit;overflow-wrap:inherit}
 .character-source-roll-content{display:flex;align-items:center;gap:8px;min-width:0}

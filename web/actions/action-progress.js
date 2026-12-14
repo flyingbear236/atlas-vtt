@@ -58,7 +58,7 @@ export function maneuverProgressView(view){
  const reaction=view.step==='reaction',roll=view.step==='roll'||view.step==='reactionRoll';
  return {
   name:view.name||'Манёвр приостановлен',
-  stepName:view.step==='waiting'?'Ожидается ответ участника':reaction?'Использовать реакцию?':roll?(view.obsolete?'Закрыть проверку':view.canAnswer?'Бросить кубики':'Ожидается проверка'):'Ожидается решение о продолжении',
+  stepName:view.step==='waiting'?(view.responder?`Ожидаем: ${view.responder}`:'Ожидается ответ участника'):reaction?'Использовать реакцию?':roll?(view.obsolete?'Закрыть проверку':view.canAnswer?'Бросить кубики':'Ожидается проверка'):'Ожидается решение о продолжении',
   reason:[view.reason,view.targetName&&`Цель: ${view.targetName}`,view.responder&&`Отвечает ${view.responder}`,view.obsolete&&'Условия изменились',view.costs?.length&&`Стоимость: ${view.costs.map(c=>`${c.statId} ${c.amount}`).join(', ')}`].filter(Boolean).join(' · '),
   id:view.id,version:view.version,stepId:view.step,stepKind:roll?'roll':'choice',
   canContinue:view.canAnswer,canCancel:!!view.canCancel,maneuver:true,

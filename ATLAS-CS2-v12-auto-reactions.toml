@@ -1,4 +1,4 @@
-# ATLAS VTT — Counter-Strike 2 / Competitive: настольная адаптация v11 — подготовленные действия и реакции
+# ATLAS VTT — Counter-Strike 2 / Competitive: настольная адаптация v12 — простые автоматические реакции
 # Контракт ATLAS: руководство v7, движок с этапами 1–3 по аурам, манёврам и реакциям; редакция 14.12.2026. Самостоятельный TOML, UTF-8.
 # Это авторская пошаговая модель компьютерной игры, а не физическая симуляция.
 #
@@ -82,19 +82,24 @@
 #     Пульт и новые эффекты не входят в закупку обычного матча.
 
 # 12. ПОДГОТОВЛЕННЫЕ ДЕЙСТВИЯ (обычный матч, не полигон).
-#     В свой ход нажми карточку подготовки; для сектора выбери радиус на карте
-#     или подтверди весь сектор. Направление задаётся текущим взглядом.
+#     В свой ход выбери подготовку. Ближняя засада: половина дальности,
+#     +10 к меткости; дальняя: полная дальность, без бонуса. Подготовка 1/3 с,
+#     для ножа и Zeus 0,5/2 с. У винтовок дальностью 40 м вместо дальней
+#     засады — выбор зоны 10–40 м, подготовка 1–3 с и поправка от +10 до −10.
+#     Направление задаётся текущим взглядом.
 #     Сектор запоминает позицию и направление. При уходе с позиции ГМ
 #     требует отменить подготовку; автоматической отмены при движении нет.
 #     Эти действия нельзя выполнить напрямую, только в ответ на событие.
-#     Цена подготовки тратится сразу; цена исполнения — лишь при согласии.
+#     Цена подготовки тратится сразу; цена исполнения — при автоматическом срабатывании.
 #     Время восстанавливается в конце своего хода, реакция расходует будущий
 #     запас. Одна подготовка до начала следующего собственного хода.
 #     Фильтр target_when исключает союзников и выбывших до предложения.
 #     Уже находящаяся внутри видимая цель не вызывает реакцию при подготовке;
-#     требуется новое пересечение или появление на пути. Автоответ выключен.
+#     требуется новое пересечение или появление на пути. Автоответ включён.
+#     Комплект рассчитан на сервер с автоматическими реакциями игроков.
 #     Включи FOV и SpatialActions. Подготовка доступна только в бою.
 #     Уклонение: 1,5 с подготовки и 1,5 с исполнения; без отдельного ресурса.
+#     Уклонение и ответный выстрел срабатывают на действие атакующего даже вне FOV.
 #     Эффект до ближайшего конца собственного хода, не защищает от зон.
 #     В конце раунда CS2 заверши бой ATLAS или отмени все подготовки.
 #     Гранаты остаются обычными действиями: реакция с целью-точкой/area
@@ -587,8 +592,9 @@ message = "{actor.name}: обезвреживание прервано."
 ui = { tab = "tactics", section = "Цель раунда", order = 50, view = "list", visibility = "conditional", visible_when = "stat.defusing" }
 
 # === Подготовленные действия обычного матча (этап 3) ===
-# Радиусы числовые, поэтому общие огнестрельные определения разделены по
-# шести фактическим дальностям; оружие сохраняет свои damage/stock/accuracy.
+# Фиксированные радиусы: половина и максимум. У винтовок на 40 м —
+# фиксированные 20 м и регулируемые 10–40 м для проверки обоих интерфейсов.
+# Оружие сохраняет собственные damage/stock/accuracy.
 [stat.evasion]
 name = "Уклонение"
 description = "Дополнительный порог попадания прямых атак; 0 без защитного эффекта."
@@ -615,173 +621,300 @@ target = "stat.movement.cost_multiplier"
 formula = "target * 2"
 stack = "unique"
 
-[action.gun.camp_12]
-name = "Закемперить"
+[action.gun.camp_12_near]
+name = "Закемперить: ближняя"
 tags = ["action.shoot", "action.prepare"]
 primary_tag = "action.shoot"
-description = "Подготовь сектор 90° до 12 м: при появлении цели можно сделать один точный выстрел с +25 к проверке. Подготовка 2 с, выстрел 3,5 с и один заряд. Только при новом событии от противника. До следующего своего хода."
+description = "Сектор 90° 6 м. Подготовка 1 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости +10. До следующего своего хода."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
-roll = "1d100 + stat.aim + source.accuracy + 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 45, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 44, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 12, angle = 90 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1 }, radius = 6, angle = 90 }
+
+[action.gun.camp_12]
+name = "Закемперить: дальняя"
+tags = ["action.shoot", "action.prepare"]
+primary_tag = "action.shoot"
+description = "Сектор 90° 12 м. Подготовка 3 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости 0. До следующего своего хода."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 45, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 3 }, radius = 12, angle = 90 }
+
+[action.gun.camp_20_near]
+name = "Закемперить: ближняя"
+tags = ["action.shoot", "action.prepare"]
+primary_tag = "action.shoot"
+description = "Сектор 90° 10 м. Подготовка 1 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости +10. До следующего своего хода."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 44, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1 }, radius = 10, angle = 90 }
 
 [action.gun.camp_20]
-name = "Закемперить"
+name = "Закемперить: дальняя"
 tags = ["action.shoot", "action.prepare"]
 primary_tag = "action.shoot"
-description = "Подготовь сектор 90° до 20 м: при появлении цели можно сделать один точный выстрел с +25 к проверке. Подготовка 2 с, выстрел 3,5 с и один заряд. Только при новом событии от противника. До следующего своего хода."
+description = "Сектор 90° 20 м. Подготовка 3 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости 0. До следующего своего хода."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
-roll = "1d100 + stat.aim + source.accuracy + 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 45, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 45, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 20, angle = 90 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 3 }, radius = 20, angle = 90 }
+
+[action.gun.camp_25_near]
+name = "Закемперить: ближняя"
+tags = ["action.shoot", "action.prepare"]
+primary_tag = "action.shoot"
+description = "Сектор 90° 12,5 м. Подготовка 1 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости +10. До следующего своего хода."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 44, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1 }, radius = 12.5, angle = 90 }
 
 [action.gun.camp_25]
-name = "Закемперить"
+name = "Закемперить: дальняя"
 tags = ["action.shoot", "action.prepare"]
 primary_tag = "action.shoot"
-description = "Подготовь сектор 90° до 25 м: при появлении цели можно сделать один точный выстрел с +25 к проверке. Подготовка 2 с, выстрел 3,5 с и один заряд. Только при новом событии от противника. До следующего своего хода."
+description = "Сектор 90° 25 м. Подготовка 3 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости 0. До следующего своего хода."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
-roll = "1d100 + stat.aim + source.accuracy + 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 45, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 45, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 25, angle = 90 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 3 }, radius = 25, angle = 90 }
+
+[action.gun.camp_35_near]
+name = "Закемперить: ближняя"
+tags = ["action.shoot", "action.prepare"]
+primary_tag = "action.shoot"
+description = "Сектор 90° 17,5 м. Подготовка 1 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости +10. До следующего своего хода."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 44, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1 }, radius = 17.5, angle = 90 }
 
 [action.gun.camp_35]
-name = "Закемперить"
+name = "Закемперить: дальняя"
 tags = ["action.shoot", "action.prepare"]
 primary_tag = "action.shoot"
-description = "Подготовь сектор 90° до 35 м: при появлении цели можно сделать один точный выстрел с +25 к проверке. Подготовка 2 с, выстрел 3,5 с и один заряд. Только при новом событии от противника. До следующего своего хода."
+description = "Сектор 90° 35 м. Подготовка 3 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости 0. До следующего своего хода."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
-roll = "1d100 + stat.aim + source.accuracy + 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 45, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 45, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 35, angle = 90 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 3 }, radius = 35, angle = 90 }
+
+[action.gun.camp_40_near]
+name = "Закемперить: ближняя"
+tags = ["action.shoot", "action.prepare"]
+primary_tag = "action.shoot"
+description = "Сектор 90° 20 м. Подготовка 1 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости +10. До следующего своего хода."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 44, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1 }, radius = 20, angle = 90 }
 
 [action.gun.camp_40]
-name = "Закемперить"
+name = "Закемперить: выбор зоны"
 tags = ["action.shoot", "action.prepare"]
 primary_tag = "action.shoot"
-description = "Подготовь сектор 90° до 40 м: при появлении цели можно сделать один точный выстрел с +25 к проверке. Подготовка 2 с, выстрел 3,5 с и один заряд. Только при новом событии от противника. До следующего своего хода."
+description = "Выбери радиус 10–40 м, сектор 90°. Подготовка 1–3 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости от +10 до −10. До следующего своего хода."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
-roll = "1d100 + stat.aim + source.accuracy + 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 45, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "round(10 - 20 * (reaction.radius - reaction.min_radius) / (reaction.max_radius - reaction.min_radius))", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 45, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 40, angle = 90 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = "1 + round(8 * (reaction.radius - reaction.min_radius) / (reaction.max_radius - reaction.min_radius)) / 4" }, radius = 40, min_radius = 10, angle = 90 }
+
+[action.gun.camp_60_near]
+name = "Закемперить: ближняя"
+tags = ["action.shoot", "action.prepare"]
+primary_tag = "action.shoot"
+description = "Сектор 90° 30 м. Подготовка 1 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости +10. До следующего своего хода."
+target = "select(character)"
+spatial_category = "projectile"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 44, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
+apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1 }, radius = 30, angle = 90 }
 
 [action.gun.camp_60]
-name = "Закемперить"
+name = "Закемперить: дальняя"
 tags = ["action.shoot", "action.prepare"]
 primary_tag = "action.shoot"
-description = "Подготовь сектор 90° до 60 м: при появлении цели можно сделать один точный выстрел с +25 к проверке. Подготовка 2 с, выстрел 3,5 с и один заряд. Только при новом событии от противника. До следующего своего хода."
+description = "Сектор 90° 60 м. Подготовка 3 с; при новом появлении видимого противника автоматически выполняется атака за 3,5 с и один патрон. Поправка к меткости 0. До следующего своего хода."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3.5 } } }
-roll = "1d100 + stat.aim + source.accuracy + 25 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 45, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+roll = "1d100 + stat.aim + source.accuracy + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 45, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 60, angle = 90 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 3 }, radius = 60, angle = 90 }
 
 [action.gun.pin]
 name = "Прижать к земле"
 tags = ["action.shoot", "action.prepare"]
-description = "Подготовь зону входа 12 м, сектор 120°. При входе цели — до 3 зарядов, −10 к проверкам; любое нефатальное попадание удваивает цену движения и поворота цели. Подготовка 1,5 с, исполнение 3 с. Только при новом событии от противника."
+description = "Подготовь зону входа 12 м, сектор 120°. При входе видимого противника автоматически — до 3 зарядов, −10 к проверкам; любое нефатальное попадание удваивает цену движения и поворота цели. Подготовка 1,5 с, исполнение 3 с. Только при новом событии от противника."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 3 } } }
 roll = "1d100 + stat.aim + source.accuracy - 10 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(3, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 10 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - 10 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.r2 >= var.head_dc, 1, 0) + if(var.r3 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 46, preview = { "Первый бросок" = "roll", "Базовый урон" = "var.base_damage" } }
+ui = { order = 46, preview = { "Первый бросок" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}. Цель прижата к земле: движение ×2.", grant = { effect = "effect.pinned", duration = 6 } }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}. Цель прижата к земле: движение ×2.", grant = { effect = "effect.pinned", duration = 6 } }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
 primary_tag = "action.shoot"
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "enter", targets = "all", visibility = true, auto = false, uses = 1, priority = 20, reserve_cost = false, prepare_cost = { time = 1.5 }, radius = 12, angle = 120 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "enter", targets = "all", visibility = true, auto = true, uses = 1, priority = 20, reserve_cost = false, prepare_cost = { time = 1.5 }, radius = 12, angle = 120 }
 
 [action.gun.riposte]
 name = "Ответный выстрел"
 tags = ["action.shoot", "action.prepare"]
-description = "Пистолет: подготовка 1,5 с; когда видимая цель объявляет направленное на тебя действие, можно выстрелить до её результата. Исполнение 2 с и один заряд, +5 к проверке. Если противник выбыл, его действие может стать недоступным. Только при новом событии от противника."
+description = "Пистолет: подготовка 1,5 с. Когда противник объявляет направленное на тебя действие, ответный выстрел выполняется автоматически до его результата, даже если противник вне поля зрения. Исполнение 2 с и один заряд, +5 к проверке. Если противник выбыл, его действие может стать недоступным."
 target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded > 0 AND source.stock.loaded <= source.capacity", cost = { time = 2 } } }
 roll = "1d100 + stat.aim + source.accuracy + 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(1, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", heads = "if(roll >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
-ui = { order = 47, preview = { "Проверка" = "roll", "Базовый урон" = "var.base_damage" } }
+ui = { order = 47, preview = { "Проверка" = "roll", "Урон" = "var.base_damage" } }
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
 outcomes = [{ id = "kill", name = "Устранение", when = "var.hp_loss >= target.stat.hp.current AND var.raw > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "head", name = "Попадание в голову", when = "var.heads > 0", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "var.bodies > 0", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "max(0, value - var.hp_loss)" }, { path = "target.stat.armor.current", formula = "max(0, value - var.armor_loss)" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {source.name}, {target.name}; попаданий в корпус {var.bodies}, в голову {var.heads}; потеря HP {var.hp_loss}, брони {var.armor_loss}, награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: {source.name}, промах по {target.name}; расход {var.rounds}." }]
 primary_tag = "action.shoot"
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "defend", targets = "all", visibility = true, auto = false, uses = 1, priority = 30, reserve_cost = false, prepare_cost = { time = 1.5 } }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "defend", targets = "all", visibility = false, auto = true, uses = 1, priority = 30, reserve_cost = false, prepare_cost = { time = 1.5 } }
 
-[action.knife.camp]
-name = "Закемперить"
+[action.knife.camp_near]
+name = "Закемперить: ближняя"
 tags = ["action.melee", "action.prepare"]
-description = "Ближняя засада: подготовь круг 1.5 м, ответь на появление видимой цели. Подготовка 1,5 с, исполнение 2 с, +15 к проверке. Только при новом событии от противника."
+description = "Круг 0,75 м. Подготовка 0,5 с; при новом появлении видимого противника автоматически выполняется атака за 2 с. Поправка к меткости +10. До следующего своего хода."
 target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0", cost = { time = 2 } } }
-roll = "1d100 + stat.aim + 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { raw = "65", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+roll = "1d100 + stat.aim + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", raw = "65", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+ui = { order = 54, preview = { "Проверка" = "roll", "Урон" = "var.raw" } }
+outcomes = [{ id = "kill", name = "Устранение", when = "roll >= 48 + target.stat.evasion AND var.loss >= target.stat.hp.current", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "roll >= 48 + target.stat.evasion", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах по {target.name}." }]
+primary_tag = "action.melee"
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 0.5 }, radius = 0.75, angle = 360 }
+
+[action.knife.camp]
+name = "Закемперить: дальняя"
+tags = ["action.melee", "action.prepare"]
+description = "Круг 1,5 м. Подготовка 2 с; при новом появлении видимого противника автоматически выполняется атака за 2 с. Поправка к меткости 0. До следующего своего хода."
+target = "select(character)"
+spatial_category = "melee"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0", cost = { time = 2 } } }
+roll = "1d100 + stat.aim + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", raw = "65", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
 ui = { order = 55, preview = { "Проверка" = "roll", "Урон" = "var.raw" } }
 outcomes = [{ id = "kill", name = "Устранение", when = "roll >= 48 + target.stat.evasion AND var.loss >= target.stat.hp.current", color = "#D5A445", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "hit", name = "Попадание", when = "roll >= 48 + target.stat.evasion", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах по {target.name}." }]
 primary_tag = "action.melee"
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1.5 }, radius = 1.5, angle = 360 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 1.5, angle = 360 }
 
-[action.zeus_camp]
-name = "Закемперить"
+[action.zeus_camp_near]
+name = "Закемперить: ближняя"
 tags = ["action.melee", "action.prepare"]
 primary_tag = "action.melee"
-description = "Ближняя засада: подготовь круг 2 м, ответь на появление видимой цели. Подготовка 1,5 с, исполнение 2 с, +20 к проверке. Только при новом событии от противника."
+description = "Круг 1 м. Подготовка 0,5 с; при новом появлении видимого противника автоматически выполняется атака за 2 с и заряд. Поправка к меткости +10. До следующего своего хода."
 target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded == 1", cost = { time = 2 } } }
-roll = "1d100 + stat.aim + 20 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
-var = { loss = "min(max(0, target.stat.hp.current), source.damage)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+roll = "1d100 + stat.aim + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "10", loss = "min(max(0, target.stat.hp.current), source.damage)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
+apply = { path = "source.stock.loaded", formula = "value - 1" }
+outcomes = [{ id = "hit", name = "Попадание", when = "roll >= 55 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах; заряд Zeus израсходован." }]
+ui = { tab = "actions", section = "Оружие", order = 60, view = "list", preview = { "Проверка" = "roll" } }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 0.5 }, radius = 1, angle = 360 }
+
+[action.zeus_camp]
+name = "Закемперить: дальняя"
+tags = ["action.melee", "action.prepare"]
+primary_tag = "action.melee"
+description = "Круг 2 м. Подготовка 2 с; при новом появлении видимого противника автоматически выполняется атака за 2 с и заряд. Поправка к меткости 0. До следующего своего хода."
+target = "select(character)"
+spatial_category = "melee"
+range = { formula = "source.range_m", unit = "m" }
+modes = { standard = { name = "Исполнить", when = "stat.hp.current > 0 AND source.stock.loaded == 1", cost = { time = 2 } } }
+roll = "1d100 + stat.aim + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
+var = { camp_bonus = "0", loss = "min(max(0, target.stat.hp.current), source.damage)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
 apply = { path = "source.stock.loaded", formula = "value - 1" }
 outcomes = [{ id = "hit", name = "Попадание", when = "roll >= 55 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", color = "#43A76C", apply = [{ path = "target.stat.hp.current", formula = "value - var.loss" }, { path = "actor.stat.cash.base", formula = "clamp(value + var.reward, 0, 16000)" }], message = "{actor.name}: {target.name} теряет {var.loss} HP; награда ${var.reward}." }, { id = "miss", name = "Промах", color = "#B96262", message = "{actor.name}: промах; заряд Zeus израсходован." }]
 ui = { tab = "actions", section = "Оружие", order = 61, view = "list", preview = { "Проверка" = "roll" } }
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = false, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 1.5 }, radius = 2, angle = 360 }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "appearance", targets = "all", visibility = true, auto = true, uses = 1, priority = 10, reserve_cost = false, prepare_cost = { time = 2 }, radius = 2, angle = 360 }
 
 [action.evade]
 name = "Уклонение"
-description = "Подготовка за 1,5 с. При объявлении видимого направленного на тебя действия противника можно уклониться за 1,5 с: порог попадания +25 до ближайшего конца собственного хода. Не защищает от гранат и зон."
+description = "Подготовка за 1,5 с. При объявлении направленного на тебя действия противника автоматически уклоняешься (даже вне поля зрения) за 1,5 с: порог попадания +25 до ближайшего конца собственного хода. Не защищает от гранат и зон."
 tags = ["action.defend", "action.prepare"]
 primary_tag = "action.defend"
 target = "self"
 modes = { standard = { name = "Уклониться", when = "stat.hp.current > 0", cost = { time = 1.5 } } }
-reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "defend", targets = "all", visibility = true, auto = false, uses = 1, priority = 40, reserve_cost = false, prepare_cost = { time = 1.5 } }
+reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "defend", targets = "all", visibility = false, auto = true, uses = 1, priority = 40, reserve_cost = false, prepare_cost = { time = 1.5 } }
 grant = { effect = "effect.evasion", duration = 6 }
 message = "{actor.name}: уклонение, порог попадания +25."
 ui = { tab = "tactics", section = "Реакции", order = 10, view = "list" }
@@ -805,7 +938,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 20, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.reload", "action.gun.camp_20", "action.gun.pin", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.pin", "action.gun.riposte"]
 
 [object.p2000]
 name = "P2000"
@@ -826,7 +959,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 13, reserve = 4 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.usp]
 name = "USP-S"
@@ -847,7 +980,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 12, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.dual]
 name = "Dual Berettas"
@@ -868,7 +1001,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 30, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.p250]
 name = "P250"
@@ -889,7 +1022,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 13, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.cz]
 name = "CZ75-Auto"
@@ -910,7 +1043,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 12, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_20", "action.gun.pin", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.pin", "action.gun.riposte"]
 
 [object.five]
 name = "Five-SeveN"
@@ -931,7 +1064,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 20, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.tec]
 name = "Tec-9"
@@ -952,7 +1085,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 18, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.r8]
 name = "R8 Revolver"
@@ -973,7 +1106,7 @@ accuracy = 0
 reload_s = 0.8
 stock = { loaded = 8, reserve = 16 }
 resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.deagle]
 name = "Desert Eagle"
@@ -994,7 +1127,7 @@ accuracy = 0
 reload_s = 1.5
 stock = { loaded = 7, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20", "action.gun.riposte"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_20_near", "action.gun.camp_20", "action.gun.riposte"]
 
 [object.mac10]
 name = "MAC-10"
@@ -1015,7 +1148,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 30, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.ump]
 name = "UMP-45"
@@ -1036,7 +1169,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 25, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.mp9]
 name = "MP9"
@@ -1057,7 +1190,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 30, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.bizon]
 name = "PP-Bizon"
@@ -1078,7 +1211,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 64, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.mp5]
 name = "MP5-SD"
@@ -1099,7 +1232,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 30, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.mp7]
 name = "MP7"
@@ -1120,7 +1253,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 30, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.p90]
 name = "P90"
@@ -1141,7 +1274,7 @@ accuracy = 2
 reload_s = 2
 stock = { loaded = 50, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_25_near", "action.gun.camp_25", "action.gun.pin"]
 
 [object.galil]
 name = "Galil AR"
@@ -1162,7 +1295,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 35, reserve = 4 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.famas]
 name = "FAMAS"
@@ -1183,7 +1316,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 25, reserve = 4 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.ak]
 name = "AK-47"
@@ -1204,7 +1337,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 30, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.m4s]
 name = "M4A1-S"
@@ -1225,7 +1358,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 20, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.m4]
 name = "M4A4"
@@ -1246,7 +1379,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 30, reserve = 4 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.sg]
 name = "SG 553"
@@ -1267,7 +1400,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 30, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.aug]
 name = "AUG"
@@ -1288,7 +1421,7 @@ accuracy = 7
 reload_s = 2.5
 stock = { loaded = 30, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_40_near", "action.gun.camp_40", "action.gun.pin"]
 
 [object.ssg]
 name = "SSG 08"
@@ -1309,7 +1442,7 @@ accuracy = 9
 reload_s = 3
 stock = { loaded = 10, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60_near", "action.gun.camp_60"]
 
 [object.awp]
 name = "AWP"
@@ -1330,7 +1463,7 @@ accuracy = 9
 reload_s = 3
 stock = { loaded = 5, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60_near", "action.gun.camp_60"]
 
 [object.g3]
 name = "G3SG1"
@@ -1351,7 +1484,7 @@ accuracy = 9
 reload_s = 3
 stock = { loaded = 20, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60_near", "action.gun.camp_60"]
 
 [object.scar]
 name = "SCAR-20"
@@ -1372,7 +1505,7 @@ accuracy = 9
 reload_s = 3
 stock = { loaded = 20, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_60_near", "action.gun.camp_60"]
 
 [object.nova]
 name = "Nova"
@@ -1393,7 +1526,7 @@ accuracy = 4
 reload_s = 0.8
 stock = { loaded = 8, reserve = 32 }
 resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_12"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_12_near", "action.gun.camp_12"]
 
 [object.sawed]
 name = "Sawed-Off"
@@ -1414,7 +1547,7 @@ accuracy = 4
 reload_s = 0.8
 stock = { loaded = 7, reserve = 32 }
 resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_12"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_12_near", "action.gun.camp_12"]
 
 [object.mag7]
 name = "MAG-7"
@@ -1435,7 +1568,7 @@ accuracy = 4
 reload_s = 2.5
 stock = { loaded = 5, reserve = 3 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_12"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.reload", "action.gun.camp_12_near", "action.gun.camp_12"]
 
 [object.xm]
 name = "XM1014"
@@ -1456,7 +1589,7 @@ accuracy = 4
 reload_s = 0.8
 stock = { loaded = 7, reserve = 32 }
 resource_fields = { "stock.loaded" = "Заряды", "stock.reserve" = "Запасные заряды" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_12"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.load_one", "action.gun.camp_12_near", "action.gun.camp_12"]
 
 [object.negev]
 name = "Negev"
@@ -1477,7 +1610,7 @@ accuracy = 0
 reload_s = 4
 stock = { loaded = 150, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_35", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_35_near", "action.gun.camp_35", "action.gun.pin"]
 
 [object.m249]
 name = "M249"
@@ -1498,7 +1631,7 @@ accuracy = 0
 reload_s = 4
 stock = { loaded = 100, reserve = 2 }
 resource_fields = { "stock.loaded" = "Патроны", "stock.reserve" = "Запасные магазины" }
-actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_35", "action.gun.pin"]
+actions = ["action.gun.tap", "action.gun.aim", "action.gun.burst", "action.gun.spray", "action.gun.reload", "action.gun.camp_35_near", "action.gun.camp_35", "action.gun.pin"]
 
 [object.zeus]
 name = "Zeus x27"
@@ -1513,12 +1646,12 @@ capacity = 1
 initial_reserve = 0
 stock = { loaded = 1, reserve = 0 }
 resource_fields = { "stock.loaded" = "Заряды" }
-actions = ["action.zeus", "action.zeus_camp"]
+actions = ["action.zeus", "action.zeus_camp_near", "action.zeus_camp"]
 
 [object.knife]
 name = "Нож"
 tags = ["item.melee_weapon"]
-description = "Стартовый предмет обеих команд. Два самостоятельных действия ближнего боя."
+description = "Стартовый предмет обеих команд. Два удара ближнего боя и две автоматические засады."
 price = 0
 reward = 1500
 range_m = 1.5
@@ -2734,22 +2867,22 @@ actions = ["action.open_door", "action.close_door"]
 
 # === Приёмка подготовленных действий в обычном матче ===
 # A. AWP и Glock: выбери направление, подготовь сектор, закончи ход. Цель
-#    проходит через видимый проём с невидимыми концами. Ожидается остановка
-#    в первой допустимой точке; до принятия нет расхода патрона. Отказ — путь
-#    продолжается, подготовка сохраняется, тот же манёвр не повторяет предложение.
+#    проходит через видимый проём с невидимыми концами. Атака автоматически
+#    разрешается в первой допустимой точке, патрон списывается один раз.
+#    Если движение всё ещё доступно, путь продолжается без ручного ответа.
 # B. Подготовь Knife и Zeus на разных бойцах; проверь индивидуальную дальность,
 #    заряд Zeus и принадлежность источника. Снятие предмета исключает исполнение.
 # C. Подготовь «Прижать к земле» на автомате. При входе в сектор и попадании
 #    оставшийся путь перепроверяется с множителем ×2; при промахе штрафа нет.
-# D. Два бойца подготовились: один на появление, второй на уклонение. Принять
-#    оба предложения: защитный эффект действует до расчёта атаки, патрон
+# D. Два бойца подготовились: один на появление, второй на уклонение.
+#    Оба ответа автоматические: защитный эффект действует до расчёта атаки, патрон
 #    списывается один раз, управление возвращается автору манёвра.
-# E. Пистолетный «Ответный выстрел» против обычной прямой атаки: при выбытии
-#    атакующего сервер перепроверяет исходное действие; проверь отказ отдельно.
+# E. Пистолетный «Ответный выстрел» против обычной атаки из-за пределов FOV.
+#    Проверь автоматический ответ и перепроверку исходного действия при выбытии атакующего.
 # F. Союзник и выбывший не вызывают предложения. Видимый противник внутри
 #    сектора при подготовке не вызывает события до нового входа/появления.
 #    Прямой вызов реактивного действия должен быть отклонён сервером.
 # G. Уклонение стоит 1,5 с подготовки и 1,5 с исполнения; отмена не возвращает подготовку,
-#    согласие расходует 1,5 с времени. Проверь повтор ответа, конец боя и смену владельца.
+#    срабатывание расходует 1,5 с времени. Проверь дубликат команды, конец боя и смену владельца.
 # H. Реакции не должны появляться в свободном режиме. Обязательные проверки
 #    аур остаются независимыми. Это сценарии приёмки, не выполненные прогоны.

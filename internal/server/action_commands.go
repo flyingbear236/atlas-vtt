@@ -109,11 +109,12 @@ func peerCanReadTrace(p *peer) bool {
 }
 
 type actionAudience struct {
-	session *Session
-	peer    *peer
-	scene   *Scene
-	floors  map[string]float64
-	vision  *peerVision
+	session            *Session
+	peer               *peer
+	scene              *Scene
+	floors             map[string]float64
+	vision             *peerVision
+	eventTargetTokenID string
 }
 
 func audienceForAction(session *Session, p *peer) actionAudience {
@@ -124,6 +125,10 @@ func audienceForAction(session *Session, p *peer) actionAudience {
 		a.vision = visionForPeer(session, a.scene, p, floor)
 	}
 	return a
+}
+
+func (a actionAudience) seesActionToken(t Token, keepOwned bool) bool {
+	return a.eventTargetTokenID != "" && t.ID == a.eventTargetTokenID || a.vision.seesToken(a.scene, t, keepOwned)
 }
 
 func (a actionAudience) seesCharacter(characterID string, control bool) bool {
@@ -143,7 +148,7 @@ func (a actionAudience) seesCharacter(characterID string, control bool) bool {
 				continue
 			}
 		}
-		if !a.vision.seesToken(a.scene, t, control && visionOwnToken(a.peer, t)) {
+		if !a.seesActionToken(t, control && visionOwnToken(a.peer, t)) {
 			continue
 		}
 		if !control || peerCanControlToken(a.peer, t) {
@@ -245,6 +250,8 @@ type actionCommit struct {
 	areaClock                                                                                      *effectClockBatch
 	publishAreas                                                                                   map[string]bool
 	afterRoll                                                                                      *actionJournalEntry
+	exchange                                                                                       *actionJournalEntry
+	exchangeAttack                                                                                 bool
 }
 
 // Bound both retained history and the last result retained for each command stream.
@@ -576,7 +583,7 @@ func (m *actionCommit) apply(session *Session) {
 
 }
 
-// A direct action interrupted by an automatic NPC defense uses the same
+// A direct action interrupted by an automatic defense uses the same
 // batch transaction as movement reactions, including save rollback.
 func (m *actionCommit) resolveAutomaticDefense(session *Session, s *Server) error {
 	if m.deferred == nil || m.deferred.Wait == nil || m.deferred.Wait.Reaction == nil || !m.deferred.Wait.Reaction.Auto {
@@ -750,14 +757,32 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		event.ObjectText = "" // private reaction is delivered in the initiator receipt
 		event.Trace = nil
 		afterRoll := audience.presentationID(m.afterRoll)
-		if event.Roll != nil {
-			s.send(p, map[string]any{"type": "actionRoll", "executionId": event.ExecutionID, "rollRevision": session.RollRevision, "event": event})
+		var counterpart ActionEvent
+		var showExchange bool
+		if m.exchange != nil {
+			counterpart, showExchange = audience.project(m.exchange)
 		}
-		if event.WorkflowID != "" && event.Roll == nil && len(messages) == 0 {
-			s.send(p, map[string]any{"type": "actionStageEvent", "event": event, "afterRollId": afterRoll})
-		}
-		for i, text := range messages {
-			s.send(p, map[string]any{"type": "actionMessage", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actionRevision": event.Revision, "index": i, "message": text, "event": event, "afterRollId": afterRoll})
+		if showExchange {
+			if m.exchangeAttack {
+				attack := event
+				attack.Messages = messages
+				counterpart.Trace, counterpart.ObjectText = nil, ""
+				s.send(p, map[string]any{"type": "actionExchange", "sceneId": attack.SceneID, "events": [2]ActionEvent{attack, counterpart}, "afterRollId": afterRoll})
+			}
+		} else {
+			if event.Roll != nil {
+				message := map[string]any{"type": "actionRoll", "executionId": event.ExecutionID, "rollRevision": session.RollRevision, "event": event}
+				if afterRoll != "" {
+					message["afterRollId"] = afterRoll
+				}
+				s.send(p, message)
+			}
+			if event.WorkflowID != "" && event.Roll == nil && len(messages) == 0 {
+				s.send(p, map[string]any{"type": "actionStageEvent", "event": event, "afterRollId": afterRoll})
+			}
+			for i, text := range messages {
+				s.send(p, map[string]any{"type": "actionMessage", "executionId": event.ExecutionID, "sceneId": event.SceneID, "actionRevision": event.Revision, "index": i, "message": text, "event": event, "afterRollId": afterRoll})
+			}
 		}
 		if trace != nil && peerCanReadTrace(p) {
 			event.Trace = trace

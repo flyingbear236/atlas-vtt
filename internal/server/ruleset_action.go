@@ -396,6 +396,11 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		return err
 	}
 	r.result.diagnosticStage = "frame_setup"
+	var reactionParams *reactionParameters
+	if r.callContext != nil {
+		reactionParams = r.callContext.reactionParams
+	}
+	bindReactionParameters(bindings, plan.reaction, reactionParams)
 	r.frame = session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, rng, state.activeEffects)
 	r.frame.effectOverrides = itemEffectOverrides(effectiveCharacterConfig(actor, registry))
 	r.result.Trace = &ActionTrace{}

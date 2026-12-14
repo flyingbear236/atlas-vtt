@@ -599,9 +599,21 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				characterStateChanged = len(moveEffects.changed) > 0
 				break
 			}
-			next, err := validateCombatMove(ss, scene, p, c, old)
+			var crossings []crossingHit
+			next, err := planCombatMove(ss, scene, p, c, old, nil, &crossings)
 			if err != nil {
 				issue = err.Error()
+				break
+			}
+			if old.CharacterInstanceID != "" && slices.ContainsFunc(crossings, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+				t, err = moveEffects.beginManeuver(scene, p, c, path, []auraEvent{})
+				if err != nil {
+					issue = err.Error()
+					break
+				}
+				maneuverChanged = true
+				characterStateChanged = len(moveEffects.changed) > 0
 				break
 			}
 			if next.ID != "" {

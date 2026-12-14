@@ -191,7 +191,8 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 	if point.FloorID != floor || scene.Floors[floor].ID == "" || !maptools.ValidMapPoint(point.ScenePoint) {
 		return fmt.Errorf("Цель должна быть на этаже исполнителя")
 	}
-	if scene.ObstacleSettings.FieldOfView && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {
+	eventTarget := plan.selector == "select(character)" && r.callContext != nil && req.TargetTokenID == r.callContext.eventTargetTokenID && req.TargetTokenID != ""
+	if scene.ObstacleSettings.FieldOfView && !eventTarget && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {
 		return fmt.Errorf("Цель недоступна")
 	}
 	r.spatial = actionSpatialContext{scene, actor, point, true}
