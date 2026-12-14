@@ -935,6 +935,7 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
 	maneuver              *combatManeuver
+	reactionNotices       []reactionNotice
 	checks                []actionJournalEntry
 	realtimeCheck         *auraEvent
 	auraWrites            map[*auraBinding]int
@@ -986,6 +987,7 @@ func (b *effectClockBatch) rollback() {
 }
 
 func (b *effectClockBatch) publish(s *Server, now time.Time) {
+	publishReactionNotices(s, b.ss, b.reactionNotices)
 	for _, e := range b.checks {
 		s.publishAction(b.ss, &actionCommit{entry: e})
 	}

@@ -172,6 +172,16 @@ export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
     areaColor:areaColor(area?.color)};
 }
 
+// A reaction sector is centered on the actor's confirmed pose and facing.
+// A map point selects distance only; it is never an attack target.
+export function preparationRadius(origin,point,metersPerUnit,maximum){
+ if(!(Number.isFinite(maximum)&&maximum>0&&Number.isFinite(metersPerUnit)&&metersPerUnit>0))return null;
+ if(!point)return maximum;
+ if(point.floorId!==origin.floorId||![origin.x,origin.y,point.x,point.y].every(Number.isFinite))return null;
+ const radius=Math.min(maximum,Math.hypot(point.x-origin.x,point.y-origin.y)*metersPerUnit);
+ return radius>0?radius:null;
+}
+
 // Target selection is purely local; only confirming a target enqueues the
 // authoritative action. No preliminary target request or network timer.
 export class ActionTargetPicker {
@@ -183,7 +193,9 @@ export class ActionTargetPicker {
     this.banner.setAttribute('role','status');
     this.title=document.createElement('strong');this.title.textContent='Выберите цель';
     this.status=document.createElement('small');
-    this.banner.append(this.title,this.status);
+    this.maximumButton=document.createElement('button');this.maximumButton.type='button';this.maximumButton.hidden=true;
+    this.maximumButton.textContent='Подготовить весь сектор';this.maximumButton.onclick=()=>this.confirmPreparation();
+    this.banner.append(this.title,this.status,this.maximumButton);
     (document.getElementById('stage')||document.body).append(this.banner);
   }
 
@@ -193,6 +205,11 @@ export class ActionTargetPicker {
     this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    if(targeting.preparation){
+      this.request.preparation=targeting.preparation;
+      this.title.textContent='Выберите радиус подготовки';this.maximumButton.hidden=false;
+      this.updatePreparation(null);
+    }
     this.banner.hidden=false;this.onChange?.();
     return true;
   }
@@ -218,7 +235,20 @@ export class ActionTargetPicker {
 
   chooseDoor(door){if(!this.request||this.selector!=='select(door)')return false;if(!door){this.status.textContent='Выберите дверь.';return true;}return this.submit({...this.request.action,target:{doorId:door.id,floorId:door.floorId}});}
 
-  choosePoint(point){if(!this.request||this.selector!=='select(point)')return false;return this.submit({...this.request.action,point});}
+  choosePoint(point){if(!this.request||this.selector!=='select(point)')return false;if(this.request.preparation)return this.confirmPreparation(point);return this.submit({...this.request.action,point});}
 
-  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.banner.hidden=true;this.onChange?.();}
+  updatePreparation(point){
+    const p=this.request?.preparation;if(!p)return null;
+    const radius=preparationRadius(p.origin,point,p.metersPerUnit,p.maximum);
+    this.status.textContent=radius===null?'Выберите точку на этаже персонажа, дальше его центра.':`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м · ${p.angle}°. Клик — подготовить, Esc — отмена.`;
+    return radius;
+  }
+  confirmPreparation(point=null){
+    if(!this.request?.preparation)return false;
+    const radius=this.updatePreparation(point);
+    if(radius===null)return false;
+    return this.submit({...this.request.action,radius});
+  }
+
+  close(reason='cancelled'){if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.maximumButton.hidden=true;this.banner.hidden=true;this.onChange?.();}
 }

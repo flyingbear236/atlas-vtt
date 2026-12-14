@@ -178,3 +178,18 @@ test('scene spatial settings activate targeting without range and doors use stab
  assert.equal(localActionTargeting(snapshot,{spatial:false},'gun','select(character)',{fieldOfViewEnabled:true}).spatial,true);
  picker.open('dead',action,'select(door)');picker.chooseDoor(null);assert.equal(executions.length,0);picker.chooseDoor({id:'door',floorId:'floor'});assert.deepEqual(executions,[['dead',{...action,target:{doorId:'door',floorId:'floor'}}]]);
 });
+
+test('preparation uses authored maximum by default, map distance is capped, and no attack target is submitted',t=>{
+ const {picker,executions}=fixture(t),sent=[];
+ const prep={origin:{x:10,y:20,floorId:'f',heading:90},metersPerUnit:.1,maximum:40,angle:90};
+ const open=()=>picker.open('arena',action,'select(point)',{preparation:prep,submit:(...args)=>{sent.push(args);return true;}});
+ open();assert.match(picker.status.textContent,/40 м из 40 м/);assert.equal(picker.maximumButton.hidden,false);
+ assert.equal(picker.updatePreparation({x:13,y:24,floorId:'f'}),.5);
+ assert.equal(picker.updatePreparation({x:10,y:20,floorId:'f'}),null);
+ assert.equal(picker.choosePoint({x:13,y:24,floorId:'elsewhere'}),false);assert.equal(sent.length,0);
+ picker.close();assert.equal(sent.length,0);assert.equal(picker.maximumButton.hidden,true);
+ open();picker.choosePoint({x:10,y:120,floorId:'f'});assert.deepEqual(sent[0],['arena',{...action,radius:10}]);
+ open();picker.choosePoint({x:1000,y:20,floorId:'f'});assert.deepEqual(sent[1],['arena',{...action,radius:40}]);
+ open();picker.maximumButton.onclick();assert.deepEqual(sent[2],['arena',{...action,radius:40}]);
+ assert.deepEqual(executions,[]);
+});

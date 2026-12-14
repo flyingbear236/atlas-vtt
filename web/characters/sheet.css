@@ -431,3 +431,5 @@ to{opacity:1;transform:translateY(0)}}
 /* During drag preview, even formerly grid-backed action sections use full-width rows. */
 #characterPanel .sheet-drag-preview-list>.sheet-entry,
 #characterPanel .character-sheet-editing .sheet-list>.sheet-entry{width:100%;min-width:0;grid-column:1/-1}
+
+#stage .character-action-target-prompt button:not([hidden]){pointer-events:auto;margin-top:8px;padding:5px 12px;border:1px solid var(--accent-border);border-radius:6px;color:var(--text);background:var(--panel)}

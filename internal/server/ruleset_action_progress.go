@@ -91,6 +91,8 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
+	reaction    bool
+	reservation string
 	forcedCheck bool
 	limits      *actionCompoundState
 	child       bool

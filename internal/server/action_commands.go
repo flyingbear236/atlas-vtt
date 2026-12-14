@@ -222,21 +222,29 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
-	entry                     actionJournalEntry
-	plan                      *ActionChangePlan
-	previous                  map[string]CharacterInstance
-	changed                   map[string]bool
-	previousHistory           []actionJournalEntry
-	previousAreas             []AreaEffect
-	previousDoorFloors        map[string]board.Floor
-	previousDoorSceneRevision uint64
-	progress                  *actionProgress
-	previousProgress          *actionProgress
-	earlier                   []*actionCommit
-	previousAreaDirty         bool
-	areaClock                 *effectClockBatch
-	publishAreas              map[string]bool
-	afterRoll                 *actionJournalEntry
+	reactionNotices                                                                                []reactionNotice
+	deferred                                                                                       *combatManeuver
+	deferredScene                                                                                  *Scene
+	previousManeuver                                                                               *combatManeuver
+	deferredBatch                                                                                  *effectClockBatch
+	deferredSceneRevision, deferredCharacterRevision, deferredActionRevision, deferredRollRevision uint64
+	preparationScene                                                                               *Scene
+	previousPreparations                                                                           []preparedAction
+	entry                                                                                          actionJournalEntry
+	plan                                                                                           *ActionChangePlan
+	previous                                                                                       map[string]CharacterInstance
+	changed                                                                                        map[string]bool
+	previousHistory                                                                                []actionJournalEntry
+	previousAreas                                                                                  []AreaEffect
+	previousDoorFloors                                                                             map[string]board.Floor
+	previousDoorSceneRevision                                                                      uint64
+	progress                                                                                       *actionProgress
+	previousProgress                                                                               *actionProgress
+	earlier                                                                                        []*actionCommit
+	previousAreaDirty                                                                              bool
+	areaClock                                                                                      *effectClockBatch
+	publishAreas                                                                                   map[string]bool
+	afterRoll                                                                                      *actionJournalEntry
 }
 
 // Bound both retained history and the last result retained for each command stream.
@@ -259,6 +267,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if !previewContextMatches(p, c) {
 		return nil, errors.New(previewContextChangedIssue)
 	}
+	if scene := session.Scenes[c.SceneID]; scene != nil && scene.Maneuver != nil {
+		return nil, errors.New(waitingManeuverIssue)
+	}
 	if c.ActionStep != nil {
 		return s.prepareActionStep(session, p, c, stream, digest)
 	}
@@ -275,7 +286,11 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if err := a.validateSpatialRequest(req); err != nil {
 		return nil, err
 	}
+
 	plan := session.Ruleset.actionPlans[req.ActionID]
+	if plan.reaction != nil && plan.reaction.Only {
+		return nil, errReactionOnly
+	}
 	mayPause := plan.hasChoice || plan.hasStagedRoll && session.CombatSettings.ActionRollMode == "manual"
 	if mayPause && len(session.PendingActions) >= maxPendingActions {
 		return nil, errActionProgressLimit
@@ -284,6 +299,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		if current.OwnerID == p.member.ID && (mayPause || current.Compound != nil) {
 			return nil, errActionProgressLimit
 		}
+	}
+	if m := deferForDefense(session, a, req); m != nil {
+		return &actionCommit{deferred: m, deferredScene: a.scene}, nil
 	}
 	if plan.compound {
 		return s.prepareCompoundAction(a, c, req, nil, stream, digest)
@@ -497,6 +515,11 @@ func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change Ac
 }
 
 func (m *actionCommit) apply(session *Session) {
+	if m.deferred != nil {
+		m.previousManeuver = m.deferredScene.Maneuver
+		m.deferredScene.Maneuver = m.deferred
+		return
+	}
 	if m.progress != nil {
 		m.previousProgress = session.PendingActions[m.progress.ID]
 		if m.progress.Status == "waiting" {
@@ -545,7 +568,44 @@ func (m *actionCommit) apply(session *Session) {
 	}
 	session.ActionHistory = append(session.ActionHistory, m.entry)
 	session.ActionRevision++
+	if scene := session.Scenes[m.entry.SceneID]; scene != nil && len(scene.Preparations) > 0 && !m.entry.Checkpoint {
+		m.preparationScene = scene
+		m.previousPreparations = scene.Preparations
+		m.reactionNotices = append(m.reactionNotices, prunePreparations(session, scene)...)
+	}
 
+}
+
+// A direct action interrupted by an automatic NPC defense uses the same
+// batch transaction as movement reactions, including save rollback.
+func (m *actionCommit) resolveAutomaticDefense(session *Session, s *Server) error {
+	if m.deferred == nil || m.deferred.Wait == nil || m.deferred.Wait.Reaction == nil || !m.deferred.Wait.Reaction.Auto {
+		return nil
+	}
+	scene := m.deferredScene
+	m.previousPreparations = scene.Preparations
+	m.previousHistory = session.ActionHistory
+	m.deferredSceneRevision = scene.Revision
+	m.deferredCharacterRevision = session.CharacterRevision
+	m.deferredActionRevision = session.ActionRevision
+	m.deferredRollRevision = session.RollRevision
+	b := &effectClockBatch{ss: session, maneuver: m.deferred, clockTime: time.Now()}
+	m.deferredBatch = b
+	if _, err := b.autoPrepared(scene, s, scene.Tokens[m.deferred.Path.From.ID]); err != nil {
+		return err
+	}
+	b.commitManeuverChecks()
+	if len(b.changed) > 0 {
+		session.CharacterRevision++
+	}
+	b.reactionNotices = append(b.reactionNotices, prunePreparations(session, scene)...)
+	if b.maneuver.Wait == nil && !b.maneuver.Choice {
+		scene.Maneuver = nil
+	} else {
+		scene.Maneuver = b.maneuver
+	}
+	scene.Revision++
+	return nil
 }
 
 func (m *actionCommit) reconcileAreas(session *Session) error {
@@ -565,6 +625,23 @@ func (m *actionCommit) reconcileAreas(session *Session) error {
 }
 
 func (m *actionCommit) rollback(session *Session) {
+	if m.deferred != nil {
+		m.deferredScene.Maneuver = m.previousManeuver
+		if m.deferredBatch != nil {
+			m.deferredBatch.rollback()
+			m.deferredScene.Preparations = m.previousPreparations
+			m.deferredScene.Revision = m.deferredSceneRevision
+			session.CharacterRevision = m.deferredCharacterRevision
+			session.ActionRevision = m.deferredActionRevision
+			session.RollRevision = m.deferredRollRevision
+			session.ActionHistory = m.previousHistory
+			session.combatBlockCache = nil
+		}
+		return
+	}
+	if m.preparationScene != nil {
+		m.preparationScene.Preparations = m.previousPreparations
+	}
 	if m.progress != nil {
 		if m.previousProgress == nil {
 			delete(session.PendingActions, m.progress.ID)
@@ -602,6 +679,17 @@ func (m *actionCommit) rollback(session *Session) {
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
+	publishReactionNotices(s, session, m.reactionNotices)
+	if m.deferred != nil {
+		s.publishMapState(session, m.deferredScene)
+		if m.deferredBatch != nil {
+			m.deferredBatch.publish(s, time.Now())
+		}
+		return
+	}
+	if m.preparationScene != nil && len(m.previousPreparations) != len(m.preparationScene.Preparations) {
+		s.publishMapState(session, m.preparationScene)
+	}
 	if m.plan != nil && len(m.plan.doors) > 0 {
 		scene := session.Scenes[m.plan.SceneID]
 		floors := map[string]bool{}

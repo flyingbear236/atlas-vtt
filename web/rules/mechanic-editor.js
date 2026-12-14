@@ -189,6 +189,7 @@ export class MechanicEditor {
   this.field(box,draft,'target','Цель',{options:targets});this.field(box,draft,'roll','Формула броска',{placeholder:'1d20 + stat.attack'});
   this.field(box,draft,'outcomes','Именованные исходы (TOML, первый подходящий)',{type:'raw',placeholder:'[{ id = "hit", name = "Попадание", when = "roll >= target.stat.ac", message = "Попадание" }, { id = "miss", name = "Промах" }]'});
   this.field(box,draft,'cost','Стоимость действия (TOML)',{type:'raw',placeholder:'{ ap = 1, mana = 2 }'});
+  this.field(box,draft,'reaction','Подготовленная реакция (TOML)',{type:'raw',placeholder:'{ trigger = "appearance", radius = 12, angle = 90, targets = "all", target_when = "target.stat.team != stat.team", only = true, visibility = true, uses = 1, reserve_cost = true, prepare_cost = { ap = 1 } }'});
   this.field(box,draft,'modes','Способы выполнения (TOML)',{type:'raw',placeholder:'{ normal = { name = "Обычный", cost = { time = 1 } }, quick = { name = "Быстрый", when = "stat.trained", cost = { stamina = 2 } } }'});
   this.field(box,draft,'steps','Этапы выполнения (TOML)',{type:'raw',placeholder:'[{ id = "test", kind = "roll", name = "Проверка", formula = "1d6", next = "outcome" }, { id = "outcome", kind = "branch", cases = [{ id = "slip", when = "result.test <= 2", name = "Срыв", color = "#AA66CC", message = "Опора подвела", next = "done" }], otherwise = { id = "balanced", name = "Устойчиво", next = "done" } }, { id = "done", kind = "finish" }]'});
   this.field(box,draft,'spatial','Пространственная проверка',{type:'boolean',options:yesNo});

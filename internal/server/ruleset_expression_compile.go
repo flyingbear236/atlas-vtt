@@ -157,6 +157,15 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.Values()["formula"], exprDynamic, targets...)
 				add("when", fields.Values()["when"], exprBool)
 			case "action":
+				if raw, ok := fields.Values()["reaction"]; ok {
+					reaction, err := parseReaction(raw, s.Registry.Stats)
+					if err != nil {
+						return fmt.Errorf("%s: %w", owner, err)
+					}
+					if reaction.TargetWhen != "" {
+						c.sites[owner+".reaction.target_when"] = expressionSite{kind: "reactionFilter", owner: owner, field: "reaction.target_when", source: reaction.TargetWhen, expected: exprBool, selector: "select(character)"}
+					}
+				}
 				if raw, ok := fields.Values()["modes"]; ok {
 					modes, err := parseActionModes(raw, s.Registry.Stats)
 					if err != nil {
@@ -542,6 +551,9 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
+	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && p[1] == "stat") {
+		return "", fmt.Errorf("reaction.target_when may only read actor and target stats: %q", address)
+	}
 	if site.kind == "actionMode" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && p[1] == "stat") {
 		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
 	}

@@ -215,6 +215,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			cmd := command.InitiativeCommand
 			oldManeuver := scene.Maneuver
+			oldPreparations := scene.Preparations
 			oldEpoch := scene.RealtimeMoveEpoch
 			if oldManeuver != nil && (cmd == nil || cmd.Operation != "end") {
 				issue = waitingManeuverIssue
@@ -224,6 +225,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			next, err := clock.initiativeWithAuras(scene, cmd, time.Now())
 			if err != nil {
 				scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch = old, oldManeuver, oldEpoch
+				scene.Preparations = oldPreparations
 				clock.rollback()
 				session.CombatSettings = oldSettings
 				session.EffectTimeDisabled = oldTimeDisabled
@@ -232,6 +234,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			scene.Initiative = next
+			clock.reactionNotices = append(clock.reactionNotices, prunePreparations(session, scene)...)
 			if cmd.Operation == "start" && scene.hasAuras() {
 				scene.RealtimeMoveEpoch = scene.Revision + 1
 			}
@@ -242,6 +245,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			restore = func() {
 				scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch = old, oldManeuver, oldEpoch
+				scene.Preparations = oldPreparations
 				session.ActionHistory, session.ActionRevision, session.RollRevision = oldHistory, oldActionRevision, oldRollRevision
 				session.CombatSettings = oldSettings
 				clock.rollback()

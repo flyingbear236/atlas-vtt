@@ -103,6 +103,9 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 		return run.failure("context", err)
 	}
 	action := session.Ruleset.actionPlans[req.ActionID]
+	if action.reaction != nil && action.reaction.Only && (call == nil || !call.reaction) {
+		return run.failure("context", errReactionOnly)
+	}
 	if len(action.steps) != 0 && action.steps[0].kind == "target" &&
 		(run.missingOptionalTarget || action.selector == "select(point)" && req.Point == nil) {
 		return run.failure("target", errActionTargetNeeded)

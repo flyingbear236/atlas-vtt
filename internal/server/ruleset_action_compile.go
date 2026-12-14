@@ -11,6 +11,7 @@ import (
 )
 
 type compiledAction struct {
+	reaction      *reactionRule
 	callOnly      bool
 	compound      bool
 	hasChoice     bool
@@ -118,6 +119,14 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		body := def.V04.Values()
 		owner := "action." + id
 		plan := compiledAction{}
+		reaction, err := parseReaction(body["reaction"], nil)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", owner, err)
+		}
+		plan.reaction = reaction
+		if reaction != nil {
+			reaction.TargetFilter = c.programs[owner+".reaction.target_when"]
+		}
 		plan.callOnly, _ = body["call_only"].(bool)
 		plan.selector, _ = body["target"].(string)
 		plan.spatialPolicy = readActionSpatial(body)
@@ -215,10 +224,12 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				}
 				plan.steps = append(plan.steps, step)
 			}
+			if plan.reaction != nil && !reactionFrameSupported(plan) {
+				return nil, fmt.Errorf("%s: unsupported reaction action", owner)
+			}
 			plans[id] = plan
 			continue
 		}
-		var err error
 		plan.direct, err = c.compileActionConsequences(site, "", body)
 		if err != nil {
 			return nil, err
@@ -236,6 +247,9 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				return nil, err
 			}
 			plan.outcomes = append(plan.outcomes, b)
+		}
+		if plan.reaction != nil && !reactionFrameSupported(plan) {
+			return nil, fmt.Errorf("%s: unsupported reaction action", owner)
 		}
 		plans[id] = plan
 	}

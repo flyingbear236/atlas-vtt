@@ -35,6 +35,7 @@ type Scene struct {
 	Tokens            map[string]Token        `json:"tokens"`
 	Transitions       map[string]Transition   `json:"transitions"`
 
+	Preparations             []preparedAction         `json:"preparations,omitempty"`
 	Maneuver                 *combatManeuver          `json:"maneuver,omitempty"`
 	Areas                    []AreaEffect             `json:"areas,omitempty"`
 	MapTools                 maptools.MapToolSettings `json:"mapTools,omitempty"`

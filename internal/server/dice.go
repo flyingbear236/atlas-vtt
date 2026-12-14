@@ -503,7 +503,10 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 			issue = err.Error()
 		} else {
 			action.apply(session)
-			if err := action.reconcileAreas(session); err != nil {
+			if err = action.resolveAutomaticDefense(session, s); err == nil {
+				err = action.reconcileAreas(session)
+			}
+			if err != nil {
 				action.rollback(session)
 				session.RollRevision = oldRevision
 				action = nil
@@ -533,7 +536,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		copy := cloneRollEvent(*event)
 		receipt.RollEvent = &copy
 	}
-	if action != nil {
+	if action != nil && action.deferred == nil {
 		receipt.Action = &action.entry
 	}
 	newActionStream := command.Type == "actionExecute" && !knownStream

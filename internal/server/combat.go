@@ -260,7 +260,7 @@ func (entry actionCostEntry) debit(state EffectiveCharacter, frame *ExpressionFr
 	return actionCostDebit{entry.stat, resource.Current, after}, amount, ok, err
 }
 
-func (a compiledAction) selectPayment(costs [][]actionCostEntry, registry EffectiveRegistry, state EffectiveCharacter, frame *ExpressionFrame, inCombat, preview bool) (actionPayment, error) {
+func (a compiledAction) selectPayment(costs [][]actionCostEntry, registry EffectiveRegistry, state EffectiveCharacter, frame *ExpressionFrame, inCombat, preview bool, reservations ...map[string]int64) (actionPayment, error) {
 	var firstFailed []actionCostEntry
 	for _, option := range costs {
 		payment := actionPayment{costKnown: true}
@@ -274,6 +274,11 @@ func (a compiledAction) selectPayment(costs [][]actionCostEntry, registry Effect
 			debit, amount, ok, err := entry.debit(state, frame)
 			if err != nil {
 				return actionPayment{}, err
+			}
+			if ok && len(reservations) > 0 {
+				if held := reservations[0][entry.stat]; held > 0 && (debit.after.Type() != defs.StatTypeInteger || debit.after.Integer() < held) {
+					ok = false
+				}
 			}
 			if !ok {
 				affordable = false
@@ -384,7 +389,12 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 	if r.ordinaryActorState != nil {
 		paymentState.Resources = r.ordinaryActorState.Resources
 	}
-	payment, err := action.selectPayment(costs, r.registry, paymentState, frame, inCombat, false)
+	except := ""
+	if r.callContext != nil {
+		except = r.callContext.reservation
+	}
+	held := reservedReactionCosts(r.session, r.session.Scenes[r.plan.SceneID], cid, except)
+	payment, err := action.selectPayment(costs, r.registry, paymentState, frame, inCombat, false, held)
 	if err != nil {
 		if modeID != "" && publicBudgetError(err) == nil {
 			return fmt.Errorf("%w: %w", errActionModeCost, err)
@@ -394,7 +404,7 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 	if len(payment.debits) == 0 {
 		return nil
 	}
-	if inCombat && !r.combatOwnTurn {
+	if inCombat && !r.combatOwnTurn && (r.callContext == nil || !r.callContext.reaction) {
 		return errBudgetWrongTurn
 	}
 	draft := r.draft(cid)
@@ -805,6 +815,8 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	if err != nil {
 		return CharacterInstance{}, err
 	}
+	held := reservedReactionCosts(ss, scene, cid, "")[stat]
+	available := max(0, remaining-held)
 	multiplierText := "1"
 	if limited && moved {
 		cost, ok = movementCost(scene.MapTools.Calibration, m.From, to)
@@ -851,7 +863,7 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	}
 	if preview != nil {
 		preview.Cost = cost
-		model := &movementPreviewModel{Multiplier: multiplierText, Remaining: remaining, Maximum: maximum}
+		model := &movementPreviewModel{Multiplier: multiplierText, Remaining: available, Maximum: maximum}
 		if paid {
 			if percent, valid := turnCostPercent(effective.StatValues["stat."+stat+".turn_cost_percent"]); valid {
 				model.TurnPercent = &percent
@@ -866,7 +878,7 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	if m.ExpectedCost != nil && *m.ExpectedCost != cost {
 		return bad("Стоимость манёвра изменилась. Повторите манёвр")
 	}
-	if cost > remaining && (preview == nil || !preview.validateIntent) {
+	if cost > available && (preview == nil || !preview.validateIntent) {
 		return bad("Недостаточно ресурса перемещения")
 	}
 	if preview != nil {

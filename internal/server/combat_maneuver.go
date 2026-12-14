@@ -18,6 +18,9 @@ import (
 // One operation can wait in a scene. All fields are server-owned and only
 // the peer-specific response card is projected to clients.
 type combatManeuver struct {
+	ReactionSeen     []string
+	ReactionBoundary []string
+	Suspended        *reactionFrame
 	ID               string
 	Version          uint64
 	Author           string
@@ -51,6 +54,7 @@ type maneuverStop struct {
 }
 
 type maneuverWait struct {
+	Reaction         *reactionFrame
 	Event            auraEvent
 	Action           string
 	GeometryRevision uint64
@@ -244,7 +248,8 @@ func (b *effectClockBatch) payManeuver(scene *Scene, from Token, goal float64) (
 	}
 	step := new(big.Rat).Sub(new(big.Rat).SetFloat64(goal), new(big.Rat).SetFloat64(m.Fraction))
 	amount := new(big.Rat).Add(raw, new(big.Rat).Mul(step, rate))
-	available := big.NewRat(m.Paid+remaining, 1)
+	held := reservedReactionCosts(b.ss, scene, from.CharacterInstanceID, "")[m.Resource]
+	available := big.NewRat(m.Paid+max(0, remaining-held), 1)
 	if amount.Cmp(available) > 0 {
 		if rate.Sign() <= 0 {
 			return m.Fraction, nil
@@ -322,6 +327,9 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 	if stop, err := b.applyManeuverBoundary(scene, from, atBoundary); stop || err != nil {
 		return from, err
 	}
+	if b.offerBoundaryReactions(scene, from) {
+		return from, b.validateAuraMove()
+	}
 	if m.Fraction == 1 {
 		return from, b.validateAuraMove()
 	}
@@ -331,6 +339,21 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		goal := 1.0
 		if len(events) > 0 {
 			goal = base + (1-base)*events[0].Fraction
+		}
+		// Find reactions on the remaining prefix, then compare with the next aura.
+		reactions := b.reactionEvents(scene, auraPath{From: from, To: m.Path.To})
+		var reactionIDs []string
+		if len(reactions) > 0 {
+			reactionGoal := m.Fraction + (1-m.Fraction)*reactions[0].Fraction
+			if reactionGoal <= goal+1e-12 {
+				goal = min(goal, reactionGoal)
+				for _, e := range reactions {
+					if math.Abs(m.Fraction+(1-m.Fraction)*e.Fraction-goal) > 1e-12 {
+						break
+					}
+					reactionIDs = append(reactionIDs, e.ID)
+				}
+			}
 		}
 		end := m.Path.at(goal)
 		if !scene.movementAllowed(from.FloorID, auraPoint(from), auraPoint(end), limits) {
@@ -352,9 +375,10 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 			return end, b.validateAuraMove()
 		}
 		n := 0
-		for n < len(events) && base+(1-base)*events[n].Fraction == goal {
+		for n < len(events) && math.Abs(base+(1-base)*events[n].Fraction-goal) <= 1e-12 {
 			n++
 		}
+		m.ReactionBoundary = reactionIDs
 		if stop, err := b.applyManeuverBoundary(scene, end, events[:n]); stop || err != nil {
 			return end, err
 		}
@@ -364,6 +388,9 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 			if err != nil {
 				return end, err
 			}
+			return end, b.validateAuraMove()
+		}
+		if b.offerBoundaryReactions(scene, end) {
 			return end, b.validateAuraMove()
 		}
 		if goal == 1 {
@@ -423,6 +450,12 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 }
 
 func (m *combatManeuver) step() string {
+	if m.Wait != nil && m.Wait.Reaction != nil {
+		if m.Wait.Reaction.Progress != nil || m.Wait.Event.Reason == "execute" {
+			return "reactionRoll"
+		}
+		return "reaction"
+	}
 	if m.Choice {
 		return "continue"
 	}
@@ -450,6 +483,10 @@ func (m *combatManeuver) actionStillValid(ss *Session, scene *Scene) (AreaEffect
 }
 
 func (b *effectClockBatch) answerManeuver(scene *Scene, p *peer, c Command, rng dice.DiceRNG) (Token, error) {
+	return b.answerManeuverWithServer(scene, p, c, rng, nil)
+}
+
+func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Command, rng dice.DiceRNG, s *Server) (Token, error) {
 	saved := scene.Maneuver
 	answer := c.ManeuverAnswer
 	if saved == nil || saved.Wait == nil && !saved.Choice || answer == nil || c.Seq == 0 || saved.ID != answer.ID || saved.Version != answer.Version || saved.step() != answer.Step ||
@@ -459,8 +496,17 @@ func (b *effectClockBatch) answerManeuver(scene *Scene, p *peer, c Command, rng 
 	m := *saved
 	m.Seen = slices.Clone(saved.Seen)
 	m.Stops = slices.Clone(saved.Stops)
+	m.ReactionSeen = slices.Clone(saved.ReactionSeen)
+	m.ReactionBoundary = slices.Clone(saved.ReactionBoundary)
 	from := scene.Tokens[m.Path.From.ID]
 	gm := memberIsGM(p.member) && !p.playerPreview
+	if m.Wait != nil && m.Wait.Reaction != nil {
+		if s == nil {
+			return from, fmt.Errorf("Reaction executor unavailable")
+		}
+		b.maneuver = &m
+		return b.answerPrepared(scene, s, p, c, from, rng)
+	}
 	if m.Choice {
 		if !gm && (p.member.ID != m.Author || !peerCanControlToken(p, from)) {
 			return from, fmt.Errorf("Решение доступно автору манёвра")
@@ -639,7 +685,7 @@ func (b *effectClockBatch) beginCombatAtAura(scene *Scene, stopped Token) (mapto
 }
 
 func (m *combatManeuver) involves(tokenID string) bool {
-	return m.Path.From.ID == tokenID || m.Wait != nil && (m.Wait.Event.Source.ID == tokenID || m.Wait.Event.Target.ID == tokenID)
+	return m.Path.From.ID == tokenID || m.Suspended != nil && (m.Suspended.Request.ActorTokenID == tokenID || m.Suspended.TargetToken == tokenID) || m.Wait != nil && (m.Wait.Event.Source.ID == tokenID || m.Wait.Event.Target.ID == tokenID)
 }
 
 func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.InitiativeCommand, now time.Time) (maptools.InitiativeState, error) {
@@ -695,17 +741,20 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 }
 
 type maneuverView struct {
-	CanResume bool   `json:"canResume,omitempty"`
-	Obsolete  bool   `json:"obsolete,omitempty"`
-	ID        string `json:"id"`
-	Version   uint64 `json:"version"`
-	Step      string `json:"step"`
-	TokenID   string `json:"tokenId,omitempty"`
-	Responder string `json:"responder,omitempty"`
-	Name      string `json:"name,omitempty"`
-	CanAnswer bool   `json:"canAnswer,omitempty"`
-	CanCancel bool   `json:"canCancel,omitempty"`
-	Paid      int64  `json:"paid,omitempty"`
+	Costs      []actionModeCost `json:"costs,omitempty"`
+	Reason     string           `json:"reason,omitempty"`
+	TargetName string           `json:"targetName,omitempty"`
+	CanResume  bool             `json:"canResume,omitempty"`
+	Obsolete   bool             `json:"obsolete,omitempty"`
+	ID         string           `json:"id"`
+	Version    uint64           `json:"version"`
+	Step       string           `json:"step"`
+	TokenID    string           `json:"tokenId,omitempty"`
+	Responder  string           `json:"responder,omitempty"`
+	Name       string           `json:"name,omitempty"`
+	CanAnswer  bool             `json:"canAnswer,omitempty"`
+	CanCancel  bool             `json:"canCancel,omitempty"`
+	Paid       int64            `json:"paid,omitempty"`
 }
 
 func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuverView {
@@ -736,12 +785,32 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 	if responder == "" {
 		out.Responder = "Ведущий"
 	}
+	if !canAnswer && m.Wait != nil && m.Wait.Reaction != nil {
+		return &maneuverView{Step: "waiting", TokenID: out.TokenID}
+	}
 	if canAnswer {
 		out.ID, out.Version = m.ID, m.Version
 		out.CanAnswer, out.CanCancel = true, gm || m.Choice
 		out.Paid = m.Paid
 		out.CanResume = m.Choice && m.canResume(ss, scene, t)
 		if m.Wait != nil {
+			if f := m.Wait.Reaction; f != nil {
+				out.Name = ss.Ruleset.Registry.Actions[f.Request.ActionID].Name
+				out.CanCancel = gm
+				costs, err := reactionPrice(ss, scene, *f)
+				out.Costs = costs
+				out.Obsolete = !m.reactionFrameValid(ss, scene, *f) || err != nil
+				if f.Progress != nil {
+					out.Reason = "Продолжение действия"
+				} else {
+					out.Reason = map[string]string{"appearance": "Цель появилась в обзоре", "enter": "Цель вошла в зону", "defend": "Объявлено действие против персонажа"}[m.Wait.Event.Reason]
+				}
+				target := scene.Tokens[f.TargetToken]
+				if gm || target.ID != "" && tokenVisibleToPeer(p, target) && tokenFloorID(scene, target) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, target) {
+					out.TargetName = target.Name
+				}
+				return out
+			}
 			if _, valid := m.actionStillValid(ss, scene); valid {
 				out.Name = ss.Ruleset.Registry.Actions[m.Wait.Action].Name
 			} else {
@@ -776,7 +845,7 @@ func validateManeuvers(ss *Session) error {
 		}
 		if ss.CombatSceneID != scene.ID || m.ID == "" || m.Version == 0 || m.Choice == (m.Wait != nil) ||
 			m.Turn == "" || scene.Tokens[m.Path.From.ID].ID == "" || !geom.ValidNumber(m.Fraction) || m.Fraction < 0 || m.Fraction > 1 ||
-			len(m.RawCost) > 4096 || len(m.Stops) > maxManeuverBoundaries || len(m.Seen) > maxSpatialGrants || len(m.Boundary) > maxManeuverBoundaries ||
+			len(m.RawCost) > 4096 || len(m.Stops) > maxManeuverBoundaries || len(m.Seen) > maxSpatialGrants || len(m.Boundary) > maxManeuverBoundaries || len(m.ReactionSeen) > maxPreparedActions || len(m.ReactionBoundary) > maxPreparedActions ||
 			m.Paid < 0 || m.Paid > defs.MaxSafeInteger {
 			return fmt.Errorf("invalid stored maneuver on scene %s", scene.ID)
 		}

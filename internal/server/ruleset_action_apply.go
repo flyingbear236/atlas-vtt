@@ -461,6 +461,9 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 }
 
 func validateActionCallCandidate(parent, child compiledAction, call *actionCall, candidate actionCallCandidate, objects map[string]*defs.RulesetFields) error {
+	if child.reaction != nil && child.reaction.Only {
+		return fmt.Errorf("reaction-only action cannot be called as a subaction")
+	}
 	if len(child.modes) != 0 || candidate.modeID != "" {
 		mode, err := child.mode(candidate.modeID)
 		if err != nil {

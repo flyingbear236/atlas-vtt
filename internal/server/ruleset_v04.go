@@ -616,6 +616,15 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		}
 	}
 	selector, _ := f["target"].(string)
+	if raw, exists := f["reaction"]; exists {
+		r, err := parseReaction(raw, s.Registry.Stats)
+		if err != nil {
+			return err
+		}
+		if !executable || r == nil || r.Trigger != "defend" && selector != "select(character)" || r.Trigger == "defend" && selector != "self" && selector != "select(character)" {
+			return fmt.Errorf("reaction requires an executable character action with a matching target")
+		}
+	}
 	if err := validateActionSpatial(f, selector, executable); err != nil {
 		return err
 	}

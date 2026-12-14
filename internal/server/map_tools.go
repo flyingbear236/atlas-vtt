@@ -70,6 +70,7 @@ func turnPosition(scene *Scene, t Token) initiativePosition {
 
 type initiativeView struct {
 	RealtimeMoveEpoch  uint64                  `json:"realtimeMoveEpoch,omitempty"`
+	Preparations       []preparationView       `json:"preparations,omitempty"`
 	Maneuver           *maneuverView           `json:"maneuver,omitempty"`
 	SettingsRevision   uint64                  `json:"settingsRevision"`
 	ActionRollMode     string                  `json:"actionRollMode,omitempty"`

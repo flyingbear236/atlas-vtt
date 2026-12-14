@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionProgressPanel,actionStepIntent,stopCallIntent,phaseFormula,actionTargetProgressChanged} from './action-progress.js';
+import {ActionProgressPanel,actionStepIntent,stopCallIntent,phaseFormula,actionTargetProgressChanged,maneuverProgressView} from './action-progress.js';
 import {ActionVisualGate} from './action-visual-gate.js';
 
 const progress={id:'execution',version:2,stepId:'check',stepKind:'roll',canContinue:true};
@@ -145,4 +145,18 @@ test('maneuver uses the roll card with a versioned response and hides mandatory 
  assert.equal(submissions.at(-1).intent.choiceId,'continue');
  panel.setScene('other');
  assert.equal(panel.root.hidden,true);
+});
+
+
+test('prepared reactions offer accept and decline only on their active version',()=>{
+ const view={id:'m',version:7,step:'reaction',canAnswer:true,targetName:'Цель',costs:[{statId:'ap',amount:'1'}]};
+ const progress=maneuverProgressView(view);
+ assert.deepEqual(actionStepIntent(progress,'accept'),{executionId:'m',version:7,stepId:'reaction',choiceId:'accept'});
+ assert.equal(actionStepIntent(progress,'continue'),null);
+ assert.equal(actionStepIntent(maneuverProgressView({...view,obsolete:true}),'accept'),null);
+ assert.equal(actionStepIntent(maneuverProgressView({...view,canAnswer:false}),'decline'),null);
+ const roll=maneuverProgressView({...view,step:'reactionRoll',version:8});
+ assert.equal(actionStepIntent(roll,'decline'),null);
+ assert.deepEqual(actionStepIntent(roll),{executionId:'m',version:8,stepId:'reactionRoll'});
+ assert.equal(maneuverProgressView({step:'waiting'}).canContinue,undefined);
 });

@@ -158,10 +158,11 @@ type Command struct {
 	LookAngle         *float64           `json:"lookAngle,omitempty"`
 	AreaGeometry      *areaGeometryPatch `json:"areaGeometry,omitempty"`
 
-	ExpectedTransitionRevision *uint64         `json:"expectedTransitionRevision,omitempty"`
-	CombatMove                 *CombatMove     `json:"combatMove,omitempty"`
-	ManeuverAnswer             *maneuverAnswer `json:"maneuverAnswer,omitempty"`
-	AdministrativeMove         bool            `json:"administrativeMove,omitempty"`
+	ExpectedTransitionRevision *uint64             `json:"expectedTransitionRevision,omitempty"`
+	CombatMove                 *CombatMove         `json:"combatMove,omitempty"`
+	Preparation                *preparationCommand `json:"preparation,omitempty"`
+	ManeuverAnswer             *maneuverAnswer     `json:"maneuverAnswer,omitempty"`
+	AdministrativeMove         bool                `json:"administrativeMove,omitempty"`
 
 	IgnoreObstacles                  bool                    `json:"ignoreObstacles,omitempty"`
 	ObstaclePatch                    *board.ObstaclePatch    `json:"obstaclePatch,omitempty"`
@@ -436,7 +437,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	// Ignore old realtime previews in combat without producing full-scene
 	// corrections on every pointer event. The final command reports rejection.
-	if c.Type == "move" && (scene.Maneuver != nil || !c.AdministrativeMove && (c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || ss.CombatSceneID == scene.ID && scene.hasAuras())) {
+	if c.Type == "move" && (scene.Maneuver != nil || !c.AdministrativeMove && (c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0))) {
 		return
 	}
 	if c.Type == "move" && movementBudgetRequired(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
@@ -460,15 +461,25 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	realtimeMove := (c.Type == "move" || c.Type == "final") && !c.AdministrativeMove && ss.CombatSceneID != scene.ID
 	characterStateChanged := false
 	oldInitiative, oldCombat, oldManeuver := scene.Initiative, ss.CombatSceneID, scene.Maneuver
+	oldPreparations := scene.Preparations
 	oldEpoch := scene.RealtimeMoveEpoch
 	oldHistory, oldActionRevision, oldRollRevision := ss.ActionHistory, ss.ActionRevision, ss.RollRevision
 	oldMovementUsed := oldInitiative.MovementUsed
 	maneuverChanged := false
 	maneuverStops := []maneuverStop(nil)
 	switch c.Type {
+	case "prepareReaction", "cancelReaction":
+		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+		if err := moveEffects.prepareReaction(scene, p, c); err != nil {
+			issue = err.Error()
+			break
+		}
+		maneuverChanged = true
+		characterStateChanged = len(moveEffects.changed) > 0
+		t = Token{}
 	case "maneuverAnswer":
 		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
-		next, err := moveEffects.answerManeuver(scene, p, c, s.rollService.rng)
+		next, err := moveEffects.answerManeuverWithServer(scene, p, c, s.rollService.rng, s)
 		if err != nil {
 			issue = err.Error()
 			break
@@ -527,7 +538,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Административное перемещение доступно ведущему"
 			break
 		}
-		if c.Type != "combatMove" && (movementBudgetRequired(ss, scene) || ss.CombatSceneID == scene.ID && scene.hasAuras()) && !c.AdministrativeMove {
+		if c.Type != "combatMove" && (movementBudgetRequired(ss, scene) || ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0)) && !c.AdministrativeMove {
 			issue = "Используйте боевое перемещение"
 			break
 		}
@@ -572,7 +583,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if scene.hasAuras() {
 				auraEvents = ss.auraEvents(scene, &path, "move")
 			}
-			if len(auraEvents) > 0 {
+			if len(auraEvents) > 0 || len(scene.Preparations) > 0 {
 				if !previewContextMatches(p, c) {
 					issue = previewContextChangedIssue
 					break
@@ -880,6 +891,15 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	default:
 		issue = "Неизвестное событие"
 	}
+	if issue == "" && maneuverChanged && moveEffects.maneuver != nil {
+		next, err := moveEffects.autoPrepared(scene, s, t)
+		if err != nil {
+			issue = err.Error()
+		} else {
+			t = next
+			characterStateChanged = characterStateChanged || len(moveEffects.changed) > 0
+		}
+	}
 	if issue == "" && maneuverChanged {
 		scene.Maneuver = nil
 		if m := moveEffects.maneuver; m != nil {
@@ -965,6 +985,16 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if characterWatchChanged || characterStateChanged {
 			ss.CharacterRevision++
 		}
+		if len(scene.Preparations) > 0 && (characterStateChanged || changed || maneuverChanged) {
+			before := len(scene.Preparations)
+			if moveEffects == nil {
+				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+			}
+			moveEffects.reactionNotices = append(moveEffects.reactionNotices, prunePreparations(ss, scene)...)
+			if len(scene.Preparations) != before {
+				maneuverChanged = true
+			}
+		}
 		if (characterStateChanged || maneuverChanged) && !changed {
 			scene.Revision++
 			s.dirty = true
@@ -976,6 +1006,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			moveEffects.rollback()
 		}
 		scene.Initiative, ss.CombatSceneID, scene.Maneuver, scene.RealtimeMoveEpoch = oldInitiative, oldCombat, oldManeuver, oldEpoch
+		scene.Preparations = oldPreparations
 		ss.ActionHistory, ss.ActionRevision, ss.RollRevision = oldHistory, oldActionRevision, oldRollRevision
 		if createdCharacterID != "" {
 			delete(ss.CharacterInstances, createdCharacterID)
@@ -1019,6 +1050,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				ss.Assets = assetsBeforeReferences
 			}
 			scene.Initiative, ss.CombatSceneID, scene.Maneuver, scene.RealtimeMoveEpoch = oldInitiative, oldCombat, oldManeuver, oldEpoch
+			scene.Preparations = oldPreparations
 			ss.ActionHistory, ss.ActionRevision, ss.RollRevision = oldHistory, oldActionRevision, oldRollRevision
 			scene.Revision = revision
 			ss.CharacterRevision = oldCharacterRevision
