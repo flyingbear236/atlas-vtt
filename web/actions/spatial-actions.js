@@ -1,3 +1,4 @@
+import {obstacleIntersections,obstacleIntersectionParameter} from '../map/obstacle-collision.js';
 import {paint} from '../themes/theme.js';
 import {formatDistance,settingsOf} from '../map/map-tools.js';
 
@@ -9,36 +10,77 @@ export function spatialTargetStatus(source,target,settings,rangeMeters=null,requ
  const world=Math.hypot(target.x-source.x,target.y-source.y),meters=world*factor;
  return {allowed:rangeMeters==null||meters<=rangeMeters+1e-9,label:formatDistance(world,settings),meters};
 }
+function paintArea(ctx,x,y,r,color,scale,hidden,circle){
+ const alpha=ctx.globalAlpha;
+ const fill=ctx.createRadialGradient(x,y,0,x,y,r);
+ fill.addColorStop(0,color+'42');fill.addColorStop(1,color+'14');
+ ctx.globalAlpha=alpha*(hidden ? .5 : 1);ctx.fillStyle=fill;ctx.fill();
+ ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=1.3/scale;
+ ctx.setLineDash(hidden?[3/scale,6/scale]:[5/scale,5/scale]);ctx.stroke();
+ if(circle&&r*scale>10){
+  ctx.beginPath();ctx.arc(x,y,r-5/scale,0,Math.PI*2);
+  ctx.setLineDash([]);ctx.lineWidth=1/scale;ctx.globalAlpha=alpha*.15;ctx.stroke();
+ }
+}
 export function drawAreaCircle(ctx,x,y,r,color,scale,hidden=false){
  if(!Number.isFinite(r)||r<=0)return;
- ctx.save();ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.strokeStyle=color;ctx.fillStyle=color;const alpha=ctx.globalAlpha;ctx.globalAlpha=alpha*(hidden ? .09 : .18);ctx.fill();ctx.globalAlpha=alpha;ctx.lineWidth=1.5/scale;if(hidden)ctx.setLineDash([6/scale,4/scale]);ctx.stroke();ctx.restore();
+ ctx.save();ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);
+ paintArea(ctx,x,y,r,color,scale,hidden,true);
+ ctx.restore();
 }
 export function drawAreaShape(ctx,area,r,scale,growth=1){
+ const center=area.center;
  if(!area.contour?.length){
-  drawAreaCircle(ctx,area.center.x,area.center.y,r*growth,area.color,scale,!area.visible);
+  if(!area.reuseContour)drawAreaCircle(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible);
   return;
  }
- ctx.save();
- ctx.beginPath();
- const center=area.center;
+ ctx.save();ctx.beginPath();
  for(let i=0;i<area.contour.length;i++){
   const p=area.contour[i],x=center.x+(p.x-center.x)*growth,y=center.y+(p.y-center.y)*growth;
   if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
  }
  ctx.closePath();
- ctx.strokeStyle=ctx.fillStyle=area.color;
- const alpha=ctx.globalAlpha;
- ctx.globalAlpha=alpha*(area.visible?.18:.09);
- ctx.fill();
- ctx.globalAlpha=alpha;
- ctx.lineWidth=1.5/scale;
- if(!area.visible)ctx.setLineDash([6/scale,4/scale]);
- ctx.stroke();
+ paintArea(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible,false);
  ctx.restore();
 }
-export function drawSceneAreas(ctx,state,camera,floor,view){
+export function drawSceneAreas(ctx,state,camera,floor,view,labels=[]){
  const factor=settingsOf(state).calibration?.metersPerUnit;if(!(factor>0))return;
- for(const a of state?.areas||[]){if(a.floorId!==floor)continue;const r=a.radiusMeters/factor,x=a.center.x,y=a.center.y;if(x+r<view.left||x-r>view.right||y+r<view.top||y-r>view.bottom)continue;drawAreaShape(ctx,a,r,camera.scale);}
+ for(const a of state?.areas||[]){
+  if(a.floorId!==floor)continue;
+  const r=a.radiusMeters/factor,{x,y}=a.center;
+  if(x+r<view.left||x-r>view.right||y+r<view.top||y-r>view.bottom)continue;
+  drawAreaShape(ctx,a,r,camera.scale);
+  if(!a.name||r*camera.scale<18||a.reuseContour&&!a.contour?.length)continue;
+  const scale=camera.scale;
+  let top=y-r,bottom=y+r;
+  if(a.contour?.length){
+   // Anchor on the visible vertical span through the centre of a clipped area.
+   top=bottom=y;
+   for(let i=0,j=a.contour.length-1;i<a.contour.length;j=i++){
+    const p=a.contour[j],q=a.contour[i];
+    if((p.x>x)!==(q.x>x)){
+     const at=p.y+(x-p.x)*(q.y-p.y)/(q.x-p.x);
+     top=Math.min(top,at);bottom=Math.max(bottom,at);
+    }
+   }
+  }
+  ctx.save();
+  ctx.font='600 11px system-ui';ctx.letterSpacing='1.3px';ctx.textAlign='center';
+  const text=a.name.toUpperCase(),width=Math.min(240,r*scale*1.7);
+  const w=Math.min(width,ctx.measureText(text).width)+6,left=(x-camera.x)*scale-w/2;
+  let baseline=Math.min(y,top+17/scale);
+  // Overlapping zones can share a centre. Prefer the opposite rim before stacking.
+  const occupied=()=>labels.some(q=>left<q.x+q.w&&left+w>q.x&&Math.abs(q.y-((baseline-camera.y)*scale-13))<18);
+  if(occupied()){
+   baseline=Math.max(y,bottom-10/scale);
+   while(occupied()&&baseline>top+35/scale)baseline-=18/scale;
+   if(occupied()){ctx.restore();continue;}
+  }
+  labels.push({x:left,y:(baseline-camera.y)*scale-13,w,h:18});
+  ctx.translate(x,baseline);ctx.scale(1/scale,1/scale);
+  ctx.lineWidth=2.5;ctx.lineJoin='round';ctx.strokeStyle=a.color==='#000000'?'#ffffffb0':'#101510bf';ctx.fillStyle=a.color;
+  ctx.strokeText(text,0,0,width);ctx.fillText(text,0,0,width);ctx.restore();
+ }
 }
 
 // Transient visuals only: no server timer or persistent scene entity.
@@ -86,7 +128,7 @@ export function areasAtPoint(state,floor,x,y,gm){
 
 function insideAreaContour(a,x,y){
  const contour=a.contour;
- if(!contour?.length)return true;
+ if(!contour?.length)return !a.reuseContour;
  let inside=false;
  for(let i=0,j=contour.length-1;i<contour.length;j=i++){
   const p=contour[j],q=contour[i];
@@ -108,37 +150,113 @@ export function areaInspectionLines(area,gm){
  return lines;
 }
 
-// Player hints contain only explicitly public reaction policies, never effect IDs.
-// The server always checks the trace.
+// Intersection with the projected footprint, including a start inside it.
+// Never substitute a full disk when a reused contour has not arrived.
 const cross=(ax,ay,bx,by)=>ax*by-ay*bx;
-function hitParameter(a,b,c,d,includeStart=false){
- const rx=b.x-a.x,ry=b.y-a.y,sx=d.x-c.x,sy=d.y-c.y,den=cross(rx,ry,sx,sy);
- if(Math.abs(den)<=Number.EPSILON*4*(Math.abs(rx*sy)+Math.abs(ry*sx)))return null;
- const t=cross(c.x-a.x,c.y-a.y,sx,sy)/den,u=cross(c.x-a.x,c.y-a.y,rx,ry)/den;
- return (includeStart?t>=0:t>0)&&t<=1&&u>=0&&u<=1?t:null;
+function areaHit(area,a,b,scale,enterOnly){
+ const {center,contour}=area,r=area.radiusMeters/scale;
+ if(!(r>0&&r<=1e8)||area.reuseContour&&!contour?.length)return null;
+ const dx=b.x-a.x,dy=b.y-a.y,len=dx*dx+dy*dy,px=a.x-center.x,py=a.y-center.y;
+ const projection=len?-(px*dx+py*dy)/len:0,t=Math.min(1,Math.max(0,projection));
+ if(Math.hypot(px+t*dx,py+t*dy)>r)return null;
+ if(Math.hypot(px,py)*scale<=area.radiusMeters+1e-9&&insideAreaContour(area,a.x,a.y))return enterOnly?null:0;
+ if(!len)return null;
+ if(!contour?.length){
+  const u=px+projection*dx,v=py+projection*dy;
+  return Math.max(0,Math.min(1,projection-Math.sqrt(Math.max(0,r*r-u*u-v*v)/len)));
+ }
+ let first=Infinity;
+ for(let i=0,j=contour.length-1;i<contour.length;j=i++){
+  const p=contour[j],q=contour[i],sx=q.x-p.x,sy=q.y-p.y,rx=p.x-a.x,ry=p.y-a.y;
+  const den=cross(dx,dy,sx,sy);
+  if(!den){
+   if(!cross(rx,ry,dx,dy)){
+    const start=(rx*dx+ry*dy)/len,end=start+(sx*dx+sy*dy)/len;
+    if(Math.max(start,end)>=0)first=Math.min(first,Math.max(0,Math.min(start,end)));
+   }
+   continue;
+  }
+  const u=cross(rx,ry,dx,dy)/den,h=cross(rx,ry,sx,sy)/den;
+  if(u>=0&&u<=1&&h>=0&&h<=1)first=Math.min(first,h);
+ }
+ return first<=1?first:null;
 }
-function diskHit(a,b,c,r){const dx=b.x-a.x,dy=b.y-a.y,px=a.x-c.x,py=a.y-c.y,k=px*px+py*py-r*r;if(k<=0)return 0;const len=dx*dx+dy*dy;if(!len)return null;const p=px*dx+py*dy,disc=p*p-len*k;if(disc<0)return null;const t=(-p-Math.sqrt(disc))/len;return t>=0&&t<=1?t:null;}
+
 let geometryCache;
 function guideEdges(state,floor){
- const geometry=state?.obstacles?.geometry,presets=state?.obstaclePresets,hints=state?.actionHints;
- if(geometryCache?.geometry===geometry&&geometryCache?.presets===presets&&geometryCache?.floor===floor&&geometryCache?.hints===hints)return geometryCache.edges;
- const edges=[];
- if(geometry&&state.obstacles.floorId===floor)for(const [id,s] of Object.entries(geometry.segments||{})){
-  if(s.open)continue;const a=geometry.nodes[s.a],b=geometry.nodes[s.b],props={...presets?.[s.presetId]?.properties,...s.overrides};
-  if(a&&b&&(props.actions||props.actorEffects?.length||props.targetEffects?.length||props.crossingEffects?.some(r=>r.event==='action')))edges.push({id,a,b,preset:s.presetId,props,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});
+ const hints=state.actionHints;
+ if(geometryCache?.hints===hints&&geometryCache?.floor===floor)return geometryCache;
+ const edges=[],sources=[];
+ for(const [index,h] of (hints||[]).entries()){
+  if(h.floorId!==floor)continue;
+  const props=h.policy||hints[h.reuse-1]?.policy;
+  if(!props)continue;
+  edges.push([h.a.x,h.a.y,h.b.x,h.b.y,0,sources.length]);
+  sources.push({id:'wall:'+index,door:h.doorId,preset:h.preset,props});
  }
- if(!geometry)for(const e of hints||[]){if(e.floorId!==floor)continue;const {a,b}=e;edges.push({id:e.doorId,a,b,preset:e.preset,props:e.policy,left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),top:Math.min(a.y,b.y),bottom:Math.max(a.y,b.y)});}
- geometryCache={geometry,presets,floor,hints,edges};return edges;
+ return geometryCache={hints,floor,edges,sources};
 }
+function wallHits(state,floor,a,b,visit){
+ const {edges,sources}=guideEdges(state,floor);
+ for(const edge of obstacleIntersections(edges,a,b)){
+  const [x,y,x2,y2,,index]=edge,side=Math.sign(cross(x2-x,y2-y,a.x-x,a.y-y));
+  visit(sources[index],obstacleIntersectionParameter(edge,a,b),side);
+ }
+}
+const byDistance=(a,b)=>a.t-b.t||Number(b.blocked)-Number(a.blocked)||a.source.localeCompare(b.source);
+function finishTrace(hits){
+ hits.sort(byDistance);
+ const stop=hits.find(h=>h.blocked);
+ if(stop)while(hits.at(-1).t>stop.t+1e-9)hits.pop();
+ return {hits,blocked:!!stop,modified:hits.some(h=>h.modified)};
+}
+const blockEffect={primaryTag:'effect.blocked',text:'Путь перекрыт'};
+const modifierEffect={primaryTag:'effect.modifier',text:'Модификатор'};
 export function traceActionGuide(state,floor,a,b,policy={},excludedDoor=''){
- const hits=[];if(!state?.spatialActionsEnabled||policy.ignore_spatial||policy.spatial===false)return {hits};
+ const hits=[];
+ if(!state?.spatialActionsEnabled||policy.ignore_spatial||policy.spatial===false)return {hits};
  const category=policy.spatial_category||'default';
- const add=(t,p,side=0)=>{const blocked=(!p.actionSide||p.actionSide===side)&&!!(p.actions?.[category]??p.actions?.default),modified=(!p.effectSide||p.effectSide===side)&&!!(p.modified||p.modifiedCategories?.includes(category)||p.actorEffects?.length||p.targetEffects?.length||p.crossingEffects?.some(r=>r.event==='action'&&(!r.category||r.category===category)));if(blocked||modified)hits.push({t,blocked,modified});};
- const left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y);
- for(const e of guideEdges(state,floor)){if(e.id===excludedDoor||policy.ignore_obstacle_presets?.includes(e.preset)||e.left>right||e.right<left||e.top>bottom||e.bottom<top)continue;const t=hitParameter(a,b,e.a,e.b);if(t!==null)add(t,e.props,Math.sign(cross(e.b.x-e.a.x,e.b.y-e.a.y,a.x-e.a.x,a.y-e.a.y)));}
+ const add=(t,p,source,preview,side=0)=>{
+  const blocked=(!p.actionSide||p.actionSide===side)&&!!(p.actions?.[category]??p.actions?.default);
+  const modified=(!p.effectSide||p.effectSide===side)&&!!(p.modified||p.modifiedCategories?.includes(category)||p.actorEffects?.length||p.targetEffects?.length||p.crossingEffects?.some(r=>r.event==='action'&&(!r.category||r.category===category)));
+  if(!blocked&&!modified)return;
+  const effects=blocked?[{...blockEffect,text:'Траектория заблокирована'}]:preview.action?.filter(e=>!e.category||e.category===category);
+  hits.push({t,source,name:preview.name||'Препятствие',blocked,modified,effects:effects?.length?effects:[modifierEffect]});
+ };
+ wallHits(state,floor,a,b,({id,door,preset,props},t,side)=>{
+  if(door&&door===excludedDoor||policy.ignore_obstacle_presets?.includes(preset))return;
+  add(t,props,id,props,side);
+ });
  const scale=settingsOf(state).calibration?.metersPerUnit;
- if(scale>0)for(const area of state.areas||[]){const p=area.spatial||area.actionHint;if(!p||area.paused||area.floorId!==floor||policy.ignore_area_categories?.includes(p.category))continue;const t=diskHit(a,b,area.center,area.radiusMeters/scale);if(t===null)continue;if(!area.contour?.length){add(t,p);continue;}let first=t===0&&insideAreaContour(area,a.x,a.y)?0:Infinity;for(let i=0;i<area.contour.length;i++){const h=hitParameter(a,b,area.contour[i],area.contour[(i+1)%area.contour.length],true);if(h!==null)first=Math.min(first,h);}if(first===Infinity&&insideAreaContour(area,b.x,b.y))first=1;if(first!==Infinity)add(first,p);}
- hits.sort((a,b)=>a.t-b.t);return {hits,blocked:hits.some(h=>h.blocked),modified:hits.some(h=>h.modified)};
+ if(scale>0)for(const area of state.areas||[]){
+  const p=area.spatial||area.actionHint;
+  if(!p||area.paused||area.floorId!==floor||policy.ignore_area_categories?.includes(p.category))continue;
+  const t=areaHit(area,a,b,scale,false);
+  if(t!==null)add(t,p,'area:'+area.id,area);
+ }
+ return finishTrace(hits);
+}
+
+// This trace is independent of the cost model. Even if private geometry
+// requires a server reply, public crossings keep their own positions.
+export function traceMovementGuide(state,floor,a,b,{ignoreObstacles=false,areaEntries,wallsOnly=false}={}){
+ const hits=[];
+ if(a.x===b.x&&a.y===b.y)return {hits};
+ if(!ignoreObstacles)wallHits(state,floor,a,b,({id,props:p},t,side)=>{
+  const blocked=!!p.blocksMovement&&(!p.movementSide||p.movementSide===side);
+  if(!blocked&&(wallsOnly||!p.move?.length||p.movementEffectSide&&p.movementEffectSide!==side))return;
+  hits.push({t,source:id,name:p.name,blocked,modified:!blocked,effects:blocked?[blockEffect]:p.move});
+ });
+ if(wallsOnly)return finishTrace(hits);
+ const scale=settingsOf(state).calibration?.metersPerUnit;
+ if(scale>0)for(const area of state.areas||[]){
+  if(!area.move?.length||area.paused||area.floorId!==floor)continue;
+  const t=areaHit(area,a,b,scale,true);
+  if(t===null)continue;
+  const effects=areaEntries&&!areaEntries.includes(area.id)?area.move.filter(e=>e.membership):area.move;
+  if(effects.length)hits.push({t,source:'area:'+area.id,name:area.name,modified:true,blocked:false,effects});
+ }
+ return finishTrace(hits);
 }
 export function actionDoorAt(state,floor,x,y,scale){let found=null,best=8/scale;for(const d of state?.actionDoors||[]){if(d.floorId!==floor)continue;const dx=d.b.x-d.a.x,dy=d.b.y-d.a.y,t=Math.max(0,Math.min(1,((x-d.a.x)*dx+(y-d.a.y)*dy)/(dx*dx+dy*dy))),distance=Math.hypot(x-d.a.x-t*dx,y-d.a.y-t*dy);if(distance<=best){found=d;best=distance;}}return found;}
 export function drawActionDoors(ctx,state,floor,scale,view){ctx.save();ctx.lineWidth=3/scale;for(const d of state.actionDoors||[]){if(d.floorId!==floor||Math.max(d.a.x,d.b.x)<view.left||Math.min(d.a.x,d.b.x)>view.right||Math.max(d.a.y,d.b.y)<view.top||Math.min(d.a.y,d.b.y)>view.bottom)continue;ctx.strokeStyle=d.open?paint.ok:paint.warning;ctx.setLineDash(d.open?[4/scale,4/scale]:[]);ctx.beginPath();ctx.moveTo(d.a.x,d.a.y);ctx.lineTo(d.b.x,d.b.y);ctx.stroke();}ctx.restore();}

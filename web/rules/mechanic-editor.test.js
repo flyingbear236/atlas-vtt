@@ -23,8 +23,11 @@ test('new groups and quoted string literals round-trip as field edits',()=>{
  draft.removeGroup('area_defaults');assert.equal(draft.edits.size,1);
 });
 test('manual placement defaults are typed and phase can be cleared',()=>{
- const settings={radiusMeters:4.5,durationMs:-1,color:'#123456',visible:false,tickAt:'',retainOnExit:true};
- const edits=manualAreaEdits(settings);assert.deepEqual(edits.map(e=>e.raw),['4.5','-1','"#123456"','false',null,'true']);
+ const settings={radiusMeters:4.5,durationMs:-1,color:'#b9d18a',visible:false,tickAt:'',retainOnExit:true};
+ const edits=manualAreaEdits(settings);assert.deepEqual(edits.map(e=>e.raw),['4.5','-1','"#b9d18a"','false',null,'true']);
+ assert.throws(()=>manualAreaEdits({...settings,color:'#123456'}));
+ const crossing=manualAreaEdits({...settings,crossingEffects:[{event:'move',effect:'slow',previewText:'На {duration} с'}]}).at(-1);
+ assert.equal(crossing.raw,'[{ event = "move", effect = "slow", preview_text = "На {duration} с" }]');
  assert.throws(()=>manualAreaEdits({...settings,durationMs:0}));assert.throws(()=>manualAreaEdits({...settings,radiusMeters:Infinity}));assert.throws(()=>manualAreaEdits({...settings,tickAt:'bad'}));
 });
 test('apply lists preserve order and support reverting or deleting a single original table',()=>{

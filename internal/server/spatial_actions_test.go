@@ -72,6 +72,33 @@ formula = 'target + 1'
 	}
 }
 
+func TestSpatialPreviewMetadata(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	floor := firstFloorID(sc)
+	ss.EffectArtwork = map[string]string{"burning": "image"}
+	sc.Areas = []AreaEffect{{ID: "zone", FloorID: floor, EffectID: "burning", RadiusMeters: 3, RemainingMS: 18000, Visible: true}}
+	p := &peer{}
+	project := func() areaView {
+		return trackAreaContours(p, projectAreas(ss, sc, true, floor, nil), false)[0]
+	}
+	if v := project(); v.Name != "Область" || len(v.Move) != 0 || p.areaArtwork["image"] {
+		t.Fatal("private area disclosed effect metadata")
+	}
+	sc.Areas[0].PublicPreview = true
+	if v := project(); len(v.Move) != 1 || v.Move[0].PrimaryTag != "effect.burning" || !p.areaArtwork["image"] {
+		t.Fatal("missing public area preview")
+	}
+	duration := int64(12)
+	sc.Areas[0].CrossingEffects = &[]board.CrossingEffect{{Event: "move", Effect: "burning", Duration: &duration, PreviewText: "На {duration} с"}}
+	if v := project(); len(v.Move) != 1 || v.Move[0].Text != "На 12 с" {
+		t.Fatal("entry template was not applied")
+	}
+	(*sc.Areas[0].CrossingEffects)[0].PreviewText = "???"
+	if v := project(); v.Name != "Область" || len(v.Move) != 1 || v.Move[0].Text != "???" || v.Move[0].PrimaryTag != "effect.unknown" || p.areaArtwork["image"] {
+		t.Fatal("concealed preview exposed artwork or the original tag")
+	}
+}
+
 func TestSpatialRangeRejectsBeforeRoll(t *testing.T) {
 	ss, m, sc := spatialFixture(t)
 	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "attack", SourceID: "weapon-1", ActorTokenID: "a", TargetTokenID: "t", Target: &ActionInstanceRef{CharacterID: "other"}}
@@ -241,7 +268,7 @@ func TestSpatialImmediateWriteConsumesOnceWithoutTimedGrant(t *testing.T) {
 	if ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 30 || len(ss.CharacterInstances["hero"].Inventory) != 3 {
 		t.Fatal("uncommitted action mutated session")
 	}
-	if len(result.Plan.areaBursts) != 1 || result.Plan.areaBursts[0].Color != "#FF5522" {
+	if len(result.Plan.areaBursts) != 1 || result.Plan.areaBursts[0].Color != "#e2a36e" {
 		t.Fatal("instant area has no transient visual")
 	}
 	if len(result.Plan.areaWrites) != 1 {
@@ -309,7 +336,7 @@ func TestGMManualAreaSourceAndRollback(t *testing.T) {
 	ss, member, sc := spatialFixture(t)
 	now := time.Now()
 	b := effectClockBatch{ss: ss}
-	req := &manualAreaRequest{EffectID: "burning", FloorID: firstFloorID(sc), Center: geom.ScenePoint{X: 50, Y: 0}, RadiusMeters: 4, DurationMS: -1, Color: "#FF5522", Visible: false, SourceFields: capturedFields{"source.damage": int64(3)}}
+	req := &manualAreaRequest{EffectID: "burning", FloorID: firstFloorID(sc), Center: geom.ScenePoint{X: 50, Y: 0}, RadiusMeters: 4, DurationMS: -1, Color: "#e2a36e", Visible: false, SourceFields: capturedFields{"source.damage": int64(3)}}
 	if err := b.createManualArea(sc, req, req.FloorID, now); err != nil {
 		t.Fatal(err)
 	}

@@ -1,3 +1,4 @@
+import {areaColor,areaColorSelect} from '../rules/tag-icons.js';
 import {crossingEffectInputs} from './obstacle-editor.js';
 import {paint} from '../themes/theme.js';
 import {CombatHUD,CombatSettingsPanel} from '../combat/combat-ui.js';
@@ -237,7 +238,7 @@ export class MapToolsRuntime{
   this.manualAreaSelect=field('Эффект',el('select',{'aria-label':'Эффект области'}));
   this.manualAreaRadius=field('Радиус (м)',el('input',{type:'number',min:'.01',step:'any',value:'3'}));
   this.manualAreaDuration=field('Длительность (с, −1 бессрочно)',el('input',{type:'number',min:'-1',step:'.001',value:'18'}));
-  this.manualAreaColor=field('Цвет',el('input',{type:'color',value:'#FF5522'}));
+  this.manualAreaColor=field('Цвет',areaColorSelect());
   this.manualAreaVisible=field('Показывать игрокам',el('input',{type:'checkbox',checked:''}));
   this.manualAreaVision=field('Блокировать зрение',el('input',{type:'checkbox'}));
   this.manualAreaCategory=field('Категория распространения',el('input',{type:'text',maxlength:'128'}));
@@ -288,7 +289,7 @@ export class MapToolsRuntime{
  refreshManualSource(){
   const effect=(this.manualOptions||[]).find(e=>e.id===this.manualAreaSelect.value),same=this.manualEffectID===effect?.id,values=same?new Map((this.manualSourceInputs||[]).map(([k,input])=>[k,input.value])):new Map();
   const defaults=effect?.defaults||{},defaultsKey=JSON.stringify(defaults);
-  if(!same||this.manualDefaultsKey!==defaultsKey){this.manualAreaRadius.value=String(defaults.radiusMeters??3);this.manualAreaDuration.value=String(defaults.durationMs===-1?-1:(defaults.durationMs??18000)/1000);this.manualAreaColor.value=defaults.color||'#FF5522';this.manualAreaVisible.checked=defaults.visible!==false;this.manualAreaPhase.value=defaults.tickAt||'';this.manualAreaRetain.checked=!!defaults.retainOnExit;}
+  if(!same||this.manualDefaultsKey!==defaultsKey){this.manualAreaRadius.value=String(defaults.radiusMeters??3);this.manualAreaDuration.value=String(defaults.durationMs===-1?-1:(defaults.durationMs??18000)/1000);this.manualAreaColor.value=areaColor(defaults.color);this.manualAreaVisible.checked=defaults.visible!==false;this.manualAreaPhase.value=defaults.tickAt||'';this.manualAreaRetain.checked=!!defaults.retainOnExit;}
   if(this.manualAreaVision&&(!same||this.manualDefaultsKey!==defaultsKey)){
    this.manualAreaVision.checked=!!defaults.blocksVision;
    this.manualAreaCategory.value=defaults.category||'';
@@ -306,7 +307,7 @@ export class MapToolsRuntime{
   const radiusMeters=Number(this.manualAreaRadius.value),seconds=Number(this.manualAreaDuration.value),durationMs=seconds===-1?-1:Math.round(seconds*1000);
   if(!Number.isFinite(radiusMeters)||radiusMeters<=0||!this.manualAreaDuration.value||!(durationMs===-1&&seconds===-1||durationMs>0&&Number.isSafeInteger(durationMs)&&durationMs<=9223372036854)){this.toast('Введите положительный радиус и длительность либо −1');return null;}
   const defaults=(this.manualOptions||[]).find(e=>e.id===this.manualAreaSelect.value)?.defaults||{};
-  const settings={radiusMeters,durationMs,color:this.manualAreaColor.value,visible:this.manualAreaVisible.checked,tickAt:this.manualAreaPhase.value,retainOnExit:this.manualAreaRetain.checked};
+  const settings={radiusMeters,durationMs,color:areaColor(this.manualAreaColor.value),visible:this.manualAreaVisible.checked,tickAt:this.manualAreaPhase.value,retainOnExit:this.manualAreaRetain.checked};
   if(this.manualAreaVision?.checked)settings.blocksVision=true;
   if(this.manualAreaCategory?.value.trim())settings.category=this.manualAreaCategory.value.trim();
   if(this.manualAreaIgnore?.checked)settings.ignoreObstacles=true;

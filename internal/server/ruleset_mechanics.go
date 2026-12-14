@@ -219,6 +219,8 @@ func (r EffectiveRegistry) itemBindings(item InventoryItem) map[string]any {
 		}
 	}
 	delete(fields, "resource_fields")
+	delete(fields, "tags")
+	delete(fields, "primary_tag")
 	fields["id"] = item.ID
 	fields["object"] = "object." + item.ObjectID
 	fields["equipped"] = item.Equipped

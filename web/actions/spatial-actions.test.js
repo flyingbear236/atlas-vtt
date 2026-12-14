@@ -13,21 +13,22 @@ test('range uses scene coordinates and canonical meters, including exact boundar
  assert.equal(spatialTargetStatus(a,b,{},null,false).allowed,true);
 });
 test('zone rendering culls other floors and off-screen circles; uses physical radius',()=>{
- const arcs=[];const ctx=new Proxy({globalAlpha:1,arc:(...a)=>arcs.push(a)},{get(o,k){return o[k]??(()=>{});}});
- const a={floorId:'f',center:{x:50,y:50},radiusMeters:2,color:'#FF5522',visible:true};
- drawSceneAreas(ctx,{mapTools:settings,areas:[a,{...a,floorId:'other'},{...a,center:{x:1000,y:1000}}]},{scale:2},'f',{left:0,top:0,right:100,bottom:100});
- assert.equal(arcs.length,1);assert.deepEqual(arcs[0].slice(0,3),[50,50,20]);
+ const arcs=[],names=[],labels=[];const ctx=new Proxy({globalAlpha:1,measureText:()=>({width:25}),fillText:name=>names.push(name),createRadialGradient:()=>({addColorStop(){}}),arc:(...a)=>arcs.push(a)},{get(o,k){return o[k]??(()=>{});}});
+ const a={floorId:'f',name:'Дым',center:{x:50,y:50},radiusMeters:2,color:'#e2a36e',visible:true};
+ drawSceneAreas(ctx,{mapTools:settings,areas:[a,{...a,floorId:'other'},{...a,center:{x:1000,y:1000}}]},{x:0,y:0,scale:2},'f',{left:0,top:0,right:100,bottom:100},labels);
+ assert.deepEqual(arcs.map(a=>a[2]),[20,17.5]);
+ assert.deepEqual(names,['ДЫМ']);assert.deepEqual(labels,[{x:84.5,y:64,w:31,h:18}]);
 });
 
 test('instant area grows, fades, expires and stays bounded without changing scene state',()=>{
  const bursts=new AreaBursts(),arcs=[],strokes=[],stack=[];
- const ctx=new Proxy({globalAlpha:1,save(){stack.push(this.globalAlpha);},restore(){this.globalAlpha=stack.pop();},arc:(...a)=>arcs.push(a),stroke(){strokes.push(this.globalAlpha);}},{get(o,k){return o[k]??(()=>{});}});
- const state={mapTools:settings,areas:[]},area={floorId:'f',center:{x:50,y:50},radiusMeters:2,color:'#FF5522',visible:true},camera={scale:2},view={left:0,top:0,right:100,bottom:100};
+ const ctx=new Proxy({globalAlpha:1,createRadialGradient:()=>({addColorStop(){}}),save(){stack.push(this.globalAlpha);},restore(){this.globalAlpha=stack.pop();},arc:(...a)=>arcs.push(a),stroke(){strokes.push(this.globalAlpha);}},{get(o,k){return o[k]??(()=>{});}});
+ const state={mapTools:settings,areas:[]},area={floorId:'f',center:{x:50,y:50},radiusMeters:2,color:'#e2a36e',visible:true},camera={scale:2},view={left:0,top:0,right:100,bottom:100};
  bursts.add({...area,executionId:'attack'},1000);bursts.draw(ctx,state,camera,'f',view,1000);assert.equal(arcs[0][2],5);
  assert.equal(bursts.remaining('attack',1100),600);assert.equal(bursts.remaining('other',1100),0);
  bursts.draw(ctx,state,camera,'f',view,1100);assert.equal(arcs[1][2],20);assert.equal(strokes[1],1);
- bursts.draw(ctx,state,camera,'f',view,1400);assert.equal(strokes[2],.5);
- bursts.draw(ctx,state,camera,'other',view,1500);assert.equal(arcs.length,3);
+ bursts.draw(ctx,state,camera,'f',view,1400);assert.equal(strokes[3],.5);
+ bursts.draw(ctx,state,camera,'other',view,1500);assert.equal(arcs.length,5);
  bursts.draw(ctx,state,camera,'f',view,1700);assert.equal(bursts.active,false);assert.deepEqual(state.areas,[]);
  for(let i=0;i<100;i++)bursts.add(area,2000);assert.equal(bursts.entries.length,64);bursts.clear();assert.equal(bursts.active,false);
 });
@@ -42,13 +43,14 @@ test('area inspection uses physical radius, floor and projected visibility',()=>
 
 import {traceActionGuide,actionDoorAt} from './spatial-actions.js';
 test('trajectory blocks by category, marks modifiers, excludes target door and ignores secret metadata',()=>{
- const wall={a:'a',b:'b',kind:'door',presetId:'glass',overrides:{}},geometry={nodes:{a:{x:20,y:-10},b:{x:20,y:10}},segments:{door:wall}},state={spatialActionsEnabled:true,mapTools:settings,obstacles:{floorId:'f',geometry},obstaclePresets:{glass:{properties:{actions:{shot:true,magic:false},actorEffects:['penalty']}}}};
+ const geometry={nodes:{a:{x:20,y:-10},b:{x:20,y:10}}};
+ const state={spatialActionsEnabled:true,mapTools:settings,actionHints:[{a:geometry.nodes.a,b:geometry.nodes.b,doorId:'door',floorId:'f',preset:'glass',policy:{name:'Стекло',actions:{shot:true,magic:false},modified:true,action:[{text:'???'}]}}]};
  const a={x:0,y:0},b={x:40,y:0};
  assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'shot'}).blocked,true);
- assert.deepEqual(traceActionGuide(state,'f',a,b,{spatial_category:'magic'}).hits,[{t:.5,blocked:false,modified:true}]);
+ assert.deepEqual(traceActionGuide(state,'f',a,b,{spatial_category:'magic'}).hits,[{t:.5,source:'wall:0',name:'Стекло',blocked:false,modified:true,effects:[{text:'???'}]}]);
  assert.deepEqual(traceActionGuide(state,'f',a,b,{spatial_category:'shot'},'door').hits,[]);
  assert.deepEqual(traceActionGuide(state,'f',a,b,{ignore_obstacle_presets:['glass']}).hits,[]);
- assert.deepEqual(traceActionGuide({...state,obstacles:{floorId:'f',edges:[[20,-10,20,10]]}},'f',a,b,{spatial_category:'shot'}).hits,[]);
+ assert.deepEqual(traceActionGuide({...state,actionHints:[],obstacles:{floorId:'f',edges:[[20,-10,20,10]]}},'f',a,b,{spatial_category:'shot'}).hits,[]);
  assert.equal(actionDoorAt({actionDoors:[{id:'door',floorId:'f',a:geometry.nodes.a,b:geometry.nodes.b}]},'f',21,0,2).id,'door');
 });
 test('area intersections include endpoints once, respect actual contour and ignore categories',()=>{
@@ -78,4 +80,16 @@ test('crossing effect hint is limited to the configured action category',()=>{
  const a={x:0,y:0},b={x:10,y:0};
  assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'electric'}).modified,true);
  assert.equal(traceActionGuide(state,'f',a,b,{spatial_category:'shot'}).modified,false);
+});
+
+test('aim uses the referenced preset policy and stops at the first blocker',()=>{
+ const edge=(x,policy,reuse)=>({floorId:'f',a:{x,y:-10},b:{x,y:10},policy,reuse});
+ const state={spatialActionsEnabled:true,actionHints:[
+  edge(10,{modified:true,name:'Туман',action:[{text:'???'}]}),edge(20,null,1),
+  edge(30,{actions:{default:true},name:'Дверь'}),edge(35,null,1)
+ ]};
+ const trace=traceActionGuide(state,'f',{x:0,y:0},{x:40,y:0});
+ assert.deepEqual(trace.hits.map(h=>[h.t,h.source,h.effects[0].text]),[
+  [.25,'wall:0','???'],[.5,'wall:1','???'],[.75,'wall:2','Траектория заблокирована']
+ ]);
 });

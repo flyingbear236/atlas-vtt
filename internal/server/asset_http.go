@@ -178,7 +178,23 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	if ss != nil && m != nil {
 		previewKey := r.URL.Query().Get("previewKey")
 		viewKey := r.URL.Query().Get("visionKey")
-		if viewKey != "" {
+		if parts[1] == "media-thumb.png" && r.URL.Query().Get("spatial") == "1" {
+			scene := ss.Scenes[r.URL.Query().Get("scene")]
+			if sceneVisible(scene, m) && raster.IsCharacterArtworkAsset(ss.Assets[parts[0]]) {
+				for p := range s.peers {
+					if p.session != ss.ID || p.member.ID != m.ID || p.sceneID != scene.ID || p.playerPreview && !scene.Published {
+						continue
+					}
+					if scene.ObstacleSettings.FieldOfView && peerUsesPlayerProjection(p) && (viewKey == "" || p.visionAssetKey != viewKey) {
+						continue
+					}
+					if p.areaArtwork[parts[0]] || p.wallArtwork[parts[0]] {
+						allowed = true
+						break
+					}
+				}
+			}
+		} else if viewKey != "" {
 			for p := range s.peers {
 				if p.visionAssetKey == viewKey && p.session == ss.ID && p.member.ID == m.ID &&
 					p.sceneID == r.URL.Query().Get("scene") && peerUsesPlayerProjection(p) {
@@ -249,7 +265,7 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	} else if name == "token.png" && asset.Kind == raster.AssetKindAvatar {
 		name = "avatar.png"
 	}
-	if r.URL.Query().Get("objectGrant") != "" || r.URL.Query().Get("objectEditor") != "" || r.URL.Query().Get("visionKey") != "" {
+	if r.URL.Query().Get("spatial") == "1" || r.URL.Query().Get("objectGrant") != "" || r.URL.Query().Get("objectEditor") != "" || r.URL.Query().Get("visionKey") != "" {
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")

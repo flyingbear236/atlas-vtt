@@ -554,6 +554,9 @@ func compileObstaclePresetEdit(r RulesetSnapshot, key string, p board.ObstaclePr
 			if r.Duration != nil {
 				m["duration"] = *r.Duration
 			}
+			if r.PreviewText != "" {
+				m["preview_text"] = r.PreviewText
+			}
 			rows = append(rows, m)
 		}
 		fields["crossing_effects"] = rows

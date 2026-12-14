@@ -227,7 +227,11 @@ func decodeRulesetV04Action(id string, fields *defs.RulesetFields) (ActionDefini
 		return ActionDefinition{}, err
 	}
 	description, err := rulesource.String(fields.Values(), "description", false)
-	return ActionDefinition{ID: id, Name: name, Description: description, V04: fields}, err
+	if err != nil {
+		return ActionDefinition{}, err
+	}
+	tags, err := definitionTags(fields.Values())
+	return ActionDefinition{ID: id, Name: name, Description: description, Tags: tags, V04: fields}, err
 }
 
 func (s RulesetSnapshot) hasV04Reference(kind, id string) bool {
@@ -834,6 +838,12 @@ func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 			_, err := rulesource.String(fields.Values(), "name", false)
 			if err == nil && kind != "character" {
 				_, err = rulesource.String(fields.Values(), "description", false)
+			}
+			if err == nil && (kind == "effect" || kind == "object") {
+				_, err = definitionTags(fields.Values())
+			}
+			if err == nil && kind == "effect" {
+				err = defs.ValidateEffectPreview(fields.Values())
 			}
 			if err == nil {
 				switch kind {

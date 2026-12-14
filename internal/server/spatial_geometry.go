@@ -19,7 +19,9 @@ type spatialFloorGeometry struct {
 	actions            obstacleIndex
 	movements          obstacleIndex
 	movementProperties map[obstacleEdge][]actionObstacleProperties
-	publicActions      int
+	guides             obstacleIndex
+	guideIDs           map[obstacleEdge][]string
+	publicGuides       int
 	privateMovements   bool
 	doors              obstacleIndex
 	doorIDs            map[obstacleEdge][]string
@@ -58,6 +60,7 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 	}
 	current := &spatialFloorGeometry{source: source, presets: presets, categories: map[obstacleEdge]map[string]bool{}, actionProperties: map[obstacleEdge][]actionObstacleProperties{}, movementProperties: map[obstacleEdge][]actionObstacleProperties{}, doorIDs: map[obstacleEdge][]string{}}
 	if source != nil {
+		current.guideIDs = map[obstacleEdge][]string{}
 		visionSides := map[obstacleEdge]int{}
 		for id, segment := range source.Segments {
 			// A secret door may disclose its existence or state even when open.
@@ -66,6 +69,17 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 			}
 			p := segment.Properties(presets)
 			a, b := source.Nodes[segment.A], source.Nodes[segment.B]
+			// Keep the original orientation for both directed guide policies.
+			if p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil || p.CrossingEffects != nil || p.BlocksMovement != nil && *p.BlocksMovement {
+				edge := obstacleEdge{a.X, a.Y, b.X, b.Y}
+				if len(current.guideIDs[edge]) == 0 {
+					current.guides.edges = append(current.guides.edges, edge)
+				}
+				current.guideIDs[edge] = append(current.guideIDs[edge], id)
+				if p.PublicPreview != nil && *p.PublicPreview && !segment.Hidden {
+					current.publicGuides++
+				}
+			}
 			if geom.PointLess(b, a) {
 				a, b = b, a
 			}
@@ -79,9 +93,6 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 			if p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil || board.HasCrossingEvent(p.CrossingEffects, "action") {
 				if len(current.actionProperties[e]) == 0 {
 					current.actions.edges = append(current.actions.edges, e)
-				}
-				if p.PublicPreview != nil && *p.PublicPreview && !segment.Hidden {
-					current.publicActions++
 				}
 				if source.Nodes[segment.A] != a {
 					actionSide, effectSide := -board.Side(p.ActionSide), -board.Side(p.EffectSide)
@@ -132,6 +143,7 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 		}
 		current.vision.directed = visionSides
 	}
+	current.guides.buildTree()
 	current.actions.buildTree()
 	current.movements.buildTree()
 	current.doors.buildTree()

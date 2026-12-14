@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {traceMovementGuide} from '../actions/spatial-actions.js';
 import {movementLimited,movementCost,movementContext,movementContextValid,movementStatus,formatMovement,movementPreviewKey,movementCrossingPlan,acceptMovementCrossingPreview} from './combat-movement.js';
 
 function fixture(){
@@ -58,11 +59,11 @@ test('paid rotation works without map calibration, unmetered movement needs no s
  state.initiative.turnCost.enabled=false;state.initiative.movementResource='';drag.combat=movementContext(state,state.tokens.a);drag.x=10;assert.equal(movementStatus(state,drag,null,'f').allowed,true);
 });
 
-test('crossing preview uses authoritative cost and effects only for the exact trajectory',()=>{
+test('crossing preview uses authoritative cost and area entries only for the exact trajectory',()=>{
  const {state,snapshot,drag}=fixture();state.movementWalls={complete:false};state.obstacles={floorId:'f',edges:[[15,0,15,50,-1]]};
  assert.match(movementStatus(state,drag,snapshot,'f').reason,/Расчёт/);
- drag.crossingPreview={key:movementPreviewKey(drag),result:{cost:6000,effects:['Горение']},reason:''};
- const result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,6000);assert.equal(result.allowed,true);assert.match(result.label,/Горение/);
+ drag.crossingPreview={key:movementPreviewKey(drag),result:{cost:6000,areaEntries:['visible']},reason:''};
+ const result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,6000);assert.equal(result.allowed,true);assert.deepEqual(result.areaEntries,['visible']);
  drag.x++;assert.match(movementStatus(state,drag,snapshot,'f').reason,/Расчёт/);
  drag.crossingPreview={key:movementPreviewKey(drag),result:{cost:10000},reason:'Недостаточно ресурса перемещения'};assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
 });
@@ -82,12 +83,12 @@ test('distant movement-effect walls and the wrong crossing direction are entirel
 test('one reusable multiplier covers different distances and recovers from insufficient budget',()=>{
  const {state,snapshot,drag}=fixture();state.movementWalls={complete:true,edges:[[15,0,15,50,1]]};
  const plan=movementCrossingPlan(state,drag),model={multiplier:'2',remaining:9144,maximum:9144};
- drag.crossingPreview={key:movementPreviewKey(drag),result:{cost:10000,effects:['Уступ'],model},reason:'Недостаточно ресурса перемещения'};
+ drag.crossingPreview={key:movementPreviewKey(drag),result:{cost:10000,model},reason:'Недостаточно ресурса перемещения'};
  drag.crossingModel={key:plan.key,result:drag.crossingPreview.result};
  assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
  drag.x=30;drag.y=0;
- let result=movementStatus(state,drag,snapshot,'f');assert.equal(result.allowed,true);assert.equal(result.cost,6000);assert.match(result.label,/Уступ/);
- drag.x=10;result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,1000);assert.doesNotMatch(result.label,/Уступ/);
+ let result=movementStatus(state,drag,snapshot,'f');assert.equal(result.allowed,true);assert.equal(result.cost,6000);assert.equal(result.areaEntries,undefined);
+ drag.x=10;result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,1000);
  drag.x=35;result=movementStatus(state,drag,snapshot,'f');assert.equal(result.cost,7000);assert.equal(result.allowed,true);
  state.movementWalls={complete:true,edges:[[15,0,15,50,1],[32,-10,32,50,1]]};
  assert.match(movementStatus(state,drag,snapshot,'f').reason,/Расчёт/);
@@ -96,7 +97,7 @@ test('one reusable multiplier covers different distances and recovers from insuf
 test('reusable rational multiplier and modified rotation price are recomputed independently',()=>{
  const {state,snapshot,drag}=fixture();state.initiative.turnCost={enabled:true,percent:1};
  state.movementWalls={complete:true,edges:[[15,0,15,50,1]]};
- drag.crossingModel={key:movementCrossingPlan(state,drag).key,result:{model:{multiplier:'3/2',turnPercent:.5,remaining:9144,maximum:9144},effects:['Уступ']}};
+ drag.crossingModel={key:movementCrossingPlan(state,drag).key,result:{model:{multiplier:'3/2',turnPercent:.5,remaining:9144,maximum:9144}}};
  drag.x=20;drag.y=0;drag.angle=90;
  const result=movementStatus(state,drag,snapshot,'f');assert.equal(result.move,3000);assert.equal(result.rotation,823);assert.equal(result.cost,3823);assert.equal(result.allowed,true);
 });
@@ -136,7 +137,7 @@ test('a trajectory intersecting a disk tangentially stays on the exact preview p
 test('late spatial preview is accepted across endpoint changes but not source or character-state changes',()=>{
  const {state,snapshot,drag}=fixture();state.movementWalls={complete:true,edges:[[15,0,15,50,1]]};
  const request={key:movementPreviewKey(drag),planKey:movementCrossingPlan(state,drag).key,reusable:true,generation:0};
- const message={result:{cost:10000,effects:['Уступ'],model:{multiplier:'2',remaining:9144,maximum:9144}},reason:'Недостаточно ресурса перемещения'};
+ const message={result:{cost:10000,model:{multiplier:'2',remaining:9144,maximum:9144}},reason:'Недостаточно ресурса перемещения'};
  drag.x=30;drag.y=0;
  assert.equal(acceptMovementCrossingPreview(state,drag,request,message),true);
  assert.equal(movementStatus(state,drag,snapshot,'f').cost,6000);
@@ -144,11 +145,28 @@ test('late spatial preview is accepted across endpoint changes but not source or
  drag.x=30;drag.crossingGeneration=1;assert.equal(acceptMovementCrossingPreview(state,drag,request,message),false);
 });
 
-test('movement crossing markers use the actual entry point, preserve direction and never guess clipped or private geometry',()=>{
- const {state,drag}=fixture();drag.x=100;drag.y=0;
- state.movementWalls={complete:true,edges:[[30,-10,30,10,1],[30,-10,30,10,1],[40,-10,40,10,-1]]};
- state.movementAreas={complete:true,areas:[{id:'fire',center:{x:70,y:0},radiusMeters:1}]};
- const plan=movementCrossingPlan(state,drag);assert.deepEqual(plan.markers,[{t:.3,kind:'wall'},{t:.6,kind:'area'}]);
- state.movementAreas.areas[0].clipped=true;assert.equal(movementCrossingPlan(state,drag).markers,undefined);
- state.movementAreas.areas[0].clipped=false;state.movementWalls.complete=false;assert.equal(movementCrossingPlan(state,drag).markers,undefined);
+test('movement follows public sources independently of private cost coverage and clips at a one-way wall',()=>{
+ const {state,drag}=fixture(),from=drag.combat.from,to={x:100,y:0};
+ state.movementWalls.complete=false;
+ const wall=(x,policy)=>({floorId:'f',a:{x,y:-10},b:{x,y:10},policy});
+ state.actionHints=[wall(30,{name:'Уступ',move:[{text:'×2'}],movementEffectSide:1}),wall(60,{name:'Дверь',blocksMovement:true,movementSide:1})];
+ state.areas=[20,40,90].map(x=>({floorId:'f',id:'a'+x,name:'Зона '+x,center:{x,y:0},radiusMeters:.5,move:[{text:'???'}]}));
+ const trace=(a,b,opts)=>traceMovementGuide(state,'f',a,b,opts).hits.map(h=>[h.name,Math.round(h.t*100)/100]);
+ assert.deepEqual(trace(from,to),[['Зона 20',.15],['Уступ',.3],['Зона 40',.35],['Дверь',.6]]);
+ assert.equal(trace(to,from).length,3);
+ assert.deepEqual(trace(from,{x:10,y:0}),[]);
+ assert.equal(trace(from,to,{ignoreObstacles:true}).length,3);
+ assert.deepEqual(trace({x:20,y:0},{x:24,y:0}),[]);
+ assert.deepEqual(trace({x:20,y:0},{x:28,y:0}),[]);
+ assert.equal(trace(from,to,{areaEntries:[]}).length,2);
+});
+test('clipped area uses the projected contour, never the outer disk alone',()=>{
+ const {state}=fixture();
+ const area={floorId:'f',id:'clipped',center:{x:40,y:0},radiusMeters:2,name:'Зона',move:[{text:'Вход',membership:true}],contour:[{x:35,y:-10},{x:55,y:-10},{x:55,y:10},{x:35,y:10}]};
+ state.areas=[area];
+ assert.equal(traceMovementGuide(state,'f',{x:0,y:0},{x:100,y:0}).hits[0].t,.35);
+ assert.deepEqual(traceMovementGuide(state,'f',{x:0,y:0},{x:32,y:0}).hits,[]);
+ assert.deepEqual(traceMovementGuide(state,'f',{x:40,y:0},{x:100,y:0}).hits,[]);
+ area.contour=undefined;area.reuseContour=true;
+ assert.deepEqual(traceMovementGuide(state,'f',{x:0,y:0},{x:100,y:0}).hits,[]);
 });

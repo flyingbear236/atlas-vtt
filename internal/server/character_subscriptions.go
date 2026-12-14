@@ -68,6 +68,7 @@ type inventorySheetField struct {
 }
 
 type inventorySheetEffect struct {
+	PrimaryTag     string   `json:"primaryTag,omitempty"`
 	ArtworkAssetID string   `json:"artworkAssetId,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -86,6 +87,7 @@ type inventorySheetEffect struct {
 }
 
 type inventorySheetDetail struct {
+	PrimaryTag     string                 `json:"primaryTag,omitempty"`
 	ArtworkAssetID string                 `json:"artworkAssetId,omitempty"`
 	Effects        []inventorySheetEffect `json:"effects,omitempty"`
 	Description    string                 `json:"description,omitempty"`
@@ -159,6 +161,7 @@ func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, ef
 					}
 					entry := inventorySheetEffect{ID: "effect." + id, Name: name, Targets: append([]string(nil), effect.targets...), Formula: effect.formulaSource, Status: "Активен", State: "active", SourceID: item.ID, SourceName: inventoryItemName(registry.Objects, item), SourceKind: "item"}
 					if def != nil {
+						entry.PrimaryTag = primaryTag(def)
 						entry.Condition, _ = def.Values()["when"].(string)
 						entry.Description, _ = def.Values()["description"].(string)
 					}
@@ -192,6 +195,7 @@ func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, ef
 			}
 			continue
 		}
+		detail.PrimaryTag = primaryTag(object)
 		detail.Resources = itemResourceViews(registry, item)
 		detail.Description, _ = object.Values()["description"].(string)
 		if len(detail.Description) > 2048 {
@@ -282,6 +286,7 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 			SourceID: instance.ID, SourceName: "У персонажа", SourceKind: "character",
 		}
 		if definition := registry.Effects[id]; definition != nil {
+			entry.PrimaryTag = primaryTag(definition)
 			entry.Condition, _ = definition.Values()["when"].(string)
 			entry.Description, _ = definition.Values()["description"].(string)
 		}
@@ -409,7 +414,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 			inventorySheetEffect: inventorySheetEffect{
 				ID: e.ID, Name: name, Description: description, Status: "Активен", State: "active",
 				SourceKind: "timed", SourceName: timedEffectSourceName(session, member, registry, instance, e),
-				ArtworkAssetID: session.EffectArtwork[e.EffectID],
+				ArtworkAssetID: session.EffectArtwork[e.EffectID], PrimaryTag: primaryTag(fields),
 			},
 			DefinitionID: "effect." + e.EffectID, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused, Permanent: e.Permanent, RetainedOnExit: e.OriginAreaID != "" && e.AreaID == "",
 		}

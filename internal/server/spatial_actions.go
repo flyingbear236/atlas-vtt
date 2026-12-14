@@ -2,7 +2,6 @@ package server
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,8 +20,6 @@ const maxCampaignAreas = 256
 const maxAreaRecipients = 128
 
 const maxAreaWorldRadius = 1e8
-
-var areaColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 type ActionMapPoint struct {
 	FloorID string `json:"floorId"`
@@ -105,7 +102,7 @@ func (s RulesetSnapshot) validateArea(raw any, selector string) error {
 	}
 	if v, ok := f["color"]; ok {
 		c, ok := v.(string)
-		if !ok || !areaColorPattern.MatchString(c) {
+		if !ok || !validAreaColor(c) {
 			return fmt.Errorf("invalid area color")
 		}
 	}
@@ -186,7 +183,7 @@ func compileArea(f map[string]any, programs map[string]*Expression, prefix strin
 	if err != nil {
 		return nil, err
 	}
-	a := &areaPlan{radius: radius, color: "#FF5522", visible: true, instant: f["mode"] == "instant"}
+	a := &areaPlan{radius: radius, color: defaultAreaColor, visible: true, instant: f["mode"] == "instant"}
 	a.AreaSpatial, err = readAreaSpatial(f)
 	if err != nil {
 		return nil, err
@@ -558,7 +555,7 @@ func manualAreaOptions(ss *Session) []manualAreaOption {
 
 func (b *effectClockBatch) createManualArea(scene *Scene, req *manualAreaRequest, floor string, now time.Time) error {
 	b.clockTime = now
-	if req == nil || req.TickAt != "" && !validEffectPhase(req.TickAt) || req.FloorID != floor || scene.Floors[floor].ID == "" || !maptools.ValidMapPoint(req.Center) || !maptools.RegionNumber(req.RadiusMeters) || req.RadiusMeters <= 0 || req.DurationMS < -1 || req.DurationMS == 0 || req.DurationMS > maxTimedMS || !areaColorPattern.MatchString(req.Color) {
+	if req == nil || req.TickAt != "" && !validEffectPhase(req.TickAt) || req.FloorID != floor || scene.Floors[floor].ID == "" || !maptools.ValidMapPoint(req.Center) || !maptools.RegionNumber(req.RadiusMeters) || req.RadiusMeters <= 0 || req.DurationMS < -1 || req.DurationMS == 0 || req.DurationMS > maxTimedMS || !validAreaColor(req.Color) {
 		return fmt.Errorf("Некорректные параметры области")
 	}
 	registry, err := b.areaRegistry()
@@ -628,7 +625,7 @@ func validateAreas(ss *Session) error {
 			if err := a.AreaSpatial.validate(ss.Ruleset.Registry.Effects, true); err != nil {
 				return err
 			}
-			if a.TickAt != "" && !validEffectPhase(a.TickAt) || defs.ValidateID(a.ID) != nil || seen[a.ID] || scene.Floors[a.FloorID].ID == "" || !maptools.ValidMapPoint(a.Center) || !maptools.RegionNumber(a.RadiusMeters) || a.RadiusMeters <= 0 || !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) || (!a.Manual && defs.ValidateID(a.Source.CharacterID) != nil || a.Manual && (a.Source.CharacterID != "" || a.Source.ItemID != "")) || a.Source.ElementID != "" || (a.Source.ItemID != "" && defs.ValidateID(a.Source.ItemID) != nil) || !areaColorPattern.MatchString(a.Color) || a.RemainingMS == 0 || a.RemainingMS < -1 || a.RemainingMS > maxTimedMS || a.ProgressMS < 0 || a.ProgressMS >= 86400000 || ss.Ruleset.Registry.Effects[a.EffectID] == nil || len(a.SourceFields) > defs.MaxExpressionSteps {
+			if a.TickAt != "" && !validEffectPhase(a.TickAt) || defs.ValidateID(a.ID) != nil || seen[a.ID] || scene.Floors[a.FloorID].ID == "" || !maptools.ValidMapPoint(a.Center) || !maptools.RegionNumber(a.RadiusMeters) || a.RadiusMeters <= 0 || !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) || (!a.Manual && defs.ValidateID(a.Source.CharacterID) != nil || a.Manual && (a.Source.CharacterID != "" || a.Source.ItemID != "")) || a.Source.ElementID != "" || (a.Source.ItemID != "" && defs.ValidateID(a.Source.ItemID) != nil) || !validAreaColor(a.Color) || a.RemainingMS == 0 || a.RemainingMS < -1 || a.RemainingMS > maxTimedMS || a.ProgressMS < 0 || a.ProgressMS >= 86400000 || ss.Ruleset.Registry.Effects[a.EffectID] == nil || len(a.SourceFields) > defs.MaxExpressionSteps {
 				return fmt.Errorf("invalid area %s", a.ID)
 			}
 			seen[a.ID] = true
@@ -646,6 +643,7 @@ func validateAreas(ss *Session) error {
 }
 
 type areaView struct {
+	spatialPreview
 	ActionHint       *publicActionPolicy `json:"actionHint,omitempty"`
 	ReuseContour     bool                `json:"reuseContour,omitempty"`
 	GeometryRevision uint64              `json:"geometryRevision,omitempty"`
@@ -714,20 +712,55 @@ func inspectArea(ss *Session, a AreaEffect) *areaInspection {
 	return v
 }
 
+func areaVisibleToPlayer(ss *Session, scene *Scene, a AreaEffect, floor string, region *SceneRegion, v *peerVision) bool {
+	if !a.Visible || a.FloorID != floor {
+		return false
+	}
+	r := a.radiusWorld(scene)
+	if region != nil && (a.Center.X+r < region.Left || a.Center.X-r > region.Right || a.Center.Y+r < region.Top || a.Center.Y-r > region.Bottom) {
+		return false
+	}
+	return v == nil || areaInVision(scene, a, v, ss.Ruleset.obstaclePlan)
+}
+
 func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion, views ...*peerVision) []areaView {
 	out := []areaView{}
+	var view *peerVision
+	if len(views) > 0 {
+		view = views[0]
+	}
 	for _, a := range scene.Areas {
-		if player && (!a.Visible || a.FloorID != floor) {
-			continue
-		}
-		r := a.radiusWorld(scene)
-		if player && region != nil && (a.Center.X+r < region.Left || a.Center.X-r > region.Right || a.Center.Y+r < region.Top || a.Center.Y-r > region.Bottom) {
-			continue
-		}
-		if player && len(views) > 0 && !areaInVision(scene, a, views[0], ss.Ruleset.obstaclePlan) {
+		if player && !areaVisibleToPlayer(ss, scene, a, floor, region, view) {
 			continue
 		}
 		v := areaView{ID: a.ID, FloorID: a.FloorID, Center: a.Center, RadiusMeters: a.RadiusMeters, Color: a.Color, Visible: a.Visible, RemainingMS: a.RemainingMS}
+		if !player || a.PublicPreview {
+			if def := ss.Ruleset.Registry.Effects[a.EffectID]; def != nil {
+				v.Name, _ = def.Values()["name"].(string)
+				if player && (def.Values()["preview_text"] == "???" || a.CrossingEffects != nil && slices.ContainsFunc(*a.CrossingEffects, func(r board.CrossingEffect) bool {
+					return r.Effect == a.EffectID && r.PreviewText == "???"
+				})) {
+					v.Name = ""
+				}
+			}
+			if !a.Paused {
+				v.spatialPreview = ss.spatialPreview(v.Name, a.CrossingEffects, a.ActorEffects, a.TargetEffects, true, scene.ObstacleSettings.SpatialActions, player)
+				// Explicit entry rules describe the crossing. Otherwise show
+				// the area's own effect when entering its footprint.
+				if len(v.Move) == 0 {
+					duration := a.RemainingMS
+					if duration > 0 {
+						duration = (duration + 999) / 1000
+					}
+					own := ss.previewEffect(a.EffectID, "", "", &duration, player)
+					own.Membership = true
+					v.Move = []effectPreview{own}
+				}
+			}
+		}
+		if v.Name == "" {
+			v.Name = "Область"
+		}
 		if player && a.PublicPreview && !a.Paused && scene.ObstacleSettings.SpatialActions {
 			hint := actionHintPolicy(a.Actions, a.ActorEffects, a.TargetEffects, a.Category)
 			hint.addCrossing(a.CrossingEffects)
@@ -752,8 +785,10 @@ func trackAreaContours(p *peer, areas []areaView, reuse bool) []areaView {
 		return areas
 	}
 	var next map[string]*geom.ScenePoint
+	p.areaArtwork = nil
 	for i := range areas {
 		a := &areas[i]
+		p.areaArtwork.add(a.spatialPreview)
 		if len(a.Contour) == 0 {
 			continue
 		}

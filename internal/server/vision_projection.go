@@ -199,12 +199,14 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 		"type": "visionPatch", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery,
 		"vision": presentation, "tokens": upsertTokens, "elements": upsertElements,
 		"actionDoors":   projectActionDoors(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p)),
-		"actionHints":   projectActionHints(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p)),
 		"removedTokens": removedTokens, "removedElements": removedElements, "assets": assets,
 		"characterDisplays": characterDisplaysForViewer(ss, registry, upsertTokens, p.member, p.playerPreview),
 		"initiative":        projectInitiativeForPeer(ss, scene, p, peerUsesPlayerProjection(p), v),
 		"areas":             trackAreaContours(p, areas, true),
 		"movementAreas":     movementAreas,
+	}
+	if player {
+		message["actionHints"] = p.trackActionHints(projectActionHints(ss, scene, floorID, p.region, v, true))
 	}
 	if player && ss.CombatSceneID == scene.ID {
 		message["movementWalls"] = projectMovementWalls(ss, scene, floorID, p.region, v, true)

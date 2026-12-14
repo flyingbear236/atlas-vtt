@@ -22,13 +22,13 @@ func TestMechanicEditsPreserveDefinitionsAndCompileLinkedChanges(t *testing.T) {
 	}
 	next, err := compileMechanicEdits(original, []mechanicDefinitionEdit{
 		{Kind: "action", ID: "molotov", Fields: []mechanicFieldEdit{literal([]string{"area", "radius", "formula"}, `"5"`), literal([]string{"area", "tick_at"}, `"turn_start"`), literal([]string{"area", "retain_on_exit"}, `true`)}},
-		{Kind: "effect", ID: "burning", Fields: []mechanicFieldEdit{literal([]string{"apply", "formula"}, `"value - 3"`), literal([]string{"area_defaults", "radius_meters"}, `5.5`), literal([]string{"area_defaults", "color"}, `"#00AA00"`), literal([]string{"area_defaults", "duration_ms"}, `12000`)}},
+		{Kind: "effect", ID: "burning", Fields: []mechanicFieldEdit{literal([]string{"apply", "formula"}, `"value - 3"`), literal([]string{"area_defaults", "radius_meters"}, `5.5`), literal([]string{"area_defaults", "color"}, `"#a6d8ad"`), literal([]string{"area_defaults", "duration_ms"}, `12000`)}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defaults, err := readManualAreaDefaults(next.Registry.Effects["burning"].Values())
-	if err != nil || defaults.RadiusMeters != 5.5 || defaults.DurationMS != 12000 || defaults.Color != "#00AA00" {
+	if err != nil || defaults.RadiusMeters != 5.5 || defaults.DurationMS != 12000 || defaults.Color != "#a6d8ad" {
 		t.Fatalf("defaults: %+v %v", defaults, err)
 	}
 	if !rulesource.EqualRulesetFields(original.Registry.Actions["attack"].V04, next.Registry.Actions["attack"].V04) || !rulesource.EqualRulesetFields(original.Characters["hero"], next.Characters["hero"]) {

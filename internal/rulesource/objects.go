@@ -21,7 +21,7 @@ func EditableObjectProperty(key string, value any) bool {
 		return false
 	}
 	switch key {
-	case "name", "description", "actions", "effects", "id", "equipped", "object", "effect_overrides", "resource_fields":
+	case "name", "description", "tags", "primary_tag", "actions", "effects", "id", "equipped", "object", "effect_overrides", "resource_fields":
 		return false
 	}
 	switch value := value.(type) {

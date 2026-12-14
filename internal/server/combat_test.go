@@ -617,8 +617,12 @@ func TestMovementPreviewReturnsReusableSpatialCost(t *testing.T) {
 	before := ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer()
 	preview := movementPreviewResult{}
 	_, err := planCombatMove(ss, scene, p, movementCommand(scene, token, 0, 30, 40), token, &preview)
-	if err == nil || preview.Cost != 10000 || preview.Model == nil || preview.Model.Multiplier != "2" || preview.Model.Remaining != 9144 || len(preview.Effects) != 1 {
+	if err == nil || preview.Cost != 10000 || preview.Model == nil || preview.Model.Multiplier != "2" || preview.Model.Remaining != 9144 {
 		t.Fatalf("expensive preview: %+v, %v", preview, err)
+	}
+	hints := projectActionHints(ss, scene, floorID, nil, nil, false)
+	if len(hints) != 1 || hints[0].Policy == nil || len(hints[0].Policy.Move) != 1 || hints[0].Policy.Move[0].Text == "" {
+		t.Fatalf("missing source-specific movement preview: %+v", hints)
 	}
 	if got := ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer(); got != before {
 		t.Fatalf("preview spent movement: %d != %d", got, before)

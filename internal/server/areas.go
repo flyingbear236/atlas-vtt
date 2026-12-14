@@ -559,7 +559,7 @@ type manualAreaDefaults struct {
 }
 
 func readManualAreaDefaults(fields map[string]any) (manualAreaDefaults, error) {
-	out := manualAreaDefaults{RadiusMeters: 3, DurationMS: 18000, Color: "#FF5522", Visible: true}
+	out := manualAreaDefaults{RadiusMeters: 3, DurationMS: 18000, Color: defaultAreaColor, Visible: true}
 	raw, exists := fields["area_defaults"]
 	if !exists {
 		return out, nil
@@ -589,7 +589,7 @@ func readManualAreaDefaults(fields map[string]any) (manualAreaDefaults, error) {
 			valid = valid && (out.DurationMS == -1 || out.DurationMS > 0 && out.DurationMS <= maxTimedMS)
 		case "color":
 			out.Color, valid = v.(string)
-			valid = valid && areaColorPattern.MatchString(out.Color)
+			valid = valid && validAreaColor(out.Color)
 		case "visible":
 			out.Visible, valid = v.(bool)
 		case "tick_at":
@@ -617,7 +617,7 @@ func equalAreaEffectMechanics(a, b *defs.RulesetFields) bool {
 	// Changes to the presentation and future placement defaults do not change
 	// a running effect's evaluation or captured fields.
 	x, y := maps.Clone(a.Values()), maps.Clone(b.Values())
-	for _, key := range []string{"area_defaults", "name", "description", "application"} {
+	for _, key := range []string{"area_defaults", "name", "description", "application", "tags", "primary_tag", "preview_text", "preview_vars"} {
 		delete(x, key)
 		delete(y, key)
 	}

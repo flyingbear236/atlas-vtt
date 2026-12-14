@@ -1,3 +1,4 @@
+import {areaColor,areaColors,areaColorSelect} from './tag-icons.js';
 // A single draft can contain an action and any of its referenced effects.
 // Only edited fields are sent; server validates and saves the real TOML atomically.
 const node=(tag,text='',cls='')=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el;};
@@ -32,7 +33,7 @@ export class MechanicDraft {
 
 export function manualAreaEdits(settings){
  const {radiusMeters,durationMs,color,visible,tickAt,retainOnExit}=settings;
- if(!Number.isFinite(radiusMeters)||radiusMeters<=0||!Number.isSafeInteger(durationMs)||!(durationMs===-1||durationMs>0&&durationMs<=9223372036854)||!/^#[\da-f]{6}$/i.test(color)||!phases.some(([p])=>p===tickAt))throw Error('Проверьте радиус, длительность, цвет и фазу');
+ if(!Number.isFinite(radiusMeters)||radiusMeters<=0||!Number.isSafeInteger(durationMs)||!(durationMs===-1||durationMs>0&&durationMs<=9223372036854)||typeof color!=='string'||!areaColors.includes(color.toLowerCase())||!phases.some(([p])=>p===tickAt))throw Error('Проверьте радиус, длительность, цвет и фазу');
  const fields=[['radius_meters',String(radiusMeters),String(radiusMeters)],['duration_ms',String(durationMs),String(durationMs)],['color',JSON.stringify(color),color],['visible',String(!!visible),String(!!visible)],['tick_at',tickAt?JSON.stringify(tickAt):null,tickAt],['retain_on_exit',String(!!retainOnExit),String(!!retainOnExit)]];
  if(settings.blocksVision!==undefined||settings.ignoreObstacles!==undefined||settings.category!==undefined){
   fields.push(['blocks_vision',String(!!settings.blocksVision),String(!!settings.blocksVision)],
@@ -42,7 +43,7 @@ export function manualAreaEdits(settings){
  if(settings.publicPreview!==undefined)fields.push(['public_preview',String(!!settings.publicPreview),String(!!settings.publicPreview)]);
  if(settings.actions!==undefined){const raw='{ '+Object.entries(settings.actions).map(([k,v])=>JSON.stringify(k)+' = '+String(!!v)).join(', ')+' }';fields.push(['actions',raw,raw]);}
  for(const [k,name] of [['actorEffects','actor_effects'],['targetEffects','target_effects']])if(settings[k]!==undefined){const raw=JSON.stringify(settings[k]);fields.push([name,raw,raw]);}
- if(settings.crossingEffects!==undefined){const raw='['+settings.crossingEffects.map(rule=>'{ '+Object.entries(rule).map(([k,v])=>k+' = '+JSON.stringify(v)).join(', ')+' }').join(', ')+']';fields.push(['crossing_effects',raw,raw]);}
+ if(settings.crossingEffects!==undefined){const raw='['+settings.crossingEffects.map(rule=>'{ '+Object.entries(rule).map(([k,v])=>(k==='previewText'?'preview_text':k)+' = '+JSON.stringify(v)).join(', ')+' }').join(', ')+']';fields.push(['crossing_effects',raw,raw]);}
  return fields.map(([name,raw,text])=>({path:['area_defaults',name],raw,text}));
 }
 
@@ -85,10 +86,10 @@ export class MechanicEditor {
  }
  // Store the original TOML literal for untouched fields, not a coerced JS number.
  field(parent,draft,path,label,{type='text',options=null,placeholder='',list=null,link=false}={}){
-  const row=node('div','','mechanic-field'),caption=node('span',label),control=node(options?'select':type==='textarea'?'textarea':'input');
+  const row=node('div','','mechanic-field'),caption=node('span',label),control=type==='color'?areaColorSelect():node(options?'select':type==='textarea'?'textarea':'input');
   const raw=type==='raw'||type==='boolean'||type==='number';let value=draft.text(path,raw);
   if(options){for(const [v,name] of options){const option=node('option',name);option.value=v;control.append(option);}if(value&&!options.some(([v])=>v===value)){const option=node('option',value);option.value=value;control.append(option);}}
-  else if(type==='color'){control.type='color';value=value||'#FF5522';}
+  else if(type==='color'){value=areaColor(value);}
   else if(type==='textarea'){control.rows=3;}
   else{control.type='text';control.spellcheck=false;control.placeholder=placeholder;}
   control.value=value;control.setAttribute('aria-label',label);
@@ -212,7 +213,14 @@ export class MechanicEditor {
   for(const [k,d] of this.drafts){const tab=button(d.text('name')||d.id,()=>{this.active=k;this.render();});tab.dataset.definition=k;tab.setAttribute('aria-pressed',String(k===this.active));this.tabs.append(tab);}this.updateTabMarks();
   this.body.append(node('p',`${draft.kind}.${draft.id} · ${draft.owner}`,'muted'),node('p','Изменения применятся ко всем экземплярам определения. Уже размещённые области сохраняют свои параметры; механические изменения активного эффекта требуют снять его экземпляры.','muted'));
   this.field(this.body,draft,'name','Название');this.field(this.body,draft,'description','Описание',{type:'textarea'});
-  if(draft.kind==='action')this.actionFields(draft);else this.effectFields(draft);
+  this.field(this.body,draft,'tags','Теги (TOML)',{type:'raw'});
+  this.field(this.body,draft,'primary_tag','Основной тег');
+  if(draft.kind==='action')this.actionFields(draft);
+  else{
+   this.field(this.body,draft,'preview_text','Текст предпросмотра');
+   this.field(this.body,draft,'preview_vars','Параметры предпросмотра (TOML)',{type:'raw'});
+   this.effectFields(draft);
+  }
   this.saveButton.disabled=this.busy||!this.dirty();
  }
  async save(){if(!this.allowed()||this.busy||!this.dirty())return;const request=this.generation;this.setBusy(true);this.showError();

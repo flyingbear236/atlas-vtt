@@ -696,9 +696,9 @@ type movementPreviewModel struct {
 }
 
 type movementPreviewResult struct {
-	Cost    int64                 `json:"cost"`
-	Effects []string              `json:"effects,omitempty"`
-	Model   *movementPreviewModel `json:"model,omitempty"`
+	Cost        int64                 `json:"cost"`
+	AreaEntries []string              `json:"areaEntries"`
+	Model       *movementPreviewModel `json:"model,omitempty"`
 }
 
 func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, preview *movementPreviewResult) (CharacterInstance, error) {
@@ -749,26 +749,25 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	if moved && !scene.movementAllowed(old.FloorID, m.From, to, limits) {
 		return bad(movementBlockedIssue)
 	}
-	hits, err := movementCrossings(ss, scene, old.FloorID, m.From, to, limits.ignoreObstacles)
-	if err != nil {
-		return CharacterInstance{}, err
-	}
+	// Confirm ambiguous area entries independently of deduplication of grants.
+	var entered func(AreaEffect)
 	if preview != nil {
-		preview.Effects = crossingNames(ss, hits, !peerUsesPlayerProjection(p))
-	}
-	if !limited && !paid && len(hits) == 0 {
-		if preview != nil {
-			preview.Model = &movementPreviewModel{Multiplier: "1"}
+		preview.AreaEntries = []string{}
+		player := peerUsesPlayerProjection(p)
+		var view *peerVision
+		entered = func(a AreaEffect) {
+			if player && a.PublicPreview && view == nil && scene.ObstacleSettings.FieldOfView {
+				view = visionForPeer(ss, scene, p, old.FloorID)
+			}
+			if !player || a.PublicPreview && areaVisibleToPlayer(ss, scene, a, old.FloorID, p.region, view) {
+				preview.AreaEntries = append(preview.AreaEntries, a.ID)
+			}
 		}
-		return CharacterInstance{}, nil
 	}
-	registry, err := rollRegistry(ss)
+	hits, err := movementCrossings(ss, scene, old.FloorID, m.From, to, limits.ignoreObstacles, entered)
 	if err != nil {
 		return CharacterInstance{}, err
 	}
-	instance := ss.CharacterInstances[cid]
-	var cost, remaining, maximum int64
-	var effective EffectiveCharacter
 	if !limited && !paid {
 		if preview != nil {
 			if !peerUsesPlayerProjection(p) || !slices.ContainsFunc(hits, func(h crossingHit) bool { return !h.Public }) {
@@ -776,8 +775,20 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 			}
 			return CharacterInstance{}, nil
 		}
+		if len(hits) == 0 {
+			return CharacterInstance{}, nil
+		}
+	}
+	registry, err := rollRegistry(ss)
+	if err != nil {
+		return CharacterInstance{}, err
+	}
+	instance := ss.CharacterInstances[cid]
+	if !limited && !paid {
 		return applyCrossingGrants(ss, registry, instance, hits)
 	}
+	var cost, remaining, maximum int64
+	var effective EffectiveCharacter
 	if paid && (turned || preview != nil) || limited && registry.statPlan != nil {
 		effective, err = characterStatsForRegistry(instance, registry)
 		if err != nil {

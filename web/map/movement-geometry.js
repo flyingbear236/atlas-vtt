@@ -158,7 +158,7 @@ export function constrainTokenMovement(state,floorId,from,to,options,onContact){
   if(![from?.x,from?.y,to?.x,to?.y].every(Number.isFinite))return null;
   if(limit.allowed){const floor=state.floors[floorId];limit={allowed:false,parameter:1,polygons:prepareFloor(floor).components};}
   const contact=interpolate(from,to,Math.max(0,Math.min(1,limit.parameter))),fromDistance=distanceSquared(from,to);
-  onContact?.(contact);
+  onContact?.(contact,limit);
   const edges=[],queued=new Set(),processed=[];
   const enqueue=(edge,edgeContact)=>{if(!edge)return;const key=edgeKey(edge.a,edge.b);if(queued.has(key)||edges.length>=MAX_SLIDE_EDGES)return;queued.add(key);edges.push({...edge,contact:edgeContact});};
   const addContactEdges=(candidate,result,at)=>{

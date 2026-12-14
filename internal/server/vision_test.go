@@ -243,7 +243,7 @@ func TestAreaSpatialPropagationAndTicks(t *testing.T) {
 	}
 	now := time.Now()
 	beforeHP := ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer()
-	req := &manualAreaRequest{EffectID: "burning", FloorID: f, Center: geom.ScenePoint{}, RadiusMeters: 6, DurationMS: -1, Color: "#FF5522",
+	req := &manualAreaRequest{EffectID: "burning", FloorID: f, Center: geom.ScenePoint{}, RadiusMeters: 6, DurationMS: -1, Color: "#e2a36e",
 		SourceFields: capturedFields{"source.damage": int64(3)}, AreaSpatial: AreaSpatial{Category: "gas", BlocksVision: true}}
 	batch := effectClockBatch{ss: ss}
 	if err := batch.createManualArea(sc, req, f, now); err != nil {

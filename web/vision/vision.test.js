@@ -172,7 +172,7 @@ test('FOV UI refresh only follows actual roster, initiative and editable area de
 });
 
 test('clipped areas draw and inspect the same shape, including contour reuse after a tick',()=>{
- const region={id:'a',floorId:'f',center:p(0,0),radiusMeters:20,visible:true,color:'#FF5522',
+ const region={id:'a',floorId:'f',center:p(0,0),radiusMeters:20,visible:true,color:'#e2a36e',
   contour:rectangle(-18,-10,5,10)};
  const op=new AreaProjection(),areas=op.accept([region]);
  const next=op.accept([{...region,contour:undefined,reuseContour:true,remainingMs:1000}]);
@@ -181,7 +181,7 @@ test('clipped areas draw and inspect the same shape, including contour reuse aft
  assert.equal(areasAtPoint(state,'f',2,0,false).length,1);
  assert.equal(areasAtPoint(state,'f',10,0,false).length,0);
  const paths=[];
- const ctx={save(){},restore(){},beginPath(){},closePath(){},fill(){},stroke(){},lineTo(x,y){paths.push([x,y]);},moveTo(x,y){paths.push([x,y]);},globalAlpha:1};
+ const ctx={save(){},restore(){},createRadialGradient(){return {addColorStop(){}};},setLineDash(){},beginPath(){},closePath(){},fill(){},stroke(){},lineTo(x,y){paths.push([x,y]);},moveTo(x,y){paths.push([x,y]);},globalAlpha:1};
  drawAreaShape(ctx,next[0],20,1,.5);
  assert.deepEqual(paths,[[-9,-5],[2.5,-5],[2.5,5],[-9,5]]);
 });

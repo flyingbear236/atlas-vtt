@@ -325,7 +325,7 @@ type itemSpendView struct {
 }
 
 func itemFieldPath(path []string) bool {
-	return len(path) > 0 && len(path) <= 5 && !slices.Contains([]string{"id", "object", "equipped", "name", "description", "actions", "effects", "effect_overrides", "resource_fields"}, path[0])
+	return len(path) > 0 && len(path) <= 5 && !slices.Contains([]string{"id", "object", "equipped", "name", "description", "tags", "primary_tag", "actions", "effects", "effect_overrides", "resource_fields"}, path[0])
 }
 
 // Use the same nested path semantics as customSavedField. In particular a

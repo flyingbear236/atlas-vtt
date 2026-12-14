@@ -49,10 +49,11 @@ type ObstacleProperties struct {
 const StandardLedgeEffectID = "atlas_ledge_descent"
 
 type CrossingEffect struct {
-	Event    string `json:"event"`
-	Category string `json:"category,omitempty"`
-	Effect   string `json:"effect"`
-	Duration *int64 `json:"duration,omitempty"`
+	PreviewText string `json:"previewText,omitempty"`
+	Event       string `json:"event"`
+	Category    string `json:"category,omitempty"`
+	Effect      string `json:"effect"`
+	Duration    *int64 `json:"duration,omitempty"`
 }
 
 func HasCrossingEvent(refs *[]CrossingEffect, event string) bool {
@@ -169,7 +170,12 @@ func ValidateObstacleProperties(p ObstacleProperties, effects map[string]*defs.R
 			return geom.ErrGeometryLimitExceeded
 		}
 		for _, r := range *p.CrossingEffects {
-			totalBytes += len(r.Effect) + len(r.Category) + len(r.Event)
+			totalBytes += len(r.Effect) + len(r.Category) + len(r.Event) + len(r.PreviewText)
+			if r.PreviewText != "" {
+				if err := defs.ValidateCrossingPreview(r.PreviewText, effects[r.Effect], checkEffects); err != nil {
+					return err
+				}
+			}
 			if (r.Event != "move" && r.Event != "action") || defs.ValidateID(r.Effect) != nil || r.Category != "" && (r.Event != "action" || defs.ValidateID(r.Category) != nil) || r.Duration != nil && (*r.Duration < -1 || *r.Duration > 86400) {
 				return fmt.Errorf("invalid crossing effect %q", r.Effect)
 			}
@@ -465,10 +471,16 @@ func DecodeSpatialProperties(f map[string]any) (ObstacleProperties, error) {
 			if !ok {
 				return props, fmt.Errorf("invalid crossing effect")
 			}
-			if err := defs.CheckStepFields(m, "event category effect duration"); err != nil {
+			if err := defs.CheckStepFields(m, "event category effect duration preview_text"); err != nil {
 				return props, err
 			}
 			r := CrossingEffect{}
+			if v, exists := m["preview_text"]; exists {
+				r.PreviewText, ok = v.(string)
+				if !ok || r.PreviewText == "" {
+					return props, fmt.Errorf("invalid crossing preview_text")
+				}
+			}
 			r.Event, _ = m["event"].(string)
 			r.Effect, _ = m["effect"].(string)
 			if v, exists := m["category"]; exists {

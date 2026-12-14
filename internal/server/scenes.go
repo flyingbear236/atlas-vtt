@@ -824,7 +824,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"floors":                floors,
 		"obstacles":             projectObstacles(ss, scene, floorID, playerProjection),
 		"actionDoors":           projectActionDoors(ss, scene, floorID, region, vision, playerProjection),
-		"actionHints":           projectActionHints(ss, scene, floorID, region, vision, playerProjection),
+		"actionHints":           p.trackActionHints(projectActionHints(ss, scene, floorID, region, vision, playerProjection)),
 		"spatialActionsEnabled": scene.ObstacleSettings.SpatialActions,
 		"fieldOfViewEnabled":    scene.ObstacleSettings.FieldOfView,
 		"layers":                layers,

@@ -52,7 +52,7 @@ func localCrossingGrants(hits []crossingHit) []EffectGrant {
 	return out
 }
 
-func movementCrossings(ss *Session, scene *Scene, floor string, from, to geom.ScenePoint, ignore bool) ([]crossingHit, error) {
+func movementCrossings(ss *Session, scene *Scene, floor string, from, to geom.ScenePoint, ignore bool, entered ...func(AreaEffect)) ([]crossingHit, error) {
 	if from == to {
 		return nil, nil
 	}
@@ -86,6 +86,9 @@ func movementCrossings(ss *Session, scene *Scene, floor string, from, to geom.Sc
 		// Remaining inside or exiting does not repeatedly grant an effect.
 		if a.containsPoint(scene, from, ss.Ruleset.obstaclePlan) || !areaIntersectsAction(a, scene, ss.Ruleset.obstaclePlan, from, to) {
 			continue
+		}
+		if len(entered) > 0 && entered[0] != nil {
+			entered[0](a)
 		}
 		if err := collectCrossing(&out, a.CrossingEffects, "move", "", "area:"+a.ID, a.PublicPreview && a.Visible); err != nil {
 			return nil, err
@@ -180,34 +183,6 @@ func applyCrossingGrants(ss *Session, registry EffectiveRegistry, c CharacterIns
 	}
 	c, _, err := preserveResourceCurrents(original, registry, c, registry, "")
 	return c, err
-}
-
-func crossingNames(ss *Session, hits []crossingHit, gm bool) []string {
-	var out []string
-	hidden := false
-	for _, h := range hits {
-		if !gm && !h.Public {
-			hidden = true
-			continue
-		}
-		name := h.Rule.Effect
-		if name == board.StandardLedgeEffectID {
-			name = "Спуск с высокого уступа"
-		}
-		if f := ss.Ruleset.Registry.Effects[h.Rule.Effect]; f != nil {
-			if v, ok := f.Values()["name"].(string); ok {
-				name = v
-			}
-		}
-		if !slices.Contains(out, name) {
-			out = append(out, name)
-		}
-	}
-	if hidden {
-		out = append(out, "Пространственный эффект")
-	}
-	slices.Sort(out)
-	return out
 }
 
 func validCrossingHits(hits []crossingHit) bool {

@@ -1,4 +1,4 @@
-import {obstacleIntersections,obstacleIntersectionParameter} from '../map/obstacle-collision.js';
+import {obstacleIntersections} from '../map/obstacle-collision.js';
 import {canMoveTokenSegment} from '../map/movement-geometry.js';
 import {settingsOf,METERS_PER_UNIT} from '../map/map-tools.js';
 
@@ -41,7 +41,7 @@ export function movementCrossingPlan(state,drag){
  const covered=guide=>guide?.complete===true&&(!guide.region||[from,to].every(p=>p.x>=guide.region.left&&p.x<=guide.region.right&&p.y>=guide.region.top&&p.y<=guide.region.bottom));
  if((!drag.ignoreObstacles&&!covered(walls))||!covered(areas))return exact();
  const edges=drag.ignoreObstacles?[]:obstacleIntersections(walls.edges,from,to);
- const hits=[],areaMarkers=[];const scale=drag.combat.scale;
+ const hits=[];const scale=drag.combat.scale;
  if(scale>0)for(const area of areas.areas||[]){
   const r=area.radiusMeters/scale;if(!(r>0&&r<=1e8))continue;
   const {x,y}=area.center,dx=to.x-from.x,dy=to.y-from.y;
@@ -56,21 +56,10 @@ export function movementCrossingPlan(state,drag){
   if(origin<area.radiusMeters+1e-9)continue;
   if(Math.abs(nearest-r)<=epsilon)return exact();
   hits.push(area.id);
-  // Entry into an unclipped disk. The broad phase above rejects ambiguous
-  // tangencies; a clipped or private source never gets a guessed location.
-  const projection=((x-from.x)*dx+(y-from.y)*dy)/length;
-  const perpendicular=Math.hypot(from.x+projection*dx-x,from.y+projection*dy-y);
-  const entry=projection-Math.sqrt(Math.max(0,r*r-perpendicular*perpendicular)/length);
-  areaMarkers.push({t:Math.max(0,Math.min(1,entry)),kind:'area'});
  }
  if(!edges.length&&!hits.length)return {needed:false};
  if(edges.length+hits.length>128)return exact();
- const markers=[...areaMarkers];
- for(const edge of edges){const t=obstacleIntersectionParameter(edge,from,to);if(t!==null)markers.push({t,kind:'wall'});}
- markers.sort((a,b)=>a.t-b.t);
- // Shared vertices and coincident sources need only one visual marker.
- const unique=markers.filter((m,i)=>!i||Math.abs(m.t-markers[i-1].t)>1e-8);
- return {needed:true,reusable:true,key:JSON.stringify([edges,hits]),markers:unique};
+ return {needed:true,reusable:true,key:JSON.stringify([edges,hits])};
 }
 
 // Accept a late reply if its evaluated inputs (the crossed sources and the
@@ -114,6 +103,6 @@ export function movementStatus(state,drag,snapshot,floorId){
  else if(cost===null)reason='Недопустимая стоимость манёвра';
  else if(metered&&cost>remaining)reason='Недостаточно перемещения';
  const metrics=[distance===null||!moved?'':formatMovement(distance,settings),rotation?`Поворот: ${formatMovement(rotation,settings)}`:'',cost!==null&&(cost!==distance&&moved||rotation)?`Расход: ${formatMovement(cost,settings)}`:'',metered&&remaining!==null?`Остаток: ${formatMovement(Math.max(0,remaining-(cost||0)),settings)}`:''].filter(Boolean);
- const effects=preview?.result?.effects||[],label=[...metrics,...effects,reason].filter(Boolean).join(' · ');
- return {allowed:!reason&&(moved||turned),cost,remaining,label,reason,move,rotation,metrics,effects,previewPlan:plan};
+ const label=[...metrics,reason].filter(Boolean).join(' · ');
+ return {allowed:!reason&&(moved||turned),cost,remaining,label,reason,move,rotation,metrics,areaEntries:exact?.result?.areaEntries,previewPlan:plan};
 }

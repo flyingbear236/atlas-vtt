@@ -1,3 +1,4 @@
+import {tagIcon} from '../rules/tag-icons.js';
 import {ActionReferencePanel} from '../actions/action-reference.js';
 import {humanTargetName,simpleEffectStatus} from '../rules/ruleset-presentation.js';
 
@@ -102,7 +103,7 @@ export function renderTokenEffectInspection(effects){
  const content=document.createDocumentFragment();
  for(const effect of effects){
   const section=node('section');
-  section.append(node('strong','',effect.name||effect.id));
+  const title=node('strong','effect-choice');title.append(tagIcon(effect),document.createTextNode(effect.name||effect.id));section.append(title);
   for(const line of tokenEffectInspectionLines(effect))section.append(node('p','',line));
   content.append(section);
  }
@@ -125,7 +126,8 @@ export function renderEffectCard(effect,onInspect,snapshot,thumbnail,detailed=tr
  if(effect.targets?.length){const target=node('span','character-effect-target');target.title=detailed?effect.targets.join(' · '):'';target.append(node('span','character-effect-field-label',detailed?'Меняет: ':'Влияет на: '),document.createTextNode(effect.targets.map(path=>effectTargetName(path,snapshot,detailed)).join(' · ')));body.append(target);}
  if(detailed&&effect.formula){const formula=node('code','character-effect-formula');formula.append(node('span','character-effect-field-label','Формула: '),document.createTextNode(effect.formula));body.append(formula);}
  if(detailed&&effect.condition)body.append(node('span','character-effect-when',`Условие: ${effect.condition}`));
- if(effect.artworkAssetId&&thumbnail){button.classList.add('with-artwork');button.append(thumbnail(effect.artworkAssetId));}button.append(body);
+ button.classList.add(effect.artworkAssetId&&thumbnail?'with-artwork':'with-icon');
+ button.append(thumbnail?thumbnail(effect.artworkAssetId):tagIcon(effect),body);
  if(effectStatus(effect)==='inactive')button.classList.add('is-inactive');
  button.onclick=()=>onInspect(effect);return button;
 }
@@ -144,7 +146,9 @@ export function renderEffectRow(effect,onInspect,snapshot,thumbnail,detailed=tru
  if(isTimed(effect))end.append(node('span','character-effect-status',effectDuration(effect)));
  if(areaDuration(effect))end.append(node('span','character-effect-status',areaDuration(effect)));
  if(!isTimed(effect)||effect.paused||effectStatus(effect)!=='active')end.append(node('span','character-effect-status',effectStatusLabel(effect,detailed)));
- if(thumbnail)button.append(thumbnail(effect.artworkAssetId));button.append(text,end);
+ if(thumbnail)button.append(thumbnail(effect.artworkAssetId));
+ else if(!effect.artworkAssetId)button.append(tagIcon(effect));
+ button.append(text,end);
  if(effectStatus(effect)==='inactive')button.classList.add('is-inactive');
  button.onclick=()=>onInspect(effect);return button;
 }
@@ -164,7 +168,7 @@ export class EffectReferencePanel extends ActionReferencePanel{
   const root=node('div','character-effect-reference');
   const header=node('div','character-effect-reference-header'),title=node('div','character-effect-reference-title');
   title.append(node('h3','',effect.name||effect.id));if(detailed)title.append(node('p','character-effect-id',effectDefinitionId(effect)));
-  const artKey=JSON.stringify([snapshot.characterId,effectDefinitionId(effect),effect.artworkAssetId,snapshot.permissions?.manage,detailed]);
+  const artKey=JSON.stringify([snapshot.characterId,effectDefinitionId(effect),effect.artworkAssetId,effect.primaryTag,snapshot.permissions?.manage,detailed]);
   if(this.artworkKey!==artKey||!this.artworkSlot){this.artworkKey=artKey;this.artworkSlot=node('div','character-effect-artwork');this.artwork?.(this.artworkSlot,snapshot,effect);}
   const art=this.artworkSlot;if(art.childElementCount){header.classList.add(effect.artworkAssetId?'with-artwork':'with-artwork-placeholder');header.append(art);}header.append(title);root.append(header);
   if(effect.description)root.append(node('p','character-effect-reference-description',effect.description));

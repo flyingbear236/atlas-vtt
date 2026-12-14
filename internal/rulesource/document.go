@@ -110,9 +110,9 @@ func ParsePath(path string) ([]string, error) {
 
 var ReservedFields = map[string][]string{
 	"stat":         {"name", "description", "type", "default", "resource", "movement", "vision", "vision_unit", "budget", "refill", "cost_scope", "token_states", "ui"},
-	"effect":       {"name", "description", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
-	"action":       {"name", "description", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "spatial", "spatial_category", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
-	"object":       {"name", "description", "actions", "effects", "resource_fields"},
+	"effect":       {"name", "description", "tags", "primary_tag", "preview_text", "preview_vars", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application"},
+	"action":       {"name", "description", "tags", "primary_tag", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "spatial", "spatial_category", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "cost", "cost_scope", "modes", "steps", "call_only", "ui"},
+	"object":       {"name", "description", "tags", "primary_tag", "actions", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
 	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview", "color", "line_width", "vision_side", "hide_tokens", "movement_side", "action_side", "effect_side", "movement_effect_side", "crossing_effects"},
 	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
@@ -131,7 +131,7 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 		return len(table) > 0
 	case "action.range":
 		return table["formula"] != nil
-	case "effect.area_defaults":
+	case "effect.area_defaults", "effect.preview_vars":
 		return len(table) > 0
 	case "action.area":
 		return table["radius"] != nil || table["shape"] != nil

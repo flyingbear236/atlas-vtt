@@ -39,6 +39,7 @@ type peer struct {
 	visionTokens                 map[string]Token
 	visionElements               map[string]SceneElement
 	areaContours                 map[string]*geom.ScenePoint
+	wallArtwork, areaArtwork     previewArtwork
 	characterID                  string
 	characterWatch               uint64
 	characterDelta               bool

@@ -276,7 +276,7 @@ func (s *Server) publishObstacleFloor(ss *Session, scene *Scene, floorID string)
 			v := visionForPeer(ss, scene, p, floorID)
 			message["movementWalls"] = projectMovementWalls(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
 			message["actionDoors"] = projectActionDoors(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
-			message["actionHints"] = projectActionHints(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p))
+			message["actionHints"] = p.trackActionHints(projectActionHints(ss, scene, floorID, p.region, v, peerUsesPlayerProjection(p)))
 		}
 		s.send(p, message)
 	}

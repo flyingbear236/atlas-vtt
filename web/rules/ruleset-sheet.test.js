@@ -37,7 +37,7 @@ test('nonspatial character and object targets, including optional empty target',
 test('spatial character selection does not execute on empty map; point selection submits coordinates',t=>{
  const {picker,executions}=fixture(t);
  picker.open('dead',action,'select(character)',{spatial:true});picker.choose();assert.deepEqual(executions,[]);assert.ok(picker.request);
- picker.open('dead',action,'select(point)',{radiusMeters:5,areaColor:'#AABBCC'});assert.equal(picker.spatial,true);assert.equal(picker.radiusMeters,5);assert.equal(picker.areaColor,'#AABBCC');
+ picker.open('dead',action,'select(point)',{radiusMeters:5,areaColor:'#b9d18a'});assert.equal(picker.spatial,true);assert.equal(picker.radiusMeters,5);assert.equal(picker.areaColor,'#b9d18a');
  const point={floorId:'floor',x:10,y:20};picker.choosePoint(point);assert.deepEqual(executions,[['dead',{...action,point}]]);assert.equal(picker.banner.hidden,true);
 });
 test('failed enqueue closes selection and reports the failure',t=>{
@@ -81,8 +81,8 @@ test('unknown formula, missing resources and incomplete player projection defer 
 });
 test('literal/source/stat spatial previews preserve meters and unknown formulas stay unknown',()=>{
  const sheet=structuredClone(snapshot);sheet.effective.statValues['stat.range']='25/2';
- const fields=catalogDefinitionFields({v04:'range = { formula = "source.max_range", unit = "m" }\noutcomes = [{ id = "hit", name = "Hit", area = { radius = { formula = "source.blast_radius", unit = "ft" }, color = "#123456" } }]'});
- assert.deepEqual(localActionTargeting(sheet,fields,'gun','select(point)'),{spatial:true,rangeMeters:80,radiusMeters:5*.3048,areaColor:'#123456'});
+ const fields=catalogDefinitionFields({v04:'range = { formula = "source.max_range", unit = "m" }\noutcomes = [{ id = "hit", name = "Hit", area = { radius = { formula = "source.blast_radius", unit = "ft" }, color = "#e39489" } }]'});
+ assert.deepEqual(localActionTargeting(sheet,fields,'gun','select(point)'),{spatial:true,rangeMeters:80,radiusMeters:5*.3048,areaColor:'#e39489'});
  assert.equal(localActionTargeting(sheet,{range:{formula:'stat.range',unit:'m'}},'gun','select(character)').rangeMeters,12.5);
  assert.equal(localActionTargeting(sheet,{range:{formula:'source.max_range * 2',unit:'m'}},'gun','select(character)').rangeMeters,null);
  assert.equal(localActionTargeting(sheet,{range:{formula:'250',unit:'cm'}},'gun','select(character)').rangeMeters,2.5);

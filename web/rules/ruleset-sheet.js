@@ -1,3 +1,4 @@
+import {areaColor} from './tag-icons.js';
 import {diag,journal} from '../diagnostics/diagnostic-journal.js';
 // Player View is a playable projection of the confirmed active token.
 // A pending switch must not send commands for the previous actor.
@@ -168,7 +169,7 @@ export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
     ...(scene?{policy:fields}:{}),
     rangeMeters:previewDistance(fields.range,snapshot,sourceId),
     radiusMeters:previewDistance(area?.radius,snapshot,sourceId),
-    areaColor:typeof area?.color==='string'&&/^#[0-9a-f]{6}$/i.test(area.color)?area.color:'#FF5522'};
+    areaColor:areaColor(area?.color)};
 }
 
 // Target selection is purely local; only confirming a target enqueues the
@@ -191,7 +192,7 @@ export class ActionTargetPicker {
     this.close('replaced');
     this.selector=selector;this.request={sceneId,action,submit:targeting.submit};
     this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
-    this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=targeting.areaColor||'#FF5522';
+    this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.banner.hidden=false;this.onChange?.();
     return true;

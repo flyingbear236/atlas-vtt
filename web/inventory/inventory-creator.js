@@ -1,6 +1,6 @@
 // GM inventory authoring. Definitions are fetched only when the picker opens;
 // the ordinary character watch remains small and only holds owned items.
-const reservedProperties=new Set(['id','name','description','actions','effects','equipped','object','effect_overrides','resource_fields']);
+const reservedProperties=new Set(['id','name','description','tags','primary_tag','actions','effects','equipped','object','effect_overrides','resource_fields']);
 
 function objectDraftPayload(draft, originalProperties=new Map()) {
  const name=String(draft.name||'').trim();
@@ -86,11 +86,11 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
 
  function renderObjects(){
   if(!catalog)return;
-  list.replaceChildren();preview.replaceChildren();
+  releaseArtwork('item-catalog');list.replaceChildren();preview.replaceChildren();
   const objects=catalog.objects.filter(item=>`${item.name} ${item.id} ${item.description||''}`.toLocaleLowerCase().includes(query));
   for(const item of objects){
    const row=button('','item-create-catalog-row');
-   row.setAttribute('aria-pressed',String(chosen===item.id));row.append(make('strong','',item.name),make('small','',item.id));
+   row.setAttribute('aria-pressed',String(chosen===item.id));row.append(artworkPreview(item.artworkAssetId,item,'item-catalog'),make('strong','',item.name),make('small','',item.id));
    row.onclick=()=>{chosen=item.id;action.disabled=false;renderObjects();};list.append(row);
   }
   if(!objects.length)list.append(make('p','muted','Предметы не найдены'));
@@ -99,12 +99,15 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   preview.append(make('h3','',item.name),make('small','',`object.${item.id}`));
   if(item.description)preview.append(make('p','',item.description));
   if(item.properties?.length){preview.append(make('h4','','Свойства'));for(const row of item.properties.slice(0,20))preview.append(make('div','item-create-catalog-detail',`${row.path?.join('.')}: ${row.value}`));}
-  const allActions=new Map(catalog.actions.map(a=>[a.id,a.name]));const allEffects=new Map(catalog.effects.map(a=>[a.id,a.name]));
+  const allActions=new Map(catalog.actions.map(a=>[a.id,a.name]));const allEffects=new Map(catalog.effects.map(a=>[a.id,a]));
   if(item.actions?.length){preview.append(make('h4','','Действия'));for(const id of item.actions)preview.append(make('div','item-create-catalog-detail',allActions.get(id)||id));}
-  if(item.effects?.length){preview.append(make('h4','','Эффекты'));for(const id of item.effects)preview.append(make('div','item-create-catalog-detail',allEffects.get(id)||id));}
+  if(item.effects?.length){preview.append(make('h4','','Эффекты'));for(const id of item.effects){
+   const effect=allEffects.get(id),row=make('div','item-create-catalog-detail effect-choice');
+   row.append(artworkPreview(effect?.artworkAssetId,effect,'item-catalog','effect.modifier'),document.createTextNode(effect?.name||id));preview.append(row);
+  }}
  }
 
- function grantPicker(label,entries,kind,selected){
+ function grantPicker(label,entries,kind,selected,scope){
   const details=make('details','item-create-grant-picker');
   const summary=make('summary');
   details.append(summary);
@@ -115,7 +118,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   for(const entry of entries){
    const item=make('div','item-create-grant-row');const label=make('label','item-create-grant-label');const check=make('input');check.type='checkbox';check.dataset.kind=kind;check.value=entry.id;
    checks.set(entry.id,check);
-   label.append(check,make('span','',`${entry.name||entry.id} · ${entry.id}`));item.append(label);
+   label.append(check);if(kind==='effects')label.append(artworkPreview(entry.artworkAssetId,entry,scope,'effect.modifier'));label.append(make('span','',`${entry.name||entry.id} · ${entry.id}`));item.append(label);
    if(editDefinition){const edit=button('Ред.');edit.title=`Редактировать ${entry.name||entry.id} в рулсете`;edit.onclick=()=>{const request=generation;editDefinition(kind==='actions'?'action':'effect',entry.id,{expectedRevision:revision,onSaved:newRevision=>{if(request===generation&&dialog.open)revision=newRevision;}});};item.append(edit);}
    items.append(item);matches.push({item,label:item.textContent.toLocaleLowerCase()});
   }
@@ -142,7 +145,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   let artwork=item?.artworkAssetId||'';
   const renderArtwork=()=>{
    releaseArtwork();
-   artPreview.replaceChildren(artwork?artworkPreview(artwork):make('span','muted','Без изображения'));
+   artPreview.replaceChildren(artworkPreview(artwork,item));
    clear.disabled=!artwork;
   };
   pick.onclick=async()=>{
@@ -174,7 +177,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   root.append(attrsHead,attrs);
   if(readOnly.children.length)root.append(readOnly);
   const actions=grantPicker('Действия',catalog.actions,'actions',item?.actions||[]);
-  const effects=grantPicker('Эффекты',catalog.effects.filter(e=>e.application.includes('equipment')),'effects',item?.effects||[]);
+  const effects=grantPicker('Эффекты',catalog.effects.filter(e=>e.application.includes('equipment')),'effects',item?.effects||[],item?'item-grants':'new-item-grants');
   const grants=make('div','item-create-grants');grants.append(actions.details,effects.details);if(editDefinition)root.append(make('p','muted','Ред. изменяет общее определение действия или эффекта. Новый предмет сохраняет ссылки на них; для индивидуальных значений используйте свойства предмета.'));root.append(grants);
   return {root,renderArtwork,originalProperties,read:()=>({
    name:name.value,description:desc.value,actions:actions.read(),effects:effects.read(),
@@ -187,7 +190,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   const item=selectedObject();
   if(!item||existingOnly)return;
   fromMode=mode;
-  template=item;editor=buildEditor(item);mode='edit';sync();
+  releaseArtwork('item-grants');template=item;editor=buildEditor(item);mode='edit';sync();
   editor.root.querySelector('input').focus();
  }
 
@@ -252,7 +255,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  function close(){
   if(!dialog.open)return;
   generation++;
-  dialog.close();releaseArtwork();
+  dialog.close();releaseArtwork();releaseArtwork('new-item-grants');releaseArtwork('item-grants');releaseArtwork('item-catalog');
   catalog=template=editor=newEditor=null;
   list.replaceChildren();preview.replaceChildren();content.replaceChildren();footer.replaceChildren();
   pending=0;content.inert=footer.inert=tabs.inert=false;dialog.removeAttribute('aria-busy');

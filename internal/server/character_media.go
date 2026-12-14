@@ -201,6 +201,25 @@ func (s *Server) setSheetArtwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ss.sheetArtworkRevision++
+	if req.Kind == "effect" {
+		for p := range s.peers {
+			if p.session != ss.ID {
+				continue
+			}
+			scene := ss.Scenes[p.sceneID]
+			if !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+				continue
+			}
+			floor := currentFloorForPeer(p, scene)
+			hints := projectActionHints(ss, scene, floor, p.region, visionForPeer(ss, scene, p, floor), peerUsesPlayerProjection(p))
+			s.send(p, map[string]any{"type": "spatialHints", "sceneId": scene.ID, "floorId": floor, "actionHints": p.trackActionHints(hints)})
+		}
+		for _, scene := range ss.Scenes {
+			if len(scene.Areas) > 0 {
+				s.publishAreaState(ss, scene)
+			}
+		}
+	}
 	s.refreshCharacterWatches(ss, nil, true)
 	reply(w, map[string]any{"assetId": req.AssetID})
 }

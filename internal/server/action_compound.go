@@ -610,6 +610,10 @@ func validateActionCallState(root, frame *actionProgress, depth int) error {
 // A GM explicitly opts in to exposing reactions for visible geometry. Effect
 // identifiers and formulas remain server-side even for public reactions.
 type publicActionPolicy struct {
+	spatialPreview
+	MovementSide       int             `json:"movementSide,omitempty"`
+	MovementEffectSide int             `json:"movementEffectSide,omitempty"`
+	BlocksMovement     bool            `json:"blocksMovement,omitempty"`
 	ActionSide         int             `json:"actionSide,omitempty"`
 	EffectSide         int             `json:"effectSide,omitempty"`
 	Actions            map[string]bool `json:"actions,omitempty"`
@@ -619,12 +623,13 @@ type publicActionPolicy struct {
 }
 
 type publicActionEdge struct {
-	FloorID string             `json:"floorId"`
-	A       geom.ScenePoint    `json:"a"`
-	B       geom.ScenePoint    `json:"b"`
-	DoorID  string             `json:"doorId,omitempty"`
-	Preset  string             `json:"preset,omitempty"`
-	Policy  publicActionPolicy `json:"policy"`
+	FloorID string              `json:"floorId"`
+	A       geom.ScenePoint     `json:"a"`
+	B       geom.ScenePoint     `json:"b"`
+	DoorID  string              `json:"doorId,omitempty"`
+	Preset  string              `json:"preset,omitempty"`
+	Policy  *publicActionPolicy `json:"policy,omitempty"`
+	Reuse   int                 `json:"reuse,omitempty"`
 }
 
 func actionHintPolicy(actions *map[string]bool, actor, target *[]string, category string) publicActionPolicy {
@@ -652,38 +657,73 @@ func (p *publicActionPolicy) addCrossing(rules *[]board.CrossingEffect) {
 	slices.Sort(p.ModifiedCategories)
 }
 
+// A single visibility-filtered projection for aiming and movement. Repeated
+// preset policies reference their first edge, scoped to this message only.
 func projectActionHints(ss *Session, scene *Scene, floor string, region *SceneRegion, v *peerVision, player bool) []publicActionEdge {
 	out := []publicActionEdge{}
-	if !player || !scene.ObstacleSettings.SpatialActions || region == nil {
+	move, action := scene.ObstacleSettings.Collisions, scene.ObstacleSettings.SpatialActions
+	if !move && !action || player && region == nil {
 		return out
 	}
 	f := scene.spatialFloor(floor, ss.Ruleset.obstaclePlan)
-	if f.publicActions == 0 {
+	if player && f.publicGuides == 0 || len(f.guides.edges) == 0 {
 		return out
 	}
-	renderFloor := scene.Floors[floor]
 	visible := func(p geom.ScenePoint) bool {
-		return renderAllowsPoint(renderFloor, p) && visionSeesDoor(v, floor, p)
+		return renderAllowsPoint(scene.Floors[floor], p) && visionSeesDoor(v, floor, p)
 	}
-	f.actions.within(geom.AABB{MinX: region.Left, MinY: region.Top, MaxX: region.Right, MaxY: region.Bottom}, func(e obstacleEdge) {
+	type policyKey struct {
+		name  string
+		props board.ObstacleProperties
+	}
+	seen := map[policyKey]int{}
+	visit := func(e obstacleEdge) {
 		a, b := geom.ScenePoint{X: e[0], Y: e[1]}, geom.ScenePoint{X: e[2], Y: e[3]}
-		if !visible(a) || !visible(b) || !visible(geom.ScenePoint{X: (a.X + b.X) / 2, Y: (a.Y + b.Y) / 2}) {
+		if player && (!visible(a) || !visible(b) || !visible(geom.ScenePoint{X: (a.X + b.X) / 2, Y: (a.Y + b.Y) / 2})) {
 			return
 		}
-		for _, hit := range f.actionProperties[e] {
-			p := hit.properties
-			segment := f.source.Segments[hit.id]
-			if segment.Hidden || p.PublicPreview == nil || !*p.PublicPreview {
+		for _, id := range f.guideIDs[e] {
+			segment := f.source.Segments[id]
+			p := segment.Properties(f.presets)
+			if player && (segment.Hidden || p.PublicPreview == nil || !*p.PublicPreview) {
 				continue
 			}
-			hint := publicActionEdge{FloorID: floor, A: a, B: b, Preset: hit.preset, Policy: actionHintPolicy(p.Actions, p.ActorEffects, p.TargetEffects, "")}
-			hint.Policy.addCrossing(p.CrossingEffects)
-			hint.Policy.ActionSide, hint.Policy.EffectSide = board.Side(p.ActionSide), board.Side(p.EffectSide)
+			blocks := move && p.BlocksMovement != nil && *p.BlocksMovement
+			if !blocks && !(move && board.HasCrossingEvent(p.CrossingEffects, "move")) && !(action && (p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil || board.HasCrossingEvent(p.CrossingEffects, "action"))) {
+				continue
+			}
+			key := policyKey{obstacleName(f.presets, segment), p}
+			hint := publicActionEdge{FloorID: floor, A: a, B: b, Reuse: seen[key]}
+			if action {
+				hint.Preset = segment.PresetID
+			}
 			if segment.Kind == "door" {
-				hint.DoorID = hit.id
+				hint.DoorID = id
+			}
+			if hint.Reuse == 0 {
+				policy := publicActionPolicy{}
+				if action {
+					policy = actionHintPolicy(p.Actions, p.ActorEffects, p.TargetEffects, "")
+					policy.addCrossing(p.CrossingEffects)
+					policy.ActionSide, policy.EffectSide = board.Side(p.ActionSide), board.Side(p.EffectSide)
+				}
+				policy.spatialPreview = ss.spatialPreview(key.name, p.CrossingEffects, p.ActorEffects, p.TargetEffects, move, action, player)
+				if move {
+					policy.BlocksMovement = blocks
+					policy.MovementSide, policy.MovementEffectSide = board.Side(p.MovementSide), board.Side(p.MovementEffectSide)
+				}
+				hint.Policy = &policy
+				seen[key] = len(out) + 1
 			}
 			out = append(out, hint)
 		}
-	})
+	}
+	if player {
+		f.guides.within(geom.AABB{MinX: region.Left, MinY: region.Top, MaxX: region.Right, MaxY: region.Bottom}, visit)
+	} else {
+		for _, e := range f.guides.edges {
+			visit(e)
+		}
+	}
 	return out
 }

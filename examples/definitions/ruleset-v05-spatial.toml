@@ -12,12 +12,16 @@ name = "Сила"
 default = 10
 
 [effect.burning]
+tags = ["effect.burning"]
+preview_text = "Периодический урон"
 application = ['area']
 name = "Горение"
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "value - source.damage" }
 
 [effect.blind]
+tags = ["effect.blind"]
+preview_text = "Зрение отключено"
 application = ['area']
 name = "Слепота"
 kind = "modifier"
@@ -26,6 +30,7 @@ formula = "false"
 stack = "unique"
 
 [action.molotov]
+tags = ["action.throw", "action.area"]
 name = "Бросить коктейль Молотова"
 target = "select(point)"
 consume = "source"
@@ -34,10 +39,13 @@ area.shape = "circle"
 area.radius = { formula = "source.blast_radius", unit = "m" }
 area.duration = 18
 area.effect = "effect.burning"
-area.color = "#FF5522"
+area.color = "#e2a36e"
+area.public_preview = true
 area.visible = true
 
 [object.molotov]
+tags = ["item.consumable", "item.throwable_area", "effect.burning"]
+primary_tag = "item.throwable_area"
 name = "Коктейль Молотова"
 blast_radius = 4
 damage = 2
@@ -52,9 +60,10 @@ area.shape = "circle"
 area.radius = { formula = "6", unit = "m" }
 area.mode = "instant"
 area.grant = { effect = "effect.blind", duration = 12 }
-area.color = "#FFFFDD"
+area.color = "#e4bf70"
 
 [object.flashbang]
+tags = ["item.throwable_area"]
 name = "Светошумовая граната"
 actions = ["action.flashbang"]
 
@@ -66,10 +75,11 @@ area.shape = "circle"
 area.radius = { formula = "4", unit = "m" }
 area.duration = -1
 area.effect = "effect.blind"
-area.color = "#445566"
+area.color = "#808080"
 area.visible = false
 
 [action.attack]
+tags = ["action.shoot"]
 name = "Выстрел"
 target = "select(character)"
 range = { formula = "source.max_range", unit = "m" }
@@ -77,6 +87,7 @@ roll = "1d20"
 apply = { path = "target.stat.hp.current", formula = "value - 1" }
 
 [object.rifle]
+tags = ["item.firearm"]
 name = "Винтовка"
 max_range = 30
 actions = ["action.attack"]

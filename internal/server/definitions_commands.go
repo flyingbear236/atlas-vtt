@@ -612,10 +612,12 @@ func (s *Server) publishRegistryChanged(session *Session) {
 			scene := session.Scenes[peer.sceneID]
 			if sceneVisible(scene, peer.member) && (!peer.playerPreview || scene.Published) {
 				floorID := currentFloorForPeer(peer, scene)
-				msg["movementWalls"] = projectMovementWalls(session, scene, floorID, peer.region, visionForPeer(session, scene, peer, floorID), peerUsesPlayerProjection(peer))
+				view := visionForPeer(session, scene, peer, floorID)
+				msg["movementWalls"] = projectMovementWalls(session, scene, floorID, peer.region, view, peerUsesPlayerProjection(peer))
+				msg["actionHints"] = peer.trackActionHints(projectActionHints(session, scene, floorID, peer.region, view, peerUsesPlayerProjection(peer)))
+				msg["obstacleSceneId"] = scene.ID
 				if scene.Floors[floorID].Obstacles != nil {
 					msg["obstacleCollision"] = projectObstacles(session, scene, floorID, true)
-					msg["obstacleSceneId"] = scene.ID
 				}
 			}
 			s.send(peer, msg)
@@ -808,7 +810,7 @@ func (s *Server) readDefinitions(w http.ResponseWriter, request *http.Request) {
 	}
 	reply(w, definitionRegistryResponse{
 		RegistryRevision:    session.RegistryRevision,
-		ObjectCatalog:       objectCatalogForEditor(effective, session.ItemArtwork),
+		ObjectCatalog:       objectCatalogForEditor(effective, session.ItemArtwork, session.EffectArtwork),
 		Ruleset:             ruleset,
 		ArtworkWarnings:     rulesetArtworkWarnings(session.Ruleset, session.Assets),
 		Campaign:            emptyCampaignRegistry(),

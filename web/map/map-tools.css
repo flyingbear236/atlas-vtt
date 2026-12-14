@@ -130,7 +130,15 @@
 .token-control-hints[data-tone=pending] strong{color:var(--accent)}
 .map-tools-strip .token-control-help{width:20px;min-width:20px;height:20px;min-height:20px;padding:0;font-size:11px;border:1px solid var(--border);background:transparent;border-radius:4px;color:var(--text)}
 .combat-movement-guide{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4;overflow:hidden}
-.combat-movement-guide[hidden]{display:none}
+.combat-movement-guide[hidden],.crossing-card[hidden],.crossing-media img[hidden]{display:none}
+.crossing-card{position:absolute;top:0;left:0;display:flex;align-items:center;gap:8px;box-sizing:border-box;width:max-content;max-width:calc(100% - 16px);background:#222829f5;border:1px solid #58605c;border-left:2px solid var(--tone);border-radius:7px;padding:7px 10px 7px 8px;box-shadow:0 5px 15px #10151065;backdrop-filter:blur(8px);font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+.crossing-copy{min-width:0;max-width:210px}
+.crossing-name{font-size:10px;line-height:1.2;color:#b5bcba;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crossing-value{color:var(--tone);font-size:13px;font-weight:680;line-height:1.35;overflow-wrap:anywhere;white-space:pre-wrap;font-variant-numeric:tabular-nums}
+.crossing-media{display:grid;place-items:center;flex:none}
+.crossing-media .tag-icon{display:block;width:16px;height:16px}
+.crossing-media img{width:28px;height:28px;box-sizing:border-box;object-fit:cover;border-radius:5px;border:1px solid #ffffff27}
+.crossing-media:has(img:not([hidden])) svg{display:none}
 .combat-hud-resource.movement-preview .combat-hud-value{color:var(--warning)}
 .combat-hud-resource.movement-preview .combat-hud-fill{background:var(--warning)}
 .combat-hud-resource.movement-preview-invalid .combat-hud-value{color:var(--bad)}

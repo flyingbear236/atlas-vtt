@@ -15,12 +15,15 @@ import (
 )
 
 type catalogItemChoice struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Application []string `json:"application,omitempty"`
+	PrimaryTag     string   `json:"primaryTag,omitempty"`
+	ArtworkAssetID string   `json:"artworkAssetId,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Application    []string `json:"application,omitempty"`
 }
 
 type catalogObjectEntry struct {
+	PrimaryTag     string                  `json:"primaryTag,omitempty"`
 	ID             string                  `json:"id"`
 	Name           string                  `json:"name"`
 	Description    string                  `json:"description,omitempty"`
@@ -41,7 +44,7 @@ type objectCatalog struct {
 	Effects []catalogItemChoice  `json:"effects"`
 }
 
-func objectCatalogForEditor(registry EffectiveRegistry, artwork map[string]string) objectCatalog {
+func objectCatalogForEditor(registry EffectiveRegistry, artwork, effectArtwork map[string]string) objectCatalog {
 	catalog := objectCatalog{Objects: []catalogObjectEntry{}, Actions: []catalogItemChoice{}, Effects: []catalogItemChoice{}}
 	for _, id := range defs.SortedIDs(registry.Actions) {
 		def := registry.Actions[id]
@@ -56,7 +59,7 @@ func objectCatalogForEditor(registry EffectiveRegistry, artwork map[string]strin
 			name = id
 		}
 		modes, _ := rulesource.Strings(def.Values()["application"], "application", false)
-		catalog.Effects = append(catalog.Effects, catalogItemChoice{ID: id, Name: name, Application: modes})
+		catalog.Effects = append(catalog.Effects, catalogItemChoice{ID: id, Name: name, Application: modes, PrimaryTag: primaryTag(def), ArtworkAssetID: effectArtwork[id]})
 	}
 	for _, id := range defs.SortedIDs(registry.Objects) {
 		def := registry.Objects[id]
@@ -65,14 +68,14 @@ func objectCatalogForEditor(registry EffectiveRegistry, artwork map[string]strin
 			name = id
 		}
 		desc, _ := def.Values()["description"].(string)
-		entry := catalogObjectEntry{ID: id, Name: name, Description: desc, ArtworkAssetID: artwork[id]}
+		entry := catalogObjectEntry{ID: id, Name: name, Description: desc, ArtworkAssetID: artwork[id], PrimaryTag: primaryTag(def)}
 		if registry.mechanics != nil {
 			entry.Actions = append([]string(nil), registry.mechanics.objects[id].actions...)
 			entry.Effects = append([]string(nil), registry.mechanics.objects[id].effects...)
 		}
 		for _, key := range defs.SortedIDs(def.Values()) {
 			switch key {
-			case "name", "description", "actions", "effects", "resource_fields":
+			case "name", "description", "tags", "primary_tag", "actions", "effects", "resource_fields":
 				continue
 			}
 			value := def.Values()[key]

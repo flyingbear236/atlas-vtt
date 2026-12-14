@@ -253,7 +253,8 @@ export function crossingEffectInputs(parent,initial,options={}){
   const effect=labeled(row,'Эффект',select(names,rule.effect||Object.keys(names)[0]||''));
   const mode=labeled(row,'Применение',select({local:'В контексте',instant:'Мгновенно',timed:'На время',permanent:'Бессрочно'},rule.duration===undefined?'local':rule.duration===0?'instant':rule.duration===-1?'permanent':'timed'));
   const duration=labeled(row,'Длительность, с',el('input'));duration.type='number';duration.min='1';duration.max='86400';duration.step='1';duration.value=rule.duration>0?String(rule.duration):'6';duration.disabled=mode.value!=='timed';mode.onchange=()=>{duration.disabled=mode.value!=='timed';};
-  const read=()=>({event:event.value,effect:effect.value,...(event.value==='action'&&category.value.trim()?{category:category.value.trim()}:{}),...(mode.value==='local'?{}:{duration:mode.value==='instant'?0:mode.value==='permanent'?-1:Math.max(1,Math.min(86400,Math.round(Number(duration.value)||1)))})});
+  const text=labeled(row,'Текст предпросмотра',el('input'));text.maxLength=180;text.value=rule.previewText||'';text.placeholder='Из определения эффекта';
+  const read=()=>({event:event.value,effect:effect.value,...(text.value.trim()?{previewText:text.value}:{}),...(event.value==='action'&&category.value.trim()?{category:category.value.trim()}:{}),...(mode.value==='local'?{}:{duration:mode.value==='instant'?0:mode.value==='permanent'?-1:Math.max(1,Math.min(86400,Math.round(Number(duration.value)||1)))})});
   rows.push(read);row.append(button('Удалить эффект',()=>{rows.splice(rows.indexOf(read),1);row.remove();}));
  };
  for(const r of initial||[])add(r);

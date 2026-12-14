@@ -31,7 +31,10 @@ test('browser entrypoint has a complete local JavaScript module graph',()=>{
   const root = new URL(process.argv[1]);
   const modules = new Map();
   function load(url) {
-   if (!modules.has(url.href)) modules.set(url.href, new SourceTextModule(readFileSync(url,'utf8'), {identifier:url.href}));
+   if (!modules.has(url.href)) {
+    const source=readFileSync(url,'utf8');
+    modules.set(url.href, new SourceTextModule(url.pathname.endsWith('.json')?'export default '+JSON.stringify(JSON.parse(source)):source, {identifier:url.href}));
+   }
    return modules.get(url.href);
   }
   await load(new URL(process.argv[2],root)).link((name,parent) => {

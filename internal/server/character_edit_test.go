@@ -236,7 +236,7 @@ func TestTokenEffectOverlayProjectsOnlyAccessibleEffects(t *testing.T) {
 	batch := effectClockBatch{ss: ss}
 	request := &manualAreaRequest{
 		EffectID: "burning", FloorID: firstFloorID(scene), Center: geom.ScenePoint{X: 50, Y: 0}, RadiusMeters: 4,
-		DurationMS: 18000, Color: "#FF5522", TickAt: "turn_start", RetainOnExit: true,
+		DurationMS: 18000, Color: "#e2a36e", TickAt: "turn_start", RetainOnExit: true,
 		SourceFields: capturedFields{"source.damage": int64(3)},
 	}
 	if err := batch.createManualArea(scene, request, request.FloorID, time.Now()); err != nil {
