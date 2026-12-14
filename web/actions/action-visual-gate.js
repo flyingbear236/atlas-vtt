@@ -101,11 +101,13 @@ export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthor
  sequences.set(id,sequence);state.characterDisplays||={};
  const prior=state.characterDisplays[id];
  state.characterDisplays[id]={...prior,combatStatus:msg.display?.combatStatus,visualCombatStatus:visualCombatStatus(prior)??null};
+ delete state.characterDisplays[id].movementBlocked;
  onAuthoritative();
  const apply=()=>{
   const current=getState();if(current?.scene?.id!==msg.sceneId||sequences.get(id)!==sequence||sequence.applied>=seq)return;
   sequence.applied=seq;current.characterDisplays||={};
-  current.characterDisplays[id]={...msg.display,combatStatus:current.characterDisplays[id]?.combatStatus,visualCombatStatus:msg.display?.combatStatus??null};
+  const authoritative=current.characterDisplays[id];
+  current.characterDisplays[id]={...msg.display,combatStatus:authoritative?.combatStatus,movementBlocked:authoritative?.movementBlocked,visualCombatStatus:msg.display?.combatStatus??null};
   onPresented();
  };
  if(!gate.defer(msg.executionId,apply))apply();

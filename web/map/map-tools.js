@@ -357,8 +357,8 @@ export class MapToolsRuntime{
  toggleGridPreview(){if(!this.wizard)return false;if(this.wizard.step===3){this.wizardVisible.checked=!this.wizardVisible.checked;this.updateWizardInput();}return true;}
  escape(event){
   if(this.wizard)return this.cancelWizard();
-  if(this.root.hidden||event.target!==this.board&&!this.root.contains(event.target))return false;
   if(this.mode&&this.mode!=='hand'){this.deactivate();this.refreshUI();this.board.focus();return true;}
+  if(this.root.hidden||event.target!==this.board&&!this.root.contains(event.target))return false;
   if(!this.config.hidden){this.config.hidden=true;this.settingsButton.focus();this.changed();return true;}
   if(!this.areaPanel.hidden){this.areaPanel.hidden=true;this.areasButton.focus();return true;}
   if(!this.tracker.hidden){this.tracker.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.initiativeButton.focus();return true;}return false;

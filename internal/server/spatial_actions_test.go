@@ -332,6 +332,44 @@ func TestPeriodicAreaMembershipAndStartPhase(t *testing.T) {
 	}
 }
 
+func TestRealtimeAreaEntryBetweenMovementSamples(t *testing.T) {
+	ss, _, scene := spatialFixture(t)
+	floor := firstFloorID(scene)
+	setup := effectClockBatch{ss: ss}
+	req := &manualAreaRequest{
+		EffectID: "burning", FloorID: floor, Center: geom.ScenePoint{X: 25}, RadiusMeters: .5,
+		DurationMS: -1, Color: "#e2a36e", Visible: true, TickAt: "immediate",
+		SourceFields: capturedFields{"source.damage": int64(3)},
+	}
+	if err := setup.createManualArea(scene, req, floor, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	old := scene.Tokens["a"]
+	for _, x := range []float64{25, 45} {
+		next := old
+		next.X = x
+		boundary, transit := ss.realtimeAreaEntries(scene, old, next)
+		if boundary != (x == 25) || (len(transit) == 1) != (x == 45) {
+			t.Fatalf("wrong area entry at x=%v: boundary=%v, transit=%d", x, boundary, len(transit))
+		}
+		batch := effectClockBatch{ss: ss}
+		if err := batch.reconcileRealtimeMove(scene, old, next, boundary, transit); err != nil {
+			t.Fatal(err)
+		}
+		instance := ss.CharacterInstances["hero"]
+		if instance.ResourceCurrent["hp"].Integer() != 27 {
+			t.Fatalf("entry at x=%v did not cause exactly one hit", x)
+		}
+		if len(effectiveStatImpacts(batch.before["hero"], instance, batch.registry)) == 0 {
+			t.Fatal("entry damage has no visual impact")
+		}
+		if scene.Tokens[old.ID].X != old.X {
+			t.Fatal("temporary position escaped the movement transaction")
+		}
+		batch.rollback()
+	}
+}
+
 func TestGMManualAreaSourceAndRollback(t *testing.T) {
 	ss, member, sc := spatialFixture(t)
 	now := time.Now()

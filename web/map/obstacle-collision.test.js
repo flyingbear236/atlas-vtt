@@ -382,12 +382,14 @@ test('selected edge controls show mixed values and patch only the targeted prope
   glass:{kind:'window',overrides:{blocksMovement:false,actions:{projectile:true}}}
  }};
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{
-  active:true,geometry:()=>g,multi:new Set(['wall','glass']),selection:node('div'),presetsPanel:node('div'),
+  active:true,mode:{value:'select'},geometry:()=>g,multi:new Set(['wall','glass']),selection:node('div'),selectionSummary:node('div'),presetsPanel:node('div'),
   getState:()=>({obstaclePresets:{preset:{kind:'wall',color:'#aabbcc',properties:{blocksMovement:true,actions:{default:true,projectile:false},publicPreview:true}}}}),
   patchMany:parts=>{patches.push(Object.assign({},...parts.map(p=>p.segments)));return true;}
  });
  editor.renderSelection();
- const [,dash,group]=editor.selection.children[0].children[1].children;
+ const dash=editor.selectionSummary.children[2];
+ const [,group]=editor.selection.children[0].children[1].children;
+ assert.equal(editor.selectionDetails.open,false);
  const [move,vision,action,preview]=group.children;
  assert.equal(dash.attributes['aria-pressed'],'mixed');
  assert.ok(group.children.every(b=>b.attributes['aria-pressed']==='mixed'));
@@ -401,10 +403,64 @@ test('selected edge controls show mixed values and patch only the targeted prope
  ]);
  editor.multi=new Set(['wall']);
  editor.renderSelection();
- const [,wallDash,wallGroup]=editor.selection.children[0].children[1].children;
+ const wallDash=editor.selectionSummary.children[2];
+ const [,wallGroup]=editor.selection.children[0].children[1].children;
  wallDash.onclick();wallGroup.children[2].onclick();
  assert.deepEqual(patches.at(-2),{wall:{...g.segments.wall,color:''}});
  assert.deepEqual(patches.at(-1),{wall:{...g.segments.wall,overrides:{blocksVision:true,actions:{default:false,projectile:false}}}});
+});
+
+test('scene dash switch sends a revisioned scene setting and follows the server state',t=>{
+ const node=obstacleDOM(t),commands=[];
+ const state={obstacleSettings:{collisions:true,fieldOfView:true},obstacleSettingsRevision:5};
+ let pending=false;
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{
+  sceneVisibility:node('button'),getState:()=>state,allowed:()=>true,obstacleSettingsPending:()=>pending,
+  queue:(type,payload)=>{commands.push({type,...payload});pending=true;return true;}
+ });
+ editor.updateSceneVisibility();
+ assert.equal(editor.sceneVisibility.attributes['aria-checked'],'true');
+ editor.toggleSceneVisibility();
+ editor.toggleSceneVisibility();
+ assert.deepEqual(commands,[{type:'setObstacleSettings',expectedObstacleSettingsRevision:5,obstacleSettings:{...state.obstacleSettings,hideWallLines:true}}]);
+ assert.equal(editor.sceneVisibility.disabled,true);
+ state.obstacleSettings=commands[0].obstacleSettings;
+ pending=false;
+ editor.updateSceneVisibility();
+ assert.equal(editor.sceneVisibility.attributes['aria-checked'],'false');
+ assert.equal(editor.sceneVisibility.disabled,false);
+});
+
+test('type search matches preset names and obstacle kinds and selects matches on the current floor',t=>{
+ const node=obstacleDOM(t),{editor,g}=drawingEditor();
+ const state=editor.getState();
+ state.obstaclePresets.customGlass.name='Тёмное стекло';
+ Object.assign(editor,{
+  getState:()=>state,mode:{value:'select'},typeSearch:node('input'),noPresetMatches:node('small'),selectMatches:node('button'),
+  presetsPanel:node('div'),selection:node('div'),focus(){},toast:m=>assert.fail(m)
+ });
+ g.segments.dark={a:'a',b:'b',kind:'window',presetId:'customGlass'};
+ g.segments.clear={a:'a',b:'b',kind:'window'};
+ editor.renderPresets();
+ const [standard,rules]=editor.presetSearchGroups;
+ editor.typeSearch.value='ТЕМНОЕ ОКНО';
+ editor.filterObstacleTypes();
+ assert.equal(standard.section.hidden,true);
+ assert.equal(rules.rows.find(({text})=>text.includes('customglass')).row.hidden,false);
+ editor.selectMatchingObstacles();
+ assert.deepEqual([...editor.multi],['dark']);
+ editor.typeSearch.value='окно';
+ editor.filterObstacleTypes();
+ assert.equal(standard.section.hidden,false);
+ editor.selectMatchingObstacles();
+ assert.deepEqual([...editor.multi],['dark','clear']);
+ editor.typeSearch.value='несуществующий тип';
+ editor.filterObstacleTypes();
+ assert.equal(editor.noPresetMatches.hidden,false);
+ editor.typeSearch.value='';
+ editor.filterObstacleTypes();
+ assert.equal(editor.selectMatches.hidden,true);
+ assert.equal(editor.noPresetMatches.hidden,true);
 });
 
 test('a bulk update respects both byte and entry limits without dropping edges',()=>{
@@ -476,8 +532,8 @@ test('right drag sweeps across walls, click completes the chain, cancellation le
  assert.equal(patches[1].remove,undefined);
 });
 
-test('Ctrl drag selects crossing edges from any tool without drawing a rectangle',()=>{
- for(const mode of ['select','chain','rectangle','door','window','erase']){
+test('Ctrl drag in selection mode selects crossing edges without drawing a rectangle',()=>{
+ for(const mode of ['select','door','window','erase']){
   const {editor,event,patches}=drawingEditor(' standard:wall');
   Object.assign(editor,{renderSelection(){},markPreset(){},focus(){}});editor.mode.value=mode;
   const ctrl={...event,ctrlKey:true};
@@ -485,6 +541,26 @@ test('Ctrl drag selects crossing edges from any tool without drawing a rectangle
   assert.equal(patches.length,0);assert.equal(editor.multi.size,0);
   editor.pointerDown(ctrl,point(150,-30));editor.pointerMove(event,point(20,25));editor.pointerUp(event,true,point(20,25));
   assert.deepEqual([...editor.multi],['wall']);assert.equal(patches.length,0);assert.equal(editor.mode.value,'select');
+ }
+});
+
+test('Ctrl drag draws a rectangle with the current brush, without switching the drawing tool',()=>{
+ for(const mode of ['chain','rectangle']){
+  const {editor,event,patches}=drawingEditor(' standard:wall');
+  editor.mode.value=mode;
+  const ctrl={...event,ctrlKey:true},start=point(20,25),end=point(150,90);
+  editor.pointerDown(ctrl,start);
+  editor.pointerMove(event,end);
+  editor.pointerUp(event,false);
+  assert.equal(patches.length,0);
+  assert.equal(editor.rectangleDrag,null);
+  editor.pointerDown(ctrl,start);
+  editor.pointerMove(event,end);
+  editor.pointerUp(event,true,end);
+  assert.equal(editor.mode.value,mode);
+  assert.equal(patches.length,1);
+  assert.equal(Object.keys(patches[0].segments).length,4);
+  assert.deepEqual(Object.values(patches[0].nodes),[start,point(150,25),end,point(20,90)]);
  }
 });
 

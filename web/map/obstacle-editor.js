@@ -20,7 +20,7 @@ const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
 const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
 const DIRECTION_KEYS=['movementSide','actionSide','effectSide','movementEffectSide'];
 const VISION_ARROW_HELP='Зелёный — пропуск, жёлтый — модификация, красный — блокировка. R — развернуть, J — показать все направления.';
-const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — выделение. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла прямоугольника. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
+const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — прямоугольник. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла или перетащите с Ctrl. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
 const MAX_PATCH_ENTRIES=128;
 const MAX_PATCH_BYTES=11*1024;
 const CHECKPOINT_EDGES=5;
@@ -39,12 +39,14 @@ function button(text,click){
  result.onclick=click;
  return result;
 }
-function dashButton(click){
+function dashButton(click,label='В игре виден пунктир'){
  const result=button('',click);
  result.classList.add('obstacle-dash-switch');
- result.append(el('span','В игре виден пунктир'),el('span'));
+ result.append(el('span',label),el('span'));
  return result;
 }
+const obstacleSearchText=text=>text.toLocaleLowerCase('ru').replaceAll('ё','е');
+const matchesObstacleSearch=(text,words)=>words.every(word=>text.includes(word));
 function labeled(parent,text,input){
  const label=el('label',text);
  label.append(input);
@@ -311,8 +313,8 @@ function presetSignature(kind,properties,visual,factor=1){
 }
 const standardSignatures=new Map(entries(STANDARD_PRESETS).map(([id,p])=>[presetSignature(p.kind,p.properties,p),id]));
 export class ObstacleEditor{
- constructor({mount,hudMount,getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement}){
-  Object.assign(this,{getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement});
+ constructor({mount,hudMount,getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending}){
+  Object.assign(this,{getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending});
   this.mount=mount;mount.classList.add('obstacle-tools');mount.closest('.sidebar')?.addEventListener('scroll',()=>this.hidePresetHint(),{passive:true});this.panel=el('div');this.panel.className='obstacle-panel';mount.append(this.panel);
   this.floor=el('div');this.floor.className='obstacle-floor-buttons';this.floor.setAttribute('role','group');this.floor.setAttribute('aria-label','Этаж');this.floorButtons=new Map();this.panel.append(this.floor);
   this.tools=el('div');this.tools.className='obstacle-panel';this.panel.append(this.tools);
@@ -322,7 +324,15 @@ export class ObstacleEditor{
   this.toolOptions=el('div');this.toolOptions.className='obstacle-panel';this.tools.append(this.toolOptions);
   this.doorWidth=pref('door-width',.9);this.windowWidth=pref('window-width',1.5);this.eraserWidth=24;
   this.activePreset=STANDARD_BY_KIND.wall;this.dashOverride=null;this.multi=new Set();
-  this.presetsPanel=el('div');this.presetsPanel.className='obstacle-panel';this.selection=el('div');this.selection.className='obstacle-panel';this.selectionSummary=el('div');this.selectionSummary.className='obstacle-selection-summary';this.selectionSummary.hidden=true;this.tools.append(this.selectionSummary,this.presetsPanel,this.selection);
+  this.sceneVisibility=dashButton(()=>this.toggleSceneVisibility(),'Показывать пунктир на всей сцене');
+  this.sceneVisibility.setAttribute('role','switch');
+  const search=el('div');search.className='obstacle-panel';
+  this.typeSearch=el('input');this.typeSearch.type='search';this.typeSearch.placeholder='Поиск по типам препятствий';this.typeSearch.setAttribute('aria-label',this.typeSearch.placeholder);
+  this.typeSearch.oninput=()=>this.filterObstacleTypes();
+  this.selectMatches=button('Выделить совпадения на этаже',()=>this.selectMatchingObstacles());
+  this.noPresetMatches=el('small','Типы и пресеты не найдены');
+  search.append(this.typeSearch,this.selectMatches,this.noPresetMatches);
+  this.presetsPanel=el('div');this.presetsPanel.className='obstacle-panel';this.selection=el('div');this.selection.className='obstacle-panel';this.selectionSummary=el('div');this.selectionSummary.className='obstacle-selection-summary';this.selectionSummary.hidden=true;this.tools.append(this.sceneVisibility,this.selectionSummary,search,this.presetsPanel,this.selection);
   this.renderPresets();this.updateMode();
  }
  chooseTool(key){
@@ -339,7 +349,7 @@ export class ObstacleEditor{
   this.renderSelection();this.markPreset();this.updateMode();this.focus();return true;
  }
  open(){if(this.active)return true;if(!this.allowed()||!this.activate())return false;this.active=true;this.restoreChainOnOpen=true;this.refresh();this.focus();return true;}
- cancelDraft(){this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.selectionDrag=null;this.hover=null;}
+ cancelDraft(){this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.rectangleDrag=null;this.selectionDrag=null;this.hover=null;}
  renderToolOptions(){
   this.toolOptions.replaceChildren();const mode=this.mode.value;
   if(mode==='door'||mode==='window'){
@@ -360,9 +370,24 @@ export class ObstacleEditor{
   return floor?{key:`${state.id}/${state.scene.id}/${floorId}`,floorId,revision:floor.geometryRevision}:null;
  }
  editing(){return this.active&&this.allowed()&&!!this.mode.value;}
+ toggleSceneVisibility(){
+  const state=this.getState();
+  if(!state?.obstacleSettings||!this.allowed()||this.obstacleSettingsPending?.())return;
+  const obstacleSettings={...state.obstacleSettings,hideWallLines:!state.obstacleSettings.hideWallLines};
+  this.queue('setObstacleSettings',{obstacleSettings,expectedObstacleSettingsRevision:state.obstacleSettingsRevision||0});
+  this.updateSceneVisibility();
+ }
+ updateSceneVisibility(){
+  if(!this.sceneVisibility)return;
+  const settings=this.getState()?.obstacleSettings;
+  this.sceneVisibility.setAttribute('aria-checked',String(!settings?.hideWallLines));
+  this.sceneVisibility.disabled=!settings||!!this.obstacleSettingsPending?.();
+ }
  updateMode(){
   this.tools.hidden=!this.active;this.selection.inert=!!this.pending;if(this.selectionSummary)this.selectionSummary.inert=!!this.pending;for(const b of this.presetButtons?.values()||[])b.disabled=!!this.pending;for(const b of this.floorButtons.values())b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
   this.help.hidden=!this.editing();if(this.helpMode!==this.mode.value){this.helpMode=this.mode.value;this.helpTitle.textContent=TOOLS[this.mode.value]||'';this.helpText.textContent=TOOL_HELP[this.mode.value]||'';}
+  this.updateSceneVisibility();
+  if(this.selectMatches)this.selectMatches.disabled=!!this.pending;
   this.updateBrushOptions();
   const key=this.mode.value+'/'+!!this.getState()?.mapTools?.calibration?.metersPerUnit;if(this.toolKey!==key){this.toolKey=key;this.renderToolOptions();}this.changed();
  }
@@ -376,7 +401,7 @@ export class ObstacleEditor{
   }
   const changedContext=context.key!==this.lastContext?.key,changedRevision=context.revision!==this.lastContext?.revision;
   if(changedContext){this.cancelDraft();this.selected='';this.multi.clear();this.batch=null;this.erasedPending=null;this.prepared=null;}
-  else if(changedRevision){if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
+  else if(changedRevision){if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.rectangleDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
   const floors=Object.values(state.floors||{}).sort((a,b)=>(a.order||0)-(b.order||0));const floorKey=JSON.stringify(floors.map(f=>[f.id,f.name]));if(this.floorKey!==floorKey){this.floorKey=floorKey;this.floor.replaceChildren();this.floorButtons.clear();for(const f of floors){const b=button(f.name,()=>{if(this.pending||f.id===this.getFloor())return;this.checkpointChain();this.cancelDraft();this.setFloor(f.id);});b.title=f.name;this.floorButtons.set(f.id,b);this.floor.append(b);}}for(const [id,b] of this.floorButtons){b.classList.toggle('active',id===context.floorId);b.setAttribute('aria-pressed',String(id===context.floorId));}
   const registryKey=`${state.id}/${state.registryRevision||0}`;
   if(this.registryKey!==registryKey){this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
@@ -485,9 +510,13 @@ export class ObstacleEditor{
  pointerDown(event,point){
   if(!this.editing()||event.altKey||event.button!==0&&event.button!==2)return false;
   event.preventDefault();
-  if(this.pending||this.nodeDrag||this.eraseDrag||this.selectionDrag)return true;
+  if(this.pending||this.nodeDrag||this.eraseDrag||this.rectangleDrag||this.selectionDrag)return true;
   const mode=this.mode.value,context=this.context();
   if(event.button===0&&(event.ctrlKey||event.metaKey)){
+   if(mode==='chain'||mode==='rectangle'){
+    this.rectangleDrag={pointerId:event.pointerId,origin:point,preview:point,context};
+    this.hover=null;this.changed();return true;
+   }
    if(mode!=='select'){
     if(!this.chooseTool('select')||this.pending){this.toast?.('Дождитесь сохранения нарисованных рёбер и повторите выделение');return true;}
    }
@@ -591,6 +620,9 @@ export class ObstacleEditor{
  }
  pointerMove(event,point){
   if(!this.editing())return false;
+  if(this.rectangleDrag?.pointerId===event.pointerId){
+   this.rectangleDrag.preview=point;this.changed();return true;
+  }
   if(this.selectionDrag?.pointerId===event.pointerId){this.selectionDrag.current=point;this.changed();return true;}
   if(this.eraseDrag?.pointerId===event.pointerId){this.eraseAt(point);return true;}
   if(this.nodeDrag?.pointerId===event.pointerId){this.positionNode(this.nodeDrag,point,event.shiftKey);this.changed();return true;}
@@ -602,6 +634,14 @@ export class ObstacleEditor{
   this.changed();return true;
  }
  pointerUp(event,commit,point){
+  if(this.rectangleDrag?.pointerId===event.pointerId){
+   const rectangle=this.rectangleDrag;
+   this.rectangleDrag=null;
+   if(commit&&point&&distance(rectangle.origin,point)*this.getCamera().scale>=3){
+    this.drawRectangle(rectangle.origin,point,rectangle.context);
+   }else this.changed();
+   return true;
+  }
   if(this.selectionDrag?.pointerId===event.pointerId){
    const {start,additive,control}=this.selectionDrag;this.selectionDrag=null;
    if(commit&&point){
@@ -786,18 +826,19 @@ export class ObstacleEditor{
   if(count)patches.push({segments});
   return this.patchMany(patches);
  }
- selectionToggles(segments,apply){
+ selectionDashButton(segments,apply){
   const colors=segments.map(s=>!!this.effectiveVisual(s).color);
   const dashState=sharedToggle(colors);
   const dash=dashButton(()=>apply(s=>{
    const color=this.effectiveVisual(s).color;
    if(dashState==='true')return {...s,color:''};
    return color?s:{...s,color:DASH_COLORS[s.kind]};
-  }));
+  }),'Пунктир выбранных рёбер');
   dash.setAttribute('aria-pressed',dashState);
   if(dashState==='mixed')dash.title='Пунктир включён только у части выбранных рёбер';
-  this.selection.append(dash);
-
+  return dash;
+ }
+ selectionToggles(segments,apply){
   const group=el('div');group.className='obstacle-preset-indicators obstacle-edge-indicators';
   group.setAttribute('role','group');group.setAttribute('aria-label','Свойства выбранных рёбер');
   const properties=segments.map(s=>this.effectiveProperties(s));
@@ -829,11 +870,26 @@ export class ObstacleEditor{
  }
  renderSelection(){
   this.hidePresetHint();const wasOpen=!!this.selectionDetails?.open;this.selectionDetails=null;this.selection.onchange=null;this.selection.replaceChildren();const g=this.geometry(),ids=[...this.multi].filter(id=>own(g.segments,id));this.multi=new Set(ids);this.selected=ids.at(-1)||'';const segment=g.segments[this.selected];this.presetsPanel.hidden=false;this.markPreset();
-  if(this.selectionSummary){this.selectionSummary.replaceChildren();this.selectionSummary.hidden=!this.active||!segment;if(this.active&&segment){const common=this.selectedPresetID();this.selectionSummary.append(el('span',`Выбрано: ${ids.length}${common?'':' · разные или изменённые типы'}`));const controls=el('span');controls.className='obstacle-selection-actions';const flip=button('⇄',()=>this.updateSelected(ids,g,s=>this.reverseSegment(s)));flip.title='Развернуть направления (R)';flip.setAttribute('aria-label',flip.title);const clear=button('×',()=>{this.multi.clear();this.renderSelection();this.changed();});clear.title='Снять выделение (Esc)';clear.setAttribute('aria-label',clear.title);controls.append(flip,clear);this.selectionSummary.append(controls);}}
+  if(this.selectionSummary){this.selectionSummary.replaceChildren();this.selectionSummary.hidden=!this.active||!segment;}
   if(!this.active||!segment)return;
-  this.selection.append(el('strong',ids.length>1?`Свойства рёбер · выбрано ${ids.length}`:'Свойства ребра'));
   const apply=transform=>this.updateSelected(ids,g,transform);
-  this.selectionToggles(ids.map(id=>g.segments[id]),apply);
+  const segments=ids.map(id=>g.segments[id]);
+  const dash=this.selectionDashButton(segments,apply);
+  if(this.selectionSummary){
+   const common=this.selectedPresetID();
+   const count=el('span',`Выбрано: ${ids.length}${common?'':' · разные или изменённые типы'}`);
+   const controls=el('span');controls.className='obstacle-selection-actions';
+   const flip=button('⇄',()=>apply(s=>this.reverseSegment(s)));
+   flip.title='Развернуть направления (R)';flip.setAttribute('aria-label',flip.title);
+   const clear=button('×',()=>{this.multi.clear();this.renderSelection();this.changed();});
+   clear.title='Снять выделение (Esc)';clear.setAttribute('aria-label',clear.title);
+   controls.append(flip,clear);
+   this.selectionSummary.append(count,controls);
+  }
+  this.selection.append(el('strong',ids.length>1?`Свойства рёбер · выбрано ${ids.length}`:'Свойства ребра'));
+  if(this.mode?.value==='select'&&this.selectionSummary)this.selectionSummary.append(dash);
+  else this.selection.append(dash);
+  this.selectionToggles(segments,apply);
   const readVisual=visualInputs(this.selection,this.effectiveVisual(segment),false),read=propertyInputs(this.selection,segment.overrides,this.getState()?.obstacleOptions);
   const door=el('div'),hidden=checkbox(door,'Скрытая дверь',segment.hidden),open=checkbox(door,'Дверь открыта',segment.open);door.hidden=segment.kind!=='door';this.selection.append(door);
   // Only the changed property is applied to a multi-selection; preserve other overrides.
@@ -853,27 +909,67 @@ export class ObstacleEditor{
   tip.style.left=`${left}px`;tip.style.top=`${Math.max(gap,Math.min(anchor.top,window.innerHeight-bounds.height-gap))}px`;
  }
  markPreset(){const chosen=this.multi?.size?this.selectedPresetID():this.activePreset;for(const [id,b] of this.presetButtons||[]){const active=!!this.mode.value&&id===chosen,p=this.presetValue(id);b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));const sample=this.presetDashSamples?.get(id);if(sample&&p){const preview=this.brushPreview(id,p);setDashSample(sample,preview.color);b.setAttribute('aria-description',presetHint(preview,this.indicatorOptions));}}this.updateBrushOptions();}
+ searchWords(){return obstacleSearchText(this.typeSearch?.value||'').trim().split(/\s+/).filter(Boolean);}
+ filterObstacleTypes(){
+  if(!this.typeSearch)return;
+  const words=this.searchWords();
+  let anyMatches=false;
+  for(const {section,rows} of this.presetSearchGroups){
+   let groupMatches=false;
+   for(const {row,text} of rows){
+    row.hidden=!matchesObstacleSearch(text,words);
+    if(!row.hidden)groupMatches=true;
+   }
+   section.hidden=words.length>0&&!groupMatches;
+   if(groupMatches)anyMatches=true;
+  }
+  this.selectMatches.hidden=words.length===0;
+  this.noPresetMatches.hidden=words.length===0||anyMatches;
+ }
+ selectMatchingObstacles(){
+  if(this.pending||!this.active||!this.allowed())return;
+  const words=this.searchWords();
+  if(!words.length)return;
+  const matches=[];
+  for(const [id,segment] of entries(this.geometry().segments)){
+   const kindText=obstacleSearchText(`${KINDS[segment.kind]} ${segment.kind}`);
+   if(matchesObstacleSearch(kindText,words)){
+    matches.push(id);
+    continue;
+   }
+   const presetId=this.segmentPresetID(segment),preset=this.presetValue(presetId);
+   if(preset&&matchesObstacleSearch(`${kindText} ${obstacleSearchText(`${preset.name} ${presetId}`)}`,words))matches.push(id);
+  }
+  if(!matches.length){this.toast('На текущем этаже совпадений нет');return;}
+  if(this.mode.value!=='select'&&(!this.chooseTool('select')||this.pending))return;
+  this.multi=new Set(matches);
+  this.renderSelection();this.changed();this.focus();
+ }
  renderPresets(){
-  this.hidePresetHint();this.presetsPanel.replaceChildren();this.presetButtons=new Map();this.presetDashSamples=new Map();
+  this.hidePresetHint();this.presetsPanel.replaceChildren();this.presetButtons=new Map();this.presetDashSamples=new Map();this.presetSearchGroups=[];
   this.brushOptions=el('div');this.brushOptions.className='obstacle-brush-options';this.dashInput=dashButton(()=>{this.dashOverride=!this.dashEnabled();this.markPreset();this.changed();});this.dashInput.setAttribute('role','switch');this.brushOptions.append(this.dashInput);this.presetsPanel.append(this.brushOptions);
   this.indicatorOptions=this.getState()?.obstacleOptions||{};
   const group=(title,presets,standard)=>{
    const section=el('div');section.className='obstacle-preset-group';section.append(el('h3',title));
+   const rows=[];
    for(const [id,p] of entries(presets)){
     const row=el('div');row.className='obstacle-preset-row';
     const b=button('',()=>{this.hidePresetHint();if(this.pending)return;if(this.multi?.size){this.applyPreset(id);this.focus();return;}const mode=this.mode.value;if(!mode||mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
     const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';this.presetDashSamples.set(id,sample);head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))indicators.append(compactIndicator(key,pair));b.append(head,indicators);
     b.onpointerenter=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);this.presetButtons.set(id,b);
     const edit=iconButton(standard?'Создать пресет ruleset на основе: '+p.name:'Редактировать '+p.name,standard?'copy':'edit',()=>this.presetCard(standard?'':id,p));row.append(b,edit);section.append(row);
+    rows.push({row,text:obstacleSearchText(`${KINDS[p.kind]} ${p.kind} ${p.name} ${id}`)});
    }
    if(!Object.keys(presets).length)section.append(el('small','В ruleset пока нет пресетов'));
    this.presetsPanel.append(section);
+   this.presetSearchGroups.push({section,rows});
   };
   group('Стандартные',STANDARD_PRESETS,true);group('Из ruleset',this.presets(),false);
   this.presetsPanel.append(button('+ Новый пресет',()=>{const kind=['door','window'].includes(this.mode.value)?this.mode.value:'wall';this.presetCard('',{...DEFAULT_PRESETS[kind],name:''});}));
   const legend=el('div');legend.className='obstacle-preset-legend';
   const statuses=el('div');statuses.className='obstacle-legend-statuses';for(const [status,label] of entries({allowed:'Разрешено',modified:'Модифицируется',blocked:'Запрещено'})){const item=el('span');item.dataset.status=status;const mark=el('b');mark.className='obstacle-legend-arrow';item.append(mark,el('span',label));statuses.append(item);}legend.append(statuses);this.presetsPanel.append(legend);
   this.markPreset();
+  this.filterObstacleTypes();
  }
  presetCard(id,p){
   if(this.presetDialog?.open)return;this.hidePresetHint();
@@ -981,7 +1077,7 @@ export class ObstacleEditor{
    ctx.fillStyle=paint.accent+'26';ctx.strokeStyle=paint.accent;ctx.lineWidth=1.5*r;
    ctx.beginPath();ctx.rect(start.x,start.y,current.x-start.x,current.y-start.y);ctx.fill();ctx.stroke();
   }
-  const rectangle=this.chain?.origin?this.chain:null;
+  const rectangle=this.rectangleDrag||(this.chain?.origin?this.chain:null);
   const brush=start||rectangle?this.newSegment():null;
   const brushVisual=brush&&this.effectiveVisual(brush),brushRows=brush&&directionalIndicators({properties:this.effectiveProperties(brush),visionSide:brushVisual.visionSide},false,closingSide||1);
   if(rectangle?.preview){
@@ -993,7 +1089,7 @@ export class ObstacleEditor{
     for(let i=0;i<corners.length;i++)passArrows(corners[i],corners[(i+1)%corners.length],brushRows,true);
    }
   }
-  if(start){
+  if(start&&!this.rectangleDrag){
    ctx.strokeStyle=brushVisual?.color||DASH_COLORS[brush?.kind]||paint.warning;ctx.lineWidth=Math.max(3,brushVisual?.lineWidth||0)*r;ctx.setLineDash([4*r,4*r]);
    line(start,cursor);ctx.setLineDash([]);
    if(brush)passArrows(start,cursor,brushRows,true);

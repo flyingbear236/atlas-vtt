@@ -33,8 +33,22 @@ fail() {
 }
 
 check_binary() {
-    printf '%s  %s\n' "$expected" "$1" | sha256sum --check --status -
+    printf '%s  %s\n' "${2:-$expected}" "$1" | sha256sum --check --status -
 }
+
+wait_for_atlas() (
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if http_status=$(curl -fsS --max-time 2 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) &&
+           [ "$http_status" = 200 ] && systemctl is-active --quiet "$service"; then
+            running_pid=$(systemctl show "$service" -p MainPID --value)
+            if check_binary "/proc/$running_pid/exe" "$1"; then
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+    return 1
+)
 
 prune_backups() (
     export LC_ALL=C
@@ -54,6 +68,12 @@ prune_backups() (
         shift
     done
 )
+
+prune_backups_or_warn() {
+    if ! prune_backups; then
+        printf '%s\n' 'Не удалось очистить старые резервные копии.' >&2
+    fi
+}
 
 [ "$(id -u)" -eq 0 ] || fail 'Для выкладки нужен вход по SSH от root.'
 [ "$(uname -m)" = "$architecture" ] || fail 'Архитектура архива не совпадает с сервером.'
@@ -89,8 +109,16 @@ finish() {
                 exit "$status"
             fi
         fi
-        systemctl start "$service" ||
+        if ! systemctl start "$service"; then
             printf 'Прежний Atlas не запустился. Резервная копия: %s\n' "$backup" >&2
+        elif [ -d "$backup/data" ]; then
+            if previous=$(sha256sum "$backup/atlas") && wait_for_atlas "${previous%% *}"; then
+                printf '%s\n' 'Прежний Atlas восстановлен, HTTP 200.'
+                prune_backups_or_warn
+            else
+                printf 'Прежний Atlas не прошёл проверку запуска. Резервная копия: %s\n' "$backup" >&2
+            fi
+        fi
     fi
     rm -f -- "$stage"
     if [ -n "$pending_backup" ]; then
@@ -126,22 +154,10 @@ replaced=1
 mv -T "$stage" "$binary"
 systemctl start "$service"
 
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if status=$(curl -fsS --max-time 2 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) &&
-       [ "$status" = 200 ] && systemctl is-active --quiet "$service"; then
-        pid=$(systemctl show "$service" -p MainPID --value)
-        if check_binary "/proc/$pid/exe"; then
-            stopping=0
-            printf '%s\n' 'Atlas обновлён, HTTP 200.'
-            if ! prune_backups; then
-                printf '%s\n' 'Не удалось очистить старые резервные копии.' >&2
-            fi
-            exit 0
-        fi
-    fi
-    sleep 1
-done
-fail 'Atlas не прошёл проверку запуска.'
+wait_for_atlas "$expected" || fail 'Atlas не прошёл проверку запуска.'
+stopping=0
+printf '%s\n' 'Atlas обновлён, HTTP 200.'
+prune_backups_or_warn
 '''
 
 

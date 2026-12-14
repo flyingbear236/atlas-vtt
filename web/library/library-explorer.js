@@ -285,7 +285,40 @@ export class LibraryBrowser {
     body.append(group,choices,remove,button('Отмена',()=>this.dialog.close()));
     this.showDialog('ruleset-delete',body);
   }
-  openExport(){const body=element('section','lb-dialog-content');body.append(element('h3','','Экспорт библиотеки ZIP'));const label=element('label','lb-check'),check=element('input');check.type='checkbox';check.checked=true;label.append(check,document.createTextNode(' Включить медиа'));const obstacleLabel=element('label','lb-check'),obstacles=element('input');obstacles.type='checkbox';obstacleLabel.append(obstacles,document.createTextNode(' Включить препятствия и настройки сцен'));body.append(label,obstacleLabel);body.append(button('Скачать ZIP',async()=>{if(this.pending)return;this.pending=true;try{await this.api.exportPackage(check.checked,obstacles.checked);this.dialog.close();this.message('ZIP экспортирован');}catch(e){this.message(e.message,true);}finally{this.pending=false;}},'primary'));this.showDialog('export',body);}
+  openExport(){
+    const body=element('section','lb-dialog-content');
+    const mediaLabel=element('label','lb-check'),media=element('input');
+    media.type='checkbox';
+    media.checked=true;
+    mediaLabel.append(media,document.createTextNode(' Включить изображения рулсета, персонажей и медиатеки'));
+    const hint=element('small','muted','В «Медиатека → Импорт» можно загрузить вложенный ZIP с изображениями и папками медиатеки.');
+    media.onchange=()=>{hint.hidden=!media.checked;};
+    const obstacleLabel=element('label','lb-check'),obstacles=element('input');
+    obstacles.type='checkbox';
+    obstacleLabel.append(obstacles,document.createTextNode(' Включить препятствия и настройки сцен'));
+    const error=element('div','lb-message error');
+    error.setAttribute('role','alert');
+    error.hidden=true;
+    const download=button('Скачать ZIP',async()=>{
+      if(this.pending)return;
+      this.pending=true;
+      download.disabled=true;
+      error.hidden=true;
+      try{
+        await this.api.exportPackage(media.checked,obstacles.checked);
+        if(body.isConnected)this.dialog.close();
+        this.message('ZIP экспортирован');
+      }catch(e){
+        error.textContent=e.message;
+        error.hidden=false;
+      }finally{
+        this.pending=false;
+        download.disabled=false;
+      }
+    },'primary');
+    body.append(element('h3','','Экспорт библиотеки ZIP'),mediaLabel,hint,obstacleLabel,error,download);
+    this.showDialog('export',body);
+  }
   openImport(file=null,presetFiles=null,{expectedRegistryRevision=null,onApplied=null,rulesetAction='',draft=null}={}){
     let zip=file, resultToApply=null, generation=0;
     const choices={characters:{},media:{},unknown:{}};

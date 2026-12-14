@@ -630,8 +630,9 @@ func timedEffectIsSuppressed(active *ActiveEffects, def *compiledEffect, effect 
 }
 
 type tokenEffectNames struct {
-	Temporary []string `json:"temporary,omitempty"`
-	Permanent []string `json:"permanent,omitempty"`
+	Temporary []string          `json:"temporary,omitempty"`
+	Permanent []string          `json:"permanent,omitempty"`
+	Tags      map[string]string `json:"tags,omitempty"`
 }
 
 // Keep descriptions and tick forecasts on the hover request.
@@ -656,6 +657,12 @@ func tokenEffectNamesForCharacter(registry EffectiveRegistry, instance Character
 			return
 		}
 		seen[name] = true
+		if tag := primaryTag(fields); tag != "" {
+			if names.Tags == nil {
+				names.Tags = map[string]string{}
+			}
+			names.Tags[name] = tag
+		}
 		if permanent {
 			names.Permanent = append(names.Permanent, name)
 		} else {

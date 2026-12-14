@@ -6,7 +6,7 @@ const around=(p,r)=>({x:p.x-r,y:p.y-r,w:2*r,h:2*r});
 const interpolate=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
 const MAX_CARDS=32;
 
-export function guideModel(a,b,hits,contact=null,{width=Infinity,height=Infinity,visible}={}){
+export function guideModel(a,b,hits,contact=null,{width=Infinity,height=Infinity,visible,notice}={}){
  const markers=[],cards=[];
  let stop,first;
  const onScreen=p=>p.x>=0&&p.x<=width&&p.y>=0&&p.y<=height;
@@ -41,7 +41,15 @@ export function guideModel(a,b,hits,contact=null,{width=Infinity,height=Infinity
   markers.push({point:contact.point,colors:[tone],blocked:true,contact:true});
   for(const source of contact.sources)add({source:source.source,name:source.name,point:contact.point,effect,tone,blocked:true});
  }
- return {a,b,cards,markers,contact,stop,first};
+ if(notice){
+  const point=interpolate(a,b,.5);
+  if(onScreen(point)){
+   const effect={primaryTag:'effect.blocked',text:notice.text};
+   cards.unshift({name:notice.name,point,effect,tone:tagIconInfo(effect).tint,blocked:true});
+   if(cards.length>MAX_CARDS)cards.pop();
+  }
+ }
+ return {a,b,cards,markers,contact,stop,first,notice};
 }
 
 // All coordinates, including text measurements and token bounds, are CSS pixels.
@@ -181,12 +189,14 @@ export class SpatialGuide {
  }
  draw(model,{width,height,aim=false,color,radius=0,startRadius=0,cone='',tokens}){
   if(this.root.hidden)this.root.hidden=false;
-  const {a,b,markers,cards,contact,first,stop}=model;
+  const {a,b,markers,cards,contact,first,stop,notice}=model;
   const end=stop||b;
   const length=Math.hypot(end.x-a.x,end.y-a.y);
   const start=startRadius&&length?interpolate(a,end,Math.min(1,startRadius/length)):a;
   const split=first&&Math.hypot(first.x-a.x,first.y-a.y)<startRadius?start:first;
   this.svg.setAttribute('color',color);
+  this.free.setAttribute('stroke',notice&&!contact&&!stop?palette.red:palette.green);
+  this.modified.setAttribute('stroke',notice&&!contact&&!stop?palette.red:palette.gold);
   for(const node of [this.free,this.modified]){
    node.setAttribute('stroke-width',aim?2.4:3.1);node.setAttribute('stroke-dasharray',aim?'9 4':'none');
   }

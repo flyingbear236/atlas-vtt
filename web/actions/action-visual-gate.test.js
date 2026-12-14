@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady,receiveCharacterDisplay,visualCombatStatus,receiveCombatHud} from './action-visual-gate.js';
+import {rememberRealtimeMovementBlock,tokenMovementError} from '../combat/combat-ui.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 test('action damage stays hidden until its result or message is shown',async()=>{
@@ -88,6 +89,18 @@ test('a newer projection or a full snapshot cannot be overwritten by a delayed t
  const send=(id,label)=>receiveCharacterDisplay(()=>state,seq,gate,{sceneId:'s',characterId:'hero',executionId:id,display:{combatStatus:{label}}},()=>{},()=>{});
  send('old','Old');send('new','New');gate.presentNow('new');gate.presentNow('old');assert.equal(visualCombatStatus(state.characterDisplays.hero).label,'New');
  send('pending','Pending');seq.clear();state.characterDisplays={hero:{combatStatus:{label:'Snapshot'}}};gate.presentNow('pending');assert.equal(visualCombatStatus(state.characterDisplays.hero).label,'Snapshot');gate.clear();
+});
+
+test('a late visual frame cannot clear a movement rejection, but the next authoritative update can',()=>{
+ const gate=new ActionVisualGate(),seq=new Map(),state={scene:{id:'s'},characterDisplays:{}},token={characterInstanceId:'hero'};
+ const send=(executionId,display)=>receiveCharacterDisplay(()=>state,seq,gate,{sceneId:'s',characterId:'hero',executionId,display},()=>{},()=>{});
+ send('older-frame',{resources:{hp:12}});
+ rememberRealtimeMovementBlock(state,token);
+ gate.presentNow('older-frame');
+ assert.equal(tokenMovementError(state,token),'Персонаж не может двигаться');
+ send('recovery',{resources:{hp:4}});
+ assert.equal(tokenMovementError(state,token),'');
+ gate.clear();
 });
 
 

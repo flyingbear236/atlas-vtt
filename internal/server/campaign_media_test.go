@@ -252,7 +252,7 @@ func TestCampaignMediaZipImport(t *testing.T) {
 	var archive bytes.Buffer
 	z := zip.NewWriter(&archive)
 	data := testutil.PipelinePNG(t, 2048, 1024)
-	for _, path := range []string{"Props/Barrels/prop_0042.png", "Copies/prop_0042.png"} {
+	for _, path := range []string{"Props/Barrels/prop_0042.png", "Copies/prop_0042"} {
 		entry, err := z.Create(path)
 		if err != nil {
 			t.Fatal(err)
@@ -290,7 +290,7 @@ func TestCampaignMediaZipImport(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	a, b := result.Catalog.Files[0], result.Catalog.Files[1]
-	if a.AssetID != b.AssetID || a.Width != 2048 || a.Height != 1024 {
+	if a.Path != "Copies/prop_0042" || a.AssetID != b.AssetID || a.Width != 2048 || a.Height != 1024 {
 		t.Fatal(a, b)
 	}
 	original, err := os.ReadFile(filepath.Join(f.root, "assets", a.AssetID, "original"))

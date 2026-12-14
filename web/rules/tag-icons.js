@@ -98,3 +98,28 @@ export function tagIcon(entry,fallback){
  }
  return icon.node.cloneNode(true);
 }
+
+// Canvas badges reuse the same paths and colors as the SVG icons.
+export function drawTagIcon(ctx,icon,x,y,size){
+ if(!icon.canvasPath){
+  const path=new Path2D();
+  for(const [,shape,attributes] of icon.svg.matchAll(/<(path|circle|rect) ([^>]+)\/>/g)){
+   const attr=Object.fromEntries(Array.from(attributes.matchAll(/(\w+)="([^"]*)"/g),match=>[match[1],match[2]]));
+   switch(shape){
+    case 'path':path.addPath(new Path2D(attr.d));break;
+    case 'circle':{
+     const cx=Number(attr.cx),cy=Number(attr.cy),radius=Number(attr.r);
+     path.moveTo(cx+radius,cy);path.arc(cx,cy,radius,0,Math.PI*2);
+     break;
+    }
+    case 'rect':path.roundRect(Number(attr.x),Number(attr.y),Number(attr.width),Number(attr.height),Number(attr.rx));break;
+   }
+  }
+  icon.canvasPath=path;
+ }
+ ctx.save();
+ ctx.translate(x,y);ctx.scale(size/24,size/24);
+ ctx.strokeStyle=icon.tint;ctx.lineWidth=1.65;ctx.lineCap='round';ctx.lineJoin='round';
+ ctx.stroke(icon.canvasPath);
+ ctx.restore();
+}

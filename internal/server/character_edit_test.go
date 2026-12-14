@@ -243,7 +243,7 @@ func TestTokenEffectOverlayProjectsOnlyAccessibleEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance := ss.CharacterInstances["other"]
-	temporary := &tokenEffectNames{Temporary: []string{"Горение"}}
+	temporary := &tokenEffectNames{Temporary: []string{"Горение"}, Tags: map[string]string{"Горение": "effect.burning"}}
 	if display := characterDisplaysForViewer(ss, batch.registry, scene.Tokens, gm, false)[instance.ID]; !reflect.DeepEqual(display.EffectNames, temporary) {
 		t.Fatalf("GM did not receive the temporary effect name: %+v", display.EffectNames)
 	}
@@ -265,12 +265,12 @@ func TestTokenEffectOverlayProjectsOnlyAccessibleEffects(t *testing.T) {
 	instance.InheritEffects = false
 	instance.EffectIDs = []string{"blind"}
 	instance.TimedEffects = append(instance.TimedEffects, TimedEffect{ID: "duplicate-blind", EffectID: "blind"})
-	mixed := &tokenEffectNames{Temporary: []string{"Горение"}, Permanent: []string{"Слепота"}}
+	mixed := &tokenEffectNames{Temporary: []string{"Горение"}, Permanent: []string{"Слепота"}, Tags: map[string]string{"Горение": "effect.burning", "Слепота": "effect.blind"}}
 	if names := tokenEffectNamesForCharacter(batch.registry, instance); !reflect.DeepEqual(names, mixed) {
 		t.Fatalf("mixed effect names include a suppressed modifier or omit an active one: %+v", names)
 	}
 	instance.TimedEffects = nil
-	permanent := &tokenEffectNames{Permanent: []string{"Слепота"}}
+	permanent := &tokenEffectNames{Permanent: []string{"Слепота"}, Tags: map[string]string{"Слепота": "effect.blind"}}
 	if names := tokenEffectNamesForCharacter(batch.registry, instance); !reflect.DeepEqual(names, permanent) || len(tokenEffectsForHover(ss, player, batch.registry, instance, "temporary")) != 0 {
 		t.Fatal("direct modifier counted as temporary")
 	}

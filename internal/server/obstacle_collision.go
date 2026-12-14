@@ -242,7 +242,7 @@ func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) ob
 	if !player {
 		view.Geometry = floor.Obstacles
 	}
-	if floor.Obstacles != nil {
+	if floor.Obstacles != nil && !scene.ObstacleSettings.HideWallLines {
 		for _, id := range defs.SortedIDs(floor.Obstacles.Segments) {
 			s := floor.Obstacles.Segments[id]
 			color, _, _ := s.Visual(ss.Ruleset.obstaclePlan)

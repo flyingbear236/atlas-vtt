@@ -6,6 +6,18 @@ export function combatTokenError(state, token) {
  const status = state.characterDisplays?.[token.characterInstanceId]?.combatStatus;
  return status?.block ? status.label || 'Персонаж не может действовать' : '';
 }
+export function tokenMovementError(state,token) {
+ const display=state?.characterDisplays?.[token?.characterInstanceId];
+ if(display?.combatStatus?.block)return display.combatStatus.label||'Персонаж не может двигаться';
+ return state?.initiative?.inCombat?combatTokenError(state,token):display?.movementBlocked||'';
+}
+export function rememberRealtimeMovementBlock(state,token){
+ const id=token?.characterInstanceId;
+ if(!state||!id||state.initiative?.inCombat)return;
+ state.characterDisplays??={};
+ const display=state.characterDisplays[id];
+ state.characterDisplays[id]={...display,movementBlocked:'Персонаж не может двигаться'};
+}
 export function effectiveCombatCost(snapshot, fields, state, id) {
  if ((snapshot?.combatSettingsRevision||0)!==(state?.initiative?.settingsRevision||0)) return undefined;
  const overrides=snapshot?.combatCostOverrides;

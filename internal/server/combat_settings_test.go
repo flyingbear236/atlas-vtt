@@ -61,6 +61,9 @@ func TestCombatTokenStateAndRecovery(t *testing.T) {
 	if err := run(); err != nil {
 		t.Fatal("outside combat blocked", err)
 	}
+	if err := ss.tokenMovementError(scene, scene.Tokens["a"]); !errors.Is(err, errCombatTokenState) {
+		t.Fatalf("realtime move was allowed while blocked: %v", err)
+	}
 	movementTurn(t, ss, scene, "start")
 	if err := run(); !errors.Is(err, errCombatTokenState) {
 		t.Fatalf("blocked free action: %v", err)

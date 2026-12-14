@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {drawTokens} from './token-renderer.js';
 import {headingDistance} from '../vision/vision-prediction.js';
+import {tokenMovementError} from '../combat/combat-ui.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {currentTokenPosition,transitionView,normalizeHeading,headingStep,cursorHeading,steeringState,movementHeading,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints} from './token-controls.js';
@@ -23,19 +24,25 @@ test('camera toggle appears only in RPG and paid standing turn needs explicit ge
  assert.ok(controlHints({...paid,gesture:'keys'}).keys.some(([k])=>k==='Enter / ЛКМ'));
 });
 
-test('Shift toggles look with sidebar focus without taking text input or handling map keys twice',()=>{
+function controlKeyHandlers(source){
+ const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
+ return block('function textControl(','function cancelMapInteraction(')+block('function handleTokenControlKey(','function tickTokenControls(');
+}
+
+test('Shift toggles look with sidebar focus and in paid combat, while leaving text input alone',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const canvas={},sidebarButton={},token={id:'a'};
- let shortcut,toggles=0,available=true,paid=false;
+ let shortcut,toggles=0,available=true;
  const context={canvas,transitionFollow:null,document:{addEventListener(type,fn){assert.equal(type,'keydown');shortcut=fn;}},
   controlledToken:()=>token,tokenInputAvailable:()=>available,probeLookAngle(){},canTurnLook:()=>true,
-  state:{},drag:null,paidTurn:()=>paid,toggleFollowLook:()=>{toggles++;}};
- runInNewContext(source.slice(source.indexOf('function handleTokenControlKey('),source.indexOf('function tickTokenControls(')),context);
- const event=(target,fields)=>({key:'Shift',code:'ShiftLeft',target,preventDefault(){this.defaultPrevented=true;},...fields});
+  state:{},drag:null,visionProbe:null,movementKeys:new Set(),handleObstacleOverlayKey:()=>false,isEditorView:()=>false,
+  actionTargetPicker:{request:{},close(){this.request=null;}},toggleFollowLook:()=>{toggles++;}};
+ runInNewContext(controlKeyHandlers(source),context);
+ const event=(target,fields)=>({key:'Shift',code:'ShiftLeft',target,preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){},...fields});
  const map=event(canvas);
  assert.equal(context.handleTokenControlKey(map),true);
  shortcut(map);
- assert.equal(toggles,1);
+ assert.equal(toggles,1);assert.equal(context.actionTargetPicker.request,null);
  const sidebar=event(sidebarButton);
  shortcut(sidebar);
  assert.equal(sidebar.defaultPrevented,true);
@@ -45,11 +52,17 @@ test('Shift toggles look with sidebar focus without taking text input or handlin
  shortcut(event({isContentEditable:true}));
  shortcut(event(sidebarButton,{altKey:true}));
  available=false;shortcut(event(sidebarButton));
- available=true;paid=true;shortcut(event(sidebarButton));
  assert.equal(toggles,2);
+ available=true;context.state.initiative={inCombat:true};shortcut(event(sidebarButton));
+ assert.equal(toggles,3);
  context.drag={type:'token',input:'keys',combat:{}};
  shortcut(event(sidebarButton));
- assert.equal(toggles,3);
+ assert.equal(toggles,4);
+ context.canTurnLook=()=>false;
+ context.state.vision={};
+ context.visionProbe={id:token.id};
+ shortcut(event(sidebarButton));
+ assert.equal(toggles,5);
 });
 
 test('confirmed cone heading is taken from its observer metadata, preserving legitimate zero',()=>{
@@ -68,7 +81,7 @@ test('settled cursor keeps its local heading across delayed final acknowledgemen
   aimSession:null,controlCursor:{x:0,y:-100},camera:{x:0,y:0,scale:1},drag:null,dirty:false,
   positionOutbox:{data:{queue},hasQueuedBehindInflight:()=>false},outbox:{data:{queue:[]}},socket:{bufferedAmount:0},followLook:true,confirmedCombatMoves:new Map(),
   actorCommandPending:()=>false,controlledToken:()=>token,controlContext:()=> 's/f/a',canTurnLook:()=>true,paidTurn:()=>false,combatOwnTurn:()=>true,lookToolAvailable:()=>true,queuedPose:()=>null,lookTokenPose:()=>token,
-  normalizeHeading,headingDistance,cursorHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,
+  normalizeHeading,headingDistance,cursorHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,currentTokenPosition,
   send:msg=>{previews.push(msg);return true;},queueTransform:(type,payload)=>{commands.push({type,...payload});queue.push({type,...payload,sceneId:'s'});return true;}};
  runInNewContext(source.slice(source.indexOf('function pendingLookAngle('),source.indexOf('function updateVisionHover(')),context);
  for(let t=0;t<4000;t+=16.67){
@@ -101,7 +114,7 @@ test('actual wheel handler and WASD draft retain manual heading while moving and
  const c={canvas:{},state:{scene:{id:'s'},tokens:{a:token}},drag:draft,followLook:false,planPan:null,dirty:false,currentFloorID:'f',
   combatWheelHeading,canTurnLook:()=>true,canMove:()=>true,isEditorView:()=>true,movementContextValid:()=>true,constrainTokenMovement:(_s,_f,_from,to)=>to,
   movementStatus:(_s,g)=>({allowed:true,cost:g.angle}),characterWatch:{snapshot:null},headingDistance,cursorHeading,camera:{scale:1},controlCursor:{x:50,y:0},cursorWorld:()=>({x:50,y:0}),
-  performance:{now:()=>0},point:()=>({x:0,y:0}),zoom:()=>{zooms++;}};
+  tokenMovementError:()=>'',requestCrossingPreview(){},performance:{now:()=>0},point:()=>({x:0,y:0}),zoom:()=>{zooms++;}};
  runInNewContext(source.slice(source.indexOf('canvas.onwheel=e=>'),source.indexOf('function lookTokenPose(')),c);
  runInNewContext(source.slice(source.indexOf('function processTokenDrag('),source.indexOf('function handleTokenControlKey(')),c);
  const wheel=deltaY=>c.canvas.onwheel({deltaY,preventDefault(){}});
@@ -117,43 +130,54 @@ test('WASD moves a selected token with focus on a sidebar button, including a Cy
  let shortcut;
  const context={canvas,transitionFollow:null,document:{addEventListener(_,fn){shortcut=fn;}},movementKeys:new Set(['KeyW','KeyA','KeyS','KeyD']),moveKeys:new Set(),
   state:{},drag:null,planPan:null,keyboardDirection,performance:{now:()=>10},controlFrame:0,dirty:false,
+  handleObstacleOverlayKey:()=>false,actionTargetPicker:{request:{},close(){this.request=null;}},
   isEditorView:()=>false,controlledToken:()=>token,tokenInputAvailable:()=>true,probeLookAngle(){},
   beginTokenDrag(t,x,y,gm,input){context.drag={type:'token',input,id:t.id};return true;}};
- runInNewContext(source.slice(source.indexOf('function handleTokenControlKey('),source.indexOf('function tickTokenControls(')),context);
- const press=(target,fields={})=>shortcut({code:'KeyW',key:'ц',target,preventDefault(){this.defaultPrevented=true;},...fields});
- press(canvas);press({closest:()=>true});press({isContentEditable:true});press(sidebar,{ctrlKey:true});press(sidebar,{isComposing:true});
+ runInNewContext(controlKeyHandlers(source),context);
+ const press=(target,fields={})=>shortcut({code:'KeyW',key:'ц',target,preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){},...fields});
+ press({closest:()=>true});press({isContentEditable:true});press(sidebar,{ctrlKey:true});press(sidebar,{isComposing:true});
  assert.equal(context.drag,null);
  press(sidebar);
  assert.equal(context.drag.input,'keys');
- assert.equal(context.drag.id,token.id);
+ assert.equal(context.drag.id,token.id);assert.equal(context.actionTargetPicker.request,null);
  assert.equal(keyboardDirection(context.moveKeys).y,-1);
  context.tokenInputAvailable=()=>false;
  press(sidebar,{code:'KeyD'});
  assert.equal(context.moveKeys.size,1);
 });
 
-test('a short physical key tap produces a final position even between two rendered frames',()=>{
+test('an immobilized realtime token starts neither drag nor WASD and a short tap works after recovery',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
- const token={id:'a',floorId:'f',x:10,y:15,size:40};
- const buttons={},handlers={},positions=[];
+ const token={id:'a',floorId:'f',x:10,y:15,size:40,characterInstanceId:'char'};
+ const buttons={},handlers={},positions=[],notices=[];
  let now=100;
- const ctx={canvas:{},state:{scene:{id:'s'},tokens:{a:token}},drag:null,transitionFollow:null,selected:'a',currentFloorID:'f',pendingActiveSwitch:null,
+ const ctx={canvas:{},state:{scene:{id:'s'},tokens:{a:token},characterDisplays:{char:{combatStatus:{label:'Мёртв',block:true}}}},drag:null,transitionFollow:null,selected:'a',currentFloorID:'f',pendingActiveSwitch:null,
   document:{addEventListener(key,fn){handlers[key]=fn;}},window:{addEventListener(key,fn){handlers[key]=fn;}},
   controlFrame:0,dirty:false,movementKeys:new Set(['KeyW','KeyA','KeyS','KeyD']),moveKeys:new Set(),keyboardDirection,planPan:null,rpgContext:'',
   performance:{now:()=>now},socket:{readyState:1},WebSocket:{OPEN:1},workspaceActive:()=>true,tokenInputAvailable:()=>true,
   isEditorView:()=>true,canMove:()=>true,canTurnLook:()=>false,followCamera:false,followLook:false,lastMove:100,
   mapTools:{},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},positionOutbox:null,outbox:null,
   pendingLookAngle:()=>0,probeLookAngle(){},flushIdleAim(){},combatTokenError:()=>'',queuedPose:()=>null,lookTokenPose:t=>t,steeringState,
-  queuePosition:p=>positions.push(p)};
+  actionTargetPicker:{request:null},tokenMovementError,select(){},showMovementNotice:(_token,reason)=>notices.push(reason),
+  movementNotice:null,constrainTokenMovement:(_s,_f,_from,to)=>to,queuePosition:p=>positions.push(p)};
  runInNewContext([
+  block('function textControl(', 'function cancelMapInteraction('),
   block('function controlContext(', 'function tokenInputAvailable('),
   block('function beginTokenDrag(', 'canvas.onpointerdown=e=>'),
   block('function processTokenDrag(', 'canvas.onpointermove=e=>'),
   block('function endDrag(commit=', 'canvas.onpointerleave='),
   block("window.addEventListener('keyup',e=>{", "window.addEventListener('keyup',e=>{if(e.code==='Space')")
  ].join('\n'),ctx);
- handlers.keydown({key:'в',code:'KeyD',target:buttons,preventDefault(){}});
+ const press=()=>handlers.keydown({key:'в',code:'KeyD',target:buttons,stopImmediatePropagation(){},preventDefault(){}});
+ assert.equal(ctx.beginTokenDrag(token,10,15,true),false);
+ press();
+ assert.equal(ctx.drag,null);
+ assert.equal(ctx.moveKeys.size,0);
+ assert.deepEqual(notices,['Мёртв','Мёртв']);
+ assert.equal(positions.length,0);
+ ctx.state.characterDisplays.char={};
+ press();
  now+=20;
  handlers.keyup({code:'KeyD'});
  assert.equal(positions.length,1);
@@ -173,7 +197,7 @@ function transitionClient(editor=false){
   drag:{id:'a',type:'token',input:'keys',x:178,y:236},moveKeys:new Set(['KeyW']),planPan:null,aimSession:null,dirty:false,
   regionInFlight:false,regionZoomScale:2,regionLastZoomAt:-Infinity,regionShrinkAt:Infinity,performance:{now:()=>1},
   visuals:new Map([['a',{x:155,y:220}]]),confirmedCombatMoves:new Map(),movingTokens:new Set(),visionFollow:null,visionPredictor:{clear(){}},visionMask:{polish:{invalidate(){}}},
-  transitionView,currentTokenPosition,steeringState,controlFrame:0,controlCursor:null,resetMapPan(){},positionOutbox:{data:{queue:[]}},saves:0,scheduleViewportSave(){c.saves++;},
+  transitionView,currentTokenPosition,steeringState,tokenMovementError,controlFrame:0,controlCursor:null,resetMapPan(){},positionOutbox:{data:{queue:[]}},saves:0,scheduleViewportSave(){c.saves++;},
   views:[],send(message){c.views.push(message);return true;},hybridPlayerVision:()=>false,boundedRegion:v=>v,
   areaEditor:{floorChanged(){}},obstacleEditor:{},objectPointer:null,hideAreaInspection(){},objectPresentation:{pointer(){}},
   renderTokenList(){},fillProperties(){},refreshVisionControls(){},updateTokenRow(){},$:()=>({})};
@@ -228,7 +252,7 @@ test('a same-floor portal discards the old final and interpolation but keeps the
  const visuals=new Map();
  drawTokens({ctx:{save(){},restore(){},setTransform(){}},camera:{x:800,y:800,scale:1},viewport:c.viewport,dpr:1,
   tokens:c.state.tokens,index:{query:()=>[]},moving:new Set(['a']),visuals,queue:[cmd],delta:16,floorId:'first',artwork:{begin(){}}});
- assert.deepEqual(visuals.get('a'),{x:exit.x,y:exit.y});
+ assert.deepEqual([visuals.get('a').x,visuals.get('a').y],[exit.x,exit.y]);
  assert.equal(c.queuedPose(exit),null);assert.equal(currentTokenPosition({...cmd,expectedTransitionRevision:77},exit),true);
  assert.equal(currentTokenPosition({...cmd,token:{...before,floorId:'second'}},before),false);
 });
@@ -266,4 +290,71 @@ test('held mouse resumes with its relative destination and new revision; release
  c.currentFloorID='second';c.state.tokens.a=exit;c.applyTransitionFollow();
  assert.equal(c.drag.x,4000);assert.equal(c.drag.pointerX,4010);assert.equal(c.drag.pointerY,5005);assert.equal(c.drag.expectedTransitionRevision,18);assert.equal(c.drag.pointerDirty,true);
  const d=transitionClient(true);d.drag={...d.drag,input:'move',dx:0,dy:0,pointerX:178,pointerY:236};d.locate(exit);d.transitionFollow.resume.released=true;d.currentFloorID='second';d.state.tokens.a=exit;d.applyTransitionFollow();assert.equal(d.drag,null);
+});
+
+test('token controls resume after dropping an image and stay available with inactive tabs or aiming',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const c={state:{},transitionFollow:null,previewSwitchPending:false,pendingActiveSwitch:false,workspaceActive:()=>true,
+  mediaLibrary:{pendingPlacement:null,dragPaths:[]},sceneTree:{contextMenu:{},drag:null},
+  obstacleEditor:{active:true,editing:()=>false},areaEditor:{tool:''},transitionDraft:null,
+  mapTools:{mode:'ruler',gesture:null},document:{querySelector:()=>null},drag:null,actionTargetPicker:{request:{}}};
+ runInNewContext(source.slice(source.indexOf('function tokenInputAvailable('),source.indexOf('function lookToolAvailable(')),c);
+ assert.equal(c.tokenInputAvailable(),true);
+ c.sceneTree.drag={kind:'image',started:true};
+ assert.equal(c.tokenInputAvailable(),false);
+ c.sceneTree.drag=null;c.mediaLibrary.dragPaths=['map.png'];
+ assert.equal(c.tokenInputAvailable(),false);
+ c.mediaLibrary.dragPaths=[];c.mediaLibrary.pendingRequest=true;
+ assert.equal(c.tokenInputAvailable(),true);
+ c.mapTools.mode='pen';assert.equal(c.tokenInputAvailable(),false);
+ c.mapTools.mode='';c.areaEditor.tool='polygon';assert.equal(c.tokenInputAvailable(),false);
+ c.areaEditor.tool='';assert.equal(c.tokenInputAvailable(),true);
+ c.obstacleEditor.editing=()=>true;c.obstacleEditor.mode={value:'select'};
+ assert.equal(c.tokenInputAvailable(),true);
+ c.obstacleEditor.selectionDrag={};assert.equal(c.tokenInputAvailable(),false);
+ c.obstacleEditor.selectionDrag=null;c.obstacleEditor.mode.value='chain';
+ assert.equal(c.tokenInputAvailable(),false);
+});
+
+test('a media drop clears armed placement before the upload finishes',()=>{
+ const source=readFileSync(new URL('../library/media-library.js',import.meta.url),'utf8');
+ const entry=source.split(/\r?\n/).find(line=>line.includes("this.canvas.addEventListener('drop'"));
+ let drop,placed=false;
+ const library={
+  canvas:{addEventListener(_,listener){drop=listener;}},allowed:()=>true,pendingPlacement:['armed.png'],
+  readDrag:()=>['dropped.png'],cancelPlacement(){this.pendingPlacement=null;},
+  placePaths(paths){assert.deepEqual(paths,['dropped.png']);assert.equal(this.pendingPlacement,null);placed=true;return new Promise(()=>{});}
+ };
+ runInNewContext(`(function(){${entry}}).call(library)`,{library,DND:'media'});
+ drop({dataTransfer:{types:['media']},preventDefault(){}});
+ assert.equal(placed,true);
+});
+
+test('Escape dismisses the menu, drawing tool, aiming and panels before token selection',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
+ const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
+ const calls=[],listeners=[];
+ const c={state:{},tokenContextMenu:{hidden:false},closeTokenContextMenu(){c.tokenContextMenu.hidden=true;calls.push('token menu');},
+  sceneTree:{contextMenu:{},closeMenu(){this.contextMenu=null;calls.push('image menu');}},
+  mediaLibrary:{},obstacleEditor:{keydown(){return false;}},
+  areaEditor:{kind:'render',tool:'polygon'},setAreaTool(){c.areaEditor.tool='';calls.push('drawing');},
+  transitionDraft:null,drag:null,assetAreaTool:false,mapTools:{escape(){return false;}},
+  actionTargetPicker:{request:{},close(){this.request=null;calls.push('aim');}},handleTokenControlKey(){return false;},
+  transitionsOpen:true,setTransitionsOpen(){c.transitionsOpen=false;calls.push('tabs');},
+  selected:'hero',select(value){c.selected=value;calls.push('selection');},
+  window:{addEventListener(_,fn){listeners.push(fn);}},document:{querySelector:()=>null,addEventListener(_,fn){listeners.push(fn);}},
+  installPopupEscape(){},canvas:{}};
+ runInNewContext(block('function textControl(',"document.addEventListener('keydown',event=>{\n if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||!sheetEdit")+
+  block('installPopupEscape(event=>',"document.addEventListener('scroll',()=>closeTokenContextMenu()")+
+  block('canvas.onauxclick=e=>','canvas.onkeydown=e=>'),c);
+ function escape(){
+  const event={key:'Escape',target:{},preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;}};
+  for(const listener of listeners){listener(event);if(event.stopped)break;}
+ }
+ for(let i=0;i<5;i++){escape();assert.equal(c.selected,'hero');}
+ escape();
+ assert.deepEqual(calls,['token menu','image menu','drawing','aim','tabs','selection']);
+ c.selected='hero';c.actionTargetPicker.request={};
+ c.canvas.oncontextmenu({preventDefault(){}});
+ assert.equal(c.actionTargetPicker.request,null);assert.equal(c.selected,'hero');
 });

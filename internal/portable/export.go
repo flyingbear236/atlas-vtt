@@ -31,12 +31,6 @@ func MediaSourcePath(root string, asset raster.Asset) (string, error) {
 	if !raster.IsCharacterArtworkAsset(asset) {
 		return "", fmt.Errorf("asset %q is unavailable or is not artwork", asset.ID)
 	}
-	if err := defs.ValidateID(asset.ID); err != nil {
-		return "", err
-	}
-	if asset.ID == "." || asset.ID == ".." || strings.ContainsAny(asset.ID, "/\\:") {
-		return "", fmt.Errorf("unsafe asset ID %q", asset.ID)
-	}
 	file := "avatar.png"
 	if raster.UniversalMedia(asset) {
 		file = "original"
@@ -44,7 +38,24 @@ func MediaSourcePath(root string, asset raster.Asset) (string, error) {
 	if asset.Kind == raster.AssetKindToken {
 		file = "token.png"
 	}
-	return filepath.Join(root, "assets", asset.ID, file), nil
+	return mediaAssetPath(root, asset.ID, file)
+}
+
+func SceneMediaSourcePath(root string, asset raster.Asset) (string, error) {
+	if !raster.IsSceneRasterKind(asset.Kind) {
+		return "", fmt.Errorf("asset %q is unavailable or is not scene media", asset.ID)
+	}
+	return mediaAssetPath(root, asset.ID, "original")
+}
+
+func mediaAssetPath(root, id, file string) (string, error) {
+	if err := defs.ValidateID(id); err != nil {
+		return "", err
+	}
+	if id == "." || id == ".." || strings.ContainsAny(id, "/\\:") {
+		return "", fmt.Errorf("unsafe asset ID %q", id)
+	}
+	return filepath.Join(root, "assets", id, file), nil
 }
 
 // writePortableMedia validates source bytes and encodes the requested image

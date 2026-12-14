@@ -63,6 +63,6 @@ export function controlHints({combat,paid,cone,rpg,following,camera,gesture,pend
  if(gesture==='look')return {label:invalid?'Поворот недоступен':'Поворот',keys:[['ЛКМ ↑','готово'],['Esc','отмена']],tone:invalid?'error':'plan'};
  if(combat&&gesture==='keys')return {label:invalid?'Манёвр недоступен':'WASD',keys:[...look,...(cone&&!following?[['Колесо','поворот']]:[]),['Enter / ЛКМ','готово'],['Esc','отмена']],tone:invalid?'error':'plan'};
  if(combat&&gesture==='move')return {label:invalid?'Манёвр недоступен':'Маршрут',keys:[...(cone?[['Колесо','поворот']]:[]),['ЛКМ ↑','готово'],['Esc','отмена']],tone:invalid?'error':'plan'};
- if(combat&&paid)return {label:'Бой',keys:[['WASD','маршрут'],...(cone?[['Shift + ЛКМ','поворот']]:[])],tone:'neutral'};
+ if(combat&&paid)return {label:'Бой',keys:[['WASD','маршрут'],...look,...(cone?[['Shift + ЛКМ','поворот']]:[])],tone:'neutral'};
  return {label:rpg?'RPG':combat?'Бой':gesture==='move'?'Перемещение':'Мышь',keys:[...(rpg?[]:[['WASD',combat?'маршрут':'идти']]),...look,...cam,...(rpg?[['Esc','выход']]:[])],tone:rpg?'rpg':'neutral'};
 }

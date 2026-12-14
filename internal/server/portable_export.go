@@ -25,13 +25,14 @@ type portableExportSnapshot struct {
 	Obstacles portableObstacleGeometry
 }
 
-// snapshotPortableExport is called under s.mu. It captures only the portable
-// mechanical state, never scenes, tokens, roll history or raw image bytes.
+// snapshotPortableExport is called under s.mu. It captures mechanical state
+// and media metadata; the ZIP writer reads the image bytes separately.
 func snapshotPortableExport(session *Session) portableExportSnapshot {
 	copy := Session{
 		Ruleset:            cloneRulesetSnapshot(session.Ruleset),
 		CharacterInstances: make(map[string]CharacterInstance),
 		CharacterSources:   make(map[string]CharacterTOMLSource),
+		MediaLibrary:       cloneCampaignMedia(session.MediaLibrary),
 		LibraryDirectories: append([]string(nil), session.LibraryDirectories...),
 		UnknownTOML:        maps.Clone(session.UnknownTOML),
 	}
@@ -207,6 +208,95 @@ func portableExportFiles(snapshot *portableExportSnapshot, includeMedia bool) (m
 	return files, plan, nil
 }
 
+// Keep the media catalog in a standalone ZIP understood by the media importer.
+// Its paths are independent from the ruleset files in the surrounding ZIP.
+const portableCampaignMediaArchive = "atlas-media-library.zip"
+
+func portableCampaignMediaName(files map[string]string, dirs []string) string {
+	roots := make(map[string]bool, len(files)+len(dirs))
+	for key := range files {
+		root, _, _ := strings.Cut(key, "/")
+		roots[root] = true
+	}
+	for _, dir := range dirs {
+		root, _, _ := strings.Cut(dir, "/")
+		roots[library.Key(root)] = true
+	}
+	name := portableCampaignMediaArchive
+	for index := 2; roots[library.Key(name)]; index++ {
+		name = fmt.Sprintf("atlas-media-library-%d.zip", index)
+	}
+	return name
+}
+
+func writePortableCampaignMedia(ctx context.Context, w io.Writer, root string, catalog CampaignMedia, assets map[string]raster.Asset) (err error) {
+	zw := zip.NewWriter(w)
+	defer func() {
+		closeErr := zw.Close()
+		if err == nil {
+			err = closeErr
+		}
+	}()
+	dirs := slices.Sorted(slices.Values(catalog.Directories))
+	for _, dir := range slices.Compact(dirs) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := zw.Create(dir + "/"); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(catalog.Files)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		asset := assets[catalog.Files[name].AssetID]
+		if err := writePortableCampaignImage(ctx, zw, root, name, asset); err != nil {
+			return fmt.Errorf("медиатека, %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func writePortableCampaignImage(ctx context.Context, zw *zip.Writer, root, name string, asset raster.Asset) error {
+	source, err := portable.SceneMediaSourcePath(root, asset)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > raster.UploadLimit {
+		return fmt.Errorf("недопустимый размер или тип файла")
+	}
+	entry, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(entry, raster.NewContextReader(ctx, f))
+	return err
+}
+
+type portableZipWriter struct {
+	dst       io.Writer
+	remaining int64
+}
+
+func (w *portableZipWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, fmt.Errorf("ZIP с медиатекой превышает лимит в 512 МиБ")
+	}
+	n, err := w.dst.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
+
 // ExportPortablePackage is reusable by an HTTP handler or a future scheduled
 // job. The session snapshot is captured elsewhere, and the zip is streamed to w.
 func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot, root string, includeMedia bool, w io.Writer) (err error) {
@@ -224,6 +314,17 @@ func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot,
 	entries := len(files) + len(plan.Directories)
 	if includeMedia {
 		entries += len(plan.MediaFiles)
+	}
+	catalog := snapshot.Session.MediaLibrary
+	includeCatalog := includeMedia && (len(catalog.Files) != 0 || len(catalog.Directories) != 0)
+	if includeCatalog {
+		if _, err := newMediaNamespace(catalog); err != nil {
+			return err
+		}
+		if len(catalog.Files)+len(catalog.Directories) > maxMediaImportEntries {
+			return fmt.Errorf("медиатека превышает лимит ZIP в %d записей", maxMediaImportEntries)
+		}
+		entries++
 	}
 	if entries > maxPortableImportFiles {
 		return fmt.Errorf("archive exceeds %d entries", maxPortableImportFiles)
@@ -290,6 +391,9 @@ func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot,
 			}
 		}
 	}
+	if includeCatalog {
+		w = &portableZipWriter{dst: w, remaining: maxPortableImportCompressed}
+	}
 	zw := zip.NewWriter(w)
 	defer func() {
 		closeErr := zw.Close()
@@ -340,6 +444,14 @@ func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot,
 		if err := portable.WritePortableMedia(ctx, entry, root, p, snapshot.Assets[snapshot.Session.Ruleset.Media[p]]); err != nil {
 			return fmt.Errorf("export media %q: %w", p, err)
 		}
+	}
+	if includeCatalog {
+		name := portableCampaignMediaName(seenPaths, plan.Directories)
+		entry, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			return err
+		}
+		return writePortableCampaignMedia(ctx, entry, root, catalog, snapshot.Assets)
 	}
 	return nil
 }

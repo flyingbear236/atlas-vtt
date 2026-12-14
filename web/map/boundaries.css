@@ -84,8 +84,9 @@
 .obstacle-direction-indicator svg{display:block;width:100%;max-width:56px;height:22px;overflow:visible}
 .obstacle-legend-statuses [data-status=allowed] b{color:var(--ok)}
 .obstacle-legend-arrow{display:inline-block;width:0;min-width:0!important;height:0;border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:6px solid currentColor}
-.obstacle-selection-summary{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:12px;color:var(--muted);min-height:30px}
+.obstacle-selection-summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px;font-size:12px;color:var(--muted);min-height:30px}
 .obstacle-selection-summary[hidden]{display:none}
+.obstacle-selection-summary>.obstacle-dash-switch{grid-column:1/-1}
 .obstacle-selection-actions{display:flex;gap:4px;flex:none}
 .obstacle-selection-actions button{min-width:28px;padding:3px 6px;font-size:15px}
 .obstacle-selection-details>summary{cursor:pointer;color:var(--muted);font-size:12px}

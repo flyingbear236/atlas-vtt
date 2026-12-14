@@ -283,6 +283,14 @@ func additionalMediaFormat(header []byte) string {
 	return ""
 }
 
+// HasCampaignImageHeader recognizes the formats accepted by campaign uploads.
+// The upload pipeline still validates the full image and its dimensions.
+func HasCampaignImageHeader(header []byte) bool {
+	return bytes.HasPrefix(header, []byte("\x89PNG\r\n\x1a\n")) ||
+		bytes.HasPrefix(header, []byte("\xff\xd8\xff")) ||
+		additionalMediaFormat(header) != ""
+}
+
 func readAdditionalMediaConfig(ctx context.Context, filename, temp string) (image.Config, string, error) {
 	f, err := os.Open(filename)
 	if err != nil {

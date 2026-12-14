@@ -163,6 +163,82 @@ func TestPortableExportMediaToggleAndConversion(t *testing.T) {
 	}
 }
 
+func TestPortableExportIncludesCampaignMediaArchive(t *testing.T) {
+	ss := portableExportFixture(t)
+	ss.LibraryDirectories = []string{"ATLAS-MEDIA-LIBRARY.ZIP"}
+	ss.MediaLibrary = CampaignMedia{
+		Files: map[string]CampaignMediaEntry{
+			"Карты/Арена.png": {AssetID: "scene-image"},
+			"Реквизит/Арена":  {AssetID: "scene-image"},
+		},
+		Directories: []string{"Карты/Пустая"},
+	}
+	ss.Assets = map[string]raster.Asset{
+		"scene-image": {ID: "scene-image", Kind: raster.AssetKindScene},
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "assets", "scene-image")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var original bytes.Buffer
+	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(dir, "original")
+	if err := os.WriteFile(source, original.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := snapshotPortableExport(ss)
+	delete(ss.MediaLibrary.Files, "Реквизит/Арена")
+	ss.MediaLibrary.Directories[0] = "Другая папка"
+	var output bytes.Buffer
+	if err := ExportPortablePackage(context.Background(), snapshot, root, true, &output); err != nil {
+		t.Fatal(err)
+	}
+	files := unpackPortable(t, output.Bytes())
+	name := "atlas-media-library-2.zip"
+	if _, ok := files["ATLAS-MEDIA-LIBRARY.ZIP/"]; !ok {
+		t.Fatal("original outer directory is missing")
+	}
+	media := unpackPortable(t, files[name])
+	if len(media) != 3 {
+		t.Fatalf("unexpected media entries: %d", len(media))
+	}
+	for _, path := range []string{"Карты/Арена.png", "Реквизит/Арена"} {
+		if !bytes.Equal(media[path], original.Bytes()) {
+			t.Fatalf("original missing or changed at %q", path)
+		}
+	}
+	if _, ok := media["Карты/Пустая/"]; !ok {
+		t.Fatal("empty media directory is missing")
+	}
+	reader, err := zip.NewReader(bytes.NewReader(output.Bytes()), int64(output.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := readPortableImportArchive(reader)
+	if err != nil || len(archive.Media) != 0 || len(archive.Ruleset) == 0 {
+		t.Fatalf("unexpected outer import inventory: %v", err)
+	}
+
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := ExportPortablePackage(context.Background(), snapshot, root, true, &output); err == nil {
+		t.Fatal("missing campaign media was silently ignored")
+	}
+	output.Reset()
+	if err := ExportPortablePackage(context.Background(), snapshot, root, false, &output); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unpackPortable(t, output.Bytes())[name]; ok {
+		t.Fatal("media catalog was exported with media disabled")
+	}
+}
+
 func TestPortableExportGeneratedDefinitions(t *testing.T) {
 	ss := &Session{Ruleset: RulesetSnapshot{Registry: emptyRulesetRegistry()}, CharacterInstances: map[string]CharacterInstance{}}
 	definitions := emptyCampaignRegistry()

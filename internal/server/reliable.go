@@ -368,8 +368,15 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			revision = current.Revision
 		}
 		response := map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "error": r.Error, "revision": revision, "sceneId": sceneID}
-		if r.Error == movementBlockedIssue {
+		if r.Error == movementBlockedIssue || r.Error == errCombatTokenState.Error() {
 			response["errorCode"] = movementBlockedErrorCode
+			if r.Error == errCombatTokenState.Error() && c.Type == "final" && ss.CombatSceneID != sceneID {
+				if current := ss.Scenes[sceneID]; current != nil {
+					if token, ok := current.Tokens[c.Token.ID]; ok && memberCanControlToken(p.member, token) && ss.tokenStateBlockError(token) == errCombatTokenState {
+						response["stateBlocked"] = true
+					}
+				}
+			}
 		} else if r.Error == previewContextChangedIssue {
 			response["errorCode"] = previewContextChangedErrorCode
 			response["previewRevision"] = p.previewRevision
@@ -440,6 +447,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	createdCharacterID := ""
 	updatedCharacterID := ""
 	var updatedCharacterBefore CharacterInstance
+	var moveEffects *effectClockBatch
+	realtimeMove := (c.Type == "move" || c.Type == "final") && !c.AdministrativeMove && ss.CombatSceneID != scene.ID
 	characterStateChanged := false
 	oldMovementUsed := scene.Initiative.MovementUsed
 	switch c.Type {
@@ -458,13 +467,18 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				break
 			}
 		}
-		if c.Type == "visionDirectionPreview" {
-			// Use the realtime publication path, avoiding a disk flush and
-			// unrelated initiative/catalog notifications on every turn sample.
+		if c.Type == "visionDirectionPreview" || c.Type == "visionDirectionFinal" {
+			// Both ordered finals and previews can publish the compact pose.
+			// Persistence and command receipts still depend on the command type.
 			kind = "move"
 		}
 		if visionDirectionIssue(ss, scene, p, c, sceneID, old, exists) != "" {
 			issue = "Направление взгляда недоступно"
+			break
+		}
+		// A queued heading from the entrance must not rotate a token at the exit.
+		if c.Token.FloorID != "" && c.Token.FloorID != old.FloorID ||
+			c.ExpectedTransitionRevision != nil && *c.ExpectedTransitionRevision != old.TransitionRevision {
 			break
 		}
 		t.LookAngle = *c.LookAngle
@@ -507,7 +521,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			break
 		}
 		if !c.AdministrativeMove && c.Type != "combatMove" {
-			if err := ss.tokenCombatError(scene, old); err != nil {
+			if err := ss.tokenMovementError(scene, old); err != nil {
 				issue = err.Error()
 				break
 			}
@@ -557,10 +571,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 					issue = err.Error()
 					break
 				}
-				updatedCharacterID = next.ID
-				updatedCharacterBefore = before
-				ss.CharacterInstances[next.ID] = next
-				characterStateChanged = true
+				moveEffects = &effectClockBatch{ss: ss, registry: registry}
+				moveEffects.stage(next)
+				moveEffects.markMechanical(next.ID)
 			}
 		}
 		t.X = c.Token.X
@@ -575,6 +588,19 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			t.X, t.Y = destination.Position.X, destination.Position.Y
 			kind = "upsert"
 		}
+		if realtimeMove {
+			boundary, transit := ss.realtimeAreaEntries(scene, old, t)
+			if boundary || len(transit) > 0 {
+				if moveEffects == nil {
+					moveEffects = &effectClockBatch{ss: ss}
+				}
+				if err := moveEffects.reconcileRealtimeMove(scene, old, t, boundary, transit); err != nil {
+					issue = err.Error()
+					break
+				}
+			}
+		}
+		characterStateChanged = characterStateChanged || moveEffects != nil && moveEffects.hasChanges()
 	case "properties", "create":
 		if !gm {
 			issue = "Действие доступно ведущему"
@@ -766,7 +792,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			scene.Revision++
 			s.dirty = true
 			scene.applyTokenRuntimeChange(old, exists, t, kind != "delete")
-			if ss.sceneHasAreaModifiers(scene) && (!exists || kind == "delete" || old.X != t.X || old.Y != t.Y || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID) {
+			if !realtimeMove && ss.sceneHasAreaModifiers(scene) && (!exists || kind == "delete" || old.X != t.X || old.Y != t.Y || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID) {
 				ss.areaModifiersDirty = true
 			}
 			updateCharacterReference(ss, sceneID, old, exists, t, kind != "delete")
@@ -796,6 +822,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 	}
 	if issue != "" {
+		if moveEffects != nil {
+			moveEffects.rollback()
+		}
 		scene.Initiative.MovementUsed = oldMovementUsed
 		if createdCharacterID != "" {
 			delete(ss.CharacterInstances, createdCharacterID)
@@ -814,6 +843,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && c.Seq > 0)
 	if immediateSave {
 		if err := s.saveLocked(); err != nil {
+			if moveEffects != nil {
+				moveEffects.rollback()
+			}
 			if issue == "" && changed {
 				if collectedCharacterExists {
 					ss.CharacterInstances[collectedCharacter.ID] = collectedCharacter
@@ -863,6 +895,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			ss.trackTimedCharacter(updatedCharacterID, time.Now())
 		}
 		s.publish(ss, sceneID, kind, old, exists, t, c.Type == "combatMove" && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID)
+		if moveEffects != nil {
+			moveEffects.publish(s, time.Now())
+		}
 		if c.Type == "create" || c.Type == "delete" || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs) || c.Type == "properties" && updatedCharacterID != "" {
 			s.publishBestiaryChanged(ss)
 		}
@@ -878,15 +913,15 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if c.Type == "combatMove" && updatedCharacterID != "" {
 			s.refreshCharacterWatches(ss, map[string]bool{updatedCharacterID: false}, false)
-		} else if characterWatchChanged || characterStateChanged {
+		} else if characterWatchChanged || characterStateChanged && moveEffects == nil {
 			s.refreshCharacterWatches(ss, nil, true)
 		}
 	} else if issue != "" && c.Seq == 0 {
-		if issue == movementBlockedIssue && exists {
+		if (issue == movementBlockedIssue || issue == errCombatTokenState.Error()) && exists {
 			// Preview rejections are expected while a pointer presses against a
 			// boundary. Return only the authoritative position: a full snapshot on
 			// every pointer move is both disruptive and unnecessarily expensive.
-			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": old.ID, "floorId": old.FloorID, "x": old.X, "y": old.Y})
+			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": old.ID, "floorId": old.FloorID, "x": old.X, "y": old.Y, "message": issue, "stateBlocked": issue == errCombatTokenState.Error()})
 		} else if issue == previewContextChangedIssue {
 			s.send(p, map[string]any{"type": "error", "operation": c.Type, "errorCode": previewContextChangedErrorCode, "message": issue, "previewRevision": p.previewRevision})
 			s.send(p, s.snapshotSceneForPeer(ss, p))
@@ -1204,6 +1239,10 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 	}
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
+	var positionSampleTime int64
+	if existed && ss.CombatSceneID != sceneID && old.FloorID == t.FloorID && old.TransitionRevision == t.TransitionRevision && (old.X != t.X || old.Y != t.Y) {
+		positionSampleTime = time.Now().UnixMilli()
+	}
 	initiativeChanged := kind != "move" && initiativeContains(scene, t.ID)
 	// Heading samples reuse compact movement delivery but do not change the
 	// position-only locators, catalog rows, or active turn position.
@@ -1311,6 +1350,9 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		}
 		if animate && oldLoaded && newLoaded {
 			v["combatMoveToken"] = t.ID
+		}
+		if positionSampleTime != 0 && oldLoaded && newLoaded {
+			v["positionSampleTime"] = positionSampleTime
 		}
 		p.delivery++
 		v["delivery"] = p.delivery

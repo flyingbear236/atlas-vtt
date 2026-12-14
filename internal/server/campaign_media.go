@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -680,16 +681,24 @@ func (j *mediaImportJob) addZip(r io.Reader, dest string) error {
 			j.issue(p, errors.New("Недопустимая запись ZIP или превышен лимит файла"))
 			continue
 		}
-		if !mediaImageExtension(p) {
-			j.issue(p, errors.New("Поддерживаются PNG, JPEG, WebP, GIF, AVIF и BMP"))
-			continue
-		}
 		in, e := entry.Open()
 		if e != nil {
 			j.issue(p, e)
 			continue
 		}
-		j.addImage(p, in)
+		var source io.Reader = in
+		if !mediaImageExtension(p) {
+			// A catalog entry can be renamed without keeping its extension.
+			buffered := bufio.NewReaderSize(in, 128)
+			header, _ := buffered.Peek(128)
+			if !raster.HasCampaignImageHeader(header) {
+				in.Close()
+				j.issue(p, errors.New("Поддерживаются PNG, JPEG, WebP, GIF, AVIF и BMP"))
+				continue
+			}
+			source = buffered
+		}
+		j.addImage(p, source)
 		in.Close()
 	}
 	return nil

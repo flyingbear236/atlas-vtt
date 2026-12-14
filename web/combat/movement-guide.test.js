@@ -43,3 +43,12 @@ test('dense and partially visible paths keep the blocking card in a bounded pool
  assert.equal(offscreen.markers.length,0);assert.equal(offscreen.cards.length,0);
  assert.deepEqual(offscreen.stop,preview.stop);
 });
+
+test('movement refusal is attached to the middle of the route without creating an intersection',()=>{
+ const a={x:20,y:80},b={x:180,y:80};
+ const model=guideModel(a,b,[],null,{notice:{name:'Перемещение',text:'Обездвижен'}});
+ assert.equal(model.markers.length,0);
+ assert.equal(model.cards.length,1);
+ assert.deepEqual(model.cards[0].point,{x:100,y:80});
+ assert.equal(model.cards[0].effect.text,'Обездвижен');
+});

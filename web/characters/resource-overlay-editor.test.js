@@ -18,16 +18,27 @@ test('token effect filters honor the projection and hover follows badge paint or
  assert.equal(tokenEffectBadgeAt([badge],15,19),'');
 });
 
-test('the token badge lists filtered names and its full height responds to hover',()=>{
+test('the token badge draws effect icons, filters names and retains its hover hitbox',t=>{
+ const oldPath=globalThis.Path2D;
+ globalThis.Path2D=class{
+  segments=0;
+  addPath(){this.segments++;}
+  moveTo(){}
+  arc(){this.segments++;}
+  roundRect(){this.segments++;}
+ };
+ t.after(()=>{if(oldPath)globalThis.Path2D=oldPath;else delete globalThis.Path2D;});
  const token={id:'token',characterInstanceId:'character',floorId:'floor',name:'Токен',x:130,y:180,size:20};
  const characterDisplays={character:{effectNames:{
   temporary:['Горение','Длинное название эффекта '.repeat(5)],
   permanent:['Слепота','Стойкость','Защита','Скорость'],
+  tags:{'Горение':'effect.burning','Слепота':'effect.blind'},
  }}};
  const draw=(effectMode,y=token.y)=>{
-  const lines=[],effectBadges=[];
+  const lines=[],icons=[],effectBadges=[];
   const ctx={
-   save(){},restore(){},setTransform(){},drawImage(){},fillRect(){},
+   save(){},restore(){},setTransform(){},drawImage(){},fillRect(){},translate(){},scale(){},
+   stroke(path){assert.ok(path.segments);icons.push(this.strokeStyle);},
    measureText:text=>({width:text.length*8}),
    fillText:text=>lines.push(text),
   };
@@ -36,11 +47,12 @@ test('the token badge lists filtered names and its full height responds to hover
    index:{query:()=>[{...token,y}]},visuals:new Map(),moving:new Set(),queue:[],
    artwork:{begin(){},get:()=>({})},delta:0,floorId:'floor',characterDisplays,effectMode,effectBadges,
   });
-  return {lines,effectBadges};
+  return {lines,icons,effectBadges};
  };
  const temporary=draw('temporary');
  assert.equal(temporary.lines.length,2);
  assert.equal(temporary.lines[0],'Горение');
+ assert.deepEqual(temporary.icons,['#e2a36e','#b9c1c1']);
  assert.ok(temporary.lines[1].endsWith('…'));
  const all=draw('all');
  assert.deepEqual(all.lines,[...temporary.lines,'Слепота','Стойкость','Защита','Скорость']);
@@ -49,7 +61,7 @@ test('the token badge lists filtered names and its full height responds to hover
  assert.equal(tokenEffectBadgeAt(all.effectBadges,token.x,badge.top+1),token.id);
  assert.equal(tokenEffectBadgeAt(all.effectBadges,token.x,badge.bottom-1),token.id);
  assert.equal(tokenEffectBadgeAt(all.effectBadges,token.x,badge.top-1),'');
- assert.deepEqual(draw('off'),{lines:[],effectBadges:[]});
+ assert.deepEqual(draw('off'),{lines:[],icons:[],effectBadges:[]});
 });
 
 test('four indicators are assigned unique slots, preserving each side order',()=>{

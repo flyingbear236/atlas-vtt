@@ -506,6 +506,71 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 	return nil
 }
 
+// A realtime sample can cross a small area completely between clock ticks.
+func (ss *Session) realtimeAreaEntries(scene *Scene, old, next Token) (bool, []AreaEffect) {
+	if old.CharacterInstanceID == "" || old.FloorID == next.FloorID && old.X == next.X && old.Y == next.Y ||
+		len(scene.Areas) == 0 || ss.Ruleset.Registry.mechanics == nil {
+		return false, nil
+	}
+	scale := scene.MapTools.Calibration.MetersPerUnit
+	if scale <= 0 {
+		return false, nil
+	}
+	from, to := geom.ScenePoint{X: old.X, Y: old.Y}, geom.ScenePoint{X: next.X, Y: next.Y}
+	bounds := segmentBounds(from, to)
+	var boundary bool
+	var transit []AreaEffect
+	for _, area := range scene.Areas {
+		if area.Paused || area.FloorID != old.FloorID && area.FloorID != next.FloorID {
+			continue
+		}
+		radius := (area.RadiusMeters + 1e-9) / scale
+		if !circleBounds(area.Center, radius).Intersects(bounds) {
+			continue
+		}
+		def := ss.Ruleset.Registry.mechanics.effects[area.EffectID]
+		if def == nil {
+			continue
+		}
+		before := area.contains(scene, old, ss.Ruleset.obstaclePlan)
+		after := area.contains(scene, next, ss.Ruleset.obstaclePlan)
+		boundary = boundary || before != after
+		if !before && !after && area.FloorID == old.FloorID && old.FloorID == next.FloorID &&
+			def.periodic != nil && (area.immediate(def) || ss.EffectTimeDisabled) &&
+			areaIntersectsAction(area, scene, ss.Ruleset.obstaclePlan, from, to) {
+			transit = append(transit, area)
+		}
+	}
+	return boundary, transit
+}
+
+// Temporarily expose the accepted destination to the existing membership
+// reconciliation. The caller publishes the token and effects together.
+func (b *effectClockBatch) reconcileRealtimeMove(scene *Scene, old, next Token, boundary bool, transit []AreaEffect) error {
+	for _, a := range transit {
+		cid := old.CharacterInstanceID
+		if len(b.areaRecipients(a, scene, cid)) != 0 {
+			continue
+		}
+		if err := b.areaTickRecipients(a, []string{cid}); err != nil {
+			return err
+		}
+	}
+	if !boundary {
+		return nil
+	}
+	runtime := scene.ensureRuntime()
+	runtime.remove(old)
+	runtime.add(next)
+	scene.Tokens[next.ID] = next
+	defer func() {
+		scene.Tokens[old.ID] = old
+		runtime.remove(next)
+		runtime.add(old)
+	}()
+	return b.reconcileAreaModifiers(true)
+}
+
 func (ss *Session) hasAreaWork() bool {
 	if ss.areaModifiersDirty {
 		return true

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {combatTokenError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat-ui.js';
+import {combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat-ui.js';
 import {turnArrowGeometry} from '../tokens/token-renderer.js';
 import {MapToolsRuntime} from '../map/map-tools.js';
 import {applyCharacterChanges} from '../characters/characters.js';
@@ -149,4 +149,12 @@ test('stat card rules merge campaign overrides, show multiple matches, and stop 
  assert.equal(tokenStateMatches(state,{type:'string',value:'Vasya'}),true);
  assert.equal(tokenStateMatches({...state,disabled:true},{type:'string',value:'Vasya'}),false);
  assert.equal(tokenStateCondition(state),'== "Vasya"');
+});
+
+test('blocking states prevent realtime movement and lift as soon as the state clears',()=>{
+ const token={id:'a',characterInstanceId:'c'};
+ const state={initiative:{inCombat:false},characterDisplays:{c:{combatStatus:{label:'Обездвижен',block:true}}}};
+ assert.equal(tokenMovementError(state,token),'Обездвижен');
+ state.characterDisplays.c.combatStatus.block=false;
+ assert.equal(tokenMovementError(state,token),'');
 });

@@ -185,7 +185,6 @@ export class ActionTargetPicker {
     this.status=document.createElement('small');
     this.banner.append(this.title,this.status);
     (document.getElementById('stage')||document.body).append(this.banner);
-    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&this.request&&!document.querySelector('dialog:modal')){event.preventDefault();this.close();}});
   }
 
   open(sceneId,action,selector="select(character)",targeting={}){

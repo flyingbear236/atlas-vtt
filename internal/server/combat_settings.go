@@ -253,6 +253,20 @@ func (ss *Session) tokenCombatError(scene *Scene, t Token) error {
 	if !initiativeContains(scene, t.ID) {
 		return errBudgetNotInCombat
 	}
+	return ss.tokenStateBlockError(t)
+}
+
+func (ss *Session) tokenMovementError(scene *Scene, t Token) error {
+	if ss.CombatSceneID == scene.ID {
+		return ss.tokenCombatError(scene, t)
+	}
+	return ss.tokenStateBlockError(t)
+}
+
+func (ss *Session) tokenStateBlockError(t Token) error {
+	if t.CharacterInstanceID == "" || !ss.hasTokenStateRules() {
+		return nil
+	}
 	key := combatBlockCacheKey{ss.CharacterRevision, ss.RegistryRevision, ss.CombatSettings.Revision}
 	if ss.combatBlockCacheKey != key || ss.combatBlockCache == nil {
 		ss.combatBlockCacheKey = key
@@ -262,13 +276,6 @@ func (ss *Session) tokenCombatError(scene *Scene, t Token) error {
 		if blocked {
 			return errCombatTokenState
 		}
-		return nil
-	}
-	if !ss.hasTokenStateRules() {
-		if len(ss.combatBlockCache) >= 256 {
-			clear(ss.combatBlockCache)
-		}
-		ss.combatBlockCache[t.CharacterInstanceID] = false
 		return nil
 	}
 	reg, err := rollRegistry(ss)

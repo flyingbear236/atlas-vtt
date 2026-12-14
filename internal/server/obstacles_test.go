@@ -439,6 +439,35 @@ func TestDirectionalMovementAndCrossingEffects(t *testing.T) {
 	}
 }
 
+func TestSceneWallLineVisibilityPreservesGeometryAndCollision(t *testing.T) {
+	scene := newScene("visibility", "Visibility")
+	floorID := firstFloorID(scene)
+	floor := scene.Floors[floorID]
+	floor.Obstacles = sampleObstacles()
+	wall := floor.Obstacles.Segments["wall"]
+	color := "#336699"
+	wall.Color = &color
+	floor.Obstacles.Segments["wall"] = wall
+	scene.Floors[floorID] = floor
+	scene.ObstacleSettings.Collisions = true
+	ss := &Session{}
+	before := projectObstacles(ss, scene, floorID, true)
+	if len(before.Lines) != 1 || before.Lines[0].Color != color || len(before.Edges) == 0 {
+		t.Fatalf("unexpected initial projection: %+v", before)
+	}
+	scene.ObstacleSettings.HideWallLines = true
+	if got := projectObstacles(ss, scene, floorID, true); len(got.Lines) != 0 || !reflect.DeepEqual(got.Edges, before.Edges) {
+		t.Fatalf("hidden lines changed the movement projection: %+v", got)
+	}
+	if got := projectObstacles(ss, scene, floorID, false); len(got.Lines) != 0 || got.Geometry != floor.Obstacles {
+		t.Fatalf("hidden lines changed the GM geometry: %+v", got)
+	}
+	scene.ObstacleSettings.HideWallLines = false
+	if got := projectObstacles(ss, scene, floorID, true); !reflect.DeepEqual(got.Lines, before.Lines) {
+		t.Fatalf("original appearance was not restored: %+v", got)
+	}
+}
+
 func TestMovementGuideCoverageAndPrivateSources(t *testing.T) {
 	scene := newScene("guide", "Guide")
 	floorID := firstFloorID(scene)

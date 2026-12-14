@@ -205,6 +205,13 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 		"areas":             trackAreaContours(p, areas, true),
 		"movementAreas":     movementAreas,
 	}
+	if changedToken != "" && ss.CombatSceneID != scene.ID {
+		if old, ok := previousTokens[changedToken]; ok {
+			if next, ok := upsertTokens[changedToken]; ok && old.FloorID == next.FloorID && old.TransitionRevision == next.TransitionRevision && (old.X != next.X || old.Y != next.Y) {
+				message["positionSampleTime"] = started.UnixMilli()
+			}
+		}
+	}
 	if player {
 		message["actionHints"] = p.trackActionHints(projectActionHints(ss, scene, floorID, p.region, v, true))
 	}
