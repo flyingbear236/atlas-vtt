@@ -237,14 +237,16 @@ export class ActionProgressPanel {
    if(!inlineRows.has(progress.id))this.root.append(this.progressCard(progress,false,false,false));
   }
   if(this.maneuver)this.root.append(this.maneuverCard(this.maneuver));
+  const preparedHost=this.preparedHost||this.root;if(this.preparedHost)preparedHost.replaceChildren();
   for(const p of this.preparations){
    const card=element('article');card.className='action-progress-card';
-   card.append(element('strong',p.name),element('small',`${({appearance:'Появление в обзоре',enter:'Вход в зону',defend:'Ответ на действие'})[p.trigger]||p.trigger} · до следующего хода · осталось ${p.remaining}`));
+   card.append(element('small','Подготовлено'),element('strong',p.name),element('small',`${({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[p.trigger]||p.trigger} · до следующего хода · осталось ${p.remaining}`));
    if(p.reserved&&Object.keys(p.reserved).length)card.append(element('small',`Резерв: ${Object.entries(p.reserved).map(([k,v])=>`${k} ${v}`).join(', ')}`));
    if(p.trigger!=='defend')card.append(element('small',`Радиус ${p.radius} м · сектор ${p.angle}°`));
-   const button=element('button','Отменить подготовку');button.type='button';button.disabled=!p.canCancel||this.isPending(p.id);
-   button.onclick=()=>{if(!this.isPending(p.id)&&this.cancelPreparation?.(this.sceneId,p.id))this.render();};card.append(button);this.root.append(card);
+   const button=element('button','Отменить');button.type='button';button.disabled=!p.canCancel||this.isPending(p.id);
+   button.onclick=()=>{if(!this.isPending(p.id)&&this.cancelPreparation?.(this.sceneId,p.id))this.render();};card.append(button);preparedHost.append(card);
   }
+  if(this.preparedHost)preparedHost.hidden=!this.preparations.length;
   this.root.hidden=!this.root.children.length;
   if(focused)[...this.root.querySelectorAll('button'),...slots.flatMap(slot=>[...slot.querySelectorAll('button')])].find(button=>button.dataset.stepControl===focused&&!button.disabled)?.focus({preventScroll:true});
  }

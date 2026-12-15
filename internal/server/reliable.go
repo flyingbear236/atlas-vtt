@@ -153,6 +153,7 @@ type FloorProperties struct {
 }
 
 type Command struct {
+	Motion            *motionInput       `json:"motion,omitempty"`
 	RealtimeMoveEpoch uint64             `json:"realtimeMoveEpoch,omitempty"`
 	VisionMode        string             `json:"visionMode,omitempty"`
 	LookAngle         *float64           `json:"lookAngle,omitempty"`
@@ -457,6 +458,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	updatedCharacterID := ""
 	var updatedCharacterBefore CharacterInstance
 	var moveEffects *effectClockBatch
+	var sight *maneuverSight
 	var stoppedByState bool
 	realtimeMove := (c.Type == "move" || c.Type == "final") && !c.AdministrativeMove && ss.CombatSceneID != scene.ID
 	characterStateChanged := false
@@ -478,7 +480,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		characterStateChanged = len(moveEffects.changed) > 0
 		t = Token{}
 	case "maneuverAnswer":
-		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+		sight = s.newManeuverSight(ss, scene, old)
+		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 		next, err := moveEffects.answerManeuverWithServer(scene, p, c, s.rollService.rng, s)
 		if err != nil {
 			issue = err.Error()
@@ -520,7 +523,15 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			c.ExpectedTransitionRevision != nil && *c.ExpectedTransitionRevision != old.TransitionRevision {
 			break
 		}
+		if c.Motion != nil && (c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || scene.staleMotion(p, c)) {
+			issue = staleMotionIssue
+			break
+		}
 		t.LookAngle = *c.LookAngle
+		if old.LookAngle != t.LookAngle {
+			sight = s.newManeuverSight(ss, scene, old)
+			sight.record(ss, scene, auraPath{old, t}, 0, 1)
+		}
 	case "move", "final", "combatMove":
 		if c.Type != "combatMove" && !c.AdministrativeMove && c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch {
 			issue = "Режим сцены изменился. Укажите перемещение заново"
@@ -563,6 +574,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			c.ExpectedTransitionRevision != nil && *c.ExpectedTransitionRevision != old.TransitionRevision {
 			break
 		}
+		if realtimeMove && c.Motion != nil && scene.staleMotion(p, c) {
+			issue = staleMotionIssue
+			break
+		}
 		if !geom.ValidNumber(c.Token.X) || !geom.ValidNumber(c.Token.Y) {
 			issue = "Некорректные координаты"
 			break
@@ -579,6 +594,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if c.Type == "combatMove" {
 			path := maneuverPath(old, c)
+			sight = s.newManeuverSight(ss, scene, old)
 			var auraEvents []auraEvent
 			if scene.hasAuras() {
 				auraEvents = ss.auraEvents(scene, &path, "move")
@@ -588,7 +604,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 					issue = previewContextChangedIssue
 					break
 				}
-				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 				var err error
 				t, err = moveEffects.beginManeuver(scene, p, c, path, auraEvents)
 				if err != nil {
@@ -606,7 +622,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				break
 			}
 			if old.CharacterInstanceID != "" && slices.ContainsFunc(crossings, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
-				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 				t, err = moveEffects.beginManeuver(scene, p, c, path, []auraEvent{})
 				if err != nil {
 					issue = err.Error()
@@ -616,6 +632,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				characterStateChanged = len(moveEffects.changed) > 0
 				break
 			}
+			sight.record(ss, scene, path, 0, 1)
 			if next.ID != "" {
 				updatedCharacterID = next.ID
 				updatedCharacterBefore = ss.CharacterInstances[next.ID]
@@ -635,6 +652,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				issue = movementBlockedIssue
 				break
 			}
+			if realtimeMove {
+				sight = s.newManeuverSight(ss, scene, old)
+			}
 			if realtimeMove && old.CharacterInstanceID != "" && scene.hasAuras() && from != to {
 				path := auraPath{From: old, To: old}
 				path.To.X, path.To.Y = to.X, to.Y
@@ -643,7 +663,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				}
 				if events := ss.auraEvents(scene, &path, "move"); len(events) > 0 {
 					swept = true
-					moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+					moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 					var err error
 					t, stoppedByState, err = moveEffects.applyAuraMove(scene, path, events, limits.ignoreObstacles)
 					if err != nil {
@@ -664,26 +684,17 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				}
 			}
 			if !swept {
-				hits, err := movementCrossings(ss, scene, old.FloorID, from, to, limits.ignoreObstacles)
+				hits, err := movementCrossingsAt(ss, scene, old.FloorID, from, to, limits.ignoreObstacles, realtimeMove)
 				if err != nil {
 					issue = err.Error()
 					break
 				}
 				if old.CharacterInstanceID != "" && slices.ContainsFunc(hits, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
-					registry, err := rollRegistry(ss)
-					if err != nil {
+					moveEffects = &effectClockBatch{ss: ss}
+					if err := moveEffects.applyMovementGrants(old.CharacterInstanceID, hits, 0, 1); err != nil {
 						issue = err.Error()
 						break
 					}
-					before := ss.CharacterInstances[old.CharacterInstanceID]
-					next, err := applyCrossingGrants(ss, registry, before, hits)
-					if err != nil {
-						issue = err.Error()
-						break
-					}
-					moveEffects = &effectClockBatch{ss: ss, registry: registry}
-					moveEffects.stage(next)
-					moveEffects.markMechanical(next.ID)
 				}
 			}
 		}
@@ -693,6 +704,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if c.LookAngle != nil {
 				t.LookAngle = *c.LookAngle
 			}
+		}
+		if !swept && realtimeMove {
+			sight.record(ss, scene, auraPath{old, t}, 0, 1)
 		}
 		if destination, ok := transitionForMove(scene, old, geom.ScenePoint{X: t.X, Y: t.Y}); ok && !stoppedByState && !maneuverChanged && (old.X != t.X || old.Y != t.Y) {
 			t.TransitionRevision = scene.Revision + 1
@@ -710,6 +724,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if boundary || len(transit) > 0 {
 				if moveEffects == nil {
 					moveEffects = &effectClockBatch{ss: ss}
+				}
+				if t.TransitionRevision == old.TransitionRevision {
+					moveEffects.realtime = &realtimeImpactPath{scene: scene, from: old, to: t, end: 1}
 				}
 				if err := moveEffects.reconcileRealtimeMove(scene, old, t, boundary, transit); err != nil {
 					issue = err.Error()
@@ -1086,12 +1103,29 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.dirty = true
 		}
 	}
+	if issue == "" && t.ID != "" {
+		// Record only committed poses. A release often repeats the last preview
+		// exactly and still has to close the observer's stream.
+		recorded := scene.recordMotion(p, c, old, t, kind, ss.CombatSceneID == scene.ID, changed, stoppedByState, time.Now())
+		if recorded && changed && moveEffects != nil && len(moveEffects.impactEvents) > 0 {
+			moveEffects.bindRealtimeImpacts(scene, t, scene.motions[t.ID].stamp)
+		}
+		if recorded && !changed {
+			s.publish(ss, sceneID, "move", old, exists, t)
+		}
+	}
 	if issue == "" && changed {
+		sight.commitMemory(scene)
+		if kind == "delete" || old.CharacterInstanceID != t.CharacterInstanceID {
+			scene.pruneMemory()
+		}
 		if updatedCharacterID != "" {
 			ss.trackTimedCharacter(updatedCharacterID, time.Now())
 		}
 		if t.ID != "" {
-			s.publish(ss, sceneID, kind, old, exists, t, (c.Type == "combatMove" || c.Type == "maneuverAnswer") && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID)
+			animate := (c.Type == "combatMove" || c.Type == "maneuverAnswer") && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID
+			registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
+			s.publishObserved(ss, registry, sceneID, kind, old, exists, t, sight, animate)
 		}
 		if maneuverChanged {
 			s.publishManeuverState(ss, scene, t, maneuverStops)
@@ -1129,7 +1163,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		} else if characterWatchChanged || characterStateChanged && moveEffects == nil {
 			s.refreshCharacterWatches(ss, nil, true)
 		}
-	} else if issue != "" && c.Seq == 0 {
+	} else if issue != "" && c.Seq == 0 && issue != staleMotionIssue {
 		if (issue == movementBlockedIssue || issue == errCombatTokenState.Error()) && exists {
 			// Preview rejections are expected while a pointer presses against a
 			// boundary. Return only the authoritative position: a full snapshot on
@@ -1345,6 +1379,8 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			s.refreshCharacterWatches(ss, nil, true)
 		}
 		if changedMemberID != "" {
+			ss.areaModifiersDirty = true
+			s.publishBestiaryChanged(ss)
 			for peer := range s.peers {
 				if peer.session != ss.ID || peer.sceneID == "" {
 					continue
@@ -1445,6 +1481,10 @@ func (s *Server) publish(ss *Session, sceneID, kind string, old Token, existed b
 }
 
 func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token, combatMove ...bool) {
+	s.publishObserved(ss, registry, sceneID, kind, old, existed, t, nil, combatMove...)
+}
+
+func (s *Server) publishObserved(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token, sight *maneuverSight, combatMove ...bool) {
 	animate := len(combatMove) > 0 && combatMove[0] && existed && (old.X != t.X || old.Y != t.Y || old.LookAngle != t.LookAngle)
 	scene := ss.Scenes[sceneID]
 	if scene == nil {
@@ -1452,14 +1492,11 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 	}
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
-	var positionSampleTime int64
-	if existed && ss.CombatSceneID != sceneID && old.FloorID == t.FloorID && old.TransitionRevision == t.TransitionRevision && (old.X != t.X || old.Y != t.Y) {
-		positionSampleTime = time.Now().UnixMilli()
-	}
+	now := time.Now()
 	initiativeChanged := kind != "move" && initiativeContains(scene, t.ID)
 	// Heading samples reuse compact movement delivery but do not change the
 	// position-only locators, catalog rows, or active turn position.
-	headingOnly := kind == "move" && existed && old.X == t.X && old.Y == t.Y && old.LookAngle != t.LookAngle
+	headingOnly := kind == "move" && existed && old.X == t.X && old.Y == t.Y
 	trackTurn := kind == "move" && !headingOnly && ss.CombatSceneID == sceneID && ss.CombatSettings.TurnIndicator == "arrow" && activeInitiativeToken(scene) == t.ID
 	for p := range s.peers {
 		if p.session != ss.ID || p.sceneID != sceneID {
@@ -1492,7 +1529,13 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 				continue
 			}
 		}
-		if s.refreshSceneProjection(ss, scene, p, t.ID, false, false, nil, animate) {
+		report := sight.projection(p)
+		if report != nil && report.Realtime {
+			if motion, ok := scene.motions[t.ID]; ok && motion.matches(scene, t) {
+				report.StepMS = motion.step
+			}
+		}
+		if s.refreshObservedProjection(ss, scene, p, t.ID, false, false, nil, report, sight, animate) {
 			if !headingOnly && memberIsGM(p.member) && !p.playerPreview {
 				s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
 			}
@@ -1512,6 +1555,8 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 				s.sendMapState(ss, scene, p)
 			}
 		}
+		scene.reconcileMemory(ss, p, p.visionSent, p.visionTokens, t.ID, false)
+		memory := scene.projectMemory(ss, p, p.visionSent, p.visionTokens, false, sight)
 		// Loaded tokens already carry the same fields in their regular event.
 		// The separate catalog stream is only needed to keep off-region entries fresh.
 		if !newLoaded {
@@ -1523,10 +1568,20 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 			}
 		}
 		if !oldLoaded && !newLoaded {
+			if report != nil || memory != nil {
+				p.delivery++
+				s.send(p, map[string]any{"type": "maneuverSight", "sceneId": sceneID, "revision": scene.Revision, "delivery": p.delivery, "sight": report, "memory": memory})
+			}
 			continue
 		}
 
 		v := map[string]any{"type": kind, "sceneId": sceneID, "revision": scene.Revision, "id": t.ID}
+		if report != nil {
+			v["sight"] = report
+		}
+		if memory != nil {
+			v["memory"] = memory
+		}
 		switch {
 		case oldLoaded && !newLoaded:
 			v["type"] = "delete"
@@ -1564,8 +1619,10 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 		if animate && oldLoaded && newLoaded {
 			v["combatMoveToken"] = t.ID
 		}
-		if positionSampleTime != 0 && oldLoaded && newLoaded {
-			v["positionSampleTime"] = positionSampleTime
+		if newLoaded && ss.CombatSceneID != sceneID {
+			if stamp, ok := scene.motionFor(p, t, now); ok {
+				v["motion"] = stamp
+			}
 		}
 		p.delivery++
 		v["delivery"] = p.delivery
@@ -1659,6 +1716,7 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 			s.retryCampaignAssetCleanup()
 			s.mu.Lock()
 			s.expirePendingActions(time.Now())
+			s.expireMotions(time.Now())
 			s.mu.Unlock()
 		}
 	}

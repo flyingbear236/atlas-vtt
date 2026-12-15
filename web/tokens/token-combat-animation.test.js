@@ -84,7 +84,7 @@ test('remote playout maintains motion when position updates arrive in bursts',()
  for(let now=0;now<=650;now+=5){
   while(received<arrivals.length&&arrivals[received]===now){
    target={x:5*(received+1),y:0};
-   queueRemoteTokenPosition(visual,target,10000+received*50,now);
+   queueRemoteTokenPosition(visual,target,{stream:1,index:received+1,time:received*50,first:50,final:received===arrivals.length-1},now);
    received++;
   }
   const before=visual.x;
@@ -100,14 +100,14 @@ test('remote playout bounds server bursts and eases back in after a long pause',
  let target;
  for(let i=1;i<=200;i++){
   target={x:i,y:0};
-  queueRemoteTokenPosition(visual,target,10000,0);
+  queueRemoteTokenPosition(visual,target,{stream:1,index:i,time:0,first:50,final:i===200},0);
  }
  assert.ok(visual.remotePositions.samples.length<=16);
  assert.ok(visual.remotePositions.samples.at(-1).time<=250);
  followTokenPosition(visual,target,800,16);
  assert.equal(visual.x,200);
  target={x:230,y:0};
- queueRemoteTokenPosition(visual,target,11000,1000);
+ queueRemoteTokenPosition(visual,target,{stream:2,index:1,time:0,first:50,final:true},1000);
  followTokenPosition(visual,target,1000,16);
  assert.equal(visual.x,200);
  followTokenPosition(visual,target,1125,16);

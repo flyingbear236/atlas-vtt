@@ -16,6 +16,8 @@ import (
 )
 
 type peer struct {
+	sightArtwork                 sightArtwork
+	motionSource                 string
 	conn                         *websocket.Conn
 	member                       *Member
 	session                      string
@@ -34,6 +36,7 @@ type peer struct {
 	previewChoicesSent           bool
 	vision                       *peerVision
 	visionSent                   *peerVision
+	memorySent                   map[string]memoryMark
 	predictionGeometrySent       *visionPredictionGeometry
 	predictionGeometryPublicSent bool
 	visionTokens                 map[string]Token

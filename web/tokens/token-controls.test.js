@@ -5,7 +5,7 @@ import {headingDistance} from '../vision/vision-prediction.js';
 import {tokenMovementError} from '../combat/combat-ui.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {currentTokenPosition,transitionView,normalizeHeading,headingStep,cursorHeading,steeringState,movementHeading,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints} from './token-controls.js';
+import {motionInput,rememberTurn,currentTokenPosition,transitionView,normalizeHeading,headingStep,cursorHeading,steeringState,movementHeading,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints} from './token-controls.js';
 test('small cursor and movement noise do not change heading; shift locks and reanchors',()=>{
  const s=steeringState({x:0,y:0},350);movementHeading(s,{x:2,y:1},1,true);assert.equal(s.target,350);
  movementHeading(s,{x:10,y:0},1,true);assert.equal(s.target,0);assert.equal(headingStep(350,0),10);
@@ -81,7 +81,7 @@ test('settled cursor keeps its local heading across delayed final acknowledgemen
   aimSession:null,controlCursor:{x:0,y:-100},camera:{x:0,y:0,scale:1},drag:null,dirty:false,
   positionOutbox:{data:{queue},hasQueuedBehindInflight:()=>false},outbox:{data:{queue:[]}},socket:{bufferedAmount:0},followLook:true,confirmedCombatMoves:new Map(),
   actorCommandPending:()=>false,controlledToken:()=>token,controlContext:()=> 's/f/a',canTurnLook:()=>true,paidTurn:()=>false,combatOwnTurn:()=>true,lookToolAvailable:()=>true,queuedPose:()=>null,lookTokenPose:()=>token,
-  normalizeHeading,headingDistance,cursorHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,currentTokenPosition,
+  motionInput,rememberTurn,normalizeHeading,headingDistance,cursorHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,currentTokenPosition,
   send:msg=>{previews.push(msg);return true;},queueTransform:(type,payload)=>{commands.push({type,...payload});queue.push({type,...payload,sceneId:'s'});return true;}};
  runInNewContext(source.slice(source.indexOf('function pendingLookAngle('),source.indexOf('function updateVisionHover(')),context);
  for(let t=0;t<4000;t+=16.67){
@@ -160,7 +160,7 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
   mapTools:{},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},positionOutbox:null,outbox:null,
   pendingLookAngle:()=>0,probeLookAngle(){},flushIdleAim(){},combatTokenError:()=>'',queuedPose:()=>null,lookTokenPose:t=>t,steeringState,
   actionTargetPicker:{request:null},tokenMovementError,select(){},showMovementNotice:(_token,reason)=>notices.push(reason),
-  movementNotice:null,constrainTokenMovement:(_s,_f,_from,to)=>to,queuePosition:p=>positions.push(p)};
+  motionInput,movementNotice:null,constrainTokenMovement:(_s,_f,_from,to)=>to,queuePosition:p=>positions.push(p)};
  runInNewContext([
   block('function textControl(', 'function cancelMapInteraction('),
   block('function controlContext(', 'function tokenInputAvailable('),
@@ -184,6 +184,7 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
  assert.equal(positions[0].expectedTransitionRevision,0);
  assert.equal(positions[0].token.x,12);
  assert.equal(positions[0].token.y,15);
+ assert.equal(positions[0].motion.elapsed,20);
  assert.equal(ctx.drag,null);
 });
 

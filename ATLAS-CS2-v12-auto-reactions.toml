@@ -2781,10 +2781,11 @@ primary_tag = "effect.heal"
 application = ["area"]
 kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "if(value <= 0 OR value >= 100, value, min(100, value + 8))" }
+area_defaults = { radius_meters = 3, duration_ms = 24000, color = "#a6d8ad", visible = true, aura = { trigger = "inside", targets = "all", interval_ms = 2000, outside = "auto", combat = "auto" } }
 
 [action.aura_lab.recovery]
 name = "Включить поле восстановления"
-description = "В начале хода получателя поле восстанавливает до 8 HP. Требуется находиться внутри круга в момент начала хода."
+description = "Каждые 2 с непрерывного нахождения внутри поля цель восстанавливает до 8 HP; вне боя и в бою."
 tags = ["action.area", "action.support", "effect.heal"]
 primary_tag = "action.support"
 target = "self"
@@ -2795,7 +2796,7 @@ area.duration = 24
 area.effect = "effect.aura_lab_recovery"
 area.visible = true
 area.color = "#a6d8ad"
-area.aura = { trigger = "turn_start", targets = "players", combat = "auto", outside = "off", limit = "round" }
+area.aura = { trigger = "inside", targets = "all", interval_ms = 2000, combat = "auto", outside = "auto" }
 ui = { tab = "tactics", section = "Полигон аур", order = 143, view = "list" }
 
 [effect.aura_lab_exit]
@@ -2808,11 +2809,37 @@ kind = "periodic"
 apply = { path = "target.stat.hp.current", formula = "max(0, value - 3)" }
 area_defaults = { radius_meters = 2, duration_ms = -1, color = "#e2a36e", visible = true, category = "gas", aura = { trigger = "exit", targets = "opposite", repeat = "interval", interval_ms = 4000, outside = "auto", combat = "off" } }
 
+[effect.aura_lab_damage]
+name = "Полигон: периодический урон"
+description = "При входе и каждые 2 с внутри поля цель теряет до 3 HP. Вне боя NPC не воздействуют друг на друга."
+tags = ["effect.damage", "effect.area"]
+primary_tag = "effect.damage"
+application = ["area"]
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "max(0, value - 3)" }
+area_defaults = { radius_meters = 3, duration_ms = 24000, color = "#e2a36e", visible = true, aura = { triggers = ["enter", "inside"], targets = "all", interval_ms = 2000, outside = "auto", combat = "auto" } }
+
+[action.aura_lab.damage]
+name = "Включить поле урона"
+description = "Радиус 3 м; −3 HP при входе и каждые 2 с нахождения внутри."
+tags = ["action.area", "effect.damage"]
+primary_tag = "action.area"
+target = "self"
+cost = { time = 1 }
+area.shape = "circle"
+area.radius = { formula = "3", unit = "m" }
+area.duration = 24
+area.effect = "effect.aura_lab_damage"
+area.visible = true
+area.color = "#e2a36e"
+area.aura = { triggers = ["enter", "inside"], targets = "all", interval_ms = 2000, combat = "auto", outside = "auto" }
+ui = { tab = "tactics", section = "Полигон аур", order = 144, view = "list" }
+
 [object.aura_lab_console]
 name = "Пульт учебных полей"
 description = "Оборудование полигона. Включает поля замедления, обязательной проверки и восстановления. Удалять прежнюю область перед повтором одного сценария."
 tags = ["item.gear"]
-actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.aura_lab.recovery"]
+actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.aura_lab.recovery", "action.aura_lab.damage"]
 
 [preset.aura_lab_operator]
 name = "Полигон аур — оператор"
@@ -2854,10 +2881,12 @@ actions = ["action.open_door", "action.close_door"]
 # 4. Начало боя. Заверши бой и включи новый контур. Пересеки его в свободном
 #    режиме. На границе должен начаться бой с одной обязательной проверкой.
 #    После ответа выдай новый боевой манёвр по текущей инициативе.
-# 5. Восстановление. Включи поле в бою и поставь внутрь участника с 90 HP.
-#    В начале его хода ожидай 98 HP. На выходе и в конце хода прибавки нет.
-#    При следующем начале хода ожидай максимум 100 HP. Цель при 0 HP
-#    остаётся выбывшей.
+# 5. Восстановление и урон. Вне боя поставь внутрь участника с 90 HP.
+#    Через 2 с ожидай 98 HP, через 4 с — 100 HP. Поле урона вместо этого
+#    снимает 3 HP каждые 2 с. Выход отменяет следующий тик; повторный вход
+#    начинает новый интервал. В бою тики разрешаются в конце раунда.
+#    Цель при 0 HP не восстанавливается. NPC–NPC вне боя исключены;
+#    назначение игрока любому шаблону немедленно меняет его игровую роль.
 # 6. Ручная аура. Вне боя привяжи «Контрольную метку на выходе» к оператору
 #    из панели областей. Пройди круг насквозь. При выходе ожидай один
 #    урон до 3 HP. Немедленно повтори вход и выход, затем повтори после

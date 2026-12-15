@@ -36,3 +36,7 @@
 }
 
 #stage .canvas-tools #showGMObstacles,#stage .canvas-tools #showGMObstacleDirections{font-size:12px;white-space:nowrap;padding-inline:6px}
+
+#stage .canvas-tools .wall-marker-size-debug{display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap}
+#stage .canvas-tools .wall-marker-size-debug input{width:80px;min-width:0;margin:0;padding:0}
+#stage .canvas-tools .wall-marker-size-debug span{min-width:32px;text-align:right;font-variant-numeric:tabular-nums}

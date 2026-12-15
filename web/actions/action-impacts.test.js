@@ -4,12 +4,65 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {ActionImpacts,impactLabel,impactShake,movementImpactTime} from './action-impacts.js';
 import {ActionVisualGate} from './action-visual-gate.js';
+import {queueRemoteTokenPosition,playRemoteTokenPosition} from '../tokens/motion-playback.js';
 
 const tokens={a:{id:'a',characterInstanceId:'attacker',floorId:'f',x:0,y:0},b:{id:'b',characterInstanceId:'victim',floorId:'f',x:60,y:0}};
 const hit={executionId:'hit',actorId:'attacker',targetId:'victim',changes:[{name:'Здоровье',delta:'-2',negative:true}]};
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const impactHandler=app.slice(app.indexOf("  if(msg.type==='actionImpact'||msg.type==='actionImpactBatch'){"),app.indexOf('  if(dice.handle(msg))return;'));
 const presentationCallback=app.slice(app.indexOf('onBeforeActionPresented:async'),app.indexOf('},onActionPresented:')+1);
+test('one frame crosses two contacts in order once, without waiting for the second actor',()=>{
+ const v={x:0,y:0},gate=new ActionVisualGate(),effects=new ActionImpacts();
+ const visuals=new Map([['b',v],['a',{x:5,y:1}]]),moves=new Map(),shown=[];
+ const ctx={state:{scene:{id:'s'},tokens},visuals,confirmedCombatMoves:moves,actionVisualGate:gate,actionImpacts:effects,
+  actionPresentation:{generation:1},performance:{now:()=>0},dirty:false};
+ for(let index=1;index<=2;index++){
+  queueRemoteTokenPosition(v,{...tokens.b,x:index*30},{stream:9,index,time:60*(index-1),first:60,final:index===2},0);
+  const id='event'+index;
+  ctx.msg={type:'actionImpactBatch',sceneId:'s',executionId:id,movement:{tokenId:'b',floorId:'f',stream:9,index,progress:.5},
+   targets:[{...hit,changes:[{name:'hp',delta:index===1?'-3':'3',negative:index===1}]},...(index===2?[{...hit,targetId:'attacker'}]:[])]};
+  for(let n=0;n<2;n++)runInNewContext('((msg)=>{'+impactHandler+'})(msg)',ctx);
+  assert.ok(gate.defer(id,()=>shown.push(index)));
+ }
+ const draw=now=>{playRemoteTokenPosition(v,v.remotePositions,now);gate.advanceMovement(now,tokens,visuals,moves,'f');};
+ draw(80);assert.equal(effects.active,false);assert.equal(gate.pending.size,0);
+ draw(220);draw(240);
+ assert.deepEqual(shown,[1,2]);assert.equal(v.x,60);
+ assert.deepEqual(effects.entries.map(e=>[e.targetId,e.contact?.x]),[['b',15],['b',45],['a',undefined]]);
+ assert.equal(gate.movement.size,0);assert.equal(gate.defer('event2',()=>{}),false);
+});
+test('local control can pass the contact before the echo, with no second playback buffer',()=>{
+ const gate=new ActionVisualGate(),shown=[];
+ const own={stream:8,index:3,x:10,y:15,dx:40,dy:20};
+ gate.atMovement('hit',{stream:8,index:3,progress:.25,tokenId:'b',floorId:'f'},null,null,(_,p)=>shown.push(p),{own});
+ const visuals=new Map([['b',{x:120,y:90}]]);
+ gate.advanceMovement(50,tokens,visuals,new Map(),'f');
+ assert.deepEqual(shown,[{tokenId:'b',x:20,y:20}]);
+ assert.equal(visuals.get('b').x,120);
+});
+test('an automatic reaction releases on the later of contact and projectile arrival',()=>{
+ const gate=new ActionVisualGate(),effects=new ActionImpacts(),moves=new Map([['b',{fromX:0,fromY:0,toX:60,toY:0,start:0,duration:200}]]);
+ const msg={type:'actionImpactBatch',sceneId:'s',executionId:'auto',movement:{tokenId:'b',floorId:'f',progress:1},
+  projectile:{floorId:'f',from:{x:0,y:0},to:{x:60,y:0}},targets:[hit]};
+ runInNewContext('(()=>{'+impactHandler+'})()',{state:{scene:{id:'s'},tokens},confirmedCombatMoves:moves,actionVisualGate:gate,
+  msg,movementImpactTime,actionImpacts:effects,actionPresentation:{generation:1},performance:{now:()=>0},dirty:false});
+ let shown=0;gate.defer('auto',()=>shown++);
+ moves.clear();gate.advanceMovement(200,tokens,new Map(),moves,'f');
+ assert.equal(shown,0);assert.equal(effects.entries.length,1);
+ gate.advanceMovement(260,tokens,new Map(),moves,'f');
+ assert.equal(shown,1);assert.equal(effects.entries.length,2);assert.equal(effects.entries[1].contact.x,60);
+});
+test('revoking a path releases state but never paints an obsolete contact',()=>{
+ const gate=new ActionVisualGate(),v={x:0,y:0},visuals=new Map([['b',v]]);
+ queueRemoteTokenPosition(v,tokens.b,{stream:3,index:1,time:0},0);
+ let applied=0;
+ gate.atMovement('stop',{stream:3,index:1,progress:1,tokenId:'b',floorId:'f'},v.remotePositions,null,()=>assert.fail('stale hit'));
+ gate.defer('stop',()=>applied++);
+ visuals.clear();
+ gate.advanceMovement(50,tokens,visuals,new Map(),'f');
+ assert.equal(applied,1);assert.equal(gate.movement.size,0);
+ gate.atMovement('stop',{},null,null,()=>assert.fail('duplicate'));assert.equal(gate.movement.size,0);
+});
 test('confirmed damage flies, shakes only the target, expires and deduplicates',()=>{
  const effects=new ActionImpacts();
  assert.equal(impactLabel(hit.changes[0]),'−2 Здоровье');

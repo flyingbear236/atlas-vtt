@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -270,13 +272,55 @@ func effectiveStatImpacts(before, after CharacterInstance, registry EffectiveReg
 }
 
 // Only send deltas for loaded, visible token representations. No source IDs
-// or coordinates of hidden areas are sent. A single event per character and
-// commit also coalesces multiple periodic writes and derived changes.
+// or coordinates of hidden areas are sent. Distinct movement contacts can
+// share a single commit, including changes that cancel out at the endpoint.
 type maneuverImpactTiming struct {
+	Stream   uint64  `json:"stream,omitempty"`
+	Index    uint64  `json:"index,omitempty"`
 	SceneID  string  `json:"-"`
 	TokenID  string  `json:"tokenId"`
 	FloorID  string  `json:"floorId"`
 	Progress float64 `json:"progress"`
+}
+
+// A sweep can stop early. Geometry fractions refer to the requested path,
+// while observers only receive the accepted prefix of that path.
+type realtimeImpactPath struct {
+	scene      *Scene
+	from, to   Token
+	start, end float64
+}
+
+func (b *effectClockBatch) captureAreaImpact(a AreaEffect, cid string, entering bool) {
+	p := b.realtime
+	if p == nil || p.from.CharacterInstanceID != cid || a.Aura != nil || a.FloorID != p.from.FloorID {
+		return
+	}
+	from, to := auraPoint(p.from), auraPoint(p.to)
+	if !entering {
+		from, to = to, from
+	}
+	at := crossingAreaFraction(a, b.ss, p.scene, from, to)
+	if !entering {
+		at = 1 - at
+	}
+	fraction := p.start + (p.end-p.start)*at
+	b.captureImpact("", "", cid, []string{cid}, &fraction)
+}
+
+func (b *effectClockBatch) bindRealtimeImpacts(scene *Scene, t Token, stamp motionStamp) {
+	b.realtimeTiming = &maneuverImpactTiming{SceneID: scene.ID, TokenID: t.ID, FloorID: t.FloorID, Stream: stamp.Stream, Index: stamp.Index}
+	// Static area membership is reconciled after wall grants. Order the visual
+	// events by contact, without executing any of the writes a second time.
+	progress := func(e batchImpactEvent) float64 {
+		if e.fraction == nil {
+			return 1
+		}
+		return *e.fraction
+	}
+	slices.SortStableFunc(b.impactEvents, func(a, c batchImpactEvent) int {
+		return cmp.Compare(progress(a), progress(c))
+	})
 }
 
 type batchImpactEvent struct {
@@ -362,7 +406,9 @@ func (b *effectClockBatch) captureImpactChanges(event *batchImpactEvent, ids []s
 		}
 		after := b.ss.CharacterInstances[cid]
 		changes := effectiveStatImpacts(previous, after, reg)
-		if len(changes) == 0 {
+		// A status or effect badge can change without a numeric delta.
+		// Carry the timing barrier even when there is no floating number.
+		if len(changes) == 0 && (event.fraction == nil || len(previous.TimedEffects) == len(after.TimedEffects)) {
 			continue
 		}
 		event.changes[cid] = changes
@@ -390,6 +436,15 @@ func (b *effectClockBatch) publishBatchImpacts(s *Server) map[string]string {
 	for _, event := range b.impactEvents {
 		entry := entries[event.id]
 		var timing *maneuverImpactTiming
+		if b.realtimeTiming != nil && event.fraction != nil {
+			stamp := *b.realtimeTiming
+			end := 1.0
+			if b.realtime != nil && b.realtime.end > 0 {
+				end = b.realtime.end
+			}
+			stamp.Progress = max(0, min(1, *event.fraction/end))
+			timing = &stamp
+		}
 		if m := b.maneuver; event.fraction != nil && m != nil && m.Phase == "" && m.Fraction > b.movementStart {
 			// Do not attach stale coordinates across a floor transition. The
 			// receiver maps this progress onto its confirmed move, not a timer
@@ -458,7 +513,7 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 		var targets []effectiveImpactTarget
 		for _, cid := range ids {
 			changes := changed[cid]
-			if len(changes) == 0 || !a.seesCharacter(cid, false) {
+			if (len(changes) == 0 && projection == nil) || !a.seesCharacter(cid, false) {
 				continue
 			}
 			visible := false

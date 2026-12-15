@@ -32,36 +32,68 @@ const costScopeNames={always:'В любом режиме',combat:'Только �
 const phaseNames={turn_start:'В начале хода',turn_end:'В конце хода',never:'Не восстанавливать'};
 const numberFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:4});
 function resourceValue(value,movement,unit){if(!Number.isFinite(value))return '—';if(!movement)return numberFormat.format(value);const factor={m:1,cm:.01,ft:.3048}[unit]||1;return `${numberFormat.format(value/1000/factor)} ${{m:'м',cm:'см',ft:'фт'}[unit]||'м'}`;}
+// Resource pages contain at most two rows. A final odd item spans the last row.
+export function combatResourcePages(resources){const pages=[];for(let i=0;i<resources.length;i+=4)pages.push(resources.slice(i,i+4));return pages;}
+export function preparationResourcePreview(quote,reserve=false,modeID=''){
+ const totals=new Map(),add=q=>{if(!q?.costKnown)return;for(const c of q.costs||[]){const str=String(c.amount??''),parts=str.split('/'),n=parts.length===2?Number(parts[0])/Number(parts[1]):str.trim()?Number(str):NaN;if(Number.isFinite(n)&&n>=0)totals.set(c.statId,(totals.get(c.statId)||0)+n);}};
+ add(quote?.preparation);if(reserve){const mode=quote?.modes?.find(m=>m.id===modeID)||(quote?.modes?.length===1?quote.modes[0]:null);add(mode?.combat||quote?.execution);}
+ return [...totals].map(([id,cost])=>({id,cost,allowed:quote?.preparation?.available!==false&&(!reserve||(quote?.modes?.find(m=>m.id===modeID)?.reserveAvailable??quote?.reserveAvailable)!==false)}));
+}
 export class CombatHUD {
- constructor({parent,getState,isGM,complete,openTracker}){
+ constructor({parent,getState,isGM,complete}){
   Object.assign(this,{getState,isGM});this.root=el('section','combat-hud');this.root.hidden=true;this.root.setAttribute('aria-label','Пошаговый режим');
   this.heading=el('div','combat-hud-heading');this.heading.setAttribute('aria-live','polite');
-  this.mode=el('strong','combat-hud-mode');this.turn=el('span','combat-hud-turn');this.heading.append(this.mode,this.turn);
-  this.resourceRows=new Map();this.resources=el('div','combat-hud-resources');this.status=el('span','combat-hud-status');
-  this.end=button('Завершить ход',complete);this.end.className='combat-hud-end';this.tracker=button('Участники',openTracker);this.tracker.className='combat-hud-tracker';
-  const controls=el('div','combat-hud-controls');controls.append(this.tracker,this.end);this.root.append(this.heading,this.status,this.resources,controls);parent.append(this.root);
+  this.mode=el('strong','combat-hud-mode');this.turn=el('span','combat-hud-turn');this.status=el('span','combat-hud-status');this.heading.append(this.mode,this.turn,this.status);
+  this.resourceRows=new Map();this.resources=el('div','combat-hud-resources');this.resources.tabIndex=0;this.resources.setAttribute('aria-label','Боевые ресурсы');
+  this.dots=el('div','combat-hud-dots');this.prev=button('‹',()=>this.showPage(this.page-1));this.next=button('›',()=>this.showPage(this.page+1));this.prev.title='Предыдущая страница';this.next.title='Следующая страница';
+  this.nav=el('div','combat-hud-nav');this.nav.append(this.prev,this.dots,this.next);this.resourceBox=el('div','combat-hud-resource-box');this.resourceBox.append(this.resources,this.nav);
+  this.end=button('Завершить',complete);this.end.className='combat-hud-end';this.end.title='Завершить ход (Enter)';
+  this.toggle=button('⌃ Свернуть',()=>this.collapse(!this.collapsed));this.toggle.className='combat-hud-toggle';this.toggle.setAttribute('aria-expanded','true');
+  this.side=el('div','combat-hud-side');this.prepared=el('div','combat-hud-prepared');this.prepared.hidden=true;this.side.append(this.prepared);
+  this.root.append(this.heading,this.resourceBox,this.end,this.toggle,this.side);(parent.closest?.('#app')||parent).append(this.root);
+  this.page=0;this.pageCount=0;this.preparation=[];this.previewRows=[];this.collapsed=false;
+  let drag=null,lastWheel=-Infinity;
+  this.resources.addEventListener('wheel',e=>{if(this.pageCount<=1)return;const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;if(!delta)return;e.preventDefault();if(performance.now()-lastWheel<280)return;lastWheel=performance.now();this.showPage(this.page+Math.sign(delta));},{passive:false});
+  this.resources.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','PageUp','PageDown'].includes(e.key))return;e.preventDefault();e.stopPropagation();this.showPage(this.page+(['ArrowRight','PageDown'].includes(e.key)?1:-1));});
+  this.resources.addEventListener('pointerdown',e=>{if(this.pageCount<=1||e.button!==0)return;drag={id:e.pointerId,x:e.clientX,page:this.page,left:this.page*this.resources.clientWidth};this.resources.classList.add('dragging');this.resources.setPointerCapture(e.pointerId);this.resources.scrollLeft=drag.left;});
+  this.resources.addEventListener('pointermove',e=>{if(drag?.id===e.pointerId)this.resources.scrollLeft=drag.left+drag.x-e.clientX;});
+  const endDrag=(e,cancel=false)=>{if(drag?.id!==e.pointerId)return;const dx=e.clientX-drag.x,p=drag.page+(cancel||Math.abs(dx)<32?0:dx<0?1:-1);drag=null;this.resources.classList.remove('dragging');if(this.resources.hasPointerCapture(e.pointerId))this.resources.releasePointerCapture(e.pointerId);this.showPage(p);};
+  this.resources.addEventListener('pointerup',e=>endDrag(e));this.resources.addEventListener('pointercancel',e=>endDrag(e,true));this.resources.addEventListener('lostpointercapture',e=>endDrag(e,true));
+  if(typeof ResizeObserver!=='undefined'){this.resize=new ResizeObserver(()=>{if(!this.root.hidden&&!this.collapsed)this.showPage(this.page,false);});this.resize.observe(this.resources);}
  }
- hide(){this.root.hidden=true;this.key='';}
+ collapse(value){if(value===this.collapsed)return;this.collapsed=value;this.root.classList.toggle('collapsed',value);this.toggle.textContent=value?'⌄ Бой':'⌃ Свернуть';this.toggle.setAttribute('aria-expanded',String(!value));this.heading.inert=this.resourceBox.inert=this.end.inert=value;this.side.inert=value;if(!value)this.showPage(this.page,false);}
+ showPage(index,smooth=true){this.page=Math.max(0,Math.min(this.pageCount-1,index));this.resources.scrollTo({left:this.page*this.resources.clientWidth,behavior:smooth&&!matchMedia('(prefers-reduced-motion: reduce)').matches?'smooth':'instant'});this.prev.disabled=this.page===0;this.next.disabled=this.page>=this.pageCount-1;[...this.dots.children].forEach((d,i)=>{d.classList.toggle('active',i===this.page);if(i===this.page)d.setAttribute('aria-current','page');else d.removeAttribute('aria-current');});}
+ hide(){this.root.hidden=true;this.key='';this.stopIntro();this.battleActive=false;this.preparation=[];this.movement=null;this.movementKey=null;this.previewRows=[];}
  refresh(pending=false){
-  const s=this.getState(),v=s?.initiative;if(!v?.inCombat){this.hide();return;}
-  const hud=s.combatHud||{},gm=this.isGM(),own=!!hud.canEnd&&!gm,active=v.entries?.find(e=>e.tokenId===v.active),unit=s.mapTools?.unit||'m';
-  const key=JSON.stringify([v.round,v.active,active?.name,hud,gm,pending,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
+  const s=this.getState(),v=s?.initiative;if(!v?.inCombat){this.hide();this.scene=s?.scene?.id;return;}
+  const hud=s.combatHud||{},gm=this.isGM(),own=!!hud.canEnd,active=v.entries?.find(e=>e.tokenId===v.active),unit=s.mapTools?.unit||'m';
+  const scene=s.scene?.id,was=this.battleActive&&this.scene===scene,start=!was&&this.scene===scene;
+  if(!was){this.stopIntro();this.scene=scene;this.battleActive=true;this.collapse(false);this.page=0;}
+  const key=JSON.stringify([scene,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
   this.root.classList.toggle('is-own-turn',own);this.mode.textContent=`Бой · раунд ${v.round||1}`;
-  this.turn.textContent=own?`Ваш ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
+  this.turn.textContent=own&&!gm?`Твой ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
   this.status.hidden=!hud.status;this.status.textContent=hud.status?.label||'';
-  this.previewRow=null;this.previewKey=null;this.resourceRows.clear();this.resources.replaceChildren();for(const r of hud.resources||[]){const current=r.resource?.current?.value,maximum=r.resource?.initial?.value,box=el('div','combat-hud-resource'),title=el('span','combat-hud-resource-title',r.name||r.id),value=el('span','combat-hud-value',`${resourceValue(current,r.movement,unit)} / ${resourceValue(maximum,r.movement,unit)}`);const meter=el('div','combat-hud-meter'),fill=el('div','combat-hud-fill');fill.style.width=`${Number.isFinite(current)&&maximum>0?Math.max(0,Math.min(100,current/maximum*100)):0}%`;meter.append(fill);box.append(title,value,meter);this.resources.append(box);this.resourceRows.set(r.id,{box,value,fill,current,maximum,movement:r.movement,unit});}this.resources.hidden=!this.resources.children.length;
-  this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending;this.end.textContent=pending?'Завершение…':'Завершить ход';
+  this.previewRows=[];this.previewKey=null;this.resourceRows.clear();this.resources.replaceChildren();const pages=combatResourcePages(hud.resources||[]);this.pageCount=pages.length;
+  for(const [i,entries] of pages.entries()){
+   const page=el('div','combat-hud-page');page.dataset.count=String(entries.length);
+   for(const r of entries){const current=r.resource?.current?.value,maximum=r.resource?.initial?.value,box=el('div','combat-hud-resource'),title=el('span','combat-hud-resource-title',r.name||r.id),value=el('span','combat-hud-value');title.title=r.name||r.id;const meter=el('div','combat-hud-meter'),fill=el('div','combat-hud-fill'),ghost=el('div','combat-hud-ghost');ghost.hidden=true;meter.append(fill,ghost);box.append(title,value,meter);page.append(box);const row={box,value,fill,ghost,current,maximum,movement:r.movement,unit,page:i};this.resourceRows.set(r.id,row);this.paintRow(row,null);}
+   this.resources.append(page);
+  }
+  this.resourceBox.hidden=!pages.length;this.nav.hidden=pages.length<2;this.dots.replaceChildren(...pages.map((_,i)=>{const dot=button('',()=>this.showPage(i));dot.title=`Страница ${i+1} из ${pages.length}`;dot.setAttribute('aria-label',dot.title);return dot;}));this.showPage(this.page,false);
+  this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending||!!v.maneuver;this.end.textContent=pending?'Завершение…':'Завершить';
+  this.applyPreview();if(start)this.intro();
  }
- setMovementPreview(preview){
-  const row=preview&&!this.root.hidden?this.resourceRows.get(preview.id):null;
-  const key=row?`${preview.cost}/${preview.allowed}`:'';
-  if(row===this.previewRow&&key===this.previewKey)return;
-  const restore=r=>{r.value.textContent=`${resourceValue(r.current,r.movement,r.unit)} / ${resourceValue(r.maximum,r.movement,r.unit)}`;r.fill.style.width=`${Number.isFinite(r.current)&&r.maximum>0?Math.max(0,Math.min(100,r.current/r.maximum*100)):0}%`;r.box.classList.remove('movement-preview','movement-preview-invalid');r.box.removeAttribute('title');};
-  if(this.previewRow)restore(this.previewRow);this.previewRow=row;this.previewKey=key;
-  if(!row||!Number.isFinite(preview.cost)||!Number.isFinite(row.current))return;
-  const after=Math.max(0,row.current-preview.cost);row.box.classList.add('movement-preview');row.box.classList.toggle('movement-preview-invalid',!preview.allowed);
-  row.value.textContent=`${resourceValue(after,row.movement,row.unit)} / ${resourceValue(row.maximum,row.movement,row.unit)}`;row.fill.style.width=`${row.maximum>0?Math.max(0,Math.min(100,after/row.maximum*100)):0}%`;
-  row.box.title=`Прогноз: расход ${resourceValue(preview.cost,row.movement,row.unit)}, текущий запас ${resourceValue(row.current,row.movement,row.unit)}`;
+ paintRow(row,preview){const valid=preview&&Number.isFinite(preview.cost)&&Number.isFinite(row.current),after=valid?Math.max(0,row.current-preview.cost):row.current,pct=n=>Number.isFinite(n)&&row.maximum>0?Math.max(0,Math.min(100,n/row.maximum*100)):0;
+  row.value.textContent=`${resourceValue(after,row.movement,row.unit)} / ${resourceValue(row.maximum,row.movement,row.unit)}`;row.fill.style.width=`${pct(after)}%`;row.ghost.hidden=!valid;row.ghost.style.left=`${pct(after)}%`;row.ghost.style.width=`${Math.max(0,pct(row.current)-pct(after))}%`;row.box.classList.toggle('movement-preview',!!valid);row.box.classList.toggle('movement-preview-invalid',!!valid&&!preview.allowed);row.box.title=valid?`Предполагаемый расход: ${resourceValue(preview.cost,row.movement,row.unit)}`:'';
+ }
+ applyPreview(){const previews=this.preparation.length?this.preparation:this.movement?[this.movement]:[],key=JSON.stringify(previews);if(key===this.previewKey)return;this.previewKey=key;for(const row of this.previewRows)this.paintRow(row,null);this.previewRows=[];for(const p of previews){const row=this.resourceRows.get(p.id);if(row){this.paintRow(row,p);this.previewRows.push(row);}}}
+ setMovementPreview(preview){const key=preview?`${preview.id}/${preview.cost}/${preview.allowed}`:'';if(key===this.movementKey)return;this.movementKey=key;this.movement=preview;this.applyPreview();}
+ setPreparationPreview(previews){const previous=JSON.stringify(this.preparation);this.preparation=previews||[];this.applyPreview();if(previous===JSON.stringify(this.preparation))return;const row=this.resourceRows.get(this.preparation[0]?.id);if(row&&row.page!==this.page)this.showPage(row.page);}
+ stopIntro(){this.introAnimation?.cancel();this.introAnimation=null;this.sparkLayer?.remove();this.sparkLayer=null;this.root.classList?.remove('intro-running');}
+ intro(){this.stopIntro();if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;const rect=this.root.getBoundingClientRect(),dy=innerHeight/2-rect.height/2-rect.top,scale=Math.min(1.18,(innerWidth-24)/rect.width);this.root.classList.add('intro-running');const transform=(y,k,x=0)=>`translate(calc(-50% + ${x}px),${y}px) scale(${k})`;
+  const layer=el('div','combat-hud-sparks');layer.setAttribute('aria-hidden','true');this.root.parentElement.append(layer);this.sparkLayer=layer;
+  for(let i=0;i<80;i++){const a=i/80*Math.PI*2+Math.sin(i*12.7)*.15,x=Math.cos(a),y=Math.sin(a),distance=100+(i*37)%175,r=Math.min(rect.width*scale/2/Math.max(.001,Math.abs(x)),rect.height*scale/2/Math.max(.001,Math.abs(y))),n=el('i','combat-hud-spark');n.style.cssText=`left:calc(50% + ${x*r}px);top:calc(50% + ${y*r}px);width:${i%4===0?5:18+(i*19)%35}px;height:${2+i%3}px`;layer.append(n);const t=(f,k)=>`translate(${x*distance*f}px,${y*distance*f+35*f*f}px) rotate(${a}rad) scaleX(${k})`;n.animate([{opacity:0,transform:t(0,.35)},{opacity:1,transform:t(.12,1),offset:.10},{opacity:.95,transform:t(.5,1),offset:.4},{opacity:0,transform:t(1,.1)}],{duration:790+(i*29)%400,delay:(i%7)*12,easing:'cubic-bezier(.15,.55,.35,1)',fill:'forwards'});}
+  this.introAnimation=this.root.animate([{opacity:0,transform:transform(dy,scale)},{opacity:1,transform:transform(dy,scale),offset:.07},{transform:transform(dy,scale,3),offset:.12},{transform:transform(dy,scale,-3),offset:.18},{transform:transform(dy,scale,1),offset:.25},{transform:transform(dy,scale),offset:.32,easing:'cubic-bezier(.45,.03,.20,1)'},{opacity:1,transform:transform(0,1)}],{duration:1320,fill:'both'});this.introAnimation.onfinish=()=>this.stopIntro();
  }
 }
 const comparisonOptions=[['==','Равно'],['!=','Не равно'],['<','Меньше'],['<=','Меньше или равно'],['>','Больше'],['>=','Больше или равно']];

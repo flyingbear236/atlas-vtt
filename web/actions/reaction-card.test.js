@@ -39,8 +39,8 @@ test('render creates actual SVG shapes for a sector, circle and defensive trigge
  document.createElement=node;document.createElementNS=(_ns,tag)=>node(tag);
  const root=node('div');
  renderReactionCard(root,{rule,quotes,statDefinitions,radius:25});
- const svg=root.children[0].children[0];assert.equal(svg.tag,'svg');assert.ok(svg.children.some(n=>n.tag==='path'&&n.attributes.class==='reaction-sector-fill'));
+ const svg=root.children[0].children[0].children[0];assert.equal(svg.tag,'svg');assert.ok(svg.children.some(n=>n.tag==='path'&&n.attributes.class==='reaction-sector-fill'));
  assert.match(sectorPath(270,20),/A 20 20 0 1 1/);
- renderReactionCard(root,{rule:{trigger:'enter',radius:1.5,angle:360},quotes:[make(1.5,10,1)],statDefinitions});assert.ok(root.children[0].children[0].children.some(n=>n.tag==='circle'&&n.attributes.class==='reaction-sector-fill'));
- renderReactionCard(root,{rule:{trigger:'defend'},quotes:[],statDefinitions});assert.equal(root.children[0].children[0].children[0].attributes.class,'reaction-shield');
+ renderReactionCard(root,{rule:{trigger:'enter',radius:1.5,angle:360},quotes:[make(1.5,10,1)],statDefinitions});assert.ok(root.children[0].children[0].children[0].children.some(n=>n.tag==='circle'&&n.attributes.class==='reaction-sector-fill'));
+ renderReactionCard(root,{rule:{trigger:'defend'},quotes:[],statDefinitions});assert.equal(root.children[0].children[0].children[0].children[0].attributes.class,'reaction-shield');
 });

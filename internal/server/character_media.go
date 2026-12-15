@@ -118,8 +118,7 @@ func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 	text := strings.TrimSpace(instance.PortraitText)
 	// The description of an NPC is public on the same visible token as its artwork.
 	token := ss.Scenes[p.sceneID].Tokens[c.TokenID]
-	kind := ss.Ruleset.Registry.Presets[instance.PresetID].Kind
-	if len(token.OwnerIDs) == 0 || kind == "npc" || kind == "monster" {
+	if ss.auraNPC(token) {
 		if description := strings.TrimSpace(characterDescription(effectiveCharacterConfig(instance, EffectiveRegistry{Presets: ss.Ruleset.Registry.Presets}))); description != "" && description != text {
 			if text != "" {
 				description += "\n\n" + text

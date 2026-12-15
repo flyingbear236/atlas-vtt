@@ -199,6 +199,9 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 				if p.visionAssetKey == viewKey && p.session == ss.ID && p.member.ID == m.ID &&
 					p.sceneID == r.URL.Query().Get("scene") && peerUsesPlayerProjection(p) {
 					allowed = rasterVisibleToPeer(ss, p, parts[0], !raster.UniversalMedia(ss.Assets[parts[0]]) || mediaPartSide(parts[1]) > 0 || parts[1] == "token.png")
+					if !allowed && parts[1] == "token.png" && raster.IsCharacterArtworkAsset(ss.Assets[parts[0]]) {
+						allowed = p.allowsSightAvatar(ss.Scenes[p.sceneID], parts[0])
+					}
 					break
 				}
 			}

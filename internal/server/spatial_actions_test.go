@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -367,6 +368,64 @@ func TestRealtimeAreaEntryBetweenMovementSamples(t *testing.T) {
 			t.Fatal("temporary position escaped the movement transaction")
 		}
 		batch.rollback()
+	}
+}
+
+func TestRealtimeWallAndAreaKeepBothImpactsAtNetZero(t *testing.T) {
+	ss, _, scene := spatialFixture(t)
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset, err = ParseRulesetTOML(append(data, []byte(`
+[effect.contact]
+name = "Контакт"
+application = ['area']
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "value - 3" }
+`)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := scene.Tokens["a"]
+	to := from
+	to.X = 50
+	floor := scene.Floors[from.FloorID]
+	zero, pass := int64(0), false
+	rules := []board.CrossingEffect{{Event: "move", Effect: "contact", Duration: &zero}}
+	floor.Obstacles = &board.ObstacleGeometry{
+		Nodes:    map[string]geom.ScenePoint{"p": {X: 10, Y: -10}, "q": {X: 10, Y: 10}},
+		Segments: map[string]board.ObstacleSegment{"wall": {A: "p", B: "q", Kind: "wall", Overrides: board.ObstacleProperties{CrossingEffects: &rules, BlocksMovement: &pass}}},
+	}
+	scene.Floors[from.FloorID] = floor
+	scene.ObstacleSettings.Collisions = true
+	scene.rebuildRuntime()
+	setup := effectClockBatch{ss: ss}
+	req := &manualAreaRequest{EffectID: "burning", FloorID: from.FloorID, Center: geom.ScenePoint{X: 35}, RadiusMeters: .5, DurationMS: -1, Color: "#e2a36e", TickAt: "immediate", SourceFields: capturedFields{"source.damage": int64(-3)}}
+	if err := setup.createManualArea(scene, req, from.FloorID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	b := effectClockBatch{ss: ss, realtime: &realtimeImpactPath{scene: scene, from: from, to: to, end: 1}}
+	hits, err := movementCrossingsAt(ss, scene, from.FloorID, auraPoint(from), auraPoint(to), false, true)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("wall: %v, %v", hits, err)
+	}
+	if err := b.applyMovementGrants("hero", hits, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	boundary, transit := ss.realtimeAreaEntries(scene, from, to)
+	if err := b.reconcileRealtimeMove(scene, from, to, boundary, transit); err != nil {
+		t.Fatal(err)
+	}
+	b.bindRealtimeImpacts(scene, to, motionStamp{Stream: 7, Index: 3})
+	if len(b.impactEvents) != 2 || b.realtimeTiming.Stream != 7 || b.realtimeTiming.Index != 3 || ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() != 30 {
+		t.Fatalf("expected two impacts and zero net damage: %+v", b.impactEvents)
+	}
+	for i, delta := range []string{"-3", "3"} {
+		e := b.impactEvents[i]
+		if e.fraction == nil || math.Abs(*e.fraction-[]float64{.2, .6}[i]) > 1e-6 || len(e.changes["hero"]) != 1 || e.changes["hero"][0].Delta != delta {
+			t.Fatalf("impact %d: %+v", i, e)
+		}
 	}
 }
 

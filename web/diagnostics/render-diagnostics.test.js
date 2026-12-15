@@ -1,6 +1,45 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {IncomingDelay,RenderDiagnostics,summarize} from './render-diagnostics.js';
+import {Outbox} from '../session/reliability.js';
+
+function networkHarness(){
+ const nodes=new Map(),mount={querySelector(key){if(!nodes.has(key))nodes.set(key,{value:'0'});return nodes.get(key);}};
+ const t=clock(),events=[],diag=new RenderDiagnostics({mount,send:()=>false,context:()=>({}),now:t.now});
+ const attach=()=>diag.attach(msg=>events.push([msg,t.now()]),()=>assert.fail('overflow'),item=>events.push([item.message,t.now()]),{...t,random:()=>1});
+ return {t,diag,events,attach,nodes};
+}
+test('independent WS paths, batching, a temporary hold and immediate probes',()=>{
+ const {t,diag,events,attach,nodes}=networkHarness(),incoming=attach();
+ diag.transmit('move','zero');incoming.push('zero-in',0,1);assert.equal(t.tasks.size,0);
+ diag.configure(50,25,100,50,0,100);
+ diag.transmit('move','a');incoming.push('patch',0,1);t.advance(10);
+ diag.transmit('move','b');diag.transmit('diagnosticPing','probe');
+ t.advance(199);assert.deepEqual(events,[['zero',0],['zero-in',0],['probe',10],['patch',75]]);
+ t.advance(200);assert.deepEqual(events.slice(-2),[['a',200],['b',200]]);
+ nodes.get('[data-out-hold]').onclick();diag.transmit('move','c');t.advance(499);assert.equal(events.length,6);
+ t.advance(500);assert.deepEqual(events.at(-1),['c',500]);
+ diag.motion({time:120,cursor:20,origin:300,delay:150,jitter:30},60,500);
+ const w=diag.currentWindow(500);assert.equal(w.out_delay_ms,100);assert.equal(w.metrics.motion_reserve_ms.mean,100);assert.equal(w.metrics.motion_lag_ms.mean,180);
+});
+test('disconnect and replacement invalidate both queues without cancelling a new connection',()=>{
+ const {t,diag,events,attach}=networkHarness(),old=attach();
+ diag.configure(100,0,100,0);diag.transmit('move','old');old.push('old-in',0,1);
+ const fresh=attach();diag.transmit('move','new');diag.disconnected(old,1000);t.advance(120);
+ assert.deepEqual(events,[['new',100]]);
+ diag.transmit('move','stale');diag.disconnected(fresh,1000);t.advance(500);assert.equal(events.length,1);assert.equal(t.tasks.size,0);
+});
+test('a blocked delayed final never leaves the client and other transforms retain sequence numbers',()=>{
+ const {t,diag,events,attach}=networkHarness();attach();diag.configure(0,0,100,0);
+ let saved=JSON.stringify({client:'x',seq:0,queue:[]});
+ const storage={getItem:()=>saved,setItem:(_,s)=>saved=s};
+ const box=new Outbox(storage,'k',cmd=>{diag.transmit(cmd.type,String(cmd.seq),cmd);return true;},()=>{},()=>{});
+ const first=box.enqueue('final',{token:{id:'a'}});box.enqueue('final',{token:{id:'a'}});box.enqueue('final',{token:{id:'a'},administrativeMove:true});
+ diag.outgoing.remove(item=>item.command===first);
+ box.cancelPositions(c=>c.token.id==='a',new Set([first]));
+ t.advance(150);assert.deepEqual(events,[['3',100]]);assert.equal(box.inflight,true);
+ assert.equal(new Outbox(storage,'k').data.queue[0].seq,3);
+});
 
 function clock(){let now=0,id=0;const tasks=new Map();return {now:()=>now,schedule(fn,ms){tasks.set(++id,{fn,at:now+ms});return id;},cancel(id){tasks.delete(id);},advance(to){while(true){const next=[...tasks].filter(([,t])=>t.at<=to).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;tasks.delete(next[0]);now=next[1].at;next[1].fn();}now=to;},tasks};}
 

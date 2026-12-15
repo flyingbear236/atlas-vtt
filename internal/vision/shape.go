@@ -176,12 +176,13 @@ func (s Shape) Events(r float64) []float64 {
 // Campaign presentation settings and authoritative vision geometry.
 // Animation durations never change the cost or legality of movement.
 type VisionVisualSettings struct {
-	SoftEdges     bool    `json:"softEdges"`
-	RevealMS      int     `json:"revealMs"`
-	AngleOverride int     `json:"angleOverride"`
-	CombatMoveMS  int     `json:"combatMoveMs"`
-	EntityFade    bool    `json:"entityFade"`
-	ShapeMode     int     `json:"shapeMode"`
-	NearRadius    float64 `json:"nearRadius"`
-	ShapeOffset   float64 `json:"shapeOffset"`
+	MemoryDisabled bool    `json:"memoryDisabled,omitempty"`
+	SoftEdges      bool    `json:"softEdges"`
+	RevealMS       int     `json:"revealMs"`
+	AngleOverride  int     `json:"angleOverride"`
+	CombatMoveMS   int     `json:"combatMoveMs"`
+	EntityFade     bool    `json:"entityFade"`
+	ShapeMode      int     `json:"shapeMode"`
+	NearRadius     float64 `json:"nearRadius"`
+	ShapeOffset    float64 `json:"shapeOffset"`
 }

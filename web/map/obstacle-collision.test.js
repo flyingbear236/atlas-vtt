@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canMoveTokenSegment,constrainTokenMovement} from './movement-geometry.js';
 import {obstacleContact} from './obstacle-collision.js';
-import {paint} from '../themes/theme.js';
+import {chipPath} from './obstacle-markers.js';
 import {ObstacleEditor,splitObstacle,insertOpening,openingEnd,slideNode,segmentDistance,presetIndicators,directionalIndicators,presetHint,STANDARD_PRESETS} from './obstacle-editor.js';
 
 const point=(x,y)=>({x,y});
@@ -177,7 +177,7 @@ test('preset groups, selection, brush toggle and separate pencil editor',t=>{
  const preset={name:'Ящик',kind:'wall',properties:{blocksMovement:true}};let edited=null;
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:preset}}),presetsPanel:node('div'),mode:{value:'chain'},changed(){},focus(){},presetCard(id,p){edited=[id,p];}});
  editor.renderPresets();const [,standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,7);
- const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,4);
+ const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,3);
  const sample=row.children[0].children[0].children[1],glassSample=editor.presetDashSamples.get(' standard:window');assert.equal(sample.dataset.visible,'false');assert.equal(glassSample.style.color,'#83d9ec');assert.equal(glassSample.dataset.visible,'true');
  row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);assert.equal(editor.presetsPanel.children.length,5);
  assert.equal(editor.dashInput.attributes.role,'switch');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'true');assert.equal(editor.dashEnabled(),true);assert.equal(editor.newSegment().color,'#ded6be');assert.equal(sample.style.color,'#ded6be');assert.equal(sample.dataset.visible,'true');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'false');assert.equal(editor.dashEnabled(),false);assert.equal(sample.dataset.visible,'false');assert.equal(sample.style.color,'');assert.match(row.children[0].attributes['aria-description'],/Пунктир: скрыт/);
@@ -242,13 +242,17 @@ test('closing a contour along an existing edge replaces it without duplicating i
 });
 
 function visionArrows(editor){
- const arrows=[],stack=[];let path=[],matrix=[1,0,0,1,0,0];
- const transform=(x,y)=>point(matrix[0]*x+matrix[2]*y+matrix[4],matrix[1]*x+matrix[3]*y+matrix[5]);
+ // Inspect the actual filled v10 silhouette and the eye stroke. Recover the
+ // destination vector from the canvas transform and the slot's normal offset.
+ const arrows=[],stack=[];let matrix=[1,0,0,1,0,0],chip=null;
+ const transform=(m,x,y)=>point(m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]);
  const mul=(a,b,c,d,e,f)=>{const [A,B,C,D,E,F]=matrix;matrix=[A*a+C*b,B*a+D*b,A*c+C*d,B*c+D*d,A*e+C*f+E,B*e+D*f+F];};
  globalThis.Path2D??=class {constructor(d){this.d=d;}};
- const ctx={globalAlpha:1,save(){stack.push([matrix.slice(),this.globalAlpha]);},restore(){[matrix,this.globalAlpha]=stack.pop();},setLineDash(){},arc(){},rect(){},roundRect(){},closePath(){},translate(x,y){mul(1,0,0,1,x,y);},rotate(a){mul(Math.cos(a),Math.sin(a),-Math.sin(a),Math.cos(a),0,0);},scale(x,y){mul(x,0,0,y,0,0);},fillText(){},
-  beginPath(){path=[];},moveTo(x,y){path.push(point(x,y));},lineTo(x,y){path.push(point(x,y));},stroke(){},
-  fill(){if(path.length!==3||Math.abs(path[1].y+9)>1e-8||this.fillStyle!==paint.ok)return;const from=transform((path[0].x+path[2].x)/2,path[1].y),to=transform(path[1].x,path[1].y),center=transform(0,0);arrows.push({center:point(Math.round(center.x),Math.round(center.y)),dir:point(Math.round((to.x-from.x)/Math.hypot(to.x-from.x,to.y-from.y)),Math.round((to.y-from.y)/Math.hypot(to.x-from.x,to.y-from.y)))});}};
+ const ctx={globalAlpha:1,save(){stack.push([matrix.slice(),this.globalAlpha]);},restore(){[matrix,this.globalAlpha]=stack.pop();},setLineDash(){},arc(){},rect(){},roundRect(){},closePath(){},translate(x,y){mul(1,0,0,1,x,y);},rotate(a){mul(Math.cos(a),Math.sin(a),-Math.sin(a),Math.cos(a),0,0);},scale(x,y){mul(x,0,0,y,0,0);},fillText(){},quadraticCurveTo(){},
+  beginPath(){},moveTo(){},lineTo(){},
+  fill(p){if(!p)return;for(let mask=0;mask<4;mask++)if(p.d===chipPath(mask)){chip={mask,matrix:matrix.slice()};break;}},
+  stroke(p){if(p?.d!=='M-9 0Q0-12 9 0Q0 12-9 0Z'||!chip)return;const {mask,matrix:m}=chip;if(mask===1||mask===2){const sign=mask===1?1:-1;const center=transform(m,0,-sign*19),dir=transform(m,0,sign),origin=transform(m,0,0);const length=Math.hypot(dir.x-origin.x,dir.y-origin.y);arrows.push({center:point(Math.round(center.x),Math.round(center.y)),dir:point(Math.round((dir.x-origin.x)/length),Math.round((dir.y-origin.y)/length))});}chip=null;}
+ };
  editor.draw(ctx,{left:0,top:60,right:350,bottom:300});
  return arrows.map(a=>({center:a.center,dir:point(a.dir.x||0,a.dir.y||0)})).sort((a,b)=>a.center.x-b.center.x||a.center.y-b.center.y||a.dir.x-b.dir.x||a.dir.y-b.dir.y);
 }
@@ -390,16 +394,15 @@ test('selected edge controls show mixed values and patch only the targeted prope
  const dash=editor.selectionSummary.children[2];
  const [,group]=editor.selection.children[0].children[1].children;
  assert.equal(editor.selectionDetails.open,false);
- const [move,vision,action,preview]=group.children;
+ const [move,vision,action]=group.children;assert.equal(group.children.length,3);
  assert.equal(dash.attributes['aria-pressed'],'mixed');
  assert.ok(group.children.every(b=>b.attributes['aria-pressed']==='mixed'));
- dash.onclick();move.onclick();vision.onclick();action.onclick();preview.onclick();
+ dash.onclick();move.onclick();vision.onclick();action.onclick();
  assert.deepEqual(patches,[
   {glass:{...g.segments.glass,color:'#83d9ec'}},
   {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,blocksMovement:true}}},
   {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,blocksVision:true}}},
   {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,actions:{projectile:true,default:true}}}},
-  {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,publicPreview:true}}},
  ]);
  editor.multi=new Set(['wall']);
  editor.renderSelection();

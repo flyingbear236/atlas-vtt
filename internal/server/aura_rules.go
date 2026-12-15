@@ -13,19 +13,20 @@ import (
 // A persistent circle can be bound to the acting token. Only this compact
 // configuration is authorable. Identity and encounter history are server-owned.
 type auraRule struct {
-	Combat       string `json:"combat,omitempty"`
-	Outside      string `json:"outside,omitempty"`
-	Continuation string `json:"continuation,omitempty"`
-	Limit        string `json:"limit,omitempty"`
-	Priority     int64  `json:"priority,omitempty"`
-	Trigger      string `json:"trigger"`
-	Targets      string `json:"targets,omitempty"`
-	IncludeSelf  bool   `json:"includeSelf,omitempty"`
-	Repeat       string `json:"repeat,omitempty"`
-	IntervalMS   int64  `json:"intervalMs,omitempty"`
-	GrantSeconds int64  `json:"grantSeconds,omitempty"`
-	Action       string `json:"action,omitempty"`
-	Disabled     bool   `json:"disabled,omitempty"`
+	Combat       string   `json:"combat,omitempty"`
+	Outside      string   `json:"outside,omitempty"`
+	Continuation string   `json:"continuation,omitempty"`
+	Limit        string   `json:"limit,omitempty"`
+	Priority     int64    `json:"priority,omitempty"`
+	Trigger      string   `json:"trigger,omitempty"`
+	Triggers     []string `json:"triggers,omitempty"`
+	Targets      string   `json:"targets,omitempty"`
+	IncludeSelf  bool     `json:"includeSelf,omitempty"`
+	Repeat       string   `json:"repeat,omitempty"`
+	IntervalMS   int64    `json:"intervalMs,omitempty"`
+	GrantSeconds int64    `json:"grantSeconds,omitempty"`
+	Action       string   `json:"action,omitempty"`
+	Disabled     bool     `json:"disabled,omitempty"`
 }
 
 type auraBinding struct {
@@ -38,13 +39,63 @@ type auraBinding struct {
 	ElapsedMS int64                  `json:"elapsedMs,omitempty"`
 }
 
-type auraContact struct {
+type auraTriggerHistory struct {
 	Turn   string `json:"turn,omitempty"`
 	Round  string `json:"round,omitempty"`
 	Phase  string `json:"phase,omitempty"`
-	Inside bool   `json:"inside,omitempty"`
 	Fired  bool   `json:"fired,omitempty"`
 	NextMS int64  `json:"nextMs,omitempty"`
+}
+type auraContact struct {
+	Inside  bool                  `json:"inside,omitempty"`
+	NextMS  int64                 `json:"nextMs,omitempty"` // only the inside timer
+	History [4]auraTriggerHistory `json:"history,omitempty"`
+}
+
+func (r auraRule) triggerList() []string {
+	if len(r.Triggers) > 0 {
+		return r.Triggers
+	}
+	return []string{r.Trigger}
+}
+func (r auraRule) hasTrigger(kind string) bool {
+	if len(r.Triggers) == 0 {
+		return r.Trigger == kind
+	}
+	return slices.Contains(r.Triggers, kind)
+}
+func auraHistoryIndex(kind string) int {
+	switch kind {
+	case "enter":
+		return 0
+	case "exit":
+		return 1
+	case "turn_start":
+		return 2
+	case "turn_end":
+		return 3
+	}
+	return -1
+}
+func auraEventKind(e auraEvent) string {
+	if e.Reason == "turn_start" || e.Reason == "turn_end" {
+		return e.Reason
+	}
+	if e.Enter {
+		return "enter"
+	}
+	return "exit"
+}
+func (c auraContact) keep(r auraRule, now int64, combat bool, turn, round string) bool {
+	if c.Inside {
+		return true
+	}
+	for _, h := range c.History {
+		if h.Fired || h.NextMS > now || combat && (r.Limit == "turn" && turn != "" && h.Turn == turn || r.Limit == "round" && round != "" && h.Round == round) {
+			return true
+		}
+	}
+	return false
 }
 
 func readAuraRule(fields map[string]any) (*auraRule, error) {
@@ -56,7 +107,7 @@ func readAuraRule(fields map[string]any) (*auraRule, error) {
 	if !ok {
 		return nil, fmt.Errorf("area.aura must be a table")
 	}
-	a := &auraRule{Trigger: "inside"}
+	a := &auraRule{}
 	for key, v := range f {
 		ok = false
 		switch key {
@@ -72,6 +123,19 @@ func readAuraRule(fields map[string]any) (*auraRule, error) {
 			a.Priority, ok = v.(int64)
 		case "trigger":
 			a.Trigger, ok = v.(string)
+		case "triggers":
+			list, valid := v.([]any)
+			ok = valid && len(list) > 0 && len(list) <= 5
+			if ok {
+				for _, item := range list {
+					kind, valid := item.(string)
+					if !valid {
+						ok = false
+						break
+					}
+					a.Triggers = append(a.Triggers, kind)
+				}
+			}
 		case "targets":
 			a.Targets, ok = v.(string)
 		case "include_self":
@@ -96,6 +160,12 @@ func readAuraRule(fields map[string]any) (*auraRule, error) {
 			return nil, fmt.Errorf("invalid area.aura.%s", key)
 		}
 	}
+	if a.Trigger != "" && len(a.Triggers) > 0 {
+		return nil, fmt.Errorf("area.aura: choose trigger or triggers")
+	}
+	if a.Trigger == "" && len(a.Triggers) == 0 {
+		a.Trigger = "inside"
+	}
 	return a, nil
 }
 
@@ -107,22 +177,41 @@ func (r auraRule) validate(spatial AreaSpatial, retain bool, phase string, perio
 		return fmt.Errorf("Некорректные правила ауры для боя")
 	}
 	if (r.Combat == "manual" || r.Outside == "start_combat") && r.Action == "" ||
-		r.Outside == "start_combat" && (r.Combat == "off" || r.Trigger != "enter" && r.Trigger != "exit") {
+		r.Outside == "start_combat" && (r.Combat == "off" || !r.hasTrigger("enter") && !r.hasTrigger("exit")) {
 		return fmt.Errorf("Ручная проверка требует внутреннего действия на границе ауры")
 	}
-	if !slices.Contains([]string{"inside", "enter", "exit", "turn_start", "turn_end"}, r.Trigger) ||
-		!slices.Contains([]string{"", "opposite", "players", "npc", "all"}, r.Targets) ||
+	seen := map[string]bool{}
+	if len(r.Triggers) > 0 && r.Trigger != "" {
+		return fmt.Errorf("Выберите trigger или triggers")
+	}
+	for _, kind := range r.triggerList() {
+		if seen[kind] || !slices.Contains([]string{"inside", "enter", "exit", "turn_start", "turn_end"}, kind) {
+			return fmt.Errorf("Некорректный или повторный триггер ауры: %s", kind)
+		}
+		seen[kind] = true
+	}
+	if !slices.Contains([]string{"", "opposite", "players", "npc", "all"}, r.Targets) ||
 		!slices.Contains([]string{"", "each", "once", "interval"}, r.Repeat) {
 		return fmt.Errorf("Некорректный режим, цели или частота ауры")
 	}
-	if r.IntervalMS < 0 || r.IntervalMS > maxTimedMS || (r.Repeat == "interval") != (r.IntervalMS > 0) {
-		return fmt.Errorf("Интервал ауры требует положительного interval_ms только для repeat = interval")
+	if r.IntervalMS < 0 || r.IntervalMS > maxTimedMS || r.Repeat == "interval" && r.IntervalMS == 0 || r.IntervalMS > 0 && r.Repeat != "interval" && !r.hasTrigger("inside") {
+		return fmt.Errorf("Укажите положительный interval_ms для repeat = interval или периодической inside-ауры")
 	}
 	if spatial.BlocksVision || spatial.Actions != nil && len(*spatial.Actions) > 0 || spatial.ActorEffects != nil && len(*spatial.ActorEffects) > 0 || spatial.TargetEffects != nil && len(*spatial.TargetEffects) > 0 || spatial.CrossingEffects != nil && len(*spatial.CrossingEffects) > 0 || retain {
 		return fmt.Errorf("Аура не поддерживает дым, правила пересечения статической области или сохранение после выхода")
 	}
-	if r.Trigger == "inside" {
-		if r.Action != "" || r.GrantSeconds != 0 || r.Repeat == "once" || r.Repeat == "interval" {
+	if r.hasTrigger("inside") {
+		if len(r.triggerList()) > 1 && !r.periodicInside() {
+			return fmt.Errorf("Комбинация inside с другими триггерами требует interval_ms")
+		}
+		if r.periodicInside() {
+			if r.IntervalMS < 250 {
+				return fmt.Errorf("Минимальный интервал inside-ауры — 250 мс")
+			}
+			if !periodic || r.Action != "" || r.GrantSeconds != 0 || phase != "" || r.Combat == "manual" || r.Outside == "start_combat" || (r.Limit != "" || r.Repeat == "once") && len(r.triggerList()) == 1 || r.Continuation != "" && r.Continuation != "continue" {
+				return fmt.Errorf("Периодическая inside-аура требует периодического эффекта, автоматического исполнения, без tick_at области и остановки; once и limit допустимы только для дополнительных событий")
+			}
+		} else if r.Action != "" || r.GrantSeconds != 0 || r.Repeat == "once" || r.Repeat == "interval" {
 			return fmt.Errorf("Для постоянного воздействия выберите эффект без ограничения входов")
 		}
 	} else {
@@ -250,28 +339,39 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, cid, action string, a
 func (a AreaEffect) auraTime(now time.Time, ss *Session) int64 {
 	elapsed := a.Aura.ElapsedMS
 	if !ss.EffectTimeDisabled && ss.CombatSceneID == "" && !a.anchor.IsZero() {
-		elapsed += max(int64(0), now.Sub(a.anchor).Milliseconds())
+		debit := max(int64(0), now.Sub(a.anchor).Milliseconds())
+		if a.RemainingMS >= 0 {
+			debit = min(debit, a.RemainingMS)
+		}
+		elapsed += debit
 	}
 	return elapsed
 }
 
-func (ss *Session) auraNPC(t Token) bool {
-	c := ss.CharacterInstances[t.CharacterInstanceID]
-	kind := ss.Ruleset.Registry.Presets[c.PresetID].Kind
-	if kind == "npc" || kind == "monster" {
-		return true
-	}
-	return !slices.ContainsFunc(t.OwnerIDs, func(id string) bool {
+// Effective role is derived from live ownership, never written to a shared preset.
+func (ss *Session) effectiveTokenKind(t Token) string {
+	if slices.ContainsFunc(t.OwnerIDs, func(id string) bool {
 		m := ss.Members[id]
 		return m != nil && !m.Revoked && !memberIsGM(m)
-	})
+	}) {
+		return "character"
+	}
+	c := ss.CharacterInstances[t.CharacterInstanceID]
+	if ss.Ruleset.Registry.Presets[c.PresetID].Kind == "monster" {
+		return "monster"
+	}
+	return "npc"
 }
+
+func (ss *Session) auraNPC(t Token) bool { return ss.effectiveTokenKind(t) != "character" }
+
+func (r auraRule) periodicInside() bool { return r.hasTrigger("inside") && r.IntervalMS > 0 }
 
 func (a auraRule) active(inCombat bool) bool {
 	if inCombat {
 		return a.Combat != "off"
 	}
-	return !a.Disabled && a.Outside != "off" && a.Trigger != "turn_start" && a.Trigger != "turn_end"
+	return !a.Disabled && a.Outside != "off" && (a.hasTrigger("inside") || a.hasTrigger("enter") || a.hasTrigger("exit"))
 }
 
 func (ss *Session) auraTarget(a *auraBinding, source, target Token, combat ...bool) bool {
@@ -281,11 +381,23 @@ func (ss *Session) auraTarget(a *auraBinding, source, target Token, combat ...bo
 	if source.CharacterInstanceID == target.CharacterInstanceID {
 		return a.IncludeSelf && source.ID == target.ID
 	}
-	npc := ss.auraNPC(target)
-	if len(combat) > 0 && combat[0] && a.Targets != "" && a.Targets != "opposite" {
-		return a.Targets == "all" || (a.Targets == "npc") == npc
+	npc, sourceNPC := ss.auraNPC(target), ss.auraNPC(source)
+	inCombat := len(combat) > 0 && combat[0]
+	if !inCombat && npc && sourceNPC {
+		return false
 	}
-	return ss.auraNPC(source) != npc && (a.Targets != "npc" || npc) && (a.Targets != "players" || !npc)
+	switch a.Targets {
+	case "opposite":
+		return npc != sourceNPC
+	case "players":
+		return !npc
+	case "npc":
+		return npc
+	case "all":
+		return true
+	default:
+		return !inCombat || npc != sourceNPC
+	}
 }
 
 func (a AreaEffect) auraSource(scene *Scene) (Token, bool) {
@@ -295,7 +407,7 @@ func (a AreaEffect) auraSource(scene *Scene) (Token, bool) {
 
 func (a AreaEffect) auraRecipients() []string {
 	var ids []string
-	if a.Aura.Trigger == "inside" {
+	if a.Aura.hasTrigger("inside") && !a.Aura.periodicInside() {
 		for cid, c := range a.Aura.Contacts {
 			if c.Inside {
 				ids = append(ids, cid)
@@ -316,7 +428,7 @@ func (a AreaEffect) validateAura(ss *Session) error {
 		return fmt.Errorf("invalid aura binding")
 	}
 	for cid, c := range r.Contacts {
-		if defs.ValidateID(cid) != nil || c.NextMS < 0 {
+		if defs.ValidateID(cid) != nil || c.NextMS < 0 || slices.ContainsFunc(c.History[:], func(h auraTriggerHistory) bool { return h.NextMS < 0 }) {
 			return fmt.Errorf("invalid aura contact")
 		}
 	}

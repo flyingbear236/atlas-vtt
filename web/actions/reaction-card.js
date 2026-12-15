@@ -106,9 +106,9 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
  const executionQuote=q=>mode(q)?.combat||q.execution;
  const execution=executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'Недоступно':costSummary(applicable.map(executionQuote),statDefinitions));
  const spending=spendSummary(applicable);
- const trigger=({appearance:'Появление цели',enter:'Вход в область',defend:'Ответ на действие'})[rule.trigger]||rule.trigger;
+ const trigger=({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
  return {r,minimum:Number(rule.min_radius??rule.radius),maximum:Number(rule.radius),angle:Number(rule.angle??360),variable,spatial:rule.trigger!=='defend',trigger,auto:!!rule.auto,
-  geometry:rule.trigger==='defend'?trigger:`${r===null?`${fmt(Number(rule.min_radius))}–${fmt(Number(rule.radius))}`:fmt(r)} м · ${fmt(Number(rule.angle??360))}°`,
+  geometry:rule.trigger==='defend'?'Ответ на действие':`${r===null?`${fmt(Number(rule.min_radius))}–${fmt(Number(rule.radius))}`:fmt(r)} м · ${fmt(Number(rule.angle??360))}°`,
   metrics:metrics(active.length?active:!variable&&!quotes.length&&preview?[{result:preview}]:[]),
   preparation:costSummary(active.map(q=>q.preparation),statDefinitions),execution:[execution,spending].filter(Boolean).join(' · '),
   preparationDetail:priceDetails(active,statDefinitions,q=>q.preparation),executionDetail:executionOverride??priceDetails(applicable,statDefinitions,executionQuote),
@@ -139,11 +139,18 @@ export function renderReactionCard(container,options){
  const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
  const body=el('span','reaction-main'),data=el('span','reaction-data'),top=el('span','reaction-geometry');
  top.append(el('strong','',m.geometry));top.title=m.detail;
- if(m.auto){const icon=svgNode(doc,'svg',{viewBox:'0 0 24 24',class:'reaction-auto',role:'img','aria-label':'Автоматическая реакция'});icon.append(svgNode(doc,'path',{d:'m13 2-9 12h7l-1 8 10-12h-7z'}));top.append(icon);}
+
  data.append(top);const result=el('span','reaction-metrics');
  for(const metric of m.metrics){const field=el('span','reaction-metric');field.title=`${metric.label}\n${metric.detail}`;if(metric.showLabel)field.append(el('small','',metric.label));field.append(el('strong','',metric.text));result.append(field);}
  if(m.metrics.length)data.append(result);body.append(miniature(doc,m,options.scale),data);
- const footer=el('span','reaction-prices');
- for(const [label,value,detail] of [['Подготовка',m.preparation,m.preparationDetail],['Реакция',m.execution,m.executionDetail]]){const part=el('span','reaction-price');part.title=detail;part.append(el('small','',label),el('strong','',value));if(label==='Подготовка'&&m.unavailable)part.classList.add('insufficient');footer.append(part);}
- container.replaceChildren(body,footer);
+ const price=(label,value,detail)=>{const part=el('span','reaction-price');part.title=detail;part.append(el('small','',label),el('strong','',value));return part;};
+ const left=el('span','reaction-left'),right=el('span','reaction-right'),prep=price('Подготовка',m.preparation,m.preparationDetail);
+ if(m.unavailable)prep.classList.add('insufficient');
+ if(options.heading)left.append(options.heading);else if(options.name)left.append(el('strong','reaction-title',options.name));
+ left.append(body,prep);
+ const mode=el('span',`reaction-mode ${m.auto?'auto':'manual'}`),icon=svgNode(doc,'svg',{viewBox:'0 0 24 24',class:'reaction-mode-icon','aria-hidden':'true'});
+ icon.append(svgNode(doc,'path',{d:m.auto?'m13 2-9 12h7l-1 8 10-12h-7z':'M5 3l6 17 2-7 7-2L5 3z M16 3v3 M21 7l-3 1 M3 15l-2 2'}));
+ mode.append(icon,el('span','',m.auto?'Авто':'Вручную'));
+ right.append(el('small','reaction-trigger',m.trigger),mode,price('При срабатывании',m.execution,m.executionDetail));
+ container.replaceChildren(left,right);
 }

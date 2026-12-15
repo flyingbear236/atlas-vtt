@@ -1,4 +1,7 @@
 import {currentTokenPosition,headingStep,normalizeHeading} from './token-controls.js';
+import {playRemoteTokenPosition,segmentHeading} from './motion-playback.js';
+import {passageProgress} from '../vision/maneuver-sight.js';
+export {queueRemoteTokenPosition} from './motion-playback.js';
 import {paint,current as appearance} from '../themes/theme.js';
 import {visualCombatStatus} from '../actions/action-visual-gate.js';
 import {artworkSpec} from '../scene/rendering.js';
@@ -84,7 +87,7 @@ function drawTokenEffectBadge(ctx,item,top,names,mode,badges,viewport){
   drawTagIcon(ctx,icon,left+5,middle-EFFECT_ICON_SIZE/2,EFFECT_ICON_SIZE);
   ctx.fillText(text,left+5+EFFECT_ICON_COLUMN,middle);
  }
- badges.push({tokenId:item.t.id,left,top:y,right,bottom});
+ if(!item.history)badges.push({tokenId:item.t.id,left,top:y,right,bottom});
 }
 
 export function tokenEffectBadgeAt(badges,x,y){
@@ -108,55 +111,27 @@ export function turnArrowGeometry(camera,viewport,token){
 }
 
 export function startConfirmedCombatMove(from,to,now,duration){return {fromX:from.x,fromY:from.y,toX:to.x,toY:to.y,start:now,duration,...(Number.isFinite(from.lookAngle)&&Number.isFinite(to.lookAngle)?{fromAngle:from.lookAngle,toAngle:to.lookAngle}:{})};}
-export function confirmedCombatPose(move,now){const t=move.duration>0?Math.max(0,Math.min(1,(now-move.start)/move.duration)):1;return {x:move.fromX+(move.toX-move.fromX)*t,y:move.fromY+(move.toY-move.fromY)*t,done:t>=1,...(Number.isFinite(move.fromAngle)?{heading:((move.fromAngle+((move.toAngle-move.fromAngle+540)%360-180)*t)%360+360)%360}:{})};}
+export function confirmedCombatPose(move,now){
+ const t=passageProgress(move,now);
+ return {x:t===1?move.toX:move.fromX+(move.toX-move.fromX)*t,y:t===1?move.toY:move.fromY+(move.toY-move.fromY)*t,done:t>=1,...(Number.isFinite(move.fromAngle)?{heading:segmentHeading(move.fromAngle,move.toAngle,t)}:{})};
+}
 
-const REMOTE_POSITION_DELAY=150;
-const MAX_REMOTE_POSITION_SAMPLES=16;
-// Anchor server sample times to the local clock at the start of the stream.
-// Packets that arrive together keep their original spacing.
-export function queueRemoteTokenPosition(visual,token,sampleTime,receivedAt){
- if(!Number.isFinite(sampleTime)||!Number.isFinite(receivedAt))return;
- let track=visual.remotePositions;
- const offset=receivedAt-sampleTime;
- if(!track||receivedAt-track.receivedAt>600||sampleTime<track.sampleTime){
-  track={samples:[{x:visual.x,y:visual.y,time:receivedAt+REMOTE_POSITION_DELAY-50}],offset};
-  visual.remotePositions=track;
-  visual.vx=visual.vy=0;
- }
- track.receivedAt=receivedAt;
- track.sampleTime=sampleTime;
- const samples=track.samples;
- if(samples.at(-1).time<receivedAt){
-  // After an interruption resume from the displayed point, including when a
-  // newly delivered sample is already past its nominal playback time.
-  samples.splice(0,samples.length,{x:visual.x,y:visual.y,time:receivedAt});
- }
- const last=samples.at(-1);
- const minTime=last.time===receivedAt?receivedAt+60:last.time+40;
- const time=Math.max(last.time,Math.min(receivedAt+REMOTE_POSITION_DELAY+100,Math.max(minTime,sampleTime+track.offset+REMOTE_POSITION_DELAY)));
- const point={x:token.x,y:token.y,time};
- if(time<=last.time)samples[samples.length-1]=point;
- else samples.push(point);
- if(samples.length>MAX_REMOTE_POSITION_SAMPLES)samples.splice(1,1);
-}
-function playRemoteTokenPosition(visual,samples,now){
- while(samples.length>1&&samples[1].time<=now)samples.shift();
- const [from,to]=samples;
- const fraction=to?Math.max(0,(now-from.time)/(to.time-from.time)):0;
- visual.x=from.x+(to?(to.x-from.x)*fraction:0);
- visual.y=from.y+(to?(to.y-from.y)*fraction:0);
- return !!to;
-}
 // A damped approach keeps velocity across packets without predicting a
 // position the server has never accepted. Used for untimed corrections.
-export function followTokenPosition(visual,token,now,delta){
+export function followTokenPosition(visual,token,now,delta,correct){
  const samples=visual.remotePositions?.samples;
  const last=samples?.at(-1);
- if(last&&last.x===token.x&&last.y===token.y)return playRemoteTokenPosition(visual,samples,now);
+ if(last&&last.x===token.x&&last.y===token.y&&last.heading===token.lookAngle)return playRemoteTokenPosition(visual,visual.remotePositions,now);
  if(samples)delete visual.remotePositions;
  if(visual.targetX!==token.x||visual.targetY!==token.y){
   const gap=now-(visual.sampleAt??now-50);
-  if(gap>0)visual.response=Math.max(65,Math.min(190,gap*1.25));
+  if(correct&&(visual.x!==token.x||visual.y!==token.y)){
+   // Restart on the checked straight segment without inherited lateral velocity.
+   visual.vx=visual.vy=0;
+   if(!correct(visual,token)){visual.x=token.x;visual.y=token.y;}
+   visual.response=65;
+  }
+  if(!correct&&gap>0)visual.response=Math.max(65,Math.min(190,gap*1.25));
   visual.targetX=token.x;visual.targetY=token.y;visual.sampleAt=now;
  }
  const dx=visual.x-token.x,dy=visual.y-token.y;
@@ -232,7 +207,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
+export function drawTokens({ctx,sight,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -250,6 +225,14 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
  for(const id of moving)if(tokens[id]?.floorId===floorId)candidates.set(id,tokens[id]);
  if(drag?.type==='token'&&tokens[drag.id]?.floorId===floorId)candidates.set(drag.id,tokens[drag.id]);
  const items=[];let animating=false,hoveredId;
+ const addItem=(t,v,history)=>{
+  const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale+(impactOffsets?.get(t.id)||0),y=(v.y-camera.y)*camera.scale;
+  if(x+diameter/2<-20||y+diameter/2<-20||x-diameter/2>viewport.w+20||y-diameter/2>viewport.h+20||resourceVisible&&!resourceVisible(v.x,v.y,t.size/2))return;
+  const opacity=alpha*(t.hidden?.45:1)*(t.opacity??1)*(history?1:revealAlpha?.(t.id)??1);
+  if(!history&&hover&&opacity>0&&(hover.x-x)**2+(hover.y-y)**2<=(diameter/2)**2)hoveredId=t.id;
+  const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):null,spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
+  items.push({t,history,x,y,diameter,spec,outside,name,alpha:opacity,heading:v.heading});
+ };
  for(const t of candidates.values()){
   const prior=visuals.get(t.id);
   const compatible=prior&&(prior.floorId===undefined||prior.floorId===t.floorId)&&(prior.transitionRevision??0)===(t.transitionRevision??0);
@@ -268,28 +251,28 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
    v.x=pose.x;v.y=pose.y;v.vx=v.vy=0;
    v.targetX=v.x;v.targetY=v.y;
    delete v.remotePositions;
-  }else movingPosition=followTokenPosition(v,t,now,delta);
-  const turning=followTokenHeading(v,heading??t.lookAngle,delta,heading!==undefined);
-  if(movingPosition||turning){animating=true;moving.add(t.id);}else moving.delete(t.id);
+  }else movingPosition=followTokenPosition(v,t,now,delta,correct);
+  const turning=(!v.remotePositions||heading!==undefined)&&followTokenHeading(v,heading??t.lookAngle,delta,heading!==undefined);
+  if(movingPosition||turning){animating=true;moving.add(t.id);}
+  else if(local||final) moving.add(t.id); // Recheck the displaced pose on release/ACK, even outside the camera.
+  else moving.delete(t.id);
   visuals.set(t.id,v);
-  const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale+(impactOffsets?.get(t.id)||0),y=(v.y-camera.y)*camera.scale;
-  if(x+diameter/2<0||y+diameter/2<0||x-diameter/2>viewport.w||y-diameter/2>viewport.h||resourceVisible&&!resourceVisible(v.x,v.y,t.size/2))continue;
-  const opacity=alpha*(t.hidden?.45:1)*(t.opacity??1)*(revealAlpha?.(t.id)??1);
-  if(hover&&opacity>0&&(hover.x-x)**2+(hover.y-y)**2<=(diameter/2)**2)hoveredId=t.id;
-  const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):null,spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
-  items.push({t,x,y,diameter,spec,outside,name,alpha:opacity,heading:v.heading});
+  if(!sight?.managed.has(t.id))addItem(t,v);
+ }
+ if(sight?.report.floorId===floorId){
+  for(const {face,pose} of sight.poses.values())addItem(face.token,pose,face);
  }
  artwork.begin(items.flatMap(i=>i.diameter>=24||i.t.id===selected?[i.spec.key,`label:${appearance.id}:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
  const paintItem=(ctx,item,collectHeadings)=>{const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
-  const display=characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(participants&&t.characterInstanceId&&!participants.has(t.id)),active=participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id;
+  const display=item.history?item.history.display:characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(!item.history&&participants&&t.characterInstanceId&&!participants.has(t.id)),active=!item.history&&participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id;
   if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||paint.muted;ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
   if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle=paint.warning;ctx.lineWidth=3;ctx.stroke();}
-  if(t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:paint.accent;ctx.lineWidth=outside?3:2;ctx.stroke();}
-  const showName=diameter>=24||t.id===selected,ring=active?11:t.id===selected||outside?7:0,layout=tokenLabelLayout(diameter,ring,showName);
+  if(!item.history&&t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:paint.accent;ctx.lineWidth=outside?3:2;ctx.stroke();}
+  const showName=diameter>=24||t.id===selected,ring=active?11:!item.history&&t.id===selected||outside?7:0,layout=tokenLabelLayout(diameter,ring,showName);
   if(Number.isFinite(item.heading)){
    const radius=diameter/2+ring,hovered=hoveredId===t.id;
    if(collectHeadings){
-    if(item.alpha>0)headingWedges.push({id:t.id,x,y,radius,heading:item.heading,hovered,alpha:item.alpha});
+    if(item.alpha>0)headingWedges.push({id:t.id,...(item.history?{history:true}:{}),x,y,radius,heading:item.heading,hovered,alpha:item.alpha});
    }else drawHeadingWedge(ctx,x,y,radius,item.heading,hovered,item.alpha);
    layout.nameTop+=10;layout.bottomBar+=10;layout.topBar-=9;
   }
@@ -307,7 +290,7 @@ export function drawTokens({ctx,camera,viewport,dpr,tokens,index,visuals,moving,
   // The chosen observer is painted once, above the mask, with the same
   // sprite and annotations as ordinary tokens. Never switch artwork based
   // on a point-in-polygon test at the apex of a narrow cone.
-  if(item.t.id===foregroundTokenId&&deferForeground?.(item.t,visuals.get(item.t.id),()=>{
+  if(!item.history&&item.t.id===foregroundTokenId&&deferForeground?.(item.t,visuals.get(item.t.id),()=>{
    const {t,x,y,diameter,spec,name}=item,display=characterDisplays?.[t.characterInstanceId];
    const radius=diameter/2+Math.max(24,spec.pad*diameter/spec.d);
    const nameWidth=diameter>=24||t.id===selected?Math.max(16,Math.min(650,name.length*9+10)):0;

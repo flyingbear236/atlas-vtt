@@ -1,4 +1,5 @@
 import {paint} from '../themes/theme.js';
+import {wallMarkerRows,markerGlyphSVG,drawWallMarkers,buildMarkerChains,markerAlpha,visitVisibleMarkers} from './obstacle-markers.js';
 const KINDS={wall:'Стена',window:'Окно',door:'Дверь',custom:'Препятствие'};
 const TOOLS={chain:'Рисование',select:'Редактирование',erase:'Ластик',rectangle:'Прямоугольник',door:'Дверь',window:'Окно'};
 const ICONS={chain:'<path d="m4 19 4-1 12-12-3-3L5 15zM14 6l3 3"/>',select:'<path d="M5 3l14 11-7 1-3 6z"/>',erase:'<path d="m4 14 9-10 7 6-9 10H9zM8 10l8 7M11 20h10"/>',edit:'<path d="m4 19 4-1 12-12-3-3L5 15zM14 6l3 3"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'};
@@ -19,7 +20,7 @@ const STANDARD_BY_KIND={wall:' standard:wall',door:' standard:door',window:' sta
 const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
 const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
 const DIRECTION_KEYS=['movementSide','actionSide','effectSide','movementEffectSide'];
-const VISION_ARROW_HELP='Зелёный — пропуск, жёлтый — модификация, красный — блокировка. R — развернуть, J — показать все направления.';
+const VISION_ARROW_HELP='Белый — пропуск, серый значок или чёрная точка — блокировка, жёлтая точка — эффект. Клин указывает сторону назначения. R — развернуть, J — точки / все значки.';
 const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — прямоугольник. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла или перетащите с Ctrl. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
 const MAX_PATCH_ENTRIES=128;
 const MAX_PATCH_BYTES=11*1024;
@@ -206,20 +207,17 @@ export function directionalIndicators(p,open=false,factor=1){
   ['vision',origin=>v.blocksVision&&applies(visualSide,origin)?'blocked':'allowed'],
   ['action',origin=>actionState(origin)],['projectile',origin=>actionState(origin,'projectile')]].map(([key,read])=>[key,[-1,1].map(side=>read(side*factor))]);
 }
-const DIRECTION_COLORS={allowed:'ok',modified:'warning',blocked:'bad'};
-const DIRECTION_PATHS={move:'M13 2a2 2 0 1 0 0 4 2 2 0 1 0 0-4 M7 21l4-7-2-4 4-3 3 5h4M4 13l4-3m3 4 5 3 2 4',vision:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',action:'m13 2-9 12h7l-1 8 10-13h-7z',projectile:'M19 12a7 7 0 1 0-14 0 7 7 0 1 0 14 0 M12 2v5m0 10v5M2 12h5m10 0h5'};
 function compactIndicator(key,pair){
  const item=el('span');item.className='obstacle-direction-indicator';item.title=directionDescription(key,pair);
  const arrow=(x,y,d,status,thin)=>thin?`<path d="M-4 0H4M0 -3L4 0L0 3" transform="translate(${x} ${y}) scale(${d} 1)" fill="none" stroke="var(--${status==='allowed'?'ok':status==='blocked'?'bad':'warning'})" stroke-width="1.6" stroke-linecap="round"/>`:`<path d="M${x-d*2.7} ${y-3.5}L${x+d*3.3} ${y}L${x-d*2.7} ${y+3.5}Z" fill="var(--${status==='allowed'?'ok':status==='blocked'?'bad':'warning'})"/>`;
- const same=pair[0]===pair[1];item.innerHTML=`<svg viewBox="0 0 56 22" aria-hidden="true"><g transform="translate(8 1) scale(.83)" fill="none" stroke="var(--muted)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${DIRECTION_PATHS[key]}"/></g>${arrow(36,same?11:7,-1,pair[0],same)}${arrow(45,same?11:15,1,pair[1],same)}</svg>`;return item;
+ const same=pair[0]===pair[1];item.innerHTML=`<svg viewBox="0 0 56 22" aria-hidden="true"><g transform="translate(18 11) scale(.83)">${markerGlyphSVG(key,'var(--muted)')}</g>${arrow(36,same?11:7,-1,pair[0],same)}${arrow(45,same?11:15,1,pair[1],same)}</svg>`;return item;
 }
 const INDICATOR_NAMES={move:'Перемещение',vision:'Зрение',action:'Действия',projectile:'Прострел (projectile)'};
 const PUBLIC_PREVIEW_HINT='Показывать игрокам блокировку или модификаторы действия при пересечении видимого препятствия. Если действие проходит без изменений, подсказки нет.';
 const STATUS_NAMES={allowed:'разрешено',blocked:'блокируется',oneway:'одностороннее перекрытие',modified:'ограничения или эффекты'};
 const directionDescription=(key,pair)=>`${INDICATOR_NAMES[key]}: ${pair[0]===pair[1]?STATUS_NAMES[pair[0]]:`слева от A к B — ${STATUS_NAMES[pair[0]]}; справа от A к B — ${STATUS_NAMES[pair[1]]}`}`;
 const STATUS_MARKS={allowed:'✓',blocked:'×',oneway:'◐',modified:'±'};
-const INDICATOR_ICONS={move:'<circle cx="13" cy="4" r="2"/><path d="m7 21 4-7-2-4 4-3 3 5h4M4 13l4-3m3 4 5 3 2 4"/>',vision:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',action:'<path d="m13 2-9 12h7l-1 8 10-13h-7z"/>',projectile:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/>'};
-function indicatorIcon(key){const icon=el('span');icon.className='obstacle-indicator-icon';icon.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${INDICATOR_ICONS[key]}</svg>`;return icon;}
+function indicatorIcon(key){const icon=el('span');icon.className='obstacle-indicator-icon';icon.innerHTML=`<svg viewBox="-12 -12 24 24" aria-hidden="true">${markerGlyphSVG(key,'currentColor')}</svg>`;return icon;}
 function setDashSample(sample,color){sample.dataset.visible=String(!!color);sample.style.color=color||'';sample.textContent=color?'':'нет';sample.title=color?`Цвет пунктира: ${color}`:'Пунктир в игре скрыт';sample.setAttribute('aria-label',sample.title);}
 function sharedToggle(values){
  return values.every(Boolean)?'true':values.some(Boolean)?'mixed':'false';
@@ -300,8 +298,6 @@ function visualInputs(parent,initial={},editVisibility=true){
  return ()=>({color:isVisible()?color.value:'',visionSide:Number(side.value),hideTokens:hide.checked,lineWidth:Number(width.value)||1.5});
 }
 
-let glyphs;
-function directionGlyphs(){return glyphs??=Object.fromEntries(entries(DIRECTION_PATHS).map(([key,d])=>[key,new Path2D(d)]));}
 const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
 // Standard brushes are persisted as ordinary properties; compare effective
 // semantics, not an imaginary persisted UI-only preset ID or dash colour.
@@ -323,7 +319,7 @@ export class ObstacleEditor{
   this.help=el('div');this.help.className='obstacle-tool-hud';this.help.hidden=true;this.help.setAttribute('role','status');this.helpTitle=el('strong');this.helpText=el('span');this.help.append(this.helpTitle,this.helpText);(hudMount||mount).append(this.help);
   this.toolOptions=el('div');this.toolOptions.className='obstacle-panel';this.tools.append(this.toolOptions);
   this.doorWidth=pref('door-width',.9);this.windowWidth=pref('window-width',1.5);this.eraserWidth=24;
-  this.activePreset=STANDARD_BY_KIND.wall;this.dashOverride=null;this.multi=new Set();
+  this.activePreset=STANDARD_BY_KIND.wall;this.dashOverride=null;this.multi=new Set();this.directionMode='asym';this.debugMarkerScale=1;
   this.sceneVisibility=dashButton(()=>this.toggleSceneVisibility(),'Показывать пунктир на всей сцене');
   this.sceneVisibility.setAttribute('role','switch');
   const search=el('div');search.className='obstacle-panel';
@@ -391,7 +387,7 @@ export class ObstacleEditor{
   this.updateBrushOptions();
   const key=this.mode.value+'/'+!!this.getState()?.mapTools?.calibration?.metersPerUnit;if(this.toolKey!==key){this.toolKey=key;this.renderToolOptions();}this.changed();
  }
- deactivate(){const was=this.active;this.hidePresetHint();this.presetDialog?.close();this.checkpointChain();this.active=false;this.cancelDraft();this.selected='';this.multi.clear();this.prepared=null;this.renderSelection();this.updateMode();if(was)this.onDeactivate?.();}
+ deactivate(){const was=this.active;this.hidePresetHint();this.presetDialog?.close();this.checkpointChain();this.active=false;this.cancelDraft();this.selected='';this.multi.clear();this.prepared=null;this.markerCache=null;this.overlayHover=null;this.renderSelection();this.updateMode();if(was)this.onDeactivate?.();}
  reset(){this.deactivate();this.savedChains?.clear();this.pending=false;this.batch=null;this.erasedPending=null;this.lastContext=null;this.registryKey=null;this.prepared=null;}
  refresh(){
   const state=this.getState(),context=this.context();this.mount.hidden=!context||!this.allowed();if(this.mount.hidden){if(this.active)this.reset();return;}
@@ -400,11 +396,11 @@ export class ObstacleEditor{
    if(!floor||draft&&draft.revision!==floor.geometryRevision)this.savedChains.delete(key);
   }
   const changedContext=context.key!==this.lastContext?.key,changedRevision=context.revision!==this.lastContext?.revision;
-  if(changedContext){this.cancelDraft();this.selected='';this.multi.clear();this.batch=null;this.erasedPending=null;this.prepared=null;}
-  else if(changedRevision){if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.rectangleDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
+  if(changedContext){this.markerCache=null;this.overlayHover=null;this.cancelDraft();this.selected='';this.multi.clear();this.batch=null;this.erasedPending=null;this.prepared=null;}
+  else if(changedRevision){this.markerCache=null;this.overlayHover=null;if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.rectangleDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
   const floors=Object.values(state.floors||{}).sort((a,b)=>(a.order||0)-(b.order||0));const floorKey=JSON.stringify(floors.map(f=>[f.id,f.name]));if(this.floorKey!==floorKey){this.floorKey=floorKey;this.floor.replaceChildren();this.floorButtons.clear();for(const f of floors){const b=button(f.name,()=>{if(this.pending||f.id===this.getFloor())return;this.checkpointChain();this.cancelDraft();this.setFloor(f.id);});b.title=f.name;this.floorButtons.set(f.id,b);this.floor.append(b);}}for(const [id,b] of this.floorButtons){b.classList.toggle('active',id===context.floorId);b.setAttribute('aria-pressed',String(id===context.floorId));}
   const registryKey=`${state.id}/${state.registryRevision||0}`;
-  if(this.registryKey!==registryKey){this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
+  if(this.registryKey!==registryKey){this.markerCache=null;this.directionCache=null;this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
   else if(changedContext||changedRevision&&!this.batch)this.renderSelection();
   this.lastContext=context;if(this.active&&!this.chain&&!this.pending&&(!this.mode.value||this.mode.value==='chain')&&(changedContext||this.restoreChainOnOpen)){this.restoreChainOnOpen=false;this.restoreChain(context);}this.updateMode();
  }
@@ -473,9 +469,22 @@ export class ObstacleEditor{
  directionStates(s,visual,factor=1){
   this.directionCache??=new WeakMap();const preset=this.presets()[s.presetId],cached=this.directionCache.get(s);
   if(cached?.preset===preset&&cached?.factor===factor&&cached?.open===!!s.open)return cached.rows;
-  const rows=directionalIndicators({properties:this.effectiveProperties(s),visionSide:visual.visionSide},s.open,factor);
+  const rows=wallMarkerRows({properties:this.effectiveProperties(s),visionSide:visual.visionSide},s.open,factor);
   this.directionCache.set(s,{preset,factor,open:!!s.open,rows});return rows;
  }
+ markerChains(geometry,prepared,chainEdges,closingSide){
+  const draft=this.chain,registry=this.getState()?.registryRevision||0,cached=this.markerCache;
+  if(cached?.geometry===geometry&&cached.draft===draft&&cached.count===chainEdges.length&&cached.closingSide===closingSide&&cached.registry===registry)return cached.groups;
+  const draftEdges=new Set(chainEdges.map(([,s])=>s));
+  const node=id=>draft?.nodes[id]||geometry.nodes[id];
+  const groups=buildMarkerChains(chainEdges.length?[...prepared.segments,...chainEdges]:prepared.segments,node,
+   (s,factor)=>{const visual=this.effectiveVisual(s),properties=this.effectiveProperties(s),direction=factor*(draftEdges.has(s)?closingSide||1:1);
+    return presetSignature(s.kind,properties,visual,direction)+`/${!!s.open}/${!!s.hidden}`;},
+   s=>draftEdges.has(s)?wallMarkerRows({properties:this.effectiveProperties(s),visionSide:this.effectiveVisual(s).visionSide},s.open,closingSide||1):this.directionStates(s,this.effectiveVisual(s)));
+  this.markerCache={geometry,draft,count:chainEdges.length,closingSide,registry,groups};return groups;
+ }
+ cycleDirections(){if(!this.editing()&&!this.showDirections){this.showDirections=true;this.directionMode='asym';}else this.directionMode=this.directionMode==='all'?'asym':'all';this.changed();}
+ clearMarkerHover(){if(this.hover||this.overlayHover){this.hover=null;this.overlayHover=null;this.overlayHoverPoint=null;this.changed();}}
  nearestNode(point,geometry,radius,draft,exclude){
   let nearest=null,best=radius*radius;
   for(const nodes of [this.geometryEntries(geometry).nodes,entries(draft||{})])for(const [id,original] of nodes){
@@ -609,7 +618,7 @@ export class ObstacleEditor{
  mergeNode(drag){
   const draft=drag.inChain?this.chainPatch():drag.split;
   if(drag.inChain&&((this.chain.last===drag.id&&this.chain.first===drag.snap)||(this.chain.first===drag.id&&this.chain.last===drag.snap))){
-   this.orientClosedSegments(this.chain.segments,id=>id===drag.id?drag.point:this.chain.nodes[id]||this.chainGeometry().nodes[id]);
+   this.markerCache=null;this.orientClosedSegments(this.chain.segments,id=>id===drag.id?drag.point:this.chain.nodes[id]||this.chainGeometry().nodes[id]);
   }
   const patch=mergeObstacleNode(this.geometry(),drag.id,drag.snap,draft);
   if(!patch.remove?.length&&!Object.keys(patch.segments).length){
@@ -619,7 +628,12 @@ export class ObstacleEditor{
   if(this.patch(patch,drag.context)&&drag.inChain)this.chain=null;
  }
  pointerMove(event,point){
-  if(!this.editing())return false;
+  if(!this.editing()){
+   if(this.showDirections&&this.allowed()){const geometry=this.geometry(),scale=this.getCamera().scale,id=this.nearestSegment(point,geometry,10/scale),s=geometry.segments[id];
+    const p=s?project(point,geometry.nodes[s.a],geometry.nodes[s.b]):null;
+    if(id!==this.overlayHover||p&&(!this.overlayHoverPoint||distance(p,this.overlayHoverPoint)*scale>12)){this.overlayHover=id;this.overlayHoverPoint=p;this.changed();}}
+   return false;
+  }
   if(this.rectangleDrag?.pointerId===event.pointerId){
    this.rectangleDrag.preview=point;this.changed();return true;
   }
@@ -668,7 +682,7 @@ export class ObstacleEditor{
    if(moved&&drag.snap)this.mergeNode(drag);
    else if(drag.inChain){
     if(moved){
-     const c=this.chain,g=this.chainGeometry();c.nodes[drag.id]=drag.point;c.cursor=c.nodes[c.last]||g.nodes[c.last];
+     const c=this.chain,g=this.chainGeometry();this.markerCache=null;c.nodes[drag.id]=drag.point;c.cursor=c.nodes[c.last]||g.nodes[c.last];
      if(!Object.keys(c.segments).length&&own(g.nodes,drag.id)){
       if(c.basePatch)this.finishChain();
       else if(this.patch({nodes:{[drag.id]:c.nodes[drag.id]}},c.context)){this.chain=null;this.updateMode();}
@@ -845,8 +859,7 @@ export class ObstacleEditor{
   for(const [icon,key,label] of [
    ['move','blocksMovement','Блокировать перемещение'],
    ['vision','blocksVision','Блокировать зрение'],
-   ['action','actions','Блокировать действия по умолчанию'],
-   ['projectile','publicPreview','Показывать подсказку прицеливания']
+   ['action','actions','Блокировать действия по умолчанию']
   ]){
    const read=p=>key==='actions'?p.actions?.default===true:p[key]===true;
    const state=sharedToggle(properties.map(read)),enable=state!=='true';
@@ -955,7 +968,7 @@ export class ObstacleEditor{
    for(const [id,p] of entries(presets)){
     const row=el('div');row.className='obstacle-preset-row';
     const b=button('',()=>{this.hidePresetHint();if(this.pending)return;if(this.multi?.size){this.applyPreset(id);this.focus();return;}const mode=this.mode.value;if(!mode||mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
-    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';this.presetDashSamples.set(id,sample);head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))indicators.append(compactIndicator(key,pair));b.append(head,indicators);
+    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';this.presetDashSamples.set(id,sample);head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))if(key!=='projectile')indicators.append(compactIndicator(key,pair));b.append(head,indicators);
     b.onpointerenter=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);this.presetButtons.set(id,b);
     const edit=iconButton(standard?'Создать пресет ruleset на основе: '+p.name:'Редактировать '+p.name,standard?'copy':'edit',()=>this.presetCard(standard?'':id,p));row.append(b,edit);section.append(row);
     rows.push({row,text:obstacleSearchText(`${KINDS[p.kind]} ${p.kind} ${p.name} ${id}`)});
@@ -999,37 +1012,24 @@ export class ObstacleEditor{
   const prepared=this.geometryEntries(geometry);
   const node=id=>this.nodeDrag?.id===id?this.nodeDrag.point:this.chain?.nodes[id]||geometry.nodes[id];
   function line(a,b){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}
-  // Positive normal points to the right of A→B in screen coordinates.
-
-  function passArrows(a,b,rows,force=false){
-   const length=distance(a,b);if(!length)return;
-   const screenLength=length*scale;
-   const alpha=force?1:smooth(.12,.65,scale)*smooth(24,78,screenLength);
-   if(alpha<.005)return;
-   let angle=Math.atan2(b.y-a.y,b.x-a.x)-Math.PI/2,flip=false;
-   if(angle<-Math.PI/2){angle+=Math.PI;flip=true;}else if(angle>Math.PI/2){angle-=Math.PI;flip=true;}
-   const size=(force?Math.max(.83,Math.min(1.05,scale)):Math.min(1.05,scale*.86))*r;
-   ctx.save();ctx.translate((a.x+b.x)/2,(a.y+b.y)/2);ctx.rotate(angle);ctx.scale(size,size);ctx.globalAlpha*=alpha;ctx.setLineDash([]);
-   ctx.beginPath();ctx.roundRect(-12,-38,24,76,6);ctx.fillStyle=paint.panel;ctx.fill();ctx.strokeStyle=paint.muted;ctx.lineWidth=.85;ctx.stroke();
-   for(const [i,[key,pair]] of rows.entries()){
-    const y=-27+i*18;
-    ctx.save();ctx.translate(-9,y-9);ctx.scale(.75,.75);ctx.strokeStyle=paint.muted;ctx.lineWidth=1.65;ctx.stroke(directionGlyphs()[key]);ctx.restore();
-    for(const dir of [-1,1]){const x=dir*20,status=pair[(dir===1)!==flip?1:0];ctx.beginPath();ctx.moveTo(x-dir*2.7,y-3.6);ctx.lineTo(x+dir*3.3,y);ctx.lineTo(x-dir*2.7,y+3.6);ctx.closePath();ctx.fillStyle=paint[DIRECTION_COLORS[status]];ctx.fill();}
-   }
-   ctx.restore();
-  }
+  const markersEnabled=this.showDirections||this.active&&this.mode.value;
+  const fullMode=this.directionMode==='all';
+  const markerScale=this.debugMarkerScale??1;
+  const markerSize=Math.min(.82,Math.max(.45,scale*.86))*r*markerScale,focusSize=.82*r*markerScale;
+  const drawMarkers=(a,b,center,rows,full,force=false,alpha=1)=>drawWallMarkers(ctx,a,b,center,rows,full,force?focusSize:markerSize,alpha);
+  const previewMarkers=(a,b,rows)=>drawMarkers(a,b,at(a,b,.5),rows,true,true);
   const chainEdges=entries(this.chain?.segments||{});
   const cursor=!this.selectionDrag&&!this.eraseDrag&&this.mode.value==='chain'?this.chain?.cursor:null,start=cursor&&this.chain.last&&node(this.chain.last);
   const closing=start&&!this.nodeDrag&&this.hover?.node===this.chain.first&&this.chain.last!==this.chain.first&&chainEdges.length>=2;
   const closingSide=closing?contourVisionSide(Object.values(this.chain.segments),node,edgeArea(start,cursor)):0;
-  const drawSegment=(id,segment,selected=false,previewSide=0)=>{
+  const drawSegment=(id,segment,selected=false)=>{
+   if(!this.active&&!this.showWalls)return;
    if(this.eraseDrag?.ids.has(id)||this.erasedPending?.has(id))return;
    const a=node(segment.a),b=node(segment.b);
    if(!a||!b||Math.min(a.x,b.x)>view.right+48*r||Math.max(a.x,b.x)<view.left-48*r||
     Math.min(a.y,b.y)>view.bottom+48*r||Math.max(a.y,b.y)<view.top-48*r)return;
    const visual=this.effectiveVisual(segment);
    const width=Math.max(this.hover?.id===id?3:2,visual.color?visual.lineWidth:0);
-   if(!this.active&&!this.showWalls){if(this.showDirections&&scale>.12&&distance(a,b)*scale>24)passArrows(a,b,this.directionStates(segment,visual));return;}
    if(!selected&&this.active&&this.mode.value){
     // Soft edge under the stroke follows the same dash pattern and zoom.
     ctx.setLineDash(segment.hidden||segment.open||visual.color?[5*r,3*r]:[]);
@@ -1059,17 +1059,48 @@ export class ObstacleEditor{
     ctx.stroke();
     if(segment.open){ctx.setLineDash([]);line(a,swing);}
    }
-   if(this.showDirections||this.active&&this.mode.value){
-    const force=(selected&&this.multi.size===1)||this.hover?.id===id;
-    if(force||scale>.12&&length*scale>24){const rows=this.chain?.segments[id]?directionalIndicators({properties:this.effectiveProperties(segment),visionSide:visual.visionSide},segment.open,previewSide||1):this.directionStates(segment,visual,previewSide||1);passArrows(a,b,rows,force);}
-   }
   };
   ctx.save();
   ctx.lineCap='round';
-  for(const [id,segment] of prepared.segments)if(!this.multi.has(id)&&!this.nodeDrag?.split?.segments[id])drawSegment(id,segment);
-  for(const id of this.multi){const segment=geometry.segments[id];if(segment)drawSegment(id,segment,true);}
-  for(const [id,segment] of entries(this.nodeDrag?.split?.segments||{}))drawSegment(id,segment);
-  for(const [id,segment] of chainEdges)drawSegment(id,segment,false,closingSide);
+  if(this.active||this.showWalls){
+   for(const [id,segment] of prepared.segments)if(!this.multi.has(id)&&!this.nodeDrag?.split?.segments[id])drawSegment(id,segment);
+   for(const id of this.multi){const segment=geometry.segments[id];if(segment)drawSegment(id,segment,true);}
+   for(const [id,segment] of entries(this.nodeDrag?.split?.segments||{}))drawSegment(id,segment);
+   for(const [id,segment] of chainEdges)drawSegment(id,segment);
+  }
+  if(markersEnabled){
+   const groups=this.markerChains(geometry,prepared,chainEdges,closingSide);
+   const selectedID=this.multi.size===1?this.multi.values().next().value:null;
+   const hoverID=this.editing()?this.hover?.id:this.overlayHover;
+   const focusedIDs=new Set([hoverID,selectedID].filter(Boolean));
+   const suppressed=(id,s)=>this.eraseDrag?.ids.has(id)||this.erasedPending?.has(id)||this.nodeDrag?.split?.segments[id]||this.nodeDrag&&(s.a===this.nodeDrag.id||s.b===this.nodeDrag.id);
+   const margin=48*r*Math.max(1,markerScale),visible={left:view.left-margin,right:view.right+margin,top:view.top-margin,bottom:view.bottom+margin};
+   const inView=p=>p.x>=visible.left&&p.x<=visible.right&&p.y>=visible.top&&p.y<=visible.bottom;
+   const focusCenters=new Map();
+   for(const id of focusedIDs){const s=this.nodeDrag?.split?.segments[id]||this.chain?.segments[id]||geometry.segments[id];if(!s||this.eraseDrag?.ids.has(id)||this.erasedPending?.has(id))continue;
+    const a=node(s.a),b=node(s.b);if(a&&b){let center=at(a,b,.5);const pointer=id===hoverID?(this.editing()?this.hover?.point:this.overlayHoverPoint):null;
+     if(pointer&&distance(center,pointer)*scale>150)center=project(pointer,a,b);
+     if(inView(center))focusCenters.set(id,center);}
+   }
+   for(const chain of groups.chains){const alpha=markerAlpha(chain.length,scale);if(alpha<.005)continue;
+    visitVisibleMarkers(chain,scale,visible,(edge,center)=>{
+     if(suppressed(edge.id,edge.s))return;
+     // A local hover/selection replaces the nearby chain marker, but other
+     // repetitions on a long chain remain visible.
+     for(const [id,p] of focusCenters)if(groups.byEdge.get(id)===chain&&distance(center,p)<100*r*Math.max(1,markerScale))return;
+     drawMarkers(edge.a,edge.b,center,edge.rows,fullMode,false,alpha);
+    });
+   }
+   // Live node drag: don't draw stale cached geometry on moved/split edges.
+   // Show the small transient preview separately; no topology rebuild on pointermove.
+   if(this.nodeDrag){const drag=this.nodeDrag;
+    const transient=drag.split?entries(drag.split.segments):[...prepared.segments,...chainEdges].filter(([,s])=>s.a===drag.id||s.b===drag.id);
+    for(const [id,s] of transient){if(focusCenters.has(id)||this.eraseDrag?.ids.has(id)||this.erasedPending?.has(id))continue;const a=node(s.a),b=node(s.b);if(!a||!b)continue;const center=at(a,b,.5);if(inView(center))previewMarkers(a,b,wallMarkerRows({properties:this.effectiveProperties(s),visionSide:this.effectiveVisual(s).visionSide},s.open,this.chain?.segments[id]?closingSide||1:1));}
+   }
+   for(const [id,center] of focusCenters){const s=this.nodeDrag?.split?.segments[id]||this.chain?.segments[id]||geometry.segments[id];const a=node(s.a),b=node(s.b);
+    drawMarkers(a,b,center,wallMarkerRows({properties:this.effectiveProperties(s),visionSide:this.effectiveVisual(s).visionSide},s.open,this.chain?.segments[id]?closingSide||1:1),true,true);
+   }
+  }
   if(!this.active||!this.mode.value){ctx.restore();return;}
   ctx.setLineDash([]);
   if(this.selectionDrag){
@@ -1079,20 +1110,20 @@ export class ObstacleEditor{
   }
   const rectangle=this.rectangleDrag||(this.chain?.origin?this.chain:null);
   const brush=start||rectangle?this.newSegment():null;
-  const brushVisual=brush&&this.effectiveVisual(brush),brushRows=brush&&directionalIndicators({properties:this.effectiveProperties(brush),visionSide:brushVisual.visionSide},false,closingSide||1);
+  const brushVisual=brush&&this.effectiveVisual(brush),brushRows=brush&&wallMarkerRows({properties:this.effectiveProperties(brush),visionSide:brushVisual.visionSide},false,closingSide||1);
   if(rectangle?.preview){
    const a=rectangle.origin,b=rectangle.preview;
    ctx.strokeStyle=paint.warning;ctx.lineWidth=1.5*r;ctx.setLineDash([4*r,4*r]);
    ctx.beginPath();ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.stroke();ctx.setLineDash([]);
    if(brush&&Math.abs(a.x-b.x)>=.01&&Math.abs(a.y-b.y)>=.01){
     const corners=rectangleCorners(a,b);
-    for(let i=0;i<corners.length;i++)passArrows(corners[i],corners[(i+1)%corners.length],brushRows,true);
+    if(markersEnabled)for(let i=0;i<corners.length;i++)previewMarkers(corners[i],corners[(i+1)%corners.length],brushRows);
    }
   }
   if(start&&!this.rectangleDrag){
    ctx.strokeStyle=brushVisual?.color||DASH_COLORS[brush?.kind]||paint.warning;ctx.lineWidth=Math.max(3,brushVisual?.lineWidth||0)*r;ctx.setLineDash([4*r,4*r]);
    line(start,cursor);ctx.setLineDash([]);
-   if(brush)passArrows(start,cursor,brushRows,true);
+   if(brush&&markersEnabled)previewMarkers(start,cursor,brushRows);
   }
   const selectedEdge=this.multi.size===1?geometry.segments[this.multi.values().next().value]:null;
   const nodeAlpha=smooth(.08,.45,scale);

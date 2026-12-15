@@ -182,15 +182,23 @@ test('manual aura needs a selected character and queues its identity without a m
  assert.deepEqual(a.aura,{trigger:'enter',targets:'players',includeSelf:false,repeat:'interval',intervalMs:1250,disabled:false});
 });
 
+test('inside aura supports a per-recipient interval only for periodic effects',()=>{
+ const {r}=wizardRuntime();
+ Object.assign(r,{manualAreaSelect:{value:'burning'},manualOptions:[{id:'burning',periodic:true}],
+ manualAreaRadius:{value:'2'},manualAreaDuration:{value:'-1'},manualAreaColor:{value:'#e2a36e'},manualAreaVisible:{checked:true},manualAreaPhase:{value:'turn_start'},manualAreaRetain:{checked:true},auraTrigger:{value:'inside'},auraTargets:{value:'all'},auraIncludeSelf:{checked:false},auraRepeat:{value:'interval'},auraInterval:{value:'2'}});
+ const a=r.manualAreaSettings();assert.equal(a.aura.intervalMs,2000);assert.equal(a.aura.repeat,'interval');assert.equal(a.tickAt,'');assert.equal(a.retainOnExit,false);
+ r.manualOptions[0].periodic=false;const m=r.manualAreaSettings();assert.equal(m.aura.repeat,'each');assert.equal(m.aura.intervalMs,undefined);
+});
+
 // Exercise the actual canvas routing and shared token-drag setup without a browser.
 test('hand tool selects and drags allowed tokens; empty map and forced pan keep panning',async()=>{
  const {readFileSync}=await import('node:fs');
  const {runInNewContext}=await import('node:vm');
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
- const start=source.indexOf('function beginTokenDrag('),end=source.indexOf('function cancelStaleMovement()',start);
+ const start=source.indexOf('function beginTokenDrag('),end=source.indexOf('function discardMovement(',start);
  assert.ok(start>=0&&end>start);
  const token={id:'a',characterInstanceId:'hero',floorId:'f',x:10,y:15},calls=[];
- const context={canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
+ const context={performance:{now:()=>100},canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
   socket:{readyState:1},WebSocket:{OPEN:1},pendingActiveSwitch:null,confirmedCombatMoves:new Set(),outbox:null,positionOutbox:null,
   setControlCursor(){},flushIdleAim(){},controlledToken:()=>null,lookTokenPose:t=>t,queuedPose:()=>null,
   pendingLookAngle:()=>0,probeLookAngle(){},steeringState:()=>({}),rpgContext:'',

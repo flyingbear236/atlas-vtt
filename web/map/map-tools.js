@@ -252,7 +252,8 @@ export class MapToolsRuntime{
    return node;
   };
   this.auraTrigger=select('Привязка',[['','Точка карты'],['inside','Аура · пока внутри'],['enter','Аура · при входе'],['exit','Аура · при выходе'],['turn_start','Аура · в начале хода цели'],['turn_end','Аура · в конце хода цели']]);
-  this.auraTargets=select('Цели ауры',[['opposite','Игрок ↔ NPC'],['players','Игроки от NPC'],['npc','NPC'],['all','Все в бою']]);
+  this.auraTrigger.multiple=true;this.auraTrigger.size=6;this.auraTrigger.title='Выберите несколько событий с Ctrl или Shift; пустой выбор — точка карты';
+  this.auraTargets=select('Цели ауры',[['opposite','Игрок ↔ NPC'],['players','Игроки'],['npc','NPC'],['all','Все допустимые']]);
   this.auraIncludeSelf=field('Включая источник',el('input',{type:'checkbox'}));
   this.auraRepeat=select('Повтор на цель',[['each','Каждый раз'],['once','Один раз за срок ауры'],['interval','С интервалом']]);
   this.auraInterval=field('Интервал (с)',el('input',{type:'number',min:'.001',step:'.001',value:'6'}));
@@ -312,16 +313,23 @@ export class MapToolsRuntime{
   this.toast('Укажите центр области на карте');
   this.changed();
  }
+ auraTriggers(){return this.auraTrigger?.selectedOptions?Array.from(this.auraTrigger.selectedOptions,o=>o.value).filter(Boolean):this.auraTrigger?.value?[this.auraTrigger.value]:[];}
  refreshAuraFields(){
   if(!this.auraTrigger)return;
-  const mode=this.auraTrigger.value,edge=!!mode&&mode!=='inside';
+  const triggers=this.auraTriggers(),mode=triggers.includes('inside')?'inside':triggers[0],edge=triggers.some(t=>t!=='inside');
   const periodic=this.manualOptions?.find(e=>e.id===this.manualAreaSelect.value)?.periodic;
   for(const node of [this.auraTargets,this.auraIncludeSelf])node.parentElement.hidden=!mode;
-  this.auraRepeat.parentElement.hidden=!edge;
-  this.auraInterval.parentElement.hidden=!edge||this.auraRepeat.value!=='interval';
+  const intervalInside=mode==='inside'&&!!periodic;
+  const mixed=intervalInside&&edge;
+  if(mixed&&this.auraRepeat.value==='interval')this.auraRepeat.value='each';
+  this.auraRepeat.parentElement.hidden=!edge&&!intervalInside;
+  for(const option of this.auraRepeat.options||[])option.disabled=(mode==='inside'&&!edge&&option.value==='once')||(mixed&&option.value==='interval');
+  if(mode==='inside'&&!edge&&(!intervalInside||this.auraRepeat.value==='once'))this.auraRepeat.value='each';
+  this.auraInterval.parentElement.hidden=!mixed&&((!edge&&!intervalInside)||this.auraRepeat.value!=='interval');
+  this.auraInterval.min=mode==='inside'?'.25':'.001';
   this.auraGrant.parentElement.hidden=!edge||!!periodic;
   for(const node of [this.manualAreaVision,this.manualAreaRetain,...['actions','actorEffects','targetEffects','crossingEffects'].map(k=>this.manualAreaPolicy[k])])node.parentElement.hidden=!!mode;
-  this.manualAreaPhase.parentElement.hidden=edge;
+  this.manualAreaPhase.parentElement.hidden=edge||intervalInside&&this.auraRepeat.value==='interval';
   this.manualAreaPlace.textContent=mode?'Привязать к выбранному токену':'Разместить область';
   this.manualAreaPlace.title=mode?'Выберите персонажа на текущем этаже':'Выберите центр на карте';
  }
@@ -336,8 +344,8 @@ export class MapToolsRuntime{
    this.fillAreaPolicy(this.manualAreaPolicy,defaults);
    if(this.auraTrigger){
     const a=defaults.aura;
-    this.auraTrigger.value=a?.trigger||'';this.auraTargets.value=a?.targets||'opposite';this.auraIncludeSelf.checked=!!a?.includeSelf;
-    this.auraRepeat.value=a?.repeat||'each';this.auraInterval.value=String((a?.intervalMs||6000)/1000);this.auraGrant.value=String(a?.grantSeconds||6);
+    const triggers=a?.triggers||[a?.trigger||''];for(const option of this.auraTrigger.options||[])option.selected=triggers.includes(option.value);this.auraTargets.value=a?.targets||'all';this.auraIncludeSelf.checked=!!a?.includeSelf;
+    this.auraRepeat.value=a?.repeat||(a?.intervalMs?'interval':'each');this.auraInterval.value=String((a?.intervalMs||6000)/1000);this.auraGrant.value=String(a?.grantSeconds||6);
     this.refreshAuraFields();
    }
   }
@@ -358,15 +366,22 @@ export class MapToolsRuntime{
   if(this.manualAreaIgnore?.checked)settings.ignoreObstacles=true;
   if(this.manualAreaPolicy)Object.assign(settings,this.readAreaPolicy(this.manualAreaPolicy));
   else for(const key of ['actions','actorEffects','targetEffects','crossingEffects','publicPreview'])if(defaults[key]!=null)settings[key]=defaults[key];
-  if(this.auraTrigger?.value){
-   const trigger=this.auraTrigger.value,edge=trigger!=='inside',repeat=edge?this.auraRepeat.value:'each';
-   const aura={trigger,targets:this.auraTargets.value,includeSelf:this.auraIncludeSelf.checked,repeat,disabled:!!defaults.aura?.disabled};
+  const triggers=this.auraTriggers();
+  if(triggers.length){
+   const inside=triggers.includes('inside'),edge=triggers.some(t=>t!=='inside'),periodic=!!this.manualOptions.find(e=>e.id===this.manualAreaSelect.value)?.periodic,mixed=inside&&edge,repeat=mixed?(this.auraRepeat.value==='once'?'once':'each'):(edge||periodic&&this.auraRepeat.value==='interval'?this.auraRepeat.value:'each');
+   if(inside&&edge&&!periodic){this.toast('Комбинация inside требует периодического эффекта');return null;}
+   const aura={...(triggers.length===1?{trigger:triggers[0]}:{triggers}),targets:this.auraTargets.value,includeSelf:this.auraIncludeSelf.checked,repeat,disabled:!!defaults.aura?.disabled};
    for(const key of ['combat','outside','continuation','limit','priority']){
     if(defaults.aura?.[key]!==undefined)aura[key]=defaults.aura[key];
    }
-   if(repeat==='interval'){
+   if(mixed||repeat==='interval'){
     aura.intervalMs=Math.round(Number(this.auraInterval.value)*1000);
     if(!(Number.isSafeInteger(aura.intervalMs)&&aura.intervalMs>0)){this.toast('Введите интервал в секундах');return null;}
+    if(inside&&aura.intervalMs<250){this.toast('Минимальный интервал inside-ауры — 0,25 с');return null;}
+   }
+   if(inside&&aura.intervalMs>0){
+    settings.tickAt='';if(!mixed)delete aura.limit;delete aura.continuation;
+    if(aura.combat==='manual')aura.combat='auto';if(aura.outside==='start_combat')aura.outside='auto';
    }
    if(edge){
     settings.tickAt='';
@@ -498,7 +513,7 @@ export class MapToolsRuntime{
   this.board.focus();this.refreshUI();
  }
  deactivate(){if(!this.mode&&!this.gesture&&!this.wizard)return false;this.cancelGesture();const wasWizard=!!this.wizard;this.wizard=null;if(wasWizard){this.wizardPanel.hidden=true;this.config.hidden=!this.isGM();this.changed();}this.mode='';this.manualAreaDraft=null;this.areaGeometryDraft=null;this.board.style.removeProperty('--map-tool-cursor');this.transientDirty=true;for(const b of Object.values(this.buttons))b.classList.remove('active');this.calibrate.classList.remove('active');this.rulerHelp.hidden=true;this.refreshBrush();return true;}
- reset(){this.ignoreObstacleMovement.checked=false;this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatSettingsContent.hidden=true;this.combatSettingsUnavailable.hidden=false;this.adminMoving=false;this.deactivate();this.config.hidden=true;this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.trackerKey='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
+ reset(){this.ignoreObstacleMovement.checked=false;this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatHUD.scene=undefined;this.combatSettingsContent.hidden=true;this.combatSettingsUnavailable.hidden=false;this.adminMoving=false;this.deactivate();this.config.hidden=true;this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.trackerKey='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
  syncContext(){const state=this.getState(),floor=this.getFloor();if(!state||!floor)return;const key=`${state.id}/${state.scene.id}/${floor}`;if(this.context?.key!==key){this.deactivate();this.context={key,sceneId:state.scene.id,floorId:floor};this.inkWarning.update(key,false);this.batches=[];this.pending.clear();this.remote.clear();this.ready=false;this.inkDirty=this.transientDirty=true;this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);this.lastSync=0;this.requestInk();}this.refreshUI();this.changed();}
  requestInk(){if(!this.context)return;this.lastSync=stamp();this.send({type:'mapSync',sceneId:this.context.sceneId,floorId:this.context.floorId});}
  event(event){if(!this.context||this.getFloor()!==this.context.floorId)return false;return this.send({type:'mapEvent',sceneId:this.context.sceneId,floorId:this.context.floorId,mapEvent:event});}

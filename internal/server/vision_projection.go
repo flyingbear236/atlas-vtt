@@ -78,6 +78,10 @@ func (s *Server) refreshVisionProjection(ss *Session, scene *Scene, p *peer, cha
 // its membership can be reconstructed from the spatial index without a second
 // per-peer cache. The caller holds the session lock and has checked the floor.
 func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, changedToken string, force, regionChange bool, previousRegion *SceneRegion, combatMove ...bool) bool {
+	return s.refreshObservedProjection(ss, scene, p, changedToken, force, regionChange, previousRegion, nil, nil, combatMove...)
+}
+
+func (s *Server) refreshObservedProjection(ss *Session, scene *Scene, p *peer, changedToken string, force, regionChange bool, previousRegion *SceneRegion, report *sightReport, sight *maneuverSight, combatMove ...bool) bool {
 	started := time.Now()
 	floorID := currentFloorForPeer(p, scene)
 	v := visionForPeer(ss, scene, p, floorID)
@@ -205,12 +209,15 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 		"areas":             trackAreaContours(p, areas, true),
 		"movementAreas":     movementAreas,
 	}
-	if changedToken != "" && ss.CombatSceneID != scene.ID {
-		if old, ok := previousTokens[changedToken]; ok {
-			if next, ok := upsertTokens[changedToken]; ok && old.FloorID == next.FloorID && old.TransitionRevision == next.TransitionRevision && (old.X != next.X || old.Y != next.Y) {
-				message["positionSampleTime"] = started.UnixMilli()
-			}
-		}
+	if report != nil {
+		message["sight"] = report
+	}
+	scene.reconcileMemory(ss, p, v, tokens, "", regionChange)
+	if memory := scene.projectMemory(ss, p, v, tokens, false, sight); memory != nil {
+		message["memory"] = memory
+	}
+	if ss.CombatSceneID != scene.ID {
+		scene.projectMotions(message, p, upsertTokens, started)
 	}
 	if player {
 		message["actionHints"] = p.trackActionHints(projectActionHints(ss, scene, floorID, p.region, v, true))

@@ -151,19 +151,22 @@ export function areaInspectionLines(area,gm){
  const lines=[`Радиус: ${area.radiusMeters} м`, `Осталось: ${area.remainingMs<0?'бессрочно':area.remainingMs/1000+' с'}`];
  if(gm&&area.aura){
   const a=area.aura;
-  lines.push(({inside:'Пока внутри',enter:'При входе',exit:'При выходе',turn_start:'В начале хода цели',turn_end:'В конце хода цели'})[a.trigger]);
+  const triggers=a.triggers||[a.trigger],inside=triggers.includes('inside');
+  lines.push(triggers.map(t=>({inside:'Пока внутри',enter:'При входе',exit:'При выходе',turn_start:'В начале хода цели',turn_end:'В конце хода цели'})[t]||t).join(' · '));
   if(a.action)lines.push('Действие · '+a.action);
   if(a.repeat==='once')lines.push('Один раз на персонажа');
-  if(a.repeat==='interval')lines.push('Интервал · '+a.intervalMs/1000+' с');
-  if(a.trigger!=='inside')return lines;
+  if(a.intervalMs>0)lines.push((inside?'Каждые ':'Интервал · ')+a.intervalMs/1000+' с');
+  if(!inside)return lines;
  }
  const v=gm?area.inspection:null;if(!v)return lines;
  const phases={immediate:'Сразу при входе',turn_start:'В начале хода',turn_end:'В конце хода',membership:'При входе, пока персонаж в области'};
  lines.push(`${v.kind==='periodic'?'Изменение характеристики':'Модификатор'}: ${(v.targets||[]).join(', ')}`);
  if(v.formula)lines.push(`Формула: ${v.formula}`);
  if(v.when)lines.push(`Условие: ${v.when}`);
- lines.push(`Срабатывание: ${phases[v.phase]||v.phase}`);
- if(v.intervalMs>0)lines.push(`Вне пошагового режима: ${v.intervalMs/1000} с`);
+ if(!((area.aura?.triggers||[area.aura?.trigger]).includes('inside')&&area.aura.intervalMs>0)){
+  lines.push(`Срабатывание: ${phases[v.phase]||v.phase}`);
+  if(v.intervalMs>0)lines.push(`Вне пошагового режима: ${v.intervalMs/1000} с`);
+ }
  lines.push(v.retain?'Сохраняется после выхода':v.kind==='periodic'?'После выхода новые тики прекращаются':'Снимается при выходе');
  if(area.paused||v.timeDisabled)lines.push(area.paused?'Область приостановлена':'Учёт времени отключён');
  return lines;

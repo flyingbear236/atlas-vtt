@@ -1,3 +1,5 @@
+import {passageProgress} from '../vision/maneuver-sight.js';
+
 // The action executor commits state immediately. Delay only the corresponding
 // visual projections until the result/notice is actually presented to players.
 export class ActionVisualGate {
@@ -8,9 +10,57 @@ export class ActionVisualGate {
     this.pending=new Map();
     this.presented=new Map();
     this.held=new Set();
+    this.movement=new Map();
+    this.completedMovement=new Set();
+  }
+  // Use the very same samples as the renderer. Only the moving participant
+  // gates this execution, regardless of the lag of its other targets.
+  atMovement(id,timing,track,move,show,{own,notBefore}={}){
+    if(!id||this.completedMovement.has(id)||this.movement.has(id))return;
+    const {index,stream,progress,tokenId,floorId}=timing;
+    const samples=track?.samples;
+    const i=samples?.findIndex(p=>p.stream===stream&&p.index===index);
+    const entry={tokenId,floorId,move,show,notBefore,callbacks:[]};
+    if(i>0){
+      const a=samples[i-1],b=samples[i];
+      entry.samples=samples;
+      entry.time=a.time+(b.time-a.time)*progress;
+      entry.contact={tokenId,x:a.x+(b.x-a.x)*progress,y:a.y+(b.y-a.y)*progress};
+    }else if(own&&own.stream===stream&&own.index===index){
+      entry.contact={tokenId,x:own.x+own.dx*progress,y:own.y+own.dy*progress};
+    }else if(move){
+      entry.time=move.start+move.duration*progress;
+      entry.contact={tokenId,x:move.fromX+(move.toX-move.fromX)*progress,y:move.fromY+(move.toY-move.fromY)*progress};
+    }
+    this.movement.set(id,entry);
+    if(this.movement.size>256)this.finishMovement(this.movement.keys().next().value);
+  }
+  finishMovement(id,now,visible=false){
+    const entry=this.movement.get(id);
+    this.movement.delete(id);
+    this.completedMovement.add(id);
+    if(this.completedMovement.size>512)this.completedMovement.delete(this.completedMovement.values().next().value);
+    if(visible)entry.show(now,entry.contact);
+    for(const apply of entry.callbacks)apply();
+  }
+  advanceMovement(now,tokens,visuals,moves,floorId){
+    for(const [id,e] of this.movement){
+      const visible=e.floorId===floorId&&tokens?.[e.tokenId]?.floorId===floorId;
+      const track=visuals.get(e.tokenId)?.remotePositions;
+      if(visible&&now<e.notBefore)continue;
+      if(visible&&e.samples&&track?.samples===e.samples&&track.cursor<e.time)continue;
+      if(visible&&e.move&&moves.get(e.tokenId)===e.move){
+        const displayed=e.move.masks?e.move.start+passageProgress(e.move,now)*e.move.duration:now;
+        if(displayed<e.time)continue;
+      }
+      this.finishMovement(id,now,visible&&(!e.samples||track?.samples===e.samples)&&(!e.move||moves.get(e.tokenId)===e.move||now>=e.time));
+    }
   }
   defer(executionId,apply){
     if(!executionId||typeof apply!=='function')return false;
+    if(this.completedMovement.has(executionId))return false;
+    const movement=this.movement.get(executionId);
+    if(movement){movement.callbacks.push(apply);return true;}
     let entry=this.pending.get(executionId);
     if(!entry){
       entry={callbacks:[],timer:setTimeout(()=>this.release(executionId),this.presented.has(executionId)?this.afterPresentationMs:this.held.has(executionId)?this.holdMs:this.fallbackMs)};
@@ -46,7 +96,8 @@ export class ActionVisualGate {
     clearTimeout(entry.timer);
     for(const apply of entry.callbacks)apply(context);
   }
-  clear(){
+  clear(preserveMovement=false){
+    if(!preserveMovement){this.movement.clear();this.completedMovement.clear();}
     for(const entry of this.pending.values())clearTimeout(entry.timer);
     for(const timer of this.presented.values())clearTimeout(timer);
     this.pending.clear();this.presented.clear();this.held.clear();
@@ -95,6 +146,13 @@ export class ActionPresentationReady {
 export function visualCombatStatus(display){
  return Object.hasOwn(display||{},'visualCombatStatus')?display.visualCombatStatus:display?.combatStatus;
 }
+// A vision patch can carry the post-move sheet before the ordered impact
+// messages. Keep the existing presentation until characterDisplayChanged.
+export function movementDisplay(prior,display){
+ if(!prior||!display)return display;
+ const {movementBlocked,...visible}=prior;
+ return {...visible,combatStatus:display.combatStatus,visualCombatStatus:visualCombatStatus(prior)??null};
+}
 export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthoritative, onPresented){
  const state=getState();if(!state||msg.sceneId!==state.scene?.id)return;
  const id=msg.characterId,sequence=sequences.get(id)||{received:0,applied:0},seq=++sequence.received;
@@ -104,8 +162,7 @@ export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthor
   const apply=()=>{const current=getState();if(current?.scene?.id!==msg.sceneId||sequences.get(id)!==sequence||sequence.applied>=seq||!current.characterDisplays?.[id])return;sequence.applied=seq;const display=current.characterDisplays[id];current.characterDisplays[id]={...display,resources:msg.display?.resources??display.resources};onPresented();};
   if(!gate.defer(msg.executionId,apply))apply();return;
  }
- state.characterDisplays[id]={...prior,combatStatus:msg.display?.combatStatus,visualCombatStatus:visualCombatStatus(prior)??null};
- delete state.characterDisplays[id].movementBlocked;
+ state.characterDisplays[id]=movementDisplay(prior||{},msg.display||{});
  onAuthoritative();
  const apply=()=>{
   const current=getState();if(current?.scene?.id!==msg.sceneId||sequences.get(id)!==sequence||sequence.applied>=seq)return;

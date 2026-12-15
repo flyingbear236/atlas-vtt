@@ -142,7 +142,7 @@ export class VisionPredictor{
   const sameShape=cache&&cache.shapeMode===shapeMode&&cache.nearRadius===nearRadius&&cache.shapeOffset===shapeOffset;
   const exact=sameShape&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
   if(!changedSource&&exact){cache.matched=matched;cache.pose.stable=!!pose.stable;cache.pose.confirmed=!!pose.confirmed;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
-  if(!pose.done&&!changedSource&&sameShape&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  if(!pose.confirmed&&!pose.done&&!changedSource&&sameShape&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   const started=this.now();
   if(changedSource){
    this.geometry=source;this.index=null;this.indexValid=false;

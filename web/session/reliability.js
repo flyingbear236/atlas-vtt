@@ -21,7 +21,30 @@ export class Outbox {
     if(this.observe)for(const cmd of batch)this.observe('enqueued',cmd);
     this.changed();this.flush();return batch;
   }
-  flush(){if(this.inflight||!this.data.queue.length)return;if(this.send(this.data.queue[0]))this.inflight=true;}
+  // Only coalesced transforms tolerate gaps on the server. Keep local
+  // sequence numbers contiguous across reloads while an earlier ACK is due.
+  cancelPositions(stale,unsent){
+    let changed=false;
+    for(let i=0;i<this.data.queue.length;i++){
+      const cmd=this.data.queue[i];
+      if(!['final','visionDirectionFinal'].includes(cmd.type)||cmd.administrativeMove||!stale(cmd))continue;
+      if(i===0&&this.inflight){
+        if(!unsent?.has(cmd))continue;
+        this.inflight=false;
+      }
+      this.data.queue[i]={client:cmd.client,seq:cmd.seq,type:'cancelledPosition'};
+      changed=true;
+    }
+    if(changed){this.persist();this.changed();this.flush();}
+  }
+  flush(){
+    if(this.inflight)return;
+    if(this.data.queue[0]?.type==='cancelledPosition'){
+      let n=1;while(this.data.queue[n]?.type==='cancelledPosition')n++;
+      this.data.queue.splice(0,n);this.persist();this.changed();
+    }
+    if(this.data.queue.length&&this.send(this.data.queue[0]))this.inflight=true;
+  }
   reconnect(){this.inflight=false;if(this.data.queue.length)this.observe?.('resumed',this.data.queue[0]);this.flush();}
   ack(msg){const cmd=this.data.queue[0];if(!cmd||cmd.seq!==msg.seq)return;
     this.data.queue.shift();this.persist();this.inflight=false;this.completed(cmd,msg.error,msg.errorCode,msg);this.changed();this.flush();

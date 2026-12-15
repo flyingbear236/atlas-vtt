@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat-ui.js';
+import {combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition,CombatHUD} from './combat-ui.js';
 import {turnArrowGeometry} from '../tokens/token-renderer.js';
 import {MapToolsRuntime} from '../map/map-tools.js';
 import {applyCharacterChanges} from '../characters/characters.js';
@@ -157,4 +157,43 @@ test('blocking states prevent realtime movement and lift as soon as the state cl
  assert.equal(tokenMovementError(state,token),'Обездвижен');
  state.characterDisplays.c.combatStatus.block=false;
  assert.equal(tokenMovementError(state,token),'');
+});
+
+test('HUD pages are bounded to four resources and preview reserves only actual preparation costs',async()=>{
+ const {combatResourcePages,preparationResourcePreview}=await import('./combat-ui.js');
+ assert.deepEqual(combatResourcePages(Array.from({length:10},(_,i)=>i)).map(p=>p.length),[4,4,2]);
+ const quote={preparation:{costKnown:true,available:true,costs:[{statId:'time',amount:'3/2'}]},execution:{costKnown:true,costs:[{statId:'time',amount:'2'},{statId:'mana',amount:'1'}]}};
+ assert.deepEqual(preparationResourcePreview(quote),[{id:'time',cost:1.5,allowed:true}]);
+ assert.deepEqual(preparationResourcePreview(quote,true),[{id:'time',cost:3.5,allowed:true},{id:'mana',cost:1,allowed:true}]);
+});
+
+
+test('combat HUD introduction and active styling are role-independent, without granting player controls',()=>{
+ const makeHUD=(gm,canEnd)=>{
+  const state={scene:{id:'s'},initiative:{inCombat:false},combatHud:{canEnd,resources:[]}};
+  const classes=new Set(),node=()=>({hidden:false,children:[],textContent:'',replaceChildren(...items){this.children=items;}});
+  const hud=Object.assign(Object.create(CombatHUD.prototype),{
+   getState:()=>state,isGM:()=>gm,root:{hidden:true,classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}},
+   mode:node(),turn:node(),status:node(),resourceRows:new Map(),resources:node(),resourceBox:node(),nav:node(),dots:node(),end:node(),
+   collapse(){},showPage(){},stopIntro(){},intro(){this.intros++;},applyPreview(){},intros:0,
+  });
+  return {state,hud,classes};
+ };
+ for(const [gm,canEnd] of [[true,true],[false,true],[false,false]]){
+  const {state,hud,classes}=makeHUD(gm,canEnd);
+  hud.refresh();
+  state.initiative={inCombat:true,round:1,turnId:'one',active:'a',entries:[{tokenId:'a',name:'A'}]};
+  hud.refresh();assert.equal(hud.intros,1);assert.equal(hud.root.hidden,false);
+  assert.equal(classes.has('is-own-turn'),canEnd);assert.equal(hud.end.hidden,!canEnd);
+  assert.equal(hud.turn.textContent,canEnd&&!gm?'Твой ход · A':'Ход: A');
+  state.initiative.turnId='two';hud.refresh();assert.equal(hud.intros,1);
+  state.initiative.maneuver={};hud.refresh();assert.equal(hud.end.disabled,true);
+  delete state.initiative.maneuver;hud.refresh();assert.equal(hud.end.disabled,false);
+  state.initiative.inCombat=false;hud.refresh();assert.equal(hud.root.hidden,true);
+  state.initiative.inCombat=true;hud.refresh();assert.equal(hud.intros,2);
+  state.scene.id='other';hud.refresh();assert.equal(hud.intros,2);
+ }
+ const {state,hud}=makeHUD(true,true);
+ state.initiative={inCombat:true,round:2,turnId:'existing',active:'a',entries:[{tokenId:'a',name:'A'}]};
+ hud.refresh();assert.equal(hud.intros,0); // joining a running battle is not its beginning
 });

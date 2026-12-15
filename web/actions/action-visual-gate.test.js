@@ -1,8 +1,25 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady,receiveCharacterDisplay,visualCombatStatus,receiveCombatHud} from './action-visual-gate.js';
+import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady,receiveCharacterDisplay,visualCombatStatus,receiveCombatHud,movementDisplay} from './action-visual-gate.js';
 import {rememberRealtimeMovementBlock,tokenMovementError} from '../combat/combat-ui.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+test('projection blocks control immediately and displays death on the accepted prefix only',()=>{
+ const gate=new ActionVisualGate(),seq=new Map(),death={combatStatus:{label:'Dead',block:true},resources:{hp:0}};
+ const actor={id:'a',floorId:'f',characterInstanceId:'c'},tokens={a:actor};
+ const state={scene:{id:'s'},characterDisplays:{c:movementDisplay({resources:{hp:12}},death)}};
+ const track={samples:[{x:0,y:0,time:0},{stream:2,index:1,x:30,y:0,time:60}],cursor:0};
+ const visuals=new Map([['a',{remotePositions:track}]]);
+ gate.atMovement('stop',{stream:2,index:1,progress:1,tokenId:'a',floorId:'f'},track,null,()=>{});
+ const update=(executionId,display)=>receiveCharacterDisplay(()=>state,seq,gate,{executionId,display,characterId:'c',sceneId:'s'},()=>{},()=>{});
+ update('stop',death);
+ gate.advanceMovement(40,tokens,visuals,new Map(),'f');
+ assert.equal(tokenMovementError(state,actor),'Dead');assert.equal(visualCombatStatus(state.characterDisplays.c),null);
+ assert.equal(state.characterDisplays.c.resources.hp,12);
+ track.cursor=60;gate.advanceMovement(100,tokens,visuals,new Map(),'f');
+ assert.equal(state.characterDisplays.c.resources.hp,0);assert.equal(visualCombatStatus(state.characterDisplays.c).block,true);
+ update('',{resources:{hp:5}});assert.equal(tokenMovementError(state,actor),'');
+});
 
 test('action damage stays hidden until its result or message is shown',async()=>{
   const gate=new ActionVisualGate({fallbackMs:100,afterPresentationMs:5});

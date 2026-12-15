@@ -296,6 +296,10 @@ func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token, st
 	if len(m.Seen) > maxSpatialGrants {
 		return fmt.Errorf("Слишком много пространственных эффектов")
 	}
+	return b.applyMovementGrants(from.CharacterInstanceID, added, start, m.Fraction)
+}
+
+func (b *effectClockBatch) applyMovementGrants(cid string, added []crossingHit, start, end float64) error {
 	if len(added) == 0 {
 		return nil
 	}
@@ -313,13 +317,16 @@ func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token, st
 		return cmp.Compare(a.Source, b.Source)
 	})
 	for _, h := range added {
-		c, err := applyCrossingGrants(b.ss, reg, b.ss.CharacterInstances[from.CharacterInstanceID], []crossingHit{h})
+		if h.Rule.Duration == nil {
+			continue
+		}
+		c, err := applyCrossingGrants(b.ss, reg, b.ss.CharacterInstances[cid], []crossingHit{h})
 		if err != nil {
 			return err
 		}
 		b.stage(c)
 		b.markMechanical(c.ID)
-		fraction := start + (m.Fraction-start)*h.Fraction
+		fraction := start + (end-start)*h.Fraction
 		b.captureImpact("", "", c.ID, []string{c.ID}, &fraction)
 	}
 	return nil
@@ -378,6 +385,9 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 			return from, err
 		}
 		end = m.Path.at(actual)
+		if m.Phase == "" {
+			b.sight.record(b.ss, scene, auraPath{from, end}, start, actual)
+		}
 		if err := b.maneuverStaticPrefix(scene, from, end, start); err != nil {
 			return from, err
 		}
@@ -631,7 +641,7 @@ func (b *effectClockBatch) turnAuraEvents(scene *Scene, t Token, phase string) e
 	}
 	var events []auraEvent
 	for _, a := range scene.Areas {
-		if a.Aura == nil || a.Paused || !a.Aura.active(true) || a.Aura.Trigger != phase || !a.Aura.Contacts[t.CharacterInstanceID].Inside {
+		if a.Aura == nil || a.Paused || !a.Aura.active(true) || !a.Aura.hasTrigger(phase) || !a.Aura.Contacts[t.CharacterInstanceID].Inside {
 			continue
 		}
 		if source, ok := a.auraSource(scene); ok {
@@ -739,8 +749,15 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 				continue
 			}
 			for cid, c := range a.Aura.Contacts {
-				if c.Turn != "" || c.Round != "" || c.Phase != "" {
-					c.Turn, c.Round, c.Phase = "", "", ""
+				changed := false
+				for j, h := range c.History {
+					if h.Turn != "" || h.Round != "" || h.Phase != "" {
+						h.Turn, h.Round, h.Phase = "", "", ""
+						c.History[j] = h
+						changed = true
+					}
+				}
+				if changed {
 					b.mutableAura(scene, i).Contacts[cid] = c
 				}
 			}

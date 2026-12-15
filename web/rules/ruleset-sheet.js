@@ -235,12 +235,12 @@ export class ActionTargetPicker {
   open(sceneId,action,selector="select(character)",targeting={}){
     this.close('replaced');
     this.selector=selector;this.request={sceneId,action,submit:targeting.submit};
-    this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
+    this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     if(targeting.preparation){
       this.request.preparation={...targeting.preparation,selectedRadius:undefined};
-      this.title.textContent=targeting.preparation.minimum===targeting.preparation.maximum?'Подтвердите область подготовки':'Выберите радиус подготовки';this.maximumButton.hidden=false;this.maximumButton.textContent=targeting.preparation.minimum===targeting.preparation.maximum?'Подготовить область':'Подготовить весь сектор';
+      this.title.textContent=targeting.preparation.name||(targeting.preparation.minimum===targeting.preparation.maximum?'Подтвердите область подготовки':'Выберите радиус подготовки');this.maximumButton.hidden=true;this.title.hidden=!!targeting.preparation.rule;
       this.updatePreparation(null);
     }
     this.banner.hidden=false;this.onChange?.();
@@ -278,18 +278,18 @@ export class ActionTargetPicker {
     const quote=preparationQuoteForRadius(p.quotes,radius);
     const details=p.rule?'':preparationQuoteText(quote,this.request.action.modeId,p.statDefinitions,p.executionOverride);
     if(p.rule){
-      this.preparationCard.hidden=radius===null;
-      if(radius!==null)renderReactionCard(this.preparationCard,{rule:p.rule,quotes:p.quotes,modeID:this.request.action.modeId,statDefinitions:p.statDefinitions,radius,scale:p.scale??p.maximum,executionOverride:p.executionOverride});
+      this.preparationCard.hidden=false;
+      renderReactionCard(this.preparationCard,{name:p.name,rule:p.rule,quotes:p.quotes,modeID:this.request.action.modeId,statDefinitions:p.statDefinitions,radius,scale:p.scale??p.maximum,executionOverride:p.executionOverride});
     }
     this.maximumButton.disabled=!preparationQuoteAvailable(preparationQuoteForRadius(p.quotes,p.maximum),this.request.action.modeId,p.reserve);
-    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'}, Esc — отмена.`;
+    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик / Enter — подготовить':'Подготовка недоступна'} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'}, Esc — отмена.`;
     this.onPreparationChange?.(this.request.action);
     return radius;
   }
   confirmPreparation(point=null){
     if(!this.request?.preparation)return false;
-    const radius=this.updatePreparation(point);
-    if(radius===null)return false;
+    const radius=point?this.updatePreparation(point):this.request.preparation.selectedRadius;
+    if(!Number.isFinite(radius))return false;
     const p=this.request.preparation;
     if(!preparationQuoteAvailable(preparationQuoteForRadius(p.quotes,radius),this.request.action.modeId,p.reserve))return false;
     return this.submit({...this.request.action,radius});

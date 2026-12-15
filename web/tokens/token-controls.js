@@ -2,6 +2,35 @@
 // camera zoom. Accumulate actual travel before changing the target heading.
 export const normalizeHeading=value=>((value%360)+360)%360;
 export const headingStep=(from,to)=>normalizeHeading(to-from+180)-180;
+
+let motionSequence=0;
+// A restored final can be sent on the new page's socket before fresh input.
+export function resumeMotionSequence(queue){
+ for(const cmd of queue){
+  if(Number.isSafeInteger(cmd.motion?.gesture))motionSequence=Math.max(motionSequence,cmd.motion.gesture);
+ }
+}
+// Capture the pose time before outbox retries, throttling or a delayed release.
+// The outbox retains a value copy, never the gesture's mutable clock.
+export function motionInput(g,state,final=false,formedAt){
+ if(g.administrativeMove||state.initiative?.inCombat)return undefined;
+ const at=formedAt??g.poseAt??g.motionStart??0;
+ const clock=g.motionClock??={gesture:++motionSequence,index:0,base:state.revision||0,start:g.motionStart??at,last:0};
+ clock.last=Math.max(clock.last,Math.round(at-clock.start));
+ const input={gesture:clock.gesture,index:++clock.index,base:clock.base,elapsed:clock.last};
+ if(final){delete g.motionClock;delete g.motionStart;}
+ return input;
+}
+// A single unsent extremum is enough to preserve a quick look and return.
+// The newest significant reversal wins under prolonged backpressure.
+export function rememberTurn(g,before,angle,network){
+ const direction=Math.sign(headingStep(before,angle));
+ if(!direction)return;
+ if(g.turnDirection&&direction!==g.turnDirection&&Math.abs(headingStep(network,before))>=3){
+  g.turn={angle:before,at:g.poseAt};
+ }
+ g.turnDirection=direction;
+}
 export function cursorHeading(at,cursor,scale,previous){
  if(!cursor||Math.hypot(cursor.x-at.x,cursor.y-at.y)*scale<6)return previous;
  return normalizeHeading(Math.atan2(cursor.y-at.y,cursor.x-at.x)*180/Math.PI);
@@ -38,7 +67,7 @@ export function commitAimHeading(aim,enqueue){
 export function currentTokenPosition(command,token,realtimeMoveEpoch=0){
  return !!token&&command.token?.id===token.id&&command.token.floorId===token.floorId&&
   (command.expectedTransitionRevision==null||command.expectedTransitionRevision===(token.transitionRevision||0))&&
-  (command.type!=='final'||command.administrativeMove||(command.realtimeMoveEpoch||0)===realtimeMoveEpoch);
+  (command.type!=='final'&&command.type!=='visionDirectionFinal'||command.administrativeMove||(command.realtimeMoveEpoch||0)===realtimeMoveEpoch);
 }
 
 // Cut directly to the exit. Preserve the on-screen anchor unless the user

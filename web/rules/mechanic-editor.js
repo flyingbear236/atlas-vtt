@@ -48,8 +48,8 @@ export function manualAreaEdits(settings){
  if(settings.aura){
   for(const name of ['actions','actor_effects','target_effects','crossing_effects'])edits.push({path:['area_defaults',name],raw:null,text:''});
   const a=settings.aura;
-  for(const [name,value] of Object.entries({trigger:a.trigger,targets:a.targets,include_self:a.includeSelf,repeat:a.repeat,interval_ms:a.intervalMs,grant_seconds:a.grantSeconds,disabled:a.disabled,combat:a.combat,outside:a.outside,continuation:a.continuation,limit:a.limit,priority:a.priority})){
-   edits.push({path:['area_defaults','aura',name],raw:value==null?null:JSON.stringify(value),text:value==null?'':String(value)});
+  for(const [name,value] of Object.entries({trigger:a.trigger,triggers:a.triggers,targets:a.targets,include_self:a.includeSelf,repeat:a.repeat,interval_ms:a.intervalMs,grant_seconds:a.grantSeconds,disabled:a.disabled,combat:a.combat,outside:a.outside,continuation:a.continuation,limit:a.limit,priority:a.priority})){
+   edits.push({path:['area_defaults','aura',name],raw:value==null?null:JSON.stringify(value),text:value==null?'':Array.isArray(value)?JSON.stringify(value):String(value)});
   }
  }else if(settings.aura===null)edits.push({path:['area_defaults','aura'],raw:null,text:''});
  return edits;
@@ -141,10 +141,11 @@ export class MechanicEditor {
  auraFields(parent,draft,prefix,allowAction){
   this.group(parent,draft,prefix,'Круговая аура',box=>{
    this.field(box,draft,prefix+'.trigger','Воздействие',{options:[['','Выберите режим'],['inside','Пока внутри'],['enter','При входе'],['exit','При выходе'],['turn_start','В начале хода цели'],['turn_end','В конце хода цели']]});
-   this.field(box,draft,prefix+'.targets','Цели',{options:[['','По умолчанию'],['opposite','Игрок ↔ NPC'],['players','Игроки от NPC'],['npc','NPC'],['all','Все в бою']]});
+   this.field(box,draft,prefix+'.triggers','Несколько событий (вместо одиночного)',{type:'raw',placeholder:'["enter", "inside"]'});
+   this.field(box,draft,prefix+'.targets','Цели',{options:[['','По умолчанию'],['opposite','Игрок ↔ NPC'],['players','Игроки'],['npc','NPC'],['all','Все допустимые']]});
    this.field(box,draft,prefix+'.include_self','Включая источник',{type:'boolean',options:yesNo});
    this.field(box,draft,prefix+'.repeat','Повтор на одну цель',{options:[['','По умолчанию'],['each','Каждый раз'],['once','Один раз за срок ауры'],['interval','С интервалом']]});
-   this.field(box,draft,prefix+'.interval_ms','Интервал повторов (мс)',{type:'number',placeholder:'6000'});
+   this.field(box,draft,prefix+'.interval_ms','Интервал (мс; inside — периодические тики)',{type:'number',placeholder:'6000'});
    this.field(box,draft,prefix+'.grant_seconds','Модификатор при входе или выходе (с)',{type:'number',placeholder:'12 или -1'});
    this.field(box,draft,prefix+'.disabled','Отключить вне боя',{type:'boolean',options:yesNo});
    this.field(box,draft,prefix+'.combat','В бою',{options:[['','По умолчанию'],['auto','Автоматически'],...(allowAction?[['manual','Запросить бросок']]:[]),['off','Отключено']]});
@@ -154,7 +155,7 @@ export class MechanicEditor {
    this.field(box,draft,prefix+'.priority','Приоритет на одной границе',{type:'number',placeholder:'0'});
    if(allowAction)this.field(box,draft,prefix+'.action','Проверка вместо эффекта',{placeholder:'action.save'});
   },{hint:(allowAction?'Цель действия — сам персонаж. На входе, выходе или границе хода вместо эффекта можно вызвать внутреннее действие self без этапов и стоимости, от лица получателя. ':'Источник — выбранный токен. ')+
-   'Укажите режим. Пока внутри действует эффект области. При входе и выходе изменение ресурса применяется один раз, а модификатор требует длительности. По умолчанию воздействию мешают преграды обзора, при выборе категории учитываются преграды этой категории.'});
+   'Укажите режим. Пока внутри действует эффект области; для периодического эффекта interval_ms запускает тики отдельно для каждой цели. Вне боя взаимодействия NPC с NPC исключены. При входе и выходе изменение ресурса применяется один раз, а модификатор требует длительности. По умолчанию воздействию мешают преграды обзора, при выборе категории учитываются преграды этой категории.'});
  }
  areaFields(parent,draft,prefix){this.group(parent,draft,prefix,'Площадь воздействия',box=>{
   this.field(box,draft,`${prefix}.shape`,'Форма',{options:[['','Выберите форму'],['circle','Круг']]});

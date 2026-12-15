@@ -13,7 +13,6 @@ import (
 	defs "planar/internal/definition"
 	"planar/internal/dice"
 	geom "planar/internal/geometry"
-	"planar/internal/vision"
 )
 
 const maxPreparedActions = 128
@@ -481,42 +480,6 @@ func inPreparedZone(scene *Scene, p preparedAction, r *reactionRule, t Token) bo
 	return dx == 0 && dy == 0 || r.Angle >= 360 || math.Abs(math.Remainder(math.Atan2(dy, dx)*180/math.Pi-p.Heading, 360)) <= r.Angle/2+1e-9
 }
 
-// The stationary-observer path query is pure. Exact edge/line and circle
-// roots catch arbitrarily narrow wall openings; the noncircular lens shapes
-// additionally use bounded refinement. No render contour is constructed.
-func visibilityPathCuts(ss *Session, scene *Scene, observer Token, path auraPath) []float64 {
-	cuts := []float64{0, 1}
-	if !scene.ObstacleSettings.FieldOfView {
-		return cuts
-	}
-	lens := resolveVisionLens(ss, observer.CharacterInstanceID)
-	scale := scene.MapTools.Calibration.MetersPerUnit
-	if scale <= 0 {
-		return cuts
-	}
-	shape := vision.NewShape(visionVisualSettings(ss).ShapeConfig().World(observer.Size), lens.angle*math.Pi/180)
-	radius := min(maxVisionWorldRadius, lens.meters/scale)
-	cuts = radialPathCuts(cuts, path, observer.X, observer.Y, radius, observer.LookAngle, lens.angle)
-	if shape.Near > 0 {
-		cuts = radialPathCuts(cuts, path, observer.X, observer.Y, shape.Near, observer.LookAngle, 360)
-	}
-	for _, v := range shape.Events(radius) {
-		cuts = angularPathCut(cuts, path, observer.X, observer.Y, observer.LookAngle+(v-shape.Span()/2)*180/math.Pi)
-	}
-	opacity := scene.opacityGeometry(observer.FloorID, ss.Ruleset.obstaclePlan)
-	bounds := geom.AABB{MinX: min(observer.X, path.From.X, path.To.X), MinY: min(observer.Y, path.From.Y, path.To.Y), MaxX: max(observer.X, path.From.X, path.To.X), MaxY: max(observer.Y, path.From.Y, path.To.Y)}
-	stationary := auraPath{observer, observer}
-	for _, ix := range []*obstacleIndex{&opacity.floor.vision, &opacity.floor.tokenVision, &opacity.index} {
-		ix.within(bounds, func(e obstacleEdge) { cuts = auraWallCuts(cuts, e, stationary, path) })
-	}
-	if shape.Mode != 1 && shape.Mode != 3 {
-		for i := 1; i < 128; i++ {
-			cuts = append(cuts, float64(i)/128)
-		}
-	}
-	return cuts
-}
-
 func angularPathCut(cuts []float64, p auraPath, x, y, angle float64) []float64 {
 	a := angle * math.Pi / 180
 	dx, dy := math.Cos(a), math.Sin(a)
@@ -532,43 +495,8 @@ func radialPathCuts(cuts []float64, p auraPath, x, y, radius, heading, angle flo
 	}
 	return cuts
 }
-func reactionSight(ss *Session, scene *Scene, owner Token) func(Token) bool {
-	floor := scene.Floors[owner.FloorID]
-	visible := func(target Token) bool {
-		return !target.Hidden && target.Opacity > 0 && owner.FloorID == target.FloorID && renderAllowsToken(floor, target)
-	}
-	if !scene.ObstacleSettings.FieldOfView {
-		return visible
-	}
-	from := auraPoint(owner)
-	lens := resolveVisionLens(ss, owner.CharacterInstanceID)
-	opacity := scene.opacityGeometry(owner.FloorID, ss.Ruleset.obstaclePlan)
-	scale := scene.MapTools.Calibration.MetersPerUnit
-	blocked := scale <= 0 || lens.meters <= 0 || lens.angle <= 0
-	if !blocked {
-		for _, a := range scene.Areas {
-			if a.FloorID == owner.FloorID && a.BlocksVision && !a.Paused && a.containsPoint(scene, from, ss.Ruleset.obstaclePlan) {
-				blocked = true
-				break
-			}
-		}
-	}
-	angle := lens.angle * math.Pi / 180
-	radius := 0.0
-	if !blocked {
-		radius = min(maxVisionWorldRadius, lens.meters/scale)
-	}
-	eye := visionEye{key: visionEyeKey{center: from, opacity: opacity}, radius: radius, angle: angle, start: owner.LookAngle*math.Pi/180 - angle/2, shape: vision.NewShape(visionVisualSettings(ss).ShapeConfig().World(owner.Size), angle)}
-	return func(target Token) bool {
-		if !visible(target) {
-			return false
-		}
-		point := auraPoint(target)
-		return from == point || !blocked && eye.sees(point) && !opacity.floor.tokenVision.blocks(from, point)
-	}
-}
 func reactionSees(ss *Session, scene *Scene, owner, target Token) bool {
-	return reactionSight(ss, scene, owner)(target)
+	return newSightPass(ss, scene, auraPath{owner, owner}).sees(owner, target)
 }
 
 // Return the first false-to-true interval. The event pose must itself pass
@@ -584,19 +512,7 @@ func firstPathEntry(cuts []float64, predicate func(float64) bool) (float64, bool
 		mid := (lo + hi) / 2
 		inside := predicate(mid)
 		if inside && !previous {
-			if predicate(lo) {
-				return lo, true
-			}
-			a, b := lo, mid
-			for j := 0; j < 42; j++ {
-				v := (a + b) / 2
-				if predicate(v) {
-					b = v
-				} else {
-					a = v
-				}
-			}
-			return b, true
+			return visibleBoundary(lo, mid, predicate), true
 		}
 		previous = inside
 	}
@@ -644,9 +560,9 @@ func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []prepare
 		zone := func(f float64) bool { return inPreparedZone(scene, p, r, path.at(f)) }
 		predicate := zone
 		if r.Trigger == "appearance" {
-			cuts = append(cuts, visibilityPathCuts(b.ss, scene, owner, path)...)
-			sight := reactionSight(b.ss, scene, owner)
-			predicate = func(f float64) bool { return zone(f) && sight(path.at(f)) }
+			pass := newSightPass(b.ss, scene, auraPath{owner, owner})
+			cuts = append(cuts, pass.cuts(path, nil)...)
+			predicate = func(f float64) bool { return zone(f) && pass.sees(owner, path.at(f)) }
 		}
 		f, ok := firstPathEntry(cuts, predicate)
 		if ok && (!r.Visibility || reactionSees(b.ss, scene, owner, path.at(f))) {

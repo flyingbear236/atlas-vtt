@@ -22,6 +22,8 @@ const (
 // Scene owns mutable play state. Assets themselves remain campaign-owned and
 // are referenced by ID, so sharing an image never duplicates its storage.
 type Scene struct {
+	motions           map[string]manualMotion
+	visionMemory      map[memoryObserverKey]*observerMemory
 	RealtimeMoveEpoch uint64                  `json:"realtimeMoveEpoch,omitempty"`
 	ID                string                  `json:"id"`
 	Name              string                  `json:"name"`
@@ -845,6 +847,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"region":                region,
 		"entry":                 entry,
 	}
+	if ss.CombatSceneID != scene.ID {
+		scene.projectMotions(snapshot, p, tokens, time.Now())
+	}
 	if vision != nil {
 		presentation := decorateVisionAngles(ss, p, vision, tokens)
 		snapshot["vision"] = presentation
@@ -855,7 +860,11 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		for id := range tokens {
 			p.visionTokens[id] = scene.Tokens[id]
 		}
+		scene.pruneMemory()
+		scene.reconcileMemory(ss, p, vision, p.visionTokens, "", false)
+		snapshot["memory"] = scene.projectMemory(ss, p, vision, p.visionTokens, true, nil)
 	} else if p != nil {
+		p.memorySent = nil
 		p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
 		p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 	}

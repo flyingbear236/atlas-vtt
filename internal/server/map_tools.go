@@ -395,7 +395,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		}
 	}
 	if active && old.Round > 0 && next.Round > old.Round {
-		b.areaCombatRound(scene, old.RoundSpanMS)
+		if err := b.areaCombatRound(scene, old.RoundSpanMS); err != nil {
+			return old, err
+		}
 		if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
 			return old, err
 		}

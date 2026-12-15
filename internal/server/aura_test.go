@@ -15,7 +15,7 @@ import (
 func testAura(t *testing.T, b *effectClockBatch, scene *Scene, anchor string, radius float64, rule auraRule) string {
 	t.Helper()
 	req := &manualAreaRequest{EffectID: "burning", SourceFields: capturedFields{"source.damage": int64(3)}, FloorID: firstFloorID(scene), RadiusMeters: radius, DurationMS: -1, Color: "#e2a36e", Visible: true, AnchorTokenID: anchor, Aura: &rule}
-	if rule.Trigger == "inside" {
+	if rule.Trigger == "inside" && !rule.periodicInside() {
 		req.EffectID = "blind"
 		req.SourceFields = nil
 	}
@@ -252,7 +252,7 @@ func TestAuraRolesStaticAreasAndProjection(t *testing.T) {
 		t.Fatal("GM control changed NPC targeting")
 	}
 	other.OwnerIDs = []string{m.ID}
-	if ss.auraTarget(rule, sc.Tokens["a"], other) || !ss.auraTarget(rule, other, ghost) {
+	if !ss.auraTarget(rule, sc.Tokens["a"], other) || !ss.auraTarget(rule, other, ghost) {
 		t.Fatal("player target filter")
 	}
 	rule.IncludeSelf = true
@@ -337,5 +337,183 @@ stat.hp.current = 30
 	}
 	if got := ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer(); got != 29 {
 		t.Fatalf("expected a single check across aliases, hp=%d", got)
+	}
+}
+
+func TestAuraOwnershipOverridesMonsterKind(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	ss.Members["gm"] = &Member{ID: "gm", GM: true}
+	c := ss.CharacterInstances["other"]
+	c.PresetID = "monster-test"
+	ss.CharacterInstances[c.ID] = c
+	if ss.Ruleset.Registry.Presets == nil {
+		ss.Ruleset.Registry.Presets = map[string]CharacterPresetDefinition{}
+	}
+	ss.Ruleset.Registry.Presets["monster-test"] = CharacterPresetDefinition{Kind: "monster"}
+	npc, player := sc.Tokens["t"], sc.Tokens["a"]
+	rule := &auraBinding{auraRule: auraRule{Targets: "all"}}
+	if ss.effectiveTokenKind(npc) != "monster" || !ss.auraTarget(rule, npc, player) || !ss.auraTarget(rule, player, npc) {
+		t.Fatal("unowned monster / player")
+	}
+	other := sc.Tokens["alias"]
+	other.CharacterInstanceID = "third"
+	if ss.auraTarget(rule, npc, other) || !ss.auraTarget(rule, npc, other, true) {
+		t.Fatal("NPC vs NPC mode filter")
+	}
+	npc.OwnerIDs = []string{"gm", m.ID}
+	if ss.effectiveTokenKind(npc) != "character" || !ss.auraTarget(rule, npc, player) {
+		t.Fatal("player-owned monster")
+	}
+	rule.Targets = "opposite"
+	if ss.auraTarget(rule, npc, player) {
+		t.Fatal("explicit opposite filter ignored")
+	}
+	npc.OwnerIDs = []string{"gm"}
+	if ss.effectiveTokenKind(npc) != "monster" {
+		t.Fatal("monster kind not restored")
+	}
+	npc.OwnerIDs = []string{m.ID}
+	m.Revoked = true
+	if ss.effectiveTokenKind(npc) != "monster" {
+		t.Fatal("revoked player still owns role")
+	}
+}
+
+func TestAuraInsideIntervalStationaryAndReentry(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	now := time.Unix(1000, 0)
+	setup := &effectClockBatch{ss: ss, clockTime: now}
+	id := testAura(t, setup, sc, "t", 6, auraRule{Trigger: "inside", Targets: "all", IntervalMS: 2000})
+	hp := func() int64 { return ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() }
+	advance := func(ms int64, want int64) {
+		t.Helper()
+		b := &effectClockBatch{ss: ss, clockTime: now.Add(time.Duration(ms) * time.Millisecond)}
+		if err := b.advanceAreasReal(b.clockTime, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if hp() != want {
+			t.Fatalf("at %d: hp=%d want %d", ms, hp(), want)
+		}
+	}
+	advance(1999, 30)
+	advance(2000, 27)
+	advance(4000, 24)
+	event := auraEvent{AreaID: id, Source: sc.Tokens["t"], Target: sc.Tokens["a"], Reason: "move"}
+	b := &effectClockBatch{ss: ss, clockTime: now.Add(4500 * time.Millisecond)}
+	if _, err := b.applyAuraEvent(sc, event); err != nil {
+		t.Fatal(err)
+	}
+	advance(6000, 24)
+	event.Enter = true
+	b = &effectClockBatch{ss: ss, clockTime: now.Add(6500 * time.Millisecond)}
+	if _, err := b.applyAuraEvent(sc, event); err != nil {
+		t.Fatal(err)
+	}
+	advance(8499, 24)
+	advance(8500, 21)
+	// Round progression uses the same deadline, without legacy phase ticks.
+	ss.CombatSceneID = sc.ID
+	b = &effectClockBatch{ss: ss, clockTime: now.Add(8500 * time.Millisecond)}
+	if err := b.areaCombatTurn(sc, "hero", 6000); err != nil {
+		t.Fatal(err)
+	}
+	if hp() != 21 {
+		t.Fatal("double tick at turn end")
+	}
+	if err := b.areaCombatRound(sc, 6000); err != nil {
+		t.Fatal(err)
+	}
+	if hp() != 12 {
+		t.Fatalf("round ticks: %d", hp())
+	}
+}
+
+func TestAuraInsideIntervalValidation(t *testing.T) {
+	r := auraRule{Trigger: "inside", IntervalMS: 2000}
+	if err := r.validate(AreaSpatial{}, false, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.validate(AreaSpatial{}, false, "", false); err == nil {
+		t.Fatal("modifier interval accepted")
+	}
+	if err := r.validate(AreaSpatial{}, false, "turn_start", true); err == nil {
+		t.Fatal("ambiguous phase accepted")
+	}
+	r.IntervalMS = 249
+	if err := r.validate(AreaSpatial{}, false, "", true); err == nil {
+		t.Fatal("sub-clock interval accepted")
+	}
+}
+
+func TestAuraCombinedEnterInsideExit(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	now := time.Unix(1000, 0)
+	setup := &effectClockBatch{ss: ss, clockTime: now}
+	id := testAura(t, setup, sc, "t", 6, auraRule{Triggers: []string{"enter", "inside", "exit"}, Targets: "all", IntervalMS: 2000})
+	hp := func() int64 { return ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() }
+	if hp() != 27 {
+		t.Fatalf("entry: %d", hp())
+	}
+	step := func(ms, want int64) {
+		t.Helper()
+		b := &effectClockBatch{ss: ss, clockTime: now.Add(time.Duration(ms) * time.Millisecond)}
+		if err := b.advanceAreasReal(b.clockTime, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if hp() != want {
+			t.Fatalf("at %d: hp=%d want %d", ms, hp(), want)
+		}
+	}
+	step(1999, 27)
+	step(2000, 24)
+	e := auraEvent{AreaID: id, Source: sc.Tokens["t"], Target: sc.Tokens["a"], Reason: "move"}
+	b := &effectClockBatch{ss: ss, clockTime: now.Add(2500 * time.Millisecond)}
+	if _, err := b.applyAuraEvent(sc, e); err != nil {
+		t.Fatal(err)
+	}
+	if hp() != 21 {
+		t.Fatalf("exit: %d", hp())
+	}
+	step(4000, 21)
+	e.Enter = true
+	b = &effectClockBatch{ss: ss, clockTime: now.Add(4500 * time.Millisecond)}
+	if _, err := b.applyAuraEvent(sc, e); err != nil {
+		t.Fatal(err)
+	}
+	if hp() != 18 {
+		t.Fatalf("reentry: %d", hp())
+	}
+	step(6499, 18)
+	step(6500, 15)
+}
+
+func TestAuraCombinedTriggerHistory(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	ss.CombatSceneID = sc.ID
+	r := &auraBinding{auraRule: auraRule{Triggers: []string{"enter", "turn_start", "turn_end"}, Repeat: "once"}}
+	a := AreaEffect{Aura: r}
+	b := &effectClockBatch{ss: ss}
+	c := auraContact{Inside: true}
+	c.History[auraHistoryIndex("enter")].Fired = true
+	for _, kind := range []string{"turn_start", "turn_end"} {
+		e := auraEvent{Enter: true, Reason: kind}
+		if !b.auraEligible(sc, a, e, c, 0) {
+			t.Fatalf("%s blocked by enter", kind)
+		}
+		c.History[auraHistoryIndex(kind)].Fired = true
+		if b.auraEligible(sc, a, e, c, 0) {
+			t.Fatalf("%s repeated", kind)
+		}
+	}
+	if b.auraEligible(sc, a, auraEvent{Enter: true}, c, 0) {
+		t.Fatal("enter repeated")
+	}
+	rule, err := readAuraRule(map[string]any{"aura": map[string]any{"triggers": []any{"enter", "inside"}, "interval_ms": int64(2000)}})
+	if err != nil || rule.validate(AreaSpatial{}, false, "", true) != nil {
+		t.Fatalf("parse multi: %v", err)
+	}
+	rule.Triggers = append(rule.Triggers, "enter")
+	if rule.validate(AreaSpatial{}, false, "", true) == nil {
+		t.Fatal("duplicate accepted")
 	}
 }

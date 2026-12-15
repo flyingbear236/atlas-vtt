@@ -57,7 +57,7 @@ func (b *effectClockBatch) areaRecipients(a AreaEffect, scene *Scene, only strin
 		if only == "" {
 			return a.auraRecipients()
 		}
-		if a.Aura.Trigger == "inside" && a.Aura.Contacts[only].Inside {
+		if a.Aura.hasTrigger("inside") && !a.Aura.periodicInside() && a.Aura.Contacts[only].Inside {
 			return []string{only}
 		}
 		return nil
@@ -147,13 +147,30 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 				return fmt.Errorf("unknown area effect")
 			}
 			interval := def.interval(b.ss.realInterval())
-			periodic := def.periodic != nil && !a.immediate(def) && (a.Aura == nil || a.Aura.Trigger == "inside")
+			periodic := def.periodic != nil && !a.immediate(def) && (a.Aura == nil || a.Aura.hasTrigger("inside") && !a.Aura.periodicInside())
+			insideTicks := a.Aura != nil && a.Aura.periodicInside() && a.Aura.active(false)
 			elapsed := max(int64(0), now.Sub(a.anchor).Milliseconds())
 			due := a.RemainingMS
 			if periodic && (due < 0 || interval-a.ProgressMS < due) {
 				due = interval - a.ProgressMS
 			}
-			cooldowns := a.Aura != nil && a.Aura.IntervalMS > 0 && len(a.Aura.Contacts) > 0
+			if insideTicks {
+				if nextTick := a.Aura.nextInsideTick(); nextTick >= 0 {
+					untilTick := max(int64(0), nextTick-a.Aura.ElapsedMS)
+					if due < 0 || untilTick < due {
+						due = untilTick
+					}
+					// Bound a delayed wake without changing the phase of other contacts.
+					if cutoff := untilTick + 31*a.Aura.IntervalMS; elapsed > cutoff && (a.RemainingMS < 0 || a.RemainingMS > cutoff) {
+						if reset {
+							return fmt.Errorf("обрабатываются пропущенные интервалы ауры")
+						}
+						elapsed = cutoff
+						b.backlog = true
+					}
+				}
+			}
+			cooldowns := a.Aura != nil && !a.Aura.periodicInside() && a.Aura.IntervalMS > 0 && len(a.Aura.Contacts) > 0
 			if !reset && !force && (due < 0 || elapsed < due) && (a.RemainingMS < 0 && !periodic && !cooldowns || elapsed < 6000) {
 				if a.anchor != original.anchor {
 					changed = true
@@ -195,10 +212,16 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 			if a.Aura != nil && a.Aura.IntervalMS > 0 {
 				r := *a.Aura
 				r.ElapsedMS += debit
+				if insideTicks {
+					if err := b.tickInsideAura(a, &r, r.ElapsedMS, false); err != nil {
+						a.Paused = true
+						b.areaMembershipChanged = true
+					}
+				}
 				// Cooldowns can expire even if nobody moves near this source again.
 				cloned := false
 				for cid, c := range r.Contacts {
-					if !c.Inside && c.NextMS <= r.ElapsedMS {
+					if !c.keep(r.auraRule, r.ElapsedMS, false, "", "") {
 						if !cloned {
 							r.Contacts = maps.Clone(r.Contacts)
 							cloned = true
@@ -247,7 +270,7 @@ func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span in
 		if start {
 			phase = "turn_start"
 		}
-		if (a.Aura == nil || a.Aura.active(true) && a.Aura.Trigger == "inside") && !a.Paused && def != nil && def.periodic != nil && a.timedPhase(def, phase) {
+		if (a.Aura == nil || a.Aura.active(true) && a.Aura.hasTrigger("inside") && !a.Aura.periodicInside()) && !a.Paused && def != nil && def.periodic != nil && a.timedPhase(def, phase) {
 			debit := span
 			if a.RemainingMS >= 0 {
 				debit = min(debit, a.RemainingMS)
@@ -281,21 +304,28 @@ func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span in
 	return nil
 }
 
-func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) {
+func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) error {
 	if b.ss.EffectTimeDisabled || len(scene.Areas) == 0 || span <= 0 {
-		return
+		return nil
 	}
 	next := make([]AreaEffect, 0, len(scene.Areas))
 	changed := false
 	for _, a := range scene.Areas {
 		if a.Aura != nil && a.Aura.active(true) && !a.Paused {
+			debit := span
 			if a.RemainingMS >= 0 {
-				a.RemainingMS = max(0, a.RemainingMS-span)
+				debit = min(debit, a.RemainingMS)
+				a.RemainingMS -= debit
 				changed = true
 			}
 			if a.Aura.IntervalMS > 0 {
 				r := *a.Aura
-				r.ElapsedMS += span
+				r.ElapsedMS += debit
+				if r.periodicInside() {
+					if err := b.tickInsideAura(a, &r, r.ElapsedMS, true); err != nil {
+						return err
+					}
+				}
 				a.Aura = &r
 				changed = true
 			}
@@ -318,11 +348,13 @@ func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) {
 			next = append(next, a)
 		} else {
 			b.areaMembershipChanged = true
+			changed = true
 		}
 	}
 	if changed {
 		b.areaStage(scene, next)
 	}
+	return nil
 }
 
 func (b *effectClockBatch) resetAreaAnchors(now time.Time) {
@@ -496,6 +528,8 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		want := desired[cid]
 		kept := make([]TimedEffect, 0, len(c.TimedEffects))
 		changed := false
+		var boundary AreaEffect
+		entering := false
 		for _, e := range c.TimedEffects {
 			if e.AreaID == "" {
 				// Re-entry restores zone ownership rather than stacking a second grant.
@@ -516,6 +550,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 				kept = append(kept, e)
 				delete(want, e.AreaID)
 			} else {
+				boundary = live[e.AreaID]
 				if detached, ok := detach(e); ok {
 					kept = append(kept, detached)
 				}
@@ -525,6 +560,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		var entryTicks []TimedEffect
 		for _, aid := range defs.SortedIDs(want) {
 			a := want[aid]
+			boundary, entering = a, true
 			e := a.timed(cid, -1)
 			e.AreaID = a.ID
 			if d := r.mechanics.effects[a.EffectID]; d != nil && d.periodic != nil && (a.immediate(d) || ss.EffectTimeDisabled) {
@@ -537,8 +573,11 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 			continue
 		}
 		c.TimedEffects = kept
-		if err := b.stageAreaGrants(old, c, r, entryTicks); err != nil {
+		if err := b.stageAreaGrants(old, c, r, entryTicks, live); err != nil {
 			return err
+		}
+		if b.realtime != nil && boundary.ID != "" && len(entryTicks) == 0 {
+			b.captureAreaImpact(boundary, cid, entering)
 		}
 	}
 	b.areaReconciled = b.areaReconciled || !b.sweeping
@@ -546,7 +585,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 	return nil
 }
 
-func (b *effectClockBatch) stageAreaGrants(old, c CharacterInstance, r EffectiveRegistry, entryTicks []TimedEffect) error {
+func (b *effectClockBatch) stageAreaGrants(old, c CharacterInstance, r EffectiveRegistry, entryTicks []TimedEffect, live map[string]AreaEffect) error {
 	next, _, err := preserveResourceCurrents(old, r, c, r, "")
 	if err != nil {
 		return err
@@ -555,6 +594,10 @@ func (b *effectClockBatch) stageAreaGrants(old, c CharacterInstance, r Effective
 		next, err = periodicWrite(b.ss, r, next, e, r.mechanics.effects[e.EffectID].periodic)
 		if err != nil {
 			return err
+		}
+		if b.realtime != nil && live != nil {
+			b.stage(next)
+			b.captureAreaImpact(live[e.AreaID], c.ID, true)
 		}
 	}
 	if err := ValidateCharacterInstance(next, r); err != nil {
@@ -614,6 +657,7 @@ func (b *effectClockBatch) reconcileRealtimeMove(scene *Scene, old, next Token, 
 		if err := b.areaTickRecipients(a, []string{cid}); err != nil {
 			return err
 		}
+		b.captureAreaImpact(a, cid, true)
 	}
 	if !boundary {
 		return nil
@@ -934,6 +978,9 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // One transaction per wakeup. The same draft is used by the initiative command,
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
+	sight                 *maneuverSight
+	realtime              *realtimeImpactPath
+	realtimeTiming        *maneuverImpactTiming
 	maneuver              *combatManeuver
 	reactionNotices       []reactionNotice
 	checks                []actionJournalEntry

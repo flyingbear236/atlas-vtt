@@ -30,6 +30,10 @@ function drawFlight(ctx,source,target,ratio,color,visible){
 export class ActionImpacts{
  constructor(){this.entries=[];this.offsets=new Map();this.seen=new Set();}
  get active(){return this.entries.length>0;}
+ removeToken(id){
+  this.offsets.delete(id);
+  if(this.entries.length)this.entries=this.entries.filter(e=>e.targetId!==id&&e.sourceId!==id);
+ }
  clear(){this.entries.length=0;this.offsets.clear();this.seen.clear();this.clearForeground();}
  clearForeground(){if(this.foreground){this.foreground.remove();this.foreground=null;}}
  remember(key){
@@ -70,7 +74,8 @@ export class ActionImpacts{
    let flight=source&&source.id!==target.id?FLIGHT:0;
    let start=now+(target.id===this.entries.at(-1)?.targetId?70:0);
    if(Number.isFinite(event.hitAt)){flight=Math.min(flight,Math.max(0,event.hitAt-now));start=Math.max(now,event.hitAt-flight);}
-   this.entries.push({executionId:event.executionId,targetId:target.id,sourceId:source?.id,floorId:target.floorId,start,flight,changes,negative:changes.some(c=>c.negative),positive:changes.some(c=>!c.negative)});
+   const contact=event.contact?.tokenId===target.id?event.contact:null;
+   this.entries.push({executionId:event.executionId,targetId:target.id,sourceId:source?.id,floorId:target.floorId,start,flight,contact,changes,negative:changes.some(c=>c.negative),positive:changes.some(c=>!c.negative)});
   }
   if(this.entries.length>MAX_ACTIVE)this.entries.splice(0,this.entries.length-MAX_ACTIVE);
   return targets.length>0;
@@ -116,6 +121,10 @@ export class ActionImpacts{
     continue;
    }
    const target=position(e.targetId);if(!target||target.alpha<=0)continue;
+   if(e.contact){
+    if(visible&&!visible(e.contact)||resourceVisible&&!resourceVisible(e.contact.x,e.contact.y,0))continue;
+    Object.assign(target,screen(e.contact));
+   }
    ctx.globalAlpha=alpha*target.alpha;
    if(hit<0){
     const source=position(e.sourceId);if(!source)continue;

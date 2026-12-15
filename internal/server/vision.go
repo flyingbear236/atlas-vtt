@@ -129,16 +129,10 @@ func makeVisionEye(ss *Session, scene *Scene, token Token, lens visionLens, opac
 	key := visionEyeKey{tokenFloorID(scene, token), token.CharacterInstanceID, geom.ScenePoint{X: token.X, Y: token.Y}, lens, token.LookAngle, scene.MapTools.Calibration.MetersPerUnit, opacity, budget, visionVisualSettings(ss).ShapeConfig().World(token.Size)}
 	result := &visionEye{key: key, angle: lens.angle * math.Pi / 180}
 	result.shape = vision.NewShape(key.shape, result.angle)
-	if key.scale <= 0 || lens.meters <= 0 || lens.angle <= 0 {
+	result.place(ss, scene, token)
+	if result.radius <= 0 || budget <= 0 {
 		return result
 	}
-	for _, a := range scene.Areas {
-		if a.FloorID == key.floorID && a.BlocksVision && !a.Paused && a.containsPoint(scene, key.center, ss.Ruleset.obstaclePlan) {
-			return result
-		}
-	}
-	result.radius = min(maxVisionWorldRadius, lens.meters/key.scale)
-	result.start = key.heading*math.Pi/180 - result.angle/2
 	if result.shape.Mode == 1 {
 		result.contour = boundedRadialContour(key.center, result.radius, result.start, result.angle, budget, &opacity.floor.vision, &opacity.index)
 	} else {
@@ -146,6 +140,30 @@ func makeVisionEye(ss *Session, scene *Scene, token Token, lens visionLens, opac
 		result.contour = shapedRadialContour(key.center, result.radius, key.heading*math.Pi/180-span/2, span, budget, &result.shape, &opacity.floor.vision, &opacity.index)
 	}
 	return result
+}
+
+// Changing the pose does not require building a contour for a point query.
+func (e *visionEye) place(ss *Session, scene *Scene, token Token) {
+	e.key.center, e.key.heading = auraPoint(token), token.LookAngle
+	e.start = token.LookAngle*math.Pi/180 - e.angle/2
+	e.radius = 0
+	if e.key.scale <= 0 || e.key.lens.meters <= 0 || e.angle <= 0 {
+		return
+	}
+	// Use the very same opacity snapshot as the rays, including when a
+	// later boundary has already changed the scene's active areas.
+	for _, k := range e.key.opacity.keys {
+		a := AreaEffect{ID: k.id, FloorID: e.key.floorID, Center: k.center, RadiusMeters: k.radius * e.key.scale}
+		a.Category, a.IgnoreObstacles = k.category, k.ignore
+		if a.containsPoint(scene, e.key.center, ss.Ruleset.obstaclePlan) {
+			return
+		}
+	}
+	e.radius = min(maxVisionWorldRadius, e.key.lens.meters/e.key.scale)
+}
+
+func (e *visionEye) seesTokenPoint(point geom.ScenePoint) bool {
+	return e.sees(point) && !e.key.opacity.floor.tokenVision.blocks(e.key.center, point)
 }
 
 func (e *visionEye) sees(point geom.ScenePoint) bool {
@@ -270,7 +288,7 @@ func (v *peerVision) seesToken(scene *Scene, t Token, keepOwned bool) bool {
 	}
 	point := geom.ScenePoint{X: t.X, Y: t.Y}
 	for _, eye := range v.eyes {
-		if eye.sees(point) && !eye.key.opacity.floor.tokenVision.blocks(eye.key.center, point) {
+		if eye.seesTokenPoint(point) {
 			return true
 		}
 	}
@@ -499,14 +517,15 @@ func visionVisualSettings(ss *Session) vision.VisionVisualSettings {
 
 func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SoftEdges     *bool    `json:"softEdges"`
-		RevealMS      *int     `json:"revealMs"`
-		AngleOverride *int     `json:"angleOverride"`
-		CombatMoveMS  *int     `json:"combatMoveMs"`
-		EntityFade    *bool    `json:"entityFade"`
-		ShapeMode     *int     `json:"shapeMode"`
-		NearRadius    *float64 `json:"nearRadius"`
-		ShapeOffset   *float64 `json:"shapeOffset"`
+		MemoryDisabled *bool    `json:"memoryDisabled"`
+		SoftEdges      *bool    `json:"softEdges"`
+		RevealMS       *int     `json:"revealMs"`
+		AngleOverride  *int     `json:"angleOverride"`
+		CombatMoveMS   *int     `json:"combatMoveMs"`
+		EntityFade     *bool    `json:"entityFade"`
+		ShapeMode      *int     `json:"shapeMode"`
+		NearRadius     *float64 `json:"nearRadius"`
+		ShapeOffset    *float64 `json:"shapeOffset"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
@@ -522,11 +541,15 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Нужны права ведущего")
 		return
 	}
-	if visionVisualSettings(ss) == next {
+	previous := visionVisualSettings(ss)
+	next.MemoryDisabled = previous.MemoryDisabled
+	if req.MemoryDisabled != nil {
+		next.MemoryDisabled = *req.MemoryDisabled
+	}
+	if previous == next {
 		reply(w, map[string]any{"visionVisual": next, "campaignRevision": ss.CampaignRevision})
 		return
 	}
-	previous := visionVisualSettings(ss)
 	geometryChanged := previous.AngleOverride != next.AngleOverride || previous.ShapeConfig() != next.ShapeConfig()
 	old, rev, dirty := ss.VisionVisual, ss.CampaignRevision, s.dirty
 	ss.VisionVisual = &next
@@ -537,8 +560,16 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "Ошибка сохранения")
 		return
 	}
+	if previous.MemoryDisabled != next.MemoryDisabled {
+		for _, scene := range ss.Scenes {
+			scene.visionMemory = nil
+		}
+	}
 	for p := range s.peers {
 		if p.session == ss.ID {
+			if previous.MemoryDisabled != next.MemoryDisabled {
+				p.memorySent = nil
+			}
 			s.send(p, map[string]any{"type": "visionVisualChanged", "visionVisual": next, "campaignRevision": ss.CampaignRevision})
 		}
 	}
