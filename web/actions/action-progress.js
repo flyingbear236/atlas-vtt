@@ -242,7 +242,7 @@ export class ActionProgressPanel {
    const card=element('article');card.className='action-progress-card';
    card.append(element('small','Подготовлено'),element('strong',p.name),element('small',`${({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[p.trigger]||p.trigger} · до следующего хода · осталось ${p.remaining}`));
    if(p.reserved&&Object.keys(p.reserved).length)card.append(element('small',`Резерв: ${Object.entries(p.reserved).map(([k,v])=>`${k} ${v}`).join(', ')}`));
-   if(p.trigger!=='defend')card.append(element('small',`Радиус ${p.radius} м · сектор ${p.angle}°`));
+   if(p.trigger!=='defend')card.append(element('small',`Радиус ${p.radius} м · сектор ${p.angle}° · при отходе отменяется`));
    const button=element('button','Отменить');button.type='button';button.disabled=!p.canCancel||this.isPending(p.id);
    button.onclick=()=>{if(!this.isPending(p.id)&&this.cancelPreparation?.(this.sceneId,p.id))this.render();};card.append(button);preparedHost.append(card);
   }

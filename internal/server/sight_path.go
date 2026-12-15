@@ -18,10 +18,18 @@ type sightPass struct {
 }
 
 func newSightPass(ss *Session, scene *Scene, observer auraPath) sightPass {
+	return buildSightPass(ss, scene, observer, false)
+}
+
+func buildSightPass(ss *Session, scene *Scene, observer auraPath, ignoreHeading bool) sightPass {
 	p := sightPass{ss: ss, scene: scene, observer: observer}
 	if scene.ObstacleSettings.FieldOfView {
 		t := observer.From
-		p.eye = makeVisionEye(ss, scene, t, resolveVisionLens(ss, t.CharacterInstanceID), scene.opacityGeometry(t.FloorID, ss.Ruleset.obstaclePlan), 0)
+		lens := resolveVisionLens(ss, t.CharacterInstanceID)
+		if ignoreHeading && lens.angle > 0 {
+			lens.angle = 360
+		}
+		p.eye = makeVisionEye(ss, scene, t, lens, scene.opacityGeometry(t.FloorID, ss.Ruleset.obstaclePlan), 0)
 	}
 	return p
 }

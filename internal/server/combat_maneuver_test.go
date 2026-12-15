@@ -235,3 +235,41 @@ func TestAuraTurnEndPausesBeforeChangingTurn(t *testing.T) {
 		t.Fatalf("turn did not advance after response: %v, %v", next.TurnID, err)
 	}
 }
+
+func TestPreparedTurnEndsAutomaticallyAfterRequiredCheck(t *testing.T) {
+	ss, scene, member := maneuverFixture(t, false)
+	source := scene.Tokens["source"]
+	source.X = 5
+	scene.Tokens[source.ID] = source
+	scene.Areas[0].Aura.Trigger = "turn_end"
+	scene.Initiative.Entries = append(scene.Initiative.Entries, maptools.InitiativeEntry{TokenID: source.ID, Score: 1})
+	scene.rebuildRuntime()
+	now := time.Now()
+	batch := &effectClockBatch{ss: ss, clockTime: now}
+	first, err := batch.initiativeWithAuras(scene, &maptools.InitiativeCommand{Operation: "start"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene.Initiative = first
+	if err := batch.endPreparedTurn(scene); err != nil {
+		t.Fatal(err)
+	}
+	saved := scene.Maneuver
+	if scene.Initiative.TurnID != first.TurnID || saved == nil || !saved.EndTurnAfterChecks {
+		t.Fatal("a mandatory end-of-turn check must delay initiative")
+	}
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	rng := &deterministicDiceRNG{values: []int{8}, failAt: -1}
+	s.rollService = NewRollService(rng)
+	p := &peer{member: member, session: ss.ID, sceneID: scene.ID, floorID: source.FloorID, activeTokenID: first.Active, out: make(chan any, 64)}
+	command := Command{Type: "maneuverAnswer", SceneID: scene.ID, Client: "end-turn", Seq: 1,
+		ManeuverAnswer: &maneuverAnswer{ID: saved.ID, Version: saved.Version, Step: "roll"}}
+	s.command(ss, p, command)
+	advanced := scene.Initiative.TurnID
+	s.command(ss, p, command)
+	if scene.Initiative.Active != source.ID || advanced == first.TurnID || scene.Initiative.TurnID != advanced ||
+		scene.Maneuver != nil || rng.next != 1 {
+		t.Fatal("answering the check should advance initiative exactly once")
+	}
+}

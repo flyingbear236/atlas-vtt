@@ -43,6 +43,9 @@ type combatManeuver struct {
 	Stopped          bool
 	Phase            string
 	Choice           bool
+
+	// A mandatory turn-end check can hold initiative after preparation.
+	EndTurnAfterChecks bool `json:",omitempty"`
 }
 
 type maneuverStop struct {
@@ -776,6 +779,22 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 	return next, nil
 }
 
+// Preparation and the end of its turn commit together. A required aura
+// check can defer the turn advance until its usual response has resolved.
+func (b *effectClockBatch) endPreparedTurn(scene *Scene) error {
+	b.maneuver = nil
+	scene.Maneuver = nil
+	next, err := b.initiativeWithAuras(scene, &maptools.InitiativeCommand{Operation: "next"}, b.clockTime)
+	if err != nil {
+		return err
+	}
+	scene.Initiative = next
+	if b.maneuver != nil && b.maneuver.Phase == "turn_end" && b.maneuver.Wait != nil {
+		b.maneuver.EndTurnAfterChecks = true
+	}
+	return nil
+}
+
 type maneuverView struct {
 	Costs      []actionModeCost `json:"costs,omitempty"`
 	Reason     string           `json:"reason,omitempty"`
@@ -839,7 +858,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 				if f.Progress != nil {
 					out.Reason = "Продолжение действия"
 				} else {
-					out.Reason = map[string]string{"appearance": "Цель появилась в обзоре", "enter": "Цель вошла в зону", "defend": "Объявлено действие против персонажа"}[m.Wait.Event.Reason]
+					out.Reason = map[string]string{"appearance": "Цель обнаружена в секторе", "enter": "Цель вошла в зону", "defend": "Объявлено действие против персонажа"}[m.Wait.Event.Reason]
 				}
 				target := scene.Tokens[f.TargetToken]
 				if gm || target.ID != "" && tokenVisibleToPeer(p, target) && tokenFloorID(scene, target) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, target) {

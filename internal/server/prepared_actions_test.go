@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	defs "planar/internal/definition"
 	"planar/internal/maptools"
+	"planar/internal/vision"
 )
 
 func TestReactionRuleValidation(t *testing.T) {
@@ -23,6 +25,8 @@ func TestReactionRuleValidation(t *testing.T) {
 		{"trigger": "appearance", "radius": int64(10), "visibility": false},
 		{"trigger": "enter", "radius": int64(0)},
 		{"trigger": "defend", "reserve_cost": true, "uses": int64(2)},
+		{"trigger": "defend", "end_turn": true},
+		{"trigger": "enter", "radius": int64(4), "end_turn": "true"},
 	} {
 		if _, err := parseReaction(bad, nil); err == nil {
 			t.Fatalf("accepted invalid rule: %v", bad)
@@ -56,19 +60,42 @@ func TestReactionFindsNarrowOpeningBetweenInvisibleEndpoints(t *testing.T) {
 }
 
 func TestPreparedEntryPausesAndDeclineResumesOnce(t *testing.T) {
-	testPreparedEntry(t, false)
+	testPreparedEntry(t, preparedEntryOptions{})
 }
 
 func TestPreparedPlayerEntryExecutesAutomaticallyOnce(t *testing.T) {
-	testPreparedEntry(t, true)
+	testPreparedEntry(t, preparedEntryOptions{automatic: true})
 }
 
-func testPreparedEntry(t *testing.T, automatic bool) {
+func TestPreparedEntryCanEndTheTurn(t *testing.T) {
+	testPreparedEntry(t, preparedEntryOptions{automatic: true, endTurn: true})
+}
+
+func TestPreparedEntryRemovesPositionOnMovementWithoutRefund(t *testing.T) {
+	testPreparedEntry(t, preparedEntryOptions{automatic: true, leavePosition: true})
+}
+
+func TestPreparedEntryFreeTurnAllowsTargetOutsideCurrentSight(t *testing.T) {
+	testPreparedEntry(t, preparedEntryOptions{automatic: true, freeLook: true})
+}
+
+type preparedEntryOptions struct {
+	automatic, endTurn, freeLook, leavePosition bool
+}
+
+func testPreparedEntry(t *testing.T, options preparedEntryOptions) {
 	t.Helper()
 	ss, sc, member := movementFixture(t)
 	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
 	if err != nil {
 		t.Fatal(err)
+	}
+	angle := 360
+	trigger := "enter"
+	if options.freeLook {
+		angle, trigger = 90, "appearance"
+		ss.VisionVisual = &vision.VisionVisualSettings{AngleOverride: 90}
+		sc.ObstacleSettings.FieldOfView = true
 	}
 	rs, err := ParseRulesetTOML(append(data, fmt.Sprintf(`
 [stat.team]
@@ -78,13 +105,13 @@ name = "Подготовка"
 target = "select(character)"
 roll = "1d20"
 cost = { movement = 100 }
-reaction = { trigger = "enter", radius = 1, targets = "all", target_when = "target.stat.team != stat.team", only = true, auto = %t, reserve_cost = true, prepare_cost = { movement = 100 } }
+reaction = { trigger = %q, radius = 1, angle = %d, targets = "all", target_when = "target.stat.team != stat.team", only = true, auto = %t, end_turn = %t, reserve_cost = true, prepare_cost = { movement = 100 } }
 [character.guard]
 name = "Страж"
 stat.speed.base = 30
 stat.team.base = "Т"
 actions = ["action.ready_test"]
-`, automatic)...))
+`, trigger, angle, options.automatic, options.endTurn)...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +124,14 @@ actions = ["action.ready_test"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := &Member{ID: "guard-owner", Name: "Guard owner", GM: !automatic, Secret: "guard-key"}
+	owner := &Member{ID: "guard-owner", Name: "Guard owner", GM: !options.automatic, Secret: "guard-key"}
 	ss.Members[owner.ID] = owner
 	ss.Keys[owner.Secret] = owner.ID
 	guard := sc.Tokens["a"]
 	guard.ID = "guard"
 	guard.CharacterInstanceID = "guard"
 	guard.OwnerIDs = nil
-	if automatic {
+	if options.automatic {
 		guard.OwnerIDs = []string{owner.ID}
 	}
 	guard.X = 50
@@ -131,11 +158,43 @@ actions = ["action.ready_test"]
 	if _, err := ExecuteRulesetAction(ss, sc.ID, owner, direct, rng); !errors.Is(err, errReactionOnly) || rng.next != 0 {
 		t.Fatalf("direct reaction-only execution: %v", err)
 	}
-	s.command(ss, guardPeer, Command{Type: "prepareReaction", SceneID: sc.ID, Client: "prepare", Seq: 1, Preparation: &preparationCommand{TurnID: sc.Initiative.TurnID, Request: ActionExecutionRequest{CharacterID: "guard", ActionID: "ready_test", ActorTokenID: guard.ID}}})
+	turn := sc.Initiative.TurnID
+	prepare := Command{Type: "prepareReaction", SceneID: sc.ID, Client: "prepare", Seq: 1, Preparation: &preparationCommand{TurnID: turn, Request: ActionExecutionRequest{CharacterID: "guard", ActionID: "ready_test", ActorTokenID: guard.ID}}}
+	s.command(ss, guardPeer, prepare)
 	if len(sc.Preparations) != 1 || sc.Preparations[0].Reserved["movement"] != 100 || sc.Maneuver != nil || rng.next != 0 {
 		t.Fatalf("preparation not created: %+v", sc.Preparations)
 	}
-	movementTurn(t, ss, sc, "next")
+	if options.leavePosition {
+		before := ss.CharacterInstances["guard"].ResourceCurrent["movement"].Integer()
+		if before != 9044 {
+			t.Fatalf("preparation price was not charged: %d", before)
+		}
+		s.command(ss, guardPeer, movementCommand(sc, guard, 1, 51, 0))
+		if sc.Tokens[guard.ID].X != 51 || len(sc.Preparations) != 0 || ss.CharacterInstances["guard"].ResourceCurrent["movement"].Integer() != before-100 ||
+			len(reservedReactionCosts(ss, sc, "guard", "")) != 0 {
+			t.Fatal("leaving the position did not remove the sector and retain its preparation price")
+		}
+		return
+	}
+	if options.freeLook {
+		heading := 180.
+		s.command(ss, guardPeer, Command{Type: "visionDirectionFinal", SceneID: sc.ID, Client: "look", Seq: 1, Token: Token{ID: guard.ID}, LookAngle: &heading})
+		east := runner
+		east.X = 60
+		if sc.Tokens[guard.ID].LookAngle != heading || len(sc.Preparations) != 1 || sc.Preparations[0].Heading != 0 ||
+			viewerCanSeeToken(ss, sc, guardPeer, east, false) {
+			t.Fatal("owner must face away from the unchanged preparation sector")
+		}
+	}
+	if options.endTurn {
+		nextTurn := sc.Initiative.TurnID
+		s.command(ss, guardPeer, prepare)
+		if sc.Initiative.Active != runner.ID || nextTurn == turn || sc.Initiative.TurnID != nextTurn {
+			t.Fatal("preparation must advance initiative exactly once")
+		}
+	} else {
+		movementTurn(t, ss, sc, "next")
+	}
 	// The enemy was already within the zone when it was prepared. Neither
 	// staying inside nor leaving it creates a fresh entry.
 	for i, x := range []float64{46, 38} {
@@ -156,7 +215,7 @@ actions = ["action.ready_test"]
 	ss.CharacterRevision++
 	move := movementCommand(sc, sc.Tokens["a"], 4, 38, 0)
 	s.command(ss, p, move)
-	if automatic {
+	if options.automatic {
 		s.command(ss, p, move)
 		if sc.Maneuver != nil || math.Abs(sc.Tokens["a"].X-38) > 1e-6 || len(sc.Preparations) != 0 || rng.next != 1 || len(ss.ActionHistory) != 1 {
 			t.Fatalf("expected one automatic response before resuming movement, got %+v, %d preparations, %d rolls and %d entries", sc.Maneuver, len(sc.Preparations), rng.next, len(ss.ActionHistory))
@@ -176,6 +235,42 @@ actions = ["action.ready_test"]
 	s.command(ss, guardPeer, cmd)
 	if sc.Maneuver != nil || sc.Tokens["a"].X != 38 || rng.next != 0 {
 		t.Fatal("decline did not resume exactly once")
+	}
+}
+
+func TestPreparedSightKeepsOcclusionAndPaidHeading(t *testing.T) {
+	ss, scene, _ := movementFixture(t)
+	ss.CombatSceneID = scene.ID
+	scene.ObstacleSettings.FieldOfView = true
+	ss.VisionVisual = &vision.VisionVisualSettings{AngleOverride: 60}
+	owner := scene.Tokens["a"]
+	owner.LookAngle = 180
+	target := Token{ID: "target", FloorID: owner.FloorID, X: 40, Opacity: 1}
+	if !reactionSees(ss, scene, owner, target) {
+		t.Fatal("free turning must ignore the facing angle")
+	}
+	installVisionBarriers(scene, false)
+	if reactionSees(ss, scene, owner, target) {
+		t.Fatal("free turning must respect a closed door")
+	}
+	installVisionBarriers(scene, true)
+	if !reactionSees(ss, scene, owner, target) {
+		t.Fatal("an open door should restore sight")
+	}
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset, err = ParseRulesetTOML([]byte(strings.Replace(string(data), "movement = true", "movement = true\nturn_cost_percent = 1.0", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reactionSees(ss, scene, owner, target) {
+		t.Fatal("paid rotation must respect the facing angle")
+	}
+	owner.LookAngle = 0
+	if !reactionSees(ss, scene, owner, target) {
+		t.Fatal("a target inside the current FOV should remain eligible")
 	}
 }
 
@@ -301,6 +396,12 @@ message = "Атака"
 	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "a", ActionID: "counter"}
 	if err := prep.prepareReaction(scene, p, Command{Seq: 1, Preparation: &preparationCommand{Request: req, TurnID: scene.Initiative.TurnID}}); err != nil {
 		t.Fatal(err)
+	}
+	moved := scene.Tokens["a"]
+	moved.X++
+	scene.Tokens[moved.ID] = moved
+	if notices := prunePreparations(ss, scene); len(notices) != 0 || len(scene.Preparations) != 1 || scene.Preparations[0].Radius != 0 {
+		t.Fatal("movement removed or gave a sector to a defensive reaction")
 	}
 	movementTurn(t, ss, scene, "next")
 	attack := ActionExecutionRequest{CharacterID: "other", ActorTokenID: "t", ActionID: "attack", Target: &ActionInstanceRef{CharacterID: "hero"}, TargetTokenID: "a"}

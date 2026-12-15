@@ -282,7 +282,8 @@ export class ActionTargetPicker {
       renderReactionCard(this.preparationCard,{name:p.name,rule:p.rule,quotes:p.quotes,modeID:this.request.action.modeId,statDefinitions:p.statDefinitions,radius,scale:p.scale??p.maximum,executionOverride:p.executionOverride});
     }
     this.maximumButton.disabled=!preparationQuoteAvailable(preparationQuoteForRadius(p.quotes,p.maximum),this.request.action.modeId,p.reserve);
-    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик / Enter — подготовить':'Подготовка недоступна'} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'}, Esc — отмена.`;
+    const prepareLabel=p.rule?.end_turn?'Клик / Enter — подготовить и завершить ход':'Клик / Enter — подготовить';
+    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?prepareLabel:'Подготовка недоступна'} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'}, Esc — отмена.`;
     this.onPreparationChange?.(this.request.action);
     return radius;
   }

@@ -28,6 +28,7 @@ type reactionRule struct {
 	MinRadius        float64
 	Visibility, Auto bool
 	Reserve, Only    bool
+	EndTurn          bool
 	TargetWhen       string
 	TargetFilter     *Expression
 	Targets          string
@@ -75,6 +76,8 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 			r.Visibility, valid = value.(bool)
 		case "auto":
 			r.Auto, valid = value.(bool)
+		case "end_turn":
+			r.EndTurn, valid = value.(bool)
 		case "reserve_cost":
 			r.Reserve, valid = value.(bool)
 		case "targets":
@@ -106,8 +109,14 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 	} else if r.Trigger == "defend" || r.MinRadius <= 0 || r.MinRadius > r.Radius {
 		return nil, fmt.Errorf("invalid reaction.min_radius")
 	}
+	if r.EndTurn && !r.spatialTrigger() {
+		return nil, fmt.Errorf("reaction.end_turn requires a spatial preparation")
+	}
 	if r.Trigger != "appearance" && r.Trigger != "enter" && r.Trigger != "defend" || r.Radius < 0 || r.Radius > maxVisionWorldRadius || r.Trigger != "defend" && r.Radius <= 0 || r.Angle <= 0 || r.Angle > 360 || r.Uses < 1 || r.Uses > 16 || r.Priority < -10000 || r.Priority > 10000 || r.Targets != "opposite" && r.Targets != "all" && r.Targets != "players" && r.Targets != "npc" || r.Trigger == "appearance" && !r.Visibility || r.Reserve && r.Uses != 1 {
 		return nil, fmt.Errorf("invalid reaction parameters")
+	}
+	if !r.spatialTrigger() {
+		r.Radius, r.MinRadius = 0, 0
 	}
 	return r, nil
 }
@@ -169,14 +178,18 @@ type preparationView struct {
 	Reserved  map[string]int64 `json:"reserved,omitempty"`
 }
 
+func (p preparedAction) leftPosition(t Token) bool {
+	return t.ID != "" && (t.FloorID != p.Floor || t.X != p.X || t.Y != p.Y)
+}
+
 func preparationOwner(ss *Session, scene *Scene, p preparedAction) (*Member, Token, *reactionRule, bool) {
 	t := scene.Tokens[p.Request.ActorTokenID]
 	m := ss.Members[p.Owner]
 	a := ss.Ruleset.actionPlans[p.Request.ActionID]
-	if ss.CombatSceneID != scene.ID || p.Registry != ss.RegistryRevision || p.Remaining <= 0 || m == nil || m.Revoked || t.ID == "" || t.CharacterInstanceID != p.Request.CharacterID || !memberCanControlToken(m, t) || !slices.Equal(p.OwnerIDs, t.OwnerIDs) || !initiativeContains(scene, t.ID) || a.reaction == nil || t.FloorID != p.Floor || scene.Initiative.Active == t.ID && scene.Initiative.TurnID != p.Turn {
+	if ss.CombatSceneID != scene.ID || p.Registry != ss.RegistryRevision || p.Remaining <= 0 || m == nil || m.Revoked || t.ID == "" || t.CharacterInstanceID != p.Request.CharacterID || !memberCanControlToken(m, t) || !slices.Equal(p.OwnerIDs, t.OwnerIDs) || !initiativeContains(scene, t.ID) || a.reaction == nil || scene.Initiative.Active == t.ID && scene.Initiative.TurnID != p.Turn {
 		return nil, t, nil, false
 	}
-	if ss.tokenCombatError(scene, t) != nil {
+	if a.reaction.spatialTrigger() && p.leftPosition(t) || ss.tokenCombatError(scene, t) != nil {
 		return nil, t, nil, false
 	}
 	return m, t, a.reaction, true
@@ -249,7 +262,8 @@ func prunePreparations(ss *Session, scene *Scene) []reactionNotice {
 	var notices []reactionNotice
 	next := make([]preparedAction, 0, len(scene.Preparations))
 	for _, p := range scene.Preparations {
-		if _, _, _, ok := preparationOwner(ss, scene, p); ok {
+		_, t, _, ok := preparationOwner(ss, scene, p)
+		if ok {
 			next = append(next, p)
 			continue
 		}
@@ -258,6 +272,8 @@ func prunePreparations(ss *Session, scene *Scene) []reactionNotice {
 			reason = "бой завершён"
 		} else if scene.Initiative.Active == p.Request.ActorTokenID && scene.Initiative.TurnID != p.Turn {
 			reason = "наступил следующий ход"
+		} else if r := ss.Ruleset.actionPlans[p.Request.ActionID].reaction; r != nil && r.spatialTrigger() && p.leftPosition(t) {
+			reason = "персонаж покинул позицию"
 		}
 		name := ss.Ruleset.Registry.Actions[p.Request.ActionID].Name
 		notices = append(notices, reactionNotice{Owner: p.Owner, Scene: scene.ID, Message: "Подготовка «" + name + "» снята: " + reason})
@@ -310,7 +326,7 @@ func (b *effectClockBatch) prepareReaction(scene *Scene, peer *peer, c Command) 
 	if err := run.chargeActionCosts(a, req.ModeID); err != nil && (r.Reserve || !errors.Is(err, errBudgetInsufficient)) {
 		return err
 	}
-	if r.Trigger != "defend" && scene.MapTools.Calibration.MetersPerUnit <= 0 {
+	if r.spatialTrigger() && scene.MapTools.Calibration.MetersPerUnit <= 0 {
 		return fmt.Errorf("Масштаб сцены не задан")
 	}
 	var reserved map[string]int64
@@ -360,6 +376,9 @@ func (b *effectClockBatch) prepareReaction(scene *Scene, peer *peer, c Command) 
 	}
 
 	scene.Preparations = append(slices.Clone(scene.Preparations), preparedAction{ID: id(), Owner: peer.member.ID, Floor: t.FloorID, Turn: scene.Initiative.TurnID, Registry: b.ss.RegistryRevision, OwnerIDs: slices.Clone(t.OwnerIDs), Reserved: reserved, Request: req, X: t.X, Y: t.Y, Heading: t.LookAngle, Radius: radius, Remaining: r.Uses})
+	if r.EndTurn {
+		return b.endPreparedTurn(scene)
+	}
 	return nil
 }
 
@@ -495,8 +514,20 @@ func radialPathCuts(cuts []float64, p auraPath, x, y, radius, heading, angle flo
 	}
 	return cuts
 }
+func ignoresPreparedHeading(ss *Session, scene *Scene) bool {
+	if ss.CombatSceneID != scene.ID {
+		return false
+	}
+	rule := rulesetTurnCost(ss)
+	return rule == nil || !rule.Enabled || rule.Percent == 0
+}
+
+func reactionSightPass(ss *Session, scene *Scene, owner Token) sightPass {
+	return buildSightPass(ss, scene, auraPath{owner, owner}, scene.ObstacleSettings.FieldOfView && ignoresPreparedHeading(ss, scene))
+}
+
 func reactionSees(ss *Session, scene *Scene, owner, target Token) bool {
-	return newSightPass(ss, scene, auraPath{owner, owner}).sees(owner, target)
+	return reactionSightPass(ss, scene, owner).sees(owner, target)
 }
 
 // Return the first false-to-true interval. The event pose must itself pass
@@ -533,6 +564,7 @@ func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []prepare
 	}
 	var events []preparedEvent
 	filters := reactionFilterContext{ss: b.ss}
+	ignoreHeading := scene.ObstacleSettings.FieldOfView && ignoresPreparedHeading(b.ss, scene)
 	for _, p := range scene.Preparations {
 		if slices.Contains(b.maneuver.ReactionSeen, p.ID) {
 			continue
@@ -559,13 +591,16 @@ func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []prepare
 		cuts := radialPathCuts([]float64{0, 1}, path, p.X, p.Y, radius, p.Heading, r.Angle)
 		zone := func(f float64) bool { return inPreparedZone(scene, p, r, path.at(f)) }
 		predicate := zone
+		var pass sightPass
+		if r.Visibility {
+			pass = buildSightPass(b.ss, scene, auraPath{owner, owner}, ignoreHeading)
+		}
 		if r.Trigger == "appearance" {
-			pass := newSightPass(b.ss, scene, auraPath{owner, owner})
 			cuts = append(cuts, pass.cuts(path, nil)...)
 			predicate = func(f float64) bool { return zone(f) && pass.sees(owner, path.at(f)) }
 		}
 		f, ok := firstPathEntry(cuts, predicate)
-		if ok && (!r.Visibility || reactionSees(b.ss, scene, owner, path.at(f))) {
+		if ok && (!r.Visibility || r.Trigger == "appearance" || pass.sees(owner, path.at(f))) {
 			events = append(events, preparedEvent{p.ID, f})
 		}
 	}
@@ -641,10 +676,14 @@ type reactionFrame struct {
 	TargetToken   string
 }
 
-// Only an event-selected initiator can bypass the actor's FOV. The normal
-// audience used to publish the result still filters tokens and details.
-func (f reactionFrame) eventTargetTokenID(r *reactionRule) string {
-	if f.Reaction && r != nil && !r.spatialTrigger() && f.Request.TargetTokenID == f.TargetToken {
+// A server-selected event target can bypass the view's directional filter.
+// For a spatial reaction, check distance and occlusion before granting it.
+func (f reactionFrame) eventTargetTokenID(ss *Session, scene *Scene, r *reactionRule) string {
+	if !f.Reaction || r == nil || f.TargetToken == "" || f.Request.TargetTokenID != f.TargetToken {
+		return ""
+	}
+	if !r.spatialTrigger() || scene.ObstacleSettings.FieldOfView && ignoresPreparedHeading(ss, scene) &&
+		reactionSees(ss, scene, scene.Tokens[f.Request.ActorTokenID], scene.Tokens[f.TargetToken]) {
 		return f.TargetToken
 	}
 	return ""
@@ -675,7 +714,7 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 		return nil, fmt.Errorf("Действие недоступно")
 	}
 	a := audienceForAction(ss, p)
-	a.eventTargetTokenID = f.eventTargetTokenID(plan.reaction)
+	a.eventTargetTokenID = f.eventTargetTokenID(ss, scene, plan.reaction)
 	if err := a.validateActionActorTarget(req); err != nil {
 		return nil, err
 	}
@@ -787,7 +826,7 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	}
 	p := reactionPeer(b.ss, scene, f)
 	ctx := &actionCallContext{reaction: f.Reaction, reservation: f.PreparationID, manual: !f.Auto && (f.Reaction && !b.ss.auraNPC(scene.Tokens[f.Request.ActorTokenID]) || b.ss.CombatSettings.ActionRollMode == "manual"), limits: &actionCompoundState{}}
-	ctx.eventTargetTokenID = f.eventTargetTokenID(b.ss.Ruleset.actionPlans[f.Request.ActionID].reaction)
+	ctx.eventTargetTokenID = f.eventTargetTokenID(b.ss, scene, b.ss.Ruleset.actionPlans[f.Request.ActionID].reaction)
 	if f.Reaction {
 		ctx.reactionParams = &f.Parameters
 	}

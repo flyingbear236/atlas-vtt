@@ -183,14 +183,14 @@ test('preparation uses authored maximum by default, map distance is capped, and 
  const {picker,executions}=fixture(t),sent=[];
  const prep={origin:{x:10,y:20,floorId:'f',heading:90},metersPerUnit:.1,maximum:40,minimum:1,angle:90};
  const open=()=>picker.open('arena',action,'select(point)',{preparation:prep,submit:(...args)=>{sent.push(args);return true;}});
- open();assert.match(picker.status.textContent,/40 м из 40 м/);assert.equal(picker.maximumButton.hidden,false);
+ open();assert.match(picker.status.textContent,/40 м из 40 м/);assert.equal(picker.maximumButton.hidden,true);
  assert.equal(picker.updatePreparation({x:13,y:24,floorId:'f'}),1);
  assert.equal(picker.updatePreparation({x:10,y:20,floorId:'f'}),1);
  assert.equal(picker.choosePoint({x:13,y:24,floorId:'elsewhere'}),false);assert.equal(sent.length,0);
  picker.close();assert.equal(sent.length,0);assert.equal(picker.maximumButton.hidden,true);
  open();picker.choosePoint({x:10,y:120,floorId:'f'});assert.deepEqual(sent[0],['arena',{...action,radius:10}]);
  open();picker.choosePoint({x:1000,y:20,floorId:'f'});assert.deepEqual(sent[1],['arena',{...action,radius:40}]);
- open();picker.maximumButton.onclick();assert.deepEqual(sent[2],['arena',{...action,radius:40}]);
+ open();picker.confirmPreparation();assert.deepEqual(sent[2],['arena',{...action,radius:40}]);
  assert.deepEqual(executions,[]);
 });
 
@@ -229,6 +229,8 @@ test('map prompt uses compact server quote card and resets it after confirmation
  const quote=radius=>({radius,preparation:{costKnown:true,costs:[{statId:'time',amount:'1'}],available:true},execution:{costKnown:true,costs:[]},result:{parts:[{label:'1d20'}]}});
  const prep={rule,origin:{x:0,y:0,floorId:'f'},metersPerUnit:1,maximum:40,minimum:10,angle:90,quotes:[quote(10),quote(40)]};
  picker.open('arena',action,'select(point)',{preparation:prep,submit:(...args)=>{sent.push(args);return true;}});
- assert.equal(picker.preparationCard.hidden,false);assert.equal(picker.preparationCard.children.length,2);assert.equal(picker.status.textContent,'Клик — подготовить · Esc — отмена');
+ assert.equal(picker.preparationCard.hidden,false);assert.equal(picker.preparationCard.children.length,2);assert.equal(picker.status.textContent,'Клик / Enter — подготовить · Esc — отмена');
  picker.choosePoint({x:10,y:0,floorId:'f'});assert.equal(sent[0][1].radius,10);assert.equal(picker.preparationCard.hidden,true);assert.equal(picker.preparationCard.children.length,0);
+ picker.open('arena',action,'select(point)',{preparation:{...prep,rule:{...rule,end_turn:true}}});
+ assert.equal(picker.status.textContent,'Клик / Enter — подготовить и завершить ход · Esc — отмена');
 });

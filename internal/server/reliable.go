@@ -483,6 +483,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		sight = s.newManeuverSight(ss, scene, old)
 		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 		next, err := moveEffects.answerManeuverWithServer(scene, p, c, s.rollService.rng, s)
+		if m := moveEffects.maneuver; err == nil && m != nil && m.EndTurnAfterChecks && m.Wait == nil {
+			err = moveEffects.endPreparedTurn(scene)
+		}
 		if err != nil {
 			issue = err.Error()
 			break
@@ -1143,7 +1146,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": t.ID, "floorId": t.FloorID, "x": t.X, "y": t.Y, "message": errCombatTokenState.Error(), "stateBlocked": true})
 		}
 		if moveEffects != nil {
-			moveEffects.publish(s, time.Now())
+			now := time.Now()
+			moveEffects.publish(s, now)
+			if oldCombat == ss.CombatSceneID && oldInitiative.TurnID != scene.Initiative.TurnID && len(ss.PendingActions) > 0 {
+				s.expireSessionActions(ss, now)
+			}
 		}
 		if c.Type == "create" || c.Type == "delete" || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs) || c.Type == "properties" && updatedCharacterID != "" {
 			s.publishBestiaryChanged(ss)

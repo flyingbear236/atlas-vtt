@@ -107,13 +107,14 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
  const execution=executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'Недоступно':costSummary(applicable.map(executionQuote),statDefinitions));
  const spending=spendSummary(applicable);
  const trigger=({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
+ const positionRule=rule.trigger==='defend'?'Без сектора':rule.end_turn?'Сразу завершает ход':'Снимается при отходе';
  return {r,minimum:Number(rule.min_radius??rule.radius),maximum:Number(rule.radius),angle:Number(rule.angle??360),variable,spatial:rule.trigger!=='defend',trigger,auto:!!rule.auto,
   geometry:rule.trigger==='defend'?'Ответ на действие':`${r===null?`${fmt(Number(rule.min_radius))}–${fmt(Number(rule.radius))}`:fmt(r)} м · ${fmt(Number(rule.angle??360))}°`,
   metrics:metrics(active.length?active:!variable&&!quotes.length&&preview?[{result:preview}]:[]),
   preparation:costSummary(active.map(q=>q.preparation),statDefinitions),execution:[execution,spending].filter(Boolean).join(' · '),
   preparationDetail:priceDetails(active,statDefinitions,q=>q.preparation),executionDetail:executionOverride??priceDetails(applicable,statDefinitions,executionQuote),
   unavailable:active.length>0&&active.every(q=>q.preparation?.available===false||(rule.reserve_cost&&(mode(q)?.reserveAvailable??q.reserveAvailable)===false)),
-  detail:[trigger,rule.auto?'Автоматическое исполнение':'Ручное подтверждение','До следующего своего хода',rule.visibility===false?'Видимость не требуется':'Требуется видимость',rule.reserve_cost?'Стоимость исполнения резервируется':'Стоимость исполнения при срабатывании'].join('\n')};
+  positionRule,detail:[trigger,positionRule,rule.auto?'Автоматическое исполнение':'Ручное подтверждение','До следующего своего хода',rule.visibility===false?'Видимость не требуется':'Требуется видимость',rule.reserve_cost?'Стоимость исполнения резервируется':'Стоимость исполнения при срабатывании'].join('\n')};
 }
 const NS='http://www.w3.org/2000/svg';
 function svgNode(doc,tag,attributes){const n=doc.createElementNS(NS,tag);for(const [k,v] of Object.entries(attributes))n.setAttribute(k,String(v));return n;}
@@ -140,7 +141,7 @@ export function renderReactionCard(container,options){
  const body=el('span','reaction-main'),data=el('span','reaction-data'),top=el('span','reaction-geometry');
  top.append(el('strong','',m.geometry));top.title=m.detail;
 
- data.append(top);const result=el('span','reaction-metrics');
+ data.append(top,el('small','',m.positionRule));const result=el('span','reaction-metrics');
  for(const metric of m.metrics){const field=el('span','reaction-metric');field.title=`${metric.label}\n${metric.detail}`;if(metric.showLabel)field.append(el('small','',metric.label));field.append(el('strong','',metric.text));result.append(field);}
  if(m.metrics.length)data.append(result);body.append(miniature(doc,m,options.scale),data);
  const price=(label,value,detail)=>{const part=el('span','reaction-price');part.title=detail;part.append(el('small','',label),el('strong','',value));return part;};

@@ -33,6 +33,11 @@ test('alternative resources are not rendered as a simultaneous charge',()=>{
  const q=make(40,0,3);q.preparation=price(4,'mana');
  assert.equal(model({quotes:[quotes[0],q]}).preparation,'Разные ресурсы');assert.match(model({quotes:[quotes[0],q]}).preparationDetail,/Мана −4/);
 });
+test('preparation card explains whether a position ends the turn',()=>{
+ assert.equal(model().positionRule,'Снимается при отходе');
+ assert.equal(model({rule:{...rule,end_turn:true}}).positionRule,'Сразу завершает ход');
+ assert.equal(model({rule:{trigger:'defend'}}).positionRule,'Без сектора');
+});
 test('render creates actual SVG shapes for a sector, circle and defensive trigger',()=>{
  const document={};
  function node(tag){return {tag,ownerDocument:document,children:[],attributes:{},classList:{add(){}},append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},setAttribute(k,v){this.attributes[k]=v;}};}
