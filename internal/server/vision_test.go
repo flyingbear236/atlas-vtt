@@ -590,11 +590,11 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	loaded := &Server{}
-	if e = loaded.readCampaigns(data); e != nil {
+	loaded, e := decodeCampaignFile(data)
+	if e != nil {
 		t.Fatal(e)
 	}
-	if loaded.sessions[ss.ID].VisionVisual == nil || visionVisualSettings(loaded.sessions[ss.ID]) != got {
+	if loaded.Sessions[ss.ID].VisionVisual == nil || visionVisualSettings(loaded.Sessions[ss.ID]) != got {
 		t.Fatal("explicit false values lost on restart")
 	}
 	encoded, _ := json.Marshal(got)

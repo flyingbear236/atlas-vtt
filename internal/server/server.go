@@ -35,6 +35,9 @@ type Server struct {
 	players         playerAuth
 	peers           map[*peer]bool
 	root            string
+	store           campaignStore
+	dirtyPoses      map[tokenPoseKey]struct{}
+	posesOverflow   bool
 	dirty           bool
 	writes          uint64
 	flushInterval   time.Duration

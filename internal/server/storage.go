@@ -34,19 +34,11 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 	if err := os.MkdirAll(filepath.Join(root, "assets"), 0755); err != nil {
 		return nil, fmt.Errorf("storage directory: %w", err)
 	}
-	b, err := os.ReadFile(filepath.Join(root, "sessions.json"))
-	if err == nil {
-		if err = rejectDuplicateJSONKeys(b); err != nil {
-			return nil, fmt.Errorf("invalid saved sessions: %w", err)
-		}
-		if err = s.readCampaigns(b); err != nil {
-			return nil, fmt.Errorf("invalid saved sessions: %w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read sessions: %w", err)
-	} else if _, tmpErr := os.Stat(filepath.Join(root, "sessions.json.tmp")); tmpErr == nil {
-		return nil, fmt.Errorf("sessions.json is missing but a temporary save exists; restore it explicitly before starting")
+	file, err := s.campaignStore().Load()
+	if err != nil {
+		return nil, err
 	}
+	s.installCampaignFile(file)
 	if s.sessions == nil {
 		return nil, fmt.Errorf("invalid saved sessions: null root")
 	}
@@ -203,6 +195,17 @@ func (s *Server) save() error {
 }
 
 func (s *Server) saveLocked() (saveErr error) {
+	return s.saveChangesLocked(nil)
+}
+
+func (s *Server) campaignStore() campaignStore {
+	if s.store != nil {
+		return s.store
+	}
+	return jsonCampaignStore{root: s.root}
+}
+
+func (s *Server) saveChangesLocked(changes *ChangeSet) (saveErr error) {
 	if !s.dirty {
 		return nil
 	}
@@ -244,36 +247,19 @@ func (s *Server) saveLocked() (saveErr error) {
 			return fmt.Errorf("refuse to save invalid dice state in session %s: %w", sessionID, err)
 		}
 	}
-	stage = "serialize"
-	b, e := s.marshalCampaigns()
-	if e != nil {
-		return e
+	stage = "commit"
+	write := campaignWrite{
+		Snapshot: campaignFile{
+			Version: 1, Sessions: s.sessions, Players: &s.players.playerAuthData,
+			PendingAssetRemovals: s.pendingAssetRemovals,
+		},
+		ChangeSet: changes, Poses: s.pendingTokenPoses(), PosesOverflow: s.posesOverflow,
 	}
-	path := filepath.Join(s.root, "sessions.json")
-	stage = "open"
-	f, e := os.OpenFile(path+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if e != nil {
-		return e
-	}
-	stage = "write"
-	if _, e = f.Write(b); e == nil {
-		stage = "sync"
-		e = f.Sync()
-	}
-	closeErr := f.Close()
-	if e != nil {
-		return e
-	}
-	if closeErr != nil {
-		stage = "close"
-		return closeErr
-	}
-	stage = "rename"
-	if e = os.Rename(path+".tmp", path); e != nil {
-		return e
+	if err := s.campaignStore().Commit(write); err != nil {
+		return err
 	}
 	// GC and imports may remove recipients while combat has paused the scheduler.
-	// Prune only after the atomic rename so rollback keeps the original index.
+	// Prune only after commit so rollback keeps the original index.
 	for _, ss := range s.sessions {
 		for id := range ss.timedRecipients {
 			if len(ss.CharacterInstances[id].TimedEffects) == 0 {
@@ -282,6 +268,7 @@ func (s *Server) saveLocked() (saveErr error) {
 		}
 	}
 	s.dirty = false
+	s.dirtyPoses, s.posesOverflow = nil, false
 	s.writes++
 	return nil
 }

@@ -852,6 +852,11 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	if sceneID == "" {
 		sceneID = peer.sceneID
 	}
+	var changes *changeBuilder
+	switch command.Type {
+	case "characterResourceCurrentSet", "characterResourceCurrentReset":
+		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, currentChangeRevisions(session, sceneID))
+	}
 	issue := ""
 	if (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove") && peer.playerPreview {
 		issue = "Действие доступно ведущему"
@@ -870,7 +875,15 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	receipt := Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix(), CharacterID: resultCharacterID}
 	session.Receipts[stream] = receipt
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if changes != nil && issue == "" {
+		for characterID, backup := range mutation.instances {
+			// This command only changes one stored resource override.
+			old, existed := backup.instance.ResourceCurrent[command.StatID]
+			next, exists := session.CharacterInstances[characterID].ResourceCurrent[command.StatID]
+			changes.record(changeKey{Entity: "character", ID: characterID, Component: "resourceCurrent", Subkey: command.StatID}, old, existed, next, exists)
+		}
+	}
+	if err := changes.save(s, session); err != nil {
 		if issue == "" {
 			mutation.rollback()
 		}

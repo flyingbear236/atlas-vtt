@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"maps"
 	"mime"
@@ -46,47 +45,12 @@ type playerAuth struct {
 	setupCode    string
 }
 
-type campaignFile struct {
-	Version              int                 `json:"version"`
-	Sessions             map[string]*Session `json:"sessions"`
-	Players              *playerAuthData     `json:"players"`
-	PendingAssetRemovals map[string]bool     `json:"pendingAssetRemovals,omitempty"`
-}
-
-func (s *Server) readCampaigns(data []byte) error {
-	var root struct{ Version json.RawMessage }
-	if err := json.Unmarshal(data, &root); err != nil {
-		return err
-	}
-	if root.Version == nil {
-		return json.Unmarshal(data, &s.sessions)
-	}
-	var file campaignFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return err
-	}
-	if file.Version != 1 || file.Sessions == nil || file.Players == nil || file.Players.Accounts == nil || !identity.ValidHex(file.Players.CookieKey, 32) {
-		return errors.New("invalid campaign file version or player data")
-	}
-	for assetID := range file.PendingAssetRemovals {
-		if !identity.ValidHex(assetID, sha256.Size) {
-			return errors.New("invalid pending asset removal")
-		}
-	}
+func (s *Server) installCampaignFile(file campaignFile) {
 	s.sessions = file.Sessions
-	s.players.playerAuthData = *file.Players
-	s.pendingAssetRemovals = file.PendingAssetRemovals
-	return nil
-}
-
-func (s *Server) marshalCampaigns() ([]byte, error) {
-	if len(s.players.Accounts) == 0 && len(s.pendingAssetRemovals) == 0 {
-		return json.Marshal(s.sessions)
+	if file.Players != nil {
+		s.players.playerAuthData = *file.Players
 	}
-	return json.Marshal(campaignFile{
-		Version: 1, Sessions: s.sessions, Players: &s.players.playerAuthData,
-		PendingAssetRemovals: s.pendingAssetRemovals,
-	})
+	s.pendingAssetRemovals = file.PendingAssetRemovals
 }
 
 func (s *Server) initPlayerAuth() error {

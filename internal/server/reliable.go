@@ -1073,17 +1073,76 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.dirty = true
 		}
 	}
+	poseCommand := c.Type == "move" || c.Type == "final" || c.Type == "combatMove" || c.Type == "maneuverAnswer" ||
+		c.Type == "visionDirection" || c.Type == "visionDirectionPreview" || c.Type == "visionDirectionFinal"
+	// A realtime sample may cross a transition or trigger durable changes
+	// through movement grants, auras or combat entry.
+	if issue == "" && poseCommand && (characterStateChanged || maneuverChanged || t.TransitionRevision != old.TransitionRevision ||
+		moveEffects != nil && (ss.ActionRevision != oldActionRevision || len(moveEffects.areaBefore) > len(moveEffects.contactsOnly))) {
+		persistence = persistenceImmediate
+		s.dirty = true
+	}
+	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && c.Seq > 0)
 	handoff := issue == "" && t.ID != "" && oldCombat != scene.ID && (old.X != t.X || old.Y != t.Y || old.LookAngle != t.LookAngle) &&
 		(c.Type == "move" || c.Type == "final" || c.Type == "visionDirection" || c.Type == "visionDirectionPreview" || c.Type == "visionDirectionFinal")
 	var undoManual func()
 	var repeatedHandoff bool
+	var npcBefore npcActor
+	var orderBefore npcOrder
+	var orderExisted bool
 	if handoff {
-		repeatedHandoff = scene.npcActor(t.ID).Manual && scene.npcRoutes[t.ID] == nil
+		npcBefore = scene.npcActor(t.ID)
+		if immediateSave {
+			orderBefore, orderExisted = scene.NPCOrders[t.ID]
+		}
+		repeatedHandoff = npcBefore.Manual && scene.npcRoutes[t.ID] == nil
 		undoManual = scene.stageNPCManual(t.ID, c.at, true)
 	}
-	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && c.Seq > 0)
 	if immediateSave {
-		if err := s.saveLocked(); err != nil {
+		var changes *changeBuilder
+		if issue == "" && poseCommand {
+			revisions := currentChangeRevisions(ss, sceneID)
+			revisions.Scene, revisions.Character = revision, oldCharacterRevision
+			revisions.Action, revisions.Roll = oldActionRevision, oldRollRevision
+			changes = newChangeBuilder(ss, sceneID, p.member.ID, c, stream, digest, revisions)
+			if t.ID != "" && poseOf(old) != poseOf(t) {
+				changes.record(changeKey{SceneID: scene.ID, Entity: "token", ID: t.ID, Component: "pose"}, poseOf(old), exists, poseOf(t), true)
+			}
+			before := newActionChangeBefore()
+			if updatedCharacterID != "" {
+				before.characters[updatedCharacterID] = updatedCharacterBefore
+			}
+			before.includeClock(moveEffects)
+			if maneuverChanged {
+				before.preparations[scene] = oldPreparations
+				key := changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "maneuver"}
+				changes.record(key, oldManeuver, oldManeuver != nil, scene.Maneuver, scene.Maneuver != nil)
+				if current := moveEffects.maneuver; current != nil {
+					changes.set.RootActionID = current.ID
+					if scene.Maneuver != nil {
+						changes.set.Progress = "waiting"
+					} else {
+						changes.set.Progress = "completed"
+					}
+				}
+			}
+			before.record(changes, ss)
+			key := changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "initiative"}
+			changes.record(key, oldInitiative, true, scene.Initiative, true)
+			if oldEpoch != scene.RealtimeMoveEpoch {
+				key.Component = "realtimeMoveEpoch"
+				changes.record(key, oldEpoch, true, scene.RealtimeMoveEpoch, true)
+			}
+			if oldCombat != ss.CombatSceneID {
+				changes.record(changeKey{Entity: "campaign", ID: ss.ID, Component: "combatSceneId"}, oldCombat, true, ss.CombatSceneID, true)
+			}
+			if undoManual != nil {
+				changes.record(changeKey{SceneID: scene.ID, Entity: "npcActor", ID: t.ID}, npcBefore, true, scene.npcActor(t.ID), true)
+				order, ok := scene.NPCOrders[t.ID]
+				changes.record(changeKey{SceneID: scene.ID, Entity: "npcOrder", ID: t.ID}, orderBefore, orderExisted, order, ok)
+			}
+		}
+		if err := changes.save(s, ss); err != nil {
 			if undoManual != nil {
 				undoManual()
 			}
@@ -1128,6 +1187,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 			return
 		}
+	} else if issue == "" && poseCommand && t.ID != "" && poseOf(old) != poseOf(t) {
+		s.markTokenPose(ss, scene, t.ID)
 	}
 	if c.Seq > 0 && pruneReceipts(ss, stream) {
 		// A no-op coalesced receipt may remain intentionally volatile. Pruning it

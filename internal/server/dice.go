@@ -491,6 +491,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 	oldDirty := s.dirty
+	before := currentChangeRevisions(session, peer.sceneID)
 	oldRevision := session.RollRevision
 	oldHistory := session.RollHistory
 	var event *dice.RollEvent
@@ -551,7 +552,12 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 	}
 	session.Receipts[stream] = receipt
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	var changes *changeBuilder
+	if action != nil {
+		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, before)
+		changes.action(session, action)
+	}
+	if err := changes.save(s, session); err != nil {
 		if action != nil {
 			action.rollback(session)
 		}

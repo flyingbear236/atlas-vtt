@@ -86,6 +86,11 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	assetRefsChanged := false
 	resyncOnIssue := false
 	clock := effectClockBatch{ss: session}
+	var changes *changeBuilder
+	var obstacleBefore board.Floor
+	if command.Type == "patchObstacles" {
+		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, currentChangeRevisions(session, sceneID))
+	}
 	var restore func()
 	var resetNPC map[string]bool
 	var draftOnly bool
@@ -421,6 +426,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			var operationErr error
 			switch command.Type {
 			case "patchObstacles":
+				obstacleBefore = old
 				floor.Obstacles, operationErr = patchObstacles(old.Obstacles, command.ObstaclePatch, session.Ruleset)
 				operationChanged = operationErr == nil
 			case "addWalkableRect", "subtractWalkableRect":
@@ -1068,7 +1074,15 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	}
 	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && command.Seq > 0)
 	if immediateSave {
-		if err := s.saveLocked(); err != nil {
+		if changes != nil && issue == "" && changed {
+			changes.obstaclePatch(scene, obstacleBefore, scene.Floors[obstacleBefore.ID], command.ObstaclePatch)
+			if geometryChangesAreas {
+				before := newActionChangeBefore()
+				before.includeClock(&clock)
+				before.record(changes, session)
+			}
+		}
+		if err := changes.save(s, session); err != nil {
 			if restore != nil {
 				restore()
 			}
