@@ -8,8 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -227,8 +225,8 @@ func runLoadCampaignRound(t *testing.T, campaigns []loadCampaign, seq uint64, at
 func TestProfileConcurrentCampaigns(t *testing.T) {
 	output := loadProfileOutput(t, "ATLAS_CAMPAIGNS_PROFILE")
 	const warmup, rounds, interval = 3, 32, 500 * time.Millisecond
-	rows := make([]map[string]any, 0, 2)
-	for _, count := range []int{1, 3} {
+	rows := make([]map[string]any, 0, 3)
+	for _, count := range []int{1, 3, 5} {
 		if !t.Run(fmt.Sprintf("%d-campaigns", count), func(t *testing.T) {
 			s, err := openTestServer(t, t.TempDir())
 			if err != nil {
@@ -294,16 +292,13 @@ func TestProfileConcurrentCampaigns(t *testing.T) {
 					watchLoadCharacter(t, conn, campaign.characters[i], 2, 100-warmup-rounds)
 				}
 			}
-			info, err := os.Stat(filepath.Join(s.root, dbName))
-			if err != nil {
-				t.Fatal(err)
-			}
+			sizes := profileStorageSizes(t, s)
 			rows = append(rows, map[string]any{
 				"campaigns": count, "clientsPerCampaign": len(campaigns[0].sockets), "tokensPerCampaign": 40,
 				"rounds": rounds, "warmupRounds": warmup, "roundIntervalMs": interval.Milliseconds(),
 				"elapsedSeconds": elapsed.Seconds(), "overrunRounds": overruns,
 				"ackMs": stats(ack), "remoteHpMs": stats(hp), "samplesByCampaign": samples,
-				"persistedBytes": info.Size(), "allocatedBytesPerAction": (after.TotalAlloc - before.TotalAlloc) / uint64(len(ack)),
+				"persistedBytes": sizes[dbName], "walBytes": sizes[dbName+"-wal"], "allocatedBytesPerAction": (after.TotalAlloc - before.TotalAlloc) / uint64(len(ack)),
 				"sampledPeakHeapBytes": peak, "gcCycles": after.NumGC - before.NumGC,
 			})
 			t.Logf("%d campaigns, %d actions, %d overrun rounds, ACK ms %+v, remote HP ms %+v", count, len(ack), overruns, stats(ack), stats(hp))

@@ -374,7 +374,7 @@ func stats(values []float64) map[string]float64 {
 	for _, x := range v {
 		sum += x
 	}
-	return map[string]float64{"mean": sum / float64(len(v)), "p50": v[len(v)/2], "p95": v[min(len(v)-1, int(float64(len(v))*.95))], "max": v[len(v)-1]}
+	return map[string]float64{"mean": sum / float64(len(v)), "p50": v[len(v)/2], "p95": v[min(len(v)-1, int(float64(len(v))*.95))], "p99": v[min(len(v)-1, int(float64(len(v))*.99))], "max": v[len(v)-1]}
 }
 
 type profileCDP struct {

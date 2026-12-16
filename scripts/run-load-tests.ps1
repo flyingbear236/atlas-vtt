@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-Runs the combat, campaign access and concurrent campaign load profiles.
-Use -SoloDice to run the single-browser manual roll profile by itself.
+Runs combat, campaign access, concurrent campaigns, Actor and solo dice profiles.
+Use -All to include the map, browser memory, canvas, image transfer and
+server diagnostics profiles. Use -SoloDice for just the manual roll profile.
 .DESCRIPTION
 Runs on this machine with Go, Chromium (ATLAS_CHROME) and libvips. Logs stay
 under .tmp/atlas-load. On success, the JSON reports and a run manifest
@@ -11,21 +12,38 @@ version and workload on the same machine and toolchain. worktreeDirty
 indicates that the commit alone does not identify the measured checkout.
 #>
 [CmdletBinding()]
-param([switch]$SoloDice)
+param([switch]$SoloDice, [switch]$All)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+$solo = @{ Test = 'TestProfileSoloDice'; Variable = 'ATLAS_SOLO_DICE_PROFILE'; Name = 'solo-dice' }
 $profiles = @(
     @{ Test = 'TestProfileCombat'; Variable = 'ATLAS_COMBAT_PROFILE'; Name = 'combat' }
     @{ Test = 'TestProfileCampaignAccess'; Variable = 'ATLAS_ACCESS_PROFILE'; Name = 'campaign-access' }
     @{ Test = 'TestProfileConcurrentCampaigns'; Variable = 'ATLAS_CAMPAIGNS_PROFILE'; Name = 'concurrent-campaigns' }
+    @{ Test = 'TestProfileCampaignActors'; Variable = 'ATLAS_ACTOR_PROFILE'; Name = 'campaign-actors' }
+    $solo
 )
 if ($SoloDice) {
-    $profiles = @(@{ Test = 'TestProfileSoloDice'; Variable = 'ATLAS_SOLO_DICE_PROFILE'; Name = 'solo-dice' })
+    if ($All) { throw 'Choose either -SoloDice or -All.' }
+    $profiles = @($solo)
+} elseif ($All) {
+    $profiles += @(
+        @{ Test = 'TestAtlasPerformanceDiagnostics'; Name = 'server-diagnostics'; Files = @('go-test.log') }
+        @{ Test = 'TestProfileAtlas|TestProfileTransfer|TestProfileStreaming'; Variable = 'ATLAS_PROFILE'; Name = 'maps'; Files = @('results.json', 'upload-transfer.json', 'streaming-maps.json') }
+        @{ Test = 'TestProfileLayerBake'; Variable = 'ATLAS_LAYER_BAKE_PROFILE'; Name = 'layer-bake'; Files = @('results.json') }
+        @{ Test = 'TestProfileLayerBakeBreakEven'; Variable = 'ATLAS_LAYER_BAKE_BREAK_EVEN_PROFILE'; Name = 'layer-bake-break-even'; Files = @('results.json') }
+        @{ Test = 'TestProfileBrowserMemory'; Variable = 'ATLAS_BROWSER_MEMORY_PROFILE'; Name = 'browser-memory'; Files = @('results.json') }
+        @{ Test = 'TestProfileBrowserMemoryLongSession'; Variable = 'ATLAS_BROWSER_MEMORY_LONG_PROFILE'; Name = 'browser-memory-long'; Files = @('results.json') }
+        @{ Test = 'TestProfileWarmCacheNavigation'; Variable = 'ATLAS_WARM_CACHE_PROFILE'; Name = 'warm-cache'; Files = @('results.json') }
+        @{ Test = 'TestProfileCanvasLifecycle'; Variable = 'ATLAS_CANVAS_LIFECYCLE_PROFILE'; Name = 'canvas-lifecycle'; Files = @('results.json') }
+    )
 }
 $previous = @{ ATLAS_CHROME = $env:ATLAS_CHROME }
 foreach ($profile in $profiles) {
-    $previous[$profile.Variable] = [Environment]::GetEnvironmentVariable($profile.Variable)
+    if ($profile.Variable) {
+        $previous[$profile.Variable] = [Environment]::GetEnvironmentVariable($profile.Variable)
+    }
 }
 
 Push-Location -LiteralPath $repo
@@ -58,11 +76,6 @@ try {
     $archive = Join-Path $repo "testdata/load-results/$key"
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $reports = [ordered]@{}
-    foreach ($profile in $profiles) {
-        [Environment]::SetEnvironmentVariable($profile.Variable, (Join-Path $scratch $profile.Name))
-        $reports[$profile.Name] = $profile.Name + '.json'
-    }
-
     $manifest = [ordered]@{
         schemaVersion = 1
         startedAtUtc = $started.ToString('o')
@@ -94,24 +107,41 @@ try {
         } catch { Write-Verbose "libvips version unavailable: $($_.Exception.Message)" }
     }
 
-    $filter = '^(' + (($profiles | ForEach-Object { $_.Test }) -join '|') + ')$'
-    $log = Join-Path $scratch 'go-test.log'
-    try {
-        $ErrorActionPreference = 'Continue'
-        go test -run $filter -count=1 -timeout=15m -v ./internal/server 2>&1 | Tee-Object -FilePath $log
-        $testExit = $LASTEXITCODE
-    } finally { $ErrorActionPreference = 'Stop' }
-    if ($testExit -ne 0) { throw "Load tests exited with code $testExit. See $log" }
-
+    $reportCopies = @()
     foreach ($profile in $profiles) {
-        $path = Join-Path $scratch ($profile.Name + '/results.json')
-        $result = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-        if ($result.scenarioVersion -ne 1) { throw "Unexpected load report format at $path" }
+        $output = Join-Path $scratch $profile.Name
+        New-Item -ItemType Directory -Path $output | Out-Null
+        if ($profile.Variable) {
+            [Environment]::SetEnvironmentVariable($profile.Variable, $output)
+        }
+        $filter = '^(' + $profile.Test + ')$'
+        $log = Join-Path $output 'go-test.log'
+        try {
+            $ErrorActionPreference = 'Continue'
+            go test -run $filter -count=1 -timeout=45m -v ./internal/server 2>&1 | Tee-Object -FilePath $log
+            $testExit = $LASTEXITCODE
+        } finally { $ErrorActionPreference = 'Stop' }
+        if ($testExit -ne 0) { throw "$($profile.Name) exited with code $testExit. See $log" }
+
+        $files = if ($profile.Files) { $profile.Files } else { 'results.json' }
+        foreach ($file in $files) {
+            $path = Join-Path $output $file
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing load report at $path" }
+            if ($file.EndsWith('.json')) {
+                $result = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+                if (-not $profile.Files -and $result.scenarioVersion -ne 1) {
+                    throw "Unexpected load report format at $path"
+                }
+            }
+            $name = if ($file -eq 'results.json') { $profile.Name + '.json' } elseif ($file -eq 'go-test.log') { $profile.Name + '.log' } else { $file }
+            $reportCopies += @{ Path = $path; Name = $name }
+            $keyName = if ($file -in @('results.json', 'go-test.log')) { $profile.Name } else { [IO.Path]::GetFileNameWithoutExtension($file) }
+            $reports[$keyName] = $name
+        }
     }
     New-Item -ItemType Directory -Path $archive | Out-Null
-    foreach ($profile in $profiles) {
-        $path = Join-Path $scratch ($profile.Name + '/results.json')
-        Copy-Item -LiteralPath $path -Destination (Join-Path $archive $reports[$profile.Name])
+    foreach ($copy in $reportCopies) {
+        Copy-Item -LiteralPath $copy.Path -Destination (Join-Path $archive $copy.Name)
     }
     $manifest['finishedAtUtc'] = [DateTimeOffset]::UtcNow.ToString('o')
     $manifestJson = $manifest | ConvertTo-Json -Depth 6

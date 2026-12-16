@@ -194,6 +194,7 @@ func loadProfileBrowserHost(t *testing.T, s *Server, probePath string, audioDela
 	if err != nil {
 		t.Fatal(err)
 	}
+	startTestActors(t, s)
 	base := s.routes()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, _ *http.Request) {
