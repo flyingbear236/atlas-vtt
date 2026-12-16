@@ -132,9 +132,14 @@ globalThis.__atlasCombatProfile = (() => {
     return total;
   }, {requests: 0, bytes: 0});
   const openOwnSheet = async () => {
-    $('objectsTab').click();
-    const row = await wait('participant token', () => document.querySelector('[data-token-id="' + tokenID + '"] .token-row-main'));
-    if (selected !== tokenID) row.click();
+    if (isEditorView()) {
+      // Use the same selection as a GM clicking a token on the map.
+      if (selected !== tokenID) select(tokenID);
+    } else {
+      $('objectsTab').click();
+      const row = await wait('participant token', () => document.querySelector('[data-token-id="' + tokenID + '"] .token-row-main'));
+      if (selected !== tokenID) row.click();
+    }
     await wait('open participant sheet', () => selected === tokenID && characterWatch.snapshot?.characterId === state.tokens?.[tokenID]?.characterInstanceId);
     await showHP();
   };
@@ -234,6 +239,12 @@ globalThis.__atlasCombatProfile = (() => {
       clientX: rect.left + px, clientY: rect.top + py,
     }));
   };
+  const strikeSelectionOpen = () => {
+    const request = actionTargetPicker.request;
+    return request?.sceneId === sceneID &&
+      request.action.actionId === 'strike' && request.action.characterId === characterID &&
+      actionTargetPicker.selector === 'select(character)';
+  };
 
   return {
     async join(session, client, combat) {
@@ -298,12 +309,12 @@ globalThis.__atlasCombatProfile = (() => {
       const button = row.matches('button') ? row : row.querySelector('.character-source-roll-content');
       if (!button || button.disabled) throw Error('strike is disabled');
       button.click();
-      await wait('strike targets', () => actionTargetPicker.request && actionTargetPicker.ready);
+      await wait('strike target selection', strikeSelectionOpen);
       return true;
     },
     strikeAt(targetID, scheduledAt) {
       const target = state.tokens[targetID];
-      if (!target || !actionTargetPicker.request || !actionTargetPicker.ready) throw Error('strike target not ready');
+      if (!target || !strikeSelectionOpen()) throw Error('strike target selection unavailable');
       strike = {target: target.characterInstanceId, startedAt: 0};
       setTimeout(() => {
         try {
