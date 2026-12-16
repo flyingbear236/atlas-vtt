@@ -310,7 +310,7 @@ func (b *effectClockBatch) reconcileAuras() error {
 			}
 		}
 		if active {
-			for _, event := range b.ss.auraEvents(scene, nil, "membership") {
+			for _, event := range b.ss.auraEventsAt(scene, nil, "membership", b.clockTime) {
 				if _, err := b.acceptAuraContact(scene, event, false); err != nil {
 					return err
 				}

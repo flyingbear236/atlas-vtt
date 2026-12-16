@@ -23,6 +23,10 @@ const (
 // are referenced by ID, so sharing an image never duplicates its storage.
 type Scene struct {
 	motions           map[string]manualMotion
+	npcRoutes         map[string]*npcRoute
+	npcNav            map[string]*npcNavigation
+	npcVersion        uint64
+	NPCOrders         map[string]npcOrder `json:"npcOrders,omitempty"`
 	visionMemory      map[memoryObserverKey]*observerMemory
 	RealtimeMoveEpoch uint64                  `json:"realtimeMoveEpoch,omitempty"`
 	ID                string                  `json:"id"`
@@ -727,7 +731,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 
 	if region != nil {
 		runtime := scene.ensureRuntime()
-		for _, token := range runtime.query(*region) {
+		for _, token := range runtime.queryAt(*region, visionStarted) {
 			if _, visible := visibleFloors[tokenFloorID(scene, token)]; visible && (!playerProjection || !token.Hidden) && tokenInVision(p, scene, vision, token) {
 				presented := presentToken(ss, registry, token)
 				tokens[token.ID] = presented
@@ -858,7 +862,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		p.visionSent, p.visionElements = vision, elements
 		p.visionTokens = make(map[string]Token, len(tokens))
 		for id := range tokens {
-			p.visionTokens[id] = scene.Tokens[id]
+			p.visionTokens[id] = scene.tokenAt(id, visionStarted)
 		}
 		scene.pruneMemory()
 		scene.reconcileMemory(ss, p, vision, p.visionTokens, "", false)

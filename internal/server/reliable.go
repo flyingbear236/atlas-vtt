@@ -322,6 +322,18 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		s.sendMovementPreview(ss, p, c)
 		return
 	}
+	finishNPC, npcErr := s.beforeNPCCommand(ss, p, c, time.Now())
+	if npcErr != nil {
+		if npcErr == errNPCBacklog {
+			s.send(p, map[string]any{"type": "error", "message": npcErr.Error()})
+			return
+		}
+		s.send(p, map[string]any{"type": "storageError", "message": storageDegradedMessage})
+		return
+	}
+	if finishNPC != nil {
+		defer finishNPC()
+	}
 	if c.Type == "roll" || c.Type == "actionExecute" {
 		s.diceCommand(ss, p, c)
 		return
@@ -1683,13 +1695,21 @@ func (s *Server) stop() error {
 	s.peerWG.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.processEffectClocks(time.Now(), true); err != nil {
+	now := time.Now()
+	if err := s.settleNPCEvents(now); err != nil {
+		return err
+	}
+	s.checkpointAllNPCs(now)
+	if err := s.processEffectClocks(now, true); err != nil {
 		return err
 	}
 	return s.saveLocked()
 }
 
 func (s *Server) serve(ctx context.Context, listener net.Listener) error {
+	s.mu.Lock()
+	s.restoreNPCOrders(time.Now())
+	s.mu.Unlock()
 	h := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(listener) }()
@@ -1699,8 +1719,20 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	defer effects.Stop()
 	cleanup := time.NewTicker(30 * time.Second)
 	defer cleanup.Stop()
+	npcTimer := time.NewTimer(time.Hour)
+	npcTimer.Stop()
+	defer npcTimer.Stop()
 	s.retryCampaignAssetCleanup()
 	for {
+		var npcDue <-chan time.Time
+		s.mu.Lock()
+		if deadline, ok := s.nextNPCEvent(); ok {
+			npcTimer.Reset(max(0, time.Until(deadline)))
+			npcDue = npcTimer.C
+		} else {
+			npcTimer.Stop()
+		}
+		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			saveErr := s.stop()
@@ -1715,8 +1747,16 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 			return errors.Join(err, s.stop())
 		case <-effects.C:
 			s.mu.Lock()
-			_ = s.processEffectClocks(time.Now(), false)
+			now := time.Now()
+			if s.advanceNPCEvents(now) == nil {
+				_ = s.processEffectClocks(now, false)
+			}
 			s.mu.Unlock()
+		case <-npcDue:
+			s.mu.Lock()
+			_ = s.advanceNPCEvents(time.Now())
+			s.mu.Unlock()
+		case <-s.npcWake:
 		case <-ticker.C:
 			_ = s.flushPersistence()
 		case <-cleanup.C:

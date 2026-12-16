@@ -79,8 +79,8 @@ func visibleCharacterHover(ss *Session, p *peer, tokenID string) (CharacterInsta
 	if !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
 		return CharacterInstance{}, false
 	}
-	token, ok := scene.Tokens[tokenID]
-	if !ok || !tokenLoadedForPeer(ss, p, scene, token) {
+	token := scene.tokenAt(tokenID, time.Now())
+	if token.ID == "" || !tokenLoadedForPeer(ss, p, scene, token) {
 		return CharacterInstance{}, false
 	}
 	if visibleFloorSet(scene, currentFloorForPeer(p, scene))[tokenFloorID(scene, token)] <= 0 {

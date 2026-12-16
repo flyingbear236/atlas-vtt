@@ -24,6 +24,8 @@ import (
 type Server struct {
 	diag            *diagnostics.Log
 	mu              sync.Mutex
+	npcEvents       npcEventHeap
+	npcWake         chan struct{}
 	sessions        map[string]*Session
 	players         playerAuth
 	peers           map[*peer]bool

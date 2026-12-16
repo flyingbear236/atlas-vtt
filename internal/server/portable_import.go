@@ -901,6 +901,14 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	}
 	s.mu.Lock()
 	live, actor := s.auth(r)
+	npcBoundary := time.Now()
+	if live == ss && memberIsGM(actor) && !s.stopping {
+		if err := s.settleNPCEvents(npcBoundary); err != nil {
+			s.mu.Unlock()
+			fail(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+	}
 	if live != ss || !memberIsGM(actor) || s.stopping || ss.RegistryRevision != regRev || ss.CharacterRevision != charRev || ss.CampaignRevision != campaignRev || ss.LibraryRevision != libRev {
 		s.mu.Unlock()
 		fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите preview")
@@ -921,6 +929,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			return
 		}
 	}
+	s.checkpointSessionNPCs(ss, npcBoundary)
 	oldMedia := ss.MediaLibrary
 	// Add imported originals to the live catalog without discarding changes made
 	// during the preview. Logical ruleset paths remain independent.
@@ -976,6 +985,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		return
 	}
 	ss.rebuildTimedRecipients(time.Now())
+	s.replanSessionNPCs(ss, npcBoundary)
 	committed = true
 	if oldMedia.Revision != ss.MediaLibrary.Revision {
 		s.publishMediaRevision(ss)

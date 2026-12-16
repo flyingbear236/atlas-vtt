@@ -72,6 +72,11 @@ func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		return
 	}
+	for _, scene := range ss.Scenes {
+		for _, route := range scene.npcRoutes {
+			s.unscheduleNPC(route)
+		}
+	}
 	for p := range s.peers {
 		if p.session == campaignID {
 			delete(s.previewPeers, p.previewAssetKey)

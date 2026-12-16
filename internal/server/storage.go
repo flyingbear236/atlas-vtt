@@ -29,6 +29,7 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 	}
 	jobContext, jobCancel := context.WithCancel(context.Background())
 	s := &Server{sessions: map[string]*Session{}, peers: map[*peer]bool{}, root: root, flushInterval: persistenceFlushInterval, imageJobs: make(chan struct{}, 1), mediaWaiters: make(chan struct{}, 16), jobContext: jobContext, jobCancel: jobCancel, rotationJobs: map[string]*rotationJob{}, previewPeers: map[string]*peer{}, rollService: NewRollService(nil), defaultRuleset: defaultRuleset}
+	s.npcWake = make(chan struct{}, 1)
 	if err := os.MkdirAll(filepath.Join(root, "assets"), 0755); err != nil {
 		return nil, fmt.Errorf("storage directory: %w", err)
 	}

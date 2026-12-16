@@ -1,7 +1,7 @@
 // The catalogue owns only summaries and local UI preferences. A single shared
 // inspector owns the real character/preset sheet and its watch.
 export const BESTIARY_DRAG='application/x-atlas-bestiary';
-export const BESTIARY_TABS=[['scene','На сцене'],['away','Вне сцены'],['presets','Шаблоны'],['heroes','Игроки']];
+export const BESTIARY_TABS=[['scene','На сцене'],['away','Вне сцены'],['presets','Каталог'],['heroes','Игроки']];
 export const entryKey=e=>`${e.preset?'p':'c'}:${e.id}`;
 export function bestiaryItems(entries,tab,query='',favorites=null,order=[],nameOf=id=>id){
  const needle=query.trim().toLocaleLowerCase('ru'),rank=new Map(order.map((key,i)=>[key,i]));

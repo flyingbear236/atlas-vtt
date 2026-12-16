@@ -26,7 +26,7 @@ import {preparationResourcePreview,combatTokenError,effectiveCombatCost,remember
 import {Outbox, Drafts, CacheWriteBudget,blockedMoveCorrection,sameValue} from './session/reliability.js';
 import {ScenesRuntime,cameraCenter,cameraFromCenter,needsActiveTokenRequest} from './scene/scenes.js';
 import {editableAsset,assetShortcut,updateAssetArea,finishAssetArea,groupBounds,transformGroup} from './scene/asset-selection.js';
-import {assetLocked,FloorRenderBoundsPathCache,FloorRenderBoundsResourceCache,SceneRenderIndex,scenePrefetchRegion,scenePrefetchGuard,abortUnwantedImageLoads,clipFloorRenderBounds,drawPlayerWalkableOverlay,drawPlayerTransitionMarkers,drawSceneStack,drawTransitionOverlay,elementHandleAt,elementsAtPoint,compositeFloors,floorCameraBounds,hitElement,inversePoint,orderedFloors,orderedLayers,pointInPlayableArea,pointInRenderBounds,renderBoundsAABB,transitionHit,transformTransitionEndpoint,transformedFromDrag} from './scene/scene-content.js';
+import {assetLocked,FloorRenderBoundsPathCache,FloorRenderBoundsResourceCache,SceneRenderIndex,scenePrefetchRegion,scenePrefetchGuard,abortUnwantedImageLoads,clipFloorRenderBounds,drawPlayerWalkableOverlay,drawPlayerTransitionMarkers,drawSceneStack,drawTransitionOverlay,elementHandleAt,elementsAtPoint,compositeFloors,floorCameraBounds,hitElement,inversePoint,orderedFloors,orderedLayers,pointInPlayableArea,pointInRenderBounds,renderBoundsAABB,transitionHit,transitionShape,transformTransitionEndpoint,transformedFromDrag} from './scene/scene-content.js';
 import {SceneTreeRuntime} from './scene/scene-tree.js';
 import {ObjectMasks,SceneObjectEditor,ObjectPresentation,isSceneObject} from './scene/scene-objects.js';
 import {constrainTokenMovement,canMoveTokenSegment} from './map/movement-geometry.js';
@@ -204,7 +204,7 @@ tokenCreateControls.innerHTML=`
   <button type="button" class="token-create-choice" data-token-catalog="roster"><span class="token-create-choice-icon" aria-hidden="true">♙</span><span><strong>Существующий персонаж</strong><small>Разместить сохранённого в кампании</small></span></button>
   <button id="addImageToken" type="button" class="token-create-choice"><span class="token-create-choice-icon" aria-hidden="true">▧</span><span><strong>Загрузить изображение</strong><small>Создать персонажа с аватаром</small></span></button>
   <section id="tokenCatalogPicker" class="token-catalog-picker" hidden aria-label="Выбор персонажа или шаблона">
-    <div class="token-catalog-tabs" role="tablist"><button id="tokenCatalogRosterTab" type="button" role="tab">♟ Персонажи</button><button id="tokenCatalogPresetsTab" type="button" role="tab">▦ Шаблоны</button></div>
+    <div class="token-catalog-tabs" role="tablist"><button id="tokenCatalogRosterTab" type="button" role="tab">♟ Персонажи</button><button id="tokenCatalogPresetsTab" type="button" role="tab">▦ Каталог</button></div>
     <label class="token-catalog-search"><span aria-hidden="true">⌕</span><input id="tokenCatalogSearch" type="search" placeholder="Поиск…" autocomplete="off" aria-label="Поиск в каталоге"></label>
     <div id="tokenCatalogList" class="token-catalog-list" role="listbox"></div>
     <p id="tokenCatalogEmpty" class="muted" hidden>Ничего не найдено</p>
@@ -711,7 +711,7 @@ const scenes=new ScenesRuntime({
 },{open:openScene,home:goCampaignHome,queue:queueCommand});
 let transitionsOpen=false,selectedTransitionKey='';
 const transitionsPanel=new TransitionsPanel($('transitionsPanel'),{focus:focusTransitionPoint,update:updateTransition,create:beginTransition,close:()=>setTransitionsOpen(false),menu:(id,x,y,key)=>sceneTree.showTransitionMenu(id,x,y,key)});
-const sceneTree=new SceneTreeRuntime({tree:$('sceneTree'),addFloor:$('addFloor'),addLayer:$('addLayer'),addTransition:$('addTransition'),controls:[$('addFloor').parentElement,$('mapUpload').parentElement]},{queue:queueCommand,selectElement,selectTransition,selectToken:select,beginTransition,setFloor,getFloor:()=>currentFloorID,focusElement,updateTransition,setWalkableTool,getWalkableTool:()=>walkableTool,setRenderBoundsTool,getRenderBoundsTool:()=>renderBoundsTool,openObjectEditor,objectActionMenuItems});
+const sceneTree=new SceneTreeRuntime({tree:$('sceneTree'),addFloor:$('addFloor'),addLayer:$('addLayer'),transitions:$('addTransition'),controls:[$('addFloor').parentElement,$('mapUpload').parentElement]},{queue:queueCommand,selectElement,selectTransition,selectToken:select,openTransitions:()=>{if(confirmLeaveEdit(()=>setTransitionsOpen(true)))setTransitionsOpen(true);},setFloor,getFloor:()=>currentFloorID,focusElement,updateTransition,setWalkableTool,getWalkableTool:()=>walkableTool,setRenderBoundsTool,getRenderBoundsTool:()=>renderBoundsTool,openObjectEditor,objectActionMenuItems});
 const areaEditor=new AreaEditor({getState:()=>state,getFloor:()=>currentFloorID,getCamera:()=>camera,queue:queueCommand,changed:()=>{dirty=true;},toast});
 sceneTree.areaEditor=areaEditor;
 let mediaLayerScene='';const mediaLayersByFloor=new Map();
@@ -1802,19 +1802,15 @@ function showTokenContextAppearance(id){
  const rect=tokenContextMenu.getBoundingClientRect();tokenContextMenu.style.top=`${Math.max(8,Math.min(rect.top,window.innerHeight-rect.height-8))}px`;
 }
 function openTokenContextMenu(id,x,y){
- const token=navigationToken(id);if(!token)return;
+ const token=navigationToken(id);if(!token||!isEditorView())return;
  sceneTree.closeMenu();closeTokenContextMenu();tokenContextID=id;
  const option=(title,action,danger=false,stayOpen=false)=>{const button=document.createElement('button');button.type='button';button.setAttribute('role','menuitem');button.textContent=title;button.className=danger?'danger':'';button.onclick=()=>{if(!stayOpen)closeTokenContextMenu();action();};tokenContextMenu.append(button);};
- option('Открыть лист персонажа',()=>chooseListedToken(id));
- option('Центрировать на карте',()=>focusListedToken(id));
- if(isEditorView()){
-  const divider=document.createElement('div');divider.className='token-context-divider';tokenContextMenu.append(divider);
-  if(state.initiative?.entries?.some(e=>e.tokenId===id))option('Исключить из боя',()=>mapTools.initiative({operation:'remove',tokenId:id}));else option('Добавить в пошаговый режим',()=>mapTools.editScore(id,token.name,0));
-  option('Размер и прозрачность  ›',()=>showTokenContextAppearance(id),false,true);
-  option('Сменить этаж  ›',()=>showTokenContextFloors(id),false,true);
-  option('Настроить управление  ›',()=>showTokenContextOwners(id),false,true);
-  option('Убрать с карты',()=>{const current=navigationToken(id);if(current&&confirm(`Убрать «${current.name}» с карты?`)){queueCommand('delete',{token:{id}});if(selected===id)select(null);}},true);
- }
+ if(state.initiative?.entries?.some(e=>e.tokenId===id))option('Убрать из пошагового',()=>mapTools.initiative({operation:'remove',tokenId:id}));else option('Добавить в пошаговый',()=>mapTools.editScore(id,token.name,0));
+ option('Назначить игроку  ›',()=>showTokenContextOwners(id),false,true);
+ const divider=document.createElement('div');divider.className='token-context-divider';tokenContextMenu.append(divider);
+ option('Размер и прозрачность  ›',()=>showTokenContextAppearance(id),false,true);
+ option('Сменить этаж  ›',()=>showTokenContextFloors(id),false,true);
+ option('Убрать с карты',()=>{const current=navigationToken(id);if(current&&confirm(`Убрать «${current.name}» с карты?`)){queueCommand('delete',{token:{id}});if(selected===id)select(null);}},true);
  tokenContextMenu.hidden=false;
  const width=tokenContextMenu.offsetWidth,height=tokenContextMenu.offsetHeight;
  tokenContextMenu.style.left=`${Math.max(8,Math.min(x,window.innerWidth-width-8))}px`;
@@ -1836,7 +1832,7 @@ function showTokenContextOwners(id){
 }
 function reopenTokenContextMenu(id){const rect=tokenContextMenu.getBoundingClientRect();openTokenContextMenu(id,rect.left,rect.top);}
 function openTokenSettings(id){select(id);if(selected!==id)return;characterSettingsOpen=true;updateCharacterPanelMode();$('properties').scrollIntoView({block:'nearest'});}
-document.addEventListener('pointerdown',event=>{if(!tokenContextMenu.hidden&&!event.target.closest('#tokenContextMenu,.token-row-menu'))closeTokenContextMenu();if(!tokenCreateControls.hidden&&!event.target.closest('#tokenCreateControls,#add'))closeTokenCreatePanel();});
+document.addEventListener('pointerdown',event=>{if(!tokenContextMenu.hidden&&!event.target.closest('#tokenContextMenu'))closeTokenContextMenu();if(!tokenCreateControls.hidden&&!event.target.closest('#tokenCreateControls,#add'))closeTokenCreatePanel();});
 function textControl(target){
  return target?.isContentEditable||target?.closest?.('input:not([type="range"],[type="checkbox"],[type="radio"],[type="button"]),textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"]');
 }
@@ -1897,13 +1893,10 @@ function createTokenRow(id){
  const swatch=document.createElement('span');swatch.className='swatch';const image=document.createElement('img');image.alt='';image.hidden=true;const fallback=document.createElement('span');swatch.append(image,fallback);
  const info=document.createElement('span');info.className='token-row-info';const name=document.createElement('span');name.className='row-name';const locator=document.createElement('small');locator.className='token-row-location';info.append(name,locator);main.append(swatch,info);
  const focus=document.createElement('button');focus.type='button';focus.className='token-row-control token-row-focus';focus.title='Центрировать на карте';focus.setAttribute('aria-label','Центрировать на карте');focus.innerHTML='<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg>';
- const menu=document.createElement('button');menu.type='button';menu.className='token-row-control token-row-menu';menu.title='Действия с персонажем';menu.setAttribute('aria-label','Действия с персонажем');menu.textContent='⋯';
- row.append(main,focus,menu);
+ row.append(main,focus);
  row.onclick=e=>{if(e.target.closest('.token-row-control'))return;chooseListedToken(id);};
  row.ondblclick=e=>{if(e.target.closest('.token-row-control'))return;e.preventDefault();focusListedToken(id);};
  focus.onclick=e=>{e.stopPropagation();focusListedToken(id);};
- menu.onclick=e=>{e.stopPropagation();if(tokenContextID===id&&!tokenContextMenu.hidden){closeTokenContextMenu();return;}const rect=menu.getBoundingClientRect();openTokenContextMenu(id,rect.right-195,rect.bottom+5);};
- row.oncontextmenu=e=>{e.preventDefault();openTokenContextMenu(id,e.clientX,e.clientY);};
  row.ondragstart=e=>{if(!isEditorView()){e.preventDefault();return;}e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id);row.classList.add('dragging');};
  row.ondragend=()=>{row.classList.remove('dragging');for(const group of $('tokens').querySelectorAll('.token-floor-group'))group.classList.remove('drag-over');};
  tokenRows.set(id,row);$('tokens').append(row);tokenAvatarObserver?.observe(swatch);return row;
@@ -4004,7 +3997,7 @@ function hasTransitionSelection(){return isEditorView()&&!!state?.transitions?.[
 function updateInspectorState(incremental=false){renderCharacterPanel(incremental);const tokenVisible=(!!presetSheetState||!!directSheetID||!!navigationToken(selected))&&!characterPanel.hidden,heading=document.querySelector('.inspector .panel-heading');heading.hidden=tokenVisible;heading.textContent='СВОЙСТВА ОБЪЕКТА';const visible=transitionsOpen||tokenVisible||!!state?.elements?.[selectedElement]||isEditorView()&&!!state?.elementCatalog?.[selectedElement]||hasTransitionSelection();$('noSelection').hidden=visible;if(presetSheetState||directSheetID){$('elementProperties').hidden=true;$('groupAssetProperties').hidden=true;$('transitionProperties').hidden=true;}document.querySelector('.inspector').classList.toggle('has-selection',visible);inspectorFrame.classList.toggle('has-selection',visible);syncBestiarySheet();}
 function elementRotationAllowed(element){return !!element;}
 function cancelTransitionDraft(){transitionDraft=null;transitionCursor=null;if(drag?.type?.startsWith('transition'))drag=null;fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
-function beginTransition(){if(!isEditorView()||transitionDraft||!confirmLeaveEdit(beginTransition))return;setTransitionsOpen(true);obstacleEditor.deactivate();mapTools.deactivate();select(null);selectElement(null);selectedTransition='';transitionDraft={phase:'placingA',endpointA:null,endpointB:null,direction:'bidirectional',showToPlayers:false,showName:false};transitionCursor=null;fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,true);canvas.focus();toast('Поставьте точку A перехода');dirty=true;}
+function beginTransition(shape){if(!isEditorView()||transitionDraft||!confirmLeaveEdit(()=>beginTransition(shape)))return;setTransitionsOpen(true);obstacleEditor.deactivate();mapTools.deactivate();select(null);selectElement(null);selectedTransition='';transitionDraft={phase:'placingA',shape,endpointA:null,endpointB:null,direction:'bidirectional',showToPlayers:false,showName:false};transitionCursor=null;fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,true);canvas.focus();toast('Поставьте точку A перехода');dirty=true;}
 function setAreaTool(kind,tool){if(!isEditorView())return;if(tool){obstacleEditor.deactivate();mapTools.deactivate();if(assetAreaTool)setAssetAreaTool(false);}walkableTool=kind==='movement'?tool:'';renderBoundsTool=kind==='render'?tool:'';areaEditor.setTool(kind,tool);if(tool){select(null);selectElement(null);selectedTransition='';transitionDraft=null;}sceneTree.update(state,selectedElement,selectedTransition,true);canvas.focus();dirty=true;}
 function setWalkableTool(tool){setAreaTool('movement',tool);}
 function setRenderBoundsTool(tool){setAreaTool('render',tool);}
@@ -4071,7 +4064,10 @@ function currentTransitionEndpoint(key){return transitionForInspector()?.[key]||
 function cloneTransitionEndpoint(endpoint){return endpoint?{...endpoint,position:{...endpoint.position}}:endpoint;}
 function transitionPosition(_floorId,position){return {...position};}
 function navigateTransitionEndpoint(key){selectedTransitionKey=key;const endpoint=currentTransitionEndpoint(key);if(!endpoint)return;camera.x=endpoint.position.x-viewport.w/(2*camera.scale);camera.y=endpoint.position.y-viewport.h/(2*camera.scale);scheduleViewportSave();if(endpoint.floorId!==currentFloorID)setFloor(endpoint.floorId,true);else ensureSceneRegion(currentViewRegion());fillTransitionProperties();dirty=true;}
-function sameEndpoint(a,b){return a&&b&&a.floorId===b.floorId&&a.radius===b.radius&&a.position.x===b.position.x&&a.position.y===b.position.y;}
+function sameEndpoint(a,b){
+ if(!a||!b||a.floorId!==b.floorId||a.position.x!==b.position.x||a.position.y!==b.position.y||(a.shape||'circle')!==(b.shape||'circle'))return false;
+ return a.shape==='rect'?a.width===b.width&&a.height===b.height&&(a.rotation||0)===(b.rotation||0):a.radius===b.radius;
+}
 function resolveCreatedTransition(){if(!transitionDraft||transitionDraft.phase!=='awaitingCreate')return;const prior=new Set(transitionDraft.priorIds||[]),found=Object.values(state?.transitions||{}).find(item=>!prior.has(item.id)&&sameEndpoint(item.endpointA,transitionDraft.endpointA)&&sameEndpoint(item.endpointB,transitionDraft.endpointB));if(found){selectedTransition=found.id;selectedTransitionKey='endpointB';transitionDraft=null;transitionCursor=null;}}
 function updateTransition(id,properties){const transition=state?.transitions?.[id];if(!transition||!isEditorView())return false;if(Object.entries(properties).every(([field,value])=>sameValue(transition[field],value))){transitionPropertyDrafts.confirm(id,properties);return true;}const next={...transition,...properties,id};state.transitions[id]=next;if(!queueCommand('transitionUpdate',{transition:next})){state.transitions[id]=transition;return false;}if(journal.enabled('debug'))diag('debug','transition.updated',{scene:state.scene.id,transition:id,radius_a:next.endpointA?.radius,radius_b:next.endpointB?.radius});fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,true);dirty=true;return true;}
 $('transitionGoA').onclick=()=>navigateTransitionEndpoint('endpointA');
@@ -4567,7 +4563,7 @@ const alphaCanvas=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(1,1):
 function sampleBitmapAlpha(bitmap,x,y){if(!bitmap||x<0||y<0||x>=bitmap.width||y>=bitmap.height)return 0;try{alphaCtx.clearRect(0,0,1,1);alphaCtx.drawImage(bitmap,Math.max(0,Math.min(bitmap.width-1,x)),Math.max(0,Math.min(bitmap.height-1,y)),1,1,0,0,1,1);return alphaCtx.getImageData(0,0,1,1).data[3];}catch{return null;}}
 function elementAlphaAt(element,x,y){if(!element.assetId&&element.interaction)return 255;const asset=state?.assets?.[element.assetId];if(!asset)return null;const local=inversePoint(element.transform,x,y),u=local.x/element.transform.width*asset.width,v=local.y/element.transform.height*asset.height;if(u<0||v<0||u>=asset.width||v>=asset.height)return 0;if(asset.renderMode==='tiled'){for(let z=0;z<asset.levels;z++){const unit=512*2**z,tx=Math.floor(u/unit),ty=Math.floor(v/unit),entry=memory.get(cacheKey(`${asset.id}/${z}_${tx}_${ty}.png`));if(!entry)continue;const spanX=Math.min(unit,asset.width-tx*unit),spanY=Math.min(unit,asset.height-ty*unit),px=(u-tx*unit)/spanX*entry.bitmap.width,py=(v-ty*unit)/spanY*entry.bitmap.height;return sampleBitmapAlpha(entry.bitmap,px,py);}return null;}const entry=memory.get(cacheKey(`${asset.id}/image.png`));if(!entry)return null;return sampleBitmapAlpha(entry.bitmap,u/asset.width*entry.bitmap.width,v/asset.height*entry.bitmap.height);}
  const TRANSITION_DEFAULT_RADIUS=48;
- function placeTransitionPoint(x,y){if(!transitionDraft||transitionDraft.phase==='awaitingCreate')return;const endpoint={floorId:currentFloorID,position:{x,y},radius:TRANSITION_DEFAULT_RADIUS};if(transitionDraft.phase==='placingA'){transitionDraft={...transitionDraft,endpointA:endpoint,phase:'placingB'};transitionCursor={x,y};toast('Поставьте точку B перехода');}else if(transitionDraft.phase==='placingB'){const completed={...transitionDraft,endpointB:endpoint},payload={name:'',endpointA:cloneTransitionEndpoint(completed.endpointA),endpointB:cloneTransitionEndpoint(endpoint),direction:'bidirectional',showToPlayers:false,showName:false};transitionDraft=completed;if(queueCommand('transitionCreate',{transition:payload}))transitionDraft={...completed,phase:'awaitingCreate',priorIds:Object.keys(state?.transitions||{})};}fillTransitionProperties();dirty=true;}
+ function placeTransitionPoint(x,y){if(!transitionDraft||transitionDraft.phase==='awaitingCreate')return;const endpoint=transitionShape({floorId:currentFloorID,position:{x,y},radius:TRANSITION_DEFAULT_RADIUS},transitionDraft.shape);if(transitionDraft.phase==='placingA'){transitionDraft={...transitionDraft,endpointA:endpoint,phase:'placingB'};transitionCursor={x,y};toast('Поставьте точку B перехода');}else if(transitionDraft.phase==='placingB'){const completed={...transitionDraft,endpointB:endpoint},payload={name:'',endpointA:cloneTransitionEndpoint(completed.endpointA),endpointB:cloneTransitionEndpoint(endpoint),direction:'bidirectional',showToPlayers:false,showName:false};transitionDraft=completed;if(queueCommand('transitionCreate',{transition:payload}))transitionDraft={...completed,phase:'awaitingCreate',priorIds:Object.keys(state?.transitions||{})};}fillTransitionProperties();dirty=true;}
 canvas.onwheel=e=>{e.preventDefault();if(drag?.commitWhenPreview)return;const heading=drag?.combat&&canTurnLook(state?.tokens?.[drag.id])&&!planPan?combatWheelHeading(drag.input,followLook,drag.angle,e.deltaY):null;if(heading!==null){if(heading!==drag.angle){drag.angle=heading;drag.pointerDirty=true;dirty=true;}return;}if(e.altKey&&objectPresentation.scrollTokenEffects(e.deltaY))return;const p=point(e);zoom(Math.exp(-e.deltaY*.001),p.x,p.y);};
 function lookTokenPose(token){const v=token&&visuals.get(token.id);return v?{...token,x:v.x,y:v.y}:token;}
 function controlPreferenceKey(name){return `atlas-control/${credentials?.session||''}/${campaignStorageID()}/${name}`;}
@@ -5049,7 +5045,7 @@ canvas.oncontextmenu=e=>{
  if(!state||drag?.type==='pan'||obstacleEditor.editing())return;
  const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView();
  const token=targetedTokenAt(wx,wy);
- if(token&&canMove(token)){openTokenContextMenu(token.id,e.clientX,e.clientY);return;}
+ if(gm&&token&&canMove(token)){openTokenContextMenu(token.id,e.clientX,e.clientY);return;}
  closeTokenContextMenu();
  const door=actionDoorAt(state,currentFloorID,wx,wy,camera.scale);
  if(door){sceneTree.menu(doorActionMenuItems(door),e.clientX,e.clientY);return;}

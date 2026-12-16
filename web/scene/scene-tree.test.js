@@ -50,3 +50,28 @@ test('a locked row allows context actions and reordering but cannot select the a
  open.onclick({stopPropagation(){}});
  assert.equal(commands.at(-1)[1].elementProperties.locked,true);
 });
+
+test('floor visibility expands below the header and stays open when the floor row is rebuilt',t=>{
+ const {runtime,commands}=fixture();
+ const documentBefore=globalThis.document;
+ t.after(()=>{if(documentBefore)globalThis.document=documentBefore;else delete globalThis.document;});
+ globalThis.document={createElement(tag){return {tag,classList:{add(){},toggle(){}},dataset:{},children:[],
+  setAttribute(key,value){this[key]=value;},append(...nodes){this.children.push(...nodes);},scrollIntoView(){this.scrolled=true;}};}};
+ Object.assign(runtime,{floorSections:new Map(),expandedFloors:new Set(),openFloorVisibility:new Set()});
+ const floor=runtime.state.floors.upper;
+ const render=()=>runtime.floorNode(floor,'upper',null);
+ const [head,panel]=render().children;
+ const toggle=head.children.find(node=>node.className==='tree-floor-visibility-toggle');
+ assert.equal(panel.className,'tree-floor-visibility');
+ assert.equal(panel.hidden,true);
+ toggle.onclick();
+ assert.equal(toggle['aria-expanded'],'true');assert.equal(panel.hidden,false);assert.equal(panel.scrolled,true);
+ const slider=panel.children[1].children.find(node=>node.tag==='input');
+ slider.value='35';slider.oninput();slider.onchange();
+ assert.equal(panel.children[1].children[0].textContent,'35%');
+ assert.deepEqual(commands,[['floorUpdate',{floor:{id:'upper'},floorProperties:{opacityWhenViewedFromBelow:.35}}]]);
+ const [newHead,newPanel]=render().children;
+ assert.equal(newPanel.hidden,false);
+ newHead.children.find(node=>node.className==='tree-floor-visibility-toggle').onclick();
+ assert.equal(newPanel.hidden,true);
+});

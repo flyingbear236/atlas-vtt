@@ -32,12 +32,13 @@ function lockButton(locked,subject,change){
 const text=(tag,className,value)=>{const el=document.createElement(tag);el.className=className;el.textContent=value;return el;};
 
 export class SceneTreeRuntime{
-  constructor(elements,{queue,selectElement,selectTransition,selectToken,beginTransition,setFloor,getFloor,focusElement,updateTransition,setWalkableTool,getWalkableTool,setRenderBoundsTool,getRenderBoundsTool,openObjectEditor,objectActionMenuItems}){
-    Object.assign(this,{elements,queue,selectElement,selectTransition,selectToken:selectToken||(()=>{}),beginTransition,setFloor,getFloor,focusElement,updateTransition:updateTransition||(()=>false)});
+  constructor(elements,{queue,selectElement,selectTransition,selectToken,openTransitions,setFloor,getFloor,focusElement,updateTransition,setWalkableTool,getWalkableTool,setRenderBoundsTool,getRenderBoundsTool,openObjectEditor,objectActionMenuItems}){
+    Object.assign(this,{elements,queue,selectElement,selectTransition,selectToken:selectToken||(()=>{}),setFloor,getFloor,focusElement,updateTransition:updateTransition||(()=>false)});
     this.setWalkableTool=setWalkableTool||(()=>{});this.getWalkableTool=getWalkableTool||(()=> '');this.setRenderBoundsTool=setRenderBoundsTool||(()=>{});this.getRenderBoundsTool=getRenderBoundsTool||(()=> '');
     this.openObjectEditor=openObjectEditor||(()=>{});this.objectActionMenuItems=objectActionMenuItems||(()=>[]);this.state=null;this.structureKey='';this.rebuilds=0;this.elementRows=new Map();this.transitionRows=new Map();this.floorSections=new Map();this.selectedElement='';this.selectedTransition='';this.currentFloor='';
     this.section='layers';this.expandedFloors=new Set();this.expandedTokens=new Set();this.collapsedLayers=new Set();this.expandedAreas=new Set();this.initializedScene='';this.drag=null;this.dragTarget=null;this.hoverTimer=null;this.scrollFrame=0;this.contextMenu=null;
-    elements.addFloor.onclick=()=>this.createFloor();elements.addLayer.onclick=()=>this.createLayer();elements.addTransition.onclick=()=>this.beginTransition();
+    this.openFloorVisibility=new Set();
+    elements.addFloor.onclick=()=>this.createFloor();elements.addLayer.onclick=()=>this.createLayer();elements.transitions.onclick=openTransitions;
     this.onMove=e=>this.moveDrag(e);this.onUp=e=>this.endDrag(e);this.onCancel=()=>this.cancelDrag();this.onWheel=e=>{if(!this.drag?.started)return;e.preventDefault();e.stopPropagation();this.elements.tree.scrollTop+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?this.elements.tree.clientHeight:1);this.markDrop();};
     document.addEventListener('pointermove',this.onMove);document.addEventListener('pointerup',this.onUp);document.addEventListener('pointercancel',this.onCancel);
     document.addEventListener('wheel',this.onWheel,{capture:true,passive:false});window.addEventListener('blur',this.onCancel);
@@ -47,7 +48,7 @@ export class SceneTreeRuntime{
   update(state,selectedElement,selectedTransition='',editor=isGM(state.you)){
     const gm=!!editor,catalog=gm?(state.elementCatalog||{}):state.elements||{};
     this.state={...state,elements:catalog};const floors=orderedFloors(this.state);let current=this.getFloor();if(!floors.some(f=>f.id===current))current=floors[0]?.id||'';
-    if(state.scene.id!==this.initializedScene){this.initializedScene=state.scene.id;this.expandedFloors=new Set(current?[current]:[]);this.expandedTokens.clear();this.collapsedLayers.clear();this.expandedAreas.clear();this.cancelDrag();}
+    if(state.scene.id!==this.initializedScene){this.initializedScene=state.scene.id;this.expandedFloors=new Set(current?[current]:[]);this.expandedTokens.clear();this.collapsedLayers.clear();this.expandedAreas.clear();this.openFloorVisibility.clear();this.cancelDrag();}
     for(const control of this.elements.controls)control.hidden=!gm;
     this.elements.addFloor.hidden=floors.length>=2;this.elements.addFloor.disabled=floors.length>=2;
     const floorStructure=floors.map(f=>[f.id,f.name,f.order,f.opacity,f.opacityWhenViewedFromBelow,f.walkableMode,f.showWalkableToPlayers,f.geometryRevision,f.walkableComponents?.length,!!f.renderBounds]);
@@ -108,12 +109,23 @@ export class SceneTreeRuntime{
     const expanded=this.expandedFloors.has(floor.id),chevron=action('chevron',expanded?'Свернуть этаж':'Раскрыть этаж',()=>this.toggle(this.expandedFloors,floor.id));chevron.classList.toggle('expanded',expanded);head.append(chevron);
     const label=text('strong','tree-item-name',floor.name);label.onclick=()=>this.setFloor(floor.id);label.ondblclick=()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}));head.append(label);
     head.append(action('pencil','Переименовать этаж',()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}))));
-    const vis=document.createElement('details');vis.className='tree-floor-visibility';const summary=document.createElement('summary');summary.textContent='Настроить видимость';vis.append(summary);
+    const vis=text('div','tree-floor-visibility',''),toggleVisibility=text('button','tree-floor-visibility-toggle','Настроить видимость');
+    vis.id='treeFloorVisibility-'+floor.id;vis.hidden=!this.openFloorVisibility.has(floor.id);
+    toggleVisibility.type='button';toggleVisibility.title=toggleVisibility.textContent;toggleVisibility.setAttribute('aria-controls',vis.id);toggleVisibility.setAttribute('aria-expanded',String(!vis.hidden));
+    toggleVisibility.onclick=()=>{
+      vis.hidden=!vis.hidden;
+      if(vis.hidden)this.openFloorVisibility.delete(floor.id);
+      else{
+        this.openFloorVisibility.add(floor.id);
+        vis.scrollIntoView({block:'nearest',inline:'nearest'});
+      }
+      toggleVisibility.setAttribute('aria-expanded',String(!vis.hidden));
+    };
     for(const [field,title,description] of [['opacity','Сверху','Непрозрачность текущего этажа при просмотре с него'],['opacityWhenViewedFromBelow','Снизу','Непрозрачность этого этажа при просмотре нижнего']]){
       const item=document.createElement('label');item.textContent=title;item.title=description;const value=text('output','',`${Math.round((floor[field]??1)*100)}%`),slider=document.createElement('input');slider.type='range';slider.min='0';slider.max='100';slider.value=String(Math.round((floor[field]??1)*100));slider.oninput=()=>{value.textContent=`${slider.value}%`;};slider.onchange=()=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{[field]:Number(slider.value)/100}});item.append(value,slider,text('small','',description));vis.append(item);
-    }vis.onclick=e=>e.stopPropagation();head.append(vis);
+    }head.append(toggleVisibility);
     this.rowContext(head,[['Переименовать',()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}))],['Поднять этаж',()=>this.shiftFloor(floor,1)],['Опустить этаж',()=>this.shiftFloor(floor,-1)],null,['Добавить визуальный слой',()=>this.createLayer(floor.id)],null,['Удалить этаж',()=>{if(confirm(`Удалить этаж «${floor.name}»?`))this.queue('floorDelete',{floor:{id:floor.id}});}]]);
-    section.append(head);
+    section.append(head,vis);
     if(expanded){const content=text('div','tree-floor-content',''),layers=[...orderedLayers(this.state,floor.id)].reverse();for(let index=0;index<=layers.length;index++){content.append(this.layerSlot(floor.id,index));if(index<layers.length)content.append(this.layerNode(layers[index],selectedElement,index));}section.append(content);}return section;
   }
   layerSlot(floorId,index){const slot=text('div','tree-layer-drop-slot','');slot.dataset.dropKind='layer-slot';slot.dataset.floorId=floorId;slot.dataset.layerIndex=String(index);slot.setAttribute('aria-hidden','true');return slot;}

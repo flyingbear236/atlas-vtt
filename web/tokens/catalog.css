@@ -38,7 +38,6 @@
 #sidebarObjects .token-row-control{width:30px;height:33px;display:grid;place-items:center;flex:none;padding:3px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--text)}
 #sidebarObjects .token-row-control:hover{background:var(--hover);border-color:var(--accent);color:var(--text)}
 #sidebarObjects .token-row-focus{color:var(--text)}
-#sidebarObjects .token-row-menu{font-size:21px;line-height:1}
 .token-context-menu{position:fixed;z-index:35;min-width:195px;max-width:min(280px,calc(100vw - 16px));padding:5px;border:1px solid var(--border);border-radius:10px;background:var(--raised);box-shadow:0 12px 38px var(--shadow-ink)}
 .token-context-menu button{display:block;width:100%;background:transparent;border:0;text-align:left;border-radius:6px;padding:9px 11px;font-size:12px}
 .token-context-menu button:hover,.token-context-menu button:focus-visible{background:var(--selected)}

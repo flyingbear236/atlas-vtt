@@ -334,6 +334,30 @@ test('a media drop clears armed placement before the upload finishes',()=>{
  assert.equal(placed,true);
 });
 
+test('token context menu puts turn-based combat and player assignment first',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const menu={children:[],style:{},hidden:true,offsetWidth:195,offsetHeight:160,
+  append(node){this.children.push(node);},replaceChildren(){this.children=[];},querySelector(){return this.children[0];}};
+ const calls=[],state={initiative:{entries:[]}};
+ const context={state,document:{createElement:()=>({setAttribute(){},focus(){}})},window:{innerWidth:1000,innerHeight:1000},
+  isEditorView:()=>true,navigationToken:()=>({id:'hero',name:'Герой'}),sceneTree:{closeMenu(){}},
+  tokenContextMenu:menu,closeTokenContextMenu(){menu.replaceChildren();menu.hidden=true;},tokenContextID:'',
+  mapTools:{editScore:(...args)=>calls.push(args),initiative:cmd=>calls.push([cmd.operation,cmd.tokenId])},
+  showTokenContextOwners:id=>calls.push(['owner',id])};
+ runInNewContext(source.slice(source.indexOf('function openTokenContextMenu('),source.indexOf('function showTokenContextFloors(')),context);
+ const buttons=()=>menu.children.filter(node=>node.type==='button');
+ context.openTokenContextMenu('hero',0,0);
+ assert.deepEqual(buttons().map(node=>node.textContent.trim()),[
+  'Добавить в пошаговый','Назначить игроку  ›','Размер и прозрачность  ›','Сменить этаж  ›','Убрать с карты'
+ ]);
+ buttons()[1].onclick();assert.deepEqual(calls.at(-1),['owner','hero']);
+ buttons()[0].onclick();assert.deepEqual(calls.at(-1),['hero','Герой',0]);
+ state.initiative.entries=[{tokenId:'hero'}];
+ context.openTokenContextMenu('hero',0,0);
+ assert.equal(buttons()[0].textContent,'Убрать из пошагового');
+ buttons()[0].onclick();assert.deepEqual(calls.at(-1),['remove','hero']);
+});
+
 test('Escape dismisses the menu, drawing tool, aiming and panels before token selection',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));

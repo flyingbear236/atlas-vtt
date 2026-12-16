@@ -1,0 +1,324 @@
+package server
+
+import (
+	"encoding/json"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"planar/internal/board"
+	defs "planar/internal/definition"
+	geom "planar/internal/geometry"
+	"planar/internal/maptools"
+)
+
+func npcTestScene(t *testing.T) (*Server, *Session, *Scene, Token) {
+	t.Helper()
+	ss, scene, _ := movementFixture(t)
+	token := scene.Tokens["a"]
+	token.OwnerIDs = nil
+	scene.Tokens[token.ID] = token
+	scene.rebuildRuntime()
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	return s, ss, scene, token
+}
+
+func TestNPCScheduleStaticSurfaceAndPureRead(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "movement = true", "movement = true\ncost_multiplier = 1", 1))
+	ss.Ruleset, err = ParseRulesetTOML(append(data, []byte(`
+[effect.slow_surface]
+name = "Медленная поверхность"
+application = ["area"]
+kind = "modifier"
+target = "stat.movement.cost_multiplier"
+formula = "target * 2"
+`)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Unix(1000, 0)
+	scene.Areas = []AreaEffect{{ID: "surface", FloorID: npc.FloorID, Center: geom.ScenePoint{X: 12}, RadiusMeters: .4, EffectID: "slow_surface", RemainingMS: -1,
+		Source: ActionInstanceRef{CharacterID: npc.CharacterInstanceID}, Color: "#886633", Visible: true, anchor: start}}
+	if err := s.assignNPC(ss, scene, npc.ID, npcDestination{Point: geom.ScenePoint{X: 24}, Speed: 2}, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	for i, seconds := range []float64{4, 12, 16} {
+		deadline, ok := s.nextNPCEvent()
+		if !ok || math.Abs(deadline.Sub(start).Seconds()-seconds) > 1e-5 {
+			t.Fatalf("boundary %d time %v, want %v", i, deadline.Sub(start), seconds)
+		}
+		before, writes := scene.Revision, s.writes
+		pose := scene.tokenAt(npc.ID, deadline)
+		if math.Abs(pose.X-float64(i+1)*8) > 1e-5 {
+			t.Fatalf("boundary %d position %v", i, pose.X)
+		}
+		for n := 0; n < 10; n++ {
+			if !tokensEqual(pose, scene.tokenAt(npc.ID, deadline)) {
+				t.Fatal("unstable pose read")
+			}
+		}
+		if scene.Revision != before || s.writes != writes {
+			t.Fatal("pose read mutated campaign")
+		}
+		if err := s.advanceNPCEvents(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.npcEvents) != 0 || len(scene.NPCOrders) != 0 {
+		t.Fatal("finished route still scheduled")
+	}
+}
+
+func TestNPCQueueWaitRecoveryAndBoundedReplacement(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	now := time.Unix(1000, 0)
+	goal := npcDestination{Point: geom.ScenePoint{X: 8}, Speed: 2, WaitMS: 5000}
+	next := npcDestination{Point: geom.ScenePoint{X: 12}, Speed: 2}
+	if err := s.assignNPC(ss, scene, npc.ID, goal, &next, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		next.Point.X = 12 + float64(i%2)
+		if err := s.queueNPC(scene, npc.ID, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.npcEvents) != 1 {
+		t.Fatal("replacing next plan grew the heap")
+	}
+	if err := s.advanceNPCEvents(now.Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := scene.npcPlan(npc.ID); v.Active == nil || v.Active.Phase != "wait" || v.Next == nil {
+		t.Fatal("missing wait or next plan")
+	}
+	s.checkpointAllNPCs(now.Add(6 * time.Second))
+	wire, err := json.Marshal(scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Scene
+	if err = json.Unmarshal(wire, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.npcRoutes != nil || saved.Tokens[npc.ID].X != 8 || saved.NPCOrders[npc.ID].Goal.WaitMS != 3000 {
+		t.Fatal("save must retain the committed position and remaining wait")
+	}
+	restored := &Server{sessions: map[string]*Session{ss.ID: ss}}
+	ss.Scenes[scene.ID] = &saved
+	restart := time.Unix(8000, 0)
+	restored.restoreNPCOrders(restart)
+	when, ok := restored.nextNPCEvent()
+	if !ok || when.Sub(restart) != 3*time.Second {
+		t.Fatal("restored wait used the old clock")
+	}
+	if err := restored.advanceNPCEvents(when); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := saved.npcPlan(npc.ID); v.Next != nil || v.Active == nil || v.Active.Phase != "move" || v.Active.To.X != 13 {
+		t.Fatalf("invalid promoted plan %+v", v)
+	}
+	for i := 0; i < 100; i++ {
+		if err := restored.assignNPC(ss, &saved, npc.ID, goal, &next, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(restored.npcEvents) != 1 {
+		t.Fatal("replacing active plan grew the heap")
+	}
+	restored.takeNPCControl(&saved, npc.ID, when)
+	if len(restored.npcEvents) != 0 || len(saved.NPCOrders) != 0 {
+		t.Fatal("control failed to invalidate plans")
+	}
+}
+
+func TestNPCDoorChangeAtCheckpointAndNavigation(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	now := time.Unix(1000, 0)
+	scene.ObstacleSettings.Collisions = true
+	installVisionBarriers(scene, true)
+	goal := npcDestination{Point: geom.ScenePoint{X: 40}, Speed: 2}
+	if err := s.assignNPC(ss, scene, npc.ID, goal, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	change := now.Add(4 * time.Second)
+	r := scene.npcRoutes[npc.ID]
+	s.checkpointNPC(r, change, false)
+	installVisionBarriers(scene, false)
+	s.planNPC(r, change, true)
+	if scene.Tokens[npc.ID].X != 8 {
+		t.Fatal("door edit did not keep actual pose")
+	}
+	view, _ := scene.npcPlan(npc.ID)
+	if view.Active == nil || len(view.Waypoints) < 2 {
+		t.Fatalf("expected a detour around the closed door: %+v", view)
+	}
+	point := auraPoint(scene.Tokens[npc.ID])
+	for _, p := range view.Waypoints {
+		if !scene.movementAllowed(npc.FloorID, point, p, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+			t.Fatal("invalid shortcut through closed door")
+		}
+		point = p
+	}
+	floor := scene.Floors[npc.FloorID]
+	floor.WalkableMode = board.WalkableModeRestricted
+	floor.WalkableComponents = nil
+	floor.GeometryRevision++
+	scene.Floors[floor.ID] = floor
+	s.planNPC(r, change, true)
+	view, _ = scene.npcPlan(npc.ID)
+	if view.Active != nil || view.StopReason == "" || len(s.npcEvents) != 0 {
+		t.Fatal("blocked NPC kept a scheduled event")
+	}
+	floor.WalkableMode = board.WalkableModeUnrestricted
+	floor.GeometryRevision++
+	scene.Floors[floor.ID] = floor
+	s.planNPC(r, change, true)
+	if len(s.npcEvents) != 1 {
+		t.Fatal("geometry repair did not resume routing")
+	}
+}
+
+func TestNPCRestoreRejectsOrderAfterPersistedHandMove(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	now := time.Unix(1000, 0)
+	if err := s.assignNPC(ss, scene, npc.ID, npcDestination{Point: geom.ScenePoint{X: 24}, Speed: 2}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	npc.Y = 10
+	scene.Tokens[npc.ID] = npc
+	wire, err := json.Marshal(scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Scene
+	if err := json.Unmarshal(wire, &saved); err != nil {
+		t.Fatal(err)
+	}
+	ss.Scenes[scene.ID] = &saved
+	restored := &Server{sessions: map[string]*Session{ss.ID: ss}}
+	restored.restoreNPCOrders(now)
+	if len(restored.npcEvents) != 0 || len(saved.NPCOrders) != 0 || saved.Tokens[npc.ID].Y != 10 {
+		t.Fatal("restart revived an order after a committed manual move")
+	}
+}
+
+func TestNPCMovingAuraContactsAtDeadlineAndReplansForPlayer(t *testing.T) {
+	for _, escape := range []bool{false, true} {
+		ss, member, scene := spatialFixture(t)
+		delete(scene.Tokens, "alias")
+		npc, player := scene.Tokens["t"], scene.Tokens["a"]
+		npc.X = 20
+		scene.Tokens[npc.ID] = npc
+		scene.rebuildRuntime()
+		rebuildCharacterReferences(ss)
+		s := testServer(t, t.TempDir())
+		s.sessions[ss.ID] = ss
+		now := time.Unix(1000, 0)
+		batch := &effectClockBatch{ss: ss, clockTime: now}
+		testAura(t, batch, scene, npc.ID, 1, auraRule{Trigger: "enter"})
+		health := ss.CharacterInstances[player.CharacterInstanceID].ResourceCurrent["hp"].Integer()
+		if err := s.assignNPC(ss, scene, npc.ID, npcDestination{Point: geom.ScenePoint{X: -20}, Speed: 2}, nil, now); err != nil {
+			t.Fatal(err)
+		}
+		first, ok := s.nextNPCEvent()
+		if !ok || math.Abs(first.Sub(now).Seconds()-5) > 1e-6 {
+			t.Fatalf("incorrect aura deadline: %v", first.Sub(now))
+		}
+		if err := s.advanceNPCEvents(first.Add(-time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if ss.CharacterInstances[player.CharacterInstanceID].ResourceCurrent["hp"].Integer() != health {
+			t.Fatal("future aura applied before contact")
+		}
+		if escape {
+			p := &peer{member: member, session: ss.ID, sceneID: scene.ID, activeTokenID: player.ID, floorID: player.FloorID, out: make(chan any, 8)}
+			cmd := Command{Type: "move", SceneID: scene.ID, Token: Token{ID: player.ID, FloorID: player.FloorID, X: player.X, Y: 30}}
+			finish, err := s.beforeNPCCommand(ss, p, cmd, now.Add(3*time.Second))
+			if err != nil || finish == nil {
+				t.Fatalf("player boundary unavailable: %v", err)
+			}
+			player.Y = 30
+			scene.Tokens[player.ID] = player
+			scene.Revision++
+			scene.rebuildRuntime()
+			finish()
+		}
+		if err := s.advanceNPCEvents(first); err != nil {
+			t.Fatal(err)
+		}
+		got := ss.CharacterInstances[player.CharacterInstanceID].ResourceCurrent["hp"].Integer()
+		if escape && got != health || !escape && got >= health {
+			t.Fatalf("escape=%v health %d -> %d", escape, health, got)
+		}
+	}
+}
+
+func TestNPCPeriodicDamageCancelsCurrentAndQueuedRoute(t *testing.T) {
+	ss, _, scene := spatialFixture(t)
+	delete(scene.Tokens, "alias")
+	npc := scene.Tokens["t"]
+	scene.rebuildRuntime()
+	rebuildCharacterReferences(ss)
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	now := time.Unix(1000, 0)
+	ss.CombatSettings = maptools.CombatSettings{Revision: 1, TokenStates: []maptools.TokenStateRule{{
+		ID: "stop", StatID: "hp", Operator: "<=", Value: tokenStateTestValue(defs.IntegerStatValue(27)),
+		Label: "Обездвижен", Color: "#ffff00", Block: true,
+	}}}
+	batch := &effectClockBatch{ss: ss, clockTime: now}
+	if err := batch.createManualArea(scene, &manualAreaRequest{
+		EffectID: "burning", SourceFields: capturedFields{"source.damage": int64(3)}, FloorID: npc.FloorID,
+		Center: auraPoint(npc), RadiusMeters: 3, DurationMS: -1, Color: "#e2a36e", Visible: true,
+	}, npc.FloorID, now); err != nil {
+		t.Fatal(err)
+	}
+	goal, next := npcDestination{Point: geom.ScenePoint{X: 100}, Speed: 2, WaitMS: 2000}, npcDestination{Point: geom.ScenePoint{X: 120}, Speed: 2}
+	if err := s.assignNPC(ss, scene, npc.ID, goal, &next, now); err != nil {
+		t.Fatal(err)
+	}
+	due := now.Add(6 * time.Second)
+	if at, ok := s.nextNPCEvent(); !ok || !at.Equal(due) {
+		t.Fatalf("expected the periodic tick before the boundary, got %v", at)
+	}
+	if err := s.advanceNPCEvents(due); err != nil {
+		t.Fatal(err)
+	}
+	if hp := ss.CharacterInstances[npc.CharacterInstanceID].ResourceCurrent["hp"].Integer(); hp != 27 ||
+		math.Abs(scene.Tokens[npc.ID].X-62) > 1e-6 || len(scene.NPCOrders) != 0 || len(s.npcEvents) != 0 {
+		t.Fatalf("tick did not stop the route at the actual position: hp=%d x=%v", hp, scene.Tokens[npc.ID].X)
+	}
+	if err := s.advanceNPCEvents(due); err != nil {
+		t.Fatal(err)
+	}
+	if hp := ss.CharacterInstances[npc.CharacterInstanceID].ResourceCurrent["hp"].Integer(); hp != 27 {
+		t.Fatalf("cancelled route repeated damage: hp=%d", hp)
+	}
+}
+
+func TestNPCSpatialReadOutsideSavedBucket(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	start := time.Unix(1000, 0)
+	goal := npcDestination{Point: geom.ScenePoint{X: 4000}, Speed: 100}
+	if err := s.assignNPC(ss, scene, npc.ID, goal, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	region := SceneRegion{Left: 2900, Top: -50, Right: 3100, Bottom: 50}
+	rt := scene.ensureRuntime()
+	if old := rt.query(region); len(old) != 0 {
+		t.Fatalf("saved position is already in the search rectangle: %v", old)
+	}
+	got := rt.queryAt(region, start.Add(30*time.Second))
+	if len(got) != 1 || got[0].ID != npc.ID || math.Abs(got[0].X-3000) > 1e-6 || scene.Tokens[npc.ID].X != 0 || s.writes != 0 {
+		t.Fatalf("spatial read missed the route or persisted the sample: %v", got)
+	}
+}

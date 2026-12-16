@@ -121,7 +121,7 @@ func (s *Server) refreshObservedProjection(ss *Session, scene *Scene, p *peer, c
 	if p.region != nil {
 		runtime := scene.ensureRuntime()
 		view := *p.region
-		for _, t := range runtime.query(view) {
+		for _, t := range runtime.queryAt(view, started) {
 			if _, ok := floors[tokenFloorID(scene, t)]; !ok || !tokenInVision(p, scene, v, t) {
 				continue
 			}
@@ -324,8 +324,9 @@ func fovRasterVisible(ss *Session, scene *Scene, member *Member, p *peer, floors
 		return avatarAssetVisibleTo(ss, member, assetID)
 	}
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
+	now := time.Now()
 	for id := range p.visionTokens {
-		t := scene.Tokens[id]
+		t := scene.tokenAt(id, now)
 		if !t.Hidden && (visionOwnToken(p, t) || tokenInVision(p, scene, view, t)) &&
 			presentToken(ss, registry, t).Asset == assetID {
 			return true

@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	defs "planar/internal/definition"
 )
@@ -114,6 +115,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		return
 	}
 	seen := map[string]bool{}
+	now := time.Now()
 	addToken := func(token Token) {
 		id := token.CharacterInstanceID
 		if !plan.spatialIn(a.scene) && seen[id] {
@@ -138,12 +140,12 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		options = append(options, option)
 	}
 	if plan.spatialIn(a.scene) && p.region != nil {
-		for _, token := range a.scene.ensureRuntime().query(*p.region) {
+		for _, token := range a.scene.ensureRuntime().queryAt(*p.region, now) {
 			addToken(token)
 		}
 	} else {
-		for _, token := range a.scene.Tokens {
-			addToken(token)
+		for id := range a.scene.Tokens {
+			addToken(a.scene.tokenAt(id, now))
 		}
 	}
 	slices.SortFunc(options, func(a, b actionTargetOption) int {

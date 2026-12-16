@@ -354,6 +354,10 @@ func (a AreaEffect) containsPoint(scene *Scene, point geom.ScenePoint, rules ...
 }
 
 func (a AreaEffect) recipients(scene *Scene, rules ...*board.CompiledObstaclePresets) []string {
+	return a.recipientsAt(scene, time.Time{}, rules...)
+}
+
+func (a AreaEffect) recipientsAt(scene *Scene, at time.Time, rules ...*board.CompiledObstaclePresets) []string {
 	if a.Aura != nil {
 		return a.auraRecipients()
 	}
@@ -363,7 +367,7 @@ func (a AreaEffect) recipients(scene *Scene, rules ...*board.CompiledObstaclePre
 	}
 	p := a.Center
 	ids := map[string]bool{}
-	for _, t := range scene.ensureRuntime().query(SceneRegion{Left: p.X - r, Right: p.X + r, Top: p.Y - r, Bottom: p.Y + r}) {
+	for _, t := range scene.ensureRuntime().queryAt(SceneRegion{Left: p.X - r, Right: p.X + r, Top: p.Y - r, Bottom: p.Y + r}, at) {
 		if t.CharacterInstanceID != "" && a.contains(scene, t, rules...) {
 			ids[t.CharacterInstanceID] = true
 			if len(ids) > maxAreaRecipients {
@@ -797,6 +801,7 @@ func areaVisibleToPlayer(ss *Session, scene *Scene, a AreaEffect, floor string, 
 
 func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion, views ...*peerVision) []areaView {
 	out := []areaView{}
+	now := time.Now()
 	var view *peerVision
 	if len(views) > 0 {
 		view = views[0]
@@ -807,6 +812,7 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 			if !ok {
 				continue
 			}
+			t = scene.tokenAt(t.ID, now)
 			a.Center, a.FloorID = auraPoint(t), tokenFloorID(scene, t)
 			if player && (!a.Visible || !a.Aura.active(ss.CombatSceneID == scene.ID) || a.Paused ||
 				a.FloorID != floor || t.Hidden || t.Opacity <= 0 || !view.seesToken(scene, t, false) ||

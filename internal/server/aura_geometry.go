@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	geom "planar/internal/geometry"
 )
@@ -203,6 +204,10 @@ func sortAuraEvents(events []auraEvent) {
 // A zero-length query reconciles activation, edits and doors. A teleport
 // compares only its destination to the persisted contact set.
 func (ss *Session) auraEvents(scene *Scene, move *auraPath, reason string) []auraEvent {
+	return ss.auraEventsAt(scene, move, reason, time.Time{})
+}
+
+func (ss *Session) auraEventsAt(scene *Scene, move *auraPath, reason string, at time.Time) []auraEvent {
 	var events []auraEvent
 	inCombat := ss.CombatSceneID == scene.ID
 	for _, a := range scene.Areas {
@@ -213,6 +218,7 @@ func (ss *Session) auraEvents(scene *Scene, move *auraPath, reason string) []aur
 		if !ok {
 			continue
 		}
+		src = scene.tokenAt(src.ID, at)
 		source := auraPath{src, src}
 		var only string
 		if move != nil {
@@ -249,11 +255,11 @@ func (ss *Session) auraEvents(scene *Scene, move *auraPath, reason string) []aur
 			add(move.From)
 			for ref := range ss.characterReferences[only] {
 				if ref.SceneID == scene.ID && ref.TokenID != move.From.ID {
-					add(scene.Tokens[ref.TokenID])
+					add(scene.tokenAt(ref.TokenID, at))
 				}
 			}
 		} else {
-			for _, t := range scene.ensureRuntime().query(bounds) {
+			for _, t := range scene.ensureRuntime().queryAt(bounds, at) {
 				add(t)
 			}
 		}
@@ -276,7 +282,7 @@ func (ss *Session) auraEvents(scene *Scene, move *auraPath, reason string) []aur
 				target := Token{CharacterInstanceID: cid}
 				for ref := range ss.characterReferences[cid] {
 					if ref.SceneID == scene.ID {
-						t := scene.Tokens[ref.TokenID]
+						t := scene.tokenAt(ref.TokenID, at)
 						if ss.auraTarget(a.Aura, src, t, inCombat) && (target.ID == "" || t.ID < target.ID) {
 							target = t
 						}

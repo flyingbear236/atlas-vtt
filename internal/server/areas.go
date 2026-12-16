@@ -66,14 +66,14 @@ func (b *effectClockBatch) areaRecipients(a AreaEffect, scene *Scene, only strin
 	if only != "" {
 		for ref := range b.ss.characterReferences[only] {
 			if ref.SceneID == scene.ID {
-				if token, ok := scene.Tokens[ref.TokenID]; ok && a.contains(scene, token, b.ss.Ruleset.obstaclePlan) {
+				if token := scene.tokenAt(ref.TokenID, b.clockTime); token.ID != "" && a.contains(scene, token, b.ss.Ruleset.obstaclePlan) {
 					recipients = []string{only}
 					break
 				}
 			}
 		}
 	} else {
-		recipients = a.recipients(scene, b.ss.Ruleset.obstaclePlan)
+		recipients = a.recipientsAt(scene, b.clockTime, b.ss.Ruleset.obstaclePlan)
 	}
 	return recipients
 }
@@ -466,7 +466,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 				continue
 			}
 			live[a.ID] = a
-			recipients := a.recipients(scene, ss.Ruleset.obstaclePlan)
+			recipients := a.recipientsAt(scene, b.clockTime, ss.Ruleset.obstaclePlan)
 			added := 0
 			overflow := len(recipients) > maxAreaRecipients
 			for _, cid := range recipients {
@@ -1389,21 +1389,29 @@ func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) 
 	if len(batches) == 0 {
 		return nil
 	}
-	oldDirty := s.dirty
 	for _, b := range batches {
 		b.ss.CharacterRevision++
+		for r, changedArea := range npcClockChanges(b) {
+			t := r.scene.Tokens[r.tokenID]
+			if r.index >= 0 && (changedArea || npcTimingChanged(r, t) || b.ss.tokenMovementError(r.scene, t) != nil) {
+				s.checkpointNPC(r, now, false)
+			}
+		}
 	}
+	oldDirty := s.dirty
 	s.dirty = true
 	if err := s.saveLocked(); err != nil {
 		for _, b := range batches {
 			b.rollback()
 			b.ss.CharacterRevision--
+			clear(b.ss.combatBlockCache)
 		}
 		s.dirty = oldDirty
 		return err
 	}
 	for _, b := range batches {
 		b.publish(s, now)
+		s.refreshNPCsAfterClock(b, now)
 	}
 	return nil
 }

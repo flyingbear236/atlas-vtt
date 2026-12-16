@@ -133,12 +133,18 @@ func (s *Server) saveObstaclePreset(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	now := time.Now()
+	if err := s.settleNPCEvents(now); err != nil {
+		fail(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	s.checkpointSessionNPCs(ss, now)
 	old, oldRevision, oldDirty := ss.Ruleset, ss.RegistryRevision, s.dirty
 	oldCharacterRevision := ss.CharacterRevision
 	ss.Ruleset = next
 	ss.RegistryRevision++
 	s.dirty = true
-	clock := effectClockBatch{ss: ss, clockTime: time.Now()}
+	clock := effectClockBatch{ss: ss, clockTime: now}
 	restore := func() {
 		clock.rollback()
 		ss.Ruleset, ss.RegistryRevision, ss.CharacterRevision, s.dirty = old, oldRevision, oldCharacterRevision, oldDirty
@@ -162,6 +168,7 @@ func (s *Server) saveObstaclePreset(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "Не удалось сохранить пресет")
 		return
 	}
+	s.replanSessionNPCs(ss, now)
 	if clock.hasChanges() {
 		clock.publish(s, clock.clockTime)
 	}

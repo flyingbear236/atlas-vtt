@@ -399,7 +399,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride && old.shapeConfig == shapeConfig && slices.Equal(old.ids, ids) {
 		same := true
 		for i, id := range ids {
-			t := scene.Tokens[id]
+			t := scene.tokenAt(id, started)
 			key := old.eyes[i].key
 			if key.center != (geom.ScenePoint{X: t.X, Y: t.Y}) || key.heading != t.LookAngle || key.characterID != t.CharacterInstanceID ||
 				key.scale != scale || key.opacity != opacity || key.shape != shapeConfig.World(t.Size) {
@@ -416,7 +416,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		next.lenses = make(map[string]visionLens, len(ids))
 	}
 	for _, id := range ids {
-		t := scene.Tokens[id]
+		t := scene.tokenAt(id, started)
 		lens, cached := visionLens{}, false
 		if old != nil && old.characterRevision == ss.CharacterRevision && old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride {
 			lens, cached = old.lenses[t.CharacterInstanceID]
@@ -551,6 +551,14 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	geometryChanged := previous.AngleOverride != next.AngleOverride || previous.ShapeConfig() != next.ShapeConfig()
+	if geometryChanged || previous.MemoryDisabled != next.MemoryDisabled {
+		at := time.Now()
+		if err := s.settleNPCEvents(at); err != nil {
+			fail(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		s.checkpointSessionNPCs(ss, at)
+	}
 	old, rev, dirty := ss.VisionVisual, ss.CampaignRevision, s.dirty
 	ss.VisionVisual = &next
 	ss.CampaignRevision++
