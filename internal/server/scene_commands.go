@@ -22,6 +22,7 @@ func sceneContentCommand(commandType string) bool {
 	}
 	switch commandType {
 	case "areaCreate", "areaDelete", "areaGeometrySet", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
+		"npcRouteSet", "npcRouteStop", "npcBehavior",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
 		"transitionCreate", "transitionUpdate", "transitionDelete",
@@ -32,6 +33,9 @@ func sceneContentCommand(commandType string) bool {
 }
 
 func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
+	if command.at.IsZero() {
+		command.at = time.Now()
+	}
 	sceneID := command.SceneID
 	if sceneID == "" {
 		sceneID = peer.sceneID
@@ -83,6 +87,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	resyncOnIssue := false
 	clock := effectClockBatch{ss: session}
 	var restore func()
+	var resetNPC map[string]bool
 	var draftOnly bool
 	var oldElement, nextElement SceneElement
 	var elementExisted, elementExists bool
@@ -109,6 +114,75 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	}
 	if issue == "" {
 		switch command.Type {
+		case "npcBehavior":
+			if command.Seq == 0 || command.NPCEdit == nil || peer.playerPreview || peer.sceneID != scene.ID || !previewContextMatches(peer, command) {
+				issue = "Управление NPC недоступно"
+				break
+			}
+			b, reset, err := scene.editNPCs(session, command.NPCEdit)
+			if err != nil {
+				issue = err.Error()
+				break
+			}
+			resetNPC = reset
+			oldBehavior := scene.NPCBehavior
+			oldOrders := map[string]npcOrder{}
+			for id := range reset {
+				if order, ok := scene.NPCOrders[id]; ok {
+					oldOrders[id] = order
+					delete(scene.NPCOrders, id)
+				}
+			}
+			scene.NPCBehavior = b
+			changed = true
+			restore = func() {
+				scene.NPCBehavior = oldBehavior
+				for id, order := range oldOrders {
+					scene.NPCOrders[id] = order
+				}
+			}
+		case "npcRouteSet", "npcRouteStop":
+			id := command.Token.ID
+			token := scene.Tokens[id]
+			if command.Seq == 0 || peer.playerPreview || peer.sceneID != scene.ID || !previewContextMatches(peer, command) ||
+				token.ID == "" || token.FloorID != command.Token.FloorID || !session.auraNPC(token) ||
+				command.Type == "npcRouteSet" && session.CombatSceneID == scene.ID {
+				issue = "Маршрут этого NPC недоступен"
+				break
+			}
+			old, existed := scene.NPCOrders[id]
+			var undoManual func()
+			if command.Type == "npcRouteStop" {
+				undoManual = scene.stageNPCManual(id, command.at, false)
+				delete(scene.NPCOrders, id)
+				changed = existed || undoManual != nil
+			} else {
+				goal, next := command.NPCGoal, command.NPCNext
+				if goal == nil || !validNPCDestination(*goal) || next != nil && !validNPCDestination(*next) ||
+					!existed && len(scene.NPCOrders) >= maxNPCRoutesPerScene {
+					issue = "Некорректная цель, скорость или превышен лимит маршрутов NPC"
+					break
+				}
+				if err := session.tokenMovementError(scene, token); err != nil {
+					issue = err.Error()
+					break
+				}
+				if scene.NPCOrders == nil {
+					scene.NPCOrders = map[string]npcOrder{}
+				}
+				scene.NPCOrders[id] = newNPCOrder(token, *goal, next)
+				changed = true
+			}
+			restore = func() {
+				if undoManual != nil {
+					undoManual()
+				}
+				if existed {
+					scene.NPCOrders[id] = old
+				} else {
+					delete(scene.NPCOrders, id)
+				}
+			}
 		case "areaGeometrySet":
 			if command.Seq == 0 || peer.sceneID != scene.ID {
 				issue = "Редактирование области требует надёжной команды на текущей сцене"
@@ -222,7 +296,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			oldHistory, oldActionRevision, oldRollRevision := session.ActionHistory, session.ActionRevision, session.RollRevision
-			next, err := clock.initiativeWithAuras(scene, cmd, time.Now())
+			next, err := clock.initiativeWithAuras(scene, cmd, command.at)
 			if err != nil {
 				scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch = old, oldManeuver, oldEpoch
 				scene.Preparations = oldPreparations
@@ -235,8 +309,12 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			scene.Initiative = next
 			clock.reactionNotices = append(clock.reactionNotices, prunePreparations(session, scene)...)
-			if cmd.Operation == "start" && scene.hasAuras() {
+			var ordersBeforeEnd map[string]npcOrder
+			if cmd.Operation == "start" || cmd.Operation == "end" {
 				scene.RealtimeMoveEpoch = scene.Revision + 1
+			}
+			if cmd.Operation == "end" {
+				ordersBeforeEnd = stageNPCResume(scene)
 			}
 			clock.commitManeuverChecks()
 			changed = true
@@ -244,6 +322,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				session.CharacterRevision++
 			}
 			restore = func() {
+				for id, order := range ordersBeforeEnd {
+					scene.NPCOrders[id] = order
+				}
 				scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch = old, oldManeuver, oldEpoch
 				scene.Preparations = oldPreparations
 				session.ActionHistory, session.ActionRevision, session.RollRevision = oldHistory, oldActionRevision, oldRollRevision
@@ -455,6 +536,14 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			if !ok || len(scene.Floors) <= 1 {
 				issue = "Нельзя удалить этот этаж"
 				break
+			}
+			if scene.NPCBehavior != nil {
+				for _, z := range scene.NPCBehavior.Zones {
+					if z.Floor == floor.ID {
+						issue = "Сначала удалите зоны интереса этажа"
+						break
+					}
+				}
 			}
 			for _, a := range scene.Areas {
 				if a.FloorID == floor.ID {
@@ -948,7 +1037,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			scene.applyTokenRuntimeChange(oldToken, tokenExisted, nextToken, tokenExists)
 		} else if structural {
 			scene.rebuildRuntime()
-		} else if (command.Type == "patchObstacles" || command.Type == "setObstacleSettings") &&
+		} else if (command.Type == "patchObstacles" || command.Type == "setObstacleSettings" || command.Type == "npcBehavior" || command.Type == "npcRouteSet" || command.Type == "npcRouteStop") &&
 			scene.runtime != nil && scene.runtime.revision == oldRevision {
 			scene.runtime.revision = scene.Revision
 			if command.Type == "patchObstacles" {
@@ -992,12 +1081,27 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		s.dirty = true
 	}
 	if issue == "" && changed && !draftOnly {
-		if command.Type != "initiativeUpdate" && command.Type != "areaDelete" && command.Type != "areaCreate" && session.sceneHasAreaModifiers(scene) {
+		if command.Type != "npcBehavior" && command.Type != "initiativeUpdate" && command.Type != "areaDelete" && command.Type != "areaCreate" && session.sceneHasAreaModifiers(scene) {
 			session.areaModifiersDirty = true
 		}
 		switch {
+		case command.Type == "npcBehavior":
+			s.commitNPCEdit(session, scene, command.NPCEdit, resetNPC, maxTime(command.at, time.Now()))
+		case command.Type == "npcRouteSet":
+			s.installNPCOrder(session, scene, command.Token.ID, command.at)
+		case command.Type == "npcRouteStop":
+			s.manualNPC(session, scene, command.Token.ID, command.at)
 		case command.Type == "initiativeUpdate":
-			now := time.Now()
+			now := command.at
+			switch command.InitiativeCommand.Operation {
+			case "start":
+				s.pauseSceneNPCs(scene)
+				s.publishVisionChanges(session, scene)
+			case "end":
+				s.resumeSceneNPCs(scene, now)
+				s.syncNPCBehavior(session, scene, now)
+				s.publishVisionChanges(session, scene)
+			}
 			clock.publish(s, now)
 			if len(session.PendingActions) != 0 {
 				s.expireSessionActions(session, now)

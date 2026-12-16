@@ -200,7 +200,8 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 					p.sceneID == r.URL.Query().Get("scene") && peerUsesPlayerProjection(p) {
 					allowed = rasterVisibleToPeer(ss, p, parts[0], !raster.UniversalMedia(ss.Assets[parts[0]]) || mediaPartSide(parts[1]) > 0 || parts[1] == "token.png")
 					if !allowed && parts[1] == "token.png" && raster.IsCharacterArtworkAsset(ss.Assets[parts[0]]) {
-						allowed = p.allowsSightAvatar(ss.Scenes[p.sceneID], parts[0])
+						scene := ss.Scenes[p.sceneID]
+						allowed = p.allowsSightAvatar(scene, parts[0]) || npcPrefetchedAsset(p, scene, parts[0])
 					}
 					break
 				}

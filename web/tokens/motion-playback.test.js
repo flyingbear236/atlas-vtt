@@ -7,6 +7,7 @@ import {sameValue} from '../session/reliability.js';
 import {motionInput,rememberTurn,resumeMotionSequence,currentTokenPosition} from './token-controls.js';
 import {expireRemotePositions,queueRemoteTokenPosition} from './motion-playback.js';
 import {drawTokens,followTokenPosition} from './token-renderer.js';
+import {NPCPlayback} from './npc-playback.js';
 
 // A unit here is one millisecond of travel at speed 1. Each link is FIFO.
 // Include the release at packet 180 so the final delivery is also delayed.
@@ -98,7 +99,7 @@ test('render and hit test keep the displayed pose after authority leaves the vie
  const token={id:'a',floorId:'f',x:900,y:10,size:10,characterInstanceId:'c'},v={x:15,y:10};
  const visuals=new Map([['a',v]]),moving=new Set(['a']),state={tokens:{a:token}},index={query:()=>[]};
  queueRemoteTokenPosition(v,token,stamp(1),0);
- const ctx={maneuverSight:new ManeuverSight(),state,visuals,movingTokens:moving,tokenIndex:index,positionOutbox:null,drag:null,currentFloorID:'f',
+ const ctx={maneuverSight:new ManeuverSight(),npcPlayback:new NPCPlayback(),state,visuals,movingTokens:moving,tokenIndex:index,positionOutbox:null,drag:null,currentFloorID:'f',
   actionImpacts:{offsets:new Map([['a',4]])},camera:{scale:1},hiddenByVision:()=>false,guidePointVisible:()=>true,isEditorView:()=>false,
   compositeFloors:()=>[{floor:{id:'f'},alpha:1}],pointInRenderBounds:()=>true,orderedLayers:()=>[{kind:'tokens'}],elementsAtPoint:()=>[],sceneRenderIndex:{}};
  runInNewContext(source.slice(source.indexOf('function visualCandidates('),source.indexOf('function actionGuideSource(')),ctx);
@@ -115,13 +116,15 @@ test('render and hit test keep the displayed pose after authority leaves the vie
 
 test('starting combat invalidates buffered travel, held input and pending presentation together',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
- const ctx={visionMemory:{finish(){}},maneuverSight:new ManeuverSight(),visuals:new Map([['a',{remotePositions:{}}]]),movingTokens:new Set(['a']),confirmedCombatMoves:new Map([['a',{}]]),
+ const npcPlayback=new NPCPlayback();
+ npcPlayback.plans.set('npc',{plan:{active:{}}});
+ const ctx={visionMemory:{finish(){}},maneuverSight:new ManeuverSight(),npcPlayback,visuals:new Map([['a',{remotePositions:{}}]]),movingTokens:new Set(['a']),confirmedCombatMoves:new Map([['a',{}]]),
   actionVisualGate:{movement:new Map([['hit',{}]]),finishMovement(id){this.movement.delete(id);}},
   drag:{type:'token',id:'a'},moveKeys:new Set(['KeyW']),aimSession:{id:'a'}};
  runInNewContext(source.slice(source.indexOf('function resetTokenControls('),source.indexOf('function sendLookPreview('))+
   source.slice(source.indexOf('function motionVersionChanged('),source.indexOf('function acceptRemoteTokenPosition(')),ctx);
  ctx.resetPlayback();
- for(const map of [ctx.visuals,ctx.movingTokens,ctx.confirmedCombatMoves,ctx.actionVisualGate.movement,ctx.moveKeys])assert.equal(map.size,0);
+ for(const map of [ctx.visuals,ctx.movingTokens,ctx.confirmedCombatMoves,ctx.actionVisualGate.movement,ctx.moveKeys,npcPlayback.plans])assert.equal(map.size,0);
  assert.equal(ctx.drag,null);assert.equal(ctx.aimSession,null);
 });
 test('small corrections stay on the checked line, blocked and large corrections cut directly',()=>{
@@ -145,7 +148,7 @@ test('mouse and keyboard previews share the final clock even when sending is del
   const token={id:'a',floorId:'f',x:0,y:0};
   const drag={...token,type:'token',input,sceneId:'s',motionStart:100,previewRevision:0,networkX:0,networkY:0,pointerY:0};
   const sent=[];
-  const ctx={motionInput,drag,state:{scene:{id:'s'},tokens:{a:token},revision:10},currentFloorID:'f',
+  const ctx={motionInput,drag,npcPlayback:new NPCPlayback(),state:{scene:{id:'s'},tokens:{a:token},revision:10},currentFloorID:'f',
    performance:{now:()=>400},lastMove:100,dirty:false,moveKeys:new Set(),socket:{bufferedAmount:0},
    movementNotice:null,canMove:()=>true,canTurnLook:()=>false,tokenMovementError:()=>'',isEditorView:()=>false,
    followCamera:false,followLook:false,positionOutbox:null,constrainTokenMovement:(_s,_f,_from,to)=>to,

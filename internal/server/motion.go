@@ -48,6 +48,9 @@ func (scene *Scene) staleMotion(p *peer, c Command) bool {
 	if in.Gesture == 0 || in.Index == 0 || in.Gesture >= 1<<53 || in.Index >= 1<<53 || c.Client == "" || len(c.Client) > 80 {
 		return true
 	}
+	if r := scene.npcRoutes[c.Token.ID]; r != nil && r.index >= 0 && (in.Base < r.manualBase || in.Base > scene.Revision) {
+		return true
+	}
 	m, ok := scene.motions[c.Token.ID]
 	if !ok || !m.matches(scene, scene.Tokens[c.Token.ID]) {
 		return false

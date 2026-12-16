@@ -114,15 +114,23 @@ type actionAudience struct {
 	scene              *Scene
 	floors             map[string]float64
 	vision             *peerVision
+	at                 time.Time
 	eventTargetTokenID string
 }
 
 func audienceForAction(session *Session, p *peer) actionAudience {
-	a := actionAudience{session: session, peer: p, scene: session.Scenes[p.sceneID]}
+	return audienceForActionAt(session, p, time.Now())
+}
+
+func audienceForActionAt(session *Session, p *peer, at time.Time) actionAudience {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	a := actionAudience{session: session, peer: p, scene: session.Scenes[p.sceneID], at: at}
 	if a.scene != nil && peerUsesPlayerProjection(p) {
 		floor := currentFloorForPeer(p, a.scene)
 		a.floors = visibleFloorSet(a.scene, floor)
-		a.vision = visionForPeer(session, a.scene, p, floor)
+		a.vision = visionForPeerAt(session, a.scene, p, floor, at)
 	}
 	return a
 }
@@ -139,8 +147,8 @@ func (a actionAudience) seesCharacter(characterID string, control bool) bool {
 		if ref.SceneID != a.scene.ID {
 			continue
 		}
-		t, ok := a.scene.Tokens[ref.TokenID]
-		if !ok || t.CharacterInstanceID != characterID || !tokenVisibleToPeer(a.peer, t) {
+		t := a.scene.tokenAt(ref.TokenID, a.at)
+		if t.ID == "" || t.CharacterInstanceID != characterID || !tokenVisibleToPeer(a.peer, t) {
 			continue
 		}
 		if a.floors != nil {
@@ -282,7 +290,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 
 	req := *c.Action
-	a := audienceForAction(session, p)
+	a := audienceForActionAt(session, p, c.at)
 	if p.playerPreview && req.ActorTokenID == "" {
 		req.ActorTokenID = p.activeTokenID
 	}

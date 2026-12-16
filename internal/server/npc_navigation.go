@@ -104,6 +104,7 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 		}
 	}
 	scene.npcNav[floorID] = graph
+	scene.npcWork.GraphBuilds++
 	return graph
 }
 
@@ -120,6 +121,14 @@ func compareNPCPoint(a, b geom.ScenePoint) int {
 func npcDistance(a, b geom.ScenePoint) float64 { return math.Hypot(b.X-a.X, b.Y-a.Y) }
 
 func (scene *Scene) findNPCPath(ss *Session, floorID string, from, to geom.ScenePoint) ([]geom.ScenePoint, error) {
+	return scene.findNPCPathWithin(ss, floorID, from, to, nil)
+}
+
+func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom.ScenePoint, boundary *SceneRegion) ([]geom.ScenePoint, error) {
+	scene.npcWork.Searches++
+	if boundary != nil && (!npcContains(*boundary, from) || !npcContains(*boundary, to)) {
+		return nil, fmt.Errorf("NPC или цель за пределами территории")
+	}
 	if !CanOccupyTokenPoint(scene, floorID, from) {
 		return nil, fmt.Errorf("NPC оказался вне проходимой области")
 	}
@@ -134,6 +143,8 @@ func (scene *Scene) findNPCPath(ss *Session, floorID string, from, to geom.Scene
 	// Start and destination are transient nodes. The cached edges apply only
 	// to this floor's common geometry, independent of the current assignment.
 	nodes := make([]geom.ScenePoint, 0, len(graph.nodes)+2)
+	// A rectangle is convex. Restrict both endpoints of every graph edge
+	// (including shortcuts), keeping the original shared edge cache keys.
 	nodes = append(nodes, graph.nodes...)
 	start := len(nodes)
 	goal := start + 1
@@ -142,6 +153,7 @@ func (scene *Scene) findNPCPath(ss *Session, floorID string, from, to geom.Scene
 	visited := make([]bool, len(nodes))
 	parent := make([]int, len(nodes))
 	for i := range cost {
+		visited[i] = boundary != nil && !npcContains(*boundary, nodes[i])
 		cost[i] = math.Inf(1)
 		parent[i] = -1
 	}
@@ -202,6 +214,7 @@ func (scene *Scene) findNPCPath(ss *Session, floorID string, from, to geom.Scene
 					return nil, fmt.Errorf("исчерпан бюджет поиска пути NPC")
 				}
 				checks++
+				scene.npcWork.EdgeChecks++
 				allowed = scene.movementAllowed(floorID, nodes[current], toNode, limits)
 				if current < start && i < start && len(graph.edges) < maxNPCNavChecks {
 					graph.edges[k] = allowed

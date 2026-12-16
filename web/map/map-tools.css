@@ -1,4 +1,28 @@
 .map-area-list{display:grid;gap:5px}
+.npc-manager.map-tool-panel{position:absolute;z-index:6;right:12px;top:56px;width:min(365px,calc(100% - 24px));max-height:calc(100% - 76px);overflow:auto;overscroll-behavior:contain;font-size:13px;gap:10px;padding:12px}
+.npc-manager[hidden]{display:none}
+#stage .canvas-tools .npc-toggle{font-size:13px;font-weight:600}
+#stage .canvas-tools .npc-toggle[aria-pressed=true]{color:var(--accent);background:var(--selected)}
+.npc-manager>*{flex:none}
+.npc-manager header,.npc-manager .npc-controls,.npc-manager .npc-check{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.npc-manager header{justify-content:space-between}
+.npc-manager button{font-size:12px;min-height:28px;padding:4px 8px;overflow-wrap:anywhere}
+.npc-manager input[type=search]{flex:1;min-width:80px}
+.npc-manager input[type=checkbox]{width:16px;height:16px;margin:0}
+.npc-manager .npc-roster{max-height:min(28vh,260px);overflow:auto;border-block:1px solid var(--border);padding-block:4px}
+.npc-manager .npc-roster label{display:grid;grid-template-columns:20px 1fr;align-items:center;gap:2px 6px;padding:5px;cursor:pointer;overflow-wrap:anywhere}
+.npc-manager .npc-roster label:has(input:checked){background:var(--selected)}
+.npc-manager .npc-roster label:hover{background:var(--hover)}
+.npc-manager .npc-roster small{grid-column:2}
+.npc-manager .npc-paused{color:var(--warning,var(--accent))}
+.npc-manager details{border-top:1px solid var(--border);padding-top:8px}
+.npc-manager summary{cursor:pointer;font-weight:600}
+.npc-manager form,.npc-manager [data-zone-list],.npc-manager .npc-fields{display:grid;gap:7px;margin-top:8px}
+.npc-manager .npc-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.npc-manager form label{display:grid;gap:4px;font-size:12px;min-width:0}
+.npc-manager form :is(input,select){min-width:0;width:100%;padding:5px}
+.npc-manager small{font-size:12px;line-height:1.45}
+.npc-manager [data-work]{display:block;padding:6px 0}
 .map-area-list .map-initiative-row{flex-wrap:wrap}
 .map-area-list .map-initiative-row>span:first-child{flex-basis:100%}
 .area-inspection section+section{border-top:1px solid var(--border);padding-top:5px}

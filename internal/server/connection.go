@@ -17,6 +17,8 @@ import (
 
 type peer struct {
 	sightArtwork                 sightArtwork
+	npcPlans                     map[string]npcSentPlan
+	npcClockAt                   time.Time
 	motionSource                 string
 	conn                         *websocket.Conn
 	member                       *Member
@@ -401,8 +403,20 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			unlock()
 			return
 		}
+		switch msg.Type {
+		case "sync", "view", "visionMode", "playerPreview", "activeToken", "subscribe":
+			if scene := ss.Scenes[p.sceneID]; scene != nil && (len(scene.npcRoutes) != 0 || len(scene.npcPending) != 0) {
+				_ = s.settleNPCEvents(time.Now())
+			}
+		}
 		if msg.Type == "diagnosticPing" {
 			s.send(p, map[string]any{"type": "diagnosticPong", "diagnosticNonce": msg.DiagnosticNonce})
+		} else if msg.Type == "npcClock" {
+			now := time.Now()
+			if now.Sub(p.npcClockAt) >= time.Second {
+				p.npcClockAt = now
+				s.send(p, map[string]any{"type": "npcClock", "diagnosticNonce": msg.DiagnosticNonce, "serverTime": now.UnixMilli()})
+			}
 		} else if msg.Type == "mapEvent" || msg.Type == "mapSync" {
 			s.mapEventCommand(ss, p, msg)
 		} else if msg.Type == "sync" {
@@ -514,6 +528,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 					s.diagnostic(slog.LevelInfo, "scene.closed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
 				}
 				p.sceneID = ""
+				p.npcPlans = nil
 				p.floorID = ""
 				p.activeTokenID = ""
 				p.region = nil

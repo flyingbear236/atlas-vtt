@@ -360,6 +360,10 @@ func visionOwnToken(p *peer, t Token) bool {
 }
 
 func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVision {
+	return visionForPeerAt(ss, scene, p, floorID, time.Now())
+}
+
+func visionForPeerAt(ss *Session, scene *Scene, p *peer, floorID string, at time.Time) *peerVision {
 	if scene == nil || !scene.ObstacleSettings.FieldOfView || p == nil || p.member == nil {
 		return nil
 	}
@@ -399,7 +403,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride && old.shapeConfig == shapeConfig && slices.Equal(old.ids, ids) {
 		same := true
 		for i, id := range ids {
-			t := scene.tokenAt(id, started)
+			t := scene.tokenAt(id, at)
 			key := old.eyes[i].key
 			if key.center != (geom.ScenePoint{X: t.X, Y: t.Y}) || key.heading != t.LookAngle || key.characterID != t.CharacterInstanceID ||
 				key.scale != scale || key.opacity != opacity || key.shape != shapeConfig.World(t.Size) {
@@ -416,7 +420,7 @@ func visionForPeer(ss *Session, scene *Scene, p *peer, floorID string) *peerVisi
 		next.lenses = make(map[string]visionLens, len(ids))
 	}
 	for _, id := range ids {
-		t := scene.tokenAt(id, started)
+		t := scene.tokenAt(id, at)
 		lens, cached := visionLens{}, false
 		if old != nil && old.characterRevision == ss.CharacterRevision && old.registryRevision == ss.RegistryRevision && old.angleOverride == angleOverride {
 			lens, cached = old.lenses[t.CharacterInstanceID]

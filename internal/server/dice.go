@@ -309,6 +309,9 @@ func appendRollHistory(session *Session, event dice.RollEvent) {
 }
 
 func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
+	if command.at.IsZero() {
+		command.at = time.Now()
+	}
 	if session.Receipts == nil {
 		session.Receipts = map[string]Receipt{}
 	}
@@ -440,12 +443,12 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 			if progress := session.PendingActions[step.ExecutionID]; progress != nil && progress.OwnerID == peer.member.ID &&
 				progress.SceneID == peer.sceneID && progress.Version == step.Version && activeActionProgress(progress).StepID == step.StepID {
 				actionRequest = &activeActionProgress(progress).Request
-				if step.Target != nil && audienceForAction(session, peer).seesActionTarget(*step.Target) {
+				if step.Target != nil && audienceForActionAt(session, peer, command.at).seesActionTarget(*step.Target) {
 					selectedTarget = step.Target.CharacterID
 				}
 			}
 		}
-		if actionRequest != nil && peer.playerPreview && !audienceForAction(session, peer).controlsActionActor(*actionRequest) {
+		if actionRequest != nil && peer.playerPreview && !audienceForActionAt(session, peer, command.at).controlsActionActor(*actionRequest) {
 			actionRequest = nil
 		}
 		if actionRequest != nil && (command.ActionStep != nil || len(session.Ruleset.actionPlans[actionRequest.ActionID].steps) != 0) {
@@ -453,7 +456,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 	if actionRequest != nil && session.areaModifiersDirty {
-		if err := s.flushAreaMembership(session, time.Now()); err != nil {
+		if err := s.flushAreaMembership(session, command.at); err != nil {
 			s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось обновить эффекты области"})
 			return
 		}
@@ -461,7 +464,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 	// Resolve deadlines on the actor and target before reading their stats.
 	// Replays above return the stored receipt without re-entering this path.
 	if actionRequest != nil && session.CombatSceneID == "" && len(session.timedRecipients) > 0 {
-		now := time.Now()
+		now := command.at
 		b := effectClockBatch{ss: session}
 		req := actionRequest
 		ids := []string{req.CharacterID}

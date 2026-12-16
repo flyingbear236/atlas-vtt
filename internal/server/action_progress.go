@@ -92,7 +92,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 		return nil, errActionStepStale
 	}
 	request := progress.Request
-	a := audienceForAction(session, p)
+	a := audienceForActionAt(session, p, c.at)
 	if p.playerPreview {
 		if !a.controlsActionActor(request) {
 			return nil, errActionProgressGone

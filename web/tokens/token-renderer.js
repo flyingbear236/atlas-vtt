@@ -207,7 +207,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,sight,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
+export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -223,12 +223,14 @@ export function drawTokens({ctx,sight,camera,viewport,dpr,tokens,index,visuals,m
   if((c.type==='final'||c.type==='visionDirectionFinal')&&Number.isFinite(c.lookAngle))headings.set(token.id,c.lookAngle);
  }
  for(const id of moving)if(tokens[id]?.floorId===floorId)candidates.set(id,tokens[id]);
+ for(const [id,r] of npc||[])if(r.plan.token.floorId===floorId&&tokens[id])candidates.set(id,tokens[id]);
  if(drag?.type==='token'&&tokens[drag.id]?.floorId===floorId)candidates.set(drag.id,tokens[drag.id]);
  const items=[];let animating=false,hoveredId;
  const addItem=(t,v,history)=>{
   const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale+(impactOffsets?.get(t.id)||0),y=(v.y-camera.y)*camera.scale;
   if(x+diameter/2<-20||y+diameter/2<-20||x-diameter/2>viewport.w+20||y-diameter/2>viewport.h+20||resourceVisible&&!resourceVisible(v.x,v.y,t.size/2))return;
   const opacity=alpha*(t.hidden?.45:1)*(t.opacity??1)*(history?1:revealAlpha?.(t.id)??1);
+  if(opacity>0&&npc?.has(t.id))npcDrawn?.add(t.id);
   if(!history&&hover&&opacity>0&&(hover.x-x)**2+(hover.y-y)**2<=(diameter/2)**2)hoveredId=t.id;
   const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):null,spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
   items.push({t,history,x,y,diameter,spec,outside,name,alpha:opacity,heading:v.heading});
@@ -239,8 +241,8 @@ export function drawTokens({ctx,sight,camera,viewport,dpr,tokens,index,visuals,m
   const v=compatible?prior:{x:t.x,y:t.y};
   v.floorId=t.floorId;v.transitionRevision=t.transitionRevision;
   if(initiative?.inCombat&&v.remotePositions)delete v.remotePositions;
-  const local=drag?.id===t.id?drag:null,final=finals.get(t.id),passage=confirmedCombatMoves?.get(t.id);
-  let pose=local||final,heading=local?.angle??(aim?.id===t.id?aim.steering.angle:headings.get(t.id)),movingPosition=false;
+  const autonomous=npc?.get(t.id),local=drag?.id===t.id&&(!autonomous||drag.moved)?drag:null,final=finals.get(t.id),passage=confirmedCombatMoves?.get(t.id);
+  let pose=local||final||autonomous?.pose,heading=local?.angle??(aim?.id===t.id?aim.steering.angle:headings.get(t.id))??autonomous?.pose.heading,movingPosition=false;
   if(!local&&passage){
    pose=confirmedCombatPose(passage,now);
    heading=pose.heading??t.lookAngle;
@@ -257,7 +259,11 @@ export function drawTokens({ctx,sight,camera,viewport,dpr,tokens,index,visuals,m
   else if(local||final) moving.add(t.id); // Recheck the displaced pose on release/ACK, even outside the camera.
   else moving.delete(t.id);
   visuals.set(t.id,v);
-  if(!sight?.managed.has(t.id))addItem(t,v);
+  if(!sight?.managed.has(t.id)&&(!autonomous||local||final||npcVisible(t,v)))addItem(t,v);
+ }
+ for(const [id,r] of npc||[]){
+  const {token,display}=r.plan;
+  if(!tokens[id]&&token.floorId===floorId&&!sight?.managed.has(id)&&npcVisible(token,r.pose))addItem(token,r.pose,{display});
  }
  if(sight?.report.floorId===floorId){
   for(const {face,pose} of sight.poses.values())addItem(face.token,pose,face);

@@ -153,6 +153,9 @@ type FloorProperties struct {
 }
 
 type Command struct {
+	NPCEdit           *npcEdit           `json:"npcEdit,omitempty"`
+	NPCGoal           *npcDestination    `json:"npcGoal,omitempty"`
+	NPCNext           *npcDestination    `json:"npcNext,omitempty"`
 	Motion            *motionInput       `json:"motion,omitempty"`
 	RealtimeMoveEpoch uint64             `json:"realtimeMoveEpoch,omitempty"`
 	VisionMode        string             `json:"visionMode,omitempty"`
@@ -267,6 +270,7 @@ type Command struct {
 	BeforeActionRevision     uint64                      `json:"beforeActionRevision,omitempty"`
 	invalidActionDigest      string
 	wireBytes                int
+	at                       time.Time
 }
 
 func (command *Command) UnmarshalJSON(data []byte) error {
@@ -313,6 +317,8 @@ func visionDirectionIssue(ss *Session, scene *Scene, p *peer, c Command, sceneID
 }
 
 func (s *Server) command(ss *Session, p *peer, c Command) {
+	c.at = time.Now()
+	defer func() { s.flushNPCProjections(time.Now()) }()
 	if c.Seq > 0 && s.diag.Enabled(slog.LevelInfo) {
 		if operation := s.beginDiagnosticOperation(ss, p, c); operation != nil {
 			defer s.finishDiagnosticOperation(ss, p, c, operation)
@@ -322,7 +328,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		s.sendMovementPreview(ss, p, c)
 		return
 	}
-	finishNPC, npcErr := s.beforeNPCCommand(ss, p, c, time.Now())
+	finishNPC, npcErr := s.beforeNPCCommand(ss, p, c, c.at)
 	if npcErr != nil {
 		if npcErr == errNPCBacklog {
 			s.send(p, map[string]any{"type": "error", "message": npcErr.Error()})
@@ -450,7 +456,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	// Ignore old realtime previews in combat without producing full-scene
 	// corrections on every pointer event. The final command reports rejection.
-	if c.Type == "move" && (scene.Maneuver != nil || !c.AdministrativeMove && (c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0))) {
+	if c.Type == "move" && (scene.Maneuver != nil || c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || !c.AdministrativeMove && ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0)) {
 		return
 	}
 	if c.Type == "move" && movementBudgetRequired(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
@@ -548,7 +554,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			sight.record(ss, scene, auraPath{old, t}, 0, 1)
 		}
 	case "move", "final", "combatMove":
-		if c.Type != "combatMove" && !c.AdministrativeMove && c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch {
+		if c.Type != "combatMove" && c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch {
 			issue = "Режим сцены изменился. Укажите перемещение заново"
 			break
 		}
@@ -678,7 +684,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				}
 				if events := ss.auraEvents(scene, &path, "move"); len(events) > 0 {
 					swept = true
-					moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
+					moveEffects = &effectClockBatch{ss: ss, clockTime: c.at, sight: sight}
 					var err error
 					t, stoppedByState, err = moveEffects.applyAuraMove(scene, path, events, limits.ignoreObstacles)
 					if err != nil {
@@ -686,6 +692,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 						break
 					}
 					if moveEffects.realtimeCheck != nil {
+						s.checkpointSceneNPCs(scene, c.at)
 						tInitiative, err := moveEffects.beginCombatAtAura(scene, t)
 						if err != nil {
 							issue = err.Error()
@@ -1066,9 +1073,20 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.dirty = true
 		}
 	}
+	handoff := issue == "" && t.ID != "" && oldCombat != scene.ID && (old.X != t.X || old.Y != t.Y || old.LookAngle != t.LookAngle) &&
+		(c.Type == "move" || c.Type == "final" || c.Type == "visionDirection" || c.Type == "visionDirectionPreview" || c.Type == "visionDirectionFinal")
+	var undoManual func()
+	var repeatedHandoff bool
+	if handoff {
+		repeatedHandoff = scene.npcActor(t.ID).Manual && scene.npcRoutes[t.ID] == nil
+		undoManual = scene.stageNPCManual(t.ID, c.at, true)
+	}
 	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && c.Seq > 0)
 	if immediateSave {
 		if err := s.saveLocked(); err != nil {
+			if undoManual != nil {
+				undoManual()
+			}
 			if issue == "" && changed && collectedCharacterExists {
 				ss.CharacterInstances[collectedCharacter.ID] = collectedCharacter
 			}
@@ -1119,6 +1137,12 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 	}
 	if issue == "" && t.ID != "" {
+		if handoff && !repeatedHandoff {
+			s.manualNPC(ss, scene, t.ID, c.at)
+		}
+		if oldCombat != ss.CombatSceneID {
+			s.pauseSceneNPCs(scene)
+		}
 		// Record only committed poses. A release often repeats the last preview
 		// exactly and still has to close the observer's stream.
 		recorded := scene.recordMotion(p, c, old, t, kind, ss.CombatSceneID == scene.ID, changed, stoppedByState, time.Now())
@@ -1140,7 +1164,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if t.ID != "" {
 			animate := (c.Type == "combatMove" || c.Type == "maneuverAnswer") && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID
 			registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
-			s.publishObserved(ss, registry, sceneID, kind, old, exists, t, sight, animate)
+			s.publishObservedAt(ss, registry, sceneID, kind, old, exists, t, sight, c.at, animate)
 		}
 		if maneuverChanged {
 			s.publishManeuverState(ss, scene, t, maneuverStops)
@@ -1504,6 +1528,10 @@ func (s *Server) publishWithRegistry(ss *Session, registry EffectiveRegistry, sc
 }
 
 func (s *Server) publishObserved(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token, sight *maneuverSight, combatMove ...bool) {
+	s.publishObservedAt(ss, registry, sceneID, kind, old, existed, t, sight, time.Now(), combatMove...)
+}
+
+func (s *Server) publishObservedAt(ss *Session, registry EffectiveRegistry, sceneID, kind string, old Token, existed bool, t Token, sight *maneuverSight, now time.Time, combatMove ...bool) {
 	animate := len(combatMove) > 0 && combatMove[0] && existed && (old.X != t.X || old.Y != t.Y || old.LookAngle != t.LookAngle)
 	scene := ss.Scenes[sceneID]
 	if scene == nil {
@@ -1511,7 +1539,6 @@ func (s *Server) publishObserved(ss *Session, registry EffectiveRegistry, sceneI
 	}
 	presentedOld := presentToken(ss, registry, old)
 	presented := presentToken(ss, registry, t)
-	now := time.Now()
 	initiativeChanged := kind != "move" && initiativeContains(scene, t.ID)
 	// Heading samples reuse compact movement delivery but do not change the
 	// position-only locators, catalog rows, or active turn position.
@@ -1554,7 +1581,7 @@ func (s *Server) publishObserved(ss *Session, registry EffectiveRegistry, sceneI
 				report.StepMS = motion.step
 			}
 		}
-		if s.refreshObservedProjection(ss, scene, p, t.ID, false, false, nil, report, sight, animate) {
+		if s.refreshObservedProjectionAt(ss, scene, p, t.ID, false, false, nil, report, sight, now, animate) {
 			if !headingOnly && memberIsGM(p.member) && !p.playerPreview {
 				s.publishGMTokenCatalog(p, sceneID, kind, presentedOld, existed, presented, scene.Revision)
 			}
@@ -1574,7 +1601,7 @@ func (s *Server) publishObserved(ss *Session, registry EffectiveRegistry, sceneI
 				s.sendMapState(ss, scene, p)
 			}
 		}
-		scene.reconcileMemory(ss, p, p.visionSent, p.visionTokens, t.ID, false)
+		scene.reconcileMemory(ss, p, p.visionSent, p.visionTokens, t.ID, false, now)
 		memory := scene.projectMemory(ss, p, p.visionSent, p.visionTokens, false, sight)
 		// Loaded tokens already carry the same fields in their regular event.
 		// The separate catalog stream is only needed to keep off-region entries fresh.
@@ -1726,6 +1753,7 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	for {
 		var npcDue <-chan time.Time
 		s.mu.Lock()
+		s.flushNPCProjections(time.Now())
 		if deadline, ok := s.nextNPCEvent(); ok {
 			npcTimer.Reset(max(0, time.Until(deadline)))
 			npcDue = npcTimer.C

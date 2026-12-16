@@ -860,6 +860,9 @@ func (s *Server) publishCharacterTokens(session *Session, characterIDs map[strin
 			}
 			token, exists := scene.Tokens[reference.TokenID]
 			if exists {
+				if route := scene.npcRoutes[reference.TokenID]; route != nil {
+					s.markNPCPlan(route)
+				}
 				s.publish(session, scene.ID, "upsert", token, true, token)
 			}
 		}

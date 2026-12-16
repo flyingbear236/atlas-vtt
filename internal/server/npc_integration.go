@@ -13,26 +13,40 @@ func (s *Server) restoreNPCOrders(now time.Time) {
 		ss := s.sessions[sid]
 		for _, id := range defs.SortedIDs(ss.Scenes) {
 			scene := ss.Scenes[id]
-			if len(scene.NPCOrders) == 0 {
+			if len(scene.NPCOrders) == 0 && scene.NPCBehavior == nil {
 				continue
 			}
 			scene.npcRoutes = map[string]*npcRoute{}
 			for _, token := range defs.SortedIDs(scene.NPCOrders) {
-				if scene.NPCOrders[token].Anchor != npcAnchor(scene.Tokens[token]) {
+				t := scene.Tokens[token]
+				order := scene.NPCOrders[token]
+				if t.ID == "" || !ss.auraNPC(t) || order.Anchor.Character != t.CharacterInstanceID ||
+					scene.ID != ss.CombatSceneID && order.Anchor != npcAnchor(t) {
 					delete(scene.NPCOrders, token)
 					s.dirty = true
+					continue
+				}
+				if order.Activity != "" {
+					if !scene.npcActor(token).Enabled || scene.npcActor(token).Manual || scene.ID == ss.CombatSceneID {
+						delete(scene.NPCOrders, token)
+						s.dirty = true
+					}
 					continue
 				}
 				r := &npcRoute{ss: ss, scene: scene, tokenID: token, index: -1}
 				scene.npcRoutes[token] = r
 				s.planNPC(r, now, true)
 			}
+			s.syncNPCBehavior(ss, scene, now)
 		}
 	}
 }
 
 func validateNPCOrders(ss *Session) error {
 	for _, scene := range ss.Scenes {
+		if err := scene.NPCBehavior.validate(); err != nil {
+			return err
+		}
 		if len(scene.NPCOrders) > maxNPCRoutesPerScene {
 			return fmt.Errorf("слишком много сохранённых маршрутов NPC")
 		}
@@ -47,11 +61,68 @@ func validateNPCOrders(ss *Session) error {
 	return nil
 }
 
-func (s *Server) stopSceneNPCs(scene *Scene, now time.Time) {
+func (s *Server) pauseSceneNPCs(scene *Scene) {
+	clear(scene.motions)
+	for id := range scene.npcPending {
+		s.cancelNPCDecision(scene, id)
+	}
+	s.markNPCAdmin(scene, "")
 	for _, id := range defs.SortedIDs(scene.npcRoutes) {
 		r := scene.npcRoutes[id]
-		s.checkpointNPC(r, now, false)
-		s.closeNPC(r)
+		s.unscheduleNPC(r)
+		r.path, r.nextPath, r.nextStep = nil, nil, nil
+		r.step = npcRouteStep{}
+		r.observeAt, r.replicateAt = time.Time{}, time.Time{}
+		r.reason = npcCombatPause
+		s.changeNPCPlan(r)
+	}
+}
+
+func (s *Server) resumeSceneNPCs(scene *Scene, now time.Time) {
+	clear(scene.motions)
+	for _, id := range defs.SortedIDs(scene.npcRoutes) {
+		r := scene.npcRoutes[id]
+		order := scene.NPCOrders[id]
+		if order.Activity != "" || order.Anchor.Character == "" {
+			s.closeNPC(r)
+			continue
+		}
+		token := scene.Tokens[id]
+		if order.Anchor.Character != token.CharacterInstanceID {
+			s.closeNPC(r)
+			continue
+		}
+		if anchor := npcAnchor(token); order.Anchor != anchor {
+			order.Anchor = anchor
+			scene.NPCOrders[id] = order
+			s.dirty = true
+		}
+		s.planNPC(r, now, true)
+	}
+	s.markNPCAdmin(scene, "")
+}
+
+func stageNPCResume(scene *Scene) map[string]npcOrder {
+	before := make(map[string]npcOrder, len(scene.NPCOrders))
+	for id, order := range scene.NPCOrders {
+		if order.Activity != "" {
+			before[id] = order
+			delete(scene.NPCOrders, id)
+			continue
+		}
+		token := scene.Tokens[id]
+		if token.ID != "" && token.CharacterInstanceID == order.Anchor.Character {
+			before[id] = order
+			order.Anchor = npcAnchor(token)
+			scene.NPCOrders[id] = order
+		}
+	}
+	return before
+}
+
+func (s *Server) checkpointSceneNPCs(scene *Scene, now time.Time) {
+	for _, id := range defs.SortedIDs(scene.npcRoutes) {
+		s.checkpointNPC(scene.npcRoutes[id], now, true)
 	}
 }
 
@@ -74,14 +145,20 @@ func (s *Server) replanSessionNPCs(ss *Session, at time.Time) {
 	for _, id := range defs.SortedIDs(ss.Scenes) {
 		scene := ss.Scenes[id]
 		for _, token := range defs.SortedIDs(scene.npcRoutes) {
-			s.planNPC(scene.npcRoutes[token], at, true)
+			r := scene.npcRoutes[token]
+			if scene.NPCOrders[token].Activity != "" {
+				s.deferNPCPath(r)
+			} else {
+				s.planNPC(r, at, true)
+			}
 		}
+		s.syncNPCBehavior(ss, scene, at)
 	}
 }
 
 func npcPoseCommand(kind string) bool {
 	switch kind {
-	case "move", "final", "combatMove", "visionDirection", "visionDirectionPreview", "visionDirectionFinal", "properties", "delete", "create":
+	case "move", "final", "combatMove", "visionDirection", "visionDirectionPreview", "visionDirectionFinal", "properties", "delete", "create", "npcRouteSet", "npcRouteStop":
 		return true
 	}
 	return false
@@ -132,10 +209,31 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		id = p.sceneID
 	}
 	scene := ss.Scenes[id]
+	if c.Type == "npcBehavior" && scene != nil && p.sceneID == scene.ID && memberIsGM(p.member) && !p.playerPreview && c.NPCEdit != nil {
+		switch c.NPCEdit.Operation {
+		case "pauseScene", "editScene":
+			s.checkpointSceneNPCs(scene, now)
+		case "zone":
+			if z := c.NPCEdit.Zone; z != nil {
+				for id, r := range scene.npcRoutes {
+					if scene.npcActor(id).Settings.Territory == z.ID {
+						s.checkpointNPC(r, now, true)
+					}
+				}
+			}
+		default:
+			for _, token := range c.NPCEdit.IDs {
+				if r := scene.npcRoutes[token]; r != nil {
+					s.checkpointNPC(r, now, true)
+				}
+			}
+		}
+		return nil, nil
+	}
 	poseCommand := npcPoseCommand(c.Type)
 	sceneWide := npcGeometryOrRuleCommand(c) || c.Type == "actionExecute" || c.Type == "actionStep" || c.Type == "roll"
 	campaignWide := definitionCommandType(c.Type) || characterCommandType(c.Type) || c.Type == "memberUpdate" || c.Type == "initiativeUpdate"
-	if (!poseCommand && !sceneWide) || !campaignWide && (scene == nil || len(scene.npcRoutes) == 0) {
+	if (!poseCommand && !sceneWide) || !campaignWide && (scene == nil || len(scene.npcRoutes) == 0 && scene.NPCBehavior == nil) {
 		return nil, nil
 	}
 	if scene != nil && p.sceneID != scene.ID && !memberIsGM(p.member) {
@@ -180,7 +278,8 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	} else if scene != nil {
 		capture(scene)
 	}
-	if len(routes) == 0 {
+	reconcile := sceneWide || c.Type == "delete" || c.Type == "properties"
+	if len(routes) == 0 && !reconcile && (scene == nil || !scene.npcActor(old.ID).Enabled) {
 		return nil, nil
 	}
 	// Capture the position after alignment. A rejected move must not stop
@@ -214,18 +313,32 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		changedClock := oldInterval != ss.RealIntervalMS || oldTimeDisabled != ss.EffectTimeDisabled
 		for _, r := range routes {
 			target := r.scene
-			if ss.Scenes[target.ID] != target || target.ID == ss.CombatSceneID {
+			if target.npcRoutes[r.tokenID] != r {
+				continue
+			}
+			if ss.Scenes[target.ID] != target {
 				s.closeNPC(r)
 				continue
 			}
 			t := target.Tokens[r.tokenID]
-			if t.ID == "" || !ss.auraNPC(t) || ss.tokenMovementError(target, t) != nil || npcAnchor(t) != target.NPCOrders[t.ID].Anchor {
+			if t.ID == "" || !ss.auraNPC(t) || ss.tokenStateBlockError(t) != nil {
+				s.closeNPC(r)
+				continue
+			}
+			if target.ID == ss.CombatSceneID {
+				continue
+			}
+			if npcAnchor(t) != target.NPCOrders[t.ID].Anchor {
 				s.closeNPC(r)
 				continue
 			}
 			geometryChanged := npcGeometry(ss, target, t.FloorID) != r.geometry || t.FloorID != r.floor
 			if geometryChanged {
-				s.planNPC(r, now, true)
+				if target.NPCOrders[r.tokenID].Activity != "" {
+					s.deferNPCPath(r)
+				} else {
+					s.planNPC(r, now, true)
+				}
 				continue
 			}
 			if r.index < 0 {
@@ -235,6 +348,17 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 			if contactChanged || changedAreas && target == scene || ss.RegistryRevision != oldRegistry ||
 				(changedClock || ss.CharacterRevision != oldCharacters) && npcTimingChanged(r, t) {
 				s.planNPC(r, now, false)
+			} else if c.Type == "properties" && t.ID == old.ID && !tokensEqual(old, t) {
+				s.markNPCPlan(r)
+			}
+		}
+		if reconcile || old.ID != "" && scene.Tokens[old.ID].FloorID != old.FloorID {
+			if campaignWide {
+				for _, target := range ss.Scenes {
+					s.syncNPCBehavior(ss, target, now)
+				}
+			} else if scene != nil {
+				s.syncNPCBehavior(ss, scene, now)
 			}
 		}
 	}, nil
@@ -283,8 +407,9 @@ func (s *Server) refreshNPCsAfterClock(batch *effectClockBatch, now time.Time) {
 	ss := batch.ss
 	for r, changedArea := range npcClockChanges(batch) {
 		t := r.scene.Tokens[r.tokenID]
-		if ss.tokenMovementError(r.scene, t) != nil {
-			s.takeNPCControl(r.scene, r.tokenID, now)
+		if ss.tokenStateBlockError(t) != nil {
+			s.checkpointNPC(r, now, true)
+			s.closeNPC(r)
 			continue
 		}
 		if r.index < 0 || !r.step.end.After(now) {
@@ -293,6 +418,24 @@ func (s *Server) refreshNPCsAfterClock(batch *effectClockBatch, now time.Time) {
 		if changedArea || npcTimingChanged(r, t) {
 			s.checkpointNPC(r, now, true)
 			s.planNPC(r, now, false)
+		}
+	}
+	slot := 0
+	for cid := range batch.changed {
+		for ref := range ss.characterReferences[cid] {
+			scene := ss.Scenes[ref.SceneID]
+			if scene == nil || !scene.npcActor(ref.TokenID).Enabled {
+				continue
+			}
+			id := ref.TokenID
+			if ss.tokenStateBlockError(scene.Tokens[id]) != nil {
+				s.cancelNPCDecision(scene, id)
+				delete(scene.NPCOrders, id)
+			} else if scene.npcRoutes[id] == nil && scene.npcPending[id] == nil {
+				slot++
+				s.scheduleNPCDecision(ss, scene, id, now.Add(time.Duration(slot)*15*time.Millisecond), "")
+			}
+			s.markNPCAdmin(scene, id)
 		}
 	}
 }

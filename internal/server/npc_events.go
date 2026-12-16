@@ -279,12 +279,34 @@ func (s *Server) advanceNPCEvents(now time.Time) error {
 			return nil
 		}
 		r := s.npcEvents[0]
-		s.unscheduleNPC(r)
-		if s.sessions[r.ss.ID] != r.ss || r.ss.Scenes[r.scene.ID] != r.scene || r.scene.npcRoutes[r.tokenID] != r {
+		if r.decision {
+			if s.sessions[r.ss.ID] != r.ss || r.ss.Scenes[r.scene.ID] != r.scene || r.scene.npcPending[r.tokenID] != r {
+				s.unscheduleNPC(r)
+			} else {
+				s.decideNPC(r, when)
+			}
 			continue
 		}
+		if s.sessions[r.ss.ID] != r.ss || r.ss.Scenes[r.scene.ID] != r.scene || r.scene.npcRoutes[r.tokenID] != r {
+			s.unscheduleNPC(r)
+			continue
+		}
+		if when.Before(r.step.end) {
+			if when.Equal(r.replicateAt) {
+				r.replicateAt = time.Time{}
+				s.refreshNPCNextStep(r, when)
+				s.markNPCPlan(r)
+			}
+			if when.Equal(r.observeAt) {
+				s.checkpointNPC(r, when, true, true)
+			}
+			s.scheduleNPCProjection(r, when)
+			continue
+		}
+		s.unscheduleNPC(r)
 		if err := s.executeNPCEvent(r, when); err != nil {
 			r.reason = err.Error()
+			s.changeNPCPlan(r)
 			s.diagnostic(slog.LevelWarn, "npc.route_stopped", "scene", r.scene.ID, "token", r.tokenID, "error", err.Error())
 			if s.storageDegraded {
 				return err
@@ -325,6 +347,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	next.X, next.Y, next.LookAngle = step.path.To.X, step.path.To.Y, step.path.To.LookAngle
 	batch := &effectClockBatch{ss: ss, clockTime: at, sweeping: true}
 	sight := s.newManeuverSight(ss, scene, old)
+	sight.markAutonomous()
 	sight.record(ss, scene, auraPath{old, next}, 0, 1)
 	oldRevision, oldCharacter, oldCombat := scene.Revision, ss.CharacterRevision, ss.CombatSceneID
 	oldInitiative, oldManeuver, oldEpoch := scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch
@@ -379,7 +402,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 		for _, id := range defs.SortedIDs(scene.npcRoutes) {
 			other := scene.npcRoutes[id]
 			if other != r {
-				s.checkpointNPC(other, at, false)
+				s.checkpointNPC(other, at, true)
 			}
 		}
 		oldRevision, oldDirty = scene.Revision, s.dirty
@@ -422,13 +445,16 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 		}
 	}
 	committed = true
+	if oldCombat != ss.CombatSceneID {
+		s.pauseSceneNPCs(scene)
+	}
 	sight.commitMemory(scene)
 	if poseChanged && len(s.peers) > 0 {
-		s.publishObserved(ss, s.npcRegistry(ss), scene.ID, "move", old, true, next, sight)
+		s.publishObservedAt(ss, s.npcRegistry(ss), scene.ID, "move", old, true, next, sight, at)
 	}
 	batch.publish(s, at)
 	if oldCombat != ss.CombatSceneID {
-		s.stopSceneNPCs(scene, at)
+		s.publishVisionChanges(ss, scene)
 		s.publishMapState(ss, scene)
 	} else {
 		s.planNPC(r, at, false)

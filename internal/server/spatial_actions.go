@@ -936,8 +936,8 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 		}
 	}
 	if req.TargetTokenID != "" {
-		t, ok := a.scene.Tokens[req.TargetTokenID]
-		if !ok || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || !a.seesTargetToken(t) {
+		t := a.scene.tokenAt(req.TargetTokenID, a.at)
+		if t.ID == "" || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || !a.seesTargetToken(t) {
 			return fmt.Errorf("Токен цели недоступен")
 		}
 	}

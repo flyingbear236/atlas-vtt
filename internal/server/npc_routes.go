@@ -23,10 +23,12 @@ type npcDestination struct {
 	TurnMS  int64           `json:"turnMs,omitempty"`
 }
 type npcOrder struct {
-	Goal   npcDestination  `json:"goal"`
-	Next   *npcDestination `json:"next,omitempty"`
-	Turned bool            `json:"turned,omitempty"`
-	Anchor npcRouteAnchor  `json:"anchor"`
+	Activity string          `json:"activity,omitempty"`
+	Zone     string          `json:"zone,omitempty"`
+	Goal     npcDestination  `json:"goal"`
+	Next     *npcDestination `json:"next,omitempty"`
+	Turned   bool            `json:"turned,omitempty"`
+	Anchor   npcRouteAnchor  `json:"anchor"`
 }
 
 // A confirmed hand move can be saved before the deferred route cancellation.
@@ -65,10 +67,12 @@ func (step npcRouteStep) pose(at time.Time) Token {
 }
 
 type npcRoute struct {
+	decision    bool
 	ss          *Session
 	scene       *Scene
 	tokenID     string
 	version     uint64
+	manualBase  uint64
 	geometry    npcGeometryKey
 	floor       string
 	destination npcDestination
@@ -76,8 +80,21 @@ type npcRoute struct {
 	path        []geom.ScenePoint
 	nextPath    []geom.ScenePoint
 	step        npcRouteStep
+	observeAt   time.Time
+	replicateAt time.Time
+	nextStep    *npcRouteStep
 	reason      string
 	index       int
+}
+
+func (r *npcRoute) deadline() time.Time {
+	at := r.step.end
+	for _, candidate := range [2]time.Time{r.observeAt, r.replicateAt} {
+		if !candidate.IsZero() && candidate.Before(at) {
+			at = candidate
+		}
+	}
+	return at
 }
 
 type npcEventHeap []*npcRoute
@@ -85,8 +102,8 @@ type npcEventHeap []*npcRoute
 func (h npcEventHeap) Len() int { return len(h) }
 func (h npcEventHeap) Less(i, j int) bool {
 	a, b := h[i], h[j]
-	if !a.step.end.Equal(b.step.end) {
-		return a.step.end.Before(b.step.end)
+	if x, y := a.deadline(), b.deadline(); !x.Equal(y) {
+		return x.Before(y)
 	}
 	if a.ss.ID != b.ss.ID {
 		return a.ss.ID < b.ss.ID
@@ -112,7 +129,7 @@ func (s *Server) nextNPCEvent() (time.Time, bool) {
 	if len(s.npcEvents) == 0 {
 		return time.Time{}, false
 	}
-	return s.npcEvents[0].step.end, true
+	return s.npcEvents[0].deadline(), true
 }
 func (s *Server) wakeNPCScheduler() {
 	select {
@@ -190,6 +207,15 @@ func copyNPCDestination(g npcDestination) npcDestination {
 	return g
 }
 
+func newNPCOrder(t Token, goal npcDestination, next *npcDestination) npcOrder {
+	order := npcOrder{Goal: copyNPCDestination(goal), Anchor: npcAnchor(t)}
+	if next != nil {
+		n := copyNPCDestination(*next)
+		order.Next = &n
+	}
+	return order
+}
+
 // assignNPC is the internal, lock-held entry point. Nil next removes the
 // previous queued plan. queueNPC can replace just the offline next plan.
 func (s *Server) assignNPC(ss *Session, scene *Scene, id string, goal npcDestination, next *npcDestination, now time.Time) error {
@@ -206,25 +232,43 @@ func (s *Server) assignNPC(ss *Session, scene *Scene, id string, goal npcDestina
 	if scene.npcRoutes[id] == nil && len(scene.NPCOrders) >= maxNPCRoutesPerScene {
 		return fmt.Errorf("достигнут лимит маршрутов NPC")
 	}
-	t = s.takeNPCControl(scene, id, now)
-	delete(scene.motions, id)
-	order := npcOrder{Goal: copyNPCDestination(goal), Anchor: npcAnchor(t)}
-	if next != nil {
-		n := copyNPCDestination(*next)
-		order.Next = &n
+	if r := scene.npcRoutes[id]; r != nil {
+		s.checkpointNPC(r, now, true)
+		t = scene.Tokens[id]
 	}
 	if scene.NPCOrders == nil {
 		scene.NPCOrders = map[string]npcOrder{}
 	}
+	scene.NPCOrders[id] = newNPCOrder(t, goal, next)
+	scene.bumpNPCRevision()
+	s.installNPCOrder(ss, scene, id, now)
+	return nil
+}
+
+func (s *Server) installNPCOrder(ss *Session, scene *Scene, id string, at time.Time) {
+	s.startNPCOrder(ss, scene, id, at, nil)
+}
+
+func (s *Server) startNPCOrder(ss *Session, scene *Scene, id string, at time.Time, path []geom.ScenePoint) {
+	s.cancelNPCDecision(scene, id)
+	if old := scene.npcRoutes[id]; old != nil {
+		s.unscheduleNPC(old)
+	}
 	if scene.npcRoutes == nil {
 		scene.npcRoutes = map[string]*npcRoute{}
 	}
-	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1}
+	delete(scene.motions, id)
+	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1, manualBase: scene.Revision}
 	scene.npcRoutes[id] = r
-	scene.NPCOrders[id] = order
 	s.dirty = true
-	s.planNPC(r, now, true)
-	return nil
+	if path != nil {
+		t, order := scene.Tokens[id], scene.NPCOrders[id]
+		r.floor, r.geometry, r.destination, r.path = t.FloorID, npcGeometry(ss, scene, t.FloorID), order.Goal, path
+		if order.Next != nil {
+			r.nextPath = []geom.ScenePoint{order.Next.Point}
+		}
+	}
+	s.planNPC(r, at, path == nil)
 }
 
 func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
@@ -236,9 +280,9 @@ func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
 	goal = copyNPCDestination(goal)
 	order.Next = &goal
 	scene.NPCOrders[id] = order
-	scene.npcVersion++
-	r.version = scene.npcVersion
-	r.nextPath, _ = scene.findNPCPath(r.ss, r.floor, order.Goal.Point, goal.Point)
+	r.nextPath, _ = scene.findNPCPathWithin(r.ss, r.floor, order.Goal.Point, goal.Point, scene.npcBoundary(scene.Tokens[id]))
+	s.refreshNPCNextStep(r, r.step.start)
+	s.changeNPCPlan(r)
 	s.dirty = true
 	return nil
 }
@@ -247,14 +291,20 @@ func (s *Server) closeNPC(r *npcRoute) {
 	s.unscheduleNPC(r)
 	delete(r.scene.npcRoutes, r.tokenID)
 	delete(r.scene.NPCOrders, r.tokenID)
+	s.changeNPCPlan(r)
 	s.dirty = true
 }
 
 // Call under the server lock after settling deadlines through now.
 func (s *Server) takeNPCControl(scene *Scene, id string, now time.Time) Token {
 	if r := scene.npcRoutes[id]; r != nil {
-		s.checkpointNPC(r, now, false)
+		s.checkpointNPC(r, now, true)
 		s.closeNPC(r)
+	}
+	s.cancelNPCDecision(scene, id)
+	if scene.stageNPCManual(id, now, false) != nil {
+		s.dirty = true
+		s.markNPCAdmin(scene, id)
 	}
 	return scene.Tokens[id]
 }
@@ -266,11 +316,17 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 	order := scene.NPCOrders[r.tokenID]
 	t := scene.Tokens[r.tokenID]
 	s.unscheduleNPC(r)
+	r.observeAt, r.replicateAt, r.nextStep = time.Time{}, time.Time{}, nil
+	r.reason = ""
+	defer s.markNPCPlan(r)
 	scene.npcVersion++
 	r.version = scene.npcVersion
-	r.reason = ""
-	if t.ID == "" || !ss.auraNPC(t) || scene.ID == ss.CombatSceneID || ss.tokenMovementError(scene, t) != nil {
+	if t.ID == "" || !ss.auraNPC(t) || ss.tokenStateBlockError(t) != nil {
 		s.closeNPC(r)
+		return
+	}
+	if reason := scene.npcPause(ss); reason != "" {
+		r.floor, r.reason = t.FloorID, reason
 		return
 	}
 	key := npcGeometry(ss, scene, t.FloorID)
@@ -279,13 +335,27 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		r.destination = order.Goal
 		r.nextPath = nil
 		var err error
-		r.path, err = scene.findNPCPath(ss, t.FloorID, auraPoint(t), order.Goal.Point)
+		boundary := scene.npcBoundary(t)
+		r.path, err = scene.findNPCPathWithin(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary)
 		if err != nil {
 			r.reason = err.Error()
+			if order.Activity != "" {
+				s.retryNPC(r, at, r.reason)
+			}
 			return
 		}
 		if order.Next != nil {
-			r.nextPath, _ = scene.findNPCPath(ss, t.FloorID, order.Goal.Point, order.Next.Point)
+			if order.Activity != "" {
+				if (boundary == nil || npcContains(*boundary, order.Next.Point)) && scene.movementAllowed(t.FloorID, order.Goal.Point, order.Next.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+					r.nextPath = []geom.ScenePoint{order.Next.Point}
+				} else {
+					order.Next = nil
+					scene.NPCOrders[t.ID] = order
+					s.dirty = true
+				}
+			} else {
+				r.nextPath, _ = scene.findNPCPathWithin(ss, t.FloorID, order.Goal.Point, order.Next.Point, boundary)
+			}
 		}
 	}
 	for len(r.path) > 0 && r.path[0] == auraPoint(t) {
@@ -310,17 +380,20 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		return
 	} else {
 		s.closeNPC(r)
+		s.scheduleNPCDecision(ss, scene, t.ID, at.Add(50*time.Millisecond), "")
 		return
 	}
 	r.step = r.withEffectDeadline(r.step)
 	r.committed = npcAnchor(t)
 	heap.Push(&s.npcEvents, r)
+	s.refreshNPCNextStep(r, at)
+	s.scheduleNPCProjection(r, at)
 	s.wakeNPCScheduler()
 }
 
 func (s *Server) promoteNPC(r *npcRoute, at time.Time) {
 	order := r.scene.NPCOrders[r.tokenID]
-	r.scene.NPCOrders[r.tokenID] = npcOrder{Goal: *order.Next, Anchor: order.Anchor}
+	r.scene.NPCOrders[r.tokenID] = npcOrder{Goal: *order.Next, Anchor: order.Anchor, Activity: order.Activity, Zone: order.Zone}
 	r.destination = *order.Next
 	r.path, r.nextPath = r.nextPath, nil
 	s.dirty = true
@@ -329,7 +402,7 @@ func (s *Server) promoteNPC(r *npcRoute, at time.Time) {
 
 // Save the elapsed part at an explicit command or shutdown boundary. Since
 // the event heap was drained first, the prefix has no unpaid crossing.
-func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool) {
+func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary ...bool) {
 	if r.index < 0 || !at.After(r.step.start) {
 		return
 	}
@@ -352,6 +425,7 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool) {
 		return
 	}
 	sight := s.newManeuverSight(r.ss, scene, old)
+	sight.markAutonomous()
 	sight.record(r.ss, scene, auraPath{old, next}, 0, 1)
 	s.storeNPCPose(scene, old, next)
 	r.committed = npcAnchor(next)
@@ -359,13 +433,16 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool) {
 	order.Anchor = r.committed
 	scene.NPCOrders[r.tokenID] = order
 	sight.commitMemory(scene)
-	if publish && sight.hasReports() {
-		s.publishObserved(r.ss, s.npcRegistry(r.ss), scene.ID, "move", old, true, next, sight)
+	if publish && (sight.hasReports() || len(boundary) != 0 && boundary[0]) {
+		s.publishObservedAt(r.ss, s.npcRegistry(r.ss), scene.ID, "move", old, true, next, sight, at)
 	}
 }
 
 func (m *maneuverSight) hasReports() bool {
 	if m != nil {
+		if len(m.memoryEvents) > 0 {
+			return true
+		}
 		for _, report := range m.viewers {
 			if len(report.Events) > 0 {
 				return true

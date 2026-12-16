@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"time"
 
 	geom "planar/internal/geometry"
 )
@@ -279,12 +280,16 @@ func (m *maneuverSight) commitMemory(scene *Scene) {
 
 // Static changes (including doors, floors and removal) use actual server
 // sight, even for known positions outside the current camera region.
-func (scene *Scene) reconcileMemory(ss *Session, p *peer, v *peerVision, tokens map[string]Token, changed string, seedOnly bool) {
+func (scene *Scene) reconcileMemory(ss *Session, p *peer, v *peerVision, tokens map[string]Token, changed string, seedOnly bool, moment ...time.Time) {
 	if visionVisualSettings(ss).MemoryDisabled || !restrictedVision(v) || len(v.ids) == 0 {
 		return
 	}
+	at := time.Now()
+	if len(moment) > 0 {
+		at = moment[0]
+	}
 	for i, id := range v.ids {
-		observer := scene.Tokens[id]
+		observer := scene.tokenAt(id, at)
 		key := memoryKey(p, observer)
 		o := scene.visionMemory[key]
 		if o == nil {
@@ -321,7 +326,7 @@ func (scene *Scene) reconcileMemory(ss *Session, p *peer, v *peerVision, tokens 
 			}
 		}
 		if changed != "" {
-			t := scene.Tokens[changed]
+			t := scene.tokenAt(changed, at)
 			if (p.region != nil && tokenIntersectsRegion(t, *p.region)) || o.entries[changed].Target != "" {
 				update(changed, t)
 			}
@@ -329,7 +334,7 @@ func (scene *Scene) reconcileMemory(ss *Session, p *peer, v *peerVision, tokens 
 		}
 		if !seedOnly {
 			for target := range o.entries {
-				update(target, scene.Tokens[target])
+				update(target, scene.tokenAt(target, at))
 			}
 		}
 		if p.region != nil {

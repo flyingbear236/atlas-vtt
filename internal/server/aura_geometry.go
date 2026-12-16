@@ -266,6 +266,9 @@ func (ss *Session) auraEventsAt(scene *Scene, move *auraPath, reason string, at 
 		if len(groups) > 0 {
 			w := a.barriers(ss, scene, floor)
 			for cid, targets := range groups {
+				if !inCombat && move != nil && scene.NPCBehavior != nil {
+					scene.npcWork.AuraPairs += uint64(len(targets))
+				}
 				if len(targets) > 1 {
 					slices.SortFunc(targets, func(a, b auraPath) int { return strings.Compare(a.From.ID, b.From.ID) })
 				}

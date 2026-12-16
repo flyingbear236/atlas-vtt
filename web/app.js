@@ -22,6 +22,8 @@ import {itemActionsForInventory,nestInventoryFields,itemResourceEntries,nonResou
 import {SpatialIndex,ArtworkCache,LimitedMap,MetadataTouchTracker,decodedSize,fitImageSize,fitPlansToBudget,resolveImageMemoryBudgetMiB,planLRUEviction} from './scene/rendering.js';
 import {expireRemotePositions} from './tokens/motion-playback.js';
 import {confirmedCombatPose,startConfirmedCombatMove,queueRemoteTokenPosition,drawHeadingWedge,drawTokens,shortCharacterID,showsTokenEffects,tokenEffectBadgeAt,turnArrowGeometry,TokenHeadingOverlay} from './tokens/token-renderer.js';
+import {NPCPlayback} from './tokens/npc-playback.js';
+import {NPCManagement,mergeNPCAdmin} from './map/npc-management.js';
 import {preparationResourcePreview,combatTokenError,effectiveCombatCost,rememberRealtimeMovementBlock,tokenMovementError,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat/combat-ui.js';
 import {Outbox, Drafts, CacheWriteBudget,blockedMoveCorrection,sameValue} from './session/reliability.js';
 import {ScenesRuntime,cameraCenter,cameraFromCenter,needsActiveTokenRequest} from './scene/scenes.js';
@@ -299,7 +301,7 @@ function initOutbox(){
     updateCommandStatus();
   }catch(e){fatal('Не удалось прочитать очередь команд браузера','outbox.read_failed',e);}
 }
-function queueCommand(type,payload){if(presetSheetState&&(payload?.characterId===presetSheetState.data.sheet.characterId||payload?.action?.characterId===presetSheetState.data.sheet.characterId)){toast('Игровые команды недоступны для шаблона');return false;}if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:state.scene.id};}if(state&&(type==='roll'||type==='initiativeUpdate'))payload={...payload,previewRevision:state.previewRevision||0};try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
+function queueCommand(type,payload){if(presetSheetState&&(payload?.characterId===presetSheetState.data.sheet.characterId||payload?.action?.characterId===presetSheetState.data.sheet.characterId)){toast('Игровые команды недоступны для шаблона');return false;}if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:state.scene.id};}if(state&&(type==='roll'||type==='initiativeUpdate'||type==='npcRouteSet'||type==='npcRouteStop'))payload={...payload,previewRevision:state.previewRevision||0};try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queueTransform(type,payload){if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queuePosition(payload){return queueTransform('final',{...payload,previewRevision:state?.previewRevision||0});}
 let campaignSnapshotTimer;
@@ -928,6 +930,33 @@ let wanted = new Set(), activeLoads = 0, cacheHits = 0;
 const confirmedCombatMoves=new Map();
 const visionMemory=new VisionMemory();
 const maneuverSight=new ManeuverSight(null,count=>toast(count===1?'Замечен персонаж':'Краткое обнаружение · '+count));
+const npcPlayback=new NPCPlayback();
+const eligibleNPC=token=>token.characterInstanceId&&!token.ownerIds?.some(owner=>state.members[owner]&&!isGM(state.members[owner])&&!state.members[owner].revoked);
+const npcManager=new NPCManagement({
+ stage:$('stage'),getState:()=>state,floor:()=>currentFloorID,camera:()=>camera,allowed:isEditorView,
+ pose:t=>npcPlayback.plans.get(t.id)?.pose||displayedToken(t),eligible:eligibleNPC,queue:queueCommand,toast,changed:()=>{dirty=true;},
+ prepare:()=>{
+  if(drag||actionTargetPicker.request||mapTools.gesture||!isEditorView())return false;
+  if(transitionDraft)cancelTransitionDraft();
+  if(walkableTool)setWalkableTool('');
+  if(renderBoundsTool)setRenderBoundsTool('');
+  setAssetAreaTool(false);obstacleEditor.deactivate();mapTools.deactivate();canvas.focus();return true;
+ }
+});
+function npcMapPoint(event){
+ const p=point(event);return {x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale};
+}
+function acceptNPCPlans(patch,received,reset=false){
+ if(patch&&patch.floorId!==state.currentFloorId)return;
+ for(const t of npcPlayback.apply(patch,received,performance.now(),reset)){
+  const current=state.tokens[t.id];
+  if(!current||current.floorId!==t.floorId||current.transitionRevision!==t.transitionRevision)continue;
+  const token={...current,x:t.x,y:t.y,lookAngle:t.lookAngle};
+  state.tokens[t.id]=token;tokenIndex.set(token);
+  if(!visuals.get(t.id)?.remotePositions){visuals.delete(t.id);movingTokens.delete(t.id);}
+ }
+ if(patch||reset)dirty=true;
+}
 function sightContext(){return predictionContext()+visionPresentationContext(state?.vision);}
 function acceptManeuverSight(msg,priorVision){
  const report=msg.sight,memory=msg.memory;
@@ -949,13 +978,19 @@ function acceptManeuverSight(msg,priorVision){
   if(memory)dirty=true;
   return;
  }
- const duration=realtime?Math.max(1,Math.min(350,report.stepMs||stamp?.first||60)):visionVisual.combatMoveMs;
+ if(report.autonomous&&msg.revision>maneuverSight.revision&&msg.sceneId===state.scene.id&&report.floorId===currentFloorID){
+  const exits=new Set(report.events?.filter(e=>e.end<1&&!state.tokens[e.target]).map(e=>e.target));
+  let missed=0;
+  for(const target of exits)if(!npcPlayback.drawn.delete(target))missed++;
+  if(missed&&visionVisual.memoryDisabled)toast(missed===1?'Замечен персонаж':'Краткое обнаружение · '+missed);
+ }
+ const duration=report.autonomous?0:realtime?Math.max(1,Math.min(350,report.stepMs||stamp?.first||60)):visionVisual.combatMoveMs;
  const before=priorVision?.predictionEyes?.find(e=>e.id===id);
  const after=state.vision?.predictionEyes?.find(e=>e.id===id);
  const eyeMove=!realtime&&before&&after&&!move?
   startConfirmedCombatMove({...before.center,lookAngle:before.heading},{...after.center,lookAngle:after.heading},now,duration):null;
  if(maneuverSight.accept(msg,{sceneId:state.scene.id,floorId:currentFloorID,context:sightContext(),tokens:state.tokens,
-    moves:confirmedCombatMoves,now,duration,eyeMove,clock,memoryEnabled:!visionVisual.memoryDisabled,
+    moves:confirmedCombatMoves,now,duration,eyeMove,clock,memoryEnabled:report.autonomous||!visionVisual.memoryDisabled,
     live:id=>!!state.ownedTokens?.[id]||id===state.activeTokenId})){
   const a=maneuverSight.active;
   for(const id of a?.managed||[])entityReveals.remove('tokens',id);
@@ -1054,6 +1089,7 @@ function renderInteractionMode(){
  document.querySelectorAll('.gm').forEach(el=>el.hidden=!authorized||!!state&&!isEditorView()&&!el.classList.contains('preview-always'));
  $('bestiaryToggle').hidden=$('objectPresetsToggle').hidden=!isEditorView();if(!isEditorView()){lastBestiarySheet=null;closeBestiary();closeObjectPresets();objectPresetEditor.reset();if(directSheetID){directSheetID='';syncCharacterWatch();}}$('mediaLibraryToggle').hidden=!isEditorView();$('assetAreaTool').hidden=!isEditorView();if(!isEditorView())setAssetAreaTool(false);mediaLibrary.updateContext();
  if(state&&!isEditorView())closeTokenCreatePanel();
+ if(!isEditorView()&&npcManager.opened)npcManager.close();
  characterIDToggle.classList.toggle('active',characterIDsEnabled());characterIDToggle.setAttribute('aria-pressed',String(characterIDsEnabled()));
 }
 function clearBuildInteraction(){
@@ -1154,6 +1190,7 @@ function openScene(sceneID,preserveCharacterWatch=false){
 }
 function goCampaignHome(){if(outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');if(!confirmLeaveEdit(goCampaignHome))return;desiredSceneID='';clearSceneState();if(campaign)scenes.showHome();send({type:'subscribe',sceneId:''});}
 function connect(){
+ npcPlayback.clear();npcPlayback.clock.reset();
  resetMapPan();
  mapTools.reset();
  closeBestiary();closeObjectPresets();objectPresetEditor.reset();mediaLibrary.closeAll();mechanicEditor.close(true);clearActionPresentation();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;characterWatchNeedsResume=true;
@@ -1175,6 +1212,7 @@ function connect(){
   const received=performance.now();bytesIn+=e.data.length;let msg;try{msg=JSON.parse(e.data);}catch(error){diag('error','websocket.invalid_json',{error_type:error?.name,bytes:e.data.length});connection.close();return;}
   renderDiagnostics.receive(msg,received,e.data.length,performance.now()-received);
   if(msg.type==='diagnosticPong'){renderDiagnostics.pong(msg,received);return;}
+  if(msg.type==='npcClock'){npcPlayback.clock.pong(msg,received);return;}
   incoming.push(msg,received,e.data.length);
  };
  const handleMessage=(msg,received,dispatchedAt)=>{
@@ -1290,6 +1328,7 @@ function connect(){
    renderMembers();if(selected)fillProperties();return;
   }
   if(msg.type==='campaignSnapshot'){
+   npcPlayback.clock.ping(performance.now(),send);
    journal.setContext({campaign:msg.id,role:isGM(msg.you)?'gm':'player',campaign_revision:msg.campaignRevision,registry_revision:msg.registryRevision});
    clearTimeout(campaignSnapshotTimer);
    diag('info','campaign.snapshot.received',{campaign:msg.id,revision:msg.campaignRevision,scenes:msg.scenes?.length});campaign=msg;acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);campaign.visionVisual=visionVisual;scenes.update(campaign);bestiary.changed();
@@ -1314,7 +1353,7 @@ function connect(){
     const prior=state.tokenCatalog[msg.id];if(prior){const moved={...prior,x:msg.x,y:msg.y};state.tokenCatalog[msg.id]=moved;updateTokenRow(moved);}else send({type:'sync'});
     }else if(msg.locator){const prior=state.tokenCatalog[msg.id];acceptTokenTransition(prior,msg.locator);state.tokenCatalog[msg.id]=msg.locator;renderTokenList();if(selected===msg.id){fillProperties();if(prior?.characterInstanceId!==msg.locator.characterInstanceId){syncCharacterWatch();renderCharacterPanel();}}}
    if(Number.isSafeInteger(msg.revision))state.revision=msg.revision;
-   if(msg.type!=='tokenCatalogMove')refreshVisionControls();
+   if(msg.type!=='tokenCatalogMove'){refreshVisionControls();npcManager.sync();}
    dirty=true;return;
   }
   if(msg.type==='tokenLocatorUpsert'||msg.type==='tokenLocatorMove'||msg.type==='tokenLocatorDelete'){
@@ -1340,6 +1379,7 @@ function connect(){
    if(!desiredSceneID||msg.scene.id!==desiredSceneID)return;
    acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);msg.visionVisual=visionVisual;
    const resetMotion=!state||state.scene.id!==msg.scene.id||state.currentFloorId!==msg.currentFloorId||state.previewRevision!==msg.previewRevision||!!state.playerPreview!==!!msg.playerPreview||motionVersionChanged(state.initiative,msg.initiative);
+   if(resetMotion)npcPlayback.clear();
    maneuverSight.clear();
    visionMemory.clear();visionMemory.accept(msg.memory);
    if(resetMotion){
@@ -1390,6 +1430,9 @@ function connect(){
    if(pendingActiveFocus&&pendingActiveFocus===state.activeTokenId){const token=navigationToken(pendingActiveFocus);if(token){camera.x=token.x-viewport.w/(2*camera.scale);camera.y=token.y-viewport.h/(2*camera.scale);scheduleViewportSave();}pendingActiveFocus='';}
    for(const id of visuals.keys())if(!state.tokens[id])visuals.delete(id);
 	  rebuildTokenIndex();
+   acceptNPCPlans(msg.npcPlans,received,true);
+   delete msg.npcPlans;
+   npcManager.sync();
    if((state.playerPreview&&(wasPreview!==state.playerPreview||priorActiveTokenID!==confirmedActiveTokenID))||(isEditorView()&&initialRegion)){
     const active=state.activeTokenId||null;
     if(selected!==active)select(active,false,true);
@@ -1495,6 +1538,20 @@ function connect(){
   if(!Number.isSafeInteger(msg.delivery)){diag('warn','sync.delivery_missing',{scene:state.scene.id});send({type:'sync'});return;}
    if(msg.delivery<=state.delivery)return;
    if(msg.delivery!==state.delivery+1){diag('warn','sync.delivery_gap',{scene:state.scene.id,delivery:msg.delivery,expected:state.delivery+1});send({type:'sync'});return;}
+   if(msg.type==='npcAdmin'){
+    state.delivery=msg.delivery;state.revision=Math.max(state.revision,msg.revision);
+    if(isEditorView()){
+     const started=performance.now();
+     state.npcAdmin=mergeNPCAdmin(state.npcAdmin,msg.npcAdmin);npcManager.update(msg.npcAdmin);
+     renderDiagnostics.sample('npc_admin_cpu_ms',performance.now()-started);
+    }
+    return;
+   }
+   if(msg.type==='npcPlans'){
+    state.delivery=msg.delivery;state.revision=Math.max(state.revision,msg.revision);
+    const started=performance.now();acceptNPCPlans(msg.npcPlans,received);
+    renderDiagnostics.sample('npc_plans_cpu_ms',performance.now()-started);return;
+   }
    if(msg.type==='maneuverSight'){
     state.delivery=msg.delivery;state.revision=Math.max(state.revision,msg.revision);
     acceptManeuverSight(msg);return;
@@ -1502,6 +1559,7 @@ function connect(){
    if(msg.type==='regionPatch'){
     if(msg.currentFloorId!==state.currentFloorId||!msg.region){regionInFlight=false;send({type:'sync'});return;}
     const started=performance.now();state.region=msg.region;applyVisionPatch(msg,dispatchedAt);visionMemory.accept(msg.memory);
+    acceptNPCPlans(msg.npcPlans,received,true);
     if(!pendingActiveSwitch&&!previewSwitchPending)regionInFlight=false;
     renderDiagnostics.regionPatch(msg,received,performance.now()-started);
     ensureSceneRegion(currentViewRegion());return;
@@ -1538,7 +1596,7 @@ function connect(){
     if(!old&&msg.revealed&&visionVisual.entityFade&&!isEditorView())entityReveals.start('tokens',msg.id,performance.now());acceptCombatAnimation(msg,old,next);state.tokens[msg.id]=next;tokenIndex.set(next);if(!old||old.x!==next.x||old.y!==next.y||old.lookAngle!==next.lookAngle)movingTokens.add(msg.id);if(usesPlayerInteraction()){const listed=state.ownedTokens[msg.id];if(listed)updateTokenRow(listed);else removeTokenRow(msg.id);}else{state.tokenCatalog=state.tokenCatalog||{};state.tokenCatalog[msg.id]=next;if(propertiesChanged)renderTokenList();else updateTokenRow(next);}
   }
   $('revision').textContent=`Ревизия ${state.revision}`;
-  if(propertiesChanged&&isEditorView())refreshVisionControls();
+  if(propertiesChanged&&isEditorView()){refreshVisionControls();npcManager.sync();}
   if(propertiesChanged&&selected===msg.id)fillProperties();
   if(characterLinkChanged&&selected===msg.id){syncCharacterWatch();renderCharacterPanel();}
   if(old?.asset&&old.asset!==next?.asset)pruneAssetMetadata(old.asset);
@@ -1547,7 +1605,7 @@ function connect(){
   if(selected&&!navigationToken(selected))select(null);
   dirty=true;
  };
- socket.onclose=event=>{if(socket!==connection)return;positionOutbox.inflight=false;discardMovement(()=>true);resetTokenControls();visuals.clear();movingTokens.clear();maneuverSight.clear();visionMemory.clear();renderDiagnostics.disconnected(incoming,event.code);confirmedCombatMoves.clear();entityReveals.clear();visionMask.polish.invalidate();visionPredictor.clear();visionFollow=null;resetMapPan();mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});closeBestiary();closeObjectPresets();objectPresetEditor.reset();mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();actionProgressPanel.setScene('');clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();clearActionPresentation();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element'||drag?.type==='vision')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
+ socket.onclose=event=>{if(socket!==connection)return;npcPlayback.clear();npcPlayback.clock.reset();positionOutbox.inflight=false;discardMovement(()=>true);resetTokenControls();visuals.clear();movingTokens.clear();maneuverSight.clear();visionMemory.clear();renderDiagnostics.disconnected(incoming,event.code);confirmedCombatMoves.clear();entityReveals.clear();visionMask.polish.invalidate();visionPredictor.clear();visionFollow=null;resetMapPan();mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});closeBestiary();closeObjectPresets();objectPresetEditor.reset();mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();actionProgressPanel.setScene('');clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();clearActionPresentation();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element'||drag?.type==='vision')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
  socket.onerror=()=>{if(socket!==connection)return;diag('warn','websocket.error');connection.close();};
 }
 $('leaveCampaign').onclick=function leaveCampaign(){if(!confirmLeaveEdit(leaveCampaign))return;saveViewportNow();stopped=true;socket?.close();location.href='/';};
@@ -1576,6 +1634,7 @@ function motionVersionChanged(before,after){
 function resetPlayback(){
  visionMemory.finish();
  maneuverSight.clear();
+ npcPlayback.clear();
  visuals.clear();movingTokens.clear();confirmedCombatMoves.clear();resetTokenControls();
  for(const id of actionVisualGate.movement.keys())actionVisualGate.finishMovement(id);
 }
@@ -1720,6 +1779,7 @@ function activatePlayerToken(token,focus){
 }
 function abortUploads(){for(const controller of uploadControllers)controller.abort();uploadControllers.clear();}
 function clearSceneState(preserveCharacterWatch=false){
+ npcPlayback.clear();
  if(state)discardMovement(c=>c.sceneId===state.scene.id);
  spatialGuide.clear();
  resetTokenControls();
@@ -1809,6 +1869,13 @@ function openTokenContextMenu(id,x,y){
  option('Назначить игроку  ›',()=>showTokenContextOwners(id),false,true);
  const divider=document.createElement('div');divider.className='token-context-divider';tokenContextMenu.append(divider);
  option('Размер и прозрачность  ›',()=>showTokenContextAppearance(id),false,true);
+ const route=npcPlayback.plans.get(id)?.plan;
+ if(eligibleNPC(token)){
+  option('Поведение NPC…',()=>npcManager.open(token.id));
+  if(!state.initiative?.inCombat)option('Назначить маршрут NPC…',()=>editNPCRoute(token));
+  if(route)option('Остановить маршрут NPC',()=>queueCommand('npcRouteStop',{sceneId:state.scene.id,token:{id,floorId:token.floorId},previewRevision:state.previewRevision||0}));
+  if(route?.stop){const note=document.createElement('small');note.textContent=route.stop;tokenContextMenu.append(note);}
+ }
  option('Сменить этаж  ›',()=>showTokenContextFloors(id),false,true);
  option('Убрать с карты',()=>{const current=navigationToken(id);if(current&&confirm(`Убрать «${current.name}» с карты?`)){queueCommand('delete',{token:{id}});if(selected===id)select(null);}},true);
  tokenContextMenu.hidden=false;
@@ -1816,6 +1883,34 @@ function openTokenContextMenu(id,x,y){
  tokenContextMenu.style.left=`${Math.max(8,Math.min(x,window.innerWidth-width-8))}px`;
  tokenContextMenu.style.top=`${Math.max(8,Math.min(y,window.innerHeight-height-8))}px`;
  tokenContextMenu.querySelector('button')?.focus();
+}
+function editNPCRoute(token){
+ const context=objectContext(),dialog=document.createElement('dialog'),form=document.createElement('form');
+ dialog.className='account-dialog';
+ const title=document.createElement('h2');title.textContent='Маршрут NPC';form.append(title);
+ const pose=displayedToken(token),goal=npcPlayback.plans.get(token.id)?.plan;
+ const field=(title,value,min,max)=>{
+  const label=document.createElement('label'),input=document.createElement('input');
+  label.textContent=title;Object.assign(input,{type:'number',step:'any',value,required:true});
+  if(min!==undefined)input.min=min;
+  if(max!==undefined)input.max=max;
+  label.append(input);form.append(label);return input;
+ };
+ const x=field('Координата X',goal?.next?.to.x??goal?.active?.to.x??pose.x),y=field('Координата Y',goal?.next?.to.y??goal?.active?.to.y??pose.y);
+ const scale=settingsOf(state).calibration?.metersPerUnit||1;
+ const speed=field('Скорость, ед. карты/с',Math.min(10000,Math.max(.001,2/scale)),.001,10000);
+ const submit=document.createElement('button'),cancel=document.createElement('button');
+ submit.type='submit';submit.className='primary';submit.textContent='Назначить';
+ cancel.type='button';cancel.className='subtle';cancel.textContent='Отмена';cancel.onclick=()=>dialog.close();
+ form.append(submit,cancel);dialog.append(form);document.body.append(dialog);
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ form.onsubmit=e=>{
+  e.preventDefault();
+  if(!isEditorView()||objectContext()!==context)return dialog.close();
+  if(queueCommand('npcRouteSet',{sceneId:state.scene.id,token:{id:token.id,floorId:token.floorId},previewRevision:state.previewRevision||0,
+   npcGoal:{point:{x:x.valueAsNumber,y:y.valueAsNumber},speed:speed.valueAsNumber}}))dialog.close();
+ };
+ dialog.showModal();x.select();
 }
 function showTokenContextFloors(id){
  const token=navigationToken(id);if(!token)return;tokenContextMenu.replaceChildren();
@@ -1838,6 +1933,7 @@ function textControl(target){
 }
 function cancelMapInteraction(event){
  if(!tokenContextMenu.hidden){closeTokenContextMenu();return true;}
+ if(npcManager.escape())return true;
  if(sceneTree.contextMenu){sceneTree.closeMenu();return true;}
  if(sceneTree.drag){sceneTree.cancelDrag();return true;}
  if(mediaLibrary.pendingPlacement){mediaLibrary.cancelPlacement();return true;}
@@ -4041,6 +4137,7 @@ function selectElement(id,group=null){if(id&&(transitionDraft||!canSelectAsset(i
 function selectTransition(id,key=''){if(id&&transitionDraft)return;if(id&&!isEditorView())return;if(!confirmLeaveEdit(()=>selectTransition(id,key)))return;if(id){closeBestiary();closeObjectPresets();}select(null);selectedAssets.clear();selectedElement=null;transitionDraft=null;selectedTransition=id||'';selectedTransitionKey=key;fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function setFloor(id,preserveTransition=false,view=currentViewRegion()){
  if(!state?.floors?.[id]||!isEditorView()||id===currentFloorID)return;
+ if(npcManager.opened)npcManager.close();
  areaEditor.floorChanged();obstacleEditor.checkpointChain?.();objectPointer=null;hideAreaInspection();objectPresentation.pointer(null,0,0,false);
  if(!preserveTransition&&!transitionDraft){select(null);selectElement(null);selectedTransition='';}
  const region=boundedRegion(view);
@@ -4422,6 +4519,7 @@ function visualCandidates(left,top,right,bottom){
  const candidates=new Map(tokenIndex.query(left,top,right,bottom).map(t=>[t.id,t]));
  function include(id){const token=state?.tokens?.[id];if(token)candidates.set(id,token);}
  for(const id of movingTokens)include(id);
+ for(const [id,r] of npcPlayback.plans)if(r.plan.active)include(id);
  for(const id of actionImpacts.offsets.keys())include(id);
  if(drag?.type==='token')include(drag.id);
  for(const c of positionOutbox?.data.queue||[])if(c.type==='final')include(c.token.id);
@@ -4772,7 +4870,7 @@ function beginTokenDrag(t,wx,wy,gm,input='move'){
  if(combat&&(!combatOwnTurn(t)||outbox?.data.queue.some(actorCommandPending)||positionOutbox?.data.queue.some(c=>c.type!=='visionDirectionFinal'||paidTurn(state))||confirmedCombatMoves.has(t.id))){showMovementNotice(t,!combatOwnTurn(t)?'Сейчас не ваш ход':'Дождитесь подтверждения предыдущего манёвра');return false;}
  if(!combat&&outbox?.data.queue.some(c=>c.type==='combatMove'))return false;
  movementNotice=null;
- const queued=queuedPose(t),network=queued||t,at=combat?t:queued||lookTokenPose(t);
+ const queued=queuedPose(t),autonomous=npcPlayback.plans.get(t.id)?.pose,network=queued||autonomous||t,at=combat?t:queued||lookTokenPose(t);
  probeLookAngle(t);const steering=steeringState(at,initialAngle);
  if(input==='keys'&&!combat)rpgContext=controlContext(t);else rpgContext='';
  drag={type:'token',input,motionStart:performance.now(),id:t.id,floorId:t.floorId,expectedTransitionRevision:t.transitionRevision||0,realtimeMoveEpoch:state.initiative?.realtimeMoveEpoch||0,sceneId:state.scene.id,previewRevision:state.previewRevision||0,combat,administrativeMove,ignoreObstacles:gm&&obstacleEditor.ignoreMovement(),dx:wx-at.x,dy:wy-at.y,x:at.x,y:at.y,networkX:combat?at.x:network.x,networkY:combat?at.y:network.y,networkAngle:initialAngle,pointerX:at.x,pointerY:at.y,pointerDirty:false,moved:false,angle:initialAngle,startAngle:initialAngle,steering,angleTouched:false};
@@ -4792,6 +4890,7 @@ canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||pre
  if(e.button===1||e.button===0&&spacePressed){
   captureMapPointer(e);startMapPan(e);return;
  }
+ if(npcManager.mode&&npcManager.down(e,npcMapPoint(e))){captureMapPointer(e);e.preventDefault();return;}
  if(state.vision&&startLookDrag(e))return;
  if(e.button===0&&mapTools.mode==='hand'&&!actionTargetPicker.request){
   const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale;
@@ -4890,6 +4989,14 @@ function processTokenDrag(now=performance.now(),dt=0){
   g.movementStatus=movementStatus(state,g,characterWatch.snapshot,currentFloorID);requestCrossingPreview(g,now);dirty=true;return;
  }
  if(!g.pointerDirty&&!cone)return;
+ if(!g.moved&&g.pointerDirty){
+  const autonomous=npcPlayback.plans.get(g.id)?.pose;
+  if(autonomous){
+   const dx=autonomous.x-g.x,dy=autonomous.y-g.y;
+   g.x=g.networkX=autonomous.x;g.y=g.networkY=autonomous.y;
+   g.dx-=dx;g.dy-=dy;g.pointerX+=dx;g.pointerY+=dy;
+  }
+ }
  const beforeX=g.x,beforeY=g.y,beforeAngle=g.angle;
  if(g.pointerDirty){
   g.pointerDirty=false;const target={x:g.pointerX,y:g.pointerY},from={x:g.networkX,y:g.networkY};
@@ -4982,6 +5089,7 @@ function tickTokenControls(now,active){
  if(!drag)processIdleLook(now,dt);
 }
 canvas.onpointermove=e=>{
+ if(npcManager.gesture&&npcManager.move(e,npcMapPoint(e)))return;
  setControlCursor(e);if(drag?.commitWhenPreview)return;
  if(transitionFollow){const g=transitionFollow.resume;if(g?.input==='move'){if(!(e.buttons&1))g.released=true;else{const p=point(e),prior=g.pendingCursor;if(prior){g.pointerX+=(p.x-prior.x)/camera.scale;g.pointerY+=(p.y-prior.y)/camera.scale;}g.pendingCursor=p;}}return;}
  if(planPan){if(e.pointerId===planPan.id){const p=point(e);camera.x=planPan.x-(p.x-planPan.at.x)/camera.scale;camera.y=planPan.y-(p.y-planPan.at.y)/camera.scale;scheduleViewportSave();dirty=true;}return;}
@@ -5022,6 +5130,7 @@ function endDrag(commit=true){
  if(completed&&completed.type!=='pan'&&completed.type!=='assetArea'&&(completed.moved||completed.invalid||!commit)&&(completed.invalid?journal.level!=='off':journal.enabled('info'))){const meta=gestureMetadata(completed,commit||completed.type==='token'&&completed.moved,state?.scene?.id);diag(completed.invalid?'warn':'info','gesture.finished',meta);}if(completed?.type==='assetArea'){if(assetAreaTool)setAssetAreaTool(false);if(commit&&isEditorView()&&completed.floorId===currentFloorID)chooseAssets(finishAssetArea(state,currentFloorID,completed));}else if(completed?.type==='assetGroup'&&completed.moved&&commit){queueAssetBatch('elementTransform',completed.transforms.filter(e=>state.elementCatalog?.[e.id]||state.elements[e.id]).map(element=>({element})));}else if(commit&&completed?.type==='element'&&completed.moved)queueTransform('elementTransform',{element:{id:completed.id,transform:completed.transform}});else if(commit&&completed?.type==='transitionTransform'&&completed.moved){const endpoint=state?.transitions?.[completed.id]?.[completed.key];if(endpoint&&endpoint.floorId===completed.startEndpoint.floorId&&endpoint.shape===completed.startEndpoint.shape){const {position}=completed.preview;const geometry=completed.preview.shape==='rect'?{width:completed.preview.width,height:completed.preview.height,rotation:completed.preview.rotation}:{radius:completed.preview.radius};updateTransition(completed.id,{[completed.key]:{...endpoint,position,...geometry}});}else diag('warn','transition.gesture_rejected',{transition:completed.id,reason:'endpoint_changed'});}fillElementProperties();fillTransitionProperties();dirty=true;}
  canvas.onpointerleave=()=>{obstacleEditor.clearMarkerHover();controlCursor=null;if(!drag)flushIdleAim();if(visionHoverID){visionHoverID='';dirty=true;}if(targetHover){targetHover=null;if(actionTargetPicker.request?.preparation)actionTargetPicker.updatePreparation(null);dirty=true;}};
 canvas.onpointerup=e=>{
+ if(npcManager.gesture&&npcManager.up(e,npcMapPoint(e)))return;
  if(transitionFollow?.resume?.input==='move'){transitionFollow.resume.released=true;return;}
  if(planPan&&e.pointerId===planPan.id){planPan=null;dirty=true;return;}if(drag?.input==='keys')return;
  if(drag?.type==='pan'){
@@ -5032,6 +5141,7 @@ canvas.onpointerup=e=>{
  if(obstacleEditor.pointerUp(e,true,{x:camera.x+obstaclePoint.x/camera.scale,y:camera.y+obstaclePoint.y/camera.scale}))return;
  if(areaEditor.gesture){areaEditor.move(e,{x:camera.x+obstaclePoint.x/camera.scale,y:camera.y+obstaclePoint.y/camera.scale});if(areaEditor.up(true))return;}if(mapTools.pointerUp(e,true))return;if(drag?.combat&&drag.input!=='look'&&e){const p=point(e);drag.pointerX=camera.x+p.x/camera.scale-drag.dx;drag.pointerY=camera.y+p.y/camera.scale-drag.dy;drag.pointerDirty=true;}if(drag?.type==='element'&&drag.moved){const p=point(e);drag.transform=transformedFromDrag(drag.start,drag.mode,camera.x+p.x/camera.scale-drag.pointerX,camera.y+p.y/camera.scale-drag.pointerY,e.shiftKey);}if(drag?.type==='transitionTransform'){const p=point(e),at={x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale};if(drag.moved||Math.hypot(at.x-drag.start.x,at.y-drag.start.y)*camera.scale>1){drag.preview=transformTransitionEndpoint(drag.startEndpoint,drag.part,drag.start,at,e.shiftKey);drag.moved=true;}}if(drag?.type==='assetArea'&&e){const p=point(e);updateAssetArea(drag,{x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale},camera.scale);}endDrag(true);};
 canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+ if(npcManager.up(e,null))return;
  if(transitionFollow?.resume?.input==='move'){transitionFollow.resume.released=true;return;}
  if(planPan&&e.pointerId===planPan.id){planPan=null;return;}if(drag?.input==='keys')return;
  if(drag?.type==='pan'){
@@ -5089,7 +5199,7 @@ let decodeEdge=512, imagePlans=new Map(),fallbackWanted=new Set(),lodFallbacks=0
 function cacheKey(path){return `${credentials.session}/${path}`;}
 function nativeSize(path){
  const key=cacheKey(path);if(nativeSizes.has(key))return nativeSizes.get(key);
- const [asset,file]=path.split('/'),a=state?.assets[asset]??maneuverSight.assets?.[asset];let width=512,height=512;
+ const [asset,file]=path.split('/'),a=state?.assets[asset]??maneuverSight.assets?.[asset]??npcPlayback.assets[asset];let width=512,height=512;
  if(file==='token.png'&&a){width=a.width;height=a.height;if(a.representationVersion==='raster-v3-shared-png-tile512'){const scale=Math.min(1,512/Math.max(width,height));width=Math.round(width*scale);height=Math.round(height*scale);}else{while(width>512||height>512){width=Math.ceil(width/2);height=Math.ceil(height/2);}}}
  else if(file==='image.png'&&a){width=a.width;height=a.height;}
  else if(a){const match=file.match(/^(\d+)_(\d+)_(\d+)\.png$/);if(match){const [,z,x,y]=match.map(Number);width=Math.min(512,Math.ceil(a.width/2**z)-x*512);height=Math.min(512,Math.ceil(a.height/2**z)-y*512);}}
@@ -5154,7 +5264,8 @@ function loadImage(key,plan){
   if(header.byteLength<24||header.getUint32(0)!==0x89504e47)throw new Error('Некорректный PNG');
   const width=header.getUint32(16),height=header.getUint32(20);nativeSizes.set(key,{width,height});
   const sizePlan=fitImageSize(width,height,Math.max(plan.width,plan.height)),decodeStart=performance.now();
-  stage='decode';const bitmap=await createImageBitmap(blob,{resizeWidth:sizePlan.width,resizeHeight:sizePlan.height,resizeQuality:'high'});decodeCount++;decodeMs+=performance.now()-decodeStart;
+  stage='decode';const bitmap=await createImageBitmap(blob,{resizeWidth:sizePlan.width,resizeHeight:sizePlan.height,resizeQuality:'high'});const elapsed=performance.now()-decodeStart;decodeCount++;decodeMs+=elapsed;
+  if(key.endsWith('/token.png'))renderDiagnostics.sample('token_decode_ms',elapsed);
   if(controller.signal.aborted||!wanted.has(key)){bitmap.close();return;}
   if(installImage(key,bitmap))failures.delete(key);
  })().catch(e=>{if(e.name!=='AbortError'&&!controller.signal.aborted){diag('warn','asset.load_failed',{...failureMetadata(e),stage,asset:key.split('/')[1]});failures.set(key,Date.now()+5000);if(failures.size===1)toast('Не удалось загрузить изображения. Повтор через 5 секунд.');}}).finally(()=>{pending.delete(key);activeLoads--;dirty=true;});
@@ -5219,9 +5330,16 @@ function draw(now){
   dirty=true;
   for(const [asset,size] of sight.artwork)requestImage(`${asset}/token.png`,size*camera.scale*dpr,'prefetch');
  }
- const maskOptions=renderDiagnostics.maskOptions(),controlled=controlledToken();
+ const maskOptions=renderDiagnostics.maskOptions(),controlled=controlledToken(),npc=npcPlayback.frame(now);
  const confirmedPose=sight&&Number.isFinite(sight.passage.fromAngle)&&state.vision?.predictionEyes?.some(e=>e.id===sight.report.mover)?
   {...confirmedCombatPose(sight.passage,now),id:sight.report.mover,floorId:currentFloorID,confirmed:true}:confirmedVisionPose(now);
+ const pose=state?.vision?predictionPose(now,confirmedPose):null;
+ const displayVision=state?.vision&&(maneuverSight.mask(state.vision)??visionPredictor.render(state.vision,pose,{context:predictionContext(),editor:isEditorView(),enabled:!!confirmedPose||renderDiagnostics.predictionEnabled(),connected:socket?.readyState===WebSocket.OPEN,now,diagnostics:renderDiagnostics}));
+ const npcVisible=(token,at)=>{
+  const r=state.region,half=token.size/2;
+  return !!r&&at.x+half>=r.left&&at.x-half<=r.right&&at.y+half>=r.top&&at.y-half<=r.bottom&&
+   (token.id===state.activeTokenId||visionContains(displayVision,token.floorId,at.x,at.y));
+ };
  const headingWedges=maskOptions.mode!=='off'&&state?.vision&&state.vision.mode!=='full'?[]:null;
  const foregroundId=maskOptions.mode!=='off'&&state?.vision?.mode!=='full'&&state?.vision?.floorId===currentFloorID&&controlled&&state.vision.predictionEyes?.some(e=>e.id===controlled.id&&e.angle<360)?controlled.id:null;
  let foregroundPaint=null;
@@ -5231,7 +5349,7 @@ function draw(now){
  }:undefined;
  const objectMaskRevision=objectMasks.revision;
  actionImpacts.update(now);
- if(state){const floor=state.floors?.[currentFloorID],bounds=renderBoundsAABB(floor),selectedSceneElement=state.elements?.[selectedElement];gm=isEditorView();ctx.save();ctx.fillStyle=paint.map;if(floor?.renderBounds){clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);if(bounds)ctx.fillRect(bounds.left,bounds.top,bounds.width,bounds.height);}else ctx.fillRect(camera.x,camera.y,right-camera.x,bottom-camera.y);ctx.restore();const stackStarted=performance.now();drawSceneStack({ctx,state,elementTransforms:gm?elementPreviewTransforms(state.scene.id,positionOutbox?.data.queue,drag):null,currentFloorId:currentFloorID,view:{left:camera.x,top:camera.y,right,bottom},camera,dpr,requestImage,peekImage,selectedElement:selectedAssets.size>1?null:selectedElement,editor:gm,elementRevealAlpha:!gm&&entityReveals.elements.size?id=>entityReveals.alpha('elements',id,now):undefined,publicPrefetchView:hybridPlayerVision()?scenePrefetchRegion({left:camera.x,top:camera.y,right,bottom},MAX_REGION_SPAN,true):null,renderIndex:sceneRenderIndex,renderBoundsPaths,resourceBounds:renderBoundsResources,showRotationHandle:elementRotationAllowed(selectedSceneElement),drawObjectOutline:(element,asset)=>{if(asset)objectMasks.draw(ctx,element,asset,camera,requestImage,state.objectGlow,hoveredObject);return element.id===hoveredObject;},drawTokenLayer:(floorId,alpha)=>{const tokenFloor=state.floors?.[floorId],resourceVisible=!gm&&tokenFloor?.renderBounds?(x,y,radius)=>renderBoundsResources.intersectsCircle(state,tokenFloor,x,y,radius):null;const outOfBounds=gm?(x,y)=>!pointInPlayableArea(state,floorId,x,y):null;tokenAnimating=drawTokens({ctx,sight:floorId===currentFloorID?sight:null,camera,viewport,dpr,tokens:state.tokens,index:tokenIndex,visuals,moving:movingTokens,confirmedCombatMoves,correct:safeCorrection,now,drag:drag?.combat?null:drag,aim:aimSession,hover:controlCursor,selected,queue:[...(outbox?.data.queue||[]),...(positionOutbox?.data.queue||[])],requestImage,artwork,delta:now-lastFrame,floorId,alpha,revealAlpha:!gm&&entityReveals.tokens.size?id=>entityReveals.alpha('tokens',id,now):undefined,outOfBounds,resourceVisible,characterDisplays:state.characterDisplays,resourceOverlays:state.resourceOverlays,resourceOverlayDefinitions:state.resourceOverlayDefinitions,movementSettings:settingsOf(state),initiative:state.initiative,showCharacterIDs:characterIDsEnabled(),effectMode:tokenEffectMode,effectBadges:tokenEffectBadges,impactOffsets:actionImpacts.offsets.size?actionImpacts.offsets:undefined,foregroundTokenId:foregroundId,deferForeground,headingWedges:floorId===currentFloorID?headingWedges:null})||tokenAnimating;if(floorId!==currentFloorID)actionImpacts.draw({ctx,camera,viewport,dpr,tokens:state.tokens,visuals,floorId,alpha,resourceVisible,now});}});renderDiagnostics.sample('scene_stack_cpu_ms',performance.now()-stackStarted);}
+ if(state){const floor=state.floors?.[currentFloorID],bounds=renderBoundsAABB(floor),selectedSceneElement=state.elements?.[selectedElement];gm=isEditorView();ctx.save();ctx.fillStyle=paint.map;if(floor?.renderBounds){clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);if(bounds)ctx.fillRect(bounds.left,bounds.top,bounds.width,bounds.height);}else ctx.fillRect(camera.x,camera.y,right-camera.x,bottom-camera.y);ctx.restore();const stackStarted=performance.now();drawSceneStack({ctx,state,elementTransforms:gm?elementPreviewTransforms(state.scene.id,positionOutbox?.data.queue,drag):null,currentFloorId:currentFloorID,view:{left:camera.x,top:camera.y,right,bottom},camera,dpr,requestImage,peekImage,selectedElement:selectedAssets.size>1?null:selectedElement,editor:gm,elementRevealAlpha:!gm&&entityReveals.elements.size?id=>entityReveals.alpha('elements',id,now):undefined,publicPrefetchView:hybridPlayerVision()?scenePrefetchRegion({left:camera.x,top:camera.y,right,bottom},MAX_REGION_SPAN,true):null,renderIndex:sceneRenderIndex,renderBoundsPaths,resourceBounds:renderBoundsResources,showRotationHandle:elementRotationAllowed(selectedSceneElement),drawObjectOutline:(element,asset)=>{if(asset)objectMasks.draw(ctx,element,asset,camera,requestImage,state.objectGlow,hoveredObject);return element.id===hoveredObject;},drawTokenLayer:(floorId,alpha)=>{const tokenFloor=state.floors?.[floorId],resourceVisible=!gm&&tokenFloor?.renderBounds?(x,y,radius)=>renderBoundsResources.intersectsCircle(state,tokenFloor,x,y,radius):null;const outOfBounds=gm?(x,y)=>!pointInPlayableArea(state,floorId,x,y):null;tokenAnimating=drawTokens({ctx,sight:floorId===currentFloorID?sight:null,npc,npcVisible,npcDrawn:npcPlayback.drawn,camera,viewport,dpr,tokens:state.tokens,index:tokenIndex,visuals,moving:movingTokens,confirmedCombatMoves,correct:safeCorrection,now,drag:drag?.combat?null:drag,aim:aimSession,hover:controlCursor,selected,queue:[...(outbox?.data.queue||[]),...(positionOutbox?.data.queue||[])],requestImage,artwork,delta:now-lastFrame,floorId,alpha,revealAlpha:!gm&&entityReveals.tokens.size?id=>entityReveals.alpha('tokens',id,now):undefined,outOfBounds,resourceVisible,characterDisplays:state.characterDisplays,resourceOverlays:state.resourceOverlays,resourceOverlayDefinitions:state.resourceOverlayDefinitions,movementSettings:settingsOf(state),initiative:state.initiative,showCharacterIDs:characterIDsEnabled(),effectMode:tokenEffectMode,effectBadges:tokenEffectBadges,impactOffsets:actionImpacts.offsets.size?actionImpacts.offsets:undefined,foregroundTokenId:foregroundId,deferForeground,headingWedges:floorId===currentFloorID?headingWedges:null})||tokenAnimating;if(floorId!==currentFloorID)actionImpacts.draw({ctx,camera,viewport,dpr,tokens:state.tokens,visuals,floorId,alpha,resourceVisible,now});}});renderDiagnostics.sample('scene_stack_cpu_ms',performance.now()-stackStarted);}
  const gridView=mapTools.gridPresentation(grid);if(grid&&grid.key!==gridView.key)grid=null;$('grid').classList.toggle('active',gridView.visible);if(gridView.visible){const {step,x:originX,y:originY}=gridSpec(gridView.settings);const screenStep=step*camera.scale;if(screenStep>=12){ctx.save();const floor=state?.floors?.[currentFloorID];if(!gm&&floor?.renderBounds)clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);ctx.strokeStyle=gridView.preview?paint.accent+'65':paint.mapline+'47';ctx.lineWidth=1/camera.scale;ctx.beginPath();for(let x=originX+Math.floor((camera.x-originX)/step)*step;x<right;x+=step){ctx.moveTo(x,camera.y);ctx.lineTo(x,bottom);}for(let y=originY+Math.floor((camera.y-originY)/step)*step;y<bottom;y+=step){ctx.moveTo(camera.x,y);ctx.lineTo(right,y);}ctx.stroke();ctx.restore();}}
  if(gm){const group=selectedAssetElements();if(drag?.type==='assetGroup'&&drag.transforms){const transforms=new Map(drag.transforms.map(e=>[e.id,e.transform]));for(let i=0;i<group.length;i++)if(transforms.has(group[i].id))group[i]={...group[i],transform:transforms.get(group[i].id)};}if(group.length>1){const b=groupBounds(group);ctx.save();ctx.strokeStyle=paint.accent;ctx.fillStyle=paint.accent;ctx.lineWidth=2/camera.scale;ctx.strokeRect(b.left,b.top,b.right-b.left,b.bottom-b.top);ctx.setLineDash([4/camera.scale,4/camera.scale]);for(const e of group){const t=e.transform;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.strokeRect(-t.width/2,-t.height/2,t.width,t.height);ctx.restore();}ctx.setLineDash([]);ctx.beginPath();ctx.moveTo(b.x,b.top);ctx.lineTo(b.x,b.top-28/camera.scale);ctx.stroke();ctx.beginPath();ctx.arc(b.x,b.top-28/camera.scale,5/camera.scale,0,Math.PI*2);ctx.fill();ctx.restore();}if(drag?.type==='assetArea'&&drag.moved){const a=drag.start,b=drag.current;ctx.save();ctx.strokeStyle=defaultTokenColor;ctx.fillStyle=paint.accent+'22';ctx.lineWidth=1/camera.scale;ctx.fillRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.strokeRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.restore();}}
  guideAreaLabels.length=0;
@@ -5240,7 +5358,6 @@ function draw(now){
  if(state&&!obstacleEditor.active&&!(gm&&obstacleEditor.showWalls))drawActionDoors(ctx,state,currentFloorID,camera.scale,{left:camera.x,top:camera.y,right,bottom});
  let wallVision=null;
  if(state?.vision){
-  const pose=predictionPose(now,confirmedPose),displayVision=maneuverSight.mask(state.vision)??visionPredictor.render(state.vision,pose,{context:predictionContext(),editor:gm,enabled:!!confirmedPose||renderDiagnostics.predictionEnabled(),connected:socket?.readyState===WebSocket.OPEN,now,diagnostics:renderDiagnostics});
   wallVision=displayVision;
   const maskStarted=performance.now();
   const maskResult=visionMask.draw(ctx,displayVision,camera,viewport.w,viewport.h,dpr,{...maskOptions,floorId:currentFloorID,now,softEdges:visionVisual.softEdges,smoothReveal:visionVisual.revealMs>0,revealMs:visionVisual.revealMs,effectContext:predictionContext()+visionPresentationContext(state.vision)});
@@ -5298,7 +5415,7 @@ function draw(now){
  }else actionImpacts.clearForeground();
  if(gm)drawPresetDropTarget();
  const guideStarted=performance.now();drawPreparedZones();drawSpatialGuide();renderDiagnostics.sample('spatial_guides_cpu_ms',performance.now()-guideStarted);
- if(gm){const token=mapTools.scaleOpen()?state.tokens?.[selected]:null,visual=token&&visuals.get(token.id);drawDimensionGuides(ctx,camera,state,currentFloorID,token&&visual?{...token,x:visual.x,y:visual.y}:token,state.elements?.[selectedElement]);}
+ if(gm){const token=mapTools.scaleOpen()?state.tokens?.[selected]:null,visual=token&&visuals.get(token.id);drawDimensionGuides(ctx,camera,state,currentFloorID,token&&visual?{...token,x:visual.x,y:visual.y}:token,state.elements?.[selectedElement]);npcManager.draw(ctx);}
  if(gm){obstacleEditor.draw(ctx,{left:camera.x,top:camera.y,right,bottom});areaEditor.draw(ctx);drawTransitionOverlay(ctx,state,currentFloorID,camera,{selectedId:selectedTransition,selectedKey:selectedTransitionKey,draft:transitionDraft,cursor:transitionCursor,drag:drag?.type?.startsWith('transition')?drag:null});}else {drawPlayerWalkableOverlay(ctx,state,currentFloorID,camera);drawPlayerTransitionMarkers(ctx,state?.transitionMarkers,currentFloorID,camera);}dirty=tokenAnimating||actionImpacts.active||areaBursts.active||dirty;
  ctx.restore();renderActiveTurnArrow(gm);
  if(state&&objectPointer&&!drag&&(objectPresentation.alt||objectMaskRevision!==objectMasks.revision)){
@@ -5384,6 +5501,8 @@ function loop(now){
  const active=workspaceActive(),started=performance.now();renderDiagnostics.frame(now,active);processMapPan();const toolsStarted=performance.now();mapTools.tick(now);if(active)renderDiagnostics.sample('map_tools_cpu_ms',performance.now()-toolsStarted);const dragStarted=performance.now();tickTokenControls(now,active);if(active&&drag?.type==='token')renderDiagnostics.sample('token_drag_cpu_ms',performance.now()-dragStarted);
  const cameraMoved=renderDiagnostics.cameraFrame(now,active,camera,viewport);
  if(active&&(visionPredictor.needsFrame(now)||visionMask.needsFrame(now)||now>=regionShrinkAt))dirty=true;
+ if(active&&now>=npcPlayback.nextFrameAt)dirty=true;
+ if(active&&npcPlayback.activeCount)npcPlayback.clock.ping(now,send);
  if(active&&confirmedCombatMoves.size)renderDiagnostics.count('combat_move_animation_frames');
  if(active&&entityReveals.tick(now)){dirty=true;renderDiagnostics.count('entity_reveal_frames');}
  if(!$('app').hidden&&(dirty||$('continuous').checked)){updateTokenControlUI();refreshTurnSettings();const drawStarted=performance.now();draw(now);if(active)renderDiagnostics.draw(now,performance.now()-drawStarted,cameraMoved);}

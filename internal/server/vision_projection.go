@@ -82,9 +82,13 @@ func (s *Server) refreshSceneProjection(ss *Session, scene *Scene, p *peer, chan
 }
 
 func (s *Server) refreshObservedProjection(ss *Session, scene *Scene, p *peer, changedToken string, force, regionChange bool, previousRegion *SceneRegion, report *sightReport, sight *maneuverSight, combatMove ...bool) bool {
+	return s.refreshObservedProjectionAt(ss, scene, p, changedToken, force, regionChange, previousRegion, report, sight, time.Now(), combatMove...)
+}
+
+func (s *Server) refreshObservedProjectionAt(ss *Session, scene *Scene, p *peer, changedToken string, force, regionChange bool, previousRegion *SceneRegion, report *sightReport, sight *maneuverSight, at time.Time, combatMove ...bool) bool {
 	started := time.Now()
 	floorID := currentFloorForPeer(p, scene)
-	v := visionForPeer(ss, scene, p, floorID)
+	v := visionForPeerAt(ss, scene, p, floorID, at)
 	visionMs := float64(time.Since(started).Microseconds()) / 1000
 	was := p.visionSent
 	if !regionChange && (v == nil || v == was && !force) {
@@ -121,7 +125,7 @@ func (s *Server) refreshObservedProjection(ss *Session, scene *Scene, p *peer, c
 	if p.region != nil {
 		runtime := scene.ensureRuntime()
 		view := *p.region
-		for _, t := range runtime.queryAt(view, started) {
+		for _, t := range runtime.queryAt(view, at) {
 			if _, ok := floors[tokenFloorID(scene, t)]; !ok || !tokenInVision(p, scene, v, t) {
 				continue
 			}
@@ -212,7 +216,7 @@ func (s *Server) refreshObservedProjection(ss *Session, scene *Scene, p *peer, c
 	if report != nil {
 		message["sight"] = report
 	}
-	scene.reconcileMemory(ss, p, v, tokens, "", regionChange)
+	scene.reconcileMemory(ss, p, v, tokens, "", regionChange, at)
 	if memory := scene.projectMemory(ss, p, v, tokens, false, sight); memory != nil {
 		message["memory"] = memory
 	}
@@ -246,6 +250,12 @@ func (s *Server) refreshObservedProjection(ss *Session, scene *Scene, p *peer, c
 		message["region"] = p.region
 		message["currentFloorId"] = floorID
 		message["regionDiagnostic"] = map[string]float64{"prepareMs": float64(time.Since(started).Microseconds()) / 1000}
+		if npc := projectNPCPlans(ss, scene, p, registry, p.region, floorID, nil, started, true); npc != nil {
+			message["npcPlans"] = npc
+		}
+	}
+	if regionChange || v != was {
+		s.markNPCSight(ss, scene)
 	}
 	s.send(p, message)
 	return true

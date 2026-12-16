@@ -1,0 +1,315 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	defs "planar/internal/definition"
+	geom "planar/internal/geometry"
+)
+
+type npcEdit struct {
+	Operation string          `json:"operation"`
+	IDs       []string        `json:"ids,omitempty"`
+	Settings  json.RawMessage `json:"settings,omitempty"`
+	Value     bool            `json:"value,omitempty"`
+	Zone      *npcZone        `json:"zone,omitempty"`
+	ZoneID    string          `json:"zoneId,omitempty"`
+}
+
+func validNPCSeconds(lo, hi int) bool { return lo >= 1 && lo <= hi && hi <= 86400 }
+func validNPCGroup(g string) bool {
+	return len(g) <= 80 && !strings.Contains(g, ",") && defs.ValidateID(g) == nil
+}
+func validNPCZone(z npcZone) bool {
+	if !geom.ValidNumber(z.Bounds.Left) || !geom.ValidNumber(z.Bounds.Top) || !geom.ValidNumber(z.Bounds.Right) || !geom.ValidNumber(z.Bounds.Bottom) {
+		return false
+	}
+	if defs.ValidateID(z.ID) != nil || defs.ValidateID(z.Name) != nil || z.Floor == "" || !z.Bounds.valid() || z.Weight < 0 || z.Weight > 1000 ||
+		!(z.StayMin == 0 && z.StayMax == 0 || validNPCSeconds(z.StayMin, z.StayMax)) ||
+		z.Activity != "stay" && z.Activity != "wander" || len(z.Groups) > 32 {
+		return false
+	}
+	for _, g := range z.Groups {
+		if !validNPCGroup(g) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *npcBehavior) validate() error {
+	if b == nil {
+		return nil
+	}
+	if len(b.Actors) > maxNPCRoutesPerScene || len(b.Zones) > 128 {
+		return fmt.Errorf("Слишком много NPC или зон интереса")
+	}
+	for id, z := range b.Zones {
+		if id != z.ID || !validNPCZone(z) {
+			return fmt.Errorf("Проверьте границы, название, группы и время зоны")
+		}
+	}
+	for id, a := range b.Actors {
+		p := a.Settings
+		if id == "" || a.Character == "" || a.ResumeAt < 0 || a.ResumeAt > defs.MaxSafeInteger ||
+			!(p.Speed >= .001 && p.Speed <= 10000) || !validNPCSeconds(p.WaitMin, p.WaitMax) || !validNPCSeconds(p.StayMin, p.StayMax) ||
+			p.Visit < 0 || p.Visit > 1000 || p.Wander < 0 || p.Wander > 1000 || p.Wait < 0 || p.Wait > 1000 || p.Visit+p.Wander+p.Wait == 0 ||
+			p.Resume < 0 || p.Resume > 86400 || p.Gaze != "travel" && p.Gaze != "fixed" && p.Gaze != "random" || !validLookAngle(&p.Angle) ||
+			p.Group != "" && !validNPCGroup(p.Group) || len(p.Places) > 128 {
+			return fmt.Errorf("Проверьте скорость, интервалы, веса занятий и направление NPC")
+		}
+		if p.Territory != "" && b.Zones[p.Territory].ID == "" {
+			return fmt.Errorf("Сначала снимите ограничение территории у NPC")
+		}
+		seen := map[string]bool{}
+		for _, place := range p.Places {
+			if seen[place] || b.Zones[place].ID == "" {
+				return fmt.Errorf("Некорректный набор мест NPC")
+			}
+			seen[place] = true
+		}
+	}
+	return nil
+}
+
+// Validate and build a replacement before changing either the durable intent
+// or the heap. Only explicitly supplied fields overwrite a group member.
+func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]bool, error) {
+	b := &npcBehavior{Automatic: true, Actors: map[string]npcActor{}, Zones: map[string]npcZone{}}
+	if old := scene.NPCBehavior; old != nil {
+		b.Automatic, b.Editing, b.Paused = old.Automatic, old.Editing, old.Paused
+		maps.Copy(b.Actors, old.Actors)
+		maps.Copy(b.Zones, old.Zones)
+	}
+	reset := map[string]bool{}
+	switch e.Operation {
+	case "pauseScene":
+		b.Paused = e.Value
+	case "editScene":
+		b.Editing = e.Value
+	case "automatic":
+		b.Automatic = e.Value
+	case "zone":
+		z := e.Zone
+		if z == nil || !validNPCZone(*z) || scene.Floors[z.Floor].ID == "" {
+			return nil, nil, fmt.Errorf("Некорректная зона интереса")
+		}
+		old := b.Zones[z.ID]
+		if old.ID != "" && old.Floor != z.Floor {
+			return nil, nil, fmt.Errorf("Этаж зоны изменился")
+		}
+		b.Zones[z.ID] = *z
+		for id, a := range b.Actors {
+			if a.Settings.Territory == z.ID && old.Bounds != z.Bounds {
+				reset[id] = true
+			}
+		}
+	case "deleteZone":
+		if b.Zones[e.ZoneID].ID == "" {
+			return nil, nil, fmt.Errorf("Зона уже удалена")
+		}
+		delete(b.Zones, e.ZoneID)
+		for id, a := range b.Actors {
+			if slices.Contains(a.Settings.Places, e.ZoneID) {
+				a.Settings.Places = slices.DeleteFunc(slices.Clone(a.Settings.Places), func(v string) bool { return v == e.ZoneID })
+				b.Actors[id] = a
+			}
+		}
+	case "enable", "disable", "pause", "resume", "settings":
+		if len(e.IDs) == 0 || len(e.IDs) > maxNPCRoutesPerScene {
+			return nil, nil, fmt.Errorf("Выберите от 1 до 512 NPC")
+		}
+		for _, id := range e.IDs {
+			t := scene.Tokens[id]
+			if t.ID == "" || t.CharacterInstanceID == "" || !ss.auraNPC(t) {
+				return nil, nil, fmt.Errorf("В группе есть недоступный персонаж")
+			}
+			a := b.Actors[id]
+			if a.Character != t.CharacterInstanceID {
+				a = npcActor{Character: t.CharacterInstanceID, Settings: defaultNPCSettings()}
+			}
+			switch e.Operation {
+			case "settings":
+				// Unmarshalling into a non-nil slice may reuse the saved backing array.
+				old := a.Settings
+				a.Settings.Places = slices.Clone(old.Places)
+				decoder := json.NewDecoder(bytes.NewReader(e.Settings))
+				decoder.DisallowUnknownFields()
+				if decoder.Decode(&a.Settings) != nil {
+					return nil, nil, fmt.Errorf("Некорректные поля поведения NPC")
+				}
+				if a.Settings.Territory != "" && b.Zones[a.Settings.Territory].Floor != t.FloorID {
+					return nil, nil, fmt.Errorf("Территория на другом этаже")
+				}
+				for _, zone := range a.Settings.Places {
+					if b.Zones[zone].Floor != t.FloorID {
+						return nil, nil, fmt.Errorf("Место на другом этаже")
+					}
+				}
+				if old.Territory != a.Settings.Territory || old.Speed != a.Settings.Speed {
+					reset[id] = true
+				}
+			case "pause":
+				a.Manual, a.ResumeAt = true, 0
+				reset[id] = true
+			case "disable":
+				a.Enabled, a.Manual, a.ResumeAt = false, false, 0
+				reset[id] = true
+			case "resume", "enable":
+				if !a.Enabled || e.Operation == "resume" {
+					reset[id] = true
+					a.Enabled, a.Manual, a.ResumeAt = true, false, 0
+				}
+			}
+			b.Actors[id] = a
+		}
+	default:
+		return nil, nil, fmt.Errorf("Неизвестная настройка NPC")
+	}
+	if err := b.validate(); err != nil {
+		return nil, nil, err
+	}
+	return b, reset, nil
+}
+
+func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
+	for id := range reset {
+		s.cancelNPCDecision(scene, id)
+		if r := scene.npcRoutes[id]; r != nil {
+			s.closeNPC(r)
+		}
+	}
+	if e.Operation == "pauseScene" || e.Operation == "editScene" {
+		if scene.npcPause(ss) != "" {
+			for id := range scene.npcPending {
+				s.cancelNPCDecision(scene, id)
+			}
+			for _, r := range scene.npcRoutes {
+				s.planNPC(r, at, true)
+			}
+		} else {
+			for id, r := range scene.npcRoutes {
+				if scene.NPCOrders[id].Activity != "" {
+					s.deferNPCPath(r)
+				} else {
+					s.planNPC(r, at, true)
+				}
+			}
+		}
+	}
+	s.syncNPCBehavior(ss, scene, at)
+	s.markNPCAdmin(scene, "")
+}
+
+// Preserve the intention, but discard all time-dependent work. Rebuilding
+// hundreds of paths belongs on the staggered decision queue.
+func (s *Server) deferNPCPath(r *npcRoute) {
+	s.unscheduleNPC(r)
+	delete(r.scene.npcRoutes, r.tokenID)
+	s.changeNPCPlan(r)
+}
+
+func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
+	b := scene.NPCBehavior
+	if b == nil {
+		return
+	}
+	if ss.Scenes[scene.ID] != scene {
+		for id := range scene.npcPending {
+			s.cancelNPCDecision(scene, id)
+		}
+		return
+	}
+	slot := 0
+	for _, id := range defs.SortedIDs(b.Actors) {
+		a, t := b.Actors[id], scene.Tokens[id]
+		if t.ID == "" || a.Character != t.CharacterInstanceID || !ss.auraNPC(t) {
+			delete(b.Actors, id)
+			s.cancelNPCDecision(scene, id)
+			if r := scene.npcRoutes[id]; r != nil {
+				s.closeNPC(r)
+			}
+			delete(scene.NPCOrders, id)
+			s.markNPCAdmin(scene, "")
+			s.dirty = true
+			continue
+		}
+		// Floor-local assignments cannot follow a transition. Require the GM
+		// to resume explicitly before moving without the old hard boundary.
+		foreign := func(zone string) bool { return b.Zones[zone].Floor != t.FloorID }
+		if a.Settings.Territory != "" && foreign(a.Settings.Territory) || slices.ContainsFunc(a.Settings.Places, foreign) {
+			if a.Settings.Territory != "" && foreign(a.Settings.Territory) {
+				a.Settings.Territory = ""
+			}
+			a.Settings.Places = slices.DeleteFunc(slices.Clone(a.Settings.Places), foreign)
+			a.Manual, a.ResumeAt = a.Enabled, 0
+			b.Actors[id] = a
+			s.cancelNPCDecision(scene, id)
+			if r := scene.npcRoutes[id]; r != nil {
+				s.closeNPC(r)
+			}
+			delete(scene.NPCOrders, id)
+			s.dirty = true
+			s.markNPCAdmin(scene, "")
+			continue
+		}
+		if !a.Enabled {
+			continue
+		}
+		if ss.tokenStateBlockError(t) != nil {
+			s.cancelNPCDecision(scene, id)
+			if r := scene.npcRoutes[id]; r != nil {
+				s.closeNPC(r)
+			}
+			delete(scene.NPCOrders, id)
+			s.markNPCAdmin(scene, id)
+			continue
+		}
+		if scene.npcPending[id] != nil || scene.npcRoutes[id] != nil || a.Manual && a.ResumeAt == 0 || scene.npcPause(ss) != "" {
+			continue
+		}
+		slot++
+		s.scheduleNPCDecision(ss, scene, id, at.Add(time.Duration(slot)*15*time.Millisecond), "")
+	}
+	s.updateNPCPlaces(ss, scene, at, false)
+}
+
+// Manual input is staged alongside the pose before an immediate save.
+// A repeated sample extends only the optional release deadline.
+func (scene *Scene) stageNPCManual(id string, at time.Time, delayed bool) func() {
+	a := scene.npcActor(id)
+	if !a.Enabled {
+		return nil
+	}
+	old := a
+	order, ok := scene.NPCOrders[id]
+	delete(scene.NPCOrders, id)
+	a.Manual, a.ResumeAt = true, 0
+	if delayed && a.Settings.Resume > 0 && (!old.Manual || old.ResumeAt > 0) {
+		a.ResumeAt = at.Add(time.Duration(a.Settings.Resume) * time.Second).UnixMilli()
+	}
+	scene.NPCBehavior.Actors[id] = a
+	return func() {
+		scene.NPCBehavior.Actors[id] = old
+		if ok {
+			scene.NPCOrders[id] = order
+		}
+	}
+}
+
+func (s *Server) manualNPC(ss *Session, scene *Scene, id string, at time.Time) {
+	s.cancelNPCDecision(scene, id)
+	if route := scene.npcRoutes[id]; route != nil {
+		s.closeNPC(route)
+	}
+	if a := scene.npcActor(id); a.Enabled {
+		s.markNPCAdmin(scene, id)
+		s.scheduleNPCDecision(ss, scene, id, at, "")
+	}
+}

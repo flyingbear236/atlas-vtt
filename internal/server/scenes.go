@@ -26,6 +26,10 @@ type Scene struct {
 	npcRoutes         map[string]*npcRoute
 	npcNav            map[string]*npcNavigation
 	npcVersion        uint64
+	NPCBehavior       *npcBehavior `json:"npcBehavior,omitempty"`
+	npcPending        map[string]*npcRoute
+	npcPlaces         map[string]*npcPlaces
+	npcWork           npcWork
 	NPCOrders         map[string]npcOrder `json:"npcOrders,omitempty"`
 	visionMemory      map[memoryObserverKey]*observerMemory
 	RealtimeMoveEpoch uint64                  `json:"realtimeMoveEpoch,omitempty"`
@@ -722,7 +726,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		}
 	}
 	visionStarted := time.Now()
-	vision := visionForPeer(ss, scene, p, floorID)
+	vision := visionForPeerAt(ss, scene, p, floorID, visionStarted)
 	visionMs := float64(time.Since(visionStarted).Microseconds()) / 1000
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 	tokens := map[string]Token{}
@@ -865,7 +869,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 			p.visionTokens[id] = scene.tokenAt(id, visionStarted)
 		}
 		scene.pruneMemory()
-		scene.reconcileMemory(ss, p, vision, p.visionTokens, "", false)
+		scene.reconcileMemory(ss, p, vision, p.visionTokens, "", false, visionStarted)
 		snapshot["memory"] = scene.projectMemory(ss, p, vision, p.visionTokens, true, nil)
 	} else if p != nil {
 		p.memorySent = nil
@@ -894,6 +898,15 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	}
 	if !playerProjection && region == nil {
 		snapshot["elementCatalog"] = sceneElementCatalog(scene)
+	}
+	if !playerProjection && memberIsGM(member) {
+		snapshot["npcAdmin"] = scene.npcAdminView(ss, nil)
+	}
+	if npc := projectNPCPlans(ss, scene, p, registry, region, floorID, nil, visionStarted, true); npc != nil {
+		snapshot["npcPlans"] = npc
+	}
+	if p != nil {
+		s.markNPCSight(ss, scene)
 	}
 	return snapshot
 }

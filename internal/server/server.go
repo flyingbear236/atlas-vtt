@@ -25,6 +25,10 @@ type Server struct {
 	diag            *diagnostics.Log
 	mu              sync.Mutex
 	npcEvents       npcEventHeap
+	npcAdminDirty   map[*Scene]map[string]bool
+	npcRandom       func() float64
+	npcPlansDirty   map[*Scene]map[string]*npcRoute
+	npcSightDirty   map[*Scene]*Session
 	npcWake         chan struct{}
 	sessions        map[string]*Session
 	players         playerAuth

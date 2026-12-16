@@ -62,6 +62,7 @@ type sightReport struct {
 	Live       map[string]bool         `json:"live,omitempty"`
 	Limited    bool                    `json:"limited,omitempty"`
 	Realtime   bool                    `json:"realtime,omitempty"`
+	Autonomous bool                    `json:"autonomous,omitempty"`
 	StepMS     int64                   `json:"stepMs,omitempty"`
 	legs       []sightLeg
 	needsMasks bool
@@ -77,6 +78,14 @@ type maneuverSight struct {
 	memory       map[memoryObserverKey]*observerMemory
 	memoryEvents map[memoryObserverKey][]memoryChange
 	realtime     bool
+}
+
+func (m *maneuverSight) markAutonomous() {
+	if m != nil {
+		for _, report := range m.viewers {
+			report.Autonomous = true
+		}
+	}
 }
 
 func (s *Server) newManeuverSight(ss *Session, scene *Scene, mover Token) *maneuverSight {
