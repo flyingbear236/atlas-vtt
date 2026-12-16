@@ -1155,6 +1155,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	if issue == "" && changed {
 		sight.commitMemory(scene)
+		s.commitFog(sight)
 		if kind == "delete" || old.CharacterInstanceID != t.CharacterInstanceID {
 			scene.pruneMemory()
 		}
@@ -1415,7 +1416,11 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			}
 			if c.Type == "sceneDelete" || (c.Type == "sceneUpdate" && !ss.Scenes[changedSceneID].Published && !memberIsGM(peer.member)) {
 				peer.sceneID = ""
+				peer.fog = nil
 			}
+		}
+		if c.Type == "sceneDelete" {
+			s.fog.cleanup = true
 		}
 		s.publishCampaign(ss)
 		if characterAccessChanged {
@@ -1734,6 +1739,8 @@ func (s *Server) stop() error {
 }
 
 func (s *Server) serve(ctx context.Context, listener net.Listener) error {
+	fogDone := make(chan error, 1)
+	go func() { fogDone <- s.runFog() }()
 	s.mu.Lock()
 	s.restoreNPCOrders(time.Now())
 	s.mu.Unlock()
@@ -1770,9 +1777,9 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 			if shutdownErr != nil {
 				h.Close()
 			}
-			return errors.Join(saveErr, shutdownErr)
+			return errors.Join(saveErr, shutdownErr, <-fogDone)
 		case err := <-done:
-			return errors.Join(err, s.stop())
+			return errors.Join(err, s.stop(), <-fogDone)
 		case <-effects.C:
 			s.mu.Lock()
 			now := time.Now()

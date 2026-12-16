@@ -1,4 +1,5 @@
 import {paint,mapBackground as MAP_BACKGROUND} from '../themes/theme.js';
+import {fogRasterBudget} from './fog.js';
 import {VisionPolish,MAX_POLISH_PIXELS,MIN_REVEAL_MS,revealEnabled,singleEyePaths} from './vision-polish.js';
 
 function node(tag,text=''){
@@ -147,7 +148,7 @@ export class VisionMask{
   this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;
  }
  needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS;}
- draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext=''}={}){
+ draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext='',fog=null,lowMemory=false}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
   const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?vision.predictionClips:null;
   const old=this.cache,previousView=this.lastView;
@@ -156,7 +157,8 @@ export class VisionMask{
   const sameReveal=old&&old.floorId===floorId&&old.requestedReveal===smoothReveal&&old.revealMs===revealMs;
   const revealThreshold=sameReveal&&!old.effectiveReveal?frameMs*1.25:frameMs;
   const effectiveReveal=revealEnabled(smoothReveal,revealMs,revealThreshold);
-  const solid=softEdges||effectiveReveal, density=dpr*quality,scale=camera.scale*density;
+  const budget=fog?fogRasterBudget(width,height,dpr*quality,lowMemory,smoothReveal||softEdges&&masks?.length>1):null;
+  const solid=softEdges||effectiveReveal, density=budget?.density??dpr*quality,scale=camera.scale*density;
   const panning=previousView&&previousView.floorId===floorId&&previousView.scale===camera.scale&&previousView.width===width&&previousView.height===height&&(previousView.x!==camera.x||previousView.y!==camera.y);
   if(previousView?.floorId!==floorId||previousView?.scale!==camera.scale)this.lastPanAt=-Infinity;
   if(panning)this.lastPanAt=now;
@@ -167,6 +169,7 @@ export class VisionMask{
   if(zooming)this.lastZoomAt=now;
   const background=opaque?MAP_BACKGROUND:solid?paint.fog:paint.fogTranslucent;
   let reason=!old?'initial':old.floorId!==floorId?'floor':old.masks!==masks||old.clips!==clips?'geometry':old.opaque!==opaque||old.background!==background||old.solid!==solid||old.softEdges!==softEdges||old.effectiveReveal!==effectiveReveal?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.width!==width||old.height!==height?'viewport':null;
+  if(!reason&&old.fogRevision!==fog?.revision)reason='fog';
   if(reason==='geometry')this.lastGeometryAt=now;else if(reason==='floor')this.lastGeometryAt=-Infinity;
   // Map the current viewport into the ORIGINAL raster's world coordinates.
   // Reuse is allowed only with full coverage and bounded magnification.
@@ -188,10 +191,11 @@ export class VisionMask{
    const padded=stableGeometry&&(reason==='zoom'?(opaque||!!old&&scale<old.scale):reason!=='zoom-settle'&&(panning||now-this.lastPanAt<250));
    const softPaths=softEdges?singleEyePaths(masks,clips):null;
    const auxiliary=effectiveReveal||softEdges&&softPaths===null;
-   const {w,h,padX,padY}=mode==='viewport'?{w:Math.max(1,Math.round(width*density)),h:Math.max(1,Math.round(height*density)),padX:0,padY:0}:maskRasterSize(width,height,density,padded,auxiliary?MAX_POLISH_PIXELS:MASK_CACHE_PIXELS);
+   const {w,h,padX,padY}=mode==='viewport'?{w:Math.max(1,Math.round(width*density)),h:Math.max(1,Math.round(height*density)),padX:0,padY:0}:maskRasterSize(width,height,density,padded,budget?.limit??(auxiliary?MAX_POLISH_PIXELS:MASK_CACHE_PIXELS));
    if(c.width!==w)c.width=w;
    if(c.height!==h)c.height=h;
    this.cache={x:camera.x,y:camera.y,scale,density,width,height,w,h,padX,padY,masks,clips,floorId,opaque,background,mode,solid,softEdges,effectiveReveal,requestedReveal:smoothReveal,revealMs,softPaths};this.masks=masks;
+   this.cache.fogRevision=fog?.revision;
    sx=padX;sy=padY;ratio=1;sw=width*density;sh=height*density;
    const mask=c.getContext('2d');
    mask.setTransform(1,0,0,1,0,0);
@@ -220,7 +224,14 @@ export class VisionMask{
    }
   }
   const raster=this.cache;raster.requestedReveal=smoothReveal;raster.revealMs=revealMs;this.zoomPending=ratio!==1;
+  const wasActive=this.polish.active;
   const polishStarted=performance.now(),polished=this.polish.render(c,raster,{softEdges,smoothReveal,revealMs,frameMs,effectiveReveal,context:effectContext,reason,now,color:opaque?MAP_BACKGROUND:paint.fog}),shown=polished.canvas,polishMs=performance.now()-polishStarted;
+  // Apply once to each newly composed surface. Reusing the same canvas
+  // on a pan must never accumulate transparency.
+  if(fog&&(reason||wasActive||polished.active||raster.fogSurface!==shown)){
+   fog.paint(shown.getContext('2d'),raster);
+   raster.fogSurface=shown;
+  }
   if(opaque&&this.mount){
    if(!this.overlay){this.overlay=node('div');this.overlay.className='vision-occlusion';this.overlay.setAttribute('aria-hidden','true');this.mount.append(this.overlay);}
    if(this.presented!==shown||shown.parentNode!==this.overlay){this.presented?.remove();this.overlay.append(shown);if(this.foreground)this.overlay.append(this.foreground);this.presented=shown;}

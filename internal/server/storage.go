@@ -13,6 +13,7 @@ import (
 
 	"planar/internal/diagnostics"
 	geom "planar/internal/geometry"
+	"planar/internal/identity"
 	"planar/internal/raster"
 )
 
@@ -53,6 +54,7 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 		return nil, fmt.Errorf("invalid saved player accounts: %w", err)
 	}
 	migrated := false
+	fogIDs := map[string]bool{}
 	for sessionID, ss := range s.sessions {
 		if ss == nil || ss.ID != sessionID || ss.Invite == "" || len(ss.Members) == 0 || ss.Keys == nil || ss.Assets == nil || ss.Scenes == nil || ss.CampaignRevision == 0 {
 			return nil, fmt.Errorf("invalid session %s", sessionID)
@@ -117,6 +119,15 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 			}
 			if scene.ModelVersion != geom.SceneModelVersion {
 				return nil, fmt.Errorf("unsupported scene model version %d in scene %s (expected %d); remove or recreate the development data", scene.ModelVersion, sceneID, geom.SceneModelVersion)
+			}
+			if grid := scene.Fog; grid != nil {
+				if !identity.ValidHex(grid.ID, 16) || fogIDs[grid.ID] || !(grid.Step >= 1 && grid.Step <= maxVisionWorldRadius) {
+					return nil, fmt.Errorf("invalid fog grid in scene %s", sceneID)
+				}
+				fogIDs[grid.ID] = true
+			} else if scene.ObstacleSettings.FogOfWar {
+				scene.Fog = newFogGrid(scene)
+				migrated = true
 			}
 			if removeLegacyWalkableLayers(scene) {
 				migrated = true

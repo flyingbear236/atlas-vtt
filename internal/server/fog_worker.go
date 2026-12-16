@@ -1,0 +1,283 @@
+package server
+
+import (
+	"errors"
+	"log/slog"
+	"path/filepath"
+	"time"
+)
+
+type fogRecipient struct {
+	p      *peer
+	sub    *fogSubscription
+	region SceneRegion
+}
+
+func (s *Server) fogManifest() map[string]fogManifest {
+	live := map[string]fogManifest{}
+	for _, ss := range s.sessions {
+		for _, scene := range ss.Scenes {
+			if scene.Fog == nil {
+				continue
+			}
+			m := fogManifest{*scene.Fog, ss.ID, map[string]bool{}}
+			for floor := range scene.Floors {
+				m.floors[floor] = true
+			}
+			live[m.grid.ID] = m
+		}
+	}
+	return live
+}
+
+func (fs *fogStore) load(key string, now time.Time) (*fogData, error) {
+	if d := fs.loaded[key]; d != nil {
+		d.used = now
+		return d, nil
+	}
+	if _, ok := fs.live[key]; !ok {
+		return nil, errors.New("stale fog grid")
+	}
+	if fs.resident+fs.counts[key] > fogResidentLimit || len(fs.loaded) >= 128 {
+		return nil, errors.New("fog memory limit")
+	}
+	if now.Before(fs.retry[key]) {
+		return nil, errors.New("fog file read delayed")
+	}
+	d := &fogData{sheets: map[fogAudience]fogSheet{}, used: now}
+	if err := fs.read(key, d); err != nil {
+		fs.retry[key] = now.Add(persistenceFlushInterval)
+		return nil, err
+	}
+	delete(fs.retry, key)
+	fs.loaded[key] = d
+	fs.resident += d.count
+	fs.recount(key, d.count)
+	return d, nil
+}
+
+func (fs *fogStore) observe(o fogObservation, now time.Time) error {
+	a := o.audience
+	key := a.grid.ID
+	m := fs.live[key]
+	if !m.floors[a.floor] || m.grid != a.grid {
+		return nil
+	}
+	d, err := fs.load(key, now)
+	if err != nil {
+		return err
+	}
+	sheet := d.sheets[a]
+	if sheet == nil {
+		sheet = fogSheet{}
+	}
+	available := fogResidentLimit - fs.resident
+	if !a.preview {
+		available = min(available, fogSceneLimit-d.count, fogCampaignLimit-fs.usage[m.campaign])
+	}
+	added, changed, limited := sheet.reveal(o, available, fs.version)
+	if added > 0 {
+		d.sheets[a] = sheet
+		fs.resident += added
+		if !a.preview {
+			d.count += added
+			fs.recount(key, d.count)
+		}
+	}
+	if !a.preview && changed {
+		d.dirty = true
+	}
+	if limited {
+		return errors.New("fog tile limit")
+	}
+	return nil
+}
+
+// An independent, ordered side stream. Complete replacement tiles are
+// idempotent. Congestion postpones delivery and merges newer versions.
+func (s *Server) sendFog(r fogRecipient, d *fogData, floor string) bool {
+	a := r.sub.audience
+	a.floor = floor
+	sheet := d.sheets[a]
+	sent := r.sub.sent[floor]
+	if sent == nil {
+		sent = make(map[fogCoord]uint64)
+		r.sub.sent[floor] = sent
+	}
+	span := a.grid.Step * 64
+	var tiles []fogTile
+	more := false
+	for c, b := range sheet {
+		if sent[c] == b.version {
+			continue
+		}
+		x, y := float64(c.X)*span, float64(c.Y)*span
+		if x > r.region.Right || y > r.region.Bottom || x+span < r.region.Left || y+span < r.region.Top {
+			continue
+		}
+		if len(tiles) == 16 {
+			more = true
+			break
+		}
+		tiles = append(tiles, b.tile(c))
+	}
+	if len(tiles) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := r.p
+	if !s.peers[p] || p.fog != r.sub || p.region == nil || p.member.Revoked || p.playerPreview != a.preview || s.stopping {
+		return false
+	}
+	if *p.region != r.region || len(p.out) >= min(4, cap(p.out)) {
+		return true
+	}
+	s.send(p, map[string]any{"type": "fogPatch", "sceneId": p.sceneID, "floorId": a.floor, "viewFloor": r.sub.audience.floor, "grid": a.grid.ID, "previewRevision": p.previewRevision, "tiles": tiles})
+	for _, t := range tiles {
+		sent[t.fogCoord] = sheet[t.fogCoord].version
+	}
+	return more
+}
+
+func (fs *fogStore) flush(now time.Time, active map[fogAudience]bool) error {
+	var problems []error
+	for key, d := range fs.loaded {
+		for a, sheet := range d.sheets {
+			if a.preview && !active[a] {
+				delete(d.sheets, a)
+				fs.resident -= len(sheet)
+			}
+		}
+		if d.dirty {
+			if err := fs.write(key, d); err != nil {
+				problems = append(problems, err)
+				continue
+			}
+		}
+		if now.Sub(d.used) > 30*time.Second && !fogInUse(key, active) {
+			fs.resident -= d.count
+			delete(fs.loaded, key)
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func fogInUse(key string, active map[fogAudience]bool) bool {
+	for a := range active {
+		if a.grid.ID == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) runFog() error {
+	fs := fogStore{dir: filepath.Join(s.root, "fog"), loaded: map[string]*fogData{}}
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+	nextSave := time.Now().Add(persistenceFlushInterval)
+	var nextWarning time.Time
+	more := false
+	for now := range ticker.C {
+		s.mu.Lock()
+		stop := s.stopping
+		save := stop || !now.Before(nextSave)
+		q := s.fog
+		if !more && !save && !q.refresh && !q.cleanup && len(q.pending) == 0 && fs.live != nil {
+			s.mu.Unlock()
+			continue
+		}
+		s.fog = fogQueue{}
+		var manifest map[string]fogManifest
+		if q.cleanup || fs.live == nil {
+			manifest = s.fogManifest()
+		}
+		var recipients []fogRecipient
+		active := map[fogAudience]bool{}
+		for p := range s.peers {
+			if p.fog == nil || p.region == nil || p.member.Revoked {
+				continue
+			}
+			ss := s.sessions[p.session]
+			if ss == nil {
+				continue
+			}
+			scene := ss.Scenes[p.sceneID]
+			if scene == nil || !scene.Published || !scene.ObstacleSettings.FieldOfView || !scene.ObstacleSettings.FogOfWar || !peerUsesPlayerProjection(p) || scene.Fog == nil || *scene.Fog != p.fog.audience.grid {
+				continue
+			}
+			a := p.fog.audience
+			active[a] = true
+			if a.preview {
+				for floor := range scene.Floors {
+					a.floor = floor
+					active[a] = true
+				}
+			}
+			recipients = append(recipients, fogRecipient{p, p.fog, *p.region})
+		}
+		s.mu.Unlock()
+
+		fs.version++
+		var issue error
+		affected := map[string]bool{}
+		if manifest != nil {
+			issue = fs.reconcile(manifest)
+		}
+		if q.overloaded {
+			issue = errors.Join(issue, errors.New("fog queue limit"))
+		}
+		for _, o := range q.pending {
+			if err := fs.observe(o, now); err != nil {
+				issue = err
+				affected[fs.live[o.audience.grid.ID].campaign] = true
+			} else if q.overloaded {
+				affected[fs.live[o.audience.grid.ID].campaign] = true
+			}
+		}
+		more = false
+		if !stop {
+			for _, r := range recipients {
+				d, err := fs.load(r.sub.audience.grid.ID, now)
+				if err != nil {
+					issue = err
+					affected[fs.live[r.sub.audience.grid.ID].campaign] = true
+					continue
+				}
+				if s.sendFog(r, d, r.sub.audience.floor) {
+					more = true
+				}
+				if r.sub.other != "" && s.sendFog(r, d, r.sub.other) {
+					more = true
+				}
+			}
+		}
+		if save {
+			nextSave = now.Add(persistenceFlushInterval)
+			if err := fs.flush(now, active); err != nil {
+				issue = errors.Join(issue, err)
+				for key, d := range fs.loaded {
+					if d.dirty {
+						affected[fs.live[key].campaign] = true
+					}
+				}
+			}
+		}
+		if stop {
+			return issue
+		}
+		if issue != nil && !now.Before(nextWarning) {
+			nextWarning = now.Add(time.Minute)
+			s.diagnostic(slog.LevelWarn, "fog.degraded", "reason", issue.Error())
+			s.mu.Lock()
+			for p := range s.peers {
+				if affected[p.session] && memberIsGM(p.member) && len(p.out) < min(4, cap(p.out)) {
+					s.send(p, map[string]string{"type": "error", "message": "Не удалось обновить часть разведки. Проверьте лимиты и хранилище тумана войны."})
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
+	return nil
+}

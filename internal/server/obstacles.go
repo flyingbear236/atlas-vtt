@@ -363,9 +363,11 @@ func stagePortableObstacles(ss *Session, archive portableObstacleGeometry, chang
 			added = true
 		} else {
 			oldFloors, oldLayers, oldSettings := scene.Floors, scene.Layers, scene.ObstacleSettings
+			oldFog := scene.Fog
 			revision, settingsRevision := scene.Revision, scene.ObstacleSettingsRevision
 			undo = append(undo, func() {
 				scene.Floors, scene.Layers, scene.ObstacleSettings = oldFloors, oldLayers, oldSettings
+				scene.Fog = oldFog
 				scene.Revision, scene.ObstacleSettingsRevision = revision, settingsRevision
 			})
 		}
@@ -385,6 +387,9 @@ func stagePortableObstacles(ss *Session, archive portableObstacleGeometry, chang
 			scene.ObstacleSettings = change.settings
 			scene.ObstacleSettingsRevision++
 		}
+		if scene.ObstacleSettings.FogOfWar && scene.Fog == nil {
+			scene.Fog = newFogGrid(scene)
+		}
 		scene.Revision++
 	}
 	if added {
@@ -400,6 +405,9 @@ func stagePortableObstacles(ss *Session, archive portableObstacleGeometry, chang
 				s.publishCampaign(ss)
 			}
 			for _, change := range changes {
+				if ss.Scenes[change.id].Fog != nil {
+					s.fog.cleanup = true
+				}
 				s.publishSceneSnapshot(ss, change.id)
 			}
 		}

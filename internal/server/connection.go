@@ -38,6 +38,7 @@ type peer struct {
 	previewChoicesSent           bool
 	vision                       *peerVision
 	visionSent                   *peerVision
+	fog                          *fogSubscription
 	memorySent                   map[string]memoryMark
 	predictionGeometrySent       *visionPredictionGeometry
 	predictionGeometryPublicSent bool
@@ -524,6 +525,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if msg.Type == "subscribe" {
 			if msg.SceneID == "" {
+				p.fog = nil
 				if p.sceneID != "" {
 					s.diagnostic(slog.LevelInfo, "scene.closed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
 				}

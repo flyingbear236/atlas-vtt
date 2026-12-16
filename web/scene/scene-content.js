@@ -217,10 +217,13 @@ export function requestPublicRaster(element,asset,requestImage){
   if(!(asset.width>0&&asset.height>0)||asset.width*asset.height>512*512)return false;
   requestImage(`${asset.id}/image.png`,256,'prefetch');return true;
 }
-function drawVisualLayer({ctx,state,elementTransforms,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline,publicPrefetch,elementRevealAlpha}){
+function drawVisualLayer({ctx,state,elementTransforms,layer,floor,floorAlpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds,drawObjectOutline,publicPrefetch,elementRevealAlpha,fog}){
   if(!layer.visible||layer.opacity<=0)return;const elements=renderIndex?renderIndex.forLayer(state,layer.id):Object.values(state.elements||{}).filter(element=>element.layerId===layer.id).sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id));
   for(const entry of elements){const element=previewElement(renderIndex?state.elements?.[entry]:entry,elementTransforms);if(!element||element.floorId!==layer.floorId||!element.visible||element.opacity<=0)continue;const asset=state.assets?.[element.assetId];
-    ctx.globalAlpha=floorAlpha*layer.opacity*element.opacity*(elementRevealAlpha?.(element.id)??1);drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline,publicPrefetch);}
+    if(fog&&element.interaction){ctx.save();fog.clipLive(ctx);}
+    ctx.globalAlpha=floorAlpha*layer.opacity*element.opacity*(elementRevealAlpha?.(element.id)??1);drawElement(ctx,element,asset,view,camera,dpr,requestImage,peekImage,state,floor,resourceBounds,drawObjectOutline,publicPrefetch);
+    if(fog&&element.interaction)ctx.restore();
+  }
 }
 
 function drawSelection(ctx,element,camera,showRotation){
@@ -307,14 +310,20 @@ export function drawRenderBoundsEditor(ctx,state,floorId,camera,{tool='',draft=n
   ctx.save();ctx.beginPath();traceRenderBounds(ctx,preview.outer,!incomplete);if(polygonDraft&&draft.cursor&&draft.points.length){ctx.moveTo(draft.points.at(-1).x,draft.points.at(-1).y);ctx.lineTo(draft.cursor.x,draft.cursor.y);if(draft.points.length>1)ctx.lineTo(draft.points[0].x,draft.points[0].y);}ctx.fillStyle=invalid?paint.bad+'28':paint.warning+'1f';ctx.strokeStyle=invalid?paint.bad:paint.warning;ctx.lineWidth=2/camera.scale;ctx.setLineDash((rectangle||edit||polygonDraft)?[8/camera.scale,5/camera.scale]:[]);if(!incomplete)ctx.fill('evenodd');ctx.stroke();ctx.setLineDash([]);if(tool&&preview.outer.length){const radius=4.5/camera.scale;for(let i=0;i<preview.outer.length;i++){const point=preview.outer[i];ctx.fillStyle=invalid?paint.bad:i===selectedVertex?paint.warning:paint.warning;ctx.beginPath();ctx.arc(point.x,point.y,radius,0,Math.PI*2);ctx.fill();}if(tool==='edit'){ctx.strokeStyle=paint.warning+'aa';ctx.lineWidth=1.5/camera.scale;const size=5/camera.scale;for(let i=0;i<preview.outer.length;i++){const a=preview.outer[i],b=preview.outer[(i+1)%preview.outer.length],x=(a.x+b.x)/2,y=(a.y+b.y)/2;ctx.strokeRect(x-size/2,y-size/2,size,size);}}}ctx.restore();
 }
 
-export function drawSceneStack({ctx,state,elementTransforms,currentFloorId,view,camera,dpr,requestImage,peekImage,selectedElement,editor,drawTokenLayer,renderIndex,renderBoundsPaths,resourceBounds,clipRenderBounds=!editor,showRotationHandle=true,drawObjectOutline,publicPrefetchView=null,elementRevealAlpha}){
+export function drawSceneStack({ctx,state,elementTransforms,currentFloorId,view,camera,dpr,requestImage,peekImage,selectedElement,editor,drawTokenLayer,renderIndex,renderBoundsPaths,resourceBounds,clipRenderBounds=!editor,showRotationHandle=true,drawObjectOutline,publicPrefetchView=null,elementRevealAlpha,fog=null}){
   const publicPrefetch=!editor&&publicPrefetchView?{view:publicPrefetchView,remaining:32,assets:new Set()}:null;
   for(const {floor,alpha}of compositeFloors(state,currentFloorId)){
     if(alpha<=0)continue;const clipped=clipRenderBounds&&floor.renderBounds;if(clipped){ctx.save();clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);}
+    if(fog&&floor.id!==currentFloorId){ctx.save();fog.clipFloor(ctx,floor.id,view);}
     for(const layer of orderedLayers(state,floor.id)){
-      if(layer.kind==='visual')drawVisualLayer({ctx,state,elementTransforms,layer,floor,floorAlpha:alpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds:clipped?resourceBounds:null,drawObjectOutline,publicPrefetch,elementRevealAlpha});
-      else if(layer.kind==='tokens')drawTokenLayer(floor.id,alpha);
+      if(layer.kind==='visual')drawVisualLayer({ctx,state,elementTransforms,layer,floor,floorAlpha:alpha,view,camera,dpr,requestImage,peekImage,renderIndex,resourceBounds:clipped?resourceBounds:null,drawObjectOutline,publicPrefetch,elementRevealAlpha,fog});
+      else if(layer.kind==='tokens'){
+       if(fog){ctx.save();fog.clipLive(ctx);}
+       drawTokenLayer(floor.id,alpha);
+       if(fog)ctx.restore();
+      }
     }
+    if(fog&&floor.id!==currentFloorId)ctx.restore();
     if(clipped)ctx.restore();
   }
   ctx.globalAlpha=1;if(editor){const selected=previewElement(state.elements?.[selectedElement],elementTransforms);if(selected?.floorId===currentFloorId)drawSelection(ctx,selected,camera,showRotationHandle);}

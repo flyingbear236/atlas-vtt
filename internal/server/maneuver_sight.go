@@ -71,6 +71,7 @@ type sightReport struct {
 }
 
 type maneuverSight struct {
+	fog          []fogObservation
 	mover        string
 	viewers      map[*peer]*sightReport
 	start, end   float64
@@ -118,6 +119,7 @@ func (m *maneuverSight) record(ss *Session, scene *Scene, path auraPath, start, 
 	}
 	m.end = end
 	passes := map[string]sightPass{}
+	fogRecorded := map[fogAudience]bool{}
 	memoryEnabled := !visionVisualSettings(ss).MemoryDisabled
 	regions := map[memoryObserverKey]SceneRegion{}
 	if memoryEnabled {
@@ -159,6 +161,10 @@ func (m *maneuverSight) record(ss *Session, scene *Scene, path auraPath, start, 
 			}
 			if pass.eye.key.scale <= 0 {
 				continue
+			}
+			if id == path.From.ID && peer.fog != nil && !fogRecorded[peer.fog.audience] {
+				fogRecorded[peer.fog.audience] = true
+				m.sampleFog(peer.fog.audience, pass)
 			}
 			if memoryEnabled {
 				key := memoryKey(peer, observer)

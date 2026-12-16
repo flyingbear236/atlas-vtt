@@ -32,6 +32,7 @@ type Scene struct {
 	npcWork           npcWork
 	NPCOrders         map[string]npcOrder `json:"npcOrders,omitempty"`
 	visionMemory      map[memoryObserverKey]*observerMemory
+	Fog               *fogGrid                `json:"fog,omitempty"`
 	RealtimeMoveEpoch uint64                  `json:"realtimeMoveEpoch,omitempty"`
 	ID                string                  `json:"id"`
 	Name              string                  `json:"name"`
@@ -875,6 +876,9 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		p.memorySent = nil
 		p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
 		p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
+	}
+	if p != nil {
+		s.observeFog(scene, p, vision, true)
 	}
 	if !playerProjection {
 		snapshot["obstacleSettings"] = scene.ObstacleSettings

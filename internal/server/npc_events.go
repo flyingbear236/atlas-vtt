@@ -449,6 +449,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 		s.pauseSceneNPCs(scene)
 	}
 	sight.commitMemory(scene)
+	s.commitFog(sight)
 	if poseChanged && len(s.peers) > 0 {
 		s.publishObservedAt(ss, s.npcRegistry(ss), scene.ID, "move", old, true, next, sight, at)
 	}

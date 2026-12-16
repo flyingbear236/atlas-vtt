@@ -336,6 +336,17 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 		case "elementFixRotation":
 			issue = "Фиксация ротации отключена"
+		case "resetFog":
+			resyncOnIssue = true
+			if command.Seq == 0 || command.ExpectedObstacleSettingsRevision == nil || *command.ExpectedObstacleSettingsRevision != scene.ObstacleSettingsRevision || scene.Fog == nil {
+				issue = "Настройки тумана изменились. Обновите сцену"
+				break
+			}
+			old := scene.Fog
+			scene.Fog = newFogGrid(scene)
+			scene.ObstacleSettingsRevision++
+			changed = true
+			restore = func() { scene.Fog = old; scene.ObstacleSettingsRevision-- }
 		case "setObstacleSettings":
 			resyncOnIssue = true
 			if command.Seq == 0 || command.ObstacleSettings == nil || command.ExpectedObstacleSettingsRevision == nil {
@@ -352,10 +363,14 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			if old != *command.ObstacleSettings {
+				oldGrid := scene.Fog
 				scene.ObstacleSettings = *command.ObstacleSettings
+				if scene.ObstacleSettings.FogOfWar && scene.Fog == nil {
+					scene.Fog = newFogGrid(scene)
+				}
 				scene.ObstacleSettingsRevision++
 				changed = true
-				restore = func() { scene.ObstacleSettings, scene.ObstacleSettingsRevision = old, revision }
+				restore = func() { scene.ObstacleSettings, scene.ObstacleSettingsRevision, scene.Fog = old, revision, oldGrid }
 			}
 		case "saveObstacleDraft":
 			floor, ok := scene.Floors[command.FloorID]
@@ -1037,7 +1052,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			scene.applyTokenRuntimeChange(oldToken, tokenExisted, nextToken, tokenExists)
 		} else if structural {
 			scene.rebuildRuntime()
-		} else if (command.Type == "patchObstacles" || command.Type == "setObstacleSettings" || command.Type == "npcBehavior" || command.Type == "npcRouteSet" || command.Type == "npcRouteStop") &&
+		} else if (command.Type == "patchObstacles" || command.Type == "setObstacleSettings" || command.Type == "resetFog" || command.Type == "npcBehavior" || command.Type == "npcRouteSet" || command.Type == "npcRouteStop") &&
 			scene.runtime != nil && scene.runtime.revision == oldRevision {
 			scene.runtime.revision = scene.Revision
 			if command.Type == "patchObstacles" {
@@ -1081,6 +1096,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		s.dirty = true
 	}
 	if issue == "" && changed && !draftOnly {
+		if scene.Fog != nil && (command.Type == "resetFog" || command.Type == "floorDelete" || command.Type == "floorCreate" || command.Type == "setObstacleSettings") {
+			s.fog.cleanup = true
+		}
 		if command.Type != "npcBehavior" && command.Type != "initiativeUpdate" && command.Type != "areaDelete" && command.Type != "areaCreate" && session.sceneHasAreaModifiers(scene) {
 			session.areaModifiersDirty = true
 		}
@@ -1175,7 +1193,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 
 func geometryCommand(commandType string) bool {
 	switch commandType {
-	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "editAreaGeometry", "saveAreaDraft", "saveObstacleDraft", "patchObstacles", "setObstacleSettings":
+	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "editAreaGeometry", "saveAreaDraft", "saveObstacleDraft", "patchObstacles", "setObstacleSettings", "resetFog":
 		return true
 	}
 	return false

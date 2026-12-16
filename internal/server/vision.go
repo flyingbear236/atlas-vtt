@@ -130,16 +130,20 @@ func makeVisionEye(ss *Session, scene *Scene, token Token, lens visionLens, opac
 	result := &visionEye{key: key, angle: lens.angle * math.Pi / 180}
 	result.shape = vision.NewShape(key.shape, result.angle)
 	result.place(ss, scene, token)
-	if result.radius <= 0 || budget <= 0 {
-		return result
-	}
-	if result.shape.Mode == 1 {
-		result.contour = boundedRadialContour(key.center, result.radius, result.start, result.angle, budget, &opacity.floor.vision, &opacity.index)
-	} else {
-		span := result.shape.Span()
-		result.contour = shapedRadialContour(key.center, result.radius, key.heading*math.Pi/180-span/2, span, budget, &result.shape, &opacity.floor.vision, &opacity.index)
+	if result.radius > 0 && budget > 0 {
+		result.contour = result.buildContour(budget)
 	}
 	return result
+}
+
+func (result *visionEye) buildContour(budget int) []geom.ScenePoint {
+	key := result.key
+	opacity := key.opacity
+	if result.shape.Mode == 1 {
+		return boundedRadialContour(key.center, result.radius, result.start, result.angle, budget, &opacity.floor.vision, &opacity.index)
+	}
+	span := result.shape.Span()
+	return shapedRadialContour(key.center, result.radius, key.heading*math.Pi/180-span/2, span, budget, &result.shape, &opacity.floor.vision, &opacity.index)
 }
 
 // Changing the pose does not require building a contour for a point query.
@@ -228,6 +232,7 @@ type visionPresentation struct {
 	FloorID                  string                     `json:"floorId"`
 	Masks                    [][]geom.ScenePoint        `json:"masks"`
 	HideOutsideVision        bool                       `json:"hideOutsideVision,omitempty"`
+	Fog                      *fogGrid                   `json:"fog,omitempty"`
 	ReuseMasks               bool                       `json:"reuseMasks,omitempty"`
 	MaskChanges              map[int][]geom.ScenePoint  `json:"maskChanges,omitempty"`
 	Angles                   map[string]float64         `json:"angles,omitempty"`
@@ -459,6 +464,10 @@ func visionForPeerAt(ss *Session, scene *Scene, p *peer, floorID string, at time
 
 func decorateVisionAngles(ss *Session, p *peer, v *peerVision, tokens map[string]Token) visionPresentation {
 	result := v.presentation()
+	if peerUsesPlayerProjection(p) && v.scene.ObstacleSettings.FogOfWar {
+		result.Fog = v.scene.Fog
+		result.HideOutsideVision = true
+	}
 	// The public map geometry is a presentation resource, never an entity
 	// projection or authorization. Keep Player View identical to players.
 	// Secret occluders and explicitly strict scenes use the original clipping

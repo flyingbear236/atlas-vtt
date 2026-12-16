@@ -73,6 +73,9 @@ func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, scene := range ss.Scenes {
+		if scene.Fog != nil {
+			s.fog.cleanup = true
+		}
 		for _, decision := range scene.npcPending {
 			s.unscheduleNPC(decision)
 		}

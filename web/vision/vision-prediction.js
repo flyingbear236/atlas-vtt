@@ -117,7 +117,7 @@ export class VisionPredictor{
   if(!finitePoint(pose)||i<0||vision.floorId!==pose.floorId){this.clear();return vision;}
   const eye=vision.predictionEyes[i],base=vision.masks?.[i];
   if(!eye||!finitePoint(eye.center)||!Number.isFinite(eye.heading)||!Number.isFinite(eye.radius)||!Number.isFinite(eye.angle)||!Array.isArray(vision.masks)){this.clear();return vision;}
-  const key=JSON.stringify([context,vision.floorId,vision.mode,pose.id,editor,!!vision.hideOutsideVision]);
+  const key=JSON.stringify([context,vision.floorId,vision.mode,pose.id,editor,!!vision.hideOutsideVision,vision.fog?.id]);
   if(this.key!==key){this.clear();this.key=key;this.lastConfirmation=now;}
   const previous=this.authoritative;
   if(previous!==eye){
@@ -142,7 +142,7 @@ export class VisionPredictor{
   const sameShape=cache&&cache.shapeMode===shapeMode&&cache.nearRadius===nearRadius&&cache.shapeOffset===shapeOffset;
   const exact=sameShape&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
   if(!changedSource&&exact){cache.matched=matched;cache.pose.stable=!!pose.stable;cache.pose.confirmed=!!pose.confirmed;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
-  if(!pose.confirmed&&!pose.done&&!changedSource&&sameShape&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
+  if(!pose.confirmed&&!pose.done&&!changedSource&&sameShape&&!cache.pose.confirmed&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   const started=this.now();
   if(changedSource){
    this.geometry=source;this.index=null;this.indexValid=false;
@@ -171,6 +171,9 @@ export class VisionPredictor{
   return this.compose(vision,i,contour,restricted,this.cache.pose);
  }
  compose(vision,i,contour,restricted,pose){
+  // Keep the live layer inside the server envelope. Only confirmed terrain
+  // can be lit beyond it while the next movement acknowledgement is in flight.
+  restricted ||= !!vision.fog&&!pose.confirmed;
   const previous=this.display;
   if(previous&&previous.index===i&&previous.contour===contour&&previous.restricted===restricted&&
    (previous.base===vision.masks||previous.base.length===vision.masks.length&&vision.masks.every((p,j)=>j===i&&!restricted||p===previous.base[j]))){

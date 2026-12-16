@@ -167,6 +167,7 @@ func (s *Server) refreshObservedProjectionAt(ss *Session, scene *Scene, p *peer,
 			removedElements = append(removedElements, id)
 		}
 	}
+	s.observeFog(scene, p, v, regionChange)
 	p.visionSent, p.visionTokens, p.visionElements = v, tokens, elements
 	var presentation any
 	if v == nil {

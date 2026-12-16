@@ -20,6 +20,7 @@ const (
 type ObstacleSettings struct {
 	Collisions        bool `json:"collisions"`
 	FieldOfView       bool `json:"fieldOfView"`
+	FogOfWar          bool `json:"fogOfWar,omitempty"`
 	HideOutsideVision bool `json:"hideOutsideVision,omitempty"`
 	HideWallLines     bool `json:"hideWallLines,omitempty"`
 	// Strict mode keeps new terrain behind the last server-confirmed contour.

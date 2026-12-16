@@ -24,6 +24,7 @@ import (
 type Server struct {
 	diag            *diagnostics.Log
 	mu              sync.Mutex
+	fog             fogQueue
 	npcEvents       npcEventHeap
 	npcAdminDirty   map[*Scene]map[string]bool
 	npcRandom       func() float64

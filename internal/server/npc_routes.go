@@ -433,6 +433,7 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary
 	order.Anchor = r.committed
 	scene.NPCOrders[r.tokenID] = order
 	sight.commitMemory(scene)
+	s.commitFog(sight)
 	if publish && (sight.hasReports() || len(boundary) != 0 && boundary[0]) {
 		s.publishObservedAt(r.ss, s.npcRegistry(r.ss), scene.ID, "move", old, true, next, sight, at)
 	}
