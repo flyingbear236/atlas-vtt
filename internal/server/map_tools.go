@@ -618,9 +618,8 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 			continue
 		}
 		if e.Kind == "laser" || e.Kind == "ruler" || e.Kind == "end" {
-			select {
-			case other.out <- msg:
-			default:
+			if !other.invalidated {
+				other.enqueue(msg)
 			}
 		} else {
 			s.send(other, msg)

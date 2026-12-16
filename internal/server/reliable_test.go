@@ -468,13 +468,22 @@ func TestServerOwnedFlushRunsOnceForPendingMovement(t *testing.T) {
 	go func() { done <- s.serve(ctx, listener) }()
 	url := "http://" + listener.Addr().String()
 	gm := post(t, url+"/api/sessions", map[string]string{"name": "Periodic flush"})
+	s.mu.Lock()
+	hub := s.hub
+	s.mu.Unlock()
+	owner, err := hub.acquire(gm["session"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := owner.local
+	owner.release()
 	gc := dial(t, url, gm)
 	read(t, gc, "snapshot")
 	gc.WriteJSON(Command{Type: "create", Token: Token{Name: "Mover", Size: 80}})
 	tok := tokenFrom(t, read(t, gc, "upsert"))
-	s.mu.Lock()
-	baseline := s.writes
-	s.mu.Unlock()
+	local.mu.Lock()
+	baseline := local.writes
+	local.mu.Unlock()
 	for _, x := range []float64{10, 20, 30} {
 		gc.WriteJSON(Command{Type: "move", Token: Token{ID: tok.ID, X: x, Y: x}})
 	}
@@ -483,9 +492,9 @@ func TestServerOwnedFlushRunsOnceForPendingMovement(t *testing.T) {
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
-		s.mu.Lock()
-		writes := s.writes
-		s.mu.Unlock()
+		local.mu.Lock()
+		writes := local.writes
+		local.mu.Unlock()
 		if writes == baseline+1 {
 			break
 		}
@@ -495,11 +504,12 @@ func TestServerOwnedFlushRunsOnceForPendingMovement(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(3 * s.flushInterval)
-	s.mu.Lock()
-	if s.writes != baseline+1 {
-		t.Fatalf("clean ticks caused extra saves: %d -> %d", baseline, s.writes)
+	local.mu.Lock()
+	after := local.writes
+	local.mu.Unlock()
+	if after != baseline+1 {
+		t.Fatalf("clean ticks caused extra saves: %d -> %d", baseline, after)
 	}
-	s.mu.Unlock()
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -565,6 +575,15 @@ func TestStorageFailureStatePersistsUntilSuccessfulFlush(t *testing.T) {
 	go func() { done <- s.serve(ctx, listener) }()
 	url := "http://" + listener.Addr().String()
 	gm := post(t, url+"/api/sessions", map[string]string{"name": "Storage status"})
+	s.mu.Lock()
+	hub := s.hub
+	s.mu.Unlock()
+	owner, err := hub.acquire(gm["session"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := owner.local
+	owner.release()
 	gc := dial(t, url, gm)
 	read(t, gc, "snapshot")
 	gc.WriteJSON(Command{Type: "create", Token: Token{Name: "Mover", Size: 80}})
@@ -578,12 +597,12 @@ func TestStorageFailureStatePersistsUntilSuccessfulFlush(t *testing.T) {
 	read(t, gc, "ack")
 	read(t, gc, "storageError")
 
-	s.mu.Lock()
-	if !s.storageDegraded {
-		s.mu.Unlock()
+	local.mu.Lock()
+	if !local.storageDegraded {
+		local.mu.Unlock()
 		t.Fatal("server did not retain degraded storage state")
 	}
-	s.mu.Unlock()
+	local.mu.Unlock()
 
 	observer := dialRaw(t, url, gm)
 	read(t, observer, "campaignSnapshot")
@@ -596,9 +615,9 @@ func TestStorageFailureStatePersistsUntilSuccessfulFlush(t *testing.T) {
 
 	deadline := time.Now().Add(time.Second)
 	for {
-		s.mu.Lock()
-		degraded := s.storageDegraded
-		s.mu.Unlock()
+		local.mu.Lock()
+		degraded := local.storageDegraded
+		local.mu.Unlock()
 		if !degraded {
 			break
 		}

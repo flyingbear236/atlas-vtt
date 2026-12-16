@@ -124,7 +124,12 @@ func (s *Server) sendFog(r fogRecipient, d *fogData, floor string) bool {
 	if len(tiles) == 0 {
 		return false
 	}
-	s.mu.Lock()
+	if r.p.owner != nil {
+		s = r.p.owner
+	}
+	if !s.mu.TryLock() {
+		return true
+	}
 	defer s.mu.Unlock()
 	p := r.p
 	if !s.peers[p] || p.fog != r.sub || p.region == nil || p.member.Revoked || p.playerPreview != a.preview || s.stopping {
@@ -179,46 +184,82 @@ func (s *Server) runFog() error {
 	nextSave := time.Now().Add(persistenceFlushInterval)
 	var nextWarning time.Time
 	more := false
-	for now := range ticker.C {
-		s.mu.Lock()
-		stop := s.stopping
-		save := stop || !now.Before(nextSave)
-		q := s.fog
-		if !more && !save && !q.refresh && !q.cleanup && len(q.pending) == 0 && fs.live != nil {
-			s.mu.Unlock()
+	var revision uint64
+	var requests <-chan fogSnapshotRequest
+	if s.hub != nil {
+		requests = s.hub.fogSnapshots
+	}
+	for {
+		var now time.Time
+		select {
+		case now = <-ticker.C:
+		case req := <-requests:
+			req.reply <- fs.snapshot(s.hub, req)
 			continue
 		}
-		s.fog = fogQueue{}
-		var manifest map[string]fogManifest
-		if q.cleanup || fs.live == nil {
-			manifest = s.fogManifest()
+		var sources []*Server
+		stop := false
+		if s.hub == nil {
+			sources = []*Server{s}
+			s.mu.Lock()
+			stop = s.stopping
+			s.mu.Unlock()
+		} else {
+			stop = s.hub.fogStop.Load()
+			for _, a := range s.hub.actors() {
+				sources = append(sources, a.local)
+			}
 		}
+		save := stop || !now.Before(nextSave)
+		var q fogQueue
 		var recipients []fogRecipient
 		active := map[fogAudience]bool{}
-		for p := range s.peers {
-			if p.fog == nil || p.region == nil || p.member.Revoked {
+		busy := map[string]bool{}
+		for _, local := range sources {
+			if stop {
+				local.mu.Lock()
+			} else if !local.mu.TryLock() {
+				if local.actor != nil {
+					busy[local.actor.id] = true
+				}
 				continue
 			}
-			ss := s.sessions[p.session]
-			if ss == nil {
-				continue
+			pending := local.fog
+			local.fog = fogQueue{}
+			q.cleanup = q.cleanup || pending.cleanup
+			q.refresh = q.refresh || pending.refresh
+			q.overloaded = q.overloaded || pending.overloaded
+			q.pending = append(q.pending, pending.pending...)
+			if save || more || pending.refresh || pending.cleanup || len(pending.pending) > 0 || fs.live == nil {
+				recipients = local.fogRecipients(recipients, active)
 			}
-			scene := ss.Scenes[p.sceneID]
-			if scene == nil || !scene.Published || !scene.ObstacleSettings.FieldOfView || !scene.ObstacleSettings.FogOfWar || !peerUsesPlayerProjection(p) || scene.Fog == nil || *scene.Fog != p.fog.audience.grid {
-				continue
+			local.mu.Unlock()
+		}
+		var manifest map[string]fogManifest
+		if s.hub != nil {
+			current := s.hub.fogRevision.Load()
+			if revision != current || fs.live == nil {
+				manifest = s.hub.fogManifest()
+				revision = current
 			}
-			a := p.fog.audience
-			active[a] = true
-			if a.preview {
-				for floor := range scene.Floors {
-					a.floor = floor
-					active[a] = true
+		} else if q.cleanup || fs.live == nil {
+			s.mu.Lock()
+			manifest = s.fogManifest()
+			s.mu.Unlock()
+		}
+		if save && len(busy) > 0 {
+			for key, d := range fs.loaded {
+				if busy[fs.live[key].campaign] {
+					for a := range d.sheets {
+						active[a] = true
+					}
 				}
 			}
-			recipients = append(recipients, fogRecipient{p, p.fog, *p.region})
 		}
-		s.mu.Unlock()
-
+		retry := more && len(busy) != 0
+		if !save && !more && !q.refresh && !q.cleanup && len(q.pending) == 0 && manifest == nil {
+			continue
+		}
 		fs.version++
 		var issue error
 		affected := map[string]bool{}
@@ -236,7 +277,7 @@ func (s *Server) runFog() error {
 				affected[fs.live[o.audience.grid.ID].campaign] = true
 			}
 		}
-		more = false
+		more = retry
 		if !stop {
 			for _, r := range recipients {
 				d, err := fs.load(r.sub.audience.grid.ID, now)
@@ -270,14 +311,61 @@ func (s *Server) runFog() error {
 		if issue != nil && !now.Before(nextWarning) {
 			nextWarning = now.Add(time.Minute)
 			s.diagnostic(slog.LevelWarn, "fog.degraded", "reason", issue.Error())
-			s.mu.Lock()
-			for p := range s.peers {
-				if affected[p.session] && memberIsGM(p.member) && len(p.out) < min(4, cap(p.out)) {
-					s.send(p, map[string]string{"type": "error", "message": "Не удалось обновить часть разведки. Проверьте лимиты и хранилище тумана войны."})
+			for _, local := range sources {
+				if !local.mu.TryLock() {
+					continue
 				}
+
+				for p := range local.peers {
+					if affected[p.session] && memberIsGM(p.member) && len(p.out) < min(4, cap(p.out)) {
+						local.send(p, map[string]string{"type": "error", "message": "Не удалось обновить часть разведки. Проверьте лимиты и хранилище тумана войны."})
+					}
+				}
+				local.mu.Unlock()
 			}
-			s.mu.Unlock()
 		}
 	}
-	return nil
+}
+
+func (s *Server) fogRecipients(recipients []fogRecipient, active map[fogAudience]bool) []fogRecipient {
+	for p := range s.peers {
+		if p.fog == nil || p.region == nil || p.member.Revoked {
+			continue
+		}
+		ss := s.sessions[p.session]
+		if ss == nil {
+			continue
+		}
+		scene := ss.Scenes[p.sceneID]
+		if scene == nil || !scene.Published || !scene.ObstacleSettings.FieldOfView || !scene.ObstacleSettings.FogOfWar || !peerUsesPlayerProjection(p) || scene.Fog == nil || *scene.Fog != p.fog.audience.grid {
+			continue
+		}
+		a := p.fog.audience
+		active[a] = true
+		if a.preview {
+			for floor := range scene.Floors {
+				a.floor = floor
+				active[a] = true
+			}
+		}
+		recipients = append(recipients, fogRecipient{p, p.fog, *p.region})
+	}
+
+	return recipients
+}
+
+func (h *campaignHub) fogManifest() map[string]fogManifest {
+	h.mu.Lock()
+	snapshots := make([]*map[string]fogManifest, 0, len(h.slots))
+	for _, slot := range h.slots {
+		snapshots = append(snapshots, slot.fog.Load())
+	}
+	h.mu.Unlock()
+	live := map[string]fogManifest{}
+	for _, snapshot := range snapshots {
+		for id, m := range *snapshot {
+			live[id] = m
+		}
+	}
+	return live
 }

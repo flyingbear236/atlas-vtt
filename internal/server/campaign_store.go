@@ -19,7 +19,7 @@ type campaignFile struct {
 }
 
 // The snapshot includes revisions, receipts and journals in the same commit
-// as the state. Store calls are synchronous under Server.mu in this stage.
+// as the state. The owner waits for the writer to confirm the batch.
 // Implementations must not retain references into Snapshot after Commit.
 type campaignWrite struct {
 	All         bool

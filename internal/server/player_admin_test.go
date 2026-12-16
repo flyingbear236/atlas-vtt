@@ -12,6 +12,7 @@ func TestFirstAdminAndPersistentAccess(t *testing.T) {
 	const adminName, adminPassword = "admin", "67"
 	root := t.TempDir()
 	s := testServer(t, root)
+	startTestActors(t, s)
 	handler := s.routes()
 	call := func(path string, body any, cookie *http.Cookie, expected int, result any) *http.Cookie {
 		t.Helper()

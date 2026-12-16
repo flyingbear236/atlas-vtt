@@ -54,7 +54,11 @@ func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
 			assets[assetID] = true
 		}
 	}
-	s.excludeRegisteredCampaignAssets(assets)
+	if s.hub != nil {
+		s.hub.excludeAssets(assets, campaignID)
+	} else {
+		s.excludeRegisteredCampaignAssets(assets)
+	}
 	oldPending := s.pendingAssetRemovals
 	if len(assets) != 0 {
 		s.pendingAssetRemovals = make(map[string]bool, len(oldPending)+len(assets))
@@ -72,22 +76,26 @@ func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		return
 	}
-	for _, scene := range ss.Scenes {
-		if scene.Fog != nil {
-			s.fog.cleanup = true
-		}
-		for _, decision := range scene.npcPending {
-			s.unscheduleNPC(decision)
-		}
-		for _, route := range scene.npcRoutes {
-			s.unscheduleNPC(route)
+	if s.hub != nil {
+		s.hub.slots[campaignID].assets.Store(&map[string]bool{})
+	} else {
+		for _, scene := range ss.Scenes {
+			if scene.Fog != nil {
+				s.fog.cleanup = true
+			}
+			for _, decision := range scene.npcPending {
+				s.unscheduleNPC(decision)
+			}
+			for _, route := range scene.npcRoutes {
+				s.unscheduleNPC(route)
+			}
 		}
 	}
 	for p := range s.peers {
 		if p.session == campaignID {
 			delete(s.previewPeers, p.previewAssetKey)
 			p.member.Revoked = true
-			p.conn.Close()
+			p.invalidate()
 		}
 	}
 	s.mu.Unlock()
@@ -133,6 +141,15 @@ func (s *Server) excludeRegisteredCampaignAssets(assets map[string]bool) {
 }
 
 func (s *Server) tryCleanCampaignAssets() {
+	if s.hub != nil {
+		if !s.hub.exports.TryLock() {
+			return
+		}
+		defer s.hub.exports.Unlock()
+		if len(s.pendingAssetRemovals) == 0 || s.database.uncertain.Load() {
+			return
+		}
+	}
 	// Image jobs can publish or reuse an asset before they register it.
 	select {
 	case s.imageJobs <- struct{}{}:
@@ -143,7 +160,11 @@ func (s *Server) tryCleanCampaignAssets() {
 
 	s.mu.Lock()
 	before := len(s.pendingAssetRemovals)
-	s.excludeRegisteredCampaignAssets(s.pendingAssetRemovals)
+	if s.hub != nil {
+		s.hub.excludeAssets(s.pendingAssetRemovals, "")
+	} else {
+		s.excludeRegisteredCampaignAssets(s.pendingAssetRemovals)
+	}
 	s.dirty = s.dirty || len(s.pendingAssetRemovals) != before
 	s.pending.global = s.pending.global || len(s.pendingAssetRemovals) != before
 	assets := maps.Clone(s.pendingAssetRemovals)
@@ -180,17 +201,4 @@ func (s *Server) tryCleanCampaignAssets() {
 	if failed != 0 {
 		s.diagnostic(slog.LevelWarn, "campaign.asset_cleanup_failed", "count", failed)
 	}
-}
-
-func (s *Server) retryCampaignAssetCleanup() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopping || len(s.pendingAssetRemovals) == 0 || s.database != nil && s.database.blocked != nil {
-		return
-	}
-	s.jobWG.Add(1)
-	go func() {
-		defer s.jobWG.Done()
-		s.tryCleanCampaignAssets()
-	}()
 }

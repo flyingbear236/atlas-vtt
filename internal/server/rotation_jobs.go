@@ -13,6 +13,8 @@ import (
 )
 
 type rotationJob struct {
+	mode       string
+	epoch      uint64
 	key        string
 	sessionID  string
 	sceneID    string
@@ -169,19 +171,30 @@ func (s *Server) rotationCommand(session *Session, p *peer, command Command) {
 		s.rejectRotationCommand(session, p, command, digest, "Сервер уже обрабатывает другое изображение")
 		return
 	}
-	job := &rotationJob{key: key, sessionID: session.ID, sceneID: sceneID, elementID: element.ID, memberID: p.member.ID, client: command.Client, seq: command.Seq, digest: digest, recipe: recipe, recipeHash: recipeHash, source: source, waiters: map[*peer]bool{p: true}}
+	job := &rotationJob{mode: session.CombatSceneID, epoch: scene.RealtimeMoveEpoch, key: key, sessionID: session.ID, sceneID: sceneID, elementID: element.ID, memberID: p.member.ID, client: command.Client, seq: command.Seq, digest: digest, recipe: recipe, recipeHash: recipeHash, source: source, waiters: map[*peer]bool{p: true}}
 	s.rotationJobs[key] = job
 	s.sendRotationJob(job, "processing", "Фиксация ротации выполняется")
+	if a := s.actor; a != nil {
+		a.hub.mu.Lock()
+		a.pins++
+		a.hub.leases.Add(1)
+		a.hub.mu.Unlock()
+	}
 	s.jobWG.Add(1)
 	go s.runRotationJob(job)
 }
 
 func (s *Server) runRotationJob(job *rotationJob) {
+	if s.actor != nil {
+		defer s.actor.release()
+	}
 	defer s.jobWG.Done()
 	defer func() { <-s.imageJobs }()
 	asset, processErr := raster.FixedRotationPreparer(s.jobContext, s.root, job.source, job.recipe, job.recipeHash)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.owned(func() { s.finishRotationJob(job, asset, processErr) })
+}
+
+func (s *Server) finishRotationJob(job *rotationJob, asset raster.Asset, processErr error) {
 	delete(s.rotationJobs, job.key)
 	session := s.sessions[job.sessionID]
 	if session == nil {
@@ -189,6 +202,7 @@ func (s *Server) runRotationJob(job *rotationJob) {
 		return
 	}
 	if s.stopping {
+		s.discardPreparedAssetLocked(asset.ID)
 		return
 	}
 	if processErr != nil {
@@ -201,6 +215,11 @@ func (s *Server) runRotationJob(job *rotationJob) {
 		return
 	}
 	scene := session.Scenes[job.sceneID]
+	if scene != nil && (scene.RealtimeMoveEpoch != job.epoch || session.CombatSceneID != job.mode) {
+		s.discardPreparedAssetLocked(asset.ID)
+		s.persistRotationReceipt(session, job, nil, previewContextChangedIssue)
+		return
+	}
 	if scene == nil {
 		s.persistRotationReceipt(session, job, &asset, "Сцена удалена во время обработки")
 		return

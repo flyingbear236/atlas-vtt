@@ -187,46 +187,46 @@ func suggestMediaPath(filename string, existing map[string]string) string {
 }
 
 func (s *Server) listRulesetMediaAssets(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	assets := make([]raster.Asset, 0)
-	for _, asset := range session.Assets {
-		if raster.IsCharacterArtworkAsset(asset) {
-			assets = append(assets, asset)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		session, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
 		}
-	}
-	sort.Slice(assets, func(i, j int) bool { return assets[i].ID < assets[j].ID })
-	reply(w, map[string]any{"assets": assets, "rulesetMedia": session.Ruleset.Media})
+		assets := make([]raster.Asset, 0)
+		for _, asset := range session.Assets {
+			if raster.IsCharacterArtworkAsset(asset) {
+				assets = append(assets, asset)
+			}
+		}
+		sort.Slice(assets, func(i, j int) bool { return assets[i].ID < assets[j].ID })
+		reply(w, map[string]any{"assets": assets, "rulesetMedia": session.Ruleset.Media})
+	})
 }
 
 func (s *Server) suggestRulesetMediaPath(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	name := r.URL.Query().Get("filename")
-	if len(name) > 255 {
-		fail(w, http.StatusBadRequest, "Filename too long")
-		return
-	}
-	existing := make(map[string]string, len(session.Ruleset.Media))
-	for path, assetID := range session.Ruleset.Media {
-		existing[path] = assetID
-	}
-	for _, path := range r.URL.Query()["used"] {
-		if err := validateRulesetMediaPath(path); err == nil {
-			existing[path] = ""
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		session, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
 		}
-	}
-	reply(w, map[string]string{"path": suggestMediaPath(name, existing)})
+		name := r.URL.Query().Get("filename")
+		if len(name) > 255 {
+			fail(w, http.StatusBadRequest, "Filename too long")
+			return
+		}
+		existing := make(map[string]string, len(session.Ruleset.Media))
+		for path, assetID := range session.Ruleset.Media {
+			existing[path] = assetID
+		}
+		for _, path := range r.URL.Query()["used"] {
+			if err := validateRulesetMediaPath(path); err == nil {
+				existing[path] = ""
+			}
+		}
+		reply(w, map[string]string{"path": suggestMediaPath(name, existing)})
+	})
 }
 
 // Upload registers an immutable image in the shared campaign asset store.
@@ -262,44 +262,42 @@ func (s *Server) uploadRulesetMedia(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, err.Error())
 		return
 	}
-	s.mu.Lock()
-	currentSession, currentMember := s.auth(r)
-	if s.stopping || r.Context().Err() != nil || currentSession != session || !memberIsGM(currentMember) {
-		s.discardPreparedAssetLocked(asset.ID)
-		s.mu.Unlock()
-		fail(w, http.StatusConflict, "Права изменились во время загрузки")
-		return
-	}
-	asset.Filename = mediaUploadFilename(r.URL.Query().Get("filename"), asset.Filename)
-	oldAssets, oldDirty := cloneAssetRegistry(session.Assets), s.dirty
-	oldMedia := session.MediaLibrary
-	if previous, ok := session.Assets[asset.ID]; ok {
-		asset.RetentionPolicy, asset.CreatedAt, asset.OrphanSince = previous.RetentionPolicy, previous.CreatedAt, previous.OrphanSince
-	}
-	session.Assets[asset.ID] = asset
-	if err = addUnsortedMedia(session, asset, r.URL.Query().Get("filename")); err != nil {
-		session.Assets = oldAssets
-		s.discardPreparedAssetLocked(asset.ID)
-		s.mu.Unlock()
-		fail(w, 400, err.Error())
-		return
-	}
-	refreshAssetOrphans(session, time.Now())
-	s.dirty = true
-	if err = s.saveCampaignLocked(session); err != nil {
-		session.Assets, s.dirty = oldAssets, oldDirty
-		session.MediaLibrary = oldMedia
-		s.discardPreparedAssetLocked(asset.ID)
-		s.mu.Unlock()
-		fail(w, http.StatusInternalServerError, "Ошибка сохранения media")
-		return
-	}
-	path := suggestMediaPath(r.URL.Query().Get("filename"), session.Ruleset.Media)
-	if session.MediaLibrary.Revision != oldMedia.Revision {
-		s.publishMediaRevision(session)
-	}
-	s.mu.Unlock()
-	reply(w, map[string]any{"asset": asset, "suggestedPath": path})
+	s.preparedHTTP(w, r, asset.ID, func(w http.ResponseWriter) {
+		currentSession, currentMember := s.auth(r)
+		if s.stopping || r.Context().Err() != nil || currentSession != session || !memberIsGM(currentMember) {
+			s.discardPreparedAssetLocked(asset.ID)
+			fail(w, http.StatusConflict, "Права изменились во время загрузки")
+			return
+		}
+		asset.Filename = mediaUploadFilename(r.URL.Query().Get("filename"), asset.Filename)
+		oldAssets, oldDirty := cloneAssetRegistry(session.Assets), s.dirty
+		oldMedia := session.MediaLibrary
+		if previous, ok := session.Assets[asset.ID]; ok {
+			asset.RetentionPolicy, asset.CreatedAt, asset.OrphanSince = previous.RetentionPolicy, previous.CreatedAt, previous.OrphanSince
+		}
+		session.Assets[asset.ID] = asset
+		if err = addUnsortedMedia(session, asset, r.URL.Query().Get("filename")); err != nil {
+			session.Assets = oldAssets
+			s.discardPreparedAssetLocked(asset.ID)
+			fail(w, 400, err.Error())
+			return
+		}
+		refreshAssetOrphans(session, time.Now())
+		s.dirty = true
+		if err = s.saveCampaignLocked(session); err != nil {
+			session.Assets, s.dirty = oldAssets, oldDirty
+			session.MediaLibrary = oldMedia
+			s.discardPreparedAssetLocked(asset.ID)
+			fail(w, http.StatusInternalServerError, "Ошибка сохранения media")
+			return
+		}
+		path := suggestMediaPath(r.URL.Query().Get("filename"), session.Ruleset.Media)
+		if session.MediaLibrary.Revision != oldMedia.Revision {
+			s.publishMediaRevision(session)
+		}
+
+		reply(w, map[string]any{"asset": asset, "suggestedPath": path})
+	})
 }
 
 // The shared campaign picker can display any registered image to a GM, even
@@ -349,61 +347,61 @@ func (s *Server) attachRulesetMedia(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Некорректный media request")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if !raster.IsCharacterArtworkAsset(session.Assets[req.AssetID]) {
-		fail(w, http.StatusBadRequest, "Изображение недоступно")
-		return
-	}
-	var existing []string
-	for name, id := range session.Ruleset.Media {
-		if id == req.AssetID {
-			existing = append(existing, name)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		session, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
 		}
-	}
-	if len(existing) != 0 {
-		sort.Strings(existing)
-		reply(w, map[string]any{"path": existing[0], "registryRevision": session.RegistryRevision})
-		return
-	}
-	if len(session.Ruleset.Media) >= maxRulesetMediaEntries {
-		fail(w, http.StatusBadRequest, "Media library is full")
-		return
-	}
-	if len(req.Filename) > 255 {
-		fail(w, http.StatusBadRequest, "Filename too long")
-		return
-	}
-	filename := strings.TrimSuffix(req.Filename, path.Ext(req.Filename)) + ".png"
-	name := suggestMediaPath(filename, session.Ruleset.Media)
-	previous := cloneRulesetSnapshot(session.Ruleset)
-	oldAssets, oldDirty, oldRevision := cloneAssetRegistry(session.Assets), s.dirty, session.RegistryRevision
-	if session.Ruleset.Media == nil {
-		session.Ruleset.Media = map[string]string{}
-	}
-	session.Ruleset.Media[name] = req.AssetID
-	if err := ValidateRulesetSnapshot(session.Ruleset); err != nil {
-		session.Ruleset = previous
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	refreshAssetOrphans(session, time.Now())
-	session.RegistryRevision++
-	s.dirty = true
-	if err := s.saveCampaignLocked(session); err != nil {
-		session.Ruleset = previous
-		session.Assets = oldAssets
-		session.RegistryRevision = oldRevision
-		s.dirty = oldDirty
-		fail(w, http.StatusInternalServerError, "Ошибка сохранения media")
-		return
-	}
-	s.publishRegistryChanged(session)
-	s.refreshCharacterWatches(session, nil, true)
-	reply(w, map[string]any{"path": name, "registryRevision": session.RegistryRevision})
+		if !raster.IsCharacterArtworkAsset(session.Assets[req.AssetID]) {
+			fail(w, http.StatusBadRequest, "Изображение недоступно")
+			return
+		}
+		var existing []string
+		for name, id := range session.Ruleset.Media {
+			if id == req.AssetID {
+				existing = append(existing, name)
+			}
+		}
+		if len(existing) != 0 {
+			sort.Strings(existing)
+			reply(w, map[string]any{"path": existing[0], "registryRevision": session.RegistryRevision})
+			return
+		}
+		if len(session.Ruleset.Media) >= maxRulesetMediaEntries {
+			fail(w, http.StatusBadRequest, "Media library is full")
+			return
+		}
+		if len(req.Filename) > 255 {
+			fail(w, http.StatusBadRequest, "Filename too long")
+			return
+		}
+		filename := strings.TrimSuffix(req.Filename, path.Ext(req.Filename)) + ".png"
+		name := suggestMediaPath(filename, session.Ruleset.Media)
+		previous := cloneRulesetSnapshot(session.Ruleset)
+		oldAssets, oldDirty, oldRevision := cloneAssetRegistry(session.Assets), s.dirty, session.RegistryRevision
+		if session.Ruleset.Media == nil {
+			session.Ruleset.Media = map[string]string{}
+		}
+		session.Ruleset.Media[name] = req.AssetID
+		if err := ValidateRulesetSnapshot(session.Ruleset); err != nil {
+			session.Ruleset = previous
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		refreshAssetOrphans(session, time.Now())
+		session.RegistryRevision++
+		s.dirty = true
+		if err := s.saveCampaignLocked(session); err != nil {
+			session.Ruleset = previous
+			session.Assets = oldAssets
+			session.RegistryRevision = oldRevision
+			s.dirty = oldDirty
+			fail(w, http.StatusInternalServerError, "Ошибка сохранения media")
+			return
+		}
+		s.publishRegistryChanged(session)
+		s.refreshCharacterWatches(session, nil, true)
+		reply(w, map[string]any{"path": name, "registryRevision": session.RegistryRevision})
+	})
 }

@@ -547,57 +547,57 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := vision.VisionVisualSettings{SoftEdges: *req.SoftEdges, RevealMS: *req.RevealMS, AngleOverride: *req.AngleOverride, CombatMoveMS: *req.CombatMoveMS, EntityFade: *req.EntityFade, ShapeMode: *req.ShapeMode, NearRadius: *req.NearRadius, ShapeOffset: *req.ShapeOffset}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	previous := visionVisualSettings(ss)
-	next.MemoryDisabled = previous.MemoryDisabled
-	if req.MemoryDisabled != nil {
-		next.MemoryDisabled = *req.MemoryDisabled
-	}
-	if previous == next {
-		reply(w, map[string]any{"visionVisual": next, "campaignRevision": ss.CampaignRevision})
-		return
-	}
-	geometryChanged := previous.AngleOverride != next.AngleOverride || previous.ShapeConfig() != next.ShapeConfig()
-	if geometryChanged || previous.MemoryDisabled != next.MemoryDisabled {
-		at := time.Now()
-		if err := s.settleNPCEvents(at); err != nil {
-			fail(w, http.StatusServiceUnavailable, err.Error())
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
 			return
 		}
-		s.checkpointSessionNPCs(ss, at)
-	}
-	old, rev, dirty := ss.VisionVisual, ss.CampaignRevision, s.dirty
-	ss.VisionVisual = &next
-	ss.CampaignRevision++
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		ss.VisionVisual, ss.CampaignRevision, s.dirty = old, rev, dirty
-		fail(w, 500, "Ошибка сохранения")
-		return
-	}
-	if previous.MemoryDisabled != next.MemoryDisabled {
-		for _, scene := range ss.Scenes {
-			scene.visionMemory = nil
+		previous := visionVisualSettings(ss)
+		next.MemoryDisabled = previous.MemoryDisabled
+		if req.MemoryDisabled != nil {
+			next.MemoryDisabled = *req.MemoryDisabled
 		}
-	}
-	for p := range s.peers {
-		if p.session == ss.ID {
-			if previous.MemoryDisabled != next.MemoryDisabled {
-				p.memorySent = nil
+		if previous == next {
+			reply(w, map[string]any{"visionVisual": next, "campaignRevision": ss.CampaignRevision})
+			return
+		}
+		geometryChanged := previous.AngleOverride != next.AngleOverride || previous.ShapeConfig() != next.ShapeConfig()
+		if geometryChanged || previous.MemoryDisabled != next.MemoryDisabled {
+			at := time.Now()
+			if err := s.settleNPCEvents(at); err != nil {
+				fail(w, http.StatusServiceUnavailable, err.Error())
+				return
 			}
-			s.send(p, map[string]any{"type": "visionVisualChanged", "visionVisual": next, "campaignRevision": ss.CampaignRevision})
+			s.checkpointSessionNPCs(ss, at)
 		}
-	}
-	if geometryChanged {
-		s.publishVisionCharacters(ss, nil)
-	}
-	reply(w, map[string]any{"visionVisual": next, "campaignRevision": ss.CampaignRevision})
+		old, rev, dirty := ss.VisionVisual, ss.CampaignRevision, s.dirty
+		ss.VisionVisual = &next
+		ss.CampaignRevision++
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			ss.VisionVisual, ss.CampaignRevision, s.dirty = old, rev, dirty
+			fail(w, 500, "Ошибка сохранения")
+			return
+		}
+		if previous.MemoryDisabled != next.MemoryDisabled {
+			for _, scene := range ss.Scenes {
+				scene.visionMemory = nil
+			}
+		}
+		for p := range s.peers {
+			if p.session == ss.ID {
+				if previous.MemoryDisabled != next.MemoryDisabled {
+					p.memorySent = nil
+				}
+				s.send(p, map[string]any{"type": "visionVisualChanged", "visionVisual": next, "campaignRevision": ss.CampaignRevision})
+			}
+		}
+		if geometryChanged {
+			s.publishVisionCharacters(ss, nil)
+		}
+		reply(w, map[string]any{"visionVisual": next, "campaignRevision": ss.CampaignRevision})
+	})
 }
 
 func validVisionShape(mode int) bool { return mode == 1 || mode >= 3 && mode <= 7 }

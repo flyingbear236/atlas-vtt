@@ -37,7 +37,7 @@ func (s *Server) restoreNPCOrders(now time.Time) {
 				}
 				r := &npcRoute{ss: ss, scene: scene, tokenID: token, index: -1}
 				scene.npcRoutes[token] = r
-				s.planNPC(r, now, true)
+				s.requestNPCPath(r, now)
 			}
 			s.syncNPCBehavior(ss, scene, now)
 		}
@@ -100,7 +100,7 @@ func (s *Server) resumeSceneNPCs(scene *Scene, now time.Time) {
 			s.dirty = true
 			s.markTokenPose(r.ss, scene, id)
 		}
-		s.planNPC(r, now, true)
+		s.requestNPCPath(r, now)
 	}
 	s.markNPCAdmin(scene, "")
 }
@@ -152,7 +152,7 @@ func (s *Server) replanSessionNPCs(ss *Session, at time.Time) {
 			if scene.NPCOrders[token].Activity != "" {
 				s.deferNPCPath(r)
 			} else {
-				s.planNPC(r, at, true)
+				s.requestNPCPath(r, at)
 			}
 		}
 		s.syncNPCBehavior(ss, scene, at)
@@ -340,7 +340,7 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 				if target.NPCOrders[r.tokenID].Activity != "" {
 					s.deferNPCPath(r)
 				} else {
-					s.planNPC(r, now, true)
+					s.requestNPCPath(r, now)
 				}
 				continue
 			}

@@ -16,6 +16,7 @@ import (
 func TestPlayerAccountAcrossCampaigns(t *testing.T) {
 	root := t.TempDir()
 	server := testServer(t, root)
+	startTestActors(t, server)
 	handler := server.routes()
 	const publicOrigin = "https://atlas-table.loca.lt"
 	request := func(path string, body any, auth string, cookie *http.Cookie, status int, result any) *http.Cookie {
@@ -136,6 +137,7 @@ func TestPlayerAccountAcrossCampaigns(t *testing.T) {
 		t.Fatal("persisted state contains a redeemed or permanent plaintext password", err)
 	}
 	restored := testServer(t, root)
+	startTestActors(t, restored)
 	handler = restored.routes()
 	var lobby struct{ Account *playerView }
 	request("/api/auth/status", map[string]any{}, "", cookie, 200, &lobby)

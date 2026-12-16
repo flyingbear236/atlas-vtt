@@ -2,6 +2,7 @@ package server
 
 import (
 	"container/heap"
+	"container/list"
 	"fmt"
 	"math"
 	"slices"
@@ -67,6 +68,7 @@ func (step npcRouteStep) pose(at time.Time) Token {
 }
 
 type npcRoute struct {
+	rebuild     *list.Element // one cancellable entry in the campaign path queue
 	decision    bool
 	ss          *Session
 	scene       *Scene
@@ -138,6 +140,10 @@ func (s *Server) wakeNPCScheduler() {
 	}
 }
 func (s *Server) unscheduleNPC(r *npcRoute) {
+	if r.rebuild != nil {
+		s.actor.paths.Remove(r.rebuild)
+		r.rebuild = nil
+	}
 	if r.index >= 0 {
 		heap.Remove(&s.npcEvents, r.index)
 		s.wakeNPCScheduler()
@@ -311,6 +317,50 @@ func (s *Server) takeNPCControl(scene *Scene, id string, now time.Time) Token {
 		s.markNPCAdmin(scene, id)
 	}
 	return scene.Tokens[id]
+}
+
+// Bulk geometry changes must invalidate old motion immediately. Until its
+// replacement is ready a route stays at its last checkpoint, so input need
+// not wait for hundreds of independent searches or replay missed contacts.
+func (s *Server) requestNPCPath(r *npcRoute, at time.Time) {
+	if s.actor == nil || len(r.scene.NPCOrders) <= 8 || r.scene.npcPause(r.ss) != "" {
+		s.planNPC(r, at, true)
+		return
+	}
+	if r.rebuild != nil {
+		return
+	}
+	s.unscheduleNPC(r)
+	r.step = npcRouteStep{}
+	r.path, r.nextPath, r.nextStep = nil, nil, nil
+	r.rebuild = s.actor.paths.PushBack(r)
+	s.changeNPCPlan(r)
+}
+
+func (a *campaignActor) rebuildPaths() {
+	s := a.local
+	start := time.Now()
+	for n := 0; n < 4 && a.paths.Len() != 0; n++ {
+		now := time.Now()
+		if n > 0 && now.Sub(start) >= 4*time.Millisecond {
+			return
+		}
+		if due, ok := s.nextNPCEvent(); ok && !due.After(now) {
+			return
+		}
+		r := a.paths.Front().Value.(*npcRoute)
+		s.unscheduleNPC(r)
+		sc := r.scene
+		if s.sessions[a.id] != r.ss || r.ss.Scenes[sc.ID] != sc || sc.npcRoutes[r.tokenID] != r {
+			continue
+		}
+		order, ok := sc.NPCOrders[r.tokenID]
+		if !ok || order.Anchor != npcAnchor(sc.Tokens[r.tokenID]) {
+			s.closeNPC(r)
+			continue
+		}
+		s.planNPC(r, now, true)
+	}
 }
 
 // Stop reasons are retained with the intention for geometry failures. Only

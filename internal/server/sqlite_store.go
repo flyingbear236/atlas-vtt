@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -61,6 +63,12 @@ CREATE INDEX author_parts ON change_parts(campaign,author,scene,commit_no);
 PRAGMA user_version=1;`
 
 type sqliteStore struct {
+	indexMu   sync.Mutex // directory only; individual indexes belong to their campaigns
+	writer    *sqliteWriter
+	readerURI string
+	reader    *sql.DB
+	uncertain atomic.Bool
+
 	db         *sql.DB
 	path       string
 	generation int64
@@ -99,6 +107,8 @@ func openSQLite(path string, create bool) (*sqliteStore, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	st := &sqliteStore{db: db, path: abs, index: make(map[string]rowIndex)}
+	u.RawQuery = "mode=ro&_pragma=busy_timeout(3000)"
+	st.readerURI = u.String()
 	if err = st.configure(create); err != nil {
 		db.Close()
 		return nil, err
@@ -153,7 +163,11 @@ func (st *sqliteStore) configure(create bool) error {
 	return nil
 }
 
-func (st *sqliteStore) Load() (campaignFile, error) {
+func (st *sqliteStore) Load() (campaignFile, error) { return st.loadValidated(nil) }
+
+// The service validates the database in campaign order. Compact each complete
+// campaign immediately so startup does not retain every scene and row digest.
+func (st *sqliteStore) loadValidated(compact func(*Session) (*Session, error)) (campaignFile, error) {
 	file := campaignFile{Version: 1, Sessions: map[string]*Session{}, Players: &playerAuthData{Accounts: map[string]*playerAccount{}}}
 	counts := map[string]int{}
 	rows, err := st.db.Query("SELECT campaign,entries FROM owners")
@@ -178,12 +192,38 @@ func (st *sqliteStore) Load() (campaignFile, error) {
 	}
 	defer rows.Close()
 	index := map[string]rowIndex{}
+	var previous string
+	finish := func(cid string) error {
+		if cid == "" || compact == nil {
+			return nil
+		}
+		ss := file.Sessions[cid]
+		if ss == nil || len(index[cid]) != counts[cid] {
+			return fmt.Errorf("incomplete campaign %s", cid)
+		}
+		head, err := compact(ss)
+		if err != nil {
+			return err
+		}
+		if head != ss {
+			file.Sessions[cid] = head
+			delete(index, cid)
+			delete(counts, cid)
+		}
+		return nil
+	}
 	for rows.Next() {
 		var cid string
 		var k rowKey
 		var data []byte
 		if err := rows.Scan(&cid, &k.kind, &k.scene, &k.floor, &k.id, &data); err != nil {
 			return file, err
+		}
+		if previous != cid {
+			if err := finish(previous); err != nil {
+				return file, err
+			}
+			previous = cid
 		}
 		if err := decodeRow(&file, cid, k, data); err != nil {
 			return file, fmt.Errorf("read campaign %s, %s: %w", cid, k.kind, err)
@@ -194,6 +234,9 @@ func (st *sqliteStore) Load() (campaignFile, error) {
 		index[cid][k] = sha256.Sum256(data)
 	}
 	if err := rows.Err(); err != nil {
+		return file, err
+	}
+	if err := finish(previous); err != nil {
 		return file, err
 	}
 	if len(index) != len(counts) || len(index[""]) == 0 {
@@ -212,7 +255,7 @@ func (st *sqliteStore) Load() (campaignFile, error) {
 }
 
 func (st *sqliteStore) Commit(w campaignWrite) error {
-	if st.blocked != nil {
+	if st.uncertain.Load() {
 		return st.blocked
 	}
 	batches, err := st.plan(w)
@@ -225,6 +268,16 @@ func (st *sqliteStore) Commit(w campaignWrite) error {
 	part, err := st.preparePart(w)
 	if err != nil {
 		return err
+	}
+	if st.writer != nil {
+		return st.writer.submit(batches, part, w.All)
+	}
+	return st.commitPrepared(batches, part, w.All)
+}
+
+func (st *sqliteStore) commitPrepared(batches map[string]*rowBatch, part *storedPart, all bool) error {
+	if st.uncertain.Load() {
+		return st.blocked
 	}
 	commitID := id()
 	tx, err := st.db.Begin()
@@ -256,6 +309,7 @@ func (st *sqliteStore) Commit(w campaignWrite) error {
 		var generation int64
 		if check := st.db.QueryRow("SELECT last_commit,generation FROM storage WHERE singleton=1").Scan(&actual, &generation); check != nil || (generation != st.generation && actual != commitID) {
 			st.blocked = fmt.Errorf("uncertain SQLite commit, restart required: %w", err)
+			st.uncertain.Store(true)
 			return st.blocked
 		}
 		if actual != commitID {
@@ -265,20 +319,22 @@ func (st *sqliteStore) Commit(w campaignWrite) error {
 	st.generation++
 	for cid, b := range batches {
 		if b == nil {
-			delete(st.index, cid)
+			st.replaceIndex(cid, nil)
 			continue
 		}
-		if st.index[cid] == nil {
-			st.index[cid] = rowIndex{}
+		idx := b.old
+		if idx == nil {
+			idx = rowIndex{}
+			st.replaceIndex(cid, idx)
 		}
 		for k, data := range b.changed {
 			if data == nil {
-				delete(st.index[cid], k)
+				delete(idx, k)
 			} else {
-				if _, exists := st.index[cid][k]; !exists && k.kind == "asset" && !w.All && identity.ValidHex(k.id, sha256.Size) {
+				if _, exists := idx[k]; !exists && k.kind == "asset" && !all && identity.ValidHex(k.id, sha256.Size) {
 					_ = os.Remove(filepath.Join(filepath.Dir(st.path), "assets", raster.PendingPublication+k.id))
 				}
-				st.index[cid][k] = sha256.Sum256(data)
+				idx[k] = sha256.Sum256(data)
 			}
 		}
 	}

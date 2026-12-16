@@ -191,14 +191,14 @@ func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[
 				s.cancelNPCDecision(scene, id)
 			}
 			for _, r := range scene.npcRoutes {
-				s.planNPC(r, at, true)
+				s.requestNPCPath(r, at)
 			}
 		} else {
 			for id, r := range scene.npcRoutes {
 				if scene.NPCOrders[id].Activity != "" {
 					s.deferNPCPath(r)
 				} else {
-					s.planNPC(r, at, true)
+					s.requestNPCPath(r, at)
 				}
 			}
 		}

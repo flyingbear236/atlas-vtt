@@ -36,40 +36,40 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Некорректный артворк или слишком длинное описание")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if !memberCanAccessCharacter(ss, m, req.CharacterID) {
-		fail(w, 403, "Персонаж недоступен")
-		return
-	}
-	old := ss.CharacterInstances[req.CharacterID]
-	next := old
-	next.PortraitText = strings.TrimSpace(req.Text)
-	if !req.KeepImage {
-		if req.AssetID != "" && (!raster.UniversalMedia(ss.Assets[req.AssetID]) || !(req.AssetID == characterPortraitAsset(ss, old) || avatarAssetVisibleTo(ss, m, req.AssetID))) {
-			fail(w, 403, "Изображение недоступно")
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if !memberCanAccessCharacter(ss, m, req.CharacterID) {
+			fail(w, 403, "Персонаж недоступен")
 			return
 		}
-		next.PortraitAssetID, next.PortraitPath = req.AssetID, ""
-	}
-	if next.PortraitAssetID == old.PortraitAssetID && next.PortraitPath == old.PortraitPath && next.PortraitText == old.PortraitText {
-		reply(w, map[string]any{"assetId": characterPortraitAsset(ss, old), "text": old.PortraitText})
-		return
-	}
-	assets, rev, dirty := cloneAssetRegistry(ss.Assets), ss.CharacterRevision, s.dirty
-	ss.CharacterInstances[req.CharacterID] = next
-	ss.CharacterRevision++
-	refreshAssetOrphans(ss, time.Now())
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		ss.CharacterInstances[req.CharacterID], ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
-		fail(w, 500, "Ошибка сохранения артворка")
-		return
-	}
-	s.refreshCharacterWatches(ss, map[string]bool{req.CharacterID: false}, false)
-	s.publishBestiaryChanged(ss)
-	reply(w, map[string]any{"assetId": characterPortraitAsset(ss, next), "text": next.PortraitText})
+		old := ss.CharacterInstances[req.CharacterID]
+		next := old
+		next.PortraitText = strings.TrimSpace(req.Text)
+		if !req.KeepImage {
+			if req.AssetID != "" && (!raster.UniversalMedia(ss.Assets[req.AssetID]) || !(req.AssetID == characterPortraitAsset(ss, old) || avatarAssetVisibleTo(ss, m, req.AssetID))) {
+				fail(w, 403, "Изображение недоступно")
+				return
+			}
+			next.PortraitAssetID, next.PortraitPath = req.AssetID, ""
+		}
+		if next.PortraitAssetID == old.PortraitAssetID && next.PortraitPath == old.PortraitPath && next.PortraitText == old.PortraitText {
+			reply(w, map[string]any{"assetId": characterPortraitAsset(ss, old), "text": old.PortraitText})
+			return
+		}
+		assets, rev, dirty := cloneAssetRegistry(ss.Assets), ss.CharacterRevision, s.dirty
+		ss.CharacterInstances[req.CharacterID] = next
+		ss.CharacterRevision++
+		refreshAssetOrphans(ss, time.Now())
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			ss.CharacterInstances[req.CharacterID], ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
+			fail(w, 500, "Ошибка сохранения артворка")
+			return
+		}
+		s.refreshCharacterWatches(ss, map[string]bool{req.CharacterID: false}, false)
+		s.publishBestiaryChanged(ss)
+		reply(w, map[string]any{"assetId": characterPortraitAsset(ss, next), "text": next.PortraitText})
+	})
 }
 
 // Only the specific loaded, visible token can expose its public handout.
@@ -146,81 +146,81 @@ func (s *Server) setSheetArtwork(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Некорректный артворк")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	if req.AssetID != "" && !raster.IsCharacterArtworkAsset(ss.Assets[req.AssetID]) {
-		fail(w, 400, "Изображение недоступно")
-		return
-	}
-	var dest *map[string]string
-	switch req.Kind {
-	case "item":
-		if ss.Ruleset.Registry.Objects[req.ID] == nil {
-			fail(w, 404, "Предмет не найден")
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
 			return
 		}
-		dest = &ss.ItemArtwork
-	case "effect":
-		req.ID = sheetEffectDefinitionID(req.ID)
-		if ss.Ruleset.Registry.Effects[req.ID] == nil {
-			fail(w, 404, "Эффект не найден")
+		if req.AssetID != "" && !raster.IsCharacterArtworkAsset(ss.Assets[req.AssetID]) {
+			fail(w, 400, "Изображение недоступно")
 			return
 		}
-		dest = &ss.EffectArtwork
-	default:
-		fail(w, 400, "Неизвестный вид артворка")
-		return
-	}
-	if (*dest)[req.ID] == req.AssetID {
+		var dest *map[string]string
+		switch req.Kind {
+		case "item":
+			if ss.Ruleset.Registry.Objects[req.ID] == nil {
+				fail(w, 404, "Предмет не найден")
+				return
+			}
+			dest = &ss.ItemArtwork
+		case "effect":
+			req.ID = sheetEffectDefinitionID(req.ID)
+			if ss.Ruleset.Registry.Effects[req.ID] == nil {
+				fail(w, 404, "Эффект не найден")
+				return
+			}
+			dest = &ss.EffectArtwork
+		default:
+			fail(w, 400, "Неизвестный вид артворка")
+			return
+		}
+		if (*dest)[req.ID] == req.AssetID {
+			reply(w, map[string]any{"assetId": req.AssetID})
+			return
+		}
+		old, assets, rev, dirty := *dest, cloneAssetRegistry(ss.Assets), ss.CharacterRevision, s.dirty
+		next := maps.Clone(old)
+		if next == nil {
+			next = map[string]string{}
+		}
+		if req.AssetID == "" {
+			delete(next, req.ID)
+		} else {
+			next[req.ID] = req.AssetID
+		}
+		*dest = next
+		ss.CharacterRevision++
+		refreshAssetOrphans(ss, time.Now())
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			*dest, ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
+			fail(w, 500, "Ошибка сохранения артворка")
+			return
+		}
+		ss.sheetArtworkRevision++
+		if req.Kind == "effect" {
+			for p := range s.peers {
+				if p.session != ss.ID {
+					continue
+				}
+				scene := ss.Scenes[p.sceneID]
+				if !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+					continue
+				}
+				floor := currentFloorForPeer(p, scene)
+				hints := projectActionHints(ss, scene, floor, p.region, visionForPeer(ss, scene, p, floor), peerUsesPlayerProjection(p))
+				s.send(p, map[string]any{"type": "spatialHints", "sceneId": scene.ID, "floorId": floor, "actionHints": p.trackActionHints(hints)})
+			}
+			for _, scene := range ss.Scenes {
+				if len(scene.Areas) > 0 {
+					s.publishAreaState(ss, scene)
+				}
+			}
+		}
+		s.refreshCharacterWatches(ss, nil, true)
 		reply(w, map[string]any{"assetId": req.AssetID})
-		return
-	}
-	old, assets, rev, dirty := *dest, cloneAssetRegistry(ss.Assets), ss.CharacterRevision, s.dirty
-	next := maps.Clone(old)
-	if next == nil {
-		next = map[string]string{}
-	}
-	if req.AssetID == "" {
-		delete(next, req.ID)
-	} else {
-		next[req.ID] = req.AssetID
-	}
-	*dest = next
-	ss.CharacterRevision++
-	refreshAssetOrphans(ss, time.Now())
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		*dest, ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
-		fail(w, 500, "Ошибка сохранения артворка")
-		return
-	}
-	ss.sheetArtworkRevision++
-	if req.Kind == "effect" {
-		for p := range s.peers {
-			if p.session != ss.ID {
-				continue
-			}
-			scene := ss.Scenes[p.sceneID]
-			if !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
-				continue
-			}
-			floor := currentFloorForPeer(p, scene)
-			hints := projectActionHints(ss, scene, floor, p.region, visionForPeer(ss, scene, p, floor), peerUsesPlayerProjection(p))
-			s.send(p, map[string]any{"type": "spatialHints", "sceneId": scene.ID, "floorId": floor, "actionHints": p.trackActionHints(hints)})
-		}
-		for _, scene := range ss.Scenes {
-			if len(scene.Areas) > 0 {
-				s.publishAreaState(ss, scene)
-			}
-		}
-	}
-	s.refreshCharacterWatches(ss, nil, true)
-	reply(w, map[string]any{"assetId": req.AssetID})
+	})
 }
 
 // Resolve only media referenced by an accessible character. No catalog paths or

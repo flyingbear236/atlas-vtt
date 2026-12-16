@@ -216,16 +216,17 @@ func campaignMediaSnapshot(ss *Session) campaignMediaView {
 }
 
 func (s *Server) readCampaignMedia(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	ss, m := s.auth(r)
-	if !memberIsGM(m) {
-		s.mu.Unlock()
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	v := campaignMediaSnapshot(ss)
-	s.mu.Unlock()
-	reply(w, v)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if !memberIsGM(m) {
+
+			fail(w, 403, "Нужны права ведущего")
+			return
+		}
+		v := campaignMediaSnapshot(ss)
+
+		reply(w, v)
+	})
 }
 
 func (s *Server) publishMediaRevision(ss *Session) {
@@ -438,31 +439,31 @@ func (s *Server) operateCampaignMedia(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Некорректная операция")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	if s.stopping {
-		fail(w, 503, "Сервер останавливается")
-		return
-	}
-	if req.Revision != ss.MediaLibrary.Revision {
-		fail(w, 409, "Медиатека изменилась. Повторите операцию")
-		return
-	}
-	next, err := applyMediaOperation(ss.MediaLibrary, req)
-	if err != nil {
-		fail(w, 400, err.Error())
-		return
-	}
-	if err = s.commitCampaignMedia(ss, next, nil); err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	reply(w, campaignMediaSnapshot(ss))
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
+			return
+		}
+		if s.stopping {
+			fail(w, 503, "Сервер останавливается")
+			return
+		}
+		if req.Revision != ss.MediaLibrary.Revision {
+			fail(w, 409, "Медиатека изменилась. Повторите операцию")
+			return
+		}
+		next, err := applyMediaOperation(ss.MediaLibrary, req)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if err = s.commitCampaignMedia(ss, next, nil); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		reply(w, campaignMediaSnapshot(ss))
+	})
 }
 
 // Gallery representations are immutable, small PNGs. For tiled images use the
@@ -802,65 +803,65 @@ func (s *Server) importCampaignMedia(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, member := s.auth(r)
-	if current != ss || !memberIsGM(member) || s.stopping || r.Context().Err() != nil {
-		fail(w, 409, "Кампания изменилась во время импорта")
-		return
-	}
-	next := cloneCampaignMedia(ss.MediaLibrary)
-	ns, err = newMediaNamespace(next)
-	if err != nil || !ns.hasDir(dest) {
-		fail(w, 409, "Папка назначения изменилась")
-		return
-	}
-	added := map[string]raster.Asset{}
-	for _, d := range j.dirs {
-		if ns.hasDir(d) {
-			continue
-		}
-		if len(next.Directories) >= maxLibraryDirectories {
-			j.issue(d, errors.New("Лимит папок"))
-			continue
-		}
-		if err = ns.addDir(d); err != nil {
-			j.issue(d, err)
-			continue
-		}
-		next.Directories = append(next.Directories, d)
-	}
-	for _, item := range j.items {
-		addedPath, addErr := ns.addFile(&next, item.path, CampaignMediaEntry{item.asset.ID, time.Now().Unix()}, true)
-		if err = addErr; err != nil {
-			j.issue(item.path, err)
-			continue
-		}
-		added[item.asset.ID] = item.asset
-		j.result.Imported++
-		j.result.Paths = append(j.result.Paths, addedPath)
-	}
-	if j.result.Imported > 0 || len(next.Directories) != len(ss.MediaLibrary.Directories) {
-		if err = s.commitCampaignMedia(ss, next, added); err != nil {
-			fail(w, 500, err.Error())
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		current, member := s.auth(r)
+		if current != ss || !memberIsGM(member) || s.stopping || r.Context().Err() != nil {
+			fail(w, 409, "Кампания изменилась во время импорта")
 			return
 		}
-	}
-	j.result.Catalog = campaignMediaSnapshot(ss)
-	level := slog.LevelInfo
-	if j.result.Skipped > 0 || len(j.result.Issues) > 0 {
-		level = slog.LevelWarn
-	}
-	if s.diag.Enabled(level) {
-		s.diagnostic(level, "media.import_completed", "campaign", ss.ID, "imported", j.result.Imported, "skipped", j.result.Skipped, "issues", len(j.result.Issues))
-		for i, issue := range j.result.Issues {
-			if i >= 8 {
-				break
-			}
-			s.diagnostic(slog.LevelWarn, "media.import_issue", "campaign", ss.ID, "reason", diagnostics.Reason(issue.Message))
+		next := cloneCampaignMedia(ss.MediaLibrary)
+		ns, err = newMediaNamespace(next)
+		if err != nil || !ns.hasDir(dest) {
+			fail(w, 409, "Папка назначения изменилась")
+			return
 		}
-	}
-	reply(w, j.result)
+		added := map[string]raster.Asset{}
+		for _, d := range j.dirs {
+			if ns.hasDir(d) {
+				continue
+			}
+			if len(next.Directories) >= maxLibraryDirectories {
+				j.issue(d, errors.New("Лимит папок"))
+				continue
+			}
+			if err = ns.addDir(d); err != nil {
+				j.issue(d, err)
+				continue
+			}
+			next.Directories = append(next.Directories, d)
+		}
+		for _, item := range j.items {
+			addedPath, addErr := ns.addFile(&next, item.path, CampaignMediaEntry{item.asset.ID, time.Now().Unix()}, true)
+			if err = addErr; err != nil {
+				j.issue(item.path, err)
+				continue
+			}
+			added[item.asset.ID] = item.asset
+			j.result.Imported++
+			j.result.Paths = append(j.result.Paths, addedPath)
+		}
+		if j.result.Imported > 0 || len(next.Directories) != len(ss.MediaLibrary.Directories) {
+			if err = s.commitCampaignMedia(ss, next, added); err != nil {
+				fail(w, 500, err.Error())
+				return
+			}
+		}
+		j.result.Catalog = campaignMediaSnapshot(ss)
+		level := slog.LevelInfo
+		if j.result.Skipped > 0 || len(j.result.Issues) > 0 {
+			level = slog.LevelWarn
+		}
+		if s.diag.Enabled(level) {
+			s.diagnostic(level, "media.import_completed", "campaign", ss.ID, "imported", j.result.Imported, "skipped", j.result.Skipped, "issues", len(j.result.Issues))
+			for i, issue := range j.result.Issues {
+				if i >= 8 {
+					break
+				}
+				s.diagnostic(slog.LevelWarn, "media.import_issue", "campaign", ss.ID, "reason", diagnostics.Reason(issue.Message))
+			}
+		}
+		reply(w, j.result)
+	})
 }
 
 // Choose the nearest visual layer below a token layer, then above. The
@@ -947,6 +948,7 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		planned[p] = a
 	}
+	mode, epoch := initial.CombatSceneID, sceneBefore.RealtimeMoveEpoch
 	s.mu.Unlock()
 	for _, a := range planned {
 		if err := s.ensureUniversalPart(r.Context(), a, "scene"); err != nil {
@@ -954,75 +956,75 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss != initial || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	if s.stopping {
-		fail(w, 503, "Сервер останавливается")
-		return
-	}
-	scene := ss.Scenes[req.SceneID]
-	if scene == nil {
-		fail(w, 404, "Сцена не найдена")
-		return
-	}
-	layer, err := mediaPlacementLayer(scene, req.FloorID, req.LayerID)
-	if err != nil {
-		fail(w, 400, err.Error())
-		return
-	}
-	z := 0
-	for _, e := range scene.Elements {
-		if e.LayerID == layer.ID && e.ZOrder >= z {
-			z = e.ZOrder + 1
-		}
-	}
-	items := make([]SceneElement, 0, len(req.Paths))
-	for i, p := range req.Paths {
-		e := ss.MediaLibrary.Files[p]
-		a := ss.Assets[e.AssetID]
-		if a.ID == "" || a.ID != planned[p].ID || !raster.IsSceneRasterKind(a.Kind) {
-			fail(w, 400, "Изображение больше недоступно: "+p)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss != initial || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
 			return
 		}
-		t := raster.Transform{X: req.X - float64(a.Width)/2 + float64(i*24), Y: req.Y - float64(a.Height)/2 + float64(i*24), Width: float64(a.Width), Height: float64(a.Height)}
-		if !validTransform(t) {
-			fail(w, 400, "Некорректные координаты")
+		if s.stopping {
+			fail(w, 503, "Сервер останавливается")
 			return
 		}
-		items = append(items, SceneElement{ID: id(), FloorID: layer.FloorID, LayerID: layer.ID, AssetID: a.ID, Name: strings.TrimSuffix(path.Base(p), path.Ext(p)), Transform: t, ZOrder: z + i, Visible: true, Opacity: 1, Locked: layer.Locked})
-	}
-	oldRev, oldDirty := scene.Revision, s.dirty
-	runtime := scene.ensureRuntime()
-	for _, e := range items {
-		scene.Elements[e.ID] = e
-	}
-	scene.Revision++
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		for _, e := range items {
-			delete(scene.Elements, e.ID)
+		scene := ss.Scenes[req.SceneID]
+		if scene != sceneBefore || ss.CombatSceneID != mode || scene.RealtimeMoveEpoch != epoch {
+			fail(w, 404, "Сцена не найдена")
+			return
 		}
-		scene.Revision, s.dirty = oldRev, oldDirty
-		fail(w, 500, "Ошибка сохранения сцены")
-		return
-	}
-	// One batched commit; existing element runtime and publication paths preserve
-	// GM catalogs, viewport filtering and private object interaction properties.
-	for _, e := range items {
-		runtime.addElement(e)
-	}
-	runtime.revision = scene.Revision
-	if len(items) > 32 {
-		s.publishSceneSnapshot(ss, scene.ID)
-	} else {
-		for _, e := range items {
-			s.publishElement(ss, scene.ID, SceneElement{}, false, e, true, false)
+		layer, err := mediaPlacementLayer(scene, req.FloorID, req.LayerID)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
 		}
-	}
-	reply(w, map[string]any{"count": len(items), "layerId": layer.ID, "layerName": layer.Name})
+		z := 0
+		for _, e := range scene.Elements {
+			if e.LayerID == layer.ID && e.ZOrder >= z {
+				z = e.ZOrder + 1
+			}
+		}
+		items := make([]SceneElement, 0, len(req.Paths))
+		for i, p := range req.Paths {
+			e := ss.MediaLibrary.Files[p]
+			a := ss.Assets[e.AssetID]
+			if a.ID == "" || a.ID != planned[p].ID || !raster.IsSceneRasterKind(a.Kind) {
+				fail(w, 400, "Изображение больше недоступно: "+p)
+				return
+			}
+			t := raster.Transform{X: req.X - float64(a.Width)/2 + float64(i*24), Y: req.Y - float64(a.Height)/2 + float64(i*24), Width: float64(a.Width), Height: float64(a.Height)}
+			if !validTransform(t) {
+				fail(w, 400, "Некорректные координаты")
+				return
+			}
+			items = append(items, SceneElement{ID: id(), FloorID: layer.FloorID, LayerID: layer.ID, AssetID: a.ID, Name: strings.TrimSuffix(path.Base(p), path.Ext(p)), Transform: t, ZOrder: z + i, Visible: true, Opacity: 1, Locked: layer.Locked})
+		}
+		oldRev, oldDirty := scene.Revision, s.dirty
+		runtime := scene.ensureRuntime()
+		for _, e := range items {
+			scene.Elements[e.ID] = e
+		}
+		scene.Revision++
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			for _, e := range items {
+				delete(scene.Elements, e.ID)
+			}
+			scene.Revision, s.dirty = oldRev, oldDirty
+			fail(w, 500, "Ошибка сохранения сцены")
+			return
+		}
+		// One batched commit; existing element runtime and publication paths preserve
+		// GM catalogs, viewport filtering and private object interaction properties.
+		for _, e := range items {
+			runtime.addElement(e)
+		}
+		runtime.revision = scene.Revision
+		if len(items) > 32 {
+			s.publishSceneSnapshot(ss, scene.ID)
+		} else {
+			for _, e := range items {
+				s.publishElement(ss, scene.ID, SceneElement{}, false, e, true, false)
+			}
+		}
+		reply(w, map[string]any{"count": len(items), "layerId": layer.ID, "layerName": layer.Name})
+	})
 }

@@ -318,13 +318,16 @@ func (s *Server) deleteAccount(w http.ResponseWriter, id string, target *playerA
 }
 
 func (s *Server) refreshMemberAccess(ss *Session, member *Member) {
+	if s.hub != nil && s.actor == nil {
+		s = s.hub.slots[ss.ID].live.local
+	}
 	ss.areaModifiersDirty = true
 	s.publishBestiaryChanged(ss)
 	connected := false
 	for peer := range s.peers {
 		if peer.session == ss.ID && peer.member == member {
 			connected = true
-			peer.conn.Close()
+			peer.invalidate()
 		}
 	}
 	if !connected {

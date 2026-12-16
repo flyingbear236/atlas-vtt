@@ -18,6 +18,9 @@ import (
 )
 
 func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error) {
+	return openServer(root, false, rulesetDefaults...)
+}
+func openServer(root string, service bool, rulesetDefaults ...RulesetSnapshot) (*Server, error) {
 	if len(rulesetDefaults) > 1 {
 		return nil, errors.New("only one default ruleset may be configured")
 	}
@@ -50,7 +53,32 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 			}
 		}
 	}()
-	file, err := store.Load()
+	var file campaignFile
+	var upgrades map[string]*Session
+	if service && s.database != nil {
+		s.cold = map[string]*campaignSlot{}
+		upgrades = map[string]*Session{}
+		fogIDs := map[string]bool{}
+		file, err = s.database.loadValidated(func(ss *Session) (*Session, error) {
+			check := Server{database: s.database, sessions: map[string]*Session{ss.ID: ss}}
+			changed, err := check.initializeWithFog(fogIDs)
+			if err != nil {
+				return nil, err
+			}
+			if changed {
+				upgrades[ss.ID] = ss
+				return ss, nil
+			}
+			if needsSimulation(ss) {
+				return ss, nil
+			}
+			slot := newCampaignSlot(ss)
+			s.cold[ss.ID] = slot
+			return slot.head.Load(), nil
+		})
+	} else {
+		file, err = store.Load()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -61,11 +89,42 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 	if err := s.initPlayerAuth(); err != nil {
 		return nil, fmt.Errorf("invalid saved player accounts: %w", err)
 	}
+	if s.cold == nil {
+		migrated, err := s.initializeSessions()
+		if err != nil {
+			return nil, err
+		}
+		if s.database == nil {
+			if err := s.migrateDatabase(); err != nil {
+				return nil, fmt.Errorf("initialize Atlas database: %w", err)
+			}
+		} else if migrated {
+			s.dirty = true
+			if err := s.saveLocked(); err != nil {
+				return nil, fmt.Errorf("save migrated sessions: %w", err)
+			}
+		}
+	} else if len(upgrades) > 0 {
+		s.dirty = true
+		if err := s.persistLocked(campaignWrite{Full: upgrades}); err != nil {
+			return nil, fmt.Errorf("save migrated sessions: %w", err)
+		}
+	}
+	if err := ensureActiveMarker(root); err != nil {
+		return nil, err
+	}
+	ready = true
+	return s, nil
+}
+
+func (s *Server) initializeSessions() (bool, error) {
+	return s.initializeWithFog(map[string]bool{})
+}
+func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 	migrated := false
-	fogIDs := map[string]bool{}
 	for sessionID, ss := range s.sessions {
 		if sessionID == "" || ss == nil || ss.ID != sessionID || ss.Invite == "" || len(ss.Members) == 0 || ss.Keys == nil || ss.Assets == nil || ss.Scenes == nil || ss.CampaignRevision == 0 {
-			return nil, fmt.Errorf("invalid session %s", sessionID)
+			return false, fmt.Errorf("invalid session %s", sessionID)
 		}
 		if ss.Receipts == nil {
 			ss.Receipts = map[string]Receipt{}
@@ -94,14 +153,14 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 				migrated = true
 			}
 			if asset.ID != assetID || asset.Width <= 0 || asset.Height <= 0 || (!raster.IsSceneRasterKind(asset.Kind) && asset.Kind != raster.AssetKindToken && asset.Kind != raster.AssetKindAvatar) || (asset.RenderMode != raster.RenderModeBitmap && asset.RenderMode != raster.RenderModeTiled) || (asset.RenderMode == raster.RenderModeTiled && (!raster.IsSceneRasterKind(asset.Kind) || asset.Levels < 1)) || !raster.ValidTilePresence(asset) {
-				return nil, fmt.Errorf("invalid asset in session %s", sessionID)
+				return false, fmt.Errorf("invalid asset in session %s", sessionID)
 			}
 			if asset.RetentionPolicy == "" {
 				asset.RetentionPolicy = raster.AssetReclaimable
 				migrated = true
 			}
 			if asset.RetentionPolicy != raster.AssetKeep && asset.RetentionPolicy != raster.AssetReclaimable {
-				return nil, fmt.Errorf("invalid asset retention in session %s", sessionID)
+				return false, fmt.Errorf("invalid asset retention in session %s", sessionID)
 			}
 			if asset.MimeType == "" {
 				asset.MimeType = "image/png"
@@ -115,12 +174,12 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 		}
 		for assetID, asset := range ss.Assets {
 			if provenance := asset.Provenance; provenance != nil && (provenance.Operation != "fixRotation" || provenance.SourceAssetID == "" || provenance.SourceAssetID == assetID || ss.Assets[provenance.SourceAssetID].ID == "" || provenance.RecipeHash == "" || provenance.RecipeVersion == "") {
-				return nil, fmt.Errorf("invalid derived asset in session %s", sessionID)
+				return false, fmt.Errorf("invalid derived asset in session %s", sessionID)
 			}
 		}
 		for sceneID, scene := range ss.Scenes {
 			if scene == nil || scene.ID != sceneID || scene.Name == "" {
-				return nil, fmt.Errorf("invalid scene in session %s", sessionID)
+				return false, fmt.Errorf("invalid scene in session %s", sessionID)
 			}
 		}
 		if migrateLegacyTokenCharacters(ss) {
@@ -128,11 +187,11 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 		}
 		for sceneID, scene := range ss.Scenes {
 			if scene.ModelVersion != geom.SceneModelVersion {
-				return nil, fmt.Errorf("unsupported scene model version %d in scene %s (expected %d); remove or recreate the development data", scene.ModelVersion, sceneID, geom.SceneModelVersion)
+				return false, fmt.Errorf("unsupported scene model version %d in scene %s (expected %d); remove or recreate the development data", scene.ModelVersion, sceneID, geom.SceneModelVersion)
 			}
 			if grid := scene.Fog; grid != nil {
 				if !identity.ValidHex(grid.ID, 16) || fogIDs[grid.ID] || !(grid.Step >= 1 && grid.Step <= maxVisionWorldRadius) {
-					return nil, fmt.Errorf("invalid fog grid in scene %s", sceneID)
+					return false, fmt.Errorf("invalid fog grid in scene %s", sceneID)
 				}
 				fogIDs[grid.ID] = true
 			} else if scene.ObstacleSettings.FogOfWar {
@@ -146,22 +205,22 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 				migrated = true
 			}
 			if !validateSceneStructure(scene, ss.Assets, ss.Members) {
-				return nil, fmt.Errorf("invalid scene %s in session %s", sceneID, sessionID)
+				return false, fmt.Errorf("invalid scene %s in session %s", sceneID, sessionID)
 			}
 			if err := validateSceneObstacleReferences(scene, ss.Ruleset); err != nil {
-				return nil, fmt.Errorf("invalid scene %s in session %s: %w", sceneID, sessionID, err)
+				return false, fmt.Errorf("invalid scene %s in session %s: %w", sceneID, sessionID, err)
 			}
 			if ensureSceneStructure(scene) {
 				migrated = true
 				if !validateSceneStructure(scene, ss.Assets, ss.Members) {
-					return nil, fmt.Errorf("invalid scene %s in session %s after structure repair", sceneID, sessionID)
+					return false, fmt.Errorf("invalid scene %s in session %s after structure repair", sceneID, sessionID)
 				}
 			}
 			scene.rebuildRuntime()
 		}
 		for memberID, m := range ss.Members {
 			if m == nil || m.ID != memberID || (m.Role != "gm" && m.Role != "player") {
-				return nil, fmt.Errorf("invalid member in session %s", sessionID)
+				return false, fmt.Errorf("invalid member in session %s", sessionID)
 			}
 			if m.Role == "gm" && !m.GM {
 				m.GM = true
@@ -176,25 +235,25 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 			if m := ss.Members[v]; m != nil {
 				m.Secret = k
 			} else {
-				return nil, fmt.Errorf("invalid member key in session %s", sessionID)
+				return false, fmt.Errorf("invalid member key in session %s", sessionID)
 			}
 		}
 		if err := validateCampaignMedia(ss); err != nil {
-			return nil, fmt.Errorf("invalid media library in session %s: %w", sessionID, err)
+			return false, fmt.Errorf("invalid media library in session %s: %w", sessionID, err)
 		}
 		if s.database == nil {
 			if err := syncLibraryCharacterPaths(ss); err != nil {
-				return nil, fmt.Errorf("migrate library in session %s: %w", sessionID, err)
+				return false, fmt.Errorf("migrate library in session %s: %w", sessionID, err)
 			}
 		}
 		if err := validateLibrary(ss); err != nil {
-			return nil, fmt.Errorf("invalid library in session %s: %w", sessionID, err)
+			return false, fmt.Errorf("invalid library in session %s: %w", sessionID, err)
 		}
 		if err := validateSessionCharacterState(ss); err != nil {
-			return nil, fmt.Errorf("invalid character state in session %s: %w", sessionID, err)
+			return false, fmt.Errorf("invalid character state in session %s: %w", sessionID, err)
 		}
 		if err := validateSessionDiceState(ss); err != nil {
-			return nil, fmt.Errorf("invalid dice state in session %s: %w", sessionID, err)
+			return false, fmt.Errorf("invalid dice state in session %s: %w", sessionID, err)
 		}
 		ss.rebuildTimedRecipients(time.Now())
 		rebuildCharacterReferences(ss)
@@ -202,21 +261,7 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 			migrated = true
 		}
 	}
-	if s.database == nil {
-		if err := s.migrateDatabase(); err != nil {
-			return nil, fmt.Errorf("initialize Atlas database: %w", err)
-		}
-	} else if migrated {
-		s.dirty = true
-		if err := s.saveLocked(); err != nil {
-			return nil, fmt.Errorf("save migrated sessions: %w", err)
-		}
-	}
-	if err := ensureActiveMarker(root); err != nil {
-		return nil, err
-	}
-	ready = true
-	return s, nil
+	return migrated, nil
 }
 
 func (s *Server) save() error {
@@ -281,8 +326,14 @@ func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
 	}()
 	write.All = write.All || s.posesOverflow || (len(write.Full) == 0 && write.ChangeSet == nil && len(write.Clocks) == 0 &&
 		len(s.dirtyPoses) == 0 && len(s.pending.full) == 0 && len(s.pending.receipts) == 0 && len(s.pending.content) == 0 && !s.pending.global && !write.Global)
+	if write.All && s.hub != nil && s.actor == nil {
+		return errors.New("cannot persist campaign catalog as game data")
+	}
 	if write.All {
 		write.Full = s.sessions
+		if s.actor != nil {
+			write.All = false
+		}
 	} else {
 		if write.Full == nil {
 			write.Full = map[string]*Session{}
@@ -294,7 +345,7 @@ func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
 		}
 		// A partial update must never be the first record of a campaign.
 		includeNew := func(cid string) {
-			if s.database != nil && s.database.index[cid] == nil && s.sessions[cid] != nil {
+			if s.database != nil && s.database.lookup(cid) == nil && s.sessions[cid] != nil {
 				write.Full[cid] = s.sessions[cid]
 			}
 		}
@@ -362,5 +413,8 @@ func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
 	s.pending = pendingWrites{}
 	s.dirtyPoses, s.posesOverflow = nil, false
 	s.writes++
+	if s.actor != nil && write.Full[s.actor.id] != nil {
+		s.actor.publishCatalog()
+	}
 	return nil
 }

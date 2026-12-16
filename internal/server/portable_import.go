@@ -899,107 +899,108 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	s.mu.Lock()
-	live, actor := s.auth(r)
-	npcBoundary := time.Now()
-	if live == ss && memberIsGM(actor) && !s.stopping {
-		if err := s.settleNPCEvents(npcBoundary); err != nil {
-			s.mu.Unlock()
-			fail(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-	}
-	if live != ss || !memberIsGM(actor) || s.stopping || ss.RegistryRevision != regRev || ss.CharacterRevision != charRev || ss.CampaignRevision != campaignRev || ss.LibraryRevision != libRev {
-		s.mu.Unlock()
-		fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите preview")
-		return
-	}
-	var impact *rulesetReplacementImpact
-	obstacleChanges, err := planPortableObstacles(ss, archive.Obstacles, next.Ruleset)
-	if err != nil {
-		s.mu.Unlock()
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	if opts.Mode == "replace" {
-		impact = planRulesetImpact(ss, next.Ruleset, next.RemovedCharacters, next.RemovedOverlays, archive.Draft)
-		if !impact.confirmed(r.FormValue("impactDigest")) {
-			s.mu.Unlock()
-			fail(w, http.StatusConflict, "Последствия замены изменились: повторите проверку")
-			return
-		}
-	}
-	s.checkpointSessionNPCs(ss, npcBoundary)
-	oldMedia := ss.MediaLibrary
-	// Add imported originals to the live catalog without discarding changes made
-	// during the preview. Logical ruleset paths remain independent.
-	for _, name := range names {
-		if aid := preparedPaths[name]; aid != "" {
-			if err := addUnsortedMedia(ss, prepared[aid], filepath.Base(name)); err != nil {
-				ss.MediaLibrary = oldMedia
-				s.mu.Unlock()
-				fail(w, 400, err.Error())
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		live, actor := s.auth(r)
+		npcBoundary := time.Now()
+		if live == ss && memberIsGM(actor) && !s.stopping {
+			if err := s.settleNPCEvents(npcBoundary); err != nil {
+
+				fail(w, http.StatusServiceUnavailable, err.Error())
 				return
 			}
 		}
-	}
-	oldRuleset := ss.Ruleset
-	oldChars := ss.CharacterInstances
-	oldSources := ss.CharacterSources
-	oldAssets := ss.Assets
-	oldOverlays := ss.ResourceOverlays
-	oldCombatSettings := ss.CombatSettings
-	oldUnknown, oldDirs := ss.UnknownTOML, ss.LibraryDirectories
-	oldReg, oldChar, oldLibrary, oldDirty := ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty
-	ss.Ruleset = next.Ruleset
-	ss.CharacterInstances = next.Characters
-	ss.CharacterSources = next.Sources
-	ss.ResourceOverlays = next.Overlays
-	ss.CombatSettings = next.CombatSettings
-	rollbackScenes, commitScenes := impact.stageSceneCleanup(ss)
-	rollbackObstacles, commitObstacles := stagePortableObstacles(ss, archive.Obstacles, obstacleChanges)
-	// Preserve catalog resources imported concurrently while the candidate was built.
-	for aid, asset := range oldAssets {
-		if _, exists := next.Assets[aid]; !exists {
-			next.Assets[aid] = asset
+		if live != ss || !memberIsGM(actor) || s.stopping || ss.RegistryRevision != regRev || ss.CharacterRevision != charRev || ss.CampaignRevision != campaignRev || ss.LibraryRevision != libRev {
+
+			fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите preview")
+			return
 		}
-	}
-	ss.Assets = next.Assets
-	ss.UnknownTOML, ss.LibraryDirectories = next.Unknown, next.Directories
-	ss.RegistryRevision++
-	ss.CharacterRevision++
-	ss.LibraryRevision++
-	refreshAssetOrphans(ss, time.Now())
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		rollbackObstacles()
-		rollbackScenes()
-		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldChars, oldSources, oldAssets
-		ss.ResourceOverlays = oldOverlays
-		ss.CombatSettings = oldCombatSettings
-		ss.MediaLibrary = oldMedia
-		ss.UnknownTOML, ss.LibraryDirectories = oldUnknown, oldDirs
-		ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty = oldReg, oldChar, oldLibrary, oldDirty
-		s.mu.Unlock()
-		fail(w, http.StatusInternalServerError, "Ошибка сохранения импорта: "+err.Error())
-		return
-	}
-	ss.rebuildTimedRecipients(time.Now())
-	s.replanSessionNPCs(ss, npcBoundary)
-	committed = true
-	if oldMedia.Revision != ss.MediaLibrary.Revision {
-		s.publishMediaRevision(ss)
-	}
-	commitScenes(s)
-	commitObstacles(s)
-	s.publishRegistryChanged(ss)
-	s.refreshCharacterWatches(ss, nil, true)
-	newReg, newChar := ss.RegistryRevision, ss.CharacterRevision
-	s.mu.Unlock()
-	reply(w, map[string]any{
-		"registryRevision": newReg, "characterRevision": newChar,
-		"importedCharacters": len(next.Preview.AddedCharacters), "replacedFiles": len(next.Preview.ReplacedFiles),
-		"executionDiagnostic": next.Ruleset.executionDiagnostic(),
+		var impact *rulesetReplacementImpact
+		obstacleChanges, err := planPortableObstacles(ss, archive.Obstacles, next.Ruleset)
+		if err != nil {
+
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		if opts.Mode == "replace" {
+			impact = planRulesetImpact(ss, next.Ruleset, next.RemovedCharacters, next.RemovedOverlays, archive.Draft)
+			if !impact.confirmed(r.FormValue("impactDigest")) {
+
+				fail(w, http.StatusConflict, "Последствия замены изменились: повторите проверку")
+				return
+			}
+		}
+		s.checkpointSessionNPCs(ss, npcBoundary)
+		oldMedia := ss.MediaLibrary
+		// Add imported originals to the live catalog without discarding changes made
+		// during the preview. Logical ruleset paths remain independent.
+		for _, name := range names {
+			if aid := preparedPaths[name]; aid != "" {
+				if err := addUnsortedMedia(ss, prepared[aid], filepath.Base(name)); err != nil {
+					ss.MediaLibrary = oldMedia
+
+					fail(w, 400, err.Error())
+					return
+				}
+			}
+		}
+		oldRuleset := ss.Ruleset
+		oldChars := ss.CharacterInstances
+		oldSources := ss.CharacterSources
+		oldAssets := ss.Assets
+		oldOverlays := ss.ResourceOverlays
+		oldCombatSettings := ss.CombatSettings
+		oldUnknown, oldDirs := ss.UnknownTOML, ss.LibraryDirectories
+		oldReg, oldChar, oldLibrary, oldDirty := ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty
+		ss.Ruleset = next.Ruleset
+		ss.CharacterInstances = next.Characters
+		ss.CharacterSources = next.Sources
+		ss.ResourceOverlays = next.Overlays
+		ss.CombatSettings = next.CombatSettings
+		rollbackScenes, commitScenes := impact.stageSceneCleanup(ss)
+		rollbackObstacles, commitObstacles := stagePortableObstacles(ss, archive.Obstacles, obstacleChanges)
+		// Preserve catalog resources imported concurrently while the candidate was built.
+		for aid, asset := range oldAssets {
+			if _, exists := next.Assets[aid]; !exists {
+				next.Assets[aid] = asset
+			}
+		}
+		ss.Assets = next.Assets
+		ss.UnknownTOML, ss.LibraryDirectories = next.Unknown, next.Directories
+		ss.RegistryRevision++
+		ss.CharacterRevision++
+		ss.LibraryRevision++
+		refreshAssetOrphans(ss, time.Now())
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			rollbackObstacles()
+			rollbackScenes()
+			ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldChars, oldSources, oldAssets
+			ss.ResourceOverlays = oldOverlays
+			ss.CombatSettings = oldCombatSettings
+			ss.MediaLibrary = oldMedia
+			ss.UnknownTOML, ss.LibraryDirectories = oldUnknown, oldDirs
+			ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty = oldReg, oldChar, oldLibrary, oldDirty
+
+			fail(w, http.StatusInternalServerError, "Ошибка сохранения импорта: "+err.Error())
+			return
+		}
+		ss.rebuildTimedRecipients(time.Now())
+		s.replanSessionNPCs(ss, npcBoundary)
+		committed = true
+		if oldMedia.Revision != ss.MediaLibrary.Revision {
+			s.publishMediaRevision(ss)
+		}
+		commitScenes(s)
+		commitObstacles(s)
+		s.publishRegistryChanged(ss)
+		s.refreshCharacterWatches(ss, nil, true)
+		newReg, newChar := ss.RegistryRevision, ss.CharacterRevision
+
+		reply(w, map[string]any{
+			"registryRevision": newReg, "characterRevision": newChar,
+			"importedCharacters": len(next.Preview.AddedCharacters), "replacedFiles": len(next.Preview.ReplacedFiles),
+			"executionDiagnostic": next.Ruleset.executionDiagnostic(),
+		})
 	})
 }
 

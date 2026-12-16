@@ -464,31 +464,31 @@ func (s *Server) sendObjectHover(ss *Session, p *peer, c Command) {
 
 func (s *Server) readSceneObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	scene := ss.Scenes[r.URL.Query().Get("scene")]
-	if scene == nil {
-		fail(w, 404, "Сцена не найдена")
-		return
-	}
-	e, ok := scene.Elements[r.URL.Query().Get("id")]
-	if !ok {
-		fail(w, 404, "Элемент не найден")
-		return
-	}
-	actions := sceneObjectActionOptions(ss.Ruleset)
-	assets := map[string]raster.Asset{}
-	for _, id := range append(objectMediaIDs(e.Interaction), e.AssetID) {
-		if a, ok := ss.Assets[id]; ok {
-			assets[id] = raster.PublicAsset(a)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
+			return
 		}
-	}
-	reply(w, map[string]any{"element": e, "actions": actions, "assets": assets})
+		scene := ss.Scenes[r.URL.Query().Get("scene")]
+		if scene == nil {
+			fail(w, 404, "Сцена не найдена")
+			return
+		}
+		e, ok := scene.Elements[r.URL.Query().Get("id")]
+		if !ok {
+			fail(w, 404, "Элемент не найден")
+			return
+		}
+		actions := sceneObjectActionOptions(ss.Ruleset)
+		assets := map[string]raster.Asset{}
+		for _, id := range append(objectMediaIDs(e.Interaction), e.AssetID) {
+			if a, ok := ss.Assets[id]; ok {
+				assets[id] = raster.PublicAsset(a)
+			}
+		}
+		reply(w, map[string]any{"element": e, "actions": actions, "assets": assets})
+	})
 }
 
 func (s *Server) setObjectGlow(w http.ResponseWriter, r *http.Request) {
@@ -497,28 +497,28 @@ func (s *Server) setObjectGlow(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Некорректные настройки подсветки")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	old, rev, dirty := ss.ObjectGlow, ss.CampaignRevision, s.dirty
-	ss.ObjectGlow = g
-	ss.CampaignRevision++
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		ss.ObjectGlow, ss.CampaignRevision, s.dirty = old, rev, dirty
-		fail(w, 500, "Ошибка сохранения")
-		return
-	}
-	for p := range s.peers {
-		if p.session == ss.ID {
-			s.send(p, map[string]any{"type": "objectGlowChanged", "objectGlow": g, "campaignRevision": ss.CampaignRevision})
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
+			return
 		}
-	}
-	reply(w, g)
+		old, rev, dirty := ss.ObjectGlow, ss.CampaignRevision, s.dirty
+		ss.ObjectGlow = g
+		ss.CampaignRevision++
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			ss.ObjectGlow, ss.CampaignRevision, s.dirty = old, rev, dirty
+			fail(w, 500, "Ошибка сохранения")
+			return
+		}
+		for p := range s.peers {
+			if p.session == ss.ID {
+				s.send(p, map[string]any{"type": "objectGlowChanged", "objectGlow": g, "campaignRevision": ss.CampaignRevision})
+			}
+		}
+		reply(w, g)
+	})
 }
 
 // Matrix edits use HTTP because a full set of reactions can exceed the WS
@@ -535,62 +535,62 @@ func (s *Server) saveSceneObject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Некорректные настройки объекта")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	scene := ss.Scenes[r.URL.Query().Get("scene")]
-	if scene == nil {
-		fail(w, 404, "Сцена не найдена")
-		return
-	}
-	old, ok := scene.Elements[r.URL.Query().Get("id")]
-	if !ok {
-		fail(w, 404, "Элемент не найден")
-		return
-	}
-	a, ok := ss.Assets[req.AssetID]
-	if req.AssetID != "" && (!ok || !raster.IsSceneRasterKind(a.Kind)) {
-		fail(w, 400, "Изображение не найдено")
-		return
-	}
-	if raster.UniversalMedia(a) && !mediaReady(s.root, a, "scene") {
-		fail(w, 400, "Представление сцены не подготовлено")
-		return
-	}
-	if err := validateObjectInteraction(ss, req.Interaction); err != nil {
-		fail(w, 400, err.Error())
-		return
-	}
-	next := old
-	next.Name = strings.TrimSpace(req.Name)
-	if next.Name == "" {
-		next.Name = objectName(old)
-	}
-	next.AssetID = req.AssetID
-	next.Interaction = req.Interaction
-	oldAssets := make(map[string]raster.Asset, len(ss.Assets))
-	for k, v := range ss.Assets {
-		oldAssets[k] = v
-	}
-	oldRevision, oldDirty := scene.Revision, s.dirty
-	scene.Elements[next.ID] = next
-	scene.Revision++
-	refreshAssetOrphans(ss, time.Now())
-	scene.applyElementRuntimeChange(old, true, next, true)
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		scene.Elements[old.ID] = old
-		scene.Revision = oldRevision
-		ss.Assets = oldAssets
-		s.dirty = oldDirty
-		scene.rebuildRuntime()
-		fail(w, 500, "Ошибка сохранения объекта")
-		return
-	}
-	s.publishElement(ss, scene.ID, old, true, next, true, false)
-	reply(w, map[string]any{"element": projectObjectElement(next), "revision": scene.Revision})
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
+			return
+		}
+		scene := ss.Scenes[r.URL.Query().Get("scene")]
+		if scene == nil {
+			fail(w, 404, "Сцена не найдена")
+			return
+		}
+		old, ok := scene.Elements[r.URL.Query().Get("id")]
+		if !ok {
+			fail(w, 404, "Элемент не найден")
+			return
+		}
+		a, ok := ss.Assets[req.AssetID]
+		if req.AssetID != "" && (!ok || !raster.IsSceneRasterKind(a.Kind)) {
+			fail(w, 400, "Изображение не найдено")
+			return
+		}
+		if raster.UniversalMedia(a) && !mediaReady(s.root, a, "scene") {
+			fail(w, 400, "Представление сцены не подготовлено")
+			return
+		}
+		if err := validateObjectInteraction(ss, req.Interaction); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		next := old
+		next.Name = strings.TrimSpace(req.Name)
+		if next.Name == "" {
+			next.Name = objectName(old)
+		}
+		next.AssetID = req.AssetID
+		next.Interaction = req.Interaction
+		oldAssets := make(map[string]raster.Asset, len(ss.Assets))
+		for k, v := range ss.Assets {
+			oldAssets[k] = v
+		}
+		oldRevision, oldDirty := scene.Revision, s.dirty
+		scene.Elements[next.ID] = next
+		scene.Revision++
+		refreshAssetOrphans(ss, time.Now())
+		scene.applyElementRuntimeChange(old, true, next, true)
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			scene.Elements[old.ID] = old
+			scene.Revision = oldRevision
+			ss.Assets = oldAssets
+			s.dirty = oldDirty
+			scene.rebuildRuntime()
+			fail(w, 500, "Ошибка сохранения объекта")
+			return
+		}
+		s.publishElement(ss, scene.ID, old, true, next, true, false)
+		reply(w, map[string]any{"element": projectObjectElement(next), "revision": scene.Revision})
+	})
 }

@@ -779,14 +779,16 @@ func parseDefinitionApplyParameters(request *http.Request) (uint64, string, stri
 }
 
 func (s *Server) authorizeDefinitionsRequest(w http.ResponseWriter, request *http.Request) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, member := s.auth(request)
-	if !memberIsGM(member) {
+	var allowed, stopping bool
+	s.owned(func() {
+		_, member := s.auth(request)
+		allowed, stopping = memberIsGM(member), s.stopping
+	})
+	if !allowed {
 		fail(w, http.StatusForbidden, "Нужны права ведущего")
 		return false
 	}
-	if s.stopping {
+	if stopping {
 		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
 		return false
 	}
@@ -794,32 +796,32 @@ func (s *Server) authorizeDefinitionsRequest(w http.ResponseWriter, request *htt
 }
 
 func (s *Server) readDefinitions(w http.ResponseWriter, request *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(request)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	effective, err := MergeDefinitionRegistries(sessionRegistries(session))
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Registry повреждён")
-		return
-	}
-	ruleset, err := RulesetSnapshotWithSources(session.Ruleset)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Не удалось подготовить ruleset для редактирования")
-		return
-	}
-	reply(w, definitionRegistryResponse{
-		RegistryRevision:    session.RegistryRevision,
-		ObjectCatalog:       objectCatalogForEditor(effective, session.ItemArtwork, session.EffectArtwork),
-		Ruleset:             ruleset,
-		ArtworkWarnings:     rulesetArtworkWarnings(session.Ruleset, session.Assets),
-		Campaign:            emptyCampaignRegistry(),
-		Effective:           effective,
-		ExecutionDiagnostic: ruleset.executionDiagnostic(),
-		RulesetWarnings:     ruleset.effectPriorityWarnings(),
+	s.campaignHTTP(w, request, func(w http.ResponseWriter) {
+		session, member := s.auth(request)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		effective, err := MergeDefinitionRegistries(sessionRegistries(session))
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "Registry повреждён")
+			return
+		}
+		ruleset, err := RulesetSnapshotWithSources(session.Ruleset)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "Не удалось подготовить ruleset для редактирования")
+			return
+		}
+		reply(w, definitionRegistryResponse{
+			RegistryRevision:    session.RegistryRevision,
+			ObjectCatalog:       objectCatalogForEditor(effective, session.ItemArtwork, session.EffectArtwork),
+			Ruleset:             ruleset,
+			ArtworkWarnings:     rulesetArtworkWarnings(session.Ruleset, session.Assets),
+			Campaign:            emptyCampaignRegistry(),
+			Effective:           effective,
+			ExecutionDiagnostic: ruleset.executionDiagnostic(),
+			RulesetWarnings:     ruleset.effectPriorityWarnings(),
+		})
 	})
 }
 
@@ -831,23 +833,23 @@ func writeDefinitionsTOML(w http.ResponseWriter, data []byte, filename string) {
 }
 
 func (s *Server) exportRulesetDefinitions(w http.ResponseWriter, request *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(request)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if !rulesetInstalled(session.Ruleset) {
-		fail(w, http.StatusNotFound, "Ruleset не установлен")
-		return
-	}
-	data, err := ExportRulesetSnapshotTOML(session.Ruleset)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeDefinitionsTOML(w, data, "ruleset.toml")
+	s.campaignHTTP(w, request, func(w http.ResponseWriter) {
+		session, member := s.auth(request)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		if !rulesetInstalled(session.Ruleset) {
+			fail(w, http.StatusNotFound, "Ruleset не установлен")
+			return
+		}
+		data, err := ExportRulesetSnapshotTOML(session.Ruleset)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeDefinitionsTOML(w, data, "ruleset.toml")
+	})
 }
 
 func rulesetInstalled(snapshot RulesetSnapshot) bool {
@@ -895,41 +897,41 @@ func (s *Server) previewRulesetInstall(w http.ResponseWriter, request *http.Requ
 		return
 	}
 	requestDigest := rulesetPackageDigest(packageData)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(request)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if packageData.Media == nil {
-		packageData.Media = session.Ruleset.Media // TOML-only clients preserve ownership.
-	}
-	snapshot, err := compileRulesetPackage(packageData)
-	var impact *rulesetReplacementImpact
-	if err == nil {
-		_, impact, err = prepareRulesetInstall(session, snapshot)
-	}
-	if err != nil {
-		var conflict *RulesetDefinitionConflictError
-		if errors.As(err, &conflict) {
-			fail(w, http.StatusConflict, err.Error())
-		} else {
-			fail(w, http.StatusBadRequest, err.Error())
+	s.campaignHTTP(w, request, func(w http.ResponseWriter) {
+		session, member := s.auth(request)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
 		}
-		return
-	}
-	copy := cloneRulesetSnapshot(snapshot)
-	diff := diffRulesetSnapshots(session.Ruleset, snapshot)
-	reply(w, definitionPreviewResponse{
-		Digest:              requestDigest,
-		RegistryRevision:    session.RegistryRevision,
-		RulesetDiff:         &diff,
-		Ruleset:             &copy,
-		ArtworkWarnings:     rulesetArtworkWarnings(snapshot, session.Assets),
-		ExecutionDiagnostic: snapshot.executionDiagnostic(),
-		RulesetWarnings:     snapshot.effectPriorityWarnings(),
-		ReplacementImpact:   impact,
+		if packageData.Media == nil {
+			packageData.Media = session.Ruleset.Media // TOML-only clients preserve ownership.
+		}
+		snapshot, err := compileRulesetPackage(packageData)
+		var impact *rulesetReplacementImpact
+		if err == nil {
+			_, impact, err = prepareRulesetInstall(session, snapshot)
+		}
+		if err != nil {
+			var conflict *RulesetDefinitionConflictError
+			if errors.As(err, &conflict) {
+				fail(w, http.StatusConflict, err.Error())
+			} else {
+				fail(w, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
+		copy := cloneRulesetSnapshot(snapshot)
+		diff := diffRulesetSnapshots(session.Ruleset, snapshot)
+		reply(w, definitionPreviewResponse{
+			Digest:              requestDigest,
+			RegistryRevision:    session.RegistryRevision,
+			RulesetDiff:         &diff,
+			Ruleset:             &copy,
+			ArtworkWarnings:     rulesetArtworkWarnings(snapshot, session.Assets),
+			ExecutionDiagnostic: snapshot.executionDiagnostic(),
+			RulesetWarnings:     snapshot.effectPriorityWarnings(),
+			ReplacementImpact:   impact,
+		})
 	})
 }
 
@@ -1004,109 +1006,109 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(request)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	operationKey := clientKey
-	if receipt, exists := session.DefinitionOperations[operationKey]; exists {
-		if receipt.Kind != kind || receipt.Digest != actualDigest {
-			fail(w, http.StatusConflict, "Ключ операции уже использован с другим документом")
+	s.campaignHTTP(w, request, func(w http.ResponseWriter) {
+		session, member := s.auth(request)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
 			return
 		}
-		reply(w, receipt.Result)
-		return
-	}
-	if expectedRevision != session.RegistryRevision {
-		fail(w, http.StatusConflict, fmt.Sprintf("Устаревшая registry revision: текущая %d", session.RegistryRevision))
-		return
-	}
-
-	oldRuleset := session.Ruleset
-	oldOperations := cloneDefinitionOperationReceipts(session.DefinitionOperations)
-	oldCharacters, oldSources, oldOverlays := session.CharacterInstances, session.CharacterSources, session.ResourceOverlays
-	oldCombatSettings := session.CombatSettings
-	oldRevision, oldCharacterRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
-	result := DefinitionApplyResult{Kind: kind}
-	if candidatePackage.Media == nil {
-		candidatePackage.Media = session.Ruleset.Media
-	}
-	snapshot, parseErr := compileRulesetPackage(candidatePackage)
-	var next Session
-	var impact *rulesetReplacementImpact
-	if parseErr == nil {
-		next, impact, parseErr = prepareRulesetInstall(session, snapshot)
-	}
-	if parseErr != nil {
-		var conflict *RulesetDefinitionConflictError
-		if errors.As(parseErr, &conflict) {
-			fail(w, http.StatusConflict, parseErr.Error())
-		} else {
-			fail(w, http.StatusBadRequest, parseErr.Error())
+		operationKey := clientKey
+		if receipt, exists := session.DefinitionOperations[operationKey]; exists {
+			if receipt.Kind != kind || receipt.Digest != actualDigest {
+				fail(w, http.StatusConflict, "Ключ операции уже использован с другим документом")
+				return
+			}
+			reply(w, receipt.Result)
+			return
 		}
-		return
-	}
-	if !impact.confirmed(request.URL.Query().Get("impactDigest")) {
-		fail(w, http.StatusConflict, "Последствия замены не подтверждены или изменились: повторите проверку")
-		return
-	}
-	oldAssets := cloneAssetRegistry(session.Assets)
-	session.Ruleset = snapshot
-	session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = next.CharacterInstances, next.CharacterSources, next.ResourceOverlays
-	session.CombatSettings = next.CombatSettings
-	rollbackScenes, commitScenes := impact.stageSceneCleanup(session)
-	refreshAssetOrphans(session, time.Now())
-	if snapshot.Metadata != (RulesetMetadata{}) {
-		metadata := snapshot.Metadata
-		result.RulesetMetadata = &metadata
-	}
-	session.RegistryRevision++
-	session.CharacterRevision++
-	result.RegistryRevision = session.RegistryRevision
-	result.ExecutionDiagnostic = session.Ruleset.executionDiagnostic()
-	session.DefinitionOperations[operationKey] = DefinitionOperationReceipt{Kind: kind, Digest: actualDigest, Result: result, Updated: time.Now().Unix()}
-	pruneDefinitionOperationReceipts(session.DefinitionOperations, operationKey)
-	s.dirty = true
-	if err := s.saveCampaignLocked(session); err != nil {
-		rollbackScenes()
-		session.Ruleset = oldRuleset
-		session.DefinitionOperations = oldOperations
-		session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = oldCharacters, oldSources, oldOverlays
-		session.CombatSettings = oldCombatSettings
-		session.Assets = oldAssets
-		session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharacterRevision, oldDirty
-		fail(w, http.StatusInternalServerError, "Ошибка сохранения definitions")
-		return
-	}
-	session.rebuildTimedRecipients(time.Now())
-	commitScenes(s)
-	s.publishRegistryChanged(session)
-	s.refreshCharacterWatches(session, nil, true)
-	reply(w, result)
+		if expectedRevision != session.RegistryRevision {
+			fail(w, http.StatusConflict, fmt.Sprintf("Устаревшая registry revision: текущая %d", session.RegistryRevision))
+			return
+		}
+
+		oldRuleset := session.Ruleset
+		oldOperations := cloneDefinitionOperationReceipts(session.DefinitionOperations)
+		oldCharacters, oldSources, oldOverlays := session.CharacterInstances, session.CharacterSources, session.ResourceOverlays
+		oldCombatSettings := session.CombatSettings
+		oldRevision, oldCharacterRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
+		result := DefinitionApplyResult{Kind: kind}
+		if candidatePackage.Media == nil {
+			candidatePackage.Media = session.Ruleset.Media
+		}
+		snapshot, parseErr := compileRulesetPackage(candidatePackage)
+		var next Session
+		var impact *rulesetReplacementImpact
+		if parseErr == nil {
+			next, impact, parseErr = prepareRulesetInstall(session, snapshot)
+		}
+		if parseErr != nil {
+			var conflict *RulesetDefinitionConflictError
+			if errors.As(parseErr, &conflict) {
+				fail(w, http.StatusConflict, parseErr.Error())
+			} else {
+				fail(w, http.StatusBadRequest, parseErr.Error())
+			}
+			return
+		}
+		if !impact.confirmed(request.URL.Query().Get("impactDigest")) {
+			fail(w, http.StatusConflict, "Последствия замены не подтверждены или изменились: повторите проверку")
+			return
+		}
+		oldAssets := cloneAssetRegistry(session.Assets)
+		session.Ruleset = snapshot
+		session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = next.CharacterInstances, next.CharacterSources, next.ResourceOverlays
+		session.CombatSettings = next.CombatSettings
+		rollbackScenes, commitScenes := impact.stageSceneCleanup(session)
+		refreshAssetOrphans(session, time.Now())
+		if snapshot.Metadata != (RulesetMetadata{}) {
+			metadata := snapshot.Metadata
+			result.RulesetMetadata = &metadata
+		}
+		session.RegistryRevision++
+		session.CharacterRevision++
+		result.RegistryRevision = session.RegistryRevision
+		result.ExecutionDiagnostic = session.Ruleset.executionDiagnostic()
+		session.DefinitionOperations[operationKey] = DefinitionOperationReceipt{Kind: kind, Digest: actualDigest, Result: result, Updated: time.Now().Unix()}
+		pruneDefinitionOperationReceipts(session.DefinitionOperations, operationKey)
+		s.dirty = true
+		if err := s.saveCampaignLocked(session); err != nil {
+			rollbackScenes()
+			session.Ruleset = oldRuleset
+			session.DefinitionOperations = oldOperations
+			session.CharacterInstances, session.CharacterSources, session.ResourceOverlays = oldCharacters, oldSources, oldOverlays
+			session.CombatSettings = oldCombatSettings
+			session.Assets = oldAssets
+			session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharacterRevision, oldDirty
+			fail(w, http.StatusInternalServerError, "Ошибка сохранения definitions")
+			return
+		}
+		session.rebuildTimedRecipients(time.Now())
+		commitScenes(s)
+		s.publishRegistryChanged(session)
+		s.refreshCharacterWatches(session, nil, true)
+		reply(w, result)
+	})
 }
 
 // readCurrentRulesetFile renders only the requested TOML file, without
 // rewriting persisted originals or serializing all files for the UI list.
 func (s *Server) readCurrentRulesetFile(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	name := r.URL.Query().Get("name")
-	var source string
-	var err error
-	source, err = RenderRulesetFileTOML(session.Ruleset, name)
-	if err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	w.Header().Set("Content-Type", "application/toml; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, source)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		session, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		name := r.URL.Query().Get("name")
+		var source string
+		var err error
+		source, err = RenderRulesetFileTOML(session.Ruleset, name)
+		if err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/toml; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, source)
+	})
 }

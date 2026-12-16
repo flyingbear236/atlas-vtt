@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -1358,22 +1359,71 @@ func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
 	return nil
 }
 
+// Independent personal timers can yield between characters. A zone tick and
+// its recipients, combat and forced checkpoints remain one atomic batch.
+func (a *campaignActor) advancePersonalClocks(b *effectClockBatch, now time.Time) error {
+	ss := b.ss
+	b.clockTime = now
+	if len(a.timerIDs) == 0 {
+		a.timerIDs = defs.SortedIDs(ss.timedRecipients)
+	}
+	started := time.Now()
+	for n := 0; n < 128 && len(a.timerIDs) > 0; n++ {
+		id := a.timerIDs[0]
+		a.timerIDs = a.timerIDs[1:]
+		if len(ss.CharacterInstances[id].TimedEffects) == 0 {
+			delete(ss.timedRecipients, id)
+		} else if err := b.advance(id, now, ss.realInterval(), false, false, false); err != nil {
+			return err
+		}
+		if time.Since(started) >= 4*time.Millisecond {
+			break
+		}
+	}
+	if len(a.timerIDs) == 0 {
+		a.timerIDs = nil
+	}
+	return nil
+}
+
+var errClockBacklog = errors.New("effect clocks have not reached the checkpoint")
+
+// Keep the cutoff fixed across bounded catch-up batches. Never label a
+// partially advanced simulation as a consistent snapshot.
+func (s *Server) checkpointClocks(now time.Time) error {
+	for range 8 {
+		if err := s.processEffectClocks(now, true); err != errClockBacklog {
+			return err
+		}
+	}
+	return errClockBacklog
+}
+
 func (s *Server) processEffectClocks(now time.Time, force bool) error {
 	batches := []*effectClockBatch{}
 	for _, ss := range s.sessions {
-		if ss.EffectTimeDisabled && !ss.areaModifiersDirty || len(ss.timedRecipients) == 0 && !ss.hasAreaWork() {
+		areaWork := ss.hasAreaWork()
+		if a := s.actor; a != nil && (force || ss.EffectTimeDisabled || ss.CombatSceneID != "" || areaWork || len(ss.timedRecipients) == 0) {
+			a.timerIDs = nil
+		}
+		if ss.EffectTimeDisabled && !ss.areaModifiersDirty || len(ss.timedRecipients) == 0 && !areaWork {
 			continue
 		}
 		b := &effectClockBatch{ss: ss}
 		var err error
 		if ss.CombatSceneID != "" {
 			err = b.reconcileAreaModifiers(false)
+		} else if a := s.actor; a != nil && !force && !areaWork && (len(a.timerIDs) != 0 || len(ss.timedRecipients) > 128) {
+			err = a.advancePersonalClocks(b, now)
 		} else {
 			err = b.advanceReal(now, false, force)
 		}
 		if err != nil {
 			b.rollback()
 			s.diagnostic(slog.LevelWarn, "effects.clock_failed", "error", err.Error())
+			if force && s.actor != nil {
+				return err
+			}
 			continue
 		}
 		if b.hasChanges() {
@@ -1382,7 +1432,17 @@ func (s *Server) processEffectClocks(now time.Time, force bool) error {
 			ss.areaModifiersDirty = false
 		}
 	}
-	return s.commitClockBatches(now, batches)
+	if err := s.commitClockBatches(now, batches); err != nil {
+		return err
+	}
+	if force && s.actor != nil {
+		for _, b := range batches {
+			if b.backlog {
+				return errClockBacklog
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) error {

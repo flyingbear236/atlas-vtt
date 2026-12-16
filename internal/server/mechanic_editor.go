@@ -109,56 +109,56 @@ func mechanicFieldsView(fields map[string]any, prefix []string) ([]mechanicField
 }
 
 func (s *Server) readMechanicEditor(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	kind, id := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
-	fields := mechanicDefinition(ss.Ruleset, kind, id)
-	if fields == nil {
-		fail(w, http.StatusNotFound, "Определение не найдено в TOML рулсета")
-		return
-	}
-	owner, err := definitionFileOwner(ss.Ruleset, kind, id)
-	if err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	rows, err := mechanicFieldsView(fields.Values(), nil)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	result := map[string]any{"kind": kind, "id": id, "owner": owner, "registryRevision": ss.RegistryRevision, "fields": rows}
-	// The catalog is only needed on the first opening, never on a scene update.
-	if r.URL.Query().Get("catalog") != "0" {
-		effects := make([]mechanicChoice, 0, len(ss.Ruleset.Registry.Effects))
-		for _, eid := range defs.SortedIDs(ss.Ruleset.Registry.Effects) {
-			name, _ := ss.Ruleset.Registry.Effects[eid].Values()["name"].(string)
-			if name == "" {
-				name = eid
-			}
-			effects = append(effects, mechanicChoice{"effect." + eid, name})
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
 		}
-		stats := make([]mechanicChoice, 0, len(ss.Ruleset.Registry.Stats))
-		for _, sid := range defs.SortedIDs(ss.Ruleset.Registry.Stats) {
-			stat := ss.Ruleset.Registry.Stats[sid]
-			path := "target.stat." + sid
-			if stat.IsResource() {
-				path += ".current"
-			} else if stat.Default != nil {
-				path += ".base"
-			} else {
-				continue
-			}
-			stats = append(stats, mechanicChoice{path, stat.Name})
+		kind, id := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
+		fields := mechanicDefinition(ss.Ruleset, kind, id)
+		if fields == nil {
+			fail(w, http.StatusNotFound, "Определение не найдено в TOML рулсета")
+			return
 		}
-		result["effects"], result["stats"] = effects, stats
-	}
-	reply(w, result)
+		owner, err := definitionFileOwner(ss.Ruleset, kind, id)
+		if err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		rows, err := mechanicFieldsView(fields.Values(), nil)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		result := map[string]any{"kind": kind, "id": id, "owner": owner, "registryRevision": ss.RegistryRevision, "fields": rows}
+		// The catalog is only needed on the first opening, never on a scene update.
+		if r.URL.Query().Get("catalog") != "0" {
+			effects := make([]mechanicChoice, 0, len(ss.Ruleset.Registry.Effects))
+			for _, eid := range defs.SortedIDs(ss.Ruleset.Registry.Effects) {
+				name, _ := ss.Ruleset.Registry.Effects[eid].Values()["name"].(string)
+				if name == "" {
+					name = eid
+				}
+				effects = append(effects, mechanicChoice{"effect." + eid, name})
+			}
+			stats := make([]mechanicChoice, 0, len(ss.Ruleset.Registry.Stats))
+			for _, sid := range defs.SortedIDs(ss.Ruleset.Registry.Stats) {
+				stat := ss.Ruleset.Registry.Stats[sid]
+				path := "target.stat." + sid
+				if stat.IsResource() {
+					path += ".current"
+				} else if stat.Default != nil {
+					path += ".base"
+				} else {
+					continue
+				}
+				stats = append(stats, mechanicChoice{path, stat.Name})
+			}
+			result["effects"], result["stats"] = effects, stats
+		}
+		reply(w, result)
+	})
 }
 
 func patchMechanicField(fields map[string]any, path []string, value any) error {
@@ -302,85 +302,85 @@ func (s *Server) saveMechanicEditor(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Некорректный черновик механики")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if s.stopping {
-		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
-		return
-	}
-	if req.ExpectedRevision != ss.RegistryRevision {
-		fail(w, http.StatusConflict, "Рулсет изменился. Откройте актуальный редактор и повторите изменения")
-		return
-	}
-	if ss.CombatSceneID != "" {
-		for _, edit := range req.Definitions {
-			if edit.Kind == "stat" {
-				fail(w, http.StatusConflict, "Стоимость поворота можно изменять только вне боя")
-				return
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		if s.stopping {
+			fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
+			return
+		}
+		if req.ExpectedRevision != ss.RegistryRevision {
+			fail(w, http.StatusConflict, "Рулсет изменился. Откройте актуальный редактор и повторите изменения")
+			return
+		}
+		if ss.CombatSceneID != "" {
+			for _, edit := range req.Definitions {
+				if edit.Kind == "stat" {
+					fail(w, http.StatusConflict, "Стоимость поворота можно изменять только вне боя")
+					return
+				}
 			}
 		}
-	}
-	next, err := compileMechanicEdits(ss.Ruleset, req.Definitions)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// Existing area and timed-effect instances contain captured source values and
-	// phase progress. Never reinterpret them silently after a mechanic edit.
-	for _, c := range ss.CharacterInstances {
-		for _, e := range c.TimedEffects {
-			if !equalAreaEffectMechanics(ss.Ruleset.Registry.Effects[e.EffectID], next.Registry.Effects[e.EffectID]) {
-				fail(w, http.StatusConflict, fmt.Sprintf("Сначала снимите активные экземпляры эффекта %s", e.EffectID))
-				return
+		next, err := compileMechanicEdits(ss.Ruleset, req.Definitions)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// Existing area and timed-effect instances contain captured source values and
+		// phase progress. Never reinterpret them silently after a mechanic edit.
+		for _, c := range ss.CharacterInstances {
+			for _, e := range c.TimedEffects {
+				if !equalAreaEffectMechanics(ss.Ruleset.Registry.Effects[e.EffectID], next.Registry.Effects[e.EffectID]) {
+					fail(w, http.StatusConflict, fmt.Sprintf("Сначала снимите активные экземпляры эффекта %s", e.EffectID))
+					return
+				}
 			}
 		}
-	}
-	updates, err := prepareDefinitionCharacters(ss, next, emptyCampaignRegistry())
-	if err == nil {
-		var registry EffectiveRegistry
-		registry, err = MergeDefinitionRegistries(DefinitionRegistries{Ruleset: next.Registry})
+		updates, err := prepareDefinitionCharacters(ss, next, emptyCampaignRegistry())
 		if err == nil {
-			err = validateCombatSettingsRegistry(next, ss.CombatSettings, registry)
+			var registry EffectiveRegistry
+			registry, err = MergeDefinitionRegistries(DefinitionRegistries{Ruleset: next.Registry})
+			if err == nil {
+				err = validateCombatSettingsRegistry(next, ss.CombatSettings, registry)
+			}
 		}
-	}
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// Same atomic storage and registry publication contract as the preset editor.
-	oldRuleset, oldCharacters, oldAssets := ss.Ruleset, ss.CharacterInstances, cloneAssetRegistry(ss.Assets)
-	oldRegistry, oldCharacter, oldDirty := ss.RegistryRevision, ss.CharacterRevision, s.dirty
-	ss.Ruleset = next
-	ss.CharacterInstances = maps.Clone(oldCharacters)
-	for id, c := range updates {
-		ss.CharacterInstances[id] = c
-	}
-	ss.RegistryRevision++
-	ss.CharacterRevision++
-	refreshAssetOrphans(ss, time.Now())
-	s.dirty = true
-	if err = s.saveCampaignLocked(ss); err != nil {
-		ss.Ruleset, ss.CharacterInstances, ss.Assets = oldRuleset, oldCharacters, oldAssets
-		ss.RegistryRevision, ss.CharacterRevision, s.dirty = oldRegistry, oldCharacter, oldDirty
-		fail(w, http.StatusInternalServerError, "Ошибка сохранения рулсета: "+err.Error())
-		return
-	}
-	// No clock reset: existing area and effect instances were not changed.
-	for id := range updates {
-		ss.trackTimedCharacter(id, time.Now())
-	}
-	s.publishRegistryChanged(ss)
-	// Refresh existing area descriptions immediately after a definition save.
-	for _, scene := range ss.Scenes {
-		if len(scene.Areas) > 0 {
-			s.publishAreaState(ss, scene)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
 		}
-	}
-	s.refreshCharacterWatches(ss, nil, true)
-	reply(w, map[string]any{"registryRevision": ss.RegistryRevision})
+		// Same atomic storage and registry publication contract as the preset editor.
+		oldRuleset, oldCharacters, oldAssets := ss.Ruleset, ss.CharacterInstances, cloneAssetRegistry(ss.Assets)
+		oldRegistry, oldCharacter, oldDirty := ss.RegistryRevision, ss.CharacterRevision, s.dirty
+		ss.Ruleset = next
+		ss.CharacterInstances = maps.Clone(oldCharacters)
+		for id, c := range updates {
+			ss.CharacterInstances[id] = c
+		}
+		ss.RegistryRevision++
+		ss.CharacterRevision++
+		refreshAssetOrphans(ss, time.Now())
+		s.dirty = true
+		if err = s.saveCampaignLocked(ss); err != nil {
+			ss.Ruleset, ss.CharacterInstances, ss.Assets = oldRuleset, oldCharacters, oldAssets
+			ss.RegistryRevision, ss.CharacterRevision, s.dirty = oldRegistry, oldCharacter, oldDirty
+			fail(w, http.StatusInternalServerError, "Ошибка сохранения рулсета: "+err.Error())
+			return
+		}
+		// No clock reset: existing area and effect instances were not changed.
+		for id := range updates {
+			ss.trackTimedCharacter(id, time.Now())
+		}
+		s.publishRegistryChanged(ss)
+		// Refresh existing area descriptions immediately after a definition save.
+		for _, scene := range ss.Scenes {
+			if len(scene.Areas) > 0 {
+				s.publishAreaState(ss, scene)
+			}
+		}
+		s.refreshCharacterWatches(ss, nil, true)
+		reply(w, map[string]any{"registryRevision": ss.RegistryRevision})
+	})
 }

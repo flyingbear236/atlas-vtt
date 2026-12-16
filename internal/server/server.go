@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -23,6 +24,9 @@ import (
 )
 
 type Server struct {
+	hub             *campaignHub
+	cold            map[string]*campaignSlot
+	actor           *campaignActor
 	diag            *diagnostics.Log
 	mu              sync.Mutex
 	fog             fogQueue
@@ -65,51 +69,51 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.create)
 	mux.HandleFunc("POST /api/join", s.join)
 	s.registerPlayerRoutes(mux)
-	mux.HandleFunc("POST /api/upload", s.uploadAsset)
-	mux.HandleFunc("GET /api/scene/object", s.readSceneObject)
-	mux.HandleFunc("GET /api/scene/object-presets", s.readSceneObjectPresets)
-	mux.HandleFunc("GET /api/scene/object-preset", s.readSceneObjectPreset)
-	mux.HandleFunc("POST /api/scene/object-preset", s.saveSceneObjectPreset)
-	mux.HandleFunc("POST /api/scene/object-preset/prepare", s.prepareSceneObjectPreset)
-	mux.HandleFunc("POST /api/scene/object", s.saveSceneObject)
-	mux.HandleFunc("POST /api/scene/object/glow", s.setObjectGlow)
-	mux.HandleFunc("POST /api/campaign/vision-visual", s.setVisionVisual)
-	mux.HandleFunc("GET /api/definitions", s.readDefinitions)
-	mux.HandleFunc("GET /api/definitions/file", s.readCurrentRulesetFile)
-	mux.HandleFunc("GET /api/definitions/file/download", s.downloadCurrentDefinitionFile)
-	mux.HandleFunc("GET /api/definitions/package/export", s.exportPortablePackage)
-	mux.HandleFunc("POST /api/definitions/obstacle-preset", s.saveObstaclePreset)
-	mux.HandleFunc("POST /api/definitions/package/preview", s.previewPortableImport)
-	mux.HandleFunc("POST /api/definitions/package/inventory", s.inventoryPortableImport)
-	mux.HandleFunc("POST /api/definitions/package/apply", s.applyPortableImport)
-	mux.HandleFunc("GET /api/definitions/preset", s.readPresetEditor)
-	mux.HandleFunc("POST /api/definitions/preset", s.savePresetEditor)
-	mux.HandleFunc("GET /api/definitions/mechanic", s.readMechanicEditor)
-	mux.HandleFunc("POST /api/definitions/mechanic", s.saveMechanicEditor)
-	mux.HandleFunc("GET /api/definitions/ruleset/export", s.exportRulesetDefinitions)
-	mux.HandleFunc("GET /api/definitions/ruleset/media/assets", s.listRulesetMediaAssets)
-	mux.HandleFunc("GET /api/definitions/ruleset/media/asset/{id}", s.readRulesetMediaImage)
-	mux.HandleFunc("GET /api/definitions/ruleset/media/path", s.suggestRulesetMediaPath)
-	mux.HandleFunc("POST /api/definitions/ruleset/media/upload", s.uploadRulesetMedia)
-	mux.HandleFunc("POST /api/definitions/ruleset/media/attach", s.attachRulesetMedia)
-	mux.HandleFunc("GET /api/characters", s.readCharacterCatalog)
-	mux.HandleFunc("GET /api/library", s.readLibrary)
-	mux.HandleFunc("GET /api/media-library", s.readCampaignMedia)
-	mux.HandleFunc("GET /api/media-library/available", s.playerMediaCatalog)
-	mux.HandleFunc("GET /api/media-library/image", s.readCampaignMediaImage)
-	mux.HandleFunc("POST /api/media-library/operation", s.operateCampaignMedia)
-	mux.HandleFunc("POST /api/media-library/import", s.importCampaignMedia)
-	mux.HandleFunc("POST /api/media-library/place", s.placeCampaignMedia)
-	mux.HandleFunc("POST /api/media-library/prepare", s.prepareCampaignMediaUse)
-	mux.HandleFunc("POST /api/media-library/sheet-artwork", s.setSheetArtwork)
-	mux.HandleFunc("POST /api/media-library/character-artwork", s.setCharacterPortrait)
-	mux.HandleFunc("GET /api/library/file/download", s.downloadLibraryFile)
-	mux.HandleFunc("GET /api/library/inspect", s.inspectLibraryFile)
-	mux.HandleFunc("POST /api/library/operation", s.libraryOperation)
-	mux.HandleFunc("POST /api/library/toml", s.importUnknownTOML)
-	mux.HandleFunc("POST /api/definitions/ruleset/preview", s.previewRulesetInstall)
-	mux.HandleFunc("POST /api/definitions/ruleset/apply", s.applyRulesetInstall)
-	mux.HandleFunc("GET /api/asset/", s.asset)
+	mux.HandleFunc("POST /api/upload", s.routeCampaign((*Server).uploadAsset))
+	mux.HandleFunc("GET /api/scene/object", s.routeCampaign((*Server).readSceneObject))
+	mux.HandleFunc("GET /api/scene/object-presets", s.routeCampaign((*Server).readSceneObjectPresets))
+	mux.HandleFunc("GET /api/scene/object-preset", s.routeCampaign((*Server).readSceneObjectPreset))
+	mux.HandleFunc("POST /api/scene/object-preset", s.routeCampaign((*Server).saveSceneObjectPreset))
+	mux.HandleFunc("POST /api/scene/object-preset/prepare", s.routeCampaign((*Server).prepareSceneObjectPreset))
+	mux.HandleFunc("POST /api/scene/object", s.routeCampaign((*Server).saveSceneObject))
+	mux.HandleFunc("POST /api/scene/object/glow", s.routeCampaign((*Server).setObjectGlow))
+	mux.HandleFunc("POST /api/campaign/vision-visual", s.routeCampaign((*Server).setVisionVisual))
+	mux.HandleFunc("GET /api/definitions", s.routeCampaign((*Server).readDefinitions))
+	mux.HandleFunc("GET /api/definitions/file", s.routeCampaign((*Server).readCurrentRulesetFile))
+	mux.HandleFunc("GET /api/definitions/file/download", s.routeCampaign((*Server).downloadCurrentDefinitionFile))
+	mux.HandleFunc("GET /api/definitions/package/export", s.routeCampaign((*Server).exportPortablePackage))
+	mux.HandleFunc("POST /api/definitions/obstacle-preset", s.routeCampaign((*Server).saveObstaclePreset))
+	mux.HandleFunc("POST /api/definitions/package/preview", s.routeCampaign((*Server).previewPortableImport))
+	mux.HandleFunc("POST /api/definitions/package/inventory", s.routeCampaign((*Server).inventoryPortableImport))
+	mux.HandleFunc("POST /api/definitions/package/apply", s.routeCampaign((*Server).applyPortableImport))
+	mux.HandleFunc("GET /api/definitions/preset", s.routeCampaign((*Server).readPresetEditor))
+	mux.HandleFunc("POST /api/definitions/preset", s.routeCampaign((*Server).savePresetEditor))
+	mux.HandleFunc("GET /api/definitions/mechanic", s.routeCampaign((*Server).readMechanicEditor))
+	mux.HandleFunc("POST /api/definitions/mechanic", s.routeCampaign((*Server).saveMechanicEditor))
+	mux.HandleFunc("GET /api/definitions/ruleset/export", s.routeCampaign((*Server).exportRulesetDefinitions))
+	mux.HandleFunc("GET /api/definitions/ruleset/media/assets", s.routeCampaign((*Server).listRulesetMediaAssets))
+	mux.HandleFunc("GET /api/definitions/ruleset/media/asset/{id}", s.routeCampaign((*Server).readRulesetMediaImage))
+	mux.HandleFunc("GET /api/definitions/ruleset/media/path", s.routeCampaign((*Server).suggestRulesetMediaPath))
+	mux.HandleFunc("POST /api/definitions/ruleset/media/upload", s.routeCampaign((*Server).uploadRulesetMedia))
+	mux.HandleFunc("POST /api/definitions/ruleset/media/attach", s.routeCampaign((*Server).attachRulesetMedia))
+	mux.HandleFunc("GET /api/characters", s.routeCampaign((*Server).readCharacterCatalog))
+	mux.HandleFunc("GET /api/library", s.routeCampaign((*Server).readLibrary))
+	mux.HandleFunc("GET /api/media-library", s.routeCampaign((*Server).readCampaignMedia))
+	mux.HandleFunc("GET /api/media-library/available", s.routeCampaign((*Server).playerMediaCatalog))
+	mux.HandleFunc("GET /api/media-library/image", s.routeCampaign((*Server).readCampaignMediaImage))
+	mux.HandleFunc("POST /api/media-library/operation", s.routeCampaign((*Server).operateCampaignMedia))
+	mux.HandleFunc("POST /api/media-library/import", s.routeCampaign((*Server).importCampaignMedia))
+	mux.HandleFunc("POST /api/media-library/place", s.routeCampaign((*Server).placeCampaignMedia))
+	mux.HandleFunc("POST /api/media-library/prepare", s.routeCampaign((*Server).prepareCampaignMediaUse))
+	mux.HandleFunc("POST /api/media-library/sheet-artwork", s.routeCampaign((*Server).setSheetArtwork))
+	mux.HandleFunc("POST /api/media-library/character-artwork", s.routeCampaign((*Server).setCharacterPortrait))
+	mux.HandleFunc("GET /api/library/file/download", s.routeCampaign((*Server).downloadLibraryFile))
+	mux.HandleFunc("GET /api/library/inspect", s.routeCampaign((*Server).inspectLibraryFile))
+	mux.HandleFunc("POST /api/library/operation", s.routeCampaign((*Server).libraryOperation))
+	mux.HandleFunc("POST /api/library/toml", s.routeCampaign((*Server).importUnknownTOML))
+	mux.HandleFunc("POST /api/definitions/ruleset/preview", s.routeCampaign((*Server).previewRulesetInstall))
+	mux.HandleFunc("POST /api/definitions/ruleset/apply", s.routeCampaign((*Server).applyRulesetInstall))
+	mux.HandleFunc("GET /api/asset/", s.routeCampaign((*Server).asset))
 	mux.HandleFunc("GET /ws", s.ws)
 	mux.Handle("/", http.FileServer(http.FS(web.Files)))
 	// During portable upgrades the deployer removes this gate only after
@@ -132,7 +136,12 @@ func (s *Server) routes() http.Handler {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		mux.ServeHTTP(s.diagnosticHTTP(w, r), r)
+		out := s.diagnosticHTTP(w, r)
+		if s.hub != nil && (r.URL.Path == "/api/sessions" || r.URL.Path == "/api/join" || strings.HasPrefix(r.URL.Path, "/api/auth/")) {
+			s.hub.controlHTTP(out, r, mux)
+			return
+		}
+		mux.ServeHTTP(out, r)
 	})
 }
 
@@ -155,7 +164,7 @@ func Main() {
 			log.Fatal(err)
 		}
 	}
-	s, err := newServer(*root, defaultRuleset)
+	s, err := openServer(*root, true, defaultRuleset)
 	if err != nil {
 		log.Fatal(err)
 	}

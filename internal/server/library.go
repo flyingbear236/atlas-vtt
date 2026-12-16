@@ -285,14 +285,14 @@ func syncLibraryCharacterPaths(ss *Session) error {
 }
 
 func (s *Server) readLibrary(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	reply(w, libraryTree(ss))
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		reply(w, libraryTree(ss))
+	})
 }
 
 // Inspect only one selected file; potentially large resource maps are never
@@ -320,19 +320,19 @@ func (s *Server) inspectLibraryFile(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if ss == nil || !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	file, ok := inspectedLibraryFile(ss, name)
-	if !ok {
-		fail(w, http.StatusNotFound, "Файл не найден")
-		return
-	}
-	reply(w, file)
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if ss == nil || !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		file, ok := inspectedLibraryFile(ss, name)
+		if !ok {
+			fail(w, http.StatusNotFound, "Файл не найден")
+			return
+		}
+		reply(w, file)
+	})
 }
 
 // Library download uses current on-demand TOML rendering or the existing asset
@@ -729,59 +729,59 @@ func (s *Server) libraryOperation(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if s.stopping {
-		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
-		return
-	}
-	if req.ExpectedRegistryRevision != nil && *req.ExpectedRegistryRevision != ss.RegistryRevision || req.ExpectedCharacterRevision != nil && *req.ExpectedCharacterRevision != ss.CharacterRevision || req.ExpectedLibraryRevision != nil && *req.ExpectedLibraryRevision != ss.LibraryRevision {
-		fail(w, http.StatusConflict, "Ревизия библиотеки изменилась")
-		return
-	}
-	candidate := cloneLibrarySession(ss)
-	if err := applyLibraryOperation(candidate, req); err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	oldRuleset, oldCharacters, oldSources, oldAssets := ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets
-	oldDirs, oldUnknown, oldDirty, oldRegRev, oldCharRev, oldLibraryRev := ss.LibraryDirectories, ss.UnknownTOML, s.dirty, ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision
-	ss.Ruleset, ss.CharacterInstances, ss.CharacterSources = candidate.Ruleset, candidate.CharacterInstances, candidate.CharacterSources
-	ss.LibraryDirectories, ss.UnknownTOML = candidate.LibraryDirectories, candidate.UnknownTOML
-	if req.Operation == "deleteFile" {
-		ss.Assets = cloneAssetRegistry(ss.Assets)
-		refreshAssetOrphans(ss, time.Now())
-	}
-	registryChanged := !reflect.DeepEqual(oldRuleset, ss.Ruleset)
-	characterChanged := !reflect.DeepEqual(oldCharacters, ss.CharacterInstances) || !reflect.DeepEqual(oldSources, ss.CharacterSources)
-	if registryChanged {
-		ss.RegistryRevision++
-	}
-	if characterChanged {
-		ss.CharacterRevision++
-	}
-	ss.LibraryRevision++
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldCharacters, oldSources, oldAssets
-		ss.LibraryDirectories, ss.UnknownTOML = oldDirs, oldUnknown
-		ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision = oldRegRev, oldCharRev, oldLibraryRev
-		s.dirty = oldDirty
-		fail(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if registryChanged {
-		s.publishRegistryChanged(ss)
-	}
-	if registryChanged || characterChanged {
-		s.refreshCharacterWatches(ss, nil, true)
-	}
-	reply(w, libraryTree(ss))
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		if s.stopping {
+			fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
+			return
+		}
+		if req.ExpectedRegistryRevision != nil && *req.ExpectedRegistryRevision != ss.RegistryRevision || req.ExpectedCharacterRevision != nil && *req.ExpectedCharacterRevision != ss.CharacterRevision || req.ExpectedLibraryRevision != nil && *req.ExpectedLibraryRevision != ss.LibraryRevision {
+			fail(w, http.StatusConflict, "Ревизия библиотеки изменилась")
+			return
+		}
+		candidate := cloneLibrarySession(ss)
+		if err := applyLibraryOperation(candidate, req); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		oldRuleset, oldCharacters, oldSources, oldAssets := ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets
+		oldDirs, oldUnknown, oldDirty, oldRegRev, oldCharRev, oldLibraryRev := ss.LibraryDirectories, ss.UnknownTOML, s.dirty, ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision
+		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources = candidate.Ruleset, candidate.CharacterInstances, candidate.CharacterSources
+		ss.LibraryDirectories, ss.UnknownTOML = candidate.LibraryDirectories, candidate.UnknownTOML
+		if req.Operation == "deleteFile" {
+			ss.Assets = cloneAssetRegistry(ss.Assets)
+			refreshAssetOrphans(ss, time.Now())
+		}
+		registryChanged := !reflect.DeepEqual(oldRuleset, ss.Ruleset)
+		characterChanged := !reflect.DeepEqual(oldCharacters, ss.CharacterInstances) || !reflect.DeepEqual(oldSources, ss.CharacterSources)
+		if registryChanged {
+			ss.RegistryRevision++
+		}
+		if characterChanged {
+			ss.CharacterRevision++
+		}
+		ss.LibraryRevision++
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldCharacters, oldSources, oldAssets
+			ss.LibraryDirectories, ss.UnknownTOML = oldDirs, oldUnknown
+			ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision = oldRegRev, oldCharRev, oldLibraryRev
+			s.dirty = oldDirty
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if registryChanged {
+			s.publishRegistryChanged(ss)
+		}
+		if registryChanged || characterChanged {
+			s.refreshCharacterWatches(ss, nil, true)
+		}
+		reply(w, libraryTree(ss))
+	})
 }
 
 func (s *Server) importUnknownTOML(w http.ResponseWriter, r *http.Request) {
@@ -815,38 +815,38 @@ func (s *Server) importUnknownTOML(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	candidate := cloneLibrarySession(ss)
-	if candidate.UnknownTOML == nil {
-		candidate.UnknownTOML = map[string]string{}
-	}
-	if _, exists := candidate.UnknownTOML[req.Path]; exists {
-		fail(w, http.StatusConflict, "TOML file already exists")
-		return
-	}
-	candidate.UnknownTOML[req.Path] = req.Source
-	if err := validateLibrary(candidate); err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	old := ss.UnknownTOML
-	oldRevision := ss.LibraryRevision
-	dirty := s.dirty
-	ss.UnknownTOML = candidate.UnknownTOML
-	ss.LibraryRevision++
-	s.dirty = true
-	if err := s.saveCampaignLocked(ss); err != nil {
-		ss.UnknownTOML = old
-		ss.LibraryRevision = oldRevision
-		s.dirty = dirty
-		fail(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	reply(w, libraryTree(ss))
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
+		}
+		candidate := cloneLibrarySession(ss)
+		if candidate.UnknownTOML == nil {
+			candidate.UnknownTOML = map[string]string{}
+		}
+		if _, exists := candidate.UnknownTOML[req.Path]; exists {
+			fail(w, http.StatusConflict, "TOML file already exists")
+			return
+		}
+		candidate.UnknownTOML[req.Path] = req.Source
+		if err := validateLibrary(candidate); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		old := ss.UnknownTOML
+		oldRevision := ss.LibraryRevision
+		dirty := s.dirty
+		ss.UnknownTOML = candidate.UnknownTOML
+		ss.LibraryRevision++
+		s.dirty = true
+		if err := s.saveCampaignLocked(ss); err != nil {
+			ss.UnknownTOML = old
+			ss.LibraryRevision = oldRevision
+			s.dirty = dirty
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		reply(w, libraryTree(ss))
+	})
 }

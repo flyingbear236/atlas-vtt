@@ -1481,6 +1481,11 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	if issue == "" {
 		s.diagnostic(slog.LevelInfo, "campaign.changed", "campaign", ss.ID, "operation", diagnosticCommand(c.Type), "scene", changedSceneID, "revision", ss.CampaignRevision, "scenes", len(ss.Scenes))
 		for peer := range s.peers {
+			if s.actor != nil && peer.member.ID == changedMemberID && !memberIsGM(peer.member) {
+				delete(s.previewPeers, peer.previewAssetKey)
+				peer.invalidate()
+				continue
+			}
 			if peer.session == ss.ID && changedMemberID != "" && peer.member.ID == changedMemberID && peer.playerPreview && !memberIsGM(peer.member) {
 				s.setPeerPlayerPreview(peer, false)
 				peer.activeTokenID = ""
@@ -1762,6 +1767,10 @@ func (s *Server) publishObservedAt(ss *Session, registry EffectiveRegistry, scen
 func (s *Server) flushPersistence() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.flushLocked()
+}
+
+func (s *Server) flushLocked() error {
 	// A long route may not reach a waypoint within one flush interval.
 	// Never interpolate past a due effect or contact that the scheduler
 	// has not yet processed. It will catch up on its next wake.
@@ -1818,12 +1827,15 @@ func (s *Server) stop() error {
 	if s.database != nil {
 		defer s.database.db.Close()
 	}
+	return s.finishSimulation()
+}
+func (s *Server) finishSimulation() error {
 	now := time.Now()
 	if err := s.settleNPCEvents(now); err != nil {
 		return err
 	}
 	s.checkpointAllNPCs(now)
-	if err := s.processEffectClocks(now, true); err != nil {
+	if err := s.checkpointClocks(now); err != nil {
 		return err
 	}
 	return s.saveLocked()
@@ -1831,67 +1843,18 @@ func (s *Server) stop() error {
 
 func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	s.recoverPreparedFiles()
+	if err := s.startCampaigns(); err != nil {
+		return err
+	}
 	fogDone := make(chan error, 1)
 	go func() { fogDone <- s.runFog() }()
-	s.mu.Lock()
-	s.restoreNPCOrders(time.Now())
-	s.mu.Unlock()
-	h := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	httpServer := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
-	go func() { done <- h.Serve(listener) }()
-	ticker := time.NewTicker(s.flushInterval)
-	defer ticker.Stop()
-	effects := time.NewTicker(250 * time.Millisecond)
-	defer effects.Stop()
-	cleanup := time.NewTicker(30 * time.Second)
-	defer cleanup.Stop()
-	npcTimer := time.NewTimer(time.Hour)
-	npcTimer.Stop()
-	defer npcTimer.Stop()
-	s.retryCampaignAssetCleanup()
-	for {
-		var npcDue <-chan time.Time
-		s.mu.Lock()
-		s.flushNPCProjections(time.Now())
-		if deadline, ok := s.nextNPCEvent(); ok {
-			npcTimer.Reset(max(0, time.Until(deadline)))
-			npcDue = npcTimer.C
-		} else {
-			npcTimer.Stop()
-		}
-		s.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			saveErr := s.stop()
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			shutdownErr := h.Shutdown(shutdownCtx)
-			cancel()
-			if shutdownErr != nil {
-				h.Close()
-			}
-			return errors.Join(saveErr, shutdownErr, <-fogDone)
-		case err := <-done:
-			return errors.Join(err, s.stop(), <-fogDone)
-		case <-effects.C:
-			s.mu.Lock()
-			now := time.Now()
-			if s.advanceNPCEvents(now) == nil {
-				_ = s.processEffectClocks(now, false)
-			}
-			s.mu.Unlock()
-		case <-npcDue:
-			s.mu.Lock()
-			_ = s.advanceNPCEvents(time.Now())
-			s.mu.Unlock()
-		case <-s.npcWake:
-		case <-ticker.C:
-			_ = s.flushPersistence()
-		case <-cleanup.C:
-			s.retryCampaignAssetCleanup()
-			s.mu.Lock()
-			s.expirePendingActions(time.Now())
-			s.expireMotions(time.Now())
-			s.mu.Unlock()
-		}
+	go func() { done <- httpServer.Serve(listener) }()
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case serveErr = <-done:
 	}
+	return errors.Join(serveErr, s.hub.shutdown(httpServer, fogDone))
 }

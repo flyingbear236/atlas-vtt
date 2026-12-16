@@ -273,10 +273,14 @@ func (r *npcRoute) withEffectDeadline(step npcRouteStep) npcRouteStep {
 }
 
 func (s *Server) advanceNPCEvents(now time.Time) error {
+	started := time.Now()
 	for count := 0; count < maxNPCEventsPerWake; count++ {
 		when, ok := s.nextNPCEvent()
 		if !ok || when.After(now) {
 			return nil
+		}
+		if s.actor != nil && !s.stopping && count > 0 && time.Since(started) >= 4*time.Millisecond {
+			return errNPCBacklog
 		}
 		r := s.npcEvents[0]
 		if r.decision {

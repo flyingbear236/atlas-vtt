@@ -106,75 +106,75 @@ func (s *Server) saveObstaclePreset(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Некорректный пресет препятствия")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, member := s.auth(r)
-	if ss == nil || !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if s.stopping {
-		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
-		return
-	}
-	if *request.Revision != ss.RegistryRevision {
-		fail(w, http.StatusConflict, "Рулсет уже изменён. Откройте пресет заново")
-		return
-	}
-	key := request.ID
-	if key == "" {
-		key = "obstacle_" + id()
-	} else if ss.Ruleset.ObstaclePresets[key] == nil {
-		fail(w, http.StatusNotFound, "Пресет не найден")
-		return
-	}
-	next, err := compileObstaclePresetEdit(ss.Ruleset, key, request.Preset)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	now := time.Now()
-	if err := s.settleNPCEvents(now); err != nil {
-		fail(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
-	s.checkpointSessionNPCs(ss, now)
-	old, oldRevision, oldDirty := ss.Ruleset, ss.RegistryRevision, s.dirty
-	oldCharacterRevision := ss.CharacterRevision
-	ss.Ruleset = next
-	ss.RegistryRevision++
-	s.dirty = true
-	clock := effectClockBatch{ss: ss, clockTime: now}
-	restore := func() {
-		clock.rollback()
-		ss.Ruleset, ss.RegistryRevision, ss.CharacterRevision, s.dirty = old, oldRevision, oldCharacterRevision, oldDirty
-	}
-	for _, scene := range ss.Scenes {
-		if !ss.sceneHasAreaModifiers(scene) {
-			continue
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, member := s.auth(r)
+		if ss == nil || !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
+			return
 		}
-		if err := clock.reconcileAreaModifiers(true); err != nil {
-			restore()
+		if s.stopping {
+			fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
+			return
+		}
+		if *request.Revision != ss.RegistryRevision {
+			fail(w, http.StatusConflict, "Рулсет уже изменён. Откройте пресет заново")
+			return
+		}
+		key := request.ID
+		if key == "" {
+			key = "obstacle_" + id()
+		} else if ss.Ruleset.ObstaclePresets[key] == nil {
+			fail(w, http.StatusNotFound, "Пресет не найден")
+			return
+		}
+		next, err := compileObstaclePresetEdit(ss.Ruleset, key, request.Preset)
+		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		break
-	}
-	if len(clock.changed) > 0 {
-		ss.CharacterRevision++
-	}
-	if err := s.saveCampaignLocked(ss); err != nil {
-		restore()
-		fail(w, http.StatusInternalServerError, "Не удалось сохранить пресет")
-		return
-	}
-	s.replanSessionNPCs(ss, now)
-	if clock.hasChanges() {
-		clock.publish(s, clock.clockTime)
-	}
-	s.publishRegistryChanged(ss)
-	s.refreshCharacterWatches(ss, nil, true)
-	reply(w, map[string]any{"id": key, "preset": next.obstaclePlan.Values[key], "registryRevision": ss.RegistryRevision})
+		now := time.Now()
+		if err := s.settleNPCEvents(now); err != nil {
+			fail(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		s.checkpointSessionNPCs(ss, now)
+		old, oldRevision, oldDirty := ss.Ruleset, ss.RegistryRevision, s.dirty
+		oldCharacterRevision := ss.CharacterRevision
+		ss.Ruleset = next
+		ss.RegistryRevision++
+		s.dirty = true
+		clock := effectClockBatch{ss: ss, clockTime: now}
+		restore := func() {
+			clock.rollback()
+			ss.Ruleset, ss.RegistryRevision, ss.CharacterRevision, s.dirty = old, oldRevision, oldCharacterRevision, oldDirty
+		}
+		for _, scene := range ss.Scenes {
+			if !ss.sceneHasAreaModifiers(scene) {
+				continue
+			}
+			if err := clock.reconcileAreaModifiers(true); err != nil {
+				restore()
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			break
+		}
+		if len(clock.changed) > 0 {
+			ss.CharacterRevision++
+		}
+		if err := s.saveCampaignLocked(ss); err != nil {
+			restore()
+			fail(w, http.StatusInternalServerError, "Не удалось сохранить пресет")
+			return
+		}
+		s.replanSessionNPCs(ss, now)
+		if clock.hasChanges() {
+			clock.publish(s, clock.clockTime)
+		}
+		s.publishRegistryChanged(ss)
+		s.refreshCharacterWatches(ss, nil, true)
+		reply(w, map[string]any{"id": key, "preset": next.obstaclePlan.Values[key], "registryRevision": ss.RegistryRevision})
+	})
 }
 
 const portableObstacleFile = "scene-obstacles.json"

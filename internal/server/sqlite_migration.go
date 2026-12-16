@@ -51,6 +51,11 @@ func (s *Server) recoverPreparedFiles() {
 				if asset, ok := strings.CutPrefix(name, raster.PendingPublication); dir == "assets" && ok && identity.ValidHex(asset, sha256.Size) && entry.Type().IsRegular() {
 					if referenced == nil {
 						referenced = map[string]bool{}
+						for _, slot := range s.cold {
+							for id := range *slot.assets.Load() {
+								referenced[id] = true
+							}
+						}
 						for _, ss := range s.sessions {
 							for id := range ss.Assets {
 								referenced[strings.ToLower(id)] = true

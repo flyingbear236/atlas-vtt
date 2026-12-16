@@ -57,7 +57,7 @@ func (st *sqliteStore) plan(w campaignWrite) (map[string]*rowBatch, error) {
 		if b := batches[cid]; b != nil {
 			return b
 		}
-		b := &rowBatch{old: st.index[cid], changed: map[rowKey][]byte{}}
+		b := &rowBatch{old: st.lookup(cid), changed: map[rowKey][]byte{}}
 		batches[cid] = b
 		return b
 	}

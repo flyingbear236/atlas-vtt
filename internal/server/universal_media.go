@@ -191,49 +191,50 @@ func (s *Server) prepareCampaignMediaUse(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) playerMediaCatalog(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	ss, m := s.auth(r)
-	if ss == nil || m == nil {
-		s.mu.Unlock()
-		fail(w, 403, "Нет доступа")
-		return
-	}
-	registry, err := MergeDefinitionRegistries(sessionRegistries(ss))
-	if err != nil {
-		s.mu.Unlock()
-		fail(w, 400, err.Error())
-		return
-	}
-	out := campaignMediaView{Revision: ss.CharacterRevision, Files: []campaignMediaFile{}, Directories: []string{}}
-	seen := map[string]bool{}
-	usedNames := map[string]bool{}
-	portraitsOnly := r.URL.Query().Get("portrait") == "1"
-	add := func(aid string) {
-		a := ss.Assets[aid]
-		if a.ID == "" || seen[aid] || portraitsOnly && !raster.UniversalMedia(a) {
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || m == nil {
+
+			fail(w, 403, "Нет доступа")
 			return
 		}
-		seen[aid] = true
-		name := mediaUploadFilename(a.Filename, "image.png")
-		base, ext := strings.TrimSuffix(name, path.Ext(name)), path.Ext(name)
-		for n := 2; usedNames[library.Key(name)]; n++ {
-			name = fmt.Sprintf("%s (%d)%s", base, n, ext)
+		registry, err := MergeDefinitionRegistries(sessionRegistries(ss))
+		if err != nil {
+
+			fail(w, 400, err.Error())
+			return
 		}
-		usedNames[library.Key(name)] = true
-		out.Files = append(out.Files, campaignMediaFile{LibraryFile: LibraryFile{Path: name, Type: "image", AssetID: aid, Width: a.Width, Height: a.Height, Size: a.Size, MimeType: a.MimeType}, AddedAt: a.CreatedAt})
-	}
-	for aid := range ss.MemberMedia[m.ID] {
-		add(aid)
-	}
-	for cid, c := range ss.CharacterInstances {
-		if memberCanAccessCharacter(ss, m, cid) {
-			add(effectiveCharacterAvatar(ss, c, registry))
-			add(characterPortraitAsset(ss, c))
+		out := campaignMediaView{Revision: ss.CharacterRevision, Files: []campaignMediaFile{}, Directories: []string{}}
+		seen := map[string]bool{}
+		usedNames := map[string]bool{}
+		portraitsOnly := r.URL.Query().Get("portrait") == "1"
+		add := func(aid string) {
+			a := ss.Assets[aid]
+			if a.ID == "" || seen[aid] || portraitsOnly && !raster.UniversalMedia(a) {
+				return
+			}
+			seen[aid] = true
+			name := mediaUploadFilename(a.Filename, "image.png")
+			base, ext := strings.TrimSuffix(name, path.Ext(name)), path.Ext(name)
+			for n := 2; usedNames[library.Key(name)]; n++ {
+				name = fmt.Sprintf("%s (%d)%s", base, n, ext)
+			}
+			usedNames[library.Key(name)] = true
+			out.Files = append(out.Files, campaignMediaFile{LibraryFile: LibraryFile{Path: name, Type: "image", AssetID: aid, Width: a.Width, Height: a.Height, Size: a.Size, MimeType: a.MimeType}, AddedAt: a.CreatedAt})
 		}
-	}
-	out.Revision = ss.MediaLibrary.Revision + ss.CharacterRevision
-	s.mu.Unlock()
-	reply(w, out)
+		for aid := range ss.MemberMedia[m.ID] {
+			add(aid)
+		}
+		for cid, c := range ss.CharacterInstances {
+			if memberCanAccessCharacter(ss, m, cid) {
+				add(effectiveCharacterAvatar(ss, c, registry))
+				add(characterPortraitAsset(ss, c))
+			}
+		}
+		out.Revision = ss.MediaLibrary.Revision + ss.CharacterRevision
+
+		reply(w, out)
+	})
 }
 
 // Normalize OS filenames only when necessary for the portable virtual namespace.

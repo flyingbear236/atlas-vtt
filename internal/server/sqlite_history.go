@@ -41,10 +41,14 @@ func (st *sqliteStore) preparePart(w campaignWrite) (*storedPart, error) {
 	if err != nil {
 		return nil, err
 	}
-	part := &storedPart{change: c, body: body}
-	// The covering index avoids reading historical bodies. Server.mu owns the
+	part := &storedPart{change: &ChangeSet{CampaignID: c.CampaignID, RootActionID: c.RootActionID, AuthorID: c.AuthorID, SceneID: c.SceneID, Version: c.Version}, body: body}
+	// The covering index avoids reading historical bodies. The campaign owns the
 	// plan and the generation guard rejects a concurrent external commit.
-	rows, err := st.db.Query(`SELECT root,sum(bytes) FROM change_parts
+	reader := st.reader
+	if reader == nil {
+		reader = st.db
+	}
+	rows, err := reader.Query(`SELECT root,sum(bytes) FROM change_parts
  WHERE campaign=? GROUP BY root ORDER BY max(commit_no) DESC`, ss.ID)
 	if err != nil {
 		return nil, err

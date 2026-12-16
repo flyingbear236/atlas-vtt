@@ -175,55 +175,55 @@ type presetEditorData struct {
 }
 
 func (s *Server) readPresetEditor(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	id := r.URL.Query().Get("id")
-	if err := defs.ValidateID(id); err != nil {
-		fail(w, http.StatusBadRequest, "Некорректный preset ID")
-		return
-	}
-	preset, ok := session.Ruleset.Registry.Presets[id]
-	if !ok {
-		fail(w, http.StatusNotFound, fmt.Sprintf("Шаблон %s отсутствует в текущем ruleset", id))
-		return
-	}
-	owner, err := rulesetPresetOwner(session.Ruleset, id)
-	if err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	registry, err := MergeDefinitionRegistries(sessionRegistries(session))
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Registry повреждён")
-		return
-	}
-	result := presetEditorData{Preset: clonePresetDefinition(preset), Owner: owner, Revision: session.RegistryRevision, StatDefinitions: registry.Stats, Actions: registry.Actions, Artwork: resolvePresetArtwork(&preset, session.Ruleset, session.Assets)}
-	if preset.Source != nil {
-		sheet, err := presetSheet(session, member, preset, registry)
-		if err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		session, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
 			return
 		}
-		result.Sheet = &sheet
-		result.StatDefinitions, result.Actions = nil, nil
-		reply(w, result)
-		return
-	}
-	for _, character := range session.CharacterInstances {
-		if character.PresetID == id {
-			if character.Materialized == nil {
-				result.Linked++
-			} else {
-				result.Materialized++
+		id := r.URL.Query().Get("id")
+		if err := defs.ValidateID(id); err != nil {
+			fail(w, http.StatusBadRequest, "Некорректный preset ID")
+			return
+		}
+		preset, ok := session.Ruleset.Registry.Presets[id]
+		if !ok {
+			fail(w, http.StatusNotFound, fmt.Sprintf("Шаблон %s отсутствует в текущем ruleset", id))
+			return
+		}
+		owner, err := rulesetPresetOwner(session.Ruleset, id)
+		if err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		registry, err := MergeDefinitionRegistries(sessionRegistries(session))
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "Registry повреждён")
+			return
+		}
+		result := presetEditorData{Preset: clonePresetDefinition(preset), Owner: owner, Revision: session.RegistryRevision, StatDefinitions: registry.Stats, Actions: registry.Actions, Artwork: resolvePresetArtwork(&preset, session.Ruleset, session.Assets)}
+		if preset.Source != nil {
+			sheet, err := presetSheet(session, member, preset, registry)
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			result.Sheet = &sheet
+			result.StatDefinitions, result.Actions = nil, nil
+			reply(w, result)
+			return
+		}
+		for _, character := range session.CharacterInstances {
+			if character.PresetID == id {
+				if character.Materialized == nil {
+					result.Linked++
+				} else {
+					result.Materialized++
+				}
 			}
 		}
-	}
-	reply(w, result)
+		reply(w, result)
+	})
 }
 
 type presetEditorSaveRequest struct {
@@ -246,118 +246,118 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Некорректный preset ID")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		fail(w, http.StatusForbidden, "Нужны права ведущего")
-		return
-	}
-	if req.ExpectedRevision != session.RegistryRevision {
-		fail(w, http.StatusConflict, "Ruleset изменился: обновите редактор и повторите правки")
-		return
-	}
-	if current, ok := session.Ruleset.Registry.Presets[req.Preset.ID]; !ok {
-		fail(w, http.StatusNotFound, fmt.Sprintf("Шаблон %s отсутствует в текущем ruleset", req.Preset.ID))
-		return
-	} else if current.Source != nil {
-		if r.URL.Query().Get("id") != current.ID {
-			fail(w, http.StatusBadRequest, "Идентификатор шаблона нельзя изменить")
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		session, member := s.auth(r)
+		if !memberIsGM(member) {
+			fail(w, http.StatusForbidden, "Нужны права ведущего")
 			return
 		}
-		s.saveNativePreset(w, session, member, current, req)
-		return
-	}
-	_, err := rulesetPresetOwner(session.Ruleset, req.Preset.ID)
-	if err != nil {
-		fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	pkg := rulesetPackage{Files: map[string]string{}, Media: map[string]string{}}
-	for name, manifest := range session.Ruleset.Files {
-		pkg.Files[name] = manifest.Source
-	}
-	for name, id := range session.Ruleset.Media {
-		pkg.Media[name] = id
-	}
-	for name, id := range req.Media {
-		if err := validateRulesetMediaPath(name); err != nil {
+		if req.ExpectedRevision != session.RegistryRevision {
+			fail(w, http.StatusConflict, "Ruleset изменился: обновите редактор и повторите правки")
+			return
+		}
+		if current, ok := session.Ruleset.Registry.Presets[req.Preset.ID]; !ok {
+			fail(w, http.StatusNotFound, fmt.Sprintf("Шаблон %s отсутствует в текущем ruleset", req.Preset.ID))
+			return
+		} else if current.Source != nil {
+			if r.URL.Query().Get("id") != current.ID {
+				fail(w, http.StatusBadRequest, "Идентификатор шаблона нельзя изменить")
+				return
+			}
+			s.saveNativePreset(w, session, member, current, req)
+			return
+		}
+		_, err := rulesetPresetOwner(session.Ruleset, req.Preset.ID)
+		if err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		pkg := rulesetPackage{Files: map[string]string{}, Media: map[string]string{}}
+		for name, manifest := range session.Ruleset.Files {
+			pkg.Files[name] = manifest.Source
+		}
+		for name, id := range session.Ruleset.Media {
+			pkg.Media[name] = id
+		}
+		for name, id := range req.Media {
+			if err := validateRulesetMediaPath(name); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if existing, ok := pkg.Media[name]; ok && existing != id {
+				fail(w, http.StatusConflict, "Ruleset media path уже занят")
+				return
+			}
+			if !raster.IsCharacterArtworkAsset(session.Assets[id]) {
+				fail(w, http.StatusBadRequest, "Media asset отсутствует")
+				return
+			}
+			pkg.Media[name] = id
+		}
+		// Keep the user-authored source immutable. Validate the prospective
+		// registry against a source-preserving view, but persist only the registry.
+		candidate := cloneRulesetSnapshot(session.Ruleset)
+		candidate.Registry.Presets[req.Preset.ID] = clonePresetDefinition(req.Preset)
+		for path, assetID := range req.Media {
+			if candidate.Media == nil {
+				candidate.Media = map[string]string{}
+			}
+			candidate.Media[path] = assetID
+		}
+		for filename := range candidate.Files {
+			pkg.Files[filename], err = RenderRulesetFileTOML(candidate, filename)
+			if err != nil {
+				break
+			}
+		}
+		if err == nil {
+			var rendered RulesetSnapshot
+			rendered, err = compileRulesetPackage(pkg)
+			if err == nil && !equalRulesetRegistries(rendered.Registry, candidate.Registry) {
+				err = errors.New("rendered TOML changed unrelated ruleset definitions")
+			}
+		}
+		var updates map[string]CharacterInstance
+		if err == nil {
+			updates, err = prepareDefinitionCharacters(session, candidate, emptyCampaignRegistry())
+		}
+		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if existing, ok := pkg.Media[name]; ok && existing != id {
-			fail(w, http.StatusConflict, "Ruleset media path уже занят")
+		// Unknown stat/action values or invalid artwork are rejected by the normal
+		// ruleset compilation + full candidate validation above.
+		if s.stopping {
+			fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
 			return
 		}
-		if !raster.IsCharacterArtworkAsset(session.Assets[id]) {
-			fail(w, http.StatusBadRequest, "Media asset отсутствует")
+		oldRuleset := cloneRulesetSnapshot(session.Ruleset)
+		oldAssets := cloneAssetRegistry(session.Assets)
+		oldCharacters := map[string]CharacterInstance{}
+		oldRevision, oldCharRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
+		session.Ruleset = cloneRulesetSnapshot(candidate)
+		for id, updated := range updates {
+			oldCharacters[id] = cloneCharacterInstance(session.CharacterInstances[id])
+			session.CharacterInstances[id] = updated
+		}
+		refreshAssetOrphans(session, time.Now())
+		session.RegistryRevision++
+		session.CharacterRevision++
+		s.dirty = true
+		if err = s.saveCampaignLocked(session); err != nil {
+			session.Ruleset = oldRuleset
+			session.Assets = oldAssets
+			for id, original := range oldCharacters {
+				session.CharacterInstances[id] = original
+			}
+			session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharRevision, oldDirty
+			fail(w, http.StatusInternalServerError, "Ошибка сохранения шаблона")
 			return
 		}
-		pkg.Media[name] = id
-	}
-	// Keep the user-authored source immutable. Validate the prospective
-	// registry against a source-preserving view, but persist only the registry.
-	candidate := cloneRulesetSnapshot(session.Ruleset)
-	candidate.Registry.Presets[req.Preset.ID] = clonePresetDefinition(req.Preset)
-	for path, assetID := range req.Media {
-		if candidate.Media == nil {
-			candidate.Media = map[string]string{}
-		}
-		candidate.Media[path] = assetID
-	}
-	for filename := range candidate.Files {
-		pkg.Files[filename], err = RenderRulesetFileTOML(candidate, filename)
-		if err != nil {
-			break
-		}
-	}
-	if err == nil {
-		var rendered RulesetSnapshot
-		rendered, err = compileRulesetPackage(pkg)
-		if err == nil && !equalRulesetRegistries(rendered.Registry, candidate.Registry) {
-			err = errors.New("rendered TOML changed unrelated ruleset definitions")
-		}
-	}
-	var updates map[string]CharacterInstance
-	if err == nil {
-		updates, err = prepareDefinitionCharacters(session, candidate, emptyCampaignRegistry())
-	}
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// Unknown stat/action values or invalid artwork are rejected by the normal
-	// ruleset compilation + full candidate validation above.
-	if s.stopping {
-		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
-		return
-	}
-	oldRuleset := cloneRulesetSnapshot(session.Ruleset)
-	oldAssets := cloneAssetRegistry(session.Assets)
-	oldCharacters := map[string]CharacterInstance{}
-	oldRevision, oldCharRevision, oldDirty := session.RegistryRevision, session.CharacterRevision, s.dirty
-	session.Ruleset = cloneRulesetSnapshot(candidate)
-	for id, updated := range updates {
-		oldCharacters[id] = cloneCharacterInstance(session.CharacterInstances[id])
-		session.CharacterInstances[id] = updated
-	}
-	refreshAssetOrphans(session, time.Now())
-	session.RegistryRevision++
-	session.CharacterRevision++
-	s.dirty = true
-	if err = s.saveCampaignLocked(session); err != nil {
-		session.Ruleset = oldRuleset
-		session.Assets = oldAssets
-		for id, original := range oldCharacters {
-			session.CharacterInstances[id] = original
-		}
-		session.RegistryRevision, session.CharacterRevision, s.dirty = oldRevision, oldCharRevision, oldDirty
-		fail(w, http.StatusInternalServerError, "Ошибка сохранения шаблона")
-		return
-	}
-	s.publishRegistryChanged(session)
-	s.refreshCharacterWatches(session, nil, true)
-	reply(w, map[string]any{"registryRevision": session.RegistryRevision, "artworkWarnings": rulesetArtworkWarnings(candidate, session.Assets)})
+		s.publishRegistryChanged(session)
+		s.refreshCharacterWatches(session, nil, true)
+		reply(w, map[string]any{"registryRevision": session.RegistryRevision, "artworkWarnings": rulesetArtworkWarnings(candidate, session.Assets)})
+	})
 }
 
 // A preview has no persistent identity. It is never registered, watched or

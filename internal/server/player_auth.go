@@ -157,7 +157,11 @@ func (s *Server) playerSession(r *http.Request) (*playerAccount, bool, int64) {
 	if !ok {
 		return nil, false, 0
 	}
-	account := s.players.Accounts[accountID]
+	accounts := s.players.Accounts
+	if s.actor != nil {
+		accounts = s.hub.accounts.Load().Accounts
+	}
+	account := accounts[accountID]
 	if account == nil || account.Version != version {
 		return nil, false, 0
 	}
@@ -438,7 +442,7 @@ func (s *Server) changePlayerCredentials(w http.ResponseWriter, r *http.Request)
 func (s *Server) disconnectAccount(account *playerAccount) {
 	for p := range s.peers {
 		if p.member.ID == account.Members[p.session] {
-			p.conn.Close()
+			p.invalidate()
 		}
 	}
 }

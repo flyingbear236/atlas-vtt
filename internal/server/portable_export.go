@@ -459,19 +459,40 @@ func ExportPortablePackage(ctx context.Context, snapshot portableExportSnapshot,
 // exportPortablePackage captures the mechanical state briefly under the lock,
 // then builds and serves the archive without blocking game commands.
 func (s *Server) exportPortablePackage(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	session, member := s.auth(r)
-	if !memberIsGM(member) {
-		s.mu.Unlock()
+	var pinned bool
+	if s.hub != nil {
+		select {
+		case s.hub.exportJobs <- struct{}{}:
+			defer func() { <-s.hub.exportJobs }()
+		default:
+			http.Error(w, "export busy", http.StatusTooManyRequests)
+			return
+		}
+		s.hub.exports.RLock()
+		pinned = true
+		defer func() {
+			if pinned {
+				s.hub.exports.RUnlock()
+			}
+		}()
+	}
+	var snapshot portableExportSnapshot
+	var allowed bool
+	s.owned(func() {
+		session, member := s.auth(r)
+		allowed = !s.stopping && memberIsGM(member)
+		if !allowed {
+			return
+		}
+		snapshot = snapshotPortableExport(session)
+		if r.URL.Query().Get("includeObstacles") == "true" {
+			snapshot.Obstacles = snapshotPortableObstacles(session)
+		}
+	})
+	if !allowed {
 		fail(w, http.StatusForbidden, "Нужны права ведущего")
 		return
 	}
-	snapshot := snapshotPortableExport(session)
-	if r.URL.Query().Get("includeObstacles") == "true" {
-		snapshot.Obstacles = snapshotPortableObstacles(session)
-	}
-	s.mu.Unlock()
-
 	includeMedia := r.URL.Query().Get("includeMedia") != "false"
 	file, err := os.CreateTemp(s.root, "atlas-export-*.zip")
 	if err != nil {
@@ -480,12 +501,23 @@ func (s *Server) exportPortablePackage(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if err := ExportPortablePackage(r.Context(), snapshot, s.root, includeMedia, file); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	if err := ExportPortablePackage(ctx, snapshot, s.root, includeMedia, file); err != nil {
 		fail(w, http.StatusConflict, fmt.Sprintf("Ошибка экспорта: %v", err))
 		return
 	}
+	if pinned {
+		s.hub.exports.RUnlock()
+		pinned = false
+	}
 	if _, err := file.Seek(0, 0); err != nil {
 		fail(w, http.StatusInternalServerError, "Не удалось прочитать архив")
+		return
+	}
+	s.owned(func() { _, member := s.auth(r); allowed = !s.stopping && memberIsGM(member) })
+	if !allowed {
+		fail(w, http.StatusForbidden, "Нужны права ведущего")
 		return
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="atlas-export.zip"`)

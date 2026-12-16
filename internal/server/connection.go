@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -16,6 +17,9 @@ import (
 )
 
 type peer struct {
+	invalidated                  bool
+	queuedBytes                  *atomic.Int64
+	owner                        *Server
 	sightArtwork                 sightArtwork
 	npcPlans                     map[string]npcSentPlan
 	npcClockAt                   time.Time
@@ -63,6 +67,9 @@ func reply(w http.ResponseWriter, v any) {
 }
 
 func fail(w http.ResponseWriter, code int, msg string) {
+	if b, ok := w.(*campaignResponse); ok {
+		b.reason = msg
+	}
 	if d, ok := w.(*diagnosticHTTPWriter); ok {
 		d.failureReason = msg
 	}
@@ -70,7 +77,9 @@ func fail(w http.ResponseWriter, code int, msg string) {
 }
 
 func (s *Server) auth(r *http.Request) (*Session, *Member) {
-	ss := s.sessions[r.URL.Query().Get("session")]
+	return s.authorizeSession(r, s.sessions[r.URL.Query().Get("session")])
+}
+func (s *Server) authorizeSession(r *http.Request, ss *Session) (*Session, *Member) {
 	if ss == nil {
 		return nil, nil
 	}
@@ -89,15 +98,52 @@ func (s *Server) auth(r *http.Request) (*Session, *Member) {
 	return nil, nil
 }
 
-func (s *Server) send(p *peer, v any) {
-	v = diagnosticWire(v)
+// Low-priority map gestures can be dropped. Reliable messages instead
+// disconnect a saturated subscriber so it can recover with a fresh view.
+func (p *peer) enqueue(v any) bool {
+	var size int64
+	if p.conn != nil {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		size = int64(len(data))
+		if p.queuedBytes.Add(size) > 16<<20 {
+			p.queuedBytes.Add(-size)
+			return false
+		}
+		v = data
+	}
 	select {
 	case p.out <- v:
-		s.diagnosticOutgoing(p, v)
+		return true
 	default:
-		s.diagnostic(slog.LevelError, "websocket.queue_full", "campaign", p.session)
+		if size != 0 {
+			p.queuedBytes.Add(-size)
+		}
+		return false
+	}
+}
+
+func (s *Server) send(p *peer, v any) {
+	if p.invalidated {
+		return
+	}
+	v = diagnosticWire(v)
+	if p.enqueue(v) {
+		s.diagnosticOutgoing(p, v)
+		return
+	}
+	s.diagnostic(slog.LevelError, "websocket.queue_full", "campaign", p.session)
+	if p.conn != nil {
 		p.conn.Close()
 	}
+}
+
+func (p *peer) invalidate() {
+	p.invalidated = true
+	p.fog = nil
+	p.conn.Close()
 }
 
 func (s *Server) publishPresence(ss *Session, changed *Member, online bool, except *peer) {
@@ -274,62 +320,83 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		s.diagnostic(slog.LevelWarn, "websocket.handshake_failed")
 		return
 	}
-	// Track this handler's lock ownership so a panic during a command can
-	// unwind without the disconnect cleanup trying to lock the same mutex.
-	locked := false
-	lock := func() { s.mu.Lock(); locked = true }
-	unlock := func() { locked = false; s.mu.Unlock() }
-	defer func() {
-		if locked {
-			unlock()
+	if s.hub != nil {
+		if head := s.hub.accessHead(hello.Session); head != nil {
+			var member *Member
+			if hello.Key != "" {
+				member = head.Members[head.Keys[hello.Key]]
+			} else {
+				member = s.hub.accessServer().playerMember(r, head, hello.Member)
+			}
+			if member == nil || member.Revoked {
+				s.diagnostic(slog.LevelWarn, "websocket.auth_failed")
+				c.WriteJSON(map[string]string{"type": "fatal", "message": "Нет доступа к кампании"})
+				return
+			}
 		}
-	}()
-	lock()
-	ss := s.sessions[hello.Session]
-	if ss == nil {
-		s.diagnostic(slog.LevelWarn, "websocket.unknown_campaign")
-		unlock()
-		c.WriteJSON(map[string]string{"type": "fatal", "message": "Сессия удалена или не существует"})
-		return
+		a, err := s.hub.acquire(hello.Session)
+		if err != nil {
+			if err == errUnknownCampaign {
+				s.diagnostic(slog.LevelWarn, "websocket.unknown_campaign")
+				c.WriteJSON(map[string]string{"type": "fatal", "message": "Сессия удалена или не существует"})
+			} else {
+				s.noteLoadError(err)
+				busySocket(c)
+			}
+			return
+		}
+		defer a.release()
+		s = a.local
 	}
+	var ss *Session
 	var m *Member
+	var p *peer
 	var player *playerAccount
 	var playerVersion string
 	var playerExpiry int64
-	if hello.Key != "" {
-		m = ss.Members[ss.Keys[hello.Key]]
-	} else if hello.Member != "" {
-		player, _, playerExpiry = s.playerSession(r)
-		m = player.member(ss, hello.Member)
-		if m != nil {
-			playerVersion = player.Version
+	var reason string
+	s.owned(func() {
+		ss = s.sessions[hello.Session]
+		if ss == nil {
+			reason = "Сессия удалена или не существует"
+			return
 		}
-	}
-	if m == nil || m.Revoked {
-		s.diagnostic(slog.LevelWarn, "websocket.auth_failed")
-		unlock()
-		c.WriteJSON(map[string]string{"type": "fatal", "message": "Нет доступа к кампании. Вернитесь к списку кампаний и войдите снова"})
+		if hello.Key != "" {
+			m = ss.Members[ss.Keys[hello.Key]]
+		} else if hello.Member != "" {
+			player, _, playerExpiry = s.playerSession(r)
+			m = player.member(ss, hello.Member)
+			if m != nil {
+				playerVersion = player.Version
+			}
+		}
+
+		if m == nil || m.Revoked {
+			s.diagnostic(slog.LevelWarn, "websocket.auth_failed")
+			reason = "Нет доступа к кампании. Вернитесь к списку кампаний и войдите снова"
+			return
+		}
+		if s.stopping {
+			return
+		}
+		p = &peer{queuedBytes: new(atomic.Int64), owner: s, conn: c, member: m, session: ss.ID, out: make(chan any, 128), previewRevision: 1}
+		s.peerWG.Add(1)
+		s.peers[p] = true
+		s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)
+		s.send(p, s.snapshotCampaign(ss, p.member))
+		if s.storageDegraded {
+			s.send(p, map[string]string{"type": "storageError", "message": storageDegradedMessage})
+		}
+		s.publishPresence(ss, m, true, p)
+	})
+	if p == nil {
+		if reason != "" {
+			c.WriteJSON(map[string]string{"type": "fatal", "message": reason})
+		}
 		return
 	}
-	if s.stopping {
-		unlock()
-		return
-	}
-	s.peerWG.Add(1)
 	defer s.peerWG.Done()
-	p := &peer{
-		conn:            c,
-		member:          m,
-		session:         ss.ID,
-		out:             make(chan any, 128),
-		previewRevision: 1,
-	}
-	s.peers[p] = true
-	defer func() {
-		if !locked {
-			lock()
-		}
-		defer unlock()
+	defer s.owned(func() {
 		delete(s.previewPeers, p.previewAssetKey)
 		delete(s.peers, p)
 		s.diagnostic(slog.LevelInfo, "websocket.disconnected", "campaign", p.session)
@@ -344,14 +411,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.publishPresence(ss, m, stillOnline, nil)
-	}()
-	s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)
-	s.send(p, s.snapshotCampaign(ss, p.member))
-	if s.storageDegraded {
-		s.send(p, map[string]string{"type": "storageError", "message": storageDegradedMessage})
-	}
-	s.publishPresence(ss, m, true, p)
-	unlock()
+	})
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -361,15 +421,12 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			select {
 			case v := <-p.out:
 				c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if c.WriteJSON(v) != nil {
+				data := v.([]byte)
+				p.queuedBytes.Add(-int64(len(data)))
+				if c.WriteMessage(websocket.TextMessage, data) != nil {
 					s.diagnostic(slog.LevelWarn, "websocket.write_failed", "campaign", p.session)
 					c.Close()
 					return
-				}
-				if s.diag.Enabled(slog.LevelDebug) {
-					if snapshot, ok := v.(map[string]any); ok && snapshot["type"] == "campaignSnapshot" {
-						s.diagnostic(slog.LevelDebug, "campaign.snapshot.sent", "campaign", p.session, "revision", snapshot["campaignRevision"], "scenes", diagnosticSceneCount(snapshot["scenes"]))
-					}
 				}
 			case <-ticker.C:
 				if playerExpiry != 0 && time.Now().Unix() >= playerExpiry {
@@ -399,219 +456,245 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		if msg.Seq > 0 && s.diag.Enabled(slog.LevelWarn) {
 			receivedAt = time.Now()
 		}
-		lock()
-		if s.stopping || m.Revoked || (player != nil && (player.Version != playerVersion || time.Now().Unix() >= playerExpiry)) {
-			unlock()
+		disconnected := false
+		execute := func() {
+			if s.stopping || p.invalidated || s.sessions[p.session] != ss || m.Revoked {
+				disconnected = true
+				return
+			}
+			if player != nil {
+				current, _, _ := s.playerSession(r)
+				if current == nil || current.Version != playerVersion || current.member(ss, m.ID) != m {
+					disconnected = true
+					return
+				}
+			}
+			s.handleMessage(ss, p, msg, receivedAt)
+		}
+		if s.actor != nil {
+			if err := s.actor.call(int64(msg.wireBytes)+1024, execute); err != nil {
+				busySocket(c)
+				return
+			}
+		} else {
+			s.owned(execute)
+		}
+		if disconnected {
 			return
 		}
-		switch msg.Type {
-		case "sync", "view", "visionMode", "playerPreview", "activeToken", "subscribe":
-			if scene := ss.Scenes[p.sceneID]; scene != nil && (len(scene.npcRoutes) != 0 || len(scene.npcPending) != 0) {
-				_ = s.settleNPCEvents(time.Now())
+	}
+}
+
+func busySocket(c *websocket.Conn) {
+	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "campaign busy"), time.Now().Add(time.Second))
+}
+
+func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt time.Time) {
+	m := p.member
+	switch msg.Type {
+	case "sync", "view", "visionMode", "playerPreview", "activeToken", "subscribe":
+		if scene := ss.Scenes[p.sceneID]; scene != nil && (len(scene.npcRoutes) != 0 || len(scene.npcPending) != 0) {
+			_ = s.settleNPCEvents(time.Now())
+		}
+	}
+	if msg.Type == "diagnosticPing" {
+		s.send(p, map[string]any{"type": "diagnosticPong", "diagnosticNonce": msg.DiagnosticNonce})
+	} else if msg.Type == "npcClock" {
+		now := time.Now()
+		if now.Sub(p.npcClockAt) >= time.Second {
+			p.npcClockAt = now
+			s.send(p, map[string]any{"type": "npcClock", "diagnosticNonce": msg.DiagnosticNonce, "serverTime": now.UnixMilli()})
+		}
+	} else if msg.Type == "mapEvent" || msg.Type == "mapSync" {
+		s.mapEventCommand(ss, p, msg)
+	} else if msg.Type == "sync" {
+		if s.diag.Enabled(slog.LevelDebug) {
+			s.diagnostic(slog.LevelDebug, "sync.requested", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
+		}
+		p.previewChoicesSent = false
+		s.send(p, s.snapshotSceneForPeer(ss, p))
+		s.sendRollHistory(ss, p)
+	} else if msg.Type == "view" {
+		if p.sceneID == "" || msg.SceneID != p.sceneID || msg.Region == nil || !msg.Region.valid() {
+			s.send(p, map[string]string{"type": "error", "message": "Некорректная область сцены"})
+		} else {
+			scene := ss.Scenes[p.sceneID]
+			if !sceneVisible(scene, m) || p.playerPreview && !scene.Published {
+				s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
+				return
+			}
+			previousFloor, previousActive, previousRegion := p.floorID, p.activeTokenID, p.region
+			if memberIsGM(m) && !p.playerPreview && msg.ViewFloorID != "" {
+				if scene.Floors[msg.ViewFloorID].ID == "" {
+					s.send(p, map[string]string{"type": "error", "message": "Этаж не найден"})
+					return
+				}
+				p.floorID = msg.ViewFloorID
+			}
+			p.floorID = currentFloorForPeer(p, scene)
+			region := *msg.Region
+			p.region = &region
+			if previousRegion == nil || previousFloor != p.floorID || previousActive != p.activeTokenID {
+				s.send(p, s.snapshotSceneForPeer(ss, p))
+			} else {
+				s.refreshSceneProjection(ss, scene, p, "", true, true, previousRegion)
 			}
 		}
-		if msg.Type == "diagnosticPing" {
-			s.send(p, map[string]any{"type": "diagnosticPong", "diagnosticNonce": msg.DiagnosticNonce})
-		} else if msg.Type == "npcClock" {
-			now := time.Now()
-			if now.Sub(p.npcClockAt) >= time.Second {
-				p.npcClockAt = now
-				s.send(p, map[string]any{"type": "npcClock", "diagnosticNonce": msg.DiagnosticNonce, "serverTime": now.UnixMilli()})
-			}
-		} else if msg.Type == "mapEvent" || msg.Type == "mapSync" {
-			s.mapEventCommand(ss, p, msg)
-		} else if msg.Type == "sync" {
-			if s.diag.Enabled(slog.LevelDebug) {
-				s.diagnostic(slog.LevelDebug, "sync.requested", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
-			}
-			p.previewChoicesSent = false
-			s.send(p, s.snapshotSceneForPeer(ss, p))
-			s.sendRollHistory(ss, p)
-		} else if msg.Type == "view" {
-			if p.sceneID == "" || msg.SceneID != p.sceneID || msg.Region == nil || !msg.Region.valid() {
-				s.send(p, map[string]string{"type": "error", "message": "Некорректная область сцены"})
-			} else {
-				scene := ss.Scenes[p.sceneID]
-				if !sceneVisible(scene, m) || p.playerPreview && !scene.Published {
-					s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
-					unlock()
-					continue
-				}
-				previousFloor, previousActive, previousRegion := p.floorID, p.activeTokenID, p.region
-				if memberIsGM(m) && !p.playerPreview && msg.ViewFloorID != "" {
-					if scene.Floors[msg.ViewFloorID].ID == "" {
-						s.send(p, map[string]string{"type": "error", "message": "Этаж не найден"})
-						unlock()
-						continue
-					}
-					p.floorID = msg.ViewFloorID
-				}
-				p.floorID = currentFloorForPeer(p, scene)
-				region := *msg.Region
-				p.region = &region
-				if previousRegion == nil || previousFloor != p.floorID || previousActive != p.activeTokenID {
-					s.send(p, s.snapshotSceneForPeer(ss, p))
-				} else {
-					s.refreshSceneProjection(ss, scene, p, "", true, true, previousRegion)
+	} else if msg.Type == "visionMode" {
+		s.setVisionMode(ss, p, msg)
+	} else if msg.Type == "visionAngle" {
+		s.sendVisionAngle(ss, p, msg)
+	} else if msg.Type == "playerPreview" {
+		if !memberIsGM(m) || msg.PreviewEnabled == nil {
+			s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
+		} else if p.sceneID == "" || (msg.SceneID != "" && msg.SceneID != p.sceneID) {
+			s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Сначала откройте сцену"})
+		} else {
+			changed := p.playerPreview != *msg.PreviewEnabled
+			s.setPeerPlayerPreview(p, *msg.PreviewEnabled)
+			if msg.ActiveTokenID != "" {
+				if token, ok := activeTokenForPeer(p, ss.Scenes[p.sceneID], msg.ActiveTokenID); ok {
+					p.activeTokenID = token.ID
 				}
 			}
-		} else if msg.Type == "visionMode" {
-			s.setVisionMode(ss, p, msg)
-		} else if msg.Type == "visionAngle" {
-			s.sendVisionAngle(ss, p, msg)
-		} else if msg.Type == "playerPreview" {
-			if !memberIsGM(m) || msg.PreviewEnabled == nil {
-				s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
-			} else if p.sceneID == "" || (msg.SceneID != "" && msg.SceneID != p.sceneID) {
-				s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Сначала откройте сцену"})
-			} else {
-				changed := p.playerPreview != *msg.PreviewEnabled
-				s.setPeerPlayerPreview(p, *msg.PreviewEnabled)
-				if msg.ActiveTokenID != "" {
-					if token, ok := activeTokenForPeer(p, ss.Scenes[p.sceneID], msg.ActiveTokenID); ok {
-						p.activeTokenID = token.ID
-					}
-				}
-				if changed {
-					s.diagnostic(slog.LevelInfo, "scene.preview_changed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID), "preview", p.playerPreview)
-					p.region = nil
-				}
-				scene := ss.Scenes[p.sceneID]
-				if token, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok {
-					p.floorID = tokenFloorID(scene, token)
-				}
-				s.send(p, s.snapshotSceneForPeer(ss, p))
-				if changed {
-					s.refreshCharacterWatchForSelection(ss, p)
-					s.sendRollHistory(ss, p)
-				}
-			}
-		} else if msg.Type == "activeToken" {
-			if scene := ss.Scenes[p.sceneID]; !sceneVisible(scene, m) || msg.SceneID != p.sceneID {
-				s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Токен нельзя сделать активным"})
-			} else if !previewContextMatches(p, msg) {
-				s.send(p, map[string]any{"type": "error", "operation": "activeToken", "errorCode": previewContextChangedErrorCode, "message": previewContextChangedIssue, "previewRevision": p.previewRevision})
-				s.send(p, s.snapshotSceneForPeer(ss, p))
-			} else if token, ok := activeTokenForPeer(p, scene, msg.ActiveTokenID); !ok && !(memberIsGM(m) && msg.ActiveTokenID == "") {
-				s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Токен не принадлежит игроку"})
-			} else if msg.Region != nil && !msg.Region.valid() {
-				s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Некорректная область сцены"})
-			} else {
-				previousID, previousFloor := p.activeTokenID, p.floorID
-				p.activeTokenID = token.ID
-				if token.ID != "" {
-					p.floorID = tokenFloorID(scene, token)
-				}
-				if msg.Region != nil {
-					region := *msg.Region
-					if msg.Focus && token.ID != "" {
-						width, height := region.Right-region.Left, region.Bottom-region.Top
-						region = SceneRegion{Left: token.X - width/2, Top: token.Y - height/2, Right: token.X + width/2, Bottom: token.Y + height/2}
-					}
-					p.region = &region
-				}
-				if memberIsGM(m) && !p.playerPreview && previousFloor == p.floorID && msg.Region == nil {
-					s.send(p, map[string]any{"type": "activeToken", "sceneId": scene.ID, "activeTokenId": token.ID})
-					if previousID != token.ID {
-						s.refreshVisionProjection(ss, scene, p, "", true)
-					}
-				} else {
-					s.send(p, s.snapshotSceneForPeer(ss, p))
-				}
-				if p.playerPreview && previousID != p.activeTokenID {
-					s.refreshCharacterWatchForSelection(ss, p)
-					s.send(p, map[string]any{"type": "actionProgressSync", "sceneId": scene.ID, "pendingActions": pendingActionViews(ss, p)})
-				}
-			}
-		} else if msg.Type == "subscribe" {
-			if msg.SceneID == "" {
-				p.fog = nil
-				if p.sceneID != "" {
-					s.diagnostic(slog.LevelInfo, "scene.closed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
-				}
-				p.sceneID = ""
-				p.npcPlans = nil
-				p.floorID = ""
-				p.activeTokenID = ""
+			if changed {
+				s.diagnostic(slog.LevelInfo, "scene.preview_changed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID), "preview", p.playerPreview)
 				p.region = nil
-				p.delivery = 0
+			}
+			scene := ss.Scenes[p.sceneID]
+			if token, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok {
+				p.floorID = tokenFloorID(scene, token)
+			}
+			s.send(p, s.snapshotSceneForPeer(ss, p))
+			if changed {
+				s.refreshCharacterWatchForSelection(ss, p)
+				s.sendRollHistory(ss, p)
+			}
+		}
+	} else if msg.Type == "activeToken" {
+		if scene := ss.Scenes[p.sceneID]; !sceneVisible(scene, m) || msg.SceneID != p.sceneID {
+			s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Токен нельзя сделать активным"})
+		} else if !previewContextMatches(p, msg) {
+			s.send(p, map[string]any{"type": "error", "operation": "activeToken", "errorCode": previewContextChangedErrorCode, "message": previewContextChangedIssue, "previewRevision": p.previewRevision})
+			s.send(p, s.snapshotSceneForPeer(ss, p))
+		} else if token, ok := activeTokenForPeer(p, scene, msg.ActiveTokenID); !ok && !(memberIsGM(m) && msg.ActiveTokenID == "") {
+			s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Токен не принадлежит игроку"})
+		} else if msg.Region != nil && !msg.Region.valid() {
+			s.send(p, map[string]string{"type": "error", "operation": "activeToken", "message": "Некорректная область сцены"})
+		} else {
+			previousID, previousFloor := p.activeTokenID, p.floorID
+			p.activeTokenID = token.ID
+			if token.ID != "" {
+				p.floorID = tokenFloorID(scene, token)
+			}
+			if msg.Region != nil {
+				region := *msg.Region
+				if msg.Focus && token.ID != "" {
+					width, height := region.Right-region.Left, region.Bottom-region.Top
+					region = SceneRegion{Left: token.X - width/2, Top: token.Y - height/2, Right: token.X + width/2, Bottom: token.Y + height/2}
+				}
+				p.region = &region
+			}
+			if memberIsGM(m) && !p.playerPreview && previousFloor == p.floorID && msg.Region == nil {
+				s.send(p, map[string]any{"type": "activeToken", "sceneId": scene.ID, "activeTokenId": token.ID})
+				if previousID != token.ID {
+					s.refreshVisionProjection(ss, scene, p, "", true)
+				}
+			} else {
+				s.send(p, s.snapshotSceneForPeer(ss, p))
+			}
+			if p.playerPreview && previousID != p.activeTokenID {
+				s.refreshCharacterWatchForSelection(ss, p)
+				s.send(p, map[string]any{"type": "actionProgressSync", "sceneId": scene.ID, "pendingActions": pendingActionViews(ss, p)})
+			}
+		}
+	} else if msg.Type == "subscribe" {
+		if msg.SceneID == "" {
+			p.fog = nil
+			if p.sceneID != "" {
+				s.diagnostic(slog.LevelInfo, "scene.closed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
+			}
+			p.sceneID = ""
+			p.npcPlans = nil
+			p.floorID = ""
+			p.activeTokenID = ""
+			p.region = nil
+			p.delivery = 0
+			p.visionMode, p.previewChoicesSent = "", false
+			p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+			p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
+			s.send(p, s.snapshotCampaign(ss, m))
+		} else if msg.PreviewEnabled != nil && *msg.PreviewEnabled && !memberIsGM(m) {
+			s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
+		} else if scene := ss.Scenes[msg.SceneID]; scene == nil || (!memberIsGM(m) && !scene.Published) {
+			s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
+		} else {
+			if p.sceneID != msg.SceneID {
 				p.visionMode, p.previewChoicesSent = "", false
 				p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
 				p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
-				s.send(p, s.snapshotCampaign(ss, m))
-			} else if msg.PreviewEnabled != nil && *msg.PreviewEnabled && !memberIsGM(m) {
-				s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
-			} else if scene := ss.Scenes[msg.SceneID]; scene == nil || (!memberIsGM(m) && !scene.Published) {
-				s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
-			} else {
-				if p.sceneID != msg.SceneID {
-					p.visionMode, p.previewChoicesSent = "", false
-					p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
-					p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
-				}
-				if msg.PreviewEnabled != nil {
-					s.setPeerPlayerPreview(p, *msg.PreviewEnabled)
-				}
-				if !memberIsGM(m) {
-					p.playerDetails = msg.PlayerDetails
-				}
-				p.sceneID = msg.SceneID
-				s.diagnostic(slog.LevelInfo, "scene.opened", "campaign", p.session, "scene", diagnostics.ID(p.sceneID), "preview", p.playerPreview)
-				p.activeTokenID = msg.ActiveTokenID
-				if tok, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok && memberIsGM(m) && !p.playerPreview && msg.ViewFloorID == "" {
-					p.floorID = tokenFloorID(scene, tok)
-				}
-				if memberIsGM(m) && !p.playerPreview && scene.Floors[msg.ViewFloorID].ID != "" {
-					p.floorID = msg.ViewFloorID
-				}
-				p.floorID = currentFloorForPeer(p, scene)
-				p.region = nil
-				p.delivery = 0
-				s.send(p, s.snapshotSceneForPeer(ss, p))
-				s.sendRollHistory(ss, p)
 			}
-		} else if msg.Type == "playerDetails" {
-			if !memberIsGM(m) && p.sceneID != "" && msg.SceneID == p.sceneID && p.playerDetails != msg.PlayerDetails {
-				p.playerDetails = msg.PlayerDetails
-				if p.playerDetails {
-					s.sendActionTraceHistory(ss, p)
-				}
+			if msg.PreviewEnabled != nil {
+				s.setPeerPlayerPreview(p, *msg.PreviewEnabled)
 			}
-		} else if msg.Type == "actionHistoryPage" {
-			if msg.SceneID == p.sceneID && p.sceneID != "" {
-				s.sendActionHistoryPage(ss, p, msg.BeforeActionRevision)
-			}
-		} else if msg.Type == "characterHover" {
-			s.sendCharacterHover(ss, p, msg)
-		} else if msg.Type == "objectHover" {
-			s.sendObjectHover(ss, p, msg)
-		} else if msg.Type == "actionTargets" {
-			s.sendActionTargets(ss, p, msg)
-		} else if msg.Type == "characterWatch" {
 			if !memberIsGM(m) {
 				p.playerDetails = msg.PlayerDetails
 			}
-			s.watchCharacter(ss, p, msg.CharacterID, msg.CharacterWatch, msg.CharacterDelta)
-		} else if msg.Type == "characterStatTrace" {
-			s.sendCharacterStatTrace(ss, p, msg)
-		} else if msg.Type == "characterUnwatch" {
-			s.unwatchCharacter(p, msg.CharacterID, msg.CharacterWatch)
-		} else {
-			var startedAt time.Time
-			if !receivedAt.IsZero() {
-				startedAt = time.Now()
+			p.sceneID = msg.SceneID
+			s.diagnostic(slog.LevelInfo, "scene.opened", "campaign", p.session, "scene", diagnostics.ID(p.sceneID), "preview", p.playerPreview)
+			p.activeTokenID = msg.ActiveTokenID
+			if tok, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok && memberIsGM(m) && !p.playerPreview && msg.ViewFloorID == "" {
+				p.floorID = tokenFloorID(scene, tok)
 			}
-			if s.diag.Enabled(slog.LevelDebug) && commandPersistence(msg.Type) != persistenceRealtime {
-				s.diagnostic(slog.LevelDebug, "command.received", "campaign", p.session, "operation", diagnosticCommand(msg.Type), "client", diagnostics.ID(msg.Client), "seq", msg.Seq, "scene", diagnostics.ID(msg.SceneID))
+			if memberIsGM(m) && !p.playerPreview && scene.Floors[msg.ViewFloorID].ID != "" {
+				p.floorID = msg.ViewFloorID
 			}
-			s.command(ss, p, msg)
-			if !startedAt.IsZero() {
-				wait, elapsed := startedAt.Sub(receivedAt), time.Since(startedAt)
-				if wait >= 500*time.Millisecond || elapsed >= 500*time.Millisecond {
-					s.diagnostic(slog.LevelWarn, "command.slow", "campaign", p.session, "operation", diagnosticCommand(msg.Type), "client", diagnostics.ID(msg.Client), "seq", msg.Seq, "lock_wait_ms", wait.Milliseconds(), "duration_ms", elapsed.Milliseconds())
-				}
+			p.floorID = currentFloorForPeer(p, scene)
+			p.region = nil
+			p.delivery = 0
+			s.send(p, s.snapshotSceneForPeer(ss, p))
+			s.sendRollHistory(ss, p)
+		}
+	} else if msg.Type == "playerDetails" {
+		if !memberIsGM(m) && p.sceneID != "" && msg.SceneID == p.sceneID && p.playerDetails != msg.PlayerDetails {
+			p.playerDetails = msg.PlayerDetails
+			if p.playerDetails {
+				s.sendActionTraceHistory(ss, p)
 			}
 		}
-		unlock()
+	} else if msg.Type == "actionHistoryPage" {
+		if msg.SceneID == p.sceneID && p.sceneID != "" {
+			s.sendActionHistoryPage(ss, p, msg.BeforeActionRevision)
+		}
+	} else if msg.Type == "characterHover" {
+		s.sendCharacterHover(ss, p, msg)
+	} else if msg.Type == "objectHover" {
+		s.sendObjectHover(ss, p, msg)
+	} else if msg.Type == "actionTargets" {
+		s.sendActionTargets(ss, p, msg)
+	} else if msg.Type == "characterWatch" {
+		if !memberIsGM(m) {
+			p.playerDetails = msg.PlayerDetails
+		}
+		s.watchCharacter(ss, p, msg.CharacterID, msg.CharacterWatch, msg.CharacterDelta)
+	} else if msg.Type == "characterStatTrace" {
+		s.sendCharacterStatTrace(ss, p, msg)
+	} else if msg.Type == "characterUnwatch" {
+		s.unwatchCharacter(p, msg.CharacterID, msg.CharacterWatch)
+	} else {
+		var startedAt time.Time
+		if !receivedAt.IsZero() {
+			startedAt = time.Now()
+		}
+		if s.diag.Enabled(slog.LevelDebug) && commandPersistence(msg.Type) != persistenceRealtime {
+			s.diagnostic(slog.LevelDebug, "command.received", "campaign", p.session, "operation", diagnosticCommand(msg.Type), "client", diagnostics.ID(msg.Client), "seq", msg.Seq, "scene", diagnostics.ID(msg.SceneID))
+		}
+		s.command(ss, p, msg)
+		if !startedAt.IsZero() {
+			wait, elapsed := startedAt.Sub(receivedAt), time.Since(startedAt)
+			if wait >= 500*time.Millisecond || elapsed >= 500*time.Millisecond {
+				s.diagnostic(slog.LevelWarn, "command.slow", "campaign", p.session, "operation", diagnosticCommand(msg.Type), "client", diagnostics.ID(msg.Client), "seq", msg.Seq, "queue_wait_ms", wait.Milliseconds(), "duration_ms", elapsed.Milliseconds())
+			}
+		}
 	}
 }

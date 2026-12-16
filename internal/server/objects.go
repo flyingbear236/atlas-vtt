@@ -149,59 +149,59 @@ type sceneObjectCatalogEntry struct {
 
 func (s *Server) readSceneObjectPresets(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	entries := []sceneObjectCatalogEntry{}
-	for _, id := range defs.SortedIDs(ss.Ruleset.SceneObjects) {
-		fields := ss.Ruleset.SceneObjects[id]
-		p, err := decodeSceneObjectPresetData(id, fields)
-		if err != nil {
-			fail(w, 400, err.Error())
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
 			return
 		}
-		desc, _ := fields.Values()["description"].(string)
-		assetID := ss.Ruleset.Media[p.Artwork]
-		if !raster.IsSceneRasterKind(ss.Assets[assetID].Kind) {
-			assetID = ""
+		entries := []sceneObjectCatalogEntry{}
+		for _, id := range defs.SortedIDs(ss.Ruleset.SceneObjects) {
+			fields := ss.Ruleset.SceneObjects[id]
+			p, err := decodeSceneObjectPresetData(id, fields)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			desc, _ := fields.Values()["description"].(string)
+			assetID := ss.Ruleset.Media[p.Artwork]
+			if !raster.IsSceneRasterKind(ss.Assets[assetID].Kind) {
+				assetID = ""
+			}
+			entries = append(entries, sceneObjectCatalogEntry{id, p.Name, desc, assetID, objectActionIDs(p.Interaction)})
 		}
-		entries = append(entries, sceneObjectCatalogEntry{id, p.Name, desc, assetID, objectActionIDs(p.Interaction)})
-	}
-	actions := sceneObjectActionOptions(ss.Ruleset)
-	for i := range actions {
-		actions[i].Outcomes = nil
-	}
-	reply(w, map[string]any{"entries": entries, "actions": actions})
+		actions := sceneObjectActionOptions(ss.Ruleset)
+		for i := range actions {
+			actions[i].Outcomes = nil
+		}
+		reply(w, map[string]any{"entries": entries, "actions": actions})
+	})
 }
 
 func (s *Server) readSceneObjectPreset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	key := r.URL.Query().Get("id")
-	e := SceneElement{ID: key, Name: "Новый объект", Interaction: &ObjectInteraction{}}
-	if key != "" {
-		p, err := ss.Ruleset.decodeSceneObjectPreset(key, ss.Ruleset.SceneObjects[key])
-		if err != nil {
-			fail(w, 404, err.Error())
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
 			return
 		}
-		e.Name, e.AssetID, e.Interaction = p.Name, ss.Ruleset.Media[p.Artwork], p.Interaction
-	}
-	assets := map[string]raster.Asset{}
-	if a, ok := ss.Assets[e.AssetID]; ok {
-		assets[a.ID] = raster.PublicAsset(a)
-	}
-	reply(w, map[string]any{"element": e, "actions": sceneObjectActionOptions(ss.Ruleset), "assets": assets})
+		key := r.URL.Query().Get("id")
+		e := SceneElement{ID: key, Name: "Новый объект", Interaction: &ObjectInteraction{}}
+		if key != "" {
+			p, err := ss.Ruleset.decodeSceneObjectPreset(key, ss.Ruleset.SceneObjects[key])
+			if err != nil {
+				fail(w, 404, err.Error())
+				return
+			}
+			e.Name, e.AssetID, e.Interaction = p.Name, ss.Ruleset.Media[p.Artwork], p.Interaction
+		}
+		assets := map[string]raster.Asset{}
+		if a, ok := ss.Assets[e.AssetID]; ok {
+			assets[a.ID] = raster.PublicAsset(a)
+		}
+		reply(w, map[string]any{"element": e, "actions": sceneObjectActionOptions(ss.Ruleset), "assets": assets})
+	})
 }
 
 type sceneObjectPresetEdit struct {
@@ -297,45 +297,45 @@ func (s *Server) saveSceneObjectPreset(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Некорректный пресет")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, m := s.auth(r)
-	if ss == nil || !memberIsGM(m) {
-		fail(w, 403, "Нужны права ведущего")
-		return
-	}
-	if s.stopping {
-		fail(w, 503, "Сервер останавливается")
-		return
-	}
-	key := r.URL.Query().Get("id")
-	if key == "" {
-		key = "object_" + id()
-	} else if ss.Ruleset.SceneObjects[key] == nil {
-		fail(w, 404, "Пресет не найден")
-		return
-	}
-	next, err := compileSceneObjectPresetEdit(ss.Ruleset, key, req, ss.Assets[req.AssetID])
-	if err == nil {
-		err = validateRulesetMediaAssets(ss, next)
-	}
-	if err != nil {
-		fail(w, 400, err.Error())
-		return
-	}
-	old, assets, rev, dirty := ss.Ruleset, cloneAssetRegistry(ss.Assets), ss.RegistryRevision, s.dirty
-	ss.Ruleset = next
-	ss.RegistryRevision++
-	refreshAssetOrphans(ss, time.Now())
-	s.dirty = true
-	if err = s.saveCampaignLocked(ss); err != nil {
-		ss.Ruleset, ss.Assets, ss.RegistryRevision, s.dirty = old, assets, rev, dirty
-		fail(w, 500, "Ошибка сохранения пресета")
-		return
-	}
-	s.publishRegistryChanged(ss)
-	s.refreshCharacterWatches(ss, nil, true)
-	reply(w, map[string]any{"id": key})
+	s.campaignHTTP(w, r, func(w http.ResponseWriter) {
+		ss, m := s.auth(r)
+		if ss == nil || !memberIsGM(m) {
+			fail(w, 403, "Нужны права ведущего")
+			return
+		}
+		if s.stopping {
+			fail(w, 503, "Сервер останавливается")
+			return
+		}
+		key := r.URL.Query().Get("id")
+		if key == "" {
+			key = "object_" + id()
+		} else if ss.Ruleset.SceneObjects[key] == nil {
+			fail(w, 404, "Пресет не найден")
+			return
+		}
+		next, err := compileSceneObjectPresetEdit(ss.Ruleset, key, req, ss.Assets[req.AssetID])
+		if err == nil {
+			err = validateRulesetMediaAssets(ss, next)
+		}
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		old, assets, rev, dirty := ss.Ruleset, cloneAssetRegistry(ss.Assets), ss.RegistryRevision, s.dirty
+		ss.Ruleset = next
+		ss.RegistryRevision++
+		refreshAssetOrphans(ss, time.Now())
+		s.dirty = true
+		if err = s.saveCampaignLocked(ss); err != nil {
+			ss.Ruleset, ss.Assets, ss.RegistryRevision, s.dirty = old, assets, rev, dirty
+			fail(w, 500, "Ошибка сохранения пресета")
+			return
+		}
+		s.publishRegistryChanged(ss)
+		s.refreshCharacterWatches(ss, nil, true)
+		reply(w, map[string]any{"id": key})
+	})
 }
 
 // Imported artwork may not have a scene representation yet. Do expensive
