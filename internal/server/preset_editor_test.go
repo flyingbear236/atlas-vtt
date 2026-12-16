@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -202,8 +200,7 @@ func TestPresetEditorGMAndAtomicSave(t *testing.T) {
 		t.Fatal("draft changed committed ruleset")
 	}
 	server.mu.Unlock()
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	code, _ = presetEditorHTTP(t, host.URL, "/api/definitions/preset", gm, draft)
@@ -216,7 +213,7 @@ func TestPresetEditorGMAndAtomicSave(t *testing.T) {
 		t.Fatal("failed save leaked candidate state")
 	}
 	server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	code, body = presetEditorHTTP(t, host.URL, "/api/definitions/preset", gm, draft)

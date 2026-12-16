@@ -561,7 +561,7 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 	}
 	session.Receipts[stream] = Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(session); err != nil {
 		if changed {
 			session.Ruleset = oldRuleset
 			for characterID, original := range oldCharacters {
@@ -584,7 +584,7 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 		s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить definitions. Команда не подтверждена; будет повторена"})
 		return
 	}
-	if pruneReceipts(session, stream) {
+	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
 	if issue == "" && changed {
@@ -1070,7 +1070,7 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 	session.DefinitionOperations[operationKey] = DefinitionOperationReceipt{Kind: kind, Digest: actualDigest, Result: result, Updated: time.Now().Unix()}
 	pruneDefinitionOperationReceipts(session.DefinitionOperations, operationKey)
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(session); err != nil {
 		rollbackScenes()
 		session.Ruleset = oldRuleset
 		session.DefinitionOperations = oldOperations

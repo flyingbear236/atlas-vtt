@@ -508,7 +508,7 @@ func (s *Server) setObjectGlow(w http.ResponseWriter, r *http.Request) {
 	ss.ObjectGlow = g
 	ss.CampaignRevision++
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.ObjectGlow, ss.CampaignRevision, s.dirty = old, rev, dirty
 		fail(w, 500, "Ошибка сохранения")
 		return
@@ -582,7 +582,7 @@ func (s *Server) saveSceneObject(w http.ResponseWriter, r *http.Request) {
 	refreshAssetOrphans(ss, time.Now())
 	scene.applyElementRuntimeChange(old, true, next, true)
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		scene.Elements[old.ID] = old
 		scene.Revision = oldRevision
 		ss.Assets = oldAssets

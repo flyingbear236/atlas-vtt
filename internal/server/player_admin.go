@@ -100,10 +100,10 @@ func (s *Server) setupFirstAdmin(w http.ResponseWriter, r *http.Request) {
 }
 
 // The caller holds s.mu until the change is persisted or rolled back.
-func (s *Server) commitAccountChange(w http.ResponseWriter, rollback func()) bool {
+func (s *Server) commitAccountChange(w http.ResponseWriter, rollback func(), campaigns ...*Session) bool {
 	oldDirty := s.dirty
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveAccessLocked(campaigns...); err != nil {
 		rollback()
 		s.dirty = oldDirty
 		fail(w, http.StatusInternalServerError, "Ошибка сохранения")
@@ -268,7 +268,7 @@ func (s *Server) changeAccountAccess(w http.ResponseWriter, target *playerAccoun
 	if !s.commitAccountChange(w, func() {
 		rollback()
 		ss.CampaignRevision = oldRevision
-	}) {
+	}, ss) {
 		return false
 	}
 	s.refreshMemberAccess(ss, member)
@@ -293,7 +293,9 @@ func (s *Server) deleteAccount(w http.ResponseWriter, id string, target *playerA
 		}
 		active = append(active, membership{ss, member})
 	}
+	affected := make([]*Session, 0, len(active))
 	for _, entry := range active {
+		affected = append(affected, entry.campaign)
 		entry.member.Revoked = true
 		entry.campaign.CampaignRevision++
 	}
@@ -304,7 +306,7 @@ func (s *Server) deleteAccount(w http.ResponseWriter, id string, target *playerA
 			entry.member.Revoked = false
 			entry.campaign.CampaignRevision--
 		}
-	}) {
+	}, affected...) {
 		return false
 	}
 	delete(s.players.byName, strings.ToLower(target.Name))

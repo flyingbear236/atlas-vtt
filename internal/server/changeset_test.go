@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"planar/internal/board"
@@ -24,7 +22,7 @@ type recordingCampaignStore struct {
 
 func (store *recordingCampaignStore) Commit(write campaignWrite) error {
 	store.calls++
-	store.changes, store.poses = write.ChangeSet, write.Poses
+	store.changes, store.poses = write.ChangeSet, write.pendingTokenPoses()
 	if store.fail {
 		return errors.New("injected campaign store failure")
 	}
@@ -119,6 +117,14 @@ func TestCampaignStoreChangeSetCommands(t *testing.T) {
 	}
 	s.command(ss, p, wall)
 	geometry := recordedChanges(t, store.changes, wall.Type)
+	var part []byte
+	if err := s.database.db.QueryRow("SELECT body FROM change_parts WHERE campaign=? AND root=?", ss.ID, store.changes.RootActionID).Scan(&part); err != nil {
+		t.Fatal(err)
+	}
+	var stored ChangeSet
+	if err := json.Unmarshal(part, &stored); err != nil || compareStored(&stored, store.changes) != nil {
+		t.Fatal("wall ChangeSet did not reach durable history")
+	}
 	wallKey := changeKey{SceneID: scene.ID, FloorID: floorID, Entity: "obstacleSegment", ID: "wall"}
 	nodeKey := changeKey{SceneID: scene.ID, FloorID: floorID, Entity: "obstacleNode", ID: "b"}
 	assertChangeValue(t, geometry[wallKey].Before, nil)
@@ -157,7 +163,7 @@ func TestCampaignStoreChangeSetCommands(t *testing.T) {
 	heroBefore := maps.Clone(ss.CharacterInstances["hero"].ResourceCurrent)
 	loadSnapshot := func() []byte {
 		t.Helper()
-		data, err := os.ReadFile(filepath.Join(f.root, "sessions.json"))
+		data, err := readTestSnapshot(f.root)
 		if err != nil {
 			t.Fatal(err)
 		}

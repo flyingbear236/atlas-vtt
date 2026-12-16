@@ -66,8 +66,7 @@ func TestSharedTokenOwnershipPermissionsAndRollback(t *testing.T) {
 	}
 	server.mu.Unlock()
 
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	failedOwners := []string{bobID}
@@ -81,7 +80,7 @@ func TestSharedTokenOwnershipPermissionsAndRollback(t *testing.T) {
 	if !slices.Equal(tokens[token.ID].OwnerIDs, []string{aliceID, bobID}) {
 		t.Fatalf("failed save did not restore independent owner slice: %v", tokens[token.ID].OwnerIDs)
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -114,6 +113,7 @@ func TestLegacyOwnerMigrationAndExplicitOwnerIDsPrecedence(t *testing.T) {
 	gmWS.Close()
 	host.Close()
 
+	root = legacyTestSource(t, root)
 	path := filepath.Join(root, "sessions.json")
 	original, err := os.ReadFile(path)
 	if err != nil {
@@ -140,7 +140,7 @@ func TestLegacyOwnerMigrationAndExplicitOwnerIDsPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restarted, err := newServer(root)
+	restarted, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,14 +157,14 @@ func TestLegacyOwnerMigrationAndExplicitOwnerIDsPrecedence(t *testing.T) {
 	if scene.Tokens[currentID].Opacity != 0 {
 		t.Fatalf("explicit zero opacity was lost: %v", scene.Tokens[currentID].Opacity)
 	}
-	persisted, err := os.ReadFile(path)
+	persisted, err := readTestSnapshot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(persisted, []byte(`"owner":`)) || !bytes.Contains(persisted, []byte(`"ownerIds":[]`)) || !bytes.Contains(persisted, []byte(`"opacity":1`)) || !bytes.Contains(persisted, []byte(`"opacity":0`)) {
 		t.Fatalf("migration was not persisted in canonical ownership form: %s", persisted)
 	}
-	secondRestart, err := newServer(root)
+	secondRestart, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +187,7 @@ func TestUnknownSavedOwnerIsRejectedWithoutOverwrite(t *testing.T) {
 	gmWS.Close()
 	host.Close()
 
+	root = legacyTestSource(t, root)
 	path := filepath.Join(root, "sessions.json")
 	var saved map[string]any
 	data, _ := os.ReadFile(path)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math/big"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -489,8 +488,7 @@ func TestCombatMoveAtomicReceiptAndRollback(t *testing.T) {
 		t.Fatal("player used admin bypass")
 	}
 	cmd := movementCommand(scene, scene.Tokens["a"], 1, 40, 0)
-	blocker := filepath.Join(s.root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(s.root, true); err != nil {
 		t.Fatal(err)
 	}
 	s.command(ss, p, cmd)
@@ -498,7 +496,7 @@ func TestCombatMoveAtomicReceiptAndRollback(t *testing.T) {
 	if ss.Receipts[m.ID+":movement"].Seq != 0 || len(scene.Initiative.MovementUsed) != 0 {
 		t.Fatal("failed save leaked receipt or used segment")
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(s.root, false); err != nil {
 		t.Fatal(err)
 	}
 	s.command(ss, p, cmd)

@@ -24,6 +24,7 @@ architecture=$2
 service=atlas.service
 binary=/opt/atlas/bin/atlas
 data=/var/lib/atlas
+gate="$data/.atlas-deploy-pending"
 url=http://127.0.0.1:8080/
 backup_root=/var/backups/atlas
 
@@ -37,9 +38,11 @@ check_binary() {
 }
 
 wait_for_atlas() (
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        if http_status=$(curl -fsS --max-time 2 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) &&
-           [ "$http_status" = 200 ] && systemctl is-active --quiet "$service"; then
+    attempt=0
+    while [ "$attempt" -lt 180 ]; do
+        attempt=$((attempt + 1))
+        if http_status=$(curl -fsS --max-time 2 -o /dev/null -w '%{http_code}' "$url${2:-}" 2>/dev/null) &&
+           [ "$http_status" = "${3:-200}" ] && systemctl is-active --quiet "$service"; then
             running_pid=$(systemctl show "$service" -p MainPID --value)
             if check_binary "/proc/$running_pid/exe" "$1"; then
                 return 0
@@ -89,6 +92,7 @@ active_data=$(tr '\000' '\n' < "/proc/$pid/cmdline" | awk '
 ')
 [ "$active_data" = "$data" ] && [ -d "$data" ] && [ ! -L "$data" ] ||
     fail 'Сервис использует другой каталог данных.'
+[ ! -e "$gate" ] || fail 'Обнаружена незавершённая выкладка Atlas.'
 
 stage=$(mktemp "$(dirname "$binary")/.atlas-deploy.XXXXXX")
 pending_backup=
@@ -101,13 +105,21 @@ finish() {
     set +e
     if [ "$status" -ne 0 ] && [ "$stopping" -eq 1 ]; then
         if [ "$replaced" -eq 1 ]; then
-            printf '%s\n' 'Возвращаю прежний бинарник Atlas.' >&2
+            [ -f "$gate" ] || { printf '%s\n' 'Доступ уже открыт, автоматический откат запрещён.' >&2; exit "$status"; }
+            printf '%s\n' 'Возвращаю прежний бинарник Atlas и его данные.' >&2
             if ! { systemctl stop "$service" &&
+                   restore=$(mktemp -d /var/lib/.atlas-restore.XXXXXX) &&
+                   cp -a --reflink=auto "$backup/data" "$restore/data" &&
                    cp -a "$backup/atlas" "$stage" &&
+                   mv -T "$data" "$restore/failed" &&
+                   mv -T "$restore/data" "$data" &&
                    mv -T "$stage" "$binary"; }; then
                 printf 'Откат не удался. Резервная копия: %s\n' "$backup" >&2
                 exit "$status"
             fi
+            rm -rf --one-file-system --preserve-root=all -- "$restore"
+        elif [ -f "$gate" ]; then
+            rm -f -- "$gate"
         fi
         if ! systemctl start "$service"; then
             printf 'Прежний Atlas не запустился. Резервная копия: %s\n' "$backup" >&2
@@ -150,12 +162,15 @@ cp -a --reflink=auto "$data" "$pending_backup/data"
 mv -T -- "$pending_backup" "$backup"
 pending_backup=
 printf 'Резервная копия: %s\n' "$backup"
+: > "$gate"
 replaced=1
 mv -T "$stage" "$binary"
 systemctl start "$service"
 
-wait_for_atlas "$expected" || fail 'Atlas не прошёл проверку запуска.'
+wait_for_atlas "$expected" _atlas/ready 204 || fail 'Atlas не прошёл проверку запуска.'
+rm -- "$gate"
 stopping=0
+wait_for_atlas "$expected" || fail 'После открытия доступа Atlas не ответил на HTTP-запрос.'
 printf '%s\n' 'Atlas обновлён, HTTP 200.'
 prune_backups_or_warn
 '''

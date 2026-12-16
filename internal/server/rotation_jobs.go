@@ -64,7 +64,7 @@ func (s *Server) persistRotationReceipt(session *Session, job *rotationJob, unus
 	}
 	session.Receipts[stream] = Receipt{Seq: job.seq, Error: issue, Digest: job.digest, Updated: time.Now().Unix()}
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(session); err != nil {
 		if oldAssets != nil {
 			session.Assets = oldAssets
 		}
@@ -79,7 +79,7 @@ func (s *Server) persistRotationReceipt(session *Session, job *rotationJob, unus
 		}
 		return false
 	}
-	if pruneReceipts(session, stream) {
+	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
 	status := "error"
@@ -245,7 +245,7 @@ func (s *Server) runRotationJob(job *rotationJob) {
 	scene.Revision++
 	session.Receipts[stream] = Receipt{Seq: job.seq, Digest: job.digest, Updated: time.Now().Unix()}
 	s.dirty = true
-	if err = s.saveLocked(); err != nil {
+	if err = s.saveCampaignLocked(session); err != nil {
 		session.Assets = oldAssets
 		scene.Elements[oldElement.ID] = oldElement
 		scene.Revision = oldRevision
@@ -261,7 +261,7 @@ func (s *Server) runRotationJob(job *rotationJob) {
 		}
 		return
 	}
-	if pruneReceipts(session, stream) {
+	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
 	scene.applyElementRuntimeChange(oldElement, true, current, true)

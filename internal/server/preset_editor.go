@@ -345,7 +345,7 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 	session.RegistryRevision++
 	session.CharacterRevision++
 	s.dirty = true
-	if err = s.saveLocked(); err != nil {
+	if err = s.saveCampaignLocked(session); err != nil {
 		session.Ruleset = oldRuleset
 		session.Assets = oldAssets
 		for id, original := range oldCharacters {
@@ -565,7 +565,7 @@ func (s *Server) saveNativePreset(w http.ResponseWriter, session *Session, membe
 	if err == nil {
 		refreshAssetOrphans(session, time.Now())
 		s.dirty = true
-		err = s.saveLocked()
+		err = s.saveCampaignLocked(session)
 	}
 	if err != nil {
 		session.Ruleset, session.Assets = old, oldAssets

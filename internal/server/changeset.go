@@ -57,9 +57,10 @@ type ChangeSet struct {
 }
 
 type changeBuilder struct {
-	set   ChangeSet
-	index map[changeKey]int
-	err   error
+	evictedRoll string
+	set         ChangeSet
+	index       map[changeKey]int
+	err         error
 }
 
 func currentChangeRevisions(ss *Session, sceneID string) changeRevisions {
@@ -112,7 +113,7 @@ func (b *changeBuilder) record(key changeKey, before any, existed bool, after an
 
 func (b *changeBuilder) save(s *Server, ss *Session) error {
 	if b == nil {
-		return s.saveLocked()
+		return s.saveCampaignLocked(ss)
 	}
 	if b.err != nil {
 		return fmt.Errorf("encode change set for %s: %w", b.set.Kind, b.err)
@@ -131,7 +132,7 @@ func (b *changeBuilder) save(s *Server, ss *Session) error {
 	slices.SortFunc(b.set.Changes, func(a, z stateChange) int {
 		return compareChangeKeys(a.Key, z.Key)
 	})
-	return s.saveChangesLocked(&b.set)
+	return s.persistLocked(campaignWrite{ChangeSet: &b.set, EvictedRoll: b.evictedRoll})
 }
 
 func compareChangeKeys(a, b changeKey) int {
@@ -187,13 +188,13 @@ func (s *Server) markTokenPose(ss *Session, scene *Scene, tokenID string) {
 	s.dirtyPoses[key] = struct{}{}
 }
 
-func (s *Server) pendingTokenPoses() []savedTokenPose {
-	if len(s.dirtyPoses) == 0 {
+func (w campaignWrite) pendingTokenPoses() []savedTokenPose {
+	if len(w.PoseKeys) == 0 {
 		return nil
 	}
-	rows := make([]savedTokenPose, 0, len(s.dirtyPoses))
-	for key := range s.dirtyPoses {
-		if ss := s.sessions[key.CampaignID]; ss != nil {
+	rows := make([]savedTokenPose, 0, len(w.PoseKeys))
+	for key := range w.PoseKeys {
+		if ss := w.Snapshot.Sessions[key.CampaignID]; ss != nil {
 			if scene := ss.Scenes[key.SceneID]; scene != nil {
 				if t, ok := scene.Tokens[key.TokenID]; ok {
 					rows = append(rows, savedTokenPose{key, scene.Revision, poseOf(t)})

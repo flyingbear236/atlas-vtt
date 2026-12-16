@@ -9,7 +9,7 @@ import (
 	geom "planar/internal/geometry"
 )
 
-// Only the immutable grid descriptor lives in sessions.json. World coordinates
+// Only the immutable grid descriptor lives in atlas.db. World coordinates
 // can be negative and placements can extend beyond the nominal scene bounds.
 type fogGrid struct {
 	ID   string  `json:"id"`

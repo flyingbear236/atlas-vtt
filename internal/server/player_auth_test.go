@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -94,12 +92,11 @@ func TestPlayerAccountAcrossCampaigns(t *testing.T) {
 		t.Fatal("invitation does not offer the current password")
 	}
 	accept["password"] = rotated.Password
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0700); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	request("/api/auth/accept", accept, "", nil, 500, nil)
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	var view playerView
@@ -134,7 +131,7 @@ func TestPlayerAccountAcrossCampaigns(t *testing.T) {
 	request("/api/auth/login", map[string]string{"name": accept["name"], "password": accept["password"]}, "", nil, 401, nil)
 	request("/api/auth/login", map[string]string{"name": view.Name, "password": accept["password"]}, "", nil, 401, nil)
 
-	raw, err := os.ReadFile(filepath.Join(root, "sessions.json"))
+	raw, err := readTestSnapshot(root)
 	if err != nil || bytes.Contains(raw, []byte(newPassword)) || bytes.Contains(raw, []byte(rotated.Password)) {
 		t.Fatal("persisted state contains a redeemed or permanent plaintext password", err)
 	}

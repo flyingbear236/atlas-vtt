@@ -767,7 +767,7 @@ func (s *Server) libraryOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	ss.LibraryRevision++
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldCharacters, oldSources, oldAssets
 		ss.LibraryDirectories, ss.UnknownTOML = oldDirs, oldUnknown
 		ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision = oldRegRev, oldCharRev, oldLibraryRev
@@ -841,7 +841,7 @@ func (s *Server) importUnknownTOML(w http.ResponseWriter, r *http.Request) {
 	ss.UnknownTOML = candidate.UnknownTOML
 	ss.LibraryRevision++
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.UnknownTOML = old
 		ss.LibraryRevision = oldRevision
 		s.dirty = dirty

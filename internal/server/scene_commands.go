@@ -1106,7 +1106,15 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			return
 		}
 	}
-	if command.Seq > 0 && pruneReceipts(session, stream) && (persistence == persistenceImmediate || issue != "" || changed) {
+	if !immediateSave && issue == "" {
+		if changed {
+			s.deferContent(session, scene, command)
+		}
+		if command.Seq > 0 {
+			s.deferReceipt(session, stream)
+		}
+	}
+	if command.Seq > 0 && s.pruneStoredReceipts(session, stream) && (persistence == persistenceImmediate || issue != "" || changed) {
 		s.dirty = true
 	}
 	if issue == "" && changed && !draftOnly {

@@ -62,7 +62,7 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 	ss.CharacterRevision++
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.CharacterInstances[req.CharacterID], ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
 		fail(w, 500, "Ошибка сохранения артворка")
 		return
@@ -194,7 +194,7 @@ func (s *Server) setSheetArtwork(w http.ResponseWriter, r *http.Request) {
 	ss.CharacterRevision++
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		*dest, ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
 		fail(w, 500, "Ошибка сохранения артворка")
 		return

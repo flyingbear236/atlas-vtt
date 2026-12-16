@@ -328,7 +328,7 @@ func (s *Server) saveSceneObjectPreset(w http.ResponseWriter, r *http.Request) {
 	ss.RegistryRevision++
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err = s.saveLocked(); err != nil {
+	if err = s.saveCampaignLocked(ss); err != nil {
 		ss.Ruleset, ss.Assets, ss.RegistryRevision, s.dirty = old, assets, rev, dirty
 		fail(w, 500, "Ошибка сохранения пресета")
 		return

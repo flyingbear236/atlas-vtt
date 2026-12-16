@@ -77,8 +77,7 @@ func TestCampaignDeletionKeepsSharedAssetsAndRecoversCleanup(t *testing.T) {
 		}
 	}
 
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0700); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	call(firstPath, `{}`, first.Key, nil, 500, nil)
@@ -88,7 +87,7 @@ func TestCampaignDeletionKeepsSharedAssetsAndRecoversCleanup(t *testing.T) {
 	if _, err := os.Stat(assetPath(exclusive)); err != nil {
 		t.Fatal("failed save touched campaign files", err)
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 

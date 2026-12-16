@@ -343,7 +343,7 @@ func TestCampaignCanHaveNoScenes(t *testing.T) {
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newServer(root); err != nil {
+	if _, err := openTestServer(t, root); err != nil {
 		t.Fatalf("empty campaign did not survive restart: %v", err)
 	}
 }

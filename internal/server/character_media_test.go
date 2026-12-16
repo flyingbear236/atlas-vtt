@@ -3,8 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -165,7 +163,7 @@ func TestSheetArtworkRefreshesCachedProjection(t *testing.T) {
 		t.Fatal("owner cannot access assigned artwork")
 	}
 	// Verify actual persisted data rather than only the in-memory state.
-	raw, err := os.ReadFile(filepath.Join(s.root, "sessions.json"))
+	raw, err := readTestSnapshot(s.root)
 	if err != nil {
 		t.Fatal(err)
 	}

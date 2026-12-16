@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -156,8 +154,7 @@ func TestActionCommandFailureIsAtomic(t *testing.T) {
 	gm := actionConnection(t, f, f.gm)
 	sendCommand(t, gm, Command{Type: "characterWatch", CharacterID: "goblin", CharacterWatch: 1})
 	read(t, gm, "characterSnapshot")
-	blocker := filepath.Join(f.root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(f.root, true); err != nil {
 		t.Fatal(err)
 	}
 	// One hit modifies both the attacker and the target.
@@ -182,7 +179,7 @@ func TestActionCommandFailureIsAtomic(t *testing.T) {
 		t.Error("save error left partial state")
 	}
 	f.server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(f.root, false); err != nil {
 		t.Fatal(err)
 	}
 	sendCommand(t, alice, c)

@@ -193,7 +193,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		owner.Members[ss.ID] = m.ID
 	}
 	s.dirty = true
-	if s.saveLocked() != nil {
+	if s.saveAccessLocked(ss) != nil {
 		delete(s.sessions, ss.ID)
 		if owner != nil {
 			delete(owner.Members, ss.ID)
@@ -241,7 +241,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	ss.Keys[m.Secret] = m.ID
 	ss.CampaignRevision++
 	s.dirty = true
-	if s.saveLocked() != nil {
+	if s.saveCampaignLocked(ss) != nil {
 		delete(ss.Members, m.ID)
 		delete(ss.Keys, m.Secret)
 		ss.CampaignRevision, s.dirty = oldRevision, oldDirty

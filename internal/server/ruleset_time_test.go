@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -159,8 +158,7 @@ func TestTimedActionDiskFailureReplayAndRestart(t *testing.T) {
 	client := actionConnection(t, f, f.alice)
 	defer client.Close()
 	cmd := actionCommandWire{Type: "actionExecute", Client: "clock", Seq: 1, SceneID: f.sceneA.ID, Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "drink", SourceID: "flask-1"}}
-	block := filepath.Join(f.root, "sessions.json.tmp")
-	if err := os.Mkdir(block, 0700); err != nil {
+	if err := setWriteFailure(f.root, true); err != nil {
 		t.Fatal(err)
 	}
 	sendCommand(t, client, cmd)
@@ -171,7 +169,7 @@ func TestTimedActionDiskFailureReplayAndRestart(t *testing.T) {
 		t.Error("failed transaction left a partial write")
 	}
 	f.server.mu.Unlock()
-	if err := os.Remove(block); err != nil {
+	if err := setWriteFailure(f.root, false); err != nil {
 		t.Fatal(err)
 	}
 	sendCommand(t, client, cmd)

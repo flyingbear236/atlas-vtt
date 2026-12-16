@@ -257,7 +257,7 @@ func (s *Server) commitCampaignMedia(ss *Session, next CampaignMedia, added map[
 	}
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.MediaLibrary, ss.Assets, s.dirty = old, assets, dirty
 		return err
 	}
@@ -1003,7 +1003,7 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	scene.Revision++
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		for _, e := range items {
 			delete(scene.Elements, e.ID)
 		}

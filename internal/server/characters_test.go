@@ -3,8 +3,6 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -454,8 +452,7 @@ func TestResourceCurrentSaveFailureRollsBack(t *testing.T) {
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "resource-rollback-create", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["wolf1"], PresetID: "wolf"})
 	characterID := characterIDFromACK(t, read(t, gmWS, "ack"))
 
-	blocker := filepath.Join(fixture.server.root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(fixture.server.root, true); err != nil {
 		t.Fatal(err)
 	}
 	command := Command{Type: "characterResourceCurrentSet", Client: "resource-rollback", Seq: 1, CharacterID: characterID, StatID: "hp", StatValue: statValuePointer(defs.IntegerStatValue(20))}
@@ -469,7 +466,7 @@ func TestResourceCurrentSaveFailureRollsBack(t *testing.T) {
 	if _, exists := instance.ResourceCurrent["hp"]; exists || instance.Materialized != nil || receiptLeaked {
 		t.Fatalf("failed current save leaked state or receipt: instance=%#v receipt=%v", instance, receiptLeaked)
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(fixture.server.root, false); err != nil {
 		t.Fatal(err)
 	}
 	writeCharacterCommand(t, aliceWS, command)

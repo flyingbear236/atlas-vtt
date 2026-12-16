@@ -24,12 +24,14 @@ func (s *Server) restoreNPCOrders(now time.Time) {
 					scene.ID != ss.CombatSceneID && order.Anchor != npcAnchor(t) {
 					delete(scene.NPCOrders, token)
 					s.dirty = true
+					s.markTokenPose(ss, scene, token)
 					continue
 				}
 				if order.Activity != "" {
 					if !scene.npcActor(token).Enabled || scene.npcActor(token).Manual || scene.ID == ss.CombatSceneID {
 						delete(scene.NPCOrders, token)
 						s.dirty = true
+						s.markTokenPose(ss, scene, token)
 					}
 					continue
 				}
@@ -96,6 +98,7 @@ func (s *Server) resumeSceneNPCs(scene *Scene, now time.Time) {
 			order.Anchor = anchor
 			scene.NPCOrders[id] = order
 			s.dirty = true
+			s.markTokenPose(r.ss, scene, id)
 		}
 		s.planNPC(r, now, true)
 	}

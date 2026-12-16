@@ -80,6 +80,14 @@ func receiptGapAllowed(c Command) bool {
 	return commandPersistence(c.Type) == persistenceCoalesced
 }
 
+func (s *Server) pruneStoredReceipts(ss *Session, keep string) bool {
+	if !pruneReceipts(ss, keep) {
+		return false
+	}
+	s.deferCampaign(ss)
+	return true
+}
+
 func pruneReceipts(ss *Session, keep string) bool {
 	if len(ss.Receipts) <= maxReceiptsPerSession {
 		return false
@@ -438,7 +446,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		oldDirty := s.dirty
 		ss.Receipts[stream] = Receipt{Seq: c.Seq, Error: accessIssue, Digest: digest, Updated: time.Now().Unix()}
 		s.dirty = true
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveCampaignLocked(ss); err != nil {
 			if receipt.Seq == 0 {
 				delete(ss.Receipts, stream)
 			} else {
@@ -448,7 +456,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось записать отказ команды на диск. Команда не подтверждена; будет повторена"})
 			return
 		}
-		if pruneReceipts(ss, stream) {
+		if s.pruneStoredReceipts(ss, stream) {
 			s.dirty = true
 		}
 		ack(ss.Receipts[stream])
@@ -1187,10 +1195,15 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 			return
 		}
-	} else if issue == "" && poseCommand && t.ID != "" && poseOf(old) != poseOf(t) {
-		s.markTokenPose(ss, scene, t.ID)
+	} else if issue == "" && poseCommand {
+		if t.ID != "" && changed {
+			s.markTokenPose(ss, scene, t.ID)
+		}
+		if c.Seq > 0 {
+			s.deferReceipt(ss, stream)
+		}
 	}
-	if c.Seq > 0 && pruneReceipts(ss, stream) {
+	if c.Seq > 0 && s.pruneStoredReceipts(ss, stream) {
 		// A no-op coalesced receipt may remain intentionally volatile. Pruning it
 		// must not turn a no-op transform into a disk write.
 		if persistence == persistenceImmediate || issue != "" || changed {
@@ -1446,7 +1459,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		ss.Receipts[stream] = Receipt{Seq: c.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
 		s.dirty = true
 	}
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		if restore != nil {
 			restore()
 		}
@@ -1462,7 +1475,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось сохранить сцену. Команда не подтверждена; будет повторена"})
 		return
 	}
-	if c.Seq > 0 && pruneReceipts(ss, stream) {
+	if c.Seq > 0 && s.pruneStoredReceipts(ss, stream) {
 		s.dirty = true
 	}
 	if issue == "" {
@@ -1746,14 +1759,22 @@ func (s *Server) publishObservedAt(ss *Session, registry EffectiveRegistry, scen
 	}
 }
 
-// Reject all further mutations before taking the final snapshot, including WS
-// connections (http.Server.Shutdown does not own hijacked connections).
-
 func (s *Server) flushPersistence() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A long route may not reach a waypoint within one flush interval.
+	// Never interpolate past a due effect or contact that the scheduler
+	// has not yet processed. It will catch up on its next wake.
+	now := time.Now()
+	if next, active := s.nextNPCEvent(); active && next.After(now) {
+		for _, route := range s.npcEvents {
+			if !route.decision {
+				s.checkpointNPC(route, now, true)
+			}
+		}
+	}
 	wasDirty := s.dirty
-	err := s.saveLocked()
+	err := s.persistLocked(campaignWrite{})
 	if err != nil {
 		if !s.storageDegraded {
 			s.storageDegraded = true
@@ -1776,8 +1797,14 @@ func (s *Server) flushPersistence() error {
 	return nil
 }
 
+// Reject all further mutations before taking the final snapshot, including WS
+// connections (http.Server.Shutdown does not own hijacked connections).
 func (s *Server) stop() error {
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return nil
+	}
 	s.stopping = true
 	s.jobCancel()
 	for p := range s.peers {
@@ -1788,6 +1815,9 @@ func (s *Server) stop() error {
 	s.peerWG.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.database != nil {
+		defer s.database.db.Close()
+	}
 	now := time.Now()
 	if err := s.settleNPCEvents(now); err != nil {
 		return err
@@ -1800,6 +1830,7 @@ func (s *Server) stop() error {
 }
 
 func (s *Server) serve(ctx context.Context, listener net.Listener) error {
+	s.recoverPreparedFiles()
 	fogDone := make(chan error, 1)
 	go func() { fogDone <- s.runFog() }()
 	s.mu.Lock()

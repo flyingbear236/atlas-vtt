@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -110,15 +108,14 @@ base = 12
 	if !slices.Equal(p.ReplacementImpact.Characters[0].Scenes, []string{"First scene", "Second scene"}) {
 		t.Fatal("new placement is missing from confirmation")
 	}
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0700); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	apply(second, p, p.ReplacementImpact.Digest, http.StatusInternalServerError)
 	if scene.Tokens["discarded"].ID == "" || scene.Initiative.Active != "discarded" || len(ss.characterReferences["alpha"]) != 2 || ss.CharacterInstances["beta"].ID == "" {
 		t.Fatal("failed save changed the old campaign state")
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	apply(second, p, p.ReplacementImpact.Digest, http.StatusOK)

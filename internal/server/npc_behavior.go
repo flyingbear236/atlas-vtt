@@ -427,6 +427,7 @@ func (s *Server) decideNPC(r *npcRoute, at time.Time) {
 		a.Manual, a.ResumeAt = false, 0
 		scene.NPCBehavior.Actors[id] = a
 		s.dirty = true
+		s.markTokenPose(ss, scene, id)
 		s.updateNPCPlaces(ss, scene, at, false)
 	}
 	if order, ok := scene.NPCOrders[id]; ok && order.Activity != "" && order.Anchor == npcAnchor(t) {

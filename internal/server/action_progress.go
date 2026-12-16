@@ -202,7 +202,7 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	}
 	dirty := s.dirty
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(session); err != nil {
 		for i := len(commits) - 1; i >= 0; i-- {
 			commits[i].rollback(session)
 		}

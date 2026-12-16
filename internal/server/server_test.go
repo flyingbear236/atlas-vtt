@@ -22,7 +22,7 @@ import (
 
 func testServer(t *testing.T, root string) *Server {
 	t.Helper()
-	s, e := newServer(root)
+	s, e := openTestServer(t, root)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -30,15 +30,7 @@ func testServer(t *testing.T, root string) *Server {
 		// Individual tests may intentionally leave invalid in-memory state. The
 		// cleanup owns background jobs and connections; assertions own save errors.
 		_ = s.stop()
-		var cleanupErr error
-		for attempt := 0; attempt < 10; attempt++ {
-			cleanupErr = os.RemoveAll(root)
-			if cleanupErr == nil {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Errorf("remove test server root: %v", cleanupErr)
+		// t.TempDir owns deletion after all servers sharing this root close.
 	})
 	return s
 }
@@ -351,8 +343,7 @@ func TestCreateAndJoinRollbackWhenPersistenceFails(t *testing.T) {
 	s := testServer(t, root)
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]string{"name": "Must roll back"})
@@ -369,7 +360,7 @@ func TestCreateAndJoinRollbackWhenPersistenceFails(t *testing.T) {
 		t.Fatal("failed create remained in memory")
 	}
 	s.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	gm := post(t, ts.URL+"/api/sessions", map[string]string{"name": "Stable"})
@@ -377,7 +368,7 @@ func TestCreateAndJoinRollbackWhenPersistenceFails(t *testing.T) {
 	ss := s.sessions[gm["session"]]
 	members, keys, revision := len(ss.Members), len(ss.Keys), ss.CampaignRevision
 	s.mu.Unlock()
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	body, _ = json.Marshal(map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Ghost"})

@@ -16,19 +16,26 @@ func (b *changeBuilder) character(before, after CharacterInstance) {
 		b.record(key, before, before.ID != "", after, after.ID != "")
 		return
 	}
+	b.resources(key.ID, before, after)
+	before.ResourceCurrent, after.ResourceCurrent = nil, nil
+	b.recordObjectFields(key, before, after)
+}
+
+func (b *changeBuilder) resources(id string, before, after CharacterInstance) {
+	key := changeKey{Entity: "character", ID: id, Component: "resourceCurrent"}
 	for stat, old := range before.ResourceCurrent {
 		next, ok := after.ResourceCurrent[stat]
 		if !ok || old != next {
-			b.record(changeKey{Entity: "character", ID: key.ID, Component: "resourceCurrent", Subkey: stat}, old, true, next, ok)
+			key.Subkey = stat
+			b.record(key, old, true, next, ok)
 		}
 	}
 	for stat, value := range after.ResourceCurrent {
 		if _, ok := before.ResourceCurrent[stat]; !ok {
-			b.record(changeKey{Entity: "character", ID: key.ID, Component: "resourceCurrent", Subkey: stat}, nil, false, value, true)
+			key.Subkey = stat
+			b.record(key, nil, false, value, true)
 		}
 	}
-	before.ResourceCurrent, after.ResourceCurrent = nil, nil
-	b.recordObjectFields(key, before, after)
 }
 
 func (b *changeBuilder) recordObjectFields(key changeKey, before, after any) {

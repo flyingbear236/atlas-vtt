@@ -34,7 +34,23 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 	if err := os.MkdirAll(filepath.Join(root, "assets"), 0755); err != nil {
 		return nil, fmt.Errorf("storage directory: %w", err)
 	}
-	file, err := s.campaignStore().Load()
+	store, err := openCampaignStorage(root)
+	if err != nil {
+		jobCancel()
+		return nil, err
+	}
+	s.store = store
+	s.database, _ = store.(*sqliteStore)
+	ready := false
+	defer func() {
+		if !ready {
+			jobCancel()
+			if s.database != nil {
+				s.database.db.Close()
+			}
+		}
+	}()
+	file, err := store.Load()
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +64,7 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 	migrated := false
 	fogIDs := map[string]bool{}
 	for sessionID, ss := range s.sessions {
-		if ss == nil || ss.ID != sessionID || ss.Invite == "" || len(ss.Members) == 0 || ss.Keys == nil || ss.Assets == nil || ss.Scenes == nil || ss.CampaignRevision == 0 {
+		if sessionID == "" || ss == nil || ss.ID != sessionID || ss.Invite == "" || len(ss.Members) == 0 || ss.Keys == nil || ss.Assets == nil || ss.Scenes == nil || ss.CampaignRevision == 0 {
 			return nil, fmt.Errorf("invalid session %s", sessionID)
 		}
 		if ss.Receipts == nil {
@@ -102,13 +118,15 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 				return nil, fmt.Errorf("invalid derived asset in session %s", sessionID)
 			}
 		}
-		if migrateLegacyTokenCharacters(ss) {
-			migrated = true
-		}
 		for sceneID, scene := range ss.Scenes {
 			if scene == nil || scene.ID != sceneID || scene.Name == "" {
 				return nil, fmt.Errorf("invalid scene in session %s", sessionID)
 			}
+		}
+		if migrateLegacyTokenCharacters(ss) {
+			migrated = true
+		}
+		for sceneID, scene := range ss.Scenes {
 			if scene.ModelVersion != geom.SceneModelVersion {
 				return nil, fmt.Errorf("unsupported scene model version %d in scene %s (expected %d); remove or recreate the development data", scene.ModelVersion, sceneID, geom.SceneModelVersion)
 			}
@@ -164,6 +182,11 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 		if err := validateCampaignMedia(ss); err != nil {
 			return nil, fmt.Errorf("invalid media library in session %s: %w", sessionID, err)
 		}
+		if s.database == nil {
+			if err := syncLibraryCharacterPaths(ss); err != nil {
+				return nil, fmt.Errorf("migrate library in session %s: %w", sessionID, err)
+			}
+		}
 		if err := validateLibrary(ss); err != nil {
 			return nil, fmt.Errorf("invalid library in session %s: %w", sessionID, err)
 		}
@@ -179,12 +202,20 @@ func newServer(root string, rulesetDefaults ...RulesetSnapshot) (*Server, error)
 			migrated = true
 		}
 	}
-	if migrated {
+	if s.database == nil {
+		if err := s.migrateDatabase(); err != nil {
+			return nil, fmt.Errorf("initialize Atlas database: %w", err)
+		}
+	} else if migrated {
 		s.dirty = true
 		if err := s.saveLocked(); err != nil {
 			return nil, fmt.Errorf("save migrated sessions: %w", err)
 		}
 	}
+	if err := ensureActiveMarker(root); err != nil {
+		return nil, err
+	}
+	ready = true
 	return s, nil
 }
 
@@ -194,18 +225,37 @@ func (s *Server) save() error {
 	return s.saveLocked()
 }
 
-func (s *Server) saveLocked() (saveErr error) {
-	return s.saveChangesLocked(nil)
+func (s *Server) saveLocked() error {
+	return s.persistLocked(campaignWrite{All: true})
+}
+
+func (s *Server) saveCampaignLocked(ss *Session) error {
+	return s.persistLocked(campaignWrite{Full: map[string]*Session{ss.ID: ss}})
+}
+
+// Account changes may span several campaigns. Include only the affected
+// memberships and the account directory in the same commit.
+func (s *Server) saveAccessLocked(campaigns ...*Session) error {
+	w := campaignWrite{Global: true, Full: make(map[string]*Session, len(campaigns))}
+	for _, ss := range campaigns {
+		if s.sessions[ss.ID] == nil {
+			// Campaign deletion also revokes all account memberships.
+			w.Deleted = ss.ID
+		} else {
+			w.Full[ss.ID] = ss
+		}
+	}
+	return s.persistLocked(w)
 }
 
 func (s *Server) campaignStore() campaignStore {
 	if s.store != nil {
 		return s.store
 	}
-	return jsonCampaignStore{root: s.root}
+	return s.database
 }
 
-func (s *Server) saveChangesLocked(changes *ChangeSet) (saveErr error) {
+func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
 	if !s.dirty {
 		return nil
 	}
@@ -229,7 +279,49 @@ func (s *Server) saveChangesLocked(changes *ChangeSet) (saveErr error) {
 			}
 		}
 	}()
-	for sessionID, session := range s.sessions {
+	write.All = write.All || s.posesOverflow || (len(write.Full) == 0 && write.ChangeSet == nil && len(write.Clocks) == 0 &&
+		len(s.dirtyPoses) == 0 && len(s.pending.full) == 0 && len(s.pending.receipts) == 0 && len(s.pending.content) == 0 && !s.pending.global && !write.Global)
+	if write.All {
+		write.Full = s.sessions
+	} else {
+		if write.Full == nil {
+			write.Full = map[string]*Session{}
+		}
+		for cid := range s.pending.full {
+			if ss := s.sessions[cid]; ss != nil {
+				write.Full[cid] = ss
+			}
+		}
+		// A partial update must never be the first record of a campaign.
+		includeNew := func(cid string) {
+			if s.database != nil && s.database.index[cid] == nil && s.sessions[cid] != nil {
+				write.Full[cid] = s.sessions[cid]
+			}
+		}
+		for key := range s.dirtyPoses {
+			includeNew(key.CampaignID)
+		}
+		for key := range s.pending.receipts {
+			includeNew(key.campaign)
+		}
+		for key := range s.pending.content {
+			includeNew(key.campaign)
+		}
+		for _, clock := range write.Clocks {
+			includeNew(clock.ss.ID)
+		}
+		if c := write.ChangeSet; c != nil {
+			includeNew(c.CampaignID)
+			if ss := s.sessions[c.CampaignID]; ss == nil {
+				return errors.New("unknown campaign in change set")
+			} else if write.Full[c.CampaignID] == nil && (c.After.Action != c.Before.Action || c.After.Roll != c.Before.Roll) {
+				if err := validateSessionDiceState(ss); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for sessionID, session := range write.Full {
 		sourcesBefore[session] = session.CharacterSources
 		session.CharacterSources = maps.Clone(session.CharacterSources)
 		initializeSessionCharacterCollections(session)
@@ -248,19 +340,18 @@ func (s *Server) saveChangesLocked(changes *ChangeSet) (saveErr error) {
 		}
 	}
 	stage = "commit"
-	write := campaignWrite{
-		Snapshot: campaignFile{
-			Version: 1, Sessions: s.sessions, Players: &s.players.playerAuthData,
-			PendingAssetRemovals: s.pendingAssetRemovals,
-		},
-		ChangeSet: changes, Poses: s.pendingTokenPoses(), PosesOverflow: s.posesOverflow,
+	write.Snapshot = s.currentFile()
+	write.Pending = s.pending
+	write.PoseKeys = s.dirtyPoses
+	if s.store == nil && s.database == nil {
+		return errors.New("campaign store is not open")
 	}
 	if err := s.campaignStore().Commit(write); err != nil {
 		return err
 	}
 	// GC and imports may remove recipients while combat has paused the scheduler.
 	// Prune only after commit so rollback keeps the original index.
-	for _, ss := range s.sessions {
+	for _, ss := range write.Full {
 		for id := range ss.timedRecipients {
 			if len(ss.CharacterInstances[id].TimedEffects) == 0 {
 				delete(ss.timedRecipients, id)
@@ -268,6 +359,7 @@ func (s *Server) saveChangesLocked(changes *ChangeSet) (saveErr error) {
 		}
 	}
 	s.dirty = false
+	s.pending = pendingWrites{}
 	s.dirtyPoses, s.posesOverflow = nil, false
 	s.writes++
 	return nil

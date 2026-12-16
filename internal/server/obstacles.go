@@ -163,7 +163,7 @@ func (s *Server) saveObstaclePreset(w http.ResponseWriter, r *http.Request) {
 	if len(clock.changed) > 0 {
 		ss.CharacterRevision++
 	}
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		restore()
 		fail(w, http.StatusInternalServerError, "Не удалось сохранить пресет")
 		return

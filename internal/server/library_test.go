@@ -334,7 +334,7 @@ hp = 6 # damage
 
 func TestLibrarySaveRestartWithEmptyFolder(t *testing.T) {
 	root := t.TempDir()
-	s, err := newServer(root)
+	s, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ x=1
 	if err := s.saveLocked(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := newServer(root)
+	reopened, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -410,11 +410,13 @@ func (s *Server) changePlayerCredentials(w http.ResponseWriter, r *http.Request)
 			account.Password = password
 		}
 		oldDirty := s.dirty
+		affected := make([]*Session, 0, len(account.Members))
 		for campaignID, memberID := range account.Members {
+			affected = append(affected, s.sessions[campaignID])
 			s.sessions[campaignID].Members[memberID].Name = req.Name
 		}
 		s.dirty = true
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveAccessLocked(affected...); err != nil {
 			for campaignID, memberID := range before.Members {
 				s.sessions[campaignID].Members[memberID].Name = before.Name
 			}
@@ -545,7 +547,7 @@ func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request)
 		}
 		before, oldDirty := ss.PlayerInvitations, s.dirty
 		ss.PlayerInvitations, s.dirty = invitations, true
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveCampaignLocked(ss); err != nil {
 			ss.PlayerInvitations, s.dirty = before, oldDirty
 			s.mu.Unlock()
 			fail(w, http.StatusInternalServerError, "Ошибка сохранения")
@@ -669,7 +671,7 @@ func (s *Server) acceptPlayerInvitation(w http.ResponseWriter, r *http.Request) 
 	ss.PlayerInvitations = maps.Clone(oldInvitations)
 	delete(ss.PlayerInvitations, req.Invite)
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveAccessLocked(ss); err != nil {
 		if added != nil {
 			delete(ss.Members, added.ID)
 			delete(account.Members, ss.ID)

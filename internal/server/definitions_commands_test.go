@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -412,8 +410,7 @@ func TestDefinitionHTTPInstallImportIdempotencyAndRollback(t *testing.T) {
 	session := server.sessions[gm["session"]]
 	beforeRevision, beforeOperations := session.RegistryRevision, len(session.DefinitionOperations)
 	server.mu.Unlock()
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	failureApply := url.Values{"expectedRevision": {fmt.Sprint(failurePreview.RegistryRevision)}, "digest": {failurePreview.Digest}, "key": {"failed-import"}}
@@ -428,7 +425,7 @@ func TestDefinitionHTTPInstallImportIdempotencyAndRollback(t *testing.T) {
 		t.Fatal("failed apply left registry revision or operation receipt behind")
 	}
 	server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	if status, body = definitionHTTP(t, host.URL, "/api/definitions/ruleset/apply", gm, failureDocument, failureApply); status != http.StatusOK {

@@ -140,7 +140,7 @@ func TestCharacterStorageRoundTripAndRulesetDefaultSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := newServer(root, rulesetA)
+	server, err := openTestServer(t, root, rulesetA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestCharacterStorageRoundTripAndRulesetDefaultSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored, err := newServer(root, rulesetB)
+	restored, err := openTestServer(t, root, rulesetB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,11 +186,12 @@ func TestCharacterStorageRoundTripAndRulesetDefaultSnapshot(t *testing.T) {
 
 func TestLegacyStorageInitializesEmptyCharacterCollections(t *testing.T) {
 	root := t.TempDir()
-	server, err := newServer(root)
+	server, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	session := createSessionForStorageTest(t, server, "Legacy")
+	root = legacyTestSource(t, root)
 	path := filepath.Join(root, "sessions.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -208,7 +209,7 @@ func TestLegacyStorageInitializesEmptyCharacterCollections(t *testing.T) {
 		t.Fatal("write legacy fixture", err)
 	}
 
-	restored, err := newServer(root)
+	restored, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,12 +256,13 @@ func TestCorruptCharacterStorageIsRejectedWithoutOverwrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server, err := newServer(root, ruleset)
+			server, err := openTestServer(t, root, ruleset)
 			if err != nil {
 				t.Fatal(err)
 			}
 			session := createSessionForStorageTest(t, server, "Corrupt")
 			addPersistedCharacterFixture(t, server, session)
+			root = legacyTestSource(t, root)
 			path := filepath.Join(root, "sessions.json")
 			var document map[string]any
 			data, err := os.ReadFile(path)
@@ -285,12 +287,12 @@ func TestCorruptCharacterStorageIsRejectedWithoutOverwrite(t *testing.T) {
 
 func TestSaveRefusesInvalidCharacterState(t *testing.T) {
 	root := t.TempDir()
-	server, err := newServer(root)
+	server, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	session := createSessionForStorageTest(t, server, "Invalid")
-	before, err := os.ReadFile(filepath.Join(root, "sessions.json"))
+	before, err := readTestSnapshot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +301,7 @@ func TestSaveRefusesInvalidCharacterState(t *testing.T) {
 	if err := server.save(); err == nil {
 		t.Fatal("invalid state was saved")
 	}
-	after, err := os.ReadFile(filepath.Join(root, "sessions.json"))
+	after, err := readTestSnapshot(root)
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatal("save modified persistence before validation")
 	}

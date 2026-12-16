@@ -576,7 +576,7 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 	ss.VisionVisual = &next
 	ss.CampaignRevision++
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.VisionVisual, ss.CampaignRevision, s.dirty = old, rev, dirty
 		fail(w, 500, "Ошибка сохранения")
 		return

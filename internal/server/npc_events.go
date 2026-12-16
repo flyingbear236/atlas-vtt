@@ -439,10 +439,12 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	// waypoints and waits use the normal coalesced persistence flush.
 	if batch.hasChanges() || len(batch.checks) > 0 || oldCombat != ss.CombatSceneID {
 		s.dirty = true
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveCampaignLocked(ss); err != nil {
 			s.storageDegraded = true
 			return fmt.Errorf("не удалось сохранить событие NPC: %w", err)
 		}
+	} else if poseChanged || step.phase != "move" {
+		s.markTokenPose(ss, scene, r.tokenID)
 	}
 	committed = true
 	if oldCombat != ss.CombatSceneID {

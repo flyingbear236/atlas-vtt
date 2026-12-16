@@ -179,7 +179,7 @@ func TestRulesetV04InventoryCommandsAndRestart(t *testing.T) {
 			t.Fatal(issue)
 		}
 	}
-	reloaded, err := newServer(root)
+	reloaded, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}

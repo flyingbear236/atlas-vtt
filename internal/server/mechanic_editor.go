@@ -364,7 +364,7 @@ func (s *Server) saveMechanicEditor(w http.ResponseWriter, r *http.Request) {
 	ss.CharacterRevision++
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err = s.saveLocked(); err != nil {
+	if err = s.saveCampaignLocked(ss); err != nil {
 		ss.Ruleset, ss.CharacterInstances, ss.Assets = oldRuleset, oldCharacters, oldAssets
 		ss.RegistryRevision, ss.CharacterRevision, s.dirty = oldRegistry, oldCharacter, oldDirty
 		fail(w, http.StatusInternalServerError, "Ошибка сохранения рулсета: "+err.Error())

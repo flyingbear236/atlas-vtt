@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -239,8 +237,7 @@ func TestRulesetMediaCandidateApplyRollbackAndReuse(t *testing.T) {
 		t.Fatal("preview changed committed ruleset or character")
 	}
 	server.mu.Unlock()
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	changedApply := url.Values{"expectedRevision": {fmt.Sprint(revision)}, "digest": {preview.Digest}, "key": {"artwork-fail"}}
@@ -254,7 +251,7 @@ func TestRulesetMediaCandidateApplyRollbackAndReuse(t *testing.T) {
 		t.Fatal("save failed but state changed")
 	}
 	server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	status, body = rulesetMediaHTTP(t, host.URL, "/api/definitions/ruleset/apply", gm, modified, mapping, changedApply)

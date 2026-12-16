@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -586,7 +584,7 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 	if got != (vision.VisionVisualSettings{ShapeMode: 4, NearRadius: 2.1, ShapeOffset: .5}) || snap["visionVisual"] != got || snap["visionVisualRevision"] != rev {
 		t.Fatal("settings not delivered to player")
 	}
-	data, e := os.ReadFile(filepath.Join(root, "sessions.json"))
+	data, e := readTestSnapshot(root)
 	if e != nil {
 		t.Fatal(e)
 	}

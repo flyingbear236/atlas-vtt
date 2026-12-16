@@ -231,7 +231,7 @@ func TestCampaignMediaHTTPPlacementAndPersistence(t *testing.T) {
 		t.Fatal("scene/object lost after deleting catalog links")
 	}
 	f.server.mu.Unlock()
-	raw, err := os.ReadFile(filepath.Join(f.root, "sessions.json"))
+	raw, err := readTestSnapshot(f.root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +37,8 @@ type Server struct {
 	peers           map[*peer]bool
 	root            string
 	store           campaignStore
+	database        *sqliteStore
+	pending         pendingWrites
 	dirtyPoses      map[tokenPoseKey]struct{}
 	posesOverflow   bool
 	dirty           bool
@@ -109,7 +112,24 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/asset/", s.asset)
 	mux.HandleFunc("GET /ws", s.ws)
 	mux.Handle("/", http.FileServer(http.FS(web.Files)))
+	// During portable upgrades the deployer removes this gate only after
+	// verifying the running executable and the migrated database.
+	gate := filepath.Join(s.root, deployGate)
+	var gated atomic.Bool
+	_, gateErr := os.Stat(gate)
+	gated.Store(!os.IsNotExist(gateErr))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gated.Load() {
+			if _, err := os.Stat(gate); os.IsNotExist(err) {
+				gated.Store(false)
+			} else if r.Method == http.MethodGet && r.URL.Path == "/_atlas/ready" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			} else {
+				http.Error(w, "Atlas is starting", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		mux.ServeHTTP(s.diagnosticHTTP(w, r), r)

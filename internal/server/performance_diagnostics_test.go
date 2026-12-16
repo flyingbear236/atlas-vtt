@@ -42,7 +42,10 @@ func diagnosticFixture(t testing.TB, p diagnosticScale) (*Server, *Session, *Mem
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{root: t.TempDir(), sessions: map[string]*Session{}}
+	s, err := openTestServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	gm := &Member{ID: "gm", Name: "GM", GM: true, Role: "gm"}
 	player := &Member{ID: "player", Name: "Player", Role: "player"}
 	var first *Session
@@ -221,23 +224,34 @@ func TestAtlasPerformanceDiagnostics(t *testing.T) {
 			var sceneSnapshot any
 			diagnosticSamples(t, "scene_region", samples, func(_ int) { sceneSnapshot = s.snapshotScene(ss, gm, "scene", &region) })
 			t.Logf("PAYLOAD operation=scene_region json_bytes=%d", diagnosticJSON(t, sceneSnapshot))
+			saveHP := func() error {
+				b := newChangeBuilder(ss, scene.ID, gm.ID, Command{Type: "characterResourceCurrentSet"}, "", "", currentChangeRevisions(ss, scene.ID))
+				ch := ss.CharacterInstances[cid]
+				old := ch.ResourceCurrent["hp"]
+				ch.ResourceCurrent["hp"] = defs.IntegerStatValue(90 + (old.Integer()+1)%10)
+				ss.CharacterInstances[cid] = ch
+				ss.CharacterRevision++
+				b.record(changeKey{Entity: "character", ID: cid, Component: "resourceCurrent", Subkey: "hp"}, old, true, ch.ResourceCurrent["hp"], true)
+				s.dirty = true
+				return b.save(s, ss)
+			}
 			diagnosticSamples(t, "save_lock_held", samples, func(i int) {
 				s.mu.Lock()
-				ch := ss.CharacterInstances[cid]
-				ch.ResourceCurrent["hp"] = defs.IntegerStatValue(int64(90 + i%10))
-				ss.CharacterInstances[cid] = ch
-				s.dirty = true
-				err := s.saveLocked()
+				err := saveHP()
 				s.mu.Unlock()
 				if err != nil {
 					t.Fatal(err)
 				}
 			})
-			info, err := os.Stat(filepath.Join(s.root, "sessions.json"))
+			info, err := os.Stat(filepath.Join(s.root, dbName))
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("PAYLOAD operation=save file_bytes=%d", info.Size())
+			var walBytes int64
+			if wal, err := os.Stat(filepath.Join(s.root, dbName+"-wal")); err == nil {
+				walBytes = wal.Size()
+			}
+			t.Logf("PAYLOAD operation=save file_bytes=%d wal_bytes=%d", info.Size(), walBytes)
 			// One competing read per save. Measure wait separately from snapshot work.
 			waits := make([]time.Duration, 0, 10)
 			for i := 0; i < 10; i++ {
@@ -253,8 +267,7 @@ func TestAtlasPerformanceDiagnostics(t *testing.T) {
 					done <- wait
 				}()
 				<-ready
-				s.dirty = true
-				err := s.saveLocked()
+				err := saveHP()
 				s.mu.Unlock()
 				waits = append(waits, <-done)
 				if err != nil {

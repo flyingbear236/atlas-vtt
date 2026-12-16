@@ -612,7 +612,7 @@ func (s *Server) resourceOverlayCommand(session *Session, peer *peer, command Co
 	}
 	session.Receipts[stream] = Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(session); err != nil {
 		session.ResourceOverlays = oldConfig
 		session.CampaignRevision, s.dirty = oldRevision, oldDirty
 		if previous.Seq == 0 {
@@ -623,7 +623,7 @@ func (s *Server) resourceOverlayCommand(session *Session, peer *peer, command Co
 		s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить настройки ресурсов"})
 		return
 	}
-	if pruneReceipts(session, stream) {
+	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
 	if issue == "" {

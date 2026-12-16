@@ -261,7 +261,7 @@ func prepareFixedRotation(ctx context.Context, root string, source Asset, recipe
 	if err = os.WriteFile(filepath.Join(stage, "meta.json"), metadata, 0600); err != nil {
 		return Asset{}, err
 	}
-	if err = os.Rename(stage, dest); err != nil {
+	if err = publishPrepared(stage, dest); err != nil {
 		return Asset{}, fmt.Errorf("Не удалось опубликовать derived asset: %w", err)
 	}
 	return asset, nil

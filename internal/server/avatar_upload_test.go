@@ -45,7 +45,7 @@ func TestAvatarAssetSurvivesStartupValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.mu.Unlock()
-	restored, err := newServer(root)
+	restored, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,8 +268,7 @@ func TestAvatarUploadSaveFailureRollsBackAndCleansFiles(t *testing.T) {
 	read(t, gmWS, "campaignSnapshot")
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "avatar-save", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["red"], CharacterName: "Rollback"})
 	characterID := characterIDFromACK(t, read(t, gmWS, "ack"))
-	blocker := filepath.Join(fixture.server.root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(fixture.server.root, true); err != nil {
 		t.Fatal(err)
 	}
 	status, _, message := uploadAvatarRequest(t, fixture, fixture.alice, "characterId", characterID, testutil.PipelinePNG(t, 72, 72))
@@ -283,7 +282,7 @@ func TestAvatarUploadSaveFailureRollsBackAndCleansFiles(t *testing.T) {
 	if instance.AvatarAssetID != nil || assetCount != 1 {
 		t.Fatal("failed save leaked avatar assignment or registry record")
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(fixture.server.root, false); err != nil {
 		t.Fatal(err)
 	}
 	testutil.AssertNoPartialAssets(t, fixture.server.root)

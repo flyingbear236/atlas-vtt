@@ -68,7 +68,7 @@ func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
 		for account, memberID := range deletedMemberships {
 			account.Members[campaignID] = memberID
 		}
-	}) {
+	}, ss) {
 		s.mu.Unlock()
 		return
 	}
@@ -145,6 +145,7 @@ func (s *Server) tryCleanCampaignAssets() {
 	before := len(s.pendingAssetRemovals)
 	s.excludeRegisteredCampaignAssets(s.pendingAssetRemovals)
 	s.dirty = s.dirty || len(s.pendingAssetRemovals) != before
+	s.pending.global = s.pending.global || len(s.pendingAssetRemovals) != before
 	assets := maps.Clone(s.pendingAssetRemovals)
 	s.mu.Unlock()
 	if len(assets) == 0 {
@@ -174,6 +175,7 @@ func (s *Server) tryCleanCampaignAssets() {
 		delete(s.pendingAssetRemovals, assetID)
 	}
 	s.dirty = s.dirty || len(assets) != 0
+	s.pending.global = s.pending.global || len(assets) != 0
 	s.mu.Unlock()
 	if failed != 0 {
 		s.diagnostic(slog.LevelWarn, "campaign.asset_cleanup_failed", "count", failed)
@@ -183,7 +185,7 @@ func (s *Server) tryCleanCampaignAssets() {
 func (s *Server) retryCampaignAssetCleanup() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopping || len(s.pendingAssetRemovals) == 0 {
+	if s.stopping || len(s.pendingAssetRemovals) == 0 || s.database != nil && s.database.blocked != nil {
 		return
 	}
 	s.jobWG.Add(1)

@@ -252,10 +252,33 @@ func prepareRasterReader(ctx context.Context, root string, input io.Reader, kind
 	if err = os.WriteFile(filepath.Join(stage, "meta.json"), metadata, 0600); err != nil {
 		return a, err
 	}
-	if err = os.Rename(stage, dest); err != nil {
+	if err = publishPrepared(stage, dest); err != nil {
 		return a, fmt.Errorf("Не удалось опубликовать ассет: %w", err)
 	}
 	return a, nil
+}
+
+// The directory can become visible before its reference is committed. A
+// sibling marker lets the server distinguish interrupted publication from
+// user files or pre-existing representations after a crash.
+const PendingPublication = ".atlas-publish-"
+
+func publishPrepared(stage, dest string) error {
+	marker := filepath.Join(filepath.Dir(dest), PendingPublication+filepath.Base(dest))
+	f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return os.Rename(stage, dest)
+	}
+	if err != nil {
+		return err
+	}
+	if err = errors.Join(f.Sync(), f.Close()); err == nil {
+		err = os.Rename(stage, dest)
+	}
+	if err != nil {
+		_ = os.Remove(marker)
+	}
+	return err
 }
 
 // Magic allowlist prevents libvips from being invoked on arbitrary document

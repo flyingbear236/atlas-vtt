@@ -2,8 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -351,7 +349,7 @@ func TestResourceOverlayConfigPersistsAndResourceChangeUsesCompactEvent(t *testi
 	}
 	fixture.server.mu.Unlock()
 
-	data, err := os.ReadFile(filepath.Join(fixture.server.root, "sessions.json"))
+	data, err := readTestSnapshot(fixture.server.root)
 	if err != nil {
 		t.Fatal(err)
 	}

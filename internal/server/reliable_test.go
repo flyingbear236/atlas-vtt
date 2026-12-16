@@ -174,8 +174,7 @@ func TestImmediateCommandFlushFailureKeepsPendingMovementForRetry(t *testing.T) 
 	read(t, gc, "snapshot")
 	gc.WriteJSON(Command{Type: "create", Token: Token{Name: "Hero", Size: 80}})
 	tok := tokenFrom(t, read(t, gc, "upsert"))
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if e := os.Mkdir(blocker, 0755); e != nil {
+	if e := setWriteFailure(root, true); e != nil {
 		t.Fatal(e)
 	}
 	final := Command{Type: "final", Client: "test", Seq: 1, Token: Token{ID: tok.ID, X: 999, Y: 222}}
@@ -192,7 +191,7 @@ func TestImmediateCommandFlushFailureKeepsPendingMovementForRetry(t *testing.T) 
 	if tokens[tok.ID].X != 999 || tokens[tok.ID].Name == name {
 		t.Fatal("failed immediate command lost pending movement or was not rolled back")
 	}
-	if e := os.Remove(blocker); e != nil {
+	if e := setWriteFailure(root, false); e != nil {
 		t.Fatal(e)
 	}
 	gc.WriteJSON(properties)
@@ -571,8 +570,7 @@ func TestStorageFailureStatePersistsUntilSuccessfulFlush(t *testing.T) {
 	gc.WriteJSON(Command{Type: "create", Token: Token{Name: "Mover", Size: 80}})
 	tok := tokenFrom(t, read(t, gc, "upsert"))
 
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	gc.WriteJSON(Command{Type: "final", Client: "positions", Seq: 1, Token: Token{ID: tok.ID, X: 77, Y: 88}})
@@ -591,7 +589,7 @@ func TestStorageFailureStatePersistsUntilSuccessfulFlush(t *testing.T) {
 	read(t, observer, "campaignSnapshot")
 	read(t, observer, "storageError")
 
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	read(t, gc, "storageRecovered")

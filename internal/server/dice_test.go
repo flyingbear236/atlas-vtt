@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -284,8 +282,7 @@ func TestRollSaveFailureRollsBackAndDoesNotBroadcast(t *testing.T) {
 	observer := dialRaw(t, fixture.host.URL, fixture.gm)
 	read(t, observer, "campaignSnapshot")
 	subscribeDiceScene(t, observer, fixture.sceneA.ID)
-	blocker := filepath.Join(fixture.root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(fixture.root, true); err != nil {
 		t.Fatal(err)
 	}
 	command := Command{Type: "roll", Client: "failure", Seq: 1, SceneID: fixture.sceneA.ID, Roll: &fixture.manualRoll}
@@ -305,7 +302,7 @@ func TestRollSaveFailureRollsBackAndDoesNotBroadcast(t *testing.T) {
 	if err := observer.ReadJSON(&unexpected); err == nil {
 		t.Fatalf("failed save broadcast message: %#v", unexpected)
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(fixture.root, false); err != nil {
 		t.Fatal(err)
 	}
 	observer = dialRaw(t, fixture.host.URL, fixture.gm)

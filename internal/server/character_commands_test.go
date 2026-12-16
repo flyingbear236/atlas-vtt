@@ -3,8 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -344,8 +342,7 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	}
 
 	root := fixture.server.root
-	blocker := filepath.Join(root, "sessions.json.tmp")
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	relink := Command{Type: "characterLink", Client: "rollback", Seq: 1, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["cross-b"], CharacterID: persistentID}
@@ -361,7 +358,7 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 		t.Fatal("save failure leaked transient GC")
 	}
 	fixture.server.mu.Unlock()
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	writeCharacterCommand(t, gmWS, relink)
@@ -379,7 +376,7 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	}
 	fixture.server.mu.Unlock()
 
-	if err := os.Mkdir(blocker, 0755); err != nil {
+	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}
 	atomicStat := Command{Type: "characterStatSet", Client: "atomic-stat", Seq: 1, CharacterID: persistentID, StatID: "new_stat", StatValue: statValuePointer(defs.BooleanStatValue(true))}
@@ -394,7 +391,7 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	if definitionLeaked || valueLeaked || receiptLeaked {
 		t.Fatal("failed unknown-stat save leaked definition, value, or receipt")
 	}
-	if err := os.Remove(blocker); err != nil {
+	if err := setWriteFailure(root, false); err != nil {
 		t.Fatal(err)
 	}
 	writeCharacterCommand(t, gmWS, atomicStat)

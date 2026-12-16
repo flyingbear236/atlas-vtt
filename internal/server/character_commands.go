@@ -877,10 +877,8 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	s.dirty = true
 	if changes != nil && issue == "" {
 		for characterID, backup := range mutation.instances {
-			// This command only changes one stored resource override.
-			old, existed := backup.instance.ResourceCurrent[command.StatID]
-			next, exists := session.CharacterInstances[characterID].ResourceCurrent[command.StatID]
-			changes.record(changeKey{Entity: "character", ID: characterID, Component: "resourceCurrent", Subkey: command.StatID}, old, existed, next, exists)
+			// A derived resource can also change when its input changes.
+			changes.resources(characterID, backup.instance, session.CharacterInstances[characterID])
 		}
 	}
 	if err := changes.save(s, session); err != nil {
@@ -896,7 +894,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить character. Команда не подтверждена; будет повторена"})
 		return
 	}
-	if pruneReceipts(session, stream) {
+	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
 	if issue == "" {

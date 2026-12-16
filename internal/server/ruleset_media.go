@@ -286,7 +286,7 @@ func (s *Server) uploadRulesetMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	refreshAssetOrphans(session, time.Now())
 	s.dirty = true
-	if err = s.saveLocked(); err != nil {
+	if err = s.saveCampaignLocked(session); err != nil {
 		session.Assets, s.dirty = oldAssets, oldDirty
 		session.MediaLibrary = oldMedia
 		s.discardPreparedAssetLocked(asset.ID)
@@ -395,7 +395,7 @@ func (s *Server) attachRulesetMedia(w http.ResponseWriter, r *http.Request) {
 	refreshAssetOrphans(session, time.Now())
 	session.RegistryRevision++
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(session); err != nil {
 		session.Ruleset = previous
 		session.Assets = oldAssets
 		session.RegistryRevision = oldRevision

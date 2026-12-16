@@ -971,7 +971,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 	ss.LibraryRevision++
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		rollbackObstacles()
 		rollbackScenes()
 		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldChars, oldSources, oldAssets

@@ -145,7 +145,7 @@ func (s *Server) uploadAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	refreshAssetOrphans(ss, time.Now())
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveCampaignLocked(ss); err != nil {
 		ss.Assets, ss.MediaLibrary = oldAssets, oldMedia
 		s.discardPreparedAssetLocked(a.ID)
 		scene.Elements, scene.Revision, s.dirty = oldElements, oldRevision, oldDirty

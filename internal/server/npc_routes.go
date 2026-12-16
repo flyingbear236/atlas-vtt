@@ -261,6 +261,7 @@ func (s *Server) startNPCOrder(ss *Session, scene *Scene, id string, at time.Tim
 	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1, manualBase: scene.Revision}
 	scene.npcRoutes[id] = r
 	s.dirty = true
+	s.markTokenPose(ss, scene, id)
 	if path != nil {
 		t, order := scene.Tokens[id], scene.NPCOrders[id]
 		r.floor, r.geometry, r.destination, r.path = t.FloorID, npcGeometry(ss, scene, t.FloorID), order.Goal, path
@@ -284,6 +285,7 @@ func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
 	s.refreshNPCNextStep(r, r.step.start)
 	s.changeNPCPlan(r)
 	s.dirty = true
+	s.markTokenPose(r.ss, scene, id)
 	return nil
 }
 
@@ -293,6 +295,7 @@ func (s *Server) closeNPC(r *npcRoute) {
 	delete(r.scene.NPCOrders, r.tokenID)
 	s.changeNPCPlan(r)
 	s.dirty = true
+	s.markTokenPose(r.ss, r.scene, r.tokenID)
 }
 
 // Call under the server lock after settling deadlines through now.
@@ -304,6 +307,7 @@ func (s *Server) takeNPCControl(scene *Scene, id string, now time.Time) Token {
 	s.cancelNPCDecision(scene, id)
 	if scene.stageNPCManual(id, now, false) != nil {
 		s.dirty = true
+		s.posesOverflow = true
 		s.markNPCAdmin(scene, id)
 	}
 	return scene.Tokens[id]
@@ -352,6 +356,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 					order.Next = nil
 					scene.NPCOrders[t.ID] = order
 					s.dirty = true
+					s.markTokenPose(ss, scene, t.ID)
 				}
 			} else {
 				r.nextPath, _ = scene.findNPCPathWithin(ss, t.FloorID, order.Goal.Point, order.Next.Point, boundary)
@@ -397,6 +402,7 @@ func (s *Server) promoteNPC(r *npcRoute, at time.Time) {
 	r.destination = *order.Next
 	r.path, r.nextPath = r.nextPath, nil
 	s.dirty = true
+	s.markTokenPose(r.ss, r.scene, r.tokenID)
 	s.planNPC(r, at, len(r.path) == 0)
 }
 
@@ -409,6 +415,9 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary
 	scene := r.scene
 	old := scene.Tokens[r.tokenID]
 	next := scene.tokenAt(r.tokenID, at)
+	if r.step.phase == "wait" || r.step.phase == "turn" {
+		s.markTokenPose(r.ss, scene, r.tokenID)
+	}
 	if r.step.phase == "wait" {
 		order := scene.NPCOrders[r.tokenID]
 		order.Goal.WaitMS = max(0, r.step.phaseEnd.Sub(at).Milliseconds())
@@ -428,6 +437,7 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary
 	sight.markAutonomous()
 	sight.record(r.ss, scene, auraPath{old, next}, 0, 1)
 	s.storeNPCPose(scene, old, next)
+	s.markTokenPose(r.ss, scene, r.tokenID)
 	r.committed = npcAnchor(next)
 	order := scene.NPCOrders[r.tokenID]
 	order.Anchor = r.committed

@@ -238,6 +238,7 @@ func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
 			delete(scene.NPCOrders, id)
 			s.markNPCAdmin(scene, "")
 			s.dirty = true
+			s.markTokenPose(ss, scene, id)
 			continue
 		}
 		// Floor-local assignments cannot follow a transition. Require the GM
@@ -256,6 +257,7 @@ func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
 			}
 			delete(scene.NPCOrders, id)
 			s.dirty = true
+			s.markTokenPose(ss, scene, id)
 			s.markNPCAdmin(scene, "")
 			continue
 		}

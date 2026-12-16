@@ -1400,7 +1400,7 @@ func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) 
 	}
 	oldDirty := s.dirty
 	s.dirty = true
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistLocked(campaignWrite{Clocks: batches}); err != nil {
 		for _, b := range batches {
 			b.rollback()
 			b.ss.CharacterRevision--

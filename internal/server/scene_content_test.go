@@ -515,7 +515,7 @@ func TestSceneContentCRUDTransformReuseAndRetention(t *testing.T) {
 		t.Fatal("render bounds update moved content or did not persist pending transform")
 	}
 	server.mu.Unlock()
-	restarted, err := newServer(root)
+	restarted, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}

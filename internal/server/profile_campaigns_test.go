@@ -230,7 +230,7 @@ func TestProfileConcurrentCampaigns(t *testing.T) {
 	rows := make([]map[string]any, 0, 2)
 	for _, count := range []int{1, 3} {
 		if !t.Run(fmt.Sprintf("%d-campaigns", count), func(t *testing.T) {
-			s, err := newServer(t.TempDir())
+			s, err := openTestServer(t, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -294,7 +294,7 @@ func TestProfileConcurrentCampaigns(t *testing.T) {
 					watchLoadCharacter(t, conn, campaign.characters[i], 2, 100-warmup-rounds)
 				}
 			}
-			info, err := os.Stat(filepath.Join(s.root, "sessions.json"))
+			info, err := os.Stat(filepath.Join(s.root, dbName))
 			if err != nil {
 				t.Fatal(err)
 			}

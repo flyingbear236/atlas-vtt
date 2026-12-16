@@ -61,7 +61,7 @@ func cloneAssetRegistry(assets map[string]raster.Asset) map[string]raster.Asset 
 // campaign registered it. The upload limiter serializes preparation, while the
 // scan protects content shared by another Session.
 func (s *Server) discardPreparedAssetLocked(assetID string) {
-	if assetID == "" {
+	if assetID == "" || s.database != nil && s.database.blocked != nil {
 		return
 	}
 	for _, session := range s.sessions {
@@ -69,7 +69,9 @@ func (s *Server) discardPreparedAssetLocked(assetID string) {
 			return
 		}
 	}
-	_ = os.RemoveAll(filepath.Join(s.root, "assets", assetID))
+	if os.RemoveAll(filepath.Join(s.root, "assets", assetID)) == nil {
+		_ = os.Remove(filepath.Join(s.root, "assets", raster.PendingPublication+assetID))
+	}
 }
 
 func (s *Server) uploadAvatar(w http.ResponseWriter, request *http.Request) {
@@ -246,7 +248,7 @@ func (s *Server) uploadAvatar(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	s.dirty = true
-	if err = s.saveLocked(); err != nil {
+	if err = s.saveCampaignLocked(session); err != nil {
 		session.Assets = oldAssets
 		session.MediaLibrary = oldMedia
 		session.MemberMedia = oldMemberMedia

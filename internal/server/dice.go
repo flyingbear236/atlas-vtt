@@ -552,10 +552,11 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 	}
 	session.Receipts[stream] = receipt
 	s.dirty = true
-	var changes *changeBuilder
+	changes := newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, before)
 	if action != nil {
-		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, before)
 		changes.action(session, action)
+	} else if event != nil && len(oldHistory) == MaxRollHistory {
+		changes.evictedRoll = oldHistory[0].ID
 	}
 	if err := changes.save(s, session); err != nil {
 		if action != nil {
@@ -575,7 +576,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить команду. Можно повторить отправку"})
 		return
 	}
-	if pruneReceipts(session, stream) {
+	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
 	if event != nil {
