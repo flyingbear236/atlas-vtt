@@ -8,6 +8,42 @@ import (
 	geom "planar/internal/geometry"
 )
 
+func TestNPCFacesEachLegBeforeTurningAtDestination(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	start := time.Now()
+	angle := 270.
+	first := npcDestination{Point: geom.ScenePoint{Y: 10}, Speed: 10}
+	second := npcDestination{Point: geom.ScenePoint{X: -10, Y: 10}, Speed: 10, Heading: &angle, TurnMS: 400}
+	if err := s.assignNPC(ss, scene, npc.ID, first, &second, start); err != nil {
+		t.Fatal(err)
+	}
+	r := scene.npcRoutes[npc.ID]
+	if r.nextStep == nil {
+		t.Fatal("missing forecast around corner")
+	}
+	for _, leg := range []struct {
+		step npcRouteStep
+		want float64
+	}{{r.step, 90}, {*r.nextStep, 180}} {
+		wire := wireNPCStep(leg.step, start, start.Add(npcPlanHorizon))
+		if wire == nil || wire.From.Heading != leg.want || wire.To.Heading != leg.want {
+			t.Fatalf("wire leg %+v, want constant heading %v", wire, leg.want)
+		}
+	}
+	for _, check := range []struct {
+		ms   int
+		want float64
+	}{{0, 90}, {500, 90}, {1000, 180}, {1500, 180}, {2200, 225}, {2400, 270}} {
+		at := start.Add(time.Duration(check.ms) * time.Millisecond)
+		if err := s.advanceNPCEvents(at); err != nil {
+			t.Fatal(err)
+		}
+		if got := scene.tokenAt(npc.ID, at).LookAngle; got != check.want {
+			t.Fatalf("heading at %d ms = %v, want %v", check.ms, got, check.want)
+		}
+	}
+}
+
 func TestNPCProjectionRecordsBriefSlitBeforeRouteCompletion(t *testing.T) {
 	ss, scene, member, eye, path := slitFixture(t)
 	ss.CombatSceneID = ""

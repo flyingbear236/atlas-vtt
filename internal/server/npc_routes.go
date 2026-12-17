@@ -550,9 +550,7 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary
 	if tokensEqual(old, next) {
 		return
 	}
-	sight := s.newManeuverSight(r.ss, scene, old)
-	sight.markAutonomous()
-	sight.record(r.ss, scene, auraPath{old, next}, 0, 1)
+	sight := s.npcStepSight(r, old, next)
 	s.storeNPCPose(scene, old, next)
 	if r.ss.npcRecording != nil {
 		r.ss.npcRecording.movement(r, at)

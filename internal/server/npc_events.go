@@ -101,6 +101,9 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 	to.X, to.Y = point.X, point.Y
 	heading := math.Atan2(to.Y-from.Y, to.X-from.X) * 180 / math.Pi
 	to.LookAngle = math.Mod(heading+360, 360)
+	// Face the leg from its start, including when a contact cuts it short.
+	// Only a stationary turn interpolates between different headings.
+	from.LookAngle = to.LookAngle
 	path := auraPath{from, to}
 	fraction := 1.
 	var local []crossingHit
@@ -359,6 +362,16 @@ func (s *Server) settleNPCEvents(now time.Time) error {
 	return errNPCBacklog
 }
 
+func (s *Server) npcStepSight(r *npcRoute, old, next Token) *maneuverSight {
+	if r.step.phase == "move" {
+		old.LookAngle = r.step.path.From.LookAngle
+	}
+	sight := s.newManeuverSight(r.ss, r.scene, old)
+	sight.markAutonomous()
+	sight.record(r.ss, r.scene, auraPath{old, next}, 0, 1)
+	return sight
+}
+
 func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	scene, ss := r.scene, r.ss
 	step := r.step
@@ -377,9 +390,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	next := old
 	next.X, next.Y, next.LookAngle = step.path.To.X, step.path.To.Y, step.path.To.LookAngle
 	batch := &effectClockBatch{ss: ss, clockTime: at, sweeping: true}
-	sight := s.newManeuverSight(ss, scene, old)
-	sight.markAutonomous()
-	sight.record(ss, scene, auraPath{old, next}, 0, 1)
+	sight := s.npcStepSight(r, old, next)
 	oldRevision, oldCharacter, oldCombat := scene.Revision, ss.CharacterRevision, ss.CombatSceneID
 	oldInitiative, oldManeuver, oldEpoch := scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch
 	oldHistory, oldAction, oldRoll, oldDirty := ss.ActionHistory, ss.ActionRevision, ss.RollRevision, s.dirty

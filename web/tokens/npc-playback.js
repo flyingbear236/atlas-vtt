@@ -67,7 +67,8 @@ function reconcile(r,oldStep,at){
   if(start!==null&&end!==null&&end>start){
    cursor=plan.active.start-(end-start);
    if(Math.abs(cursor-at)<=MAX_CORRECTION){
-    r.lead={from:pose,to:plan.active.from,start:cursor,end:plan.active.start};
+    // Finish the old leg before adopting the heading around the corner.
+    r.lead={from:pose,to:{...plan.active.from,heading:pose.heading},start:cursor,end:plan.active.start};
    }
   }
  }

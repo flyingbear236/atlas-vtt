@@ -92,13 +92,15 @@ test('a late update follows the old corner and does not jump into the forecast',
  const p=new NPCPlayback();
  p.apply(update(0,1,step(0,1000,pose(0),pose(100))),0);
  assert.equal(sample(p,850).x,85);
- const turn=step(1000,1200,pose(100),pose(100,20));
+ const turn=step(1000,1200,pose(100,0,90),pose(100,20,90));
  const next=step(1200,2000,pose(100,20),pose(180,20));
  p.apply(update(1200,2,turn,next),1250);
  let prior=pose(85),corner=false;
  for(let now=1250;now<2000;now+=10){
   const at=sample(p,now);
   assert.ok(at.y===0||at.x===100||at.y===20);
+  if(at.x<100)assert.equal(at.heading,0);
+  if(at.y>0&&at.y<20)assert.equal(at.heading,90);
   assert.ok(Math.hypot(at.x-prior.x,at.y-prior.y)<5);
   if(at.y>0&&at.y<20)corner=true;
   prior=at;
