@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,12 +15,37 @@ import (
 )
 
 type npcEdit struct {
-	Operation string          `json:"operation"`
-	IDs       []string        `json:"ids,omitempty"`
-	Settings  json.RawMessage `json:"settings,omitempty"`
-	Value     bool            `json:"value,omitempty"`
-	Zone      *npcZone        `json:"zone,omitempty"`
-	ZoneID    string          `json:"zoneId,omitempty"`
+	SpeedScale float64         `json:"speedScale,omitempty"`
+	Operation  string          `json:"operation"`
+	IDs        []string        `json:"ids,omitempty"`
+	Settings   json.RawMessage `json:"settings,omitempty"`
+	Value      bool            `json:"value,omitempty"`
+	Zone       *npcZone        `json:"zone,omitempty"`
+	ZoneID     string          `json:"zoneId,omitempty"`
+}
+
+// Expand before checkpointing or digesting a command. Invalid blocks
+// must never turn into a partial selection.
+func (e *npcEdit) UnmarshalJSON(data []byte) error {
+	type plain npcEdit
+	var wire struct {
+		plain
+		Packed []byte `json:"packedIds"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Packed != nil {
+		if len(wire.IDs) != 0 || len(wire.Packed)%16 != 0 || len(wire.Packed) > 16*maxNPCRoutesPerScene {
+			return fmt.Errorf("некорректная группа NPC")
+		}
+		for len(wire.Packed) > 0 {
+			wire.IDs = append(wire.IDs, hex.EncodeToString(wire.Packed[:16]))
+			wire.Packed = wire.Packed[16:]
+		}
+	}
+	*e = npcEdit(wire.plain)
+	return nil
 }
 
 func validNPCSeconds(lo, hi int) bool { return lo >= 1 && lo <= hi && hi <= 86400 }
@@ -46,6 +72,9 @@ func validNPCZone(z npcZone) bool {
 func (b *npcBehavior) validate() error {
 	if b == nil {
 		return nil
+	}
+	if b.SpeedScale != 0 && !(b.SpeedScale >= .1 && b.SpeedScale <= 10) {
+		return fmt.Errorf("Множитель скорости должен быть от 0,1 до 10")
 	}
 	if len(b.Actors) > maxNPCRoutesPerScene || len(b.Zones) > 128 {
 		return fmt.Errorf("Слишком много NPC или зон интереса")
@@ -84,11 +113,17 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 	b := &npcBehavior{Automatic: true, Actors: map[string]npcActor{}, Zones: map[string]npcZone{}}
 	if old := scene.NPCBehavior; old != nil {
 		b.Automatic, b.Editing, b.Paused = old.Automatic, old.Editing, old.Paused
+		b.SpeedScale = old.SpeedScale
 		maps.Copy(b.Actors, old.Actors)
 		maps.Copy(b.Zones, old.Zones)
 	}
 	reset := map[string]bool{}
 	switch e.Operation {
+	case "speed":
+		if e.SpeedScale == 0 {
+			return nil, nil, fmt.Errorf("Укажите множитель скорости")
+		}
+		b.SpeedScale = e.SpeedScale
 	case "pauseScene":
 		b.Paused = e.Value
 	case "editScene":
@@ -183,6 +218,15 @@ func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[
 		s.cancelNPCDecision(scene, id)
 		if r := scene.npcRoutes[id]; r != nil {
 			s.closeNPC(r)
+		}
+	}
+	if e.Operation == "speed" {
+		// The checkpoint already advanced each pose and reduced remaining
+		// wait/turn times. Geometry and destinations are unchanged.
+		for _, id := range defs.SortedIDs(scene.npcRoutes) {
+			if r := scene.npcRoutes[id]; r != nil && r.index >= 0 {
+				s.planNPC(r, at, false)
+			}
 		}
 	}
 	if e.Operation == "pauseScene" || e.Operation == "editScene" {

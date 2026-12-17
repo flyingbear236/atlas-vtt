@@ -21,11 +21,14 @@ import (
 const (
 	fogCampaignLimit = 65536
 	fogResidentLimit = 131072
+	fogDetailHeader  = 1 << 31
+	fogFileLimit     = 64 << 20 // Uncompressed JSON.
 )
 
 type fogTile struct {
 	fogCoord
-	Bits []byte `json:"bits,omitempty"`
+	Bits   []byte `json:"bits,omitempty"`
+	Detail []byte `json:"detail,omitempty"`
 }
 
 func (b *fogBlock) tile(c fogCoord) fogTile {
@@ -36,7 +39,7 @@ func (b *fogBlock) tile(c fogCoord) fogTile {
 			break
 		}
 	}
-	t := fogTile{fogCoord: c}
+	t := fogTile{fogCoord: c, Detail: b.detail}
 	if !full {
 		t.Bits = make([]byte, 512)
 		for i, row := range b.rows {
@@ -58,30 +61,68 @@ type fogManifest struct {
 }
 
 type fogData struct {
-	sheets map[fogAudience]fogSheet
-	count  int
-	dirty  bool
-	used   time.Time
+	sheets       map[fogAudience]fogSheet
+	count        int
+	floorDetails map[fogAudience]int
+	detailBytes  int // Persisted sheets only.
+	dirty        bool
+	used         time.Time
 }
 
 // Owned exclusively by the fog worker. Even a slow disk cannot block
 // the game mutex or a connection's writer.
 type fogStore struct {
-	dir      string
-	live     map[string]fogManifest
-	loaded   map[string]*fogData
-	counts   map[string]int
-	usage    map[string]int
-	retry    map[string]time.Time
-	resident int
-	version  uint64
+	dir            string
+	live           map[string]fogManifest
+	loaded         map[string]*fogData
+	counts         map[string]int
+	usage          map[string]int
+	retry          map[string]time.Time
+	resident       int
+	detailCounts   map[string]int
+	detailUsage    map[string]int
+	residentDetail int
+	version        uint64
 }
 
 func (fs *fogStore) path(key string) string { return filepath.Join(fs.dir, key+".fog") }
 
-func (fs *fogStore) recount(key string, count int) {
-	fs.usage[fs.live[key].campaign] += count - fs.counts[key]
+func (fs *fogStore) recount(key string, count, detailBytes int) {
+	campaign := fs.live[key].campaign
+	fs.usage[campaign] += count - fs.counts[key]
 	fs.counts[key] = count
+	fs.detailUsage[campaign] += detailBytes - fs.detailCounts[key]
+	fs.detailCounts[key] = detailBytes
+}
+
+func (fs *fogStore) releaseSheet(d *fogData, a fogAudience, sheet fogSheet) {
+	delete(d.sheets, a)
+	fs.resident -= len(sheet)
+	size := d.floorDetails[a]
+	delete(d.floorDetails, a)
+	fs.residentDetail -= size
+	if !a.preview {
+		d.count -= len(sheet)
+		d.detailBytes -= size
+		d.dirty = true
+	}
+}
+
+func readFogHeader(r io.Reader) (count, detailBytes int, err error) {
+	var tiles, details uint32
+	if err = binary.Read(r, binary.LittleEndian, &tiles); err != nil {
+		return
+	}
+	if tiles&fogDetailHeader != 0 {
+		tiles &^= fogDetailHeader
+		if err = binary.Read(r, binary.LittleEndian, &details); err != nil {
+			return
+		}
+	}
+	if tiles > fogSceneLimit || details > fogSceneDetailLimit {
+		return 0, 0, errors.New("invalid fog header")
+	}
+	return int(tiles), int(details), nil
 }
 
 func (fs *fogStore) reconcile(live map[string]fogManifest) error {
@@ -90,27 +131,24 @@ func (fs *fogStore) reconcile(live map[string]fogManifest) error {
 	fs.retry = map[string]time.Time{}
 	for key, d := range fs.loaded {
 		if _, ok := live[key]; !ok {
-			for _, sheet := range d.sheets {
-				fs.resident -= len(sheet)
+			for a, sheet := range d.sheets {
+				fs.releaseSheet(d, a, sheet)
 			}
 			delete(fs.loaded, key)
 			continue
 		}
 		for a, sheet := range d.sheets {
 			if !live[key].floors[a.floor] {
-				delete(d.sheets, a)
-				fs.resident -= len(sheet)
-				if !a.preview {
-					d.count -= len(sheet)
-					d.dirty = true
-				}
+				fs.releaseSheet(d, a, sheet)
 			}
 		}
 	}
 	fs.usage = map[string]int{}
 	fs.counts = map[string]int{}
+	fs.detailUsage = map[string]int{}
+	fs.detailCounts = map[string]int{}
 	for key, d := range fs.loaded {
-		fs.recount(key, d.count)
+		fs.recount(key, d.count, d.detailBytes)
 	}
 	entries, err := os.ReadDir(fs.dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -141,14 +179,13 @@ func (fs *fogStore) reconcile(live map[string]fogManifest) error {
 			problems = append(problems, err)
 			continue
 		}
-		var count uint32
-		err = binary.Read(file, binary.LittleEndian, &count)
+		count, detailBytes, err := readFogHeader(file)
 		file.Close()
-		if err != nil || count > fogSceneLimit {
+		if err != nil {
 			problems = append(problems, fmt.Errorf("invalid fog header %s", key))
 			continue
 		}
-		fs.recount(key, int(count))
+		fs.recount(key, count, detailBytes)
 	}
 	// A cold file also needs pruning when a floor is deleted.
 	for key, m := range live {
@@ -176,8 +213,8 @@ func (fs *fogStore) read(key string, d *fogData) error {
 		return err
 	}
 	defer file.Close()
-	var count uint32
-	if err = binary.Read(file, binary.LittleEndian, &count); err != nil || count > fogSceneLimit {
+	count, detailBytes, err := readFogHeader(file)
+	if err != nil {
 		return fmt.Errorf("invalid fog header %s", key)
 	}
 	stream, err := gzip.NewReader(file)
@@ -185,22 +222,36 @@ func (fs *fogStore) read(key string, d *fogData) error {
 		return err
 	}
 	defer stream.Close()
-	decoder := json.NewDecoder(io.LimitReader(stream, 32<<20))
+	limited := &io.LimitedReader{R: stream, N: fogFileLimit + 1}
+	decoder := json.NewDecoder(limited)
 	manifest := fs.live[key]
-	for i := uint32(0); i < count; i++ {
+	for i := 0; i < count; i++ {
 		var rec fogRecord
 		if err := decoder.Decode(&rec); err != nil {
 			return err
 		}
 		t := rec.Tile
-		if len(t.Bits) != 0 && len(t.Bits) != 512 || rec.Viewer == "" {
+		if len(t.Bits) != 0 && len(t.Bits) != 512 || rec.Viewer == "" || validateFogDetail(t.Detail, t.Bits) != nil {
 			return fmt.Errorf("invalid fog tile %s", key)
+		}
+		detailBytes -= len(t.Detail)
+		if detailBytes < 0 {
+			return fmt.Errorf("invalid fog detail size %s", key)
 		}
 		if !manifest.floors[rec.Floor] {
 			d.dirty = true
 			continue
 		}
 		a := fogAudience{manifest.grid, rec.Viewer, rec.Floor, false}
+		if len(t.Detail) > 0 {
+			if d.floorDetails == nil {
+				d.floorDetails = make(map[fogAudience]int)
+			}
+			d.floorDetails[a] += len(t.Detail)
+			if d.floorDetails[a] > fogFloorDetailLimit {
+				return fmt.Errorf("fog floor detail limit %s", key)
+			}
+		}
 		sheet := d.sheets[a]
 		if sheet == nil {
 			sheet = fogSheet{}
@@ -209,7 +260,7 @@ func (fs *fogStore) read(key string, d *fogData) error {
 		if len(sheet) >= fogFloorLimit || sheet[t.fogCoord] != nil {
 			return fmt.Errorf("invalid fog index %s", key)
 		}
-		b := &fogBlock{version: fs.version}
+		b := &fogBlock{version: fs.version, detail: t.Detail}
 		for j := range b.rows {
 			if len(t.Bits) == 0 {
 				b.rows[j] = ^uint64(0)
@@ -219,14 +270,32 @@ func (fs *fogStore) read(key string, d *fogData) error {
 		}
 		sheet[t.fogCoord] = b
 		d.count++
+		d.detailBytes += len(t.Detail)
 	}
-	if decoder.Decode(new(fogRecord)) != io.EOF {
+	if decoder.Decode(new(fogRecord)) != io.EOF || limited.N == 0 || detailBytes != 0 {
 		return fmt.Errorf("invalid fog checksum %s", key)
 	}
 	return nil
 }
 
+type fogFileWriter struct {
+	io.Writer
+	remaining int
+}
+
+func (w *fogFileWriter) Write(data []byte) (int, error) {
+	if len(data) > w.remaining {
+		return 0, errors.New("fog file size limit")
+	}
+	n, err := w.Writer.Write(data)
+	w.remaining -= n
+	return n, err
+}
+
 func (fs *fogStore) write(key string, d *fogData) error {
+	if d.count > fogSceneLimit || d.detailBytes > fogSceneDetailLimit {
+		return errors.New("fog scene storage limit")
+	}
 	if err := os.MkdirAll(fs.dir, 0700); err != nil {
 		return err
 	}
@@ -237,19 +306,49 @@ func (fs *fogStore) write(key string, d *fogData) error {
 	}
 	defer os.Remove(path + ".tmp")
 	buf := bufio.NewWriter(file)
-	err = binary.Write(buf, binary.LittleEndian, uint32(d.count))
+	header := uint32(d.count)
+	if d.detailBytes > 0 {
+		header |= fogDetailHeader
+	}
+	err = binary.Write(buf, binary.LittleEndian, header)
+	if err == nil && d.detailBytes > 0 {
+		err = binary.Write(buf, binary.LittleEndian, uint32(d.detailBytes))
+	}
 	stream, _ := gzip.NewWriterLevel(buf, gzip.BestSpeed)
-	encoder := json.NewEncoder(stream)
+	encoder := json.NewEncoder(&fogFileWriter{Writer: stream, remaining: fogFileLimit})
+	count, detailBytes := 0, 0
 	for a, sheet := range d.sheets {
 		if a.preview {
 			continue
 		}
+		if len(sheet) > fogFloorLimit {
+			err = errors.New("fog floor tile limit")
+			break
+		}
+		floorBytes := 0
 		for coord, b := range sheet {
 			if err != nil {
 				break
 			}
-			err = encoder.Encode(fogRecord{a.viewer, a.floor, b.tile(coord)})
+			tile := b.tile(coord)
+			if err = validateFogDetail(tile.Detail, tile.Bits); err != nil {
+				break
+			}
+			count++
+			floorBytes += len(tile.Detail)
+			if floorBytes > fogFloorDetailLimit || count > d.count || detailBytes+floorBytes > d.detailBytes {
+				err = errors.New("fog sheet exceeds storage budget")
+				break
+			}
+			err = encoder.Encode(fogRecord{a.viewer, a.floor, tile})
 		}
+		detailBytes += floorBytes
+		if err != nil {
+			break
+		}
+	}
+	if err == nil && (count != d.count || detailBytes != d.detailBytes) {
+		err = errors.New("fog storage counts do not match")
 	}
 	err = errors.Join(err, stream.Close(), buf.Flush())
 	if err == nil {

@@ -26,6 +26,77 @@ func npcTestScene(t *testing.T) (*Server, *Session, *Scene, Token) {
 	return s, ss, scene, token
 }
 
+func TestNPCStaticAreaChangeSelectsCurrentAndForecastLegs(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	scene.MapTools.Calibration.MetersPerUnit = .5
+	leg := func(x, end float64) npcRouteStep {
+		return npcRouteStep{path: auraPath{From: Token{X: x}, To: Token{X: end}}}
+	}
+	next := leg(6, 12)
+	near := &npcRoute{floor: npc.FloorID, step: leg(0, 20)}
+	future := &npcRoute{floor: npc.FloorID, step: leg(0, 6), nextStep: &next}
+	wait := &npcRoute{floor: npc.FloorID, step: leg(8, 8)}
+	far := &npcRoute{floor: npc.FloorID, step: leg(-10, 7)}
+	other := &npcRoute{floor: "other", step: leg(0, 20)}
+	scene.npcRoutes = map[string]*npcRoute{"near": near, "future": future, "wait": wait, "far": far, "other": other}
+	zone := AreaEffect{ID: "zone", FloorID: npc.FloorID, Center: geom.ScenePoint{X: 10}, RadiusMeters: 1}
+	unchanged := AreaEffect{ID: "old", FloorID: npc.FloorID, RadiusMeters: 1, Aura: &auraBinding{
+		auraRule: auraRule{Trigger: "enter"}, TokenID: npc.ID, CharacterID: npc.CharacterInstanceID,
+	}}
+	scene.Areas = []AreaEffect{zone, unchanged}
+	added := s.changedNPCAreas(ss, scene, scene.Areas[1:])
+	if !added.affects(near) || !added.affects(future) || !added.affects(wait) || added.affects(far) || added.affects(other) {
+		t.Fatal("wrong routes selected on insertion")
+	}
+	batch := &effectClockBatch{ss: ss}
+	batch.areaStage(scene, scene.Areas[1:])
+	got := s.npcClockChanges(batch)
+	if len(got) != 3 || !got[near] || !got[future] || !got[wait] {
+		t.Fatal("expiration missed a leg or invalidated unrelated routes")
+	}
+	zone.BlocksVision = true
+	second := zone
+	second.ID, second.Center.X, second.BlocksVision = "hot", 12, false
+	expired := s.changedNPCAreas(ss, scene, []AreaEffect{zone, unchanged, second})
+	if !expired.affects(near) || !expired.affects(future) || expired.affects(far) || expired.affects(other) || s.npcSightDirty[scene] != ss {
+		t.Fatal("overlapping zones must update distant sight without replanning distant movement")
+	}
+	if addedAura := s.changedNPCAreas(ss, scene, nil); !addedAura.affects(far) {
+		t.Fatal("changing the aura itself must keep the conservative refresh")
+	}
+}
+
+func TestNPCBacklogDefersTheSameCommandWithoutCommittingIt(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	gm := &Member{ID: "gm", GM: true, Role: "gm", Name: "GM", Secret: "gm-key"}
+	ss.Members[gm.ID] = gm
+	ss.Keys[gm.Secret] = gm.ID
+	p := &peer{member: gm, session: ss.ID, sceneID: scene.ID, floorID: npc.FloorID, out: make(chan any, 8)}
+	// Expired entries for discarded routes consume the event budget without
+	// mutating the scene. The remaining entry is drained on the retry.
+	for i := 0; i <= 8*maxNPCEventsPerWake; i++ {
+		s.npcEvents = append(s.npcEvents, &npcRoute{ss: ss, scene: scene, tokenID: npc.ID, index: i})
+	}
+	cmd := Command{Type: "npcBehavior", SceneID: scene.ID, Client: "test", Seq: 1, NPCEdit: &npcEdit{Operation: "enable", IDs: []string{npc.ID}}}
+	s.command(ss, p, cmd)
+	select {
+	case v := <-p.out:
+		m, ok := v.(map[string]any)
+		if !ok || m["type"] != "commandDeferred" || m["errorCode"] != "npcBacklog" || m["client"] != cmd.Client || m["seq"] != cmd.Seq {
+			t.Fatalf("unexpected deferral: %v", v)
+		}
+	default:
+		t.Fatal("no reply to pending command")
+	}
+	if ss.Receipts["gm:test"].Seq != 0 || scene.npcActor(npc.ID).Enabled {
+		t.Fatal("deferral committed a command")
+	}
+	s.command(ss, p, cmd)
+	if ss.Receipts["gm:test"].Seq != 1 || !scene.npcActor(npc.ID).Enabled {
+		t.Fatal("retry did not commit the original command")
+	}
+}
+
 func TestNPCScheduleStaticSurfaceAndPureRead(t *testing.T) {
 	s, ss, scene, npc := npcTestScene(t)
 	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
@@ -250,7 +321,7 @@ func TestNPCMovingAuraContactsAtDeadlineAndReplansForPlayer(t *testing.T) {
 			scene.Tokens[player.ID] = player
 			scene.Revision++
 			scene.rebuildRuntime()
-			finish()
+			finish(nil)
 		}
 		if err := s.advanceNPCEvents(first); err != nil {
 			t.Fatal(err)
@@ -260,6 +331,29 @@ func TestNPCMovingAuraContactsAtDeadlineAndReplansForPlayer(t *testing.T) {
 			t.Fatalf("escape=%v health %d -> %d", escape, health, got)
 		}
 	}
+}
+
+type npcTickStore struct {
+	campaignStore
+	partial bool
+}
+
+func (st *npcTickStore) Commit(w campaignWrite) error {
+	if !w.All && len(w.Full) == 0 && len(w.Clocks) == 1 {
+		for key := range w.PoseKeys {
+			ss := w.Clocks[0].ss
+			if key.CampaignID != ss.ID {
+				continue
+			}
+			scene := ss.Scenes[key.SceneID]
+			token := scene.Tokens[key.TokenID]
+			_, changed := w.Clocks[0].changed[token.CharacterInstanceID]
+			if changed && scene.NPCOrders[token.ID].Anchor == npcAnchor(token) {
+				st.partial = true
+			}
+		}
+	}
+	return st.campaignStore.Commit(w)
 }
 
 func TestNPCPeriodicDamageCancelsCurrentAndQueuedRoute(t *testing.T) {
@@ -290,8 +384,16 @@ func TestNPCPeriodicDamageCancelsCurrentAndQueuedRoute(t *testing.T) {
 	if at, ok := s.nextNPCEvent(); !ok || !at.Equal(due) {
 		t.Fatalf("expected the periodic tick before the boundary, got %v", at)
 	}
+	if err := s.saveCampaignLocked(ss); err != nil {
+		t.Fatal(err)
+	}
+	store := &npcTickStore{campaignStore: s.campaignStore()}
+	s.store = store
 	if err := s.advanceNPCEvents(due); err != nil {
 		t.Fatal(err)
+	}
+	if !store.partial {
+		t.Fatal("damage and route checkpoint must share an incremental commit")
 	}
 	if hp := ss.CharacterInstances[npc.CharacterInstanceID].ResourceCurrent["hp"].Integer(); hp != 27 ||
 		math.Abs(scene.Tokens[npc.ID].X-62) > 1e-6 || len(scene.NPCOrders) != 0 || len(s.npcEvents) != 0 {
@@ -302,6 +404,20 @@ func TestNPCPeriodicDamageCancelsCurrentAndQueuedRoute(t *testing.T) {
 	}
 	if hp := ss.CharacterInstances[npc.CharacterInstanceID].ResourceCurrent["hp"].Integer(); hp != 27 {
 		t.Fatalf("cancelled route repeated damage: hp=%d", hp)
+	}
+}
+
+func TestNPCBlockStatesSurviveOnlyAccountedChanges(t *testing.T) {
+	ss := &Session{CharacterRevision: 10, combatBlockCacheKey: combatBlockCacheKey{character: 9},
+		combatBlockCache: map[string]bool{"hit": false, "other": true}}
+	ss.retainUnchangedBlockStates(9, map[string]bool{"hit": false})
+	if _, stale := ss.combatBlockCache["hit"]; stale || !ss.combatBlockCache["other"] || ss.combatBlockCacheKey.character != 10 {
+		t.Fatal("damage must invalidate the target even when the change flag is false")
+	}
+	ss.CharacterRevision = 12
+	ss.retainUnchangedBlockStates(11, map[string]bool{"hit": true})
+	if ss.combatBlockCacheKey.character == 12 {
+		t.Fatal("unobserved changes must invalidate the entire cache")
 	}
 }
 

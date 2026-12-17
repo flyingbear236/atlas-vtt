@@ -1,0 +1,137 @@
+package server
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"time"
+
+	geom "planar/internal/geometry"
+	"planar/internal/maptools"
+)
+
+type npcSpawnRequest struct {
+	Count  int         `json:"count"`
+	Bounds SceneRegion `json:"bounds"`
+	Enable bool        `json:"enable"`
+}
+
+// Sample a bounded lattice in random order without replacement. Spacing
+// guarantees that new tokens do not overlap each other. Mark existing
+// footprints once, including the current position of travelling NPCs.
+func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float64, at time.Time) ([]geom.ScenePoint, error) {
+	b := req.Bounds
+	width, height := b.Right-b.Left, b.Bottom-b.Top
+	if !b.valid() || !maptools.ValidTokenSize(size) || width < size || height < size ||
+		!geom.ValidNumber(b.Left) || !geom.ValidNumber(b.Right) || !geom.ValidNumber(b.Top) || !geom.ValidNumber(b.Bottom) {
+		return nil, fmt.Errorf("Выберите область не меньше размера токена")
+	}
+	const limit = 2048
+	budget := min(limit, 64+req.Count*4)
+	nx := int(min(float64(budget), math.Floor(width/size)))
+	ny := int(min(float64(budget), math.Floor(height/size)))
+	cols := min(nx, max(1, int(math.Round(math.Sqrt(float64(budget)*width/height)))))
+	rows := min(ny, max(1, budget/cols))
+	if cols*rows < req.Count {
+		return nil, fmt.Errorf("Слишком мало места для %d токенов", req.Count)
+	}
+	dx, dy := width/float64(cols), height/float64(rows)
+	occupied := make([]bool, cols*rows)
+	for _, t := range scene.ensureRuntime().queryAt(b, at) {
+		if t.FloorID != floor {
+			continue
+		}
+		half := (size + t.Size) / 2
+		x0, x1 := (t.X-half-b.Left)/dx-.5, (t.X+half-b.Left)/dx-.5
+		y0, y1 := (t.Y-half-b.Top)/dy-.5, (t.Y+half-b.Top)/dy-.5
+		for y := max(0, int(math.Floor(y0))+1); y < min(rows, int(math.Ceil(y1))); y++ {
+			for x := max(0, int(math.Floor(x0))+1); x < min(cols, int(math.Ceil(x1))); x++ {
+				occupied[y*cols+x] = true
+			}
+		}
+	}
+	points := make([]geom.ScenePoint, 0, req.Count)
+	for _, i := range rand.Perm(len(occupied)) {
+		if occupied[i] {
+			continue
+		}
+		p := geom.ScenePoint{X: b.Left + (float64(i%cols)+.5)*dx, Y: b.Top + (float64(i/cols)+.5)*dy}
+		if CanOccupyTokenPoint(scene, floor, p) {
+			points = append(points, p)
+			if len(points) == req.Count {
+				return points, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("Нашлось только %d свободных мест из %d. Увеличьте область", len(points), req.Count)
+}
+
+// One reliable command, one revision and one rollback for the whole batch.
+func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (func(), error) {
+	req := c.NPCSpawn
+	layer := layerIDByKind(scene, c.FloorID, layerKindTokens)
+	if req == nil || req.Count < 1 || req.Count > maxNPCRoutesPerScene || layer == "" || scene.Floors[c.FloorID].ID == "" || len(c.Token.Color) > 32 || len(scene.Tokens)+req.Count > maxSceneTokens {
+		return nil, fmt.Errorf("Проверьте этаж, лимит сцены и количество токенов (1–512)")
+	}
+	oldBehavior := scene.NPCBehavior
+	if req.Enable && oldBehavior != nil && len(oldBehavior.Actors)+req.Count > maxNPCRoutesPerScene {
+		return nil, fmt.Errorf("На сцене можно настроить до 512 NPC")
+	}
+	size := maptools.NormalizedMapTools(scene.MapTools).DefaultTokenSize
+	points, err := scene.npcSpawnPoints(c.FloorID, *req, size, c.at)
+	if err != nil {
+		return nil, err
+	}
+	registry, err := MergeDefinitionRegistries(sessionRegistries(ss))
+	if err != nil {
+		return nil, err
+	}
+	oldRev := ss.CharacterRevision
+	ids := make([]string, 0, len(points))
+	rollback := func() {
+		clock.rollback()
+		scene.NPCBehavior = oldBehavior
+		ss.CharacterRevision = oldRev
+		for _, key := range ids {
+			t := scene.Tokens[key]
+			updateCharacterReference(ss, scene.ID, t, true, Token{}, false)
+			delete(scene.Tokens, key)
+			delete(ss.CharacterInstances, t.CharacterInstanceID)
+		}
+		scene.runtime = nil
+	}
+	for _, p := range points {
+		ch := NewCharacterInstance(nextCharacterID(ss), nil)
+		ch.Name = fmt.Sprintf("NPC %d", len(scene.Tokens)+1)
+		if err = ValidateCharacterInstance(ch, registry); err == nil && registry.statPlan != nil {
+			_, err = characterStatsForRegistry(ch, registry)
+		}
+		if err != nil {
+			rollback()
+			return nil, err
+		}
+		t := Token{ID: id(), CharacterInstanceID: ch.ID, FloorID: c.FloorID, LayerID: layer, X: p.X, Y: p.Y, Size: size, Color: c.Token.Color, Opacity: 1, OwnerIDs: []string{}}
+		ss.CharacterInstances[ch.ID] = ch
+		scene.Tokens[t.ID] = t
+		updateCharacterReference(ss, scene.ID, Token{}, false, t, true)
+		ids = append(ids, t.ID)
+	}
+	scene.runtime = nil
+	if req.Enable {
+		next, _, err := scene.editNPCs(ss, &npcEdit{Operation: "enable", IDs: ids})
+		if err != nil {
+			rollback()
+			return nil, err
+		}
+		scene.NPCBehavior = next
+	}
+	if scene.hasAuras() {
+		clock.clockTime = c.at
+		if err := clock.reconcileAreaModifiers(true); err != nil {
+			rollback()
+			return nil, err
+		}
+	}
+	ss.CharacterRevision++
+	return rollback, nil
+}

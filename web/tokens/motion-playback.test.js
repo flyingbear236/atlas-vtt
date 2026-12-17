@@ -103,9 +103,12 @@ test('render and hit test keep the displayed pose after authority leaves the vie
   actionImpacts:{offsets:new Map([['a',4]])},camera:{scale:1},hiddenByVision:()=>false,guidePointVisible:()=>true,isEditorView:()=>false,
   compositeFloors:()=>[{floor:{id:'f'},alpha:1}],pointInRenderBounds:()=>true,orderedLayers:()=>[{kind:'tokens'}],elementsAtPoint:()=>[],sceneRenderIndex:{}};
  runInNewContext(source.slice(source.indexOf('function visualCandidates('),source.indexOf('function actionGuideSource(')),ctx);
- assert.equal(ctx.targetedTokenAt(23,10),token);
- ctx.maneuverSight.active={managed:new Set(['a'])};
+ // Damage feedback never shifts the hitbox or the action target marker.
  assert.equal(ctx.targetedTokenAt(23,10),null);
+ assert.equal(ctx.targetedTokenAt(11,10),token);
+ assert.equal(ctx.displayedToken(token).x,15);
+ ctx.maneuverSight.active={managed:new Set(['a'])};
+ assert.equal(ctx.targetedTokenAt(11,10),null);
  ctx.maneuverSight.cancel();
  assert.equal(ctx.targetedTokenAt(900,10),null);
  ctx.guidePointVisible=()=>false;assert.equal(ctx.targetedTokenAt(19,10),null);

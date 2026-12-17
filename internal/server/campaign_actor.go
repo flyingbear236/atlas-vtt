@@ -368,7 +368,15 @@ func (a *campaignActor) loop(ss *Session) {
 		case <-due:
 			s.mu.Lock()
 			if !s.stopping {
-				_ = s.advanceNPCEvents(time.Now())
+				now := time.Now()
+				if err := s.advanceNPCEvents(now); err == nil {
+					// Leave time for the inbox after each optional route search.
+					// Start at this wake, so an overdue decision cannot replay a
+					// new route through effects that already happened.
+					if r := s.npcDecisions.first(); r != nil && !r.deadline().After(now) && len(a.inbox) == 0 {
+						s.executeNPCDecision(r, now, now)
+					}
+				}
 			}
 			s.mu.Unlock()
 		case <-effects.C:
@@ -416,7 +424,7 @@ func (a *campaignActor) trySleep(now time.Time) bool {
 	h.mu.Lock()
 	idle := eligible()
 	h.mu.Unlock()
-	if !idle || s.stopping || len(s.peers) != 0 || len(s.rotationJobs) != 0 || len(s.fog.pending) != 0 || a.paths.Len() != 0 || len(s.npcEvents) != 0 || s.sessions[a.id].areaModifiersDirty || needsSimulation(s.sessions[a.id]) {
+	if !idle || s.stopping || len(s.peers) != 0 || len(s.rotationJobs) != 0 || len(s.fog.pending) != 0 || a.paths.Len() != 0 || len(s.npcEvents) != 0 || len(s.npcDecisions) != 0 || s.sessions[a.id].areaModifiersDirty || needsSimulation(s.sessions[a.id]) {
 		return false
 	}
 	if err := s.flushLocked(); err != nil {

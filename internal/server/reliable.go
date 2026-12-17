@@ -161,6 +161,7 @@ type FloorProperties struct {
 }
 
 type Command struct {
+	NPCSpawn          *npcSpawnRequest   `json:"npcSpawn,omitempty"`
 	NPCEdit           *npcEdit           `json:"npcEdit,omitempty"`
 	NPCGoal           *npcDestination    `json:"npcGoal,omitempty"`
 	NPCNext           *npcDestination    `json:"npcNext,omitempty"`
@@ -339,18 +340,28 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	finishNPC, npcErr := s.beforeNPCCommand(ss, p, c, c.at)
 	if npcErr != nil {
 		if npcErr == errNPCBacklog {
-			s.send(p, map[string]any{"type": "error", "message": npcErr.Error()})
+			// No command or receipt has been committed. Keep the stream head
+			// pending and retry it on this connection, without losing the map.
+			if c.Seq > 0 && c.Client != "" && len(c.Client) <= 80 {
+				s.send(p, map[string]any{"type": "commandDeferred", "client": c.Client, "seq": c.Seq, "errorCode": "npcBacklog"})
+				s.diagnostic(slog.LevelInfo, "command.deferred", "operation", diagnosticCommand(c.Type), "seq", c.Seq, "reason", "npc_backlog")
+			} else if c.Type != "move" && c.Type != "visionDirectionPreview" {
+				s.send(p, map[string]any{"type": "error", "message": npcErr.Error()})
+			}
 			return
 		}
 		s.send(p, map[string]any{"type": "storageError", "message": storageDegradedMessage})
 		return
 	}
-	if finishNPC != nil {
-		defer finishNPC()
-	}
 	if c.Type == "roll" || c.Type == "actionExecute" {
-		s.diceCommand(ss, p, c)
+		changes := s.diceCommand(ss, p, c)
+		if finishNPC != nil {
+			finishNPC(changes)
+		}
 		return
+	}
+	if finishNPC != nil {
+		defer finishNPC(nil)
 	}
 	if c.Type == "resourceOverlayConfigSet" {
 		s.resourceOverlayCommand(ss, p, c)
@@ -1775,11 +1786,9 @@ func (s *Server) flushLocked() error {
 	// Never interpolate past a due effect or contact that the scheduler
 	// has not yet processed. It will catch up on its next wake.
 	now := time.Now()
-	if next, active := s.nextNPCEvent(); active && next.After(now) {
+	if next := s.npcEvents.first(); next != nil && next.deadline().After(now) {
 		for _, route := range s.npcEvents {
-			if !route.decision {
-				s.checkpointNPC(route, now, true)
-			}
+			s.checkpointNPC(route, now, true)
 		}
 	}
 	wasDirty := s.dirty

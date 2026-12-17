@@ -1,0 +1,135 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"planar/internal/board"
+	geom "planar/internal/geometry"
+)
+
+func TestNPCSpatialDetourBeyondOldCutoff(t *testing.T) {
+	_, ss, sc, npc := npcTestScene(t)
+	sc.ObstacleSettings.Collisions = true
+	installVisionBarriers(sc, false)
+	obstacle := sc.Floors[npc.FloorID].Obstacles
+	block := true
+	// Add independent tips strictly to the left. Even the compacted
+	// representation now has over 2048 points before the relevant wall.
+	for i := range 520 {
+		a, b := fmt.Sprintf("a%d", i), fmt.Sprintf("b%d", i)
+		x := -1000 - float64(i)*5
+		obstacle.Nodes[a] = geom.ScenePoint{X: x, Y: -5}
+		obstacle.Nodes[b] = geom.ScenePoint{X: x, Y: 5}
+		obstacle.Segments[a] = board.ObstacleSegment{A: a, B: b, Kind: "wall", Overrides: board.ObstacleProperties{BlocksMovement: &block}}
+	}
+	from, to := auraPoint(npc), geom.ScenePoint{X: 40}
+	for range 2 {
+		path, err := sc.findNPCPath(ss, npc.FloorID, from, to)
+		if err != nil || len(path) < 2 || path[len(path)-1] != to {
+			t.Fatalf("missing detour %v %v", path, err)
+		}
+		at := from
+		for _, p := range path {
+			if !sc.movementAllowed(npc.FloorID, at, p, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+				t.Fatalf("invalid link %v -> %v", at, p)
+			}
+			at = p
+		}
+	}
+	if g := sc.npcNav[npc.FloorID]; len(g.nodes) <= 2048 || len(g.nodes) > 2100 || len(g.edges) > maxNPCNavChecks || sc.npcWork.GraphBuilds != 1 || sc.npcWork.CacheHits == 0 {
+		t.Fatalf("unexpected spatial graph or cache %d %+v", len(g.nodes), sc.npcWork)
+	}
+}
+
+func TestNPCSpeedKeepsPositionDestinationAndIndividualSpeed(t *testing.T) {
+	s, ss, sc, npc := npcTestScene(t)
+	now := time.Unix(1000, 0)
+	goal := npcDestination{Point: geom.ScenePoint{X: 40}, Speed: 2}
+	if err := s.assignNPC(ss, sc, npc.ID, goal, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(time.Second)
+	before := sc.tokenAt(npc.ID, at)
+	s.checkpointSceneNPCs(sc, at)
+	npcTestEdit(t, s, ss, sc, at, npcEdit{Operation: "speed", SpeedScale: 2})
+	if sc.NPCOrders[npc.ID].Goal.Speed != 2 || sc.tokenAt(npc.ID, at).X != before.X || math.Abs(sc.tokenAt(npc.ID, at.Add(time.Second)).X-before.X-4) > .001 {
+		t.Fatal("speed edit changed position, goal or individual speed")
+	}
+	for _, scale := range []float64{0, -1, .09, 10.1} {
+		if _, _, err := sc.editNPCs(ss, &npcEdit{Operation: "speed", SpeedScale: scale}); err == nil {
+			t.Fatal("accepted invalid scale", scale)
+		}
+	}
+	npcTestEdit(t, s, ss, sc, at, npcEdit{Operation: "automatic", Value: false})
+	if sc.npcBaseSpeed(3) != 6 {
+		t.Fatal("another edit lost the scene multiplier")
+	}
+}
+
+func TestNPCSpawnBatchAndRollback(t *testing.T) {
+	_, ss, sc, npc := npcTestScene(t)
+	oldCount, rev := len(ss.CharacterInstances), ss.CharacterRevision
+	box := SceneRegion{Left: 100, Top: 100, Right: 3100, Bottom: 3100}
+	c := Command{FloorID: npc.FloorID, at: time.Now(), NPCSpawn: &npcSpawnRequest{Bounds: box, Count: 12, Enable: true}}
+	undo, err := sc.spawnNPCs(ss, c, &effectClockBatch{ss: ss})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Tokens) != 13 || len(ss.CharacterInstances) != oldCount+12 || len(sc.NPCBehavior.Actors) != 12 {
+		t.Fatal("partial batch")
+	}
+	for id, tok := range sc.Tokens {
+		if id == npc.ID {
+			continue
+		}
+		if !npcContains(box, auraPoint(tok)) || !sc.npcActor(id).Enabled || len(ss.characterReferences[tok.CharacterInstanceID]) != 1 {
+			t.Fatal("invalid spawned NPC")
+		}
+		for otherID, other := range sc.Tokens {
+			if otherID != id && npcDistance(auraPoint(tok), auraPoint(other))+.0001 < (tok.Size+other.Size)/2 {
+				t.Fatal("overlap")
+			}
+		}
+	}
+	undo()
+	if len(sc.Tokens) != 1 || len(ss.CharacterInstances) != oldCount || ss.CharacterRevision != rev || sc.NPCBehavior != nil || len(sc.ensureRuntime().query(box)) != 0 {
+		t.Fatal("rollback leaked a batch")
+	}
+	c.NPCSpawn.Bounds = SceneRegion{Left: -1, Right: 1, Top: -1, Bottom: 1}
+	if _, err := sc.spawnNPCs(ss, c, &effectClockBatch{ss: ss}); err == nil || len(sc.Tokens) != 1 {
+		t.Fatal("accepted a crowded region")
+	}
+}
+
+func TestNPCMeasurementsOnlyForCurrentGMView(t *testing.T) {
+	s, ss, sc, npc := npcTestScene(t)
+	p := &peer{member: ss.Members["player"], session: ss.ID, sceneID: sc.ID, floorID: npc.FloorID, out: make(chan any, 8)}
+	c := Command{Type: "npcDiagnostics", SceneID: sc.ID, DiagnosticNonce: 4}
+	s.sendNPCDiagnostics(ss, p, c)
+	p.member = &Member{ID: "gm", GM: true, Role: "gm"}
+	p.playerPreview = true
+	s.sendNPCDiagnostics(ss, p, c)
+	if len(p.out) != 0 {
+		t.Fatal("non-GM projection saw measurements")
+	}
+	p.playerPreview = false
+	s.sendNPCDiagnostics(ss, p, c)
+	s.sendNPCDiagnostics(ss, p, c)
+	if len(p.out) != 1 || len(sc.npcNav) != 0 {
+		t.Fatal("diagnostics built a graph or bypassed rate limit")
+	}
+}
+
+func TestNPCBulkSelectionDecoding(t *testing.T) {
+	var c Command
+	if err := json.Unmarshal([]byte(`{"type":"npcBehavior","npcEdit":{"operation":"enable","packedIds":"AAECAwQFBgcICQoLDA0ODw=="}}`), &c); err != nil || c.NPCEdit == nil || c.NPCEdit.Operation != "enable" || len(c.NPCEdit.IDs) != 1 || c.NPCEdit.IDs[0] != "000102030405060708090a0b0c0d0e0f" {
+		t.Fatal("invalid group decoding", err)
+	}
+	if err := json.Unmarshal([]byte(`{"type":"npcBehavior","npcEdit":{"operation":"enable","packedIds":"AQ=="}}`), &c); err == nil {
+		t.Fatal("accepted incomplete ID")
+	}
+}

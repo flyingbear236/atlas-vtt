@@ -37,7 +37,7 @@ test('one server timestamp animates identical poses through uneven delivery, wai
  assert.equal(a.nextFrameAt,Infinity);
 });
 
-test('late slowdown holds forward progress and a different route snaps onto its own side of a wall',()=>{
+test('late slowdown preserves forward progress and a different route snaps onto its own side of a wall',()=>{
  const playback=new NPCPlayback(synchronizedClock(100000,20));
  playback.apply(update(100550,1,step(101000,111000,pose(0),pose(100))),570);
  assert.equal(sample(playback,6000).x,50);
@@ -51,10 +51,26 @@ test('late slowdown holds forward progress and a different route snaps onto its 
  for(let now=6020;now<8000;now+=20){
   const current=sample(playback,now);
   assert.equal(current.y,10);
-  assert.ok(current.x>=prior);
+  assert.ok(current.x>prior);
   prior=current.x;
  }
  assert.deepEqual(sample(playback,12000),pose(60,10));
+});
+
+test('an effect changing speed mid-leg neither pulls the NPC back nor freezes it until the server catches up',()=>{
+ const p=new NPCPlayback();
+ p.apply(update(0,1,step(0,1000,pose(0),pose(100))),0);
+ assert.equal(sample(p,500).x,50);
+ // Entered the area at 40. By delivery the client is five units ahead.
+ p.apply(update(400,2,step(400,1600,pose(40),pose(100))),500);
+ assert.equal(sample(p,500).x,50);
+ let previous=50;
+ for(let now=520;now<=800;now+=20){
+  const x=sample(p,now).x;
+  assert.ok(x>previous&&x-previous<=1.00001);
+  previous=x;
+ }
+ assert.equal(previous,60);
 });
 
 test('stop, stale updates, region reset and reconnect cannot restore cancelled movement',()=>{
@@ -70,6 +86,51 @@ test('stop, stale updates, region reset and reconnect cannot restore cancelled m
  playback.clear();
  playback.apply(update(102000,3,active),2020,2020,true);
  assert.deepEqual(sample(playback,5000),pose(40));
+});
+
+test('a late update follows the old corner and does not jump into the forecast',()=>{
+ const p=new NPCPlayback();
+ p.apply(update(0,1,step(0,1000,pose(0),pose(100))),0);
+ assert.equal(sample(p,850).x,85);
+ const turn=step(1000,1200,pose(100),pose(100,20));
+ const next=step(1200,2000,pose(100,20),pose(180,20));
+ p.apply(update(1200,2,turn,next),1250);
+ let prior=pose(85),corner=false;
+ for(let now=1250;now<2000;now+=10){
+  const at=sample(p,now);
+  assert.ok(at.y===0||at.x===100||at.y===20);
+  assert.ok(Math.hypot(at.x-prior.x,at.y-prior.y)<5);
+  if(at.y>0&&at.y<20)corner=true;
+  prior=at;
+ }
+ assert.ok(corner);
+ assert.deepEqual(sample(p,2100),pose(180,20));
+});
+
+test('a GM grip survives plan refresh, releases on the path and never crosses floors',()=>{
+ const p=new NPCPlayback(),active=step(0,2000,pose(0),pose(200));
+ p.apply(update(0,1,active),0);
+ assert.equal(sample(p,200).x,20);
+ assert.equal(p.frame(300,'npc').get('npc').pose.x,20);
+ p.apply(update(400,2,step(400,2000,pose(40),pose(200))),400);
+ assert.equal(p.frame(450,'npc').get('npc').pose.x,20);
+ assert.equal(sample(p,460).x,20);
+ assert.ok(sample(p,480).x<25);
+ const other=update(500,3,active);
+ other.plans.npc.token={...token,floorId:'upstairs'};
+ p.apply(other,500);
+ assert.equal(sample(p,500).x,50);
+});
+
+test('a fresh plan each paint cannot pin a moving NPC to the last displayed position',()=>{
+ const p=new NPCPlayback(),leg=step(0,2000,pose(0),pose(200));
+ p.apply(update(0,1,leg),0);
+ sample(p,0);
+ for(let i=1;i<=30;i++){
+  p.apply(update(i*16,i+1,leg),i*16);
+  sample(p,i*16);
+ }
+ assert.ok(sample(p,480).x>=47);
 });
 
 test('prefetch never becomes a selectable representation, and a delayed flash still leaves a memory mark',()=>{

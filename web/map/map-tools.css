@@ -33,6 +33,8 @@
 #board{cursor:var(--map-tool-cursor,default)}
 #board:active{cursor:var(--map-tool-cursor,grabbing)}
 #board.is-asset-area{cursor:crosshair}
+#stage .canvas-tools .coordinate-toggle{font-size:13px;font-weight:600}
+#stage .cursor-coordinates{position:absolute;top:0;left:0;z-index:5;pointer-events:none;user-select:none;box-sizing:border-box;width:154px;max-width:100%;height:46px;padding:5px 9px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);box-shadow:0 2px 8px var(--shadow-ink);white-space:pre;font:12px/17px ui-monospace,Consolas,monospace}
 #stage #board.is-space-panning{cursor:grab}
 #stage #board.is-panning{cursor:grabbing}
 .map-tools-root{display:contents}
@@ -190,3 +192,20 @@
 .combat-hud-side{max-width:calc((100vw - var(--hud-width))/2 - 12px)}
 .combat-hud-resource.movement-preview .combat-hud-fill{background:var(--accent)}
 .combat-hud-dots{max-width:100%;overflow:auto;scrollbar-width:none;flex-wrap:nowrap}.combat-hud-dots button{flex:none}
+
+.npc-manager form[data-spawn][hidden]{display:none}
+.npc-manager form.npc-inline{grid-template-columns:1fr auto;align-items:end;margin:0}
+.npc-manager form .npc-check{display:flex}
+.npc-manager form .npc-check input{width:16px}
+.npc-monitor.map-tool-panel{position:absolute;inset:56px auto auto 12px;z-index:8;width:min(438px,calc(100% - 24px));max-height:calc(100% - 72px);overflow:auto;overscroll-behavior:contain;padding:14px;gap:10px;font-size:13px;font-variant-numeric:tabular-nums}
+.npc-monitor[hidden]{display:none}
+.npc-monitor.compact{width:fit-content;padding:6px;inset:auto 12px 12px auto}
+.npc-monitor.compact>:not(header){display:none}
+.npc-monitor header{position:sticky;top:0;background:var(--panel);z-index:1}
+.npc-monitor>*{flex:none}
+.npc-monitor header,.npc-monitor footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.npc-monitor header strong{flex:1}
+.npc-monitor section{display:grid;gap:4px;padding-top:8px;border-top:1px solid var(--border)}
+.npc-monitor section div,.npc-monitor small{white-space:pre-line;line-height:1.55}
+.npc-monitor [data-alert]{color:var(--warning,var(--accent))}
+.npc-monitor button{min-height:28px;padding:4px 8px;font-size:12px}

@@ -1,9 +1,12 @@
 package server
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -41,6 +44,9 @@ func (fs *fogStore) load(key string, now time.Time) (*fogData, error) {
 	if fs.resident+fs.counts[key] > fogResidentLimit || len(fs.loaded) >= 128 {
 		return nil, errors.New("fog memory limit")
 	}
+	if fs.residentDetail+fs.detailCounts[key] > fogResidentDetailLimit {
+		return nil, errors.New("fog resident detail limit")
+	}
 	if now.Before(fs.retry[key]) {
 		return nil, errors.New("fog file read delayed")
 	}
@@ -49,52 +55,74 @@ func (fs *fogStore) load(key string, now time.Time) (*fogData, error) {
 		fs.retry[key] = now.Add(persistenceFlushInterval)
 		return nil, err
 	}
+	if fs.residentDetail+d.detailBytes > fogResidentDetailLimit ||
+		fs.detailUsage[fs.live[key].campaign]-fs.detailCounts[key]+d.detailBytes > fogCampaignDetailLimit {
+		return nil, errors.New("fog detail storage limit")
+	}
 	delete(fs.retry, key)
 	fs.loaded[key] = d
 	fs.resident += d.count
-	fs.recount(key, d.count)
+	fs.residentDetail += d.detailBytes
+	fs.recount(key, d.count, d.detailBytes)
 	return d, nil
 }
 
-func (fs *fogStore) observe(o fogObservation, now time.Time) error {
+func (fs *fogStore) observe(o fogObservation, now time.Time) (fogRevealResult, error) {
 	a := o.audience
 	key := a.grid.ID
 	m := fs.live[key]
 	if !m.floors[a.floor] || m.grid != a.grid {
-		return nil
+		return fogRevealResult{}, nil
 	}
 	d, err := fs.load(key, now)
 	if err != nil {
-		return err
+		return fogRevealResult{}, err
 	}
 	sheet := d.sheets[a]
 	if sheet == nil {
 		sheet = fogSheet{}
 	}
-	available := fogResidentLimit - fs.resident
-	if !a.preview {
-		available = min(available, fogSceneLimit-d.count, fogCampaignLimit-fs.usage[m.campaign])
+	budget := fogRevealBudget{
+		tiles:       fogResidentLimit - fs.resident,
+		detailBytes: min(fogResidentDetailLimit-fs.residentDetail, fogFloorDetailLimit-d.floorDetails[a]),
 	}
-	added, changed, limited := sheet.reveal(o, available, fs.version)
-	if added > 0 {
+	if !a.preview {
+		budget.tiles = min(budget.tiles, fogSceneLimit-d.count, fogCampaignLimit-fs.usage[m.campaign])
+		budget.detailBytes = min(budget.detailBytes, fogSceneDetailLimit-d.detailBytes, fogCampaignDetailLimit-fs.detailUsage[m.campaign])
+	}
+	result := sheet.reveal(o, budget, fs.version)
+	if result.added > 0 {
 		d.sheets[a] = sheet
-		fs.resident += added
-		if !a.preview {
-			d.count += added
-			fs.recount(key, d.count)
+		fs.resident += result.added
+	}
+	if result.detailDelta != 0 {
+		if d.floorDetails == nil {
+			d.floorDetails = make(map[fogAudience]int)
+		}
+		d.floorDetails[a] += result.detailDelta
+		if d.floorDetails[a] == 0 {
+			delete(d.floorDetails, a)
+		}
+		fs.residentDetail += result.detailDelta
+	}
+	if !a.preview && result.changed {
+		d.dirty = true
+		d.count += result.added
+		d.detailBytes += result.detailDelta
+		if result.added != 0 || result.detailDelta != 0 {
+			fs.recount(key, d.count, d.detailBytes)
 		}
 	}
-	if !a.preview && changed {
-		d.dirty = true
+	if result.limited {
+		return result, errors.New("fog work or storage limit")
 	}
-	if limited {
-		return errors.New("fog tile limit")
-	}
-	return nil
+	return result, nil
 }
 
 // An independent, ordered side stream. Complete replacement tiles are
 // idempotent. Congestion postpones delivery and merges newer versions.
+const fogPacketLimit = 16 << 10
+
 func (s *Server) sendFog(r fogRecipient, d *fogData, floor string) bool {
 	a := r.sub.audience
 	a.floor = floor
@@ -105,8 +133,7 @@ func (s *Server) sendFog(r fogRecipient, d *fogData, floor string) bool {
 		r.sub.sent[floor] = sent
 	}
 	span := a.grid.Step * 64
-	var tiles []fogTile
-	more := false
+	var pending []fogCoord
 	for c, b := range sheet {
 		if sent[c] == b.version {
 			continue
@@ -115,14 +142,20 @@ func (s *Server) sendFog(r fogRecipient, d *fogData, floor string) bool {
 		if x > r.region.Right || y > r.region.Bottom || x+span < r.region.Left || y+span < r.region.Top {
 			continue
 		}
-		if len(tiles) == 16 {
-			more = true
-			break
-		}
-		tiles = append(tiles, b.tile(c))
+		pending = append(pending, c)
 	}
-	if len(tiles) == 0 {
+	if len(pending) == 0 {
 		return false
+	}
+	// Continue after the last tile sent, wrapping once. A frequently updated
+	// tile cannot keep older discoveries behind it in the queue.
+	slices.SortFunc(pending, compareFogCoords)
+	start := 0
+	if cursor, ok := r.sub.cursor[floor]; ok {
+		start, _ = slices.BinarySearchFunc(pending, cursor, compareFogCoords)
+		if start < len(pending) && pending[start] == cursor {
+			start++
+		}
 	}
 	if r.p.owner != nil {
 		s = r.p.owner
@@ -132,17 +165,42 @@ func (s *Server) sendFog(r fogRecipient, d *fogData, floor string) bool {
 	}
 	defer s.mu.Unlock()
 	p := r.p
-	if !s.peers[p] || p.fog != r.sub || p.region == nil || p.member.Revoked || p.playerPreview != a.preview || s.stopping {
+	if !s.peers[p] || p.invalidated || p.fog != r.sub || p.region == nil || p.member.Revoked || p.playerPreview != a.preview || s.stopping {
 		return false
 	}
 	if *p.region != r.region || len(p.out) >= min(4, cap(p.out)) {
 		return true
 	}
-	s.send(p, map[string]any{"type": "fogPatch", "sceneId": p.sceneID, "floorId": a.floor, "viewFloor": r.sub.audience.floor, "grid": a.grid.ID, "previewRevision": p.previewRevision, "tiles": tiles})
+	message := map[string]any{"type": "fogPatch", "sceneId": p.sceneID, "floorId": a.floor, "viewFloor": r.sub.audience.floor, "grid": a.grid.ID, "previewRevision": p.previewRevision, "tiles": []fogTile{}}
+	envelope, _ := json.Marshal(message)
+	bytes := len(envelope)
+	tiles := make([]fogTile, 0, min(16, len(pending)))
+	for i := 0; i < cap(tiles); i++ {
+		coord := pending[(start+i)%len(pending)]
+		block := sheet[coord]
+		// 80 bytes cover both signed coordinates, field names and separators.
+		size := 80 + base64.StdEncoding.EncodedLen(512) + base64.StdEncoding.EncodedLen(len(block.detail))
+		if bytes+size > fogPacketLimit {
+			break
+		}
+		tiles = append(tiles, block.tile(coord))
+		bytes += size
+	}
+	if len(tiles) == 0 {
+		return false
+	}
+	message["tiles"] = tiles
+	if !p.enqueue(message) {
+		return true
+	}
 	for _, t := range tiles {
 		sent[t.fogCoord] = sheet[t.fogCoord].version
 	}
-	return more
+	if r.sub.cursor == nil {
+		r.sub.cursor = make(map[string]fogCoord)
+	}
+	r.sub.cursor[floor] = tiles[len(tiles)-1].fogCoord
+	return len(tiles) < len(pending)
 }
 
 func (fs *fogStore) flush(now time.Time, active map[fogAudience]bool) error {
@@ -150,8 +208,7 @@ func (fs *fogStore) flush(now time.Time, active map[fogAudience]bool) error {
 	for key, d := range fs.loaded {
 		for a, sheet := range d.sheets {
 			if a.preview && !active[a] {
-				delete(d.sheets, a)
-				fs.resident -= len(sheet)
+				fs.releaseSheet(d, a, sheet)
 			}
 		}
 		if d.dirty {
@@ -162,6 +219,7 @@ func (fs *fogStore) flush(now time.Time, active map[fogAudience]bool) error {
 		}
 		if now.Sub(d.used) > 30*time.Second && !fogInUse(key, active) {
 			fs.resident -= d.count
+			fs.residentDetail -= d.detailBytes
 			delete(fs.loaded, key)
 		}
 	}
@@ -183,6 +241,9 @@ func (s *Server) runFog() error {
 	defer ticker.Stop()
 	nextSave := time.Now().Add(persistenceFlushInterval)
 	var nextWarning time.Time
+	var observations, queuePeak int
+	var observationTime time.Duration
+	var boundaryCells, vectors, masks, detailLOS, limited int
 	more := false
 	var revision uint64
 	var requests <-chan fogSnapshotRequest
@@ -269,13 +330,33 @@ func (s *Server) runFog() error {
 		if q.overloaded {
 			issue = errors.Join(issue, errors.New("fog queue limit"))
 		}
+		measure := s.diag != nil && s.diag.Enabled(slog.LevelDebug) && len(q.pending) > 0
+		var started time.Time
+		if measure {
+			started = time.Now()
+			queuePeak = max(queuePeak, len(q.pending))
+			observations += len(q.pending)
+		}
 		for _, o := range q.pending {
-			if err := fs.observe(o, now); err != nil {
+			result, err := fs.observe(o, now)
+			if measure {
+				boundaryCells += result.boundaryCells
+				vectors += result.vectors
+				masks += result.masks
+				detailLOS += result.detailLOS
+				if result.limited {
+					limited++
+				}
+			}
+			if err != nil {
 				issue = err
 				affected[fs.live[o.audience.grid.ID].campaign] = true
 			} else if q.overloaded {
 				affected[fs.live[o.audience.grid.ID].campaign] = true
 			}
+		}
+		if measure {
+			observationTime += time.Since(started)
 		}
 		more = retry
 		if !stop {
@@ -303,6 +384,13 @@ func (s *Server) runFog() error {
 						affected[fs.live[key].campaign] = true
 					}
 				}
+			}
+			if observations > 0 {
+				s.diagnostic(slog.LevelDebug, "fog.observations", "count", observations,
+					"duration", observationTime, "queue_peak", queuePeak, "resident_detail_bytes", fs.residentDetail,
+					"boundary_cells", boundaryCells, "vector_updates", vectors, "mask_updates", masks, "detail_los", detailLOS, "limited", limited)
+				observations, queuePeak, observationTime = 0, 0, 0
+				boundaryCells, vectors, masks, detailLOS, limited = 0, 0, 0, 0, 0
 			}
 		}
 		if stop {

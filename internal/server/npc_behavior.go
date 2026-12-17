@@ -13,11 +13,12 @@ import (
 // Only settings and committed intentions survive a restart. Automatic places,
 // decision deadlines and navigation graphs belong to this process.
 type npcBehavior struct {
-	Paused    bool                `json:"paused"`
-	Editing   bool                `json:"editing"`
-	Automatic bool                `json:"automatic"`
-	Actors    map[string]npcActor `json:"actors"`
-	Zones     map[string]npcZone  `json:"zones"`
+	SpeedScale float64             `json:"speedScale,omitempty"`
+	Paused     bool                `json:"paused"`
+	Editing    bool                `json:"editing"`
+	Automatic  bool                `json:"automatic"`
+	Actors     map[string]npcActor `json:"actors"`
+	Zones      map[string]npcZone  `json:"zones"`
 }
 type npcActor struct {
 	Character string      `json:"character"`
@@ -58,6 +59,13 @@ type npcPlaces struct {
 	key    npcGeometryKey
 	zones  []npcZone
 	cursor int
+}
+
+func (scene *Scene) npcBaseSpeed(speed float64) float64 {
+	if b := scene.NPCBehavior; b != nil && b.SpeedScale > 0 {
+		return max(.001, min(10000, speed*b.SpeedScale))
+	}
+	return speed
 }
 
 func defaultNPCSettings() npcSettings {
@@ -348,7 +356,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings) (n
 		order := npcOrder{Goal: goal, Anchor: npcAnchor(t), Activity: activity, Zone: zone.ID}
 		if activity == "visit" && zone.Activity == "wander" {
 			point := s.npcPoint(box)
-			travel := npcStepDuration(npcDistance(goal.Point, point), p.Speed).Milliseconds()
+			travel := npcStepDuration(npcDistance(goal.Point, point), scene.npcBaseSpeed(p.Speed)).Milliseconds()
 			if travel > 0 && travel < goal.WaitMS && scene.movementAllowed(t.FloorID, goal.Point, point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 				next := goal
 				next.Point = point
@@ -377,7 +385,7 @@ func (s *Server) enqueueNPCDecision(ss *Session, scene *Scene, id string, when t
 	}
 	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1, decision: true, reason: reason, step: npcRouteStep{end: when}}
 	scene.npcPending[id] = r
-	heap.Push(&s.npcEvents, r)
+	heap.Push(&s.npcDecisions, r)
 	s.wakeNPCScheduler()
 	if id != "" {
 		s.markNPCAdmin(scene, id)

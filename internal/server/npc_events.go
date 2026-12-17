@@ -64,9 +64,10 @@ func npcStaticBoundary(ss *Session, scene *Scene, a AreaEffect, path auraPath) (
 func npcWalkingSpeed(r *npcRoute, token Token, local []EffectGrant) (float64, error) {
 	// Reuse the movement multiplier that the same effects apply in combat.
 	// The route's explicit speed is independent of turn resource refills.
+	base := r.scene.npcBaseSpeed(r.destination.Speed)
 	stat := movementResourceID(r.ss.Ruleset.Registry.Stats)
 	if stat == "" {
-		return r.destination.Speed, nil
+		return base, nil
 	}
 	registry, err := rollRegistry(r.ss)
 	if err != nil {
@@ -89,9 +90,9 @@ func npcWalkingSpeed(r *npcRoute, token Token, local []EffectGrant) (float64, er
 	}
 	factor, _ := cost.Float64()
 	if factor == 0 {
-		return r.destination.Speed, nil
+		return base, nil
 	}
-	return max(.001, min(10000, r.destination.Speed/factor)), nil
+	return max(.001, min(10000, base/factor)), nil
 }
 
 func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, start time.Time) (npcRouteStep, error) {
@@ -273,23 +274,27 @@ func (r *npcRoute) withEffectDeadline(step npcRouteStep) npcRouteStep {
 }
 
 func (s *Server) advanceNPCEvents(now time.Time) error {
+	return s.advanceNPCWork(now, s.actor == nil)
+}
+
+func (s *Server) advanceNPCWork(now time.Time, includeDecisions bool) error {
 	started := time.Now()
 	for count := 0; count < maxNPCEventsPerWake; count++ {
-		when, ok := s.nextNPCEvent()
-		if !ok || when.After(now) {
+		r := s.nextNPCWork(includeDecisions)
+		if r == nil || r.deadline().After(now) {
 			return nil
 		}
+		when := r.deadline()
 		if s.actor != nil && !s.stopping && count > 0 && time.Since(started) >= 4*time.Millisecond {
 			return errNPCBacklog
 		}
-		r := s.npcEvents[0]
 		if r.decision {
-			if s.sessions[r.ss.ID] != r.ss || r.ss.Scenes[r.scene.ID] != r.scene || r.scene.npcPending[r.tokenID] != r {
-				s.unscheduleNPC(r)
-			} else {
-				s.decideNPC(r, when)
-			}
+			s.executeNPCDecision(r, now, when)
 			continue
+		}
+		r.scene.npcWork.Events++
+		if now.Sub(when) > 50*time.Millisecond {
+			r.scene.npcWork.LateEvents++
 		}
 		if s.sessions[r.ss.ID] != r.ss || r.ss.Scenes[r.scene.ID] != r.scene || r.scene.npcRoutes[r.tokenID] != r {
 			s.unscheduleNPC(r)
@@ -317,15 +322,27 @@ func (s *Server) advanceNPCEvents(now time.Time) error {
 			}
 		}
 	}
-	if when, ok := s.nextNPCEvent(); ok && !when.After(now) {
+	if r := s.nextNPCWork(includeDecisions); r != nil && !r.deadline().After(now) {
 		return errNPCBacklog
 	}
 	return nil
 }
 
+func (s *Server) executeNPCDecision(r *npcRoute, now, at time.Time) {
+	r.scene.npcWork.Events++
+	if now.Sub(r.deadline()) > 50*time.Millisecond {
+		r.scene.npcWork.LateEvents++
+	}
+	if s.sessions[r.ss.ID] != r.ss || r.ss.Scenes[r.scene.ID] != r.scene || r.scene.npcPending[r.tokenID] != r {
+		s.unscheduleNPC(r)
+		return
+	}
+	s.decideNPC(r, at)
+}
+
 func (s *Server) settleNPCEvents(now time.Time) error {
 	for range 8 {
-		if err := s.advanceNPCEvents(now); err != errNPCBacklog {
+		if err := s.advanceNPCWork(now, false); err != errNPCBacklog {
 			return err
 		}
 	}
@@ -443,7 +460,17 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	// waypoints and waits use the normal coalesced persistence flush.
 	if batch.hasChanges() || len(batch.checks) > 0 || oldCombat != ss.CombatSceneID {
 		s.dirty = true
-		if err := s.saveCampaignLocked(ss); err != nil {
+		var err error
+		if len(batch.checks) != 0 || oldCombat != ss.CombatSceneID {
+			// Combat and journal changes also own rows outside the clock batch.
+			err = s.saveCampaignLocked(ss)
+		} else {
+			// A contact or damage tick changes only the clock's characters and
+			// areas plus the mover's pose/order. Commit them in one transaction.
+			s.markTokenPose(ss, scene, r.tokenID)
+			err = s.persistLocked(campaignWrite{Clocks: []*effectClockBatch{batch}})
+		}
+		if err != nil {
 			s.storageDegraded = true
 			return fmt.Errorf("не удалось сохранить событие NPC: %w", err)
 		}
@@ -451,6 +478,9 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 		s.markTokenPose(ss, scene, r.tokenID)
 	}
 	committed = true
+	if len(batch.changed) > 0 && len(batch.checks) == 0 && oldCombat == ss.CombatSceneID {
+		ss.retainUnchangedBlockStates(oldCharacter, batch.changed)
+	}
 	if oldCombat != ss.CombatSceneID {
 		s.pauseSceneNPCs(scene)
 	}

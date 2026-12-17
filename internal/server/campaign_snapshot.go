@@ -161,7 +161,7 @@ func (fs *fogStore) snapshot(h *campaignHub, req fogSnapshotRequest) fogSnapshot
 	result.err = fs.reconcile(h.fogManifest())
 	now := time.Now()
 	for _, o := range req.queue.pending {
-		if err := fs.observe(o, now); err != nil {
+		if _, err := fs.observe(o, now); err != nil {
 			result.err = err
 		}
 	}
@@ -171,7 +171,7 @@ func (fs *fogStore) snapshot(h *campaignHub, req fogSnapshotRequest) fogSnapshot
 	if result.err != nil {
 		return result
 	}
-	total := 0
+	total, detailBytes := 0, 0
 	for key, m := range req.manifest {
 		current := fs.live[key]
 		if current.campaign != m.campaign || current.grid != m.grid || !maps.Equal(current.floors, m.floors) {
@@ -183,6 +183,10 @@ func (fs *fogStore) snapshot(h *campaignHub, req fogSnapshotRequest) fogSnapshot
 			if err := fs.read(key, d); err != nil {
 				return fogSnapshotResult{err: err}
 			}
+		}
+		detailBytes += d.detailBytes
+		if detailBytes > fogCampaignDetailLimit {
+			return fogSnapshotResult{err: errors.New("snapshot fog detail limit")}
 		}
 		var records []fogRecord
 		for a, sheet := range d.sheets {

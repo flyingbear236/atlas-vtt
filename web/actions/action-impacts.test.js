@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {ActionImpacts,impactLabel,impactShake,movementImpactTime} from './action-impacts.js';
+import {ActionImpacts,impactLabel,movementImpactTime} from './action-impacts.js';
 import {ActionVisualGate} from './action-visual-gate.js';
 import {queueRemoteTokenPosition,playRemoteTokenPosition} from '../tokens/motion-playback.js';
 
@@ -63,21 +63,28 @@ test('revoking a path releases state but never paints an obsolete contact',()=>{
  assert.equal(applied,1);assert.equal(gate.movement.size,0);
  gate.atMovement('stop',{},null,null,()=>assert.fail('duplicate'));assert.equal(gate.movement.size,0);
 });
-test('confirmed damage flies, shakes only the target, expires and deduplicates',()=>{
+test('overlapping damage flashes at the moving target, expires and deduplicates',()=>{
  const effects=new ActionImpacts();
  assert.equal(impactLabel(hit.changes[0]),'−2 Здоровье');
  assert.equal(effects.add(hit,tokens,0),true);
  assert.equal(effects.timeUntilHit('hit',0),260);assert.equal(effects.remaining('hit',0),1610);assert.equal(effects.remaining('other',0),0);
  assert.equal(effects.add(hit,tokens,0),false);
- effects.update(150);assert.equal(effects.offsets.size,0);
- effects.update(350);assert.notEqual(effects.offsets.get('b'),0);assert.equal(effects.offsets.has('a'),false);
- effects.update(1611);assert.equal(effects.active,false);assert.equal(effects.offsets.size,0);
+ effects.add({...hit,executionId:'tick',actorId:''},tokens,260);
+ effects.update(350);
+ const rings=[],labels=[],pose={x:70,y:42};
+ const ctx={save(){},restore(){},setTransform(){},beginPath(){},stroke(){},arc(x,y){rings.push([x,y]);},strokeText(){},fillText(text){labels.push(text);}};
+ effects.draw({ctx,camera:{x:0,y:0,scale:1},viewport:{w:400,h:100},dpr:1,tokens:{...tokens,b:{...tokens.b,size:20}},
+  visuals:new Map([['b',pose]]),floorId:'f',now:350});
+ assert.deepEqual(rings,[[70,42],[70,42]]);
+ assert.deepEqual(labels,['−2 Здоровье','−2 Здоровье']);
+ assert.deepEqual(pose,{x:70,y:42});
+ effects.update(1681);assert.equal(effects.active,false);
 });
-test('gain has a positive label, no shake, and no projectile for unloaded actor',()=>{
+test('gain has a positive label and no projectile for unloaded actor',()=>{
  const effects=new ActionImpacts(),gain={...hit,executionId:'gain',changes:[{name:'Сила',delta:'2',negative:false}]};
- assert.equal(impactLabel(gain.changes[0]),'+2 Сила');assert.equal(impactShake(50,false),0);
+ assert.equal(impactLabel(gain.changes[0]),'+2 Сила');
  effects.add(gain,{b:tokens.b},0);assert.equal(effects.entries[0].flight,0);assert.equal(effects.entries[0].positive,true);
- effects.update(400);assert.equal(effects.offsets.size,0);effects.clear();assert.equal(effects.active,false);
+ effects.update(400);assert.equal(effects.active,true);effects.clear();assert.equal(effects.active,false);
 });
 test('effects and deduplication are bounded even during bursts',()=>{
  const effects=new ActionImpacts();for(let i=0;i<200;i++)effects.add({...hit,executionId:String(i)},tokens,0);
@@ -99,8 +106,8 @@ test('movement impact is synchronized to the confirmed prefix, not its endpoint'
  assert.equal(hitAt,500);assert.equal(movementImpactTime({progress:.5},null,now),now);
  assert.equal(effects.add({...hit,hitAt},tokens,now),true);
  assert.equal(effects.timeUntilHit('hit',now),400);
- effects.update(490);assert.equal(effects.offsets.size,0);
- effects.update(550);assert.notEqual(effects.offsets.get('b'),0);
+ effects.update(490);assert.equal(effects.timeUntilHit('hit',490),10);
+ effects.update(550);assert.equal(effects.timeUntilHit('hit',550),0);
  assert.equal(effects.add({...hit,hitAt},tokens,550),false);
 });
 
@@ -128,7 +135,6 @@ test('a prepared miss plays once above opaque fog from its confirmed positions',
  effects.update(360);
  effects.drawForeground({...options,now:360},overlay);
  assert.equal(effects.active,false);
- assert.equal(effects.offsets.size,0);
  assert.equal(overlay.canvas,undefined);
 });
 

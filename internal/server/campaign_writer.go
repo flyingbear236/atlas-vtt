@@ -28,9 +28,10 @@ type preparedWrite struct {
 }
 
 type sqliteWriter struct {
-	queue   chan preparedWrite
-	bytes   atomic.Int64
-	stopped chan struct{}
+	commits, payload, commitUS, waitUS, failures atomic.Int64
+	queue                                        chan preparedWrite
+	bytes                                        atomic.Int64
+	stopped                                      chan struct{}
 }
 
 func (s *Server) startWriter() {
@@ -42,6 +43,14 @@ func (s *Server) startWriter() {
 			start := time.Now()
 			err := s.database.commitPrepared(req.batches, req.part, req.all)
 			elapsed, wait := time.Since(start), start.Sub(req.queued)
+			if err == nil {
+				w.commits.Add(1)
+				w.payload.Add(req.bytes)
+			} else {
+				w.failures.Add(1)
+			}
+			w.commitUS.Add(elapsed.Microseconds())
+			w.waitUS.Add(wait.Microseconds())
 			w.bytes.Add(-req.bytes)
 			req.done <- err
 			if wait+elapsed >= 500*time.Millisecond || s.diag.Enabled(slog.LevelDebug) {

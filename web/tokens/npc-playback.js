@@ -47,14 +47,31 @@ function poseAt(step,at){
   heading:segmentHeading(step.from.heading,step.to.heading,f)};
 }
 
-function correctionAt(step,old,at){
+function timeOnLeg(step,old){
  const dx=step.to.x-step.from.x,dy=step.to.y-step.from.y,length=dx*dx+dy*dy;
- if(!length)return 0;
+ if(!length||step.end<=step.start)return null;
  const f=((old.x-step.from.x)*dx+(old.y-step.from.y)*dy)/length;
- // Only preserve a displayed pose that lies on this accepted leg.
- if(f<0||f>1||Math.hypot(old.x-step.from.x-dx*f,old.y-step.from.y-dy*f)>1e-5)return 0;
- const delta=step.start+(step.end-step.start)*f-Math.min(at,step.end);
- return Math.abs(delta)<=MAX_CORRECTION?delta:0;
+ if(f<0||f>1||Math.hypot(old.x-step.from.x-dx*f,old.y-step.from.y-dy*f)>1e-5)return null;
+ return step.start+(step.end-step.start)*f;
+}
+
+// Keep at most one unfinished leg. The join must lie ahead on the old
+// segment. Never interpolate a shortcut between unrelated plans.
+function reconcile(r,oldStep,at){
+ r.lead=null;r.correction=0;
+ const {plan,pose}=r,step=stepAt(plan,at);
+ let cursor=timeOnLeg(step,pose);
+ if(cursor===null&&step!==plan.active)cursor=timeOnLeg(plan.active,pose);
+ if(cursor===null&&oldStep){
+  const start=timeOnLeg(oldStep,pose),end=timeOnLeg(oldStep,plan.active.from);
+  if(start!==null&&end!==null&&end>start){
+   cursor=plan.active.start-(end-start);
+   if(Math.abs(cursor-at)<=MAX_CORRECTION){
+    r.lead={from:pose,to:plan.active.from,start:cursor,end:plan.active.start};
+   }
+  }
+ }
+ if(cursor!==null&&Math.abs(cursor-at)<=MAX_CORRECTION)r.correction=cursor-at;
 }
 
 function changesPose(step){return step.from.x!==step.to.x||step.from.y!==step.to.y||step.from.heading!==step.to.heading;}
@@ -79,9 +96,17 @@ export class NPCPlayback {
     if(plan.token)cancelled.push(plan.token);
     continue;
    }
-   const old=prior.get(id),step=stepAt(plan,at);
-   const correction=old?.pose?correctionAt(step,old.pose,at):0;
-   this.plans.set(id,{plan,step,correction,previous:now,pose:old?.pose});
+   const old=prior.get(id),token=old?.plan.token;
+   const compatible=old?.pose&&token?.floorId===plan.token?.floorId&&
+    token?.transitionRevision===plan.token?.transitionRevision&&token?.characterInstanceId===plan.token?.characterInstanceId;
+   const r={plan,correction:0,previous:now};
+   if(compatible){
+    r.pose=old.pose;r.step=old.step;r.held=old.held;
+    // Several packets between two paints must not restart the frame clock.
+    r.previous=Math.max(now-32,old.previous);
+    reconcile(r,old.step,at-(now-r.previous));
+   }
+   this.plans.set(id,r);
   }
   while(this.versions.size>MAX_VERSIONS)this.versions.delete(this.versions.keys().next().value);
   this.assets={};this.activeCount=0;
@@ -93,22 +118,26 @@ export class NPCPlayback {
   this.nextFrameAt=now;
   return cancelled;
  }
- frame(now){
+ frame(now,heldId){
   const at=this.clock.at(now),out=new Map();
   this.nextFrameAt=Infinity;
   for(const [id,r] of this.plans){
    if(!r.plan.active)continue;
-   const step=stepAt(r.plan,at);
-   if(step!==r.step){r.step=step;r.correction=0;}
+   if(id===heldId&&r.pose){
+    r.held=true;r.previous=now;out.set(id,r);continue;
+   }
+   if(r.held){r.held=false;reconcile(r,r.step,at);r.previous=now;}
    const dt=Math.max(0,now-r.previous);
-   if(r.correction<0)r.correction=Math.min(0,r.correction+dt*1.5);
-   if(r.correction>0)r.correction=Math.max(0,r.correction-dt);
+   if(r.correction<0)r.correction=Math.min(0,r.correction+dt*.5);
+   if(r.correction>0)r.correction=Math.max(0,r.correction-dt*.5);
    r.previous=now;
    const playing=at+r.correction;
+   if(r.lead&&playing>=r.lead.end)r.lead=null;
+   const step=r.step=r.lead||stepAt(r.plan,playing);
    r.pose=poseAt(step,playing);
    out.set(id,r);
    if(changesPose(step)&&playing<step.end)this.nextFrameAt=Math.min(this.nextFrameAt,now+Math.max(0,step.start-playing));
-   if(r.plan.next&&at<r.plan.next.start)this.nextFrameAt=Math.min(this.nextFrameAt,now+r.plan.next.start-at);
+   if(r.plan.next&&playing<r.plan.next.start)this.nextFrameAt=Math.min(this.nextFrameAt,now+r.plan.next.start-playing);
   }
   return out;
  }

@@ -308,7 +308,7 @@ func appendRollHistory(session *Session, event dice.RollEvent) {
 	session.RollHistory = append(session.RollHistory, cloneRollEvent(event))
 }
 
-func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
+func (s *Server) diceCommand(session *Session, peer *peer, command Command) (committed *ChangeSet) {
 	if command.at.IsZero() {
 		command.at = time.Now()
 	}
@@ -592,6 +592,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 	ack(session.Receipts[stream], false)
+	return &changes.set
 }
 
 func (s *Server) publishRoll(session *Session, event dice.RollEvent) {

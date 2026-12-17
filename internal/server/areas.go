@@ -525,16 +525,23 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		if !ok {
 			continue
 		}
-		c := cloneCharacterInstance(old)
 		want := desired[cid]
-		kept := make([]TimedEffect, 0, len(c.TimedEffects))
-		changed := false
+		// Usually one mover crossed a boundary. Leave every other character's
+		// inventory, resources and effect slice alone until the first edit.
+		var kept []TimedEffect
+		copyPrefix := func(n int) {
+			if kept == nil {
+				kept = make([]TimedEffect, n, len(old.TimedEffects)+len(want))
+				copy(kept, old.TimedEffects[:n])
+			}
+		}
 		var boundary AreaEffect
 		entering := false
-		for _, e := range c.TimedEffects {
+		for i, e := range old.TimedEffects {
 			if e.AreaID == "" {
 				// Re-entry restores zone ownership rather than stacking a second grant.
 				if a, ok := want[e.OriginAreaID]; ok {
+					copyPrefix(i)
 					e.AreaID = a.ID
 					e.OriginAreaID = ""
 					e.RemainingMS = -1
@@ -542,22 +549,25 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 					e.Permanent = false
 					e.TickAt = a.TickAt
 					delete(want, a.ID)
-					changed = true
 				}
-				kept = append(kept, e)
-				continue
-			}
-			if _, ok := want[e.AreaID]; ok {
-				kept = append(kept, e)
+			} else if _, ok := want[e.AreaID]; ok {
 				delete(want, e.AreaID)
 			} else {
+				copyPrefix(i)
 				boundary = live[e.AreaID]
 				if detached, ok := detach(e); ok {
 					kept = append(kept, detached)
 				}
-				changed = true
+				continue
+			}
+			if kept != nil {
+				kept = append(kept, e)
 			}
 		}
+		if kept == nil && len(want) == 0 {
+			continue
+		}
+		copyPrefix(len(old.TimedEffects))
 		var entryTicks []TimedEffect
 		for _, aid := range defs.SortedIDs(want) {
 			a := want[aid]
@@ -568,11 +578,8 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 				entryTicks = append(entryTicks, e)
 			}
 			kept = append(kept, e)
-			changed = true
 		}
-		if !changed {
-			continue
-		}
+		c := cloneCharacterInstance(old)
 		c.TimedEffects = kept
 		if err := b.stageAreaGrants(old, c, r, entryTicks, live); err != nil {
 			return err
@@ -1451,7 +1458,8 @@ func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) 
 	}
 	for _, b := range batches {
 		b.ss.CharacterRevision++
-		for r, changedArea := range npcClockChanges(b) {
+		b.ss.retainUnchangedBlockStates(b.ss.CharacterRevision-1, b.changed)
+		for r, changedArea := range s.npcClockChanges(b) {
 			t := r.scene.Tokens[r.tokenID]
 			if r.index >= 0 && (changedArea || npcTimingChanged(r, t) || b.ss.tokenMovementError(r.scene, t) != nil) {
 				s.checkpointNPC(r, now, false)

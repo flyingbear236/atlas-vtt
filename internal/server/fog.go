@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
 	"slices"
@@ -61,11 +62,13 @@ type fogQueue struct {
 }
 
 type fogSubscription struct {
-	audience fogAudience
-	other    string
-	last     *peerVision
+	audience     fogAudience
+	other        string
+	last         *peerVision
+	renderBounds *geom.Polygon
 	// Only the fog worker reads and updates the tile versions.
-	sent map[string]map[fogCoord]uint64
+	sent   map[string]map[fogCoord]uint64
+	cursor map[string]fogCoord
 }
 
 func (s *Server) observeFog(scene *Scene, p *peer, v *peerVision, regionChanged bool) {
@@ -77,7 +80,8 @@ func (s *Server) observeFog(scene *Scene, p *peer, v *peerVision, regionChanged 
 	if a.preview {
 		a.viewer = p.previewAssetKey
 	}
-	if !regionChanged && p.fog != nil && p.fog.last == v {
+	bounds := fogBounds(scene, v.floorID)
+	if !regionChanged && p.fog != nil && p.fog.last == v && p.fog.renderBounds == bounds.RenderBounds {
 		return
 	}
 	other := ""
@@ -96,18 +100,20 @@ func (s *Server) observeFog(scene *Scene, p *peer, v *peerVision, regionChanged 
 		s.fog.refresh = true
 	}
 	old := p.fog.last
-	if old == v {
+	boundsChanged := p.fog.renderBounds != bounds.RenderBounds
+	if old == v && !boundsChanged {
 		return
 	}
 	p.fog.last = v
+	p.fog.renderBounds = bounds.RenderBounds
 	for i, eye := range v.eyes {
-		if old != nil {
+		if old != nil && !boundsChanged {
 			if j, ok := slices.BinarySearch(old.ids, v.ids[i]); ok && sameFogView(old.eyes[j], eye) {
 				continue
 			}
 		}
 		if eye.radius > 0 {
-			s.enqueueFog(fogObservation{a, eye, fogBounds(scene, v.floorID)})
+			s.enqueueFog(fogObservation{a, eye, bounds})
 		}
 	}
 }
@@ -144,6 +150,7 @@ func (m *maneuverSight) sampleFog(a fogAudience, pass sightPass) {
 	for i := 1; i < steps && len(m.fog) < 64; i++ {
 		eye := *pass.eye
 		eye.place(pass.ss, pass.scene, path.at(float64(i)/float64(steps)))
+		eye.contour = nil
 		if eye.radius > 0 {
 			m.fog = append(m.fog, fogObservation{a, &eye, fogBounds(pass.scene, a.floor)})
 		}
@@ -184,27 +191,23 @@ type fogCoord struct {
 type fogBlock struct {
 	rows    [64]uint64
 	version uint64
+	// Validated wire-format bytes. Replace the slice on mutation, so queued
+	// tiles and campaign snapshots can share it without copying.
+	detail []byte
 }
 
 type fogSheet map[fogCoord]*fogBlock
 
-func fogCuts(cuts []float64, ring []geom.ScenePoint, y float64) []float64 {
-	if len(ring) == 0 {
-		return cuts
-	}
-	prev := ring[len(ring)-1]
-	for _, next := range ring {
-		if (prev.Y > y) != (next.Y > y) {
-			cuts = append(cuts, prev.X+(y-prev.Y)*(next.X-prev.X)/(next.Y-prev.Y))
-		}
-		prev = next
-	}
-	return cuts
+type fogRevealResult struct {
+	added, detailDelta, boundaryCells, vectors, masks, detailLOS int
+	changed, limited                                             bool
 }
 
-// Scan the projected contour in world-grid rows. Only unseen candidates
-// require LOS checks. Exact rays guard against undersampled narrow blockers.
-func (sheet fogSheet) reveal(o fogObservation, available int, version uint64) (added int, changed, limited bool) {
+type fogRevealBudget struct {
+	tiles, detailBytes int
+}
+
+func (sheet fogSheet) reveal(o fogObservation, budget fogRevealBudget, version uint64) (result fogRevealResult) {
 	eye, step := o.eye, o.audience.grid.Step
 	contour := eye.contour
 	if contour == nil {
@@ -213,86 +216,236 @@ func (sheet fogSheet) reveal(o fogObservation, available int, version uint64) (a
 	if len(contour) < 3 {
 		return
 	}
-	cx, cy := int(math.Floor(eye.key.center.X/step)), int(math.Floor(eye.key.center.Y/step))
-	radius := min(1024, int(math.Ceil(eye.radius/step))+1)
-	bounds := renderPolygons(o.bounds)
-	if o.bounds.RenderBounds != nil && len(bounds) == 0 {
+	render := renderPolygons(o.bounds)
+	if o.bounds.RenderBounds != nil && len(render) == 0 {
 		return
 	}
-	cuts := make([]float64, 0, 16)
-	var edges []float64
-	for y := cy - radius; y <= cy+radius; y++ {
-		wy := (float64(y) + .5) * step
-		cuts = fogCuts(cuts[:0], contour, wy)
-		if len(cuts) == 0 {
+	radius := min(1024, int(math.Ceil(eye.radius/step))+1)
+	scan := newFogScan(o, contour, render, radius, sheet)
+	if scan.limited {
+		// A smaller certified region is useful in dense geometry. Never
+		// sample with an incomplete list of boundaries or obstacle shadows.
+		result.limited = true
+		if radius <= 32 {
+			return
+		}
+		scan = newFogScan(o, contour, render, 32, sheet)
+		if scan.limited {
+			return
+		}
+	}
+	var cuts, edges []float64
+	for offset, row := range scan.rows {
+		y := scan.minY + offset
+		centerY := float64(y) + .5
+		cuts = scan.cuts(cuts, row.contour, centerY)
+		if len(cuts) < 2 {
 			continue
 		}
-		slices.Sort(cuts)
-		edges = edges[:0]
-		for _, poly := range bounds {
-			edges = fogCuts(edges, poly.Outer, wy)
-			for _, hole := range poly.Holes {
-				edges = fogCuts(edges, hole, wy)
-			}
-		}
-		slices.Sort(edges)
-		edge := 0
+		edges = scan.cuts(edges, row.bounds, centerY)
+		bound := 0
 		for i := 1; i < len(cuts); i += 2 {
-			left := max(cx-radius, int(math.Ceil(cuts[i-1]/step-.5)))
-			right := min(cx+radius, int(math.Floor(cuts[i]/step-.5)))
+			left := max(scan.minX, int(math.Ceil(cuts[i-1]-.5)))
+			right := min(scan.maxX, int(math.Floor(cuts[i]-.5)))
 			for x := left; x <= right; {
-				if len(bounds) > 0 {
-					for edge+1 < len(edges) && edges[edge+1] < (float64(x)+.5)*step {
-						edge += 2
+				if scan.bounded {
+					for bound+1 < len(edges) && edges[bound+1] < float64(x)+.5 {
+						bound += 2
 					}
-					if edge+1 >= len(edges) {
+					if bound+1 >= len(edges) {
 						break
 					}
-					x = max(x, int(math.Ceil(edges[edge]/step-.5)))
+					x = max(x, int(math.Ceil(edges[bound]-.5)))
 					if x > right {
 						break
 					}
 				}
 				coord := fogCoord{x >> 6, y >> 6}
 				end := min(right, (coord.X<<6)+63)
-				if len(bounds) > 0 {
-					end = min(end, int(math.Floor(edges[edge+1]/step-.5)))
+				if scan.bounded {
+					end = min(end, int(math.Floor(edges[bound+1]-.5)))
 					if end < x {
-						edge += 2
+						bound += 2
 						continue
 					}
 				}
 				mask := (^uint64(0) << (x & 63)) & (^uint64(0) >> (63 - (end & 63)))
+				x = end + 1
+				if boundary := scan.tiles[coord]; boundary != nil {
+					mask &^= boundary.rows[y&63]
+				}
+				if mask == 0 {
+					continue
+				}
 				block := sheet[coord]
 				if block != nil {
 					mask &^= block.rows[y&63]
-				} else if added >= available || len(sheet) >= fogFloorLimit {
-					limited = true
-					x = end + 1
+				} else if result.added >= budget.tiles || len(sheet) >= fogFloorLimit {
+					result.limited = true
 					continue
 				}
 				var discovered uint64
 				for mask != 0 {
 					bit := bits.TrailingZeros64(mask)
 					mask &= mask - 1
-					point := geom.ScenePoint{X: (float64((coord.X<<6)+bit) + .5) * step, Y: wy}
+					point := geom.ScenePoint{X: (float64((coord.X<<6)+bit) + .5) * step, Y: centerY * step}
 					if eye.sees(point) {
 						discovered |= 1 << bit
 					}
 				}
-				if discovered != 0 {
-					if block == nil {
-						block = &fogBlock{}
-						sheet[coord] = block
-						added++
-					}
-					block.rows[y&63] |= discovered
-					block.version = version
-					changed = true
+				if discovered == 0 {
+					continue
 				}
-				x = end + 1
+				if block == nil {
+					block = &fogBlock{}
+					sheet[coord] = block
+					result.added++
+				}
+				block.rows[y&63] |= discovered
+				block.version = version
+				result.changed = true
+				if len(block.detail) > 0 {
+					// Include interior tiles whose full bits now supersede
+					// their saved partial records.
+					if _, ok := scan.tiles[coord]; !ok {
+						scan.tiles[coord] = nil
+					}
+				}
 			}
 		}
 	}
+
+	coords := make([]fogCoord, 0, len(scan.tiles))
+	for coord := range scan.tiles {
+		coords = append(coords, coord)
+	}
+	slices.SortFunc(coords, compareFogCoords)
+	var scratch []byte
+	var cells []int
+	for _, coord := range coords {
+		block := sheet[coord]
+		newTile := block == nil
+		if newTile {
+			if result.added >= budget.tiles || len(sheet) >= fogFloorLimit {
+				result.limited = true
+				continue
+			}
+			block = &fogBlock{}
+		}
+		boundary := scan.tiles[coord]
+		cells = cells[:0]
+		if boundary != nil {
+			for cell := range boundary.heads {
+				cells = append(cells, cell)
+			}
+			slices.Sort(cells)
+		}
+		size := len(block.detail)
+		if scan.updateTile(block, coord, boundary, cells, &scratch, budget.detailBytes-result.detailDelta, &result) {
+			block.version = version
+			result.changed = true
+			result.detailDelta += len(block.detail) - size
+			if newTile {
+				sheet[coord] = block
+				result.added++
+			}
+		}
+	}
+	result.limited = result.limited || scan.limited
+	result.detailLOS = scan.detailLOS
 	return
+}
+
+func compareFogCoords(a, b fogCoord) int {
+	if a.Y != b.Y {
+		return cmp.Compare(a.Y, b.Y)
+	}
+	return cmp.Compare(a.X, b.X)
+}
+
+func fogDetailSize(payload int) int {
+	if payload == 0 {
+		return 0
+	}
+	return payload + 1
+}
+
+// Merge one sorted pass over prior records and new boundary cells. Copy the
+// encoded prefix only when the first record changes; unchanged tiles retain
+// their backing array, version and cached wire representation.
+func (s *fogScan) updateTile(block *fogBlock, coord fogCoord, boundary *fogBoundaryTile, cells []int, scratch *[]byte, available int, result *fogRevealResult) bool {
+	previous := block.detail
+	payload := max(0, len(previous)-1)
+	limit := min(fogTileDetailLimit, len(previous)+max(0, available))
+	offset := 1
+	changed, rewritten := false, false
+	var local [fogCellEdgeLimit]fogSegment
+	for offset < len(previous) || len(cells) > 0 {
+		index, old, size := 4096, fogCellDetail{}, 0
+		if offset < len(previous) {
+			index, old, size = readFogCell(previous[offset:])
+		}
+		hasBoundary := len(cells) > 0 && cells[0] <= index
+		if hasBoundary {
+			if cells[0] < index {
+				index, old, size = cells[0], fogCellDetail{}, 0
+			}
+			cells = cells[1:]
+		}
+		row, bit := index>>6, uint64(1)<<(index&63)
+		next := old
+		if block.rows[row]&bit != 0 {
+			next = fogCellDetail{}
+		} else if hasBoundary && s.detailLOS < fogDetailLOSMax && s.pointWork < fogDetailPointLimit {
+			result.boundaryCells++
+			x, y := (coord.X<<6)+(index&63), (coord.Y<<6)+row
+			if edges, ok := s.localEdges(x, y, boundary.heads[index], local[:0]); ok {
+				discovery, full := s.discover(x, y, edges, old)
+				if !full {
+					next, full = old.union(discovery)
+				}
+				if full {
+					block.rows[row] |= bit
+					next = fogCellDetail{}
+					changed = true
+				} else if next != old {
+					growth := next.size() - size
+					if growth > 0 && fogDetailSize(payload+growth) > limit {
+						result.limited = true
+						next = old
+					}
+				}
+			}
+		} else if hasBoundary {
+			result.limited = true
+		}
+		if next != old {
+			if !rewritten {
+				*scratch = append((*scratch)[:0], fogDetailVersion)
+				if offset > 1 {
+					*scratch = append(*scratch, previous[1:offset]...)
+				}
+				rewritten = true
+			}
+			payload += next.size() - size
+			if next.chord != 0 {
+				result.vectors++
+			}
+			if next.mask != 0 {
+				result.masks++
+			}
+		}
+		if rewritten {
+			*scratch = next.appendTo(*scratch, index)
+		}
+		offset += size
+	}
+	if rewritten {
+		block.detail = nil
+		if payload > 0 {
+			block.detail = make([]byte, len(*scratch))
+			copy(block.detail, *scratch)
+		}
+	}
+	return changed || rewritten
 }

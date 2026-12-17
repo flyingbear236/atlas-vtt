@@ -110,7 +110,7 @@ func (s *Server) flushNPCProjections(now time.Time) {
 			scene.npcWork.PlanMessages++
 			scene.npcWork.PlanEntries += uint64(len(patch.Plans))
 			p.delivery++
-			s.send(p, map[string]any{"type": "npcPlans", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcPlans": patch})
+			s.sendNPCPacket(p, scene, map[string]any{"type": "npcPlans", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcPlans": patch})
 		}
 	}
 	clear(s.npcPlansDirty)

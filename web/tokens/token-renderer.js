@@ -207,7 +207,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,impactOffsets,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
+export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -227,7 +227,7 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
  if(drag?.type==='token'&&tokens[drag.id]?.floorId===floorId)candidates.set(drag.id,tokens[drag.id]);
  const items=[];let animating=false,hoveredId;
  const addItem=(t,v,history)=>{
-  const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale+(impactOffsets?.get(t.id)||0),y=(v.y-camera.y)*camera.scale;
+  const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale,y=(v.y-camera.y)*camera.scale;
   if(x+diameter/2<-20||y+diameter/2<-20||x-diameter/2>viewport.w+20||y-diameter/2>viewport.h+20||resourceVisible&&!resourceVisible(v.x,v.y,t.size/2))return;
   const opacity=alpha*(t.hidden?.45:1)*(t.opacity??1)*(history?1:revealAlpha?.(t.id)??1);
   if(opacity>0&&npc?.has(t.id))npcDrawn?.add(t.id);

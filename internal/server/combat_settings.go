@@ -263,6 +263,18 @@ func (ss *Session) tokenMovementError(scene *Scene, t Token) error {
 	return ss.tokenStateBlockError(t)
 }
 
+// Blocking rules read only this character, the registry and combat settings.
+// Carry forward unaffected entries only across a fully accounted-for edit.
+func (ss *Session) retainUnchangedBlockStates(before uint64, changed map[string]bool) {
+	if ss.combatBlockCache == nil || ss.combatBlockCacheKey.character != before {
+		return
+	}
+	for id := range changed {
+		delete(ss.combatBlockCache, id)
+	}
+	ss.combatBlockCacheKey.character = ss.CharacterRevision
+}
+
 func (ss *Session) tokenStateBlockError(t Token) error {
 	if t.CharacterInstanceID == "" || !ss.hasTokenStateRules() {
 		return nil
@@ -299,7 +311,9 @@ func (ss *Session) tokenStateBlockError(t Token) error {
 		}
 		blocked = combatStatusFor(blockingRules, state) != nil
 	}
-	if len(ss.combatBlockCache) >= 256 {
+	// A full scene can walk the same 512 actors several times per action.
+	// Leave room for non-autonomous characters without flushing mid-pass.
+	if len(ss.combatBlockCache) >= 2*maxNPCRoutesPerScene {
 		clear(ss.combatBlockCache)
 	}
 	ss.combatBlockCache[t.CharacterInstanceID] = blocked

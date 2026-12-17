@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {IncomingDelay,RenderDiagnostics,summarize} from './render-diagnostics.js';
 import {Outbox} from '../session/reliability.js';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 
 function networkHarness(){
  const nodes=new Map(),mount={querySelector(key){if(!nodes.has(key))nodes.set(key,{value:'0'});return nodes.get(key);}};
@@ -29,6 +31,36 @@ test('disconnect and replacement invalidate both queues without cancelling a new
  assert.deepEqual(events,[['new',100]]);
  diag.transmit('move','stale');diag.disconnected(fresh,1000);t.advance(500);assert.equal(events.length,1);assert.equal(t.tasks.size,0);
 });
+
+test('NPC backlog retries the same action or final without reconnecting or consuming a later command',()=>{
+ const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ for(const position of [false,true]){
+  const t=clock(),sent=[],socket={readyState:1},client=position?'drag':'action';
+  const storage={getItem:()=>JSON.stringify({client,seq:27,queue:[]}),setItem(){}};
+  const box=new Outbox(storage,'k',cmd=>{sent.push(cmd);return true;},()=>{},()=>{});
+  const ctx={outbox:position?null:box,positionOutbox:position?box:null,stopped:false,socket,WebSocket:{OPEN:1},
+   setTimeout:t.schedule,clearTimeout:t.cancel,npcManager:{report:{visible:false}}};
+  const timer=position?'positionCommandTimer':'commandTimer';
+  ctx[timer]=t.schedule(()=>assert.fail('stale ACK timer fired'),8000);
+  runInNewContext(app.slice(app.indexOf('const deferredCommands='),app.indexOf('function initOutbox(')),ctx);
+  const kind=position?'final':'actionExecute',first=box.enqueue(kind,{}),second=box.enqueue(kind,{});
+  const msg={client,seq:28,errorCode:'npcBacklog'};
+  ctx.deferNPCCommand({...msg,seq:29},socket);
+  t.advance(300);assert.deepEqual(sent,[first]);
+  ctx.deferNPCCommand(msg,socket);
+  t.advance(500);assert.deepEqual(sent,[first,first]);
+  ctx.deferNPCCommand(msg,socket);
+  t.advance(899);assert.equal(sent.length,2);
+  t.advance(900);assert.equal(sent.length,3);
+  ctx.deferNPCCommand(msg,socket);
+  box.ack(msg);
+  t.advance(9000);
+  assert.deepEqual(sent,[first,first,first,second]);
+  ctx.deferNPCCommand({...msg,seq:29},socket);
+  ctx.socket={readyState:1};
+  t.advance(10000);assert.equal(sent.length,4);
+ }
+});
 test('a blocked delayed final never leaves the client and other transforms retain sequence numbers',()=>{
  const {t,diag,events,attach}=networkHarness();attach();diag.configure(0,0,100,0);
  let saved=JSON.stringify({client:'x',seq:0,queue:[]});
@@ -39,6 +71,27 @@ test('a blocked delayed final never leaves the client and other transforms retai
  box.cancelPositions(c=>c.token.id==='a',new Set([first]));
  t.advance(150);assert.deepEqual(events,[['3',100]]);assert.equal(box.inflight,true);
  assert.equal(new Outbox(storage,'k').data.queue[0].seq,3);
+});
+
+test('one missed final confirmation resends on the open socket and a late ACK cancels further action',()=>{
+ const app=readFileSync(new URL('../app.js',import.meta.url),'utf8'),sent=[];
+ let closes=0;
+ const socket={readyState:1,close(){closes++;}},storage={getItem:()=>JSON.stringify({client:'move',seq:0,queue:[]}),setItem(){}};
+ const box=new Outbox(storage,'k',cmd=>{sent.push(cmd);return true;},()=>{},()=>{});
+ const ctx={positionOutbox:box,stopped:false,socket,WebSocket:{OPEN:1},diag(){},commandMetadata:()=>({}),npcManager:{report:{visible:false}}};
+ runInNewContext(app.slice(app.indexOf('const deferredCommands='),app.indexOf('function initOutbox(')),ctx);
+ const first=box.enqueue('final',{}),second=box.enqueue('final',{});
+ ctx.awaitCommandAck(first,true,socket);
+ assert.deepEqual(sent,[first,first]);
+ assert.equal(closes,0);
+ box.ack(first);
+ ctx.awaitCommandAck(first,true,socket);
+ assert.deepEqual(sent,[first,first,second]);
+ assert.equal(closes,0);
+ ctx.awaitCommandAck(second,true,socket);
+ ctx.awaitCommandAck(second,true,socket);
+ assert.deepEqual(sent,[first,first,second,second]);
+ assert.equal(closes,1);
 });
 
 function clock(){let now=0,id=0;const tasks=new Map();return {now:()=>now,schedule(fn,ms){tasks.set(++id,{fn,at:now+ms});return id;},cancel(id){tasks.delete(id);},advance(to){while(true){const next=[...tasks].filter(([,t])=>t.at<=to).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;tasks.delete(next[0]);now=next[1].at;next[1].fn();}now=to;},tasks};}

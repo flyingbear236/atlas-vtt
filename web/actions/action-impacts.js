@@ -7,10 +7,6 @@ export function impactLabel(change){
  const delta=String(change.delta);
  return `${change.negative?'−':'+'}${delta.replace(/^[-+]/,'')} ${change.name}`;
 }
-export function impactShake(elapsed,negative){
- if(!negative||elapsed<0||elapsed>=320)return 0;
- return Math.sin(elapsed*.075)*5*(1-elapsed/320);
-}
 export function movementImpactTime(timing,move,now){
  if(!timing||!move||!Number.isFinite(timing.progress)||timing.progress<0||timing.progress>1)return now;
  return Math.max(now,move.start+move.duration*timing.progress);
@@ -28,13 +24,12 @@ function drawFlight(ctx,source,target,ratio,color,visible){
  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();
 }
 export class ActionImpacts{
- constructor(){this.entries=[];this.offsets=new Map();this.seen=new Set();}
+ constructor(){this.entries=[];this.seen=new Set();}
  get active(){return this.entries.length>0;}
  removeToken(id){
-  this.offsets.delete(id);
   if(this.entries.length)this.entries=this.entries.filter(e=>e.targetId!==id&&e.sourceId!==id);
  }
- clear(){this.entries.length=0;this.offsets.clear();this.seen.clear();this.clearForeground();}
+ clear(){this.entries.length=0;this.seen.clear();this.clearForeground();}
  clearForeground(){if(this.foreground){this.foreground.remove();this.foreground=null;}}
  remember(key){
   if(this.seen.has(key))return false;
@@ -89,10 +84,8 @@ export class ActionImpacts{
   return ms;
  }
  update(now){
-  this.offsets.clear();
   if(!this.entries.length)return;
   this.entries=this.entries.filter(e=>now-e.start-e.flight<(e.projectile?0:HIT));
-  for(const entry of this.entries){const shake=impactShake(now-entry.start-entry.flight,entry.negative);if(shake)this.offsets.set(entry.targetId,clamp((this.offsets.get(entry.targetId)||0)+shake,-7,7));}
  }
  // Use an ephemeral overlay only when the opaque FOV is itself on a
  // separate DOM canvas. No map raster is copied. Ordinary transparent fog

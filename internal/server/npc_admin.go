@@ -8,9 +8,9 @@ import (
 	geom "planar/internal/geometry"
 )
 
-// Cumulative work counters, not timings. Read together with the existing
-// persistence, websocket, frame and raster diagnostics.
+// Keep extra measurements out of high-frequency roster patches.
 type npcWork struct {
+	npcMeasurements                                                     `json:"-"`
 	Decisions, Retries, Searches, GraphBuilds, EdgeChecks, SeedAttempts uint64
 	AuraPairs, SightSchedules, PlanMessages, PlanEntries                uint64
 }
@@ -165,7 +165,7 @@ func (s *Server) flushNPCAdmin() {
 			views[scene] = scene.npcAdminView(ss, s.npcAdminDirty[scene])
 		}
 		p.delivery++
-		s.send(p, map[string]any{"type": "npcAdmin", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcAdmin": views[scene]})
+		s.sendNPCPacket(p, scene, map[string]any{"type": "npcAdmin", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcAdmin": views[scene]})
 	}
 	clear(s.npcAdminDirty)
 }

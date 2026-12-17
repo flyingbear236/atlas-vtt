@@ -11,10 +11,12 @@ const packet=(tiles,opts={})=>({sceneId:'s',grid:'g',floorId:'low',viewFloor:'lo
 function installPaths(t){
  const previous=globalThis.Path2D;
  globalThis.Path2D=class {
-  constructor(old){this.rectangles=old?.rectangles.slice()??[];}
+  constructor(old){this.rectangles=old?.rectangles.slice()??[];this.polygons=old?.polygons.slice()??[];}
   rect(...r){this.rectangles.push(r);}
-  addPath(other){this.rectangles.push(...other.rectangles);}
-  moveTo(){} lineTo(){} closePath(){}
+  addPath(other){this.rectangles.push(...other.rectangles);this.polygons.push(...other.polygons);}
+  moveTo(x,y){this.polygon=[[x,y]];}
+  lineTo(x,y){this.polygon.push([x,y]);}
+  closePath(){this.polygons.push(this.polygon);}
  };
  t.after(()=>{globalThis.Path2D=previous;});
 }
@@ -29,7 +31,7 @@ test('fog decodes signed tile coordinates, row boundaries and full tiles without
  data[511]=128;
  const p=packet([{x:-1,y:0,bits:data.toString('base64')},{x:0,y:0}]);
  assert.ok(f.accept(p,s));
- assert.ok(f.accept(p,s));
+ assert.equal(f.accept(p,s),false);
  f.frame(s.vision,false,0);
  const floor=f.floors.get('low'),path=floor.visiblePath(2,view);
  assert.deepEqual(path.rectangles,[[-128,0,4,4],[-2,126,2,2],[0,0,128,128]]);
@@ -38,6 +40,111 @@ test('fog decodes signed tile coordinates, row boundaries and full tiles without
  f.configure({...s,currentFloorId:'high'});
  assert.equal(f.accept(p,s),false);
  assert.equal(f.floors.get('low').tiles.size,2);
+});
+
+const emptyBase=Buffer.alloc(512).toString('base64');
+const details=hex=>Buffer.from(hex,'hex').toString('base64');
+// Version 1, left-half chord in cell 0, and a 2x2 corner mask in cell 1.
+const hybridTile=(x=0,y=0)=>({x,y,bits:emptyBase,detail:details('01001080000a01200303000000000000')});
+
+test('fog draws packed chords, masks and their union using signed tile coordinates',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),tile=hybridTile(-1,0);
+ f.configure(s);
+ assert.ok(f.accept(packet([tile]),s));
+ f.frame(s.vision,false,0);
+ const floor=f.floors.get('low'),path=floor.visiblePath(2,view);
+ assert.deepEqual(path.polygons,[[[-127,0],[-127,2],[-128,2],[-128,0]]]);
+ assert.deepEqual(path.rectangles,[[-126,0,.5,.5]]);
+ assert.equal(f.accept(packet([tile]),s),false);
+ const combined={...tile,detail:details('01003080000ac000000000000000')};
+ assert.ok(f.accept(packet([combined]),s));
+ f.frame(s.vision,false,1);
+ const replaced=floor.visiblePath(2,view);
+ assert.deepEqual(replaced.polygons,path.polygons);
+ assert.deepEqual(replaced.rectangles,[[-126.5,0,.5,.25]]);
+});
+
+test('invalid hybrid replacements preserve the last confirmed tile and never open a full tile',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),tile=hybridTile();
+ f.configure(s);
+ f.accept(packet([tile]),s);
+ f.frame(s.vision,false,0);
+ const floor=f.floors.get('low'),previous=floor.visiblePath(2,view);
+ const occupied=Buffer.alloc(512);
+ occupied[0]=1;
+ for(const invalid of [
+  {...tile,bits:undefined},
+  {...tile,bits:occupied.toString('base64')},
+  {...tile,detail:details('02001080000a')},
+  {...tile,detail:details('0100108000')},
+  {...tile,detail:details('010010000000')},
+  {...tile,detail:details('010020ffffffffffffffff')},
+  {...tile,detail:details('01001080000a001080000a')},
+  {...tile,detail:Buffer.alloc(8193).toString('base64')}
+ ]){
+  assert.equal(f.accept(packet([invalid]),s),false);
+ }
+ f.frame(s.vision,false,1);
+ assert.equal(floor.visiblePath(2,view),previous);
+});
+
+test('replacing a hybrid tile preserves its neighbors and coalesces pending versions',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state();
+ f.configure(s);
+ f.accept(packet([hybridTile(),hybridTile(1,0)]),s);
+ f.frame(s.vision,false,0);
+ const floor=f.floors.get('low');
+ floor.visiblePath(2,view);
+ const neighbor=floor.tiles.get('1,0').shape;
+ assert.ok(neighbor);
+ f.accept(packet([{x:0,y:0}]),s);
+ f.accept(packet([{x:0,y:0,bits:emptyBase}]),s);
+ f.frame(s.vision,false,1);
+ const path=floor.visiblePath(2,view);
+ assert.equal(floor.tiles.get('1,0').shape,neighbor);
+ assert.equal(path.polygons.length,1);
+ assert.deepEqual(path.rectangles,[[130,0,.5,.5]]);
+});
+
+test('geometry preparation continues across frames and overview retains isolated partial cells',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),v=s.vision;
+ f.configure(s);
+ f.accept(packet([hybridTile(1,0),hybridTile(-1,0),hybridTile()]),s);
+ const opts={scale:.3,x:0,y:0};
+ for(let i=0;i<3;i++){
+  f.frame(v,false,i,v,opts);
+  f.work.deadline=-Infinity;
+  const path=f.visiblePath(f.floors.get('low'),view);
+  assert.equal(path.polygons.length,i+1);
+  assert.equal(f.needsFrame(i),i<2);
+ }
+ assert.equal(f.overview,true);
+ f.frame(v,false,4,v,{scale:.5});
+ assert.equal(f.overview,true);
+ f.frame(v,false,5,v,{scale:1});
+ assert.equal(f.overview,false);
+});
+
+test('a highly fragmented tile falls back to confirmed complete blocks',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),base=Buffer.alloc(512),detail=Buffer.alloc(8191);
+ base.fill(255,448);
+ detail[0]=1;
+ for(let cell=0;cell<819;cell++){
+  const offset=1+cell*10;
+  detail.writeUInt16LE(0x2000|cell,offset);
+  for(let row=0;row<8;row++)detail[offset+2+row]=row%2?0x55:0xaa;
+ }
+ f.configure(s);
+ f.accept(packet([{x:0,y:0,bits:base.toString('base64'),detail:detail.toString('base64')}]),s);
+ f.frame(s.vision,false,0);
+ const floor=f.floors.get('low'),path=floor.visiblePath(2,view);
+ assert.deepEqual(path.rectangles,[[0,112,128,16]]);
+ assert.equal(floor.tiles.get('0,0').shape.emergency,true);
 });
 
 test('queued discoveries wait for the displayed maneuver, survive a skipped frame and never cross reset or preview',()=>{

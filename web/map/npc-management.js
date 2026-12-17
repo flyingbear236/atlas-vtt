@@ -1,5 +1,6 @@
 import {rectangleArea} from './area-editor.js';
 import {updateAssetArea} from '../scene/asset-selection.js';
+import {NPCDiagnostics} from './npc-diagnostics.js';
 import {paint} from '../themes/theme.js';
 
 export function mergeNPCAdmin(previous,patch){
@@ -73,7 +74,7 @@ export class NPCManagement{
  constructor(options){
   Object.assign(this,options);
   this.ids=new Set();
-  this.toggle=button('NPC',()=>this.opened?this.close():this.open());
+  this.toggle=button('NPC',()=>this.report.minimized?this.report.setCompact(false):this.opened?this.close():this.open());
   this.toggle.className='gm npc-toggle';this.toggle.hidden=true;this.toggle.title='Живая сцена и поведение NPC';
   this.stage.querySelector('.canvas-tools').append(this.toggle);
   this.panel=document.createElement('section');
@@ -81,6 +82,17 @@ export class NPCManagement{
   this.panel.innerHTML=`
    <header><strong>Живая сцена</strong><button type="button" class="subtle" data-close aria-label="Закрыть">×</button></header>
    <div class="npc-controls" data-global></div>
+   <form data-speed-form class="npc-inline">
+    <label>Скорость всех NPC сцены, ×<input data-speed type="number" step="any" min="0.1" max="10" value="1" required></label>
+    <button type="submit">Применить</button>
+   </form>
+   <div class="npc-controls"><button type="button" data-add>＋ Пустые токены</button><button type="button" data-report>Диагностика ↗</button></div>
+   <form data-spawn hidden>
+    <label>Сколько токенов создать (1–512)<input data-amount type="number" min="1" max="512" step="1" value="10" required></label>
+    <label class="npc-check"><input type="checkbox" data-enable> Сразу включить поведение NPC</label>
+    <small>Токены сохранятся на текущем этаже. Если места мало, группа не создастся.</small>
+    <button type="submit" class="primary">Выделить область и создать</button>
+   </form>
    <label class="npc-check"><input type="checkbox" data-auto> Временные места <small data-count></small></label>
    <details data-zones><summary>Зоны интереса</summary><div data-zone-list></div><div data-editor></div></details>
    <header><strong data-total></strong><button type="button" data-frame>Рамкой</button></header>
@@ -96,6 +108,17 @@ export class NPCManagement{
   this.el('all').onclick=()=>this.select(this.filtered.map(t=>t.id));
   this.el('none').onclick=()=>this.select([]);
   this.el('frame').onclick=()=>this.begin('selection');
+  this.report=new NPCDiagnostics(this);
+  this.el('report').onclick=()=>this.report.open();
+  this.el('speed-form').onsubmit=e=>{
+   e.preventDefault();
+   this.send({operation:'speed',speedScale:this.el('speed').valueAsNumber});
+  };
+  this.el('add').onclick=()=>this.showSpawn(!this.el('spawn').hidden);
+  this.el('spawn').onsubmit=e=>{
+   e.preventDefault();
+   this.begin('spawn');
+  };
   this.el('auto').onchange=e=>this.send({operation:'automatic',value:e.target.checked});
   for(const [op,title] of [['enable','Включить'],['pause','Пауза'],['resume','Возобновить'],['disable','Отключить']]){
    this.el('actions').append(button(title,()=>this.send({operation:op,ids:[...this.ids]}),op==='enable'?'primary':'subtle'));
@@ -109,9 +132,29 @@ export class NPCManagement{
  send(npcEdit){
   if(!this.allowed()||!this.opened||this.context!==this.key())return false;
   const state=this.getState();
+  // The largest roster exceeds the 16 KiB socket limit as hex strings.
+  // Keep the edit atomic by sending the 16-byte identifiers as one block.
+  if(npcEdit.ids?.length>400&&npcEdit.ids.length<=512&&npcEdit.ids.every(id=>/^[0-9a-f]{32}$/.test(id))){
+   const {ids,...rest}=npcEdit;
+   const bytes=ids.join('').replace(/../g,pair=>String.fromCharCode(parseInt(pair,16)));
+   npcEdit={...rest,packedIds:btoa(bytes)};
+  }
   const payload={sceneId:state.scene.id,previewRevision:state.previewRevision||0,npcEdit};
   if(new TextEncoder().encode(JSON.stringify(payload)).length>15000){this.toast('Слишком большая команда. Разделите группу на части');return false;}
   return this.queue('npcBehavior',payload);
+ }
+ showSpawn(hide=false){
+  this.el('spawn').hidden=hide;
+  if(!hide)this.el('amount').select();
+ }
+ spawn(bounds){
+  if(!this.allowed()||!this.opened||this.context!==this.key())return;
+  const state=this.getState(),count=this.el('amount').valueAsNumber;
+  if(!Number.isInteger(count)||count<1||count>512)return this.toast('Введите целое число от 1 до 512');
+  if(this.queue('npcSpawn',{sceneId:state.scene.id,floorId:this.floor(),previewRevision:state.previewRevision||0,
+   token:{color:this.color},npcSpawn:{count,bounds,enable:this.el('enable').checked}})){
+   this.showSpawn(true);this.toast('Отправлено на сервер · '+count+' токенов');
+  }
  }
  key(){return JSON.stringify([this.getState()?.id,this.getState()?.scene?.id,this.floor()]);}
  open(id){
@@ -123,6 +166,7 @@ export class NPCManagement{
   this.refresh();this.changed();
  }
  close(){
+  this.report.close();this.el('spawn').hidden=true;this.el('enable').checked=false;
   this.toggle.setAttribute('aria-pressed','false');
   this.opened=false;this.panel.hidden=true;this.mode='';this.gesture=null;this.draft=null;this.ids.clear();
   this.roster=[];this.filtered=[];this.rows=new Map();
@@ -131,11 +175,12 @@ export class NPCManagement{
  }
  sync(){
   if(!this.opened)return;
-  if(!this.allowed()||this.context!==this.key()||!this.admin)this.close();else this.refresh();
+  if(!this.allowed()||this.context!==this.key()||!this.admin)this.close();else if(!this.report.minimized)this.refresh();
  }
  update(patch){
   if(!this.opened)return;
   if(patch.config){this.sync();return;}
+  if(this.report.minimized)return;
   if(patch.temporary)this.count();
   for(const id of Object.keys(patch.statuses))this.status(id);
   this.diagnostics();
@@ -147,6 +192,7 @@ export class NPCManagement{
   this.el('global').replaceChildren(
    button(cfg.paused?'Снять паузу сцены':'Пауза сцены',()=>this.send({operation:'pauseScene',value:!cfg.paused}),cfg.paused?'primary':'subtle'),
    button(cfg.editing?'Завершить правку':'Пауза для правки',()=>this.send({operation:'editScene',value:!cfg.editing}),cfg.editing?'primary':'subtle'));
+  if(document.activeElement!==this.el('speed'))this.el('speed').value=cfg.speedScale||1;
   this.el('auto').checked=cfg.automatic;this.count();
   const list=this.el('zone-list');list.replaceChildren();
   for(const z of this.zones)list.append(button(z.name+' · вес '+z.weight,()=>this.editZone(z)));
@@ -254,12 +300,19 @@ export class NPCManagement{
  begin(mode,zone){
   if(!this.prepare())return;
   this.mode=mode;this.draft=zone;this.panel.hidden=true;
-  this.toast(mode==='selection'?'Обведите NPC рамкой. Esc отменяет выбор':'Обведите зону на карте. Esc отменяет действие');
+  if(this.report?.visible)this.report.panel.hidden=true;
+  this.toast(mode==='spawn'?'Обведите место для '+this.el('amount').value+' токенов. Esc отменяет создание':mode==='selection'?'Обведите NPC рамкой. Esc отменяет выбор':'Обведите зону на карте. Esc отменяет действие');
   this.changed();
  }
  escape(){
   if(!this.opened)return false;
-  if(this.mode){this.gesture=null;this.mode='';this.panel.hidden=false;this.changed();}else this.close();
+  if(this.report?.minimized)return false;
+  if(!this.mode&&this.report?.visible){this.report.close();return true;}
+  if(this.mode){
+   this.gesture=null;this.mode='';this.panel.hidden=false;
+   if(this.report?.visible)this.report.panel.hidden=false;
+   this.changed();
+  }else this.close();
   return true;
  }
  down(e,point){
@@ -276,12 +329,13 @@ export class NPCManagement{
   this.escape();
   if(!point||!g.moved||!this.allowed()||this.context!==this.key())return true;
   const bounds=npcRectangle(g.start,g.current);
-  if(mode==='selection')this.select(npcInFrame(this.roster,bounds,t=>this.pose(this.getState().tokens?.[t.id]||this.getState().tokenCatalog?.[t.id]||t)));
+  if(mode==='spawn')this.spawn(bounds);
+  else if(mode==='selection')this.select(npcInFrame(this.roster,bounds,t=>this.pose(this.getState().tokens?.[t.id]||this.getState().tokenCatalog?.[t.id]||t)));
   else this.editZone({...(this.draft||{id:'place_'+(crypto.randomUUID?.()||Date.now()),floorId:this.floor(),name:'',weight:5,stayMin:0,stayMax:0,activity:'stay'}),bounds});
   return true;
  }
  draw(ctx){
-  if(!this.opened||!this.admin||this.context!==this.key())return;
+  if(!this.opened||this.report.minimized||!this.admin||this.context!==this.key())return;
   const scale=this.camera().scale;
   ctx.save();ctx.lineWidth=2/scale;ctx.setLineDash([6/scale,4/scale]);ctx.font=(12/scale)+'px sans-serif';
   const box=(b,color,name)=>{

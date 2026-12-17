@@ -23,6 +23,8 @@ type peer struct {
 	sightArtwork                 sightArtwork
 	npcPlans                     map[string]npcSentPlan
 	npcClockAt                   time.Time
+	npcDiagnosticAt              time.Time
+	wsIn, wsOut, npcOut          uint64
 	motionSource                 string
 	conn                         *websocket.Conn
 	member                       *Member
@@ -116,6 +118,7 @@ func (p *peer) enqueue(v any) bool {
 	}
 	select {
 	case p.out <- v:
+		p.wsOut += uint64(size)
 		return true
 	default:
 		if size != 0 {
@@ -469,6 +472,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			p.wsIn += uint64(msg.wireBytes)
 			s.handleMessage(ss, p, msg, receivedAt)
 		}
 		if s.actor != nil {
@@ -497,7 +501,9 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 			_ = s.settleNPCEvents(time.Now())
 		}
 	}
-	if msg.Type == "diagnosticPing" {
+	if msg.Type == "npcDiagnostics" {
+		s.sendNPCDiagnostics(ss, p, msg)
+	} else if msg.Type == "diagnosticPing" {
 		s.send(p, map[string]any{"type": "diagnosticPong", "diagnosticNonce": msg.DiagnosticNonce})
 	} else if msg.Type == "npcClock" {
 		now := time.Now()

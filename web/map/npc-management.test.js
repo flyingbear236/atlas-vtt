@@ -113,3 +113,51 @@ test('a late passage, manual takeover and combat reset keep different confirmed 
  assert.deepEqual(restored[0].get('npc'),mark);
  assert.equal(restored[1].size,0);
 });
+
+test('batch placement binds one command to the selected rectangle and GM context',()=>{
+ const messages=[],state={id:'c',scene:{id:'s'},previewRevision:3},event={button:0,pointerId:1};
+ const inputs={amount:{valueAsNumber:512},enable:{checked:true},spawn:{}};
+ const m=Object.assign(Object.create(NPCManagement.prototype),{
+  el:name=>inputs[name],allowed:()=>true,opened:true,getState:()=>state,floor:()=>'f',color:'#abcdef',
+  panel:{},camera:()=>({scale:1}),changed(){},toast(){},queue:(kind,payload)=>messages.push([kind,payload])
+ });
+ m.context=m.key();
+ const draw=p=>{m.mode='spawn';m.down(event,{x:300,y:150});m.up(event,p);};
+ draw(null);
+ assert.equal(messages.length,0);
+ draw({x:-10,y:15});
+ assert.deepEqual(messages,[['npcSpawn',{sceneId:'s',floorId:'f',previewRevision:3,token:{color:'#abcdef'},
+  npcSpawn:{count:512,enable:true,bounds:{left:-10,top:15,right:300,bottom:150}}}]]);
+ inputs.amount.valueAsNumber=513;draw({x:1,y:1});
+ inputs.amount.valueAsNumber=1;state.scene.id='other';draw({x:1,y:1});
+ assert.equal(messages.length,1);
+});
+
+test('all 512 generated IDs fit one reliable settings command',()=>{
+ const state={id:'c',scene:{id:'s'}},sent=[];
+ const m=Object.assign(Object.create(NPCManagement.prototype),{
+  allowed:()=>true,opened:true,getState:()=>state,floor:()=>'f',queue:(kind,payload)=>sent.push(payload)
+ });
+ m.context=m.key();
+ const ids=Array.from({length:512},(_,i)=>i.toString(16).padStart(32,'0'));
+ m.send({operation:'settings',ids,settings:{speed:30}});
+ assert.equal(sent.length,1);
+ assert.ok(JSON.stringify(sent[0]).length<15000);
+ assert.equal(Buffer.from(sent[0].npcEdit.packedIds,'base64').toString('hex'),ids.join(''));
+});
+
+test('scene multiplier uses the reliable editor channel independently of diagnostic polling',t=>{
+ const controls=new Map(),messages=[],state={id:'c',scene:{id:'s'},previewRevision:7};
+ class Element{
+  append(){}
+  querySelector(key){if(!controls.has(key))controls.set(key,new Element());return controls.get(key);}
+ }
+ t.after(()=>{delete globalThis.document;});
+ globalThis.document={createElement:()=>new Element()};
+ const m=new NPCManagement({stage:new Element(),floor:()=>'f',getState:()=>state,allowed:()=>true,
+  queue:(kind,payload)=>messages.push([kind,payload]),transmit:()=>assert.fail('wrong channel')});
+ m.opened=true;m.context=m.key();
+ m.el('speed').valueAsNumber=1.5;
+ m.el('speed-form').onsubmit({preventDefault(){}});
+ assert.deepEqual(messages,[['npcBehavior',{sceneId:'s',previewRevision:7,npcEdit:{operation:'speed',speedScale:1.5}}]]);
+});

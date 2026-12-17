@@ -200,6 +200,7 @@ test('hand tool selects and drags allowed tokens; empty map and forced pan keep 
  const token={id:'a',characterInstanceId:'hero',floorId:'f',x:10,y:15},calls=[];
  const context={performance:{now:()=>100},canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
   socket:{readyState:1},WebSocket:{OPEN:1},pendingActiveSwitch:null,confirmedCombatMoves:new Set(),outbox:null,positionOutbox:null,
+  npcManager:{mode:''},npcPlayback:{plans:new Map()},
   setControlCursor(){},flushIdleAim(){},controlledToken:()=>null,lookTokenPose:t=>t,queuedPose:()=>null,
   pendingLookAngle:()=>0,probeLookAngle(){},steeringState:()=>({}),rpgContext:'',
   hideAreaInspection(){},point:e=>({x:e.x,y:e.y}),targetedTokenAt:()=>token,canMove:()=>true,isEditorView:()=>false,

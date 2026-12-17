@@ -22,7 +22,7 @@ func sceneContentCommand(commandType string) bool {
 	}
 	switch commandType {
 	case "areaCreate", "areaDelete", "areaGeometrySet", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
-		"npcRouteSet", "npcRouteStop", "npcBehavior",
+		"npcRouteSet", "npcRouteStop", "npcBehavior", "npcSpawn",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
 		"transitionCreate", "transitionUpdate", "transitionDelete",
@@ -119,6 +119,18 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	}
 	if issue == "" {
 		switch command.Type {
+		case "npcSpawn":
+			if command.Seq == 0 || peer.playerPreview || peer.sceneID != scene.ID || command.FloorID != currentFloorForPeer(peer, scene) || !previewContextMatches(peer, command) {
+				issue = "Создание токенов недоступно"
+				break
+			}
+			var err error
+			restore, err = scene.spawnNPCs(session, command, &clock)
+			if err != nil {
+				issue = err.Error()
+				break
+			}
+			changed, structural = true, true
 		case "npcBehavior":
 			if command.Seq == 0 || command.NPCEdit == nil || peer.playerPreview || peer.sceneID != scene.ID || !previewContextMatches(peer, command) {
 				issue = "Управление NPC недоступно"
@@ -1170,7 +1182,18 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			if geometryChangesAreas {
 				clock.publish(s, time.Now())
 			}
-		case command.Type == "mapToolsSet":
+		case command.Type == "mapToolsSet" || command.Type == "npcSpawn":
+			if command.Type == "npcSpawn" {
+				s.syncNPCBehavior(session, scene, time.Now())
+				clock.publish(s, time.Now())
+				s.publishBestiaryChanged(session)
+				s.refreshCharacterWatches(session, nil, true)
+				for p := range s.peers {
+					if p.session == session.ID && p.sceneID == scene.ID {
+						p.previewChoicesSent = false
+					}
+				}
+			}
 			if structural {
 				var catalog map[string]GMTokenLocator
 				for p := range s.peers {

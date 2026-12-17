@@ -31,6 +31,7 @@ type Server struct {
 	mu              sync.Mutex
 	fog             fogQueue
 	npcEvents       npcEventHeap
+	npcDecisions    npcEventHeap
 	npcAdminDirty   map[*Scene]map[string]bool
 	npcRandom       func() float64
 	npcPlansDirty   map[*Scene]map[string]*npcRoute

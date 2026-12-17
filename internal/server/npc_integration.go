@@ -161,7 +161,7 @@ func (s *Server) replanSessionNPCs(ss *Session, at time.Time) {
 
 func npcPoseCommand(kind string) bool {
 	switch kind {
-	case "move", "final", "combatMove", "visionDirection", "visionDirectionPreview", "visionDirectionFinal", "properties", "delete", "create", "npcRouteSet", "npcRouteStop":
+	case "move", "final", "combatMove", "visionDirection", "visionDirectionPreview", "visionDirectionFinal", "properties", "delete", "create", "npcSpawn", "npcRouteSet", "npcRouteStop":
 		return true
 	}
 	return false
@@ -203,7 +203,7 @@ func npcMotionRegion(ss *Session, scene *Scene, t Token, c Command) SceneRegion 
 // boundary, first settle elapsed events and then align only the routes the
 // operation can touch. The command operates at that one captured instant.
 // This is an explicit write path; snapshot and region reads use tokenAt.
-func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time) (func(), error) {
+func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time) (func(*ChangeSet), error) {
 	if err := s.settleNPCEvents(now); err != nil {
 		return nil, err
 	}
@@ -212,9 +212,15 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		id = p.sceneID
 	}
 	scene := ss.Scenes[id]
+	if c.Type == "npcSpawn" {
+		if scene == nil || p.sceneID != scene.ID || !memberIsGM(p.member) || p.playerPreview || !previewContextMatches(p, c) || (!scene.hasAuras() && !scene.ObstacleSettings.FieldOfView) {
+			return nil, nil
+		}
+		c.Token.ID = ""
+	}
 	if c.Type == "npcBehavior" && scene != nil && p.sceneID == scene.ID && memberIsGM(p.member) && !p.playerPreview && c.NPCEdit != nil {
 		switch c.NPCEdit.Operation {
-		case "pauseScene", "editScene":
+		case "pauseScene", "editScene", "speed":
 			s.checkpointSceneNPCs(scene, now)
 		case "zone":
 			if z := c.NPCEdit.Zone; z != nil {
@@ -302,18 +308,35 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	}
 	oldCharacters, oldRegistry, oldCampaign := ss.CharacterRevision, ss.RegistryRevision, ss.CampaignRevision
 	oldInterval, oldTimeDisabled := ss.RealIntervalMS, ss.EffectTimeDisabled
-	return func() {
+	return func(committed *ChangeSet) {
 		var changedContact bool
 		if old.ID != "" {
 			t := scene.Tokens[old.ID]
 			changedContact = t.ID == "" || t.FloorID != old.FloorID || auraPoint(t) != auraPoint(old) ||
 				t.TransitionRevision != old.TransitionRevision || t.CharacterInstanceID != old.CharacterInstanceID ||
 				!slices.Equal(t.OwnerIDs, old.OwnerIDs)
-		} else if c.Type == "create" && scene != nil {
+		} else if (c.Type == "create" || c.Type == "npcSpawn") && scene != nil {
 			changedContact = scene.Revision != oldRevision
 		}
-		changedAreas := scene != nil && trackAreaEdit && npcAreasChanged(oldAreas, scene.Areas)
+		var areas npcAreaChange
+		if scene != nil && trackAreaEdit {
+			areas = s.changedNPCAreas(ss, scene, oldAreas)
+		}
 		changedClock := oldInterval != ss.RealIntervalMS || oldTimeDisabled != ss.EffectTimeDisabled
+		// A single hit bumps the campaign-wide character revision. Only use
+		// the action's write set if it accounts for the entire revision span
+		// (a separate clock flush may have run before the action).
+		var changedCharacters map[string]bool
+		if ss.CharacterRevision != oldCharacters && committed != nil &&
+			committed.Before.Character == oldCharacters && committed.After.Character == ss.CharacterRevision {
+			changedCharacters = make(map[string]bool)
+			for _, change := range committed.Changes {
+				if change.Key.Entity == "character" {
+					changedCharacters[change.Key.ID] = true
+				}
+			}
+			ss.retainUnchangedBlockStates(oldCharacters, changedCharacters)
+		}
 		for _, r := range routes {
 			target := r.scene
 			if target.npcRoutes[r.tokenID] != r {
@@ -348,8 +371,13 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 				continue
 			}
 			contactChanged := (changedContact && target == scene || c.Type == "memberUpdate" && ss.CampaignRevision != oldCampaign) && target.hasAuras()
-			if contactChanged || changedAreas && target == scene || ss.RegistryRevision != oldRegistry ||
-				(changedClock || ss.CharacterRevision != oldCharacters) && npcTimingChanged(r, t) {
+			areaChanged := target == scene && areas.affects(r)
+			if areaChanged {
+				target.npcWork.AreaReplans++
+			}
+			characterChanged := ss.CharacterRevision != oldCharacters && (changedCharacters == nil || changedCharacters[t.CharacterInstanceID])
+			if contactChanged || areaChanged || ss.RegistryRevision != oldRegistry ||
+				(changedClock || characterChanged) && npcTimingChanged(r, t) {
 				s.planNPC(r, now, false)
 			} else if c.Type == "properties" && t.ID == old.ID && !tokensEqual(old, t) {
 				s.markNPCPlan(r)
@@ -367,7 +395,7 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	}, nil
 }
 
-func npcClockChanges(batch *effectClockBatch) map[*npcRoute]bool {
+func (s *Server) npcClockChanges(batch *effectClockBatch) map[*npcRoute]bool {
 	ss := batch.ss
 	affected := map[*npcRoute]bool{}
 	for cid := range batch.changed {
@@ -380,27 +408,113 @@ func npcClockChanges(batch *effectClockBatch) map[*npcRoute]bool {
 		}
 	}
 	for scene, before := range batch.areaBefore {
-		if npcAreasChanged(before, scene.Areas) {
+		if areas := s.changedNPCAreas(ss, scene, before); areas.changed {
 			for _, r := range scene.npcRoutes {
-				affected[r] = true
+				if areas.affects(r) {
+					affected[r] = true
+				}
 			}
 		}
 	}
 	return affected
 }
 
-func npcAreasChanged(before, after []AreaEffect) bool {
-	if len(before) != len(after) {
+// Only the current leg and its published lookahead have been simulated.
+// Later legs will evaluate the then-current areas when they start.
+type npcAreaChange struct {
+	changed bool
+	floor   string // empty for changes requiring a scene-wide refresh
+	bounds  SceneRegion
+}
+
+func (c npcAreaChange) affects(r *npcRoute) bool {
+	if !c.changed || c.floor == "" {
+		return c.changed
+	}
+	return r.floor == c.floor && (regionOverlaps(c.bounds, npcSweep(r.step, 0)) ||
+		r.nextStep != nil && regionOverlaps(c.bounds, npcSweep(*r.nextStep, 0)))
+}
+
+func sameNPCArea(a, b AreaEffect) bool {
+	return a.ID == b.ID && a.Paused == b.Paused && a.BlocksVision == b.BlocksVision && a.GeometryRevision == b.GeometryRevision &&
+		a.FloorID == b.FloorID && a.Center == b.Center && a.RadiusMeters == b.RadiusMeters && (a.Aura == nil) == (b.Aura == nil)
+}
+
+func (s *Server) changedNPCAreas(ss *Session, scene *Scene, before []AreaEffect) npcAreaChange {
+	after := scene.Areas
+	for len(before) > 0 && len(after) > 0 && sameNPCArea(before[0], after[0]) {
+		before, after = before[1:], after[1:]
+	}
+	if len(before)+len(after) == 0 {
+		return npcAreaChange{}
+	}
+	// Trim the unchanged suffix too. Several overlapping zones may be
+	// inserted by one action or expire together on the same tick.
+	for len(before) > 0 && len(after) > 0 && sameNPCArea(before[len(before)-1], after[len(after)-1]) {
+		before, after = before[:len(before)-1], after[:len(after)-1]
+	}
+	all := npcAreaChange{changed: true}
+	scale := scene.MapTools.Calibration.MetersPerUnit
+	if !(scale > 0) {
+		return all
+	}
+	var change npcAreaChange
+	sight := false
+	include := func(a AreaEffect) bool {
+		if a.Aura != nil || a.FloorID == "" || !(a.RadiusMeters > 0) || change.changed && change.floor != a.FloorID {
+			return false
+		}
+		sight = sight || a.BlocksVision
+		// Include the tolerances of containsPoint and npcStaticBoundary.
+		radius := (a.RadiusMeters+1e-9)/scale + 1e-8
+		x, y := a.Center.X, a.Center.Y
+		if !change.changed {
+			change = npcAreaChange{changed: true, floor: a.FloorID, bounds: SceneRegion{Left: x, Right: x, Top: y, Bottom: y}}
+		}
+		b := &change.bounds
+		b.Left, b.Right = min(b.Left, x-radius), max(b.Right, x+radius)
+		b.Top, b.Bottom = min(b.Top, y-radius), max(b.Bottom, y+radius)
 		return true
 	}
-	for i, a := range after {
-		old := before[i]
-		if a.ID != old.ID || a.Paused != old.Paused || a.GeometryRevision != old.GeometryRevision ||
-			a.FloorID != old.FloorID || a.Center != old.Center || a.RadiusMeters != old.RadiusMeters {
-			return true
+	// Several expirations can surround an unchanged aura. Inspect only
+	// changed IDs so that the aura does not force a global route refresh.
+	var oldByID map[string]AreaEffect
+	if len(before) != 0 && len(after) != 0 {
+		oldByID = make(map[string]AreaEffect, len(before))
+		for _, a := range before {
+			oldByID[a.ID] = a
 		}
 	}
-	return false
+	for _, a := range after {
+		if old, ok := oldByID[a.ID]; ok && sameNPCArea(old, a) {
+			delete(oldByID, a.ID)
+			continue
+		}
+		if !include(a) {
+			return all
+		}
+	}
+	for _, a := range before {
+		if oldByID != nil {
+			if _, changed := oldByID[a.ID]; !changed {
+				continue
+			}
+		}
+		if !include(a) {
+			return all
+		}
+	}
+	// A wholesale reorder is rare. Preserve the previous conservative
+	// behavior when no IDs changed but their relative order did.
+	if !change.changed {
+		return all
+	}
+	if sight {
+		// Smoke can change a distant observer's visibility. Refresh all
+		// observation deadlines without replacing unrelated movement plans.
+		s.markNPCSight(ss, scene)
+	}
+	return change
 }
 
 // Changes from the existing clock are already committed. Preserve an
@@ -408,7 +522,7 @@ func npcAreasChanged(before, after []AreaEffect) bool {
 // replacing an affected schedule or cancelling it on a blocking state.
 func (s *Server) refreshNPCsAfterClock(batch *effectClockBatch, now time.Time) {
 	ss := batch.ss
-	for r, changedArea := range npcClockChanges(batch) {
+	for r, changedArea := range s.npcClockChanges(batch) {
 		t := r.scene.Tokens[r.tokenID]
 		if ss.tokenStateBlockError(t) != nil {
 			s.checkpointNPC(r, now, true)
@@ -419,6 +533,9 @@ func (s *Server) refreshNPCsAfterClock(batch *effectClockBatch, now time.Time) {
 			continue
 		}
 		if changedArea || npcTimingChanged(r, t) {
+			if changedArea {
+				r.scene.npcWork.AreaReplans++
+			}
 			s.checkpointNPC(r, now, true)
 			s.planNPC(r, now, false)
 		}

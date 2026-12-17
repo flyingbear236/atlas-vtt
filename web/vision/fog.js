@@ -1,53 +1,146 @@
-// The server sends complete 64x64 tiles. The wire order is little-endian,
-// least significant bit first. A missing payload means a wholly explored tile.
-const TILE=64, MAX_TILES=1024, MAX_RECTS=32768;
-const tileKey=t=>t.x+','+t.y;
+const TILE=64, MAX_TILES=1024, MAX_SHAPES=32768, MAX_TILE_SHAPES=2048;
+const MAX_TILE_DETAIL=8*1024, PREPARE_MS=1;
 
-function decodeTile(tile){
- if(!tile.bits)return null;
- const raw=atob(tile.bits);
- if(raw.length!==512)throw new Error('Invalid fog tile');
- const data=new Uint8Array(512);
- for(let i=0;i<512;i++)data[i]=raw.charCodeAt(i);
- return data;
+function fogBytes(encoded,min,max){
+ if(typeof encoded!=='string'||encoded.length>4*Math.ceil(max/3))throw new Error('Invalid fog payload');
+ const raw=atob(encoded);
+ if(raw.length<min||raw.length>max)throw new Error('Invalid fog payload size');
+ const bytes=new Uint8Array(raw.length);
+ for(let i=0;i<bytes.length;i++)bytes[i]=raw.charCodeAt(i);
+ return bytes;
 }
 
-function tilePath(tile,step){
- const path=new Path2D(),left=tile.x*TILE,top=tile.y*TILE;
- if(!tile.data){
-  path.rect(left*step,top*step,TILE*step,TILE*step);
-  return {path,count:1};
+function perimeterSides(point){
+ const side=point>>8;
+ return (1<<side)|((point&255)===0?1<<((side+3)&3):0);
+}
+
+function decodeTile(tile){
+ const data=tile.bits==null?null:fogBytes(tile.bits,512,512);
+ const detail=tile.detail==null?null:fogBytes(tile.detail,2,MAX_TILE_DETAIL);
+ if(detail){
+  if(!data||detail[0]!==1)throw new Error('Invalid fog detail version');
+  let previous=-1;
+  for(let offset=1;offset<detail.length;){
+   const header=detail[offset]|(detail[offset+1]<<8),index=header&4095,kind=header>>12;
+   offset+=2;
+   if(index<=previous||kind<1||kind>3||(data[index>>3]&(1<<(index&7))))throw new Error('Invalid fog detail cell');
+   previous=index;
+   if(kind&1){
+    const points=detail[offset]|(detail[offset+1]<<8)|(detail[offset+2]<<16);
+    if(offset+3>detail.length||points>=1<<20||(perimeterSides(points&1023)&perimeterSides(points>>10)))throw new Error('Invalid fog chord');
+    offset+=3;
+   }
+   if(kind&2){
+    if(offset+8>detail.length)throw new Error('Invalid fog detail mask size');
+    let union=0,intersection=255;
+    for(let i=0;i<8;i++){union|=detail[offset+i];intersection&=detail[offset+i];}
+    if(!union||intersection===255)throw new Error('Invalid fog detail mask');
+    offset+=8;
+   }
+  }
  }
- // Merge consecutive equal rows and horizontal runs. Adjacent runs share
- // exact world coordinates and are filled together, including at tile seams.
- const data=tile.data;
+ return {x:tile.x,y:tile.y,data,detail};
+}
+
+function sameBytes(a,b){
+ return a===b||!!a&&!!b&&a.length===b.length&&a.every((byte,i)=>byte===b[i]);
+}
+
+// Shared by the base tile and the local 8x8 masks. Merge equal rows and runs
+// into rectangles, with a bound on native Path2D commands.
+function appendRuns(path,data,offset,size,left,top,step,budget){
+ const stride=size>>3;
  let count=0;
- for(let y=0;y<TILE;){
-  const row=y*8;
+ for(let y=0;y<size;){
+  const row=offset+y*stride;
   let end=y+1;
-  while(end<TILE){
+  while(end<size){
    let i=0;
-   while(i<8&&data[row+i]===data[end*8+i])i++;
-   if(i!==8)break;
+   while(i<stride&&data[row+i]===data[offset+end*stride+i])i++;
+   if(i!==stride)break;
    end++;
   }
-  for(let x=0;x<TILE;){
+  for(let x=0;x<size;){
    if(!(data[row+(x>>3)]&(1<<(x&7)))){x++;continue;}
    const start=x++;
-   while(x<TILE&&(data[row+(x>>3)]&(1<<(x&7))))x++;
+   while(x<size&&(data[row+(x>>3)]&(1<<(x&7))))x++;
+   if(count===budget)return -1;
    path.rect((left+start)*step,(top+y)*step,(x-start)*step,(end-y)*step);
    count++;
   }
   y=end;
  }
- return {path,count};
+ return count;
 }
 
-// On exceptionally fragmented maps keep complete 8x8 patches at overview
-// scale. Every surviving rectangle is a subset of the confirmed bits.
-function overviewPath(tile,step){
- const path=new Path2D();
- for(let row=0;row<64;row+=8){
+function perimeterX(point){
+ switch(point>>8){
+ case 0:return (point&255)/256;
+ case 1:return 1;
+ case 2:return 1-(point&255)/256;
+ default:return 0;
+ }
+}
+
+function appendChord(path,left,top,step,start,end){
+ path.moveTo((left+perimeterX(start))*step,(top+perimeterX((start+768)&1023))*step);
+ path.lineTo((left+perimeterX(end))*step,(top+perimeterX((end+768)&1023))*step);
+ if(start<end)start+=1024;
+ for(let corner=(end|255)+1;corner<start;corner+=256){
+  const point=corner&1023;
+  path.lineTo((left+perimeterX(point))*step,(top+perimeterX((point+768)&1023))*step);
+ }
+ path.closePath();
+}
+
+function tilePath(tile,step,overview){
+ const path=new Path2D(),left=tile.x*TILE,top=tile.y*TILE;
+ if(!tile.data){
+  path.rect(left*step,top*step,TILE*step,TILE*step);
+  return {path,count:1,emergency:false};
+ }
+ let count=appendRuns(path,tile.data,0,TILE,left,top,step,MAX_TILE_SHAPES);
+ if(count<0)return emergencyPath(tile,step);
+ const detail=tile.detail;
+ const full=(x,y)=>(tile.data[y*8+(x>>3)]&(1<<(x&7)))!==0;
+ for(let offset=1;offset<(detail?.length??0);){
+  const header=detail[offset]|(detail[offset+1]<<8),index=header&4095,kind=header>>12;
+  offset+=2;
+  const x=index&63,y=index>>6;
+  // At overview scale keep isolated partial cells, including narrow passages.
+  const show=!overview||x===0||x===63||y===0||y===63||
+   !(full(x-1,y)||full(x+1,y)||full(x,y-1)||full(x,y+1));
+  if(kind&1){
+   if(show){
+    if(count+2>MAX_TILE_SHAPES)return emergencyPath(tile,step);
+    const points=detail[offset]|(detail[offset+1]<<8)|(detail[offset+2]<<16);
+    appendChord(path,left+x,top+y,step,points&1023,points>>10);
+    count+=2;
+   }
+   offset+=3;
+  }
+  if(kind&2){
+   if(show){
+    const runs=appendRuns(path,detail,offset,8,(left+x)*8,(top+y)*8,step/8,MAX_TILE_SHAPES-count);
+    if(runs<0)return emergencyPath(tile,step);
+    count+=runs;
+   }
+   offset+=8;
+  }
+ }
+ return {path,count,emergency:false};
+}
+
+// A bounded fallback for very fragmented tiles. Only complete blocks survive.
+function emergencyPath(tile,step){
+ const path=new Path2D(),left=tile.x*TILE,top=tile.y*TILE;
+ if(!tile.data){
+  path.rect(left*step,top*step,TILE*step,TILE*step);
+  return {path,count:1,emergency:true};
+ }
+ let count=0;
+ for(let row=0;row<TILE;row+=8){
   let mask=255;
   for(let y=row;y<row+8;y++){
    for(let x=0;x<8;x++)if(tile.data[y*8+x]!==255)mask&=~(1<<x);
@@ -56,10 +149,11 @@ function overviewPath(tile,step){
    if(!(mask&(1<<x))){x++;continue;}
    const start=x++;
    while(x<8&&(mask&(1<<x)))x++;
-   path.rect((tile.x*TILE+start*8)*step,(tile.y*TILE+row)*step,(x-start)*8*step,8*step);
+   path.rect((left+start*8)*step,(top+row)*step,(x-start)*8*step,8*step);
+   count++;
   }
  }
- return path;
+ return {path,count,emergency:true};
 }
 
 class FogFloor {
@@ -68,54 +162,107 @@ class FogFloor {
   this.pending=new Map();
   this.newTiles=0;
   this.path=null;
-  this.rects=0;
+  this.shapeCost=0;
  }
  releasePaths(){
   this.path=null;
-  this.rects=0;
-  for(const tile of this.tiles.values())tile.shape=tile.overview=null;
+  this.shapeCost=0;
+  for(const tile of this.tiles.values())tile.shape=null;
  }
- update(){
+ accept(tiles){
+  let changed=false;
+  for(const tile of tiles){
+   if(!Number.isSafeInteger(tile?.x)||!Number.isSafeInteger(tile?.y))continue;
+   const key=tile.x+','+tile.y,old=this.pending.get(key)??this.tiles.get(key);
+   if(!old&&this.tiles.size+this.newTiles>=MAX_TILES)continue;
+   let decoded;
+   try{decoded=decodeTile(tile);}catch{continue;}
+   if(old&&sameBytes(old.data,decoded.data)&&sameBytes(old.detail,decoded.detail))continue;
+   if(!old)this.newTiles++;
+   this.pending.set(key,decoded);
+   changed=true;
+  }
+  return changed;
+ }
+ update(step){
   if(!this.pending.size)return false;
+  const view=this.path,span=TILE*step;
+  let visibleChanged=!view;
   for(const [key,tile] of this.pending){
-   const old=this.tiles.get(key);
-   if(old?.shape)this.rects-=old.shape.count;
+   this.shapeCost-=this.tiles.get(key)?.shape?.count??0;
    this.tiles.set(key,tile);
+   if(!visibleChanged){
+    const x=tile.x*span,y=tile.y*span;
+    visibleChanged=x<=view.right&&y<=view.bottom&&x+span>=view.left&&y+span>=view.top;
+   }
   }
   this.pending.clear();
   this.newTiles=0;
-  this.path=null;
-  return true;
+  if(visibleChanged)this.path=null;
+  return visibleChanged;
  }
- visiblePath(step,view){
-  const old=this.path;
-  if(old&&old.left<=view.left&&old.top<=view.top&&old.right>=view.right&&old.bottom>=view.bottom)return old.path;
-  const span=TILE*step;
-  const left=view.left-span,top=view.top-span,right=view.right+span,bottom=view.bottom+span;
-  let path=new Path2D();
-  let count=0;
-  for(const tile of this.tiles.values()){
-   const x=tile.x*span,y=tile.y*span;
-   if(x>right||y>bottom||x+span<left||y+span<top)continue;
-   const shape=tile.shape||tilePath(tile,step);
-   if(!tile.shape&&this.rects+shape.count<=MAX_RECTS){
-    tile.shape=shape;
-    this.rects+=shape.count;
-   }
-   count+=shape.count;
-   if(count>MAX_RECTS){
-    path=new Path2D();
-    for(const entry of this.tiles.values()){
-     if(!entry.data){path.rect(entry.x*span,entry.y*span,span,span);continue;}
-     entry.overview??=overviewPath(entry,step);
-     path.addPath(entry.overview);
+ visiblePath(step,view,overview=false,work=null){
+  let job=this.path;
+  if(!job||job.left>view.left||job.top>view.top||job.right<view.right||job.bottom<view.bottom){
+   const span=TILE*step;
+   const left=view.left-span,top=view.top-span,right=view.right+span,bottom=view.bottom+span;
+   const selected=[];
+   for(const tile of this.tiles.values()){
+    const x=tile.x*span,y=tile.y*span;
+    if(x<=right&&y<=bottom&&x+span>=left&&y+span>=top)selected.push(tile);
+    else if(tile.shape&&this.shapeCost>MAX_SHAPES/2){
+     this.shapeCost-=tile.shape.count;
+     tile.shape=null;
     }
-    break;
    }
-   path.addPath(shape.path);
+   const path=new Path2D();
+   let count=0;
+   const remaining=[];
+   for(const tile of selected){
+    if(tile.shape&&count+tile.shape.count<=MAX_SHAPES){
+     path.addPath(tile.shape.path);
+     count+=tile.shape.count;
+     if(work)work.hits++;
+    }else remaining.push(tile);
+   }
+   if(work){
+    const cx=work.x??(view.left+view.right)/2,cy=work.y??(view.top+view.bottom)/2;
+    const distance=tile=>{
+     const x=tile.x*span,y=tile.y*span;
+     const outside=x>view.right||y>view.bottom||x+span<view.left||y+span<view.top;
+     return (outside?1e20:0)+(x+span/2-cx)**2+(y+span/2-cy)**2;
+    };
+    remaining.sort((a,b)=>distance(a)-distance(b));
+   }
+   job=this.path={path,left,top,right,bottom,count,remaining,next:0};
   }
-  this.path={path,left,top,right,bottom};
-  return path;
+  while(job.next<job.remaining.length){
+   // A single tile may overrun the soft deadline. Its own command cap bounds
+   // that work, and allowing one build guarantees progress at low frame rates.
+   if(work&&work.processed&&performance.now()>=work.deadline){work.more=true;break;}
+   const tile=job.remaining[job.next++];
+   if(work)work.processed++;
+   let shape=tile.shape;
+   if(!shape){
+    const started=work?.diagnostics?performance.now():0;
+    shape=tilePath(tile,step,overview);
+    if(this.shapeCost+shape.count<=MAX_SHAPES){
+     tile.shape=shape;
+     this.shapeCost+=shape.count;
+    }
+    if(work){work.built++;if(started)work.buildMs+=performance.now()-started;}
+   }
+   if(job.count+shape.count>MAX_SHAPES){
+    shape=emergencyPath(tile,step);
+    if(work)work.emergency++;
+   }else if(shape.emergency&&work)work.emergency++;
+   if(job.count+shape.count<=MAX_SHAPES){
+    job.path.addPath(shape.path);
+    job.count+=shape.count;
+   }
+  }
+  if(job.next===job.remaining.length)job.remaining=[]; // Release the work list.
+  return job.path;
  }
 }
 
@@ -133,6 +280,8 @@ export class FogOfWar {
   this.clips=null;
   this.authority=null;
   this.last=null;
+  this.overview=false;
+  this.work=null;
   this.revision++;
  }
  configure(state){
@@ -157,7 +306,7 @@ export class FogOfWar {
   for(const id of this.floors.keys())if(id!==this.current&&id!==other)this.floors.delete(id);
  }
  accept(msg,state){
-  if(!this.key||!Object.hasOwn(state.floors,msg.floorId)||msg.sceneId!==state.scene.id||msg.grid!==state.vision?.fog?.id||
+  if(!state||!Array.isArray(msg.tiles)||msg.tiles.length>16||!this.key||!Object.hasOwn(state.floors,msg.floorId)||msg.sceneId!==state.scene.id||msg.grid!==state.vision?.fog?.id||
     msg.previewRevision!==state.previewRevision||msg.viewFloor!==this.current)return false;
   let floor=this.floors.get(msg.floorId);
   if(!floor){
@@ -165,17 +314,21 @@ export class FogOfWar {
    this.floors.set(msg.floorId,floor);
    this.trimFloors(msg.floorId);
   }
-  for(const tile of msg.tiles){
-   const key=tileKey(tile);
-   if(!floor.tiles.has(key)&&!floor.pending.has(key)){
-    if(floor.tiles.size+floor.newTiles>=MAX_TILES)continue;
-    floor.newTiles++;
-   }
-   floor.pending.set(key,{x:tile.x,y:tile.y,data:decodeTile(tile)});
-  }
-  return floor.pending.size>0;
+  return floor.accept(msg.tiles);
  }
- frame(vision,playing,now,display=vision){
+ frame(vision,playing,now,display=vision,options=null){
+  if(this.work?.more)this.revision++;
+  this.work=options?{x:options.x,y:options.y,diagnostics:options.diagnostics,deadline:null,
+   more:false,processed:0,built:0,hits:0,emergency:0,buildMs:0}:null;
+  if(options){
+   const cellPixels=this.step*options.scale;
+   const overview=this.overview?cellPixels<=1.25:cellPixels<.75;
+   if(overview!==this.overview){
+    this.overview=overview;
+    for(const floor of this.floors.values())floor.releasePaths();
+    this.revision++;
+   }
+  }
   if(this.live!==display.masks||this.clips!==display.predictionClips){
    this.live=display.masks;
    this.clips=display.predictionClips;
@@ -191,7 +344,7 @@ export class FogOfWar {
   // Keep the recently displayed, confirmed contours during network latency.
   for(const [id,floor] of this.floors){
    if(id===this.current&&playing)continue;
-   if(floor.update())this.revision++;
+   if(floor.update(this.step))this.revision++;
   }
   const masks=vision.predictionClips?null:vision.masks;
   if(this.last!==masks){
@@ -210,7 +363,29 @@ export class FogOfWar {
   }
   while(this.trail.length&&this.trail[0].until<=now){this.trailPoints-=this.trail.shift().polygon.length;this.revision++;}
  }
- needsFrame(now){return this.trail.length>0&&this.trail[0].until<=now;}
+ needsFrame(now){return !!this.work?.more||this.trail.length>0&&this.trail[0].until<=now;}
+ visiblePath(floor,view){
+  if(this.work&&this.work.deadline===null)this.work.deadline=performance.now()+PREPARE_MS;
+  return floor.visiblePath(this.step,view,this.overview,this.work);
+ }
+ reportPreparation(diagnostics){
+  const work=this.work;
+  if(!work?.diagnostics)return;
+  if(work.built){
+   diagnostics.sample('fog_prepare_ms',work.buildMs);
+   diagnostics.sample('fog_prepared_tiles',work.built);
+  }
+  if(work.hits)diagnostics.count('fog_path_cache_hits',work.hits);
+  if(work.emergency)diagnostics.count('fog_emergency_tiles',work.emergency);
+  if(work.more){
+   let pending=0;
+   for(const floor of this.floors.values()){
+    const job=floor.path;
+    if(job?.remaining.length)pending+=job.remaining.length-job.next;
+   }
+   diagnostics.sample('fog_prepare_pending',pending);
+  }
+ }
  clipLive(ctx){
   if(!this.clip){
    this.clip=new Path2D();
@@ -225,13 +400,14 @@ export class FogOfWar {
  }
  clipFloor(ctx,id,view){
   if(id===this.current)return;
-  ctx.clip(this.floors.get(id)?.visiblePath(this.step,view)??new Path2D());
+  const floor=this.floors.get(id);
+  ctx.clip(floor?this.visiblePath(floor,view):new Path2D());
  }
  paint(ctx,r){
   const floor=this.floors.get(r.floorId);
   if(!floor||r.floorId!==this.current)return;
   const left=r.x-r.padX/r.scale,top=r.y-r.padY/r.scale;
-  const explored=floor.visiblePath(this.step,{left,top,right:left+r.w/r.scale,bottom:top+r.h/r.scale});
+  const explored=this.visiblePath(floor,{left,top,right:left+r.w/r.scale,bottom:top+r.h/r.scale});
   let path=explored;
   if(this.trail.length){
    path=new Path2D(path);

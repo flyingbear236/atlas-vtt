@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {drawTokens} from './token-renderer.js';
+import {NPCPlayback} from './npc-playback.js';
 import {headingDistance} from '../vision/vision-prediction.js';
 import {tokenMovementError} from '../combat/combat-ui.js';
 import {test} from 'node:test';
@@ -157,7 +158,7 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
   controlFrame:0,dirty:false,movementKeys:new Set(['KeyW','KeyA','KeyS','KeyD']),moveKeys:new Set(),keyboardDirection,planPan:null,rpgContext:'',
   performance:{now:()=>now},socket:{readyState:1},WebSocket:{OPEN:1},workspaceActive:()=>true,tokenInputAvailable:()=>true,
   isEditorView:()=>true,canMove:()=>true,canTurnLook:()=>false,followCamera:false,followLook:false,lastMove:100,
-  mapTools:{},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},positionOutbox:null,outbox:null,
+  mapTools:{},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},positionOutbox:null,outbox:null,npcPlayback:{plans:new Map()},
   pendingLookAngle:()=>0,probeLookAngle(){},flushIdleAim(){},combatTokenError:()=>'',queuedPose:()=>null,lookTokenPose:t=>t,steeringState,
   actionTargetPicker:{request:null},tokenMovementError,select(){},showMovementNotice:(_token,reason)=>notices.push(reason),
   motionInput,movementNotice:null,constrainTokenMovement:(_s,_f,_from,to)=>to,queuePosition:p=>positions.push(p)};
@@ -188,11 +189,38 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
  assert.equal(ctx.drag,null);
 });
 
+test('GM drag keeps the painted grip offset when an NPC plan advances before the first pointer move',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const npcPlayback=new NPCPlayback(),sent=[];
+ const token={id:'a',floorId:'f',x:0,y:0};
+ const active={start:0,end:1000,from:{x:0,y:0,heading:90},to:{x:100,y:0,heading:90}};
+ npcPlayback.apply({serverTime:0,plans:{a:{version:1,token,active}}},0);
+ const painted=npcPlayback.frame(200).get('a').pose;
+ const ctx={token,npcPlayback,state:{scene:{id:'s'},tokens:{a:token}},drag:null,selected:'a',currentFloorID:'f',
+  socket:{readyState:1,bufferedAmount:0},WebSocket:{OPEN:1},pendingActiveSwitch:null,performance:{now:()=>200},
+  dirty:false,movementNotice:null,lastMove:0,positionOutbox:null,outbox:null,rpgContext:'',camera:{scale:1},
+  select(){},canMove:()=>true,canTurnLook:()=>false,tokenMovementError:()=>'',isEditorView:()=>true,
+  flushIdleAim(){},queuedPose:()=>null,lookTokenPose:()=>painted,probeLookAngle(){},steeringState,
+  obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},motionInput,
+  constrainTokenMovement:(_s,_f,_from,to)=>to,send:msg=>{sent.push(msg);return true;}};
+ runInNewContext(source.slice(source.indexOf('function beginTokenDrag('),source.indexOf('canvas.onpointerdown=e=>'))+
+  source.slice(source.indexOf('function processTokenDrag('),source.indexOf('function handleTokenControlKey(')),ctx);
+ assert.ok(ctx.beginTokenDrag(token,23,0,true));
+ assert.ok(ctx.drag.npcGrab);
+ assert.equal(sent.length,0);
+ npcPlayback.frame(400);
+ Object.assign(ctx.drag,{pointerX:30-ctx.drag.dx,pointerDirty:true});
+ ctx.processTokenDrag(400);
+ assert.equal(ctx.drag.dx,3);
+ assert.equal(sent[0].token.x,27);
+});
+
 function transitionClient(editor=false){
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
  const token={id:'a',floorId:'first',x:120,y:220,size:40,name:'A',ownerIds:['me']};
  const c={selected:'a',followCamera:true,transitionFollow:null,previewSwitchPending:null,pendingActiveSwitch:null,
+  npcManager:{opened:false,sync(){}},
   state:{scene:{id:'s'},activeTokenId:'a',tokens:{a:token},ownedTokens:{a:token},tokenCatalog:{a:token},floors:{first:{},second:{}},region:{left:0,top:0,right:800,bottom:600}},
   camera:{x:100,y:200,scale:2},viewport:{w:800,h:600},currentFloorID:'first',isEditorView:()=>editor,canMove:()=>true,
   drag:{id:'a',type:'token',input:'keys',x:178,y:236},moveKeys:new Set(['KeyW']),planPan:null,aimSession:null,dirty:false,
@@ -340,6 +368,7 @@ test('token context menu puts turn-based combat and player assignment first',()=
   append(node){this.children.push(node);},replaceChildren(){this.children=[];},querySelector(){return this.children[0];}};
  const calls=[],state={initiative:{entries:[]}};
  const context={state,document:{createElement:()=>({setAttribute(){},focus(){}})},window:{innerWidth:1000,innerHeight:1000},
+  npcPlayback:{plans:new Map()},eligibleNPC:()=>false,
   isEditorView:()=>true,navigationToken:()=>({id:'hero',name:'Герой'}),sceneTree:{closeMenu(){}},
   tokenContextMenu:menu,closeTokenContextMenu(){menu.replaceChildren();menu.hidden=true;},tokenContextID:'',
   mapTools:{editScore:(...args)=>calls.push(args),initiative:cmd=>calls.push([cmd.operation,cmd.tokenId])},
@@ -363,6 +392,7 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
  const calls=[],listeners=[];
  const c={state:{},tokenContextMenu:{hidden:false},closeTokenContextMenu(){c.tokenContextMenu.hidden=true;calls.push('token menu');},
+  npcManager:{escape:()=>false},
   sceneTree:{contextMenu:{},closeMenu(){this.contextMenu=null;calls.push('image menu');}},
   mediaLibrary:{},obstacleEditor:{keydown(){return false;}},
   areaEditor:{kind:'render',tool:'polygon'},setAreaTool(){c.areaEditor.tool='';calls.push('drawing');},

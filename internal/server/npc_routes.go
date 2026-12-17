@@ -103,7 +103,9 @@ type npcEventHeap []*npcRoute
 
 func (h npcEventHeap) Len() int { return len(h) }
 func (h npcEventHeap) Less(i, j int) bool {
-	a, b := h[i], h[j]
+	return npcEventBefore(h[i], h[j])
+}
+func npcEventBefore(a, b *npcRoute) bool {
 	if x, y := a.deadline(), b.deadline(); !x.Equal(y) {
 		return x.Before(y)
 	}
@@ -127,11 +129,29 @@ func (h *npcEventHeap) Pop() any {
 	return r
 }
 
+func (h npcEventHeap) first() *npcRoute {
+	if len(h) == 0 {
+		return nil
+	}
+	return h[0]
+}
+
+func (s *Server) nextNPCWork(includeDecisions bool) *npcRoute {
+	r := s.npcEvents.first()
+	if includeDecisions {
+		if d := s.npcDecisions.first(); d != nil && (r == nil || npcEventBefore(d, r)) {
+			return d
+		}
+	}
+	return r
+}
+
 func (s *Server) nextNPCEvent() (time.Time, bool) {
-	if len(s.npcEvents) == 0 {
+	r := s.nextNPCWork(true)
+	if r == nil {
 		return time.Time{}, false
 	}
-	return s.npcEvents[0].deadline(), true
+	return r.deadline(), true
 }
 func (s *Server) wakeNPCScheduler() {
 	select {
@@ -145,7 +165,11 @@ func (s *Server) unscheduleNPC(r *npcRoute) {
 		r.rebuild = nil
 	}
 	if r.index >= 0 {
-		heap.Remove(&s.npcEvents, r.index)
+		if r.decision {
+			heap.Remove(&s.npcDecisions, r.index)
+		} else {
+			heap.Remove(&s.npcEvents, r.index)
+		}
 		s.wakeNPCScheduler()
 	}
 }
