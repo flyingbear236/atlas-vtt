@@ -187,7 +187,7 @@ func TestObstacleMovementProjectionAndRestart(t *testing.T) {
 		t.Fatalf("bad collision projection: %+v %v", projection, err)
 	}
 
-	restarted, err := testServerNoFatal(root)
+	restarted, err := openTestServer(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 type npcWork struct {
 	npcMeasurements                                                     `json:"-"`
 	Decisions, Retries, Searches, GraphBuilds, EdgeChecks, SeedAttempts uint64
-	AuraPairs, SightSchedules, PlanMessages, PlanEntries                uint64
+	AuraPairs, AuraContacts, SightSchedules, PlanMessages, PlanEntries  uint64
 }
 type npcStatus struct {
 	Activity string            `json:"activity,omitempty"`
@@ -30,6 +30,9 @@ func (scene *Scene) npcStatus(ss *Session, id string) npcStatus {
 		return status
 	}
 	var stops []string
+	if scene.wallEditors > 0 {
+		stops = append(stops, wallEditPause)
+	}
 	if scene.ID == ss.CombatSceneID {
 		stops = append(stops, "Бой")
 	}

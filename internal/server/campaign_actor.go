@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,13 +54,15 @@ type campaignSlot struct {
 }
 
 type actorCall struct {
-	run    func()
-	done   chan any
-	size   int64
-	queued time.Time
+	command *Command
+	run     func()
+	done    chan any
+	size    int64
+	queued  time.Time
 }
 
 type campaignActor struct {
+	decisionAfter     time.Time
 	paths             list.List
 	timerIDs          []string
 	hub               *campaignHub
@@ -95,7 +98,7 @@ func (slot *campaignSlot) publishAssets(ss *Session) {
 func (s *Server) publishAccounts() {
 	view := &playerAuthData{CookieKey: s.players.CookieKey, Accounts: make(map[string]*playerAccount, len(s.players.Accounts))}
 	for id, account := range s.players.Accounts {
-		view.Accounts[id] = &playerAccount{Version: account.Version, Members: maps.Clone(account.Members)}
+		view.Accounts[id] = &playerAccount{Admin: account.Admin, Version: account.Version, Members: maps.Clone(account.Members)}
 	}
 	s.hub.accounts.Store(view)
 }
@@ -237,6 +240,10 @@ func (a *campaignActor) release() {
 }
 
 func (a *campaignActor) call(size int64, fn func()) error {
+	return a.submit(size, nil, fn)
+}
+
+func (a *campaignActor) submit(size int64, command *Command, fn func()) error {
 	if size < 0 || size > actorQueueBytes {
 		return errCampaignBusy
 	}
@@ -244,7 +251,7 @@ func (a *campaignActor) call(size int64, fn func()) error {
 		a.queued.Add(-size)
 		return errCampaignBusy
 	}
-	c := actorCall{run: fn, done: make(chan any, 1), size: size, queued: time.Now()}
+	c := actorCall{command: command, run: fn, done: make(chan any, 1), size: size, queued: time.Now()}
 	select {
 	case a.inbox <- c:
 	default:
@@ -344,18 +351,44 @@ func (a *campaignActor) loop(ss *Session) {
 	defer flush.Stop()
 	defer sweep.Stop()
 	defer npc.Stop()
+	var projectionAt time.Time
+	var pending *actorCall
 	for {
+		// Preserve the mailbox head and its original cutoff between scheduler
+		// slices. Only elapsed spatial events precede this command. Starting a
+		// new route or moving the cutoff here can starve the command forever.
+		if pending != nil {
+			s.mu.Lock()
+			err := s.advanceNPCWork(pending.command.at, false)
+			s.mu.Unlock()
+			if err == errNPCBacklog {
+				runtime.Gosched()
+				continue
+			}
+			pending.command.checkpointErr = err
+			a.execute(*pending)
+			pending = nil
+			continue
+		}
 		var due <-chan time.Time
 		s.mu.Lock()
 		if !s.stopping {
 			if a.paths.Len() != 0 {
 				a.rebuildPaths()
 			}
-			s.flushNPCProjections(time.Now())
+			now := time.Now()
+			if !now.Before(projectionAt) {
+				s.flushNPCProjections(now)
+				projectionAt = now.Add(25 * time.Millisecond)
+			}
+			next, scheduled := s.nextNPCEvent()
 			if a.paths.Len() != 0 {
-				npc.Reset(0)
-				due = npc.C
-			} else if next, ok := s.nextNPCEvent(); ok {
+				next, scheduled = now, true
+			}
+			if len(s.npcAdminDirty)+len(s.npcPlansDirty)+len(s.npcSightDirty) > 0 && (!scheduled || projectionAt.Before(next)) {
+				next, scheduled = projectionAt, true
+			}
+			if scheduled {
 				npc.Reset(max(0, time.Until(next)))
 				due = npc.C
 			}
@@ -363,7 +396,12 @@ func (a *campaignActor) loop(ss *Session) {
 		s.mu.Unlock()
 		select {
 		case c := <-a.inbox:
-			a.execute(c)
+			if c.command != nil && len(s.npcEvents) != 0 && !s.stopping {
+				c.command.at = time.Now()
+				pending = &c
+			} else {
+				a.execute(c)
+			}
 		case <-s.npcWake:
 		case <-due:
 			s.mu.Lock()
@@ -373,7 +411,12 @@ func (a *campaignActor) loop(ss *Session) {
 					// Leave time for the inbox after each optional route search.
 					// Start at this wake, so an overdue decision cannot replay a
 					// new route through effects that already happened.
-					if r := s.npcDecisions.first(); r != nil && !r.deadline().After(now) && len(a.inbox) == 0 {
+					if r := s.npcDecisions.first(); r != nil && !now.Before(a.decisionAfter) && !r.deadline().After(now) && len(a.inbox) == 0 {
+						// Spread late starts across wakes instead of releasing an
+						// entire crowd as soon as the event queue catches up.
+						if now.Sub(r.deadline()) > 50*time.Millisecond {
+							a.decisionAfter = now.Add(2 * time.Millisecond)
+						}
 						s.executeNPCDecision(r, now, now)
 					}
 				}
@@ -383,8 +426,11 @@ func (a *campaignActor) loop(ss *Session) {
 			s.mu.Lock()
 			now := time.Now()
 			if !s.stopping {
-				if s.advanceNPCEvents(now) == nil {
+				if s.settleNPCEvents(now) == nil {
 					_ = s.processEffectClocks(now, false)
+				}
+				if session := s.sessions[a.id]; session != nil && session.npcRecording != nil {
+					s.tickNPCRecording(session, time.Now())
 				}
 				if len(a.timerIDs) != 0 {
 					effects.Reset(5 * time.Millisecond)

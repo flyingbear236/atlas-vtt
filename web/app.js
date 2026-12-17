@@ -4,6 +4,7 @@ import {elementPreviewTransforms,previewElement} from './scene/element-preview.j
 import {AreaEditor} from './map/area-editor.js';
 import {CursorCoordinates} from './map/cursor-coordinates.js';
 import {RenderDiagnostics} from './diagnostics/render-diagnostics.js';
+import {NPCRecording} from './diagnostics/npc-recording.js';
 import {VisionPredictor,headingDistance,polygonContains} from './vision/vision-prediction.js';
 import {DEFAULT_VISION_VISUAL,EntityRevealFades} from './vision/vision-polish.js';
 import {MAP_BACKGROUND,VisionControls,VisionMask,VisibleWalls,visionContains,updateVisionView,visionUIChanged,visionAreaUIChanged,visionInitiativeUIChanged} from './vision/vision.js';
@@ -258,7 +259,7 @@ function deferNPCCommand(msg,connection){
   if(!stopped&&socket===connection&&connection.readyState===WebSocket.OPEN&&target.inflight&&target.data.queue[0]===cmd)target.retry();
  },delay);
  if(position)positionCommandTimer=timer;else commandTimer=timer;
- if(npcManager.report.visible)npcManager.report.event('Сервер обрабатывает движение NPC · повтор команды через '+delay+' мс');
+ if(npcManager.report.active)npcManager.report.event('Сервер обрабатывает движение NPC · повтор команды через '+delay+' мс');
 }
 function awaitCommandAck(cmd,position,connection){
  const target=position?positionOutbox:outbox;
@@ -266,11 +267,11 @@ function awaitCommandAck(cmd,position,connection){
  diag('warn','command.ack_timeout',commandMetadata(cmd));
  if(timedOutCommands.get(cmd)!==connection){
   timedOutCommands.set(cmd,connection);
-  if(npcManager.report.visible)npcManager.report.event('Таймаут подтверждения команды '+cmd.type+' · повтор по открытому соединению');
+  if(npcManager.report.active)npcManager.report.event('Таймаут подтверждения команды '+cmd.type+' · повтор по открытому соединению');
   target.retry();
   return;
  }
- if(npcManager.report.visible)npcManager.report.event('Повторный таймаут подтверждения команды '+cmd.type+' · переподключение');
+ if(npcManager.report.active)npcManager.report.event('Повторный таймаут подтверждения команды '+cmd.type+' · переподключение');
  connection.close();
 }
 function initOutbox(){
@@ -284,7 +285,7 @@ function initOutbox(){
       return true;
     },updateCommandStatus,(cmd,error,errorCode,receipt)=>{
       recordReceipt(cmd,error,errorCode,receipt);
-      if(cmd.type==='actionExecute'&&npcManager.report.visible)npcManager.report.event(error?'Действие отклонено':'Действие подтверждено');
+      if(cmd.type==='actionExecute'&&npcManager.report.active)npcManager.report.event(error?'Действие отклонено':'Действие подтверждено');
       areaEditor.receipt(cmd,error);
       dirty=true;
       dice.handleReceipt(cmd,receipt);
@@ -447,7 +448,7 @@ function enqueueAction(sceneId,action,firstRollId){
  if(state?.scene.id!==sceneId||previewBlocked||actionGeneration===null){diag('warn','action.not_queued',{scene:sceneId,actor:action.characterId,action:action.actionId,reason:state?.scene.id!==sceneId?'scene_changed':previewBlocked?'preview_context':'generation_unavailable'});return false;}
  if(outbox.data.queue.some(command=>command.type==='actionExecute'&&command.sceneId===sceneId&&sameValue(command.action,action))){if(journal.enabled('info'))diag('info','action.duplicate_pending',{scene:sceneId,actor:action.characterId,action:action.actionId,outcome:'duplicate'});return true;}
  const ok=queueCommand('actionExecute',{sceneId,actionGeneration,action,previewRevision:state.previewRevision||0});
- if(ok&&npcManager.report.visible)npcManager.report.event('Действие поставлено в очередь');
+ if(ok&&npcManager.report.active)npcManager.report.event('Действие поставлено в очередь');
  if(ok){const preview=characterWatch.snapshot?actionPreviewForSource(characterWatch.snapshot,action.actionId,action.sourceId):undefined;dice.noteActionPreview(action.characterId,action.actionId,action.sourceId||'',preview);
   const queued=outbox.data.queue.at(-1);
   if(queued?.action===action)actionProgressPanel.armFirstRoll(queued,firstRollId);
@@ -1124,7 +1125,7 @@ function send(value){
  if(CONTENT_COMMANDS.has(value.type)&&!value.sceneId){if(!state?.scene?.id)return false;value={...value,sceneId:state.scene.id};}
  if(value.type==='move'){value={...value,client:positionOutbox.data.client,after:positionOutbox.data.seq,previewRevision:state?.previewRevision||0};}
  if(value.type==='visionDirectionPreview'){if(!positionOutbox)return false;value={...value,client:positionOutbox.data.client,after:positionOutbox.data.seq,previewRevision:state?.previewRevision||0};}
- renderDiagnostics.transmit(value.type,JSON.stringify(value),value.token?value:undefined);return true;
+ renderDiagnostics.transmit(value.type,JSON.stringify(value),value.token||value.seq||value.type==='diagnosticPing'?value:undefined);return true;
 }
 function renderInteractionMode(){
  const authorized=isGM(state?.you||campaign?.you),preview=!!state?.playerPreview,pending=!!previewSwitchPending;
@@ -1251,15 +1252,19 @@ function connect(){
   const started=performance.now();renderDiagnostics.dispatched(received);handleMessage(msg,received,started);
   const dispatchMS=performance.now()-started;
   renderDiagnostics.sample('ws_dispatch_ms',dispatchMS);
-  if(npcManager.report.visible)npcManager.report.dispatch(msg.type,dispatchMS);
+  if(npcManager.report.active)npcManager.report.dispatch(msg.type,dispatchMS);
   if(msg.type==='snapshot'&&state===msg)renderDiagnostics.projection(msg,received,performance.now()-started,state.vision);
- },()=>connection.close(),({type,message})=>{
+ },()=>connection.close(),({type,message,command})=>{
   if(socket!==connection||connection.readyState!==WebSocket.OPEN)return;
-  connection.send(message);bytesOut+=message.length;renderDiagnostics.sent(type,message.length);
+  const wire=npcRecording.wire;
+  try{connection.send(message);}catch(error){if(wire)wire.sendErrors++;throw error;}
+  if(command&&wire)wire.sent(command,performance.now());
+  bytesOut+=message.length;renderDiagnostics.sent(type,message.length);
  });
  socket.onmessage=e=>{
   if(socket!==connection||connection.readyState!==WebSocket.OPEN)return;
   const received=performance.now();bytesIn+=e.data.length;let msg;try{msg=JSON.parse(e.data);}catch(error){diag('error','websocket.invalid_json',{error_type:error?.name,bytes:e.data.length});connection.close();return;}
+  if(npcRecording.receive(msg,received))return;
   renderDiagnostics.receive(msg,received,e.data.length,performance.now()-received);
   if(msg.type==='fogPatch'&&renderDiagnostics.recording)renderDiagnostics.sample('fog_message_chars',e.data.length);
   if(msg.type==='diagnosticPong'){renderDiagnostics.pong(msg,received);return;}
@@ -1278,7 +1283,7 @@ function connect(){
   }
   if(msg.type==='areaState'){
    if(state?.scene?.id!==msg.sceneId)return;
-   if(npcManager.report.visible&&Array.isArray(msg.areas)&&msg.areas.length!==(state.areas?.length||0))npcManager.report.event('Областей в сообщении · '+msg.areas.length);
+   if(npcManager.report.active&&Array.isArray(msg.areas)&&msg.areas.length!==(state.areas?.length||0))npcManager.report.event('Областей в сообщении · '+msg.areas.length);
    const sequence=++areaUpdateReceived,areas=areaProjection.accept(msg.areas);
    const apply=()=>{
     if(state?.scene?.id!==msg.sceneId||sequence<=areaUpdateApplied)return;
@@ -1313,6 +1318,15 @@ function connect(){
     if(drag?.type==='token')drag.pointerDirty=true;
    }
    obstacleEditor.refresh();cancelStaleMovement();refreshMovementSheet();dirty=true;
+   return;
+  }
+  if(msg.type==='wallNavigation'){
+   if(state?.scene.id===msg.sceneId){
+    state.wallEditing=msg.phase!=='ready';
+    if(state.wallEditing){resetTokenControls();discardMovement(()=>true);visuals.clear();movingTokens.clear();npcPlayback.clear();}
+    if(isEditorView()&&msg.phase==='compiling')toast('Подготовка навигации…');
+    dirty=true;
+   }
    return;
   }
   if(msg.type==='mapState'){
@@ -1669,7 +1683,8 @@ function connect(){
  };
  socket.onclose=event=>{
   if(socket!==connection)return;
-  if(npcManager.report.visible)npcManager.report.event('WebSocket закрыт · код '+event.code);
+  if(npcManager.report.active)npcManager.report.event('WebSocket закрыт · код '+event.code);
+  wallEditorScene='';obstacleEditor.deactivate();npcRecording.disconnected();
   npcPlayback.clear();npcPlayback.clock.reset();positionOutbox.inflight=false;discardMovement(()=>true);resetTokenControls();visuals.clear();movingTokens.clear();maneuverSight.clear();visionMemory.clear();renderDiagnostics.disconnected(incoming,event.code);confirmedCombatMoves.clear();entityReveals.clear();visionMask.polish.invalidate();visionPredictor.clear();visionFollow=null;resetMapPan();mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});closeBestiary();closeObjectPresets();objectPresetEditor.reset();mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();actionProgressPanel.setScene('');clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();clearActionPresentation();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element'||drag?.type==='vision')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
  socket.onerror=()=>{if(socket!==connection)return;diag('warn','websocket.error');connection.close();};
 }
@@ -4929,6 +4944,7 @@ function beginTokenDrag(t,wx,wy,gm,input='move'){
  const sameFloor=t.floorId===currentFloorID;if(input==='move'){if(!gm)activatePlayerToken(t,false);else select(t.id);}
  if(selected!==t.id&&state.activeTokenId!==t.id||!sameFloor||!canMove(t)||pendingActiveSwitch)return false;
  const administrativeMove=input!=='look'&&gm&&state.initiative?.inCombat&&mapTools.administrativeMovement();
+ if(state.wallEditing)return false;
  const blocked=administrativeMove?'':input==='look'?combatTokenError(state,t):tokenMovementError(state,t);
  if(blocked){showMovementNotice(t,blocked,{x:wx,y:wy});return false;}
  const autonomous=npcPlayback.plans.get(t.id)?.pose;
@@ -5400,7 +5416,7 @@ function draw(now){
   dirty=true;
   for(const [asset,size] of sight.artwork)requestImage(`${asset}/token.png`,size*camera.scale*dpr,'prefetch');
  }
- const maskOptions=renderDiagnostics.maskOptions(),controlled=controlledToken(),npcStarted=npcManager.report.visible?performance.now():0,npc=npcPlayback.frame(now,drag?.npcGrab?drag.id:undefined);
+ const maskOptions=renderDiagnostics.maskOptions(),controlled=controlledToken(),npcStarted=npcManager.report.active?performance.now():0,npc=npcPlayback.frame(now,drag?.npcGrab?drag.id:undefined);
  if(npcStarted)npcManager.report.playbackMS+=performance.now()-npcStarted;
  const confirmedPose=sight&&Number.isFinite(sight.passage.fromAngle)&&state.vision?.predictionEyes?.some(e=>e.id===sight.report.mover)?
   {...confirmedCombatPose(sight.passage,now),id:sight.report.mover,floorId:currentFloorID,confirmed:true}:confirmedVisionPose(now);
@@ -5523,14 +5539,17 @@ function updateTokenControlUI(){
  const help=document.createElement('button');help.type='button';help.className='token-control-help';help.textContent='?';help.title='Справка и управление';help.setAttribute('aria-label',help.title);help.onclick=()=>helpDialog.showModal();controlHint.replaceChildren(title,...items,help);controlHint.title=[h.label,...h.keys.map(([k,v])=>`${k}: ${v}`)].join(' · ');
 }
 
+let wallEditorScene='';
 const obstacleEditor=new ObstacleEditor({
  mount:$('obstaclesMount'),hudMount:$('stage'),getState:()=>state,getFloor:()=>currentFloorID,setFloor,getCamera:()=>camera,
  obstacleSettingsPending:()=>outbox?.data.queue.some(cmd=>cmd.type==='setObstacleSettings'&&cmd.sceneId===state?.scene?.id),
- ignoreMovement:()=>isEditorView()&&mapTools.ignoreObstacleMovement.checked,onDeactivate:()=>{if(!sidebarSections.obstacles.panel.hidden)showSidebarSection(isEditorView()?'map':'objects');},
+ ignoreMovement:()=>isEditorView()&&mapTools.ignoreObstacleMovement.checked,onDeactivate:()=>{if(wallEditorScene){queueCommand('npcBehavior',{sceneId:wallEditorScene,npcEdit:{operation:'wallEditor',value:false,editorSession:state?.wallEditorSession},previewRevision:state?.previewRevision||0});wallEditorScene='';}if(!sidebarSections.obstacles.panel.hidden)showSidebarSection(isEditorView()?'map':'objects');},
  allowed:()=>isEditorView()&&!previewSwitchPending,queue:queueCommand,changed:()=>{dirty=true;},toast,focus:()=>canvas.focus(),
  savePreset:body=>presetAPI('/api/definitions/obstacle-preset',body),
  activate:()=>{
-  if(!state||drag||mapTools.gesture||actionTargetPicker.request)return false;
+  if(!state?.wallEditorSession||socket?.readyState!==WebSocket.OPEN||drag||mapTools.gesture||actionTargetPicker.request)return false;
+  if(!queueCommand('npcBehavior',{sceneId:state.scene.id,npcEdit:{operation:'wallEditor',value:true,editorSession:state.wallEditorSession},previewRevision:state.previewRevision||0}))return false;
+  wallEditorScene=state.scene.id;
   mapTools.deactivate();
   if(walkableTool)setWalkableTool('');
   if(renderBoundsTool)setRenderBoundsTool('');
@@ -5566,8 +5585,11 @@ diagnosticSettings.append(diagnosticMount,inspectorDiagnostics,$('technicalLogTo
 // to the same local diagnostic instance through the profile settings menu.
 const visionDiagnosticsDialog=document.createElement('dialog');visionDiagnosticsDialog.className='account-dialog vision-diagnostics-dialog';visionDiagnosticsDialog.setAttribute('aria-label','Диагностика FOV');
 visionDiagnosticsDialog.innerHTML='<h2>Диагностика FOV</h2><form method="dialog"><button type="submit">Закрыть</button></form>';document.body.append(visionDiagnosticsDialog);
-$('profileVisionDiagnostics').onclick=()=>{visionDiagnosticsDialog.insertBefore(diagnosticSettings,visionDiagnosticsDialog.querySelector('form'));visionDiagnosticsDialog.showModal();};
-visionDiagnosticsDialog.addEventListener('close',()=>visionDiagnosticsView.append(diagnosticSettings));
+$('profileVisionDiagnostics').onclick=()=>{npcRecording.place();visionDiagnosticsDialog.insertBefore(diagnosticSettings,visionDiagnosticsDialog.querySelector('form'));visionDiagnosticsDialog.showModal();};
+visionDiagnosticsDialog.addEventListener('close',()=>{
+ visionDiagnosticsView.append(diagnosticSettings);
+ if(npcManager.report.visible)npcRecording.place(npcManager.report.controls);
+});
 const workspaceActive=()=>!document.hidden&&!$('app').hidden&&!$('workspace').hidden;
 const renderDiagnostics=new RenderDiagnostics({mount:diagnosticMount,send,canCompareMask:()=>!!state&&isGM(state.you)&&!previewSwitchPending,changed:()=>{dirty=true;},context:()=>({
  active:workspaceActive(),connected:socket?.readyState===WebSocket.OPEN,role:state?isEditorView()?'gm':state.playerPreview?'preview':'player':null,vision_mode:state?.vision?.mode??null,
@@ -5577,6 +5599,11 @@ const renderDiagnostics=new RenderDiagnostics({mount:diagnosticMount,send,canCom
  masks:state?.vision?.masks?.length||0,vertices:(state?.vision?.masks||[]).reduce((n,p)=>n+(p?.length||0),0),areas:state?.areas?.length||0,
  image_ram_mib:Math.round((memoryBytes+artwork.bytes)/MIB*10)/10,active_image_loads:activeLoads,ws_buffered_bytes:socket?.bufferedAmount||0
 })});
+const npcDiagnosticMount=document.createElement('section');
+npcDiagnosticMount.className='render-diag-mount gm';
+npcDiagnosticMount.hidden=true;
+diagnosticSettings.prepend(npcDiagnosticMount);
+const npcRecording=new NPCRecording({mount:npcDiagnosticMount,monitor:npcManager.report,send,scene:()=>state?.scene?.id,fov:renderDiagnostics,toast});
 function loop(now){
  if(transitionFollow)applyTransitionFollow();
  const active=workspaceActive(),started=performance.now();renderDiagnostics.frame(now,active);processMapPan();const toolsStarted=performance.now();mapTools.tick(now);if(active)renderDiagnostics.sample('map_tools_cpu_ms',performance.now()-toolsStarted);const dragStarted=performance.now();tickTokenControls(now,active);if(active&&drag?.type==='token')renderDiagnostics.sample('token_drag_cpu_ms',performance.now()-dragStarted);
@@ -5588,7 +5615,7 @@ function loop(now){
  if(active&&entityReveals.tick(now)){dirty=true;renderDiagnostics.count('entity_reveal_frames');}
  if(!$('app').hidden&&(dirty||$('continuous').checked)){updateTokenControlUI();refreshTurnSettings();const drawStarted=performance.now();draw(now);if(active)renderDiagnostics.draw(now,performance.now()-drawStarted,cameraMoved);}
  if(active&&cursorCoordinates.enabled)cursorCoordinates.frame(camera,viewport);
- if(npcManager.report.visible)npcManager.report.frame(now,active,performance.now()-started);
+ if(npcManager.report.active)npcManager.report.frame(now,active,performance.now()-started);
  if(active){renderDiagnostics.sample('loop_cpu_ms',performance.now()-started);if(drag?.type)renderDiagnostics.count('drag_'+drag.type);if(drag?.combat)renderDiagnostics.count('combat_drag_frames');}
  lastFrame=now;requestAnimationFrame(loop);
 }requestAnimationFrame(loop);

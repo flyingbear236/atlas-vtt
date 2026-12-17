@@ -65,16 +65,31 @@ func auraRoots(cuts []float64, a, b, c float64) []float64 {
 // endpoint crosses the other line. For two moving points the orientation
 // of their line relative to a fixed vertex is quadratic.
 func auraWallCuts(cuts []float64, e obstacleEdge, s, t auraPath) []float64 {
+	return auraWallCutsAt(cuts, e, s, t, 0)
+}
+
+func auraWallCutsAt(cuts []float64, e obstacleEdge, s, t auraPath, tolerance float64) []float64 {
 	cross := func(x, y, dx, dy float64) float64 { return x*dy - y*dx }
+	// A rounded contact can be a few ulps off the line. For a grazing
+	// approach that tiny perpendicular error can represent a long distance
+	// along the path. Snap the initial determinant, preserving a second
+	// root when both participants move. Sight queries keep exact roots.
+	initial := func(x, y, u, v float64) float64 {
+		d := cross(x, y, u, v)
+		if tolerance > 0 && math.Abs(d) <= tolerance*(math.Abs(x)+math.Abs(y)+math.Abs(u)+math.Abs(v)) {
+			return 0
+		}
+		return d
+	}
 	sx, sy := s.To.X-s.From.X, s.To.Y-s.From.Y
 	tx, ty := t.To.X-t.From.X, t.To.Y-t.From.Y
 	ex, ey := e[2]-e[0], e[3]-e[1]
-	cuts = auraRoots(cuts, 0, cross(ex, ey, sx, sy), cross(ex, ey, s.From.X-e[0], s.From.Y-e[1]))
-	cuts = auraRoots(cuts, 0, cross(ex, ey, tx, ty), cross(ex, ey, t.From.X-e[0], t.From.Y-e[1]))
+	cuts = auraRoots(cuts, 0, cross(ex, ey, sx, sy), initial(ex, ey, s.From.X-e[0], s.From.Y-e[1]))
+	cuts = auraRoots(cuts, 0, cross(ex, ey, tx, ty), initial(ex, ey, t.From.X-e[0], t.From.Y-e[1]))
 	for i := 0; i <= 2; i += 2 {
 		x, y := s.From.X-e[i], s.From.Y-e[i+1]
 		u, v := t.From.X-e[i], t.From.Y-e[i+1]
-		cuts = auraRoots(cuts, cross(sx, sy, tx, ty), cross(sx, sy, u, v)+cross(x, y, tx, ty), cross(x, y, u, v))
+		cuts = auraRoots(cuts, cross(sx, sy, tx, ty), cross(sx, sy, u, v)+cross(x, y, tx, ty), initial(x, y, u, v))
 	}
 	return cuts
 }
@@ -138,23 +153,35 @@ func auraCrossings(out []auraEvent, id string, r float64, w auraBarriers, source
 			continue
 		}
 		stationary = false
+		coord := max(1, r, math.Abs(source.From.X), math.Abs(source.From.Y), math.Abs(p.From.X), math.Abs(p.From.Y))
+		tolerance := 4 * (math.Nextafter(coord, math.Inf(1)) - coord)
 		// Closest approach avoids cancellation for narrow circles on long paths.
 		if d := dx*dx + dy*dy; d > 0 {
 			t := -(x*dx + y*dy) / d
-			u, v := x+t*dx, y+t*dy
-			if h := r*r - u*u - v*v; h >= 0 {
-				half := math.Sqrt(h / d)
-				for _, cut := range []float64{t - half, t + half} {
-					if cut > 0 && cut < 1 {
-						cuts = append(cuts, cut)
-					}
+			// A consumed root may round back to the same world pose on a short
+			// remaining leg. Anchor that root at zero and keep the other
+			// intersection; otherwise replanning can alternate enter/exit
+			// forever without advancing either participant.
+			if math.Abs(math.Hypot(x, y)-r) <= tolerance {
+				if other := 2 * t; other > 0 && other < 1 {
+					cuts = append(cuts, other)
 				}
 			} else {
-				continue
+				u, v := x+t*dx, y+t*dy
+				if h := r*r - u*u - v*v; h >= 0 {
+					half := math.Sqrt(h / d)
+					for _, cut := range []float64{t - half, t + half} {
+						if cut > 0 && cut < 1 {
+							cuts = append(cuts, cut)
+						}
+					}
+				} else {
+					continue
+				}
 			}
 		}
 		bounds := geom.AABB{MinX: min(source.From.X, source.To.X, p.From.X, p.To.X), MinY: min(source.From.Y, source.To.Y, p.From.Y, p.To.Y), MaxX: max(source.From.X, source.To.X, p.From.X, p.To.X), MaxY: max(source.From.Y, source.To.Y, p.From.Y, p.To.Y)}
-		w.within(bounds, func(e obstacleEdge) { cuts = auraWallCuts(cuts, e, source, p) })
+		w.within(bounds, func(e obstacleEdge) { cuts = auraWallCutsAt(cuts, e, source, p, tolerance) })
 	}
 	slices.Sort(cuts)
 	current := targets[0]

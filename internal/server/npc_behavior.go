@@ -78,6 +78,9 @@ func (scene *Scene) npcActor(id string) npcActor {
 	return scene.NPCBehavior.Actors[id]
 }
 func (scene *Scene) npcPause(ss *Session) string {
+	if scene.wallEditors > 0 {
+		return wallEditPause
+	}
 	if ss.CombatSceneID == scene.ID {
 		return npcCombatPause
 	}

@@ -48,11 +48,11 @@ type npcSentPlan struct {
 func (s *Server) changeNPCPlan(r *npcRoute) {
 	r.scene.npcVersion++
 	r.version = r.scene.npcVersion
+	s.markNPCAdmin(r.scene, r.tokenID)
 	s.markNPCPlan(r)
 }
 
 func (s *Server) markNPCPlan(r *npcRoute) {
-	s.markNPCAdmin(r.scene, r.tokenID)
 	if s.npcPlansDirty == nil {
 		s.npcPlansDirty = map[*Scene]map[string]*npcRoute{}
 	}

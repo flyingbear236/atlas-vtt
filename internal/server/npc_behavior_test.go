@@ -388,6 +388,7 @@ func TestNPCBehaviorAreaAndMovingAuraUseDifferentTargets(t *testing.T) {
 	ghost.X = 20
 	other := player
 	other.ID, other.CharacterInstanceID, other.OwnerIDs = "b", "b", nil
+	ss.CharacterInstances[player.CharacterInstanceID] = WithResourceCurrent(ss.CharacterInstances[player.CharacterInstanceID], "hp", defs.IntegerStatValue(30))
 	c := cloneCharacterInstance(ss.CharacterInstances[player.CharacterInstanceID])
 	c.ID = other.CharacterInstanceID
 	ss.CharacterInstances[c.ID] = c

@@ -12,10 +12,6 @@ type npcMeasurements struct {
 	AreaReplans                                                             uint64
 }
 
-// OS-specific samplers return cumulative process CPU, including other
-// campaigns. No implied attribution to this scene or individual NPCs.
-var npcProcessCPU = func() float64 { return -1 }
-
 // Enqueue already knows the encoded size. Count each recipient once
 // without serializing plans again for the monitor.
 func (s *Server) sendNPCPacket(p *peer, sc *Scene, packet map[string]any) {
@@ -34,6 +30,16 @@ func (s *Server) sendNPCDiagnostics(ss *Session, p *peer, c Command) {
 		return
 	}
 	p.npcDiagnosticAt = now
+	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/allocs:bytes"}}
+	metrics.Read(samples)
+	mem := &runtime.MemStats{HeapAlloc: samples[0].Value.Uint64(), NumGC: uint32(samples[1].Value.Uint64()), TotalAlloc: samples[2].Value.Uint64()}
+	cpu, _ := npcProcessUsage()
+	packet := s.npcDiagnostics(ss, p, sc, now, mem, cpu)
+	packet["type"], packet["diagnosticNonce"] = "npcDiagnostics", c.DiagnosticNonce
+	s.send(p, packet)
+}
+
+func (s *Server) npcDiagnostics(ss *Session, p *peer, sc *Scene, now time.Time, mem *runtime.MemStats, cpu float64) map[string]any {
 	floor := currentFloorForPeer(p, sc)
 	nodes, edges, segments := 0, 0, 0
 	if o := sc.Floors[floor].Obstacles; o != nil {
@@ -42,8 +48,6 @@ func (s *Server) sendNPCDiagnostics(ss *Session, p *peer, c Command) {
 	if g := sc.npcNav[floor]; g != nil && g.key == npcGeometry(ss, sc, floor) {
 		nodes, edges = len(g.nodes), len(g.edges)
 	}
-	mem := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/allocs:bytes"}}
-	metrics.Read(mem)
 	var db any
 	if s.database != nil && s.database.writer != nil {
 		w := s.database.writer
@@ -59,12 +63,12 @@ func (s *Server) sendNPCDiagnostics(ss *Session, p *peer, c Command) {
 	if p.queuedBytes != nil {
 		queued = p.queuedBytes.Load()
 	}
-	s.send(p, map[string]any{
-		"type": "npcDiagnostics", "sceneId": sc.ID, "floorId": floor, "diagnosticNonce": c.DiagnosticNonce, "at": now.UnixMilli(),
+	return map[string]any{
+		"sceneId": sc.ID, "floorId": floor, "at": now.UnixMilli(),
 		"work": sc.npcWork, "nav": sc.npcWork.npcMeasurements, "nodes": nodes, "edges": edges, "segments": segments, "paused": sc.npcPause(ss) != "",
 		"fov": sc.ObstacleSettings.FieldOfView, "fog": sc.ObstacleSettings.FogOfWar,
 		"routes": len(sc.npcRoutes), "scheduled": len(sc.npcPending), "tokens": len(sc.Tokens), "clients": clients, "areas": len(sc.Areas),
-		"cpu": npcProcessCPU(), "cores": runtime.GOMAXPROCS(0), "heap": mem[0].Value.Uint64(), "gc": mem[1].Value.Uint64(), "alloc": mem[2].Value.Uint64(),
+		"cpu": cpu, "cores": runtime.GOMAXPROCS(0), "heap": mem.HeapAlloc, "gc": mem.NumGC, "alloc": mem.TotalAlloc,
 		"db": db, "wsIn": p.wsIn, "wsOut": p.wsOut, "npcOut": p.npcOut, "queued": queued,
-	})
+	}
 }

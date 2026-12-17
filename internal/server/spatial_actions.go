@@ -675,7 +675,7 @@ func (b *effectClockBatch) createManualArea(scene *Scene, req *manualAreaRequest
 		return fmt.Errorf("Слишком много целей в области")
 	}
 	b.areaStage(scene, append(slices.Clone(scene.Areas), a))
-	if err := b.reconcileAreaModifiers(true); err != nil {
+	if err := b.reconcileEditedArea(scene, a, false); err != nil {
 		return err
 	}
 	if scene.Areas[len(scene.Areas)-1].Paused {

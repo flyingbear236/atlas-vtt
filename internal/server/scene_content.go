@@ -237,6 +237,9 @@ func (s *Server) setPeerPlayerPreview(peer *peer, enabled bool) {
 		return
 	}
 	delete(s.previewPeers, peer.previewAssetKey)
+	if enabled && peer.wallScene != nil {
+		s.leaveWallEditor(s.sessions[peer.session], peer)
+	}
 	peer.playerPreview = enabled
 	peer.previewRevision++
 	peer.previewChoicesSent = false

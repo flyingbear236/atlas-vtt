@@ -1,6 +1,43 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {NPCDiagnostics,activitySummary,concerns,intervalStats,reportText} from './npc-diagnostics.js';
+import {NPCRecording} from '../diagnostics/npc-recording.js';
+
+test('one recorder combines live intervals, FOV probes and acknowledgements after closing the panel',t=>{
+ const state={scene:{id:'s'},previewRevision:3};
+ const sent=[];
+ const manager={allowed:()=>true,admin:{config:{},statuses:{}},context:'f',key:()=>'f',floor:()=>'f',
+  getState:()=>state,resources:()=>sample(1).client,transmit:()=>assert.fail('duplicate poll')};
+ const monitor=new NPCDiagnostics(manager);
+ const mount={querySelector:()=>({})};
+ const fov={lastRTT:12,recording:true,started:new Date().toISOString(),report:()=>'FOV report'};
+ globalThis.document={hidden:false};
+ t.after(()=>{delete globalThis.document;});
+ const recorder=new NPCRecording({mount,monitor,fov,send:cmd=>sent.push(cmd),scene:()=>'s'});
+ recorder.request();
+ assert.equal(sent[0].previewRevision,3);
+ recorder.receive({type:'npcRecording',phase:'started'},0);
+ monitor.poll();
+ recorder.wire.sent({type:'diagnosticPing',diagnosticNonce:1},2);
+ assert.equal(recorder.receive({type:'diagnosticPong',diagnosticNonce:1},14),false);
+ recorder.wire.sent({type:'areaCreate',client:'c',seq:7},15);
+ recorder.receive({type:'ack',client:'c',seq:7},20);
+ recorder.wire.sent({type:'final',client:'c',seq:8},25);
+ recorder.receive({type:'ack',client:'c',seq:8,error:'Secret Tavern',errorCode:'blocked'},30);
+ for(const n of [1,2,3,4]){
+  document.hidden=n===2;
+  recorder.receive({type:'npcRecording',phase:n===4?'stopped':'sample',
+   report:{elapsedSeconds:n*2,diagnostics:{...sample(n),sceneId:'s',floorId:'f'}}},n*2000);
+ }
+ assert.equal(monitor.rows.length,1);
+ assert.equal(recorder.report.lastError,'blocked');
+ assert.doesNotMatch(JSON.stringify(recorder.report),/Secret Tavern/);
+ assert.equal(recorder.report.pongs,1);
+ assert.equal(recorder.report.areaAccepted,1);
+ assert.equal(recorder.savedFov,'FOV report');
+ assert.match(recorder.intervals,/cpuCores/);
+ assert.equal(monitor.active,false);
+});
 
 function sample(n){
  return {

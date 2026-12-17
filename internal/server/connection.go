@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,9 @@ import (
 )
 
 type peer struct {
+	npcRecording                 *npcRecording
+	wallScene                    *Scene
+	wallEditorSession            string
 	invalidated                  bool
 	queuedBytes                  *atomic.Int64
 	owner                        *Server
@@ -103,6 +107,7 @@ func (s *Server) authorizeSession(r *http.Request, ss *Session) (*Session, *Memb
 // Low-priority map gestures can be dropped. Reliable messages instead
 // disconnect a saturated subscriber so it can recover with a fresh view.
 func (p *peer) enqueue(v any) bool {
+	message := v
 	var size int64
 	if p.conn != nil {
 		data, err := json.Marshal(v)
@@ -119,6 +124,15 @@ func (p *peer) enqueue(v any) bool {
 	select {
 	case p.out <- v:
 		p.wsOut += uint64(size)
+		if recording := p.npcRecording; recording != nil {
+			recording.sent(message)
+		}
+		// A periodic tick can publish many damage updates in one actor call.
+		// On one P let the socket writer run before the next burst fills the
+		// bounded channel. A slow subscriber still hits the ordinary limits.
+		if queued := len(p.out); p.conn != nil && queued >= cap(p.out)/2 && queued%16 == 0 {
+			runtime.Gosched()
+		}
 		return true
 	default:
 		if size != 0 {
@@ -382,7 +396,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		if s.stopping {
 			return
 		}
-		p = &peer{queuedBytes: new(atomic.Int64), owner: s, conn: c, member: m, session: ss.ID, out: make(chan any, 128), previewRevision: 1}
+		p = &peer{wallEditorSession: id(), queuedBytes: new(atomic.Int64), owner: s, conn: c, member: m, session: ss.ID, out: make(chan any, 128), previewRevision: 1}
 		s.peerWG.Add(1)
 		s.peers[p] = true
 		s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)
@@ -402,6 +416,10 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	defer s.owned(func() {
 		delete(s.previewPeers, p.previewAssetKey)
 		delete(s.peers, p)
+		if p.npcRecording != nil {
+			s.finishNPCRecording(ss, p, "disconnect")
+		}
+		s.leaveWallEditor(ss, p)
 		s.diagnostic(slog.LevelInfo, "websocket.disconnected", "campaign", p.session)
 		if s.sessions[ss.ID] != ss {
 			return
@@ -473,10 +491,19 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			p.wsIn += uint64(msg.wireBytes)
+			if msg.Type == "npcRecordingStart" {
+				account := s.playerFromCookie(r)
+				s.startNPCRecording(ss, p, msg, account != nil && account.Admin)
+				return
+			}
 			s.handleMessage(ss, p, msg, receivedAt)
 		}
 		if s.actor != nil {
-			if err := s.actor.call(int64(msg.wireBytes)+1024, execute); err != nil {
+			var checkpoint *Command
+			if msg.Seq != 0 || npcPoseCommand(msg.Type) || npcGeometryOrRuleCommand(msg) || msg.Type == "npcBehavior" {
+				checkpoint = &msg
+			}
+			if err := s.actor.submit(int64(msg.wireBytes)+1024, checkpoint, execute); err != nil {
 				busySocket(c)
 				return
 			}
@@ -495,6 +522,13 @@ func busySocket(c *websocket.Conn) {
 
 func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt time.Time) {
 	m := p.member
+	if msg.Type == "npcRecordingStop" {
+		s.finishNPCRecording(ss, p, "manual")
+		return
+	}
+	if p.npcRecording != nil && msg.Type == "subscribe" && msg.SceneID != p.sceneID {
+		s.finishNPCRecording(ss, p, "sceneChange")
+	}
 	switch msg.Type {
 	case "sync", "view", "visionMode", "playerPreview", "activeToken", "subscribe":
 		if scene := ss.Scenes[p.sceneID]; scene != nil && (len(scene.npcRoutes) != 0 || len(scene.npcPending) != 0) {
@@ -615,6 +649,9 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 			}
 		}
 	} else if msg.Type == "subscribe" {
+		if p.wallScene != nil && p.wallScene.ID != msg.SceneID {
+			s.leaveWallEditor(ss, p)
+		}
 		if msg.SceneID == "" {
 			p.fog = nil
 			if p.sceneID != "" {

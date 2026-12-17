@@ -15,13 +15,14 @@ import (
 )
 
 type npcEdit struct {
-	SpeedScale float64         `json:"speedScale,omitempty"`
-	Operation  string          `json:"operation"`
-	IDs        []string        `json:"ids,omitempty"`
-	Settings   json.RawMessage `json:"settings,omitempty"`
-	Value      bool            `json:"value,omitempty"`
-	Zone       *npcZone        `json:"zone,omitempty"`
-	ZoneID     string          `json:"zoneId,omitempty"`
+	EditorSession string          `json:"editorSession,omitempty"`
+	SpeedScale    float64         `json:"speedScale,omitempty"`
+	Operation     string          `json:"operation"`
+	IDs           []string        `json:"ids,omitempty"`
+	Settings      json.RawMessage `json:"settings,omitempty"`
+	Value         bool            `json:"value,omitempty"`
+	Zone          *npcZone        `json:"zone,omitempty"`
+	ZoneID        string          `json:"zoneId,omitempty"`
 }
 
 // Expand before checkpointing or digesting a command. Invalid blocks
@@ -214,6 +215,9 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 }
 
 func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
+	if (e.Operation == "enable" || e.Operation == "resume" || e.Operation == "pauseScene" || e.Operation == "editScene") && scene.npcPause(ss) == "" {
+		scene.prepareNPCNavigation(ss)
+	}
 	for id := range reset {
 		s.cancelNPCDecision(scene, id)
 		if r := scene.npcRoutes[id]; r != nil {

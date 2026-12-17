@@ -139,8 +139,9 @@ export function reportText(rows,events=[]){
 
 export class NPCDiagnostics{
  constructor(manager){this.manager=manager;this.serial=0;this.rows=[];this.events=[];}
+ get active(){return this.visible||!!this.recording?.wire;}
  event(label,at=Date.now()){
-  if(!this.visible)return;
+  if(!this.active)return;
   this.events.push(new Date(at).toISOString()+' · '+label);
   if(this.events.length>eventLimit)this.events.shift();
  }
@@ -158,11 +159,10 @@ export class NPCDiagnostics{
   const panel=this.panel=document.createElement('section');
   panel.className='npc-monitor map-tool-panel';
   panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Диагностика поведения NPC');
-  panel.innerHTML=`<header><strong>● Запись NPC</strong><button type="button" class="subtle" data-compact>Свернуть</button>
-   <button type="button" class="primary" data-save>Скачать TXT</button></header>
-   <footer><button type="button" class="subtle" data-close>Остановить и закрыть</button>
-   <button type="button" class="subtle" data-reset>Очистить запись</button></footer>
-   <small>При сворачивании запись продолжается. После закрытия снова откройте диагностику на этом этаже, чтобы скачать TXT. Скачайте запись до перезагрузки вкладки или начала замеров на другом этаже или в другой сцене.</small>
+  panel.innerHTML=`<header><strong>Показатели NPC</strong><button type="button" class="subtle" data-compact>Свернуть</button>
+   </header><div data-recording></div>
+   <footer><button type="button" class="subtle" data-close>Закрыть панель</button>
+   <button type="button" class="subtle" data-reset>Очистить интервалы</button></footer>
    <small data-state></small><small data-alert></small><div data-readings></div>
    <details><summary>Как читать показатели</summary><small data-notes></small></details>`;
   this.manager.stage.append(panel);
@@ -171,7 +171,8 @@ export class NPCDiagnostics{
   el('reset').onclick=()=>{if(confirm('Удалить накопленные замеры и начать новую запись?'))this.reset();};
   this.compact=el('compact');
   this.compact.onclick=()=>this.setCompact(!this.minimized);
-  this.save=el('save');this.save.onclick=()=>this.download();
+  this.controls=el('recording');
+  this.recording?.place(this.controls);
   el('notes').textContent=notes;
   this.status=el('state');this.alert=el('alert');this.readings=el('readings');
   this.visibility=()=>{
@@ -204,7 +205,8 @@ export class NPCDiagnostics{
   clearInterval(this.timer);
   document.removeEventListener('visibilitychange',this.visibility);
   if(this.observer){this.longTasks(this.observer.takeRecords());this.observer.disconnect();this.observer=null;}
-  this.event('Запись остановлена');
+  this.event('Панель закрыта');
+  this.recording?.place();
   this.minimized=false;
   if(!this.manager.mode)this.manager.panel.hidden=false;
   this.panel.remove();this.visible=false;this.previous=this.pending=null;
@@ -217,7 +219,7 @@ export class NPCDiagnostics{
  reset(resume=false){
   if(!resume){this.rows=[];this.events=[];this.observer?.takeRecords();}
   this.previous=this.pending=null;this.clearIntervalData();
-  this.event(resume?'Запись возобновлена':'Начало записи');
+  this.event(resume?'Панель открыта':'Начало интервалов');
   if(!globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask'))this.event('Браузер не предоставляет данные о долгих задачах');
   this.status.textContent=this.rows.length?'В записи интервалов · '+this.rows.length:'Собираю первый интервал…';this.alert.textContent='';
   this.readings.replaceChildren();
@@ -226,7 +228,7 @@ export class NPCDiagnostics{
  poll(){
   const m=this.manager,state=m.getState();
   if(!m.allowed()||!m.admin||m.context!==m.key()){this.close();return;}
-  if(document.hidden)return;
+  if(document.hidden||this.recording?.wire)return;
   const now=performance.now();
   if(this.lastPoll&&now-this.lastPoll<1050)return;
   if(this.pending&&now-this.pending.at<5000)return;
@@ -253,7 +255,22 @@ export class NPCDiagnostics{
   const m=this.manager;
   if(!this.visible||!this.pending||msg.diagnosticNonce!==this.pending.nonce||document.hidden||
     !m.allowed()||!m.admin||m.context!==m.key()||msg.sceneId!==m.getState().scene.id||msg.floorId!==m.floor())return;
-  const data={...msg,rtt:received-this.pending.at,client:m.resources(),jsHeap:performance.memory?.usedJSHeapSize,
+  this.sample(msg,received-this.pending.at);
+ }
+ sample(msg,rtt){
+  const m=this.manager;
+  if(!this.active)return;
+  if(document.hidden||!m.allowed()||!m.admin||msg.sceneId!==m.getState()?.scene?.id||msg.floorId!==m.floor()){
+   this.previous=null;
+   this.clearIntervalData();
+   return;
+  }
+  if(this.context!==m.key()){
+   this.previous=null;
+   this.context=m.key();
+   this.clearIntervalData();
+  }
+  const data={...msg,rtt,client:m.resources(),jsHeap:performance.memory?.usedJSHeapSize,
    speed:m.admin.config.speedScale||1,activity:activitySummary(m.admin),
    zones:Object.keys(m.admin.config.zones||{}).length+(m.admin.temporary?.length||0)};
   this.pending=null;
@@ -262,6 +279,7 @@ export class NPCDiagnostics{
   this.previous=data;this.clearIntervalData(false);
   if(!r)return;
   this.rows.push(r);if(this.rows.length>historyLimit)this.rows.shift();
+  if(!this.visible)return;
   this.status.textContent='Интервал '+fmt(r.seconds)+' с · в записи '+this.rows.length+' из '+historyLimit+' последних замеров';
   this.alert.textContent=concerns(r).join('\n');
   this.readings.replaceChildren(...sections(r).map(([title,value])=>{
@@ -269,11 +287,14 @@ export class NPCDiagnostics{
    h.textContent=title;text.textContent=value;section.append(h,text);return section;
   }));
  }
- download(){
+ startRecording(){
+  this.context=this.manager.key();
+  this.previous=this.pending=null;
+  this.rows=[];this.events=[];this.clearIntervalData();
+  this.event('Начало записи');
+ }
+ text(){
   if(this.observer)this.longTasks(this.observer.takeRecords());
-  const blob=new Blob(['\uFEFF',reportText(this.rows,this.events)],{type:'text/plain;charset=utf-8'});
-  const link=document.createElement('a');link.href=URL.createObjectURL(blob);
-  link.download='atlas-npc-'+new Date().toISOString().replaceAll(':','-')+'.txt';
-  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  return reportText(this.rows,this.events);
  }
 }

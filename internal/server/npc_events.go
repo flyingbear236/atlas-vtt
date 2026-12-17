@@ -140,13 +140,6 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 			local = append(local, h)
 		}
 	}
-	var contacts []auraEvent
-	if scene.hasAuras() {
-		contacts = ss.auraEvents(scene, &path, "move")
-		if len(contacts) > 0 {
-			fraction = min(fraction, contacts[0].Fraction)
-		}
-	}
 	grants := localCrossingGrants(local)
 	speed, err := npcWalkingSpeed(r, from, grants)
 	if err != nil {
@@ -156,6 +149,13 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 	// Keep conversions bounded, even with extreme maps or a huge multiplier.
 	if distance > speed*3600 {
 		fraction = min(fraction, speed*3600/distance)
+	}
+	var contacts []auraEvent
+	if scene.hasAuras() {
+		contacts = ss.auraEventsAt(scene, &path, "move", start)
+		if len(contacts) > 0 {
+			fraction = min(fraction, contacts[0].Fraction)
+		}
 	}
 	to = path.at(fraction)
 	step := npcRouteStep{path: auraPath{from, to}, start: start, end: start.Add(npcStepDuration(distance*fraction, speed)), phase: "move", speed: speed, local: grants}
@@ -177,14 +177,14 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 // Verify the stationary participant of the planned relative segment. A
 // manual trajectory invalidates and rebuilds affected schedules after it
 // commits. This check is also a guard for externally replaced poses.
-func matchingNPCContact(scene *Scene, mover string, event auraEvent) bool {
+func matchingNPCContact(scene *Scene, mover string, event auraEvent, at time.Time) bool {
 	for _, t := range []Token{event.Source, event.Target} {
 		if t.ID == mover {
 			continue
 		}
-		cur := scene.Tokens[t.ID]
+		cur := scene.tokenAt(t.ID, at)
 		if cur.ID == "" || cur.FloorID != t.FloorID || cur.CharacterInstanceID != t.CharacterInstanceID ||
-			cur.TransitionRevision != t.TransitionRevision || auraPoint(cur) != auraPoint(t) || !slices.Equal(cur.OwnerIDs, t.OwnerIDs) {
+			cur.TransitionRevision != t.TransitionRevision || npcDistance(auraPoint(cur), auraPoint(t)) > 1e-8 || !slices.Equal(cur.OwnerIDs, t.OwnerIDs) {
 			return false
 		}
 	}
@@ -279,6 +279,16 @@ func (s *Server) advanceNPCEvents(now time.Time) error {
 
 func (s *Server) advanceNPCWork(now time.Time, includeDecisions bool) error {
 	started := time.Now()
+	if a := s.actor; a != nil && !s.stopping && len(s.npcEvents) > 0 && !s.npcEvents[0].deadline().After(now) {
+		// Charge elapsed work (including durable writes) only against starting
+		// new trips. Reserve half of the actor's time for commands and
+		// projections under sustained load. Debt expires within one clock tick.
+		defer func() {
+			end := time.Now()
+			next := maxTime(a.decisionAfter, started).Add(2 * end.Sub(started))
+			a.decisionAfter = end.Add(min(next.Sub(end), 250*time.Millisecond))
+		}()
+	}
 	for count := 0; count < maxNPCEventsPerWake; count++ {
 		r := s.nextNPCWork(includeDecisions)
 		if r == nil || r.deadline().After(now) {
@@ -361,7 +371,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	if r.geometry != npcGeometry(ss, scene, r.floor) {
 		// A geometry change without a preceding checkpoint must never finish
 		// a stale segment through a newly blocked edge.
-		s.planNPC(r, at, true)
+		s.requestNPCPath(r, at)
 		return nil
 	}
 	next := old
@@ -390,16 +400,20 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	}()
 	// The pending grants and contacts belong to precisely this committed
 	// time boundary. A route replacement removes its one heap entry.
-	if step.clock {
+	boundary, transit := ss.realtimeAreaEntries(scene, old, next)
+	if step.clock || boundary || len(transit) > 0 || len(step.contacts) > 0 {
 		if err := batch.advanceReal(at, false, false); err != nil {
 			return err
+		}
+		if _, changed := batch.areaBefore[scene]; changed {
+			boundary, transit = ss.realtimeAreaEntries(scene, old, next)
 		}
 	}
 	if err := batch.applyMovementGrants(old.CharacterInstanceID, step.hits, 0, 1); err != nil {
 		return err
 	}
 	for _, event := range step.contacts {
-		if !matchingNPCContact(scene, old.ID, event) {
+		if !matchingNPCContact(scene, old.ID, event, at) {
 			continue
 		}
 		cid := event.Target.CharacterInstanceID
@@ -415,7 +429,6 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 			break
 		}
 	}
-	boundary, transit := ss.realtimeAreaEntries(scene, old, next)
 	if err := batch.reconcileRealtimeMove(scene, old, next, boundary, transit); err != nil {
 		return err
 	}
@@ -460,17 +473,12 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	// waypoints and waits use the normal coalesced persistence flush.
 	if batch.hasChanges() || len(batch.checks) > 0 || oldCombat != ss.CombatSceneID {
 		s.dirty = true
-		var err error
-		if len(batch.checks) != 0 || oldCombat != ss.CombatSceneID {
-			// Combat and journal changes also own rows outside the clock batch.
-			err = s.saveCampaignLocked(ss)
-		} else {
-			// A contact or damage tick changes only the clock's characters and
-			// areas plus the mover's pose/order. Commit them in one transaction.
-			s.markTokenPose(ss, scene, r.tokenID)
-			err = s.persistLocked(campaignWrite{Clocks: []*effectClockBatch{batch}})
+		s.markTokenPose(ss, scene, r.tokenID)
+		write := campaignWrite{Clocks: []*effectClockBatch{batch}}
+		if oldCombat != ss.CombatSceneID || len(batch.checks) > 0 || ss.RollRevision != oldRoll || ss.ActionRevision != oldAction {
+			write.Full = map[string]*Session{ss.ID: ss}
 		}
-		if err != nil {
+		if err := s.persistLocked(write); err != nil {
 			s.storageDegraded = true
 			return fmt.Errorf("не удалось сохранить событие NPC: %w", err)
 		}
@@ -480,6 +488,9 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	committed = true
 	if len(batch.changed) > 0 && len(batch.checks) == 0 && oldCombat == ss.CombatSceneID {
 		ss.retainUnchangedBlockStates(oldCharacter, batch.changed)
+	}
+	if ss.npcRecording != nil {
+		ss.npcRecording.movement(r, at)
 	}
 	if oldCombat != ss.CombatSceneID {
 		s.pauseSceneNPCs(scene)

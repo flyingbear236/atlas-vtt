@@ -382,6 +382,7 @@ func TestAuraOwnershipOverridesMonsterKind(t *testing.T) {
 func TestAuraInsideIntervalStationaryAndReentry(t *testing.T) {
 	ss, _, sc := spatialFixture(t)
 	now := time.Unix(1000, 0)
+	ss.CharacterInstances["hero"] = WithResourceCurrent(ss.CharacterInstances["hero"], "hp", defs.IntegerStatValue(30))
 	setup := &effectClockBatch{ss: ss, clockTime: now}
 	id := testAura(t, setup, sc, "t", 6, auraRule{Trigger: "inside", Targets: "all", IntervalMS: 2000})
 	hp := func() int64 { return ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() }

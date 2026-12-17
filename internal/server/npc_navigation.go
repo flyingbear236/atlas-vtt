@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"container/heap"
 	"fmt"
+	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"time"
 
@@ -18,23 +20,87 @@ const (
 	maxNPCPathPoints = 128
 )
 
-type npcGeometryKey struct {
-	revision   uint64
-	obstacles  *board.ObstacleGeometry
+type npcGeometryKey struct{ revision uint64 }
+
+// Floor geometry is copy-on-write. The frequent check compares only the input
+// revisions. On an edit compare the effective collision policies once, so a
+// new visual preset or a transparent wall does not replace the navigation.
+type npcFloorGeometry struct {
+	floor      board.Floor
 	presets    *board.CompiledObstaclePresets
 	collisions bool
-	scale      float64
+	movement   map[obstacleEdge]movementRule
+	key        npcGeometryKey
 }
 
-func npcGeometry(ss *Session, scene *Scene, floorID string) npcGeometryKey {
-	floor := scene.Floors[floorID]
-	return npcGeometryKey{floor.GeometryRevision, floor.Obstacles, ss.Ruleset.obstaclePlan, scene.ObstacleSettings.Collisions, scene.MapTools.Calibration.MetersPerUnit}
+func (a *npcFloorGeometry) sameBounds(f board.Floor) bool {
+	return a.floor.WalkableMode == f.WalkableMode && reflect.DeepEqual(a.floor.WalkableComponents, f.WalkableComponents) && reflect.DeepEqual(a.floor.RenderBounds, f.RenderBounds) && reflect.DeepEqual(a.floor.RenderBoundsExtra, f.RenderBoundsExtra)
+}
+
+// Small door edits change collision decisions only for segments crossing
+// one of the modified barriers. A bulk edit uses an ordinary full build.
+func (a *npcFloorGeometry) changedEdges(b *npcFloorGeometry) ([]obstacleEdge, bool) {
+	if a == nil || !a.sameBounds(b.floor) {
+		return nil, false
+	}
+	var changes []obstacleEdge
+	for e, rule := range a.movement {
+		if v, ok := b.movement[e]; !ok || v != rule {
+			changes = append(changes, e)
+			if len(changes) > 8 {
+				return nil, false
+			}
+		}
+	}
+	for e := range b.movement {
+		if _, ok := a.movement[e]; !ok {
+			changes = append(changes, e)
+			if len(changes) > 8 {
+				return nil, false
+			}
+		}
+	}
+	return changes, true
+}
+
+func npcGeometry(ss *Session, scene *Scene, id string) npcGeometryKey {
+	f := scene.Floors[id]
+	old := scene.npcFloors[id]
+	presets, collisions := ss.Ruleset.obstaclePlan, scene.ObstacleSettings.Collisions
+	if old != nil && old.floor.GeometryRevision == f.GeometryRevision && old.floor.Obstacles == f.Obstacles && old.presets == presets && old.collisions == collisions {
+		return old.key
+	}
+	var movement map[obstacleEdge]movementRule
+	if collisions && f.Obstacles != nil {
+		ix := scene.obstacleIndex(f, presets)
+		movement = make(map[obstacleEdge]movementRule, len(ix.edges))
+		for _, e := range ix.edges {
+			movement[e] = ix.movement[e]
+		}
+	}
+	next := &npcFloorGeometry{floor: f, presets: presets, collisions: collisions, movement: movement}
+	if old != nil && old.sameBounds(f) && maps.Equal(old.movement, movement) {
+		next.key = old.key
+		if nav := scene.npcNav[id]; nav != nil && nav.key == old.key {
+			nav.floorData = next
+		}
+	} else {
+		scene.npcGeometryVersion++
+		next.key.revision = scene.npcGeometryVersion
+	}
+	if scene.npcFloors == nil {
+		scene.npcFloors = map[string]*npcFloorGeometry{}
+	}
+	scene.npcFloors[id] = next
+	return next.key
 }
 
 type npcNavigation struct {
-	key   npcGeometryKey
-	nodes []geom.ScenePoint
-	edges map[[2]int]bool
+	floorData   *npcFloorGeometry
+	compileTime time.Duration
+	key         npcGeometryKey
+	nodes       []geom.ScenePoint
+	edges       map[[2]int]bool
 }
 
 // The common floor graph uses boundary vertices and points on both sides
@@ -48,13 +114,9 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 	if scene.npcNav == nil {
 		scene.npcNav = map[string]*npcNavigation{}
 	}
-	for id := range scene.npcNav {
-		if _, exists := scene.Floors[id]; !exists {
-			delete(scene.npcNav, id)
-		}
-	}
 	floor := scene.Floors[floorID]
-	graph := &npcNavigation{key: key, edges: map[[2]int]bool{}}
+	started := time.Now()
+	graph := &npcNavigation{key: key, floorData: scene.npcFloors[floorID], edges: map[[2]int]bool{}}
 	seen := map[geom.ScenePoint]bool{}
 	add := func(p geom.ScenePoint) {
 		// The movement test validates both endpoints lazily.
@@ -79,11 +141,12 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 	for _, p := range renderPolygons(floor) {
 		rings(p)
 	}
-	if key.collisions && key.obstacles != nil {
+	if scene.ObstacleSettings.Collisions && floor.Obstacles != nil {
 		// Two offsets behind a free tip, one bisector per sector at
 		// a junction. Never use a wall endpoint as a turning point.
 		ends := map[geom.ScenePoint][]float64{}
-		for _, e := range scene.obstacleIndex(floor, key.presets).edges {
+		index := scene.obstacleIndex(floor, ss.Ruleset.obstaclePlan)
+		for _, e := range index.edges {
 			a, b := geom.ScenePoint{X: e[0], Y: e[1]}, geom.ScenePoint{X: e[2], Y: e[3]}
 			ends[a] = append(ends[a], math.Atan2(b.Y-a.Y, b.X-a.X))
 			ends[b] = append(ends[b], math.Atan2(a.Y-b.Y, a.X-b.X))
@@ -105,15 +168,64 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 				if i+1 == len(angles) {
 					b += 2 * math.Pi
 				}
-				offset((a + b) / 2)
+				// A straight chord suffices inside a convex sector between
+				// bilateral walls. Keep all sectors for one-way movement.
+				if len(index.movement) != 0 || b-a > math.Pi+1e-12 {
+					offset((a + b) / 2)
+				}
 			}
 		}
 	}
 	// Count is bounded by the source geometry. Keep every region.
 	indexNPCPoints(graph.nodes, false)
+	graph.reuseEdges(scene.npcNav[floorID])
+	graph.compileTime = time.Since(started)
 	scene.npcNav[floorID] = graph
 	scene.npcWork.GraphBuilds++
 	return graph
+}
+
+// A door edit can reorder the tree. Match endpoints by position and
+// leave only affected links for the next search to check lazily.
+func (g *npcNavigation) reuseEdges(old *npcNavigation) {
+	if old == nil || len(old.edges) == 0 {
+		return
+	}
+	edited, ok := old.floorData.changedEdges(g.floorData)
+	if !ok {
+		return
+	}
+	ids := make(map[geom.ScenePoint]int, len(g.nodes))
+	for i, p := range g.nodes {
+		ids[p] = i
+	}
+	for pair, allowed := range old.edges {
+		from, to := old.nodes[pair[0]], old.nodes[pair[1]]
+		i, haveFrom := ids[from]
+		j, haveTo := ids[to]
+		if haveFrom && haveTo && !slices.ContainsFunc(edited, func(e obstacleEdge) bool { return e.blocks(from, to) }) {
+			g.edges[[2]int{i, j}] = allowed
+		}
+	}
+}
+
+func (scene *Scene) prepareNPCNavigation(ss *Session) {
+	// Build only for floors with active intentions or a previously used graph.
+	for floor := range scene.npcNav {
+		scene.npcNavigation(ss, floor)
+	}
+	for id := range scene.NPCOrders {
+		if t, ok := scene.Tokens[id]; ok && scene.npcNav[t.FloorID] == nil {
+			scene.npcNavigation(ss, t.FloorID)
+		}
+	}
+	if scene.NPCBehavior != nil {
+		for id, actor := range scene.NPCBehavior.Actors {
+			if t, ok := scene.Tokens[id]; actor.Enabled && ok && scene.npcNav[t.FloorID] == nil {
+				scene.npcNavigation(ss, t.FloorID)
+			}
+		}
+	}
 }
 
 // Median splits form a k-d tree in the shared array. Indices stay
@@ -198,6 +310,25 @@ func (h *npcFrontier) Pop() any          { a := *h; v := a[len(a)-1]; *h = a[:le
 
 func npcDistance(a, b geom.ScenePoint) float64 { return math.Hypot(b.X-a.X, b.Y-a.Y) }
 
+// Reject wall crossings before scanning walkable polygon rings.
+func (scene *Scene) npcCanWalk(floor string, presets *board.CompiledObstaclePresets, a, b geom.ScenePoint) bool {
+	return scene.obstaclesAllowMove(presets, floor, a, b) && canMoveTokenThroughAreas(scene, floor, a, b)
+}
+
+func (g *npcNavigation) link(scene *Scene, floor string, i, j int) bool {
+	pair := [2]int{i, j}
+	if allowed, ok := g.edges[pair]; ok {
+		scene.npcWork.CacheHits++
+		return allowed
+	}
+	scene.npcWork.EdgeChecks++
+	allowed := scene.npcCanWalk(floor, g.floorData.presets, g.nodes[i], g.nodes[j])
+	if len(g.edges) < maxNPCNavChecks {
+		g.edges[pair] = allowed
+	}
+	return allowed
+}
+
 func (scene *Scene) findNPCPath(ss *Session, floorID string, from, to geom.ScenePoint) ([]geom.ScenePoint, error) {
 	return scene.findNPCPathWithin(ss, floorID, from, to, nil)
 }
@@ -225,11 +356,6 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 		return []geom.ScenePoint{to}, nil
 	}
 	graph := scene.npcNavigation(ss, floorID)
-	// Most rejected links on dense maps cross a wall. Check that part
-	// of movementAllowed first, before scanning walkable polygon rings.
-	canWalk := func(a, b geom.ScenePoint) bool {
-		return scene.obstaclesAllowMove(limits.presets, floorID, a, b) && canMoveTokenThroughAreas(scene, floorID, a, b)
-	}
 	start := len(graph.nodes)
 	goal := start + 1
 	point := func(i int) geom.ScenePoint {
@@ -243,7 +369,7 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 	}
 	visits := make([]npcVisit, goal+1)
 	nearby := npcVicinity{nodes: graph.nodes, territory: boundary, remaining: maxNPCNavVisits}
-	checks := 0
+	initialChecks := scene.npcWork.EdgeChecks
 	var frontier npcFrontier
 	// Try short links first. A disconnected local cluster gets a wider
 	// neighbourhood, then a dense fallback within the SAME search budget.
@@ -276,13 +402,12 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				for i := 0; i < len(path); {
 					j := len(path) - 1
 					for j > i {
-						if checks >= maxNPCNavChecks {
+						if scene.npcWork.EdgeChecks-initialChecks >= maxNPCNavChecks {
 							j = i
 							break
 						}
-						checks++
 						scene.npcWork.EdgeChecks++
-						if canWalk(at, path[j]) {
+						if scene.npcCanWalk(floorID, limits.presets, at, path[j]) {
 							break
 						}
 						j--
@@ -303,7 +428,7 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				count = start
 			}
 			for j := -1; j < count; j++ {
-				if nearby.remaining <= 0 || checks >= maxNPCNavChecks {
+				if nearby.remaining <= 0 || scene.npcWork.EdgeChecks-initialChecks >= maxNPCNavChecks {
 					scene.npcWork.BudgetStops++
 					return nil, fmt.Errorf("исчерпан бюджет поиска пути NPC")
 				}
@@ -328,17 +453,12 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				if cost >= w.cost {
 					continue
 				}
-				key := [2]int{v.id, i}
-				allowed, ok := graph.edges[key]
-				if !ok {
-					checks++
-					scene.npcWork.EdgeChecks++
-					allowed = canWalk(p, q)
-					if v.id < start && i < start && len(graph.edges) < maxNPCNavChecks {
-						graph.edges[key] = allowed
-					}
+				var allowed bool
+				if v.id < start && i < start {
+					allowed = graph.link(scene, floorID, v.id, i)
 				} else {
-					scene.npcWork.CacheHits++
+					scene.npcWork.EdgeChecks++
+					allowed = scene.npcCanWalk(floorID, limits.presets, p, q)
 				}
 				if !allowed {
 					continue

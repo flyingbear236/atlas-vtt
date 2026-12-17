@@ -7,6 +7,7 @@ export function combatTokenError(state, token) {
  return status?.block ? status.label || 'Персонаж не может действовать' : '';
 }
 export function tokenMovementError(state,token) {
+ if(state?.wallEditing)return 'Движение остановлено для редактирования стен';
  const display=state?.characterDisplays?.[token?.characterInstanceId];
  if(display?.combatStatus?.block)return display.combatStatus.label||'Персонаж не может двигаться';
  return state?.initiative?.inCombat?combatTokenError(state,token):display?.movementBlocked||'';
