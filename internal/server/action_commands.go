@@ -705,6 +705,17 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 	if m.preparationScene != nil && len(m.previousPreparations) != len(m.preparationScene.Preparations) {
 		s.publishMapState(session, m.preparationScene)
 	}
+	if rec := session.npcRecording; rec != nil && m.plan != nil && m.plan.SceneID == rec.scene.ID {
+		for i, change := range m.plan.Changes {
+			kind := "Action"
+			if m.plan.areaWrites[i] {
+				kind = "Zone"
+			}
+			if loss, ok := npcLoss(kind, change); ok {
+				rec.addLoss(session, loss)
+			}
+		}
+	}
 	if m.plan != nil && len(m.plan.doors) > 0 {
 		scene := session.Scenes[m.plan.SceneID]
 		floors := map[string]bool{}

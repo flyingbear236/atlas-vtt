@@ -46,6 +46,7 @@ func memberIsGM(member *Member) bool {
 }
 
 type Session struct {
+	npcRecording         *npcRecording
 	ID                   string                                `json:"id"`
 	Name                 string                                `json:"name"`
 	Invite               string                                `json:"invite"`

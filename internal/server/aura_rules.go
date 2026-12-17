@@ -317,6 +317,9 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, cid, action string, a
 		b.recordManeuverCheck(scene, author, result)
 	}
 	if result.Plan != nil {
+		if rec := b.ss.npcRecording; rec != nil && rec.scene == scene {
+			b.recordNPCLosses("Aura", result.Plan.Changes)
+		}
 		for id, c := range result.Plan.replacements {
 			if id != cid {
 				return fmt.Errorf("Недопустимая цель действия ауры")

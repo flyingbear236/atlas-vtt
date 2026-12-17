@@ -95,15 +95,20 @@ func (b *effectClockBatch) areaTickRecipients(a AreaEffect, recipients []string)
 		return fmt.Errorf("invalid periodic area")
 	}
 	// A failed recipient must not leave the other recipients partially updated.
+	priorLosses := len(b.npcLosses)
 	next := make([]CharacterInstance, 0, len(recipients))
 	for _, cid := range recipients {
 		c, ok := b.ss.CharacterInstances[cid]
 		if !ok {
 			continue
 		}
-		updated, err := periodicWrite(b.ss, r, c, a.timed(cid, -1), def.periodic)
+		updated, changes, err := periodicWriteChanges(b.ss, r, c, a.timed(cid, -1), def.periodic)
 		if err != nil {
+			b.npcLosses = b.npcLosses[:priorLosses]
 			return err
+		}
+		if b.ss.npcRecording != nil {
+			b.recordNPCTick(a.ID, changes)
 		}
 		next = append(next, updated)
 	}
@@ -374,16 +379,46 @@ func (b *effectClockBatch) resetAreaAnchors(now time.Time) {
 	}
 }
 
+func (b *effectClockBatch) reconcileEditedArea(scene *Scene, a AreaEffect, removed bool) error {
+	if a.Aura != nil || b.ss.areaModifiersDirty {
+		return b.reconcileAreaModifiers(true)
+	}
+	scope := map[string]bool{}
+	for cid := range b.ss.timedRecipients {
+		for _, e := range b.ss.CharacterInstances[cid].TimedEffects {
+			if e.AreaID == a.ID {
+				scope[cid] = true
+				break
+			}
+		}
+	}
+	if !removed {
+		for _, cid := range a.recipientsAt(scene, b.clockTime, b.ss.Ruleset.obstaclePlan) {
+			scope[cid] = true
+		}
+	}
+	return b.reconcileAreaScope(true, scope)
+}
+
 // Membership is computed from authoritative token centers and deduplicated
 // across aliases. The persisted grants are removed when the zone disappears.
 // A single pass only runs when a scene revision or a zone changes; the regular
 // scheduler calls it under the same server lock as actions and movement.
 func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
+	return b.reconcileAreaScope(force, nil)
+}
+
+// Scope is safe when all other characters retain their current memberships.
+// Count their existing grants toward the same limits as a full reconciliation.
+func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool) error {
 	ss := b.ss
+	if ss.areaModifiersDirty {
+		scope = nil
+	}
 	if !force && (!ss.areaModifiersDirty || b.areaReconciled) {
 		return nil
 	}
-	if !b.sweeping {
+	if !b.sweeping && scope == nil {
 		if err := b.reconcileAuras(); err != nil {
 			return err
 		}
@@ -396,10 +431,29 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 	retained := map[string]map[string]bool{}
 	total := 0
 	candidates := map[string]bool{}
+	fixed := map[string]int{}
+	countExisting := func(cid string) {
+		if scope == nil || scope[cid] {
+			candidates[cid] = true
+			return
+		}
+		effects := ss.CharacterInstances[cid].TimedEffects
+		total += len(effects)
+		for _, e := range effects {
+			if e.AreaID != "" {
+				fixed[e.AreaID]++
+			}
+		}
+	}
 	for cid := range ss.timedRecipients {
-		candidates[cid] = true
+		countExisting(cid)
 	}
 	for cid := range b.changed {
+		if _, tracked := ss.timedRecipients[cid]; !tracked {
+			countExisting(cid)
+		}
+	}
+	for cid := range scope {
 		candidates[cid] = true
 	}
 	for _, scene := range ss.Scenes {
@@ -467,9 +521,18 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 				continue
 			}
 			live[a.ID] = a
-			recipients := a.recipientsAt(scene, b.clockTime, ss.Ruleset.obstaclePlan)
+			var recipients []string
+			if scope == nil {
+				recipients = a.recipientsAt(scene, b.clockTime, ss.Ruleset.obstaclePlan)
+			} else {
+				for cid := range scope {
+					if len(b.areaRecipients(a, scene, cid)) != 0 {
+						recipients = append(recipients, cid)
+					}
+				}
+			}
 			added := 0
-			overflow := len(recipients) > maxAreaRecipients
+			overflow := fixed[a.ID]+len(recipients) > maxAreaRecipients
 			for _, cid := range recipients {
 				if retained[cid][a.ID] {
 					continue
@@ -481,6 +544,9 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 				}
 			}
 			if overflow || total+added > maxCampaignTimedEffects {
+				if scope != nil {
+					return b.reconcileAreaScope(force, nil)
+				}
 				if next == nil {
 					next = slices.Clone(scene.Areas)
 				}
@@ -525,13 +591,12 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		if !ok {
 			continue
 		}
-		c := cloneCharacterInstance(old)
 		want := desired[cid]
-		kept := make([]TimedEffect, 0, len(c.TimedEffects))
+		kept := make([]TimedEffect, 0, len(old.TimedEffects))
 		changed := false
 		var boundary AreaEffect
 		entering := false
-		for _, e := range c.TimedEffects {
+		for _, e := range old.TimedEffects {
 			if e.AreaID == "" {
 				// Re-entry restores zone ownership rather than stacking a second grant.
 				if a, ok := want[e.OriginAreaID]; ok {
@@ -573,6 +638,7 @@ func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
 		if !changed {
 			continue
 		}
+		c := cloneCharacterInstance(old)
 		c.TimedEffects = kept
 		if err := b.stageAreaGrants(old, c, r, entryTicks, live); err != nil {
 			return err
@@ -592,9 +658,13 @@ func (b *effectClockBatch) stageAreaGrants(old, c CharacterInstance, r Effective
 		return err
 	}
 	for _, e := range entryTicks {
-		next, err = periodicWrite(b.ss, r, next, e, r.mechanics.effects[e.EffectID].periodic)
+		var changes []ActionChange
+		next, changes, err = periodicWriteChanges(b.ss, r, next, e, r.mechanics.effects[e.EffectID].periodic)
 		if err != nil {
 			return err
+		}
+		if b.ss.npcRecording != nil {
+			b.recordNPCTick(e.AreaID, changes)
 		}
 		if b.realtime != nil && live != nil {
 			b.stage(next)
@@ -691,6 +761,9 @@ func (b *effectClockBatch) reconcileTokenPose(scene *Scene, next Token, present 
 			runtime.add(original)
 		}
 	}()
+	if present && b.sweeping && next.CharacterInstanceID != "" && next.CharacterInstanceID == original.CharacterInstanceID && !b.areaMembershipChanged {
+		return b.reconcileAreaScope(true, map[string]bool{next.CharacterInstanceID: true})
+	}
 	return b.reconcileAreaModifiers(true)
 }
 
@@ -876,9 +949,11 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 	}
 	next := slices.Clone(scene.Areas)
 	next[i] = a
-	b.clockTime = time.Now()
+	if b.clockTime.IsZero() {
+		b.clockTime = time.Now()
+	}
 	b.areaStage(scene, next)
-	if err := b.reconcileAreaModifiers(true); err != nil {
+	if err := b.reconcileEditedArea(scene, a, false); err != nil {
 		return err
 	}
 	// Reconciliation can also remove areas whose source disappeared.
@@ -979,6 +1054,7 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // One transaction per wakeup. The same draft is used by the initiative command,
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
+	npcLosses             []npcResourceLoss
 	sight                 *maneuverSight
 	realtime              *realtimeImpactPath
 	realtimeTiming        *maneuverImpactTiming
@@ -1039,6 +1115,11 @@ func (b *effectClockBatch) rollback() {
 }
 
 func (b *effectClockBatch) publish(s *Server, now time.Time) {
+	if rec := b.ss.npcRecording; rec != nil {
+		for _, loss := range b.npcLosses {
+			rec.addLoss(b.ss, loss)
+		}
+	}
 	publishReactionNotices(s, b.ss, b.reactionNotices)
 	lastVisual := b.publishBatchImpacts(s)
 	var previous *actionJournalEntry

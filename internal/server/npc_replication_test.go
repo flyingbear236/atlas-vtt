@@ -107,6 +107,9 @@ func TestNPCAuraCombatFreezeAndResumeFromCombatPose(t *testing.T) {
 	if route.index < 0 || route.step.start != resumed || route.step.path.From.Y != 5 || scene.NPCOrders[frozen.ID].Next == nil {
 		t.Fatalf("autonomy resumed from a stale schedule: %+v", route)
 	}
+	if err := s.settleNPCEvents(resumed.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	if actual := s.takeNPCControl(scene, frozen.ID, resumed.Add(time.Second)); actual.Y >= 5 || scene.npcRoutes[frozen.ID] != nil || len(s.npcEvents) != 0 {
 		t.Fatalf("takeover failed to freeze the current pose and clear both plans: %+v", actual)
 	}

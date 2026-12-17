@@ -2,11 +2,71 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
+	"planar/internal/board"
 	defs "planar/internal/definition"
+	geom "planar/internal/geometry"
 )
+
+const wallEditPause = "Движение остановлено для редактирования стен"
+
+func (s *Server) enterWallEditor(ss *Session, scene *Scene, p *peer, at time.Time) {
+	if p.wallScene == scene {
+		return
+	}
+	s.leaveWallEditor(ss, p)
+	p.wallScene = scene
+	scene.wallEditors++
+	if scene.wallEditors > 1 {
+		return
+	}
+	s.checkpointSceneNPCs(scene, at)
+	clear(scene.motions)
+	scene.bumpNPCRevision()
+	scene.RealtimeMoveEpoch = scene.Revision
+	for id := range scene.npcPending {
+		s.cancelNPCDecision(scene, id)
+	}
+	for _, r := range scene.npcRoutes {
+		s.planNPC(r, at, true)
+	}
+	s.publishWallState(ss, scene, "editing")
+}
+
+func (s *Server) leaveWallEditor(ss *Session, p *peer) {
+	scene := p.wallScene
+	if scene == nil {
+		return
+	}
+	p.wallScene = nil
+	scene.wallEditors--
+	if scene.wallEditors != 0 || ss == nil || ss.Scenes[scene.ID] != scene || s.stopping {
+		return
+	}
+	s.publishWallState(ss, scene, "compiling")
+	scene.prepareNPCNavigation(ss)
+	now := time.Now()
+	for _, r := range scene.npcRoutes {
+		s.requestNPCPath(r, now)
+	}
+	s.syncNPCBehavior(ss, scene, now)
+	s.publishWallState(ss, scene, "ready")
+}
+
+func (s *Server) publishWallState(ss *Session, scene *Scene, phase string) {
+	for p := range s.peers {
+		if p.session != ss.ID || p.sceneID != scene.ID || !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+			continue
+		}
+		s.send(p, map[string]any{"type": "wallNavigation", "sceneId": scene.ID, "phase": phase})
+		if phase == "editing" {
+			s.send(p, s.snapshotSceneForPeer(ss, p))
+		}
+	}
+}
 
 func (s *Server) restoreNPCOrders(now time.Time) {
 	for _, sid := range defs.SortedIDs(s.sessions) {
@@ -15,6 +75,9 @@ func (s *Server) restoreNPCOrders(now time.Time) {
 			scene := ss.Scenes[id]
 			if len(scene.NPCOrders) == 0 && scene.NPCBehavior == nil {
 				continue
+			}
+			if scene.npcPause(ss) == "" {
+				scene.prepareNPCNavigation(ss)
 			}
 			scene.npcRoutes = map[string]*npcRoute{}
 			for _, token := range defs.SortedIDs(scene.NPCOrders) {
@@ -149,7 +212,9 @@ func (s *Server) replanSessionNPCs(ss *Session, at time.Time) {
 		scene := ss.Scenes[id]
 		for _, token := range defs.SortedIDs(scene.npcRoutes) {
 			r := scene.npcRoutes[token]
-			if scene.NPCOrders[token].Activity != "" {
+			if r.index >= 0 && r.geometry == npcGeometry(ss, scene, r.floor) {
+				s.planNPC(r, at, false)
+			} else if scene.NPCOrders[token].Activity != "" {
 				s.deferNPCPath(r)
 			} else {
 				s.requestNPCPath(r, at)
@@ -177,6 +242,90 @@ func npcGeometryOrRuleCommand(c Command) bool {
 		return true
 	}
 	return false
+}
+
+// A segment may enter an area even when both its committed pose and the
+// current interpolated pose are outside. Include the advertised next leg too.
+func npcAreaOverlaps(scene *Scene, a AreaEffect, r *npcRoute) bool {
+	if r.index < 0 || r.floor != a.FloorID {
+		return false
+	}
+	source := npcRouteStep{path: auraPath{From: Token{X: a.Center.X, Y: a.Center.Y}, To: Token{X: a.Center.X, Y: a.Center.Y}}}
+	if a.Aura != nil {
+		if a.Aura.TokenID == r.tokenID {
+			return true
+		}
+		if owner := scene.npcRoutes[a.Aura.TokenID]; owner != nil && owner.index >= 0 {
+			source = owner.step
+		} else if t, ok := a.auraSource(scene); ok {
+			source.path = auraPath{t, t}
+		}
+	}
+	region := npcSweep(source, a.radiusWorld(scene)+1e-8)
+	return r.intersectsRegion(region)
+}
+
+func (r *npcRoute) intersectsRegion(region SceneRegion) bool {
+	if _, ok := npcRegionInterval(r.step.path, region); ok {
+		return true
+	}
+	if r.nextStep != nil {
+		_, ok := npcRegionInterval(r.nextStep.path, region)
+		return ok
+	}
+	return false
+}
+
+// Only the emitter, an eligible target, or an alias of the same target
+// can change the relative contact schedule of this route.
+func npcMotionTouchesAura(ss *Session, sc *Scene, from, to Token, r *npcRoute) bool {
+	if from.FloorID != to.FloorID || from.TransitionRevision != to.TransitionRevision {
+		return true
+	}
+	t := sc.Tokens[r.tokenID]
+	for _, a := range sc.Areas {
+		if a.Aura == nil || a.Paused || !a.Aura.active(false) || a.FloorID != r.floor {
+			continue
+		}
+		src, ok := a.auraSource(sc)
+		if !ok {
+			continue
+		}
+		switch {
+		case src.ID == from.ID && ss.auraTarget(a.Aura, src, t), src.ID == r.tokenID && ss.auraTarget(a.Aura, src, from):
+			if r.intersectsRegion(npcSweep(npcRouteStep{path: auraPath{from, to}}, a.radiusWorld(sc)+1e-8)) {
+				return true
+			}
+		case from.CharacterInstanceID == t.CharacterInstanceID && ss.auraTarget(a.Aura, src, t):
+			return true
+		}
+	}
+	return false
+}
+
+func npcCommandAreas(scene *Scene, c Command) ([]AreaEffect, bool) {
+	switch c.Type {
+	case "areaCreate":
+		if v := c.ManualArea; v != nil {
+			a := AreaEffect{FloorID: v.FloorID, Center: v.Center, RadiusMeters: v.RadiusMeters}
+			if v.Aura != nil {
+				a.Aura = &auraBinding{TokenID: v.AnchorTokenID, CharacterID: scene.Tokens[v.AnchorTokenID].CharacterInstanceID}
+			}
+			return []AreaEffect{a}, true
+		}
+	case "areaGeometrySet", "areaDelete":
+		for _, a := range scene.Areas {
+			if a.ID == c.AreaID {
+				areas := []AreaEffect{a}
+				if v := c.AreaGeometry; v != nil {
+					a.Center, a.RadiusMeters = v.Center, v.RadiusMeters
+					areas = append(areas, a)
+				}
+				return areas, true
+			}
+		}
+	}
+	return nil, false
 }
 
 func npcMotionRegion(ss *Session, scene *Scene, t Token, c Command) SceneRegion {
@@ -207,6 +356,33 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	if err := s.settleNPCEvents(now); err != nil {
 		return nil, err
 	}
+	// A stationary recipient has no route deadline. Settle its due ticks
+	// before an edit can remove the area or change the recipients.
+	poseCommand := npcPoseCommand(c.Type)
+	sceneWide := npcGeometryOrRuleCommand(c) || c.Type == "actionExecute" || c.Type == "actionStep" || c.Type == "roll"
+	if ss.CombatSceneID == "" && (poseCommand || sceneWide || c.Type == "npcBehavior" || c.Type == "maneuverAnswer") && (len(ss.timedRecipients) > 0 || ss.hasAreaWork()) {
+		for {
+			batch := &effectClockBatch{ss: ss}
+			if err := batch.advanceReal(now, false, false); err != nil {
+				batch.rollback()
+				return nil, err
+			}
+			if batch.hasChanges() {
+				if err := s.commitClockBatches(now, []*effectClockBatch{batch}); err != nil {
+					return nil, err
+				}
+			} else if batch.areaReconciled {
+				ss.areaModifiersDirty = false
+			}
+			if !batch.backlog {
+				break
+			}
+		}
+		// A changed movement multiplier can produce a contact at exactly now.
+		if err := s.settleNPCEvents(now); err != nil {
+			return nil, err
+		}
+	}
 	id := c.SceneID
 	if id == "" {
 		id = p.sceneID
@@ -214,6 +390,8 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	scene := ss.Scenes[id]
 	if c.Type == "npcBehavior" && scene != nil && p.sceneID == scene.ID && memberIsGM(p.member) && !p.playerPreview && c.NPCEdit != nil {
 		switch c.NPCEdit.Operation {
+		case "wallEditor":
+			return nil, nil
 		case "pauseScene", "editScene":
 			s.checkpointSceneNPCs(scene, now)
 		case "zone":
@@ -233,8 +411,6 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		}
 		return nil, nil
 	}
-	poseCommand := npcPoseCommand(c.Type)
-	sceneWide := npcGeometryOrRuleCommand(c) || c.Type == "actionExecute" || c.Type == "actionStep" || c.Type == "roll"
 	campaignWide := definitionCommandType(c.Type) || characterCommandType(c.Type) || c.Type == "memberUpdate" || c.Type == "initiativeUpdate"
 	if (!poseCommand && !sceneWide) || !campaignWide && (scene == nil || len(scene.npcRoutes) == 0 && scene.NPCBehavior == nil) {
 		return nil, nil
@@ -251,6 +427,7 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		if len(target.npcRoutes) == 0 {
 			return
 		}
+		areas, localEdit := npcCommandAreas(target, c)
 		var region SceneRegion
 		var destination TransitionEndpoint
 		memberBoundary := target.hasAuras()
@@ -262,8 +439,11 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		}
 		for _, id := range defs.SortedIDs(target.npcRoutes) {
 			r := target.npcRoutes[id]
+			if localEdit && !slices.ContainsFunc(areas, func(a AreaEffect) bool { return npcAreaOverlaps(target, a, r) }) {
+				continue
+			}
 			if poseCommand && old.ID != "" && r.tokenID != old.ID {
-				nearby := r.floor == old.FloorID && regionOverlaps(region, npcSweep(r.step, 0))
+				nearby := r.floor == old.FloorID && r.intersectsRegion(region)
 				floorChange := destination.FloorID != "" && r.floor == destination.FloorID ||
 					c.Type == "properties" && c.Token.FloorID != "" && r.floor == c.Token.FloorID
 				if r.index < 0 || (!memberBoundary && !target.ObstacleSettings.FieldOfView) || (!nearby && !floorChange) {
@@ -281,7 +461,7 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	} else if scene != nil {
 		capture(scene)
 	}
-	reconcile := sceneWide || c.Type == "delete" || c.Type == "properties"
+	reconcile := sceneWide && c.Type != "areaCreate" && c.Type != "areaGeometrySet" && c.Type != "areaDelete" || c.Type == "delete" || c.Type == "properties"
 	if len(routes) == 0 && !reconcile && (scene == nil || !scene.npcActor(old.ID).Enabled) {
 		return nil, nil
 	}
@@ -290,11 +470,17 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 	if scene != nil && old.ID != "" {
 		old = scene.Tokens[old.ID]
 	}
+	var previousFloors map[string]board.Floor
+	if scene != nil && (geometryCommand(c.Type) || c.Type == "actionExecute" || c.Type == "actionStep" || c.Type == "roll") {
+		previousFloors = maps.Clone(scene.Floors)
+	}
+	var oldScale float64
 	var oldRevision uint64
 	var oldAreas []AreaEffect
 	trackAreaEdit := c.Type == "areaCreate" || c.Type == "areaDelete" || c.Type == "areaGeometrySet" ||
 		c.Type == "actionExecute" || c.Type == "roll"
 	if scene != nil {
+		oldScale = scene.MapTools.Calibration.MetersPerUnit
 		oldRevision = scene.Revision
 		if trackAreaEdit {
 			oldAreas = slices.Clone(scene.Areas)
@@ -314,6 +500,11 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		}
 		changedAreas := scene != nil && trackAreaEdit && npcAreasChanged(oldAreas, scene.Areas)
 		changedClock := oldInterval != ss.RealIntervalMS || oldTimeDisabled != ss.EffectTimeDisabled
+		for id, prior := range previousFloors {
+			if current, ok := scene.Floors[id]; ok && scene.wallEditors == 0 && current.GeometryRevision != prior.GeometryRevision && scene.npcNav[id] != nil {
+				scene.npcNavigation(ss, id)
+			}
+		}
 		for _, r := range routes {
 			target := r.scene
 			if target.npcRoutes[r.tokenID] != r {
@@ -335,7 +526,29 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 				s.closeNPC(r)
 				continue
 			}
-			geometryChanged := npcGeometry(ss, target, t.FloorID) != r.geometry || t.FloorID != r.floor
+			key := npcGeometry(ss, target, t.FloorID)
+			geometryChanged := key != r.geometry || t.FloorID != r.floor
+			previous, observed := previousFloors[r.floor]
+			floor := target.Floors[r.floor]
+			editedFloor := target == scene && observed && floor.GeometryRevision != previous.GeometryRevision
+			if geometryChanged && editedFloor && previous.Obstacles != floor.Obstacles && r.index >= 0 && t.FloorID == r.floor {
+				at := auraPoint(t)
+				valid := func(path []geom.ScenePoint) bool {
+					for _, p := range path {
+						if !target.movementAllowed(r.floor, at, p, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+							return false
+						}
+						at = p
+					}
+					return true
+				}
+				// An opened door may make the remaining detour unnecessary.
+				shortcut := len(r.path) > 1 && target.movementAllowed(r.floor, at, r.destination.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan})
+				if !shortcut && valid(r.path) && valid(r.nextPath) {
+					r.geometry = key
+					geometryChanged = false
+				}
+			}
 			if geometryChanged {
 				if target.NPCOrders[r.tokenID].Activity != "" {
 					s.deferNPCPath(r)
@@ -348,7 +561,11 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 				continue
 			}
 			contactChanged := (changedContact && target == scene || c.Type == "memberUpdate" && ss.CampaignRevision != oldCampaign) && target.hasAuras()
-			if contactChanged || changedAreas && target == scene || ss.RegistryRevision != oldRegistry ||
+			if contactChanged && (c.Type == "move" || c.Type == "final") {
+				contactChanged = npcMotionTouchesAura(ss, target, old, target.Tokens[old.ID], r)
+			}
+
+			if target == scene && target.MapTools.Calibration.MetersPerUnit != oldScale || editedFloor || contactChanged || changedAreas && target == scene || ss.RegistryRevision != oldRegistry ||
 				(changedClock || ss.CharacterRevision != oldCharacters) && npcTimingChanged(r, t) {
 				s.planNPC(r, now, false)
 			} else if c.Type == "properties" && t.ID == old.ID && !tokensEqual(old, t) {
@@ -380,10 +597,32 @@ func npcClockChanges(batch *effectClockBatch) map[*npcRoute]bool {
 		}
 	}
 	for scene, before := range batch.areaBefore {
-		if npcAreasChanged(before, scene.Areas) {
+		if !npcAreasChanged(before, scene.Areas) {
+			continue
+		}
+		changes := map[string]AreaEffect{}
+		for _, a := range before {
+			changes[a.ID] = a
+		}
+		touch := func(a AreaEffect) {
 			for _, r := range scene.npcRoutes {
-				affected[r] = true
+				if npcAreaOverlaps(scene, a, r) {
+					affected[r] = true
+				}
 			}
+		}
+		for _, a := range scene.Areas {
+			old, ok := changes[a.ID]
+			if !ok || !sameNPCArea(old, a) {
+				touch(a)
+				if ok {
+					touch(old)
+				}
+			}
+			delete(changes, a.ID)
+		}
+		for _, a := range changes {
+			touch(a)
 		}
 	}
 	return affected
@@ -395,12 +634,15 @@ func npcAreasChanged(before, after []AreaEffect) bool {
 	}
 	for i, a := range after {
 		old := before[i]
-		if a.ID != old.ID || a.Paused != old.Paused || a.GeometryRevision != old.GeometryRevision ||
-			a.FloorID != old.FloorID || a.Center != old.Center || a.RadiusMeters != old.RadiusMeters {
+		if !sameNPCArea(old, a) {
 			return true
 		}
 	}
 	return false
+}
+
+func sameNPCArea(a, b AreaEffect) bool {
+	return a.ID == b.ID && a.Paused == b.Paused && a.GeometryRevision == b.GeometryRevision && a.FloorID == b.FloorID && a.Center == b.Center && a.RadiusMeters == b.RadiusMeters
 }
 
 // Changes from the existing clock are already committed. Preserve an
@@ -438,7 +680,9 @@ func (s *Server) refreshNPCsAfterClock(batch *effectClockBatch, now time.Time) {
 				slot++
 				s.scheduleNPCDecision(ss, scene, id, now.Add(time.Duration(slot)*15*time.Millisecond), "")
 			}
-			s.markNPCAdmin(scene, id)
+			if ss.hasTokenStateRules() {
+				s.markNPCAdmin(scene, id)
+			}
 		}
 	}
 }

@@ -338,10 +338,6 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	finishNPC, npcErr := s.beforeNPCCommand(ss, p, c, c.at)
 	if npcErr != nil {
-		if npcErr == errNPCBacklog {
-			s.send(p, map[string]any{"type": "error", "message": npcErr.Error()})
-			return
-		}
 		s.send(p, map[string]any{"type": "storageError", "message": storageDegradedMessage})
 		return
 	}
@@ -506,6 +502,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		characterStateChanged = len(moveEffects.changed) > 0
 		t = Token{}
 	case "maneuverAnswer":
+		if scene.wallEditors > 0 {
+			issue = wallEditPause
+			break
+		}
 		sight = s.newManeuverSight(ss, scene, old)
 		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 		next, err := moveEffects.answerManeuverWithServer(scene, p, c, s.rollService.rng, s)
@@ -562,6 +562,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			sight.record(ss, scene, auraPath{old, t}, 0, 1)
 		}
 	case "move", "final", "combatMove":
+		if scene.wallEditors > 0 {
+			issue = wallEditPause
+			break
+		}
 		if c.Type != "combatMove" && c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch {
 			issue = "Режим сцены изменился. Укажите перемещение заново"
 			break
@@ -904,6 +908,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				break
 			}
 			if v.FloorID != nil {
+				if scene.wallEditors > 0 && *v.FloorID != t.FloorID {
+					issue = wallEditPause
+					break
+				}
 				t.FloorID = *v.FloorID
 				t.LayerID = layerIDByKind(scene, t.FloorID, layerKindTokens)
 			}

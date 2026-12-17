@@ -154,6 +154,9 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 	if r.periodicInside() && len(r.Contacts) > maxAreaRecipients {
 		return false, fmt.Errorf("Превышен лимит получателей ауры")
 	}
+	if !phase && event.Reason == "move" && b.ss.CombatSceneID == "" && scene.NPCBehavior != nil {
+		scene.npcWork.AuraContacts++
+	}
 	return true, nil
 }
 

@@ -128,6 +128,9 @@ func (h *npcEventHeap) Pop() any {
 }
 
 func (s *Server) nextNPCEvent() (time.Time, bool) {
+	if len(s.npcDecisions) > 0 && (len(s.npcEvents) == 0 || s.npcDecisions[0].deadline().Before(s.npcEvents[0].deadline())) {
+		return s.npcDecisions[0].deadline(), true
+	}
 	if len(s.npcEvents) == 0 {
 		return time.Time{}, false
 	}
@@ -145,7 +148,11 @@ func (s *Server) unscheduleNPC(r *npcRoute) {
 		r.rebuild = nil
 	}
 	if r.index >= 0 {
-		heap.Remove(&s.npcEvents, r.index)
+		if r.decision {
+			heap.Remove(&s.npcDecisions, r.index)
+		} else {
+			heap.Remove(&s.npcEvents, r.index)
+		}
 		s.wakeNPCScheduler()
 	}
 }
@@ -275,7 +282,11 @@ func (s *Server) startNPCOrder(ss *Session, scene *Scene, id string, at time.Tim
 			r.nextPath = []geom.ScenePoint{order.Next.Point}
 		}
 	}
-	s.planNPC(r, at, path == nil)
+	if path == nil {
+		s.requestNPCPath(r, at)
+	} else {
+		s.planNPC(r, at, false)
+	}
 }
 
 func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
@@ -323,7 +334,7 @@ func (s *Server) takeNPCControl(scene *Scene, id string, now time.Time) Token {
 // replacement is ready a route stays at its last checkpoint, so input need
 // not wait for hundreds of independent searches or replay missed contacts.
 func (s *Server) requestNPCPath(r *npcRoute, at time.Time) {
-	if s.actor == nil || len(r.scene.NPCOrders) <= 8 || r.scene.npcPause(r.ss) != "" {
+	if s.actor == nil || r.scene.npcPause(r.ss) != "" {
 		s.planNPC(r, at, true)
 		return
 	}
@@ -345,7 +356,7 @@ func (a *campaignActor) rebuildPaths() {
 		if n > 0 && now.Sub(start) >= 4*time.Millisecond {
 			return
 		}
-		if due, ok := s.nextNPCEvent(); ok && !due.After(now) {
+		if len(s.npcEvents) > 0 && !s.npcEvents[0].deadline().After(now) {
 			return
 		}
 		r := a.paths.Front().Value.(*npcRoute)
@@ -369,17 +380,33 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 	scene, ss := r.scene, r.ss
 	order := scene.NPCOrders[r.tokenID]
 	t := scene.Tokens[r.tokenID]
+	oldStep, oldNext, oldReason := r.step, r.nextStep, r.reason
+	oldPathLength, active, refresh := len(r.path), r.index >= 0, r.replicateAt
 	s.unscheduleNPC(r)
 	r.observeAt, r.replicateAt, r.nextStep = time.Time{}, time.Time{}, nil
 	r.reason = ""
-	defer s.markNPCPlan(r)
-	scene.npcVersion++
-	r.version = scene.npcVersion
+	defer func() {
+		if scene.npcRoutes[r.tokenID] != r {
+			return
+		}
+		if repath || oldReason != r.reason || oldPathLength != len(r.path) || oldStep.phase != r.step.phase || r.version == 0 {
+			s.markNPCAdmin(scene, r.tokenID)
+		}
+		if active && r.index >= 0 && oldReason == r.reason && oldStep.phase == r.step.phase && sameNPCContinuation(oldStep, r.step, at) &&
+			(oldNext == nil && r.nextStep == nil || oldNext != nil && r.nextStep != nil && oldNext.start.UnixMilli() == r.nextStep.start.UnixMilli() && sameNPCContinuation(*oldNext, *r.nextStep, r.nextStep.start)) {
+			return
+		}
+		scene.npcVersion++
+		r.version = scene.npcVersion
+		s.markNPCPlan(r)
+	}()
 	if t.ID == "" || !ss.auraNPC(t) || ss.tokenStateBlockError(t) != nil {
 		s.closeNPC(r)
 		return
 	}
 	if reason := scene.npcPause(ss); reason != "" {
+		r.step = npcRouteStep{}
+		r.path, r.nextPath = nil, nil
 		r.floor, r.reason = t.FloorID, reason
 		return
 	}
@@ -442,8 +469,18 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 	r.committed = npcAnchor(t)
 	heap.Push(&s.npcEvents, r)
 	s.refreshNPCNextStep(r, at)
+	if active && refresh.After(at) {
+		r.replicateAt = refresh
+	}
 	s.scheduleNPCProjection(r, at)
 	s.wakeNPCScheduler()
+}
+
+// A checkpoint can shorten the already elapsed prefix without changing the
+// client's remaining interpolation. Compare at the wire's time resolution.
+func sameNPCContinuation(a, b npcRouteStep, at time.Time) bool {
+	return a.end.UnixMilli() == b.end.UnixMilli() && !at.Before(a.start) && !at.After(a.end) &&
+		observedPose(a.path.To) == observedPose(b.path.To) && observedPose(a.pose(at)) == observedPose(b.path.From)
 }
 
 func (s *Server) promoteNPC(r *npcRoute, at time.Time) {
@@ -453,7 +490,11 @@ func (s *Server) promoteNPC(r *npcRoute, at time.Time) {
 	r.path, r.nextPath = r.nextPath, nil
 	s.dirty = true
 	s.markTokenPose(r.ss, r.scene, r.tokenID)
-	s.planNPC(r, at, len(r.path) == 0)
+	if len(r.path) == 0 {
+		s.requestNPCPath(r, at)
+	} else {
+		s.planNPC(r, at, false)
+	}
 }
 
 // Save the elapsed part at an explicit command or shutdown boundary. Since
@@ -487,6 +528,9 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary
 	sight.markAutonomous()
 	sight.record(r.ss, scene, auraPath{old, next}, 0, 1)
 	s.storeNPCPose(scene, old, next)
+	if r.ss.npcRecording != nil {
+		r.ss.npcRecording.movement(r, at)
+	}
 	s.markTokenPose(r.ss, scene, r.tokenID)
 	r.committed = npcAnchor(next)
 	order := scene.NPCOrders[r.tokenID]
@@ -547,7 +591,7 @@ func (scene *Scene) npcPlan(id string) (npcPlanView, bool) {
 	if r == nil {
 		return npcPlanView{}, false
 	}
-	v := npcPlanView{Version: r.version, GeometryRevision: r.geometry.revision, Floor: r.floor, StopReason: r.reason,
+	v := npcPlanView{Version: r.version, GeometryRevision: scene.Floors[r.floor].GeometryRevision, Floor: r.floor, StopReason: r.reason,
 		Waypoints: slices.Clone(r.path), NextWaypoints: slices.Clone(r.nextPath)}
 	if r.index >= 0 {
 		step := r.step

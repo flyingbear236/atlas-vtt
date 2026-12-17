@@ -138,23 +138,47 @@ func auraCrossings(out []auraEvent, id string, r float64, w auraBarriers, source
 			continue
 		}
 		stationary = false
+		coord := max(1, r, math.Abs(source.From.X), math.Abs(source.From.Y), math.Abs(p.From.X), math.Abs(p.From.Y))
+		tolerance := 4 * (math.Nextafter(coord, math.Inf(1)) - coord)
 		// Closest approach avoids cancellation for narrow circles on long paths.
 		if d := dx*dx + dy*dy; d > 0 {
 			t := -(x*dx + y*dy) / d
-			u, v := x+t*dx, y+t*dy
-			if h := r*r - u*u - v*v; h >= 0 {
-				half := math.Sqrt(h / d)
-				for _, cut := range []float64{t - half, t + half} {
-					if cut > 0 && cut < 1 {
-						cuts = append(cuts, cut)
-					}
+			// A consumed root may round back to the same world pose on a short
+			// remaining leg. Anchor that root at zero and keep the other
+			// intersection; otherwise replanning can alternate enter/exit
+			// forever without advancing either participant.
+			if math.Abs(math.Hypot(x, y)-r) <= tolerance {
+				if other := 2 * t; other > 0 && other < 1 {
+					cuts = append(cuts, other)
 				}
 			} else {
-				continue
+				u, v := x+t*dx, y+t*dy
+				if h := r*r - u*u - v*v; h >= 0 {
+					half := math.Sqrt(h / d)
+					for _, cut := range []float64{t - half, t + half} {
+						if cut > 0 && cut < 1 {
+							cuts = append(cuts, cut)
+						}
+					}
+				} else {
+					continue
+				}
 			}
 		}
 		bounds := geom.AABB{MinX: min(source.From.X, source.To.X, p.From.X, p.To.X), MinY: min(source.From.Y, source.To.Y, p.From.Y, p.To.Y), MaxX: max(source.From.X, source.To.X, p.From.X, p.To.X), MaxY: max(source.From.Y, source.To.Y, p.From.Y, p.To.Y)}
+		first := len(cuts)
 		w.within(bounds, func(e obstacleEdge) { cuts = auraWallCuts(cuts, e, source, p) })
+		// A ray through a wall vertex can leave a residual root after
+		// committing the contact. Round only cuts within the coordinate
+		// precision of the starting pose, which already has a zero cut.
+		if len(cuts) > first {
+			span := max(math.Abs(source.To.X-source.From.X), math.Abs(source.To.Y-source.From.Y), math.Abs(p.To.X-p.From.X), math.Abs(p.To.Y-p.From.Y))
+			for i := first; i < len(cuts); i++ {
+				if cuts[i]*span <= tolerance {
+					cuts[i] = 0
+				}
+			}
+		}
 	}
 	slices.Sort(cuts)
 	current := targets[0]

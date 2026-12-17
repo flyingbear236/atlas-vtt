@@ -344,6 +344,7 @@ func (a *campaignActor) loop(ss *Session) {
 	defer flush.Stop()
 	defer sweep.Stop()
 	defer npc.Stop()
+	var projectionAt time.Time
 	for {
 		var due <-chan time.Time
 		s.mu.Lock()
@@ -351,11 +352,19 @@ func (a *campaignActor) loop(ss *Session) {
 			if a.paths.Len() != 0 {
 				a.rebuildPaths()
 			}
-			s.flushNPCProjections(time.Now())
+			now := time.Now()
+			if !now.Before(projectionAt) {
+				s.flushNPCProjections(now)
+				projectionAt = now.Add(25 * time.Millisecond)
+			}
+			next, scheduled := s.nextNPCEvent()
 			if a.paths.Len() != 0 {
-				npc.Reset(0)
-				due = npc.C
-			} else if next, ok := s.nextNPCEvent(); ok {
+				next, scheduled = now, true
+			}
+			if len(s.npcAdminDirty)+len(s.npcPlansDirty)+len(s.npcSightDirty) > 0 && (!scheduled || projectionAt.Before(next)) {
+				next, scheduled = projectionAt, true
+			}
+			if scheduled {
 				npc.Reset(max(0, time.Until(next)))
 				due = npc.C
 			}
@@ -375,8 +384,11 @@ func (a *campaignActor) loop(ss *Session) {
 			s.mu.Lock()
 			now := time.Now()
 			if !s.stopping {
-				if s.advanceNPCEvents(now) == nil {
+				if s.settleNPCEvents(now) == nil {
 					_ = s.processEffectClocks(now, false)
+				}
+				if session := s.sessions[a.id]; session != nil && session.npcRecording != nil {
+					s.tickNPCRecording(session, time.Now())
 				}
 				if len(a.timerIDs) != 0 {
 					effects.Reset(5 * time.Millisecond)
@@ -416,7 +428,7 @@ func (a *campaignActor) trySleep(now time.Time) bool {
 	h.mu.Lock()
 	idle := eligible()
 	h.mu.Unlock()
-	if !idle || s.stopping || len(s.peers) != 0 || len(s.rotationJobs) != 0 || len(s.fog.pending) != 0 || a.paths.Len() != 0 || len(s.npcEvents) != 0 || s.sessions[a.id].areaModifiersDirty || needsSimulation(s.sessions[a.id]) {
+	if !idle || s.stopping || len(s.peers) != 0 || len(s.rotationJobs) != 0 || len(s.fog.pending) != 0 || a.paths.Len() != 0 || len(s.npcEvents) != 0 || len(s.npcDecisions) != 0 || s.sessions[a.id].areaModifiersDirty || needsSimulation(s.sessions[a.id]) {
 		return false
 	}
 	if err := s.flushLocked(); err != nil {

@@ -46,7 +46,7 @@ formula = "target * 2"
 	}
 	start := time.Unix(1000, 0)
 	scene.Areas = []AreaEffect{{ID: "surface", FloorID: npc.FloorID, Center: geom.ScenePoint{X: 12}, RadiusMeters: .4, EffectID: "slow_surface", RemainingMS: -1,
-		Source: ActionInstanceRef{CharacterID: npc.CharacterInstanceID}, Color: "#886633", Visible: true, anchor: start}}
+		Source: ActionInstanceRef{CharacterID: npc.CharacterInstanceID}, Color: defaultAreaColor, Visible: true, anchor: start}}
 	if err := s.assignNPC(ss, scene, npc.ID, npcDestination{Point: geom.ScenePoint{X: 24}, Speed: 2}, nil, start); err != nil {
 		t.Fatal(err)
 	}
@@ -151,9 +151,18 @@ func TestNPCDoorChangeAtCheckpointAndNavigation(t *testing.T) {
 	}
 	change := now.Add(4 * time.Second)
 	r := scene.npcRoutes[npc.ID]
-	s.checkpointNPC(r, change, false)
-	installVisionBarriers(scene, false)
-	s.planNPC(r, change, true)
+	toggle := func(open bool) {
+		finish, err := s.beforeNPCCommand(ss, &peer{sceneID: scene.ID, member: ss.Members["player"]}, Command{Type: "patchObstacles", SceneID: scene.ID}, change)
+		if err != nil || finish == nil {
+			t.Fatalf("missing door checkpoint: %v", err)
+		}
+		installVisionBarriers(scene, open)
+		f := scene.Floors[npc.FloorID]
+		f.GeometryRevision++
+		scene.Floors[f.ID] = f
+		finish()
+	}
+	toggle(false)
 	if scene.Tokens[npc.ID].X != 8 {
 		t.Fatal("door edit did not keep actual pose")
 	}
@@ -167,6 +176,10 @@ func TestNPCDoorChangeAtCheckpointAndNavigation(t *testing.T) {
 			t.Fatal("invalid shortcut through closed door")
 		}
 		point = p
+	}
+	toggle(true)
+	if view, _ := scene.npcPlan(npc.ID); view.Active == nil || len(view.Waypoints) != 1 || view.Waypoints[0] != goal.Point {
+		t.Fatalf("open door did not restore the direct route: %+v", view)
 	}
 	floor := scene.Floors[npc.FloorID]
 	floor.WalkableMode = board.WalkableModeRestricted
@@ -225,6 +238,7 @@ func TestNPCMovingAuraContactsAtDeadlineAndReplansForPlayer(t *testing.T) {
 		now := time.Unix(1000, 0)
 		batch := &effectClockBatch{ss: ss, clockTime: now}
 		testAura(t, batch, scene, npc.ID, 1, auraRule{Trigger: "enter"})
+		ss.CharacterInstances[player.CharacterInstanceID] = WithResourceCurrent(ss.CharacterInstances[player.CharacterInstanceID], "hp", defs.IntegerStatValue(30))
 		health := ss.CharacterInstances[player.CharacterInstanceID].ResourceCurrent["hp"].Integer()
 		if err := s.assignNPC(ss, scene, npc.ID, npcDestination{Point: geom.ScenePoint{X: -20}, Speed: 2}, nil, now); err != nil {
 			t.Fatal(err)

@@ -61,7 +61,7 @@ func TestNPCGroupStartAndPlaceRotation(t *testing.T) {
 	count := 0
 	s.npcRandom = func() float64 { count++; return float64((count*17)%101) / 101 }
 	npcTestEdit(t, s, ss, scene, now, npcEdit{Operation: "enable", IDs: ids})
-	if len(s.npcEvents) != 101 || len(scene.npcRoutes) != 0 || scene.npcWork.Searches != 0 || len(scene.npcPlaces[first.FloorID].zones) != 5 {
+	if len(s.npcEvents)+len(s.npcDecisions) != 101 || len(scene.npcRoutes) != 0 || scene.npcWork.Searches != 0 || len(scene.npcPlaces[first.FloorID].zones) != 5 {
 		t.Fatal("eager search, missing places or unbounded queue")
 	}
 	rotation := scene.npcPending[""].deadline()
@@ -78,7 +78,7 @@ func TestNPCGroupStartAndPlaceRotation(t *testing.T) {
 	if err := s.advanceNPCEvents(at); err != nil {
 		t.Fatal(err)
 	}
-	if len(scene.npcRoutes) != 100 || len(s.npcEvents) != 101 || scene.npcWork.Decisions != 100 {
+	if len(scene.npcRoutes) != 100 || len(s.npcEvents)+len(s.npcDecisions) != 101 || scene.npcWork.Decisions != 100 {
 		t.Fatalf("wrong start work %+v", scene.npcWork)
 	}
 	route := scene.npcRoutes[first.ID]
@@ -144,7 +144,7 @@ func TestNPCWeightedVisitAndBoundedTerritory(t *testing.T) {
 	if err := s.advanceNPCEvents(now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.npcEvents) != 1 || scene.npcPending[npc.ID] == nil || scene.npcWork.Searches-before != 3 || scene.npcStatus(ss, npc.ID).Stop == "" {
+	if len(s.npcEvents)+len(s.npcDecisions) != 1 || scene.npcPending[npc.ID] == nil || scene.npcWork.Searches-before != 3 || scene.npcStatus(ss, npc.ID).Stop == "" {
 		t.Fatal("unreachable goal did not back off")
 	}
 }
@@ -162,11 +162,11 @@ func TestNPCSmallTerritoryExhaustsFiniteSeedBudget(t *testing.T) {
 	if err := s.advanceNPCEvents(now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if scene.npcWork.SeedAttempts != 40 || scene.npcWork.Decisions != 1 || scene.npcWork.Retries != 1 || len(s.npcEvents) != 2 {
+	if scene.npcWork.SeedAttempts != 40 || scene.npcWork.Decisions != 1 || scene.npcWork.Retries != 1 || len(s.npcEvents)+len(s.npcDecisions) != 2 {
 		t.Fatalf("unexpected work on tiny floor: %+v", scene.npcWork)
 	}
 	npcTestEdit(t, s, ss, scene, now.Add(time.Second), npcEdit{Operation: "disable", IDs: ids})
-	if len(s.npcEvents) != 0 || len(scene.npcPlaces) != 0 {
+	if len(s.npcEvents)+len(s.npcDecisions) != 0 || len(scene.npcPlaces) != 0 {
 		t.Fatal("disabled group retained rotation or retry")
 	}
 }
@@ -203,7 +203,7 @@ func TestNPCManualPauseSurvivesSceneEditCombatAndRecovery(t *testing.T) {
 		npcTestEdit(t, s, ss, scene, at, npcEdit{Operation: op, Value: true})
 	}
 	npcTestEdit(t, s, ss, scene, at, npcEdit{Operation: "pauseScene"})
-	if len(s.npcEvents) != 0 || !strings.Contains(scene.npcStatus(ss, npc.ID).Stop, "Правка") {
+	if len(s.npcEvents)+len(s.npcDecisions) != 0 || !strings.Contains(scene.npcStatus(ss, npc.ID).Stop, "Правка") {
 		t.Fatal("editing pause lost")
 	}
 	wire, err := json.Marshal(scene)
@@ -218,11 +218,11 @@ func TestNPCManualPauseSurvivesSceneEditCombatAndRecovery(t *testing.T) {
 	restored := &Server{sessions: map[string]*Session{ss.ID: ss}, npcRandom: s.npcRandom}
 	restart := at.Add(time.Hour)
 	restored.restoreNPCOrders(restart)
-	if len(restored.npcEvents) != 0 {
+	if len(restored.npcEvents)+len(restored.npcDecisions) != 0 {
 		t.Fatal("restored paused actor scheduled")
 	}
 	npcTestEdit(t, restored, ss, &saved, restart, npcEdit{Operation: "editScene"})
-	if len(restored.npcEvents) != 1 || saved.npcPending[npc.ID] != nil {
+	if len(restored.npcEvents)+len(restored.npcDecisions) != 1 || saved.npcPending[npc.ID] != nil {
 		t.Fatal("manual pause lost")
 	}
 	if err := restored.advanceNPCEvents(restart.Add(time.Second)); err != nil {
@@ -306,14 +306,14 @@ func TestNPCBehaviorAuraStartsCombatAtRealContact(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := scene.Maneuver
-	if m == nil || ss.CombatSceneID != scene.ID || math.Abs(scene.Tokens[source.ID].X-10) > 1e-6 || len(s.npcEvents) != 0 {
+	if m == nil || ss.CombatSceneID != scene.ID || math.Abs(scene.Tokens[source.ID].X-10) > 1e-6 || len(s.npcEvents)+len(s.npcDecisions) != 0 {
 		t.Fatal("aura did not stop autonomous movement at contact")
 	}
 	viewer := &peer{member: player, session: ss.ID, sceneID: scene.ID, activeTokenID: "a", floorID: source.FloorID, out: make(chan any, 32)}
 	answer := Command{Type: "maneuverAnswer", Client: "life", Seq: 1, SceneID: scene.ID, ManeuverAnswer: &maneuverAnswer{ID: m.ID, Version: m.Version, Step: "roll"}}
 	s.command(ss, viewer, answer)
 	s.command(ss, viewer, answer)
-	if rng.next != 1 || scene.Maneuver != nil || len(s.npcEvents) != 0 {
+	if rng.next != 1 || scene.Maneuver != nil || len(s.npcEvents)+len(s.npcDecisions) != 0 {
 		t.Fatal("replayed roll or autonomy in combat")
 	}
 }
@@ -382,6 +382,7 @@ func TestNPCBehaviorAreaAndMovingAuraUseDifferentTargets(t *testing.T) {
 	ghost.X = 20
 	other := player
 	other.ID, other.CharacterInstanceID, other.OwnerIDs = "b", "b", nil
+	ss.CharacterInstances[player.CharacterInstanceID] = WithResourceCurrent(ss.CharacterInstances[player.CharacterInstanceID], "hp", defs.IntegerStatValue(30))
 	c := cloneCharacterInstance(ss.CharacterInstances[player.CharacterInstanceID])
 	c.ID = other.CharacterInstanceID
 	ss.CharacterInstances[c.ID] = c
@@ -457,7 +458,7 @@ func TestNPCInjuryPreservesTripAndBlockingStateSurvivesCombat(t *testing.T) {
 	stageNPCResume(scene)
 	s.resumeSceneNPCs(scene, now.Add(2*time.Second))
 	s.syncNPCBehavior(ss, scene, now.Add(2*time.Second))
-	if len(s.npcEvents) != 0 || len(scene.NPCOrders) != 0 || scene.npcStatus(ss, npc.ID).Stop == "" {
+	if len(s.npcEvents)+len(s.npcDecisions) != 0 || len(scene.NPCOrders) != 0 || scene.npcStatus(ss, npc.ID).Stop == "" {
 		t.Fatal("blocked actor resumed after combat")
 	}
 }

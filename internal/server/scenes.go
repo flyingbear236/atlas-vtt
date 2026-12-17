@@ -22,6 +22,10 @@ const (
 // Scene owns mutable play state. Assets themselves remain campaign-owned and
 // are referenced by ID, so sharing an image never duplicates its storage.
 type Scene struct {
+	wallEditors        int
+	npcFloors          map[string]*npcFloorGeometry
+	npcGeometryVersion uint64
+
 	motions           map[string]manualMotion
 	npcRoutes         map[string]*npcRoute
 	npcNav            map[string]*npcNavigation
@@ -946,6 +950,10 @@ func (s *Server) snapshotSceneForPeer(ss *Session, p *peer) any {
 	p.floorID = currentFloorForPeer(p, scene)
 	snapshot := s.snapshotSceneAtFloorProjection(ss, p.member, p.sceneID, p.region, p.floorID, peerUsesPlayerProjection(p), p)
 	if value, ok := snapshot.(map[string]any); ok && value["type"] == "snapshot" {
+		value["wallEditing"] = scene.wallEditors > 0
+		if memberIsGM(p.member) && !p.playerPreview {
+			value["wallEditorSession"] = p.wallEditorSession
+		}
 		value["delivery"] = p.delivery
 		value["activeTokenId"] = p.activeTokenID
 		value["playerPreview"] = p.playerPreview

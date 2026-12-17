@@ -85,7 +85,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	structural := false
 	assetRefsChanged := false
 	resyncOnIssue := false
-	clock := effectClockBatch{ss: session}
+	clock := effectClockBatch{ss: session, clockTime: command.at}
 	var changes *changeBuilder
 	var obstacleBefore board.Floor
 	if command.Type == "patchObstacles" {
@@ -122,6 +122,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		case "npcBehavior":
 			if command.Seq == 0 || command.NPCEdit == nil || peer.playerPreview || peer.sceneID != scene.ID || !previewContextMatches(peer, command) {
 				issue = "Управление NPC недоступно"
+				break
+			}
+			if command.NPCEdit.Operation == "wallEditor" {
 				break
 			}
 			b, reset, err := scene.editNPCs(session, command.NPCEdit)
@@ -210,7 +213,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			oldCharacter := session.CharacterRevision
-			if err := clock.createManualArea(scene, command.ManualArea, currentFloorForPeer(peer, scene), time.Now()); err != nil {
+			if err := clock.createManualArea(scene, command.ManualArea, currentFloorForPeer(peer, scene), command.at); err != nil {
 				clock.rollback()
 				issue = err.Error()
 				break
@@ -229,7 +232,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			oldCharacter := session.CharacterRevision
 			clock.areaStage(scene, slices.Delete(slices.Clone(old), i, i+1))
-			if err := clock.reconcileAreaModifiers(true); err != nil {
+			if err := clock.reconcileEditedArea(scene, old[i], true); err != nil {
 				clock.rollback()
 				issue = err.Error()
 				break
@@ -1104,6 +1107,13 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				s.send(peer, s.snapshotSceneForPeer(session, peer))
 			}
 			return
+		}
+	}
+	if issue == "" && command.Type == "npcBehavior" && command.NPCEdit.Operation == "wallEditor" && command.NPCEdit.EditorSession == peer.wallEditorSession {
+		if command.NPCEdit.Value {
+			s.enterWallEditor(session, scene, peer, command.at)
+		} else {
+			s.leaveWallEditor(session, peer)
 		}
 	}
 	if !immediateSave && issue == "" {

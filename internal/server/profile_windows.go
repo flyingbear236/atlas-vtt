@@ -1,9 +1,15 @@
 package server
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 )
+
+func npcProcessUsage() (float64, uint64) {
+	stats := readProcessStats(os.Getpid())
+	return stats.CPUSeconds, stats.WorkingSet
+}
 
 type processStats struct {
 	WorkingSet   uint64  `json:"workingSet"`

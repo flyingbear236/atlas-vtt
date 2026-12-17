@@ -70,6 +70,9 @@ func (scene *Scene) npcActor(id string) npcActor {
 	return scene.NPCBehavior.Actors[id]
 }
 func (scene *Scene) npcPause(ss *Session) string {
+	if scene.wallEditors > 0 {
+		return wallEditPause
+	}
 	if ss.CombatSceneID == scene.ID {
 		return npcCombatPause
 	}
@@ -377,7 +380,7 @@ func (s *Server) enqueueNPCDecision(ss *Session, scene *Scene, id string, when t
 	}
 	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1, decision: true, reason: reason, step: npcRouteStep{end: when}}
 	scene.npcPending[id] = r
-	heap.Push(&s.npcEvents, r)
+	heap.Push(&s.npcDecisions, r)
 	s.wakeNPCScheduler()
 	if id != "" {
 		s.markNPCAdmin(scene, id)
