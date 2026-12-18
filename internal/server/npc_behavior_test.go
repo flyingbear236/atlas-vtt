@@ -153,6 +153,56 @@ func TestNPCWeightedVisitAndBoundedTerritory(t *testing.T) {
 	if len(s.npcEvents)+len(s.npcDecisions) != 1 || scene.npcPending[npc.ID] == nil || scene.npcWork.Searches-before != 3 || scene.npcStatus(ss, npc.ID).Stop == "" {
 		t.Fatal("unreachable goal did not back off")
 	}
+	// Repeated failures spread out but a door opening must wake this NPC.
+	var at time.Time
+	for _, delay := range []time.Duration{15 * time.Second, 30 * time.Second, 30 * time.Second} {
+		at = scene.npcPending[npc.ID].deadline()
+		if err := s.advanceNPCEvents(at); err != nil {
+			t.Fatal(err)
+		}
+		if pending := scene.npcPending[npc.ID]; pending == nil || pending.deadline().Sub(at) != delay {
+			t.Fatalf("unexpected retry, want delay %v", delay)
+		}
+	}
+	installVisionBarriers(scene, true)
+	s.syncNPCBehavior(ss, scene, at)
+	if err := s.advanceNPCEvents(at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if scene.npcPending[npc.ID] != nil || scene.npcRoutes[npc.ID] == nil {
+		t.Fatal("NPC still backing off after door opened")
+	}
+}
+
+func TestNPCMovementRegistryLifetime(t *testing.T) {
+	_, ss, _, _ := npcTestScene(t)
+	registry := func() *movementRuleCache {
+		t.Helper()
+		if _, err := ss.movementRegistry(); err != nil {
+			t.Fatal(err)
+		}
+		return ss.movementRules
+	}
+	initial := registry()
+	ss.CharacterRevision++
+	if registry() != initial {
+		t.Fatal("character update rebuilt unchanged definitions")
+	}
+	old := ss.Ruleset
+	ss.Ruleset = cloneRulesetSnapshot(old)
+	draft := registry()
+	if draft == initial {
+		t.Fatal("reused definitions across a draft replacement")
+	}
+	ss.Ruleset = old
+	restored := registry()
+	if restored == draft {
+		t.Fatal("kept rolled-back definitions")
+	}
+	ss.RegistryRevision++
+	if registry() == restored {
+		t.Fatal("revision change retained stale definitions")
+	}
 }
 
 func TestNPCSmallTerritoryExhaustsFiniteSeedBudget(t *testing.T) {

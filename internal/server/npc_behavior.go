@@ -344,6 +344,10 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings) (n
 		path, err := scene.findNPCPathWithin(ss, t.FloorID, auraPoint(t), goal.Point, boundary)
 		if err != nil {
 			reason = err.Error()
+			// One exhausted search is enough work for this decision.
+			if err == errNPCNavBudget {
+				break
+			}
 			continue
 		}
 		if activity == "visit" {
@@ -453,7 +457,15 @@ func (s *Server) decideNPC(r *npcRoute, at time.Time) {
 	order, path, reason := s.chooseNPC(ss, scene, t, a.Settings)
 	if reason != "" {
 		scene.npcWork.Retries++
-		s.scheduleNPCDecision(ss, scene, id, at.Add(time.Duration(s.npcSeconds(5, 10))*time.Millisecond), reason)
+		// Isolated NPCs retry after 5–10, 10–20, then 20–40 seconds.
+		// Only the pending decision owns this delay. A successful order,
+		// manual takeover or geometry change discards it.
+		delay := time.Duration(s.npcSeconds(5, 10)) * time.Millisecond << r.retryLevel
+		s.scheduleNPCDecision(ss, scene, id, at.Add(delay), reason)
+		if pending := scene.npcPending[id]; pending != nil {
+			pending.retryLevel = min(2, r.retryLevel+1)
+			pending.geometry = npcGeometry(ss, scene, t.FloorID)
+		}
 		return
 	}
 	if scene.NPCOrders == nil {

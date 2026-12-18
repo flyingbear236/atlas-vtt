@@ -46,7 +46,7 @@ func (s *Server) npcDiagnostics(ss *Session, p *peer, sc *Scene, now time.Time, 
 		segments = len(o.Segments)
 	}
 	if g := sc.npcNav[floor]; g != nil && g.key == npcGeometry(ss, sc, floor) {
-		nodes, edges = len(g.nodes), len(g.edges)
+		nodes, edges = len(g.nodes), g.edges.count
 	}
 	var db any
 	if s.database != nil && s.database.writer != nil {

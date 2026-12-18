@@ -85,6 +85,7 @@ type Session struct {
 	CombatSettings       maptools.CombatSettings `json:"combatSettings,omitempty"`
 	combatBlockCacheKey  combatBlockCacheKey
 	combatBlockCache     map[string]bool
+	movementRules        *movementRuleCache
 	MovementPolicy       maptools.MovementPolicy `json:"movementPolicy,omitempty"`
 	EffectTimeDisabled   bool                    `json:"effectTimeDisabled,omitempty"`
 	RealIntervalMS       int64                   `json:"realIntervalMs,omitempty"`

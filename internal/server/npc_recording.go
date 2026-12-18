@@ -8,6 +8,7 @@ import (
 	"time"
 
 	defs "planar/internal/definition"
+	"planar/internal/diagnostics"
 )
 
 const npcRecordingLimit = 5 * time.Minute
@@ -65,7 +66,7 @@ func (s *Server) npcRecordingSnapshot(ss *Session, sc *Scene) npcRecordingSnapsh
 		}
 		if g := sc.npcNav[id]; g != nil {
 			v.Nodes += len(g.nodes)
-			v.CachedEdges += len(g.edges)
+			v.CachedEdges += g.edges.count
 			v.GraphCompileMS += float64(g.compileTime) / float64(time.Millisecond)
 		}
 	}
@@ -86,8 +87,25 @@ type npcRecording struct {
 	moved                                            map[string]bool
 	loss                                             map[string]map[string]float64
 	damaged                                          map[string]map[string]bool
+	actionRejections                                 map[string]int
 	limited                                          bool
 	messages, npcMessages, startBytes, startNPCBytes uint64
+}
+
+// Record only fixed categories from the projected ACK. Never put arbitrary
+// action text, target names or command payloads in the downloadable report.
+func (r *npcRecording) rejectedAction(issue string) {
+	switch issue {
+	case "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже",
+		"Токен цели недоступен", "Точка недоступна", "Цель недоступна, вне дальности или масштаб не задан",
+		"Цель или траектория недоступна, вне дальности или масштаб не задан":
+	default:
+		issue = diagnostics.Reason(issue)
+	}
+	if r.actionRejections == nil {
+		r.actionRejections = make(map[string]int)
+	}
+	r.actionRejections[issue]++
 }
 
 func (r *npcRecording) sent(message any) {
@@ -196,7 +214,8 @@ func (r *npcRecording) report(s *Server, ss *Session, now time.Time) map[string]
 		"measuredAuraContacts": b.AuraContacts - a.AuraContacts, "measuredPlanEntries": b.PlanEntries - a.PlanEntries,
 		"measuredWrites": end.Writes - r.before.Writes, "measuredMovedNPCs": len(r.moved),
 		"npcResourceLoss": r.loss, "trackingLimited": r.limited,
-		"wsBytes": r.owner.wsOut - r.startBytes, "wsMessages": r.messages, "wsNpcBytes": r.owner.npcOut - r.startNPCBytes, "wsNpcMessages": r.npcMessages,
+		"actionRejections": r.actionRejections,
+		"wsBytes":          r.owner.wsOut - r.startBytes, "wsMessages": r.messages, "wsNpcBytes": r.owner.npcOut - r.startNPCBytes, "wsNpcMessages": r.npcMessages,
 		"allocatedBytes": mem.TotalAlloc - r.mem.TotalAlloc, "heapBeforeBytes": r.mem.HeapAlloc, "heapAfterBytes": mem.HeapAlloc,
 		"gcCount": mem.NumGC - r.mem.NumGC, "gcPauseNs": mem.PauseTotalNs - r.mem.PauseTotalNs,
 	}

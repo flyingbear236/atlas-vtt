@@ -69,7 +69,7 @@ func npcWalkingSpeed(r *npcRoute, token Token, local []EffectGrant) (float64, er
 	if stat == "" {
 		return base, nil
 	}
-	registry, err := rollRegistry(r.ss)
+	registry, err := r.ss.movementRegistry()
 	if err != nil {
 		return 0, err
 	}

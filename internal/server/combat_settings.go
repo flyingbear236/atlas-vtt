@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"reflect"
 
 	defs "planar/internal/definition"
 	"planar/internal/maptools"
@@ -275,6 +276,30 @@ func (ss *Session) retainUnchangedBlockStates(before uint64, changed map[string]
 	ss.combatBlockCacheKey.character = ss.CharacterRevision
 }
 
+// Movement reads the same definitions for every actor. Keep one validated,
+// read-only registry, never character stats, temporary grants or speed.
+type movementRuleCache struct {
+	revision uint64
+	sources  [5]reflect.Value
+	registry EffectiveRegistry
+}
+
+func (ss *Session) movementRegistry() (EffectiveRegistry, error) {
+	r := ss.Ruleset.Registry
+	// A draft or a rolled-back edit can reuse a revision number with
+	// different source maps. Compare map identities, not their contents.
+	sources := [5]reflect.Value{reflect.ValueOf(r.Stats), reflect.ValueOf(r.Actions), reflect.ValueOf(r.Presets), reflect.ValueOf(r.Effects), reflect.ValueOf(r.Objects)}
+	if c := ss.movementRules; c != nil && c.revision == ss.RegistryRevision && c.sources == sources &&
+		c.registry.statPlan == r.statPlan && c.registry.mechanics == r.mechanics {
+		return c.registry, nil
+	}
+	reg, err := rollRegistry(ss)
+	if err == nil {
+		ss.movementRules = &movementRuleCache{ss.RegistryRevision, sources, reg}
+	}
+	return reg, err
+}
+
 func (ss *Session) tokenStateBlockError(t Token) error {
 	if t.CharacterInstanceID == "" || !ss.hasTokenStateRules() {
 		return nil
@@ -290,7 +315,7 @@ func (ss *Session) tokenStateBlockError(t Token) error {
 		}
 		return nil
 	}
-	reg, err := rollRegistry(ss)
+	reg, err := ss.movementRegistry()
 	if err != nil {
 		return fmt.Errorf("не удалось проверить состояние персонажа")
 	}

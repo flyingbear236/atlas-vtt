@@ -70,6 +70,7 @@ func (step npcRouteStep) pose(at time.Time) Token {
 type npcRoute struct {
 	rebuild     *list.Element // one cancellable entry in the campaign path queue
 	decision    bool
+	retryLevel  uint8
 	ss          *Session
 	scene       *Scene
 	tokenID     string
@@ -590,7 +591,7 @@ func (s *Server) storeNPCPose(scene *Scene, old, next Token) {
 }
 
 func (s *Server) npcRegistry(ss *Session) EffectiveRegistry {
-	registry, _ := rollRegistry(ss)
+	registry, _ := ss.movementRegistry()
 	return registry
 }
 

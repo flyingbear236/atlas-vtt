@@ -3,9 +3,11 @@ package server
 import (
 	"cmp"
 	"container/heap"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"math/bits"
 	"reflect"
 	"slices"
 	"time"
@@ -21,6 +23,8 @@ const (
 )
 
 type npcGeometryKey struct{ revision uint64 }
+
+var errNPCNavBudget = errors.New("исчерпан бюджет поиска пути NPC")
 
 // Floor geometry is copy-on-write. The frequent check compares only the input
 // revisions. On an edit compare the effective collision policies once, so a
@@ -100,7 +104,83 @@ type npcNavigation struct {
 	compileTime time.Duration
 	key         npcGeometryKey
 	nodes       []geom.ScenePoint
-	edges       map[[2]int]bool
+	edges       npcEdgeCache
+}
+
+// Two bits per directed link, allocated only on first use. Beyond 1 MiB
+// switch to bounded, replaceable slots without dropping any graph nodes.
+const (
+	npcMatrixLimit = 2048
+	npcSparseSlots = 1 << 15
+	npcBlockedEdge = 1
+	npcOpenEdge    = 2
+)
+
+type npcEdgeSlot struct {
+	from, to int
+	state    uint64
+}
+
+type npcEdgeCache struct {
+	size, count int
+	matrix      []uint64
+	slots       []npcEdgeSlot
+}
+
+func npcEdgeIndex(i, j int) int {
+	// Mix both indices so adjacent rows don't all evict the same column.
+	return (i*73856093 ^ j*19349663) & (npcSparseSlots - 1)
+}
+
+func (c *npcEdgeCache) get(i, j int) uint64 {
+	if c.matrix != nil {
+		k := i*c.size + j
+		return c.matrix[k/32] >> (2 * (k % 32)) & 3
+	}
+	if c.slots != nil {
+		slot := c.slots[npcEdgeIndex(i, j)]
+		if slot.from == i && slot.to == j {
+			return slot.state
+		}
+	}
+	return 0
+}
+
+// The caller only inserts unknown pairs. Geometry changes build a new cache.
+func (c *npcEdgeCache) put(i, j int, state uint64) {
+	if c.size <= npcMatrixLimit {
+		if c.matrix == nil {
+			c.matrix = make([]uint64, (c.size*c.size+31)/32)
+		}
+		k := i*c.size + j
+		c.matrix[k/32] |= state << (2 * (k % 32))
+		c.count++
+		return
+	}
+	if c.slots == nil {
+		c.slots = make([]npcEdgeSlot, npcSparseSlots)
+	}
+	slot := &c.slots[npcEdgeIndex(i, j)]
+	if slot.state == 0 {
+		c.count++
+	}
+	*slot = npcEdgeSlot{i, j, state}
+}
+
+func (c *npcEdgeCache) each(visit func(i, j int, state uint64)) {
+	for index, word := range c.matrix {
+		// Each occupied pair has exactly one set bit.
+		for ; word != 0; word &= word - 1 {
+			bit := bits.TrailingZeros64(word)
+			k := 32*index + bit/2
+			visit(k/c.size, k%c.size, 1<<(bit%2))
+		}
+	}
+	for _, slot := range c.slots {
+		if slot.state != 0 {
+			visit(slot.from, slot.to, slot.state)
+		}
+	}
 }
 
 // The common floor graph uses boundary vertices and points on both sides
@@ -116,7 +196,7 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 	}
 	floor := scene.Floors[floorID]
 	started := time.Now()
-	graph := &npcNavigation{key: key, floorData: scene.npcFloors[floorID], edges: map[[2]int]bool{}}
+	graph := &npcNavigation{key: key, floorData: scene.npcFloors[floorID]}
 	seen := map[geom.ScenePoint]bool{}
 	add := func(p geom.ScenePoint) {
 		// The movement test validates both endpoints lazily.
@@ -178,6 +258,7 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 	}
 	// Count is bounded by the source geometry. Keep every region.
 	indexNPCPoints(graph.nodes, false)
+	graph.edges.size = len(graph.nodes)
 	graph.reuseEdges(scene.npcNav[floorID])
 	graph.compileTime = time.Since(started)
 	scene.npcNav[floorID] = graph
@@ -188,7 +269,7 @@ func (scene *Scene) npcNavigation(ss *Session, floorID string) *npcNavigation {
 // A door edit can reorder the tree. Match endpoints by position and
 // leave only affected links for the next search to check lazily.
 func (g *npcNavigation) reuseEdges(old *npcNavigation) {
-	if old == nil || len(old.edges) == 0 {
+	if old == nil || old.edges.count == 0 {
 		return
 	}
 	edited, ok := old.floorData.changedEdges(g.floorData)
@@ -199,14 +280,27 @@ func (g *npcNavigation) reuseEdges(old *npcNavigation) {
 	for i, p := range g.nodes {
 		ids[p] = i
 	}
-	for pair, allowed := range old.edges {
-		from, to := old.nodes[pair[0]], old.nodes[pair[1]]
-		i, haveFrom := ids[from]
-		j, haveTo := ids[to]
-		if haveFrom && haveTo && !slices.ContainsFunc(edited, func(e obstacleEdge) bool { return e.blocks(from, to) }) {
-			g.edges[[2]int{i, j}] = allowed
+	remap := make([]int, len(old.nodes))
+	for i, p := range old.nodes {
+		id, ok := ids[p]
+		if !ok {
+			id = -1
 		}
+		remap[i] = id
 	}
+	old.edges.each(func(a, b int, state uint64) {
+		i, j := remap[a], remap[b]
+		if i < 0 || j < 0 {
+			return
+		}
+		from, to := old.nodes[a], old.nodes[b]
+		for _, e := range edited {
+			if e.blocks(from, to) {
+				return
+			}
+		}
+		g.edges.put(i, j, state)
+	})
 }
 
 func (scene *Scene) prepareNPCNavigation(ss *Session) {
@@ -316,15 +410,16 @@ func (scene *Scene) npcCanWalk(floor string, presets *board.CompiledObstaclePres
 }
 
 func (g *npcNavigation) link(scene *Scene, floor string, i, j int) bool {
-	pair := [2]int{i, j}
-	if allowed, ok := g.edges[pair]; ok {
+	if state := g.edges.get(i, j); state != 0 {
 		scene.npcWork.CacheHits++
-		return allowed
+		return state == npcOpenEdge
 	}
 	scene.npcWork.EdgeChecks++
 	allowed := scene.npcCanWalk(floor, g.floorData.presets, g.nodes[i], g.nodes[j])
-	if len(g.edges) < maxNPCNavChecks {
-		g.edges[pair] = allowed
+	if allowed {
+		g.edges.put(i, j, npcOpenEdge)
+	} else {
+		g.edges.put(i, j, npcBlockedEdge)
 	}
 	return allowed
 }
@@ -430,7 +525,7 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 			for j := -1; j < count; j++ {
 				if nearby.remaining <= 0 || scene.npcWork.EdgeChecks-initialChecks >= maxNPCNavChecks {
 					scene.npcWork.BudgetStops++
-					return nil, fmt.Errorf("исчерпан бюджет поиска пути NPC")
+					return nil, errNPCNavBudget
 				}
 				nearby.remaining--
 				i := goal
@@ -449,9 +544,14 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				if boundary != nil && !npcContains(*boundary, q) {
 					continue
 				}
-				cost := v.cost + npcDistance(p, q)
-				if cost >= w.cost {
-					continue
+				// For undiscovered vertices most dense candidates can be
+				// rejected from the matrix without computing a distance.
+				var cost float64
+				if w.index >= 0 {
+					cost = v.cost + npcDistance(p, q)
+					if cost >= w.cost {
+						continue
+					}
 				}
 				var allowed bool
 				if v.id < start && i < start {
@@ -462,6 +562,9 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				}
 				if !allowed {
 					continue
+				}
+				if w.index < 0 {
+					cost = v.cost + npcDistance(p, q)
 				}
 				w.parent, w.cost, w.score = v.id, cost, cost+npcDistance(q, to)
 				if w.index < 0 {

@@ -11,6 +11,56 @@ import (
 	geom "planar/internal/geometry"
 )
 
+func TestNPCDenseCacheSurvivesFirst32768Links(t *testing.T) {
+	_, ss, sc, npc := npcTestScene(t)
+	f := sc.Floors[npc.FloorID]
+	f.Obstacles = npcDenseGeometry()
+	sc.Floors[f.ID] = f
+	sc.ObstacleSettings.Collisions = true
+	g := sc.npcNavigation(ss, f.ID)
+	if len(g.nodes) != 1060 || g.edges.matrix != nil {
+		t.Fatalf("unexpected cold graph: nodes=%d words=%d", len(g.nodes), len(g.edges.matrix))
+	}
+	// Exercise complete rows spanning many words, both allowed and denied.
+	open := 0
+	for pass := range 2 {
+		for i := range 40 {
+			for j := range g.nodes {
+				if i == j {
+					continue
+				}
+				if g.link(sc, f.ID, i, j) {
+					open++
+				}
+			}
+		}
+		const pairs = 40 * 1059
+		if g.edges.count != pairs || sc.npcWork.EdgeChecks != pairs || sc.npcWork.CacheHits != uint64(pass*pairs) {
+			t.Fatalf("pass %d cached=%d work=%+v", pass, g.edges.count, sc.npcWork)
+		}
+		if open == 0 || open == pairs || len(g.edges.matrix)*8 != 280904 {
+			t.Fatalf("unexpected links or memory: open=%d bytes=%d", open, len(g.edges.matrix)*8)
+		}
+		open = 0
+	}
+}
+
+func TestNPCNavigationCacheLimitsAndReplacement(t *testing.T) {
+	c := npcEdgeCache{size: 2048}
+	c.put(2047, 2046, npcOpenEdge)
+	c.put(2046, 2047, npcBlockedEdge)
+	if len(c.matrix)*8 != 1<<20 || c.get(2047, 2046) != npcOpenEdge || c.get(2046, 2047) != npcBlockedEdge || c.get(2047, 2045) != 0 {
+		t.Fatal("matrix lost direction or exceeded its limit")
+	}
+	// A colliding pair replaces a cold entry. Its old key must miss.
+	c = npcEdgeCache{size: npcSparseSlots + 2}
+	c.put(0, 1, npcOpenEdge)
+	c.put(npcSparseSlots, 1, npcBlockedEdge)
+	if c.matrix != nil || c.count != 1 || c.get(0, 1) != 0 || c.get(npcSparseSlots, 1) != npcBlockedEdge {
+		t.Fatal("oversized floor lost replacement or returned a stale result")
+	}
+}
+
 func TestNPCSpatialDetourBeyondOldCutoff(t *testing.T) {
 	_, ss, sc, npc := npcTestScene(t)
 	sc.ObstacleSettings.Collisions = true
@@ -40,7 +90,7 @@ func TestNPCSpatialDetourBeyondOldCutoff(t *testing.T) {
 			at = p
 		}
 	}
-	if g := sc.npcNav[npc.FloorID]; len(g.nodes) <= 2048 || len(g.nodes) > 2100 || len(g.edges) > maxNPCNavChecks || sc.npcWork.GraphBuilds != 1 || sc.npcWork.CacheHits == 0 {
+	if g := sc.npcNav[npc.FloorID]; len(g.nodes) <= 2048 || len(g.nodes) > 2100 || g.edges.count > npcSparseSlots || sc.npcWork.GraphBuilds != 1 || sc.npcWork.CacheHits == 0 {
 		t.Fatalf("unexpected spatial graph or cache %d %+v", len(g.nodes), sc.npcWork)
 	}
 }

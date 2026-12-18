@@ -215,6 +215,19 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 }
 
 func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
+	if e.Operation == "settings" {
+		for _, id := range e.IDs {
+			if pending := scene.npcPending[id]; pending != nil && pending.retryLevel > 0 {
+				s.cancelNPCDecision(scene, id)
+			}
+		}
+	} else if e.Operation == "zone" || e.Operation == "deleteZone" || e.Operation == "automatic" {
+		for id, pending := range scene.npcPending {
+			if pending.retryLevel > 0 {
+				s.cancelNPCDecision(scene, id)
+			}
+		}
+	}
 	if (e.Operation == "enable" || e.Operation == "resume" || e.Operation == "pauseScene" || e.Operation == "editScene") && scene.npcPause(ss) == "" {
 		scene.prepareNPCNavigation(ss)
 	}
@@ -320,6 +333,9 @@ func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
 			delete(scene.NPCOrders, id)
 			s.markNPCAdmin(scene, id)
 			continue
+		}
+		if pending := scene.npcPending[id]; pending != nil && pending.retryLevel > 0 && pending.geometry != npcGeometry(ss, scene, t.FloorID) {
+			s.cancelNPCDecision(scene, id)
 		}
 		if scene.npcPending[id] != nil || scene.npcRoutes[id] != nil || a.Manual && a.ResumeAt == 0 || scene.npcPause(ss) != "" {
 			continue

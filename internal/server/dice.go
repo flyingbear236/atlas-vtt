@@ -356,6 +356,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 					}
 				}
 			}
+			if recording := peer.npcRecording; recording != nil && receipt.Error != "" && !replayed {
+				recording.rejectedAction(response["error"].(string))
+			}
 		}
 		if receipt.Action != nil {
 			response["replayed"] = replayed

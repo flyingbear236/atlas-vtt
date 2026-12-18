@@ -66,7 +66,32 @@ func npcMixedGeometry() *board.ObstacleGeometry {
 	return g
 }
 
-func npcMixedFixture(t *testing.T, s *Server) (*Session, *Scene, *Member, map[string]geom.ScenePoint) {
+// Keep the street network but detach 48 diagonal partitions inside
+// their rooms. A one-way wall exercises directed searches on this floor.
+func npcDenseGeometry() *board.ObstacleGeometry {
+	g := npcMixedGeometry()
+	detached := 0
+	for i := 0; detached < 48 && i < len(g.Segments); i++ {
+		id := fmt.Sprintf("wall-%03d", i)
+		edge := g.Segments[id]
+		a, b := g.Nodes[edge.A], g.Nodes[edge.B]
+		if a.X == b.X || a.Y == b.Y {
+			continue
+		}
+		edge.A, edge.B = id+"-a", id+"-b"
+		g.Nodes[edge.A] = geom.ScenePoint{X: a.X + 5, Y: a.Y + 5}
+		g.Nodes[edge.B] = geom.ScenePoint{X: b.X - 5, Y: b.Y - 5}
+		if detached == 0 {
+			side := 1
+			edge.Overrides.MovementSide = &side
+		}
+		g.Segments[id] = edge
+		detached++
+	}
+	return g
+}
+
+func npcMixedFixture(t *testing.T, s *Server, dense bool) (*Session, *Scene, *Member, map[string]geom.ScenePoint) {
 	t.Helper()
 	raw, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
 	if err != nil {
@@ -101,7 +126,11 @@ apply = { path = "target.stat.aura_hp.current", formula = "value - source.damage
 	sc.Fog = &fogGrid{ID: id(), Step: 4}
 	ss.RealIntervalMS = 1000
 	f := sc.Floors[floor]
-	f.Obstacles = npcMixedGeometry()
+	if dense {
+		f.Obstacles = npcDenseGeometry()
+	} else {
+		f.Obstacles = npcMixedGeometry()
+	}
 	sc.Floors[floor] = f
 	if err := board.ValidateObstacleGeometry(f.Obstacles); err != nil {
 		t.Fatal(err)
@@ -186,6 +215,22 @@ apply = { path = "target.stat.aura_hp.current", formula = "value - source.damage
 	}
 	if allowed(centers[0], centers[8]) {
 		t.Fatal("fixture lacks a blocked direct route")
+	}
+	if dense {
+		// 50 actors can only choose a sealed room. Keep every spawn and
+		// the other 20 places on the verified connected streets.
+		room := sc.NPCBehavior.Zones[zoneIDs[0]]
+		room.Bounds = SceneRegion{Left: 105, Top: 116, Right: 112, Bottom: 124}
+		sc.NPCBehavior.Zones[room.ID] = room
+		for i := range npcMixedCount {
+			key := fmt.Sprintf("npc-%03d", i)
+			actor := sc.NPCBehavior.Actors[key]
+			actor.Settings.Places = zoneIDs[1:]
+			if i%10 == 0 {
+				actor.Settings.Places = zoneIDs[:1]
+			}
+			sc.NPCBehavior.Actors[key] = actor
+		}
 	}
 	if err := sc.NPCBehavior.validate(); err != nil {
 		t.Fatal(err)
@@ -286,7 +331,7 @@ func npcMixedSample(owner *campaignActor, cid, sid, floor string, starts map[str
 			}
 		}
 		if nav := sc.npcNav[floor]; nav != nil {
-			result.Nodes, result.CachedEdges = len(nav.nodes), len(nav.edges)
+			result.Nodes, result.CachedEdges = len(nav.nodes), nav.edges.count
 			result.GraphCompileMS = profileMillis(nav.compileTime)
 		}
 		for _, r := range sc.npcRoutes {
@@ -326,6 +371,14 @@ func npcMixedSample(owner *campaignActor, cid, sid, floor string, starts map[str
 // Production SQLite writer, campaign actor, NPC scheduler and WS protocol;
 // no browser, wall-clock speedups, mocked pathfinder or precomputed routes.
 func TestProfileNPCMixed500(t *testing.T) {
+	profileNPCMixed500(t, false)
+}
+
+func TestProfileNPCDense500(t *testing.T) {
+	profileNPCMixed500(t, true)
+}
+
+func profileNPCMixed500(t *testing.T, dense bool) {
 	output := loadProfileOutput(t, "ATLAS_NPC_STRESS_OUT")
 	seconds := 60
 	if v := os.Getenv("ATLAS_NPC_STRESS_SECONDS"); v != "" {
@@ -338,7 +391,7 @@ func TestProfileNPCMixed500(t *testing.T) {
 	oldProcs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(oldProcs)
 	s := testServer(t, t.TempDir())
-	ss, sc, gm, starts := npcMixedFixture(t, s)
+	ss, sc, gm, starts := npcMixedFixture(t, s, dense)
 	cid, sid, floor := ss.ID, sc.ID, firstFloorID(sc)
 	h := startTestActors(t, s)
 	host := httptest.NewServer(s.routes())
@@ -533,7 +586,23 @@ func TestProfileNPCMixed500(t *testing.T) {
 	report["measuredAuraContacts"] = end.Work.AuraContacts - warm.Work.AuraContacts
 	report["measuredPlanEntries"] = end.Work.PlanEntries - warm.Work.PlanEntries
 	report["measuredWrites"] = end.Writes - warm.Writes
+	report["dense"] = dense
+	report["measuredBudgetStops"] = end.Work.BudgetStops - warm.Work.BudgetStops
+	report["measuredCacheHits"] = end.Work.CacheHits - warm.Work.CacheHits
+	report["measuredLateEvents"] = end.Work.LateEvents - warm.Work.LateEvents
+	report["measuredEvents"] = end.Work.Events - warm.Work.Events
 	writeLoadProfile(t, output, report)
+	if dense {
+		if end.Nodes != 1060 || end.Work.Retries == warm.Work.Retries {
+			t.Errorf("missing dense geometry or unreachable targets")
+		}
+		for i := 0; i < npcMixedCount; i += 10 {
+			key := fmt.Sprintf("npc-%03d", i)
+			if end.positions[key] != starts[key] {
+				t.Fatalf("NPC %s moved towards a sealed room", key)
+			}
+		}
+	}
 	t.Logf("NPC mixed stress: %.2fs; searches=%v, edges=%v, retries=%v, pings=%v, area ACKs=%v; aura damage to %d NPCs, zone damage to %d NPCs",
 		elapsed.Seconds(), report["measuredSearches"], report["measuredEdgeChecks"], report["measuredRetries"], report["pongs"], report["areaAccepted"], auraDamaged, zoneDamaged)
 	// Baseline overload is data, never a latency assertion. These checks

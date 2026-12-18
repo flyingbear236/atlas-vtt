@@ -177,7 +177,7 @@ func (ix obstacleIndex) query(i int, bounds geom.AABB, from, to geom.ScenePoint)
 		return ix.query(node.left, bounds, from, to) || ix.query(node.right, bounds, from, to)
 	}
 	for _, edge := range ix.edges[node.first:node.end] {
-		if ix.allowsRay(edge, from) && edge.bounds().Intersects(bounds) && edge.blocks(from, to) {
+		if edge.bounds().Intersects(bounds) && edge.blocks(from, to) && ix.allowsRay(edge, from) {
 			return true
 		}
 	}

@@ -62,6 +62,13 @@ func TestNPCRecordingActorSocket(t *testing.T) {
 		t.Fatalf("admin profile not started: %s", msg["profile"])
 	}
 	profilePing(t, conn, 1)
+	invalid := Command{Type: "actionExecute", SceneID: sc.ID, Client: "rejected", Seq: 1, ActionGeneration: ss.ActionGeneration}
+	for range 2 {
+		sendCommand(t, conn, invalid)
+		if ack := read(t, conn, "ack"); string(ack["error"]) != `"invalid action command"` {
+			t.Fatalf("unexpected action response: %s", ack["error"])
+		}
+	}
 	sendCommand(t, conn, stop)
 	msg := read(t, conn, "npcRecording")
 	var report struct {
@@ -69,11 +76,15 @@ func TestNPCRecordingActorSocket(t *testing.T) {
 			SceneID string
 			DB, Nav json.RawMessage
 		}
-		WSBytes uint64
+		WSBytes          uint64
+		ActionRejections map[string]int
 	}
 	if err := json.Unmarshal(msg["report"], &report); err != nil || report.Diagnostics.SceneID != sc.ID ||
 		report.Diagnostics.DB == nil || report.Diagnostics.Nav == nil || report.WSBytes == 0 {
 		t.Fatalf("missing combined measurements: %s", msg["report"])
+	}
+	if report.ActionRejections["invalid action command"] != 1 {
+		t.Fatalf("expected one rejection without replay: %v", report.ActionRejections)
 	}
 	var data []byte
 	if err := json.Unmarshal(msg["cpuProfile"], &data); err != nil {
@@ -89,11 +100,20 @@ func TestNPCRecordingActorSocket(t *testing.T) {
 	}
 }
 
+func TestNPCRecordingRedactsActionErrors(t *testing.T) {
+	var r npcRecording
+	r.rejectedAction("Токен цели недоступен")
+	r.rejectedAction("Secret Tavern")
+	if r.actionRejections["Токен цели недоступен"] != 1 || r.actionRejections["unclassified_error"] != 1 || len(r.actionRejections) != 2 {
+		t.Fatalf("unsafe categories: %v", r.actionRejections)
+	}
+}
+
 // Use the measured workload's actual socket, rules and population, with the
 // decision scheduler paused. This isolates command validity from overload.
 func TestNPCMixedCommandsWithoutLoad(t *testing.T) {
 	s := testServer(t, t.TempDir())
-	ss, sc, gm, starts := npcMixedFixture(t, s)
+	ss, sc, gm, starts := npcMixedFixture(t, s, false)
 	floor := firstFloorID(sc)
 	h := startTestActors(t, s)
 	host := httptest.NewServer(s.routes())
@@ -343,7 +363,7 @@ func TestNPCCompiledDirectedNavigation(t *testing.T) {
 	f.GeometryRevision++
 	sc.Floors[f.ID] = f
 	updated := sc.npcNavigation(ss, f.ID)
-	if updated == nav || len(updated.edges) == 0 || len(updated.edges) >= len(nav.edges) {
+	if updated == nav || updated.edges.count == 0 || updated.edges.count >= nav.edges.count {
 		t.Fatal("expected selective invalidation of directed links")
 	}
 	for i, a := range updated.nodes {
