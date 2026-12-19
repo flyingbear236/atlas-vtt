@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildMarkerChains,wallMarkerRows,markerLayout,markerOrientation,markerCount,markerAlpha,visitVisibleMarkers,chipPath,presetMarkerSVG} from './obstacle-markers.js';
+import {buildMarkerChains,wallMarkerRows,markerLayout,markerOrientation,markerCount,markerAlpha,visitVisibleMarkers,chipPath,presetMarkerSVG,drawWallMarkers} from './obstacle-markers.js';
 import {ObstacleEditor,STANDARD_PRESETS} from './obstacle-editor.js';
 const p=(x,y)=>({x,y});
 const F=[true,false], B=[false,false], E=[true,true], X=[false,true];
@@ -20,17 +20,17 @@ test('all three symmetric slots survive in compact mode including a fully blocke
  for(const state of [B,F,E,X]){
   const compact=markerLayout(uniform(state),false),full=markerLayout(uniform(state),true);
   assert.deepEqual(compact.map(m=>m.key),order);assert.deepEqual(compact.map(m=>m.x),[-31,0,31]);
-  assert.ok(compact.every(m=>m.dot&&m.y===0&&m.state===state));
-  assert.ok(full.every(m=>!m.dot&&m.y===0&&m.mask===(state[0]?3:0)));
+  assert.ok(compact.every(m=>m.compact&&m.y===0&&m.state===state));
+  assert.ok(full.every(m=>!m.compact&&m.y===0&&m.mask===(state[0]?3:0)));
  }
 });
 test('direction is the destination normal, including reversed edges and independently configured effects',()=>{
  const rows=[['projectile',[F,F]],['vision',[B,F]],['move',[E,B]]];
  const layout=markerLayout(rows,false);
- assert.deepEqual(layout.map(({key,y,mask,dot,state})=>({key,y,mask,dot,state})),[
-  {key:'projectile',y:0,mask:3,dot:true,state:F},
-  {key:'vision',y:-19,mask:2,dot:false,state:F},
-  {key:'move',y:19,mask:1,dot:false,state:E}]);
+ assert.deepEqual(layout.map(({key,y,mask,compact,state})=>({key,y,mask,compact,state})),[
+  {key:'projectile',y:0,mask:3,compact:true,state:F},
+  {key:'vision',y:-19,mask:2,compact:false,state:F},
+  {key:'move',y:19,mask:1,compact:false,state:E}]);
  const flipped=markerLayout(rows,false,true);assert.equal(flipped[1].y,19);assert.equal(flipped[1].mask,1);assert.equal(flipped[2].y,-19);assert.equal(flipped[2].mask,2);
  for(const [a,b] of [[p(0,0),p(100,0)],[p(0,0),p(0,100)],[p(100,100),p(0,0)],[p(0,100),p(100,0)]]){
   const {angle,flip}=markerOrientation(a,b),m=markerLayout([['vision',[F,B]]],false,flip)[0],len=Math.hypot(b.x-a.x,b.y-a.y),sign=Math.sign(m.y);
@@ -94,13 +94,34 @@ test('J cycles compact/full; outside the editor first activation enables compact
  assert.deepEqual(Object.fromEntries(wallMarkerRows(STANDARD_PRESETS[' standard:ledge'])).move,[B,E]);
 });
 
-test('canvas overlay draws three dots even for completely symmetric chains and expands a tiny edge on hover',()=>{
+test('compact bars rotate with the wall, including the effect dot and blocked stroke',()=>{
+ const fills=[],strokes=[];let shape,angle;
+ const ctx={globalAlpha:1,save(){},restore(){},translate(){},rotate(a){angle=a;},scale(){},setLineDash(){},
+  beginPath(){},roundRect(...args){shape=args;},arc(x,y,r){shape=[x,y,r];},
+  fill(){fills.push([shape,this.fillStyle,angle]);},stroke(){strokes.push([this.strokeStyle,this.lineWidth]);}};
+ drawWallMarkers(ctx,p(0,0),p(100,100),p(50,50),[['move',[X,X]]],false,1);
+ assert.deepEqual(fills,[
+  [[-8,-5,16,10,2.5],'#181a1d',Math.PI/4],
+  [[-5,-2,10,4,1],'#050505',Math.PI/4],
+  [[8,-5,2.4],'#e4bf70',Math.PI/4]
+ ]);
+ assert.deepEqual(strokes,[['#8b8e92',.8],['#777a7e',.65],['#191d20',1]]);
+});
+
+test('canvas overlay uses V11 bars at 100%, reveals icons on hover and restores bars on leave',()=>{
  const g=geometry([p(0,0),p(50,0),p(100,0),p(150,0),p(0,100),p(150,100),p(200,100),p(220,100)],[[0,1],[1,2],[2,3],[4,5],[6,7]],i=>({kind:'wall',overrides:i<3?{blocksMovement:true,blocksVision:true,actions:{default:true}}:{}}));
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:false,showDirections:true,allowed:()=>true,geometry:()=>g,getState:()=>({obstaclePresets:{}}),getCamera:()=>({scale:1}),multi:new Set(),mode:{value:'select'},directionMode:'asym',changed(){}});
  globalThis.Path2D??=class{constructor(d){this.d=d;}};
- const dots=[],shapes=[];let circle;
- const ctx={globalAlpha:1,save(){},restore(){},translate(){},rotate(){},scale(){},setLineDash(){},beginPath(){circle=null;},arc(x,y,r){circle={x,y,r};},fill(path){if(path?.d&&[0,1,2,3].some(m=>path.d===chipPath(m)))shapes.push(path.d);else if(!path&&circle)dots.push({...circle,color:this.fillStyle});},stroke(){}};
- editor.draw(ctx,view);assert.equal(dots.length,6);assert.deepEqual(dots.map(d=>d.color),['#191d20','#191d20','#191d20','#f0f2f1','#f0f2f1','#f0f2f1']);assert.equal(shapes.length,0);
- editor.pointerMove({},p(210,100));dots.length=0;editor.draw(ctx,view);assert.equal(dots.length,6);assert.equal(shapes.length,3);assert.ok(shapes.every(d=>d===chipPath(3)));
- editor.clearMarkerHover();dots.length=0;shapes.length=0;editor.cycleDirections();editor.draw(ctx,view);assert.equal(dots.length,0);assert.equal(shapes.length,6);assert.deepEqual(shapes,[...Array(3).fill(chipPath(0)),...Array(3).fill(chipPath(3))]);
+ const bars=[],shapes=[];let rect,scale,x;
+ const ctx={globalAlpha:1,save(){},restore(){},translate(dx){x=dx;},rotate(){},scale(s){scale=s;},setLineDash(){},
+  beginPath(){rect=null;},roundRect(a,b,w,h){rect={w:w*scale,h:h*scale,x};},
+  fill(path){if(path?.d&&[0,1,2,3].some(m=>path.d===chipPath(m)))shapes.push(path.d);else if(!path&&rect)bars.push({...rect,color:this.fillStyle});},stroke(){}};
+ const draw=()=>{bars.length=shapes.length=0;editor.draw(ctx,view);};
+ draw();assert.equal(bars.length,12);assert.equal(shapes.length,0);
+ assert.deepEqual(bars.slice(0,2),[{w:16,h:10,x:-31,color:'#181a1d'},{w:10,h:4,x:-31,color:'#050505'}]);
+ assert.deepEqual(bars.filter(b=>b.w===10).map(b=>b.color),[...Array(3).fill('#050505'),...Array(3).fill('#f0f2f1')]);
+ editor.pointerMove({},p(75,0));draw();assert.equal(bars.length,6);assert.deepEqual(shapes,Array(3).fill(chipPath(0)));
+ editor.clearMarkerHover();draw();assert.equal(bars.length,12);assert.equal(shapes.length,0);
+ editor.pointerMove({},p(210,100));draw();assert.equal(bars.length,12);assert.deepEqual(shapes,Array(3).fill(chipPath(3)));
+ editor.clearMarkerHover();editor.cycleDirections();draw();assert.equal(bars.length,0);assert.deepEqual(shapes,[...Array(3).fill(chipPath(0)),...Array(3).fill(chipPath(3))]);
 });

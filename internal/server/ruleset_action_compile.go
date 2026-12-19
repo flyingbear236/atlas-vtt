@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	defs "planar/internal/definition"
@@ -23,6 +24,7 @@ type compiledAction struct {
 	selector      string
 	rangeLimit    *distancePlan
 	spatialPolicy actionSpatialPolicy
+	threat        bool
 	outcomes      []actionOutcomeCase
 	direct        actionConsequences
 }
@@ -136,6 +138,13 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		plan.callOnly, _ = body["call_only"].(bool)
 		plan.selector, _ = body["target"].(string)
 		plan.spatialPolicy = readActionSpatial(body)
+		// Explicit false silences even a projectile. Keep the old defaults
+		// for existing actions and resolve tags only when compiling.
+		if enabled, explicit := body["threat"].(bool); explicit {
+			plan.threat = enabled
+		} else {
+			plan.threat = plan.spatialPolicy.category == "projectile" || slices.Contains(def.Tags, "action.shoot")
+		}
 		plan.costScope, _ = body["cost_scope"].(string)
 		if raw, ok := body["cost"]; ok {
 			options, err := parseActionCosts(raw, nil)

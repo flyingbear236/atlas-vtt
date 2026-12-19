@@ -26,6 +26,7 @@ type EffectGrant struct {
 }
 
 type compiledEffect struct {
+	threat                                        bool
 	periodic                                      *actionApply
 	tickAtStart                                   bool
 	manualAreaBlocked                             bool
@@ -48,6 +49,7 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		prefix := "effect." + id + "."
 		e := &compiledEffect{id: id, formula: s.expressions[prefix+"formula"], when: s.expressions[prefix+"when"],
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
+		e.threat = f["threat"] == true
 		e.manualAreaBlocked = !effectAllowsApplication(f, "area")
 		if f["kind"] == "periodic" {
 			e.tickAtStart = f["tick_at"] == "turn_start"

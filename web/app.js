@@ -5560,7 +5560,7 @@ const obstacleEditor=new ObstacleEditor({
  }
 });
 function toggleObstacleOverlay(key,id){if(!isEditorView())return;obstacleEditor[key]=!obstacleEditor[key];const b=$(id);b.classList.toggle('active',obstacleEditor[key]);b.setAttribute('aria-pressed',String(obstacleEditor[key]));dirty=true;}
-function syncObstacleDirectionButton(){const b=$('showGMObstacleDirections'),all=obstacleEditor.directionMode==='all';b.classList.toggle('active',!!obstacleEditor.showDirections);b.setAttribute('aria-pressed',String(!!obstacleEditor.showDirections));b.title=`Пропуск: ${all?'все значки':'асимметрия и точки'} (J — сменить режим)`;}
+function syncObstacleDirectionButton(){const b=$('showGMObstacleDirections'),all=obstacleEditor.directionMode==='all';b.classList.toggle('active',!!obstacleEditor.showDirections);b.setAttribute('aria-pressed',String(!!obstacleEditor.showDirections));b.title=`Пропуск: ${all?'все значки':'асимметрия и мини-плашки'} (J — сменить режим)`;}
 function cycleObstacleDirections(){if(!isEditorView())return;obstacleEditor.cycleDirections();syncObstacleDirectionButton();}
 function handleObstacleOverlayKey(e){if(!isEditorView()||e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]')||!['KeyG','KeyJ'].includes(e.code))return false;e.preventDefault();if(!e.repeat){if(e.code==='KeyG')toggleObstacleOverlay('showWalls','showGMObstacles');else cycleObstacleDirections();}return true;}
 $('showGMObstacles').onclick=()=>toggleObstacleOverlay('showWalls','showGMObstacles');

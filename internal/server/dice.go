@@ -589,9 +589,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 		// Only newly committed commands reach this point. A rejected action,
 		// rollback or receipt replay must never start another panic.
 		for _, earlier := range action.earlier {
-			s.alertNPCs(session, session.Scenes[sceneID], earlier.shot, command.at)
+			s.publishNPCThreats(session, session.Scenes[sceneID], earlier, command.at)
 		}
-		s.alertNPCs(session, session.Scenes[sceneID], action.shot, command.at)
+		s.publishNPCThreats(session, session.Scenes[sceneID], action, command.at)
 		if len(action.earlier) == 0 && action.areaClock == nil {
 			s.publishAction(session, action)
 		} else {

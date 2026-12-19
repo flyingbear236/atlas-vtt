@@ -287,7 +287,7 @@ func (s *RulesetSnapshot) validateAuraCalls() error {
 	return nil
 }
 
-func (b *effectClockBatch) runAuraAction(scene *Scene, cid, action string) error {
+func (b *effectClockBatch) runAuraAction(scene *Scene, event auraEvent, action string) error {
 	if err := b.ss.Ruleset.validateAuraAction(action); err != nil {
 		return err
 	}
@@ -301,10 +301,11 @@ func (b *effectClockBatch) runAuraAction(scene *Scene, cid, action string) error
 	if gm == nil {
 		return fmt.Errorf("Для выполнения действия ауры нужен ведущий кампании")
 	}
-	return b.resolveAuraAction(scene, cid, action, gm, dice.CryptoDiceRNG{})
+	return b.resolveAuraAction(scene, event, action, gm, dice.CryptoDiceRNG{})
 }
 
-func (b *effectClockBatch) resolveAuraAction(scene *Scene, cid, action string, author *Member, rng dice.DiceRNG) error {
+func (b *effectClockBatch) resolveAuraAction(scene *Scene, event auraEvent, action string, author *Member, rng dice.DiceRNG) error {
+	cid := event.Target.CharacterInstanceID
 	if _, err := b.areaRegistry(); err != nil {
 		return err
 	}
@@ -316,7 +317,13 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, cid, action string, a
 	if b.maneuver != nil {
 		b.recordManeuverCheck(scene, author, result)
 	}
+	threat := b.ss.Ruleset.actionPlans[action].threat
 	if result.Plan != nil {
+		for _, op := range result.Plan.Operations {
+			if d := b.registry.mechanics.effects[op.EffectID]; op.Kind == "grant" && d != nil && d.threat {
+				threat = true
+			}
+		}
 		if rec := b.ss.npcRecording; rec != nil && rec.scene == scene {
 			b.recordNPCLosses("Aura", result.Plan.Changes)
 		}
@@ -335,6 +342,9 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, cid, action string, a
 			}
 			b.captureImpact(b.checks[len(b.checks)-1].ExecutionID, "", cid, []string{cid}, fraction)
 		}
+	}
+	if threat {
+		b.npcThreats.add(b.ss, scene, event.Target, auraPoint(event.Source), b.clockTime)
 	}
 	return nil
 }

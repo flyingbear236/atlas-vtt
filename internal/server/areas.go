@@ -79,6 +79,18 @@ func (b *effectClockBatch) areaRecipients(a AreaEffect, scene *Scene, only strin
 	return recipients
 }
 
+func (b *effectClockBatch) tickArea(scene *Scene, a AreaEffect, recipients []string) error {
+	if err := b.areaTickRecipients(a, recipients); err != nil {
+		return err
+	}
+	if scene.NPCBehavior != nil && scene.npcPause(b.ss) == "" && len(recipients) > 0 && b.registry.mechanics.effects[a.EffectID].threat {
+		for _, cid := range recipients {
+			b.npcThreats.area(b.ss, scene, a, cid, b.clockTime)
+		}
+	}
+	return nil
+}
+
 func (b *effectClockBatch) areaTickRecipients(a AreaEffect, recipients []string) error {
 	if len(recipients) == 0 {
 		return nil
@@ -202,7 +214,7 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 					recipients = b.areaRecipients(a, scene, "")
 				}
 				for i := int64(0); i < ticks && len(recipients) > 0; i++ {
-					if err := b.areaTickRecipients(a, recipients); err != nil {
+					if err := b.tickArea(scene, a, recipients); err != nil {
 						a.Paused = true
 						b.areaMembershipChanged = true
 						break
@@ -219,7 +231,7 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 				r := *a.Aura
 				r.ElapsedMS += debit
 				if insideTicks {
-					if err := b.tickInsideAura(a, &r, r.ElapsedMS, false); err != nil {
+					if err := b.tickInsideAura(scene, a, &r, r.ElapsedMS, false); err != nil {
 						a.Paused = true
 						b.areaMembershipChanged = true
 					}
@@ -328,7 +340,7 @@ func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) error {
 				r := *a.Aura
 				r.ElapsedMS += debit
 				if r.periodicInside() {
-					if err := b.tickInsideAura(a, &r, r.ElapsedMS, true); err != nil {
+					if err := b.tickInsideAura(scene, a, &r, r.ElapsedMS, true); err != nil {
 						return err
 					}
 				}
@@ -424,6 +436,7 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 		}
 	}
 	desired := map[string]map[string]AreaEffect{}
+	var threatScenes map[string]*Scene
 	live := map[string]AreaEffect{}
 	// Count personal grants first. Pause a zone as a unit if membership would
 	// exceed the limits, rather than blocking all campaign clocks indefinitely.
@@ -554,6 +567,12 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 				delete(live, a.ID)
 				continue
 			}
+			if def.threat && scene.NPCBehavior != nil && len(recipients) != 0 {
+				if threatScenes == nil {
+					threatScenes = make(map[string]*Scene)
+				}
+				threatScenes[a.ID] = scene
+			}
 			for _, cid := range recipients {
 				if desired[cid] == nil {
 					desired[cid] = map[string]AreaEffect{}
@@ -635,7 +654,8 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 		}
 		copyPrefix(len(old.TimedEffects))
 		var entryTicks []TimedEffect
-		for _, aid := range defs.SortedIDs(want) {
+		added := defs.SortedIDs(want)
+		for _, aid := range added {
 			a := want[aid]
 			boundary, entering = a, true
 			e := a.timed(cid, -1)
@@ -649,6 +669,11 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 		c.TimedEffects = kept
 		if err := b.stageAreaGrants(old, c, r, entryTicks, live); err != nil {
 			return err
+		}
+		for _, aid := range added {
+			if scene := threatScenes[aid]; scene != nil {
+				b.npcThreats.area(ss, scene, want[aid], cid, b.clockTime)
+			}
 		}
 		if b.realtime != nil && boundary.ID != "" && len(entryTicks) == 0 {
 			b.captureAreaImpact(boundary, cid, entering)
@@ -734,6 +759,9 @@ func (b *effectClockBatch) reconcileRealtimeMove(scene *Scene, old, next Token, 
 		}
 		if err := b.areaTickRecipients(a, []string{cid}); err != nil {
 			return err
+		}
+		if b.registry.mechanics.effects[a.EffectID].threat {
+			b.npcThreats.add(b.ss, scene, old, a.Center, b.clockTime)
 		}
 		b.captureAreaImpact(a, cid, true)
 	}
@@ -1061,6 +1089,7 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // One transaction per wakeup. The same draft is used by the initiative command,
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
+	npcThreats            npcEffectThreats
 	npcLosses             []npcResourceLoss
 	sight                 *maneuverSight
 	realtime              *realtimeImpactPath
@@ -1110,6 +1139,7 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 }
 
 func (b *effectClockBatch) rollback() {
+	b.npcThreats = nil
 	for scene, areas := range b.areaBefore {
 		scene.Areas = areas
 	}
@@ -1122,6 +1152,8 @@ func (b *effectClockBatch) rollback() {
 }
 
 func (b *effectClockBatch) publish(s *Server, now time.Time) {
+	b.npcThreats.publish(s, b.ss, now)
+	b.npcThreats = nil
 	if rec := b.ss.npcRecording; rec != nil {
 		for _, loss := range b.npcLosses {
 			rec.addLoss(b.ss, loss)
@@ -1321,6 +1353,7 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 	}
 	c := cloneCharacterInstance(original)
 	mechanical := false
+	threatTick := false
 	if combat {
 		for i := range c.TimedEffects {
 			if matchesPhase(c.TimedEffects[i]) {
@@ -1374,6 +1407,7 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 			}
 			c = next
 			mechanical = true
+			threatTick = threatTick || def.threat
 		}
 		debitEffect(&e, first.Sub(e.anchor).Milliseconds(), def.periodic != nil)
 		if tick {
@@ -1412,6 +1446,9 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 		}
 	}
 	b.stage(c)
+	if threatTick && !combat {
+		b.npcThreats.personal(b.ss, nil, id, end)
+	}
 	if mechanical {
 		if b.mechanical == nil {
 			b.mechanical = map[string]bool{}

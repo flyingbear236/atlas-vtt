@@ -3,12 +3,214 @@ package server
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"planar/internal/board"
 	geom "planar/internal/geometry"
 )
+
+func TestNPCPanicRulesetPolicy(t *testing.T) {
+	rs, err := ParseRulesetTOML([]byte(`
+[action.alarm]
+threat = true
+message = "Alarm"
+
+[action.projectile]
+target = "select(character)"
+spatial_category = "projectile"
+roll = "1d20"
+
+[action.silent]
+tags = ["action.shoot"]
+target = "select(character)"
+spatial_category = "projectile"
+threat = false
+roll = "1d20"
+
+[action.quiet]
+message = "Quiet"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"alarm": true, "projectile": true, "silent": false, "quiet": false} {
+		if plan, found := rs.actionPlans[id]; !found || plan.threat != want {
+			t.Errorf("%s: expected panic=%v", id, want)
+		}
+	}
+	for _, invalid := range []string{
+		"[action.test]\nmessage = 'Hi'\nthreat = 'false'",
+		"[action.test]\nmessage = 'Hi'\nthreat = 1",
+		"[action.test]\nthreat = true\n[action.test.child]\nmessage = 'Hi'",
+		"[stat.hp]\ndefault = 10\n[effect.test]\napplication = ['area']\ntarget = 'stat.hp'\nformula = 'target + 1'\nthreat = 'true'",
+	} {
+		if _, err := ParseRulesetTOML([]byte(invalid)); err == nil || !strings.Contains(err.Error(), "threat") {
+			t.Fatalf("invalid panic setting accepted or misdiagnosed: %v", err)
+		}
+	}
+}
+
+func TestNPCThreatAuraDelivery(t *testing.T) {
+	ss, _, sc := spatialFixture(t)
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	now := time.Unix(1000, 0)
+	on, off := "true", "false"
+	changed, err := compileMechanicEdits(ss.Ruleset, []mechanicDefinitionEdit{
+		{Kind: "effect", ID: "burning", Fields: []mechanicFieldEdit{{Path: []string{"threat"}, Value: &on}}},
+		{Kind: "effect", ID: "blind", Fields: []mechanicFieldEdit{{Path: []string{"threat"}, Value: &off}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ss.Ruleset.Registry.mechanics.effects["burning"].threat || changed.Registry.mechanics.effects["blind"].threat {
+		t.Fatal("unmarked and explicitly quiet effects must stay quiet")
+	}
+	ss.Ruleset = changed
+	p := defaultNPCSettings()
+	p.PanicRadius = 30
+	actor := npcActor{Enabled: true, Character: "other", Settings: p}
+	sc.NPCBehavior = &npcBehavior{Actors: map[string]npcActor{"t": actor, "alias": actor}}
+	alias := sc.Tokens["alias"]
+	alias.X = 100 // same character, inside hearing range but outside the aura
+	sc.Tokens["alias"] = alias
+	sc.rebuildRuntime()
+
+	setup := &effectClockBatch{ss: ss, clockTime: now}
+	testAura(t, setup, sc, "a", 6, auraRule{Trigger: "enter", Targets: "all"})
+	if len(setup.npcThreats) != 1 || len(s.npcDecisions) != 0 {
+		t.Fatal("entry should stage only the affected NPC")
+	}
+	setup.rollback()
+	if len(setup.npcThreats) != 0 || len(s.npcDecisions) != 0 {
+		t.Fatal("rollback retained a panic")
+	}
+	setup = &effectClockBatch{ss: ss, clockTime: now}
+	testAura(t, setup, sc, "a", 6, auraRule{Trigger: "inside", Targets: "all", IntervalMS: 2000})
+	if len(setup.npcThreats) != 0 {
+		t.Fatal("periodic inside aura fired before its first tick")
+	}
+	advance := func(seconds int, want int) *effectClockBatch {
+		t.Helper()
+		b := &effectClockBatch{ss: ss, clockTime: now.Add(time.Duration(seconds) * time.Second)}
+		if err := b.advanceAreasReal(b.clockTime, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.npcThreats) != want {
+			t.Fatalf("at %ds: got %d threats, want %d", seconds, len(b.npcThreats), want)
+		}
+		return b
+	}
+	b := advance(4, 1) // two ticks, one signal
+	b.publish(s, b.clockTime)
+	if len(s.npcDecisions) != 1 || sc.npcPending["t"] == nil || sc.npcPending["t"].threat == nil ||
+		sc.npcPending["t"].threat.from != auraPoint(sc.Tokens["a"]) || sc.npcWork.Shots != 0 {
+		t.Fatal("expected a targeted reaction away from the aura source")
+	}
+	advance(6, 0)
+	s.cancelNPCDecision(sc, "t")
+	actor.fear = &npcFear{start: now.Add(5 * time.Second), duration: time.Minute, floor: alias.FloorID}
+	sc.NPCBehavior.Actors["t"] = actor
+	advance(14, 0)
+	advance(16, 1)
+	sc.NPCBehavior.Paused = true
+	advance(18, 0)
+}
+
+func TestNPCThreatQuietActionWithDangerousGrant(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	m.GM, m.Role = true, "gm"
+	player := &peer{session: ss.ID, sceneID: sc.ID, member: m, floorID: firstFloorID(sc)}
+	now := time.Now()
+	on, off := "true", "false"
+	grant := `{ effect = "effect.burning", duration = 12 }`
+	modes, formula := `["area", "action"]`, `"value - 1"`
+	changed, err := compileMechanicEdits(ss.Ruleset, []mechanicDefinitionEdit{
+		{Kind: "action", ID: "attack", Fields: []mechanicFieldEdit{
+			{Path: []string{"threat"}, Value: &off},
+			{Path: []string{"grant"}, Value: &grant},
+		}},
+		{Kind: "effect", ID: "burning", Fields: []mechanicFieldEdit{
+			{Path: []string{"threat"}, Value: &on},
+			{Path: []string{"application"}, Value: &modes},
+			{Path: []string{"apply", "formula"}, Value: &formula},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = changed
+	p := defaultNPCSettings()
+	p.PanicRadius = 1
+	actor := npcActor{Enabled: true, Character: "other", Settings: p}
+	sc.NPCBehavior = &npcBehavior{Actors: map[string]npcActor{"t": actor, "alias": actor}}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "a", ActionID: "attack", SourceID: "weapon-1", TargetTokenID: "t", Target: &ActionInstanceRef{CharacterID: "other"}}
+	commit, err := s.prepareAction(ss, player, Command{Type: "actionExecute", SceneID: sc.ID, Action: &req, at: now}, "stream", "digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commit.shot != nil || len(commit.npcThreats) != 1 || len(s.npcDecisions) != 0 {
+		t.Fatal("only the chosen target should have a staged threat")
+	}
+	s.publishNPCThreats(ss, sc, commit, now)
+	if sc.npcPending["t"] == nil || sc.npcPending["alias"] != nil || sc.npcWork.Shots != 0 {
+		t.Fatal("quiet action broadcast its grant")
+	}
+	s.cancelNPCDecision(sc, "t")
+	c := commit.plan.replacements["other"]
+	c.TimedEffects[0].anchor = now
+	ss.CharacterInstances[c.ID] = c
+	b := &effectClockBatch{ss: ss}
+	if err := b.advance(c.ID, now.Add(3*time.Second), 1000, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.npcThreats[CharacterTokenReference{SceneID: sc.ID, TokenID: "t"}]; !ok {
+		t.Fatal("successful personal ticks did not signal the affected character")
+	}
+}
+
+func TestNPCPanicMechanicEditsAndActionCommit(t *testing.T) {
+	ss, m, sc := spatialFixture(t)
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	sc.NPCBehavior = &npcBehavior{}
+	m.GM, m.Role = true, "gm"
+	actor := &peer{session: ss.ID, sceneID: sc.ID, member: m, floorID: firstFloorID(sc)}
+	edit := func(id string, value *string) mechanicDefinitionEdit {
+		return mechanicDefinitionEdit{Kind: "action", ID: id, Fields: []mechanicFieldEdit{{Path: []string{"threat"}, Value: value}}}
+	}
+	on, off := "true", "false"
+	changed, err := compileMechanicEdits(ss.Ruleset, []mechanicDefinitionEdit{edit("attack", &off), edit("darkness", &on)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = changed
+	check := func(req ActionExecutionRequest) *npcShot {
+		t.Helper()
+		commit, err := s.prepareAction(ss, actor, Command{Type: "actionExecute", SceneID: sc.ID, Action: &req, at: time.Now()}, "stream", "digest")
+		if err != nil || len(s.npcDecisions) != 0 {
+			t.Fatalf("preparing an action failed or alerted NPCs before commit: %v", err)
+		}
+		return commit.shot
+	}
+	attack := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "a", ActionID: "attack", SourceID: "weapon-1", TargetTokenID: "t", Target: &ActionInstanceRef{CharacterID: "other"}}
+	if check(attack) != nil {
+		t.Fatal("explicit false did not silence action.shoot")
+	}
+	point := &ActionMapPoint{FloorID: actor.floorID, ScenePoint: geom.ScenePoint{X: 40}}
+	area := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "a", ActionID: "darkness", Point: point}
+	if shot := check(area); shot == nil || shot.aim != point.ScenePoint || shot.shooter != "a" {
+		t.Fatal("explicit true did not use the target point")
+	}
+	reset, err := compileMechanicEdits(changed, []mechanicDefinitionEdit{edit("attack", nil), edit("darkness", nil)})
+	if err != nil || !reset.actionPlans["attack"].threat || reset.actionPlans["darkness"].threat {
+		t.Fatalf("removing the override did not restore old rules: %v", err)
+	}
+}
 
 func TestNPCShotSelectionAndBurst(t *testing.T) {
 	ss, m, sc := spatialFixture(t)

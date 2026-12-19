@@ -299,10 +299,11 @@ func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token, st
 	if len(m.Seen) > maxSpatialGrants {
 		return fmt.Errorf("Слишком много пространственных эффектов")
 	}
-	return b.applyMovementGrants(from.CharacterInstanceID, added, start, m.Fraction)
+	return b.applyMovementGrants(scene, from, added, start, m.Fraction)
 }
 
-func (b *effectClockBatch) applyMovementGrants(cid string, added []crossingHit, start, end float64) error {
+func (b *effectClockBatch) applyMovementGrants(scene *Scene, from Token, added []crossingHit, start, end float64) error {
+	cid := from.CharacterInstanceID
 	if len(added) == 0 {
 		return nil
 	}
@@ -329,6 +330,9 @@ func (b *effectClockBatch) applyMovementGrants(cid string, added []crossingHit, 
 		}
 		b.stage(c)
 		b.markMechanical(c.ID)
+		if reg.mechanics.effects[h.Rule.Effect].threat {
+			b.npcThreats.add(b.ss, scene, from, auraPoint(from), b.clockTime)
+		}
 		fraction := start + (end-start)*h.Fraction
 		b.captureImpact("", "", c.ID, []string{c.ID}, &fraction)
 	}
@@ -576,7 +580,7 @@ func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Com
 			return from, nil
 		}
 		policy = m.Wait.Policy
-		if err := b.resolveAuraAction(scene, m.Wait.Event.Target.CharacterInstanceID, a.Aura.Action, p.member, rng); err != nil {
+		if err := b.resolveAuraAction(scene, m.Wait.Event, a.Aura.Action, p.member, rng); err != nil {
 			return from, err
 		}
 		m.Wait = nil

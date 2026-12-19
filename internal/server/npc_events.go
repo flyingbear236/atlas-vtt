@@ -420,7 +420,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 			boundary, transit = ss.realtimeAreaEntries(scene, old, next)
 		}
 	}
-	if err := batch.applyMovementGrants(old.CharacterInstanceID, step.hits, 0, 1); err != nil {
+	if err := batch.applyMovementGrants(scene, old, step.hits, 0, 1); err != nil {
 		return err
 	}
 	for _, event := range step.contacts {

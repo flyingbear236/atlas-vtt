@@ -2,7 +2,6 @@ package server
 
 import (
 	"math"
-	"slices"
 	"time"
 
 	geom "planar/internal/geometry"
@@ -28,7 +27,7 @@ type npcFear struct {
 	runsLeft   int
 }
 
-const npcUnsafeRoute = "NPC избегает места выстрела"
+const npcUnsafeRoute = "NPC избегает места угрозы"
 
 type npcDanger struct {
 	center  geom.ScenePoint
@@ -115,8 +114,7 @@ func npcShotForAction(ss *Session, scene *Scene, req ActionExecutionRequest, at 
 	if scene == nil || scene.NPCBehavior == nil || scene.npcPause(ss) != "" {
 		return nil
 	}
-	plan := ss.Ruleset.actionPlans[req.ActionID]
-	if plan.spatialPolicy.category != "projectile" && !slices.Contains(ss.Ruleset.Registry.Actions[req.ActionID].Tags, "action.shoot") {
+	if !ss.Ruleset.actionPlans[req.ActionID].threat {
 		return nil
 	}
 	actor := scene.tokenAt(req.ActorTokenID, at)
@@ -158,19 +156,155 @@ func (s *Server) alertNPCs(ss *Session, scene *Scene, shot *npcShot, at time.Tim
 			pending.threat = shot
 			continue
 		}
-		if order, ok := scene.NPCOrders[id]; ok && order.Activity == "" {
+		s.queueNPCPanic(ss, scene, id, actor, shot, at)
+	}
+}
+
+func (s *Server) queueNPCPanic(ss *Session, scene *Scene, id string, actor npcActor, shot *npcShot, at time.Time) {
+	if order, ok := scene.NPCOrders[id]; ok && order.Activity == "" {
+		return
+	}
+	delay := time.Duration(200+s.npcDraw()*1300) * time.Millisecond
+	when := at.Add(delay)
+	if f := actor.fear; f != nil {
+		when = maxTime(when, f.start.Add(1500*time.Millisecond))
+	}
+	s.enqueueNPCDecision(ss, scene, id, when, "")
+	scene.npcPending[id].threat = shot
+	scene.npcWork.PanicQueued++
+}
+
+// Effects already have recipients. Never run the action's listener scan
+// for each of them. A transaction holds at most one signal per active NPC.
+type npcEffectThreats map[CharacterTokenReference]npcShot
+
+const npcEffectCooldown = 10 * time.Second
+
+func acceptsNPCEffect(scene *Scene, t Token, at time.Time) bool {
+	a := scene.npcActor(t.ID)
+	if !a.Enabled || a.Manual || a.Settings.PanicRadius <= 0 || a.Character != t.CharacterInstanceID {
+		return false
+	}
+	if pending := scene.npcPending[t.ID]; pending != nil && pending.threat != nil {
+		return false
+	}
+	return a.fear == nil || at.IsZero() || at.Sub(a.fear.start) >= npcEffectCooldown
+}
+
+func (events *npcEffectThreats) add(ss *Session, scene *Scene, t Token, origin geom.ScenePoint, at time.Time) {
+	if scene.NPCBehavior == nil || scene.npcPause(ss) != "" || !acceptsNPCEffect(scene, t, at) {
+		return
+	}
+	if *events == nil {
+		*events = make(npcEffectThreats)
+	}
+	ref := CharacterTokenReference{SceneID: scene.ID, TokenID: t.ID}
+	if _, exists := (*events)[ref]; !exists {
+		(*events)[ref] = npcShot{floor: tokenFloorID(scene, t), from: origin, aim: auraPoint(t)}
+	}
+}
+
+// Area and clock operations are keyed by character. Use the existing reverse
+// index rather than searching the scene for each recipient.
+func (events *npcEffectThreats) area(ss *Session, scene *Scene, area AreaEffect, cid string, at time.Time) {
+	if scene.NPCBehavior == nil {
+		return
+	}
+	refs := ss.characterReferences[cid]
+	for ref := range refs {
+		if _, staged := (*events)[ref]; ref.SceneID != scene.ID || staged {
 			continue
 		}
-		delay := time.Duration(200+s.npcDraw()*1300) * time.Millisecond
-		when := at.Add(delay)
-		// A new shot can interrupt flight or rest. Under sustained fire
-		// limit how often one actor can replace the visible movement plan.
-		if f := actor.fear; f != nil {
-			when = maxTime(when, f.start.Add(1500*time.Millisecond))
+		t := scene.tokenAt(ref.TokenID, at)
+		if t.CharacterInstanceID != cid || tokenFloorID(scene, t) != area.FloorID || !acceptsNPCEffect(scene, t, at) {
+			continue
 		}
-		s.enqueueNPCDecision(ss, scene, id, when, "")
-		scene.npcPending[id].threat = shot
-		scene.npcWork.PanicQueued++
+		origin := area.Center
+		if area.Aura != nil {
+			source := scene.tokenAt(area.Aura.TokenID, at)
+			if source.ID == "" {
+				continue
+			}
+			origin = auraPoint(source)
+			if len(refs) > 1 && (!ss.auraTarget(area.Aura, source, t) || npcDistance(origin, auraPoint(t)) > area.radiusWorld(scene)+1e-9 ||
+				area.barriers(ss, scene, area.FloorID).blocked(source, t)) {
+				continue
+			}
+		} else if len(refs) > 1 && !area.contains(scene, t, ss.Ruleset.obstaclePlan) {
+			continue
+		}
+		events.add(ss, scene, t, origin, at)
+	}
+}
+
+// A personal timer belongs to the character. For a grant made on a map,
+// restrict the fallback to that scene when the request omitted a token.
+func (events *npcEffectThreats) personal(ss *Session, scope *Scene, cid string, at time.Time) {
+	for ref := range ss.characterReferences[cid] {
+		if scope != nil && ref.SceneID != scope.ID {
+			continue
+		}
+		if scene := ss.Scenes[ref.SceneID]; scene != nil && scene.NPCBehavior != nil {
+			if t := scene.tokenAt(ref.TokenID, at); t.CharacterInstanceID == cid {
+				events.add(ss, scene, t, auraPoint(t), at)
+			}
+		}
+	}
+}
+
+func (events *npcEffectThreats) operation(ss *Session, scene *Scene, req ActionExecutionRequest, plan *ActionChangePlan, op ActionOperation, at time.Time) {
+	if scene.NPCBehavior == nil || op.Kind != "grant" && op.Kind != "areaGrant" && op.Kind != "areaApply" {
+		return
+	}
+	if d := ss.Ruleset.Registry.mechanics.effects[op.EffectID]; d == nil || !d.threat {
+		return
+	}
+	cid := op.Instance.CharacterID
+	if op.Kind != "grant" {
+		for _, areas := range [][]AreaEffect{plan.areas, plan.areaBursts} {
+			for _, area := range areas {
+				if area.EffectID == op.EffectID {
+					events.area(ss, scene, area, cid, at)
+					return
+				}
+			}
+		}
+		return
+	}
+	actor := scene.tokenAt(req.ActorTokenID, at)
+	t := scene.tokenAt(req.TargetTokenID, at)
+	if t.CharacterInstanceID != cid {
+		t = actor
+	}
+	if t.CharacterInstanceID != cid {
+		events.personal(ss, scene, cid, at)
+		return
+	}
+	origin := auraPoint(t)
+	if actor.ID != "" && actor.FloorID == t.FloorID {
+		origin = auraPoint(actor)
+	}
+	events.add(ss, scene, t, origin, at)
+}
+
+func (events npcEffectThreats) publish(s *Server, ss *Session, at time.Time) {
+	for ref, shot := range events {
+		scene := ss.Scenes[ref.SceneID]
+		if scene == nil || scene.npcPause(ss) != "" {
+			continue
+		}
+		t := scene.Tokens[ref.TokenID]
+		if t.ID != "" && t.FloorID == shot.floor && acceptsNPCEffect(scene, t, at) {
+			s.queueNPCPanic(ss, scene, t.ID, scene.npcActor(t.ID), &shot, at)
+		}
+	}
+}
+
+func (s *Server) publishNPCThreats(ss *Session, scene *Scene, commit *actionCommit, at time.Time) {
+	s.alertNPCs(ss, scene, commit.shot, at)
+	commit.npcThreats.publish(s, ss, at)
+	if clock := commit.areaClock; clock != nil {
+		clock.npcThreats.publish(s, ss, at)
 	}
 }
 
@@ -208,7 +342,7 @@ func (s *Server) fleeNPC(r *npcRoute, at time.Time, a npcActor, t Token) bool {
 const maxNPCEscapeRuns = 3
 
 // Each continuation uses the ordinary decision queue. Preserve the same
-// shooter, speed and expiry; only a new shot can refresh the budget.
+// origin, speed and expiry. A new threat can refresh the budget.
 func (s *Server) startNPCEscape(ss *Session, scene *Scene, t Token, at time.Time, a npcActor, f npcFear) {
 	id := t.ID
 	goal := npcDestination{Point: auraPoint(t), Speed: f.speed}

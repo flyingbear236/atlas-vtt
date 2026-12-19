@@ -85,6 +85,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		c.Inside = event.Enter
 	}
 	inside := r.hasTrigger("inside")
+	applied := false
 	now := b.auraClock(scene, a)
 	if r.periodicInside() && !phase {
 		if event.Enter {
@@ -101,6 +102,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 					if err := b.areaTickRecipients(a, []string{cid}); err != nil {
 						return false, err
 					}
+					applied = true
 				}
 			}
 			c.NextMS = 0
@@ -111,6 +113,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		if err := b.updateAuraGrant(a, cid, event.Enter); err != nil {
 			return false, err
 		}
+		applied = event.Enter
 	}
 	if fire && event.Target.ID != "" {
 		if b.auraWrites[r] >= maxAreaRecipients {
@@ -129,9 +132,10 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 			}
 			b.realtimeCheck = &event
 		default:
-			if err := b.auraConsequence(scene, a, cid); err != nil {
+			if err := b.auraConsequence(scene, a, event); err != nil {
 				return false, err
 			}
+			applied = true
 		}
 		if fire && b.ss.CombatSceneID == scene.ID {
 			h.Turn, h.Round = combatAuraPeriod(scene)
@@ -142,6 +146,11 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 			h.Fired = true
 		case r.Repeat == "interval" && !r.periodicInside():
 			h.NextMS = now + r.IntervalMS
+		}
+	}
+	if applied && scene.NPCBehavior != nil && r.Action == "" {
+		if d := b.ss.Ruleset.Registry.mechanics.effects[a.EffectID]; d != nil && d.threat {
+			b.npcThreats.add(b.ss, scene, event.Target, auraPoint(event.Source), b.clockTime)
 		}
 	}
 	turn, round := combatAuraPeriod(scene)
@@ -184,13 +193,14 @@ func (b *effectClockBatch) auraEligible(scene *Scene, a AreaEffect, event auraEv
 	return !(r.Limit == "turn" && turn != "" && h.Turn == turn || r.Limit == "round" && round != "" && h.Round == round)
 }
 
-func (b *effectClockBatch) auraConsequence(scene *Scene, a AreaEffect, cid string) error {
+func (b *effectClockBatch) auraConsequence(scene *Scene, a AreaEffect, event auraEvent) error {
+	cid := event.Target.CharacterInstanceID
 	reg, err := b.areaRegistry()
 	if err != nil {
 		return err
 	}
 	if a.Aura.Action != "" {
-		return b.runAuraAction(scene, cid, a.Aura.Action)
+		return b.runAuraAction(scene, event, a.Aura.Action)
 	}
 	d := reg.mechanics.effects[a.EffectID]
 	if d == nil {
@@ -369,7 +379,7 @@ func (b *effectClockBatch) applyAuraMove(scene *Scene, path auraPath, events []a
 		if len(seen) > maxSpatialGrants {
 			return old, false, fmt.Errorf("Слишком много пространственных эффектов")
 		}
-		if err := b.applyMovementGrants(old.CharacterInstanceID, added, start, fraction); err != nil {
+		if err := b.applyMovementGrants(scene, old, added, start, fraction); err != nil {
 			return old, false, err
 		}
 		b.sight.record(b.ss, scene, auraPath{old, next}, start, fraction)
@@ -417,7 +427,7 @@ func (r *auraBinding) nextInsideTick() int64 {
 	return next
 }
 
-func (b *effectClockBatch) tickInsideAura(a AreaEffect, r *auraBinding, until int64, combat bool) error {
+func (b *effectClockBatch) tickInsideAura(scene *Scene, a AreaEffect, r *auraBinding, until int64, combat bool) error {
 	if next := r.nextInsideTick(); next < 0 || next > until {
 		return nil
 	}
@@ -447,7 +457,7 @@ func (b *effectClockBatch) tickInsideAura(a AreaEffect, r *auraBinding, until in
 				return err
 			}
 		}
-		if err := b.areaTickRecipients(a, recipients); err != nil {
+		if err := b.tickArea(scene, a, recipients); err != nil {
 			return err
 		}
 	}

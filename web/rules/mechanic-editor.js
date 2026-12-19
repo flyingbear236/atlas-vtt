@@ -195,6 +195,7 @@ export class MechanicEditor {
   this.field(box,draft,'steps','Этапы выполнения (TOML)',{type:'raw',placeholder:'[{ id = "test", kind = "roll", name = "Проверка", formula = "1d6", next = "outcome" }, { id = "outcome", kind = "branch", cases = [{ id = "slip", when = "result.test <= 2", name = "Срыв", color = "#AA66CC", message = "Опора подвела", next = "done" }], otherwise = { id = "balanced", name = "Устойчиво", next = "done" } }, { id = "done", kind = "finish" }]'});
   this.field(box,draft,'spatial','Пространственная проверка',{type:'boolean',options:yesNo});
   this.field(box,draft,'spatial_category','Категория действия');
+  this.field(box,draft,'threat','Вызывает панику у NPC',{type:'boolean',options:[['','Авто (action.shoot или projectile)'],['true','Да'],['false','Нет']]});
   this.field(box,draft,'ignore_spatial','Игнорировать препятствия и области',{type:'boolean',options:yesNo});
   this.field(box,draft,'ignore_obstacle_presets','Игнорируемые пресеты (TOML)',{type:'raw'});
   this.field(box,draft,'ignore_area_categories','Игнорируемые категории областей (TOML)',{type:'raw'});
@@ -207,6 +208,7 @@ export class MechanicEditor {
  effectFields(draft){const box=this.body,periodic=draft.text('kind')==='periodic';
   box.append(node('p',periodic?'Периодический эффект изменяет значение при срабатывании.':'Модификатор влияет на вычисляемое значение, пока эффект активен.','muted'));
   this.field(box,draft,'application','Способы применения (список TOML)',{type:'raw',placeholder:'["character", "action", "area", "equipment"]'});
+  this.field(box,draft,'threat','Вызывает панику у получателя',{type:'boolean',options:[['','По умолчанию (нет)'],['true','Да'],['false','Нет']]});
   if(periodic){
    this.field(box,draft,'apply.path','Изменяемая характеристика / поле',{list:this.catalog.stats,placeholder:'target.stat.hp.current'});
    this.field(box,draft,'apply.formula','Новое значение / формула',{placeholder:'value + 5'});

@@ -410,7 +410,7 @@ apply = { path = "target.stat.hp.current", formula = "value - 3" }
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("wall: %v, %v", hits, err)
 	}
-	if err := b.applyMovementGrants("hero", hits, 0, 1); err != nil {
+	if err := b.applyMovementGrants(scene, from, hits, 0, 1); err != nil {
 		t.Fatal(err)
 	}
 	boundary, transit := ss.realtimeAreaEntries(scene, from, to)

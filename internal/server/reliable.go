@@ -748,7 +748,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				}
 				if old.CharacterInstanceID != "" && slices.ContainsFunc(hits, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
 					moveEffects = &effectClockBatch{ss: ss}
-					if err := moveEffects.applyMovementGrants(old.CharacterInstanceID, hits, 0, 1); err != nil {
+					if err := moveEffects.applyMovementGrants(scene, old, hits, 0, 1); err != nil {
 						issue = err.Error()
 						break
 					}

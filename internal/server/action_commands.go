@@ -235,6 +235,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	npcThreats                                                                                     npcEffectThreats
 	shot                                                                                           *npcShot
 	reactionNotices                                                                                []reactionNotice
 	deferred                                                                                       *combatManeuver
@@ -365,6 +366,7 @@ func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) er
 
 func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Command, req ActionExecutionRequest, result ActionExecutionResult, stream, digest string) (*actionCommit, error) {
 	p := a.peer
+	var npcThreats npcEffectThreats
 	if plan := result.Plan; plan != nil {
 		if plan.SessionID != session.ID || plan.SceneID != a.scene.ID || plan.SceneRevision != a.scene.Revision || plan.CampaignRevision != session.CampaignRevision || plan.RegistryRevision != session.RegistryRevision || plan.CharacterRevision != session.CharacterRevision {
 			s.diagnosticActionRejection(c, "stale action plan")
@@ -394,6 +396,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			if !ok {
 				return nil, errors.New("action operation denied")
 			}
+			npcThreats.operation(session, a.scene, req, plan, op, c.at)
 		}
 		for _, area := range slices.Concat(plan.areas, plan.areaBursts) {
 			if area.Aura != nil && area.Aura.Action != "" {
@@ -504,7 +507,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		response := objectReaction(e, req.ActionID, outcomes)
 		entry.ObjectResponse = &response
 	}
-	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress}
+	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress, npcThreats: npcThreats}
 	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
 		commit.shot = npcShotForAction(session, a.scene, req, c.at)
 	}

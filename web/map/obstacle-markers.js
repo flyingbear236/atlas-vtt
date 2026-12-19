@@ -1,8 +1,8 @@
-// Visual encoding from atlas-wall-markers-v10. Pairs use the server's
+// Visual encoding from atlas-wall-markers-v11. Pairs use the server's
 // origin-side convention (-1,+1); a marker is placed on the destination side.
 export const MARKER_ORDER=['projectile','vision','move'];
 const WHITE='#f0f2f1',GRAY='#687175',BLACK='#191d20',YELLOW='#e4bf70';
-const DOT_RADIUS=3.4, SLOT=31, OFFSET=19;
+const SLOT=31, OFFSET=19;
 const same=(a,b)=>a[0]===b[0]&&a[1]===b[1];
 export function wallMarkerRows(p,open=false,factor=1){
  const v=open?{}:p.properties||{},actions=v.actions||{},rules=v.crossingEffects||[];
@@ -20,11 +20,11 @@ export function markerLayout(rows,full,flip=false){
   // Origin +normal crosses towards -normal, and vice versa.
   const [negative,positive]=flip?pair:[pair[1],pair[0]],x=(slot-1)*SLOT;
   if(same(negative,positive)){
-   items.push({key,x,y:0,state:negative,mask:negative[0]?3:0,dot:!full});continue;
+   items.push({key,x,y:0,state:negative,mask:negative[0]?3:0,compact:!full});continue;
   }
   for(const [sign,state] of [[-1,negative],[1,positive]]){
    if(!state[0]&&!state[1])continue;
-   items.push({key,x,y:sign*OFFSET,state,mask:state[0]?(sign>0?1:2):0,dot:false});
+   items.push({key,x,y:sign*OFFSET,state,mask:state[0]?(sign>0?1:2):0,compact:false});
   }
  }
  return items;
@@ -64,16 +64,26 @@ function drawGlyph(ctx,key,color){const p=canvasPaths();ctx.strokeStyle=color;ct
  else{ctx.save();ctx.globalAlpha*=.14;ctx.fill(p.bullet);ctx.restore();ctx.stroke(p.bullet);ctx.stroke(p.bulletLines);}
 }
 function circle(ctx,x,y,r,color,outline=0){ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();if(outline){ctx.strokeStyle=BLACK;ctx.lineWidth=outline;ctx.stroke();}}
+function drawCompactBar(ctx,[allowed,effect]){
+ ctx.beginPath();ctx.roundRect(-8,-5,16,10,2.5);
+ ctx.fillStyle='#181a1d';ctx.fill();ctx.strokeStyle='#8b8e92';ctx.lineWidth=.8;ctx.stroke();
+ ctx.beginPath();ctx.roundRect(-5,-2,10,4,1);
+ ctx.fillStyle=allowed?WHITE:'#050505';ctx.fill();
+ if(!allowed){ctx.strokeStyle='#777a7e';ctx.lineWidth=.65;ctx.stroke();}
+ if(effect)circle(ctx,8,-5,2.4,YELLOW,1);
+}
 export function markerOrientation(a,b){
  const dx=b.x-a.x,dy=b.y-a.y,flip=dx<0||(dx===0&&dy<0);
  return {angle:Math.atan2(flip?-dy:dy,flip?-dx:dx),flip};
 }
-export function drawWallMarkers(ctx,a,b,center,rows,full,size,alpha=1){
+export function drawWallMarkers(ctx,a,b,center,rows,full,size,alpha=1,iconSize=size){
  if(alpha<.005||!(size>0)||(a.x===b.x&&a.y===b.y))return;
  const {angle,flip}=markerOrientation(a,b),items=markerLayout(rows,full,flip),cos=Math.cos(angle),sin=Math.sin(angle);
- ctx.save();ctx.translate(center.x,center.y);ctx.scale(size,size);ctx.globalAlpha*=alpha;ctx.setLineDash([]);
- for(const item of items){const {x,y,state,mask,key,dot}=item;ctx.save();ctx.translate(x*cos-y*sin,x*sin+y*cos);
-  if(dot){circle(ctx,0,0,DOT_RADIUS,state[0]?WHITE:BLACK);if(state[1])circle(ctx,4.3,-4.3,2.1,YELLOW,.8);}
+ ctx.save();ctx.translate(center.x,center.y);ctx.globalAlpha*=alpha;ctx.setLineDash([]);
+ for(const {x,y,state,mask,key,compact} of items){
+  const scale=compact?size:iconSize;
+  ctx.save();ctx.translate(x*size*cos-y*iconSize*sin,x*size*sin+y*iconSize*cos);ctx.scale(scale,scale);
+  if(compact){ctx.rotate(angle);drawCompactBar(ctx,state);}
   else{ctx.save();ctx.rotate(angle);ctx.fillStyle=BLACK;ctx.fill(canvasPaths().chips[mask]);if(state[1])circle(ctx,11,-11,3.35,YELLOW,1.25);ctx.restore();drawGlyph(ctx,key,state[0]?WHITE:GRAY);}
   ctx.restore();
  }

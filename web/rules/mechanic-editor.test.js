@@ -1,8 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MechanicDraft,manualAreaEdits} from './mechanic-editor.js';
+import {MechanicDraft,MechanicEditor,manualAreaEdits} from './mechanic-editor.js';
 
 const row=(path,raw,text=raw)=>({path:path.split('.'),raw,text});
+test('action panic policy writes TOML booleans and removes the field for automatic detection',()=>{
+ const draft=new MechanicDraft({kind:'action',id:'alarm',fields:[row('threat','true')]});
+ let config;
+ MechanicEditor.prototype.actionFields.call({field(parent,d,path,label,options){if(path==='threat')config=options;},group(){}},draft);
+ assert.equal(config.type,'boolean');
+ assert.deepEqual(config.options.map(([value])=>value),['','true','false']);
+ draft.setText('threat','false',true);
+ assert.deepEqual(draft.payload().fields,[{path:['threat'],value:'false'}]);
+ draft.setText('threat','',true);
+ assert.deepEqual(draft.payload().fields,[{path:['threat'],value:null}]);
+});
+test('effect threat is a TOML boolean independent of the tick formula',()=>{
+ const draft=new MechanicDraft({kind:'effect',id:'burning',fields:[row('kind','"periodic"','periodic'),row('apply.formula','"value - 1"','value - 1')]});
+ for(const value of ['true','false']){
+  draft.setText('threat',value,true);
+  assert.deepEqual(draft.payload().fields,[{path:['threat'],value}]);
+ }
+});
 test('field patches preserve untouched exact integer and sibling formula',()=>{
  const draft=new MechanicDraft({kind:'action',id:'test',fields:[row('cost','9223372036854775807'),row('area.radius.formula','"source.radius"','source.radius'),row('area.radius.unit','"m"','m')]});
  draft.setText('area.radius.formula','3');

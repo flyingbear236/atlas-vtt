@@ -257,7 +257,7 @@ export class NPCManagement{
   for(const z of zones)places.append(new Option(z.name,z.id,false,values.places?.includes(z.id)));
   places.onchange=()=>{patch.places=Array.from(places.selectedOptions,o=>o.value);};
   const info=document.createElement('small');info.textContent='На каждый новый маршрут NPC выбирает множитель в заданном диапазоне с шагом 0,1. Множитель сцены действует дополнительно.';
-  const panic=document.createElement('small');panic.textContent='NPC убегает от стрелка, если оказался рядом с ним или целью выстрела. Радиус 0 отключает реакцию. Без калибровки радиус измеряется в единицах карты.';
+  const panic=document.createElement('small');panic.textContent='NPC реагирует на опасное действие рядом с исполнителем или целью и на опасный эффект у самого NPC. Радиус 0 отключает обе реакции. Без калибровки радиус измеряется в единицах карты.';
   const help=document.createElement('small');help.textContent='0 с после перехвата — ручная пауза до команды «Возобновить». Меняются только отредактированные поля.';
   const save=button('Применить к выбранным',null,'primary');save.type='submit';
   form.append(grid,info,panic,help);

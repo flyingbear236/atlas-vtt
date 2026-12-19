@@ -295,6 +295,11 @@ func effectAllowsApplication(f map[string]any, mode string) bool {
 }
 
 func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
+	if raw, exists := f["threat"]; exists {
+		if _, ok := raw.(bool); !ok {
+			return fmt.Errorf("threat requires a boolean")
+		}
+	}
 	modes, err := rulesource.Strings(f["application"], "application", false)
 	if err != nil || len(modes) == 0 {
 		return fmt.Errorf("application requires equipment, character, area or action")
@@ -575,6 +580,11 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		return fmt.Errorf("on is obsolete; declare outcomes")
 	}
 	executable := rulesetExecutable(f)
+	if raw, exists := f["threat"]; exists {
+		if _, ok := raw.(bool); !ok || !executable {
+			return fmt.Errorf("threat requires a boolean on an executable action")
+		}
+	}
 	if raw, exists := f["call_only"]; exists {
 		if _, ok := raw.(bool); !ok || !executable {
 			return fmt.Errorf("call_only requires a boolean on an executable action")
