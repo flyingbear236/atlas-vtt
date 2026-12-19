@@ -66,6 +66,10 @@ func (scene *Scene) npcStatus(ss *Session, id string) npcStatus {
 			status.Goal = &order.Goal.Point
 			status.Path = slices.Clone(r.path)
 			switch {
+			case order.Activity == "flee" && r.step.phase == "move":
+				status.Activity = "Побег"
+			case order.Activity == "flee":
+				status.Activity = "Ожидание после испуга"
 			case r.step.phase == "turn":
 				status.Activity = "Поворот"
 			case r.step.phase == "wait" && order.Activity == "visit":

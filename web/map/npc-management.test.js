@@ -5,7 +5,7 @@ import {NPCPlayback} from '../tokens/npc-playback.js';
 import {VisionMemory} from '../vision/vision-memory.js';
 
 function snapshot(){
- const defaults={group:'',speed:40,visit:7,wait:1,wander:2,assigned:false,places:null};
+ const defaults={group:'',speed:40,speedMin:1,speedMax:1,panicRadius:0,visit:7,wait:1,wander:2,assigned:false,places:null};
  const actors={a:{enabled:true,settings:{...defaults,group:'Дозор',places:['well']}},
   b:{enabled:false,settings:{...defaults,speed:30,group:'Дозор',places:['inn']}}};
  return {config:{automatic:true,zones:{well:{id:'well',name:'Колодец',floorId:'f'},inn:{id:'inn',name:'Таверна',floorId:'f'}},actors},
@@ -20,6 +20,13 @@ test('group settings distinguish an empty assignment, different values and ident
  assert.equal(mixed.assigned,false);
  assert.deepEqual(mixedSettings(data,['c','d']).places,[]);
  assert.equal(mixedSettings(data,['c','a']).speed,40);
+ delete data.config.actors.a.settings.speedMin;
+ delete data.config.actors.a.settings.speedMax;
+ assert.equal(mixedSettings(data,['a','b']).speedMin,1);
+ data.config.actors.b.settings.speedMax=3.7;
+ data.config.actors.b.settings.panicRadius=30;
+ assert.equal(mixedSettings(data,['a','b']).speedMax,undefined);
+ assert.equal(mixedSettings(data,['a','b']).panicRadius,undefined);
 });
 
 test('bulk editor sends only touched fields and binds the command to the original GM view',t=>{
@@ -44,6 +51,19 @@ test('bulk editor sends only touched fields and binds the command to the origina
  speed.value='22';speed.valueAsNumber=22;speed.oninput();
  form.onsubmit({preventDefault(){}});
  assert.deepEqual(messages,[['npcBehavior',{sceneId:'s',previewRevision:12,npcEdit:{operation:'settings',ids:['a','b'],settings:{speed:22}}}]]);
+ manager.settings();
+ const fields=form.children[0].children.map(label=>label.children[0]);
+ const [lo,hi]=fields.slice(2,4),radius=fields.at(-1);
+ assert.equal(radius.min,0);
+ assert.equal(lo.step,.1);assert.equal(hi.max,4);
+ const enter=(field,n)=>{field.value=String(n);field.valueAsNumber=n;field.oninput();};
+ enter(lo,1.3);
+ let invalid=false;manager.toast=()=>{invalid=true;};
+ form.onsubmit({preventDefault(){}});
+ assert.equal(invalid,true);assert.equal(messages.length,1);
+ enter(hi,3.8);enter(radius,30);
+ form.onsubmit({preventDefault(){}});
+ assert.deepEqual(messages.pop()[1].npcEdit.settings,{speedMin:1.3,speedMax:3.8,panicRadius:30});
  state.scene.id='other';form.onsubmit({preventDefault(){}});
  assert.equal(messages.length,1);
 });

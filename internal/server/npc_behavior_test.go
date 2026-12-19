@@ -39,6 +39,47 @@ func npcTestZone(id, floor string, x float64) npcZone {
 	return npcZone{ID: id, Floor: floor, Name: id, Weight: 5, StayMin: 4, StayMax: 4, Activity: "stay", Bounds: SceneRegion{Left: x - 1, Right: x + 1, Top: -1, Bottom: 1}}
 }
 
+func TestNPCTripSpeedTenthsAndLegacySettings(t *testing.T) {
+	s, ss, sc, npc := npcTestScene(t)
+	p := defaultNPCSettings()
+	p.SpeedMin, p.SpeedMax = 0, 0
+	if s.npcTripSpeed(p) != p.Speed {
+		t.Fatal("old settings changed speed")
+	}
+	sc.NPCBehavior = &npcBehavior{Actors: map[string]npcActor{npc.ID: {Character: npc.CharacterInstanceID, Settings: p}}}
+	edit := npcEdit{Operation: "settings", IDs: []string{npc.ID}}
+	for _, invalid := range []string{`{"speedMax":4.1}`, `{"speedMin":0.9}`, `{"speedMax":1.01}`, `{"speedMin":2,"speedMax":1}`, `{"panicRadius":-1}`} {
+		edit.Settings = json.RawMessage(invalid)
+		if _, _, err := sc.editNPCs(ss, &edit); err == nil {
+			t.Fatal("accepted", invalid)
+		}
+	}
+	edit.Settings = json.RawMessage(`{"speedMax":4,"panicRadius":30}`)
+	b, _, err := sc.editNPCs(ss, &edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = b.Actors[npc.ID].Settings
+	for i := range 31 {
+		s.npcRandom = func() float64 { return (float64(i) + .5) / 31 }
+		if got := s.npcTripSpeed(p); math.Abs(got-float64(10+i)*4) > 1e-8 {
+			t.Fatalf("draw %d speed %v", i, got)
+		}
+	}
+	p.SpeedMin, p.SpeedMax = 2.5, 2.5
+	p.Visit, p.Wander, p.Wait = 0, 1, 0
+	order, _, reason := s.chooseNPC(ss, sc, npc, p, npcDanger{})
+	if reason != "" || order.Goal.Speed != 100 {
+		t.Fatalf("trip speed missing: %+v %s", order, reason)
+	}
+	sc.NPCOrders = map[string]npcOrder{npc.ID: order}
+	sc.NPCBehavior.SpeedScale = 2
+	s.installNPCOrder(ss, sc, npc.ID, time.Now())
+	if route := sc.npcRoutes[npc.ID]; route == nil || route.step.speed != 200 {
+		t.Fatal("restored trip lost speed or applied the multiplier twice")
+	}
+}
+
 func TestNPCGroupStartAndPlaceRotation(t *testing.T) {
 	s, ss, scene, first := npcTestScene(t)
 	writes := s.writes
@@ -124,7 +165,7 @@ func TestNPCWeightedVisitAndBoundedTerritory(t *testing.T) {
 	p := scene.npcActor(npc.ID).Settings
 	sequence := []float64{0, .7, .5, .5, .5, .8, .5}
 	s.npcRandom = func() float64 { v := sequence[0]; sequence = sequence[1:]; return v }
-	order, path, reason := s.chooseNPC(ss, scene, npc, p)
+	order, path, reason := s.chooseNPC(ss, scene, npc, p, npcDanger{})
 	if reason != "" || order.Zone != "inn" || len(path) != 1 || order.Next == nil || *order.Next.Heading != 90 || !npcContains(inn.Bounds, order.Next.Point) {
 		t.Fatalf("unexpected choice %+v %v", order, reason)
 	}

@@ -161,6 +161,7 @@ type FloorProperties struct {
 }
 
 type Command struct {
+	NPCTraffic        bool               `json:"npcTraffic,omitempty"`
 	NPCSpawn          *npcSpawnRequest   `json:"npcSpawn,omitempty"`
 	NPCEdit           *npcEdit           `json:"npcEdit,omitempty"`
 	NPCGoal           *npcDestination    `json:"npcGoal,omitempty"`

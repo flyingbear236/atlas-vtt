@@ -30,11 +30,13 @@ var errNPCNavBudget = errors.New("исчерпан бюджет поиска п�
 // revisions. On an edit compare the effective collision policies once, so a
 // new visual preset or a transparent wall does not replace the navigation.
 type npcFloorGeometry struct {
-	floor      board.Floor
-	presets    *board.CompiledObstaclePresets
-	collisions bool
-	movement   map[obstacleEdge]movementRule
-	key        npcGeometryKey
+	regionsCache *npcRegions
+	areaEdges    *obstacleIndex
+	floor        board.Floor
+	presets      *board.CompiledObstaclePresets
+	collisions   bool
+	movement     map[obstacleEdge]movementRule
+	key          npcGeometryKey
 }
 
 func (a *npcFloorGeometry) sameBounds(f board.Floor) bool {
@@ -85,6 +87,8 @@ func npcGeometry(ss *Session, scene *Scene, id string) npcGeometryKey {
 	next := &npcFloorGeometry{floor: f, presets: presets, collisions: collisions, movement: movement}
 	if old != nil && old.sameBounds(f) && maps.Equal(old.movement, movement) {
 		next.key = old.key
+		next.regionsCache = old.regionsCache
+		next.areaEdges = old.areaEdges
 		if nav := scene.npcNav[id]; nav != nil && nav.key == old.key {
 			nav.floorData = next
 		}
@@ -105,6 +109,8 @@ type npcNavigation struct {
 	key         npcGeometryKey
 	nodes       []geom.ScenePoint
 	edges       npcEdgeCache
+	neighbours  []npcNeighbourRow
+	prepared    int
 }
 
 // Two bits per directed link, allocated only on first use. Beyond 1 MiB
@@ -346,6 +352,70 @@ type npcNeighbour struct {
 	id   int
 	dist float64
 }
+
+// Indices are local to this exact k-d tree. Rebuild on geometry changes,
+// even when some directed edge tests can be reused. At most 260 KiB/floor.
+type npcNeighbourRow struct {
+	count uint16
+	ids   [64]uint16
+}
+
+func (row *npcNeighbourRow) store(near []npcNeighbour) {
+	for i, n := range near {
+		row.ids[i] = uint16(n.id)
+	}
+	row.count = uint16(len(near))
+}
+
+// Prepare a few more rows for future trips out of the unused visit budget.
+// Never scan the whole graph on editor exit or on the first player command.
+func (g *npcNavigation) prepareNeighbours(remaining int) {
+	n := len(g.nodes)
+	if n <= 17 || n > npcMatrixLimit || g.prepared == n || remaining <= 0 {
+		return
+	}
+	if g.neighbours == nil {
+		g.neighbours = make([]npcNeighbourRow, n)
+	}
+	var scratch [64]npcNeighbour
+	v := npcVicinity{nodes: g.nodes, remaining: min(remaining, npcMatrixLimit+1)}
+	for limit := min(n, g.prepared+4); g.prepared < limit; g.prepared++ {
+		row := &g.neighbours[g.prepared]
+		if int(row.count) >= min(64, n-1) {
+			continue
+		}
+		v.near = scratch[:0]
+		v.collect(g.nodes[g.prepared], 0, n, false)
+		if v.remaining <= 0 {
+			return
+		}
+		row.store(v.near)
+	}
+}
+
+// The first 16 entries of a complete row are the first pass of A*.
+// A restricted territory can have different nearest neighbours. Arbitrary
+// start positions and oversized graphs also keep the exact tree query.
+func (g *npcNavigation) nearest(v *npcVicinity, id int, p geom.ScenePoint) []uint16 {
+	v.near = v.near[:0]
+	k := cap(v.near)
+	var row *npcNeighbourRow
+	if id < len(g.nodes) && len(g.nodes) <= npcMatrixLimit && v.territory == nil {
+		if g.neighbours == nil {
+			g.neighbours = make([]npcNeighbourRow, len(g.nodes))
+		}
+		row = &g.neighbours[id]
+		if int(row.count) >= k {
+			return row.ids[:k]
+		}
+	}
+	v.collect(p, 0, len(g.nodes), false)
+	if row != nil && v.remaining > 0 {
+		row.store(v.near)
+	}
+	return nil
+}
+
 type npcVicinity struct {
 	nodes     []geom.ScenePoint
 	territory *SceneRegion
@@ -450,6 +520,13 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 		scene.npcWork.Direct++
 		return []geom.ScenePoint{to}, nil
 	}
+	npcGeometry(ss, scene, floorID)
+	regions := scene.npcFloors[floorID].regions()
+	if regions.locate(from).separate(regions.locate(to)) {
+		scene.npcWork.RegionRejects++
+		scene.npcWork.Blocked++
+		return nil, fmt.Errorf("цель NPC в изолированной области")
+	}
 	graph := scene.npcNavigation(ss, floorID)
 	start := len(graph.nodes)
 	goal := start + 1
@@ -464,6 +541,9 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 	}
 	visits := make([]npcVisit, goal+1)
 	nearby := npcVicinity{nodes: graph.nodes, territory: boundary, remaining: maxNPCNavVisits}
+	if boundary == nil && start > 17 && start <= npcMatrixLimit && graph.prepared < start {
+		defer func() { graph.prepareNeighbours(nearby.remaining) }()
+	}
 	initialChecks := scene.npcWork.EdgeChecks
 	var frontier npcFrontier
 	// Try short links first. A disconnected local cluster gets a wider
@@ -490,6 +570,10 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 					path = append(path, point(i))
 				}
 				slices.Reverse(path)
+				traffic := recordingTraffic(ss, scene, floorID)
+				if traffic != nil {
+					traffic.path(graph, from, path, 0)
+				}
 				// Bound shortcut checks too. Each unsimplified link has
 				// already passed the directional movement test.
 				out := path[:0]
@@ -511,16 +595,21 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 					out = append(out, at)
 					i = j + 1
 				}
+				if traffic != nil {
+					traffic.path(graph, from, out, 1)
+				}
 				return out, nil
 			}
 			p := point(v.id)
+			count := start
+			var cached []uint16
 			if !dense {
-				nearby.near = nearby.near[:0]
-				nearby.collect(p, 0, start, false)
-			}
-			count := len(nearby.near)
-			if dense {
-				count = start
+				cached = graph.nearest(&nearby, v.id, p)
+				count = len(nearby.near)
+				if cached != nil {
+					count = len(cached)
+					scene.npcWork.NeighbourHits++
+				}
 			}
 			for j := -1; j < count; j++ {
 				if nearby.remaining <= 0 || scene.npcWork.EdgeChecks-initialChecks >= maxNPCNavChecks {
@@ -532,6 +621,8 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				if j >= 0 {
 					if dense {
 						i = j
+					} else if cached != nil {
+						i = int(cached[j])
 					} else {
 						i = nearby.near[j].id
 					}

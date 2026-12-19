@@ -11,6 +11,57 @@ import (
 	geom "planar/internal/geometry"
 )
 
+func TestNPCPreparedNeighboursMatchTreeAndRespectTerritory(t *testing.T) {
+	// A regular grid deliberately produces many ties at the cut-off.
+	g := &npcNavigation{}
+	for y := range 12 {
+		for x := range 12 {
+			g.nodes = append(g.nodes, geom.ScenePoint{X: float64(x), Y: float64(y)})
+		}
+	}
+	indexNPCPoints(g.nodes, false)
+	g.prepareNeighbours(1)
+	if g.prepared != 0 || g.neighbours[0].count != 0 {
+		t.Fatal("cached an incomplete row")
+	}
+	for g.prepared < len(g.nodes) {
+		before := g.prepared
+		g.prepareNeighbours(maxNPCNavVisits)
+		if g.prepared <= before || g.prepared-before > 4 {
+			t.Fatal("unbounded neighbour preparation or no progress")
+		}
+	}
+	for i, p := range g.nodes {
+		for _, k := range []int{16, 64} {
+			v := npcVicinity{nodes: g.nodes, near: make([]npcNeighbour, 0, k), remaining: maxNPCNavVisits}
+			ids := g.nearest(&v, i, p)
+			if len(ids) != k || v.remaining != maxNPCNavVisits {
+				t.Fatal("warm expansion still traversed the tree")
+			}
+			v.collect(p, 0, len(g.nodes), false)
+			for j, n := range v.near {
+				if int(ids[j]) != n.id {
+					t.Fatalf("changed neighbour order for vertex %d at %d", i, j)
+				}
+			}
+		}
+	}
+	v := npcVicinity{nodes: g.nodes, near: make([]npcNeighbour, 0, 16), remaining: maxNPCNavVisits,
+		territory: &SceneRegion{Left: 0, Top: 0, Right: 1, Bottom: 11}}
+	if g.nearest(&v, 0, g.nodes[0]) != nil || len(v.near) != 16 {
+		t.Fatal("used the unrestricted row in a territory")
+	}
+	for _, near := range v.near {
+		if !npcContains(*v.territory, g.nodes[near.id]) {
+			t.Fatal("neighbour outside territory")
+		}
+	}
+	v.territory = nil
+	if g.nearest(&v, len(g.nodes), geom.ScenePoint{X: .5}) != nil || len(v.near) != 16 {
+		t.Fatal("used a static row for a moving start")
+	}
+}
+
 func TestNPCDenseCacheSurvivesFirst32768Links(t *testing.T) {
 	_, ss, sc, npc := npcTestScene(t)
 	f := sc.Floors[npc.FloorID]
@@ -90,7 +141,7 @@ func TestNPCSpatialDetourBeyondOldCutoff(t *testing.T) {
 			at = p
 		}
 	}
-	if g := sc.npcNav[npc.FloorID]; len(g.nodes) <= 2048 || len(g.nodes) > 2100 || g.edges.count > npcSparseSlots || sc.npcWork.GraphBuilds != 1 || sc.npcWork.CacheHits == 0 {
+	if g := sc.npcNav[npc.FloorID]; len(g.nodes) <= 2048 || len(g.nodes) > 2100 || g.neighbours != nil || g.edges.count > npcSparseSlots || sc.npcWork.GraphBuilds != 1 || sc.npcWork.CacheHits == 0 {
 		t.Fatalf("unexpected spatial graph or cache %d %+v", len(g.nodes), sc.npcWork)
 	}
 }

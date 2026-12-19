@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -87,6 +88,13 @@ func (b *npcBehavior) validate() error {
 	}
 	for id, a := range b.Actors {
 		p := a.Settings
+		lo, hi := p.speedRange()
+		if !(lo >= 1 && lo <= hi && hi <= 4 && math.Round(lo*10) == lo*10 && math.Round(hi*10) == hi*10) {
+			return fmt.Errorf("Укажите множители скорости от 1 до 4 с шагом 0,1. Минимум не может превышать максимум")
+		}
+		if !(p.PanicRadius >= 0 && p.PanicRadius <= 10000) {
+			return fmt.Errorf("Радиус паники должен быть от 0 до 10 000")
+		}
 		if id == "" || a.Character == "" || a.ResumeAt < 0 || a.ResumeAt > defs.MaxSafeInteger ||
 			!(p.Speed >= .001 && p.Speed <= 10000) || !validNPCSeconds(p.WaitMin, p.WaitMax) || !validNPCSeconds(p.StayMin, p.StayMax) ||
 			p.Visit < 0 || p.Visit > 1000 || p.Wander < 0 || p.Wander > 1000 || p.Wait < 0 || p.Wait > 1000 || p.Visit+p.Wander+p.Wait == 0 ||
@@ -174,10 +182,11 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 			case "settings":
 				// Unmarshalling into a non-nil slice may reuse the saved backing array.
 				old := a.Settings
+				a.Settings.SpeedMin, a.Settings.SpeedMax = old.speedRange()
 				a.Settings.Places = slices.Clone(old.Places)
 				decoder := json.NewDecoder(bytes.NewReader(e.Settings))
 				decoder.DisallowUnknownFields()
-				if decoder.Decode(&a.Settings) != nil {
+				if decoder.Decode(&a.Settings) != nil || a.Settings.SpeedMin == 0 || a.Settings.SpeedMax == 0 {
 					return nil, nil, fmt.Errorf("Некорректные поля поведения NPC")
 				}
 				if a.Settings.Territory != "" && b.Zones[a.Settings.Territory].Floor != t.FloorID {
@@ -188,7 +197,8 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 						return nil, nil, fmt.Errorf("Место на другом этаже")
 					}
 				}
-				if old.Territory != a.Settings.Territory || old.Speed != a.Settings.Speed {
+				stopPanic := a.Settings.PanicRadius == 0 && scene.NPCOrders[id].Activity == "flee"
+				if old.Territory != a.Settings.Territory || old.Speed != a.Settings.Speed || stopPanic {
 					reset[id] = true
 				}
 			case "pause":
@@ -202,6 +212,9 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 					reset[id] = true
 					a.Enabled, a.Manual, a.ResumeAt = true, false, 0
 				}
+			}
+			if !a.Enabled || a.Manual || a.Settings.PanicRadius == 0 {
+				a.fear = nil
 			}
 			b.Actors[id] = a
 		}
@@ -217,7 +230,7 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
 	if e.Operation == "settings" {
 		for _, id := range e.IDs {
-			if pending := scene.npcPending[id]; pending != nil && pending.retryLevel > 0 {
+			if pending := scene.npcPending[id]; pending != nil && (pending.retryLevel > 0 || pending.threat != nil && scene.npcActor(id).Settings.PanicRadius == 0) {
 				s.cancelNPCDecision(scene, id)
 			}
 		}
@@ -310,7 +323,7 @@ func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
 				a.Settings.Territory = ""
 			}
 			a.Settings.Places = slices.DeleteFunc(slices.Clone(a.Settings.Places), foreign)
-			a.Manual, a.ResumeAt = a.Enabled, 0
+			a.Manual, a.ResumeAt, a.fear = a.Enabled, 0, nil
 			b.Actors[id] = a
 			s.cancelNPCDecision(scene, id)
 			if r := scene.npcRoutes[id]; r != nil {
@@ -356,7 +369,7 @@ func (scene *Scene) stageNPCManual(id string, at time.Time, delayed bool) func()
 	old := a
 	order, ok := scene.NPCOrders[id]
 	delete(scene.NPCOrders, id)
-	a.Manual, a.ResumeAt = true, 0
+	a.Manual, a.ResumeAt, a.fear = true, 0, nil
 	if delayed && a.Settings.Resume > 0 && (!old.Manual || old.ResumeAt > 0) {
 		a.ResumeAt = at.Add(time.Duration(a.Settings.Resume) * time.Second).UnixMilli()
 	}

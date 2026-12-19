@@ -13,7 +13,7 @@ export function activitySummary(admin){
    if(stop.includes('повтор позже'))counts.retry++;
    if(manual)counts.manual++;
   }else if(activity.startsWith('Поворот'))counts.turning++;
-  else if(/^(В пути|Прогулка)/.test(activity))counts.walking++;
+  else if(/^(В пути|Прогулка|Побег)/.test(activity))counts.walking++;
   else if(/^(Ожидание|Пребывание)/.test(activity))counts.waiting++;
  }
  return counts;

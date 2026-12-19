@@ -70,6 +70,7 @@ func (step npcRouteStep) pose(at time.Time) Token {
 type npcRoute struct {
 	rebuild     *list.Element // one cancellable entry in the campaign path queue
 	decision    bool
+	threat      *npcShot
 	retryLevel  uint8
 	ss          *Session
 	scene       *Scene
@@ -444,7 +445,42 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		r.nextPath = nil
 		var err error
 		boundary := scene.npcBoundary(t)
-		r.path, err = scene.findNPCPathWithin(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary)
+		var danger npcDanger
+		autonomous := order.Activity == "visit" || order.Activity == "wander"
+		if autonomous {
+			danger = scene.npcDanger(t, at)
+			if danger.contains(order.Goal.Point) {
+				s.retryNPC(r, at, npcUnsafeRoute)
+				return
+			}
+		}
+		if order.Activity == "flee" {
+			// A new wall can cut a paused dash short. Do not search for a
+			// detour to an arbitrary escape point after a bulk map edit.
+			from, goal := auraPoint(t), order.Goal.Point
+			r.path = nil
+			if from != goal && scene.npcDanger(t, at).allows(from, goal) &&
+				(boundary == nil || npcContains(*boundary, from) && npcContains(*boundary, goal)) &&
+				scene.movementAllowed(t.FloorID, from, goal, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+				r.path = []geom.ScenePoint{goal}
+			} else if from != goal {
+				order.Goal.Point = from
+				r.destination = order.Goal
+				scene.NPCOrders[t.ID] = order
+				s.dirty = true
+				s.markTokenPose(ss, scene, t.ID)
+			}
+		} else {
+			r.path, err = scene.findNPCPathWithin(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary)
+			if err == nil && autonomous {
+				var safe bool
+				r.path, safe = scene.npcSafeTrajectory(ss, t, order.Goal.Speed, boundary, r.path, danger)
+				if !safe {
+					s.retryNPC(r, at, npcUnsafeRoute)
+					return
+				}
+			}
+		}
 		if err != nil {
 			r.reason = err.Error()
 			if order.Activity != "" {
@@ -454,7 +490,8 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		}
 		if order.Next != nil {
 			if order.Activity != "" {
-				if (boundary == nil || npcContains(*boundary, order.Next.Point)) && scene.movementAllowed(t.FloorID, order.Goal.Point, order.Next.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+				if danger.allows(order.Goal.Point, order.Next.Point) && (boundary == nil || npcContains(*boundary, order.Next.Point)) &&
+					scene.movementAllowed(t.FloorID, order.Goal.Point, order.Next.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 					r.nextPath = []geom.ScenePoint{order.Next.Point}
 				} else {
 					order.Next = nil

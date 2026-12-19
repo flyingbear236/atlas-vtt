@@ -235,6 +235,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	shot                                                                                           *npcShot
 	reactionNotices                                                                                []reactionNotice
 	deferred                                                                                       *combatManeuver
 	deferredScene                                                                                  *Scene
@@ -503,7 +504,11 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		response := objectReaction(e, req.ActionID, outcomes)
 		entry.ObjectResponse = &response
 	}
-	return &actionCommit{entry: entry, plan: result.Plan, progress: result.progress}, nil
+	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress}
+	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
+		commit.shot = npcShotForAction(session, a.scene, req, c.at)
+	}
+	return commit, nil
 }
 
 func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change ActionChange) bool {

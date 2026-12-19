@@ -76,6 +76,7 @@ func (s *Server) npcRecordingSnapshot(ss *Session, sc *Scene) npcRecordingSnapsh
 // Only the owning campaign actor touches recording state. The profile, process
 // CPU and Go memory counters include other campaigns running in this process.
 type npcRecording struct {
+	traffic                                          *npcTraffic
 	owner                                            *peer
 	scene                                            *Scene
 	start, nextSample                                time.Time
@@ -144,6 +145,9 @@ func (s *Server) startNPCRecording(ss *Session, p *peer, c Command, admin bool) 
 			r.profileStatus = "busy"
 		}
 	}
+	if c.NPCTraffic {
+		r.traffic = newNPCTraffic(ss, sc, currentFloorForPeer(p, sc))
+	}
 	runtime.ReadMemStats(&r.mem)
 	r.cpu, _ = npcProcessUsage()
 	r.start = time.Now()
@@ -188,6 +192,11 @@ func (s *Server) finishNPCRecording(ss *Session, p *peer, reason string) {
 	}
 	if send {
 		report["profile"] = r.profileStatus
+		// Coordinates are opt-in, sent once and only to the recording GM.
+		if r.traffic != nil && !peerUsesPlayerProjection(p) && p.sceneID == r.scene.ID && ss.Scenes[r.scene.ID] == r.scene {
+			r.traffic.finish(ss, r.scene)
+			report["traffic"] = r.traffic
+		}
 		s.send(p, map[string]any{"type": "npcRecording", "phase": "stopped", "report": report, "cpuProfile": data})
 	}
 }
@@ -209,7 +218,14 @@ func (r *npcRecording) report(s *Server, ss *Session, now time.Time) map[string]
 		"go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH, "gomaxprocs": runtime.GOMAXPROCS(0),
 		"before": r.before, "end": end, "npcs": end.NPCs, "wallSegments": end.WallSegments,
 		"measuredSearches": b.Searches - a.Searches, "measuredRetries": b.Retries - a.Retries,
-		"measuredDecisions": b.Decisions - a.Decisions, "measuredGraphBuilds": b.GraphBuilds - a.GraphBuilds,
+		"measuredBudgetStops": b.BudgetStops - a.BudgetStops, "measuredRegionRejects": b.RegionRejects - a.RegionRejects,
+		"measuredZoneResamples": b.ZoneResamples - a.ZoneResamples, "measuredGoalRejects": b.GoalRejects - a.GoalRejects,
+		"measuredOffsetPaths": b.OffsetPaths - a.OffsetPaths, "measuredRoundedTurns": b.RoundedTurns - a.RoundedTurns,
+		"measuredOffsetChecks":  b.OffsetChecks - a.OffsetChecks,
+		"measuredNeighbourHits": b.NeighbourHits - a.NeighbourHits, "measuredShots": b.Shots - a.Shots,
+		"measuredPanicQueued": b.PanicQueued - a.PanicQueued, "measuredEscapes": b.Escapes - a.Escapes,
+		"measuredPanicTrapped": b.PanicTrapped - a.PanicTrapped,
+		"measuredDecisions":    b.Decisions - a.Decisions, "measuredGraphBuilds": b.GraphBuilds - a.GraphBuilds,
 		"measuredEdgeChecks": b.EdgeChecks - a.EdgeChecks, "measuredAuraPairs": b.AuraPairs - a.AuraPairs,
 		"measuredAuraContacts": b.AuraContacts - a.AuraContacts, "measuredPlanEntries": b.PlanEntries - a.PlanEntries,
 		"measuredWrites": end.Writes - r.before.Writes, "measuredMovedNPCs": len(r.moved),
@@ -242,7 +258,13 @@ func (r *npcRecording) count(set map[string]bool, id string) {
 }
 
 func (r *npcRecording) movement(route *npcRoute, at time.Time) {
-	if route.scene != r.scene || r.moved[route.tokenID] || route.step.phase != "move" || !at.After(r.start) {
+	if route.scene != r.scene || route.step.phase != "move" || !at.After(r.start) {
+		return
+	}
+	if r.traffic != nil && r.traffic.active(route.scene, route.floor) {
+		r.traffic.move(route, maxTime(route.step.start, r.start), minTime(route.step.end, at))
+	}
+	if r.moved[route.tokenID] {
 		return
 	}
 	if auraPoint(route.step.pose(maxTime(route.step.start, r.start))) != auraPoint(route.step.pose(at)) {

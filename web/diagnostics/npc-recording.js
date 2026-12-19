@@ -1,4 +1,5 @@
 import {summarize} from './render-diagnostics.js';
+import {trafficHTML,trafficSummary} from './npc-traffic.js';
 
 const sampleLimit = 4096;
 
@@ -88,7 +89,8 @@ function download(blob, extension){
  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 }
 
-function npcReportText(report, samples, fov, profile){
+export function npcReportText(report, samples, fov, profile){
+ const route=report.traffic?trafficSummary(report.traffic):null;
  const lines = [
   'ATLAS · Ручной тест NPC', 'Начало UTC  ' + report.startedAt,
   'Длительность, с  ' + report.elapsedSeconds.toFixed(2),
@@ -97,10 +99,27 @@ function npcReportText(report, samples, fov, profile){
   'Перемещения отправлены  ' + report.sentMoves + ' · Обновления позиции  ' + report.playerMoveUpdates,
   'Области подтверждены  ' + report.areaAccepted + ' / ' + report.offeredAreas,
   'Ошибки сервера  ' + report.serverErrors,
+  ...(report.measuredZoneResamples!=null?[
+   'Новая точка в зоне  '+report.measuredZoneResamples+' · Отклонено целей до поиска  '+report.measuredGoalRejects,
+   'Раздельные области при поиске  '+report.measuredRegionRejects+' · Исчерпан бюджет поиска  '+report.measuredBudgetStops,
+   'Путей со смещением  '+report.measuredOffsetPaths+' · Скруглений  '+report.measuredRoundedTurns+' · Проверок отрезков  '+report.measuredOffsetChecks
+  ]:[]),
   'RTT p50 / p95 / p99 / max, мс  ' + (report.pingMs ? ['p50','p95','p99','max'].map(k=>report.pingMs[k]).join(' / ') : '—'),
   'CPU, память и GC относятся ко всему процессу сервера. Сеть и подтверждения относятся к этой вкладке.',
   'Потери HP учитывают списания hp и aura_hp. В npcResourceLoss указаны списания каждого ресурса по источникам.',
-  'Сводка (JSON)', JSON.stringify(report,null,2),
+  ...(route?[
+   'Карта движения · выбранный при старте этаж. Файл содержит координаты.',
+   'Участки движения  '+route.legs+' · Длина в единицах карты  '+route.distance,
+   'Известные проходимые рёбра  '+route.open+' · Из них без выборов A*  '+route.unusedBySearch,
+   'Нет в кеше  '+route.unknown+' · Заблокированы  '+route.blocked,
+   'Рёбра в edges записаны как [откуда, куда, выборы A*, после спрямления]. Нумерация с нуля.',
+   'matrix2bit содержит Base64, пара i→j по индексу i*N+j, от младших битов. 0 неизвестно, 1 закрыто, 2 открыто.',
+   'legsF64LE содержит Base64, по пять Float64 LE на участок [x0, y0, x1, y1, скорость].',
+   'walls содержит [x0, y0, x1, y1, сторона блокировки]. Зоны показывают попытки и построенные маршруты.',
+   'В trafficSummary raw учитывает выборы A*, planned — после спрямления, walked — полные участки с концами в вершинах. Прямые пути входят в тепловую карту.',
+   ...route.warnings
+  ]:[]),
+  'Сводка (JSON)', JSON.stringify(route?{...report,trafficSummary:route}:report,null,2),
   'Накопительные показатели от начала записи (JSONL)', ...samples.map(sample=>JSON.stringify(sample))
  ];
  if(fov)lines.push('',fov);
@@ -123,7 +142,10 @@ export class NPCRecording {
      <button type="button" data-toggle>Включить запись NPC</button>
      <button type="button" data-txt disabled>Скачать TXT</button>
      <button type="button" data-export hidden>Скачать cpu.pprof</button>
+     <button type="button" data-map hidden>Скачать карту HTML</button>
     </div>
+    <label><input type="checkbox" data-traffic> Карта движения текущего этажа</label>
+    <small>Включает координаты маршрутов, стен и зон в TXT и отдельную карту HTML. Без имён токенов. Доступно после остановки записи.</small>
     <small>До 5 минут на текущей сцене. TXT включает параллельную запись FOV. CPU-профиль доступен администратору сервера.</small>
    </div></details>`;
   this.status = mount.querySelector('[data-status]');
@@ -131,6 +153,11 @@ export class NPCRecording {
   this.toggle = mount.querySelector('[data-toggle]');
   this.txt = mount.querySelector('[data-txt]');
   this.cpu = mount.querySelector('[data-export]');
+  this.traffic = mount.querySelector('[data-traffic]');
+  this.map = mount.querySelector('[data-map]');
+  this.map.onclick = ()=>{
+   if(this.report?.traffic)download(new Blob([trafficHTML(this.report.traffic)],{type:'text/html;charset=utf-8'}),'.html');
+  };
   this.toggle.onclick = ()=>this.request();
   this.txt.disabled = false;
   this.txt.onclick = ()=>{
@@ -154,13 +181,16 @@ export class NPCRecording {
   const sceneId = this.scene();
   if(!sceneId && !this.wire)return this.toast('Откройте сцену для записи NPC');
   const type = this.wire ? 'npcRecordingStop' : 'npcRecordingStart';
-  if(!this.send({type,sceneId,previewRevision:this.monitor.manager.getState()?.previewRevision||0}))return this.toast('Дождитесь подключения к серверу');
+  const options=!this.wire && this.traffic.checked?{npcTraffic:true}:{};
+  if(!this.send({type,sceneId,...options,previewRevision:this.monitor.manager.getState()?.previewRevision||0}))return this.toast('Дождитесь подключения к серверу');
+  this.traffic.disabled=true;
   this.toggle.disabled = true;
   this.status.textContent = this.wire ? 'Завершение…' : 'Запуск…';
  }
  receive(msg, now){
   if(msg.type === 'npcRecording'){
    if(msg.error){
+    this.traffic.disabled=!!this.wire;
     this.toggle.disabled = false;
     this.status.textContent = '';
     this.toast(msg.error);
@@ -172,21 +202,24 @@ export class NPCRecording {
     this.started = Date.now();
     this.startedAt = msg.startedAt || new Date(this.started).toISOString();
     this.stopped = null;
-    this.cpu.hidden = this.txt.disabled = true;
+    this.map.hidden = this.cpu.hidden = this.txt.disabled = true;
     this.toggle.disabled = false;
     this.toggle.textContent = 'Остановить запись NPC';
     this.info.textContent = msg.profile === 'recording' ? 'Идёт запись CPU и показателей сцены' :
      msg.profile === 'busy' ? 'Идёт запись сцены. CPU-профилировщик занят.' : 'Идёт запись показателей сцены';
 
    }else if(this.wire && msg.report){
-    const {diagnostics,...summary} = msg.report;
+    const {diagnostics,traffic,...summary} = msg.report;
     if(diagnostics)this.monitor.sample(diagnostics,this.fov.lastRTT ?? null);
     this.status.textContent = '● ' + Math.floor(summary.elapsedSeconds) + ' с';
     this.report = {...summary,...this.wire.report()};
     this.samples.push(this.report);
     const r = this.report;
     this.info.textContent = `Двигались NPC  ${r.measuredMovedNPCs} · Поиски  ${r.measuredSearches}\nRTT p95  ${r.pingMs?.p95 ?? '—'} мс · Области  ${r.areaAccepted}/${r.offeredAreas} · Ошибки  ${r.serverErrors}`;
-    if(msg.phase === 'stopped')this.finish(msg.cpuProfile);
+    if(msg.phase === 'stopped'){
+     if(traffic)this.report={...this.report,traffic};
+     this.finish(msg.cpuProfile);
+    }
    }
    return true;
   }
@@ -210,12 +243,17 @@ export class NPCRecording {
   this.toggle.textContent = 'Включить запись NPC';
   this.txt.disabled = !this.report;
   this.cpu.hidden = !profile;
+  this.traffic.disabled = false;
+  this.traffic.checked = false;
+  this.map.hidden = !this.report?.traffic;
+  if(this.report?.traffic?.geometryChanged)this.info.textContent+='\nГеометрия изменилась. Карта содержит только первую часть записи.';
   this.status.textContent = this.report ? 'Готово · ' + Math.round(this.report.elapsedSeconds) + ' с' : '';
   if(this.report?.profile === 'sizeLimit')this.info.textContent += '\nПрофиль CPU превысил 4 МиБ.';
   if(this.report?.stopReason === 'limit')this.toast('Запись NPC завершена. TXT доступен в диагностике FOV.');
  }
  disconnected(){
   this.toggle.disabled = false;
+  this.traffic.disabled = false;
   if(!this.wire)return;
   this.report = {
    scenario:'manual', startedAt:this.startedAt, ...this.report, ...this.wire.report(),

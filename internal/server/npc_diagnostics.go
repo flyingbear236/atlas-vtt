@@ -7,9 +7,11 @@ import (
 )
 
 type npcMeasurements struct {
-	Direct, Widenings, CacheHits, BudgetStops, Blocked, SearchUS, LongestUS uint64
-	PacketBytes, Events, LateEvents                                         uint64
-	AreaReplans                                                             uint64
+	ZoneResamples, GoalRejects, RegionRejects, OffsetPaths, RoundedTurns, OffsetChecks uint64
+	NeighbourHits, Shots, PanicQueued, Escapes, PanicTrapped                           uint64
+	Direct, Widenings, CacheHits, BudgetStops, Blocked, SearchUS, LongestUS            uint64
+	PacketBytes, Events, LateEvents                                                    uint64
+	AreaReplans                                                                        uint64
 }
 
 // Enqueue already knows the encoded size. Count each recipient once

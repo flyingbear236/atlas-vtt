@@ -3,6 +3,13 @@ import {test} from 'node:test';
 import {NPCDiagnostics,activitySummary,concerns,intervalStats,reportText} from './npc-diagnostics.js';
 import {NPCRecording} from '../diagnostics/npc-recording.js';
 
+test('panic uses the ordinary walking and waiting counters',()=>{
+ const activity=activitySummary({config:{actors:{a:{enabled:true},b:{enabled:true}}},
+  statuses:{a:{activity:'Побег'},b:{activity:'Ожидание после испуга'}}});
+ assert.equal(activity.walking,1);
+ assert.equal(activity.waiting,1);
+});
+
 test('one recorder combines live intervals, FOV probes and acknowledgements after closing the panel',t=>{
  const state={scene:{id:'s'},previewRevision:3};
  const sent=[];

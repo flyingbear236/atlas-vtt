@@ -42,8 +42,8 @@ func TestNPCRecordingActorSocket(t *testing.T) {
 		t.Fatal("GM without admin account gained profiler access")
 	}
 	sendCommand(t, ordinary, stop)
-	if msg := read(t, ordinary, "npcRecording"); string(msg["cpuProfile"]) != "null" {
-		t.Fatal("unexpected CPU profile")
+	if msg := read(t, ordinary, "npcRecording"); string(msg["cpuProfile"]) != "null" || bytes.Contains(msg["report"], []byte(`"traffic"`)) {
+		t.Fatal("unexpected CPU profile or coordinates")
 	}
 	cookie := httptest.NewRecorder()
 	s.issuePlayerCookie(cookie, httptest.NewRequest(http.MethodGet, host.URL, nil), "admin", "v1", false)
@@ -57,6 +57,7 @@ func TestNPCRecordingActorSocket(t *testing.T) {
 	sendCommand(t, conn, map[string]string{"session": ss.ID, "key": gm.Secret})
 	read(t, conn, "campaignSnapshot")
 	subscribeSceneLoaded(t, conn, sc.ID)
+	start.NPCTraffic = true
 	sendCommand(t, conn, start)
 	if msg := read(t, conn, "npcRecording"); string(msg["profile"]) != `"recording"` {
 		t.Fatalf("admin profile not started: %s", msg["profile"])
@@ -78,10 +79,14 @@ func TestNPCRecordingActorSocket(t *testing.T) {
 		}
 		WSBytes          uint64
 		ActionRejections map[string]int
+		Traffic          *npcTraffic
 	}
 	if err := json.Unmarshal(msg["report"], &report); err != nil || report.Diagnostics.SceneID != sc.ID ||
 		report.Diagnostics.DB == nil || report.Diagnostics.Nav == nil || report.WSBytes == 0 {
 		t.Fatalf("missing combined measurements: %s", msg["report"])
+	}
+	if report.Traffic == nil {
+		t.Fatal("missing requested floor report")
 	}
 	if report.ActionRejections["invalid action command"] != 1 {
 		t.Fatalf("expected one rejection without replay: %v", report.ActionRejections)

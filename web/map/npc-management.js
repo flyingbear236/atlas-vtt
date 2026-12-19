@@ -18,7 +18,7 @@ export function mergeNPCAdmin(previous,patch){
 export function mixedSettings(admin,ids){
  const result={};
  for(const key of Object.keys(admin.defaults)){
-  const read=id=>(admin.config.actors?.[id]?.settings||admin.defaults)[key]??(key==='places'?[]:'');
+  const read=id=>admin.config.actors?.[id]?.settings?.[key]??admin.defaults[key]??(key==='places'?[]:'');
   const first=read(ids[0]);
   result[key]=ids.every(id=>JSON.stringify(read(id))===JSON.stringify(first))?first:undefined;
  }
@@ -39,13 +39,15 @@ export function npcInFrame(roster,box,pose){
 
 const fields=[
  ['group','Группа','text'],['speed','Скорость, ед/с',.001,10000,'any'],
+ ['speedMin','Множитель от, ×',1,4,.1],['speedMax','Множитель до, ×',1,4,.1],
  ['waitMin','Ожидание от, с',1,86400],['waitMax','До, с',1,86400],
  ['stayMin','Пребывание от, с',1,86400],['stayMax','До, с',1,86400],
  ['visit','Вес посещения',0,1000],['wander','Вес прогулки',0,1000],['wait','Вес ожидания',0,1000],
  ['resume','После перехвата, с',0,86400],
  ['gaze','Взгляд на месте',[['travel','По ходу'],['random','Случайный'],['fixed','Фиксированный']]],
  ['angle','Угол, °',0,359.999,'any'],['territory','Граница','zones'],
- ['assigned','Выбор мест',[['false','Все доступные'],['true','Только назначенные']]]
+ ['assigned','Выбор мест',[['false','Все доступные'],['true','Только назначенные']]],
+ ['panicRadius','Радиус паники, м',0,10000,'any']
 ];
 
 function button(text,run,style='subtle'){
@@ -254,9 +256,11 @@ export class NPCManagement{
   const places=document.createElement('select');places.multiple=true;
   for(const z of zones)places.append(new Option(z.name,z.id,false,values.places?.includes(z.id)));
   places.onchange=()=>{patch.places=Array.from(places.selectedOptions,o=>o.value);};
-  const info=document.createElement('small');info.textContent='0 с после перехвата — ручная пауза до команды «Возобновить». Меняются только отредактированные поля.';
+  const info=document.createElement('small');info.textContent='На каждый новый маршрут NPC выбирает множитель в заданном диапазоне с шагом 0,1. Множитель сцены действует дополнительно.';
+  const panic=document.createElement('small');panic.textContent='NPC убегает от стрелка, если оказался рядом с ним или целью выстрела. Радиус 0 отключает реакцию. Без калибровки радиус измеряется в единицах карты.';
+  const help=document.createElement('small');help.textContent='0 с после перехвата — ручная пауза до команды «Возобновить». Меняются только отредактированные поля.';
   const save=button('Применить к выбранным',null,'primary');save.type='submit';
-  form.append(grid,info);
+  form.append(grid,info,panic,help);
   if(zones.length){
    form.append(label(values.places?'Назначенные места':'Назначенные места · разные',places));
    form.append(button('Очистить назначения',()=>{places.selectedIndex=-1;patch.places=[];}));
@@ -265,6 +269,9 @@ export class NPCManagement{
   form.onsubmit=e=>{
    e.preventDefault();
    if(!Object.keys(patch).length){this.toast('Выберите поля для изменения');return;}
+   if(('speedMin' in patch||'speedMax' in patch)&&(patch.speedMin??values.speedMin)>(patch.speedMax??values.speedMax)){
+    this.toast('Минимальный множитель не может превышать максимальный');return;
+   }
    this.send({operation:'settings',ids:[...this.ids],settings:patch});
   };
  }

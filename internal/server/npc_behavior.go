@@ -2,6 +2,7 @@ package server
 
 import (
 	"container/heap"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -26,23 +27,27 @@ type npcActor struct {
 	Manual    bool        `json:"manual"`
 	ResumeAt  int64       `json:"resumeAt,omitempty"`
 	Settings  npcSettings `json:"settings"`
+	fear      *npcFear    // Immutable, process-local and bounded by the actor count.
 }
 type npcSettings struct {
-	Speed     float64  `json:"speed"`
-	WaitMin   int      `json:"waitMin"`
-	WaitMax   int      `json:"waitMax"`
-	StayMin   int      `json:"stayMin"`
-	StayMax   int      `json:"stayMax"`
-	Visit     int      `json:"visit"`
-	Wander    int      `json:"wander"`
-	Wait      int      `json:"wait"`
-	Gaze      string   `json:"gaze"`
-	Angle     float64  `json:"angle"`
-	Resume    int      `json:"resume"`
-	Group     string   `json:"group"`
-	Territory string   `json:"territory"`
-	Assigned  bool     `json:"assigned"`
-	Places    []string `json:"places"`
+	Speed       float64  `json:"speed"`
+	SpeedMin    float64  `json:"speedMin,omitempty"`
+	SpeedMax    float64  `json:"speedMax,omitempty"`
+	PanicRadius float64  `json:"panicRadius"`
+	WaitMin     int      `json:"waitMin"`
+	WaitMax     int      `json:"waitMax"`
+	StayMin     int      `json:"stayMin"`
+	StayMax     int      `json:"stayMax"`
+	Visit       int      `json:"visit"`
+	Wander      int      `json:"wander"`
+	Wait        int      `json:"wait"`
+	Gaze        string   `json:"gaze"`
+	Angle       float64  `json:"angle"`
+	Resume      int      `json:"resume"`
+	Group       string   `json:"group"`
+	Territory   string   `json:"territory"`
+	Assigned    bool     `json:"assigned"`
+	Places      []string `json:"places"`
 }
 type npcZone struct {
 	ID       string      `json:"id"`
@@ -69,7 +74,26 @@ func (scene *Scene) npcBaseSpeed(speed float64) float64 {
 }
 
 func defaultNPCSettings() npcSettings {
-	return npcSettings{Speed: 40, WaitMin: 2, WaitMax: 6, StayMin: 5, StayMax: 15, Visit: 7, Wander: 2, Wait: 1, Gaze: "random"}
+	return npcSettings{Speed: 40, SpeedMin: 1, SpeedMax: 1, WaitMin: 2, WaitMax: 6, StayMin: 5, StayMax: 15, Visit: 7, Wander: 2, Wait: 1, Gaze: "random"}
+}
+
+// Older campaigns have no multiplier fields. A trip stores its sampled
+// speed in the destination so rerouting and restarts preserve the draw.
+func (p npcSettings) speedRange() (float64, float64) {
+	if p.SpeedMin == 0 && p.SpeedMax == 0 {
+		return 1, 1
+	}
+	return p.SpeedMin, p.SpeedMax
+}
+
+func (s *Server) npcTripSpeed(p npcSettings) float64 {
+	lo, hi := p.speedRange()
+	if hi > lo {
+		first, last := int(math.Round(lo*10)), int(math.Round(hi*10))
+		draw := first + int(s.npcDraw()*float64(last-first+1))
+		lo = float64(min(last, draw)) / 10
+	}
+	return min(10000, p.Speed*lo)
 }
 func (scene *Scene) npcActor(id string) npcActor {
 	if scene.NPCBehavior == nil {
@@ -247,11 +271,11 @@ func (scene *Scene) npcChoices(t Token, p npcSettings, boundary *SceneRegion) []
 		if z.Floor != t.FloorID || z.Weight == 0 || len(z.Groups) > 0 && !slices.Contains(z.Groups, p.Group) {
 			return
 		}
-		bounds, ok := npcIntersection(z.Bounds, boundary)
-		if !ok {
+		// Preserve the original zone for traffic counters. chooseNPC clips
+		// the selected rectangle to the actor's territory before sampling.
+		if _, ok := npcIntersection(z.Bounds, boundary); !ok {
 			return
 		}
-		z.Bounds = bounds
 		out = append(out, z)
 	}
 	if p.Assigned {
@@ -288,7 +312,7 @@ func (s *Server) pickNPCZone(zones []npcZone) int {
 // One decision has a fixed attempt budget. A local wander inside a place
 // uses a second directly reachable point and spends the rest of the stay
 // there. Convexity keeps that second leg wholly inside the place.
-func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings) (npcOrder, []geom.ScenePoint, string) {
+func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, danger npcDanger) (npcOrder, []geom.ScenePoint, string) {
 	boundary := scene.npcBoundary(t)
 	if boundary != nil && !npcContains(*boundary, auraPoint(t)) {
 		return npcOrder{}, nil, "За пределами территории"
@@ -320,6 +344,11 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings) (n
 		return npcOrder{Goal: goal, Activity: "wait", Anchor: npcAnchor(t)}, nil, ""
 	}
 	reason := "Нет достижимой цели"
+	npcGeometry(ss, scene, t.FloorID)
+	regions := scene.npcFloors[t.FloorID].regions()
+	from := auraPoint(t)
+	origin := regions.locate(from)
+	directOnly := false
 	for attempt := 0; attempt < 3; attempt++ {
 		zone := npcZone{Bounds: npcLocalRegion(t, p.Speed)}
 		activity := "wander"
@@ -337,18 +366,50 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings) (n
 		if !ok {
 			continue
 		}
-		goal.Point = s.npcPoint(box)
-		if npcDistance(goal.Point, auraPoint(t)) < .001 || !CanOccupyTokenPoint(scene, t.FloorID, goal.Point) {
+		var selection *npcTrafficZone
+		if traffic := recordingTraffic(ss, scene, t.FloorID); traffic != nil && (n < visit || p.Assigned) {
+			selection = traffic.zone(zone)
+			if selection != nil {
+				selection.Attempts++
+			}
+		}
+		goal.Point, ok = s.npcGoalPoint(scene, t.FloorID, regions, from, origin, box, zone.ID != "")
+		if !ok {
 			continue
 		}
-		path, err := scene.findNPCPathWithin(ss, t.FloorID, auraPoint(t), goal.Point, boundary)
-		if err != nil {
-			reason = err.Error()
-			// One exhausted search is enough work for this decision.
-			if err == errNPCNavBudget {
-				break
-			}
+		if danger.contains(goal.Point) {
+			reason = npcUnsafeRoute
 			continue
+		}
+		var path []geom.ScenePoint
+		if directOnly {
+			if !danger.allows(from, goal.Point) || !scene.movementAllowed(t.FloorID, from, goal.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+				continue
+			}
+			path = []geom.ScenePoint{goal.Point}
+		} else {
+			var err error
+			path, err = scene.findNPCPathWithin(ss, t.FloorID, from, goal.Point, boundary)
+			if err != nil {
+				reason = err.Error()
+				// One exhausted search is enough work for this decision.
+				if err == errNPCNavBudget {
+					break
+				}
+				continue
+			}
+		}
+		goal.Speed = s.npcTripSpeed(p)
+		path, ok = scene.npcSafeTrajectory(ss, t, goal.Speed, boundary, path, danger)
+		if !ok {
+			// Avoidance must never turn a successful search into multiple
+			// A* runs. Remaining attempts may only use direct alternatives.
+			directOnly = true
+			reason = npcUnsafeRoute
+			continue
+		}
+		if selection != nil {
+			selection.Planned++
 		}
 		if activity == "visit" {
 			lo, hi := p.StayMin, p.StayMax
@@ -363,8 +424,9 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings) (n
 		order := npcOrder{Goal: goal, Anchor: npcAnchor(t), Activity: activity, Zone: zone.ID}
 		if activity == "visit" && zone.Activity == "wander" {
 			point := s.npcPoint(box)
-			travel := npcStepDuration(npcDistance(goal.Point, point), scene.npcBaseSpeed(p.Speed)).Milliseconds()
-			if travel > 0 && travel < goal.WaitMS && scene.movementAllowed(t.FloorID, goal.Point, point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+			travel := npcStepDuration(npcDistance(goal.Point, point), scene.npcBaseSpeed(goal.Speed)).Milliseconds()
+			if travel > 0 && travel < goal.WaitMS && danger.allows(goal.Point, point) &&
+				scene.movementAllowed(t.FloorID, goal.Point, point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 				next := goal
 				next.Point = point
 				next.WaitMS -= travel
@@ -394,11 +456,16 @@ func (s *Server) enqueueNPCDecision(ss *Session, scene *Scene, id string, when t
 	scene.npcPending[id] = r
 	heap.Push(&s.npcDecisions, r)
 	s.wakeNPCScheduler()
-	if id != "" {
+	// A pending threat leaves the visible route unchanged until reaction.
+	if id != "" && scene.npcRoutes[id] == nil {
 		s.markNPCAdmin(scene, id)
 	}
 }
 func (s *Server) scheduleNPCDecision(ss *Session, scene *Scene, id string, when time.Time, reason string) {
+	// A trip can end during the reaction delay. Keep the pending escape.
+	if pending := scene.npcPending[id]; pending != nil && pending.threat != nil {
+		return
+	}
 	a, t := scene.npcActor(id), scene.Tokens[id]
 	if !a.Enabled || t.ID == "" || a.Character != t.CharacterInstanceID || !ss.auraNPC(t) || scene.npcRoutes[id] != nil {
 		return
@@ -424,6 +491,9 @@ func (s *Server) decideNPC(r *npcRoute, at time.Time) {
 	}
 	a, t := scene.npcActor(id), scene.Tokens[id]
 	s.markNPCAdmin(scene, id)
+	if r.threat != nil && s.fleeNPC(r, at, a, t) {
+		return
+	}
 	if !a.Enabled || t.ID == "" || a.Character != t.CharacterInstanceID || !ss.auraNPC(t) || scene.npcRoutes[id] != nil || scene.npcPause(ss) != "" || ss.tokenStateBlockError(t) != nil {
 		return
 	}
@@ -453,8 +523,13 @@ func (s *Server) decideNPC(r *npcRoute, at time.Time) {
 		s.scheduleNPCDecision(ss, scene, id, at.Add(10*time.Second), "Достигнут лимит маршрутов NPC")
 		return
 	}
+	danger := scene.npcDanger(t, at)
+	if a.fear != nil && a.fear.runsLeft > 0 && danger.contains(auraPoint(t)) {
+		s.startNPCEscape(ss, scene, t, at, a, *a.fear)
+		return
+	}
 	scene.npcWork.Decisions++
-	order, path, reason := s.chooseNPC(ss, scene, t, a.Settings)
+	order, path, reason := s.chooseNPC(ss, scene, t, a.Settings, danger)
 	if reason != "" {
 		scene.npcWork.Retries++
 		// Isolated NPCs retry after 5–10, 10–20, then 20–40 seconds.
