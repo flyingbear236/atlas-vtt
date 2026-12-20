@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {FogOfWar,fogRasterBudget} from './fog.js';
-import {VisionMask,maskRasterSize} from './vision.js';
+import {VisionMask,maskRasterSize,visionContains} from './vision.js';
 import {VisionPredictor} from './vision-prediction.js';
 import {MapToolsRuntime} from '../map/map-tools.js';
 
@@ -218,6 +218,68 @@ test('unconfirmed movement lights only explored terrain outside the authorized l
  assert.ok(predictor.render(v,{...pose,x:16},{now:31}).predictionClips);
 });
 
+test('public turns move the terrain mask immediately, but never grant live visibility or discovery',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),predictor=new VisionPredictor();
+ const v={...s.vision,predictionGeometryPublic:true,predictionGeometry:{edges:[],smoke:[]},
+  masks:[[{x:10,y:10},{x:20,y:0},{x:20,y:20}]],
+  predictionEyes:[{id:'a',center:{x:10,y:10},radius:10,heading:0,angle:90}]};
+ const pose={id:'a',floorId:'low',x:10,y:10,heading:180,stable:true};
+ const display=predictor.render(v,pose,{now:1});
+ f.configure(s);f.frame(v,false,1,display);
+ assert.equal(f.terrainTurn,true);
+ assert.equal(visionContains(display,'low',5,10),false);
+ assert.equal(f.floors.get('low').tiles.size,0);
+ const clips=[];
+ f.clipLive({clip:path=>clips.push(path)});
+ assert.equal(clips.length,2);
+ const previous=globalThis.document;t.after(()=>{globalThis.document=previous;});
+ const ctx={save(){},restore(){},drawImage(){},setTransform(){},fillRect(){},clearRect(){},
+  beginPath(){},moveTo(){},lineTo(){},closePath(){},fill(){},clip(){throw Error('terrain still waits for the server');}};
+ globalThis.document={createElement:()=>({getContext:()=>ctx,setAttribute(){}})};
+ const mask=new VisionMask();
+ mask.draw(ctx,display,{x:0,y:0,scale:1},200,200,1,{fog:f});
+ assert.equal(mask.cache.clips,null);
+ const privateView={...v,predictionGeometryPublic:false,predictionGeometry:null};
+ f.frame(privateView,false,80,predictor.render(privateView,pose,{now:80}));
+ assert.equal(f.terrainTurn,false);
+});
+test('confirmed terrain survives slow packets, then resets on grid change',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state();
+ f.configure(s);
+ const left=[{x:0,y:0},{x:0,y:1},{x:1,y:0}],right=[{x:0,y:0},{x:2,y:0},{x:2,y:1}];
+ f.frame({...s.vision,masks:[left]},false,0);
+ const v={...s.vision,masks:[right]};
+ f.frame(v,false,10);
+ f.frame(v,false,2300);
+ let terrain;
+ f.paint({save(){},restore(){},setTransform(){},fill(path){terrain=path;}},
+  {floorId:'low',scale:1,x:0,y:0,padX:0,padY:0,w:200,h:200});
+ assert.deepEqual(terrain.polygons,[[[0,0],[1,0],[0,1]]]);
+ assert.equal(f.needsFrame(2400),false);
+ s.vision.fog.id='reset';f.configure(s);
+ assert.equal(f.trail.length,0);
+ assert.equal(f.bridge,null);
+});
+test('a budgeted rebuild retains the last complete view until all replacements are ready',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),floorId='low',opts={scale:1,x:0,y:0};
+ f.configure(s);
+ const floor=f.floors.get(floorId);
+ f.accept(packet([hybridTile(),hybridTile(1,0)]),s,0);
+ f.frame(s.vision,false,0);
+ floor.visiblePath(2,view);
+ f.accept(packet([{x:0,y:0},{x:1,y:0}]),s,10);
+ f.frame(s.vision,false,10,s.vision,opts);
+ f.work.deadline=-Infinity;
+ assert.equal(f.visiblePath(floor,view).polygons.length,2);
+ assert.ok(f.needsFrame(10));
+ f.frame(s.vision,false,20,s.vision,opts);
+ assert.equal(f.visiblePath(floor,view).rectangles.length,2);
+ assert.equal(floor.previousPath,null);
+ assert.equal(f.diagnostics(s,30).fog_age_ms,20);
+});
 test('GM switch preserves other settings and reset requires confirmation and revision',t=>{
  const node=()=>({dataset:{},style:{},append(){},after(){},addEventListener(){},setAttribute(){},getContext(){return {};}});
  const {document,confirm}=globalThis;

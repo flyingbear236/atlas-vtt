@@ -227,6 +227,7 @@ type Command struct {
 	Element                  SceneElement                `json:"element,omitempty"`
 	ElementProperties        ElementProperties           `json:"elementProperties,omitempty"`
 	Transition               Transition                  `json:"transition,omitempty"`
+	TransitionVisibility     *bool                       `json:"transitionVisibility,omitempty"`
 	AssetID                  string                      `json:"assetId,omitempty"`
 	RetentionPolicy          string                      `json:"retentionPolicy,omitempty"`
 	MemberID                 string                      `json:"memberId,omitempty"`
@@ -236,6 +237,7 @@ type Command struct {
 	WalkableBounds           *board.WalkableBounds       `json:"walkableBounds,omitempty"`
 	AreaKind                 string                      `json:"areaKind,omitempty"`
 	AreaOperation            string                      `json:"areaOperation,omitempty"`
+	AreaStroke               *areaStroke                 `json:"areaStroke,omitempty"`
 	AreaPolygon              *geom.Polygon               `json:"areaPolygon,omitempty"`
 	AreaComponentIndex       int                         `json:"areaComponentIndex,omitempty"`
 	AreaDraft                *board.AreaDraft            `json:"areaDraft,omitempty"`

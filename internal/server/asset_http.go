@@ -189,7 +189,7 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 				scene := ss.Scenes[r.URL.Query().Get("scene")]
 				if sceneVisible(scene, m) && raster.IsCharacterArtworkAsset(ss.Assets[parts[0]]) {
 					for p := range s.peers {
-						if p.session != ss.ID || p.member.ID != m.ID || p.sceneID != scene.ID || p.playerPreview && !scene.Published {
+						if p.session != ss.ID || p.member.ID != m.ID || p.sceneID != scene.ID {
 							continue
 						}
 						if scene.ObstacleSettings.FieldOfView && peerUsesPlayerProjection(p) && (viewKey == "" || p.visionAssetKey != viewKey) {

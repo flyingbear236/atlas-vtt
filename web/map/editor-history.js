@@ -3,6 +3,13 @@ const partSize=7500;
 export const maxGestureBytes=2*1024*1024;
 
 export function sendEdit(cmd,send){
+  // Recover a drag saved by older tabs. A fractional zOrder would break
+  // integer decoding on every reconnect. Keep the original receipt identity.
+  const p=cmd.elementProperties;
+  if(cmd.type==='elementUpdate'&&cmd.element?.id&&p?.layerId&&p.floorId&&Number.isFinite(p.zOrder)&&!Number.isInteger(p.zOrder)){
+    const {element,elementProperties,...meta}=cmd;
+    return send({...meta,type:'editorElements',editorElements:[{operation:'elementInsert',id:element.id,floorId:p.floorId,layerId:p.layerId,zOrder:Math.ceil(p.zOrder)}]});
+  }
  if(!['patchObstacles','editorElements'].includes(cmd.type))return send(cmd);
  const bytes=encoder.encode(JSON.stringify(cmd)),patch=cmd.obstaclePatch;
  const entries=patch?Object.keys(patch.nodes||{}).length+Object.keys(patch.segments||{}).length+(patch.remove?.length||0):0;
@@ -35,7 +42,7 @@ export function installEditorHistory({state,allowed,queue,toast,walls,areas,busy
  const copy=document.getElementById('recoverDraft');
  let previous=null;
  const local=()=>walls.active&&(walls.chain?.first&&!walls.chain.origin||walls.canRedoVertex())?walls:
-  areas.tool&&(areas.draft()?.points?.length||areas.canRedoVertex())?areas:null;
+  areas.tool&&areas.tool!=='brush'&&(areas.draft()?.points?.length||areas.canRedoVertex())?areas:null;
  const detail=direction=>{
   const verb=direction==='undo'?'Отменить':'Повторить';
   const draft=local();

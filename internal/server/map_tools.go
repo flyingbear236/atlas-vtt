@@ -551,7 +551,7 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 		return
 	}
 	e := c.MapEvent
-	if !p.allowMapEvent(now) || e == nil || len(e.ID) > 80 {
+	if !p.allowMapEvent(now) || e == nil || len(e.ID) > 80 || len(e.Stroke) > 80 {
 		return
 	}
 	player := peerUsesPlayerProjection(p)
@@ -574,11 +574,24 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 			f = &maptools.MapInkFloor{}
 			scene.mapInk[c.FloorID] = f
 		}
-		// Eraser color is unused; do not retain arbitrary client strings.
-		if e.Ink.Erase {
-			e.Ink.Color = ""
+		// A client can name its gesture, never the history entry or its position.
+		ink := *e.Ink
+		ink.Stroke = ""
+		if !player {
+			entry, err := s.beginInkEdit(ss, scene, p, c)
+			if err != nil {
+				reject(err.Error())
+				return
+			}
+			ink.Stroke = entry
 		}
-		e = &maptools.MapEvent{Kind: "ink", ID: e.ID, Ink: e.Ink}
+		f.LastOrder++
+		ink.Order = f.LastOrder
+		// Eraser color is unused; do not retain arbitrary client strings.
+		if ink.Erase {
+			ink.Color = ""
+		}
+		e = &maptools.MapEvent{Kind: "ink", ID: e.ID, Ink: &ink}
 		f.Batches = append(f.Batches, *e.Ink)
 		f.Points += len(e.Ink.Points)
 	case "clear":
@@ -587,6 +600,13 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 			return
 		}
 		delete(scene.mapInk, c.FloorID)
+		// Clearing releases the whole canvas, including redo buffers for this floor.
+		for key, entry := range ss.edits {
+			if entry.Kind == inkEditKind && entry.SceneID == scene.ID && entry.Floor == c.FloorID {
+				delete(ss.edits, key)
+			}
+		}
+		s.publishEdits(ss, scene.ID)
 		e = &maptools.MapEvent{Kind: "clear"}
 	case "laser":
 		if player && settings.BlockLaser {
@@ -606,18 +626,26 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 	default:
 		return
 	}
+	s.broadcastMapEvent(ss, scene, p, c.FloorID, e, nil)
+}
+
+func (s *Server) broadcastMapEvent(ss *Session, scene *Scene, p *peer, floor string, e *maptools.MapEvent, batches []maptools.MapInk) {
 	if p.mapSender == "" {
 		p.mapSender = id()
 	}
-	msg := map[string]any{"type": "mapEvent", "sceneId": scene.ID, "floorId": c.FloorID, "sender": p.mapSender, "memberId": p.member.ID, "event": e}
-	if e.Kind == "ink" || e.Kind == "clear" {
-		msg["inkOverBudget"] = maptools.MapInkOverBudget(scene.mapInk[c.FloorID])
+	msg := map[string]any{"type": "mapEvent", "sceneId": scene.ID, "floorId": floor, "sender": p.mapSender, "memberId": p.member.ID, "event": e}
+	if batches != nil {
+		msg["batches"] = batches
+	}
+	transient := e.Kind == "laser" || e.Kind == "ruler" || e.Kind == "end"
+	if !transient {
+		msg["inkOverBudget"] = maptools.MapInkOverBudget(scene.mapInk[floor])
 	}
 	for other := range s.peers {
-		if other.session != ss.ID || other.sceneID != scene.ID || other.floorID != c.FloorID || !sceneVisible(scene, other.member) {
+		if other.session != ss.ID || other.sceneID != scene.ID || other.floorID != floor || !sceneVisible(scene, other.member) {
 			continue
 		}
-		if e.Kind == "laser" || e.Kind == "ruler" || e.Kind == "end" {
+		if transient {
 			if !other.invalidated {
 				other.enqueue(msg)
 			}

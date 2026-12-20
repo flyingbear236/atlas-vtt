@@ -242,12 +242,29 @@ func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) ob
 	if !player {
 		view.Geometry = floor.Obstacles
 	}
-	if floor.Obstacles != nil && !scene.ObstacleSettings.HideWallLines {
+	if player && floor.Obstacles != nil && !scene.ObstacleSettings.HideWallLines {
 		for _, id := range defs.SortedIDs(floor.Obstacles.Segments) {
 			s := floor.Obstacles.Segments[id]
-			color, _, _ := s.Visual(ss.Ruleset.obstaclePlan)
-			if color == "" || player && s.Hidden {
+			if s.Hidden {
 				continue
+			}
+			// A legacy empty override meant "no dashes". Inherit the preset
+			// colour again without rewriting persisted geometry.
+			if s.Color != nil && *s.Color == "" {
+				s.Color = nil
+			}
+			color, _, _ := s.Visual(ss.Ruleset.obstaclePlan)
+			if color == "" {
+				switch s.Kind {
+				case "door":
+					color = "#e7b579"
+				case "window":
+					color = "#83d9ec"
+				case "custom":
+					color = "#c6a9ec"
+				default:
+					color = "#ded6be"
+				}
 			}
 			a, b := floor.Obstacles.Nodes[s.A], floor.Obstacles.Nodes[s.B]
 			width := s.ResolvedLineWidth(ss.Ruleset.obstaclePlan)
@@ -266,7 +283,7 @@ func projectObstacles(ss *Session, scene *Scene, floorID string, player bool) ob
 
 func (s *Server) publishObstacleFloor(ss *Session, scene *Scene, floorID string) {
 	for p := range s.peers {
-		if p.session != ss.ID || p.sceneID != scene.ID || !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+		if p.session != ss.ID || p.sceneID != scene.ID || !sceneVisible(scene, p.member) {
 			continue
 		}
 		message := map[string]any{"type": "obstacleFloor", "sceneId": scene.ID, "revision": scene.Revision, "floorId": floorID,

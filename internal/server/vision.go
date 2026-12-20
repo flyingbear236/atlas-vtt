@@ -233,6 +233,7 @@ type visionPresentation struct {
 	Masks                    [][]geom.ScenePoint        `json:"masks"`
 	HideOutsideVision        bool                       `json:"hideOutsideVision,omitempty"`
 	Fog                      *fogGrid                   `json:"fog,omitempty"`
+	PreviewFogDisabled       bool                       `json:"previewFogDisabled,omitempty"`
 	ReuseMasks               bool                       `json:"reuseMasks,omitempty"`
 	MaskChanges              map[int][]geom.ScenePoint  `json:"maskChanges,omitempty"`
 	Angles                   map[string]float64         `json:"angles,omitempty"`
@@ -465,8 +466,12 @@ func visionForPeerAt(ss *Session, scene *Scene, p *peer, floorID string, at time
 func decorateVisionAngles(ss *Session, p *peer, v *peerVision, tokens map[string]Token) visionPresentation {
 	result := v.presentation()
 	if peerUsesPlayerProjection(p) && v.scene.ObstacleSettings.FogOfWar {
-		result.Fog = v.scene.Fog
-		result.HideOutsideVision = true
+		if p.playerPreview && p.previewFogDisabled {
+			result.PreviewFogDisabled = true
+		} else {
+			result.Fog = v.scene.Fog
+			result.HideOutsideVision = true
+		}
 	}
 	// The public map geometry is a presentation resource, never an entity
 	// projection or authorization. Keep Player View identical to players.

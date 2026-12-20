@@ -2,13 +2,14 @@ import {assetLocked,orderedFloors,orderedLayers,transitionShape} from './scene-c
 
 const isGM=member=>!!(member?.gm||member?.role==='gm');
 const glyphs={
+  object:'<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M8 5l9 5"/>',
   eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off':'<path d="M3 3l18 18M10.6 5.1C16.5 4 20.4 9.7 22 12c-.7 1.2-1.8 2.5-3.1 3.6M6.1 6.1C4.1 7.4 2.7 9.6 2 12c2.4 4.2 6 7 10 7 1.5 0 2.8-.3 4-1"/>',
   lock:'<rect x="3" y="10" width="13" height="11" rx="2"/><path d="M6 10V7a3.5 3.5 0 0 1 7 0v3M9.5 15v2"/>',
   unlock:'<rect x="3" y="10" width="13" height="11" rx="2"/><path d="M13 10V7a3.5 3.5 0 0 1 7 0v2M9.5 15v2"/>',
   trash:'<path d="M3 6h18M8 6V4h8v2m3 0-1 15H6L5 6M10 10v7m4-7v7"/>',
   more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
-  pencil:'<path d="m15 5 4 4M4 20l4.5-.8L20 7.7 16.3 4 4.8 15.5 4 20Z"/>',
+
   image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 16 5-5 4 4 3-3 6 6"/>',
   users:'<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5"/>',
   chevron:'<path d="m9 6 6 6-6 6"/>',
@@ -16,29 +17,30 @@ const glyphs={
   minus:'<path d="M5 12h14"/>',
   move:'<path d="m8 4 4-3 4 3M12 1v22m-4-3 4 3 4-3M4 8l-3 4 3 4M1 12h22m-3-4 3 4-3 4"/>',
   rectangle:'<rect x="3" y="5" width="18" height="14" rx="1"/>',
+  pencil:'<path d="m15 5 4 4M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16l-1 5Z"/>',
+  brush:'<path d="M9 13 18 3a2.1 2.1 0 0 1 3 3L11 16M11 16c0 3-3 5-9 5 3-2 1-5 4-7a3 3 0 0 1 5 2Z"/>',
   polygon:'<path d="m4 10 7-7 9 6-3 12H7Z"/>',
   target:'<circle cx="12" cy="12" r="8"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/>',
   layers:'<path d="m12 2 10 5-10 5L2 7Zm-10 10 10 5 10-5M2 17l10 5 10-5"/>',
   link:'<path d="M10 13a5 5 0 0 0 7 .4l3-3a5 5 0 0 0-7-7l-2 2m3 5a5 5 0 0 0-7-.4l-3 3a5 5 0 0 0 7 7l2-2"/>'
 };
 const icon=name=>`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyphs[name]}</svg>`;
-function action(name,title,onClick){const b=document.createElement('button');b.type='button';b.className='tree-action';b.innerHTML=icon(name);b.title=title;b.setAttribute('aria-label',title);b.onclick=e=>{e.stopPropagation();onClick();};return b;}
+function action(name,title,onClick){const b=document.createElement('button');b.type='button';b.className='tree-action';b.innerHTML=icon(name);if(/^(Скрыть|Заблокировать|Действия)/.test(title))b.dataset.hover='true';b.title=title;b.setAttribute('aria-label',title);b.onclick=e=>{e.stopPropagation();onClick();};return b;}
 function lockButton(locked,subject,change){
   const button=action(locked?'lock':'unlock',(locked?'Разблокировать ':'Заблокировать ')+subject,()=>change(!locked));
   button.classList.add('tree-lock');
   button.setAttribute('aria-pressed',String(locked));
   return button;
 }
-const text=(tag,className,value)=>{const el=document.createElement(tag);el.className=className;el.textContent=value;return el;};
+const text=(tag,className,value)=>{const el=document.createElement(tag);el.className=className;el.textContent=value;if(className==='tree-item-name')el.title=value;return el;};
 
 export class SceneTreeRuntime{
-  constructor(elements,{queue,selectElement,selectTransition,selectToken,openTransitions,setFloor,getFloor,focusElement,updateTransition,setWalkableTool,getWalkableTool,setRenderBoundsTool,getRenderBoundsTool,openObjectEditor,objectActionMenuItems}){
+  constructor(elements,{queue,selectElement,selectTransition,selectToken,setFloor,getFloor,focusElement,updateTransition,setWalkableTool,getWalkableTool,setRenderBoundsTool,getRenderBoundsTool,openObjectEditor,objectActionMenuItems}){
     Object.assign(this,{elements,queue,selectElement,selectTransition,selectToken:selectToken||(()=>{}),setFloor,getFloor,focusElement,updateTransition:updateTransition||(()=>false)});
     this.setWalkableTool=setWalkableTool||(()=>{});this.getWalkableTool=getWalkableTool||(()=> '');this.setRenderBoundsTool=setRenderBoundsTool||(()=>{});this.getRenderBoundsTool=getRenderBoundsTool||(()=> '');
-    this.openObjectEditor=openObjectEditor||(()=>{});this.objectActionMenuItems=objectActionMenuItems||(()=>[]);this.state=null;this.structureKey='';this.rebuilds=0;this.elementRows=new Map();this.transitionRows=new Map();this.floorSections=new Map();this.selectedElement='';this.selectedTransition='';this.currentFloor='';
+    this.openObjectEditor=openObjectEditor||(()=>{});this.objectActionMenuItems=objectActionMenuItems||(()=>[]);this.state=null;this.structureKey='';this.rebuilds=0;this.elementRows=new Map();this.floorSections=new Map();this.selectedElement='';this.selectedTransition='';this.currentFloor='';
     this.section='layers';this.expandedFloors=new Set();this.expandedTokens=new Set();this.collapsedLayers=new Set();this.expandedAreas=new Set();this.initializedScene='';this.drag=null;this.dragTarget=null;this.hoverTimer=null;this.scrollFrame=0;this.contextMenu=null;
     this.openFloorVisibility=new Set();
-    elements.addFloor.onclick=()=>this.createFloor();elements.addLayer.onclick=()=>this.createLayer();elements.transitions.onclick=openTransitions;
     this.onMove=e=>this.moveDrag(e);this.onUp=e=>this.endDrag(e);this.onCancel=()=>this.cancelDrag();this.onWheel=e=>{if(!this.drag?.started)return;e.preventDefault();e.stopPropagation();this.elements.tree.scrollTop+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?this.elements.tree.clientHeight:1);this.markDrop();};
     document.addEventListener('pointermove',this.onMove);document.addEventListener('pointerup',this.onUp);document.addEventListener('pointercancel',this.onCancel);
     document.addEventListener('wheel',this.onWheel,{capture:true,passive:false});window.addEventListener('blur',this.onCancel);
@@ -50,21 +52,33 @@ export class SceneTreeRuntime{
     this.state={...state,elements:catalog};const floors=orderedFloors(this.state);let current=this.getFloor();if(!floors.some(f=>f.id===current))current=floors[0]?.id||'';
     if(state.scene.id!==this.initializedScene){this.initializedScene=state.scene.id;this.expandedFloors=new Set(current?[current]:[]);this.expandedTokens.clear();this.collapsedLayers.clear();this.expandedAreas.clear();this.openFloorVisibility.clear();this.cancelDrag();}
     for(const control of this.elements.controls)control.hidden=!gm;
-    this.elements.addFloor.hidden=floors.length>=2;this.elements.addFloor.disabled=floors.length>=2;
     const floorStructure=floors.map(f=>[f.id,f.name,f.order,f.opacity,f.opacityWhenViewedFromBelow,f.walkableMode,f.showWalkableToPlayers,f.geometryRevision,f.walkableComponents?.length,!!f.renderBounds]);
     const tokens=gm?Object.values(state.tokenCatalog||state.tokens||{}):[];
     const tokenStructure=tokens.map(t=>[t.id,t.name,t.floorId]);
-    const structureKey=JSON.stringify([state.scene.id,state._catalogVersion||0,floorStructure,state.layers,state.transitions,tokenStructure,gm,this.getWalkableTool(),this.getRenderBoundsTool(),this.section,this.section==='boundaries'?current:'',this.areaEditor?.operation]);
+    const structureKey=JSON.stringify([state.scene.id,state._catalogVersion||0,floorStructure,state.layers,tokenStructure,gm,this.getWalkableTool(),this.getRenderBoundsTool(),this.section,this.section==='boundaries'?current:'',this.areaEditor?.operation]);
     if(structureKey!==this.structureKey){this.structureKey=structureKey;this.rebuilds++;this.rebuild(current,selectedElement,selectedTransition,gm);return;}
     if(this.selectedElement!==(selectedElement||'')){this.elementRows.get(this.selectedElement)?.classList.remove('selected');this.elementRows.get(selectedElement)?.classList.add('selected');this.selectedElement=selectedElement||'';}
-    if(this.selectedTransition!==(selectedTransition||'')){this.transitionRows.get(this.selectedTransition)?.classList.remove('selected');this.transitionRows.get(selectedTransition)?.classList.add('selected');this.selectedTransition=selectedTransition||'';}
+    this.selectedTransition=selectedTransition||'';
     if(this.currentFloor!==current){this.floorSections.get(this.currentFloor)?.classList.remove('active');this.floorSections.get(current)?.classList.add('active');this.currentFloor=current;}
   }
   rebuild(current=this.getFloor(),selectedElement=this.selectedElement,selectedTransition=this.selectedTransition,gm=true){
     const container=this.elements.tree,scroll=container.scrollTop;
-    this.elementRows.clear();this.transitionRows.clear();this.floorSections.clear();container.replaceChildren();
-    if(gm){const tabs=text('div','tree-section-tabs','');for(const [key,title] of [['layers','Слои'],['boundaries','Границы']]){const b=text('button',key===this.section?'active':'',title);b.type='button';b.setAttribute('aria-pressed',String(key===this.section));b.onclick=()=>{this.section=key;if(key==='layers')this.setRenderBoundsTool('');else if(!this.getRenderBoundsTool()&&!this.getWalkableTool())this.setRenderBoundsTool('polygon');this.rebuild();};tabs.append(b);}container.append(tabs);if(this.section==='boundaries'){const floor=this.state.floors?.[current];if(floor)container.append(this.areasNode(floor));}else{for(const floor of [...orderedFloors(this.state)].reverse())container.append(this.floorNode(floor,current,selectedElement));if(orderedFloors(this.state).length<2){const add=action('plus','Создать второй этаж',()=>this.createFloor());add.classList.add('tree-add-floor');add.append(' Создать второй этаж');container.append(add);}if(Object.keys(this.state.transitions||{}).length)container.append(this.transitionSection(selectedTransition));}}
+    this.elementRows.clear();this.floorSections.clear();container.replaceChildren();
+    if(gm){
+      if(this.section==='boundaries'){
+        const floor=this.state.floors?.[current];
+        if(floor)container.append(this.areasNode(floor));
+      }else{
+        const floors=orderedFloors(this.state);
+        for(const floor of floors.reverse())container.append(this.floorNode(floor,current,selectedElement));
+        if(floors.length<2){
+          const add=action('plus','Создать новый этаж',()=>this.createFloor());
+          add.classList.add('tree-add-floor');add.append('Создать новый этаж');container.append(add);
+        }
+      }
+    }
     container.scrollTop=scroll;this.selectedElement=selectedElement||'';this.selectedTransition=selectedTransition||'';this.currentFloor=current;
+    if(gm&&this.section==='layers')this.onLayersRebuilt?.();
   }
   revealObjects(){
     if(this.section!=='layers'){this.section='layers';this.setRenderBoundsTool('');this.rebuild();}
@@ -84,16 +98,13 @@ export class SceneTreeRuntime{
   }
   createFloor(){if(orderedFloors(this.state).length>=2)return;const name=prompt('Название этажа','Новый этаж')?.trim();if(!name)return;const order=Math.max(-1,...orderedFloors(this.state).map(f=>f.order))+1;this.queue('floorCreate',{floor:{name,order}});}
   createLayer(floorId=this.getFloor()){if(!floorId)return;const name=prompt('Название слоя','Новый слой')?.trim();if(!name)return;const order=Math.max(-1,...orderedLayers(this.state,floorId).map(l=>l.order))+1;this.queue('layerCreate',{layer:{floorId,name,order}});}
-  rename(label,name,save){const input=document.createElement('input');input.className='tree-rename';input.maxLength=80;input.value=name;label.replaceWith(input);input.focus();input.select();let done=false;const finish=ok=>{if(done)return;done=true;const next=input.value.trim();input.replaceWith(label);if(ok&&next&&next!==name)save(next);};input.addEventListener('keydown',e=>{if(e.key==='Enter')finish(true);if(e.key==='Escape')finish(false);});input.addEventListener('blur',()=>finish(true));}
+  rename(label,name,save){const input=document.createElement('input');input.className='tree-rename';input.setAttribute('aria-label','Новое название');input.maxLength=80;input.value=name;label.replaceWith(input);input.focus();input.select();let done=false;const finish=ok=>{if(done)return;done=true;const next=input.value.trim();input.replaceWith(label);if(ok&&next&&next!==name)save(next);};input.addEventListener('keydown',e=>{if(!e.isComposing&&(e.key==='Enter'||e.key==='Escape')){e.preventDefault();e.stopPropagation();finish(e.key==='Enter');}});input.addEventListener('blur',()=>finish(true));}
   toggle(set,id){if(set.has(id))set.delete(id);else set.add(id);this.rebuild();}
   menu(items,x,y,opacity=null){this.closeMenu();if(typeof items==='function')items=items();const el=document.createElement('div');el.className='scene-context-menu';el.setAttribute('role','menu');
     if(opacity){const item=opacity.kind==='image'?this.state.elements?.[opacity.id]:this.state.layers?.[opacity.id];if(item){const label=document.createElement('label');label.textContent='Непрозрачность';const output=document.createElement('output');output.textContent=`${Math.round(item.opacity*100)}%`;const slider=document.createElement('input');slider.type='range';slider.min='0';slider.max='100';slider.value=String(Math.round(item.opacity*100));slider.oninput=()=>{output.textContent=`${slider.value}%`;};slider.onchange=()=>{const value=Number(slider.value)/100;if(opacity.kind==='image')this.elementChange(opacity.id,{opacity:value});else this.queue('layerUpdate',{layer:{id:opacity.id},layerProperties:{opacity:value}});};label.append(output,slider);el.append(label);}}
     for(const item of items){if(item===null){el.append(document.createElement('hr'));continue;}const b=document.createElement('button');b.type='button';b.textContent=item[0];b.disabled=!!item[2];b.onclick=()=>{this.closeMenu();item[1]();};el.append(b);}document.body.append(el);this.contextMenu=el;const width=el.offsetWidth,height=el.offsetHeight;el.style.left=`${Math.max(5,Math.min(x,innerWidth-width-5))}px`;el.style.top=`${Math.max(5,Math.min(y,innerHeight-height-5))}px`;}
   closeMenu(){this.contextMenu?.remove();this.contextMenu=null;}
   rowContext(row,items,opacity=null){row.oncontextmenu=e=>{e.preventDefault();this.menu(items,e.clientX,e.clientY,opacity);};row.append(action('more','Действия',()=>{const r=row.getBoundingClientRect();this.menu(items,r.right-8,r.bottom,opacity);}));}
-  transitionSection(selected){const section=document.createElement('section');section.className='tree-transitions';const head=text('div','tree-row tree-transition-heading','');head.append(iconNode('link'),text('strong','', 'Переходы'));section.append(head);
-    Object.values(this.state.transitions||{}).sort((a,b)=>(a.name||'').localeCompare(b.name||'')||a.id.localeCompare(b.id)).forEach((t,n)=>{const row=text('div','tree-row tree-transition-row'+(t.id===selected?' selected':''),t.name||`Переход #${n+1}`);row.onclick=()=>this.selectTransition(t.id);row.oncontextmenu=e=>{e.preventDefault();this.selectTransition(t.id);this.showTransitionMenu(t.id,e.clientX,e.clientY);};this.transitionRows.set(t.id,row);section.append(row);});return section;
-  }
   transitionMenuItems(transition,endpointKey=''){
     const items=[['Переименовать',()=>{const answer=prompt('Название перехода',transition.name??'');if(answer!==null)this.updateTransition(transition.id,{name:answer.trim().slice(0,120)});}],
       [transition.showName?'Скрыть названия':'Показать названия',()=>this.updateTransition(transition.id,{showName:!transition.showName})],
@@ -106,12 +117,29 @@ export class SceneTreeRuntime{
   showTransitionMenu(id,x,y,endpointKey=''){const transition=this.state?.transitions?.[id];if(transition)this.menu(this.transitionMenuItems(transition,endpointKey),x,y);}
   floorNode(floor,current,selectedElement){const section=document.createElement('section');section.className='tree-floor'+(floor.id===current?' active':'');section.dataset.floorId=floor.id;this.floorSections.set(floor.id,section);
     const head=text('div','tree-row tree-floor-row','');head.dataset.dropKind='floor';head.dataset.floorId=floor.id;head.onpointerdown=e=>{if(e.button===0&&!e.target.closest('button,input,summary,details'))this.startDrag(e,'floor',floor.id);};
-    const expanded=this.expandedFloors.has(floor.id),chevron=action('chevron',expanded?'Свернуть этаж':'Раскрыть этаж',()=>this.toggle(this.expandedFloors,floor.id));chevron.classList.toggle('expanded',expanded);head.append(chevron);
-    const label=text('strong','tree-item-name',floor.name);label.onclick=()=>this.setFloor(floor.id);label.ondblclick=()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}));head.append(label);
-    head.append(action('pencil','Переименовать этаж',()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}))));
-    const vis=text('div','tree-floor-visibility',''),toggleVisibility=text('button','tree-floor-visibility-toggle','Настроить видимость');
+    const expanded=this.expandedFloors.has(floor.id);
+    const chevron=action('chevron',expanded?'Свернуть этаж':'Раскрыть этаж',()=>{
+      if(!expanded)this.setFloor(floor.id);
+      this.toggle(this.expandedFloors,floor.id);
+    });
+    chevron.classList.toggle('expanded',expanded);chevron.setAttribute('aria-expanded',String(expanded));head.append(chevron);
+    const label=text('button','tree-item-name tree-floor-name',floor.name);
+    label.type='button';label.title='Переименовать этаж «'+floor.name+'»';
+    const rename=()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}));
+    let floorDrag;
+    label.onpointerdown=e=>{
+      if(e.button!==0)return;
+      this.startDrag(e,'floor',floor.id);
+      floorDrag=this.drag;
+    };
+    label.onclick=e=>{if(!e.detail||!floorDrag?.started)rename();};
+    head.append(label);
+    const addLayer=action('layers','Создать слой',()=>this.createLayer(floor.id));
+    addLayer.classList.add('tree-create-layer');addLayer.insertAdjacentHTML('afterbegin',icon('plus'));
+    addLayer.append(text('span','','Создать слой'));head.append(addLayer);
+    const vis=text('div','tree-floor-visibility',''),toggleVisibility=text('button','tree-floor-visibility-toggle','Прозрачность этажа');
     vis.id='treeFloorVisibility-'+floor.id;vis.hidden=!this.openFloorVisibility.has(floor.id);
-    toggleVisibility.type='button';toggleVisibility.title=toggleVisibility.textContent;toggleVisibility.setAttribute('aria-controls',vis.id);toggleVisibility.setAttribute('aria-expanded',String(!vis.hidden));
+    toggleVisibility.type='button';toggleVisibility.title=toggleVisibility.textContent;toggleVisibility.setAttribute('aria-label',toggleVisibility.title);toggleVisibility.innerHTML=icon('eye');toggleVisibility.setAttribute('aria-controls',vis.id);toggleVisibility.setAttribute('aria-expanded',String(!vis.hidden));
     toggleVisibility.onclick=()=>{
       vis.hidden=!vis.hidden;
       if(vis.hidden)this.openFloorVisibility.delete(floor.id);
@@ -124,15 +152,46 @@ export class SceneTreeRuntime{
     for(const [field,title,description] of [['opacity','Сверху','Непрозрачность текущего этажа при просмотре с него'],['opacityWhenViewedFromBelow','Снизу','Непрозрачность этого этажа при просмотре нижнего']]){
       const item=document.createElement('label');item.textContent=title;item.title=description;const value=text('output','',`${Math.round((floor[field]??1)*100)}%`),slider=document.createElement('input');slider.type='range';slider.min='0';slider.max='100';slider.value=String(Math.round((floor[field]??1)*100));slider.oninput=()=>{value.textContent=`${slider.value}%`;};slider.onchange=()=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{[field]:Number(slider.value)/100}});item.append(value,slider,text('small','',description));vis.append(item);
     }head.append(toggleVisibility);
-    this.rowContext(head,[['Переименовать',()=>this.rename(label,floor.name,name=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{name}}))],['Поднять этаж',()=>this.shiftFloor(floor,1)],['Опустить этаж',()=>this.shiftFloor(floor,-1)],null,['Добавить визуальный слой',()=>this.createLayer(floor.id)],null,['Удалить этаж',()=>{if(confirm(`Удалить этаж «${floor.name}»?`))this.queue('floorDelete',{floor:{id:floor.id}});}]]);
+    this.rowContext(head,[['Переименовать',rename],['Поднять этаж',()=>this.shiftFloor(floor,1)],['Опустить этаж',()=>this.shiftFloor(floor,-1)],null,['Добавить визуальный слой',()=>this.createLayer(floor.id)],null,['Удалить этаж',()=>{if(confirm(`Удалить этаж «${floor.name}»?`))this.queue('floorDelete',{floor:{id:floor.id}});}]]);
     section.append(head,vis);
     if(expanded){const content=text('div','tree-floor-content',''),layers=[...orderedLayers(this.state,floor.id)].reverse();for(let index=0;index<=layers.length;index++){content.append(this.layerSlot(floor.id,index));if(index<layers.length)content.append(this.layerNode(layers[index],selectedElement,index));}section.append(content);}return section;
   }
   layerSlot(floorId,index){const slot=text('div','tree-layer-drop-slot','');slot.dataset.dropKind='layer-slot';slot.dataset.floorId=floorId;slot.dataset.layerIndex=String(index);slot.setAttribute('aria-hidden','true');return slot;}
   areasNode(floor){const panel=text('div','tree-boundaries','');panel.append(text('div','tree-boundaries-floor',floor.name));
     const sign=text('div','tree-boundary-sign','');for(const [op,title] of [['add','+ Добавить'],['subtract','− Вычесть']]){const b=text('button',this.areaEditor?.operation===op?'active':'',title);b.type='button';b.setAttribute('aria-pressed',String(this.areaEditor?.operation===op));b.onclick=()=>{this.areaEditor?.setOperation(op);this.rebuild();};sign.append(b);}panel.append(sign);
-    for(const [kind,title,tool,setTool] of [['render','Границы отрисовки',this.getRenderBoundsTool(),this.setRenderBoundsTool],['movement','Границы движения',this.getWalkableTool(),this.setWalkableTool]]){const section=text('div','tree-areas-section','');section.dataset.area=kind;section.append(text('strong','',title));const tools=text('div','tree-areas-tools','');for(const [key,name,tip] of [['rect','rectangle','Прямоугольник'],['polygon','pencil','Карандаш']]){const b=action(name,tip,()=>setTool(tool===key?'':key));b.classList.toggle('active',tool===key);b.setAttribute('aria-pressed',String(tool===key));tools.append(b);}const clear=action('trash','Удалить все границы',()=>{if(confirm('Удалить все границы этого типа на этаже «'+floor.name+'»?'))this.areaEditor?.clear(kind);});tools.append(clear);section.append(tools);if(kind==='movement')section.append(this.check('Включить границы движения',floor.walkableMode==='restricted',()=>this.editWalkable(floor)),this.check('Показывать границы движения игрокам',!!floor.showWalkableToPlayers,()=>this.togglePlayerWalkable(floor)));panel.append(section);}
-    panel.append(text('p','tree-boundary-hint','Карандаш: щелчок — вершина, замкните цепочку первой точкой. Перетащите вершину или выберите её и нажмите Delete.'));return panel;
+    const brushing=this.areaEditor?.tool==='brush';
+    sign.hidden=brushing;
+    for(const [kind,title,tool,setTool] of [
+      ['render','Границы отрисовки',this.getRenderBoundsTool(),this.setRenderBoundsTool],
+      ['movement','Границы движения',this.getWalkableTool(),this.setWalkableTool]
+    ]){
+      const section=text('div','tree-areas-section','');section.dataset.area=kind;
+      section.append(text('strong','',title));
+      const tools=text('div','tree-areas-tools','');
+      for(const [key,name,tip] of [['rect','rectangle','Прямоугольник'],['polygon','pencil','Карандаш'],['brush','brush','Кисть']]){
+        const b=action(name,tip,()=>setTool(tool===key?'':key));
+        b.classList.toggle('active',tool===key);b.setAttribute('aria-pressed',String(tool===key));tools.append(b);
+      }
+      const clear=action('trash','Удалить все границы',()=>{
+        if(confirm('Удалить все границы этого типа на этаже «'+floor.name+'»?'))this.areaEditor?.clear(kind);
+      });
+      clear.classList.add('tree-boundary-clear');tools.append(clear);section.append(tools);
+      if(kind==='movement')section.append(
+        this.check('Включить границы движения',floor.walkableMode==='restricted',()=>this.editWalkable(floor)),
+        this.check('Показывать границы движения игрокам',!!floor.showWalkableToPlayers,()=>this.togglePlayerWalkable(floor))
+      );
+      panel.append(section);
+    }
+    if(brushing){
+      for(const [field,title,key] of [['brushSize','Кисть','ЛКМ'],['eraserSize','Ластик','ПКМ']]){
+        const label=text('label','tree-boundary-size',title),slider=document.createElement('input'),value=document.createElement('output');
+        slider.type='range';slider.min='4';slider.max='160';slider.setAttribute('aria-label','Размер · '+title);
+        slider.value=value.value=String(this.areaEditor[field]);
+        slider.oninput=()=>{this.areaEditor[field]=slider.valueAsNumber;value.value=slider.value;this.areaEditor.changed();};
+        label.append(slider,value,text('span','',key));panel.append(label);
+      }
+    }else panel.append(text('p','tree-boundary-hint','Карандаш добавляет вершины по щелчку. Чтобы замкнуть контур, нажмите на первую вершину. Вершины можно перетаскивать и удалять клавишей Delete.'));
+    return panel;
   }
   check(title,checked,fn){const label=document.createElement('label');label.className='tree-check';const input=document.createElement('input');input.type='checkbox';input.checked=checked;input.onchange=fn;label.append(input,document.createTextNode(title));return label;}
   clearRenderBounds(floor){if(floor.renderBounds&&confirm('Удалить границы отрисовки этого этажа?'))this.queue('clearRenderBounds',{floorId:floor.id,expectedGeometryRevision:floor.geometryRevision});}
@@ -160,13 +219,51 @@ export class SceneTreeRuntime{
   toggleLayer(layer){if(layer.kind==='visual')this.toggle(this.collapsedLayers,layer.id);else this.toggle(this.expandedTokens,layer.id);}
   renameLayer(layer,name){if(name)this.queue('layerUpdate',{layer:{id:layer.id},layerProperties:{name}});}
   elementNode(el,selected){const row=text('div','tree-row tree-element-row'+(el.id===selected?' selected':''),'');row.dataset.dropKind='image';row.dataset.elementId=el.id;row.dataset.layerId=el.layerId;row.dataset.floorId=el.floorId;this.elementRows.set(el.id,row);
-    row.append(iconNode('image'));if(el.interaction)row.classList.add('tree-interactive-object');
+    row.append(iconNode(el.interaction?'object':'image'));if(el.interaction)row.classList.add('tree-interactive-object');
     const name=text('span','tree-item-name',el.name||'Изображение');row.append(name);row.onclick=()=>{if(assetLocked(this.state,el))return;this.setFloor(el.floorId,true);this.selectElement(el.id);};row.onpointerdown=e=>{if(e.button===0&&!e.target.closest('button')){e.preventDefault();this.startDrag(e,'image',el.id);}};
     row.append(action(el.visible?'eye':'eye-off',el.visible?'Скрыть изображение':'Показать изображение',()=>this.elementChange(el.id,{visible:!el.visible})));
     row.append(lockButton(assetLocked(this.state,el),'изображение',locked=>this.elementChange(el.id,{locked})));
     this.rowContext(row,()=>this.imageMenuItems(this.state.elements[el.id]||el),{kind:'image',id:el.id});return row;
   }
-  imageMenuItems(el){const interactive=!!el.interaction&&!el.interaction.disabled;return [...(interactive?[['Настроить объект',()=>this.openObjectEditor(el.id)],['Отключить интерактивность',()=>this.elementChange(el.id,{interactive:false})]]:[['Сделать интерактивным объектом',()=>this.openObjectEditor(el.id,true)]]),...(el.interaction&&el.assetId?[['Сбросить интерактивность',()=>{if(confirm('Удалить характеристики и реакции объекта, сохранив изображение на сцене?'))this.elementChange(el.id,{removeInteraction:true});}]]:[]),null,['Показать / скрыть',()=>this.elementChange(el.id,{visible:!el.visible})],[assetLocked(this.state,el)?'Разблокировать изображение':'Заблокировать изображение',()=>this.elementChange(el.id,{locked:!assetLocked(this.state,el)})],null,['Дублировать',()=>this.queue('elementCreate',{copyElementId:el.id,element:{name:`${el.name} копия`,transform:{...el.transform,x:el.transform.x+30,y:el.transform.y+30}}})],['Центрировать',()=>this.focusElement(el)],['На один уровень вперёд',()=>this.shiftElement(el,1)],['На один уровень назад',()=>this.shiftElement(el,-1)],['На передний план',()=>this.moveElementZ(el,true)],['На задний план',()=>this.moveElementZ(el,false)],null,['Удалить',()=>{this.queue('elementDelete',{element:{id:el.id}});}],...(interactive?[null,...this.objectActionMenuItems(el)]:[])];}
+  imageMenuItems(el){const interactive=!!el.interaction&&!el.interaction.disabled;return [
+    ['Переименовать',()=>{const name=prompt('Название изображения',el.name)?.trim();if(name&&name!==el.name)this.elementChange(el.id,{name});}],
+    ['Трансформация…',()=>this.transformDialog(el),assetLocked(this.state,el)],
+    ['Свойства изображения',()=>this.selectElement(el.id,null,true),assetLocked(this.state,el)],null,
+    ...(interactive?[['Настроить объект',()=>this.openObjectEditor(el.id)],['Отключить интерактивность',()=>this.elementChange(el.id,{interactive:false})]]:[['Сделать интерактивным объектом',()=>this.openObjectEditor(el.id,true)]]),...(el.interaction&&el.assetId?[['Сбросить интерактивность',()=>{if(confirm('Удалить характеристики и реакции объекта, сохранив изображение на сцене?'))this.elementChange(el.id,{removeInteraction:true});}]]:[]),null,['Показать / скрыть',()=>this.elementChange(el.id,{visible:!el.visible})],[assetLocked(this.state,el)?'Разблокировать изображение':'Заблокировать изображение',()=>this.elementChange(el.id,{locked:!assetLocked(this.state,el)})],null,['Дублировать',()=>this.queue('elementCreate',{copyElementId:el.id,element:{name:`${el.name} копия`,transform:{...el.transform,x:el.transform.x+30,y:el.transform.y+30}}})],['Центрировать',()=>this.focusElement(el)],['На один уровень вперёд',()=>this.shiftElement(el,1)],['На один уровень назад',()=>this.shiftElement(el,-1)],['На передний план',()=>this.moveElementZ(el,true)],['На задний план',()=>this.moveElementZ(el,false)],null,['Удалить',()=>{this.queue('elementDelete',{element:{id:el.id}});}],...(interactive?[null,...this.objectActionMenuItems(el)]:[])];}
+  transformDialog(el){
+    const dialog=document.createElement('dialog');
+    dialog.className='media-dialog media-transform';
+    dialog.innerHTML='<header class="media-head"><strong>Трансформация изображения</strong><button type="button" aria-label="Закрыть">×</button></header><form><label>Название<input name="name" maxlength="120" required></label></form>';
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    const form=dialog.querySelector('form');
+    form.elements.namedItem('name').value=el.name;
+    const fields={x:'X',y:'Y',width:'Ширина',height:'Высота',rotation:'Поворот'};
+    for(const [key,title] of Object.entries(fields)){
+      const label=text('label','',title),input=document.createElement('input');
+      input.name=key;input.type='number';input.required=true;input.step='any';
+      if(key==='width'||key==='height')input.min='1';
+      input.value=String(el.transform[key]??0);label.append(input);form.append(label);
+    }
+    form.append(text('button','primary','Применить'));
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const item=this.state.elements[el.id];
+      if(!item||assetLocked(this.state,item)){dialog.close();return;}
+      const name=form.elements.namedItem('name').value.trim();
+      if(!name)return;
+      const transform={...item.transform};
+      let changed=false;
+      for(const key of Object.keys(fields)){
+        const value=form.elements.namedItem(key).valueAsNumber;
+        if(value!==(el.transform[key]??0)){transform[key]=value;changed=true;}
+      }
+      if(changed&&!this.queue('elementTransform',{element:{id:el.id,transform}}))return;
+      if(name!==el.name)this.elementChange(el.id,{name});
+      dialog.close();
+    };
+    dialog.onclose=()=>dialog.remove();
+    document.body.append(dialog);dialog.showModal();
+  }
   showElementMenu(id,x,y){const el=this.state?.elements?.[id];if(el)this.menu(this.imageMenuItems(el),x,y,{kind:'image',id:el.id});}
   elementChange(id,properties){this.queue('elementUpdate',{element:{id},elementProperties:properties});}
   updateAlpha(kind,item){const input=prompt('Непрозрачность, %',Math.round(item.opacity*100));if(input===null)return;const value=Number(input);if(!input.trim()||!Number.isFinite(value)||value<0||value>100)return;if(kind==='layer')this.queue('layerUpdate',{layer:{id:item.id},layerProperties:{opacity:value/100}});else this.elementChange(item.id,{opacity:value/100});}
@@ -216,7 +313,11 @@ export class SceneTreeRuntime{
   }
   cancelDrag(){clearTimeout(this.hoverTimer);this.hoverTimer=null;this.hoverFloor='';cancelAnimationFrame(this.scrollFrame);this.scrollFrame=0;this.drag?.ghost?.remove();this.drag=null;this.dragTarget=null;this.elements.tree.classList.remove('tree-layer-dragging');this.elements.tree.querySelectorAll('.tree-drop-target,.tree-drop-after,.tree-layer-drop-active').forEach(el=>el.classList.remove('tree-drop-target','tree-drop-after','tree-layer-drop-active'));}
   moveElementToLayer(id,layer){const element=this.state.elements?.[id];if(!element||layer?.kind!=='visual')return;const zOrder=Math.max(-1,...Object.values(this.state.elements).filter(e=>e.layerId===layer.id).map(e=>e.zOrder))+1;this.elementChange(id,{floorId:layer.floorId,layerId:layer.id,zOrder});this.setFloor(layer.floorId);}
-  dropElement(id,target,after=false){const element=this.state.elements?.[id];if(!element||id===target.id)return;const sorted=Object.values(this.state.elements).filter(e=>e.layerId===target.layerId&&e.id!==id).sort((a,b)=>b.zOrder-a.zOrder),index=sorted.findIndex(e=>e.id===target.id)+(after?1:0),ahead=sorted[index-1],behind=sorted[index];const zOrder=ahead&&behind?(ahead.zOrder+behind.zOrder)/2:ahead?ahead.zOrder-1:behind?behind.zOrder+1:0;this.elementChange(id,{floorId:target.floorId,layerId:target.layerId,zOrder});this.setFloor(target.floorId);}
+  dropElement(id,target,after=false){
+    if(!this.state.elements?.[id]||id===target.id)return;
+    const edit={operation:'elementInsert',id,floorId:target.floorId,layerId:target.layerId,targetId:target.id,after};
+    if(this.queue('editorElements',{editorElements:[edit]}))this.setFloor(target.floorId);
+  }
   reorderLayerAt(id,floorId,slotIndex){const layer=this.state.layers[id];if(!layer||layer.kind==='tokens'&&layer.floorId!==floorId)return;const displayed=[...orderedLayers(this.state,floorId)].reverse(),sourceIndex=displayed.findIndex(item=>item.id===id);const index=Math.max(0,Math.min(displayed.length-(sourceIndex>=0?1:0),slotIndex-(sourceIndex>=0&&slotIndex>sourceIndex?1:0)));if(sourceIndex===index&&layer.floorId===floorId)return;this.queue('layerUpdate',{layer:{id},layerProperties:{floorId,slot:index}});}
   shiftFloor(floor,direction){const list=orderedFloors(this.state),other=list[list.findIndex(f=>f.id===floor.id)+direction];if(other)this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{swapWith:other.id}});}
   moveLayerZ(layer,front){const list=orderedLayers(this.state,layer.floorId),newOrder=front?Math.max(...list.map(l=>l.order))+1:Math.min(...list.map(l=>l.order))-1;this.queue('layerUpdate',{layer:{id:layer.id},layerProperties:{order:newOrder}});}

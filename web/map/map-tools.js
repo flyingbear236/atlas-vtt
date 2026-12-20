@@ -49,7 +49,6 @@ const TOOL_ICONS={
  hand:'M8 13V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7a6 6 0 0 1-6 6h-1c-2 0-3-1-4-3l-5-6a1.5 1.5 0 0 1 2-2l2 2Z',
  laser:'M3 4l3-3 8 8-3 3z M2 5l2 2 M12 11l2 2 M15 14l3 3 M20 19h.1 M20 18a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z',
  pen:'M9 15 18 4a1.4 1.4 0 0 1 2 2l-9 11m0 0a3 3 0 0 1-3 3H4c1-1 1-2 2-4a3 3 0 0 1 5 1Z',
- erase:'m8 20-4-4a2 2 0 0 1 0-3l8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-7 7H8Zm0-11 9 9m-4 2h7',
  scale:'M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5M8 16l8-8m-5 0h5v5',
  initiative:'M10 6h10M10 12h10M10 18h10M5 5v14m-2-2 2 2 2-2',
  areas:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-5 0a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
@@ -120,8 +119,7 @@ export class MapToolsRuntime{
    ['hand','Ладонь','Ладонь — токены и перемещение камеры (H)'],
    ['ruler','Линейка','Линейка — измерить расстояние'],
    ['laser','Указатель','Лазерный указатель'],
-   ['pen','Кисть','Кисть — рисовать на общем холсте'],
-   ['erase','Ластик','Ластик — стереть рисунок'],
+   ['pen','Кисть','ЛКМ — рисовать, ПКМ — стирать'],
   ]){
    const tool=toolButton(mode,label,title,()=>this.activate(mode));
    this.buttons[mode]=tool;
@@ -148,8 +146,18 @@ export class MapToolsRuntime{
   this.panels.append(this.areaPanel);
   this.buildManualAreaUI();
   this.areaList=el('div',{class:'map-area-list'});this.areaPanel.append(el('strong',{},'Области воздействия'),this.manualAreaForm,this.areaGeometryForm,this.areaList);
-  this.brush=el('div',{class:'map-tool-panel map-brush-panel'});this.brush.hidden=true;this.panels.append(this.brush);this.swatches=el('div',{class:'map-swatches'});this.brush.append(this.swatches);for(const color of INK_COLORS){const b=button('',color,()=>{this.color=color;this.refreshBrush();});b.style.background=color;b.dataset.color=color;b.setAttribute('aria-label',`Цвет ${color}`);this.swatches.append(b);}
-  const widthLabel=el('label',{},'Размер ');this.widthInput=el('input',{type:'range',min:'2',max:'60',step:'1'});this.widthOutput=el('output');widthLabel.append(this.widthInput,this.widthOutput);this.brush.append(widthLabel);this.widthInput.oninput=()=>{if(this.mode==='erase')this.eraserWidth=Number(this.widthInput.value);else this.width=Number(this.widthInput.value);this.refreshBrush();};
+  this.brush=el('div',{class:'map-tool-panel map-brush-panel'});this.brush.hidden=true;this.panels.append(this.brush);this.swatches=el('div',{class:'map-swatches'});const palette=el('div',{class:'map-brush-palette'});
+  const close=button('×','Закрыть кисть',()=>{this.deactivate();this.refreshUI();this.board.focus();});
+  close.setAttribute('aria-label','Закрыть кисть');
+  palette.append(this.swatches,close);this.brush.append(palette);
+  for(const color of INK_COLORS){const b=button('',color,()=>{this.color=color;this.refreshBrush();});b.style.background=color;b.dataset.color=color;b.setAttribute('aria-label',`Цвет ${color}`);this.swatches.append(b);}
+  for(const [field,title,key] of [['width','Кисть','ЛКМ'],['eraserWidth','Ластик','ПКМ']]){
+   const label=el('label',{},title),slider=el('input',{type:'range',min:'2',max:'60',step:'1','aria-label':'Размер · '+title});
+   const output=el('output');
+   slider.value=output.value=String(this[field]);
+   slider.oninput=()=>{this[field]=Number(slider.value);output.value=slider.value;};
+   label.append(slider,output,el('span',{},key));this.brush.append(label);
+  }
   this.config=el('div',{class:'map-tool-panel map-tool-config'});this.config.hidden=true;this.panels.append(this.config);this.scaleText=el('div',{class:'map-scale-status'});this.config.append(this.scaleText);
   this.unit=unitSelect('Единица отображения расстояний');this.unit.onchange=()=>this.patch({unit:this.unit.value});const unitLabel=el('label',{},'Единица отображения расстояний');unitLabel.append(this.unit);this.config.append(unitLabel);
   this.calibrate=button('Задать масштаб','Открыть мастер настройки масштаба',()=>this.startWizard());this.configureGrid=button('Настроить сетку','Изменить размер и положение сетки без перекалибровки',()=>this.startWizard(true));this.resetScale=button('Сбросить масштаб','Удалить калибровку',()=>{if(confirm('Сбросить масштаб сцены?'))this.patch({calibration:{metersPerUnit:0,cellSize:0,origin:{x:0,y:0}}});});this.config.append(this.calibrate,this.configureGrid,this.resetScale);
@@ -176,7 +184,7 @@ export class MapToolsRuntime{
   this.obstacleScaleHelp=el('small',{},'Для FOV и пространственных действий сначала задайте масштаб.');this.config.append(this.obstacleScaleHelp);
   this.ignoreObstacleMovement=checkbox('Игнорировать препятствия при движении ГМа',()=>{});
   this.blockDraw=checkbox('Запретить игрокам рисование и ластик',v=>this.patch({blockDrawing:v}));this.blockLaser=checkbox('Запретить игрокам указатель',v=>this.patch({blockLaser:v}));this.defaultSize=button('Стандартный токен','Пропорционально изменить размеры всех токенов сцены',()=>{const settings=settingsOf(this.getState()),value=promptNumber(`Стандартный диаметр токена (${UNIT_LABEL[settings.unit]})`,physicalDistance(settings.defaultTokenSize,settings));if(value===null)return;const size=worldSize(value,settings);if(!validTokenSize(size))return this.toast(`Допустимый диапазон: ${formatDistance(MIN_TOKEN_SIZE,settings)} – ${formatDistance(MAX_TOKEN_SIZE,settings)}`);this.patch({defaultTokenSize:size});});this.config.append(this.defaultSize);
-  this.clearInk=button('Очистить рисунки','Удалить все рисунки текущего этажа',()=>{if(confirm('Удалить все рисунки на текущем этаже?'))this.event({kind:'clear'});});this.config.append(this.clearInk);
+  this.clearInk=button('Очистить рисунки','Удалить все рисунки текущего этажа',()=>{if(confirm('Удалить все рисунки и историю рисования на текущем этаже? Отменить очистку нельзя.'))this.event({kind:'clear'});});this.config.append(this.clearInk);
   this.tracker=el('div',{class:'map-tool-panel map-initiative'});this.tracker.hidden=true;this.panels.append(this.tracker);if(tokenEffectControl)this.tracker.append(tokenEffectControl);this.roundLabel=el('strong');this.tracker.append(this.roundLabel);this.list=el('div',{class:'map-initiative-list'});this.tracker.append(this.list);this.gmTracker=el('div',{class:'map-initiative-controls'});this.tracker.append(this.gmTracker);
   this.addSelected=button('Добавить выбранный токен','Задать инициативу выбранному токену',()=>{const t=this.getSelected();if(!t)return;const entry=this.getState()?.initiative?.entries?.find(e=>e.tokenId===t.id);this.editScore(t.id,t.name,entry?.score??0);});this.gmTracker.append(this.addSelected);
   this.previous=button('Предыдущий','Предыдущий ход',()=>this.initiative({operation:'previous'}));
@@ -506,8 +514,8 @@ export class MapToolsRuntime{
 
  editScore(id,name,score){const value=promptNumber(`Инициатива: ${name||'токен'}`,score);if(value===null)return;if(!Number.isFinite(value)||Math.abs(value)>1e9)return this.toast('Введите числовую инициативу');this.initiative({operation:'set',tokenId:id,score:value});}
  refreshToken(force=false){const settings=settingsOf(this.getState()),t=this.getSelected(),visible=this.isGM()&&!!t&&!!settings.calibration?.metersPerUnit;this.physicalLabel.hidden=!visible;this.physicalInput.disabled=!visible;this.addSelected.disabled=!this.isGM()||!t;if(!visible)return;this.physicalInput.setAttribute('aria-label',`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`);this.physicalLabel.firstChild.textContent=`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`;const size=Number(document.getElementById('tokenSize').value);this.physicalInput.min=String(physicalDistance(MIN_TOKEN_SIZE,settings));this.physicalInput.max=String(physicalDistance(MAX_TOKEN_SIZE,settings));if(force||this.physicalUnit!==settings.unit||document.activeElement!==this.physicalInput)this.physicalInput.value=String(physicalDistance(size||t.size,settings));this.physicalUnit=settings.unit;}
- refreshBrush(){this.brush.hidden=this.mode!=='pen'&&this.mode!=='erase';this.swatches.hidden=this.mode==='erase';this.widthInput.value=String(this.mode==='erase'?this.eraserWidth:this.width);this.widthOutput.value=this.widthInput.value;for(const b of this.swatches.children)b.classList.toggle('active',b.dataset.color===this.color);}
- allowed(mode){const settings=settingsOf(this.getState());if(!this.getState()||!this.context)return false;if(mode==='calibrate')return this.isGM();if(mode==='area'||mode==='areaGeometry')return this.isGM()&&settings.calibration?.metersPerUnit>0;if(mode==='pen'||mode==='erase')return this.ready&&(this.isGM()||!settings.blockDrawing);if(mode==='laser')return this.isGM()||!settings.blockLaser;return true;}
+ refreshBrush(){this.brush.hidden=this.mode!=='pen';for(const b of this.swatches.children)b.classList.toggle('active',b.dataset.color===this.color);}
+ allowed(mode){const settings=settingsOf(this.getState());if(!this.getState()||!this.context||mode==='erase')return false;if(mode==='calibrate')return this.isGM();if(mode==='area'||mode==='areaGeometry')return this.isGM()&&settings.calibration?.metersPerUnit>0;if(mode==='pen')return this.ready&&(this.isGM()||!settings.blockDrawing);if(mode==='laser')return this.isGM()||!settings.blockLaser;return true;}
  refreshUI(){const state=this.getState(),settings=settingsOf(state),gm=this.isGM();this.root.hidden=!state;this.refreshCombatHUD();this.refreshCombatSettings();if(!state)return;const rulerKey=`${settings.calibration?.metersPerUnit}/${settings.unit}/${gm}`;if(this.rulerKey!==rulerKey){this.rulerKey=rulerKey;this.transientDirty=true;}this.settingsButton.hidden=!gm;this.areasButton.hidden=!gm;if(!gm)this.areaPanel.hidden=true;const areaKey=JSON.stringify([state.areas||[],gm]);if(areaKey!==this.areaKey){this.areaKey=areaKey;this.areaList.replaceChildren();if(gm){if(!state.areas?.length)this.areaList.append(el('p',{class:'muted'},'Нет активных областей'));for(const a of state.areas||[]){const row=el('div',{class:'map-initiative-row'});const label=el('span',{},`${a.anchorTokenId?'Аура · '+(state.tokens?.[a.anchorTokenId]?.name||'персонаж')+' · ':''}${a.inspection?.name||a.effectId||a.aura?.action||'Область'} · ${state.floors?.[a.floorId]?.name||'Этаж'} · ${a.radiusMeters} м · ${a.remainingMs<0?'∞':a.remainingMs/1000+' с'}${a.visible?'':' · скрыта'}${a.paused?' · приостановлена':''}`);row.append(label);if(a.actionId)row.append(button('Действие','Редактировать действие в рулсете',()=>this.editAreaAction(a.actionId)));if(a.effectId)row.append(button('Эффект','Редактировать эффект в рулсете',()=>this.editAreaDefinition(a.effectId)));row.append(button('Геометрия','Изменить форму и положение области',()=>this.editAreaGeometry(a)));row.append(button('×','Удалить область',()=>{if(confirm('Удалить область воздействия?'))this.queue('areaDelete',{areaId:a.id});}));this.areaList.append(row);}}}if(gm)this.refreshManualOptions(state.manualAreaOptions);this.config.hidden=!gm||this.config.hidden;this.calibrate.classList.toggle('active',this.mode==='calibrate');this.unit.value=settings.unit;this.scaleText.textContent=settings.calibration?.metersPerUnit?`Масштаб задан · клетка ${formatDistance(settings.calibration.cellSize,settings)}`:'Масштаб не задан';this.configureGrid.disabled=!settings.calibration?.metersPerUnit;this.rulerHelp.hidden=this.mode!=='ruler'||!!settings.calibration?.metersPerUnit;this.rulerHelpText.textContent=gm?'Масштаб не задан. Откройте «Масштаб» и задайте его по известному расстоянию.':'Масштаб сцены ещё не задан ведущим.';this.rulerHelpAction.hidden=!gm;this.resetScale.disabled=!settings.calibration?.metersPerUnit;this.defaultSize.disabled=!settings.calibration?.metersPerUnit;this.defaultSize.textContent=settings.calibration?.metersPerUnit?`Стандартный токен: ${formatDistance(settings.defaultTokenSize,settings)}`:'Стандартный токен';this.blockDraw.checked=settings.blockDrawing;this.blockLaser.checked=settings.blockLaser;this.clearInk.disabled=!this.ready;
   const calibrated=Number.isFinite(settings.calibration?.metersPerUnit)&&settings.calibration.metersPerUnit>0;
   const fog=!!state.obstacleSettings?.fogOfWar;
@@ -544,13 +552,32 @@ export class MapToolsRuntime{
   if(msg.type==='mapInkSnapshot'){this.inkWarning.update(this.context.key,!!msg.inkOverBudget);this.batches=(msg.batches||[]).map(ink=>({ink,bounds:inkBounds(ink)}));this.pending.clear();this.ready=true;this.inkDirty=this.transientDirty=true;this.refreshUI();return true;}
   if(msg.type==='mapError'){this.pending.clear();this.cancelGesture();this.transientDirty=true;this.toast(msg.message);return true;}
   const e=msg.event;if(!e)return true;if(e.kind==='ink'){this.inkWarning.update(this.context.key,!!msg.inkOverBudget);const batch={ink:e.ink,bounds:inkBounds(e.ink)};this.batches.push(batch);if(msg.memberId===this.getState()?.you?.id)this.pending.delete(e.id);this.transientDirty=true;if(!this.inkDirty&&!this.inkCanvas.hidden&&this.view&&intersectsInk(batch.bounds,this.view))drawInk(this.inkCtx,batch.ink);else if(this.inkCanvas.hidden)this.inkDirty=true;}
+  else if(e.kind==='inkUndo'||e.kind==='inkRedo'){
+   this.inkWarning.update(this.context.key,!!msg.inkOverBudget);
+   if(e.kind==='inkUndo')this.batches=this.batches.filter(b=>b.ink.stroke!==e.id);
+   else {
+    // Restore the stroke underneath any later paint or eraser batches.
+    const merged=[];let i=0;
+    for(const ink of msg.batches){
+     while(i<this.batches.length&&this.batches[i].ink.order<ink.order)merged.push(this.batches[i++]);
+     merged.push({ink,bounds:inkBounds(ink)});
+    }
+    while(i<this.batches.length)merged.push(this.batches[i++]);
+    this.batches=merged;
+   }
+   this.inkDirty=this.transientDirty=true;
+  }
   else if(e.kind==='clear'){this.inkWarning.update(this.context.key,false);this.batches=[];this.inkDirty=true;this.transientDirty=true;}
   else if(e.kind==='end'){this.remote.delete(msg.sender);this.transientDirty=true;}
   else if(e.kind==='laser'||e.kind==='ruler'){this.remote.set(msg.sender,{...e,own:e.id===this.nonce,expires:stamp()+(e.kind==='laser'?LASER_TTL:RULER_TTL)});this.transientDirty=true;}
   return true;
  }
  world(e){const rect=this.board.getBoundingClientRect(),c=this.getCamera();return{x:c.x+(e.clientX-rect.left)/c.scale,y:c.y+(e.clientY-rect.top)/c.scale};}
- pointerDown(e){if(this.gesture||!this.mode||this.mode==='hand'||e.button!==0||!this.allowed(this.mode)||e.altKey||this.getFloor()!==this.context?.floorId)return false;const p=this.world(e),mode=this.mode;if(mode==='areaGeometry'){
+ pointerDown(e){
+  const erase=this.mode==='pen'&&e.button===2;
+  if(this.gesture||!this.mode||this.mode==='hand'||(e.button!==0&&!erase)||!this.allowed(this.mode)||e.altKey||this.getFloor()!==this.context?.floorId)return false;
+  const p=this.world(e),mode=erase?'erase':this.mode;
+  if(mode==='areaGeometry'){
   e.preventDefault();const {areaId,...geometry}=this.areaGeometryDraft;
   if(this.queue('areaGeometrySet',{areaId,areaGeometry:{...geometry,center:p}})){this.deactivate();this.refreshUI();this.changed();}
   return true;
@@ -560,9 +587,10 @@ export class MapToolsRuntime{
   if(commit&&g.mode==='calibrate'&&this.wizard?.step===1){if(distance(g.a,g.b)*this.getCamera().scale>=4){const w=this.wizard;w.reference={a:g.a,b:g.b};w.origin={...g.a};w.step=2;this.renderWizard();}else this.toast('Проведите более длинный отрезок');}
   return true;
  }
+ get drawing(){return this.pending.size>0||this.gesture?.mode==='pen'||this.gesture?.mode==='erase';}
  cancelGesture(){if(this.gesture)this.pointerUp(null,false);}
  flush(now,force=false){const g=this.gesture;if(!g||!force&&now-g.lastSent<SEND_MS)return;if(g.mode==='calibrate')return;
-  if(g.mode==='pen'||g.mode==='erase'){if(!g.dirty||g.points.length===1&&g.lastSent!==0)return;if(this.pending.size>=MAX_PENDING){this.cancelGesture();this.toast('Соединение слишком медленное для рисования');return;}const ink={points:g.points.slice(),width:g.width,color:g.color,erase:g.mode==='erase'},id=`${this.nonce}-${++this.sequence}`;if(this.event({kind:'ink',id,ink})){this.pending.set(id,{ink,at:now});g.points=[g.points.at(-1)];g.dirty=false;g.lastSent=now;this.transientDirty=true;}else this.cancelGesture();return;}
+  if(g.mode==='pen'||g.mode==='erase'){if(!g.dirty||g.points.length===1&&g.lastSent!==0)return;if(this.pending.size>=MAX_PENDING){this.cancelGesture();this.toast('Соединение слишком медленное для рисования');return;}const ink={points:g.points.slice(),width:g.width,color:g.color,erase:g.mode==='erase'},id=`${this.nonce}-${++this.sequence}`;g.stroke??=id;if(this.event({kind:'ink',id,stroke:g.stroke,ink})){this.pending.set(id,{ink,at:now});g.points=[g.points.at(-1)];g.dirty=false;g.lastSent=now;this.transientDirty=true;}else this.cancelGesture();return;}
   if(!g.dirty&&now-g.lastSent<500&&!force)return;this.event({kind:g.mode,a:g.a,b:g.b,id:this.nonce});g.lastSent=now;g.dirty=false;
  }
  releaseSurface(canvas){if(!canvas.hidden)canvas.hidden=true;if(canvas.width!==1)canvas.width=1;if(canvas.height!==1)canvas.height=1;}

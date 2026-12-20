@@ -27,7 +27,7 @@ func elementInVision(v *peerVision, e SceneElement) bool {
 
 func (s *Server) publishVisionChanges(ss *Session, scene *Scene) {
 	for p := range s.peers {
-		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) && (!p.playerPreview || scene.Published) {
+		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) {
 			s.refreshVisionProjection(ss, scene, p, "")
 		}
 	}
@@ -39,7 +39,7 @@ func (s *Server) publishVisionCharacters(ss *Session, changed map[string]bool) {
 			continue
 		}
 		scene := ss.Scenes[p.sceneID]
-		if !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published || !scene.ObstacleSettings.FieldOfView {
+		if !sceneVisible(scene, p.member) || !scene.ObstacleSettings.FieldOfView {
 			continue
 		}
 		// The eyes delivered to this peer are the only lenses that can change
@@ -288,12 +288,18 @@ func (s *Server) setVisionMode(ss *Session, p *peer, c Command) {
 	if c.SceneID != p.sceneID || !sceneVisible(scene, p.member) || !scene.ObstacleSettings.FieldOfView {
 		return
 	}
-	gm := memberIsGM(p.member)
-	if !gm && c.VisionMode != visionSelected && c.VisionMode != visionUnion ||
-		gm && (p.playerPreview || c.VisionMode != visionFull && c.VisionMode != visionSelected && c.VisionMode != visionNone) {
-		return
+	if memberIsGM(p.member) {
+		if p.playerPreview || c.VisionMode != visionFull && c.VisionMode != visionSelected && c.VisionMode != visionNone {
+			return
+		}
+		// Old clients may request a restricted GM mode. Only Player View uses one.
+		p.visionMode = visionFull
+	} else {
+		if c.VisionMode != visionSelected && c.VisionMode != visionUnion {
+			return
+		}
+		p.visionMode = c.VisionMode
 	}
-	p.visionMode = c.VisionMode
 	s.refreshVisionProjection(ss, scene, p, "", true)
 }
 

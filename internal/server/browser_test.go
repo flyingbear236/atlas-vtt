@@ -22,7 +22,11 @@ func writeScreenshot(path, data string) error {
 }
 
 // Optional real-browser smoke test. ATLAS_CHROME points to Chrome or Edge.
-func TestBrowser(t *testing.T) {
+func TestBrowser(t *testing.T) { runBrowser(t, false) }
+
+func TestBrowserWorkspace(t *testing.T) { runBrowser(t, true) }
+
+func runBrowser(t *testing.T, workspaceOnly bool) {
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {
 		t.Skip("set ATLAS_CHROME for real browser checks")
@@ -134,6 +138,581 @@ func TestBrowser(t *testing.T) {
 	quoted, _ := json.Marshal(string(saved))
 	eval(`localStorage.setItem('atlas-sessions',` + string(quoted) + `);true`)
 	navigate()
+	if workspaceOnly {
+		player := post(t, ts.URL+"/api/join", map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Player"})
+		s.mu.Lock()
+		session := s.sessions[gm["session"]]
+		for _, scene := range session.Scenes {
+			scene.MapTools.Calibration.MetersPerUnit = 0.1
+			scene.MapTools.Calibration.CellSize = 10
+			scene.ObstacleSettings.FieldOfView = true
+			scene.ObstacleSettings.FogOfWar = true
+			scene.Fog = newFogGrid(scene)
+			floor := orderedFloors(scene)[0]
+			floor.Obstacles = sampleObstacles()
+			scene.Floors[floor.ID] = floor
+			addBrowserToken(session, scene, Token{ID: "test-actor", Name: "Дозорный", OwnerIDs: []string{session.Keys[player["key"]]}, FloorID: floor.ID, LayerID: layerIDByKind(scene, floor.ID, layerKindTokens), Size: 48, Color: "#9fc6a4", Opacity: 1})
+			addBrowserToken(session, scene, Token{ID: "other-actor", Name: "Чужой", FloorID: floor.ID, LayerID: layerIDByKind(scene, floor.ID, layerKindTokens), X: 160, Size: 48, Color: "#9fc6a4", Opacity: 1})
+			scene.Revision++
+			scene.rebuildRuntime()
+			rebuildCharacterReferences(session)
+			publishBrowserFixtureScene(s, session, scene)
+		}
+		s.mu.Unlock()
+		// httptest serves routes directly, bypassing serve's fog worker.
+		fogDone := make(chan error, 1)
+		go func() { fogDone <- s.runFog() }()
+		t.Cleanup(func() {
+			_ = s.stop()
+			if err := <-fogDone; err != nil {
+				t.Error(err)
+			}
+		})
+		const workspaceHelpers = `
+   var by=id=>document.getElementById(id),one=selector=>document.querySelector(selector);
+   var sleep=ms=>new Promise(r=>setTimeout(r,ms));
+   async function wait(f,label){for(let i=0;i<120;i++){if(f())return;await sleep(50)}throw Error('timeout '+label+' '+by('sceneDock').dataset.panel+' '+by('toast').textContent)}
+   async function panel(name){await wait(()=>!by('sceneDock').hidden&&by('sceneDock').dataset.panel===name,name)}
+`
+		eval(workspaceHelpers + `
+   (async()=>{
+    await wait(()=>one('#resumeList button'),'session');one('#resumeList button').click();
+    await wait(()=>one('.scene-card .primary'),'scene');
+    for(const id of ['homeRulesetOpen','campaignExport'])if(!by(id).offsetWidth)throw Error(id);
+    by('campaignExport').click();
+    if(!by('snapshotDialog').open||by('snapshotExport').hidden)throw Error('export dialog');
+    by('snapshotCancel').click();
+    by('homeRulesetOpen').click();
+    await wait(()=>one('[data-definition-close]')?.offsetWidth,'rulesets');
+    one('[data-definition-close]').click();
+    await wait(()=>!one('[data-definition-close]').offsetWidth,'close rulesets');
+    one('.scene-card .primary').click();await wait(()=>!by('workspace').hidden,'workspace');
+    one('[data-mode=build]').click();by('mediaLibraryToggle').click();await panel('media');
+    await wait(()=>one('[data-ui=emptyGallery]:not([hidden])'),'empty library');
+    const zone=one('.media-dropzone');
+    if(!zone.offsetWidth||!one('.media-toolbar input[type=search]')||!one('.media-dropzone [webkitdirectory]')||!one('.gallery[data-view=small]')||!one('.tree-pane .tree-add-floor')?.offsetWidth)throw Error('library controls');
+    const sample=document.createElement('canvas'),transfer=new DataTransfer();
+    sample.width=sample.height=32;sample.getContext('2d').fillRect(0,0,32,32);
+    transfer.items.add(new File([await new Promise(r=>sample.toBlob(r))],'sample.png',{type:'image/png'}));
+    zone.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true}));
+    const fileCards=()=>document.querySelectorAll('.gallery .asset:not(.folder)');
+    await wait(()=>fileCards()[0]?.offsetWidth,'uploaded image');
+    const dbl=node=>node.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+    dbl(fileCards()[0]);await wait(()=>one('.media-large-preview')?.naturalWidth,'preview');
+    one('.media-dialog[open]').close();
+    fileCards()[0].click();one('[data-ui=placeSelected]').click();
+    await wait(()=>one('.tree-element-row')&&by('toast').textContent.includes('Объекты'),'top visual layer');
+    await wait(()=>one('.tree-element-row.selected')&&!one('[data-ui=treeOptions]').hidden,'reveal on placement');
+    one('[data-ui=treeOptions]').click();
+    const transform=[...document.querySelectorAll('.scene-context-menu button')].find(b=>b.textContent.includes('Трансформация'));
+    transform.click();
+    const form=one('.media-transform form');
+    if(form.elements.namedItem('width').value!=='32')throw Error('transform width');
+    form.elements.namedItem('width').value='35';form.requestSubmit();
+    await wait(()=>!one('.media-transform')&&by('elementWidth').value==='35','resize selected image');
+    one('[data-ui=viewMenu] summary').click();one('button[data-view=list]').click();
+    if(!one('.gallery[data-view=list]')||one('[data-ui=viewMenu]').open)throw Error('list view');
+    one('button[data-view=small]').click();fileCards()[0].click();
+    const mediaKey=(code,key=code.replace('Key','').toLowerCase())=>by('mediaLibraryMount').dispatchEvent(new KeyboardEvent('keydown',{code,key,ctrlKey:key!=='Delete',bubbles:true,cancelable:true}));
+    mediaKey('KeyD');
+    await wait(()=>fileCards().length===2,'duplicate in root');
+    mediaKey('KeyA');mediaKey('KeyC','с');
+    const previousPrompt=window.prompt;
+    try{window.prompt=()=>'Samples';one('[data-ui=newFolder]').click();}finally{window.prompt=previousPrompt;}
+    await wait(()=>one('.asset.folder'),'target folder');
+    dbl(one('.asset.folder'));
+    if(one('[data-ui=address]').textContent!=='/Медиатека/Samples')throw Error('address');
+    mediaKey('KeyV','м');
+    await wait(()=>fileCards().length===2&&one('#editorHistory [data-direction=undo]').title.includes('Медиатека'),'batch paste');
+    const previousConfirm=window.confirm;
+    try{
+     window.confirm=()=>true;
+     mediaKey('KeyZ');await wait(()=>fileCards().length===0,'undo batch');
+     mediaKey('KeyY');await wait(()=>fileCards().length===2,'redo batch');
+     mediaKey('KeyA');let asked=0;window.confirm=()=>++asked>1;
+     mediaKey('Delete','Delete');mediaKey('Delete','Delete');
+     if(asked!==2)throw Error('delete confirmation');
+     await wait(()=>fileCards().length===0,'removed copies');
+    }finally{window.confirm=previousConfirm;}
+    one('[data-ui=navBack]').click();
+    await wait(()=>fileCards().length===2,'originals preserved');
+    const folderInput=one('.media-dropzone [webkitdirectory]'),directory=new DataTransfer();
+    const nested=new File([transfer.files[0]],'child.png',{type:'image/png'});
+    Object.defineProperty(nested,'webkitRelativePath',{value:'Uploaded/Sub/child.png'});
+    directory.items.add(nested);folderInput.files=directory.files;folderInput.dispatchEvent(new Event('change'));
+    await wait(()=>one('.asset[data-path="Uploaded"]'),'folder import');
+    dbl(one('.asset[data-path="Uploaded"]'));dbl(one('.asset[data-path="Uploaded/Sub"]'));
+    await wait(()=>one('.asset[data-path="Uploaded/Sub/child.png"]'),'nested import');
+    one('[data-ui=address] button').click();
+    await wait(()=>one('.asset[data-path="Samples"]'),'return to root');
+    by('mapTab').click();await panel('map');
+    await wait(()=>one('.tree-boundaries')?.offsetWidth,'boundaries');
+    if(!by('dockOptions').offsetWidth||by('dockTitle').textContent!=='Границы')throw Error('boundaries header');
+    by('mediaLibraryToggle').click();await panel('media');
+    const floorName=()=>one('.tree-floor-name');
+    await wait(()=>floorName()?.offsetWidth,'layer tree');
+    const originalName=floorName().textContent;
+    floorName().click();
+    let rename=one('.tree-rename');rename.value='Мастерская';
+    rename.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    await wait(()=>floorName()?.textContent==='Мастерская','rename floor on Enter');
+    floorName().click();rename=one('.tree-rename');rename.value=originalName;rename.blur();
+    await wait(()=>floorName()?.textContent===originalName,'rename floor on blur');
+    by('obstaclesTab').click();await panel('obstacles');
+    const help=by('obstacleHelp'),toggleHelp=one('[aria-controls=obstacleHelp]');
+    await wait(()=>help.offsetWidth&&one('.dock-caption .obstacle-floor-buttons button')?.offsetWidth,'help and floor picker');
+    if(document.querySelectorAll('#obstaclesMount .obstacle-dash-switch').length!==1)throw Error('dash switches');
+    const dash=one('.obstacle-dash-switch'),dashOn=()=>dash.getAttribute('aria-checked')==='true';
+    dash.click();await wait(()=>!dashOn()&&!dash.disabled,'hide dashes');
+    if(!one('.obstacle-preset-dash').style.color)throw Error('missing dash sample');
+    dash.click();await wait(()=>dashOn()&&!dash.disabled,'show dashes');
+    if(document.querySelectorAll('.obstacle-tool-grid button').length!==4)throw Error('obstacle tools');
+    one('.obstacle-help-close').click();if(!help.hidden)throw Error('close help');
+    by('mapTab').click();await panel('map');by('obstaclesTab').click();await panel('obstacles');
+    if(help.offsetWidth)throw Error('unexpected automatic help');
+    toggleHelp.click();if(!help.offsetWidth)throw Error('manual help');
+    toggleHelp.click();
+    by('transitionsTab').click();await panel('transitions');
+    by('objectPresetsToggle').click();await panel('presets');
+    by('mapTab').click();await panel('map');
+    one('[data-find]').click();
+    const found=[...by('commandResults').querySelectorAll('button')].find(b=>b.textContent.includes('Дозорный'));
+    if(!found)throw Error(by('commandResults').textContent);found.click();
+    await panel('sheet');await wait(()=>by('characterPanel').dataset.characterId,'character');
+    const back=by('characterBestiaryLink');
+    if(!back.offsetWidth||!back.textContent.includes('Границы'))throw Error('back '+back.textContent);
+    back.click();await panel('map');
+    by('bestiaryToggle').click();await panel('bestiary');
+    await wait(()=>one('.bestiary-card[aria-label="Дозорный"]'),'bestiary entry');
+    const card=one('.bestiary-card[aria-label="Дозорный"]');
+    card.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+    const context=one('.bestiary-context[open]');
+    if(!context||!context.textContent.includes('Открыть чарлист'))throw Error('character context menu');
+    context.close();card.click();await panel('sheet');
+    if(!back.textContent.includes('Бестиарий'))throw Error('bestiary return');
+    back.click();await panel('bestiary');
+    one('[data-mode=game]').click();
+    one('[data-initiative-toggle]').click();await panel('combat');
+    one('.actor-shortcuts button[title^="Эмоуты"]').click();
+    if(!by('placeholderDialog').open||!by('placeholderDialog').textContent.includes('Заглушка'))throw Error('placeholder');
+    by('placeholderDialog').close();
+    await sleep(100);
+    const action=text=>[...one('.map-initiative').querySelectorAll('button')].find(b=>b.textContent===text);
+    const original=window.prompt;window.prompt=()=>'10';action('Добавить выбранный токен').click();window.prompt=original;
+    await wait(()=>!action('Начать бой').disabled,'initiative');action('Начать бой').click();
+    await wait(()=>one('.combat-hud:not([hidden])'),'combat HUD');
+    if(!one('#sceneTabs .has-battle'))throw Error('missing battle marker');
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&!one('.combat-hud.intro-running'))throw Error('combat intro');
+    await wait(()=>!one('.combat-hud.intro-running'),'animation');
+   })()`)
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1920, "height": 900, "deviceScaleFactor": 1, "mobile": false})
+		eval(`(async()=>{
+    await wait(()=>one('.combat-hud.in-header'),'turn controls in header');
+    const rect=s=>one(s).getBoundingClientRect(),hud=rect('.combat-hud'),end=rect('.combat-hud-end');
+    if(hud.top!==0||hud.left<rect('#sceneTabs').right||end.right>Math.min(rect('.header-right').left,rect('#sceneDock').left))throw Error('overlapping turn controls');
+    const {createDicePanel,DiceRuntime}=await import('/dice/dice.js');
+    const root=createDicePanel(document.createElement('div')),dice=new DiceRuntime(root,{});
+    dice.setScene('test','gm');
+    dice.showActionNotice({id:'notice',sceneId:'test',userId:'gm',actionName:'Бросить гранату',messages:['Поддержка использовала зажигательную гранату.']},false);
+    const card=dice.overlay,close=card.querySelector('.dice-overlay-close');
+    card.style.setProperty('--dice-overlay-center','50px');
+    const box=card.getBoundingClientRect();
+    if(box.width>441||box.height>105||close.getBoundingClientRect().left<box.right-42||!card.contains(document.elementFromPoint(innerWidth/2,50)))throw Error('oversized or covered action result '+JSON.stringify(box));
+    close.click();if(!card.hidden)throw Error('close result');
+    card.remove();root.diceUI.journal.remove();
+   })()`)
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1050, "height": 700, "deviceScaleFactor": 1, "mobile": false})
+		eval(`(async()=>{
+    await wait(()=>one('.combat-hud').getBoundingClientRect().top>=one('.table-header').getBoundingClientRect().bottom,'narrow HUD clears header');
+    one('[title="Перейти к реальному времени"]').click();
+    await wait(()=>one('.combat-hud').hidden,'end combat');
+   })()`)
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": false})
+		// A GM can inspect a draft without publishing it to the player.
+		setPublished := func(value bool) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for _, scene := range session.Scenes {
+				scene.Published = value
+				if !value && sceneVisible(scene, session.Members[session.Keys[player["key"]]]) {
+					t.Fatal("draft visible to a player")
+				}
+			}
+		}
+		setPublished(false)
+		eval(`(async()=>{one('[data-panel=npc]').click();await panel('npc');await sleep(200);
+    if(one('.vision-menu').offsetWidth||by('previewFog').offsetWidth)throw Error('unexpected GM vision menu');
+    by('playerView').click();await wait(()=>by('app').dataset.workspace==='player'&&!by('gmView').disabled,'preview');
+    const fog=by('previewFog'),fogOn=()=>fog.getAttribute('aria-pressed')==='true';
+    await wait(()=>fog.offsetWidth&&!fog.disabled&&fogOn()&&one('.vision-menu').offsetWidth,'preview fog control');
+    const wall=()=>one('.vision-occlusion svg path[stroke="#ded6be"]');
+    await wait(wall,'default dash colour');
+    const {journal}=await import('/diagnostics/diagnostic-journal.js');
+    const snapshot=()=>{window.dispatchEvent(new Event('atlas-diagnostic-export'));return journal.context};
+    try{await wait(()=>{const c=snapshot();return c.preview&&c.published===false&&c.region&&c.elements>0&&c.fog_patches>0&&c.fog_tiles>0},'draft map and explored tiles');}
+    catch(e){throw Error(e.message+' '+JSON.stringify(snapshot()));}
+    // Sample the real canvas before the next network packet, then after a slow turn.
+    const {FogOfWar}=await import('/vision/fog.js');
+    const {VisionMask,visionContains}=await import('/vision/vision.js');
+    const {VisionPredictor}=await import('/vision/vision-prediction.js');
+    const layer=new FogOfWar(),mask=new VisionMask(),predictor=new VisionPredictor();
+    const eye={id:'a',center:{x:80,y:80},radius:70,heading:0,angle:90};
+    const right={mode:'selected',floorId:'low',hideOutsideVision:true,fog:{id:'g',step:2},
+     predictionGeometryPublic:true,predictionGeometry:{edges:[],smoke:[]},predictionEyes:[eye],
+     masks:[[{x:80,y:80},{x:130,y:30},{x:130,y:130}]]};
+    layer.configure({id:'c',scene:{id:'s'},you:{id:'u'},vision:right,currentFloorId:'low',floors:{low:{}}});
+    const turn=predictor.render(right,{id:'a',floorId:'low',x:80,y:80,heading:180,stable:true},{now:1});
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+    const frame=(base,display,now)=>{
+     layer.frame(base,false,now,display);
+     mask.draw(ctx,display,{x:0,y:0,scale:1},160,160,1,{fog:layer,softEdges:true,now});
+    };
+    const alpha=x=>mask.canvas.getContext('2d').getImageData(x,80,1,1).data[3];
+    frame(right,turn,1);
+    if(alpha(45)>5||alpha(115)>160||visionContains(turn,'low',45,80))throw Error('rotation lost terrain or exposed live objects');
+    const left={...right,masks:turn.masks,predictionEyes:[{...eye,heading:180}]};
+    frame(left,left,100);frame(right,right,150);frame(right,right,1650);
+    if(alpha(45)<145||alpha(45)>160||alpha(115)>5)throw Error('exploration lost after turning back');
+    mask.clear();
+    if(!by('headerLogDownload').offsetWidth)throw Error('missing log button');
+    const click=HTMLAnchorElement.prototype.click;let exported;
+    try{
+     HTMLAnchorElement.prototype.click=function(){exported=this.download};
+     by('headerLogDownload').click();
+    }finally{HTMLAnchorElement.prototype.click=click;}
+    if(!exported?.startsWith('atlas-client-'))throw Error('log export');
+    if(by('toast').textContent.includes('Сцена недоступна'))throw Error('draft preview rejected');
+    if(one('.vision-occlusion svg path[stroke="#e7b579"]'))throw Error('secret door outline exposed');
+    fog.click();await wait(()=>!fogOn()&&!fog.disabled&&!one('.vision-occlusion'),'disable preview fog');
+    fog.click();await wait(()=>fogOn()&&wall(),'restore preview fog');
+    fog.click();await wait(()=>!fogOn()&&!fog.disabled,'disable until exit');
+   by('objectsTab').click();await panel('actors');
+    by('gmView').click();await wait(()=>!by('playerView').disabled&&!fog.offsetWidth&&!one('.vision-occlusion'),'full GM view');await panel('npc');
+    by('playerView').click();await wait(()=>fog.offsetWidth&&fogOn()&&wall(),'re-enter preview with scene fog');await panel('actors');by('sidebarToggle').click();
+    await sleep(350);
+   })()`)
+		mouse := func(kind string, x, y, buttons int) {
+			call("Input.dispatchMouseEvent", map[string]any{"type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1})
+		}
+		mouse("mousePressed", 720, 525, 1)
+		mouse("mouseReleased", 720, 525, 0)
+		eval(`(async()=>{await panel('sheet');await wait(()=>by('characterPanel').dataset.characterId,'player sheet');by('sidebarToggle').click()})()`)
+		eval(`(async()=>{by('objectsTab').click();await panel('actors');await sleep(100)})()`)
+		eval(`(async()=>{by('gmView').click();await wait(()=>!by('playerView').disabled,'return');await panel('npc');one('[data-mode=build]').click();by('mapTab').click();await panel('map');
+   by('playerView').click();await panel('actors');by('sidebarToggle').click();
+   by('gmView').click();await panel('map');
+   by('playerView').click();await wait(()=>!by('gmView').disabled&&!by('gmView').hidden,'collapsed preview');
+   if(!by('sceneDock').hidden)throw Error('preview reopened a collapsed panel');
+   by('panelEdge').click();await panel('actors');
+   by('gmView').click();await panel('map');await sleep(100)})()`)
+		setPublished(true)
+		mouse("mousePressed", 1081, 260, 1)
+		mouse("mouseMoved", 1280, 260, 1)
+		mouse("mouseReleased", 1280, 260, 0)
+		eval(`(async()=>{await wait(()=>by('sceneDock').hidden,'drag collapse');by('panelEdge').click();await panel('map');by('sidebarToggle').click();await sleep(250)})()`)
+		mouse("mousePressed", 720, 525, 1)
+		mouse("mouseReleased", 720, 525, 0)
+		eval(`(async()=>{await panel('sheet');by('workspaceSettings').click();await wait(()=>by('workspaceDialog').open,'settings')})()`)
+		eval(`(async()=>{
+    by('workspaceDialog').close();by('sidebarToggle').click();
+    await wait(()=>document.elementFromPoint(320,420)===by('board'),'canvas after dialog');
+    const pen=one('[aria-label="Кисть"]');pen.click();
+    await wait(()=>pen.getAttribute('aria-pressed')==='true','brush active');
+    const brush=one('.map-brush-panel'),sizes=brush.querySelectorAll('input[type=range]');
+    if(sizes.length!==2||one('.map-tools-strip [aria-label="Ластик"]')||brush.scrollWidth>brush.clientWidth)throw Error('combined brush');
+    if(brush.offsetWidth!==255||brush.offsetHeight>100)throw Error('brush dimensions '+brush.offsetWidth+' x '+brush.offsetHeight);
+    sizes[0].value=8;sizes[0].dispatchEvent(new Event('input'));
+    sizes[1].value=28;sizes[1].dispatchEvent(new Event('input'));
+    if([...brush.querySelectorAll('output')].map(n=>n.value).join()!=='8,28')throw Error('brush sizes');
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   })()`)
+		// The press sends a dot, then the release sends a second batch. Both
+		// must disappear with one editor shortcut and reappear with one redo.
+		mouse("mousePressed", 320, 420, 1)
+		mouse("mouseMoved", 420, 420, 1)
+		mouse("mouseReleased", 520, 420, 0)
+		eval(`
+   function hasPaint(){
+    const canvas=one('.map-ink-canvas'),box=canvas.getBoundingClientRect();
+    if(canvas.hidden||!box.width)return false;
+    return canvas.getContext('2d').getImageData((420-box.x)*canvas.width/box.width,(420-box.y)*canvas.height/box.height,1,1).data[3]>0;
+   }
+   function shortcut(code){by('board').dispatchEvent(new KeyboardEvent('keydown',{code,ctrlKey:true,cancelable:true,bubbles:true}))}
+   (async()=>{
+    await wait(()=>hasPaint()&&one('#editorHistory [data-direction=undo]').title.includes('Кисть'),'stroke');
+    shortcut('KeyZ');await wait(()=>one('.map-ink-canvas').hidden,'whole stroke undo');
+    shortcut('KeyY');await wait(hasPaint,'whole stroke redo');
+   })()`)
+		for _, kind := range []string{"mousePressed", "mouseMoved", "mouseReleased"} {
+			buttons := 2
+			if kind == "mouseReleased" {
+				buttons = 0
+			}
+			x := 420
+			if kind == "mousePressed" {
+				x = 380
+			}
+			call("Input.dispatchMouseEvent", map[string]any{"type": kind, "x": x, "y": 420, "button": "right", "buttons": buttons, "clickCount": 1})
+		}
+		eval(`(async()=>{
+    await wait(()=>!hasPaint()&&one('#editorHistory [data-direction=undo]').title.includes('Ластик'),'eraser');
+    shortcut('KeyZ');await wait(hasPaint,'undo eraser');
+    shortcut('KeyY');await wait(()=>!hasPaint(),'redo eraser');
+    if(one('.scene-context-menu')||!one('.map-brush-panel').offsetHeight)throw Error('right mouse in brush');
+    one('[aria-label="Закрыть кисть"]').click();
+    if(!one('.map-brush-panel').hidden)throw Error('brush close');
+    const undo=one('#editorHistory [data-direction=undo]'),redo=one('#editorHistory [data-direction=redo]');
+    const prompt=window.prompt,confirm=window.confirm;
+    by('mediaLibraryToggle').click();await panel('media');
+    window.prompt=()=>'Слой после штриха';one('.tree-floor.active .tree-create-layer').click();window.prompt=prompt;
+    await wait(()=>undo.title.includes('Правка слоя'),'layer above stroke');
+    by('sidebarToggle').click();await wait(()=>by('sceneDock').hidden,'close layers');
+    window.confirm=()=>true;shortcut('KeyZ');window.confirm=confirm;
+    await wait(()=>undo.title.includes('Ластик')&&redo.title.includes('Правка слоя'),'layer undo');
+    shortcut('KeyZ');await wait(hasPaint,'stroke under layer');
+    shortcut('KeyY');await wait(()=>!hasPaint()&&redo.title.includes('Правка слоя'),'stroke before layer redo');
+    one('[aria-label="Кисть"]').click();
+   })()`)
+		mouse("mousePressed", 420, 420, 1)
+		mouse("mouseReleased", 420, 420, 0)
+		eval(`(async()=>{
+    await wait(()=>hasPaint()&&one('#editorHistory [data-direction=redo]').getAttribute('aria-disabled')==='true','new drawing invalidates layer redo');
+    one('[aria-label="Кисть"]').click();
+   })()`)
+		// The canvas is ephemeral. In particular a new brush stroke must
+		// invalidate a persistent redo without itself surviving a restart.
+		stored, err := s.database.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, edit := range stored.Sessions[gm["session"]].edits {
+			if edit.Kind == inkEditKind || edit.Kind == "layerCreate" && edit.Redo {
+				t.Fatalf("orphaned editor entry on disk: %s", edit.Kind)
+			}
+		}
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1050, "height": 700, "deviceScaleFactor": 1, "mobile": false})
+		eval(`(async()=>{by('mediaLibraryToggle').click();await panel('media');by('sidebarResize').dispatchEvent(new KeyboardEvent('keydown',{key:'Home'}));if(by('sceneDock').offsetWidth!==478)throw Error('minimum width');
+    for(const el of [one('#mediaLibraryMount .explorer-head'),one('.media-dropzone'),one('.media-foot')]){
+     if(!el.offsetHeight||el.scrollWidth>el.clientWidth)throw Error('media overflow '+el.className);
+    }
+    const row=one('.tree-floor-row');
+    if(!row.offsetWidth||row.scrollWidth>row.clientWidth||one('.tree-floor-name').offsetWidth<45||!one('.tree-create-layer').offsetWidth)throw Error('narrow floor header');
+    one('.tree-floor-name').click();
+    const edit=one('.tree-rename');edit.value='Отменить';
+    edit.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+    if(one('.tree-rename')||one('.tree-floor-name').textContent==='Отменить'||by('sceneDock').hidden)throw Error('cancel rename');
+    const previous=window.prompt;
+    try{window.prompt=()=>'Второй этаж';one('.tree-add-floor').click();}finally{window.prompt=previous;}
+    await wait(()=>document.querySelectorAll('.tree-floor').length===2&&!one('.tree-add-floor'),'second floor');})()`)
+		// Drag an image onto an empty floor, then between two consecutive images.
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": false})
+		eval(`(async()=>{
+   const control=by('mapUpload'),transfer=new DataTransfer(),pic=document.createElement('canvas');
+   for(const n of [1,2]){
+    pic.getContext('2d').fillRect(n,n,10,10);
+    transfer.items.add(new File([await new Promise(r=>pic.toBlob(r))],'extra'+n+'.png',{type:'image/png'}));
+   }
+   control.files=transfer.files;control.dispatchEvent(new Event('change'));
+   await wait(()=>document.querySelectorAll('.tree-element-row').length===3,'more images');
+  })()`)
+		eval(`
+   var movingID=one('.tree-element-row').dataset.elementId,imageRow=()=>one('.tree-element-row[data-element-id="'+movingID+'"]'),sourceFloor=imageRow().dataset.floorId;
+   var sourceRows=()=>[...document.querySelectorAll('.tree-element-row')].filter(row=>row.dataset.floorId===sourceFloor);
+   var otherFloor=()=>[...document.querySelectorAll('.tree-floor')].find(row=>row.dataset.floorId!==sourceFloor);
+   function center(el){const r=el.getBoundingClientRect();return [Math.round(r.left+r.width/2),Math.round(r.top+r.height/2)]}
+   true`)
+		pointOn := func(selector string) (int, int) {
+			var pt [2]int
+			if err := json.Unmarshal([]byte(eval("center("+selector+")")), &pt); err != nil {
+				t.Fatal(err)
+			}
+			return pt[0], pt[1]
+		}
+		eval(`wait(()=>one('.gallery .asset[data-path="sample.png"]'),'drag source')`)
+		x, y := pointOn(`one('.gallery .asset[data-path="sample.png"]')`)
+		mouse("mousePressed", x, y, 1)
+		x, y = pointOn(`one('.gallery .asset[data-path="Samples"]')`)
+		mouse("mouseMoved", x, y, 1)
+		mouse("mouseReleased", x, y, 0)
+		eval(`(async()=>{
+    await wait(()=>!one('.gallery .asset[data-path="sample.png"]')&&one('#editorHistory [data-direction=undo]').title.includes('Медиатека'),'drag into folder');
+    shortcut('KeyZ');
+    await wait(()=>one('.gallery .asset[data-path="sample.png"]'),'undo drag');
+    if(one('.media-drag-ghost').offsetWidth)throw Error('drag cleanup');
+    })()`)
+		x, y = pointOn(`one('.gallery .asset[data-path="sample.png"]')`)
+		mouse("mousePressed", x, y, 1)
+		x, y = pointOn(`one('.tree-floor.active .tree-layer-visual .tree-layer-row')`)
+		mouse("mouseMoved", x, y, 1)
+		mouse("mouseReleased", x, y, 0)
+		eval(`(async()=>{
+    await wait(()=>sourceRows().length===4&&one('.tree-floor.active .tree-layer-visual .tree-element-row.selected')&&one('#editorHistory [data-direction=undo]').title.includes('Размещение элемента'),'drop onto layer');
+    const originalConfirm=window.confirm;
+    try{window.confirm=()=>true;shortcut('KeyZ');}finally{window.confirm=originalConfirm;}
+    await wait(()=>sourceRows().length===3&&by('saveStatus').textContent==='Изменения приняты','undo placement');
+    })()`)
+		x, y = pointOn("imageRow().querySelector('.tree-item-name')")
+		mouse("mousePressed", x, y, 1)
+		x, y = pointOn("otherFloor().querySelector('.tree-floor-name')")
+		mouse("mouseMoved", x, y, 1)
+		eval(`wait(()=>otherFloor().querySelector('.tree-layer-visual'),'auto expand floor')`)
+		x, y = pointOn("otherFloor().querySelector('.tree-layer-visual .tree-layer-row')")
+		mouse("mouseMoved", x, y, 1)
+		mouse("mouseReleased", x, y, 0)
+		eval(`wait(()=>imageRow()?.dataset.floorId===otherFloor().dataset.floorId&&otherFloor().classList.contains('active'),'move image')`)
+		x, y = pointOn("imageRow().querySelector('.tree-item-name')")
+		mouse("mousePressed", x, y, 1)
+		x, y = pointOn("sourceRows()[0]")
+		mouse("mouseMoved", x, y+5, 1)
+		mouse("mouseReleased", x, y+5, 0)
+		eval(`(async()=>{
+   const inserted=()=>sourceRows().length===3&&sourceRows()[1].dataset.elementId===movingID;
+   await wait(inserted,'insert between images');
+   const previous=window.confirm;
+   try{
+    window.confirm=()=>true;
+    shortcut('KeyZ');await wait(()=>imageRow()?.dataset.floorId===otherFloor().dataset.floorId&&sourceRows().length===2,'undo insert');
+    shortcut('KeyY');await wait(inserted,'redo insert');
+   }finally{window.confirm=previous}
+  })()`)
+		eval(`by('mapTab').click();by('sidebarResize').dispatchEvent(new KeyboardEvent('keydown',{key:'Home'}));window.confirm=()=>true;true`)
+		for _, kind := range []string{"movement", "render"} {
+			eval(`(async()=>{
+    one('[data-area="` + kind + `"] [aria-label="Кисть"]').click();
+    await wait(()=>one('.tree-boundary-size'),'boundary brush');
+    const tools=one('.tree-areas-tools'),clear=tools.lastChild;
+    if(tools.children.length!==4||!tools.children[1].querySelector('path')||clear.offsetHeight!==clear.offsetWidth||tools.scrollWidth>tools.clientWidth)throw Error('boundary tools');
+    if(document.querySelectorAll('.tree-boundary-size input').length!==2||one('.tree-boundary-size').scrollWidth>one('.tree-boundary-size').clientWidth)throw Error('boundary sizes');
+    window.boundaryPanel=one('.tree-boundaries');
+   })()`)
+			mouse("mousePressed", 320, 420, 1)
+			mouse("mouseMoved", 420, 420, 1)
+			mouse("mouseMoved", 450, 470, 1)
+			mouse("mouseReleased", 520, 460, 0)
+			eval(`(async()=>{
+    await wait(()=>!boundaryPanel.isConnected&&one('#editorHistory [data-direction=undo]').title.includes('Границы этажа'),'paint boundary');
+    window.boundaryPanel=one('.tree-boundaries');
+   })()`)
+			for i, event := range []string{"mousePressed", "mouseMoved", "mouseReleased"} {
+				y := 420
+				if kind == "movement" {
+					y += (i - 1) * 60
+				}
+				buttons := 2
+				if event == "mouseReleased" {
+					buttons = 0
+				}
+				call("Input.dispatchMouseEvent", map[string]any{"type": event, "x": 380, "y": y, "button": "right", "buttons": buttons, "clickCount": 1})
+			}
+			eval(`(async()=>{
+    await wait(()=>!boundaryPanel.isConnected,'erase boundary');
+    if(one('.scene-context-menu'))throw Error('brush context menu');
+    for(const key of ['KeyZ','KeyZ','KeyY','KeyY','KeyZ','KeyZ']){
+     const previous=one('.tree-boundaries');
+     shortcut(key);await wait(()=>!previous.isConnected,'boundary '+key);
+    }
+    await wait(()=>one('#editorHistory [data-direction=undo]').title.includes('Правка элементов'),'one edit per gesture');
+   })()`)
+		}
+		eval(`(async()=>{
+    by('mediaLibraryToggle').click();await panel('media');
+    by('transitionsTab').click();await panel('transitions');
+    const caption=one('.dock-caption');
+    if(by('dockTitle').offsetWidth||caption.scrollWidth>caption.clientWidth||document.querySelectorAll('#transitionCreators button').length!==2||!by('sidebarToggle').offsetWidth)throw Error('transition header');
+   })()`)
+		for i := 0; i < 2; i++ {
+			eval(fmt.Sprintf("by('transitionCreators').children[%d].click();true", i))
+			for _, x := range []int{320, 520} {
+				mouse("mousePressed", x, 390+i*120, 1)
+				mouse("mouseReleased", x, 390+i*120, 0)
+			}
+			eval(fmt.Sprintf("wait(()=>document.querySelectorAll('.transition-pair').length===%d&&!one('.transition-create').disabled,'new transition')", i+1))
+		}
+		eval(`(async()=>{
+    const cards=[...document.querySelectorAll('.transition-point')];
+    if(cards[0].offsetTop!==cards[1].offsetTop||cards.some(c=>c.scrollWidth>c.clientWidth||!c.querySelector('.transition-eye').offsetWidth))throw Error('narrow transition cards');
+    const eyes=()=>[...document.querySelectorAll('.transition-eye')].map(b=>b.getAttribute('aria-pressed')==='true');
+    const global=()=>one('.transitions-visibility'),undo=()=>one('#editorHistory [data-direction=undo]').title;
+    one('.transition-eye').click();
+    if(global().getAttribute('aria-pressed')!=='mixed'||eyes().filter(Boolean).length!==1)throw Error('single transition endpoint');
+    global().click();
+    await wait(()=>eyes().every(Boolean)&&undo().includes('Видимость переходов')&&by('saveStatus').textContent==='Изменения приняты','show transitions');
+    shortcut('KeyZ');
+    await wait(()=>eyes().filter(Boolean).length===1&&eyes()[0]&&!undo().includes('Видимость переходов'),'undo global visibility');
+   })()`)
+		snapshot, err := s.database.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded := snapshot.Sessions[gm["session"]]
+		checkedMarker := false
+		for _, sc := range loaded.Scenes {
+			for _, tr := range sc.Transitions {
+				if tr.VisibleEndpoint != "endpointA" {
+					continue
+				}
+				checkedMarker = true
+				view := s.snapshotSceneAtFloor(loaded, loaded.Members[loaded.Keys[player["key"]]], sc.ID, nil, tr.EndpointA.FloorID).(map[string]any)
+				markers := view["transitionMarkers"].([]map[string]any)
+				if len(markers) != 1 || markers[0]["position"] != tr.EndpointA.Position {
+					t.Fatalf("unexpected player markers: %v", markers)
+				}
+			}
+		}
+		if !checkedMarker {
+			t.Fatal("missing saved endpoint visibility after undo")
+		}
+		eval(`(async()=>{
+    const global=()=>one('.transitions-visibility');
+    shortcut('KeyY');await wait(()=>global().getAttribute('aria-pressed')==='true','redo visibility');
+    global().click();await wait(()=>global().getAttribute('aria-pressed')==='false'&&by('saveStatus').textContent==='Изменения приняты','hide all transitions');
+   })()`)
+		mouse("mousePressed", 320, 390, 1)
+		mouse("mouseReleased", 320, 390, 0)
+		eval(`(async()=>{
+    const partner=()=>one('.transition-point.selected + .transition-point');
+    await wait(partner,'select A');
+    const floor=()=>partner()?.querySelector('.transition-floor-label.active').textContent;
+    const before=floor();
+    partner().querySelector('.transition-floor-switch').click();
+    await wait(()=>partner()&&floor()!==before&&by('saveStatus').textContent==='Изменения приняты','move B to another floor');
+    window.expectedFloor=floor();
+   })()`)
+		mouse("mousePressed", 520, 390, 1)
+		mouse("mouseReleased", 520, 390, 0)
+		eval(`wait(()=>one('.transition-point + .transition-point.selected')&&by('sceneLabel').textContent===expectedFloor,'click faded B to change floor')`)
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 780, "deviceScaleFactor": 1, "mobile": false})
+		eval(`(async()=>{by('bestiaryToggle').click();await panel('bestiary');if(by('sceneDock').offsetWidth!==238||by('sceneDock').getBoundingClientRect().right!==innerWidth)throw Error('mobile dock')})()`)
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": false})
+		saved, _ = json.Marshal([]map[string]string{player})
+		quoted, _ = json.Marshal(string(saved))
+		eval(`localStorage.setItem('atlas-sessions',` + string(quoted) + `);true`)
+		navigate()
+		eval(workspaceHelpers + `
+   (async()=>{
+    await wait(()=>one('#resumeList button'),'player session');one('#resumeList button').click();
+    await wait(()=>one('.scene-card .primary'),'scene');
+    if(by('homeRulesetOpen').offsetWidth||by('campaignExport').offsetWidth)throw Error('GM tools for player');
+    one('.scene-card .primary').click();await wait(()=>!by('workspace').hidden&&one('.token-row'),'player scene');
+    if(by('modeSwitch').offsetWidth||by('workspaceSettings').offsetWidth||by('previewFog').offsetWidth)throw Error('GM controls visible to player');
+    await wait(()=>one('.vision-occlusion'),'actual player fog');
+    await sleep(200);
+   })()`)
+		mouse("mousePressed", 840, 525, 1)
+		mouse("mouseReleased", 840, 525, 0)
+		eval(`(async()=>{await sleep(150);if(!by('sceneDock').hidden)throw Error('foreign sheet')})()`)
+		mouse("mousePressed", 720, 525, 1)
+		mouse("mouseReleased", 720, 525, 0)
+		eval(`(async()=>{
+    await wait(()=>by('sceneDock').dataset.panel==='sheet'&&by('characterName').textContent.includes('Дозорный'),'own sheet');
+    by('characterBestiaryLink').click();
+    await wait(()=>by('sceneDock').dataset.panel==='actors','player roster');
+   })()`)
+		if len(browserErrors) > 0 {
+			t.Fatal(browserErrors)
+		}
+		return
+	}
 	eval(`
  var sentCommands=[],sceneSocket={connections:0,snapshot:null},TestNativeWebSocket=window.WebSocket;
  const sendOriginal=TestNativeWebSocket.prototype.send;
@@ -174,16 +753,32 @@ func TestBrowser(t *testing.T) {
  const hidden=[...document.querySelectorAll('.scene-card')].find(card=>card.textContent.includes('Hidden Browser'));if(!hidden||!hidden.classList.contains('gm-only'))throw Error('hidden scene card missing');
  hidden.querySelector('.primary').click();await wait(()=>!document.getElementById('workspace').hidden);
  if(document.getElementById('sceneTabs').hidden)throw Error('scene tabs hidden inside scene');
- if(document.getElementById('sidebarMap').hidden||!document.getElementById('sidebarObjects').hidden||!document.getElementById('sidebarMembers').hidden)throw Error('map sidebar is not default');
- document.getElementById('objectsTab').click();if(document.getElementById('sidebarObjects').hidden||!document.getElementById('sidebarMap').hidden)throw Error('objects sidebar did not open');
- document.getElementById('membersTab').click();if(document.getElementById('sidebarMembers').hidden||!document.getElementById('sidebarObjects').hidden)throw Error('members sidebar did not open');
- document.getElementById('mapTab').click();document.getElementById('sidebarToggle').click();if(!document.getElementById('sidebarFrame').classList.contains('collapsed'))throw Error('sidebar did not collapse');
- document.getElementById('objectsTab').click();if(document.getElementById('sidebarFrame').classList.contains('collapsed')||document.getElementById('sidebarObjects').hidden)throw Error('scene tab did not restore sidebar');
+ const dock=document.getElementById('sceneDock'),edge=document.getElementById('panelEdge'),modes=document.querySelectorAll('#modeSwitch button');
+ if(!dock.hidden||edge.hidden||modes[0].dataset.mode!=='build'||modes[1].dataset.mode!=='game')throw Error('scene workspace is not ready');
+ modes[0].click();document.getElementById('mapTab').click();
+ if(dock.hidden||dock.dataset.panel!=='map'||Math.abs(dock.getBoundingClientRect().right-innerWidth)>1)throw Error('layers must dock on the right');
+ document.getElementById('sidebarToggle').click();
+ if(!dock.hidden||edge.hidden)throw Error('right panel did not collapse');
+ edge.dispatchEvent(new PointerEvent('pointermove',{clientY:300}));
+ if(!edge.style.getPropertyValue('--edge-y'))throw Error('return arrow did not follow pointer');
+ edge.click();if(dock.hidden||dock.dataset.panel!=='map')throw Error('return arrow did not restore layers');
+ campaignMembers.click();
+ if(dock.dataset.panel!=='members'||document.getElementById('sidebarMembers').hidden)throw Error('members did not open');
+ modes[1].click();if(!dock.hidden||!document.getElementById('mapTab').hidden)throw Error('constructor tools left open');
+ document.querySelector('[data-initiative-toggle]').click();await wait(()=>dock.dataset.panel==='combat');
+ document.getElementById('workspaceSettings').click();
+ const setup=document.getElementById('workspaceDialog');
+ if(!setup.open||!setup.querySelector('.map-tool-config'))throw Error('scene settings unavailable');
+ setup.querySelector('[data-page="combat"]').click();
+ if(setup.querySelector('.campaign-settings-combat').hidden)throw Error('battle settings unavailable');
+ setup.close();await sleep(50);
+ modes[0].click();document.getElementById('mapTab').click();
  if(document.getElementById('demo')||document.getElementById('sceneSelect')||document.getElementById('sceneDelete'))throw Error('removed scene controls still exist');
- if(document.querySelectorAll('.token-row').length)throw Error('new scene contains old tokens');
+ const actorChoices=()=>{document.querySelector('[data-find]').click();const actors=[...document.querySelectorAll('#commandResults button')].filter(b=>b.textContent.startsWith('Персонаж · '));document.getElementById('commandDialog').close();return actors;};
+ if(actorChoices().length)throw Error('new scene contains old tokens');
  campaignSummary.click();if(campaignScenes.hidden||campaignMembers.hidden)throw Error('scene navigation missing in campaign menu');campaignScenes.click();await wait(()=>!document.getElementById('campaignHome').hidden);
  let published=[...document.querySelectorAll('.scene-card')].find(card=>card.classList.contains('published'));published.querySelector('.primary').click();await wait(()=>!document.getElementById('workspace').hidden);
- if(document.querySelectorAll('.token-row').length)throw Error('tokens mixed while switching scenes');
+ if(actorChoices().length)throw Error('tokens mixed while switching scenes');
  const creds=JSON.parse(localStorage.getItem('atlas-sessions'))[0],sceneId=published.dataset.sceneId,c=document.createElement('canvas');c.width=1024;c.height=768;const g=c.getContext('2d');g.fillStyle='#344740';g.fillRect(0,0,c.width,c.height);for(let i=0;i<64;i++){g.fillStyle='hsl('+(i*19%360)+' 28% '+(32+i%18)+'%)';g.fillRect((i%8)*128,Math.floor(i/8)*96,128,96)}g.strokeStyle='#d0c6a4';g.lineWidth=12;g.strokeRect(120,100,780,560);const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
  const uploadResponse=await fetch('/api/upload?session='+encodeURIComponent(creds.session)+'&scene='+encodeURIComponent(sceneId)+'&kind=scene&name=bitmap.png',{method:'POST',headers:{Authorization:'Bearer '+creds.key},body:blob});if(!uploadResponse.ok)throw Error('bitmap upload failed: '+uploadResponse.status);const bitmapAsset=await uploadResponse.json();if(bitmapAsset.kind!=='scene'||bitmapAsset.renderMode!=='bitmap'||!bitmapAsset.sourceId||!bitmapAsset.representationVersion)throw Error('bitmap representation metadata');
  const tiledCanvas=document.createElement('canvas');tiledCanvas.width=2048;tiledCanvas.height=2048;const tiledContext=tiledCanvas.getContext('2d');for(let y=0;y<8;y++)for(let x=0;x<8;x++){tiledContext.fillStyle='hsl('+((x+y*8)*23%360)+' 45% 35%)';tiledContext.fillRect(x*256,y*256,256,256)}const tiledBlob=await new Promise(resolve=>tiledCanvas.toBlob(resolve,'image/png'));const tiledResponse=await fetch('/api/upload?session='+encodeURIComponent(creds.session)+'&scene='+encodeURIComponent(sceneId)+'&kind=scene&name=tiled.png',{method:'POST',headers:{Authorization:'Bearer '+creds.key},body:tiledBlob});if(!tiledResponse.ok)throw Error('tiled upload failed: '+tiledResponse.status);const tiledAsset=await tiledResponse.json();if(tiledAsset.kind!=='scene'||tiledAsset.renderMode!=='tiled'||tiledAsset.id===bitmapAsset.id||!tiledAsset.sourceId||tiledAsset.representationVersion!==bitmapAsset.representationVersion)throw Error('tiled representation metadata');
@@ -198,14 +793,23 @@ func TestBrowser(t *testing.T) {
  const centerElement=[...document.querySelectorAll('.scene-context-menu button')].find(button=>button.textContent==='Центрировать');
  if(!centerElement)throw Error('center action missing from element context menu');
  centerElement.click();await wait(()=>!xInput.disabled);if(document.getElementById('duplicateElement').disabled)throw Error('centered element did not return to loaded editor state');document.getElementById('fit').click();await sleep(300);
- if(!document.getElementById('tokenUpload').hidden)throw Error('native token file input leaked into sidebar');document.getElementById('add').click();document.querySelector('[data-token-catalog="roster"]').click();if(document.getElementById('tokenCatalogPicker').hidden||!document.getElementById('tokenCatalogSearch')||!document.getElementById('tokenCatalogRosterTab').classList.contains('active'))throw Error('searchable character picker did not open');document.getElementById('tokenCatalogCancel').click();document.getElementById('add').click();document.getElementById('add').click();document.getElementById('addEmptyToken').click();document.getElementById('add').click();document.getElementById('addEmptyToken').click();await wait(()=>document.querySelectorAll('.token-row').length===2).catch(()=>{throw Error('token create timeout: rows='+document.querySelectorAll('.token-row').length+', connection='+document.getElementById('connection').textContent+', queued='+sentCommands.filter(c=>c.type==='create').length)});
- document.querySelector('.token-row').click();const propertiesForm=document.getElementById('properties');if(propertiesForm.parentElement!==document.getElementById('characterSettingsPanel')||document.querySelectorAll('#properties').length!==1)throw Error('token settings were not moved into character settings');await wait(()=>document.getElementById('characterPanel').dataset.characterId&&!document.getElementById('characterSummary').hidden);if(!document.querySelector('.inspector').contains(propertiesForm)||!document.getElementById('noSelection').hidden||document.getElementById('characterPanel').hidden)throw Error('right inspector is not showing character state');if(sentCommands.some(command=>command.type==='characterCreate'))throw Error('new token did not receive its character atomically');if(document.querySelectorAll('.token-floor-group').length!==1)throw Error('GM character list is not grouped by floor');const navigatorRow=document.querySelector('.token-row');if(!navigatorRow.querySelector('.token-row-focus')||!navigatorRow.querySelector('.token-row-menu'))throw Error('character navigator controls missing');const navigatorFocus=navigatorRow.querySelector('.token-row-focus'),navigatorMenu=navigatorRow.querySelector('.token-row-menu');navigatorMenu.click();if(document.getElementById('tokenContextMenu').hidden||document.getElementById('tokenContextMenu').textContent.includes('Переименовать')||!document.getElementById('tokenContextMenu').textContent.includes('Сменить этаж'))throw Error('character context menu is wrong');navigatorMenu.click();if(!document.getElementById('tokenContextMenu').hidden)throw Error('character context menu did not close');navigatorFocus.click();if(document.getElementById('characterPanel').hidden)throw Error('focus control closed the character sheet');const characterGM=document.getElementById('characterGM'),gmScope=characterGM.closest('.gm');if(!gmScope||gmScope.hidden)throw Error('character mutations are not GM-scoped');document.getElementById('characterMechanicsToggle').click();document.getElementById('characterTokenOptions').click();if(propertiesForm.hidden)throw Error('token settings are unavailable behind GM gear');const propertyCount=sentCommands.filter(command=>command.type==='properties').length,sizeInput=document.getElementById('tokenSize');for(const value of ['81','82','83']){sizeInput.value=value;sizeInput.dispatchEvent(new Event('input',{bubbles:true}))}await sleep(900);let propertyCommands=sentCommands.filter(command=>command.type==='properties');if(propertyCommands.length!==propertyCount+1)throw Error('token input was not coalesced: before='+propertyCount+' after='+propertyCommands.length+' valid='+propertiesForm.checkValidity()+' selected='+document.querySelector('.token-row.selected')?.dataset.tokenId);if(propertyCommands.at(-1).properties.size!==83)throw Error('token autosave lost final size');const opacityCount=propertyCommands.length,opacityInput=document.getElementById('tokenOpacity');opacityInput.value='0.5';opacityInput.dispatchEvent(new Event('change',{bubbles:true}));await wait(()=>sentCommands.filter(command=>command.type==='properties').length===opacityCount+1);propertyCommands=sentCommands.filter(command=>command.type==='properties');if(propertyCommands.at(-1).properties.opacity!==0.5)throw Error('token opacity was not sent as a numeric field patch');if(!propertiesForm.querySelector('button[type=submit]').hidden)throw Error('token save button is visible');document.getElementById('characterMechanicsToggle').click();
- const profile=document.getElementById('profileMenu'),rail=document.getElementById('sceneTabs');if(!profile.contains(document.getElementById('viewMode'))||!rail.contains(document.getElementById('definitionsOpen'))||!rail.contains(document.getElementById('mediaLibraryToggle'))||!document.getElementById('sidebarObjects').contains(document.getElementById('characterIDToggle')))throw Error('contextual navigation misplaced');profile.querySelector('summary').click();if(!profile.open||!document.getElementById('viewMode').getBoundingClientRect().width)throw Error('profile mode switch unavailable');profile.querySelector('summary').click();const journalToggle=document.getElementById('diceJournalToggle'),rollJournal=document.getElementById('diceJournal');journalToggle.click();if(rollJournal.hidden||rollJournal.parentElement!==journalToggle.parentElement||rollJournal.getBoundingClientRect().top<journalToggle.getBoundingClientRect().bottom)throw Error('journal not anchored below toggle');journalToggle.click();const panBoard=document.getElementById('board'),panRect=panBoard.getBoundingClientRect(),panX=panRect.left+panRect.width/2,panY=panRect.top+panRect.height/2,selectedBeforePan=document.querySelector('.token-row.selected')?.dataset.tokenId;panBoard.onpointerdown({button:1,pointerId:91,clientX:panX,clientY:panY,preventDefault(){}});panBoard.onpointermove({pointerId:91,clientX:panX+30,clientY:panY+20,shiftKey:false});panBoard.onpointerup();if(document.querySelector('.token-row.selected')?.dataset.tokenId!==selectedBeforePan||document.getElementById('characterPanel').hidden)throw Error('middle-button pan closed the character sheet');
- const idCommands=sentCommands.length,idToggle=document.getElementById('characterIDToggle'),fullCharacterID=document.getElementById('characterPanel').dataset.characterId;if(idToggle.hidden)throw Error('GM character ID toggle is hidden');idToggle.click();await wait(()=>document.getElementById('characterName').textContent.startsWith('['+fullCharacterID.slice(0,8)+']'));if(sentCommands.length!==idCommands||![...Object.keys(localStorage)].some(key=>key.startsWith('atlas-character-ids-v1/')&&localStorage.getItem(key)==='1'))throw Error('character ID toggle is not local-only');const selectedTokenRow=document.querySelector('.token-row.selected');document.getElementById('board').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));if(!document.getElementById('characterPanel').hidden)throw Error('character inspector remained visible after deselection');selectedTokenRow.click();if(document.getElementById('characterPanel').hidden||document.getElementById('characterSummary').hidden||!document.getElementById('characterPanel').inert)throw Error('character inspector blinked while reselecting a token');await wait(()=>!document.getElementById('characterPanel').inert&&document.getElementById('characterPanel').dataset.characterId===fullCharacterID);
+ if(!document.getElementById('tokenUpload').hidden)throw Error('native token file input leaked into sidebar');document.getElementById('add').click();document.querySelector('[data-token-catalog="roster"]').click();if(document.getElementById('tokenCatalogPicker').hidden||!document.getElementById('tokenCatalogSearch')||!document.getElementById('tokenCatalogRosterTab').classList.contains('active'))throw Error('searchable character picker did not open');document.getElementById('tokenCatalogCancel').click();document.getElementById('add').click();document.getElementById('add').click();document.getElementById('addEmptyToken').click();document.getElementById('add').click();document.getElementById('addEmptyToken').click();await wait(()=>actorChoices().length===2);
+ document.getElementById('mapTab').click();
+ const chooseActor=()=>{document.querySelector('[data-find]').click();[...document.querySelectorAll('#commandResults button')].find(b=>b.textContent.startsWith('Персонаж · ')).click();};
+ chooseActor();const propertiesForm=document.getElementById('properties');if(propertiesForm.parentElement!==document.getElementById('characterSettingsPanel')||document.querySelectorAll('#properties').length!==1)throw Error('token settings were not moved into character settings');await wait(()=>document.getElementById('characterPanel').dataset.characterId&&!document.getElementById('characterSummary').hidden);if(!document.querySelector('.inspector').contains(propertiesForm)||!document.getElementById('noSelection').hidden||document.getElementById('characterPanel').hidden)throw Error('right inspector is not showing character state');if(sentCommands.some(command=>command.type==='characterCreate'))throw Error('new token did not receive its character atomically');const characterGM=document.getElementById('characterGM'),gmScope=characterGM.closest('.gm');if(!gmScope||gmScope.hidden)throw Error('character mutations are not GM-scoped');document.getElementById('characterMechanicsToggle').click();document.getElementById('characterTokenOptions').click();if(propertiesForm.hidden)throw Error('token settings are unavailable behind GM gear');const propertyCount=sentCommands.filter(command=>command.type==='properties').length,sizeInput=document.getElementById('tokenSize');for(const value of ['81','82','83']){sizeInput.value=value;sizeInput.dispatchEvent(new Event('input',{bubbles:true}))}await sleep(900);let propertyCommands=sentCommands.filter(command=>command.type==='properties');if(propertyCommands.length!==propertyCount+1)throw Error('token input was not coalesced: before='+propertyCount+' after='+propertyCommands.length+' valid='+propertiesForm.checkValidity()+' selected='+document.getElementById('characterPanel').dataset.characterId);if(propertyCommands.at(-1).properties.size!==83)throw Error('token autosave lost final size');const opacityCount=propertyCommands.length,opacityInput=document.getElementById('tokenOpacity');opacityInput.value='0.5';opacityInput.dispatchEvent(new Event('change',{bubbles:true}));await wait(()=>sentCommands.filter(command=>command.type==='properties').length===opacityCount+1);propertyCommands=sentCommands.filter(command=>command.type==='properties');if(propertyCommands.at(-1).properties.opacity!==0.5)throw Error('token opacity was not sent as a numeric field patch');if(!propertiesForm.querySelector('button[type=submit]').hidden)throw Error('token save button is visible');document.getElementById('characterMechanicsToggle').click();
+ const profile=document.getElementById('profileMenu'),rail=document.getElementById('sceneTabs');
+ if(!document.querySelector('.table-header').contains(document.getElementById('viewMode'))||!document.getElementById('campaignHome').contains(document.getElementById('campaignExport'))||!rail.contains(document.getElementById('mediaLibraryToggle'))||!profile.contains(document.getElementById('characterIDToggle')))throw Error('contextual navigation misplaced');
+ if(dock.dataset.panel!=='sheet')throw Error('sheet did not open on token selection');
+ const back=document.getElementById('characterBestiaryLink');
+ if(!back.textContent.includes('Слои'))throw Error('missing panel name on back control');
+ back.click();if(dock.dataset.panel!=='map')throw Error('did not return to layers');
+ chooseActor();
+ profile.querySelector('summary').click();if(!profile.open||!document.getElementById('viewMode').getBoundingClientRect().width)throw Error('profile mode switch unavailable');profile.querySelector('summary').click();const journalToggle=document.getElementById('diceJournalToggle'),rollJournal=document.getElementById('diceJournal');journalToggle.click();if(rollJournal.hidden||rollJournal.parentElement!==journalToggle.parentElement||rollJournal.getBoundingClientRect().top<journalToggle.getBoundingClientRect().bottom)throw Error('journal not anchored below toggle');journalToggle.click();const panBoard=document.getElementById('board'),panRect=panBoard.getBoundingClientRect(),panX=panRect.left+panRect.width/2,panY=panRect.top+panRect.height/2,selectedBeforePan=document.getElementById('characterPanel').dataset.characterId;panBoard.onpointerdown({button:1,pointerId:91,clientX:panX,clientY:panY,preventDefault(){}});panBoard.onpointermove({pointerId:91,clientX:panX+30,clientY:panY+20,shiftKey:false});panBoard.onpointerup({button:1,pointerId:91,clientX:panX+30,clientY:panY+20});if(document.getElementById('characterPanel').dataset.characterId!==selectedBeforePan||document.getElementById('characterPanel').hidden)throw Error('middle-button pan closed the character sheet');
+ const idCommands=sentCommands.length,idToggle=document.getElementById('characterIDToggle'),fullCharacterID=document.getElementById('characterPanel').dataset.characterId;if(idToggle.hidden)throw Error('GM character ID toggle is hidden');idToggle.click();await wait(()=>document.getElementById('characterName').textContent.startsWith('['+fullCharacterID.slice(0,8)+']'));if(sentCommands.length!==idCommands||![...Object.keys(localStorage)].some(key=>key.startsWith('atlas-character-ids-v1/')&&localStorage.getItem(key)==='1'))throw Error('character ID toggle is not local-only');document.getElementById('board').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));if(!dock.hidden)throw Error('inspector remained open');chooseActor();if(dock.dataset.panel!=='sheet')throw Error('character inspector did not reopen');await wait(()=>!document.getElementById('characterPanel').inert&&document.getElementById('characterPanel').dataset.characterId===fullCharacterID);
  document.getElementById('fit').click();await sleep(2500);document.getElementById('reconnect').click();await sleep(2000);await wait(()=>document.getElementById('connection').textContent.includes('В сети'));await wait(()=>!document.getElementById('workspace').hidden);await wait(()=>document.getElementById('diagnostics').textContent.includes('Загрузка 0'));const representationEntries=performance.getEntriesByType('resource').filter(r=>r.name.includes('/api/asset/')),representationPaths=representationEntries.map(r=>new URL(r.name).pathname);if(!representationPaths.some(path=>path.endsWith('/image.png'))||!representationPaths.some(path=>/\/0_\d+_\d+\.png$/.test(path)))throw Error('representations did not use common SceneElement render path');
 	const assetEntries=()=>performance.getEntriesByType('resource').filter(r=>r.name.includes('/api/asset/')),requests=assetEntries().length,requestCounts=new Map();for(const entry of assetEntries()){const path=entry.name.split('?')[0];requestCounts.set(path,(requestCounts.get(path)||0)+1)}document.querySelector('#sceneMenu summary').click();document.getElementById('toScenes').click();await wait(()=>!document.getElementById('campaignHome').hidden);await sleep(500);if(assetEntries().length!==requests)throw Error('campaign home continued scene loading');
-	published=[...document.querySelectorAll('.scene-card')].find(card=>card.classList.contains('published'));published.querySelector('.primary').click();await wait(()=>!document.getElementById('workspace').hidden);await wait(()=>document.querySelectorAll('.token-row').length===2);await wait(()=>document.getElementById('diagnostics').textContent.includes('Загрузка 0'));await sleep(500);const reopenedCounts=new Map();for(const entry of assetEntries()){const path=entry.name.split('?')[0];reopenedCounts.set(path,(reopenedCounts.get(path)||0)+1)}for(const [path,count] of requestCounts)if((reopenedCounts.get(path)||0)>count)throw Error('reopening scene reloaded cached representation: '+path);
- return {tokens:document.querySelectorAll('.token-row').length,mapLoaded:document.getElementById('emptyMap').hidden,bitmapMode:bitmapAsset.renderMode,tiledMode:tiledAsset.renderMode,representationRequests:representationEntries.length,diagnostics:document.getElementById('diagnostics').textContent};
+	published=[...document.querySelectorAll('.scene-card')].find(card=>card.classList.contains('published'));published.querySelector('.primary').click();await wait(()=>!document.getElementById('workspace').hidden);await wait(()=>actorChoices().length===2);await wait(()=>document.getElementById('diagnostics').textContent.includes('Загрузка 0'));await sleep(500);const reopenedCounts=new Map();for(const entry of assetEntries()){const path=entry.name.split('?')[0];reopenedCounts.set(path,(reopenedCounts.get(path)||0)+1)}for(const [path,count] of requestCounts)if((reopenedCounts.get(path)||0)>count)throw Error('reopening scene reloaded cached representation: '+path);
+ return {tokens:actorChoices().length,mapLoaded:document.getElementById('emptyMap').hidden,bitmapMode:bitmapAsset.renderMode,tiledMode:tiledAsset.renderMode,representationRequests:representationEntries.length,diagnostics:document.getElementById('diagnostics').textContent};
 })()`)
 	t.Log(result)
 	eval(`function movementCheckbox(label){const row=[...document.querySelectorAll('.tree-floor.active [data-area="movement"] label')].find(row=>row.textContent===label);if(!row)throw Error('movement setting missing: '+label);return row.querySelector('input');}true`)

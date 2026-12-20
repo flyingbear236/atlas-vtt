@@ -262,8 +262,8 @@ func TestGMSelectionDrivesVisionAndPreviewActions(t *testing.T) {
 	}
 	sendCommand(t, conn, Command{Type: "visionMode", SceneID: sceneID, VisionMode: visionSelected})
 	vision = visionPresentation{}
-	if msg := read(t, conn, "visionPatch"); json.Unmarshal(msg["vision"], &vision) != nil || vision.Mode != visionSelected || vision.NoObserver {
-		t.Fatalf("GM selection did not become the FOV observer: %s", msg["vision"])
+	if msg := read(t, conn, "visionPatch"); json.Unmarshal(msg["vision"], &vision) != nil || vision.Mode != visionFull || vision.NoObserver {
+		t.Fatalf("legacy observer command restricted GM vision: %s", msg["vision"])
 	}
 
 	sendCommand(t, conn, Command{Type: "playerPreview", SceneID: sceneID, PreviewEnabled: boolPointer(true)})

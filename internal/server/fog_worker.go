@@ -427,7 +427,7 @@ func (s *Server) runFog() error {
 
 func (s *Server) fogRecipients(recipients []fogRecipient, active map[fogAudience]bool) []fogRecipient {
 	for p := range s.peers {
-		if p.fog == nil || p.region == nil || p.member.Revoked {
+		if p.member == nil || p.member.Revoked || p.fog == nil && !p.playerPreview {
 			continue
 		}
 		ss := s.sessions[p.session]
@@ -435,17 +435,20 @@ func (s *Server) fogRecipients(recipients []fogRecipient, active map[fogAudience
 			continue
 		}
 		scene := ss.Scenes[p.sceneID]
-		if scene == nil || !scene.Published || !scene.ObstacleSettings.FieldOfView || !scene.ObstacleSettings.FogOfWar || !peerUsesPlayerProjection(p) || scene.Fog == nil || *scene.Fog != p.fog.audience.grid {
+		if !sceneVisible(scene, p.member) || !scene.ObstacleSettings.FieldOfView || !scene.ObstacleSettings.FogOfWar || !peerUsesPlayerProjection(p) || scene.Fog == nil {
 			continue
 		}
-		a := p.fog.audience
-		active[a] = true
-		if a.preview {
+		// Toggling fog off, or waiting for the viewport after a projection
+		// change, must not discard this preview's temporary discoveries.
+		if p.playerPreview {
 			for floor := range scene.Floors {
-				a.floor = floor
-				active[a] = true
+				active[fogAudience{grid: *scene.Fog, viewer: p.previewAssetKey, floor: floor, preview: true}] = true
 			}
 		}
+		if p.fog == nil || p.region == nil || *scene.Fog != p.fog.audience.grid || p.previewFogDisabled {
+			continue
+		}
+		active[p.fog.audience] = true
 		recipients = append(recipients, fogRecipient{p, p.fog, *p.region})
 	}
 

@@ -363,6 +363,15 @@ export function transitionHit(state,currentFloorId,x,y,scale,selectedId='',selec
     if(endpoint.shape==='rect'){const part=elementHandleAt({transform:transitionTransform(endpoint)},x,y,scale);if(part)return {transition:selected,key,part};}
     else if(Math.hypot(x-endpoint.position.x-endpoint.radius,y-endpoint.position.y)<=handleRadius)return {transition:selected,key,part:'radius'};
   }}
+  // The faded partner on another floor is a navigation target only at its dot.
+  // An overlapping zone must not swallow a click on the other endpoint.
+  if(selected&&selectedKey&&selected[selectedKey]?.floorId===currentFloorId){
+    const key=keys[1],partner=selected[key],current=selected[selectedKey].position;
+    const distance=Math.hypot(x-partner.position.x,y-partner.position.y);
+    if(distance<=handleRadius&&distance<Math.hypot(x-current.x,y-current.y)){
+      return {transition:selected,key,part:partner.floorId===currentFloorId?'center':'navigate'};
+    }
+  }
   const ordered=selected?[selected,...transitions.filter(t=>t.id!==selectedId)]:transitions;
   for(const transition of ordered){for(const key of keys){
     const endpoint=transition[key];if(endpoint.floorId!==currentFloorId)continue;

@@ -1,8 +1,6 @@
-import {journal,diag,diagnosticSubsystems,failureMetadata} from './diagnostic-journal.js';
-function sourceName(url){try{const u=new URL(url,location.href);if(u.origin!==location.origin)return undefined;return u.pathname.split('/').pop();}catch{return undefined;}}
+import {journal,diag,diagnosticSubsystems,failureMetadata,scriptLocation as sourceName} from './diagnostic-journal.js';
 window.addEventListener('error',event=>{if(event instanceof ErrorEvent)diag('error','frontend.exception',{...failureMetadata(event.error),source:sourceName(event.filename),line:event.lineno,column:event.colno});else if(event.target instanceof HTMLScriptElement)diag('error','frontend.script_failed',{source:sourceName(event.target.src)});},true);
-function stackLocation(error){if(typeof error?.stack!=='string')return {};for(const line of error.stack.slice(0,8192).split('\n').slice(1)){const match=line.match(/(https?:\/\/[^\s)]+\.js):([0-9]+):([0-9]+)/);if(!match)continue;const source=sourceName(match[1]);if(source)return {source,line:Number(match[2]),column:Number(match[3])};}return {};}
-window.addEventListener('unhandledrejection',event=>diag('error','frontend.unhandled_rejection',{...failureMetadata(event.reason),...stackLocation(event.reason)}));
+window.addEventListener('unhandledrejection',event=>diag('error','frontend.unhandled_rejection',failureMetadata(event.reason)));
 window.addEventListener('webglcontextlost',()=>diag('warn','frontend.graphics_context_lost',{subsystem:'dice'}),true);
 const ua=navigator.userAgent, browser=ua.match(/(Edg|Firefox|Chrome|Version)\/([\d.]+)/);journal.setEnvironment({browser:browser?.[1],browser_version:browser?.[2],os:/Android/.test(ua)?'Android':/Windows/.test(ua)?'Windows':/iPhone|iPad/.test(ua)?'iOS':/Macintosh/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'other'});
 export function downloadDiagnosticText(text,prefix='atlas-client'){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`${prefix}-${new Date().toISOString().replace(/[:.]/g,'-')}.txt`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -22,5 +20,9 @@ if(button&&panel&&level&&view&&output&&capture&&filter){
  document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.shiftKey&&event.code==='KeyL'&&!event.repeat){event.preventDefault();event.stopPropagation();toggle();}},true);
  level.onchange=()=>{journal.setLevel(level.value);try{localStorage.setItem('atlas-diagnostic-level',level.value);}catch{}diag('info','diagnostics.level_changed',{level:level.value});schedule();};
  capture.onchange=()=>{journal.setCapture(capture.value);try{localStorage.setItem('atlas-diagnostic-capture',capture.value);}catch{}diag('info','diagnostics.capture_changed',{capture:capture.value});schedule();};view.onchange=filter.onchange=schedule;
- document.getElementById('technicalLogDownload').onclick=()=>{window.dispatchEvent(new Event('atlas-diagnostic-export'));downloadDiagnosticText(journal.exportText());};
+ const download=()=>{window.dispatchEvent(new Event('atlas-diagnostic-export'));downloadDiagnosticText(journal.exportText());};
+ for(const id of ['technicalLogDownload','headerLogDownload','profileLogDownload']){
+  const control=document.getElementById(id);
+  if(control)control.onclick=download;
+ }
 }

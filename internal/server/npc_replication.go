@@ -97,7 +97,7 @@ func (s *Server) flushNPCProjections(now time.Time) {
 		}
 		scene := ss.Scenes[p.sceneID]
 		changed := s.npcPlansDirty[scene]
-		if len(changed) == 0 || !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+		if len(changed) == 0 || !sceneVisible(scene, p.member) {
 			continue
 		}
 		registry, ok := registries[ss]
@@ -334,7 +334,7 @@ func (s *Server) scheduleNPCProjection(r *npcRoute, now time.Time) {
 	}
 	for p := range s.peers {
 		if p.session != r.ss.ID || p.sceneID != r.scene.ID || p.region == nil || !sceneVisible(r.scene, p.member) ||
-			p.playerPreview && !r.scene.Published || !tokenVisibleToPeer(p, path.From) {
+			!tokenVisibleToPeer(p, path.From) {
 			continue
 		}
 		if _, ok := visibleFloorSet(r.scene, p.floorID)[r.floor]; !ok {
@@ -377,7 +377,7 @@ func (s *Server) scheduleNPCProjection(r *npcRoute, now time.Time) {
 }
 
 func npcPrefetchedAsset(p *peer, scene *Scene, assetID string) bool {
-	if p.region == nil || !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+	if p.region == nil || !sceneVisible(scene, p.member) {
 		return false
 	}
 	now := time.Now().UnixMilli()

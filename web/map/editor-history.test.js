@@ -4,6 +4,18 @@ import {historyShortcut,queueHistory,sendEdit,installEditorHistory} from './edit
 import {ObstacleEditor} from './obstacle-editor.js';
 import {AreaEditor} from './area-editor.js';
 
+test('an older fractional drop can retry with the same receipt and scene',()=>{
+ const meta={sceneId:'s',seq:7,client:'tab'};
+ const old={...meta,type:'elementUpdate',element:{id:'pic'},elementProperties:{layerId:'l',floorId:'f',zOrder:-.5}};
+ const sent=[];
+ for(let i=0;i<2;i++)sendEdit(old,c=>sent.push(JSON.parse(JSON.stringify(c))));
+ assert.deepEqual(sent[0],{...meta,type:'editorElements',editorElements:[{operation:'elementInsert',id:'pic',layerId:'l',floorId:'f',zOrder:0}]});
+ assert.deepEqual(sent[0],sent[1]);
+ assert.equal(old.elementProperties.zOrder,-.5);
+ old.elementProperties.zOrder=0;
+ sendEdit(old,c=>assert.equal(c,old));
+});
+
 test('shortcuts leave forms, rich text and composition to the browser',()=>{
  const e={ctrlKey:true,code:'KeyZ'};
  assert.equal(historyShortcut(e),'undo');

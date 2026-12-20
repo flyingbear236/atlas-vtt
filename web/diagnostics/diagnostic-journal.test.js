@@ -1,6 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DiagnosticJournal,reconcileTransitions} from './diagnostic-journal.js';
+
+test('global transition visibility replays in order and leaves matching rows alone',()=>{
+ const fixed={id:'a',showToPlayers:true},partial={id:'b',visibleEndpoint:'endpointB'};
+ const snapshot={scene:{id:'s'},transitions:{a:fixed,b:partial,c:{id:'c'}}};
+ const show={type:'transitionVisibility',sceneId:'s',transitionVisibility:true};
+ reconcileTransitions(snapshot,[show,{type:'transitionUpdate',sceneId:'s',transition:partial},{...show,sceneId:'elsewhere',transitionVisibility:false}]);
+ assert.equal(snapshot.transitions.a,fixed);
+ assert.equal(snapshot.transitions.b,partial);
+ assert.equal(snapshot.transitions.c.showToPlayers,true);
+ reconcileTransitions(snapshot,[{...show,transitionVisibility:false}]);
+ for(const t of Object.values(snapshot.transitions))assert.ok(!t.showToPlayers&&!t.visibleEndpoint);
+});
 import {Outbox} from '../session/reliability.js';
 import {ScenesRuntime} from '../scene/scenes.js';
 
@@ -54,6 +66,23 @@ test('HTTP classification reads only safe reason header, never body',async()=>{
  try{globalThis.location={origin:'http://localhost'};let reads=0;globalThis.fetch=async()=>({ok:false,status:400,headers:new Headers({'X-Atlas-Diagnostic-Reason':'division+by+zero'}),json(){reads++;throw Error('must not read');}});const res=await diagnosticFetch('/api/definitions',{method:'POST'});assert.equal(res.status,400);assert.equal(reads,0);assert.match(journal.problems.values(1)[0],/division by zero/);}finally{globalThis.fetch=oldFetch;globalThis.location=oldLocation;}
 });
 
+test('network failures keep the calling script and position without exposing the URL or stack',async t=>{
+ const {diagnosticFetch,journal,stackLocation}=await import('./diagnostic-journal.js');
+ const prev=globalThis.location,fetch=globalThis.fetch;
+ t.after(()=>{globalThis.location=prev;globalThis.fetch=fetch;});
+ globalThis.location={origin:'https://atlas.test'};
+ const error=new TypeError('Failed to fetch');
+ error.stack='TypeError: Failed to fetch\n    at diagnosticFetch (https://atlas.test/diagnostics/diagnostic-journal.js:90:10)\n    at async https://atlas.test/app.js?token=PRIVATE:450:17';
+ assert.deepEqual(stackLocation(error),{source:'app.js',line:450,column:17});
+ assert.deepEqual(stackLocation({stack:'fn@https://other.test/script.js:1:2'}),{});
+ assert.deepEqual(stackLocation({stack:'fn@https://atlas.test/vision/fog.js:132:6'}),{source:'fog.js',line:132,column:6});
+ globalThis.fetch=async()=>{throw error;};
+ await assert.rejects(diagnosticFetch('/api/asset/PRIVATE/image.png?session=PRIVATE'));
+ const entry=journal.problems.values(1)[0];
+ assert.match(entry,/http.network_failed/);
+ assert.match(entry,/"line":450/);
+ assert.doesNotMatch(entry,/PRIVATE|https:|Failed to fetch/);
+});
 test('look direction rejections retain operation and classified reason',()=>{
  const log=new DiagnosticJournal({now:()=>1000});
  for(const operation of ['visionDirection','visionDirectionPreview']){

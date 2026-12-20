@@ -133,10 +133,10 @@ export class ActionImpacts{
     for(let i=0;i<8;i++){const angle=i*Math.PI/4+p*.7,twinkle=.5+.5*Math.sin(i*2.7+hit*.018),x=target.x+Math.cos(angle)*radius,y=target.y+Math.sin(angle)*radius;
      const size=2+2*twinkle;ctx.beginPath();ctx.moveTo(x,y-size);ctx.lineTo(x+size*.65,y);ctx.lineTo(x,y+size);ctx.lineTo(x-size*.65,y);ctx.closePath();ctx.fill();}
    }
-   ctx.globalAlpha=alpha*target.alpha*fade;ctx.font=`800 ${Math.round(20+8*Math.sin(Math.PI*progress(hit,260)))}px system-ui`;ctx.textAlign='left';ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=4;ctx.strokeStyle=paint.bg;
+   ctx.globalAlpha=alpha*target.alpha*fade;ctx.font=`800 ${Math.round(17+6*Math.sin(Math.PI*progress(hit,260)))}px system-ui`;ctx.textAlign='left';ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=3.5;ctx.strokeStyle=paint.bg;
    const x=clamp(target.x+Math.min(target.r*.4,30)+8,6,Math.max(6,viewport.w-180));
    const y=target.y-target.r-18-48*p;
-   e.changes.forEach((c,i)=>{ctx.fillStyle=c.negative?paint.bad:paint.ok;ctx.strokeText(c.label,x,y-i*27,Math.max(80,viewport.w-x-6));ctx.fillText(c.label,x,y-i*27,Math.max(80,viewport.w-x-6));});
+   e.changes.forEach((c,i)=>{ctx.fillStyle=c.negative?paint.bad:paint.ok;ctx.strokeText(c.label,x,y-i*23,Math.max(80,viewport.w-x-6));ctx.fillText(c.label,x,y-i*23,Math.max(80,viewport.w-x-6));});
   }
   ctx.restore();
  }

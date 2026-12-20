@@ -96,6 +96,19 @@ func TestCampaignMediaPlacementLayer(t *testing.T) {
 			t.Fatalf("got %s, %v; want %s", got.ID, err, want)
 		}
 	}
+	check("", "above")
+	above := scene.Layers["above"]
+	for _, change := range []func(*Layer){
+		func(l *Layer) { l.Locked = true },
+		func(l *Layer) { l.Visible = false },
+		func(l *Layer) { l.Opacity = 0 },
+	} {
+		l := above
+		change(&l)
+		scene.Layers["above"] = l
+		check("", "below")
+	}
+	scene.Layers["above"] = above
 	check("tokens", "below")
 	check("bottom", "bottom")
 	delete(scene.Layers, "below")

@@ -16,13 +16,27 @@ test('rotated rectangle uses the actual contour and the same handles as an image
  const square=transitionShape(b,'rect');assert.equal(square.width,40);assert.equal(square.height,40);assert.equal(transitionShape(square,'circle').radius,20);
 });
 
+test('only the faded dot of the selected pair navigates between floors, in either direction',()=>{
+ const state=makeState();
+ assert.equal(transitionHit(state,'upper',200,200,1),null);
+ assert.equal(transitionHit(state,'upper',206,200,2,'t','endpointA'),null);
+ const toB=transitionHit(state,'upper',204,200,2,'t','endpointA');
+ assert.equal(toB.key,'endpointB');assert.equal(toB.part,'navigate');
+ const toA=transitionHit(state,'lower',100,100,1,'t','endpointB');
+ assert.equal(toA.key,'endpointA');assert.equal(toA.part,'navigate');
+ assert.equal(transitionHit(state,'lower',200,200,1,'t','endpointB').part,'center');
+ state.transitions.t.endpointB={...b,floorId:'upper',position:{x:100,y:115}};
+ const overlap=transitionHit(state,'upper',100,115,2,'t','endpointA');
+ assert.equal(overlap.key,'endpointB');assert.equal(overlap.part,'center');
+});
+
 function fakeNode(tag){return {tag,children:[],className:'',textContent:'',scrollTop:0,attrs:{},append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}},replaceChildren(...nodes){this.children=[];this.append(...nodes);},setAttribute(key,value){this.attrs[key]=value;},get firstChild(){return this.children[0];},set innerHTML(_){this.children=[fakeNode('svg')];},querySelector(selector){return all(this).find(n=>n.className.split(' ').includes(selector.slice(1)));},replaceWith(other){const p=this.parent,i=p.children.indexOf(this);p.children[i]=other;other.parent=p;},focus(){},select(){}};}
 function all(root){return [root,...root.children.flatMap(all)];}
 const byClass=(root,cls)=>all(root).filter(n=>n.className.split(' ').includes(cls));
 test('panel selects an endpoint, switches floors in visual order, edits both labels and toggles visibility',t=>{
  const prior=globalThis.document;globalThis.document={createElement:fakeNode};t.after(()=>{if(prior)globalThis.document=prior;else delete globalThis.document;});
  const state=makeState(),mount=fakeNode('section'),calls=[];let selectedId='',selectedKey='';
- const panel=new TransitionsPanel(mount,{focus:(id,key)=>{selectedId=id;selectedKey=key;panel.render(state,id,key);},update:(id,patch)=>{calls.push(patch);state.transitions[id]={...state.transitions[id],...patch};panel.render(state,selectedId,selectedKey);},create(){},close(){},menu:(...args)=>calls.push(args)});
+ const panel=new TransitionsPanel(mount,{focus:(id,key)=>{selectedId=id;selectedKey=key;panel.render(state,id,key);},update:(id,patch)=>{calls.push(patch);state.transitions[id]={...state.transitions[id],...patch};panel.render(state,selectedId,selectedKey);},create(){},setVisibility:visible=>{state.transitions.t.showToPlayers=visible;panel.render(state,selectedId,selectedKey);},menu:(...args)=>calls.push(args)});
  panel.render(state,'','');assert.equal(byClass(mount,'transition-point').length,2);
  for(const control of [...byClass(mount,'transition-shape'),...byClass(mount,'transition-floor-switch')]){assert.equal(control.textContent,'');assert.ok(control.attrs['aria-label']);assert.equal(control.title,control.attrs['aria-label']);}
  assert.deepEqual(byClass(mount,'transition-floor-label').map(n=>n.textContent),['Верх','Низ','Верх','Низ']);
@@ -40,21 +54,41 @@ test('panel selects an endpoint, switches floors in visual order, edits both lab
  state.floors.upper.order=-1;panel.render(state,selectedId,selectedKey);assert.deepEqual(byClass(mount,'transition-floor-label').map(n=>n.textContent),['Низ','Верх','Низ','Верх']);
 });
 
-test('creation buttons stay in the footer and start different shapes',t=>{
+test('endpoint eyes are independent, with a single scene command for a mixed list',t=>{
+ const prior=globalThis.document;globalThis.document={createElement:fakeNode};t.after(()=>{if(prior)globalThis.document=prior;else delete globalThis.document;});
+ const state=makeState(),mount=fakeNode('section'),calls=[];
+ const panel=new TransitionsPanel(mount,{update:(id,patch)=>{Object.assign(state.transitions[id],patch);panel.render(state);},setVisibility:v=>calls.push(v)});
+ panel.render(state);
+ const eyes=()=>byClass(mount,'transition-eye'),global=()=>byClass(mount,'transitions-visibility')[0];
+ assert.equal(byClass(mount,'transition-pair')[0].children.length,2);
+ for(const [index,expected] of [[0,'false,true'],[1,'false,false'],[0,'true,false'],[1,'true,true']]){
+  eyes()[index].onclick();
+  assert.equal(eyes().map(e=>e.attrs['aria-pressed']).join(),expected);
+  assert.equal(global().attrs['aria-pressed'],expected==='true,true'?'true':expected==='false,false'?'false':'mixed');
+ }
+ global().onclick();
+ state.transitions.u={...state.transitions.t,id:'u',showToPlayers:false};
+ panel.render(state);global().onclick();
+ assert.deepEqual(calls,[false,true]);
+ panel.render(state,'','',true);
+ assert.ok(eyes().every(b=>b.disabled)&&global().disabled);
+});
+
+test('creation buttons stay in the caption and start different shapes',t=>{
  const prior=globalThis.document;globalThis.document={createElement:fakeNode};t.after(()=>{if(prior)globalThis.document=prior;else delete globalThis.document;});
  const state=makeState(),mount=fakeNode('section'),created=[];
- const panel=new TransitionsPanel(mount,{focus(){},update(){},create:shape=>created.push(shape),close(){},menu(){}});
+ const creators=fakeNode('div'),panel=new TransitionsPanel(mount,{creators,create:shape=>created.push(shape)});
  panel.render(state,'','');
- const footer=mount.children.at(-1);
- assert.equal(footer.className,'transitions-footer');
- for(const button of footer.children){
+ assert.equal(byClass(mount,'transitions-header').length,0);
+ assert.equal(byClass(mount,'transition-create').length,0);
+ for(const button of creators.children){
   assert.equal(button.children[0].tag,'svg');
   assert.equal(button.children[1].textContent,'Новый переход');
   button.onclick();
  }
- assert.deepEqual(created,['circle','rect']);
+ assert.deepEqual(created,['rect','circle']);
  panel.render(state,'','',true);
- assert.ok(mount.children.at(-1).children.every(button=>button.disabled));
+ assert.ok(creators.children.every(button=>button.disabled));
 });
 
 test('floor names move only the chosen endpoint; active names and drafting do not send updates',t=>{

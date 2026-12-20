@@ -59,7 +59,7 @@ func (s *Server) leaveWallEditor(ss *Session, p *peer) {
 
 func (s *Server) publishWallState(ss *Session, scene *Scene, phase string) {
 	for p := range s.peers {
-		if p.session != ss.ID || p.sceneID != scene.ID || !sceneVisible(scene, p.member) || p.playerPreview && !scene.Published {
+		if p.session != ss.ID || p.sceneID != scene.ID || !sceneVisible(scene, p.member) {
 			continue
 		}
 		s.send(p, map[string]any{"type": "wallNavigation", "sceneId": scene.ID, "phase": phase})

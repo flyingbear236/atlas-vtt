@@ -69,7 +69,10 @@ type Transition struct {
 	EndpointB     TransitionEndpoint `json:"endpointB"`
 	Direction     string             `json:"direction"`
 	ShowToPlayers bool               `json:"showToPlayers,omitempty"`
-	ShowName      bool               `json:"showName,omitempty"`
+	// Empty keeps the original all-or-none setting. A single visible endpoint
+	// uses ShowToPlayers=false so older readers won't reveal its counterpart.
+	VisibleEndpoint string `json:"visibleEndpoint,omitempty"`
+	ShowName        bool   `json:"showName,omitempty"`
 }
 
 func validSceneBounds(bounds SceneBounds) bool {
@@ -241,6 +244,8 @@ func (s *Server) setPeerPlayerPreview(peer *peer, enabled bool) {
 		s.leaveWallEditor(s.sessions[peer.session], peer)
 	}
 	peer.playerPreview = enabled
+	peer.previewFogDisabled = false
+	peer.visionMode = ""
 	peer.previewRevision++
 	peer.previewChoicesSent = false
 	peer.previewAssetKey = ""
@@ -634,6 +639,9 @@ func transitionContains(endpoint TransitionEndpoint, point geom.ScenePoint) bool
 }
 
 func validTransition(scene *Scene, transition Transition) bool {
+	if key := transition.VisibleEndpoint; key != "" && (transition.ShowToPlayers || key != "endpointA" && key != "endpointB") {
+		return false
+	}
 	if transition.Direction != "bidirectional" && transition.Direction != "AToB" && transition.Direction != "BToA" {
 		return false
 	}

@@ -7,6 +7,17 @@ function fixture(){
  Object.assign(runtime,{state:{floors:{lower:{id:'lower',order:0},upper:{id:'upper',order:1}},layers:{pictures:{id:'pictures',floorId:'lower',kind:'visual',order:0},tokens:{id:'tokens',floorId:'lower',kind:'tokens',order:1},upperTokens:{id:'upperTokens',floorId:'upper',kind:'tokens',order:1},upperPictures:{id:'upperPictures',floorId:'upper',kind:'visual',order:0}}},queue:(...args)=>commands.push(args),cancelDrag(){}});
  return {runtime,commands};
 }
+test('dropping between consecutive images references a neighbour in a single edit',()=>{
+ const {runtime,commands}=fixture();
+ const target={id:'a',floorId:'upper',layerId:'upperPictures',zOrder:1};
+ runtime.state.elements={pic:{id:'pic',layerId:'pictures',floorId:'lower'},a:target,b:{...target,id:'b',zOrder:0}};
+ let floor;
+ runtime.setFloor=id=>floor=id;
+ runtime.dropElement('pic',target,true);
+ assert.equal(floor,'upper');
+ assert.deepEqual(commands,[['editorElements',{editorElements:[{operation:'elementInsert',id:'pic',floorId:'upper',layerId:'upperPictures',targetId:'a',after:true}]}]]);
+});
+
 test('visual layer crosses floors at specified slot, character layer stays bound',()=>{
  const {runtime,commands}=fixture();
  runtime.reorderLayerAt('pictures','upper',1);
@@ -56,12 +67,16 @@ test('floor visibility expands below the header and stays open when the floor ro
  const documentBefore=globalThis.document;
  t.after(()=>{if(documentBefore)globalThis.document=documentBefore;else delete globalThis.document;});
  globalThis.document={createElement(tag){return {tag,classList:{add(){},toggle(){}},dataset:{},children:[],
-  setAttribute(key,value){this[key]=value;},append(...nodes){this.children.push(...nodes);},scrollIntoView(){this.scrolled=true;}};}};
+  setAttribute(key,value){this[key]=value;},insertAdjacentHTML(){},append(...nodes){this.children.push(...nodes);},scrollIntoView(){this.scrolled=true;}};}};
  Object.assign(runtime,{floorSections:new Map(),expandedFloors:new Set(),openFloorVisibility:new Set()});
  const floor=runtime.state.floors.upper;
  const render=()=>runtime.floorNode(floor,'upper',null);
  const [head,panel]=render().children;
  const toggle=head.children.find(node=>node.className==='tree-floor-visibility-toggle');
+ assert.equal(toggle.textContent,'Прозрачность этажа');
+ const layer=head.children.find(node=>node['aria-label']==='Создать слой');
+ let createdFor;runtime.createLayer=id=>{createdFor=id;};
+ layer.onclick({stopPropagation(){}});assert.equal(createdFor,'upper');
  assert.equal(panel.className,'tree-floor-visibility');
  assert.equal(panel.hidden,true);
  toggle.onclick();

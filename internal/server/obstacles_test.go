@@ -445,12 +445,21 @@ func TestSceneWallLineVisibilityPreservesGeometryAndCollision(t *testing.T) {
 	floor := scene.Floors[floorID]
 	floor.Obstacles = sampleObstacles()
 	wall := floor.Obstacles.Segments["wall"]
+	ss := &Session{}
+	scene.Floors[floorID] = floor
+	for _, legacy := range []*string{nil, new(string)} {
+		wall.Color = legacy
+		floor.Obstacles.Segments["wall"] = wall
+		got := projectObstacles(ss, scene, floorID, true)
+		if len(got.Lines) != 1 || got.Lines[0].Color != "#ded6be" || floor.Obstacles.Segments["wall"].Color != legacy {
+			t.Fatalf("legacy colour or secret door visibility: %+v", got)
+		}
+	}
 	color := "#336699"
 	wall.Color = &color
 	floor.Obstacles.Segments["wall"] = wall
 	scene.Floors[floorID] = floor
 	scene.ObstacleSettings.Collisions = true
-	ss := &Session{}
 	before := projectObstacles(ss, scene, floorID, true)
 	if len(before.Lines) != 1 || before.Lines[0].Color != color || len(before.Edges) == 0 {
 		t.Fatalf("unexpected initial projection: %+v", before)

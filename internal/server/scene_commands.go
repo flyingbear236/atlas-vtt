@@ -25,7 +25,7 @@ func sceneContentCommand(commandType string) bool {
 		"npcRouteSet", "npcRouteStop", "npcBehavior", "npcSpawn",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
-		"transitionCreate", "transitionUpdate", "transitionDelete",
+		"transitionCreate", "transitionUpdate", "transitionDelete", "transitionVisibility",
 		"assetRetention":
 		return true
 	}
@@ -1054,6 +1054,22 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			scene.Transitions[transition.ID] = transition
 			changed, structural = true, true
 			restore = func() { delete(scene.Transitions, transition.ID) }
+		case "transitionVisibility":
+			if command.TransitionVisibility == nil || command.Seq == 0 || sceneID != peer.sceneID {
+				issue = "Не удалось изменить видимость переходов"
+				break
+			}
+			visible := *command.TransitionVisibility
+			for key, t := range scene.Transitions {
+				if t.ShowToPlayers == visible && t.VisibleEndpoint == "" {
+					continue
+				}
+				t.ShowToPlayers, t.VisibleEndpoint = visible, ""
+				scene.Transitions[key] = t
+				changed = true
+			}
+			structural = changed
+			restore = func() { scene.Transitions = editorBase.transitions }
 		case "transitionUpdate":
 			old, ok := scene.Transitions[command.Transition.ID]
 			if !ok {

@@ -132,6 +132,9 @@ func (b *rowBatch) floorHeader(scene string, f board.Floor) {
 func (b *rowBatch) campaign(ss *Session) {
 	b.header(ss)
 	for id, e := range ss.edits {
+		if e.Kind == inkEditKind {
+			continue
+		}
 		k := rowKey{kind: "editor", id: id}
 		if _, ok := b.old[k]; ok {
 			b.seen[k] = true

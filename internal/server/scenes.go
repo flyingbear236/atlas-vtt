@@ -797,10 +797,10 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	markers := []map[string]any{}
 	if playerProjection {
 		for _, transition := range scene.Transitions {
-			if !transition.ShowToPlayers {
-				continue
-			}
-			for _, endpoint := range []TransitionEndpoint{transition.EndpointA, transition.EndpointB} {
+			for i, endpoint := range [...]TransitionEndpoint{transition.EndpointA, transition.EndpointB} {
+				if !transition.ShowToPlayers && transition.VisibleEndpoint != [2]string{"endpointA", "endpointB"}[i] {
+					continue
+				}
 				if _, ok := visibleFloors[endpoint.FloorID]; ok {
 					marker := map[string]any{"floorId": endpoint.FloorID, "position": endpoint.Position}
 					if transition.ShowName {

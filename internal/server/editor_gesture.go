@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"sort"
 	"time"
 
 	"planar/internal/raster"
@@ -58,6 +59,10 @@ func (a *editorAssembly) accept(c *Command, now time.Time) (bool, error) {
 type elementEdit struct {
 	Operation string           `json:"operation"`
 	ID        string           `json:"id"`
+	FloorID   string           `json:"floorId,omitempty"`
+	LayerID   string           `json:"layerId,omitempty"`
+	TargetID  string           `json:"targetId,omitempty"`
+	After     bool             `json:"after,omitempty"`
 	Transform raster.Transform `json:"transform,omitempty"`
 	ZOrder    int              `json:"zOrder,omitempty"`
 	Opacity   float64          `json:"opacity,omitempty"`
@@ -66,6 +71,9 @@ type elementEdit struct {
 func editElements(sc *Scene, items []elementEdit, b *changeBuilder) (func(), []string, error) {
 	if len(items) == 0 || len(items) > 8192 {
 		return nil, nil, errEditConflict
+	}
+	if len(items) == 1 && items[0].Operation == "elementInsert" {
+		return insertElement(sc, items[0], b)
 	}
 	before := map[string]SceneElement{}
 	var files []string
@@ -130,4 +138,67 @@ func editElements(sc *Scene, items []elementEdit, b *changeBuilder) (func(), []s
 			delete(sc.Elements, key)
 		}
 	}, files, b.err
+}
+
+// Insert in tree order. A dense interval has no integer midpoint, so make
+// room only up to the nearest free slot above it in the same history entry.
+func insertElement(sc *Scene, item elementEdit, b *changeBuilder) (func(), []string, error) {
+	v, ok := sc.Elements[item.ID]
+	layer := sc.Layers[item.LayerID]
+	if !ok || layer.Kind != layerKindVisual || layer.FloorID != item.FloorID {
+		return nil, nil, errEditConflict
+	}
+	var rows []SceneElement
+	for _, e := range sc.Elements {
+		if e.LayerID == layer.ID && e.ID != v.ID {
+			rows = append(rows, e)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, c := rows[i], rows[j]
+		return a.ZOrder > c.ZOrder || a.ZOrder == c.ZOrder && a.ID < c.ID
+	})
+	at := 0
+	if item.TargetID != "" {
+		for at < len(rows) && rows[at].ID != item.TargetID {
+			at++
+		}
+		if at == len(rows) {
+			return nil, nil, errEditConflict
+		}
+		if item.After {
+			at++
+		}
+	} else {
+		// Old outboxes retain only the rounded-up midpoint.
+		for at < len(rows) && rows[at].ZOrder >= item.ZOrder {
+			at++
+		}
+	}
+	v.LayerID, v.FloorID = layer.ID, layer.FloorID
+	if at < len(rows) {
+		v.ZOrder = rows[at].ZOrder + 1
+	} else if at > 0 {
+		v.ZOrder = rows[at-1].ZOrder - 1
+	} else {
+		v.ZOrder = 0
+	}
+	before := map[string]SceneElement{}
+	apply := func(e SceneElement) {
+		old := sc.Elements[e.ID]
+		if old == e {
+			return
+		}
+		before[e.ID] = old
+		sc.Elements[e.ID] = e
+		b.recordObjectFields(changeKey{SceneID: sc.ID, Entity: "element", ID: e.ID}, old, e)
+	}
+	apply(v)
+	z := v.ZOrder
+	for i := at - 1; i >= 0 && rows[i].ZOrder <= z; i-- {
+		z++
+		rows[i].ZOrder = z
+		apply(rows[i])
+	}
+	return func() { maps.Copy(sc.Elements, before) }, nil, b.err
 }

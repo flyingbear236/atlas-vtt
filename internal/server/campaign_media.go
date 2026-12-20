@@ -56,6 +56,7 @@ type campaignMediaFile struct {
 
 type campaignMediaView struct {
 	Revision    uint64              `json:"revision"`
+	Targets     map[string]string   `json:"targets,omitempty"`
 	Directories []string            `json:"directories"`
 	Files       []campaignMediaFile `json:"files"`
 }
@@ -267,6 +268,7 @@ func (s *Server) commitCampaignMedia(ss *Session, next CampaignMedia, added map[
 }
 
 type mediaOperation struct {
+	SceneID  string   `json:"sceneId,omitempty"`
 	Revision uint64   `json:"revision"`
 	Type     string   `json:"type"`
 	Paths    []string `json:"paths"`
@@ -453,16 +455,42 @@ func (s *Server) operateCampaignMedia(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "Медиатека изменилась. Повторите операцию")
 			return
 		}
-		next, err := applyMediaOperation(ss.MediaLibrary, req)
+		scene := ss.Scenes[req.SceneID]
+		if req.SceneID != "" && scene == nil {
+			fail(w, 409, "Сцена больше недоступна")
+			return
+		}
+		var next CampaignMedia
+		var targets map[string]string
+		var err error
+		switch req.Type {
+		case "duplicate", "relocate", "remove":
+			next, targets, err = transferMedia(ss.MediaLibrary, req)
+		default:
+			next, err = applyMediaOperation(ss.MediaLibrary, req)
+		}
 		if err != nil {
 			fail(w, 400, err.Error())
 			return
 		}
-		if err = s.commitCampaignMedia(ss, next, nil); err != nil {
+		if scene != nil {
+			if err = ss.recordMediaEdit(scene, m.ID, next); err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+		}
+		err = s.commitCampaignMedia(ss, next, nil)
+		ss.finishEdit(err == nil)
+		if err != nil {
 			fail(w, 500, err.Error())
 			return
 		}
-		reply(w, campaignMediaSnapshot(ss))
+		if scene != nil {
+			s.publishEdits(ss, scene.ID)
+		}
+		view := campaignMediaSnapshot(ss)
+		view.Targets = targets
+		reply(w, view)
 	})
 }
 
@@ -864,7 +892,8 @@ func (s *Server) importCampaignMedia(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Choose the nearest visual layer below a token layer, then above. The
+// Auto placement uses the topmost editable visual layer. For an explicit
+// token layer, choose the nearest visual layer below it, then above. The
 // ordering is identical to the scene tree (higher order = higher layer).
 func mediaPlacementLayer(scene *Scene, floorID, layerID string) (Layer, error) {
 	if scene.Floors[floorID].ID == "" {
@@ -883,6 +912,9 @@ func mediaPlacementLayer(scene *Scene, floorID, layerID string) (Layer, error) {
 	}
 	if at >= 0 {
 		if layers[at].Kind == layerKindVisual {
+			if layers[at].Locked {
+				return Layer{}, errors.New("Выбранный слой заблокирован")
+			}
 			return layers[at], nil
 		}
 		for i := at - 1; i >= 0; i-- {
@@ -896,11 +928,13 @@ func mediaPlacementLayer(scene *Scene, floorID, layerID string) (Layer, error) {
 			}
 		}
 	} else {
-		for _, l := range layers {
-			if l.Kind == layerKindVisual {
+		for i := len(layers) - 1; i >= 0; i-- {
+			l := layers[i]
+			if l.Kind == layerKindVisual && l.Visible && l.Opacity > 0 && !l.Locked && scene.Floors[floorID].Opacity > 0 {
 				return l, nil
 			}
 		}
+		return Layer{}, errors.New("Для размещения нужен видимый незаблокированный слой изображений на текущем этаже")
 	}
 	return Layer{}, errors.New("На этом этаже нет слоя для изображений. Создайте визуальный слой")
 }
@@ -1025,6 +1059,6 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 				s.publishElement(ss, scene.ID, SceneElement{}, false, e, true, false)
 			}
 		}
-		reply(w, map[string]any{"count": len(items), "layerId": layer.ID, "layerName": layer.Name})
+		reply(w, map[string]any{"count": len(items), "layerId": layer.ID, "layerName": layer.Name, "lastElementId": items[len(items)-1].ID})
 	})
 }

@@ -1,19 +1,42 @@
 // Technical metadata only. Never record request bodies, messages, credentials,
 // URLs, names, character data or arbitrary exception messages/stacks.
 const levels={trace:0,debug:1,info:2,warn:3,error:4,off:5};
-const knownOperations=new Set(['sceneCreate','sceneUpdate','sceneDelete','memberUpdate','transitionCreate','transitionUpdate','transitionDelete','move','final','visionDirection','visionDirectionPreview','properties','create','delete','roll','actionExecute','resourceOverlayConfigSet','sync','subscribe','view','playerPreview','activeToken','playerDetails','characterWatch','characterUnwatch','characterHover','objectHover','actionTargets','actionHistoryPage','characterStatTrace','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','characterCreate','characterLink','characterSetPersistent','characterNameSet','characterStatSet','characterStatReset','characterResourceCurrentSet','characterResourceCurrentReset','characterResourceInitialSet','characterResourceAdd','characterParameterAdd','characterParameterRemove','characterAvatarSet','characterAvatarReset','characterActionAdd','characterActionRemove','characterEdit','characterItemEquip','characterItemAdd','characterItemCreate','characterTraceEdit','definitionCreate','definitionUpdate','definitionDuplicate','definitionDelete','elementFixRotation']);
+const knownOperations=new Set(['sceneCreate','sceneUpdate','sceneDelete','memberUpdate','transitionCreate','transitionUpdate','transitionDelete','transitionVisibility','move','final','visionDirection','visionDirectionPreview','properties','create','delete','roll','actionExecute','resourceOverlayConfigSet','sync','subscribe','view','playerPreview','activeToken','playerDetails','characterWatch','characterUnwatch','characterHover','objectHover','actionTargets','actionHistoryPage','characterStatTrace','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','characterCreate','characterLink','characterSetPersistent','characterNameSet','characterStatSet','characterStatReset','characterResourceCurrentSet','characterResourceCurrentReset','characterResourceInitialSet','characterResourceAdd','characterParameterAdd','characterParameterRemove','characterAvatarSet','characterAvatarReset','characterActionAdd','characterActionRemove','characterEdit','characterItemEquip','characterItemAdd','characterItemCreate','characterTraceEdit','definitionCreate','definitionUpdate','definitionDuplicate','definitionDelete','elementFixRotation']);
 // Other commands are recorded with their stream/sequence even if their type is not listed.
 export function operationName(value){return knownOperations.has(value)?value:'other';}
 const safeID=value=>typeof value==='string'&&/^[a-f0-9-]{1,80}$/i.test(value)?value:undefined;
-const numericFields=new Set(['seq','revision','delivery','expected','scenes','pending','duration_ms','bytes','code','line','column','radius_a','radius_b','attempt','width','height','rotation','x','y','before_x','before_y','before_width','before_height','before_rotation','count','changes','messages','skipped','steps','effects','reads','registry_revision','character_revision','action_revision','campaign_revision','character_sequence','base_sequence','old_revision','new_revision','schema']);
+const numericFields=new Set(['seq','revision','delivery','expected','scenes','pending','duration_ms','bytes','code','line','column','radius_a','radius_b','attempt','width','height','rotation','x','y','before_x','before_y','before_width','before_height','before_rotation','count','changes','messages','skipped','steps','effects','reads','registry_revision','character_revision','action_revision','campaign_revision','character_sequence','base_sequence','old_revision','new_revision','schema','fog_tiles','fog_patches','fog_age_ms','fog_rejected','fog_deferred','asset_failures','elements','observers']);
 const idFields=new Set(['client','campaign','scene','transition','element','token','character','actor','target_character','target_element','floor','layer','asset','execution','item','source_id']);
-const flagFields=new Set(['rejected','initial','online','success','replayed','has_roll','has_reaction','moved','truncated','preview','changed']);
+const flagFields=new Set(['rejected','initial','online','success','replayed','has_roll','has_reaction','moved','truncated','preview','changed','published','fog','region','socket_open','public_geometry']);
 const errorTypes=new Set(['Error','TypeError','RangeError','ReferenceError','SyntaxError','DOMException','AbortError','QuotaExceededError','SecurityError','NetworkError','NotAllowedError','InvalidStateError','DataError','UnknownError','NotFoundError','EvalError','URIError','AggregateError','EncodingError','NotSupportedError']);
 export const diagnosticSubsystems=['campaign','scene','map','action','character','ruleset','media','asset','library','dice','storage','sync','command','frontend','network','object','chat','other'];
 const safeCode=value=>typeof value==='string'&&/^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/.test(value)?value:undefined;
 // Only the server's diagnosticReason (classified from the already-visible
 // protocol error) is allowed in server_reason. Never pass msg.error or .message.
 export function serverReason(value){return typeof value==='string'&&value.length<=240&&!/[\u0000-\u001f\u007f]/.test(value)?value:undefined;}
+// Read a single same-origin script location, never the message, URL or free-form stack.
+export function scriptLocation(url){
+ try{
+  const u=new URL(url,globalThis.location?.href);
+  if(u.origin!==globalThis.location?.origin)return;
+  const name=u.pathname.split('/').pop();
+  if(/^[a-z][a-z0-9-]{0,80}\.js$/.test(name))return name;
+ }catch{}
+}
+export function stackLocation(error){
+ if(typeof error?.stack!=='string')return {};
+ let fallback;
+ for(const frame of error.stack.slice(0,8192).split('\n')){
+  const match=frame.match(/^(?:\s*at\s+(?:.*?[( ])?|[^@\s]*@)(https?:\/\/[^\s)]+):([0-9]+):([0-9]+)\)?\s*$/);
+  if(!match)continue;
+  const source=scriptLocation(match[1]);
+  if(!source)continue;
+  const site={source,line:Number(match[2]),column:Number(match[3])};
+  if(source!=='diagnostic-journal.js'&&source!=='diagnostic-console.js')return site;
+  fallback??=site;
+ }
+ return fallback||{};
+}
 export function failureMetadata(error){
  const message=typeof error?.message==='string'?error.message.slice(0,512):'';
  let reason='exception';
@@ -27,7 +50,7 @@ export function failureMetadata(error){
  else if(error?.name==='EncodingError'||/decode|decoding/i.test(message))reason='decode_failed';
  else if(error?.name==='SyntaxError')reason='invalid_syntax';
  else if(error?.name==='RangeError')reason='invalid_range';
- return {error_type:error?.name,reason};
+ return {error_type:error?.name,reason,...stackLocation(error)};
 }
 function operationSubsystem(operation){
  if(operation==='actionExecute'||operation==='actionTargets'||operation==='actionHistoryPage')return 'action';
@@ -124,7 +147,15 @@ export function gestureMetadata(drag,commit,scene){
 }
 // Reapply only outstanding transition updates for the scene being rendered.
 // A deleted transition must never be recreated by an optimistic update.
-export function reconcileTransitions(snapshot,queue,onConflict){if(!snapshot?.transitions||!queue?.length)return;for(const cmd of queue){if(cmd.type!=='transitionUpdate'||cmd.sceneId!==snapshot.scene?.id)continue;const next=cmd.transition,old=snapshot.transitions[next?.id];if(!old)continue;
+export function reconcileTransitions(snapshot,queue,onConflict){if(!snapshot?.transitions||!queue?.length)return;for(const cmd of queue){if(cmd.sceneId!==snapshot.scene?.id)continue;
+ if(cmd.type==='transitionVisibility'){
+  for(const t of Object.values(snapshot.transitions)){
+   if(!!t.showToPlayers===cmd.transitionVisibility&&!t.visibleEndpoint)continue;
+   snapshot.transitions[t.id]={...t,showToPlayers:cmd.transitionVisibility,visibleEndpoint:''};
+  }
+  continue;
+ }
+ if(cmd.type!=='transitionUpdate')continue;const next=cmd.transition,old=snapshot.transitions[next?.id];if(!old)continue;
  if(onConflict&&(old.endpointA?.radius!==next.endpointA?.radius||old.endpointB?.radius!==next.endpointB?.radius||old.endpointA?.position?.x!==next.endpointA?.position?.x||old.endpointA?.position?.y!==next.endpointA?.position?.y||old.endpointB?.position?.x!==next.endpointB?.position?.x||old.endpointB?.position?.y!==next.endpointB?.position?.y))onConflict(cmd);
  snapshot.transitions[next.id]=next;
 }}
@@ -138,9 +169,16 @@ export async function diagnosticFetch(input,options){
    const subsystem=requestSubsystem(input),level=response.status>=500?'error':'warn';
    if(journal.enabled(level)||level==='error'||journal.level!=='off'){
     let reason;try{const header=response.headers.get('X-Atlas-Diagnostic-Reason');if(header&&header.length<=2048)reason=serverReason(decodeURIComponent(header.replace(/\+/g,' ')));}catch{}
-    diag(level,'http.request_failed',{code:response.status,subsystem,server_reason:reason||'http_status_only'});
+    diag(level,'http.request_failed',{code:response.status,subsystem,server_reason:reason||'http_status_only',...stackLocation(new Error())});
    }
   }else if(journal.enabled('info')&&options?.method&& !['GET','HEAD'].includes(options.method.toUpperCase()))diag('info','http.response',{code:response.status,subsystem:requestSubsystem(input),outcome:'accepted'});
   return response;
- }catch(error){if(error?.name!=='AbortError'&&!options?.signal?.aborted&&journal.level!=='off')diag('warn','http.network_failed',{...failureMetadata(error),subsystem:requestSubsystem(input)});throw error;}
+ }catch(error){
+  if(error?.name!=='AbortError'&&!options?.signal?.aborted&&journal.level!=='off'){
+   const meta=failureMetadata(error);
+   if(!meta.source||meta.source==='diagnostic-journal.js')Object.assign(meta,stackLocation(new Error()));
+   diag('warn','http.network_failed',{...meta,subsystem:requestSubsystem(input),online:globalThis.navigator?.onLine});
+  }
+  throw error;
+ }
 }

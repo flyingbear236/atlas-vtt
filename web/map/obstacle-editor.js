@@ -1,7 +1,7 @@
 import {paint} from '../themes/theme.js';
 import {wallMarkerRows,markerGlyphSVG,drawWallMarkers,buildMarkerChains,markerAlpha,visitVisibleMarkers} from './obstacle-markers.js';
 const KINDS={wall:'Стена',window:'Окно',door:'Дверь',custom:'Препятствие'};
-const TOOLS={chain:'Рисование',select:'Редактирование',erase:'Ластик',rectangle:'Прямоугольник',door:'Дверь',window:'Окно'};
+const TOOLS={chain:'Рисование',select:'Редактирование',erase:'Ластик'};
 const ICONS={chain:'<path d="m4 19 4-1 12-12-3-3L5 15zM14 6l3 3"/>',select:'<path d="M5 3l14 11-7 1-3 6z"/>',erase:'<path d="m4 14 9-10 7 6-9 10H9zM8 10l8 7M11 20h10"/>',edit:'<path d="m4 19 4-1 12-12-3-3L5 15zM14 6l3 3"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'};
 function iconButton(name,icon,click){const b=button('',click);b.classList.add('obstacle-icon-button');b.title=name;b.setAttribute('aria-label',name);b.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon]}</svg>`;return b;}
 const DEFAULTS={blocksMovement:true,blocksVision:true};
@@ -14,7 +14,7 @@ export const STANDARD_PRESETS={
  ' standard:window':{name:'Стекло',kind:'window',properties:standardProperties(false,false),color:'#83d9ec'},
  ' standard:roof':{name:'Граница крыши',kind:'wall',properties:{...standardProperties(true,false),movementSide:-1},visionSide:1,hideTokens:false},
  ' standard:ledge':{name:'Высокий уступ',kind:'wall',properties:{...standardProperties(false,false),movementSide:-1,movementEffectSide:1,crossingEffects:[{event:"move",effect:"atlas_ledge_descent"}]}},
- ' standard:barrier':{name:'Невидимый барьер',kind:'custom',properties:standardProperties(false,true)}
+ ' standard:barrier':{name:'Барьер',kind:'custom',properties:standardProperties(false,true)}
 };
 const STANDARD_BY_KIND={wall:' standard:wall',door:' standard:door',window:' standard:window',custom:' standard:barrier'};
 const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
@@ -40,7 +40,7 @@ function button(text,click){
  result.onclick=click;
  return result;
 }
-function dashButton(click,label='В игре виден пунктир'){
+function dashButton(click,label){
  const result=button('',click);
  result.classList.add('obstacle-dash-switch');
  result.append(el('span',label),el('span'));
@@ -180,7 +180,8 @@ function edgesInSelection(segments,nodes,start,end){
 function pref(key,fallback){try{const n=Number(localStorage.getItem('atlas-obstacle-'+key));return n>0&&n<=100?n:fallback;}catch{return fallback;}}
 function savePref(key,value){try{localStorage.setItem('atlas-obstacle-'+key,String(value));}catch{}}
 const DEFAULT_PRESETS={wall:{kind:'wall',properties:DEFAULTS},window:{kind:'window',properties:{blocksMovement:true,blocksVision:false},color:'#83d9ec'},door:{kind:'door',properties:DEFAULTS}};
-const visualOf=p=>({color:p?.color||'',visionSide:p?.visionSide||0,hideTokens:!!p?.hideTokens,lineWidth:p?.lineWidth||1.5});
+const dashColor=p=>p?.color||DASH_COLORS[p?.kind]||DASH_COLORS.wall;
+const visualOf=p=>({color:dashColor(p),visionSide:p?.visionSide||0,hideTokens:!!p?.hideTokens,lineWidth:p?.lineWidth||1.5});
 const inheritVisual=()=>({color:undefined,visionSide:undefined,hideTokens:undefined,lineWidth:undefined});
 // Match traceSpatialAction: explicit category overrides default; effects apply
 // to allowed crossings. A mixed policy must not be labelled fully blocked.
@@ -218,7 +219,7 @@ const STATUS_NAMES={allowed:'разрешено',blocked:'блокируется
 const directionDescription=(key,pair)=>`${INDICATOR_NAMES[key]}: ${pair[0]===pair[1]?STATUS_NAMES[pair[0]]:`слева от A к B — ${STATUS_NAMES[pair[0]]}; справа от A к B — ${STATUS_NAMES[pair[1]]}`}`;
 const STATUS_MARKS={allowed:'✓',blocked:'×',oneway:'◐',modified:'±'};
 function indicatorIcon(key){const icon=el('span');icon.className='obstacle-indicator-icon';icon.innerHTML=`<svg viewBox="-12 -12 24 24" aria-hidden="true">${markerGlyphSVG(key,'currentColor')}</svg>`;return icon;}
-function setDashSample(sample,color){sample.dataset.visible=String(!!color);sample.style.color=color||'';sample.textContent=color?'':'нет';sample.title=color?`Цвет пунктира: ${color}`:'Пунктир в игре скрыт';sample.setAttribute('aria-label',sample.title);}
+function setDashSample(sample,color){sample.style.color=color;sample.title='Цвет пунктира '+color;sample.setAttribute('aria-label',sample.title);}
 function sharedToggle(values){
  return values.every(Boolean)?'true':values.some(Boolean)?'mixed':'false';
 }
@@ -226,7 +227,7 @@ export function presetHint(p,options={}){
  options??={};const v=p.properties||{},lines=directionalIndicators(p).map(([key,pair])=>directionDescription(key,pair));
  if(p.kind==='door')lines.push('Свойства закрытой двери');
  if(p.hideTokens)lines.push('Токены: скрываются за гранью');
- lines.push(p.color?`Пунктир: ${p.color}, ${p.lineWidth||1.5} px`:'Пунктир: скрыт');
+ lines.push(`Пунктир ${dashColor(p)}, ${p.lineWidth||1.5} px`);
  for(const [key,label] of [['actions','Действия'],['areas','Области']])if(Object.keys(v[key]||{}).length)lines.push(label+': '+entries(v[key]).map(([k,b])=>`${options[key]?.[k]||k} — ${b?'блок':'пропуск'}`).join(', '));
  for(const [key,label] of [['actorEffects','На исполнителя'],['targetEffects','На цель']])if(v[key]?.length)lines.push(label+': '+v[key].map(id=>options.effects?.[id]||id).join(', '));
  for(const r of v.crossingEffects||[])lines.push(`${r.event==='move'?'Перемещение':'Действие'}${r.category?' ('+r.category+')':''}: ${options.crossingEffects?.[r.effect]||r.effect}${r.duration===undefined?' · контекст':r.duration===0?' · мгновенно':r.duration===-1?' · бессрочно':' · '+r.duration+' с'}`);
@@ -286,16 +287,13 @@ function propertyInputs(parent,initial={},options={}){
  }
  return ()=>Object.fromEntries(entries(readers).flatMap(([key,read])=>{const value=read();return value===undefined?[]:[[key,value]];}));
 }
-function visualInputs(parent,initial={},editVisibility=true){
- const visible=editVisibility?checkbox(parent,'Видимый пунктир',!!initial.color):null;
- const isVisible=()=>visible?.checked??!!initial.color;
+function visualInputs(parent,initial={}){
  const style=el('div');style.className='obstacle-line-style';parent.append(style);
- const color=labeled(style,'Цвет линии',el('input'));color.type='color';color.value=initial.color||'#83d9ec';
+ const color=labeled(style,'Цвет пунктира',el('input'));color.type='color';color.value=dashColor(initial);
  const width=el('select'),initialWidth=initial.lineWidth||1.5;for(const n of [...new Set([1,1.5,2,2.5,3,3.5,4,4.5,5,5.5,6,6.5,7,7.5,8,initialWidth])].sort((a,b)=>a-b)){const option=el('option',String(n));option.value=String(n);width.append(option);}width.value=String(initialWidth);labeled(style,'Толщина (px)',width);
- style.hidden=!isVisible();if(visible)visible.onchange=()=>{style.hidden=!isVisible();};
  const side=labeled(parent,'Перекрытие зрения',select({'0':'С обеих сторон','1':'Справа от A к B','-1':'Слева от A к B'},String(initial.visionSide||0)));
  const hide=checkbox(parent,'Скрывать токены за гранью',initial.hideTokens);
- return ()=>({color:isVisible()?color.value:'',visionSide:Number(side.value),hideTokens:hide.checked,lineWidth:Number(width.value)||1.5});
+ return ()=>({color:color.value,visionSide:Number(side.value),hideTokens:hide.checked,lineWidth:Number(width.value)||1.5});
 }
 
 const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
@@ -316,11 +314,19 @@ export class ObstacleEditor{
   this.tools=el('div');this.tools.className='obstacle-panel';this.panel.append(this.tools);
   this.mode={value:'chain'};this.toolButtons={};const tools=el('div');tools.className='obstacle-tool-grid';this.tools.append(tools);
   for(const [key,name] of entries(TOOLS)){const click=()=>this.chooseTool(key);const b=ICONS[key]?iconButton(name,key,click):button(name,click);this.toolButtons[key]=b;tools.append(b);}
-  this.help=el('div');this.help.className='obstacle-tool-hud';this.help.hidden=true;this.help.setAttribute('role','status');this.helpTitle=el('strong');this.helpText=el('span');this.help.append(this.helpTitle,this.helpText);(hudMount||mount).append(this.help);
+  this.help=el('div');this.help.className='obstacle-tool-hud';this.help.hidden=true;this.help.setAttribute('role','status');this.helpTitle=el('strong');this.helpText=el('span');this.help.id='obstacleHelp';
+  const close=button('×',()=>{this.showHelp(false);this.focus();});
+  close.classList.add('obstacle-help-close');close.title='Скрыть подсказку';close.setAttribute('aria-label',close.title);
+  this.help.append(this.helpTitle,this.helpText,close);
+  this.helpToggle=button('?',()=>{this.showHelp(this.help.hidden);this.focus();});
+  this.helpToggle.title='Подсказка по инструменту';this.helpToggle.setAttribute('aria-label',this.helpToggle.title);
+  this.helpToggle.setAttribute('aria-controls',this.help.id);tools.append(this.helpToggle);
+  (hudMount||mount).append(this.help);
   this.toolOptions=el('div');this.toolOptions.className='obstacle-panel';this.tools.append(this.toolOptions);
   this.doorWidth=pref('door-width',.9);this.windowWidth=pref('window-width',1.5);this.eraserWidth=24;
-  this.activePreset=STANDARD_BY_KIND.wall;this.dashOverride=null;this.multi=new Set();this.directionMode='asym';this.debugMarkerScale=1;
-  this.sceneVisibility=dashButton(()=>this.toggleSceneVisibility(),'Показывать пунктир на всей сцене');
+  this.activePreset=STANDARD_BY_KIND.wall;this.multi=new Set();this.directionMode='asym';this.debugMarkerScale=1;
+  this.sceneVisibility=dashButton(()=>this.toggleSceneVisibility(),'Показывать пунктир игрокам');
+  this.sceneVisibility.title='Показывать игрокам все видимые препятствия на сцене, включая уже нарисованные. Скрытые двери остаются скрытыми.';
   this.sceneVisibility.setAttribute('role','switch');
   const search=el('div');search.className='obstacle-panel';
   this.typeSearch=el('input');this.typeSearch.type='search';this.typeSearch.placeholder='Поиск по типам препятствий';this.typeSearch.setAttribute('aria-label',this.typeSearch.placeholder);
@@ -379,12 +385,25 @@ export class ObstacleEditor{
   this.sceneVisibility.setAttribute('aria-checked',String(!settings?.hideWallLines));
   this.sceneVisibility.disabled=!settings||!!this.obstacleSettingsPending?.();
  }
+ showHelp(visible){
+  this.help.hidden=!visible;
+  this.helpToggle?.setAttribute('aria-expanded',String(visible));
+ }
  updateMode(){
   this.tools.hidden=!this.active;this.selection.inert=!!this.pending;if(this.selectionSummary)this.selectionSummary.inert=!!this.pending;for(const b of this.presetButtons?.values()||[])b.disabled=!!this.pending;for(const b of this.floorButtons.values())b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
-  this.help.hidden=!this.editing();if(this.helpMode!==this.mode.value){this.helpMode=this.mode.value;this.helpTitle.textContent=TOOLS[this.mode.value]||'';this.helpText.textContent=TOOL_HELP[this.mode.value]||'';}
+  const mode=this.editing()?this.mode.value:'';
+  if(this.helpMode!==mode){
+   this.helpMode=mode;
+   this.helpTitle.textContent=TOOLS[mode]||'';
+   this.helpText.textContent=TOOL_HELP[mode]||'';
+   if(this.helpToggle)this.helpToggle.disabled=!mode;
+   this.seenHelp??=new Set();
+   const first=!!mode&&!this.seenHelp.has(mode)&&!pref('help-seen-'+mode,0);
+   if(first){this.seenHelp.add(mode);savePref('help-seen-'+mode,1);}
+   this.showHelp(first);
+  }
   this.updateSceneVisibility();
   if(this.selectMatches)this.selectMatches.disabled=!!this.pending;
-  this.updateBrushOptions();
   const key=this.mode.value+'/'+!!this.getState()?.mapTools?.calibration?.metersPerUnit;if(this.toolKey!==key){this.toolKey=key;this.renderToolOptions();}this.changed();
  }
  deactivate(){const was=this.active;this.hidePresetHint();this.presetDialog?.close();this.checkpointChain();this.active=false;this.cancelDraft();this.selected='';this.multi.clear();this.prepared=null;this.markerCache=null;this.overlayHover=null;this.renderSelection();this.updateMode();if(was)this.onDeactivate?.();}
@@ -437,10 +456,7 @@ export class ObstacleEditor{
   // visual inheritance; door state belongs only to a surviving door.
   return this.updateSelected(ids,g,s=>({...next,a:s.a,b:s.b,...(s.kind==='door'&&next.kind==='door'?{open:!!s.open,hidden:!!s.hidden}:{})}));
  }
- setActivePreset(id){if(id!==this.activePreset){this.activePreset=id;this.dashOverride=null;this.brushReversed=false;}this.markPreset();}
- dashEnabled(){return this.dashOverride??!!this.presetValue(this.activePreset)?.color;}
- brushPreview(id,p){return ['chain','rectangle','door','window'].includes(this.mode.value)&&!this.multi?.size&&id===this.activePreset&&this.dashOverride!=null?{...p,color:this.dashOverride?p.color||DASH_COLORS[p.kind]:''}:p;}
- updateBrushOptions(){if(!this.brushOptions)return;const p=this.presetValue(this.activePreset);this.brushOptions.hidden=!p||!this.mode.value||!!this.multi?.size||['select','erase'].includes(this.mode.value);const enabled=this.dashEnabled();this.dashInput.setAttribute('aria-checked',String(enabled));this.dashInput.classList.toggle('active',enabled);this.dashInput.disabled=!!this.pending;}
+ setActivePreset(id){if(id!==this.activePreset){this.activePreset=id;this.brushReversed=false;}this.markPreset();}
  segmentFromPreset(id){const p=this.presetValue(id);if(!p)return null;const inherited=!isStandard(id);return {kind:p.kind,presetId:inherited?id:'',overrides:inherited?{}:{...p.properties},...(inherited?inheritVisual():visualOf(p))};}
  patch(patch,context=this.context()){
   if(!context||context.key!==this.context()?.key||this.pending||!this.allowed())return false;
@@ -463,7 +479,6 @@ export class ObstacleEditor{
   let id=this.activePreset,p=this.presetValue(id);
   if(!p||kind&&p.kind!==kind){id=STANDARD_BY_KIND[kind||'wall'];p=this.presetValue(id);}
   const segment=this.segmentFromPreset(id);
-  if(id===this.activePreset&&this.dashOverride!=null&&this.dashOverride!==!!p.color)segment.color=this.dashOverride?(p.color||DASH_COLORS[p.kind]):'';
   return id===this.activePreset&&this.brushReversed?this.reverseSegment(segment):segment;
  }
  reverseSegment(s,factor=-1){
@@ -472,7 +487,7 @@ export class ObstacleEditor{
   for(const key of DIRECTION_KEYS)if(p[key])out.overrides[key]=p[key]*factor;
   return out;
  }
- effectiveVisual(s){const p=this.presets()[s.presetId];return {color:s.color??p?.color??'',visionSide:s.visionSide??p?.visionSide??0,hideTokens:s.hideTokens??p?.hideTokens??false,lineWidth:s.lineWidth??(p?.lineWidth||1.5)};}
+ effectiveVisual(s){const p=this.presets()[s.presetId];return {color:s.color||p?.color||DASH_COLORS[s.kind],visionSide:s.visionSide??p?.visionSide??0,hideTokens:s.hideTokens??p?.hideTokens??false,lineWidth:s.lineWidth??(p?.lineWidth||1.5)};}
  effectiveProperties(s){return {...this.presets()[s.presetId]?.properties,...s.overrides};}
  directionStates(s,visual,factor=1){
   this.directionCache??=new WeakMap();const preset=this.presets()[s.presetId],cached=this.directionCache.get(s);
@@ -907,18 +922,6 @@ export class ObstacleEditor{
   if(count)patches.push({segments});
   return this.patchMany(patches);
  }
- selectionDashButton(segments,apply){
-  const colors=segments.map(s=>!!this.effectiveVisual(s).color);
-  const dashState=sharedToggle(colors);
-  const dash=dashButton(()=>apply(s=>{
-   const color=this.effectiveVisual(s).color;
-   if(dashState==='true')return {...s,color:''};
-   return color?s:{...s,color:DASH_COLORS[s.kind]};
-  }),'Пунктир выбранных рёбер');
-  dash.setAttribute('aria-pressed',dashState);
-  if(dashState==='mixed')dash.title='Пунктир включён только у части выбранных рёбер';
-  return dash;
- }
  selectionToggles(segments,apply){
   const group=el('div');group.className='obstacle-preset-indicators obstacle-edge-indicators';
   group.setAttribute('role','group');group.setAttribute('aria-label','Свойства выбранных рёбер');
@@ -954,7 +957,6 @@ export class ObstacleEditor{
   if(!this.active||!segment)return;
   const apply=transform=>this.updateSelected(ids,g,transform);
   const segments=ids.map(id=>g.segments[id]);
-  const dash=this.selectionDashButton(segments,apply);
   if(this.selectionSummary){
    const common=this.selectedPresetID();
    const count=el('span',`Выбрано: ${ids.length}${common?'':' · разные или изменённые типы'}`);
@@ -967,10 +969,8 @@ export class ObstacleEditor{
    this.selectionSummary.append(count,controls);
   }
   this.selection.append(el('strong',ids.length>1?`Свойства рёбер · выбрано ${ids.length}`:'Свойства ребра'));
-  if(this.mode?.value==='select'&&this.selectionSummary)this.selectionSummary.append(dash);
-  else this.selection.append(dash);
   this.selectionToggles(segments,apply);
-  const readVisual=visualInputs(this.selection,this.effectiveVisual(segment),false),read=propertyInputs(this.selection,segment.overrides,this.getState()?.obstacleOptions);
+  const readVisual=visualInputs(this.selection,this.effectiveVisual(segment)),read=propertyInputs(this.selection,segment.overrides,this.getState()?.obstacleOptions);
   const door=el('div'),hidden=checkbox(door,'Скрытая дверь',segment.hidden),open=checkbox(door,'Дверь открыта',segment.open);door.hidden=segment.kind!=='door';this.selection.append(door);
   // Only the changed property is applied to a multi-selection; preserve other overrides.
   let before={...readVisual(),...read(),hidden:hidden.checked,open:open.checked};
@@ -988,7 +988,7 @@ export class ObstacleEditor{
   const left=anchor.right+gap+bounds.width<=window.innerWidth?anchor.right+gap:Math.max(gap,anchor.left-gap-bounds.width);
   tip.style.left=`${left}px`;tip.style.top=`${Math.max(gap,Math.min(anchor.top,window.innerHeight-bounds.height-gap))}px`;
  }
- markPreset(){const chosen=this.multi?.size?this.selectedPresetID():this.activePreset;for(const [id,b] of this.presetButtons||[]){const active=!!this.mode.value&&id===chosen,p=this.presetValue(id);b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));const sample=this.presetDashSamples?.get(id);if(sample&&p){const preview=this.brushPreview(id,p);setDashSample(sample,preview.color);b.setAttribute('aria-description',presetHint(preview,this.indicatorOptions));}}this.updateBrushOptions();}
+ markPreset(){const chosen=this.multi?.size?this.selectedPresetID():this.activePreset;for(const [id,b] of this.presetButtons||[]){const active=!!this.mode.value&&id===chosen;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));}}
  searchWords(){return obstacleSearchText(this.typeSearch?.value||'').trim().split(/\s+/).filter(Boolean);}
  filterObstacleTypes(){
   if(!this.typeSearch)return;
@@ -1026,8 +1026,7 @@ export class ObstacleEditor{
   this.renderSelection();this.changed();this.focus();
  }
  renderPresets(){
-  this.hidePresetHint();this.presetsPanel.replaceChildren();this.presetButtons=new Map();this.presetDashSamples=new Map();this.presetSearchGroups=[];
-  this.brushOptions=el('div');this.brushOptions.className='obstacle-brush-options';this.dashInput=dashButton(()=>{this.dashOverride=!this.dashEnabled();this.markPreset();this.changed();});this.dashInput.setAttribute('role','switch');this.brushOptions.append(this.dashInput);this.presetsPanel.append(this.brushOptions);
+  this.hidePresetHint();this.presetsPanel.replaceChildren();this.presetButtons=new Map();this.presetSearchGroups=[];
   this.indicatorOptions=this.getState()?.obstacleOptions||{};
   const group=(title,presets,standard)=>{
    const section=el('div');section.className='obstacle-preset-group';section.append(el('h3',title));
@@ -1035,8 +1034,8 @@ export class ObstacleEditor{
    for(const [id,p] of entries(presets)){
     const row=el('div');row.className='obstacle-preset-row';
     const b=button('',()=>{this.hidePresetHint();if(this.pending)return;if(this.multi?.size){this.applyPreset(id);this.focus();return;}const mode=this.mode.value;if(!mode||mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
-    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';this.presetDashSamples.set(id,sample);head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))if(key!=='projectile')indicators.append(compactIndicator(key,pair));b.append(head,indicators);
-    b.onpointerenter=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,this.brushPreview(id,p));b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);this.presetButtons.set(id,b);
+    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';setDashSample(sample,dashColor(p));head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))if(key!=='projectile')indicators.append(compactIndicator(key,pair));b.append(head,indicators);
+    b.onpointerenter=()=>this.showPresetHint(b,p);b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,p);b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);b.setAttribute('aria-description',presetHint(p,this.indicatorOptions));this.presetButtons.set(id,b);
     const edit=iconButton(standard?'Создать пресет ruleset на основе: '+p.name:'Редактировать '+p.name,standard?'copy':'edit',()=>this.presetCard(standard?'':id,p));row.append(b,edit);section.append(row);
     rows.push({row,text:obstacleSearchText(`${KINDS[p.kind]} ${p.kind} ${p.name} ${id}`)});
    }
@@ -1102,10 +1101,10 @@ export class ObstacleEditor{
    if(!a||!b||Math.min(a.x,b.x)>view.right+48*r||Math.max(a.x,b.x)<view.left-48*r||
     Math.min(a.y,b.y)>view.bottom+48*r||Math.max(a.y,b.y)<view.top-48*r)return;
    const visual=this.effectiveVisual(segment);
-   const width=Math.max(this.hover?.id===id?3:2,visual.color?visual.lineWidth:0);
+   const width=Math.max(this.hover?.id===id?3:2,visual.lineWidth);
    if(!selected&&this.active&&this.mode.value){
     // Soft edge under the stroke follows the same dash pattern and zoom.
-    ctx.setLineDash(segment.hidden||segment.open||visual.color?[5*r,3*r]:[]);
+    ctx.setLineDash([5*r,3*r]);
     ctx.strokeStyle=paint.shadowInk;ctx.lineWidth=(width+3)*r;line(a,b);
    }
    if(selected){
@@ -1113,9 +1112,9 @@ export class ObstacleEditor{
     ctx.strokeStyle=paint.bg;ctx.lineWidth=(width+7)*r;line(a,b);
     ctx.strokeStyle=paint.accent;ctx.lineWidth=(width+4)*r;line(a,b);
    }
-   ctx.strokeStyle=!selected&&this.hover?.id===id?paint.accent:visual.color||DASH_COLORS[segment.kind];
+   ctx.strokeStyle=!selected&&this.hover?.id===id?paint.accent:visual.color;
    ctx.lineWidth=width*r;
-   ctx.setLineDash(segment.hidden||segment.open||visual.color?[5*r,3*r]:[]);
+   ctx.setLineDash([5*r,3*r]);
    line(a,b);
    const length=distance(a,b);
 

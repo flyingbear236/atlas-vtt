@@ -11,6 +11,7 @@ import (
 
 	"planar/internal/board"
 	geom "planar/internal/geometry"
+	"planar/internal/maptools"
 	"planar/internal/raster"
 )
 
@@ -26,6 +27,8 @@ type editorEntry struct {
 	Files                   []string
 	LastCommand             string
 	size                    int
+	// Only undone strokes hold batches here. Like the floor canvas they are runtime-only.
+	ink []maptools.MapInk
 }
 
 type editorRequest struct {
@@ -92,6 +95,10 @@ func editorLabel(kind string) string {
 		return "Правка слоя"
 	case "floorCreate", "floorDelete", "floorUpdate":
 		return "Правка этажа"
+	case "mediaLibrary":
+		return "Медиатека"
+	case "transitionVisibility":
+		return "Видимость переходов"
 	case "transitionCreate", "transitionDelete", "transitionUpdate":
 		return "Переход"
 	case "npcBehavior":
@@ -248,6 +255,13 @@ func (ss *Session) stageEdit(e *editorEntry, traversal bool, actual []stateChang
 		if other.SceneID != e.SceneID {
 			continue
 		}
+		if other.Kind == inkEditKind {
+			sc := ss.Scenes[other.SceneID]
+			if sc == nil || sc.Floors[other.Floor].ID == "" {
+				delete(next, key)
+				continue
+			}
+		}
 		if other.AuthorID == e.AuthorID {
 			if !traversal && other.Redo {
 				delete(next, key)
@@ -255,7 +269,7 @@ func (ss *Session) stageEdit(e *editorEntry, traversal bool, actual []stateChang
 			}
 			continue
 		}
-		if other.BlockedBy == "" && slices.ContainsFunc(other.Changes, func(c stateChange) bool {
+		if len(actual) > 0 && other.BlockedBy == "" && slices.ContainsFunc(other.Changes, func(c stateChange) bool {
 			if hit(c.Key) {
 				return true
 			}
@@ -283,6 +297,9 @@ func (ss *Session) stageEdit(e *editorEntry, traversal bool, actual []stateChang
 		return err
 	}
 	e.size = len(body) + 256
+	for _, batch := range e.ink {
+		e.size += 128 + cap(batch.Points)*16
+	}
 	if e.size > maxChangeBytes {
 		return errors.New("Операция превышает лимит истории")
 	}
@@ -329,6 +346,15 @@ func (ss *Session) stageEdit(e *editorEntry, traversal bool, actual []stateChang
 				m.rows[old.ID] = nil
 			}
 			break
+		}
+	}
+	// The editor cursor is shared, but never write transient canvas entries to SQLite.
+	for key, row := range m.rows {
+		if row == nil {
+			row = m.previous[key]
+		}
+		if row != nil && row.Kind == inkEditKind {
+			delete(m.rows, key)
 		}
 	}
 	ss.edits, ss.editing = next, m
@@ -446,7 +472,7 @@ func captureEditor(sc *Scene, c Command) (v editorBefore) {
 		if c.LayerProperties.FloorID != nil || c.LayerProperties.Locked != nil {
 			v.elements = maps.Clone(sc.Elements)
 		}
-	case "transitionCreate", "transitionUpdate", "transitionDelete":
+	case "transitionCreate", "transitionUpdate", "transitionDelete", "transitionVisibility":
 		v.transitions = maps.Clone(sc.Transitions)
 	case "npcBehavior":
 		v.behavior = sc.NPCBehavior

@@ -51,9 +51,16 @@
 .map-tools-strip > :is(button.active,button[aria-expanded=true]){color:var(--accent);background:var(--selected);border-color:var(--accent-border)}
 .map-tools-strip > button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .map-tool-panel{display:flex;flex:none;flex-direction:column;gap:6px;padding:10px;max-width:100%;width:255px}
-.map-tool-config label,.map-brush-panel label{display:flex;gap:7px;align-items:center;font-size:12px}
+.map-tool-config label{display:flex;gap:7px;align-items:center;font-size:12px}
 .map-check input{flex:none}
-.map-brush-panel input[type=range]{width:120px}
+.map-brush-panel{gap:4px;padding:8px 10px}
+.map-brush-palette{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.map-brush-palette>button{padding:0;min-height:24px;width:24px;border:0;background:transparent;color:var(--muted);font-size:19px;line-height:1}
+.map-brush-palette>button:hover{background:var(--hover);color:var(--text)}
+.map-brush-panel label{display:grid;grid-template-columns:46px minmax(0,1fr) 19px 29px;align-items:center;gap:5px;margin:0;padding:0;font-size:12px;line-height:20px}
+.map-brush-panel input[type=range]{width:100%;min-width:0;height:20px;padding:0;margin:0;accent-color:var(--accent)}
+.map-brush-panel output{font-variant-numeric:tabular-nums;text-align:right}
+.map-brush-panel label span{font-size:10px;color:var(--muted);text-align:right}
 .map-scale-status{font-size:12px;color:var(--accent)}
 .map-swatches{display:flex;gap:4px;flex-wrap:wrap}
 .map-swatches button{width:24px;min-height:24px;border:2px solid var(--accent-border);padding:0}

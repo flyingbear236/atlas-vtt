@@ -60,21 +60,23 @@ export function visibleWallIntervals(edge,vision,floor){
 }
 
 // A vector overlay above the opaque mask; no additional viewport raster.
+const FULL_WALL=[[0,1]];
 export class VisibleWalls{
  constructor(){this.svg=null;this.cache=new WeakMap();this.masks=null;this.clips=null;this.floor=null;}
- draw(ctx,lines,vision,floor,camera,view,overlay){
+ draw(ctx,lines,vision,floor,camera,view,overlay,unrestricted=false){
+  const direct=unrestricted&&!vision&&!!lines?.length;
   const masks=lines?.length?wallVisionMasks(vision,floor):null;
   const clips=masks?.length?vision.predictionClips:null;
   if(this.masks!==masks||this.clips!==clips||this.floor!==floor){this.cache=new WeakMap();this.masks=masks;this.clips=clips;this.floor=floor;}
   if(this.svg&&(!masks?.length||this.svg.parentNode!==overlay)){this.svg.remove();this.svg=null;}
-  if(!masks?.length)return;
+  if(!direct&&!masks?.length)return;
   const ns='http://www.w3.org/2000/svg',scale=camera.scale,r=1/scale;
-  if(overlay&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
+  if(!direct&&overlay&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
   const svg=this.svg;if(svg){if(overlay.lastChild!==svg)overlay.append(svg);svg.setAttribute('viewBox',`${camera.x} ${camera.y} ${view.right-camera.x} ${view.bottom-camera.y}`);svg.replaceChildren();}
   ctx.save();ctx.setLineDash([5*r,4*r]);
   for(const line of lines){const [x,y,a,b]=line.edge,width=(line.lineWidth||1.5)*r,dot=Math.max(2*r,width/2),pad=dot;if(Math.min(x,a)>view.right+pad||Math.max(x,a)<camera.x-pad||Math.min(y,b)>view.bottom+pad||Math.max(y,b)<camera.y-pad)continue;
    ctx.lineWidth=width;
-   let intervals=this.cache.get(line);if(!intervals){intervals=visibleWallIntervals(line.edge,vision,floor);this.cache.set(line,intervals);}
+   let intervals=direct?FULL_WALL:this.cache.get(line);if(!intervals){intervals=visibleWallIntervals(line.edge,vision,floor);this.cache.set(line,intervals);}
    const dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
    for(const [lo,hi] of intervals){const x1=x+dx*lo,y1=y+dy*lo,x2=x+dx*hi,y2=y+dy*hi;
     if(svg){const path=document.createElementNS(ns,'path');path.setAttribute('d',`M${x1} ${y1}L${x2} ${y2}`);path.setAttribute('stroke',line.color);path.setAttribute('stroke-width',width);path.setAttribute('stroke-dasharray',`${5*r} ${4*r}`);path.setAttribute('stroke-dashoffset',-lo*len);svg.append(path);}
@@ -150,7 +152,7 @@ export class VisionMask{
  needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS;}
  draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext='',fog=null,lowMemory=false}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
-  const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?vision.predictionClips:null;
+  const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId&&!fog?.terrainTurn?vision.predictionClips:null;
   const old=this.cache,previousView=this.lastView;
   // Avoid toggling history on/off around a single frame interval. After an
   // automatic bypass, require a little headroom before enabling it again.
@@ -335,7 +337,7 @@ export class VisionControls{
   this.updateActorOptions=null;
  }
  refresh(state,gm,selected,floor){
-  const view=state?.vision,preview=!!state?.playerPreview,role=gm?'gm':preview?'preview':'player';
+  const view=gm?null:state?.vision,preview=!!state?.playerPreview,role=preview?'preview':'player';
   this.mount.hidden=!view;
   if(!view){
    for(const id of this.rows.keys())this.remove(id);
@@ -343,9 +345,8 @@ export class VisionControls{
    this.stateKey='';
    return;
   }
-  const tokens=gm?[]:Object.values(state.ownedTokens||{});
-  const choices=gm?[['full','Вся карта'],['selected','Зрение персонажа'],['none','Без зрения']]:
-   preview?[]:[['selected','Мой персонаж'],['union','Общий обзор']];
+  const tokens=Object.values(state.ownedTokens||{});
+  const choices=preview?[]:[['selected','Мой персонаж'],['union','Общий обзор']];
   const key=role+'/'+view.mode;
   if(this.stateKey!==key){
    this.controls.replaceChildren();
@@ -359,19 +360,19 @@ export class VisionControls{
    }
    this.stateKey=key;
   }
-  this.selected=gm?selected:state.activeTokenId;
+  this.selected=state.activeTokenId;
   this.message.hidden=!view.noObserver;
-  this.message.textContent=gm||preview?'Выберите персонажа для просмотра.':'Попросите ГМа назначить вам персонажа.';
-  if(gm||preview&&state.previewTokenChoices){
+  this.message.textContent=preview?'Выберите персонажа для просмотра.':'Попросите ГМа назначить вам персонажа.';
+  if(preview&&state.previewTokenChoices){
    for(const id of this.rows.keys())this.remove(id);
-   const roster=gm?(state.tokenCatalog||state.tokens||{}):state.previewTokenChoices;
+   const roster=state.previewTokenChoices;
    if(!this.actor?.isConnected||this.actorRole!==role){
     this.actor=node('select');
-    this.actor.setAttribute('aria-label',preview?'Активный персонаж':'Персонаж для просмотра');
+    this.actor.setAttribute('aria-label','Активный персонаж');
     this.actor.onchange=()=>{
      const id=this.actor.value;
      this.actor.value=this.selected||'';
-     this.choose(id,false,gm);
+     this.choose(id,false,false);
     };
     this.search=node('input');
     this.search.type='search';
@@ -382,25 +383,16 @@ export class VisionControls{
     this.actorRole=role;
     this.optionsKey='';
    }
-   this.search.hidden=!gm&&roster.size<=64;
+   this.search.hidden=roster.size<=64;
    this.updateActorOptions=()=>{
     const options=[];
     const query=this.search.hidden?'':(this.search.value||'').trim().toLocaleLowerCase();
-    const current=gm?roster[this.selected]:roster.get(this.selected);
+    const current=roster.get(this.selected);
     if(current)options.push(current);
     const matches=token=>token.id!==this.selected&&(!query||`${token.name||token.id} ${state.floors?.[token.floorId]?.name||''}`.toLocaleLowerCase().includes(query));
-    if(gm){
-     // The GM catalog is independent of viewport and FOV. Avoid copying it on every vision update.
-     for(const id in roster){
-      const token=roster[id];
-      if(matches(token))options.push(token);
-      if(options.length>=64)break;
-     }
-    }else{
-     for(const token of roster.values()){
-      if(matches(token))options.push(token);
-      if(options.length>=64)break;
-     }
+    for(const token of roster.values()){
+     if(matches(token))options.push(token);
+     if(options.length>=64)break;
     }
     const labels=options.map(t=>{
      const name=t.name||t.id,floorName=state.floors?.[t.floorId]?.name;

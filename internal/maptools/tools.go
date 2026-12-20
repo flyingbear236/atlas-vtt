@@ -180,10 +180,13 @@ func ValidClockSeconds(seconds float64, real bool) bool {
 	return RegionNumber(seconds) && seconds >= minimum && seconds <= 86400 && math.Abs(seconds*1000-math.Round(seconds*1000)) < 1e-7
 }
 
-// Shared drawing is intentionally runtime-only. A bounded, ordered log of
+// Shared drawing is intentionally runtime-only. An ordered log of
 // vector batches is replayed only on entering a floor or reconnecting.
 // Every peer may erase; erase operations use the same authoritative ordering.
 type MapInk struct {
+	// Assigned by the server. Order includes other authors and erasers.
+	Stroke string            `json:"stroke,omitempty"`
+	Order  uint64            `json:"order,omitempty"`
 	Points []geom.ScenePoint `json:"points"`
 	Width  float64           `json:"width"`
 	Color  string            `json:"color,omitempty"`
@@ -191,8 +194,9 @@ type MapInk struct {
 }
 
 type MapInkFloor struct {
-	Batches []MapInk
-	Points  int
+	LastOrder uint64
+	Batches   []MapInk
+	Points    int
 }
 
 // The former aggregate limits are advisory; individual batch validation
@@ -202,11 +206,12 @@ func MapInkOverBudget(f *MapInkFloor) bool {
 }
 
 type MapEvent struct {
-	Kind string          `json:"kind"`
-	ID   string          `json:"id,omitempty"`
-	Ink  *MapInk         `json:"ink,omitempty"`
-	A    geom.ScenePoint `json:"a"`
-	B    geom.ScenePoint `json:"b"`
+	Stroke string          `json:"stroke,omitempty"`
+	Kind   string          `json:"kind"`
+	ID     string          `json:"id,omitempty"`
+	Ink    *MapInk         `json:"ink,omitempty"`
+	A      geom.ScenePoint `json:"a"`
+	B      geom.ScenePoint `json:"b"`
 }
 
 func ValidMapPoint(p geom.ScenePoint) bool { return RegionNumber(p.X) && RegionNumber(p.Y) }

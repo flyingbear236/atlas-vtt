@@ -72,7 +72,7 @@ type fogSubscription struct {
 }
 
 func (s *Server) observeFog(scene *Scene, p *peer, v *peerVision, regionChanged bool) {
-	if !restrictedVision(v) || !scene.ObstacleSettings.FogOfWar || scene.Fog == nil || !peerUsesPlayerProjection(p) || p.region == nil || !scene.Published {
+	if !restrictedVision(v) || p.playerPreview && p.previewFogDisabled || !scene.ObstacleSettings.FogOfWar || scene.Fog == nil || !peerUsesPlayerProjection(p) || p.region == nil || !sceneVisible(scene, p.member) {
 		p.fog = nil
 		return
 	}

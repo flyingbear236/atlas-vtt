@@ -64,6 +64,66 @@ test('idle overlay allocates no surface; committed batches draw incrementally; e
  camera.x=0;r.tick(150);assert.equal(r.inkCanvas.width,150);assert.equal(clearCount(),2);
  r.handle({type:'mapEvent',sceneId:'s',floorId:'f',event:{kind:'clear'}});r.tick(160);assert.equal(r.inkCanvas.width,1);
 });
+test('brush maps left and right drags to independent paint and eraser strokes',()=>{
+ const {r,camera}=runtime(),sent=[];
+ camera.scale=2;
+ Object.assign(r,{mode:'pen',nonce:'tab',sequence:0,width:8,eraserWidth:30,color:'#f4f4f4',
+  isGM:()=>false,send:msg=>{sent.push(msg.mapEvent);return true;}});
+ Object.assign(r.board,{focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
+ const mouse=(button,clientX=5)=>({button,pointerId:1,clientX,clientY:8,preventDefault(){}});
+ assert.equal(r.allowed('erase'),false);
+ assert.equal(r.pointerDown(mouse(1)),false);
+ for(const button of [2,0]){
+  assert.equal(r.pointerDown(mouse(button)),true);
+  assert.equal(r.pointerUp(mouse(button,40),true),true);
+  assert.equal(r.mode,'pen');
+ }
+ assert.deepEqual(sent.map(e=>[e.ink.erase,e.ink.width]),[[true,15],[true,15],[false,4],[false,4]]);
+ assert.equal(sent[0].stroke,sent[1].stroke);
+ assert.notEqual(sent[1].stroke,sent[2].stroke);
+ r.getState().mapTools.blockDrawing=true;
+ assert.equal(r.pointerDown(mouse(2)),false);
+ r.mode='ruler';assert.equal(r.pointerDown(mouse(2)),false);
+});
+
+test('one pointer gesture has a stable stroke id but each streamed batch gets its own acknowledgement',()=>{
+ const {r}=runtime(),sent=[];
+ Object.assign(r,{nonce:'tab',sequence:0,send:msg=>{sent.push(msg.mapEvent);return true;}});
+ function start(mode){
+  r.gesture={id:1,mode,dirty:true,lastSent:0,width:4,color:'#f4f4f4',points:[{x:1,y:2}]};
+ }
+ start('pen');r.flush(100);
+ r.gesture.points.push({x:8,y:12});r.gesture.dirty=true;r.flush(170);
+ r.cancelGesture();
+ assert.ok(r.drawing);
+ assert.ok(sent[0].stroke);
+ assert.equal(sent[1].stroke,sent[0].stroke);
+ assert.notEqual(sent[0].id,sent[1].id);
+ for(const batch of sent)r.handle(event(batch.ink,batch.id));
+ assert.equal(r.drawing,false);
+ start('erase');r.flush(240);
+ assert.notEqual(sent[2].stroke,sent[0].stroke);
+ assert.ok(sent[2].ink.erase);
+});
+
+test('ink undo and redo keep intervening paint and erasers in server order after a snapshot',()=>{
+ const {r}=runtime();
+ const batch=(order,stroke,erase=false)=>({order,stroke,erase,width:5,color:'#ff5b67',points:[{x:2,y:4}]});
+ const original=[batch(1,'mine'),batch(2,'other'),batch(3,'mine'),batch(4,'',true)];
+ const context={sceneId:'s',floorId:'f'};
+ r.handle({...context,type:'mapInkSnapshot',batches:original});r.tick(100);
+ const undo={...context,type:'mapEvent',event:{kind:'inkUndo',id:'mine'}};
+ const orders=()=>r.batches.map(b=>b.ink.order);
+ r.handle({...undo,floorId:'another'});assert.deepEqual(orders(),[1,2,3,4]);
+ r.handle(undo);assert.deepEqual(orders(),[2,4]);assert.ok(r.inkDirty);
+ r.tick(120);r.handle(event(batch(5,'later')));
+ r.handle({...context,type:'mapEvent',event:{kind:'inkRedo',id:'mine'},batches:[original[0],original[2]]});
+ assert.deepEqual(orders(),[1,2,3,4,5]);
+ assert.ok(r.batches[3].ink.erase);
+ assert.ok(r.inkDirty);
+ r.tick(130);assert.equal(r.inkDirty,false);
+});
+
 test('drawing overload warns without rejecting ink; dismissal lasts until the canvas is cleared',()=>{
  const {r}=runtime(),pen={points:[{x:10,y:10}],width:4,color:'#f4f4f4'};
  const overloaded={...event(pen),inkOverBudget:true};

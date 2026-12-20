@@ -35,7 +35,7 @@ test('GM preview can choose a character outside the projected token list',t=>{
  assert.equal(controls.updateActorOptions,null);
 });
 
-test('GM FOV picker uses the complete scene catalog, not the visible projection',t=>{
+test('only player preview offers the GM a searchable observer picker',t=>{
  const document=globalThis.document;
  const createElement=()=>({
   isConnected:true,children:[],setAttribute(){},remove(){this.isConnected=false;},
@@ -50,18 +50,25 @@ test('GM FOV picker uses the complete scene catalog, not the visible projection'
  const a={id:'a',name:'Алиса',floorId:'f'},b={id:'b',name:'Борис',floorId:'f'},c={id:'c',name:'Вера',floorId:'g'};
  const state={vision:{mode:'selected'},tokens:{a},tokenCatalog:{a,b,c},floors:{f:{name:'Первый'},g:{name:'Второй'}}};
  controls.refresh(state,true,'a','f');
+ assert.equal(controls.mount.hidden,true);
+ assert.equal(controls.actor,null);
+ state.playerPreview=true;
+ state.previewTokenChoices=new Map(Object.entries(state.tokenCatalog));
+ state.activeTokenId='a';
+ controls.refresh(state,false,'a','f');
  assert.deepEqual(controls.actor.children.map(o=>o.value),['','a','b','c']);
  assert.equal(controls.actor.children[3].textContent,'Вера · Второй');
  controls.actor.value='b';controls.actor.onchange();
- assert.deepEqual(chosen,[{id:'b',focus:false,gm:true}]);
- controls.refresh({...state,vision:{mode:'none'},tokens:{}},true,'b','f');
+ assert.deepEqual(chosen,[{id:'b',focus:false,gm:false}]);
+ controls.refresh({...state,activeTokenId:'b',tokens:{}},false,'b','f');
  assert.deepEqual(controls.actor.children.map(o=>o.value),['','b','a','c']);
- delete state.tokenCatalog.b;
- controls.refresh(state,true,'','f');
+ delete state.tokenCatalog.b;state.previewTokenChoices.delete('b');
+ controls.refresh(state,false,'','f');
  assert.deepEqual(controls.actor.children.map(o=>o.value),['','a','c']);
  for(let i=0;i<80;i++)state.tokenCatalog['n'+i]={id:'n'+i,name:'Страж '+i,floorId:'f'};
  state.tokenCatalog.last={id:'last',name:'Последний',floorId:'g'};
- controls.refresh(state,true,'a','f');
+ state.previewTokenChoices=new Map(Object.entries(state.tokenCatalog));
+ controls.refresh(state,false,'a','f');
  assert.equal(controls.actor.children.length,65);
  controls.search.value='последний';controls.search.oninput();
  assert.deepEqual(controls.actor.children.map(o=>o.value),['','a','last']);
@@ -316,6 +323,15 @@ test('foreground sprite uses a stable bounded surface while crossing fractional 
   assert.deepEqual(visibleWallIntervals([0,0,10,0],vision,'f'),[]);
  }
  });
+
+test('player dashes without FOV use the whole visible edge, but restricted views without eyes stay empty',()=>{
+ const walls=new VisibleWalls(),segments=[];
+ const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(x,y){segments.push([x,y]);},stroke(){},arc(){},fill(){}};
+ const draw=(vision,unrestricted)=>walls.draw(ctx,[{edge:[1,2,30,40],color:'#ded6be'}],vision,'f',{scale:1,x:0,y:0},{right:60,bottom:60},null,unrestricted);
+ draw(null,false);draw({mode:'selected',floorId:'f',masks:[]},true);
+ assert.deepEqual(segments,[]);
+ draw(null,true);assert.deepEqual(segments,[[30,40]]);
+});
 
 test('visible wall thickness remains constant in screen pixels and defaults to 1.5',()=>{
  const walls=new VisibleWalls(),widths=[],dots=[],ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){widths.push(this.lineWidth);},arc(x,y,r){dots.push(r);},fill(){}};

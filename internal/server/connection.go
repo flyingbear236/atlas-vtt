@@ -40,6 +40,7 @@ type peer struct {
 	region                       *SceneRegion
 	delivery                     uint64
 	playerPreview                bool
+	previewFogDisabled           bool
 	playerDetails                bool
 	previewRevision              uint64
 	previewAssetKey              string
@@ -65,6 +66,7 @@ type peer struct {
 	mapSyncAt                    time.Time
 	mapEventBudget               float64
 	mapSender                    string
+	inkGesture, inkEntry         string
 }
 
 func reply(w http.ResponseWriter, v any) {
@@ -549,7 +551,7 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 		s.finishNPCRecording(ss, p, "sceneChange")
 	}
 	switch msg.Type {
-	case "sync", "view", "visionMode", "playerPreview", "activeToken", "subscribe":
+	case "sync", "view", "visionMode", "previewFog", "playerPreview", "activeToken", "subscribe":
 		if scene := ss.Scenes[p.sceneID]; scene != nil && (len(scene.npcRoutes) != 0 || len(scene.npcPending) != 0) {
 			_ = s.settleNPCEvents(time.Now())
 		}
@@ -578,8 +580,9 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 			s.send(p, map[string]string{"type": "error", "message": "Некорректная область сцены"})
 		} else {
 			scene := ss.Scenes[p.sceneID]
-			if !sceneVisible(scene, m) || p.playerPreview && !scene.Published {
-				s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
+			// Preview changes the projection, not the GM's access to a draft scene.
+			if !sceneVisible(scene, m) {
+				s.send(p, map[string]string{"type": "error", "operation": "view", "message": "Сцена недоступна"})
 				return
 			}
 			previousFloor, previousActive, previousRegion := p.floorID, p.activeTokenID, p.region
@@ -597,6 +600,16 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 				s.send(p, s.snapshotSceneForPeer(ss, p))
 			} else {
 				s.refreshSceneProjection(ss, scene, p, "", true, true, previousRegion)
+			}
+		}
+	} else if msg.Type == "previewFog" {
+		scene := ss.Scenes[p.sceneID]
+		if memberIsGM(m) && p.playerPreview && previewContextMatches(p, msg) && scene != nil && msg.SceneID == p.sceneID &&
+			scene.ObstacleSettings.FieldOfView && scene.ObstacleSettings.FogOfWar && msg.PreviewEnabled != nil {
+			disabled := !*msg.PreviewEnabled
+			if disabled != p.previewFogDisabled {
+				p.previewFogDisabled = disabled
+				s.refreshVisionProjection(ss, scene, p, "", true)
 			}
 		}
 	} else if msg.Type == "visionMode" {
@@ -682,17 +695,17 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 			p.activeTokenID = ""
 			p.region = nil
 			p.delivery = 0
-			p.visionMode, p.previewChoicesSent = "", false
+			p.visionMode, p.previewChoicesSent, p.previewFogDisabled = "", false, false
 			p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
 			p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 			s.send(p, s.snapshotCampaign(ss, m))
 		} else if msg.PreviewEnabled != nil && *msg.PreviewEnabled && !memberIsGM(m) {
 			s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
 		} else if scene := ss.Scenes[msg.SceneID]; scene == nil || (!memberIsGM(m) && !scene.Published) {
-			s.send(p, map[string]string{"type": "error", "message": "Сцена недоступна"})
+			s.send(p, map[string]string{"type": "error", "operation": "subscribe", "message": "Сцена недоступна"})
 		} else {
 			if p.sceneID != msg.SceneID {
-				p.visionMode, p.previewChoicesSent = "", false
+				p.visionMode, p.previewChoicesSent, p.previewFogDisabled = "", false, false
 				p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
 				p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 			}

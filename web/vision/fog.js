@@ -163,9 +163,10 @@ class FogFloor {
   this.newTiles=0;
   this.path=null;
   this.shapeCost=0;
+  this.previousPath=null;
  }
  releasePaths(){
-  this.path=null;
+  this.path=null;this.previousPath=null;
   this.shapeCost=0;
   for(const tile of this.tiles.values())tile.shape=null;
  }
@@ -198,7 +199,12 @@ class FogFloor {
   }
   this.pending.clear();
   this.newTiles=0;
-  if(visibleChanged)this.path=null;
+  if(visibleChanged){
+   // Replacement packets are monotonic within a grid. Keep just the last
+   // completed viewport while its successor is built under the frame budget.
+   if(view&&!view.remaining.length)this.previousPath=view.path;
+   this.path=null;
+  }
   return visibleChanged;
  }
  visiblePath(step,view,overview=false,work=null){
@@ -261,7 +267,13 @@ class FogFloor {
     job.count+=shape.count;
    }
   }
-  if(job.next===job.remaining.length)job.remaining=[]; // Release the work list.
+  if(job.next===job.remaining.length){
+   job.remaining=[];this.previousPath=null;
+  }else if(this.previousPath){
+   const partial=new Path2D(this.previousPath);
+   partial.addPath(job.path);
+   return partial;
+  }
   return job.path;
  }
 }
@@ -270,6 +282,8 @@ export class FogOfWar {
  constructor(){this.revision=0;this.clear();}
  clear(){
   this.key=null;
+  this.patches=0;this.rejected=0;this.lastPatchAt=null;this.deferred=0;
+  this.terrainTurn=false;this.turnBase=null;this.bridge=null;
   this.current=null;
   this.floors=new Map();
   this.trail=[];
@@ -292,7 +306,8 @@ export class FogOfWar {
   this.step=grid.step;
   if(this.current!==state.currentFloorId){
    for(const floor of this.floors.values())floor.releasePaths();
-   this.trail=[];this.trailPoints=0;this.last=null;this.revision++;
+   this.trail=[];this.trailPoints=0;this.last=null;this.bridge=null;
+   this.live=null;this.clips=null;this.clip=null;this.prediction=null;this.terrainTurn=false;this.turnBase=null;this.revision++;
   }
   this.current=state.currentFloorId;
   for(const id of this.floors.keys())if(!state.floors[id])this.floors.delete(id);
@@ -305,19 +320,26 @@ export class FogOfWar {
   if(this.floors.size<=2)return;
   for(const id of this.floors.keys())if(id!==this.current&&id!==other)this.floors.delete(id);
  }
- accept(msg,state){
+ diagnostics(state,now){
+  return {fog:!!this.key,floor:this.current,observers:state?.vision?.masks?.length||0,
+   public_geometry:!!state?.vision?.predictionGeometryPublic,fog_tiles:this.floors.get(this.current)?.tiles.size||0,
+   fog_patches:this.patches,fog_rejected:this.rejected,fog_deferred:this.deferred,
+   fog_age_ms:this.lastPatchAt===null?undefined:Math.round(now-this.lastPatchAt)};
+ }
+ accept(msg,state,now=performance.now()){
   if(!state||!Array.isArray(msg.tiles)||msg.tiles.length>16||!this.key||!Object.hasOwn(state.floors,msg.floorId)||msg.sceneId!==state.scene.id||msg.grid!==state.vision?.fog?.id||
-    msg.previewRevision!==state.previewRevision||msg.viewFloor!==this.current)return false;
+    msg.previewRevision!==state.previewRevision||msg.viewFloor!==this.current){this.rejected++;return false;}
   let floor=this.floors.get(msg.floorId);
   if(!floor){
    floor=new FogFloor();
    this.floors.set(msg.floorId,floor);
    this.trimFloors(msg.floorId);
   }
+  this.patches++;this.lastPatchAt=now;
   return floor.accept(msg.tiles);
  }
  frame(vision,playing,now,display=vision,options=null){
-  if(this.work?.more)this.revision++;
+  if(this.work?.more){this.revision++;this.deferred++;}
   this.work=options?{x:options.x,y:options.y,diagnostics:options.diagnostics,deadline:null,
    more:false,processed:0,built:0,hits:0,emergency:0,buildMs:0}:null;
   if(options){
@@ -329,12 +351,25 @@ export class FogOfWar {
     this.revision++;
    }
   }
-  if(this.live!==display.masks||this.clips!==display.predictionClips){
+  // With public occluders a turn about the confirmed eye can use the same
+  // terrain contour as FOV. Keep the original clips for actors, interactive
+  // objects, targeting, strict geometry and all speculative moves.
+  const pose=display.predictedPose;
+  const index=pose&&display.predictionClips&&vision.predictionGeometryPublic&&vision.predictionGeometry?
+   vision.predictionEyes?.findIndex(e=>e.id===pose.id):-1;
+  const eye=index>=0&&vision.predictionEyes[index];
+  const turn=!!(eye&&eye.angle<360&&eye.center.x===pose.x&&eye.center.y===pose.y&&
+   pose.floorId===this.current&&!pose.confirmed&&!playing&&display.predictionClips[index]===vision.masks[index]);
+  // The previous heading is already known even before its first fog packet.
+  const base=turn?vision.masks[index]:null;
+  if(this.turnBase!==base){this.turnBase=base;this.bridge=null;this.revision++;}
+  if(this.live!==display.masks||this.clips!==display.predictionClips||this.terrainTurn!==turn){
+   this.terrainTurn=turn;
    this.live=display.masks;
    this.clips=display.predictionClips;
    this.clip=null;
    this.prediction=null;
-   if(this.clips&&display.predictionGeometryPublic&&display.predictedPose&&!display.predictedPose.confirmed){
+   if(!turn&&this.clips&&display.predictionGeometryPublic&&display.predictedPose&&!display.predictedPose.confirmed){
     const i=Object.keys(this.clips)[0];
     this.prediction=new Path2D();
     appendContour(this.prediction,this.live[i]);
@@ -353,17 +388,24 @@ export class FogOfWar {
      const polygon=this.last[i];
      if(polygon?.length>=3&&polygon!==masks?.[i]&&polygon.length<=8192){
       while(this.trail.length>=12||this.trailPoints+polygon.length>8192)this.trailPoints-=this.trail.shift().polygon.length;
-      this.trail.push({polygon,until:now+600});
+      this.trail.push({polygon});this.bridge=null;
       this.trailPoints+=polygon.length;
      }
     }
    }
+   const hadObserver=this.last?.length;
    this.last=masks;
+   // Do not turn a slow packet into an unexplored patch after a fixed
+   // timeout. This bounded window contains only server-confirmed contours.
+   if(masks?.length)this.retireAt=Infinity;
+   else if(hadObserver)this.retireAt=now+600;
    this.revision++;
   }
-  while(this.trail.length&&this.trail[0].until<=now){this.trailPoints-=this.trail.shift().polygon.length;this.revision++;}
+  if(this.trail.length&&this.retireAt<=now){
+   this.trail=[];this.trailPoints=0;this.bridge=null;this.revision++;
+  }
  }
- needsFrame(now){return !!this.work?.more||this.trail.length>0&&this.trail[0].until<=now;}
+ needsFrame(now){return !!this.work?.more||this.trail.length>0&&this.retireAt<=now;}
  visiblePath(floor,view){
   if(this.work&&this.work.deadline===null)this.work.deadline=performance.now()+PREPARE_MS;
   return floor.visiblePath(this.step,view,this.overview,this.work);
@@ -409,12 +451,17 @@ export class FogOfWar {
   const left=r.x-r.padX/r.scale,top=r.y-r.padY/r.scale;
   const explored=this.visiblePath(floor,{left,top,right:left+r.w/r.scale,bottom:top+r.h/r.scale});
   let path=explored;
-  if(this.trail.length){
-   path=new Path2D(path);
-   for(const entry of this.trail){
-    if(!entry.path){entry.path=new Path2D();appendContour(entry.path,entry.polygon);}
-    path.addPath(entry.path);
-   }
+  if(this.trail.length||this.turnBase){
+   const job=floor.path;
+   if(!this.bridge||this.bridge.job!==job||this.bridge.next!==job.next){
+    path=new Path2D(explored);
+    if(this.turnBase)appendContour(path,this.turnBase,true);
+    for(const entry of this.trail){
+     if(!entry.path){entry.path=new Path2D();appendContour(entry.path,entry.polygon,true);}
+     path.addPath(entry.path);
+    }
+    this.bridge={job,next:job.next,path};
+   }else path=this.bridge.path;
   }
   ctx.save();
   ctx.setTransform(r.scale,0,0,r.scale,r.padX-r.x*r.scale,r.padY-r.y*r.scale);
@@ -423,7 +470,7 @@ export class FogOfWar {
   ctx.fillStyle='#000';
   ctx.fill(path);
   if(this.prediction){
-   ctx.clip(explored);
+   ctx.clip(path);
    ctx.globalAlpha=1;
    ctx.fill(this.prediction);
   }
@@ -431,10 +478,15 @@ export class FogOfWar {
  }
 }
 
-function appendContour(path,polygon){
+function appendContour(path,polygon,union=false){
  if(!polygon||polygon.length<3)return;
+ // Nonzero fill cancels opposite windings. Match the tile rectangles.
+ let area=0;
+ if(union)for(let i=0,j=polygon.length-1;i<polygon.length;j=i++)area+=polygon[j].x*polygon[i].y-polygon[i].x*polygon[j].y;
  path.moveTo(polygon[0].x,polygon[0].y);
- for(let i=1;i<polygon.length;i++)path.lineTo(polygon[i].x,polygon[i].y);
+ for(let i=1;i<polygon.length;i++){
+  const p=polygon[area<0?polygon.length-i:i];path.lineTo(p.x,p.y);
+ }
  path.closePath();
 }
 

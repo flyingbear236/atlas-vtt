@@ -105,7 +105,10 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 	b.set.After = currentChangeRevisions(ss, c.SceneID)
 	// Structural edits also affect references and publication metadata.
 	write := campaignWrite{ChangeSet: &b.set, Full: map[string]*Session{ss.ID: ss}}
-	if e.Kind == "patchObstacles" && len(actual) > 0 && slices.IndexFunc(actual, func(x stateChange) bool { return x.Key.Entity != "obstacleSegment" && x.Key.Entity != "obstacleNode" }) < 0 {
+	if e.Kind == inkEditKind {
+		// The receipt is durable, the drawing is not. No scene rewrite or geometry revision.
+		write.Full = nil
+	} else if e.Kind == "patchObstacles" && len(actual) > 0 && slices.IndexFunc(actual, func(x stateChange) bool { return x.Key.Entity != "obstacleSegment" && x.Key.Entity != "obstacleNode" }) < 0 {
 		write.Full = nil
 		// Actual node removals depend on surviving segments, not only
 		// on the author of the original endpoint.
@@ -139,6 +142,18 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 		return
 	}
 	s.pruneStoredReceipts(ss, stream)
+	ack := map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "sceneId": e.SceneID, "revision": sceneRevision(ss, e.SceneID)}
+	if e.Kind == "mediaLibrary" {
+		s.publishMediaRevision(ss)
+		s.publishEdits(ss, e.SceneID)
+		s.send(p, ack)
+		return
+	}
+	if e.Kind == inkEditKind {
+		s.publishInkEdit(ss, sc, p, entry)
+		s.send(p, ack)
+		return
+	}
 	current := ss.Scenes[e.SceneID]
 	if current == nil {
 		for other := range s.peers {
@@ -181,13 +196,19 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 		s.publishBestiaryChanged(ss)
 		s.refreshCharacterWatches(ss, nil, true)
 	}
-	s.send(p, map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "sceneId": e.SceneID, "revision": sceneRevision(ss, e.SceneID)})
+	s.send(p, ack)
 }
 
 // Validate on detached maps. No action executor, movement, area entry or
 // clock event runs while switching between the two recorded results.
 func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Time) (func(), error) {
 	sc := ss.Scenes[e.SceneID]
+	if e.Kind == "mediaLibrary" {
+		return ss.applyMediaEdit(e.SceneID, actual, now)
+	}
+	if e.Kind == inkEditKind {
+		return applyInkEdit(sc, e)
+	}
 	var old, next Scene
 	if sc != nil {
 		old = *sc

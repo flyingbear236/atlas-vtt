@@ -130,15 +130,19 @@ test('standard brushes work without ruleset and ruleset brushes retain inheritan
  const door=editor.newSegment('door');assert.equal(door.presetId,'');assert.equal(door.kind,'door');assert.equal(door.overrides.actions.default,true);
  editor.getState=()=>({});editor.activePreset=' standard:roof';const roof=editor.newSegment();assert.equal(roof.presetId,'');assert.equal(roof.visionSide,1);assert.equal(roof.hideTokens,false);assert.equal(roof.overrides.blocksVision,true);
  editor.activePreset=' standard:window';const glass=editor.newSegment();assert.equal(glass.overrides.blocksMovement,true);assert.equal(glass.overrides.blocksVision,false);assert.equal(glass.overrides.actions,undefined);assert.equal(glass.color,'#83d9ec');
- editor.activePreset=' standard:barrier';const barrier=editor.newSegment();assert.equal(barrier.overrides.blocksVision,false);assert.equal(barrier.overrides.actions.default,true);assert.equal(barrier.color,'');
+ editor.activePreset=' standard:barrier';const barrier=editor.newSegment();assert.equal(barrier.overrides.blocksVision,false);assert.equal(barrier.overrides.actions.default,true);assert.equal(barrier.color,'#c6a9ec');
 });
 
-test('brush dash override only affects new edges, never ruleset or old edges',()=>{
+test('legacy empty colours use preset or kind without modifying stored edges',()=>{
  const p={name:'Ящик',kind:'wall',color:'#ff8800',lineWidth:4,properties:{blocksMovement:true}};
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:p}}),activePreset:'crate'});
- const old=editor.newSegment();editor.dashOverride=false;const next=editor.newSegment();assert.equal(next.color,'');assert.equal(next.presetId,'crate');assert.equal(editor.effectiveVisual(old).color,'#ff8800');assert.equal(editor.effectiveVisual(next).color,'');assert.equal(p.color,'#ff8800');
- editor.setActivePreset(' standard:wall');assert.equal(editor.dashOverride,null);assert.equal(editor.newSegment().color,'');editor.dashOverride=true;assert.equal(editor.newSegment().color,'#ded6be');assert.equal(STANDARD_PRESETS[' standard:wall'].color,undefined);
- editor.setActivePreset(' standard:window');assert.equal(editor.newSegment().color,'#83d9ec');editor.dashOverride=false;assert.equal(editor.newSegment().color,'');
+ const old={...editor.newSegment(),color:''};
+ assert.equal(editor.effectiveVisual(old).color,'#ff8800');
+ assert.equal(old.color,'');
+ assert.equal(editor.effectiveVisual({...old,color:'#abcdef'}).color,'#abcdef');
+ assert.equal(editor.effectiveVisual({kind:'wall',color:''}).color,'#ded6be');
+ editor.setActivePreset(' standard:wall');assert.equal(editor.newSegment().color,'#ded6be');
+ editor.setActivePreset(' standard:window');assert.equal(editor.newSegment().color,'#83d9ec');
  assert.equal(editor.segmentFromPreset(' standard:barrier').overrides.actions.default,true);
 });
 
@@ -172,26 +176,35 @@ function obstacleDOM(t){
  return node;
 }
 
-test('preset groups, selection, brush toggle and separate pencil editor',t=>{
+test('preset colours stay visible without brush-specific switches',t=>{
  const node=obstacleDOM(t);
  const preset={name:'Ящик',kind:'wall',properties:{blocksMovement:true}};let edited=null;
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{getState:()=>({obstaclePresets:{crate:preset}}),presetsPanel:node('div'),mode:{value:'chain'},changed(){},focus(){},presetCard(id,p){edited=[id,p];}});
- editor.renderPresets();const [,standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,7);
+ editor.renderPresets();const [standard,rules]=editor.presetsPanel.children;assert.equal(standard.children[0].textContent,'Стандартные');assert.equal(rules.children[0].textContent,'Из ruleset');assert.equal(standard.children.length,7);
  const row=rules.children[1];assert.equal(row.children.length,2);assert.equal(row.children[0].children[1].children.length,3);
- const sample=row.children[0].children[0].children[1],glassSample=editor.presetDashSamples.get(' standard:window');assert.equal(sample.dataset.visible,'false');assert.equal(glassSample.style.color,'#83d9ec');assert.equal(glassSample.dataset.visible,'true');
- row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);assert.equal(editor.presetsPanel.children.length,5);
- assert.equal(editor.dashInput.attributes.role,'switch');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'true');assert.equal(editor.dashEnabled(),true);assert.equal(editor.newSegment().color,'#ded6be');assert.equal(sample.style.color,'#ded6be');assert.equal(sample.dataset.visible,'true');editor.dashInput.onclick();assert.equal(editor.dashInput.attributes['aria-checked'],'false');assert.equal(editor.dashEnabled(),false);assert.equal(sample.dataset.visible,'false');assert.equal(sample.style.color,'');assert.match(row.children[0].attributes['aria-description'],/Пунктир: скрыт/);
- editor.setActivePreset(' standard:window');editor.dashInput.onclick();assert.equal(glassSample.dataset.visible,'false');editor.setActivePreset('crate');assert.equal(glassSample.style.color,'#83d9ec');
- editor.mode.value='';editor.markPreset();assert.equal(row.children[0].attributes['aria-pressed'],'false');assert.equal(editor.brushOptions.hidden,true);
+ const sample=row.children[0].children[0].children[1];
+ assert.equal(sample.style.color,'#ded6be');
+ row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);
+ assert.equal(editor.presetsPanel.children.length,4);
+ editor.setActivePreset(' standard:window');assert.equal(sample.style.color,'#ded6be');
+ editor.mode.value='';editor.markPreset();assert.equal(row.children[0].attributes['aria-pressed'],'false');
  row.children[1].onclick();assert.deepEqual(edited,['crate',preset]);
  standard.children[1].children[1].onclick();assert.deepEqual(edited,['',STANDARD_PRESETS[' standard:wall']]);
 });
 
-test('tool HUD follows editor activation and mode without changing the map',()=>{
+test('tool HUD opens once per tool and can be reopened manually',t=>{
+ const saved=new Map();
+ const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)}});
+ t.after(()=>{if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;});
  const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,tools:{},selection:{},floorButtons:new Map(),toolButtons:{},help:{},helpTitle:{},helpText:{},mode:{value:'chain'},getState:()=>({}),renderToolOptions(){},changed(){}});
  editor.updateMode();assert.equal(editor.help.hidden,false);assert.equal(editor.helpTitle.textContent,'Рисование');assert.match(editor.helpText.textContent,/разделить ребро/);
- editor.mode.value='select';editor.updateMode();assert.equal(editor.helpTitle.textContent,'Редактирование');assert.match(editor.helpText.textContent,/выбрать ребро/);
+ editor.showHelp(false);editor.updateMode();assert.equal(editor.help.hidden,true);
+ editor.showHelp(true);editor.updateMode();assert.equal(editor.help.hidden,false);
+ editor.mode.value='select';editor.updateMode();assert.equal(editor.help.hidden,false);assert.equal(editor.helpTitle.textContent,'Редактирование');assert.match(editor.helpText.textContent,/выбрать ребро/);
  editor.active=false;editor.updateMode();assert.equal(editor.help.hidden,true);
+ editor.active=true;editor.seenHelp=null;editor.updateMode();assert.equal(editor.help.hidden,true);
+ editor.mode.value='chain';editor.updateMode();assert.equal(editor.help.hidden,true);
 });
 
 function drawingEditor(preset=' standard:window'){
@@ -208,10 +221,10 @@ function drawingEditor(preset=' standard:window'){
 test('two drawing clicks inside a wall replace exactly the selected span with glass',()=>{
  for(const [start,end] of [[60,180],[180,60],[0,180],[180,300],[300,0]]){
   const {editor,g,wall,patches,click,result}=drawingEditor();
-  editor.dashOverride=false;click(point(start,0));assert.equal(patches.length,0);click(point(end,0));
+  click(point(start,0));assert.equal(patches.length,0);click(point(end,0));
   const lo=Math.min(start,end),hi=Math.max(start,end),edges=result();
   assert.deepEqual(edges.map(e=>[e.lo,e.hi]),[...(lo>0?[[0,lo]]:[]),[lo,hi],...(hi<300?[[hi,300]]:[])]);
-  for(const {s,lo:l,hi:h} of edges){if(l===lo&&h===hi){assert.equal(s.kind,'window');assert.equal(s.presetId,'');assert.equal(s.overrides.blocksVision,false);assert.equal(s.overrides.actions,undefined);assert.equal(s.color,'');assert.equal(s.visionSide,0);}else{const {a,b,...rest}=s;const {a:oa,b:ob,...original}=wall;assert.deepEqual(rest,original);}}
+  for(const {s,lo:l,hi:h} of edges){if(l===lo&&h===hi){assert.equal(s.kind,'window');assert.equal(s.presetId,'');assert.equal(s.overrides.blocksVision,false);assert.equal(s.overrides.actions,undefined);assert.equal(s.color,'#83d9ec');assert.equal(s.visionSide,0);}else{const {a,b,...rest}=s;const {a:oa,b:ob,...original}=wall;assert.deepEqual(rest,original);}}
   assert.equal(editor.chain,null);assert.equal(g.segments.wall,wall);
  }
 });
@@ -391,25 +404,21 @@ test('selected edge controls show mixed values and patch only the targeted prope
   patchMany:parts=>{patches.push(Object.assign({},...parts.map(p=>p.segments)));return true;}
  });
  editor.renderSelection();
- const dash=editor.selectionSummary.children[2];
+ assert.equal(editor.selectionSummary.children.length,2);
  const [,group]=editor.selection.children[0].children[1].children;
  assert.equal(editor.selectionDetails.open,false);
  const [move,vision,action]=group.children;assert.equal(group.children.length,3);
- assert.equal(dash.attributes['aria-pressed'],'mixed');
  assert.ok(group.children.every(b=>b.attributes['aria-pressed']==='mixed'));
- dash.onclick();move.onclick();vision.onclick();action.onclick();
+ move.onclick();vision.onclick();action.onclick();
  assert.deepEqual(patches,[
-  {glass:{...g.segments.glass,color:'#83d9ec'}},
   {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,blocksMovement:true}}},
   {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,blocksVision:true}}},
   {glass:{...g.segments.glass,overrides:{...g.segments.glass.overrides,actions:{projectile:true,default:true}}}},
  ]);
  editor.multi=new Set(['wall']);
  editor.renderSelection();
- const wallDash=editor.selectionSummary.children[2];
  const [,wallGroup]=editor.selection.children[0].children[1].children;
- wallDash.onclick();wallGroup.children[2].onclick();
- assert.deepEqual(patches.at(-2),{wall:{...g.segments.wall,color:''}});
+ wallGroup.children[2].onclick();
  assert.deepEqual(patches.at(-1),{wall:{...g.segments.wall,overrides:{blocksVision:true,actions:{default:false,projectile:false}}}});
 });
 

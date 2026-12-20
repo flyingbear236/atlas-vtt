@@ -3,6 +3,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import os
 import posixpath
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zlib
 from collections import defaultdict
@@ -20,7 +23,8 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / '.tmp' / 'atlas-build'
-ALPINE = 'https://dl-cdn.alpinelinux.org/alpine/v3.23'
+ALPINE_HOSTS = ('dl-cdn.alpinelinux.org', 'dl-3.alpinelinux.org', 'dl-4.alpinelinux.org')
+ALPINE = f'https://{ALPINE_HOSTS[0]}/alpine/v3.23'
 ARCHITECTURES = {'x86_64': ('amd64', 'x86_64'), 'arm64': ('arm64', 'aarch64')}
 # The HEIF module decodes AVIF. The ImageMagick module supplies BMP support.
 RUNTIME_PACKAGES = ('vips-tools', 'vips-heif', 'vips-magick', 'imagemagick')
@@ -61,9 +65,26 @@ RELEASE_README = '''Atlas для Linux
 '''
 
 
-def download(url):
-    with urllib.request.urlopen(url, timeout=45) as response:
-        return response.read()
+def download(url, expected_size=None):
+    # A reset mid-response must not discard the entire build. Only change
+    # the mirror, keeping the release, architecture and exact package path.
+    for attempt, host in enumerate(ALPINE_HOSTS, start=1):
+        source = url.replace(ALPINE_HOSTS[0], host, 1)
+        try:
+            with urllib.request.urlopen(source, timeout=45) as response:
+                data = response.read()
+            if expected_size is not None and len(data) != expected_size:
+                raise OSError(f'Expected {expected_size} bytes, got {len(data)}')
+            return data
+        except (OSError, http.client.IncompleteRead) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+                if error.code < 500 and error.code not in (404, 408, 429):
+                    raise OSError(f'{source}: {error}') from error
+            if attempt == len(ALPINE_HOSTS):
+                raise OSError(f'{source} failed after {attempt} attempts: {error}') from error
+            print(f'{source}: {error}. Retrying via {ALPINE_HOSTS[attempt]}', file=sys.stderr, flush=True)
+            time.sleep(attempt)
 
 
 def resolve_packages(architecture):
@@ -117,10 +138,7 @@ def unpack_gzip_member(blob):
 
 
 def download_apk(package):
-    blob = download(package['url'])
-    if len(blob) != int(package['S']):
-        raise ValueError(f"APK size mismatch for {package['P']}")
-    return blob
+    return download(package['url'], int(package['S']))
 
 
 def open_verified_apk(package, blob):
@@ -229,6 +247,7 @@ def build(target):
             ['go', 'build', '-trimpath', '-mod=readonly', '-ldflags', '-s -w', '-o', str(binary), '.'],
             cwd=ROOT, env=environment, check=True,
         )
+        print(f'Resolving Alpine packages for {alpine_arch}', flush=True)
         packages = resolve_packages(alpine_arch)
         print(f'Packaging libvips and its dependencies ({len(packages)} Alpine packages)', flush=True)
         # Create the archive beside its final path to inherit the output directory's Windows ACL.

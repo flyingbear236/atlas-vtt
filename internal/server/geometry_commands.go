@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 
 	"planar/internal/board"
 	defs "planar/internal/definition"
@@ -112,6 +113,51 @@ func setAreaComponents(floor board.Floor, kind string, components []geom.Walkabl
 	return floor
 }
 
+type areaStroke struct {
+	Points []geom.ScenePoint `json:"points"`
+	Radius float64           `json:"radius"`
+}
+
+// Build one connected footprint before touching the floor. Round-ended
+// segments overlap at bends, including when a stroke crosses itself.
+func (s areaStroke) polygon() (geom.Polygon, error) {
+	if len(s.Points) == 0 || !geom.ValidNumber(s.Radius) || s.Radius < .01 {
+		return geom.Polygon{}, geom.ErrInvalidGeometry
+	}
+	if len(s.Points) > 64 {
+		return geom.Polygon{}, geom.ErrGeometryLimitExceeded
+	}
+	for _, p := range s.Points {
+		if _, err := geom.QuantizePoint(p); err != nil {
+			return geom.Polygon{}, err
+		}
+	}
+	parts := make([]geom.Polygon, 0, len(s.Points))
+	for i := 0; i < max(1, len(s.Points)-1); i++ {
+		a, b := s.Points[i], s.Points[min(i+1, len(s.Points)-1)]
+		angle := math.Atan2(b.Y-a.Y, b.X-a.X) - math.Pi/2
+		ring := make([]geom.ScenePoint, 0, 14)
+		for j, center := range []geom.ScenePoint{b, a} {
+			for k := 0; k <= 6; k++ {
+				if a == b && k == 6 {
+					continue
+				}
+				sin, cos := math.Sincos(angle + float64(j*6+k)*math.Pi/6)
+				ring = append(ring, geom.ScenePoint{X: center.X + s.Radius*cos, Y: center.Y + s.Radius*sin})
+			}
+		}
+		parts = append(parts, geom.Polygon{Outer: ring})
+	}
+	merged, err := geom.UnionPolygons(parts)
+	if err != nil {
+		return geom.Polygon{}, err
+	}
+	if len(merged) != 1 {
+		return geom.Polygon{}, geom.ErrInvalidGeometry
+	}
+	return merged[0], nil
+}
+
 func editAreaGeometry(floor board.Floor, command Command, generateID board.ComponentIDGenerator) (board.Floor, bool, error) {
 	kind, op := command.AreaKind, command.AreaOperation
 	if kind != "render" && kind != "movement" {
@@ -173,10 +219,20 @@ func editAreaGeometry(floor board.Floor, command Command, generateID board.Compo
 		next, _, err = board.AddWalkablePolygon(remaining, normalized, generateID)
 		changed = true
 	case "add", "subtract", "replace":
-		if command.AreaPolygon == nil {
+		var input geom.Polygon
+		if command.AreaStroke != nil {
+			if command.AreaPolygon != nil || op == "replace" || command.AreaFinishDraft {
+				return floor, false, geom.ErrInvalidGeometry
+			}
+			input, err = command.AreaStroke.polygon()
+			if err != nil {
+				return floor, false, err
+			}
+		} else if command.AreaPolygon != nil {
+			input = *command.AreaPolygon
+		} else {
 			return floor, false, geom.ErrInvalidGeometry
 		}
-		input := *command.AreaPolygon
 		if op != "replace" {
 			if err = geom.ValidateGeometryInputPolygon(input); err != nil {
 				return floor, false, err

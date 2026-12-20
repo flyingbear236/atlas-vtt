@@ -219,7 +219,7 @@ function transitionClient(editor=false){
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
  const token={id:'a',floorId:'first',x:120,y:220,size:40,name:'A',ownerIds:['me']};
- const c={selected:'a',followCamera:true,transitionFollow:null,previewSwitchPending:null,pendingActiveSwitch:null,
+ const c={selected:'a',confirmedActiveTokenID:'a',followCamera:true,transitionFollow:null,previewSwitchPending:null,pendingActiveSwitch:null,
   npcManager:{opened:false,sync(){}},
   state:{scene:{id:'s'},activeTokenId:'a',tokens:{a:token},ownedTokens:{a:token},tokenCatalog:{a:token},floors:{first:{},second:{}},region:{left:0,top:0,right:800,bottom:600}},
   camera:{x:100,y:200,scale:2},viewport:{w:800,h:600},currentFloorID:'first',isEditorView:()=>editor,canMove:()=>true,
@@ -327,7 +327,7 @@ test('held mouse resumes with its relative destination and new revision; release
 test('token controls resume after dropping an image and stay available with inactive tabs or aiming',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const c={state:{},transitionFollow:null,previewSwitchPending:false,pendingActiveSwitch:false,workspaceActive:()=>true,
-  mediaLibrary:{pendingPlacement:null,dragPaths:[]},sceneTree:{contextMenu:{},drag:null},
+  mediaLibrary:{dragPaths:[]},sceneTree:{contextMenu:{},drag:null},
   obstacleEditor:{active:true,editing:()=>false},areaEditor:{tool:''},transitionDraft:null,
   mapTools:{mode:'ruler',gesture:null},document:{querySelector:()=>null},drag:null,actionTargetPicker:{request:{}}};
  runInNewContext(source.slice(source.indexOf('function tokenInputAvailable('),source.indexOf('function lookToolAvailable(')),c);
@@ -348,17 +348,16 @@ test('token controls resume after dropping an image and stay available with inac
  assert.equal(c.tokenInputAvailable(),false);
 });
 
-test('a media drop clears armed placement before the upload finishes',()=>{
- const source=readFileSync(new URL('../library/media-library.js',import.meta.url),'utf8');
- const entry=source.split(/\r?\n/).find(line=>line.includes("this.canvas.addEventListener('drop'"));
- let drop,placed=false;
+test('dropping from the explorer releases the pointer before placing the images',async()=>{
+ const {CampaignMediaLibrary}=await import('../library/media-library.js');
+ let placed=false;
  const library={
-  canvas:{addEventListener(_,listener){drop=listener;}},allowed:()=>true,pendingPlacement:['armed.png'],
-  readDrag:()=>['dropped.png'],cancelPlacement(){this.pendingPlacement=null;},
-  placePaths(paths){assert.deepEqual(paths,['dropped.png']);assert.equal(this.pendingPlacement,null);placed=true;return new Promise(()=>{});}
+  pointer:{id:3,active:true},dragPaths:['dropped.png'],
+  dragAt(p){assert.equal(p.x,48);this.destination={type:'map'};},
+  finishDrag(){this.pointer=null;this.dragPaths=[];this.destination=null;},
+  placePaths(paths){assert.deepEqual(paths,['dropped.png']);assert.equal(this.pointer,null);placed=true;return new Promise(()=>{});}
  };
- runInNewContext(`(function(){${entry}}).call(library)`,{library,DND:'media'});
- drop({dataTransfer:{types:['media']},preventDefault(){}});
+ CampaignMediaLibrary.prototype.endDrag.call(library,{pointerId:3,clientX:48,clientY:75});
  assert.equal(placed,true);
 });
 
@@ -394,7 +393,7 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
  const c={state:{},tokenContextMenu:{hidden:false},closeTokenContextMenu(){c.tokenContextMenu.hidden=true;calls.push('token menu');},
   npcManager:{escape:()=>false},
   sceneTree:{contextMenu:{},closeMenu(){this.contextMenu=null;calls.push('image menu');}},
-  mediaLibrary:{},obstacleEditor:{keydown(){return false;}},
+  mediaLibrary:{ui:{viewMenu:{open:false}}},obstacleEditor:{keydown(){return false;}},
   areaEditor:{kind:'render',tool:'polygon'},setAreaTool(){c.areaEditor.tool='';calls.push('drawing');},
   transitionDraft:null,drag:null,assetAreaTool:false,mapTools:{escape(){return false;}},
   actionTargetPicker:{request:{},close(){this.request=null;calls.push('aim');}},handleTokenControlKey(){return false;},

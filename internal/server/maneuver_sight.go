@@ -97,7 +97,7 @@ func (s *Server) newManeuverSight(ss *Session, scene *Scene, mover Token) *maneu
 	for p := range s.peers {
 		v := p.visionSent
 		if p.session != ss.ID || p.sceneID != scene.ID || p.region == nil || !restrictedVision(v) || v.scene != scene || v.floorID != mover.FloorID || len(v.ids) == 0 ||
-			!sceneVisible(scene, p.member) || p.playerPreview && !scene.Published || !tokenVisibleToPeer(p, mover) {
+			!sceneVisible(scene, p.member) || !tokenVisibleToPeer(p, mover) {
 			continue
 		}
 		if result == nil {
@@ -468,5 +468,5 @@ func (p *peer) allowsSightAvatar(scene *Scene, asset string) bool {
 	}
 	return a.ids[asset] && scene != nil && scene.ID == a.scene && p.sceneID == a.scene &&
 		p.floorID == a.floor && p.activeTokenID == a.observer && p.previewRevision == a.preview &&
-		peerVisionMode(p) == a.mode && sceneVisible(scene, p.member) && (!p.playerPreview || scene.Published)
+		peerVisionMode(p) == a.mode && sceneVisible(scene, p.member)
 }
