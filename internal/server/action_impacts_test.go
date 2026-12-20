@@ -51,13 +51,23 @@ func TestPreparedProjectileKeepsVisibleFiringPoseWithoutStatChanges(t *testing.T
 	target := actor
 	target.ID, target.X, target.OwnerIDs = "target", 30, nil
 	scene.Tokens[target.ID] = target
+	scene.rebuildRuntime()
+	// The player observes from the shooter. Put the target 30 m away,
+	// beyond the default 24 m view but inside the subscribed region.
+	scene.MapTools.Calibration.MetersPerUnit = 1
 	scene.ObstacleSettings.FieldOfView = true
 	ss.Ruleset.actionPlans["shot"] = compiledAction{spatialPolicy: actionSpatialPolicy{category: "projectile"}}
 	region := &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}
 	visible := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: &Member{GM: true}, region: region, out: make(chan any, 1)}
-	hidden := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: member, region: region, out: make(chan any, 1)}
+	hidden := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: member, activeTokenID: actor.ID, region: region, out: make(chan any, 1)}
+	view := audienceForAction(ss, hidden)
+	if !view.seesTargetToken(actor) || view.seesTargetToken(target) {
+		t.Fatal("expected only the firing endpoint to be visible to the player")
+	}
 	s := testServer(t, t.TempDir())
 	s.peers[visible], s.peers[hidden] = true, true
+	defer delete(s.peers, visible)
+	defer delete(s.peers, hidden)
 
 	req := ActionExecutionRequest{ActionID: "shot", ActorTokenID: actor.ID, TargetTokenID: target.ID}
 	b := effectClockBatch{ss: ss}

@@ -57,10 +57,12 @@ type ChangeSet struct {
 }
 
 type changeBuilder struct {
-	evictedRoll string
-	set         ChangeSet
-	index       map[changeKey]int
-	err         error
+	game, transition, full bool
+	operation              string
+	evictedRoll            string
+	set                    ChangeSet
+	index                  map[changeKey]int
+	err                    error
 }
 
 func currentChangeRevisions(ss *Session, sceneID string) changeRevisions {
@@ -132,7 +134,41 @@ func (b *changeBuilder) save(s *Server, ss *Session) error {
 	slices.SortFunc(b.set.Changes, func(a, z stateChange) int {
 		return compareChangeKeys(a.Key, z.Key)
 	})
-	return s.persistLocked(campaignWrite{ChangeSet: &b.set, EvictedRoll: b.evictedRoll})
+	previous := ss.battle
+	if err := ss.stageCombat(b); err != nil {
+		return err
+	}
+	if previous != ss.battle {
+		ss.previousBattle = previous
+		ss.battleDirty = true
+	}
+	// Gameplay can open and close a door between two editor requests.
+	// Record this dependency in the same commit, even for the same GM.
+	external := ss.editing == nil && len(ss.edits) > 0 && b.set.Kind != "patchObstacles" && slices.ContainsFunc(b.set.Changes, func(c stateChange) bool { return c.Key.Entity == "obstacleSegment" })
+	if external {
+		ss.blockDoorEdits(&b.set)
+	}
+	write := campaignWrite{ChangeSet: &b.set, EvictedRoll: b.evictedRoll}
+	if b.full {
+		write.Full = map[string]*Session{ss.ID: ss}
+	}
+	err := s.persistLocked(write)
+	if previous != ss.battle {
+		ss.finishBattle(err == nil)
+		if err == nil {
+			s.publishCombatHistory(ss, b.transition)
+			if b.transition && len(ss.edits) > 0 {
+				s.publishEdits(ss, b.set.SceneID)
+			}
+		}
+	}
+	if external && ss.editing != nil {
+		ss.finishEdit(err == nil)
+		if err == nil {
+			s.publishEdits(ss, b.set.SceneID)
+		}
+	}
+	return err
 }
 
 func compareChangeKeys(a, b changeKey) int {
@@ -197,7 +233,7 @@ func (w campaignWrite) pendingTokenPoses() []savedTokenPose {
 		if ss := w.Snapshot.Sessions[key.CampaignID]; ss != nil {
 			if scene := ss.Scenes[key.SceneID]; scene != nil {
 				if t, ok := scene.Tokens[key.TokenID]; ok {
-					rows = append(rows, savedTokenPose{key, scene.Revision, poseOf(t)})
+					rows = append(rows, savedTokenPose{key, scene.Revision, poseOf(scene.committedToken(t))})
 				}
 			}
 		}

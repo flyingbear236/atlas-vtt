@@ -5,31 +5,50 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"time"
 )
 
-// CampaignSnapshot is a private savegame view. Only valid during readSnapshot's
-// callback. It includes GM data and exploration and must not go to a client.
-// SQLite pins the row versions, the export lease pins the referenced media.
+const campaignSnapshotVersion = 1
+
+type SnapshotMode string
+
+const (
+	SnapshotTemplate SnapshotMode = "template"
+	SnapshotSavegame SnapshotMode = "savegame"
+	SnapshotArchive  SnapshotMode = "archive"
+)
+
+// CampaignSnapshot is a private, versioned view of one completed actor step.
+// The transaction and file lease are valid only inside the callback. Even a
+// template can contain unpublished maps and GM-authored rules.
 type CampaignSnapshot struct {
 	Version    int
+	Mode       SnapshotMode
 	CampaignID string
 	Fog        map[string][]fogRecord
+	grids      map[string]fogManifest
 	tx         *sql.Tx
 }
 
 // Stream stable keys in storage order, with no global accounts, credentials,
 // invitations, operation receipts or replay cursors.
 func (snapshot CampaignSnapshot) walk(ctx context.Context, visit func(rowKey, []byte) error) error {
+	kinds, err := snapshot.Mode.rowKinds()
+	if err != nil {
+		return err
+	}
 	rows, err := snapshot.tx.QueryContext(ctx, `SELECT kind,scene,floor,id,body FROM objects WHERE campaign=?
- AND kind NOT IN ('key','invitation','receipt','stream','definition') ORDER BY kind,scene,floor,id`, snapshot.CampaignID)
+ AND kind IN (`+kinds+`) ORDER BY kind,scene,floor,id`, snapshot.CampaignID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	var total int64
+	grids := map[string]bool{}
 	for rows.Next() {
 		var k rowKey
 		var body []byte
@@ -37,53 +56,140 @@ func (snapshot CampaignSnapshot) walk(ctx context.Context, visit func(rowKey, []
 			return err
 		}
 		total += int64(len(body))
-		if total > 512<<20 {
-			return errors.New("campaign snapshot exceeds size limit")
+		if total > snapshotDataLimit {
+			return errSnapshotLimit
 		}
-		if k.kind == campaignRow {
-			var header Session
+		if k.kind == sceneRow && snapshot.Mode != SnapshotTemplate {
+			var header struct{ Fog *fogGrid }
 			if err := json.Unmarshal(body, &header); err != nil {
 				return err
 			}
-			header.Invite = ""
-			body, err = json.Marshal(&header)
-			if err != nil {
-				return err
+			if g := header.Fog; g != nil {
+				if _, ok := snapshot.Fog[g.ID]; !ok || grids[g.ID] || snapshot.grids[g.ID].grid != *g {
+					return errors.New("snapshot fog generation mismatch")
+				}
+				grids[g.ID] = true
 			}
+		}
+		body, err = snapshot.project(k, body)
+		if err != nil {
+			return fmt.Errorf("snapshot %s: %w", k.kind, err)
 		}
 		if err := visit(k, body); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(grids) != len(snapshot.Fog) {
+		return errors.New("unmatched snapshot fog grid")
+	}
+	if snapshot.Mode != SnapshotArchive {
+		return nil
+	}
+	parts, err := snapshot.tx.QueryContext(ctx, "SELECT commit_no,body FROM change_parts WHERE campaign=? ORDER BY commit_no", snapshot.CampaignID)
+	if err != nil {
+		return err
+	}
+	defer parts.Close()
+	for parts.Next() {
+		var n int64
+		var body []byte
+		if err := parts.Scan(&n, &body); err != nil {
+			return err
+		}
+		total += int64(len(body))
+		if total > snapshotDataLimit {
+			return errSnapshotLimit
+		}
+		k := rowKey{kind: "change", id: fmt.Sprintf("%020d", n)}
+		body, err = snapshot.project(k, body)
+		if err != nil {
+			return err
+		}
+		if err := visit(k, body); err != nil {
+			return err
+		}
+	}
+	return parts.Err()
 }
 
 func (h *campaignHub) readSnapshot(parent context.Context, cid string, read func(context.Context, CampaignSnapshot) error) error {
+	// Trusted internal reader used for persistence checks. User requests go
+	// through exportCampaignSnapshot, including a fresh permission check.
+	return h.withSnapshot(parent, cid, SnapshotSavegame, nil, read)
+}
+
+func (h *campaignHub) withSnapshot(parent context.Context, cid string, mode SnapshotMode, allowed func(*Session) bool, read func(context.Context, CampaignSnapshot) error) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	if !h.snapshotBusy.CompareAndSwap(false, true) {
 		return errCampaignBusy
 	}
 	defer h.snapshotBusy.Store(false)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
 	a, err := h.acquire(cid)
 	if err != nil {
 		return err
 	}
 	defer a.release()
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	h.exports.RLock()
-	defer h.exports.RUnlock()
-	snapshot := CampaignSnapshot{Version: 1, CampaignID: cid}
+
+	snapshot := CampaignSnapshot{Version: campaignSnapshotVersion, Mode: mode, CampaignID: cid}
 	defer func() {
 		if snapshot.tx != nil {
 			_ = snapshot.tx.Rollback()
 		}
 	}()
+	// Don't hold the file lease while waiting for an actor's mailbox.
+	var pinned bool
+	defer func() {
+		if pinned {
+			h.exports.RUnlock()
+		}
+	}()
 	var captureErr error
-	if err := a.call(0, func() { captureErr = a.capture(ctx, &snapshot) }); err != nil {
+	if err := a.call(0, func() {
+		if allowed != nil && !allowed(a.local.sessions[cid]) {
+			captureErr = errSnapshotDenied
+			return
+		}
+		if ctx.Err() != nil {
+			captureErr = ctx.Err()
+			return
+		}
+		pinned = h.exports.TryRLock()
+		if !pinned {
+			captureErr = errCampaignBusy
+			return
+		}
+		captureErr = a.capture(ctx, &snapshot)
+	}); err != nil {
 		return err
 	}
 	if captureErr != nil {
 		return captureErr
+	}
+	// Sorting detached tiles need not delay the owner or the fog worker.
+	for _, records := range snapshot.Fog {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		sort.Slice(records, func(i, j int) bool {
+			x, y := records[i], records[j]
+			if x.Viewer != y.Viewer {
+				return x.Viewer < y.Viewer
+			}
+			if x.Floor != y.Floor {
+				return x.Floor < y.Floor
+			}
+			if x.Tile.X != y.Tile.X {
+				return x.Tile.X < y.Tile.X
+			}
+			return x.Tile.Y < y.Tile.Y
+		})
 	}
 	if err := read(ctx, snapshot); err != nil {
 		return err
@@ -107,6 +213,18 @@ func (a *campaignActor) capture(ctx context.Context, snapshot *CampaignSnapshot)
 	if err := s.checkpointClocks(now); err != nil {
 		return err
 	}
+	// Expiration can itself commit a terminal step. Refuse the snapshot if
+	// a failed commit left an invalid process in memory.
+	ss := s.sessions[a.id]
+	s.expirePendingActions(now)
+	for _, p := range ss.PendingActions {
+		if compoundContextInvalid(ss, p, now) != "" {
+			return errors.New("unsettled action at snapshot boundary")
+		}
+	}
+	if b := ss.battle; b != nil && b.Open != "" && !now.Before(b.Deadline) {
+		return errors.New("unsettled combat step at snapshot boundary")
+	}
 	if err := s.persistLocked(campaignWrite{}); err != nil {
 		return err
 	}
@@ -123,6 +241,9 @@ func (a *campaignActor) capture(ctx context.Context, snapshot *CampaignSnapshot)
 	if count != len(s.database.lookup(a.id)) {
 		return errors.New("incomplete campaign snapshot")
 	}
+	if snapshot.Mode == SnapshotTemplate {
+		return nil
+	}
 	manifest := s.fogManifest()
 	if len(manifest) == 0 {
 		return nil
@@ -136,6 +257,7 @@ func (a *campaignActor) capture(ctx context.Context, snapshot *CampaignSnapshot)
 	}
 	select {
 	case result := <-req.reply:
+		snapshot.grids = manifest
 		snapshot.Fog = result.data
 		return result.err
 	case <-ctx.Done():
@@ -158,7 +280,9 @@ type fogSnapshotResult struct {
 func (fs *fogStore) snapshot(h *campaignHub, req fogSnapshotRequest) fogSnapshotResult {
 	result := fogSnapshotResult{data: map[string][]fogRecord{}}
 	fs.version++
+	h.fogInstall.Lock()
 	result.err = fs.reconcile(h.fogManifest())
+	h.fogInstall.Unlock()
 	now := time.Now()
 	for _, o := range req.queue.pending {
 		if _, err := fs.observe(o, now); err != nil {
@@ -198,22 +322,11 @@ func (fs *fogStore) snapshot(h *campaignHub, req fogSnapshotRequest) fogSnapshot
 				return fogSnapshotResult{err: errors.New("snapshot fog limit")}
 			}
 			for c, b := range sheet {
-				records = append(records, fogRecord{a.viewer, a.floor, b.tile(c)})
+				tile := b.tile(c)
+				tile.Detail = slices.Clone(tile.Detail)
+				records = append(records, fogRecord{a.viewer, a.floor, tile})
 			}
 		}
-		sort.Slice(records, func(i, j int) bool {
-			x, y := records[i], records[j]
-			if x.Viewer != y.Viewer {
-				return x.Viewer < y.Viewer
-			}
-			if x.Floor != y.Floor {
-				return x.Floor < y.Floor
-			}
-			if x.Tile.X != y.Tile.X {
-				return x.Tile.X < y.Tile.X
-			}
-			return x.Tile.Y < y.Tile.Y
-		})
 		result.data[key] = records
 	}
 	return result

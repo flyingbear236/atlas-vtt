@@ -421,10 +421,13 @@ func validateObstacleReferences(segment board.ObstacleSegment, rules RulesetSnap
 }
 
 func patchObstacles(old *board.ObstacleGeometry, patch *board.ObstaclePatch, rules RulesetSnapshot) (*board.ObstacleGeometry, error) {
+	return applyWallPatch(old, patch, rules, board.MaxObstaclePatchEntries)
+}
+func applyWallPatch(old *board.ObstacleGeometry, patch *board.ObstaclePatch, rules RulesetSnapshot, limit int) (*board.ObstacleGeometry, error) {
 	if patch == nil || len(patch.Nodes)+len(patch.Segments)+len(patch.Remove) == 0 {
 		return nil, geom.ErrInvalidGeometry
 	}
-	if len(patch.Nodes)+len(patch.Segments)+len(patch.Remove) > board.MaxObstaclePatchEntries {
+	if len(patch.Nodes)+len(patch.Segments)+len(patch.Remove) > limit {
 		return nil, geom.ErrGeometryLimitExceeded
 	}
 	next := &board.ObstacleGeometry{Nodes: map[string]geom.ScenePoint{}, Segments: map[string]board.ObstacleSegment{}}

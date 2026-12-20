@@ -17,6 +17,7 @@ import (
 
 // Only identifiers of server-side instances cross the command boundary.
 type actionCommandWire struct {
+	BattleContext    string                  `json:"battleContext,omitempty"`
 	ActionGeneration uint64                  `json:"actionGeneration,omitempty"`
 	PreviewRevision  uint64                  `json:"previewRevision,omitempty"`
 	Type             string                  `json:"type"`

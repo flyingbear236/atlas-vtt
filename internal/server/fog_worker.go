@@ -325,7 +325,17 @@ func (s *Server) runFog() error {
 		var issue error
 		affected := map[string]bool{}
 		if manifest != nil {
+			if s.hub != nil {
+				s.hub.fogInstall.Lock()
+				if revision != s.hub.fogRevision.Load() {
+					revision = s.hub.fogRevision.Load()
+					manifest = s.hub.fogManifest()
+				}
+			}
 			issue = fs.reconcile(manifest)
+			if s.hub != nil {
+				s.hub.fogInstall.Unlock()
+			}
 		}
 		if q.overloaded {
 			issue = errors.Join(issue, errors.New("fog queue limit"))

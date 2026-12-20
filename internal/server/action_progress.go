@@ -182,6 +182,7 @@ func (s *Server) interruptActionProgress(session *Session, current *actionProgre
 
 func (s *Server) expirePendingActions(now time.Time) {
 	for _, session := range s.sessions {
+		s.expireCombatManeuver(session, now)
 		if len(session.PendingActions) != 0 {
 			s.expireSessionActions(session, now)
 		}
@@ -189,10 +190,16 @@ func (s *Server) expirePendingActions(now time.Time) {
 }
 
 func (s *Server) expireSessionActions(session *Session, now time.Time) {
+	var changes *changeBuilder
 	var commits []*actionCommit
 	for _, current := range session.PendingActions {
 		if reason := compoundContextInvalid(session, current, now); reason != "" {
 			commit := s.interruptActionProgress(session, current, nil, 0, "", "", reason, "interrupted")
+			if h := session.battle; h != nil && h.Open == current.ID {
+				changes = newChangeBuilder(session, current.SceneID, current.OwnerID, Command{Type: "actionInterrupted"}, "", "", currentChangeRevisions(session, current.SceneID))
+				changes.game, changes.full = true, true
+				changes.set.RootActionID, changes.set.Progress = current.ID, "interrupted"
+			}
 			commit.apply(session)
 			commits = append(commits, commit)
 		}
@@ -202,7 +209,7 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	}
 	dirty := s.dirty
 	s.dirty = true
-	if err := s.saveCampaignLocked(session); err != nil {
+	if err := changes.save(s, session); err != nil {
 		for i := len(commits) - 1; i >= 0; i-- {
 			commits[i].rollback(session)
 		}

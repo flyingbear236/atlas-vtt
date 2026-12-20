@@ -22,16 +22,17 @@ type campaignFile struct {
 // as the state. The owner waits for the writer to confirm the batch.
 // Implementations must not retain references into Snapshot after Commit.
 type campaignWrite struct {
-	All         bool
-	Global      bool
-	Deleted     string
-	EvictedRoll string
-	Full        map[string]*Session
-	Pending     pendingWrites
-	PoseKeys    map[tokenPoseKey]struct{}
-	Clocks      []*effectClockBatch
-	Snapshot    campaignFile
-	ChangeSet   *ChangeSet
+	All           bool
+	Global        bool
+	Deleted       string
+	EvictedRoll   string
+	Full          map[string]*Session
+	Pending       pendingWrites
+	PoseKeys      map[tokenPoseKey]struct{}
+	Clocks        []*effectClockBatch
+	Snapshot      campaignFile
+	ChangeSet     *ChangeSet
+	ImportHistory map[string]map[string]json.RawMessage
 }
 
 type campaignStore interface {

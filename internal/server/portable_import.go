@@ -818,6 +818,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		for _, change := range changes {
 			snapshot.Preview.ObstacleScenes = append(snapshot.Preview.ObstacleScenes, archive.Obstacles.Scenes[change.id].Name)
 		}
+		snapshot.Preview.ReplacementImpact = combatImportImpact(ss)
 		if opts.Mode == "replace" {
 			snapshot.Preview.ReplacementImpact = planRulesetImpact(ss, snapshot.Ruleset, snapshot.RemovedCharacters, snapshot.RemovedOverlays, archive.Draft)
 		}
@@ -829,7 +830,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			}
 			snapshot.Preview.Errors = append(snapshot.Preview.Errors, portableImportIssue{File: portableObstacleFile, Message: obstacleErr.Error()})
 		}
-		if apply && opts.Mode == "replace" && !snapshot.Preview.ReplacementImpact.confirmed(r.FormValue("impactDigest")) {
+		if apply && !snapshot.Preview.ReplacementImpact.confirmed(r.FormValue("impactDigest")) {
 			fail(w, http.StatusConflict, "Последствия замены не подтверждены или изменились: повторите проверку")
 			return
 		}
@@ -921,13 +922,18 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			fail(w, http.StatusConflict, err.Error())
 			return
 		}
+		if ss.battle != nil && ss.battle.Open != "" {
+			fail(w, http.StatusConflict, "Сначала завершите ожидающее действие")
+			return
+		}
+		impact = combatImportImpact(ss)
 		if opts.Mode == "replace" {
 			impact = planRulesetImpact(ss, next.Ruleset, next.RemovedCharacters, next.RemovedOverlays, archive.Draft)
-			if !impact.confirmed(r.FormValue("impactDigest")) {
+		}
+		if !impact.confirmed(r.FormValue("impactDigest")) {
 
-				fail(w, http.StatusConflict, "Последствия замены изменились: повторите проверку")
-				return
-			}
+			fail(w, http.StatusConflict, "Последствия замены изменились: повторите проверку")
+			return
 		}
 		s.checkpointSessionNPCs(ss, npcBoundary)
 		oldMedia := ss.MediaLibrary

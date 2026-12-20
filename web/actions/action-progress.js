@@ -190,7 +190,10 @@ export class ActionProgressPanel {
    // automatic step meant that the initial click could not submit that roll.
    const headerRoll=single&&!!currentPhase&&canRoll&&!!action.setHeaderRoll;
    const resume=headerRoll?()=>this.submitRoll(progress):undefined;
-   action.setStartingDisabled(action.disabled||!!progress||!!starting);
+   // A previous step may already have spent the last round. Only the
+   // first step needs to be affordable, never charge again to continue.
+   const cannotStart=action.disabled||!!action.startBlocked||!!starting;
+   action.setStartingDisabled(cannotStart||!!progress);
    action.setHeaderRoll?.(resume,pending,progress);
    slot.replaceChildren();
    let activeRoll=headerRoll;
@@ -208,7 +211,7 @@ export class ActionProgressPanel {
      row.dataset.phaseState=status;
      if(current){row.setAttribute('aria-current','step');matchedCurrent=true;}
      if(buttonNeeded){
-      row.type='button';row.disabled=roll?!canRoll||pending:!first||action.disabled||starting;
+      row.type='button';row.disabled=roll?!canRoll||pending:!first||cannotStart;
       if(roll){activeRoll=true;this.bindStepButton(row,progress,'');}
       else if(first)row.onclick=()=>action.start(phase);
      }

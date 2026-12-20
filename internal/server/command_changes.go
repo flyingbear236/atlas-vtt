@@ -40,6 +40,30 @@ func (b *changeBuilder) resources(id string, before, after CharacterInstance) {
 
 func (b *changeBuilder) recordObjectFields(key changeKey, before, after any) {
 	old, next := b.objectFields(before), b.objectFields(after)
+	if key.Entity == "obstacleSegment" {
+		// Overrides are independent editor controls, including inherited values.
+		var left, right map[string]json.RawMessage
+		if b.err == nil {
+			b.err = json.Unmarshal(old["overrides"], &left)
+		}
+		if b.err == nil {
+			b.err = json.Unmarshal(next["overrides"], &right)
+		}
+		delete(old, "overrides")
+		delete(next, "overrides")
+		sub := key
+		sub.Component = "overrides"
+		for k, v := range left {
+			sub.Subkey = k
+			b.recordRaw(sub, v, right[k])
+		}
+		for k, v := range right {
+			if _, present := left[k]; !present {
+				sub.Subkey = k
+				b.recordRaw(sub, nil, v)
+			}
+		}
+	}
 	for field, value := range old {
 		key.Component = field
 		b.recordRaw(key, value, next[field])

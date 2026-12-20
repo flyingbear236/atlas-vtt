@@ -27,13 +27,14 @@ import (
 // One outstanding reliable command per browser stream. Business receipts are
 // persisted before ACK; coalesced transform receipts persist on the next flush.
 type Receipt struct {
-	Seq         uint64              `json:"seq"`
-	Error       string              `json:"error,omitempty"`
-	Digest      string              `json:"digest"`
-	Updated     int64               `json:"updated,omitempty"`
-	CharacterID string              `json:"characterId,omitempty"`
-	RollEvent   *dice.RollEvent     `json:"rollEvent,omitempty"`
-	Action      *actionJournalEntry `json:"action,omitempty"`
+	Seq               uint64              `json:"seq"`
+	Error             string              `json:"error,omitempty"`
+	RequirementFailed bool                `json:"requirementFailed,omitempty"`
+	Digest            string              `json:"digest"`
+	Updated           int64               `json:"updated,omitempty"`
+	CharacterID       string              `json:"characterId,omitempty"`
+	RollEvent         *dice.RollEvent     `json:"rollEvent,omitempty"`
+	Action            *actionJournalEntry `json:"action,omitempty"`
 }
 
 const maxReceiptsPerSession = 2048
@@ -161,6 +162,15 @@ type FloorProperties struct {
 }
 
 type Command struct {
+	CombatBoundary    *combatRequest `json:"combatBoundary,omitempty"`
+	Combat            *combatRequest `json:"combat,omitempty"`
+	BattleContext     string         `json:"battleContext,omitempty"`
+	Editor            *editorRequest `json:"editor,omitempty"`
+	Cooperative       bool           `json:"cooperative,omitempty"`
+	FinishChain       bool           `json:"finishChain,omitempty"`
+	EditorChunk       *editorChunk   `json:"editorChunk,omitempty"`
+	EditorElements    []elementEdit  `json:"editorElements,omitempty"`
+	assembled         bool
 	NPCTraffic        bool               `json:"npcTraffic,omitempty"`
 	NPCSpawn          *npcSpawnRequest   `json:"npcSpawn,omitempty"`
 	NPCEdit           *npcEdit           `json:"npcEdit,omitempty"`
@@ -450,6 +460,14 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			return
 		}
 	}
+	// During combat a drag is one authoritative final, including free movement.
+	if ss.CombatSceneID == sceneID && sceneID != "" && c.Type == "move" {
+		return
+	}
+	if why := ss.combatIssue(c); why != "" {
+		s.rejectEdit(ss, p, c, stream, digest, receipt, errors.New(why))
+		return
+	}
 	scene := ss.Scenes[sceneID]
 	accessIssue := ""
 	if scene == nil {
@@ -495,7 +513,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	old, exists := scene.Tokens[c.Token.ID]
 	old = cloneToken(old)
 	t := cloneToken(old)
-	gm := memberIsGM(p.member)
+	gm := memberIsGM(p.member) && !p.playerPreview
+	var editorSource CharacterTOMLSource
+	if c.Type == "delete" {
+		editorSource = ss.CharacterSources[old.CharacterInstanceID]
+	}
 	kind := "upsert"
 	var issue string
 	oldCharacterRevision := ss.CharacterRevision
@@ -1034,6 +1056,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		characterStateChanged = characterStateChanged || len(moveEffects.changed) > 0
 	}
+	combatPreview := oldCombat == scene.ID && c.Type == "visionDirectionPreview"
 	revision, dirty := scene.Revision, s.dirty
 	changed := false
 	characterWatchChanged := false
@@ -1050,7 +1073,16 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if changed {
 			scene.Revision++
-			s.dirty = true
+			if combatPreview {
+				if scene.combatHeadings == nil {
+					scene.combatHeadings = make(map[string]float64)
+				}
+				if _, ok := scene.combatHeadings[t.ID]; !ok {
+					scene.combatHeadings[t.ID] = old.LookAngle
+				}
+			} else {
+				s.dirty = true
+			}
 			scene.applyTokenRuntimeChange(old, exists, t, kind != "delete")
 			if poseChanged && (moveEffects == nil || !moveEffects.areaReconciled) && ss.sceneHasAreaModifiers(scene) {
 				ss.areaModifiersDirty = true
@@ -1075,7 +1107,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if characterWatchChanged || characterStateChanged {
 			ss.CharacterRevision++
 		}
-		if len(scene.Preparations) > 0 && (characterStateChanged || changed || maneuverChanged) {
+		if !combatPreview && len(scene.Preparations) > 0 && (characterStateChanged || changed || maneuverChanged) {
 			before := len(scene.Preparations)
 			if moveEffects == nil {
 				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
@@ -1112,10 +1144,13 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.dirty = true
 		}
 	}
-	poseCommand := c.Type == "move" || c.Type == "final" || c.Type == "combatMove" || c.Type == "maneuverAnswer" ||
+	poseCommand := c.Type == "prepareReaction" || c.Type == "cancelReaction" || c.Type == "move" || c.Type == "final" || c.Type == "combatMove" || c.Type == "maneuverAnswer" ||
 		c.Type == "visionDirection" || c.Type == "visionDirectionPreview" || c.Type == "visionDirectionFinal"
 	// A realtime sample may cross a transition or trigger durable changes
 	// through movement grants, auras or combat entry.
+	if issue == "" && oldCombat == scene.ID && poseCommand && c.Seq > 0 {
+		persistence = persistenceImmediate
+	}
 	if issue == "" && poseCommand && (characterStateChanged || maneuverChanged || t.TransitionRevision != old.TransitionRevision ||
 		moveEffects != nil && (ss.ActionRevision != oldActionRevision || len(moveEffects.areaBefore) > len(moveEffects.contactsOnly))) {
 		persistence = persistenceImmediate
@@ -1138,14 +1173,25 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		undoManual = scene.stageNPCManual(t.ID, c.at, true)
 	}
 	if immediateSave {
+		// The final may repeat the last preview. Capture the pre-gesture
+		// pose and publish the final angle to storage only for this commit.
+		beforePose := poseOf(old)
+		angle, previewed := scene.combatHeadings[old.ID]
+		commitHeading := previewed && issue == "" && (kind == "delete" || poseCommand && t.ID != "")
+		if commitHeading {
+			beforePose.LookAngle = angle
+			delete(scene.combatHeadings, old.ID)
+		}
 		var changes *changeBuilder
 		if issue == "" && poseCommand {
 			revisions := currentChangeRevisions(ss, sceneID)
 			revisions.Scene, revisions.Character = revision, oldCharacterRevision
 			revisions.Action, revisions.Roll = oldActionRevision, oldRollRevision
 			changes = newChangeBuilder(ss, sceneID, p.member.ID, c, stream, digest, revisions)
-			if t.ID != "" && poseOf(old) != poseOf(t) {
-				changes.record(changeKey{SceneID: scene.ID, Entity: "token", ID: t.ID, Component: "pose"}, poseOf(old), exists, poseOf(t), true)
+			changes.game = true
+			changes.transition = oldCombat != ss.CombatSceneID
+			if t.ID != "" && beforePose != poseOf(t) {
+				changes.record(changeKey{SceneID: scene.ID, Entity: "token", ID: t.ID, Component: "pose"}, beforePose, exists, poseOf(t), true)
 			}
 			before := newActionChangeBefore()
 			if updatedCharacterID != "" {
@@ -1181,7 +1227,56 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				changes.record(changeKey{SceneID: scene.ID, Entity: "npcOrder", ID: t.ID}, orderBefore, orderExisted, order, ok)
 			}
 		}
-		if err := changes.save(s, ss); err != nil {
+		var editErr error
+		var restoreNPC func()
+		if issue == "" && (changed || updatedCharacterID != "") && gm && c.Seq != 0 && oldCombat != scene.ID && ss.CombatSceneID != scene.ID && (c.Type == "create" || c.Type == "delete" || c.Type == "properties") && !maneuverChanged {
+			original := updatedCharacterBefore
+			if collectedCharacterExists {
+				original = collectedCharacter
+			}
+			b := ss.editBuilder(scene, p.member.ID, c, stream, digest, revision)
+			editErr = ss.recordTokenEdit(b, scene, old, t, createdCharacterID, original, editorSource, moveEffects)
+			if c.Type == "delete" && editErr == nil {
+				actor := scene.npcActor(old.ID)
+				order, hasOrder := scene.NPCOrders[old.ID]
+				if actor.Character != "" {
+					delete(scene.NPCBehavior.Actors, old.ID)
+				}
+				delete(scene.NPCOrders, old.ID)
+				restoreNPC = func() {
+					if actor.Character != "" {
+						scene.NPCBehavior.Actors[old.ID] = actor
+					}
+					if hasOrder {
+						scene.NPCOrders[old.ID] = order
+					}
+				}
+			}
+			if assetsBeforeReferences != nil {
+				refreshAssetOrphans(ss, c.at)
+			}
+		}
+		if editErr == nil && issue == "" && gm && changed && oldCombat == scene.ID && (c.Type == "delete" || c.Type == "properties") {
+			edits := []stateChange{{Key: changeKey{Entity: "editorToken", ID: old.ID}}, {Key: changeKey{Entity: "editorCharacter", ID: old.CharacterInstanceID}}}
+			editErr = ss.stageCombatBoundary(c, scene.ID, edits, false)
+		}
+		saveErr := editErr
+		if saveErr == nil {
+			saveErr = changes.save(s, ss)
+		}
+		edited := ss.editing != nil
+		ss.finishEdit(saveErr == nil)
+		s.finishCombatBoundary(ss, saveErr == nil)
+		if saveErr != nil {
+			if commitHeading {
+				scene.combatHeadings[old.ID] = angle
+			}
+			if restoreNPC != nil {
+				restoreNPC()
+			}
+			if editorSource.FileName != "" {
+				ss.CharacterSources[old.CharacterInstanceID] = editorSource
+			}
 			if undoManual != nil {
 				undoManual()
 			}
@@ -1222,11 +1317,24 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			} else {
 				ss.Receipts[stream] = receipt
 			}
+			if errors.Is(saveErr, errCombatCapacity) {
+				editErr = errCombatCapacity
+			}
+			if editErr != nil {
+				s.rejectEdit(ss, p, c, stream, digest, receipt, editErr)
+				return
+			}
 			s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось записать изменения на диск. Команда не подтверждена; будет повторена"})
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 			return
 		}
-	} else if issue == "" && poseCommand {
+		if edited {
+			if restoreNPC != nil {
+				s.cancelNPCDecision(scene, old.ID)
+			}
+			s.publishEdits(ss, sceneID)
+		}
+	} else if issue == "" && poseCommand && !combatPreview {
 		if t.ID != "" && changed {
 			s.markTokenPose(ss, scene, t.ID)
 		}
@@ -1362,9 +1470,15 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	oldRevision, oldCharacterRevision, oldDirty := ss.CampaignRevision, ss.CharacterRevision, s.dirty
 	var oldAssets map[string]raster.Asset
 	var collectedCharacters map[string]CharacterInstance
+	previousScene := ss.Scenes[c.SceneID]
+	var info editorSceneInfo
+	var sources map[string]CharacterTOMLSource
+	if previousScene != nil {
+		info = editorSceneInfo{previousScene.Name, previousScene.Published}
+	}
 	var issue, changedSceneID, changedMemberID string
 	characterAccessChanged := false
-	if !memberIsGM(p.member) {
+	if !memberIsGM(p.member) || p.playerPreview {
 		issue = "Действие доступно ведущему"
 	}
 	var restore func()
@@ -1443,6 +1557,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Сначала удалите области воздействия"
 			break
 		}
+		sources = map[string]CharacterTOMLSource{}
 		gcCandidates := map[string][]string{}
 		for _, token := range scene.Tokens {
 			if token.CharacterInstanceID != "" {
@@ -1458,6 +1573,9 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		}
 		collectedCharacters = map[string]CharacterInstance{}
 		for characterID, owners := range gcCandidates {
+			if src, ok := ss.CharacterSources[characterID]; ok {
+				sources[characterID] = src
+			}
 			if instance, collected := gcCharacterIfUnreferenced(ss, characterID); collected {
 				collectedCharacters[characterID] = instance
 			} else if original, changed := rememberUnplacedCharacterOwners(ss, characterID, owners); changed {
@@ -1471,6 +1589,9 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		refreshAssetOrphans(ss, time.Now())
 		restore = func() {
 			ss.Scenes[c.SceneID] = scene
+			for id, src := range sources {
+				ss.CharacterSources[id] = src
+			}
 			for characterID, instance := range collectedCharacters {
 				ss.CharacterInstances[characterID] = instance
 			}
@@ -1490,7 +1611,26 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		ss.Receipts[stream] = Receipt{Seq: c.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
 		s.dirty = true
 	}
-	if err := s.saveCampaignLocked(ss); err != nil {
+	var editErr error
+	if issue == "" && changedSceneID != "" && c.Seq > 0 {
+		b := newChangeBuilder(ss, changedSceneID, p.member.ID, c, stream, digest, currentChangeRevisions(ss, changedSceneID))
+		if previousScene != nil {
+			b.set.Before.Scene = previousScene.Revision
+		}
+		if c.Type == "sceneCreate" {
+			previousScene = nil
+		}
+		editErr = ss.recordSceneEdit(b, previousScene, info, collectedCharacters, sources)
+		if oldAssets != nil {
+			refreshAssetOrphans(ss, c.at)
+		}
+	}
+	saveErr := editErr
+	if saveErr == nil {
+		saveErr = s.saveCampaignLocked(ss)
+	}
+	ss.finishEdit(saveErr == nil)
+	if saveErr != nil {
 		if restore != nil {
 			restore()
 		}
@@ -1502,6 +1642,10 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			delete(ss.Receipts, stream)
 		} else {
 			ss.Receipts[stream] = previousReceipt
+		}
+		if editErr != nil {
+			s.rejectEdit(ss, p, c, stream, digest, previousReceipt, editErr)
+			return
 		}
 		s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось сохранить сцену. Команда не подтверждена; будет повторена"})
 		return
@@ -1533,6 +1677,9 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			s.fog.cleanup = true
 		}
 		s.publishCampaign(ss)
+		if changedSceneID != "" {
+			s.publishEdits(ss, changedSceneID)
+		}
 		if characterAccessChanged {
 			s.refreshCharacterWatches(ss, nil, true)
 		}

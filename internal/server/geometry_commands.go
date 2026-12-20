@@ -250,8 +250,34 @@ func validObstacleDraft(floor board.Floor, draft *board.ObstacleDraft, rules Rul
 	if draft == nil {
 		return true
 	}
-	if draft.Revision != floor.GeometryRevision || defs.ValidateID(draft.First) != nil || defs.ValidateID(draft.Last) != nil {
+	if draft.Revision > floor.GeometryRevision || defs.ValidateID(draft.First) != nil || defs.ValidateID(draft.Last) != nil {
 		return false
+	}
+	if len(draft.Anchors) > board.MaxObstaclePatchEntries {
+		return false
+	}
+	for id, p := range draft.Anchors {
+		if _, err := geom.QuantizePoint(p); err != nil || defs.ValidateID(id) != nil {
+			return false
+		}
+	}
+	if len(draft.Order) > 0 {
+		if len(draft.Order) != len(draft.Segments) {
+			return false
+		}
+		last := draft.First
+		seen := map[string]bool{}
+		for _, id := range draft.Order {
+			edge, ok := draft.Segments[id]
+			if !ok || seen[id] || edge.A != last {
+				return false
+			}
+			last = edge.B
+			seen[id] = true
+		}
+		if last != draft.Last {
+			return false
+		}
 	}
 	count := len(draft.Nodes) + len(draft.Segments)
 	if draft.BasePatch != nil {

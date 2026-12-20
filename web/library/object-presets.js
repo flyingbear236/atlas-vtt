@@ -33,7 +33,7 @@ export function filterObjectPresets(entries,query='',actions=new Set()){
  const q=query.trim().toLocaleLowerCase('ru');
  return entries.filter(e=>(!q||`${e.name} ${e.id} ${e.description||''}`.toLocaleLowerCase('ru').includes(q))&&(!actions.size||(e.actionIds||[]).some(id=>actions.has(id)))).sort((a,b)=>a.name.localeCompare(b.name,'ru')||a.id.localeCompare(b.id));
 }
-export function objectActionChoices(snapshot,element,previewFor,fieldsFor){
+export function objectActionChoices(snapshot,element,previewFor,fieldsFor,spatial=false){
  if(!snapshot||!element?.interaction||element.interaction.disabled||!snapshot.permissions?.edit)return [];
  const ids=new Set(element.interaction.availableActions||[]),result=[];
  for(const source of snapshot.effective?.actionSources||[]){
@@ -46,7 +46,10 @@ export function objectActionChoices(snapshot,element,previewFor,fieldsFor){
   if(preview?.modes?.length||fields.modes){
    const modes=(preview?.modes||[]).filter(m=>m.applicable!==false);
    if(!modes.length)result.push({source,label:`${label} — нет доступных способов`,disabled:true});
-   for(const mode of modes)result.push({source,mode,label:`${label} · ${mode.name||mode.id}`,disabled:false});
+   for(const mode of modes){
+    const blocked=!!mode.requirement&&!(mode.requirementUsesStats&&spatial&&fields.spatial!==false&&!fields.ignore_spatial);
+    result.push({source,mode,label:`${label} · ${mode.name||mode.id}${blocked?' — '+mode.requirement:''}`,disabled:blocked});
+   }
   }else result.push({source,label,disabled:false});
  }
  return result;

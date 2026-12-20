@@ -1,4 +1,4 @@
-import {renderReactionCard} from '../actions/reaction-card.js';
+import {renderReactionCard,preparationRequirement} from '../actions/reaction-card.js';
 import {knownActionFormula,shortActionFormula} from '../actions/action-groups.js';
 import {areaColor} from './tag-icons.js';
 import {diag,journal} from '../diagnostics/diagnostic-journal.js';
@@ -78,8 +78,39 @@ export function activeActionCostOptions(snapshot,fields,initiative){
   return active;
 }
 
+// Preserve the original receipt for replay and diagnostics. Older servers and
+// GM projections include the operation and sometimes the internal stat ID.
+const insufficientBudget='Недостаточно ресурсов для действия';
+export function actionFeedback(message){
+  if(typeof message!=='string')return message;
+  const reason=message.replace(/^cost:\s*/i,'');
+  if(/^недостаточно ресурсов для действия$/i.test(reason))return 'Действие недоступно. Не хватает ресурса для выполнения.';
+  if(/^ресурс действия недоступен(?:\s*:.*)?$/i.test(reason))return 'У персонажа нет нужного ресурса для этого действия.';
+  if(reason!==message){
+    if(/^(платное действие|персонаж |выбранный способ)/i.test(reason))return reason[0].toUpperCase()+reason.slice(1);
+    return 'Не удалось рассчитать стоимость действия.';
+  }
+  return message;
+}
+
 export function localActionBudgetError(snapshot,fields,initiative,tokenFor,completeInitiative=false){
   const options=activeActionCostOptions(snapshot,fields,initiative);
+  return paymentError(snapshot,options,initiative,tokenFor,completeInitiative);
+}
+
+// A scoped price can change after choosing a spatial target. Preparation
+// pays a separate price and may allow a reaction without reserving execution.
+export function actionStartBlocked(snapshot,options,{dynamicSpatial,onlyReaction,mode,initiative}={}){
+  if(mode?.requirement)return !(dynamicSpatial&&!onlyReaction&&mode.requirementUsesStats);
+  if(dynamicSpatial||onlyReaction)return false;
+  if(mode){
+    const quote=initiative?.inCombat===true?mode.combat:initiative?.inCombat===false?mode.outsideCombat:null;
+    return quote?.available===false;
+  }
+  return paymentError(snapshot,options)===insufficientBudget;
+}
+
+function paymentError(snapshot,options,initiative,tokenFor,completeInitiative){
   if(!options?.length)return '';
   const effective=snapshot.effective;
   if(!effective?.resources||!effective.statValues||!options.length)return '';
@@ -107,9 +138,9 @@ export function localActionBudgetError(snapshot,fields,initiative,tokenFor,compl
     if(unaffordable)continue;
     if(unknown)return '';
     if(!paid)return '';
-    return initiative.inCombat?localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative):'';
+    return initiative?.inCombat?localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative):'';
   }
-  return 'Недостаточно ресурсов для действия';
+  return insufficientBudget;
 }
 
 export function selectableActionModes(preview){
@@ -126,6 +157,7 @@ export function formatActionCost(value){
  return Number(text.replace(',','.'))===n?text:`≈${text}`;
 }
 export function actionCostPresentation({mode,preview,snapshot,initiative,options,declaredCost,showFree=false}){
+ if(mode?.requirement)return {groups:[],reason:mode.requirement};
  const item=(preview?.itemSpends||[]).map(spend=>({text:spend.amount==null?`${spend.name}: возможно изменение`:`${spend.name} ${spend.conditional?'возможно −':'−'}${formatActionCost(spend.amount)}`,conditional:!!spend.conditional}));
  const stat=(id,amount,base=false)=>{
   const n=nonnegativeNumber(amount),resource=snapshot.effective?.resources?.[id];
@@ -138,7 +170,7 @@ export function actionCostPresentation({mode,preview,snapshot,initiative,options
   const quote=initiative?.inCombat===true?mode.combat:initiative?.inCombat===false?mode.outsideCombat:undefined;
   const costs=(quote?.costs||[]).filter(cost=>nonnegativeNumber(cost.amount)!==0).map(cost=>stat(cost.statId,cost.amount));
   if(!quote?.costKnown)costs.push({text:'Стоимость при выполнении',conditional:true});
-  groups=[[...costs,...item]];if(showFree&&!groups[0].length)groups[0].push({text:'Без затрат'});reason=mode.reason||quote?.reason||'';
+  groups=[[...costs,...item]];if(showFree&&!groups[0].length)groups[0].push({text:'Без затрат'});reason=actionFeedback(mode.reason||quote?.reason||'');
  }else if(options?.length){
   groups=options.map(option=>{const group=[...Object.entries(option).filter(([,v])=>nonnegativeNumber(v)!==0).map(([id,v])=>stat(id,v,true)),...item];return group.length||options.length===1?group:[{text:'Без затрат'}];});
  }else{
@@ -194,18 +226,35 @@ export function selectedPreparationRadius(p,point){
  const raw=preparationRadius(p.origin,point,p.metersPerUnit,p.maximum,p.minimum);
  return raw===null?null:preparationQuoteForRadius(p.quotes,raw)?.radius??raw;
 }
+// A preparation may be allowed at only some radii. Keep it selectable
+// until every applicable sample reports a failed requirement.
+export function preparationModesFor(preview){
+ const quotes=preview?.reactionQuotes;
+ if(!quotes?.length)return selectableActionModes(preview);
+ const modes=[];
+ for(const mode of preview.modes||[]){
+  const samples=quotes.map(q=>q.modes?.find(m=>m.id===mode.id)).filter(m=>m&&m.applicable!==false);
+  if(!samples.length)continue;
+  modes.push({...mode,requirement:preparationRequirement(samples)});
+ }
+ return modes;
+}
+
+function preparationMode(quote,modeID){
+ return modeID?quote?.modes?.find(m=>m.id===modeID):quote?.modes?.length===1?quote.modes[0]:null;
+}
 export function preparationQuoteAvailable(quote,modeID,reserve=false){
  if(!quote)return true;
- const mode=quote.modes?.find(m=>m.id===modeID);
- return quote.preparation?.available!==false&&mode?.applicable!==false&&(!reserve||(mode?.reserveAvailable??quote.reserveAvailable)!==false);
+ const mode=preparationMode(quote,modeID);
+ return quote.preparation?.available!==false&&mode?.applicable!==false&&!mode?.requirement&&(!reserve||(mode?.reserveAvailable??quote.reserveAvailable)!==false);
 }
 export function preparationQuoteText(quote,modeID,statDefinitions={},executionOverride){
  if(!quote)return '';
  const price=q=>!q?.costKnown?'уточняется':q.costs?.length?q.costs.map(c=>`${statDefinitions[c.statId]?.name||c.statId} −${formatActionCost(c.amount)}`).join(', '):'без затрат';
- const mode=quote.modes?.find(m=>m.id===modeID),execution=mode?.combat||quote.execution;
+ const mode=preparationMode(quote,modeID),execution=mode?.combat||quote.execution;
  const text=p=>{const known=knownActionFormula(p);return known?`${known.partial?'≈ ':''}${known.text}`:shortActionFormula(p)||'при выполнении';};
  const result=quote.result||{},named=result.named||[];
- const parts=[`Подготовка: ${price(quote.preparation)}`,`Реакция: ${mode?.applicable===false?'способ недоступен':executionOverride??price(execution)}`];
+ const parts=[`Подготовка: ${price(quote.preparation)}`,`Реакция: ${mode?.applicable===false?'способ недоступен':mode?.requirement|| (executionOverride??price(execution))}`];
  if(result.itemSpends?.length)parts.push(...result.itemSpends.map(s=>`${s.name}: ${s.amount==null?'возможно изменение':`${s.conditional?'возможно ':''}−${formatActionCost(s.amount)}`}`));
  if(named.length)parts.push(...named.map(p=>`${p.label}: ${text(p)}`));
  else if(result.parts?.length||result.notes?.length)parts.push(`Проверка: ${text(result)}`);
@@ -283,7 +332,8 @@ export class ActionTargetPicker {
     }
     this.maximumButton.disabled=!preparationQuoteAvailable(preparationQuoteForRadius(p.quotes,p.maximum),this.request.action.modeId,p.reserve);
     const prepareLabel=p.rule?.end_turn?'Клик / Enter — подготовить и завершить ход':'Клик / Enter — подготовить';
-    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?prepareLabel:'Подготовка недоступна'} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':'Подготовка недоступна'}, Esc — отмена.`;
+    const blocked=preparationMode(quote,this.request.action.modeId)?.requirement||'Подготовка недоступна';
+    this.status.textContent=radius===null?'Выберите точку на этаже персонажа.':p.rule?`${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?prepareLabel:blocked} · Esc — отмена`:`Радиус ${formatActionCost(radius)} м из ${formatActionCost(p.maximum)} м${p.minimum<p.maximum?` (мин. ${formatActionCost(p.minimum)} м)`:" · фиксированный"} · ${p.angle}°. ${details?details+' · ':''}${preparationQuoteAvailable(quote,this.request.action.modeId,p.reserve)?'Клик — подготовить':blocked}, Esc — отмена.`;
     this.onPreparationChange?.(this.request.action);
     return radius;
   }

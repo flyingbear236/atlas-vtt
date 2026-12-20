@@ -41,6 +41,8 @@ type AreaDraft struct {
 // A wall draft is persisted separately so a closed contour can still orient
 // all of its directed edges together at commit time.
 type ObstacleDraft struct {
+	Anchors   map[string]geom.ScenePoint `json:"anchors,omitempty"`
+	Order     []string                   `json:"order,omitempty"`
 	Revision  uint64                     `json:"revision"`
 	First     string                     `json:"first"`
 	Last      string                     `json:"last"`

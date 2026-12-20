@@ -463,8 +463,14 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	var gesture editorAssembly
 	c.SetReadDeadline(time.Now().Add(60 * time.Second))
-	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(60 * time.Second)) })
+	c.SetPongHandler(func(string) error {
+		if gesture.id != "" {
+			return c.SetReadDeadline(gesture.until)
+		}
+		return c.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
 	for {
 		var msg Command
 		if err := c.ReadJSON(&msg); err != nil {
@@ -472,6 +478,19 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 				s.diagnostic(slog.LevelWarn, "websocket.read_failed", "campaign", p.session, "error_type", fmt.Sprintf("%T", err))
 			}
 			return
+		}
+		if msg.Type == "editorChunk" {
+			complete, err := gesture.accept(&msg, time.Now())
+			if err != nil {
+				return
+			}
+			if !complete {
+				if gesture.next == 1 {
+					c.SetReadDeadline(gesture.until)
+				}
+				continue
+			}
+			c.SetReadDeadline(time.Now().Add(60 * time.Second))
 		}
 		var receivedAt time.Time
 		if msg.Seq > 0 && s.diag.Enabled(slog.LevelWarn) {

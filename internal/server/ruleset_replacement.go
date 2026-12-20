@@ -24,11 +24,14 @@ type rulesetCharacterImpact struct {
 }
 
 type rulesetReplacementImpact struct {
-	Characters []rulesetCharacterImpact `json:"characters,omitempty"`
-	Areas      int                      `json:"areas,omitempty"`
-	Overlays   []string                 `json:"overlays,omitempty"`
-	Digest     string                   `json:"digest"`
-	scenes     map[string]*rulesetSceneCleanup
+	CombatSteps   int                      `json:"combatSteps,omitempty"`
+	CombatEpoch   string                   `json:"combatEpoch,omitempty"`
+	CombatVersion uint64                   `json:"combatVersion,omitempty"`
+	Characters    []rulesetCharacterImpact `json:"characters,omitempty"`
+	Areas         int                      `json:"areas,omitempty"`
+	Overlays      []string                 `json:"overlays,omitempty"`
+	Digest        string                   `json:"digest"`
+	scenes        map[string]*rulesetSceneCleanup
 }
 
 type rulesetSceneCleanup struct {
@@ -127,8 +130,20 @@ func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, 
 	return removed, overlays, nil
 }
 
-// planRulesetImpact uses the live token index under the campaign lock.
-// The digest also binds the confirmation to specific placements and areas.
+// A merge may invalidate history but must never schedule replacement cleanup.
+func combatImportImpact(ss *Session) *rulesetReplacementImpact {
+	h := ss.battle
+	if h == nil || len(h.Order) == 0 {
+		return nil
+	}
+	impact := &rulesetReplacementImpact{CombatSteps: len(h.Order), CombatEpoch: h.Epoch, CombatVersion: h.Version}
+	raw, _ := json.Marshal(impact)
+	sum := sha256.Sum256(raw)
+	impact.Digest = hex.EncodeToString(sum[:])
+	return impact
+}
+
+// planRulesetImpact binds the confirmation to current placements and areas.
 func planRulesetImpact(ss *Session, ruleset RulesetSnapshot, removed map[string]string, overlays []string, draft *rulesetDraftPlan) *rulesetReplacementImpact {
 	impact := &rulesetReplacementImpact{Overlays: overlays, scenes: map[string]*rulesetSceneCleanup{}}
 	sceneChange := func(id string) *rulesetSceneCleanup {
@@ -185,7 +200,11 @@ func planRulesetImpact(ss *Session, ruleset RulesetSnapshot, removed map[string]
 			}
 		}
 	}
-	if len(impact.Characters) == 0 && impact.Areas == 0 && len(overlays) == 0 {
+	if h := ss.battle; h != nil && len(h.Order) > 0 {
+		impact.CombatSteps = len(h.Order)
+		impact.CombatEpoch, impact.CombatVersion = h.Epoch, h.Version
+	}
+	if len(impact.Characters) == 0 && impact.Areas == 0 && len(overlays) == 0 && impact.CombatSteps == 0 {
 		return nil
 	}
 	slices.SortFunc(impact.Characters, func(a, b rulesetCharacterImpact) int {
@@ -225,6 +244,9 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 		areas      []AreaEffect
 		initiative maptools.InitiativeState
 		revision   uint64
+	}
+	if impact != nil && impact.CombatSteps > 0 {
+		ss.resetCombatBoundary()
 	}
 	var saved []savedScene
 	removedAreas := map[string]bool{}
@@ -280,6 +302,9 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 		}
 	}
 	return func() {
+			if ss.battleDirty {
+				ss.finishBattle(false)
+			}
 			for _, state := range saved {
 				for _, token := range state.tokens {
 					state.scene.Tokens[token.ID] = token
@@ -287,6 +312,7 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 				state.scene.Areas, state.scene.Initiative, state.scene.Revision = state.areas, state.initiative, state.revision
 			}
 		}, func(s *Server) {
+			s.finishCombatBoundary(ss, true)
 			if len(saved) != 0 {
 				ss.areaModifiersDirty = true
 			}

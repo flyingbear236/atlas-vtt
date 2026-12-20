@@ -26,7 +26,9 @@ type Scene struct {
 	npcFloors          map[string]*npcFloorGeometry
 	npcGeometryVersion uint64
 
-	motions           map[string]manualMotion
+	motions map[string]manualMotion
+	// First committed angle per token while a free combat turn is being previewed.
+	combatHeadings    map[string]float64
 	npcRoutes         map[string]*npcRoute
 	npcNav            map[string]*npcNavigation
 	npcVersion        uint64
@@ -533,6 +535,9 @@ func (s *Server) snapshotCampaign(ss *Session, member *Member) any {
 		"scenes":               s.sceneList(ss, member),
 		"you":                  *member,
 	}
+	if memberIsGM(member) {
+		snapshot["editorCatalog"] = ss.catalogEdits(member.ID)
+	}
 	for key, value := range resourceOverlayPayload(ss, member, registry) {
 		snapshot[key] = value
 	}
@@ -815,6 +820,10 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	floors := make(map[string]board.Floor, len(scene.Floors))
 	for key, floor := range scene.Floors {
 		floor.Obstacles = nil
+		draft := floor.EditorDrafts[member.ID]
+		floor.EditorDrafts = nil
+		floor.AreaDrafts = draft.Areas
+		floor.ObstacleDraft = draft.Obstacle
 		if playerProjection {
 			floor.AreaDrafts = nil
 			floor.ObstacleDraft = nil
@@ -950,9 +959,15 @@ func (s *Server) snapshotSceneForPeer(ss *Session, p *peer) any {
 	p.floorID = currentFloorForPeer(p, scene)
 	snapshot := s.snapshotSceneAtFloorProjection(ss, p.member, p.sceneID, p.region, p.floorID, peerUsesPlayerProjection(p), p)
 	if value, ok := snapshot.(map[string]any); ok && value["type"] == "snapshot" {
+		value["battleContext"] = ss.combatContext()
 		value["wallEditing"] = scene.wallEditors > 0
 		if memberIsGM(p.member) && !p.playerPreview {
 			value["wallEditorSession"] = p.wallEditorSession
+			value["combatHistory"] = ss.combatView(scene.ID)
+			value["editorHistory"] = ss.editorView(scene.ID, p.member.ID)
+			if f := scene.Floors[p.floorID]; f.ObstacleDraft != nil || len(f.AreaDrafts) > 0 {
+				value["legacyDrafts"] = board.EditorDrafts{Obstacle: f.ObstacleDraft, Areas: f.AreaDrafts}
+			}
 		}
 		value["delivery"] = p.delivery
 		value["activeTokenId"] = p.activeTokenID
@@ -998,6 +1013,11 @@ func (s *Server) publishCampaign(ss *Session) {
 }
 
 func (s *Server) publishSceneSnapshot(ss *Session, sceneID string) {
+	s.publishEditorSnapshot(ss, sceneID, false)
+}
+
+func (s *Server) publishEditorSnapshot(ss *Session, sceneID string, tokens bool) {
+	var catalog map[string]GMTokenLocator
 	if scene := ss.Scenes[sceneID]; scene != nil {
 		for floor := range scene.mapInk {
 			if scene.Floors[floor].ID == "" {
@@ -1015,6 +1035,13 @@ func (s *Server) publishSceneSnapshot(ss *Session, sceneID string) {
 				if value, ok := snapshot.(map[string]any); ok && value["type"] == "snapshot" {
 					if scene := ss.Scenes[sceneID]; scene != nil {
 						value["elementCatalog"] = sceneElementCatalog(scene)
+						if tokens {
+							if catalog == nil {
+								registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
+								catalog = gmTokenCatalog(ss, registry, scene)
+							}
+							value["tokenCatalog"] = catalog
+						}
 					}
 				}
 			}

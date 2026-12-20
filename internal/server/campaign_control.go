@@ -86,24 +86,31 @@ func (h *campaignHub) controlHTTP(w http.ResponseWriter, r *http.Request, next h
 		}
 		h.withReservations(ids, out, r, next)
 	}
+	if !h.runControl(c) {
+		http.Error(w, "campaign coordinator unavailable", 503)
+		return
+	}
+	out.deliver(w)
+}
+
+// Queue only the final publication of a prepared import, never its body.
+func (h *campaignHub) runControl(c controlCall) bool {
 	h.mu.Lock()
 	if h.closing {
 		h.mu.Unlock()
-		http.Error(w, "stopping", 503)
-		return
+		return false
 	}
 	select {
 	case h.control <- c:
 		h.mu.Unlock()
 	default:
 		h.mu.Unlock()
-		http.Error(w, "busy", 503)
-		return
+		return false
 	}
 	if p := <-c.done; p != nil {
 		panic(p)
 	}
-	out.deliver(w)
+	return true
 }
 
 type reservation struct {

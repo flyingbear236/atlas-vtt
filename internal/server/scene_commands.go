@@ -21,7 +21,7 @@ func sceneContentCommand(commandType string) bool {
 		return true
 	}
 	switch commandType {
-	case "areaCreate", "areaDelete", "areaGeometrySet", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
+	case "editorElements", "areaCreate", "areaDelete", "areaGeometrySet", "mapToolsSet", "initiativeUpdate", "floorCreate", "floorUpdate", "floorDelete",
 		"npcRouteSet", "npcRouteStop", "npcBehavior", "npcSpawn",
 		"layerCreate", "layerUpdate", "layerDelete",
 		"elementCreate", "elementUpdate", "elementDelete", "elementPreview", "elementTransform", "elementFixRotation",
@@ -70,6 +70,14 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 
+	if command.Type == "combatUndo" || command.Type == "combatRedo" {
+		s.traverseCombat(session, peer, command, stream, digest, previousReceipt)
+		return
+	}
+	if command.Type == "editorUndo" || command.Type == "editorRedo" {
+		s.traverseEditor(session, peer, command, stream, digest, previousReceipt)
+		return
+	}
 	scene := session.Scenes[sceneID]
 	issue := ""
 	if scene == nil {
@@ -87,8 +95,13 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	resyncOnIssue := false
 	clock := effectClockBatch{ss: session, clockTime: command.at}
 	var changes *changeBuilder
+	var scaleChanged bool
 	var obstacleBefore board.Floor
-	if command.Type == "patchObstacles" {
+	game := command.Type == "initiativeUpdate" || command.Type == "areaCreate" || command.Type == "areaDelete" || command.Type == "areaGeometrySet"
+	if game && issue == "" {
+		issue = session.combatIssue(command)
+	}
+	if command.Type == "patchObstacles" || game {
 		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, currentChangeRevisions(session, sceneID))
 	}
 	var restore func()
@@ -100,7 +113,16 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 	var tokenExisted, tokenExists bool
 	var assetsBeforeMutation map[string]raster.Asset
 
-	if issue == "" && geometryCommand(command.Type) && command.wireBytes > geom.MaxGeometryCommandBytes {
+	var editorBase editorBefore
+	var batchBuilder *changeBuilder
+	var batchFiles []string
+	if issue == "" && command.Seq > 0 && memberIsGM(peer.member) && !peer.playerPreview {
+		editorBase = captureEditor(scene, command)
+	}
+	if issue == "" && peer.playerPreview && (command.Type == "editorElements" || strings.HasPrefix(command.Type, "element") || strings.HasPrefix(command.Type, "floor") || strings.HasPrefix(command.Type, "layer") || strings.HasPrefix(command.Type, "transition")) {
+		issue = "Правка недоступна в режиме игрока"
+	}
+	if issue == "" && (geometryCommand(command.Type) || command.Type == "editorElements") && !command.assembled && command.wireBytes > geom.MaxGeometryCommandBytes {
 		issue = "Превышен лимит размера геометрической команды"
 		resyncOnIssue = true
 	}
@@ -272,6 +294,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 					break
 				}
 			}
+			scaleChanged = next.Calibration != old.Calibration
 			oldTokens := scene.Tokens
 			oldObstacleSettings, oldObstacleRevision := scene.ObstacleSettings, scene.ObstacleSettingsRevision
 			resized := rescaleSceneTokens(old, &next, oldTokens)
@@ -337,6 +360,12 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				ordersBeforeEnd = stageNPCResume(scene)
 			}
 			clock.commitManeuverChecks()
+			changes.transition = oldCombat != session.CombatSceneID
+			changes.operation = cmd.Operation
+			changes.record(changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "maneuver"}, oldManeuver, oldManeuver != nil, scene.Maneuver, scene.Maneuver != nil)
+			changes.record(changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "initiative"}, old, true, scene.Initiative, true)
+			changes.record(changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "preparations"}, oldPreparations, oldPreparations != nil, scene.Preparations, scene.Preparations != nil)
+			changes.record(changeKey{Entity: "campaign", ID: session.ID, Component: "combatSceneId"}, oldCombat, true, session.CombatSceneID, true)
 			changed = true
 			if clock.hasChanges() || command.InitiativeCommand.Operation == "combatSettings" {
 				session.CharacterRevision++
@@ -399,7 +428,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			old := floor
-			floor.ObstacleDraft = command.ObstacleDraft
+			floor = withEditorDraft(floor, peer.member.ID, "", command.ObstacleDraft, nil)
 			scene.Floors[floor.ID] = floor
 			changed, draftOnly = true, true
 			restore = func() { scene.Floors[old.ID] = old }
@@ -410,7 +439,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			old := floor
-			floor = withAreaDraft(floor, command.AreaKind, command.AreaDraft)
+			floor = withEditorDraft(floor, peer.member.ID, command.AreaKind, nil, command.AreaDraft)
 			scene.Floors[floor.ID] = floor
 			changed, draftOnly = true, true
 			restore = func() { scene.Floors[old.ID] = old }
@@ -431,18 +460,28 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				resyncOnIssue = true
 				break
 			}
-			if *command.ExpectedGeometryRevision != floor.GeometryRevision {
+			if *command.ExpectedGeometryRevision != floor.GeometryRevision && command.Type != "patchObstacles" && !session.independentArea(scene.ID, floor, command) {
 				issue = "Геометрия этажа уже изменена"
 				resyncOnIssue = true
 				break
 			}
 			old := floor
+			obstacleBefore = old
 			operationChanged := false
 			var operationErr error
 			switch command.Type {
 			case "patchObstacles":
-				obstacleBefore = old
-				floor.Obstacles, operationErr = patchObstacles(old.Obstacles, command.ObstaclePatch, session.Ruleset)
+				patch, err := session.mergeWalls(scene.ID, old, command)
+				if err != nil {
+					issue = err.Error()
+					resyncOnIssue = true
+					break
+				}
+				limit := board.MaxObstaclePatchEntries
+				if command.assembled {
+					limit = board.MaxObstacleSegments * 3
+				}
+				floor.Obstacles, operationErr = applyWallPatch(old.Obstacles, patch, session.Ruleset, limit)
 				operationChanged = operationErr == nil
 			case "addWalkableRect", "subtractWalkableRect":
 				bounds, err := board.CommandWalkableAABB(command.WalkableBounds)
@@ -474,12 +513,14 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			if command.Type == "editAreaGeometry" && (command.AreaFinishDraft || command.AreaOperation == "clear") {
-				floor = withAreaDraft(floor, command.AreaKind, nil)
+				floor = withEditorDraft(floor, peer.member.ID, command.AreaKind, nil, nil)
 				operationChanged = true
 			}
 			if operationChanged {
 				floor.GeometryRevision++
-				floor.ObstacleDraft = nil
+				if command.FinishChain && command.Type == "patchObstacles" {
+					floor = withEditorDraft(floor, peer.member.ID, "", nil, nil)
+				}
 				scene.Floors[floor.ID] = floor
 				changed = true
 				restore = func() { scene.Floors[old.ID] = old }
@@ -945,6 +986,23 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				assetRefsChanged = old.AssetID != element.AssetID || old.Interaction != element.Interaction
 				restore = func() { scene.Elements[old.ID] = old }
 			}
+		case "editorElements":
+			if command.Seq == 0 || sceneID != peer.sceneID {
+				issue = "Требуется подтверждение группы"
+				break
+			}
+			batchBuilder = session.editBuilder(scene, peer.member.ID, command, stream, digest, oldRevision)
+			var err error
+			restore, batchFiles, err = editElements(scene, command.EditorElements, batchBuilder)
+			if err != nil {
+				if restore != nil {
+					restore()
+					restore = nil
+				}
+				issue = err.Error()
+				break
+			}
+			changed, structural, assetRefsChanged = len(batchBuilder.set.Changes) > 0, true, len(batchFiles) > 0
 		case "elementPreview", "elementTransform":
 			element, ok := scene.Elements[command.Element.ID]
 			if !ok {
@@ -958,6 +1016,12 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			if !validTransform(command.Element.Transform) {
 				issue = "Некорректный transform"
 				break
+			}
+			if command.Type == "elementPreview" {
+				preview := element
+				preview.Transform = command.Element.Transform
+				s.publishElement(session, sceneID, element, true, preview, true, true)
+				return
 			}
 			old := element
 			element.Transform = command.Element.Transform
@@ -1087,9 +1151,16 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			s.dirty = true
 		}
 	}
-	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && issue != "" && command.Seq > 0)
+	immediateSave := persistence == persistenceImmediate || (persistence == persistenceCoalesced && (issue != "" || changed && command.Type == "elementTransform") && command.Seq > 0)
 	if immediateSave {
-		if changes != nil && issue == "" && changed {
+		if game && issue == "" && changed {
+			changes.game = true
+			changes.full = changes.transition || changes.operation != "next"
+			before := newActionChangeBefore()
+			before.includeClock(&clock)
+			before.record(changes, session)
+		}
+		if changes != nil && !game && issue == "" && changed {
 			changes.obstaclePatch(scene, obstacleBefore, scene.Floors[obstacleBefore.ID], command.ObstaclePatch)
 			if geometryChangesAreas {
 				before := newActionChangeBefore()
@@ -1097,7 +1168,46 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				before.record(changes, session)
 			}
 		}
-		if err := changes.save(s, session); err != nil {
+		var editErr error
+		if !game && issue == "" && changed && !draftOnly && command.Seq > 0 && !playerTurn && !peer.playerPreview && !(command.Type == "npcSpawn" && session.CombatSceneID == sceneID) {
+			b := changes
+			if b == nil {
+				b = session.editBuilder(scene, peer.member.ID, command, stream, digest, oldRevision)
+			}
+			if batchBuilder != nil {
+				editErr = session.recordEdit(batchBuilder, currentFloorForPeer(peer, scene), batchFiles...)
+				if !assetRefsChanged {
+					changes = batchBuilder
+				}
+			} else {
+				editErr = editorBase.record(session, b, scene, command, obstacleBefore, oldElement, nextElement, elementExisted, elementExists, &clock)
+				if command.Type == "elementTransform" {
+					changes = b
+				}
+			}
+		}
+		if session.editing != nil && oldAssets != nil {
+			refreshAssetOrphans(session, command.at)
+		}
+		if issue == "" && scaleChanged && changed {
+			editErr = session.stageCombatBoundary(command, sceneID, nil, true)
+		}
+		if editErr == nil && session.editing != nil && !game {
+			for _, e := range session.editing.rows {
+				if e != nil && e.AuthorID == peer.member.ID && e.SceneID == sceneID && e.Seq == command.Seq && e.Stream == stream {
+					editErr = session.stageCombatBoundary(command, sceneID, e.Changes, false)
+					break
+				}
+			}
+		}
+		saveErr := editErr
+		if saveErr == nil {
+			saveErr = changes.save(s, session)
+		}
+		edited := session.editing != nil
+		session.finishEdit(saveErr == nil)
+		s.finishCombatBoundary(session, saveErr == nil)
+		if saveErr != nil {
 			if restore != nil {
 				restore()
 			}
@@ -1114,11 +1224,21 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			} else {
 				session.Receipts[stream] = previousReceipt
 			}
+			if errors.Is(saveErr, errCombatCapacity) {
+				editErr = errCombatCapacity
+			}
+			if editErr != nil {
+				s.rejectEdit(session, peer, command, stream, digest, previousReceipt, editErr)
+				return
+			}
 			s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить изменение сцены. Команда не подтверждена; будет повторена"})
 			if scene != nil {
 				s.send(peer, s.snapshotSceneForPeer(session, peer))
 			}
 			return
+		}
+		if edited {
+			s.publishEdits(session, sceneID)
 		}
 	}
 	if issue == "" && command.Type == "floorDelete" {
@@ -1164,6 +1284,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				s.pauseSceneNPCs(scene)
 				s.publishVisionChanges(session, scene)
 			case "end":
+				scene.discardCombatHeadings()
 				s.resumeSceneNPCs(scene, now)
 				s.syncNPCBehavior(session, scene, now)
 				s.publishVisionChanges(session, scene)
@@ -1252,7 +1373,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 
 func geometryCommand(commandType string) bool {
 	switch commandType {
-	case "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "editAreaGeometry", "saveAreaDraft", "saveObstacleDraft", "patchObstacles", "setObstacleSettings", "resetFog":
+	case "combatUndo", "combatRedo", "editorUndo", "editorRedo", "addWalkableRect", "subtractWalkableRect", "moveWalkableComponent", "deleteWalkableComponent", "setWalkableMode", "setRenderBounds", "clearRenderBounds", "editAreaGeometry", "saveAreaDraft", "saveObstacleDraft", "patchObstacles", "setObstacleSettings", "resetFog":
 		return true
 	}
 	return false

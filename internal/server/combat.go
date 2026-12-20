@@ -61,6 +61,10 @@ var publicBudgetErrors = [...]error{
 }
 
 func publicBudgetError(err error) error {
+	var failure *unmetRequirement
+	if errors.As(err, &failure) {
+		return failure
+	}
 	for _, reason := range publicBudgetErrors {
 		if errors.Is(err, reason) {
 			return reason
@@ -364,12 +368,11 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 			return err
 		}
 		modeFrame := ExpressionFrame{Bindings: frame.Bindings, observeRead: frame.observeRead, observeStep: frame.observeStep}
-		applicable, err := mode.applicable(&modeFrame)
-		if err != nil {
+		if err := mode.check(&modeFrame); err != nil {
+			if _, ok := err.(*unmetRequirement); ok || err == errActionModeInapplicable {
+				return err
+			}
 			return fmt.Errorf("%w: %w", errActionModeInapplicable, err)
-		}
-		if !applicable {
-			return errActionModeInapplicable
 		}
 		r.result.ModeID, r.result.ModeName = mode.id, mode.name
 		r.appendTraceStep(ActionTraceStep{Kind: "check", Name: "mode", Result: mode.name})

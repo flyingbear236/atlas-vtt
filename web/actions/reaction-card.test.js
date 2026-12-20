@@ -7,6 +7,17 @@ const price=(amount,statId='time',available=true)=>({costKnown:true,available,co
 const make=(radius,modifier,prep,die='1d100',damage=30)=>({radius,preparation:price(prep),modes:[{id:'standard',applicable:true,combat:price('7/2')}],result:{named:[{label:'Проверка',parts:[{label:die},{label:'Бонус',value:String(modifier)}]},{label:'Урон',parts:[{label:'Число',value:String(damage)}]}],itemSpends:[{name:'Патроны',amount:'1'}]}});
 const quotes=[make(10,17,1),make(25,7,2),make(40,-3,3)];
 const model=(overrides={})=>reactionCardModel({rule,quotes,statDefinitions,...overrides});
+test('a failed requirement replaces the price on the reaction card',()=>{
+ const blocked={...quotes[0],modes:[{id:'standard',applicable:true,requirement:'Магазин пуст'}]};
+ const card=model({quotes:[blocked]});
+ assert.equal(card.unavailable,true);
+ assert.equal(card.execution,'Магазин пуст');
+ assert.equal(model({quotes:[blocked,quotes[1]]}).unavailable,false);
+ const hidden={...quotes[1],modes:[{id:'standard',applicable:false}]};
+ const partial=model({quotes:[blocked,hidden]});
+ assert.equal(partial.unavailable,true);
+ assert.equal(partial.execution,'Магазин пуст');
+});
 
 test('range uses all samples, not endpoints; exact choice selects the same server values',()=>{
  const m=model({quotes:[quotes[0],make(25,27,4),quotes[2]]});

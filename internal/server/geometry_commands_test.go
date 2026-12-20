@@ -289,10 +289,7 @@ func TestWalkablePersistenceRoundTrip(t *testing.T) {
 	server.mu.Lock()
 	before := server.sessions[gm["session"]].Scenes[sceneID].Floors[floorID]
 	server.mu.Unlock()
-	restarted, err := testServerNoFatal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := testServer(t, root)
 	after := restarted.sessions[gm["session"]].Scenes[sceneID].Floors[floorID]
 	if before.WalkableMode != board.WalkableModeRestricted || before.GeometryRevision != 3 || len(before.WalkableComponents) != 1 || len(before.WalkableComponents[0].Polygon.Holes) != 1 {
 		t.Fatalf("unexpected committed geometry: %#v", before)
@@ -361,10 +358,7 @@ func TestRenderBoundsCommandsPersistAndRejectStaleRevision(t *testing.T) {
 	if floor.RenderBounds == nil || floor.GeometryRevision != 1 {
 		t.Fatalf("render bounds were not committed: %#v", floor)
 	}
-	restarted, err := testServerNoFatal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := testServer(t, root)
 	restored := restarted.sessions[gm["session"]].Scenes[sceneID].Floors[floorID]
 	if restored.RenderBounds == nil || !board.PolygonsEqual(*restored.RenderBounds, *floor.RenderBounds) || restored.GeometryRevision != 1 {
 		t.Fatalf("render bounds did not survive restart: %#v", restored)

@@ -69,6 +69,20 @@
 #transitionConfirm,#transitionCancel,#transitionSave{display:none!important}
 .scene-label{align-items:stretch;flex-direction:column;gap:7px;min-width:150px}
 .scene-label-heading{display:flex;align-items:center;gap:9px;white-space:nowrap}
+#editorHistory:not([hidden]){display:flex;gap:4px;pointer-events:auto}
+#editorHistory button{flex:1;min-height:28px;background:var(--raised);border:1px solid var(--border);color:var(--text);font-size:18px;padding:1px 5px}
+#editorHistory button:hover{border-color:var(--accent)}
+#editorHistory button[aria-disabled=true]{opacity:.5;cursor:default}
+#editorHistory #recoverDraft{font-size:11px}
+#combatHistory:not([hidden]){display:flex;align-items:center;gap:4px;position:relative;pointer-events:auto;border-top:1px solid var(--border);padding-top:6px}
+#combatHistory button{font-size:18px;padding:1px 5px;background:var(--raised);border:1px solid var(--border);min-height:28px;color:var(--accent)}
+#combatHistory button[aria-disabled=true]{opacity:.5;cursor:default}
+#combatHistory summary{cursor:pointer;font-size:12px;padding:5px}
+#combatHistory section{position:absolute;top:100%;left:0;max-height:42vh;width:min(310px,65vw);overflow:auto;background:var(--raised);border:1px solid var(--border);border-radius:6px;padding:10px;overflow-wrap:anywhere;white-space:normal;box-shadow:0 6px 20px #0005}
+#combatHistory ol{margin:0;padding-left:28px}
+#combatHistory li{padding:5px 0;font-size:12px}
+#combatHistory .undone{opacity:.6;text-decoration:line-through}
+#combatHistory small{color:var(--accent)}
 .floor-buttons{display:grid;gap:5px;pointer-events:auto}
 .floor-buttons button{width:100%;padding:6px 10px;border-color:var(--border);background:var(--raised);color:var(--text);text-align:left;font-size:10px;font-weight:600}
 .floor-buttons button:hover{background:var(--hover);border-color:var(--accent)}

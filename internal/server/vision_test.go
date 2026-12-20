@@ -503,6 +503,45 @@ func TestVisionDirectionPreviewReceiptBarrier(t *testing.T) {
 	if scene.Tokens[original.ID].LookAngle != 180 {
 		t.Fatal("unauthorized peer changed another token's heading")
 	}
+
+	if ss.battle == nil || ss.battle.Cursor != 1 || len(s.dirtyPoses) != 0 {
+		t.Fatal("previews must not create combat steps or pending pose writes")
+	}
+	// A separate full save during a gesture must persist the confirmed pose.
+	s.dirty = true
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := s.database.db.QueryRow("SELECT body FROM objects WHERE campaign=? AND scene=? AND kind='token' AND id=?", ss.ID, scene.ID, original.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored Token
+	if err := json.Unmarshal(raw, &stored); err != nil || stored.LookAngle != 135 || scene.Tokens[original.ID].LookAngle != 180 {
+		t.Fatalf("save mixed up preview and confirmed heading: %s (%v)", raw, err)
+	}
+	step := ss.battle.top(false)
+	applyCombatTestStep(t, ss, scene, step, false)
+	if scene.Tokens[original.ID].LookAngle != original.LookAngle {
+		t.Fatal("undo must discard pending previews and restore the pre-gesture angle")
+	}
+	applyCombatTestStep(t, ss, scene, step, true)
+	if scene.Tokens[original.ID].LookAngle != 135 {
+		t.Fatal("redo must restore the confirmed angle")
+	}
+
+	p.member = member
+	angle = 225
+	s.command(ss, p, preview)
+	final.Type, final.Seq = "visionDirectionFinal", 2
+	s.command(ss, p, final)
+	if ss.battle.Cursor != 2 || scene.Tokens[original.ID].LookAngle != angle {
+		t.Fatal("a final matching its preview must still commit exactly one turn")
+	}
+	applyCombatTestStep(t, ss, scene, ss.battle.top(false), false)
+	if scene.Tokens[original.ID].LookAngle != 135 {
+		t.Fatal("matching final lost its original heading")
+	}
 }
 
 func TestCampaignVisionOverrideAllowsLookCommands(t *testing.T) {

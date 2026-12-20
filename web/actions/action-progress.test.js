@@ -25,6 +25,28 @@ test('a call only sends an offered candidate and its allowed item',()=>{
  assert.equal(stopCallIntent({...call,call:{...call.call,optional:false}}),null);
 });
 
+test('spending the last round prevents a new start but still allows the paid roll',t=>{
+ const oldDocument=globalThis.document;
+ t.after(()=>{globalThis.document=oldDocument;});
+ const node=()=>({children:[],dataset:{},setAttribute(){},append(...nodes){this.children.push(...nodes);},replaceChildren(){this.children=[];},closest(){return null;}});
+ globalThis.document={createElement:node};
+ const slot=node(),identity={characterId:'hero',actionId:'shoot',sourceId:'gun'};
+ const panel=new ActionProgressPanel(node(),{inlineRoots:()=>[{querySelectorAll:()=>[slot]}],isPending:()=>false});
+ let disabled;
+ panel.attach(slot,{...identity,disabled:false,startBlocked:true,manual:true,setStartingDisabled:v=>{disabled=v;},phases:[
+  {id:'attack',name:'Попадание',kind:'roll',parts:[{label:'1d20'}]},
+  {id:'damage',name:'Урон',kind:'roll',parts:[{label:'1d8'}]}
+ ]});
+ panel.setScene('arena');
+ assert.equal(disabled,true);
+ const buttons=()=>slot.children[0].children.map(b=>b.disabled);
+ assert.deepEqual(buttons(),[true,true]);
+ panel.receive({type:'actionProgress',sceneId:'arena',executionId:progress.id,progress:{...progress,...identity,phaseId:'damage',stepName:'Урон'}});
+ assert.deepEqual(buttons(),[true,false]);
+ panel.receive({type:'actionProgress',sceneId:'arena',executionId:progress.id,progress:null});
+ assert.deepEqual(buttons(),[true,true]);
+});
+
 test('inline phases enable only the presented step and keep cancellation on that version',t=>{
  const node=()=>({children:[],dataset:{},setAttribute(){},append(...children){this.children.push(...children);},replaceChildren(){this.children=[];},closest(){return null;}});
  const previousDocument=globalThis.document;

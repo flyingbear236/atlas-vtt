@@ -581,7 +581,7 @@ func (s *Server) saveSceneObject(w http.ResponseWriter, r *http.Request) {
 		refreshAssetOrphans(ss, time.Now())
 		scene.applyElementRuntimeChange(old, true, next, true)
 		s.dirty = true
-		if err := s.saveCampaignLocked(ss); err != nil {
+		if err := s.saveElementEdit(ss, scene, m.ID, old, []SceneElement{next}); err != nil {
 			scene.Elements[old.ID] = old
 			scene.Revision = oldRevision
 			ss.Assets = oldAssets

@@ -138,8 +138,17 @@ actions = ["action.ready_test"]
 	sc.Tokens[guard.ID] = guard
 	runner := sc.Tokens["a"]
 	runner.X = 45
+	if options.freeLook {
+		// The direct invocation must reach the reaction-only check before
+		// the guard turns away from the prepared sector.
+		runner.X = 55
+	}
 	sc.Tokens[runner.ID] = runner
-	sc.Initiative.Entries = append(sc.Initiative.Entries, maptools.InitiativeEntry{TokenID: guard.ID, Score: 20})
+	var ok bool
+	sc.Initiative, ok = applyInitiative(sc, &maptools.InitiativeCommand{Operation: "set", TokenID: guard.ID, Score: 20})
+	if !ok {
+		t.Fatal("could not add guard to initiative")
+	}
 	sc.rebuildRuntime()
 	rebuildCharacterReferences(ss)
 	movementTurn(t, ss, sc, "start")
@@ -415,6 +424,7 @@ message = "Атака"
 	gmView := &peer{member: gm, session: ss.ID, sceneID: scene.ID, floorID: attacker.FloorID,
 		region: &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}, out: make(chan any, 16)}
 	s.peers[gmView] = true
+	defer delete(s.peers, gmView)
 	if err := commit.resolveAutomaticDefense(ss, s); err != nil {
 		t.Fatal(err)
 	}
@@ -448,6 +458,24 @@ message = "Атака"
 	}
 	if exchanges != 1 {
 		t.Fatalf("expected one exchange presentation, got %d", exchanges)
+	}
+	b := newChangeBuilder(ss, scene.ID, gm.ID, Command{Type: "actionExecute"}, "", "", currentChangeRevisions(ss, scene.ID))
+	b.game = true
+	b.action(ss, commit)
+	b.set.After = currentChangeRevisions(ss, scene.ID)
+	if err := ss.stageCombat(b); err != nil {
+		t.Fatal(err)
+	}
+	step := ss.battle.top(false)
+	applyCombatTestStep(t, ss, scene, step, false)
+	stats, err = characterStatsForRegistry(ss.CharacterInstances["other"], reg)
+	if err != nil || stats.Resources["hp"].Current.Integer() != 100 || len(scene.Preparations) != 1 {
+		t.Fatal("Undo lost prepared defense or counter damage")
+	}
+	applyCombatTestStep(t, ss, scene, step, true)
+	stats, err = characterStatsForRegistry(ss.CharacterInstances["other"], reg)
+	if err != nil || stats.Resources["hp"].Current.Integer() != 90 || len(scene.Preparations) != 0 || len(ss.ActionHistory) != 2 {
+		t.Fatal("Redo reran defense or corrupted the journal")
 	}
 }
 

@@ -687,6 +687,7 @@ func transitionForMove(scene *Scene, token Token, next geom.ScenePoint) (Transit
 // avatars are included here; future handout references belong here as well.
 func refreshAssetOrphans(session *Session, now time.Time) bool {
 	references := make(map[string]int, len(session.Assets))
+	session.editorPins(references)
 	for _, scene := range session.Scenes {
 		for _, element := range scene.Elements {
 			if element.AssetID != "" {

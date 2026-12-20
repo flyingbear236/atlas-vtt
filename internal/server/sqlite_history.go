@@ -19,7 +19,8 @@ type storedPart struct {
 
 // Keep the existing editor and combat ChangeSets independently of the visible
 // journals. A roll, a rejected command or a realtime sample creates no part.
-// The later mode-specific stacks can use this data without replaying the world.
+// Immutable parts include intermediate decisions. The battle rows hold
+// folded state and a cursor for fast traversal.
 func (st *sqliteStore) preparePart(w campaignWrite) (*storedPart, error) {
 	c := w.ChangeSet
 	if c == nil || len(c.Changes) == 0 {
@@ -30,7 +31,7 @@ func (st *sqliteStore) preparePart(w campaignWrite) (*storedPart, error) {
 		return nil, nil
 	}
 	switch c.Kind {
-	case "patchObstacles", "combatMove", "maneuverAnswer", "actionExecute", "characterResourceCurrentSet", "characterResourceCurrentReset":
+	case "patchObstacles", "combatMove", "maneuverAnswer", "actionExecute", "characterResourceCurrentSet", "characterResourceCurrentReset", "prepareReaction", "cancelReaction", "initiativeUpdate", "actionInterrupted", "maneuverInterrupted":
 	default:
 		return nil, nil
 	}
@@ -73,7 +74,7 @@ func (st *sqliteStore) preparePart(w campaignWrite) (*storedPart, error) {
 			used += g.size
 			continue
 		}
-		if ss.PendingActions[g.root] != nil || g.root == maneuver {
+		if ss.PendingActions[g.root] != nil || g.root == maneuver || ss.battle != nil && ss.battle.Open == g.root {
 			count++
 			used += g.size
 		} else {
@@ -83,7 +84,10 @@ func (st *sqliteStore) preparePart(w campaignWrite) (*storedPart, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if count > maxChangeGroups || used > maxChangeBytes {
+	if count > maxChangeGroups || used > maxChangeBytes || ss.battle != nil && ss.battle.Open == c.RootActionID && used > maxChangeBytes-(64<<10) {
+		if c.Kind != "patchObstacles" {
+			return nil, errCombatCapacity
+		}
 		return nil, errors.New("change group exceeds storage budget")
 	}
 	// Keep the newest contiguous suffix of completed groups. Never evict

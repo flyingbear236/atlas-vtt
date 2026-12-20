@@ -340,9 +340,17 @@ export class LibraryBrowser {
     const resolver=new RulesetDraftEditor({onCheck:()=>runPreview(),onCancel:()=>this.dialog.close()});
     const issues=element('div','lb-import-issues');body.append(listing,resolver.panel,report,issues,conflicts);
     listing.hidden=!!rulesetAction;
-    const row=element('div','lb-dialog-actions'),preview=button('Проверить',()=>runPreview()),apply=button(rulesetAction?title:'Применить',()=>runApply(),removing?'danger':'primary');apply.disabled=true;row.append(preview,apply);body.append(row);
+    const replacing=rulesetAction==='replace';
+    const row=element('div','lb-dialog-actions'),preview=button('Проверить',()=>replacing&&resultToApply?runApply():runPreview(),replacing?'primary':'subtle');
+    const apply=replacing?preview:button(rulesetAction?title:'Применить',()=>runApply(),removing?'danger':'primary');
+    const setChecked=result=>{
+      resultToApply=result;
+      if(replacing)preview.textContent=result?'Готово':'Проверить';
+      else apply.disabled=!result;
+    };
+    setChecked(null);row.append(preview);if(!replacing)row.append(apply);body.append(row);
     const options=()=>({mode:importMode,selectedFiles:importMode==='selected'?[...listing.querySelectorAll('input:checked')].map(el=>el.value):[],characters:{...choices.characters},media:{...choices.media},unknown:{...choices.unknown},skipObstacles:!!rulesetAction});
-    const invalidate=()=>{apply.disabled=true;resultToApply=null;generation++;};
+    const invalidate=()=>{setChecked(null);generation++;};
     const visible=()=>body.isConnected&&this.dialog.open;
     const switchMode=value=>{if(importMode===value||this.pending)return;importMode=value;invalidate();draft=value==='replace'?{edits:{},delete:[]}:null;resolver.reset();modeLabel.textContent=value==='replace'?'Полная замена definitions — удалятся отсутствующие в ZIP TOML':'Добавить / обновить файлы';replaceButton.textContent=value==='replace'?'Вернуться к добавлению':'Заменить все определения';listing.hidden=value==='replace';report.textContent='Режим изменён — повторите проверку.';issues.replaceChildren();conflicts.replaceChildren();};
     const renderSelections=paths=>{const previous=new Map([...listing.querySelectorAll('input')].map(el=>[el.value,el.checked]));listing.replaceChildren();for(const path of paths){const l=element('label','lb-check'),c=element('input');c.type='checkbox';c.value=path;c.checked=previous.get(path)??(presetFiles?presetFiles.has(path):true);c.onchange=()=>{invalidate();report.textContent+='\nВыбор изменён — повторите проверку.';};l.append(c,document.createTextNode(' '+path));listing.append(l);}};
@@ -350,7 +358,7 @@ export class LibraryBrowser {
       for(const [items,title,className] of [[errors,`Ошибки (${errors.length})`,'lb-import-errors'],[warnings,`Предупреждения (${warnings.length})`,'lb-import-warnings']]){if(!items.length)continue;const section=element('section',className);section.append(element('h4','',title));const list=element('ul');for(const issue of items){const text=(issue.file?issue.file+': ':'')+issue.message;list.append(element('li','',text));}section.append(list);issues.append(section);}
       if(result.checksIncomplete)issues.append(element('p','muted','Проверка зависимостей не завершена из-за ошибок выше. Исправьте их и повторите проверку.'));
     };
-    const runPreview=async()=>{if(preview.disabled||this.pending)return;resolver.keepEdit();resolver.setBusy(true);preview.disabled=true;input.disabled=true;replaceButton.disabled=true;invalidate();const request=generation;report.textContent='Проверка…';issues.replaceChildren();conflicts.replaceChildren();try{
+    const runPreview=async()=>{if(preview.disabled||this.pending)return;resolver.keepEdit();resolver.setBusy(true);preview.disabled=true;input.disabled=true;replaceButton.disabled=true;invalidate();if(replacing)preview.textContent='Проверка…';const request=generation;report.textContent='Проверка…';issues.replaceChildren();conflicts.replaceChildren();try{
       let source=zip;
       if(!source&&rulesetAction==='replace'){
         const files=[...input.files];
@@ -385,6 +393,7 @@ export class LibraryBrowser {
       if(impact){
         const section=element('section','lb-import-warnings');
         section.append(element('h4','','Последствия для кампании'));
+        if(impact.combatSteps)section.append(element('p','lb-import-danger','Импорт закроет историю текущего боя. Шагов отмены и повтора после импорта — 0. Сейчас — '+impact.combatSteps+'.'));
         if(impact.characters?.length){
           if(impact.characters.some(character=>!character.recreated&&character.scenes?.length))section.append(element('p','','Токены удаляемых персонажей будут убраны со сцен.'));
           const list=element('ul');
@@ -398,13 +407,13 @@ export class LibraryBrowser {
       let unresolved=false;
       for(const [kind,values,labels] of [['characters',['skip','replace'],['Пропустить','Заменить']],['media',['keep','replace'],['Сохранить','Заменить']],['unknown',['keep','replace'],['Сохранить','Заменить']]])for(const path of result['conflicting'+kind[0].toUpperCase()+kind.slice(1)]||[]){const label=element('label','lb-conflict',kind+': '+path);const select=element('select');const empty=element('option','','Выберите действие');empty.value='';select.append(empty);for(let i=0;i<values.length;i++){const o=element('option','',labels[i]);o.value=values[i];select.append(o);}select.value=choices[kind][path]||'';if(!select.value)unresolved=true;select.onchange=()=>{choices[kind][path]=select.value;invalidate();};label.append(select);conflicts.append(label);}
       if(unresolved){report.textContent+='\nВыберите решения конфликтов и повторите проверку.';return;}
-      resultToApply=result;
-      apply.disabled=false;
-    }catch(e){if(request===generation&&visible()){report.textContent=e.message;this.message(e.message,true);}}finally{preview.disabled=false;input.disabled=false;replaceButton.disabled=false;resolver.setBusy(false);}};
+      if(result.checksIncomplete)return;
+      setChecked(result);
+    }catch(e){if(request===generation&&visible()){report.textContent=e.message;this.message(e.message,true);}}finally{if(!resultToApply)preview.textContent='Проверить';preview.disabled=false;input.disabled=false;replaceButton.disabled=false;resolver.setBusy(false);}};
     const runApply=async()=>{if(!resultToApply||this.pending||!visible())return;
       if(importMode==='replace'&&!confirm(title+'? Изменения из предпросмотра вступят в силу.'))return;
       this.pending=true;apply.disabled=true;preview.disabled=true;input.disabled=true;try{await this.api.applyImport(zip,options(),resultToApply,draft);if(visible())this.dialog.close();onApplied?.();await this.refresh();await this.api.reloadRegistry();this.message(removing?'Рулсет удалён':editing?'Изменения применены':rulesetAction?'Рулсет заменён':'Импорт завершён');}catch(e){invalidate();this.message(e.message,true);report.textContent+='\n'+e.message;}finally{this.pending=false;preview.disabled=false;input.disabled=false;}};
-    input.onchange=()=>{zip=null;if(draft)draft={edits:{},delete:[]};resolver.reset();invalidate();listing.replaceChildren();report.textContent='';issues.replaceChildren();conflicts.replaceChildren();if(rulesetAction==='replace'&&input.files.length)void runPreview();};
+    input.onchange=()=>{zip=null;for(const key of Object.keys(choices))choices[key]={};if(draft)draft={edits:{},delete:[]};resolver.reset();invalidate();listing.replaceChildren();report.textContent='';issues.replaceChildren();conflicts.replaceChildren();};
     this.showDialog('import',body);if(file)runPreview();
   }
   async uploadFiles(files){if(this.pending)return;const total=files.reduce((n,f)=>n+f.size,0);if(total>64*1048576){this.message('За один раз можно добавить не больше 64 МиБ. Для больших библиотек используйте импорт ZIP.',true);return;}

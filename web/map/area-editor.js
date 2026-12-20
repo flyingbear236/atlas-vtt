@@ -18,31 +18,67 @@ export function areaHit(polygons,point,scale){
 const ringAt=(p,i)=>i===0?p.outer:p.holes[i-1];
 export class AreaEditor{
  constructor({getState,getFloor,getCamera,queue,changed,toast}){Object.assign(this,{getState,getFloor,getCamera,queue,changed,toast});this.kind='';this.tool='';this.operation='add';this.drafts=new Map();this.pending=new Set();this.scene='';this.selected=null;this.gesture=null;this.cursor=null;this.timer=null;}
- sync(){const state=this.getState(),scene=state?.scene?.id||'';if(scene!==this.scene){clearTimeout(this.timer);this.scene=scene;this.drafts.clear();this.pending.clear();this.selected=null;this.gesture=null;this.cursor=null;}for(const f of Object.values(state?.floors||{}))for(const k of kinds){const key=this.key(f.id,k);if(!this.drafts.has(key))this.drafts.set(key,f.areaDrafts?.[k]?structuredClone(f.areaDrafts[k]):null);}for(const key of this.drafts.keys())if(!state?.floors?.[key.split('/')[0]])this.drafts.delete(key);if(this.selected&&!this.selected.draft&&this.selected.revision!==this.floor()?.geometryRevision)this.selected=null;}
+ sync(){
+  const state=this.getState(),scene=state?.scene?.id||'',scope=state?.id+'/'+state?.you?.id+'/'+scene;
+  if(scope!==this.scope){
+   clearTimeout(this.timer);this.timer=null;this.scope=scope;this.scene=scene;this.drafts.clear();this.pending.clear();
+   this.selected=null;this.gesture=null;this.cursor=null;this.vertexRedo=[];this.previous=null;
+  }
+  for(const f of Object.values(state?.floors||{}))for(const k of kinds){
+   const key=this.key(f.id,k);
+   if(!this.drafts.has(key))this.drafts.set(key,f.areaDrafts?.[k]?structuredClone(f.areaDrafts[k]):null);
+  }
+  for(const key of this.drafts.keys())if(!state?.floors?.[key.split('/')[0]])this.drafts.delete(key);
+  const f=this.floor(),prev=this.previous;
+  if(prev?.id!==f?.id){this.gesture=null;this.selected=null;this.vertexRedo=[];}
+  else if(f&&prev&&prev.geometryRevision!==f.geometryRevision){
+   for(const edit of [this.gesture,this.selected]){
+    if(!edit||edit.draft||edit.type==='draftVertex')continue;
+    edit.baseRevision??=edit.revision;
+    if(edit.type==='rect'||JSON.stringify(areaPolygons(prev,this.kind)[edit.component])===JSON.stringify(areaPolygons(f,this.kind)[edit.component]))edit.revision=f.geometryRevision;
+    else if(edit===this.selected)this.selected=null;
+   }
+  }
+  this.previous=f;
+ }
+ canRedoVertex(){return !!this.vertexRedo?.length;}
+ historyVertex(direction){
+  const key=this.key(),d=this.draft();
+  if(direction==='redo'){
+   const step=this.vertexRedo?.pop();if(!step)return;
+   if(d)d.points.push(step.point);else this.drafts.set(key,{operation:step.operation,points:[step.point]});
+  }else{
+   if(!d?.points.length)return;
+   (this.vertexRedo??=[]).push({operation:d.operation,point:d.points.pop()});
+   if(!d.points.length)this.drafts.set(key,null);
+  }
+  this.gesture=null;this.selected=null;this.draftChanged(true);
+ }
  key(floor=this.getFloor(),kind=this.kind){return `${floor}/${kind}`;}
  floor(){return this.getState()?.floors?.[this.getFloor()];}
  draft(){return this.drafts.get(this.key());}
- setTool(kind,tool){this.flush();this.kind=tool?kind:'';this.tool=tool;this.selected=null;this.gesture=null;this.cursor=null;this.sync();this.changed();}
+ setTool(kind,tool){this.flush();this.vertexRedo=[];this.kind=tool?kind:'';this.tool=tool;this.selected=null;this.gesture=null;this.cursor=null;this.sync();this.changed();}
  setOperation(op){this.operation=op;this.changed();}
  flush(){if(!this.timer)return;clearTimeout(this.timer);this.timer=null;this.saveDraft(this.key());}
  saveDraft(key){const [floorId,areaKind]=key.split('/');if(!this.getState()?.floors?.[floorId]||!kinds.includes(areaKind))return;const draft=this.drafts.get(key);this.queue('saveAreaDraft',{floorId,areaKind,areaDraft:draft?structuredClone(draft):null});}
  draftChanged(immediate=false){clearTimeout(this.timer);this.timer=null;const key=this.key(),d=this.draft();if(immediate||!d||d.points.length%5===0)this.saveDraft(key);else this.timer=setTimeout(()=>{this.timer=null;this.saveDraft(key);},300);this.changed();}
  floorChanged(){this.flush();this.selected=null;this.gesture=null;this.cursor=null;}
- submit(op,extra={},kind=this.kind){const f=this.floor();if(!f||this.pending.has(f.id))return false;this.flush();if(!this.queue('editAreaGeometry',{floorId:f.id,expectedGeometryRevision:f.geometryRevision,areaKind:kind,areaOperation:op,...extra}))return false;this.pending.add(f.id);this.changed();return true;}
- receipt(cmd,error){if(cmd.sceneId!==this.scene||cmd.type!=='editAreaGeometry')return;this.pending.delete(cmd.floorId);if(!error&&(cmd.areaFinishDraft||cmd.areaOperation==='clear'))this.drafts.set(this.key(cmd.floorId,cmd.areaKind),null);this.selected=null;this.changed();}
+ submit(op,extra={},kind=this.kind){const f=this.floor();if(!f||this.pending.has(f.id))return false;this.flush();if(!this.queue('editAreaGeometry',{floorId:f.id,expectedGeometryRevision:f.geometryRevision,cooperative:true,areaKind:kind,areaOperation:op,...extra}))return false;this.pending.add(f.id);this.changed();return true;}
+ receipt(cmd,error){if(cmd.sceneId!==this.scene||cmd.type!=='editAreaGeometry')return;this.pending.delete(cmd.floorId);if(!error&&(cmd.areaFinishDraft||cmd.areaOperation==='clear')){this.vertexRedo=[];this.drafts.set(this.key(cmd.floorId,cmd.areaKind),null);}this.selected=null;this.changed();}
  clear(kind){return this.submit('clear',{},kind);}
  down(e,point){if(!this.tool||e.button!==0||e.altKey)return false;const f=this.floor();if(!f||this.pending.has(f.id))return true;const p=rounded(point),scale=this.getCamera().scale;this.sync();
   if(this.tool==='rect'||e.ctrlKey||e.metaKey){this.gesture={type:'rect',start:p,current:p,operation:this.operation,revision:f.geometryRevision};this.changed();return true;}
   const d=this.draft();if(d){const index=d.points.findIndex(v=>Math.hypot(v.x-p.x,v.y-p.y)<=8/scale);if(index>=0){this.selected={draft:true,index,revision:f.geometryRevision};this.gesture={type:'draftVertex',index,start:p,original:d.points[index],closeOnClick:index===0&&d.points.length>=3&&!e.shiftKey,moved:false};this.changed();return true;}}
   if(!d){const polygons=areaPolygons(f,this.kind),hit=areaHit(polygons,p,scale);if(hit){this.selected={...hit,revision:f.geometryRevision};const original=polygons[hit.component],preview=copy(original),ring=ringAt(preview,hit.ring),index=hit.part==='edge'?hit.index+1:hit.index;if(hit.part==='edge')ring.splice(index,0,p);this.gesture={type:'vertex',...hit,index,original,preview,start:p,current:p,revision:f.geometryRevision,moved:hit.part==='edge'};this.changed();return true;}}
   if(d&&(d.points.length>=512||JSON.stringify(d.points).length+JSON.stringify(p).length>10500)){this.toast('Достигнут лимит вершин. Замкните цепочку.');return true;}
+  this.vertexRedo=[];
   if(!d)this.drafts.set(this.key(),{operation:this.operation,points:[p]});else if(Math.hypot(p.x-d.points.at(-1).x,p.y-d.points.at(-1).y)>.0005)d.points.push(p);
   this.selected=null;this.draftChanged();return true;
  }
  move(e,point){if(!this.tool)return false;this.cursor=point;const g=this.gesture,p=rounded(point);if(g){if(g.type==='rect')g.current=p;else if(g.type==='draftVertex'){g.current=p;g.moved=Math.hypot(p.x-g.start.x,p.y-g.start.y)>.001;}else{g.current=p;ringAt(g.preview,g.ring)[g.index]=p;g.moved=g.moved||Math.hypot(p.x-g.start.x,p.y-g.start.y)>.001;}}this.changed();return true;}
- up(commit=true){const g=this.gesture;if(!g)return false;this.gesture=null;const f=this.floor();if(g.type==='draftVertex'){if(commit&&g.moved){this.draft().points[g.index]=g.current;this.draftChanged(true);}else if(commit&&g.closeOnClick)this.finish();}else if(commit&&f?.geometryRevision===g.revision){if(g.type==='rect'){const polygon=rectangleArea(g.start,g.current);if(validRenderBounds(polygon))this.submit(g.operation,{areaPolygon:polygon});}else if(g.moved){this.submit(g.part==='edge'?'insertVertex':'moveVertex',{areaComponentIndex:g.component,areaRingIndex:g.ring,areaVertexIndex:g.index,areaPoint:g.current});}}this.changed();return true;}
+ up(commit=true){const g=this.gesture;if(!g)return false;this.gesture=null;const f=this.floor();if(g.type==='draftVertex'){if(commit&&g.moved){this.vertexRedo=[];this.draft().points[g.index]=g.current;this.draftChanged(true);}else if(commit&&g.closeOnClick)this.finish();}else if(commit&&f?.geometryRevision===g.revision){if(g.type==='rect'){const polygon=rectangleArea(g.start,g.current);if(validRenderBounds(polygon))this.submit(g.operation,{areaPolygon:polygon,expectedGeometryRevision:g.baseRevision??g.revision});}else if(g.moved){this.submit(g.part==='edge'?'insertVertex':'moveVertex',{expectedGeometryRevision:g.baseRevision??g.revision,areaComponentIndex:g.component,areaRingIndex:g.ring,areaVertexIndex:g.index,areaPoint:g.current});}}else if(commit&&g.moved){this.gesture=g;this.toast("Граница изменилась. Проверьте вершину или нажмите Escape.");}this.changed();return true;}
  finish(){const d=this.draft();if(!d||!validRenderBounds({outer:d.points,holes:[]})){this.toast('Замкните простой полигон минимум из трёх вершин');return false;}return this.submit(d.operation,{areaPolygon:{outer:d.points.map(rounded),holes:[]},areaFinishDraft:true});}
- keydown(e){if(!this.tool)return false;if(e.key==='Escape'){this.up(false);this.flush();this.selected=null;this.changed();}else if(e.key==='Enter'){this.finish();}else if(e.key==='Delete'&&this.selected){const s=this.selected;if(s.draft){const d=this.draft();d.points.splice(s.index,1);if(!d.points.length)this.drafts.set(this.key(),null);this.draftChanged(true);}else if(s.revision===this.floor()?.geometryRevision)this.submit('deleteVertex',{areaComponentIndex:s.component,areaRingIndex:s.ring,areaVertexIndex:s.index});this.selected=null;}else return false;e.preventDefault();return true;}
+ keydown(e){if(!this.tool)return false;if(e.key==='Escape'){this.up(false);this.flush();this.selected=null;this.changed();}else if(e.key==='Enter'){this.finish();}else if(e.key==='Delete'&&this.selected){const s=this.selected;if(s.draft){this.vertexRedo=[];const d=this.draft();d.points.splice(s.index,1);if(!d.points.length)this.drafts.set(this.key(),null);this.draftChanged(true);}else if(s.revision===this.floor()?.geometryRevision)this.submit('deleteVertex',{expectedGeometryRevision:s.baseRevision??s.revision,areaComponentIndex:s.component,areaRingIndex:s.ring,areaVertexIndex:s.index});this.selected=null;}else return false;e.preventDefault();return true;}
  draw(ctx){if(!this.tool)return;const f=this.floor();if(!f)return;const scale=this.getCamera().scale,g=this.gesture,d=this.draft(),color=this.kind==='render'?paint.warning:paint.ok;ctx.save();ctx.lineWidth=2/scale;
   const trace=(r,close)=>{if(!r.length)return;ctx.moveTo(r[0].x,r[0].y);for(let i=1;i<r.length;i++)ctx.lineTo(r[i].x,r[i].y);if(close)ctx.closePath();};
   const vertices=(r,selected=-1)=>{for(const [i,p]of r.entries()){ctx.fillStyle=i===selected?paint.text:color;ctx.beginPath();ctx.arc(p.x,p.y,(i===selected?5.5:3.5)/scale,0,Math.PI*2);ctx.fill();}};

@@ -77,6 +77,12 @@ func TestCampaignDeletionKeepsSharedAssetsAndRecoversCleanup(t *testing.T) {
 		}
 	}
 
+	// Persist both registrations before the deletion targets only one campaign.
+	s.dirty = true
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := setWriteFailure(root, true); err != nil {
 		t.Fatal(err)
 	}

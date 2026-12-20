@@ -16,7 +16,13 @@ type WalkableBounds struct {
 	Height float64 `json:"height"`
 }
 
+type EditorDrafts struct {
+	Obstacle *ObstacleDraft       `json:"obstacle,omitempty"`
+	Areas    map[string]AreaDraft `json:"areas,omitempty"`
+}
+
 type Floor struct {
+	EditorDrafts               map[string]EditorDrafts  `json:"editorDrafts,omitempty"`
 	ID                         string                   `json:"id"`
 	Name                       string                   `json:"name"`
 	Order                      int                      `json:"order"`

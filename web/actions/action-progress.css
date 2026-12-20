@@ -61,6 +61,7 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .character-cost-chip.conditional{border:1px dashed var(--strong-border);padding:1px 5px}
 .character-cost-or{color:var(--text);font-size:11px}
 .character-cost-reason{flex:1 0 100%;color:var(--warning);overflow-wrap:anywhere}
+.character-source-roll button:disabled:has(.character-cost-reason),button.character-source-roll:disabled:has(.character-cost-reason){opacity:.82;cursor:not-allowed}
 .character-combat-notice{margin:4px 0 8px;padding:5px 8px;background:var(--warning-surface);border-radius:4px;color:var(--warning);font-size:12px;line-height:1.4}
 .character-mode-summary:has(>.character-costs:only-child){display:flex;flex-wrap:wrap}
 .character-mode-summary:has(>.character-costs[hidden]:only-child){display:none}

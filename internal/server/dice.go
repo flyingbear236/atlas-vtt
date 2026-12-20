@@ -319,7 +319,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	previousReceipt := session.Receipts[stream]
 	var payload any = command
 	if command.Type == "actionExecute" {
-		payload = actionCommandWire{Type: command.Type, Client: command.Client, Seq: command.Seq, SceneID: command.SceneID, Action: command.Action, ActionStep: command.ActionStep, ActionGeneration: command.ActionGeneration, PreviewRevision: command.PreviewRevision}
+		payload = actionCommandWire{BattleContext: command.BattleContext, Type: command.Type, Client: command.Client, Seq: command.Seq, SceneID: command.SceneID, Action: command.Action, ActionStep: command.ActionStep, ActionGeneration: command.ActionGeneration, PreviewRevision: command.PreviewRevision}
 	}
 	encoded, _ := json.Marshal(payload)
 	sum := sha256.Sum256(encoded)
@@ -346,7 +346,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 				}
 				response["actionProgress"] = progress
 			}
-			if receipt.Error != "" && peerUsesPlayerProjection(peer) {
+			if receipt.Error != "" && !receipt.RequirementFailed && peerUsesPlayerProjection(peer) {
 				switch receipt.Error {
 				case previewContextChangedIssue, "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
 					response["error"] = receipt.Error
@@ -439,7 +439,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	}
 	var actionRequest *ActionExecutionRequest
 	var selectedTarget string
-	if command.Type == "actionExecute" && command.invalidActionDigest == "" && (command.Action == nil) != (command.ActionStep == nil) &&
+	if command.Type == "actionExecute" && session.combatIssue(command) == "" && command.invalidActionDigest == "" && (command.Action == nil) != (command.ActionStep == nil) &&
 		previewContextMatches(peer, command) && command.SceneID == peer.sceneID {
 		actionRequest = command.Action
 		if step := command.ActionStep; step != nil && !step.Cancel {
@@ -500,14 +500,21 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	var event *dice.RollEvent
 	var action *actionCommit
 	issue := ""
+	var requirement *unmetRequirement
 	sceneID := peer.sceneID
 	if sceneID == "" || command.SceneID != "" && command.SceneID != sceneID {
 		issue = "Бросок требует подписки на указанную сцену"
+	} else if why := session.combatIssue(command); command.Type == "actionExecute" && why != "" {
+		issue = why
 	} else if command.Type == "actionExecute" {
 		var err error
 		action, err = s.prepareAction(session, peer, command, stream, digest)
 		if err != nil {
-			issue = err.Error()
+			if errors.As(err, &requirement) {
+				issue = requirement.Error()
+			} else {
+				issue = err.Error()
+			}
 		} else {
 			action.apply(session)
 			if err = action.resolveAutomaticDefense(session, s); err == nil {
@@ -538,7 +545,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 		}
 	}
 
-	receipt := Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
+	receipt := Receipt{Seq: command.Seq, Error: issue, RequirementFailed: requirement != nil, Digest: digest, Updated: time.Now().Unix()}
 	if event != nil {
 		copy := cloneRollEvent(*event)
 		receipt.RollEvent = &copy
@@ -557,6 +564,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	s.dirty = true
 	changes := newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, before)
 	if action != nil {
+		changes.game = true
 		changes.action(session, action)
 	} else if event != nil && len(oldHistory) == MaxRollHistory {
 		changes.evictedRoll = oldHistory[0].ID
@@ -576,6 +584,10 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 			session.Receipts[stream] = previousReceipt
 		}
 		s.dirty = oldDirty
+		if errors.Is(err, errCombatCapacity) {
+			s.rejectEdit(session, peer, command, stream, digest, previousReceipt, errCombatCapacity)
+			return
+		}
 		s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить команду. Можно повторить отправку"})
 		return
 	}

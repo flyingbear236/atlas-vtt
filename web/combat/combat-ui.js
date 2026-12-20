@@ -37,8 +37,10 @@ function resourceValue(value,movement,unit){if(!Number.isFinite(value))return 'â
 export function combatResourcePages(resources){const pages=[];for(let i=0;i<resources.length;i+=4)pages.push(resources.slice(i,i+4));return pages;}
 export function preparationResourcePreview(quote,reserve=false,modeID=''){
  const totals=new Map(),add=q=>{if(!q?.costKnown)return;for(const c of q.costs||[]){const str=String(c.amount??''),parts=str.split('/'),n=parts.length===2?Number(parts[0])/Number(parts[1]):str.trim()?Number(str):NaN;if(Number.isFinite(n)&&n>=0)totals.set(c.statId,(totals.get(c.statId)||0)+n);}};
- add(quote?.preparation);if(reserve){const mode=quote?.modes?.find(m=>m.id===modeID)||(quote?.modes?.length===1?quote.modes[0]:null);add(mode?.combat||quote?.execution);}
- return [...totals].map(([id,cost])=>({id,cost,allowed:quote?.preparation?.available!==false&&(!reserve||(quote?.modes?.find(m=>m.id===modeID)?.reserveAvailable??quote?.reserveAvailable)!==false)}));
+ const mode=quote?.modes?.find(m=>m.id===modeID)||(quote?.modes?.length===1?quote.modes[0]:null);
+ add(quote?.preparation);if(reserve)add(mode?.combat||quote?.execution);
+ const allowed=quote?.preparation?.available!==false&&mode?.applicable!==false&&!mode?.requirement&&(!reserve||(mode?.reserveAvailable??quote?.reserveAvailable)!==false);
+ return [...totals].map(([id,cost])=>({id,cost,allowed}));
 }
 export class CombatHUD {
  constructor({parent,getState,isGM,complete}){

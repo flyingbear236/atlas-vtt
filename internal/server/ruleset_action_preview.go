@@ -120,13 +120,15 @@ func previewContainsDicePart(parts []ActionPreviewPart) bool {
 }
 
 type actionModePreview struct {
-	ID               string           `json:"id"`
-	Name             string           `json:"name"`
-	Applicable       *bool            `json:"applicable,omitempty"`
-	Reason           string           `json:"reason,omitempty"`
-	Combat           *actionModeQuote `json:"combat,omitempty"`
-	OutsideCombat    *actionModeQuote `json:"outsideCombat,omitempty"`
-	ReserveAvailable *bool            `json:"reserveAvailable,omitempty"`
+	Requirement          string           `json:"requirement,omitempty"`
+	RequirementUsesStats bool             `json:"requirementUsesStats,omitempty"`
+	ID                   string           `json:"id"`
+	Name                 string           `json:"name"`
+	Applicable           *bool            `json:"applicable,omitempty"`
+	Reason               string           `json:"reason,omitempty"`
+	Combat               *actionModeQuote `json:"combat,omitempty"`
+	OutsideCombat        *actionModeQuote `json:"outsideCombat,omitempty"`
+	ReserveAvailable     *bool            `json:"reserveAvailable,omitempty"`
 }
 
 type actionModeQuote struct {
@@ -139,6 +141,30 @@ type actionModeQuote struct {
 type actionModeCost struct {
 	StatID string `json:"statId"`
 	Amount string `json:"amount"`
+}
+
+// A failed requirement still belongs in the list of applicable modes.
+// A spatial effect may change actor stats, but never the item's own fields.
+func (m compiledActionMode) preview(bindings map[string]any) actionModePreview {
+	view := actionModePreview{ID: m.id, Name: m.name}
+	frame := ExpressionFrame{Bindings: bindings, RNG: previewNoDiceRNG{}}
+	err := m.check(&frame)
+	applicable := true
+	switch e := err.(type) {
+	case nil:
+	case *unmetRequirement:
+		view.Requirement = e.message
+		view.RequirementUsesStats = e.dependsOnStats
+	default:
+		if err != errActionModeInapplicable {
+			view.Reason = "Условие проверяется при выполнении"
+			return view
+		}
+		applicable = false
+		view.Reason = err.Error()
+	}
+	view.Applicable = &applicable
+	return view
 }
 
 func actionModePreviews(action compiledAction, bindings map[string]any, state EffectiveCharacter, registry EffectiveRegistry) []actionModePreview {
@@ -163,19 +189,10 @@ func actionModePreviews(action compiledAction, bindings map[string]any, state Ef
 	}
 	modes := make([]actionModePreview, 0, len(action.modes))
 	for _, mode := range action.modes {
-		view := actionModePreview{ID: mode.id, Name: mode.name}
-		frame := ExpressionFrame{Bindings: bindings}
-		applicable, err := mode.applicable(&frame)
-		if err != nil {
-			view.Reason = "Условие проверяется при выполнении"
-		} else {
-			view.Applicable = &applicable
-			if applicable {
-				view.Combat = quote(mode, true)
-				view.OutsideCombat = quote(mode, false)
-			} else {
-				view.Reason = errActionModeInapplicable.Error()
-			}
+		view := mode.preview(bindings)
+		if view.Applicable != nil && *view.Applicable && view.Requirement == "" {
+			view.Combat = quote(mode, true)
+			view.OutsideCombat = quote(mode, false)
 		}
 		modes = append(modes, view)
 	}
@@ -242,18 +259,10 @@ func reactionRadiusPreviews(ruleset RulesetSnapshot, actionID string, action com
 			q.ReserveAvailable = reserved.Available
 		}
 		for _, mode := range action.modes {
-			view := actionModePreview{ID: mode.id, Name: mode.name}
-			frame := ExpressionFrame{Bindings: local, RNG: previewNoDiceRNG{}}
-			if applicable, err := mode.applicable(&frame); err == nil {
-				view.Applicable = &applicable
-				if applicable && r.Reserve {
-					reserved := previewReactionPayment(action, mode.costs, local, state, registry)
-					view.ReserveAvailable = reserved.Available
-				} else if !applicable {
-					view.Reason = errActionModeInapplicable.Error()
-				}
-			} else {
-				view.Reason = "Условие проверяется при выполнении"
+			view := mode.preview(local)
+			if view.Applicable != nil && *view.Applicable && view.Requirement == "" && r.Reserve {
+				reserved := previewReactionPayment(action, mode.costs, local, state, registry)
+				view.ReserveAvailable = reserved.Available
 			}
 			q.Modes = append(q.Modes, view)
 		}
@@ -268,7 +277,7 @@ func reactionRadiusPreviews(ruleset RulesetSnapshot, actionID string, action com
 		} else {
 			for i, mode := range action.modes {
 				view := &q.Modes[i]
-				if view.Applicable == nil || *view.Applicable {
+				if view.Requirement == "" && (view.Applicable == nil || *view.Applicable) {
 					price := previewReactionPayment(action, mode.costs, local, state, registry)
 					view.Combat = &price
 				}

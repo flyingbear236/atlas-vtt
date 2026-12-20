@@ -43,6 +43,8 @@ type campaignHub struct {
 	fogStop      atomic.Bool
 	fogSnapshots chan fogSnapshotRequest
 	snapshotBusy atomic.Bool
+	importBusy   atomic.Bool
+	fogInstall   sync.Mutex
 	fogRevision  atomic.Uint64
 }
 
@@ -98,7 +100,8 @@ func (slot *campaignSlot) publishAssets(ss *Session) {
 func (s *Server) publishAccounts() {
 	view := &playerAuthData{CookieKey: s.players.CookieKey, Accounts: make(map[string]*playerAccount, len(s.players.Accounts))}
 	for id, account := range s.players.Accounts {
-		view.Accounts[id] = &playerAccount{Admin: account.Admin, Version: account.Version, Members: maps.Clone(account.Members)}
+		allowed := account.canCreateCampaigns()
+		view.Accounts[id] = &playerAccount{Admin: account.Admin, CanCreateCampaigns: &allowed, Version: account.Version, Members: maps.Clone(account.Members)}
 	}
 	s.hub.accounts.Store(view)
 }

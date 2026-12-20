@@ -1,3 +1,5 @@
+import {queueHistory} from '../map/editor-history.js';
+
 export function needsActiveTokenRequest(token,focus,confirmedTokenID,confirmedFloorID,pending){return !!focus||!!pending||token?.id!==confirmedTokenID||token?.floorId!==confirmedFloorID;}
 
 export function cameraCenter({x,y,scale},{w,h}){
@@ -29,6 +31,15 @@ export class ScenesRuntime {
     campaignName.textContent=campaign.name;
     cards.replaceChildren();
     for(const scene of campaign.scenes||[])cards.append(this.card(scene,!!(campaign.you.gm||campaign.you.role==='gm')));
+    for(const history of campaign.editorCatalog||[]){
+      const direction=history.undo?'undo':'redo',entry=history[direction];
+      const button=document.createElement('button');
+      button.textContent='Восстановить · '+entry.label;
+      button.title=entry.reason||entry.author;
+      button.disabled=!!entry.reason;
+      button.onclick=()=>queueHistory(this.queue,history,direction,true);
+      cards.append(button);
+    }
     this.refreshStatus();
     document.querySelectorAll('.player-only').forEach(element=>element.hidden=!!(campaign.you.gm||campaign.you.role==='gm'));
   }

@@ -171,6 +171,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations, onReady
     element('playerAccountControls').hidden = !account;
     element('openAccountAdmin').hidden = !account?.admin;
     element('start').hidden = !account?.canCreateCampaigns;
+    element('campaignImport').hidden = !account?.canCreateCampaigns;
     element('playerNewName').value = account?.name || '';
 
     const settingUp = setupRequired && showSetup;

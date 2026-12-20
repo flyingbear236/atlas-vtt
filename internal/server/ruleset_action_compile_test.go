@@ -82,7 +82,12 @@ effort = 2
 
 func installNamedModeRules(t *testing.T, ss *Session) {
 	t.Helper()
-	ruleset, err := ParseRulesetTOML([]byte(namedModeRules))
+	installModeSource(t, ss, namedModeRules)
+}
+
+func installModeSource(t *testing.T, ss *Session, source string) {
+	t.Helper()
+	ruleset, err := ParseRulesetTOML([]byte(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +212,52 @@ func TestNamedActionModeProjectionAndPayment(t *testing.T) {
 	}
 }
 
+func TestModeRequirementsPreviewAndPayment(t *testing.T) {
+	ss, scene, member := movementFixture(t)
+	source := strings.Replace(namedModeRules, `when = "source.enabled == true"`, `when = "source.enabled == true"
+requirements = [
+ {when = "source.effort >= 2", message = "Слишком мало усилия"},
+ {when = "stat.trained == false", message = "Только для новичков"},
+]`, 1)
+	installModeSource(t, ss, source)
+	sheet, err := buildCharacterSnapshot(ss, member, "runner", 1, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		item, message string
+		stats         bool
+	}{{"tool-a", "Слишком мало усилия", false}, {"tool-b", "Только для новичков", true}} {
+		mode := projectedActionMode(t, sheet, "operate", tc.item, "assisted")
+		if mode.Applicable == nil || !*mode.Applicable || mode.Requirement != tc.message || mode.RequirementUsesStats != tc.stats || mode.Combat != nil || mode.OutsideCombat != nil {
+			t.Fatalf("unexpected requirement for %s: %+v", tc.item, mode)
+		}
+		request := ActionExecutionRequest{CharacterID: "runner", ActionID: "operate", ModeID: "assisted", SourceID: tc.item}
+		result, err := ExecuteRulesetAction(ss, scene.ID, member, request, nil)
+		if reason := publicBudgetError(err); reason == nil || reason.Error() != tc.message || result.Plan != nil || len(result.Payment) != 0 {
+			t.Fatalf("expected refusal before payment for %s: %+v, %v", tc.item, result, err)
+		}
+	}
+	ss.CharacterInstances["runner"] = WithStatOverride(ss.CharacterInstances["runner"], "trained", defs.BooleanStatValue(false))
+	updated, err := buildCharacterSnapshot(ss, member, "runner", 1, false, &sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := projectedActionMode(t, updated, "operate", "tool-b", "assisted")
+	if mode.Requirement != "" || mode.OutsideCombat == nil || mode.OutsideCombat.Available == nil || !*mode.OutsideCombat.Available {
+		t.Fatalf("requirement did not clear: %+v", mode)
+	}
+}
+
 func TestNamedActionModeSchemaAndEditor(t *testing.T) {
 	for _, replacement := range []string{
+		`requirements = []`,
+		`requirements = [{when = "stat.trained", message = ""}]`,
+		`requirements = [{message = "Missing condition"}]`,
+		`requirements = [{when = "stat.trained", message = "No", other = true}]`,
+		`requirements = [{when = "target.stat.trained", message = "No"}]`,
+		`requirements = [{when = "stat.time", message = "No"}]`,
+		`requirements = [{when = "1d6 > 1", message = "No"}]`,
 		"when = \"1d6 > 1\"", "when = \"target.stat.trained\"", "when = \"roll > 1\"",
 		"when = \"var.trained\"", "when = \"stat.missing\"", "when = \"stat.time\"", "roll = \"1d6\"",
 	} {
@@ -258,10 +307,12 @@ func TestNamedActionModeSchemaAndEditor(t *testing.T) {
 	}
 }
 
-func TestNamedActionModeConcurrentLastResource(t *testing.T) {
+func namedModeCommandFixture(t *testing.T, source string) diceCommandFixture {
+	t.Helper()
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
-	installNamedModeRules(t, f.session)
+	defer f.server.mu.Unlock()
+	installModeSource(t, f.session, source)
 	delete(f.session.CharacterSources, f.characterID)
 	f.session.CharacterInstances["runner"] = WithResourceCurrent(f.session.CharacterInstances["runner"], "stamina", defs.IntegerStatValue(1))
 	for _, scene := range []*Scene{f.sceneA, f.sceneB} {
@@ -272,7 +323,30 @@ func TestNamedActionModeConcurrentLastResource(t *testing.T) {
 		scene.rebuildRuntime()
 	}
 	rebuildCharacterReferences(f.session)
-	f.server.mu.Unlock()
+	return f
+}
+
+func TestModeRequirementPlayerRejectionAndReplay(t *testing.T) {
+	source := strings.Replace(namedModeRules, `[action.operate.modes.manual]
+name = "Manual"
+cost = {stamina = 0.5}`, `modes.manual = { name = "Manual", requirements = [
+ {when = "stat.stamina.current >= 2", message = "Восстановите силы"}
+], cost = {stamina = 0.5} }`, 1)
+	f := namedModeCommandFixture(t, source)
+	conn := actionConnection(t, f, f.alice)
+	defer conn.Close()
+	request := ActionExecutionRequest{CharacterID: "runner", ActionID: "operate", ModeID: "manual"}
+	command := actionCommandWire{Type: "actionExecute", Client: "test", Seq: 1, SceneID: f.sceneA.ID, Action: &request}
+	for i := 0; i < 2; i++ {
+		sendCommand(t, conn, command)
+		if issue := ackError(t, read(t, conn, "ack")); issue != "Восстановите силы" {
+			t.Fatalf("attempt %d: unexpected public reason %q", i, issue)
+		}
+	}
+}
+
+func TestNamedActionModeConcurrentLastResource(t *testing.T) {
+	f := namedModeCommandFixture(t, namedModeRules)
 	first, second := actionConnection(t, f, f.alice), actionConnection(t, f, f.alice)
 	defer first.Close()
 	defer second.Close()

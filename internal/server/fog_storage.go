@@ -230,47 +230,9 @@ func (fs *fogStore) read(key string, d *fogData) error {
 		if err := decoder.Decode(&rec); err != nil {
 			return err
 		}
-		t := rec.Tile
-		if len(t.Bits) != 0 && len(t.Bits) != 512 || rec.Viewer == "" || validateFogDetail(t.Detail, t.Bits) != nil {
-			return fmt.Errorf("invalid fog tile %s", key)
+		if err := fs.addRecord(d, key, manifest, rec, &detailBytes); err != nil {
+			return err
 		}
-		detailBytes -= len(t.Detail)
-		if detailBytes < 0 {
-			return fmt.Errorf("invalid fog detail size %s", key)
-		}
-		if !manifest.floors[rec.Floor] {
-			d.dirty = true
-			continue
-		}
-		a := fogAudience{manifest.grid, rec.Viewer, rec.Floor, false}
-		if len(t.Detail) > 0 {
-			if d.floorDetails == nil {
-				d.floorDetails = make(map[fogAudience]int)
-			}
-			d.floorDetails[a] += len(t.Detail)
-			if d.floorDetails[a] > fogFloorDetailLimit {
-				return fmt.Errorf("fog floor detail limit %s", key)
-			}
-		}
-		sheet := d.sheets[a]
-		if sheet == nil {
-			sheet = fogSheet{}
-			d.sheets[a] = sheet
-		}
-		if len(sheet) >= fogFloorLimit || sheet[t.fogCoord] != nil {
-			return fmt.Errorf("invalid fog index %s", key)
-		}
-		b := &fogBlock{version: fs.version, detail: t.Detail}
-		for j := range b.rows {
-			if len(t.Bits) == 0 {
-				b.rows[j] = ^uint64(0)
-			} else {
-				b.rows[j] = binary.LittleEndian.Uint64(t.Bits[j*8:])
-			}
-		}
-		sheet[t.fogCoord] = b
-		d.count++
-		d.detailBytes += len(t.Detail)
 	}
 	if decoder.Decode(new(fogRecord)) != io.EOF || limited.N == 0 || detailBytes != 0 {
 		return fmt.Errorf("invalid fog checksum %s", key)
@@ -361,5 +323,50 @@ func (fs *fogStore) write(key string, d *fogData) error {
 		return err
 	}
 	d.dirty = false
+	return nil
+}
+
+func (fs *fogStore) addRecord(d *fogData, key string, manifest fogManifest, rec fogRecord, detailBytes *int) error {
+	t := rec.Tile
+	if len(t.Bits) != 0 && len(t.Bits) != 512 || rec.Viewer == "" || validateFogDetail(t.Detail, t.Bits) != nil {
+		return fmt.Errorf("invalid fog tile %s", key)
+	}
+	*detailBytes -= len(t.Detail)
+	if *detailBytes < 0 {
+		return fmt.Errorf("invalid fog detail size %s", key)
+	}
+	if !manifest.floors[rec.Floor] {
+		d.dirty = true
+		return nil
+	}
+	a := fogAudience{manifest.grid, rec.Viewer, rec.Floor, false}
+	if len(t.Detail) > 0 {
+		if d.floorDetails == nil {
+			d.floorDetails = make(map[fogAudience]int)
+		}
+		d.floorDetails[a] += len(t.Detail)
+		if d.floorDetails[a] > fogFloorDetailLimit {
+			return fmt.Errorf("fog floor detail limit %s", key)
+		}
+	}
+	sheet := d.sheets[a]
+	if sheet == nil {
+		sheet = fogSheet{}
+		d.sheets[a] = sheet
+	}
+	if len(sheet) >= fogFloorLimit || sheet[t.fogCoord] != nil {
+		return fmt.Errorf("invalid fog index %s", key)
+	}
+	b := &fogBlock{version: fs.version, detail: t.Detail}
+	for j := range b.rows {
+		if len(t.Bits) == 0 {
+			b.rows[j] = ^uint64(0)
+		} else {
+			b.rows[j] = binary.LittleEndian.Uint64(t.Bits[j*8:])
+		}
+	}
+	sheet[t.fogCoord] = b
+	d.count++
+	d.detailBytes += len(t.Detail)
 	return nil
 }

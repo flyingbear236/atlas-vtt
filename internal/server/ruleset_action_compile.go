@@ -181,6 +181,20 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				prefix := owner + "." + actionModePath(spec.id) + "."
 				mode := compiledActionMode{id: spec.id, name: spec.name, when: c.programs[prefix+"when"], costs: spec.costs}
 				mode.needsSource = requiresModeSource(mode.when)
+				mode.requirements = spec.requirements
+				for i := range mode.requirements {
+					req := &mode.requirements[i]
+					req.program = c.programs[prefix+requirementKey(i)]
+					if req.program == nil {
+						return nil, fmt.Errorf("%s%s: missing requirement", prefix, requirementKey(i))
+					}
+					mode.needsSource = mode.needsSource || requiresModeSource(req.program)
+					for _, dep := range req.program.Dependencies {
+						if strings.HasPrefix(dep, "stat.") || strings.HasPrefix(dep, "actor.stat.") {
+							req.failure.dependsOnStats = true
+						}
+					}
+				}
 				for i, option := range mode.costs {
 					for j := range option {
 						entry := &option[j]
@@ -402,16 +416,74 @@ var (
 	errActionModeCost         = errors.New("не удалось рассчитать стоимость выбранного способа")
 )
 
+// Only the literal, author-provided message is public. Do not send the
+// expression, its bindings, or evaluation errors as a requirement failure.
+type unmetRequirement struct {
+	message        string
+	dependsOnStats bool
+}
+
+func (e *unmetRequirement) Error() string { return e.message }
+
+type modeRequirement struct {
+	when    string
+	program *Expression
+	failure unmetRequirement
+}
+
+func requirementKey(i int) string { return fmt.Sprintf("requirements.%d.when", i) }
+
+func parseModeRequirements(raw any) ([]modeRequirement, error) {
+	const limit = 16
+	var rows []any
+	switch v := raw.(type) {
+	case []any:
+		rows = v
+	case []map[string]any:
+		if len(v) > limit {
+			return nil, fmt.Errorf("requirements must contain 1–%d entries", limit)
+		}
+		for _, entry := range v {
+			rows = append(rows, entry)
+		}
+	}
+	if len(rows) < 1 || len(rows) > limit {
+		return nil, fmt.Errorf("requirements must contain 1–%d entries", limit)
+	}
+	result := make([]modeRequirement, len(rows))
+	for i, raw := range rows {
+		row, ok := raw.(map[string]any)
+		if !ok || len(row) != 2 {
+			return nil, fmt.Errorf("requirements.%d must contain only when and message", i)
+		}
+		when, err := rulesource.String(row, "when", true)
+		if err != nil {
+			return nil, fmt.Errorf("requirements.%d: %w", i, err)
+		}
+		message, err := rulesource.String(row, "message", true)
+		if err != nil {
+			return nil, fmt.Errorf("requirements.%d: %w", i, err)
+		}
+		if err := defs.ValidateText("message", message, defs.MaxDefinitionNameRunes, false); err != nil {
+			return nil, fmt.Errorf("requirements.%d: %w", i, err)
+		}
+		result[i] = modeRequirement{when: when, failure: unmetRequirement{message: message}}
+	}
+	return result, nil
+}
+
 type actionModeSpec struct {
+	requirements   []modeRequirement
 	id, name, when string
 	costs          [][]actionCostEntry
 }
 
 type compiledActionMode struct {
-	id, name    string
-	when        *Expression
-	costs       [][]actionCostEntry
-	needsSource bool
+	requirements []modeRequirement
+	id, name     string
+	when         *Expression
+	costs        [][]actionCostEntry
+	needsSource  bool
 }
 
 func parseActionModes(raw any, stats map[string]defs.StatDefinition) ([]actionModeSpec, error) {
@@ -430,7 +502,7 @@ func parseActionModes(raw any, stats map[string]defs.StatDefinition) ([]actionMo
 			return nil, fmt.Errorf("%s must be a table", path)
 		}
 		for _, field := range defs.SortedIDs(fields) {
-			if field != "name" && field != "when" && field != "cost" {
+			if field != "name" && field != "when" && field != "cost" && field != "requirements" {
 				return nil, fmt.Errorf("%s: unknown field %q", path, field)
 			}
 		}
@@ -443,6 +515,13 @@ func parseActionModes(raw any, stats map[string]defs.StatDefinition) ([]actionMo
 		}
 		when, _ := fields["when"].(string)
 		mode := actionModeSpec{id: id, name: name, when: when}
+		if requirements, ok := fields["requirements"]; ok {
+			var err error
+			mode.requirements, err = parseModeRequirements(requirements)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+		}
 		// An explicit empty table is the spelling for a free mode.
 		if cost, ok := fields["cost"].(map[string]any); !ok || len(cost) != 0 {
 			var err error
@@ -471,15 +550,32 @@ func requiresModeSource(program *Expression) bool {
 	return false
 }
 
-func (m compiledActionMode) applicable(frame *ExpressionFrame) (bool, error) {
+// A false when excludes this mode. A failed requirement keeps the mode
+// visible with the first unmet condition. Both precede choosing any payment.
+func (m compiledActionMode) check(frame *ExpressionFrame) error {
 	if m.needsSource && frame.Bindings["source"] == nil {
-		return false, nil
+		return errActionModeInapplicable
 	}
-	if m.when == nil {
-		return true, nil
+	if m.when != nil {
+		value, err := frame.Evaluate(m.when)
+		if err != nil {
+			return err
+		}
+		if !value.flag {
+			return errActionModeInapplicable
+		}
 	}
-	value, err := frame.Evaluate(m.when)
-	return value.flag, err
+	for i := range m.requirements {
+		req := &m.requirements[i]
+		value, err := frame.Evaluate(req.program)
+		if err != nil {
+			return err
+		}
+		if !value.flag {
+			return &req.failure
+		}
+	}
+	return nil
 }
 
 func (a compiledAction) mode(id string) (compiledActionMode, error) {

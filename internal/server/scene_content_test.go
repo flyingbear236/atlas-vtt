@@ -485,8 +485,8 @@ func TestSceneContentCRUDTransformReuseAndRetention(t *testing.T) {
 	updated := elementFrom(t, read(t, ws, "elementUpsert"))
 	read(t, ws, "ack")
 	server.mu.Lock()
-	if server.writes != beforeTransformWrites {
-		t.Fatal("coalesced element transform wrote synchronously")
+	if server.writes != beforeTransformWrites+1 {
+		t.Fatal("final editor transform must commit once before acknowledgement")
 	}
 	if scene.Elements[first.ID].Transform != transform {
 		t.Fatal("authoritative transform was not updated")
@@ -496,7 +496,7 @@ func TestSceneContentCRUDTransformReuseAndRetention(t *testing.T) {
 	ws.WriteJSON(Command{Type: "elementTransform", Client: "positions", Seq: 2, SceneID: scene.ID, Element: SceneElement{ID: first.ID, Transform: transform}})
 	read(t, ws, "ack")
 	server.mu.Lock()
-	if server.writes != beforeTransformWrites || scene.Revision != revisionAfterTransform {
+	if server.writes != beforeTransformWrites+1 || scene.Revision != revisionAfterTransform {
 		t.Fatal("no-op transform created a revision or disk write")
 	}
 	server.mu.Unlock()
@@ -515,14 +515,23 @@ func TestSceneContentCRUDTransformReuseAndRetention(t *testing.T) {
 		t.Fatal("render bounds update moved content or did not persist pending transform")
 	}
 	server.mu.Unlock()
-	restarted, err := openTestServer(t, root)
-	if err != nil {
+	// Continue on the restarted server. Startup migrations can advance the
+	// SQLite generation, making the original writer stale.
+	ws.Close()
+	host.Close()
+	if err := server.stop(); err != nil {
 		t.Fatal(err)
 	}
-	persisted := restarted.sessions[gm["session"]].Scenes[scene.ID]
-	if persisted.Floors[floorID].RenderBounds == nil || !board.PolygonsEqual(*persisted.Floors[floorID].RenderBounds, renderBounds) || persisted.Elements[first.ID].Transform != transform || persisted.Elements[first.ID].LayerID != otherLayer {
+	server = testServer(t, root)
+	session = server.sessions[gm["session"]]
+	scene = session.Scenes[scene.ID]
+	if scene.Floors[floorID].RenderBounds == nil || !board.PolygonsEqual(*scene.Floors[floorID].RenderBounds, renderBounds) || scene.Elements[first.ID].Transform != transform || scene.Elements[first.ID].LayerID != otherLayer {
 		t.Fatal("scene hierarchy/transform did not survive restart")
 	}
+	host = httptest.NewServer(server.routes())
+	defer host.Close()
+	ws = dial(t, host.URL, gm)
+	read(t, ws, "snapshot")
 
 	ws.WriteJSON(Command{Type: "elementDelete", Client: "content", Seq: 6, SceneID: scene.ID, Element: SceneElement{ID: first.ID}})
 	read(t, ws, "elementDelete")
@@ -531,10 +540,15 @@ func TestSceneContentCRUDTransformReuseAndRetention(t *testing.T) {
 	read(t, ws, "elementDelete")
 	read(t, ws, "ack")
 	server.mu.Lock()
-	if session.Assets[asset.ID].OrphanSince == nil {
-		t.Fatal("unreferenced reclaimable asset was not marked orphan")
-	}
+	pinned := session.Assets[asset.ID]
+	withoutHistory := *session
+	withoutHistory.Assets = map[string]raster.Asset{asset.ID: pinned}
+	withoutHistory.edits = nil
+	refreshAssetOrphans(&withoutHistory, time.Now())
 	server.mu.Unlock()
+	if pinned.OrphanSince != nil || withoutHistory.Assets[asset.ID].OrphanSince == nil {
+		t.Fatal("only undo history should keep the deleted elements' image alive")
+	}
 
 	ws.WriteJSON(Command{Type: "assetRetention", Client: "content", Seq: 8, SceneID: scene.ID, AssetID: asset.ID, RetentionPolicy: raster.AssetKeep})
 	read(t, ws, "snapshot")

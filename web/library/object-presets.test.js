@@ -21,6 +21,9 @@ test('object menu intersects actual action sources and object reactions, disabli
  assert.deepEqual(choices.map(c=>[c.source.actionId,c.source.sourceId,c.mode?.id,c.disabled]),[['open',undefined,undefined,false],['inspect',undefined,undefined,false],['inspect','lens','quick',false],['break',undefined,undefined,true]]);
  assert.match(choices.at(-1).label,/выполните из чарлиста/);
  assert.match(choices[2].label,/Лупа/);
+ const [locked]=objectActionChoices(snapshot,element,()=>({modes:[{id:'key',requirement:'Нет ключа'}]}),()=>({}));
+ assert.equal(locked.disabled,true);
+ assert.match(locked.label,/Нет ключа/);
  assert.deepEqual(objectActionChoices(snapshot,{interaction:{...element.interaction,disabled:true}},preview,()=>({})),[]);
  assert.deepEqual(objectActionChoices({...snapshot,permissions:{edit:false}},element,preview,()=>({})),[]);
 });

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"planar/internal/board"
 	"planar/internal/dice"
@@ -71,7 +72,30 @@ func putItem[T any](b *rowBatch, key rowKey, items map[string]T) {
 	}
 }
 
+func (b *rowBatch) putToken(sc *Scene, id string) {
+	key := rowKey{kind: "token", scene: sc.ID, id: id}
+	if t, ok := sc.Tokens[id]; ok {
+		b.put(key, sc.committedToken(t))
+	} else {
+		b.remove(key)
+	}
+}
+
 func (b *rowBatch) header(ss *Session) {
+	b.combatRows(ss)
+	if m := ss.editing; m != nil {
+		if m.assets != nil {
+			putRows(b, "asset", "", "", ss.Assets)
+		}
+		for key, e := range m.rows {
+			k := rowKey{kind: "editor", id: key}
+			if e == nil {
+				b.remove(k)
+			} else {
+				b.put(k, e)
+			}
+		}
+	}
 	h := *ss
 	h.Scenes, h.Assets, h.CharacterInstances, h.CharacterSources = nil, nil, nil, nil
 	h.Receipts, h.ActionStreams, h.PendingActions, h.DefinitionOperations = nil, nil, nil, nil
@@ -107,6 +131,14 @@ func (b *rowBatch) floorHeader(scene string, f board.Floor) {
 
 func (b *rowBatch) campaign(ss *Session) {
 	b.header(ss)
+	for id, e := range ss.edits {
+		k := rowKey{kind: "editor", id: id}
+		if _, ok := b.old[k]; ok {
+			b.seen[k] = true
+		} else {
+			b.put(k, e)
+		}
+	}
 	b.put(rowKey{kind: "rules"}, ss.Ruleset)
 	b.put(rowKey{kind: "media"}, ss.MediaLibrary)
 	b.put(rowKey{kind: "directories"}, ss.LibraryDirectories)
@@ -151,7 +183,9 @@ func (b *rowBatch) campaign(ss *Session) {
 		putRows(b, "order", sc.ID, "", sc.NPCOrders)
 		putRows(b, "layer", sc.ID, "", sc.Layers)
 		putRows(b, "element", sc.ID, "", sc.Elements)
-		putRows(b, "token", sc.ID, "", sc.Tokens)
+		for id, token := range sc.Tokens {
+			b.put(rowKey{kind: "token", scene: sc.ID, id: id}, sc.committedToken(token))
+		}
 		putRows(b, "transition", sc.ID, "", sc.Transitions)
 		for _, f := range sc.Floors {
 			b.floorHeader(sc.ID, f)
@@ -231,8 +265,46 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 		return fmt.Errorf("missing campaign header")
 	}
 	switch k.kind {
+	case "archiveRecord":
+		// Inert pre-import history. Never use foreign patches as local Undo.
+		return nil
 	case "rules":
 		return json.Unmarshal(data, &ss.Ruleset)
+	case "battle":
+		var h combatHistory
+		if err := json.Unmarshal(data, &h); err != nil {
+			return err
+		}
+		if len(h.Order) > maxChangeGroups || h.Cursor < 0 || h.Cursor > len(h.Order) || h.Epoch == "" || h.Context == "" || h.Scene != ss.CombatSceneID || h.Open != "" && !h.Entrance && (h.Cursor == 0 || h.Cursor != len(h.Order) || h.Order[h.Cursor-1] != h.Open) {
+			return fmt.Errorf("invalid combat history")
+		}
+		h.Steps = map[string]*combatStep{}
+		ss.battle = &h
+		return nil
+	case "battleStep":
+		var e combatStep
+		if err := json.Unmarshal(data, &e); err != nil {
+			return err
+		}
+		if ss.battle == nil || e.RootActionID != k.id || e.CampaignID != cid || e.SceneID != ss.battle.Scene || !slices.Contains(ss.battle.Order, k.id) {
+			return fmt.Errorf("invalid combat step")
+		}
+		ss.battle.Steps[k.id] = &e
+		return nil
+	case "editor":
+		var e editorEntry
+		if err := json.Unmarshal(data, &e); err != nil {
+			return err
+		}
+		if e.ID != k.id || e.CampaignID != cid || len(ss.edits) >= maxChangeGroups {
+			return fmt.Errorf("invalid editor history")
+		}
+		if ss.edits == nil {
+			ss.edits = editorHistory{}
+		}
+		e.size = len(data) + 256
+		ss.edits[k.id] = &e
+		return nil
 	case "media":
 		return json.Unmarshal(data, &ss.MediaLibrary)
 	case "directories":

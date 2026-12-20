@@ -109,6 +109,12 @@ func prepareReader(ctx context.Context, root string, input io.Reader, kind strin
 	return prepareRasterReader(ctx, root, input, kind, false)
 }
 
+// PrepareSnapshotReader applies the same validation, limits and cache
+// generation as a new upload. Never publish paths or metadata supplied by ZIP.
+func PrepareSnapshotReader(ctx context.Context, root string, input io.Reader, kind string, universal bool) (Asset, error) {
+	return prepareRasterReader(ctx, root, input, kind, universal && IsSceneRasterKind(kind))
+}
+
 // The GM catalog accepts the additional raster formats supported by the installed
 // libvips build. Existing scene/token/avatar upload contracts remain unchanged.
 func PrepareCampaignMediaReader(ctx context.Context, root string, input io.Reader) (Asset, error) {

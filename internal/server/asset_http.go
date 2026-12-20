@@ -118,6 +118,7 @@ func (s *Server) uploadAsset(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, err.Error())
 			return
 		}
+		var placed []SceneElement
 		if kind == raster.AssetKindScene && r.URL.Query().Get("objectMedia") != "1" {
 			floorID := r.URL.Query().Get("floor")
 			layerID := r.URL.Query().Get("layer")
@@ -141,12 +142,13 @@ func (s *Server) uploadAsset(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			scene.Elements[elementID] = SceneElement{ID: elementID, FloorID: floorID, LayerID: layerID, AssetID: a.ID, Name: name, Transform: transform, Visible: true, Opacity: 1, Locked: scene.Layers[layerID].Locked}
+			placed = append(placed, scene.Elements[elementID])
 			scene.Revision++
 			scene.rebuildRuntime()
 		}
 		refreshAssetOrphans(ss, time.Now())
 		s.dirty = true
-		if err := s.saveCampaignLocked(ss); err != nil {
+		if err := s.saveElementEdit(ss, scene, currentMember.ID, SceneElement{}, placed); err != nil {
 			ss.Assets, ss.MediaLibrary = oldAssets, oldMedia
 			s.discardPreparedAssetLocked(a.ID)
 			scene.Elements, scene.Revision, s.dirty = oldElements, oldRevision, oldDirty

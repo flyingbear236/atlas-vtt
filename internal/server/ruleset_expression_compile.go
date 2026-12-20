@@ -192,6 +192,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 						if mode.when != "" {
 							addMode(prefix+"when", mode.when, exprBool)
 						}
+						for i, requirement := range mode.requirements {
+							addMode(prefix+requirementKey(i), requirement.when, exprBool)
+						}
 						for i, option := range mode.costs {
 							for _, entry := range option {
 								if formula, ok := entry.raw.(string); ok {
@@ -576,13 +579,15 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 			switch p[1] {
 			case "radius", "min_radius", "max_radius", "angle":
 				return exprNumber, nil
-			case "distance":
-				if (site.kind == "action" || site.kind == "workflow") && !strings.HasPrefix(site.field, "cost.") && site.field != "range.formula" {
+			case "distance", "active":
+				// Mode costs are quoted separately for reservation and execution.
+				modeCost := site.kind == "actionMode" && site.expected == exprNumber
+				body := (site.kind == "action" || site.kind == "workflow") && !strings.HasPrefix(site.field, "cost.") && site.field != "range.formula"
+				if modeCost || body {
+					if p[1] == "active" {
+						return exprBool, nil
+					}
 					return exprNumber, nil
-				}
-			case "active":
-				if (site.kind == "action" || site.kind == "workflow") && !strings.HasPrefix(site.field, "cost.") && site.field != "range.formula" {
-					return exprBool, nil
 				}
 			}
 		}

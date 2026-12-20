@@ -68,6 +68,9 @@ type Server struct {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sessions", s.create)
+	mux.HandleFunc("GET /api/campaign/export", s.exportSnapshotHTTP)
+	mux.HandleFunc("POST /api/campaign/import/preview", s.importSnapshotHTTP)
+	mux.HandleFunc("POST /api/campaign/import/apply", s.importSnapshotHTTP)
 	mux.HandleFunc("POST /api/join", s.join)
 	s.registerPlayerRoutes(mux)
 	mux.HandleFunc("POST /api/upload", s.routeCampaign((*Server).uploadAsset))

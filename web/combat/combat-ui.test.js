@@ -164,6 +164,7 @@ test('HUD pages are bounded to four resources and preview reserves only actual p
  assert.deepEqual(combatResourcePages(Array.from({length:10},(_,i)=>i)).map(p=>p.length),[4,4,2]);
  const quote={preparation:{costKnown:true,available:true,costs:[{statId:'time',amount:'3/2'}]},execution:{costKnown:true,costs:[{statId:'time',amount:'2'},{statId:'mana',amount:'1'}]}};
  assert.deepEqual(preparationResourcePreview(quote),[{id:'time',cost:1.5,allowed:true}]);
+ assert.deepEqual(preparationResourcePreview({...quote,modes:[{id:'shot',requirement:'Магазин пуст'}]}),[{id:'time',cost:1.5,allowed:false}]);
  assert.deepEqual(preparationResourcePreview(quote,true),[{id:'time',cost:3.5,allowed:true},{id:'mana',cost:1,allowed:true}]);
 });
 

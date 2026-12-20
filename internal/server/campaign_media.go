@@ -1004,7 +1004,7 @@ func (s *Server) placeCampaignMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		scene.Revision++
 		s.dirty = true
-		if err := s.saveCampaignLocked(ss); err != nil {
+		if err := s.saveElementEdit(ss, scene, m.ID, SceneElement{}, items); err != nil {
 			for _, e := range items {
 				delete(scene.Elements, e.ID)
 			}

@@ -345,7 +345,7 @@ export class ObstacleEditor{
   this.renderSelection();this.markPreset();this.updateMode();this.focus();return true;
  }
  open(){if(this.active)return true;if(!this.allowed()||!this.activate())return false;this.active=true;this.restoreChainOnOpen=true;this.refresh();this.focus();return true;}
- cancelDraft(){this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.rectangleDrag=null;this.selectionDrag=null;this.hover=null;}
+ cancelDraft(){clearTimeout(this.checkpointTimer);this.vertexRedo=[];this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.rectangleDrag=null;this.selectionDrag=null;this.hover=null;}
  renderToolOptions(){
   this.toolOptions.replaceChildren();const mode=this.mode.value;
   if(mode==='door'||mode==='window'){
@@ -363,7 +363,7 @@ export class ObstacleEditor{
  }
  context(){
   const state=this.getState(),floorId=this.getFloor(),floor=state?.floors?.[floorId];
-  return floor?{key:`${state.id}/${state.scene.id}/${floorId}`,floorId,revision:floor.geometryRevision}:null;
+  return floor?{key:`${state.id}/${state.you?.id}/${state.scene.id}/${floorId}`,floorId,revision:floor.geometryRevision}:null;
  }
  editing(){return this.active&&this.allowed()&&!!this.mode.value;}
  toggleSceneVisibility(){
@@ -388,40 +388,39 @@ export class ObstacleEditor{
   const key=this.mode.value+'/'+!!this.getState()?.mapTools?.calibration?.metersPerUnit;if(this.toolKey!==key){this.toolKey=key;this.renderToolOptions();}this.changed();
  }
  deactivate(){const was=this.active;this.hidePresetHint();this.presetDialog?.close();this.checkpointChain();this.active=false;this.cancelDraft();this.selected='';this.multi.clear();this.prepared=null;this.markerCache=null;this.overlayHover=null;this.renderSelection();this.updateMode();if(was)this.onDeactivate?.();}
- reset(){this.deactivate();this.savedChains?.clear();this.pending=false;this.batch=null;this.erasedPending=null;this.lastContext=null;this.registryKey=null;this.prepared=null;}
+ reset(){this.deactivate();this.savedChains?.clear();this.pending=false;this.pendingChain=null;this.erasedPending=null;this.lastContext=null;this.registryKey=null;this.prepared=null;}
  refresh(){
   const state=this.getState(),context=this.context();this.mount.hidden=!context||!this.allowed();if(this.mount.hidden){if(this.active)this.reset();return;}
-  for(const [key,draft] of this.savedChains||[]){
+  for(const [key] of this.savedChains||[]){
    const floor=state.floors[key.slice(key.lastIndexOf('/')+1)];
-   if(!floor||draft&&draft.revision!==floor.geometryRevision)this.savedChains.delete(key);
+   if(!floor||!key.startsWith(`${state.id}/${state.you?.id}/${state.scene.id}/`))this.savedChains.delete(key);
   }
   const changedContext=context.key!==this.lastContext?.key,changedRevision=context.revision!==this.lastContext?.revision;
-  if(changedContext){this.markerCache=null;this.overlayHover=null;this.cancelDraft();this.selected='';this.multi.clear();this.batch=null;this.erasedPending=null;this.prepared=null;}
-  else if(changedRevision){this.markerCache=null;this.overlayHover=null;if(this.chain||this.nodeDrag||this.opening||this.eraseDrag||this.rectangleDrag||this.selectionDrag)this.toast('Геометрия этажа изменилась');this.cancelDraft();}
+  if(changedContext){this.markerCache=null;this.overlayHover=null;this.cancelDraft();this.selected='';this.multi.clear();this.erasedPending=null;this.prepared=null;}
+  else if(changedRevision){
+   this.markerCache=null;this.overlayHover=null;this.prepared=null;
+   if(this.chain?.first)this.reconcileChain(this.chain,this.geometry());
+  }
   const floors=Object.values(state.floors||{}).sort((a,b)=>(a.order||0)-(b.order||0));const floorKey=JSON.stringify(floors.map(f=>[f.id,f.name]));if(this.floorKey!==floorKey){this.floorKey=floorKey;this.floor.replaceChildren();this.floorButtons.clear();for(const f of floors){const b=button(f.name,()=>{if(this.pending||f.id===this.getFloor())return;this.checkpointChain();this.cancelDraft();this.setFloor(f.id);});b.title=f.name;this.floorButtons.set(f.id,b);this.floor.append(b);}}for(const [id,b] of this.floorButtons){b.classList.toggle('active',id===context.floorId);b.setAttribute('aria-pressed',String(id===context.floorId));}
   const registryKey=`${state.id}/${state.registryRevision||0}`;
   if(this.registryKey!==registryKey){this.markerCache=null;this.directionCache=null;this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
-  else if(changedContext||changedRevision&&!this.batch)this.renderSelection();
+  else if(changedContext||changedRevision)this.renderSelection();
   this.lastContext=context;if(this.active&&!this.chain&&!this.pending&&(!this.mode.value||this.mode.value==='chain')&&(changedContext||this.restoreChainOnOpen)){this.restoreChainOnOpen=false;this.restoreChain(context);}this.updateMode();
  }
  ack(error){
   this.pending=false;
-  const batch=this.batch,context=this.context();
-  if(batch){
-   if(error||batch.key!==context?.key||context.revision!==batch.revision){
-    this.batch=null;
-    if(!error)this.toast('Геометрия изменилась, оставшиеся изменения отменены');
-   }else if(batch.patches.length){
-    const next=batch.patches.shift();batch.revision++;
-    if(!this.patch(next))this.batch=null;
-   }else this.batch=null;
+  const c=this.pendingChain;
+  this.pendingChain=null;
+  if(c){
+   this.savedChains??=new Map();
+   if(error){
+    if(c.context.key===this.context()?.key){this.chain=c;c.conflict=true;this.reconcileChain(c,this.geometry());this.checkpointChain();}
+    this.toast('Цепочка сохранена. Проверьте её привязки перед повторным подтверждением.');
+   }else this.savedChains.set(c.context.key,null);
   }
-  if(error&&this.active&&!this.chain&&(!this.mode.value||this.mode.value==='chain'))this.restoreChain(context);
-  if(!this.batch){
-   this.erasedPending=null;
-   if(batch||error||this.multi.size)this.renderSelection();
-  }
-  this.updateMode();
+  this.erasedPending=null;
+  if(error||this.multi.size)this.renderSelection();
+  this.updateMode();this.changed();
  }
  presetValue(id){return own(STANDARD_PRESETS,id)||own(this.presets(),id);}
  segmentPresetID(s){
@@ -445,12 +444,21 @@ export class ObstacleEditor{
  segmentFromPreset(id){const p=this.presetValue(id);if(!p)return null;const inherited=!isStandard(id);return {kind:p.kind,presetId:inherited?id:'',overrides:inherited?{}:{...p.properties},...(inherited?inheritVisual():visualOf(p))};}
  patch(patch,context=this.context()){
   if(!context||context.key!==this.context()?.key||this.pending||!this.allowed())return false;
-  if(!fitsPatch(patch)){this.toast('Изменение препятствий превышает лимит размера');return false;}
-  if(!this.queue('patchObstacles',{floorId:context.floorId,expectedGeometryRevision:context.revision,obstaclePatch:patch}))return false;
+  const finishChain=!!(this.chain?.first&&!this.chain.origin);
+  if(!this.queue('patchObstacles',{floorId:context.floorId,expectedGeometryRevision:context.revision,obstaclePatch:patch,cooperative:true,finishChain}))return false;
+  if(finishChain){clearTimeout(this.checkpointTimer);this.pendingChain=this.chain;this.vertexRedo=[];}
   this.pending=true;this.updateMode();return true;
  }
- patchMany(patches){if(!patches.length||this.pending)return false;const c=this.context();if(!c)return false;this.batch={key:c.key,revision:c.revision+1,patches:patches.slice(1)};if(!this.patch(patches[0],c)){this.batch=null;return false;}return true;}
- removeMany(ids){const patches=[];for(let i=0;i<ids.length;i+=MAX_PATCH_ENTRIES)patches.push({remove:ids.slice(i,i+MAX_PATCH_ENTRIES)});return this.patchMany(patches);}
+ patchMany(patches,context=this.context()){
+  if(!patches.length||this.pending)return false;
+  const merged={nodes:{},segments:{},remove:[]};
+  for(const p of patches){
+   Object.assign(merged.nodes,p.nodes);Object.assign(merged.segments,p.segments);
+   if(p.remove)merged.remove.push(...p.remove);
+  }
+  return this.patch(merged,context);
+ }
+ removeMany(ids,context=this.context()){return !!ids.length&&this.patch({remove:ids},context);}
  newSegment(kind){
   let id=this.activePreset,p=this.presetValue(id);
   if(!p||kind&&p.kind!==kind){id=STANDARD_BY_KIND[kind||'wall'];p=this.presetValue(id);}
@@ -607,7 +615,7 @@ export class ObstacleEditor{
    if(remove.length)patch.remove=remove;
    if(!this.patch(patch,d.context))return;
    this.chain=null;
-  }else if(!this.removeMany(remove))return;
+  }else if(!this.removeMany(remove,d.context))return;
   this.opening=null;this.erasedPending=d.ids;
  }
  positionNode(drag,point,shift){
@@ -708,6 +716,7 @@ export class ObstacleEditor{
   const g=this.geometry(),basePatch=drag.split;
   this.chain={nodes:{},segments:{},first:drag.id,last:drag.id,cursor:drag.start,context:drag.context,basePatch,baseGeometry:{nodes:{...g.nodes,...basePatch.nodes},segments:{...g.segments,...basePatch.segments}}};
   this.updateMode();
+  if(this.queue){clearTimeout(this.checkpointTimer);this.checkpointTimer=setTimeout(()=>this.checkpointChain(),300);}
  }
  chainPatch(extra={}){const c=this.chain;return {nodes:{...c.basePatch?.nodes,...c.nodes,...extra.nodes},segments:{...c.basePatch?.segments,...c.segments,...extra.segments}};}
  chainTarget(point,geometry,radius,snap,segment){
@@ -739,6 +748,7 @@ export class ObstacleEditor{
   if(key===chain.last)return;
   if(chain.last&&distance(snap?(chain.nodes[snap]||geometry.nodes[snap]):point,chain.nodes[chain.last]||geometry.nodes[chain.last])<MIN_SPAN)return;
   if(!snap)chain.nodes[key]=point;
+  else if(!chain.nodes[key]&&!chain.basePatch?.nodes?.[key])(chain.anchors??={})[key]=geometry.nodes[key];
   if(chain.last){
    const edge=newID();
    chain.segments[edge]={...this.newSegment(),a:chain.last,b:key};
@@ -749,6 +759,7 @@ export class ObstacleEditor{
     return;
    }
   }
+  this.vertexRedo=[];
   chain.first??=key;
   chain.last=key;
   chain.cursor=snap?(chain.nodes[snap]||geometry.nodes[snap]):point;
@@ -756,15 +767,52 @@ export class ObstacleEditor{
   const edgeCount=Object.keys(chain.segments).length;
   if(key===chain.first&&edgeCount>1)this.finishChain();
   else if(edgeCount&&edgeCount%CHECKPOINT_EDGES===0)this.checkpointChain();
+  else if(this.queue){clearTimeout(this.checkpointTimer);this.checkpointTimer=setTimeout(()=>this.checkpointChain(),300);}
  }
  orientClosedSegments(segments,node){
   const edges=Object.values(segments);if(!edges.some(e=>e.visionSide||e.presetId||DIRECTION_KEYS.some(k=>e.overrides?.[k])))return;
   const side=contourVisionSide(edges,node);
   if(side===-1)for(const e of edges)Object.assign(e,this.reverseSegment(e));
  }
+ canRedoVertex(){return this.mode.value==='chain'&&!!this.vertexRedo?.length;}
+ historyVertex(direction){
+  if(this.pending)return;
+  if(direction==='redo'){
+   const step=this.vertexRedo?.pop();if(!step)return;
+   const c=this.chain=step.chain;
+   if(step.node)c.nodes[step.last]=step.node;
+   if(step.edge)c.segments[step.id]=step.edge;
+   c.last=step.last;
+  }else{
+   const c=this.chain;if(!c?.first||c.origin)return;
+   const id=Object.keys(c.segments).at(-1),edge=c.segments[id],last=c.last;
+   if(edge&&edge.b!==last)return this.toast('Не удалось определить порядок вершин старой цепочки');
+   const step={chain:c,id,edge,last};
+   if(edge){
+    delete c.segments[id];c.last=edge.a;
+    if(last!==c.first&&!Object.values(c.segments).some(e=>e.a===last||e.b===last)){
+     step.node=c.nodes[last];delete c.nodes[last];
+    }
+   }else this.chain=null;
+   (this.vertexRedo??=[]).push(step);
+  }
+  if(this.chain){
+   const c=this.chain;c.cursor=c.nodes[c.last]||this.chainGeometry().nodes[c.last];
+   this.checkpointChain();
+  }else this.clearChainCheckpoint();
+  this.markerCache=null;this.updateMode();this.changed();
+ }
+ importDraft(draft){
+  const c=this.context();if(!c||this.pending)return;
+  const copy=structuredClone(draft);
+  if(!this.queue('saveObstacleDraft',{floorId:c.floorId,obstacleDraft:copy}))return;
+  (this.savedChains??=new Map()).set(c.key,copy);
+  this.cancelDraft();this.restoreChain(c);this.changed();
+ }
  checkpointChain(){
+  clearTimeout(this.checkpointTimer);
   const c=this.chain;if(!c||c.origin||!c.first||!c.last||this.pending||!this.queue)return;
-  const draft={revision:c.context.revision,first:c.first,last:c.last,nodes:c.nodes,segments:c.segments,basePatch:c.basePatch};
+  const draft={anchors:c.anchors,order:Object.keys(c.segments),revision:c.context.revision,first:c.first,last:c.last,nodes:c.nodes,segments:c.segments,basePatch:c.basePatch};
   if(encoder.encode(JSON.stringify(draft)).length>MAX_PATCH_BYTES)return;
   const snapshot=structuredClone(draft);
   if(this.queue('saveObstacleDraft',{floorId:c.context.floorId,obstacleDraft:snapshot})){
@@ -773,24 +821,43 @@ export class ObstacleEditor{
   }
  }
  clearChainCheckpoint(){const c=this.context();if(!c)return;this.savedChains??=new Map();this.savedChains.set(c.key,null);this.queue('saveObstacleDraft',{floorId:c.floorId,obstacleDraft:null});}
+ reconcileChain(c,geometry){
+  for(const [id,p] of Object.entries(c.anchors||{})){
+   if(geometry.nodes[id])continue;
+   // Detached draft vertices get fresh IDs. Never recreate a deleted ID.
+   const key=newID();c.nodes[key]=p;
+   if(c.first===id)c.first=key;
+   if(c.last===id)c.last=key;
+   for(const e of Object.values(c.segments)){
+    if(e.a===id)e.a=key;
+    if(e.b===id)e.b=key;
+   }
+   delete c.anchors[id];c.conflict=true;this.vertexRedo=[];
+  }
+  if(c.basePatch)c.baseGeometry={nodes:{...geometry.nodes,...c.basePatch.nodes},segments:{...geometry.segments,...c.basePatch.segments}};
+ }
  restoreChain(context){
   if(!context)return;
   const stored=this.savedChains?.has(context.key)?this.savedChains.get(context.key):this.getState()?.floors?.[context.floorId]?.obstacleDraft;
-  if(!stored||stored.revision!==context.revision)return;
-  const draft=structuredClone(stored),geometry=this.geometry(),basePatch=draft.basePatch;
+  if(!stored)return;
+  const draft=structuredClone(stored),geometry=this.geometry();
   draft.nodes??={};draft.segments??={};
-  const baseGeometry=basePatch?{
-   nodes:{...geometry.nodes,...basePatch.nodes},
-   segments:{...geometry.segments,...basePatch.segments}
-  }:undefined;
+  if(draft.order?.length)draft.segments=Object.fromEntries(draft.order.map(id=>[id,draft.segments[id]]));
+  this.reconcileChain(draft,geometry);
+  const baseGeometry=draft.baseGeometry;
   const node=id=>draft.nodes[id]||(baseGeometry||geometry).nodes[id];
-  if(!node(draft.first)||!node(draft.last)||Object.values(draft.segments).some(e=>!node(e.a)||!node(e.b)))return;
-  this.chain={...draft,context,cursor:node(draft.last),baseGeometry};
+  if(!node(draft.first)||!node(draft.last)||Object.values(draft.segments).some(e=>!node(e.a)||!node(e.b)))return this.toast('Черновик сохранён, но одна из привязок удалена');
+  this.chain={...draft,context:{...context,revision:draft.revision},cursor:node(draft.last),baseGeometry};
  }
  finishChain(){
   const chain=this.chain;
   if(!chain)return;
   if(!chain.basePatch&&!Object.keys(chain.segments).length){this.clearChainCheckpoint();this.chain=null;this.updateMode();return;}
+  if(chain.conflict&&chain.context.revision!==this.context()?.revision){
+   if(chain.basePatch||Object.keys(chain.nodes).some(id=>this.geometry().nodes[id]))return this.toast('Опорная геометрия изменилась. Отмените зависимые вершины и заново выберите опору.');
+   if(!confirm('Привязки изменились. Подтвердить показанную цепочку на текущей геометрии?'))return;
+   chain.context=this.context();chain.conflict=false;
+  }
   const patch=this.chainPatch();
   if(chain.first===chain.last){const segments=Object.fromEntries(entries(chain.segments).map(([id,e])=>[id,{...e}]));this.orientClosedSegments(segments,id=>chain.nodes[id]||this.chainGeometry().nodes[id]);Object.assign(patch.segments,segments);}
   if(this.patch(patch,chain.context)){

@@ -854,15 +854,48 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	}
 	var changes *changeBuilder
 	switch command.Type {
-	case "characterResourceCurrentSet", "characterResourceCurrentReset":
+	case "characterResourceCurrentSet", "characterResourceCurrentReset", "characterItemEquip", "characterItemRemove", "characterItemAdd", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove":
+		// The same sheet may be open on another scene. Scope gameplay by
+		// the affected character, never by a client-supplied scene override.
+		if session.CombatSceneID != "" {
+			sceneID = peer.sceneID
+			for ref := range session.characterReferences[command.CharacterID] {
+				if ref.SceneID == session.CombatSceneID {
+					sceneID = ref.SceneID
+					break
+				}
+			}
+		}
 		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, currentChangeRevisions(session, sceneID))
 	}
-	issue := ""
-	if (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove") && peer.playerPreview {
+	issue := session.combatIssue(command)
+	if issue == "" && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove") && peer.playerPreview {
 		issue = "Действие доступно ведущему"
-	} else if err := applyCharacterCommand(session, peer.member, sceneID, command, mutation); err != nil {
-		issue = err.Error()
-		mutation.rollback()
+	} else if issue == "" {
+		if err := applyCharacterCommand(session, peer.member, sceneID, command, mutation); err != nil {
+			issue = err.Error()
+			mutation.rollback()
+		}
+	}
+	if mutation.registryChanged || mutation.itemArtworkChanged || mutation.token != nil || mutation.oldAssets != nil {
+		changes = nil
+	}
+	if issue == "" && session.CombatSceneID != "" && (changes == nil || sceneID != session.CombatSceneID) {
+		var edits []stateChange
+		if mutation.token != nil {
+			edits = append(edits, stateChange{Key: changeKey{Entity: "editorToken", ID: mutation.token.old.ID}})
+		}
+		switch command.Type {
+		case "characterNameSet", "characterAvatarSet", "characterAvatarReset", "characterSetPersistent":
+		default:
+			for id := range mutation.instances {
+				edits = append(edits, stateChange{Key: changeKey{Entity: "editorCharacter", ID: id}})
+			}
+		}
+		if err := session.stageCombatBoundary(command, session.CombatSceneID, edits, mutation.registryChanged); err != nil {
+			mutation.rollback()
+			issue = err.Error()
+		}
 	}
 	characterChanged := issue == "" && (len(mutation.changedCharacters) > 0 || mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
 	if characterChanged {
@@ -877,11 +910,12 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	s.dirty = true
 	if changes != nil && issue == "" {
 		for characterID, backup := range mutation.instances {
-			// A derived resource can also change when its input changes.
-			changes.resources(characterID, backup.instance, session.CharacterInstances[characterID])
+			changes.game = true
+			changes.character(backup.instance, session.CharacterInstances[characterID])
 		}
 	}
 	if err := changes.save(s, session); err != nil {
+		s.finishCombatBoundary(session, false)
 		if issue == "" {
 			mutation.rollback()
 		}
@@ -891,12 +925,17 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		} else {
 			session.Receipts[stream] = previousReceipt
 		}
+		if errors.Is(err, errCombatCapacity) {
+			s.rejectEdit(session, peer, command, stream, digest, previousReceipt, errCombatCapacity)
+			return
+		}
 		s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось сохранить character. Команда не подтверждена; будет повторена"})
 		return
 	}
 	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
+	s.finishCombatBoundary(session, true)
 	if issue == "" {
 		if command.Type == "characterTimedEffectRemove" {
 			session.trackTimedCharacter(command.CharacterID, time.Now())

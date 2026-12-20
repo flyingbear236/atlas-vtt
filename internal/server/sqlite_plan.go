@@ -70,6 +70,9 @@ func (st *sqliteStore) plan(w campaignWrite) (map[string]*rowBatch, error) {
 		b := batch(cid)
 		b.seen = map[rowKey]bool{}
 		b.campaign(ss)
+		if records := w.ImportHistory[cid]; len(records) > 0 && len(b.old) == 0 {
+			putRows(b, "archiveRecord", "", "", records)
+		}
 	}
 	if c := w.ChangeSet; c != nil && w.Full[c.CampaignID] == nil {
 		ss := w.Snapshot.Sessions[c.CampaignID]
@@ -140,7 +143,7 @@ func (st *sqliteStore) plan(w campaignWrite) (map[string]*rowBatch, error) {
 				b.put(rowKey{kind: "areas", scene: sc.ID}, sc.Areas)
 			}
 		}
-		putItem(b, rowKey{kind: "token", scene: sc.ID, id: k.TokenID}, sc.Tokens)
+		b.putToken(sc, k.TokenID)
 		putItem(b, rowKey{kind: "order", scene: sc.ID, id: k.TokenID}, sc.NPCOrders)
 		if sc.NPCBehavior != nil {
 			putItem(b, rowKey{kind: "npcActor", scene: sc.ID, id: k.TokenID}, sc.NPCBehavior.Actors)
@@ -152,7 +155,7 @@ func (st *sqliteStore) plan(w campaignWrite) (map[string]*rowBatch, error) {
 		}
 		if b.seen != nil {
 			for k := range b.old {
-				if !b.seen[k] {
+				if !b.seen[k] && k.kind != "archiveRecord" {
 					b.remove(k)
 				}
 			}
@@ -204,12 +207,15 @@ func (b *rowBatch) command(ss *Session, c *ChangeSet) {
 		sc := ss.Scenes[k.SceneID]
 		switch k.Entity {
 		case "campaign": // covered by header
+		case "editorCharacter", "editorAreas": // Covered by the original clock changes.
 		case "character":
 			putItem(b, rowKey{kind: "character", id: k.ID}, ss.CharacterInstances)
 		case "actionProgress":
 			putItem(b, rowKey{kind: "progress", id: k.ID}, ss.PendingActions)
+		case "element":
+			putItem(b, rowKey{kind: "element", scene: k.SceneID, id: k.ID}, sc.Elements)
 		case "token":
-			putItem(b, rowKey{kind: "token", scene: k.SceneID, id: k.ID}, sc.Tokens)
+			b.putToken(sc, k.ID)
 		case "npcActor":
 			if sc.NPCBehavior != nil {
 				putItem(b, rowKey{kind: "npcActor", scene: k.SceneID, id: k.ID}, sc.NPCBehavior.Actors)

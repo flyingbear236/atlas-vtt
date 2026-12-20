@@ -10,6 +10,7 @@ import {DEFAULT_VISION_VISUAL,EntityRevealFades} from './vision/vision-polish.js
 import {MAP_BACKGROUND,VisionControls,VisionMask,VisibleWalls,visionContains,updateVisionView,visionUIChanged,visionAreaUIChanged,visionInitiativeUIChanged} from './vision/vision.js';
 import {spatialTargetStatus,drawSceneAreas,drawAreaCircle,AreaProjection,AreaBursts,areasAtPoint,areaInspectionLines,traceActionGuide,traceMovementGuide,actionDoorAt,drawActionDoors} from './actions/spatial-actions.js';
 import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides,MIN_TOKEN_SIZE,MAX_TOKEN_SIZE} from './map/map-tools.js';
+import {bindCampaignSnapshots} from './session/campaign-snapshot.js';
 import {initCampaignLobby,bindInvitationDialog} from './session/player-auth.js';
 import {journal,diag,commandMetadata,commandIntentMetadata,recordReceipt,gestureMetadata,failureMetadata,reconcileTransitions,diagnosticFetch} from './diagnostics/diagnostic-journal.js';
 import {installPopupEscape,popupClose} from './ui/popup-close.js';
@@ -41,7 +42,7 @@ import {movementLimited,paidTurn,formatMovement,movementContext,movementContextV
 import {motionInput,rememberTurn,resumeMotionSequence,normalizeHeading,headingStep,cursorHeading,movementHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints,currentTokenPosition,transitionView} from './tokens/token-controls.js';
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters/characters.js';
 import {DefinitionsEditor} from './rules/definitions.js';
-import {ActionTargetPicker,displayRulesetValue,localActionBudgetError,localActionTargeting,preparationRadius,preparationQuoteForRadius,selectedPreparationRadius,activeActionCostOptions,selectableActionModes,actionCostPresentation,previewActionAllowed} from './rules/ruleset-sheet.js';
+import {ActionTargetPicker,displayRulesetValue,actionFeedback,actionStartBlocked,localActionBudgetError,localActionTargeting,preparationRadius,preparationQuoteForRadius,selectedPreparationRadius,activeActionCostOptions,selectableActionModes,preparationModesFor,actionCostPresentation,previewActionAllowed} from './rules/ruleset-sheet.js';
 import {ActionProgressPanel,phaseFormula,actionTargetProgressChanged} from './actions/action-progress.js';
 import {CharacterTracePanel} from './characters/character-trace.js';
 import {collectStatDependencies,catalogDefinitionFields,catalogDerivedFields,catalogActionEntries,catalogFullPath,catalogParentPath} from './rules/stat-catalog.js';
@@ -227,7 +228,10 @@ const moveKeys=new Set(),movementKeys=new Set(['KeyW','KeyA','KeyS','KeyD']);
 const visibleWalls=new VisibleWalls(),tokenHeadingOverlay=new TokenHeadingOverlay(),visionMask=new VisionMask($('stage')),visionPredictor=new VisionPredictor(),areaProjection=new AreaProjection(),entityReveals=new EntityRevealFades();
 let visionVisual=DEFAULT_VISION_VISUAL,visionVisualRevision=-1;
 let visionFollow=null;
-const CONTENT_COMMANDS=new Set(['move','final','combatMove','visionDirection','visionDirectionFinal','visionDirectionPreview','properties','create','delete','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','transitionCreate','transitionUpdate','transitionDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','editAreaGeometry','saveAreaDraft','saveObstacleDraft','patchObstacles','setObstacleSettings','resetFog','mapToolsSet','initiativeUpdate','areaCreate','areaDelete','areaGeometrySet']);
+import {installEditorHistory,sendEdit,maxGestureBytes} from './map/editor-history.js';
+import {installCombatHistory} from './map/combat-history.js';
+let refreshEditorHistory=()=>{},refreshCombatHistory=()=>{};
+const CONTENT_COMMANDS=new Set(['editorElements','move','final','combatMove','visionDirection','visionDirectionFinal','visionDirectionPreview','properties','create','delete','floorCreate','floorUpdate','floorDelete','layerCreate','layerUpdate','layerDelete','elementCreate','elementUpdate','elementDelete','elementPreview','elementTransform','transitionCreate','transitionUpdate','transitionDelete','assetRetention','addWalkableRect','subtractWalkableRect','moveWalkableComponent','deleteWalkableComponent','setWalkableMode','setRenderBounds','clearRenderBounds','editAreaGeometry','saveAreaDraft','saveObstacleDraft','patchObstacles','setObstacleSettings','resetFog','mapToolsSet','initiativeUpdate','areaCreate','areaDelete','areaGeometrySet']);
 const UPLOAD_LIMIT_BYTES=256*1024*1024;
 // Mutable only so the isolated profiler can compare Canvas lifecycles. Normal
 // application code never replaces the surface in this iteration.
@@ -277,7 +281,7 @@ function awaitCommandAck(cmd,position,connection){
 function initOutbox(){
   try {
     const make=(key,position)=>new Outbox(sessionStorage,key,cmd=>{
-      if(!send(cmd))return false;
+      if(!sendEdit(cmd,send))return false;
       if(journal.enabled('debug'))diag('debug','command.sent',commandMetadata(cmd));
       const connection=socket,onTimeout=()=>awaitCommandAck(cmd,position,connection);
       if(position){clearTimeout(positionCommandTimer);positionCommandTimer=setTimeout(onTimeout,8000);}
@@ -285,6 +289,14 @@ function initOutbox(){
       return true;
     },updateCommandStatus,(cmd,error,errorCode,receipt)=>{
       recordReceipt(cmd,error,errorCode,receipt);
+      if(error?.startsWith('Граница истории боя изменится.')&&isEditorView()&&state.combatHistory){
+       const {epoch,version}=state.combatHistory;
+       if(confirm(error)){
+        const {type,client,seq,...data}=cmd;
+        queueMicrotask(()=>queueCommand(type,{...data,combatBoundary:{epoch,version}}));
+        return;
+       }
+      }
       if(cmd.type==='actionExecute'&&npcManager.report.active)npcManager.report.event(error?'Действие отклонено':'Действие подтверждено');
       areaEditor.receipt(cmd,error);
       dirty=true;
@@ -308,7 +320,7 @@ function initOutbox(){
           if(receipt.stateBlocked){rememberRealtimeMovementBlock(state,token);cancelStaleMovement();}
           showMovementNotice(token,error,cmd.token);
         }
-        else if(errorCode!=='movementBlocked'){toast(error);commitStatus(error);}
+        else if(errorCode!=='movementBlocked'){toast(error,true);commitStatus(actionFeedback(error));}
         if(cmd.type==='actionExecute'&&cmd.action?.modeId)refreshActionModeProjection(cmd.action.characterId);
         if(cmd.type==='characterEdit'&&characterEditSession?.characterId===cmd.characterId){characterEditSession.saving=false;characterEditSession.conflict=/changed|revision|conflict/i.test(String(error));characterEditSession.saveError=error;updateEditButtons();}if(cmd.type.startsWith('character')){if(cmd.statId&&sameValue(characterDrafts.get(cmd.characterId)[cmd.statId],cmd.statValue))pendingNewStats.delete(`${cmd.characterId}/${cmd.statId}`);renderCharacterPanel();}
         if(cmd.type==='transitionCreate'&&transitionDraft?.phase==='awaitingCreate'){transitionDraft={...transitionDraft,phase:'placingB'};delete transitionDraft.priorIds;fillTransitionProperties();}
@@ -343,8 +355,11 @@ function initOutbox(){
     updateCommandStatus();
   }catch(e){fatal('Не удалось прочитать очередь команд браузера','outbox.read_failed',e);}
 }
-function queueCommand(type,payload){if(presetSheetState&&(payload?.characterId===presetSheetState.data.sheet.characterId||payload?.action?.characterId===presetSheetState.data.sheet.characterId)){toast('Игровые команды недоступны для шаблона');return false;}if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:state.scene.id};}if(state&&(type==='roll'||type==='initiativeUpdate'||type==='npcRouteSet'||type==='npcRouteStop'))payload={...payload,previewRevision:state.previewRevision||0};try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
-function queueTransform(type,payload){if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
+function queueCommand(type,payload){
+ if(state?.battleContext&&(type.startsWith('character')||['combatMove','maneuverAnswer','actionExecute','prepareReaction','cancelReaction','initiativeUpdate','areaCreate','areaDelete','areaGeometrySet','visionDirection'].includes(type)))payload={...payload,battleContext:state.battleContext};
+ if((type==='patchObstacles'||type==='editorElements')&&new TextEncoder().encode(JSON.stringify(payload)).length>maxGestureBytes-1024){toast('Группа слишком велика для одной операции');return false;}
+ if(presetSheetState&&(payload?.characterId===presetSheetState.data.sheet.characterId||payload?.action?.characterId===presetSheetState.data.sheet.characterId)){toast('Игровые команды недоступны для шаблона');return false;}if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:state.scene.id};}if(state&&(type==='roll'||type==='initiativeUpdate'||type==='npcRouteSet'||type==='npcRouteStop'))payload={...payload,previewRevision:state.previewRevision||0};try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
+function queueTransform(type,payload){if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id,battleContext:state.battleContext});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queuePosition(payload){return queueTransform('final',{...payload,previewRevision:state?.previewRevision||0});}
 let campaignSnapshotTimer;
 let credentials, state, campaign, desiredSceneID='', socket, reconnectTimer, selected, selectedElement, selectedTransition='', transitionDraft=null, transitionCursor=null, walkableTool='', renderBoundsTool='', currentFloorID='', pendingActiveFocus='', confirmedActiveTokenID='', confirmedFloorID='', pendingActiveSwitch=null, drag, outbox, positionOutbox, commandTimer, positionCommandTimer, saveRetry, positionSaveRetry, outboxNeedsResume=true, preferredPlayerPreview=false, previewSwitchPending=null, previewSwitchTimer=null,showCharacterIDs=false; const drafts=new Drafts();
@@ -757,7 +772,7 @@ const scenes=new ScenesRuntime({
 let transitionsOpen=false,selectedTransitionKey='';
 const transitionsPanel=new TransitionsPanel($('transitionsPanel'),{focus:focusTransitionPoint,update:updateTransition,create:beginTransition,close:()=>setTransitionsOpen(false),menu:(id,x,y,key)=>sceneTree.showTransitionMenu(id,x,y,key)});
 const sceneTree=new SceneTreeRuntime({tree:$('sceneTree'),addFloor:$('addFloor'),addLayer:$('addLayer'),transitions:$('addTransition'),controls:[$('addFloor').parentElement,$('mapUpload').parentElement]},{queue:queueCommand,selectElement,selectTransition,selectToken:select,openTransitions:()=>{if(confirmLeaveEdit(()=>setTransitionsOpen(true)))setTransitionsOpen(true);},setFloor,getFloor:()=>currentFloorID,focusElement,updateTransition,setWalkableTool,getWalkableTool:()=>walkableTool,setRenderBoundsTool,getRenderBoundsTool:()=>renderBoundsTool,openObjectEditor,objectActionMenuItems});
-const areaEditor=new AreaEditor({getState:()=>state,getFloor:()=>currentFloorID,getCamera:()=>camera,queue:queueCommand,changed:()=>{dirty=true;},toast});
+const areaEditor=new AreaEditor({getState:()=>state,getFloor:()=>currentFloorID,getCamera:()=>camera,queue:queueCommand,changed:()=>{dirty=true;refreshEditorHistory();},toast});
 sceneTree.areaEditor=areaEditor;
 let mediaLayerScene='';const mediaLayersByFloor=new Map();
 function mediaSceneContext(){
@@ -1093,7 +1108,15 @@ function diskPut(key, blob) {
     });
   }).catch(error=>{if(diskEnabled)diag('warn','cache.write_failed',failureMetadata(error));diskEnabled=false;}).finally(release);
 }
-function toast(message) { $('toast').textContent=message;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,5000); }
+function toast(message,failed=false) {
+ const notice=$('toast'),text=actionFeedback(message);
+ notice.toggleAttribute('data-error',failed===true||text!==message);
+ notice.textContent=text;
+ notice.hidden=false;
+ if(notice.showPopover&&!notice.matches(':popover-open'))notice.showPopover();
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>{notice.hidePopover?.();notice.hidden=true;},5000);
+}
 function applyImageMemorySetting(value,persist=true){
   if(!IMAGE_MEMORY_SETTINGS.has(value))value='auto';
   imageMemorySetting=value;memoryLimit=resolveImageMemoryBudgetMiB(navigator.deviceMemory,value)*MIB;assetLimit=memoryLimit-ARTWORK_LIMIT;
@@ -1117,6 +1140,7 @@ async function api(path,body,raw=false,signal) {
   if(!res.ok)throw new Error(await res.text());return res.json();
 }
 const openInvitations=bindInvitationDialog({fetch:diagnosticFetch,getSession:()=>credentials.session,headers:campaignHeaders,toast});
+bindCampaignSnapshots({fetch:diagnosticFetch,enter,download:downloadDefinitionsFile});
 initCampaignLobby({fetch:diagnosticFetch,enter,toast,openInvitations,onReady:()=>diceAnimator.warmup(),onLogout:()=>diceAnimator.cancel()});
 function enter(c){void diceAnimator.warmup();resourceDefinitionRegistry=null;credentials=c;loadControlPreferences();visionVisual=DEFAULT_VISION_VISUAL;visionVisualRevision=-1;entityReveals.clear();try{showCharacterIDs=localStorage.getItem(characterIDStorageKey())==='1';}catch{showCharacterIDs=false;}stopped=false;initOutbox();if(stopped)return;$('lobby').hidden=true;$('app').hidden=false;resize();connect();}
 function send(value){
@@ -1317,7 +1341,7 @@ function connect(){
     state.obstacles=after;
     if(drag?.type==='token')drag.pointerDirty=true;
    }
-   obstacleEditor.refresh();cancelStaleMovement();refreshMovementSheet();dirty=true;
+   obstacleEditor.refresh();areaEditor.sync();refreshEditorHistory();cancelStaleMovement();refreshMovementSheet();dirty=true;
    return;
   }
   if(msg.type==='wallNavigation'){
@@ -1349,7 +1373,7 @@ function connect(){
   if(msg.type==='mediaLibraryChanged'){mediaLibrary.changed(msg.revision);return;}
   if(msg.type==='commandDeferred'){deferNPCCommand(msg,connection);return;}
   if(msg.type==='fatal'){diag('error','protocol.fatal_reason',{server_reason:msg.diagnosticReason||'unclassified_error'});fatal(msg.message,'protocol.fatal');return;}
-  if(msg.type==='ack'){const position=msg.client===positionOutbox?.data.client,target=position?positionOutbox:outbox;if(msg.client!==target?.data.client||msg.seq!==target?.data.queue[0]?.seq){diag('warn','command.unexpected_ack',{client:msg.client,seq:msg.seq});return;}clearTimeout(position?positionCommandTimer:commandTimer);try{const obstacleAck=target.data.queue[0]?.type==='patchObstacles';target.ack(msg);if(obstacleAck)obstacleEditor.ack(msg.error);}catch(e){fatal('Не удалось сохранить очередь команд в браузере','outbox.ack_failed',e);}return;}
+  if(msg.type==='ack'){const position=msg.client===positionOutbox?.data.client,target=position?positionOutbox:outbox;if(msg.client!==target?.data.client||msg.seq!==target?.data.queue[0]?.seq){diag('warn','command.unexpected_ack',{client:msg.client,seq:msg.seq});return;}clearTimeout(position?positionCommandTimer:commandTimer);try{const obstacleAck=target.data.queue[0]?.type==='patchObstacles';target.ack(msg);if(obstacleAck)obstacleEditor.ack(msg.error);refreshEditorHistory();}catch(e){fatal('Не удалось сохранить очередь команд в браузере','outbox.ack_failed',e);}return;}
   if(msg.type==='saveError'){diag('error','command.save_failed',{client:msg.client,seq:msg.seq,server_reason:msg.diagnosticReason||'unclassified_error'});const position=msg.client===positionOutbox?.data.client,target=position?positionOutbox:outbox;clearTimeout(position?positionCommandTimer:commandTimer);commitStatus(msg.message);if(position){clearTimeout(positionSaveRetry);positionSaveRetry=setTimeout(()=>target.retry(),2000);}else{clearTimeout(saveRetry);saveRetry=setTimeout(()=>target.retry(),2000);}return;}
   if(msg.type==='storageError'){diag('error','storage.degraded',{server_reason:msg.diagnosticReason||'unclassified_error'});const wasDegraded=!!storageDegraded;storageDegraded=msg.message||'Сервер временно не может сохранять изменения на диск';updateCommandStatus();if(!wasDegraded)toast(storageDegraded);return;}
   if(msg.type==='storageRecovered'){diag('info','storage.recovered');storageDegraded='';updateCommandStatus();return;}
@@ -1394,6 +1418,18 @@ function connect(){
    if(msg.member)state.members[msg.member.id]=msg.member;
    if(msg.member)state.online[msg.member.id]=!!msg.online;
    renderMembers();if(selected)fillProperties();return;
+  }
+  if(msg.type==='combatHistory'){
+   if(state?.scene.id===msg.sceneId){
+    state.battleContext=msg.battleContext;
+    state.combatHistory=isEditorView()?msg.history:null;
+    refreshCombatHistory();
+   }
+   return;
+  }
+  if(msg.type==='editorHistory'){
+   if(isEditorView()&&state.scene.id===msg.sceneId){state.editorHistory=msg.history;refreshEditorHistory();}
+   return;
   }
   if(msg.type==='campaignSnapshot'){
    npcPlayback.clock.ping(performance.now(),send);
@@ -1446,7 +1482,12 @@ function connect(){
   if(msg.type==='snapshot'){
    if(!desiredSceneID||msg.scene.id!==desiredSceneID)return;
    acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);msg.visionVisual=visionVisual;
-   const resetMotion=!state||state.scene.id!==msg.scene.id||state.currentFloorId!==msg.currentFloorId||state.previewRevision!==msg.previewRevision||!!state.playerPreview!==!!msg.playerPreview||motionVersionChanged(state.initiative,msg.initiative);
+   const battleChanged=state?.scene.id===msg.scene.id&&state.battleContext!==msg.battleContext;
+   if(battleChanged){
+    resetTokenControls();actionTargetPicker.close();dice.disconnect();dice.actionPreviews.clear();clearActionPresentation();impactGate.clear();areaBursts.clear();
+    spatialGuide.clear();visionPredictor.clear();visionFollow=null;
+   }
+   const resetMotion=battleChanged||!state||state.scene.id!==msg.scene.id||state.currentFloorId!==msg.currentFloorId||state.previewRevision!==msg.previewRevision||!!state.playerPreview!==!!msg.playerPreview||motionVersionChanged(state.initiative,msg.initiative);
    if(resetMotion)npcPlayback.clear();
    maneuverSight.clear();
    visionMemory.clear();visionMemory.accept(msg.memory);
@@ -1482,7 +1523,7 @@ function connect(){
    if(previousFloorID!==currentFloorID){resetMapPan();areaEditor.selected=null;areaEditor.gesture=null;areaEditor.cursor=null;}
    fogOfWar.configure(state);
    confirmedFloorID=currentFloorID;
-   obstacleEditor.refresh();areaEditor.sync();
+   obstacleEditor.refresh();areaEditor.sync();refreshEditorHistory();refreshCombatHistory();
    if(drag?.type==='token'&&!sameObstacleEdges)drag.pointerDirty=true;
    if(!sceneCameraInitialized){
     resize();
@@ -1876,7 +1917,7 @@ function clearSceneState(preserveCharacterWatch=false){
  assetClipboard=null;selectedAssets.clear();setAssetAreaTool(false);
  mediaLibrary.closeAll();mechanicEditor.close(true);mediaLayersByFloor.clear();mediaLayerScene='';
  objectEditor.reset();objectPresentation.reset();characterArtwork.reset();objectMasks.clear();assignmentMasks.clear();clearPresetDrop();objectPointer=null;hideAreaInspection();
- actionTraceJournal.setContext('',false);clearActionPresentation();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;actionGeneration=null;actionTargetPicker.close();closeTokenContextMenu();closeTokenCreatePanel();saveViewportNow();clearTimeout(viewportSaveTimer);clearTimeout(tokenAutosaveTimer);clearTimeout(elementAutosaveTimer);clearTimeout(transitionNameTimer);clearTimeout(previewSwitchTimer);viewportSaveTimer=null;tokenAutosaveTimer=null;elementAutosaveTimer=null;transitionNameTimer=null;transitionPropertyDrafts.clear();previewSwitchTimer=null;previewSwitchPending=null;viewportSaveDirty=false;abortUploads();dice.setScene('');if(preserveCharacterWatch){const previous=selected;selected=null;if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');fillProperties();}else{select(null);discardCharacterPanelDisplay();}selectElement(null);selectedTransition='';transitionDraft=null;transitionCursor=null;walkableTool='';renderBoundsTool='';areaEditor.setTool('','');drag=null;state=null;if(!preserveCharacterWatch)characterWatch.unwatch();currentFloorID='';pendingActiveFocus='';confirmedActiveTokenID='';confirmedFloorID='';pendingActiveSwitch=null;regionInFlight=false;regionZoomScale=null;regionLastZoomAt=-Infinity;regionShrinkAt=Infinity;sceneCameraInitialized=false;tokenIndex.clear();sceneRenderIndex.clear();renderBoundsPaths.clear();renderBoundsResources.clear();visuals.clear();movingTokens.clear();for(const id of [...tokenRows.keys()])removeTokenRow(id);wanted.clear();imagePlans.clear();for(const controller of pending.values())controller.abort();$('emptyMap').hidden=false;renderInteractionMode();dirty=true;}
+ actionTraceJournal.setContext('',false);clearActionPresentation();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;actionGeneration=null;actionTargetPicker.close();closeTokenContextMenu();closeTokenCreatePanel();saveViewportNow();clearTimeout(viewportSaveTimer);clearTimeout(tokenAutosaveTimer);clearTimeout(elementAutosaveTimer);clearTimeout(transitionNameTimer);clearTimeout(previewSwitchTimer);viewportSaveTimer=null;tokenAutosaveTimer=null;elementAutosaveTimer=null;transitionNameTimer=null;transitionPropertyDrafts.clear();previewSwitchTimer=null;previewSwitchPending=null;viewportSaveDirty=false;abortUploads();dice.setScene('');if(preserveCharacterWatch){const previous=selected;selected=null;if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');fillProperties();}else{select(null);discardCharacterPanelDisplay();}selectElement(null);selectedTransition='';transitionDraft=null;transitionCursor=null;walkableTool='';renderBoundsTool='';areaEditor.setTool('','');drag=null;state=null;refreshCombatHistory();if(!preserveCharacterWatch)characterWatch.unwatch();currentFloorID='';pendingActiveFocus='';confirmedActiveTokenID='';confirmedFloorID='';pendingActiveSwitch=null;regionInFlight=false;regionZoomScale=null;regionLastZoomAt=-Infinity;regionShrinkAt=Infinity;sceneCameraInitialized=false;tokenIndex.clear();sceneRenderIndex.clear();renderBoundsPaths.clear();renderBoundsResources.clear();visuals.clear();movingTokens.clear();for(const id of [...tokenRows.keys()])removeTokenRow(id);wanted.clear();imagePlans.clear();for(const controller of pending.values())controller.abort();$('emptyMap').hidden=false;renderInteractionMode();dirty=true;}
 function rebuildTokenIndex(){tokenIndex.clear();movingTokens.clear();for(const t of Object.values(state.tokens)){tokenIndex.set(t);const v=visuals.get(t.id);if(v&&(v.x!==t.x||v.y!==t.y||v.remotePositions?.samples.length>1||confirmedCombatMoves.has(t.id)))movingTokens.add(t.id);}}
 function renderMembers(){
  $('members').replaceChildren();let online=0;
@@ -1900,6 +1941,7 @@ installFloorSwitcherDrag();
 let floorDragID='',floorButtonsKey='';
 function renderSceneLocation(){const floor=state?.floors?.[currentFloorID];$('sceneLabel').textContent=floor?.name||'Этажи';const floors=orderedFloors(state).reverse(),buttons=$('floorButtons'),key=JSON.stringify([state?.scene?.id,currentFloorID,isEditorView(),floors.map(f=>[f.id,f.name,f.order])]);if(key===floorButtonsKey)return;floorButtonsKey=key;buttons.replaceChildren();if(!isEditorView()||floors.length<2){buttons.hidden=true;return;}buttons.hidden=false;for(const item of floors){const button=document.createElement('button');button.type='button';button.textContent=item.name;button.className=item.id===currentFloorID?'active':'';button.setAttribute('aria-pressed',String(item.id===currentFloorID));button.title='Открыть этаж «'+item.name+'». Перетащите для изменения порядка.';button.draggable=true;button.ondragstart=e=>{floorDragID=item.id;e.dataTransfer.setData('text/plain',item.id);e.dataTransfer.effectAllowed='move';};button.ondragover=e=>{if(floorDragID&&floorDragID!==item.id){e.preventDefault();button.classList.add('floor-drop-target');}};button.ondragleave=()=>button.classList.remove('floor-drop-target');button.ondragend=()=>{floorDragID='';for(const b of buttons.children)b.classList.remove('floor-drop-target');};button.ondrop=e=>{e.preventDefault();button.classList.remove('floor-drop-target');const id=floorDragID;floorDragID='';if(id&&id!==item.id&&state.floors[id])queueCommand('floorUpdate',{floor:{id},floorProperties:{swapWith:item.id}});};button.onclick=()=>setFloor(item.id);buttons.append(button);}}
 function renderPanels(){
+ refreshEditorHistory();
  const gm=isEditorView();$('mapTab').hidden=!gm;$('obstaclesTab').hidden=!gm;$('transitionsTab').hidden=!gm;$('objectsTab').hidden=gm;
  // The old GM character sidebar is disabled. Players still need their own token list.
  if(gm&&!sidebarSections.objects.panel.hidden)showSidebarSection('map');
@@ -2670,13 +2712,16 @@ function objectActionMenuItems(element){
  if(!isSceneObject(element))return [];
  const snapshot=characterWatch.snapshot,actor=snapshot&&actionActorToken(snapshot),scene=objectContext();
  if(!actor||directSheetID||presetSheetState||!previewActionAllowed(state,actor.id,previewSwitchPending,pendingActiveSwitch)||sheetEdit)return [['Выберите персонажа',()=>{},true]];
- const choices=objectActionChoices(snapshot,element,actionPreviewForSource,catalogDefinitionFields);
- return choices.length?choices.map(choice=>[choice.label,()=>{const current=characterWatch.snapshot,target=state?.elements?.[element.id]||state?.elementCatalog?.[element.id];if(scene!==objectContext()||current?.characterId!==snapshot.characterId||!actionActorToken(current)||!objectActionChoices(current,target,actionPreviewForSource,catalogDefinitionFields).some(c=>!c.disabled&&c.source.actionId===choice.source.actionId&&(c.source.sourceId||'')===(choice.source.sourceId||'')&&(c.mode?.id||'')===(choice.mode?.id||'')))return toast('Действие больше недоступно');executeRulesetActionChoice(current,choice.source,choice.mode,undefined,element.id);},choice.disabled]):[['Нет доступных действий',()=>{},true]];
+ const choices=objectActionChoices(snapshot,element,actionPreviewForSource,catalogDefinitionFields,state?.spatialActionsEnabled);
+ return choices.length?choices.map(choice=>[choice.label,()=>{const current=characterWatch.snapshot,target=state?.elements?.[element.id]||state?.elementCatalog?.[element.id];if(scene!==objectContext()||current?.characterId!==snapshot.characterId||!actionActorToken(current)||!objectActionChoices(current,target,actionPreviewForSource,catalogDefinitionFields,state?.spatialActionsEnabled).some(c=>!c.disabled&&c.source.actionId===choice.source.actionId&&(c.source.sourceId||'')===(choice.source.sourceId||'')&&(c.mode?.id||'')===(choice.mode?.id||'')))return toast('Действие больше недоступно');executeRulesetActionChoice(current,choice.source,choice.mode,undefined,element.id);},choice.disabled]):[['Нет доступных действий',()=>{},true]];
 }
 function doorActionMenuItems(door){
  const snapshot=characterWatch.snapshot,actor=snapshot&&actionActorToken(snapshot),items=[];
  if(!actor||directSheetID||presetSheetState||sheetEdit||!previewActionAllowed(state,actor.id,previewSwitchPending,pendingActiveSwitch))return [['Выберите персонажа',()=>{},true]];
- for(const source of snapshot.effective?.actionSources||[]){const id=source.actionId;if(snapshot.actionSelectors?.[id]!=='select(door)')continue;const name=snapshot.actions?.[id]?.name||id,preview=actionPreviewForSource(snapshot,id,source.sourceId),fields=catalogDefinitionFields(snapshot.actions?.[id]);const modes=preview?.modes||[];if(fields.modes||modes.length){for(const mode of modes)items.push([`${name} · ${mode.name||mode.id}`,()=>executeRulesetActionChoice(snapshot,source,mode,undefined,undefined,door),mode.applicable===false]);}else items.push([name,()=>executeRulesetActionChoice(snapshot,source,undefined,undefined,undefined,door),false]);}
+ for(const source of snapshot.effective?.actionSources||[]){const id=source.actionId;if(snapshot.actionSelectors?.[id]!=='select(door)')continue;const name=snapshot.actions?.[id]?.name||id,preview=actionPreviewForSource(snapshot,id,source.sourceId),fields=catalogDefinitionFields(snapshot.actions?.[id]);const modes=preview?.modes||[];if(fields.modes||modes.length){for(const mode of modes){
+  const blocked=mode.requirement&&actionStartBlocked(snapshot,null,{mode,dynamicSpatial:state?.spatialActionsEnabled&&fields.spatial!==false&&!fields.ignore_spatial});
+  items.push([`${name} · ${mode.name||mode.id}${blocked?' — '+mode.requirement:''}`,()=>executeRulesetActionChoice(snapshot,source,mode,undefined,undefined,door),mode.applicable===false||!!blocked]);
+ }}else items.push([name,()=>executeRulesetActionChoice(snapshot,source,undefined,undefined,undefined,door),false]);}
  return items.length?items:[['Нет доступных действий',()=>{},true]];
 }
 function reactionCardsChanged(before,after){
@@ -2793,17 +2838,25 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
  }
  const dynamicSpatial=state?.spatialActionsEnabled&&['select(character)','select(object)','select(point)','select(door)'].includes(snapshot.actionSelectors?.[id])&&costFields.spatial!==false&&!costFields.ignore_spatial;
  const reactionQuotes=preview?.reactionQuotes||[];
- const preparationModes=reactionQuotes.length?(preview?.modes||[]).filter(m=>reactionQuotes.some(q=>q.modes?.some(v=>v.id===m.id&&v.applicable!==false))):selectableActionModes(preview);
+ const preparationModes=rule?preparationModesFor(preview):[];
  const modes=onlyReaction?preparationModes:dynamicSpatial?(preview?.modes||[]):selectableActionModes(preview);
  const hasModes=!!(preview?.modes?.length||costFields.modes);
  const formula=onlyReaction?null:renderActionFormula(preview?.formula||preview?.parts?.length?preview:undefined);
  if(formula&&!preview?.parts?.length&&preview?.formula)formula.textContent=preview.formula;
- let standaloneCosts;
+ const blockedMode=mode=>actionStartBlocked(snapshot,null,{mode,initiative:state?.initiative,dynamicSpatial,onlyReaction});
+ let startBlocked=hasModes&&modes.length>0&&modes.every(blockedMode);
+ let standaloneCosts,singleModePrice;
  if(!hasModes&&!onlyReaction){
   const declaredCost=effectiveCombatCost(snapshot,costFields,state,id);
   const options=activeActionCostOptions(snapshot,{...costFields,cost:declaredCost},state?.initiative);
   const costs=document.createElement('span');costs.className='character-costs';
-  renderActionCostChips(costs,actionCostPresentation({preview,snapshot,initiative:state?.initiative,options,declaredCost}));
+  if(!dynamicSpatial&&options?.length){
+   row.priceOptions=options;
+   row.priceBlocked=startBlocked=actionStartBlocked(snapshot,options);
+  }
+  const presentation=actionCostPresentation({preview,snapshot,initiative:state?.initiative,options,declaredCost});
+  if(startBlocked)presentation.reason='Не хватает ресурса';
+  renderActionCostChips(costs,presentation);
   if(!costs.hidden)standaloneCosts=costs;
  }
  if(summary)formula?.querySelector('.character-formula-uncertain')?.remove();
@@ -2833,6 +2886,11 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
   if(onlyReaction&&!rule.reserve_cost){const presentation=actionCostPresentation({mode,preview,snapshot,initiative:state?.initiative,showFree:modes.length>1});if(mode.combat?.available===false)presentation.reason='Текущего запаса не хватает для исполнения; будет проверен при реакции';renderActionCostChips(price,presentation);}else setActionModePrice(price,snapshot,mode,preview,modes.length>1);if(modes.length>1)line.append(label);line.append(price);return line;
  };
  let chooser,showChooser,firstRollId,resumeRoll;
+ const unavailable=execute.disabled;
+ const applyStartState=disabled=>{
+  execute.disabled=disabled||startBlocked;
+  for(const button of chooser?.querySelectorAll('button')||[])button.disabled=disabled||button.hasAttribute('data-price-blocked');
+ };
  const initialPhaseId=!onlyReaction&&manual&&phases[0]?.kind==='roll'?phases[0].id:undefined;
  const start=(mode,phaseId)=>{
   if(hasModes&&!mode){
@@ -2842,19 +2900,25 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
   executeRulesetActionChoice(sheetSnapshot()||snapshot,choice,mode,phaseId);
  };
  if(!unequipped&&hasModes){
-  if(modes.length===1){if(!onlyReaction)content.append(modePrice(modes[0]));}
+  if(modes.length===1){
+   if(!onlyReaction){
+    singleModePrice=modePrice(modes[0]);
+    content.append(singleModePrice);
+   }
+  }
   else if(modes.length===0){const status=document.createElement('small');status.textContent=preview?.modes?'Нет применимых способов':'Уточняется доступность способов';content.append(status);}
   else{
    const label=document.createElement('small');label.className='character-mode-prompt';label.textContent='Выбрать способ';content.append(label);
    chooser=document.createElement('div');chooser.className='character-mode-choices';chooser.setAttribute('role','group');chooser.setAttribute('aria-label',`Способы выполнения · ${name}`);
    showChooser=(open,focus=false)=>{
     chooser.hidden=!open;execute.setAttribute('aria-expanded',String(open));
-    if(focus)(open?chooser.querySelector('button'):execute)?.focus();
+    if(focus)(open?chooser.querySelector('button:not(:disabled)'):execute)?.focus();
    };
-   showChooser(chooserOpen||execute.disabled);
+   showChooser(chooserOpen||unavailable||startBlocked);
    for(const mode of modes){
-    const option=document.createElement('button');option.type='button';option.disabled=execute.disabled;option.dataset.modeId=mode.id;
-    if(onlyReaction)option.textContent=mode.name;else option.append(modePrice(mode));
+    const option=document.createElement('button');option.type='button';option.dataset.modeId=mode.id;
+    option.toggleAttribute('data-price-blocked',blockedMode(mode));
+    if(onlyReaction)option.textContent=mode.requirement?mode.name+' — '+mode.requirement:mode.name;else option.append(modePrice(mode));
     option.onclick=()=>{showChooser(false,true);start(mode,firstRollId);firstRollId=undefined;};
     chooser.append(option);
    }
@@ -2863,8 +2927,9 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
    row.addEventListener('keydown',event=>{if(event.key==='Escape'&&!chooser.hidden&&!execute.disabled){event.stopPropagation();showChooser(false,true);}});
   }
  }
- if(!execute.disabled){
-  row.classList.add('is-runnable');
+ applyStartState(unavailable);
+ if(!unavailable){
+  if(!startBlocked)row.classList.add('is-runnable');
   if(!chooser)execute.onclick=()=>{if(resumeRoll)resumeRoll();else start(modes[0],initialPhaseId);};
   if(inspect)row.onclick=event=>{if(!event.target.closest('button,select,input,textarea,a,[data-action-phases]')||(!manual&&!event.target.closest('button,select,input,textarea,a')&&event.target.closest('.action-phase-strip')))execute.click();};
  }
@@ -2877,23 +2942,35 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
    cancel.onclick=()=>{if(!actionProgressPanel.isPending(prepared.id)&&actionProgressPanel.cancelPreparation(state.scene.id,prepared.id))cancel.disabled=true;};row.append(cancel);
   }else if(onlyReaction&&prepareReason&&prepareReason!=='Подготовка доступна только в свой ход'){
    const status=document.createElement('small');status.className='reaction-unavailable';status.textContent=prepareReason;content.append(status);
-  }else if(!onlyReaction&&!execute.disabled&&!prepareReason){
+  }else if(!onlyReaction&&!unavailable&&!prepareReason){
    const tools=document.createElement('div');tools.className='character-mode-choices';
    const mode=document.createElement('select');mode.setAttribute('aria-label','Способ реакции');
-   for(const m of preparationModes){const o=document.createElement('option');o.value=m.id;o.textContent=m.name;mode.append(o);}if(preparationModes.length>1)tools.append(mode);
-   const button=document.createElement('button');button.type='button';button.textContent='Подготовить';button.disabled=hasModes&&!preparationModes.length;
+   for(const m of preparationModes){
+    const o=document.createElement('option');o.value=m.id;o.disabled=!!m.requirement;
+    o.textContent=m.requirement?m.name+' — '+m.requirement:m.name;mode.append(o);
+   }
+   if(preparationModes.length>1)tools.append(mode);
+   const button=document.createElement('button');button.type='button';button.textContent='Подготовить';button.disabled=hasModes&&!preparationModes.some(m=>!m.requirement);
+   if(button.disabled&&preparationModes[0]?.requirement)button.title=preparationModes[0].requirement;
    button.onclick=()=>startReactionPreparation(sheetSnapshot()||snapshot,choice,preparationModes.find(m=>m.id===mode.value),rule);tools.append(button);row.append(tools);
   }
  }
  if(inlinePhases){
   const slot=document.createElement('div');slot.className='character-action-phases';
-  const disabled=execute.disabled||hasModes&&!modes.length;
-  actionProgressPanel.attach(slot,{characterId:snapshot.characterId,actionId:id,sourceId:choice.sourceId||'',phases,disabled,manual,
+  const disabled=unavailable||hasModes&&!modes.length;
+  actionProgressPanel.attach(slot,{characterId:snapshot.characterId,actionId:id,sourceId:choice.sourceId||'',phases,disabled,startBlocked,manual,
    start:phase=>{
     const phaseId=phase.kind==='roll'?phase.id:undefined;
     if(chooser){firstRollId=phaseId;showChooser(true,true);}else start(modes[0],phaseId);
-   },setStartingDisabled:value=>{execute.disabled=value;for(const button of chooser?.querySelectorAll('button')||[])button.disabled=value;},
-   setHeaderRoll:(resume,pending,progress)=>{resumeRoll=resume;if(resume)execute.disabled=pending;if(progress&&chooser)showChooser(false);}});
+   },setStartingDisabled:applyStartState,
+   setHeaderRoll:(resume,pending,progress)=>{
+    resumeRoll=resume;
+    if(resume)execute.disabled=pending;
+    if(chooser&&(progress||startBlocked))showChooser(!progress);
+    row.classList.toggle('is-runnable',!execute.disabled);
+    const price=standaloneCosts||singleModePrice;
+    if(startBlocked&&price)price.hidden=!!progress;
+   }});
   row.append(slot);
  }
  return row;
@@ -3952,6 +4029,10 @@ $('characterMechanicsToggle').onclick=()=>{
 // update rows whose visible data changed. Structural edits use the full path.
 let lastRenderedCharacterSnapshot=null;
 const sameVisibleData=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
+// A refill can make a fixed price affordable without changing any roll preview.
+function actionPriceChanged(row,snapshot){
+ return row.priceOptions&&row.priceBlocked!==actionStartBlocked(snapshot,row.priceOptions);
+}
 function patchCharacterLiveView(previous,snapshot){
  const searching=characterSearching();
  const nextSearch=searching&&sheetDragContext?searchCharacterSheet(snapshot,sheetDragContext.full,sheetEntryList(snapshot),characterSearchQuery):null;
@@ -3998,7 +4079,7 @@ function patchCharacterLiveView(previous,snapshot){
  }
  for(const row of content.querySelectorAll('.character-source-roll[data-action-id]')){
   const id=row.dataset.actionId,source=row.dataset.sourceId;
-  if(sameVisibleData(actionPreviewForSource(previous,id,source),actionPreviewForSource(snapshot,id,source)))continue;
+  if(!actionPriceChanged(row,snapshot)&&sameVisibleData(actionPreviewForSource(previous,id,source),actionPreviewForSource(snapshot,id,source)))continue;
   const item=source?snapshot.instance.inventory.find(entry=>entry.id===source):null;
   const active=document.activeElement,wasFocused=row.contains(active),focusedMode=active?.dataset.modeId;
   const next=renderActionChoiceCard(snapshot,{actionId:id,...(source?{sourceId:source}:{})},item,!!row.querySelector('.character-mode-choices:not([hidden])'));
@@ -4041,7 +4122,7 @@ function patchCharacterLiveView(previous,snapshot){
   }
  }
  // Only the open item's action preview or status may need updating.
- if((searching||characterActiveTab==='inventory')&&!inventoryDrawer.hidden&&(!sameVisibleData(previous.actionPreviews,snapshot.actionPreviews)||!sameVisibleData(previous.itemDetails,snapshot.itemDetails))){
+ if((searching||characterActiveTab==='inventory')&&!inventoryDrawer.hidden&&(!sameVisibleData(previous.actionPreviews,snapshot.actionPreviews)||!sameVisibleData(previous.itemDetails,snapshot.itemDetails)||[...inventoryDrawer.querySelectorAll('.character-source-roll')].some(row=>actionPriceChanged(row,snapshot)))){
   characterSelectInventory(snapshot,characterBrowseItem,true);
  }
  if(searching)characterSearchResults=nextSearch;
@@ -4397,7 +4478,12 @@ function selectedAssetElements(){const transforms=elementPreviewTransforms(state
 function setAssetAreaTool(active){if(active){obstacleEditor.deactivate();mapTools.deactivate();}assetAreaTool=active;const button=$('assetAreaTool');button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));canvas.classList.toggle('is-asset-area',active);}
 $('assetAreaTool').onclick=()=>{if(!isEditorView())return;if(assetAreaTool){setAssetAreaTool(false);return;}if(transitionDraft)cancelTransitionDraft();if(walkableTool)setWalkableTool('');if(renderBoundsTool)setRenderBoundsTool('');setAssetAreaTool(true);canvas.focus();};
 function chooseAssets(ids){const unique=[...new Set(ids)].filter(canSelectAsset);selectElement(unique.at(-1)||null,unique);}
-function queueAssetBatch(type,payloads){const box=type==='elementTransform'?positionOutbox:outbox;if(stopped||!box||!isEditorView()||!state?.scene?.id){diag('warn','command.batch_not_queued',{operation:type,count:payloads.length,reason:stopped?'recovery_stopped':!box?'outbox_unavailable':!isEditorView()?'editor_unavailable':'scene_unavailable'});return false;}if(journal.enabled('debug','map'))diag('debug','element.batch_intent',{operation:type,count:payloads.length,scene:state.scene.id});try{box.enqueueMany(payloads.map(p=>({type,...p,sceneId:state.scene.id})));return true;}catch(e){fatal('Не удалось сохранить группу команд в браузере','outbox.write_failed',e);return false;}}
+function queueAssetBatch(type,payloads){
+ if(payloads.length>1){
+  if(!isEditorView()||payloads.length>8192){toast('Группа недоступна или превышает лимит');return false;}
+  return queueCommand('editorElements',{editorElements:payloads.map(p=>({operation:type,id:p.copyElementId||p.element.id,transform:p.element.transform,zOrder:p.copyElementZOrder,opacity:p.elementProperties?.opacity}))});
+ }
+ const box=type==='elementTransform'?positionOutbox:outbox;if(stopped||!box||!isEditorView()||!state?.scene?.id){diag('warn','command.batch_not_queued',{operation:type,count:payloads.length,reason:stopped?'recovery_stopped':!box?'outbox_unavailable':!isEditorView()?'editor_unavailable':'scene_unavailable'});return false;}if(journal.enabled('debug','map'))diag('debug','element.batch_intent',{operation:type,count:payloads.length,scene:state.scene.id});try{box.enqueueMany(payloads.map(p=>({type,...p,sceneId:state.scene.id})));return true;}catch(e){fatal('Не удалось сохранить группу команд в браузере','outbox.write_failed',e);return false;}}
 function deleteSelectedAssets(){if(!isEditorView())return;if(queueAssetBatch('elementDelete',[...selectedAssets].map(id=>({element:{id}}))))selectElement(null);}
 $('deleteElement').onclick=deleteSelectedAssets;
 $('groupAssetDelete').onclick=deleteSelectedAssets;
@@ -5544,7 +5630,7 @@ const obstacleEditor=new ObstacleEditor({
  mount:$('obstaclesMount'),hudMount:$('stage'),getState:()=>state,getFloor:()=>currentFloorID,setFloor,getCamera:()=>camera,
  obstacleSettingsPending:()=>outbox?.data.queue.some(cmd=>cmd.type==='setObstacleSettings'&&cmd.sceneId===state?.scene?.id),
  ignoreMovement:()=>isEditorView()&&mapTools.ignoreObstacleMovement.checked,onDeactivate:()=>{if(wallEditorScene){queueCommand('npcBehavior',{sceneId:wallEditorScene,npcEdit:{operation:'wallEditor',value:false,editorSession:state?.wallEditorSession},previewRevision:state?.previewRevision||0});wallEditorScene='';}if(!sidebarSections.obstacles.panel.hidden)showSidebarSection(isEditorView()?'map':'objects');},
- allowed:()=>isEditorView()&&!previewSwitchPending,queue:queueCommand,changed:()=>{dirty=true;},toast,focus:()=>canvas.focus(),
+ allowed:()=>isEditorView()&&!previewSwitchPending,queue:queueCommand,changed:()=>{dirty=true;refreshEditorHistory();},toast,focus:()=>canvas.focus(),
  savePreset:body=>presetAPI('/api/definitions/obstacle-preset',body),
  activate:()=>{
   if(!state?.wallEditorSession||socket?.readyState!==WebSocket.OPEN||drag||mapTools.gesture||actionTargetPicker.request)return false;
@@ -5558,6 +5644,14 @@ const obstacleEditor=new ObstacleEditor({
   objectPresentation.hideHover();hideAreaInspection();
   return true;
  }
+});
+refreshCombatHistory=installCombatHistory({
+ state:()=>state,allowed:isEditorView,queue:queueCommand,toast,
+ busy:()=>!!(outbox?.data.queue.length||positionOutbox?.data.queue.length||drag||previewSwitchPending)
+});
+refreshEditorHistory=installEditorHistory({
+ state:()=>state,allowed:isEditorView,queue:queueCommand,toast,walls:obstacleEditor,areas:areaEditor,
+ busy:()=>!!(outbox?.data.queue.length||positionOutbox?.data.queue.length||drag)
 });
 function toggleObstacleOverlay(key,id){if(!isEditorView())return;obstacleEditor[key]=!obstacleEditor[key];const b=$(id);b.classList.toggle('active',obstacleEditor[key]);b.setAttribute('aria-pressed',String(obstacleEditor[key]));dirty=true;}
 function syncObstacleDirectionButton(){const b=$('showGMObstacleDirections'),all=obstacleEditor.directionMode==='all';b.classList.toggle('active',!!obstacleEditor.showDirections);b.setAttribute('aria-pressed',String(!!obstacleEditor.showDirections));b.title=`Пропуск: ${all?'все значки':'асимметрия и мини-плашки'} (J — сменить режим)`;}

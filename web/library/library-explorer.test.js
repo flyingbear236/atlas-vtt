@@ -10,6 +10,43 @@ const tree={directories:['rules','rules/monsters','art','art/monsters','empty'],
   {path:'art/orc.png',type:'image',assetId:'b'},
   {path:'character.toml',type:'character',characterId:'c'},
 ]};
+test('ruleset replacement has one primary action and only applies a successful check of the selected file',async t=>{
+  const {document,confirm}=globalThis;
+  t.after(()=>Object.assign(globalThis,{document,confirm}));
+  globalThis.document={createElement:tag=>({
+    tag,children:[],isConnected:true,setAttribute(){},querySelectorAll(){return [];},
+    append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}
+  })};
+  globalThis.confirm=()=>true;
+  const checks=[],applied=[];
+  let result={errors:[{message:'invalid'}]},body;
+  const browser=Object.assign(Object.create(LibraryBrowser.prototype),{
+    dialog:{open:true,close(){}},showDialog:(_,el)=>{body=el;},refresh(){},message(){},
+    api:{previewImport(file){checks.push(file);return result;},applyImport(file){applied.push(file);},reloadRegistry(){}}
+  });
+  browser.openImport(null,null,{rulesetAction:'replace'});
+  const input=body.children.find(el=>el.type==='file'),row=body.children.at(-1),button=row.children[0];
+  assert.equal(row.children.length,1);
+  const select=name=>{input.files=[new File(['test'],name)];input.onchange();};
+  select('a.zip');
+  assert.equal(checks.length,0);
+  assert.equal(button.textContent,'Проверить');
+  await button.onclick();
+  assert.equal(button.textContent,'Проверить');
+  result={checksIncomplete:true};
+  await button.onclick();
+  assert.equal(button.textContent,'Проверить');
+  result={};
+  await button.onclick();
+  assert.equal(button.textContent,'Готово');
+  select('b.zip');
+  assert.equal(button.textContent,'Проверить');
+  assert.equal(applied.length,0);
+  await button.onclick();
+  assert.equal(button.textContent,'Готово');
+  await button.onclick();
+  assert.deepEqual(applied,[input.files[0]]);
+});
 test('Explorer derives directories and keeps folders ahead of files',()=>{
  const root=libraryHierarchy(tree);assert.deepEqual(root.children.map(x=>x.path),['art','empty','rules']);
  const rules=root.children.find(x=>x.path==='rules');assert.deepEqual(rules.children.map(x=>x.path),['rules/monsters']);

@@ -1,7 +1,30 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTargetPicker,localActionBudgetError,localActionTargeting,selectableActionModes,actionCostPresentation,formatActionCost,previewActionAllowed} from './ruleset-sheet.js';
+import {ActionTargetPicker,actionFeedback,actionStartBlocked,activeActionCostOptions,localActionBudgetError,localActionTargeting,selectableActionModes,actionCostPresentation,preparationModesFor,preparationQuoteAvailable,preparationQuoteText,formatActionCost,previewActionAllowed} from './ruleset-sheet.js';
 import {catalogDefinitionFields} from './stat-catalog.js';
+
+test('failed requirements remain visible and block a shot before spatial targeting',()=>{
+ const empty={id:'shot',applicable:true,requirement:'Магазин пуст'};
+ assert.deepEqual(selectableActionModes({modes:[empty,{id:'hidden',applicable:false}]}),[empty]);
+ assert.deepEqual(actionCostPresentation({mode:empty}),{groups:[],reason:empty.requirement});
+ assert.equal(actionStartBlocked({},null,{mode:empty,dynamicSpatial:true}),true);
+ const stats={...empty,requirement:'Нужно больше силы',requirementUsesStats:true};
+ assert.equal(actionStartBlocked({},null,{mode:stats,dynamicSpatial:true}),false);
+ assert.equal(actionStartBlocked({},null,{mode:stats,dynamicSpatial:false}),true);
+ assert.equal(actionStartBlocked({},null,{mode:stats,dynamicSpatial:true,onlyReaction:true}),true);
+});
+test('preparation checks requirements per radius even without reserving execution',()=>{
+ const mode={id:'shot',applicable:true},empty={...mode,requirement:'Магазин пуст'};
+ const far={radius:25,modes:[empty]},near={radius:10,modes:[mode]};
+ const preview={modes:[empty],reactionQuotes:[far]};
+ assert.equal(preparationModesFor(preview)[0].requirement,empty.requirement);
+ assert.equal(preparationQuoteAvailable(far,'shot'),false);
+ assert.equal(preparationQuoteAvailable(far),false);
+ assert.match(preparationQuoteText(far,'shot'),/Магазин пуст/);
+ preview.reactionQuotes.push(near);
+ assert.equal(preparationModesFor(preview)[0].requirement,'');
+ assert.equal(preparationQuoteAvailable(near,'shot'),true);
+});
 
 function fixture(t,accept=true){
  const oldDocument=globalThis.document;
@@ -18,6 +41,34 @@ const tokenFor=id=>tokens[id];
 const initiative={inCombat:true,active:'actor',entries:[{tokenId:'actor'},{tokenId:'other'}]};
 const snapshot={characterId:'beef',statDefinitions:{time:{budget:true},ammo:{budget:true}},effective:{statValues:{'stat.time.cost_multiplier':1},resources:{time:{current:{type:'number',value:6},initial:{type:'number',value:6}},ammo:{current:{type:'integer',value:2},initial:{type:'integer',value:10}}}},itemDetails:{gun:{fields:[{path:['max_range'],value:'80'},{path:['blast_radius'],value:'5'}]}}};
 const budget=(fields,turn=initiative,sheet=snapshot,lookup=tokenFor,complete=true)=>localActionBudgetError(sheet,fields,turn,lookup,complete);
+
+test('resource notices hide internal operation names and distinguish other failures',()=>{
+ const text='Действие недоступно. Не хватает ресурса для выполнения.';
+ for(const message of ['cost: недостаточно ресурсов для действия','недостаточно ресурсов для действия',budget({cost:{ammo:3}})])assert.equal(actionFeedback(message),text);
+ assert.equal(actionFeedback('cost: ресурс действия недоступен: ammo_private'),'У персонажа нет нужного ресурса для этого действия.');
+ assert.equal(actionFeedback('cost: cost is below resource precision'),'Не удалось рассчитать стоимость действия.');
+ assert.equal(actionFeedback('cost: платное действие доступно только в свой ход'),'Платное действие доступно только в свой ход');
+ assert.equal(actionFeedback('Цель недоступна'),'Цель недоступна');
+});
+
+test('only block new actions on definite shortages, respecting scope, refills and alternatives',()=>{
+ const empty=structuredClone(snapshot);
+ empty.effective.resources.ammo.current.value=0;
+ const options=activeActionCostOptions(snapshot,{cost:{time:1,ammo:1}},initiative);
+ assert.equal(actionStartBlocked(empty,options),true);
+ assert.equal(actionStartBlocked(snapshot,options),false);
+ assert.equal(actionStartBlocked(empty,options,{dynamicSpatial:true}),false);
+ assert.equal(actionStartBlocked(empty,options,{onlyReaction:true}),false);
+ assert.equal(actionStartBlocked(empty,[...options,{time:3}]),false);
+ assert.equal(actionStartBlocked(empty,[...options,{time:'source.ap'}]),false);
+ assert.equal(actionStartBlocked(empty,activeActionCostOptions(empty,{cost:{ammo:1}},{inCombat:false})),false);
+ const mode={combat:{available:false},outsideCombat:{available:true}};
+ assert.equal(actionStartBlocked(empty,null,{mode,initiative}),true);
+ assert.equal(actionStartBlocked(empty,null,{mode,initiative:{inCombat:false}}),false);
+ assert.equal(actionStartBlocked(empty,null,{mode}),false);
+ assert.equal(actionStartBlocked(empty,null,{mode,initiative,dynamicSpatial:true}),false);
+ assert.equal(actionStartBlocked(empty,null,{mode,initiative,onlyReaction:true}),false);
+});
 
 test('opening/cancelling targeting is entirely local; only confirmation executes',t=>{
  const {picker,executions}=fixture(t);

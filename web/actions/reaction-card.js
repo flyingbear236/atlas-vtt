@@ -95,6 +95,12 @@ function priceDetails(quotes,defs,getQuote){
   return `${quotes.length>1?`${fmt(q.radius)} м: `:''}${text}`;
  }).join('\n');
 }
+// A mode may be offered at only some radii. Only those samples can
+// explain why that mode cannot be prepared.
+export function preparationRequirement(samples){
+ if(!samples.length||samples.some(m=>!m?.requirement))return '';
+ return samples.every(m=>m.requirement===samples[0].requirement)?samples[0].requirement:'Не выполнены условия подготовки';
+}
 export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},radius=null,executionOverride,preview}){
  const selected=radius===null?null:quotes.find(q=>q.radius===radius);
  const active=radius===null?quotes:selected?[selected]:[];
@@ -102,9 +108,11 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
  const r=selected?.radius??radius??(variable?null:Number(rule.radius));
  const mode=q=>modeID?q.modes?.find(m=>m.id===modeID):(q.modes?.length===1?q.modes[0]:null);
  const multiple=active.some(q=>q.modes?.length>1&&!mode(q));
- const applicable=active.filter(q=>mode(q)?.applicable!==false);
+ const offered=active.filter(q=>mode(q)?.applicable!==false);
+ const applicable=offered.filter(q=>!mode(q)?.requirement);
+ const requirement=preparationRequirement(offered.map(mode));
  const executionQuote=q=>mode(q)?.combat||q.execution;
- const execution=executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'Недоступно':costSummary(applicable.map(executionQuote),statDefinitions));
+ const execution=requirement|| (executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'Недоступно':costSummary(applicable.map(executionQuote),statDefinitions)));
  const spending=spendSummary(applicable);
  const trigger=({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
  const positionRule=rule.trigger==='defend'?'Без сектора':rule.end_turn?'Сразу завершает ход':'Снимается при отходе';
@@ -113,7 +121,7 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
   metrics:metrics(active.length?active:!variable&&!quotes.length&&preview?[{result:preview}]:[]),
   preparation:costSummary(active.map(q=>q.preparation),statDefinitions),execution:[execution,spending].filter(Boolean).join(' · '),
   preparationDetail:priceDetails(active,statDefinitions,q=>q.preparation),executionDetail:executionOverride??priceDetails(applicable,statDefinitions,executionQuote),
-  unavailable:active.length>0&&active.every(q=>q.preparation?.available===false||(rule.reserve_cost&&(mode(q)?.reserveAvailable??q.reserveAvailable)===false)),
+  unavailable:active.length>0&&active.every(q=>mode(q)?.applicable===false||mode(q)?.requirement||q.preparation?.available===false||(rule.reserve_cost&&(mode(q)?.reserveAvailable??q.reserveAvailable)===false)),
   positionRule,detail:[trigger,positionRule,rule.auto?'Автоматическое исполнение':'Ручное подтверждение','До следующего своего хода',rule.visibility===false?'Видимость не требуется':'Требуется видимость',rule.reserve_cost?'Стоимость исполнения резервируется':'Стоимость исполнения при срабатывании'].join('\n')};
 }
 const NS='http://www.w3.org/2000/svg';

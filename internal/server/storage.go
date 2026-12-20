@@ -249,6 +249,35 @@ func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 		if err := validateLibrary(ss); err != nil {
 			return false, fmt.Errorf("invalid library in session %s: %w", sessionID, err)
 		}
+		// Older saves contain gameplay journals without reversible values.
+		// An existing encounter starts at the loaded state, including any prompt.
+		if sc := ss.Scenes[ss.CombatSceneID]; sc != nil && ss.battle == nil {
+			h := newCombatHistory(sc.ID)
+			h.Boundary = "Состояние при обновлении сервера"
+			if sc.Maneuver != nil {
+				h.Open, h.Entrance, h.Deadline = sc.Maneuver.ID, true, time.Now().Add(actionStepLifetime)
+			}
+			for _, pending := range ss.PendingActions {
+				if pending != nil && pending.SceneID == sc.ID && h.Open == "" {
+					h.Open, h.Entrance, h.Deadline = pending.ID, true, pending.Deadline
+				}
+			}
+			ss.battle = h
+			migrated = true
+		}
+		if h := ss.battle; h != nil {
+			total := 0
+			for _, key := range h.Order {
+				e := h.Steps[key]
+				if e == nil || e.Size < 1 || e.Size > maxChangeBytes {
+					return false, fmt.Errorf("missing or invalid combat step in session %s", sessionID)
+				}
+				total += e.Size
+			}
+			if total != h.Bytes || total > maxChangeBytes || len(h.Order) != len(h.Steps) {
+				return false, fmt.Errorf("invalid combat history in session %s", sessionID)
+			}
+		}
 		if err := validateSessionCharacterState(ss); err != nil {
 			return false, fmt.Errorf("invalid character state in session %s: %w", sessionID, err)
 		}
@@ -301,7 +330,9 @@ func (s *Server) campaignStore() campaignStore {
 }
 
 func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
-	if !s.dirty {
+	// A ChangeSet is an explicit commit, including history traversal and
+	// receipt-only rejections. Neither requires a pending background flush.
+	if !s.dirty && write.ChangeSet == nil {
 		return nil
 	}
 	started := time.Now()

@@ -46,6 +46,11 @@ func memberIsGM(member *Member) bool {
 }
 
 type Session struct {
+	battle               *combatHistory
+	previousBattle       *combatHistory
+	battleDirty          bool
+	edits                editorHistory
+	editing              *editorMutation
 	npcRecording         *npcRecording
 	ID                   string                                `json:"id"`
 	Name                 string                                `json:"name"`

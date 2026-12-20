@@ -545,6 +545,8 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 			updates, projectionErr := prepareDefinitionCharacters(session, candidate, emptyCampaignRegistry())
 			if projectionErr != nil {
 				issue = projectionErr.Error()
+			} else if err := session.stageCombatBoundary(command, session.CombatSceneID, nil, true); err != nil {
+				issue = err.Error()
 			} else {
 				for characterID, next := range updates {
 					oldCharacters[characterID] = cloneCharacterInstance(session.CharacterInstances[characterID])
@@ -562,6 +564,7 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 	session.Receipts[stream] = Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
 	s.dirty = true
 	if err := s.saveCampaignLocked(session); err != nil {
+		s.finishCombatBoundary(session, false)
 		if changed {
 			session.Ruleset = oldRuleset
 			for characterID, original := range oldCharacters {
@@ -587,6 +590,7 @@ func (s *Server) definitionCommand(session *Session, peer *peer, command Command
 	if s.pruneStoredReceipts(session, stream) {
 		s.dirty = true
 	}
+	s.finishCombatBoundary(session, true)
 	if issue == "" && changed {
 		s.publishRegistryChanged(session)
 		s.refreshCharacterWatches(session, nil, true)
@@ -1048,6 +1052,10 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 			} else {
 				fail(w, http.StatusBadRequest, parseErr.Error())
 			}
+			return
+		}
+		if session.battle != nil && session.battle.Open != "" {
+			fail(w, http.StatusConflict, "Сначала завершите ожидающее действие")
 			return
 		}
 		if !impact.confirmed(request.URL.Query().Get("impactDigest")) {
