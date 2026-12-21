@@ -15,11 +15,13 @@ export function presetDraft(snapshot,draft){
  draft.actionIds=[...draft.presetBase.actionIds];
  draft.inventory=copy(draft.presetBase.inventory);
  draft.effectIds=[...draft.presetBase.effectIds];
+ draft.hotkeys=copy(preset.hotkeys||{});
  return draft;
 }
 export function presetDraftChanged(draft){
  const base=draft.presetBase;
- return !same(draft.stats,base.stats)||!same(draft.resourceInitial,base.resourceInitial)||!same(draft.actionIds,base.actionIds)||!same(draft.inventory,base.inventory)||!same(draft.effectIds,base.effectIds);
+ return !same(draft.stats,base.stats)||!same(draft.resourceInitial,base.resourceInitial)||!same(draft.actionIds,base.actionIds)||!same(draft.inventory,base.inventory)||!same(draft.effectIds,base.effectIds)||
+  !same(draft.hotkeys,draft.base.preset.hotkeys||{});
 }
 export function presetSavePayload(draft){
  const source=draft.base.preset, stats=copy(source.stats||{});
@@ -34,5 +36,6 @@ export function presetSavePayload(draft){
   }
  }
  // Source/custom fields and derived overrides are kept by the server.
- return {id:source.id,name:draft.name.trim(),kind:source.kind||'',artwork:source.artwork||'',avatarAssetId:source.avatarAssetId||'',stats,actionIds:[...draft.actionIds],inventory:copy(draft.inventory),effectIds:[...draft.effectIds]};
+ return {id:source.id,name:draft.name.trim(),kind:source.kind||'',artwork:source.artwork||'',avatarAssetId:source.avatarAssetId||'',stats,actionIds:[...draft.actionIds],inventory:copy(draft.inventory),effectIds:[...draft.effectIds],
+  ...(!same(draft.hotkeys,source.hotkeys||{})?{hotkeys:copy(draft.hotkeys)}:{})};
 }

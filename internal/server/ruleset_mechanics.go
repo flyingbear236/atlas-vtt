@@ -32,6 +32,7 @@ type ActionSource struct {
 type objectMechanics struct {
 	actions, effects []string
 	resources        map[string]itemResourceField
+	stackable        bool
 }
 
 type rulesetMechanics struct {
@@ -53,6 +54,7 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 			return CharacterInstance{}, fmt.Errorf("unknown character definition %q", id)
 		}
 		instance, err := decodeNestedCharacter(id, definition, registry)
+		instance.Hotkeys = nil // authored defaults are looked up in the current ruleset
 		if err == nil && instance.Appearance == nil {
 			instance.Appearance = presetAppearance(nil, newAppearanceSeed())
 		}
@@ -110,7 +112,24 @@ func (s *RulesetSnapshot) compileMechanics() {
 		f := definition.Values()
 		grants := rulesetGrantIDs(f["actions"])
 		resources, _ := declaredItemResources(definition) // validated during compilation
-		m.objects[id] = objectMechanics{actions: grants, effects: rulesetGrantIDs(f["effects"]), resources: resources}
+		tags, _ := rulesource.Strings(f["tags"], "tags", false)
+		stackable := f["consumable"] == true || f["throwable"] == true || slices.ContainsFunc(tags, func(tag string) bool {
+			return tag == "item.consumable" || tag == "item.throwable" || strings.HasPrefix(tag, "item.throwable_")
+		})
+		for _, grant := range grants {
+			if stackable {
+				break
+			}
+			for _, action := range m.actionLeaves[grant] {
+				eachItemConsequence(s.actionPlans[action], func(block actionConsequences, _ bool) {
+					stackable = stackable || block.consume
+				})
+				if stackable {
+					break
+				}
+			}
+		}
+		m.objects[id] = objectMechanics{actions: grants, effects: rulesetGrantIDs(f["effects"]), resources: resources, stackable: stackable}
 	}
 	s.Registry.mechanics = m
 }

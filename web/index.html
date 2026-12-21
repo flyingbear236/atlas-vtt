@@ -39,55 +39,11 @@
 <link rel="stylesheet" href="/ui/workspace.css">
 <link rel="stylesheet" href="/map/npc-management.css">
 <link rel="stylesheet" href="/ui/settings.css">
+<link rel="stylesheet" href="/session/lobby.css">
 </head>
 <body>
-<div id="lobby" class="lobby">
-  <div class="welcome">
-    <div class="eyebrow">АТЛАС / VIRTUAL TABLETOP</div>
-    <h1 id="lobbyTitle">Кампании</h1>
-    <p id="lobbyStatus" role="status"></p>
-    <div id="lobbyCampaigns">
-      <p id="playerAccountName" hidden></p>
-      <div id="resumeList" aria-label="Доступные кампании"></div>
-      <button id="openAccountAdmin" type="button" hidden>Пользователи и доступ</button>
-      <div id="playerAccountControls" hidden>
-        <details id="playerCredentials"><summary>Изменить имя или пароль</summary>
-          <form id="playerCredentialsForm">
-            <label>Имя для входа<input id="playerNewName" name="username" autocomplete="username" maxlength="80" required></label>
-            <label>Новый пароль<input id="playerNewPassword" name="password" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
-            <button class="primary">Сохранить для всех кампаний</button>
-          </form>
-        </details>
-        <button id="playerLogout" class="subtle" type="button">Выйти из аккаунта</button>
-      </div>
-      <form id="start" hidden><label for="sessionName">Название новой кампании</label><input id="sessionName" maxlength="80" placeholder="Тайны забытой крепости" autocomplete="off"><button class="primary" id="startButton">Создать игровой стол</button></form>
-      <button id="campaignImport" type="button" class="subtle" hidden>Создать из ZIP кампании</button>
-    </div>
-    <form id="playerLogin" hidden>
-      <div id="playerSetup" hidden>
-        <p>Возьмите одноразовый код из консоли сервера и задайте имя и пароль администратора.</p>
-        <label for="playerSetupCode">Код настройки</label>
-        <input id="playerSetupCode" autocomplete="off" spellcheck="false" maxlength="32">
-      </div>
-      <label id="playerNameLabel" for="playerName">Имя для входа</label>
-      <input id="playerName" name="username" maxlength="80" autocomplete="username" required>
-      <div id="playerLoginPassword">
-        <label for="playerPassword">Пароль</label>
-        <input id="playerPassword" name="password" type="password" autocomplete="current-password" required>
-        <label class="check"><input id="playerRemember" type="checkbox"> Запомнить вход на 90 дней</label>
-      </div>
-      <div id="invitationPasswordHelp" hidden>
-        <p>Скопируйте и сохраните пароль для входа с другого устройства. Если у вас уже есть аккаунт, введите его имя и пароль.</p>
-        <button id="copyPlayerPassword" type="button" class="subtle">Скопировать пароль</button>
-      </div>
-      <button id="playerLoginButton" class="primary">Войти</button>
-    </form>
-    <button id="playerSetupSwitch" type="button" class="subtle" hidden></button>
-    <button id="acceptAsPlayer" type="button" hidden></button>
-    <a id="cancelInvitation" href="/" hidden>К списку кампаний</a>
-  </div>
-  <div class="lobby-art"><div class="orbit"></div><div class="rune">✧</div><span class="art-label">МЕСТО ДЛЯ НОВЫХ ЛЕГЕНД</span></div>
-</div>
+<div id="lobby" class="atlas-entry-ui"></div>
+<dialog id="atlasDialog" class="atlas-modal atlas-entry-ui" aria-labelledby="atlasDialogTitle"></dialog>
 <dialog id="snapshotDialog" class="account-dialog" aria-labelledby="snapshotTitle">
   <h2 id="snapshotTitle"></h2>
   <div id="snapshotExport">
@@ -109,38 +65,6 @@
   </div>
   <p id="snapshotStatus" role="status"></p>
   <form method="dialog"><button id="snapshotCancel" class="subtle">Отмена</button> <button id="snapshotSubmit" type="button" class="primary"></button></form>
-</dialog>
-<dialog id="invitationDialog" class="account-dialog" aria-labelledby="invitationTitle">
-  <h2 id="invitationTitle">Пригласить пользователя</h2>
-  <label>Адрес ATLAS для игроков<input id="invitationOrigin" type="url" placeholder="https://atlas.example.org"></label>
-  <button id="createInvitation" type="button" class="primary">Новое приглашение</button>
-  <div id="invitationDetails" hidden>
-    <label>Активные приглашения<select id="pendingInvitations"></select></label>
-    <label>Пароль<input id="invitationPassword" readonly></label>
-    <label class="check"><input id="invitationCampaignCreation" type="checkbox"> Новый пользователь может создавать кампании</label>
-    <button id="rotateInvitation" type="button">Сменить пароль</button>
-    <button id="revokeInvitation" type="button" class="danger">Отозвать</button>
-    <label>Одноразовая ссылка<input id="invitationLink" readonly></label>
-    <button id="copyInvitation" type="button" class="primary">Скопировать ссылку</button>
-  </div>
-  <p id="invitationStatus" role="status"></p>
-  <form method="dialog"><button type="submit">Закрыть</button></form>
-</dialog>
-<dialog id="accountAdmin" class="account-dialog" aria-labelledby="accountAdminTitle">
-  <h2 id="accountAdminTitle">Пользователи и доступ</h2>
-  <label>Аккаунт<select id="adminAccountList"></select></label>
-  <div class="account-admin-actions">
-    <button id="adminToggleRole" type="button"></button>
-    <button id="adminDeleteAccount" class="danger" type="button">Удалить аккаунт</button>
-  </div>
-  <label>Кампания<select id="adminCampaignList"></select></label>
-  <label>Доступ выбранного аккаунта<select id="adminCampaignRole"><option value="none">Без доступа</option><option value="player">Игрок</option><option value="gm">Ведущий</option></select></label>
-  <div class="account-admin-actions">
-    <button id="adminSaveAccess" type="button" class="primary">Сохранить доступ</button>
-    <button id="adminInvitations" type="button">Приглашения в кампанию</button>
-  </div>
-  <p id="adminStatus" role="status"></p>
-  <form method="dialog"><button>Готово</button></form>
 </dialog>
 <div id="app" hidden>
 <header class="table-header">
@@ -174,6 +98,7 @@
   </div>
   <nav id="sceneTabs" class="scene-tabs major" aria-label="Раздел сцены" hidden>
 
+    <button id="recentCharacter" class="scene-tab" type="button" disabled title="Открыть последний чарлист и показать персонажа на карте">Чарлист</button>
     <button id="objectsTab" class="scene-tab" type="button" hidden aria-pressed="false" aria-controls="sidebarObjects"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg><span>Персонажи</span></button>
     <button id="mediaLibraryToggle" class="scene-tab gm" type="button" hidden aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="2"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><span>Карта и слои</span></button>
     <button id="transitionsTab" class="scene-tab gm" type="button" hidden aria-pressed="false" aria-controls="transitionsPanel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M9 6h7a3 3 0 0 1 3 3v3M15 18H8a3 3 0 0 1-3-3v-3"/></svg><span>Переходы</span></button>
@@ -211,13 +136,28 @@
     </button>
   </div>
 </header>
-<section id="campaignHome" class="campaign-home"><div class="campaign-home-head"><div><small>КАМПАНИЯ</small><h1 id="campaignName">Приключение</h1><p>Выберите сцену. Каждый участник может открыть свою.</p></div><div class="campaign-home-head-actions"><button id="homeRulesetOpen" class="subtle gm" type="button">Рулсет и файлы</button><button id="campaignExport" class="gm subtle" type="button"><svg class="header-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>Скачать кампанию</span></button><button id="homeSceneAdd" class="primary gm">Создать сцену +</button></div></div><p id="sceneLoadStatus" role="status">Загрузка сцен…</p><div id="sceneCards" class="scene-cards"></div><div id="emptyScenes" class="empty-scenes" hidden><span>◇</span><h2>Сцен пока нет</h2><p class="gm">Создайте первую сцену.</p><p class="player-only">Ведущий ещё не опубликовал ни одной сцены.</p></div></section>
+<section id="campaignHome" class="atlas-entry-ui">
+<header id="atlasSceneHeader"></header>
+<main class="atlas-hub">
+  <div class="atlas-trail"><button id="atlasSceneBack" class="link" type="button">Кампании</button><span id="campaignName"></span></div>
+  <div class="title"><h1>Сцены</h1><div class="toolsRight">
+    <button id="homeRulesetOpen" class="gm" type="button">Рулсет и файлы</button>
+    <button id="campaignExport" class="gm" type="button">Скачать кампанию</button>
+    <button id="atlasSceneAccess" type="button" data-action="access" hidden>Доступ</button>
+    <button id="atlasSceneInvite" type="button" data-action="invite" hidden>Пригласить</button>
+    <button id="homeSceneAdd" class="primary gm" type="button"><span class="long">Создать сцену</span><span class="short">Сцена</span></button>
+  </div></div>
+  <div id="atlasSceneTools" class="bar"></div>
+  <p id="sceneLoadStatus" class="statusLine" role="status">Загрузка сцен…</p>
+  <div id="sceneCards" class="shelf scenes" aria-label="Доступные сцены"></div>
+  <section class="tip" id="atlasSceneTip"></section>
+</main></section>
 <div id="workspace" class="workspace" hidden>
   <main id="stage"><canvas id="board" tabindex="0" aria-label="Игровая карта. Перетаскивание фона левой или средней кнопкой перемещает камеру, колесо меняет масштаб."></canvas><div class="scene-label"><div class="scene-label-heading"><span class="live-dot"></span><span id="sceneLabel">Сцена 01</span></div><div id="floorButtons" class="floor-buttons" hidden></div><div id="editorHistory" role="group" aria-label="История правок" hidden><button type="button" data-direction="undo">↶</button><button type="button" data-direction="redo">↷</button><button type="button" id="recoverDraft" hidden>Черновик</button></div><div id="combatHistory" role="group" aria-label="Общая история боя" hidden><button type="button" data-direction="undo">↶</button><button type="button" data-direction="redo">↷</button><details><summary>Бой</summary><section><small></small><ol></ol></section></details></div></div><div id="emptyMap" class="empty-map"><span>◇</span><h2>Здесь начинается приключение</h2><p>Ведущий может загрузить карту.<br>Токены можно размещать уже сейчас.</p></div><div class="canvas-tools"><button id="fit" title="Показать всю карту">⛶</button><span></span><button id="minus" title="Уменьшить">−</button><output id="zoom">100%</output><button id="plus" title="Увеличить">+</button><span></span><button id="grid" class="active" title="Сетка">▦</button><button id="showGMObstacles" class="gm" type="button" title="Стены (G)" aria-label="Показать стены" aria-pressed="false" hidden>Стены</button><button id="showGMObstacleDirections" class="gm" type="button" title="Направления препятствий (J)" aria-label="Показать направления препятствий" aria-pressed="false" hidden>Пропуск</button><button id="assetAreaTool" class="gm" type="button" title="Выделить ассеты рамкой" aria-label="Выделить ассеты рамкой" aria-pressed="false" hidden>▧</button></div></main>
 <button type="button" id="panelEdge" aria-label="Вернуть правую панель" aria-controls="sceneDock" hidden><span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg></span></button>
   <div id="sceneDock" hidden>
     <div id="sidebarResize" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Ширина правой панели"></div>
-    <div class="dock-caption"><strong id="dockTitle"></strong><div id="transitionCreators" role="group" aria-label="Новый переход"></div><button id="dockOptions" type="button" aria-label="Настройки" title="Настройки"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></svg></button><button type="button" id="sidebarToggle" class="popup-close subtle" aria-controls="sceneDock" aria-label="Закрыть правую панель" title="Закрыть">×</button></div>
+    <div class="dock-caption"><button id="dockBack" type="button" hidden></button><strong id="dockTitle"></strong><div id="transitionCreators" role="group" aria-label="Новый переход"></div><button id="dockOptions" type="button" aria-label="Настройки" title="Настройки"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></svg></button><button type="button" id="sidebarToggle" class="popup-close subtle" aria-controls="sceneDock" aria-label="Закрыть правую панель" title="Закрыть">×</button></div>
     <div id="dockBody">
     <div id="sidebarFrame" class="sidebar-frame"><aside id="sidebar" class="sidebar"><section id="sidebarObstacles" class="sidebar-section" hidden><div id="sidebarMap" hidden><div id="sceneTree" class="scene-tree"></div><input id="mapUpload" type="file" accept="image/*" multiple hidden></div><div id="obstaclesMount" class="gm" hidden></div></section><section id="sidebarObjects" class="sidebar-section" hidden><div class="panel-heading"><span>ПЕРСОНАЖИ СЦЕНЫ</span><button id="add" class="gm token-add-button" type="button" aria-label="Добавить персонажа" aria-expanded="false" aria-controls="tokenCreateControls" title="Добавить персонажа"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div><div id="tokens" class="token-list"></div><p id="emptyTokens" class="muted">Персонажи появятся здесь</p><input id="tokenUpload" type="file" accept="image/png,image/jpeg" hidden><form id="properties" class="token-properties" hidden><h4>ТОКЕН НА КАРТЕ</h4><label>Размер<input id="tokenSize" type="number" min="16" max="1024" step="any"></label><label>Прозрачность<input id="tokenOpacity" type="range" min="0" max="1" step="0.05"></label><fieldset><legend>Кто может управлять</legend><div id="tokenOwners" class="token-owner-list"></div></fieldset><label class="check"><input type="checkbox" id="tokenHidden"> Скрыть от игроков</label><button type="submit" hidden>Сохранить свойства</button><button id="delete" class="danger wide gm" type="button">Убрать с карты</button></form></section><section id="sidebarMembers" class="sidebar-section" hidden><div class="panel-heading"><span>УЧАСТНИКИ</span><span id="memberCount"></span></div><div id="members"></div></section><div class="sidebar-bottom"><span class="live-dot"></span> Состояние хранится на сервере</div></aside></div>
     <aside class="inspector"><section id="transitionsPanel" hidden></section><div class="panel-heading">СВОЙСТВА ОБЪЕКТА</div><div id="noSelection" class="no-selection"><span>◎</span><p>Выберите элемент сцены</p></div><form id="elementProperties" hidden><label>Название<input id="elementName" maxlength="120"></label><div class="two"><label>X<input id="elementX" type="number" step="any"></label><label>Y<input id="elementY" type="number" step="any"></label></div><div class="two"><label>Ширина<input id="elementWidth" type="number" min="1" step="any"></label><label>Высота<input id="elementHeight" type="number" min="1" step="any"></label></div><label>Поворот<input id="elementRotation" type="number" step="any"></label><label>Прозрачность<input id="elementOpacity" type="range" min="0" max="1" step="0.05"></label><label>Слой<select id="elementLayer"></select></label><label class="check"><input type="checkbox" id="elementVisible"> Видимый</label><label class="check"><input type="checkbox" id="elementLocked"> Заблокирован</label><button type="submit" hidden>Сохранить элемент</button><button id="editSelectedObject" class="subtle wide gm" type="button" hidden>Настроить объект</button><button id="duplicateElement" class="subtle wide gm" type="button">Дублировать</button><button id="deleteElement" class="danger wide gm" type="button">Удалить элемент</button></form><section id="groupAssetProperties" hidden><h3 id="groupAssetCount"></h3><label>Прозрачность<input id="groupAssetOpacity" type="range" min="0" max="1" step="0.05"></label><label>Повернуть группу на (°)<input id="groupAssetAngle" type="number" step="any" value="0"></label><button id="groupAssetRotate" type="button" class="subtle wide">Повернуть</button><button id="groupAssetDuplicate" type="button" class="subtle wide">Дублировать</button><button id="groupAssetDelete" type="button" class="danger wide">Удалить выбранные</button></section><form id="transitionProperties" hidden><h2>Переход</h2><label class="check"><input id="transitionShowPlayers" type="checkbox"> Показывать игрокам</label><label>Направление<select id="transitionDirection"><option value="bidirectional">A ↔ B</option><option value="AToB">A → B</option><option value="BToA">A ← B</option></select></label><div class="transition-endpoint"><strong>Точка A</strong><label>Этаж<select id="transitionFloorA"></select></label><label>Радиус<input id="transitionRadiusA" type="number" min="8" step="any"></label><button id="transitionGoA" class="subtle wide" type="button">Перейти к A</button></div><div class="transition-endpoint"><strong>Точка B</strong><label>Этаж<select id="transitionFloorB"></select></label><label>Радиус<input id="transitionRadiusB" type="number" min="8" step="any"></label><button id="transitionGoB" class="subtle wide" type="button">Перейти к B</button></div><button id="transitionConfirm" class="primary wide" type="button" hidden>Подтвердить точку</button><button id="transitionCancel" class="subtle wide" type="button" hidden>Отменить создание</button><button id="transitionSave" class="primary wide gm" type="submit">Сохранить переход</button><button id="deleteTransition" class="danger wide gm" type="button">Удалить переход</button></form><details class="inspector-diagnostics"><summary>Диагностика</summary><label>RAM-кэш изображений<select id="imageCacheBudget"><option value="auto">Auto</option><option value="64">64 MiB</option><option value="128">128 MiB</option><option value="256">256 MiB</option><option value="512">512 MiB</option></select></label><label class="check"><input id="continuous" type="checkbox"> Постоянная отрисовка</label><button id="reconnect" class="subtle wide">Переподключиться</button><button id="clearCache" class="subtle wide">Очистить кэш изображений</button><button id="stress" class="subtle wide gm">Добавить 100 тестовых токенов</button><pre id="diagnostics"></pre></details></aside><aside id="mediaLibraryMount" hidden></aside></div></div></div><span id="revision" hidden></span>
@@ -239,7 +179,7 @@
     <dt>Выбрать инструмент карты</dt><dd>Когда карта в фокусе, H включает «Ладонь», V — «Курсор».</dd>
     <dt>Перемещение токена</dt><dd>Перетащите ЛКМ или используйте WASD для выбранного токена. В бою WASD оставляет проекцию: Enter или ЛКМ подтверждают, Escape отменяет.</dd>
     <dt>Shift — взгляд</dt><dd>Переключает автоповорот при свободном движении и взгляд по курсору, где поворот разрешён. В бою колесо поворачивает проекцию на 5° при перетаскивании, а при WASD — когда автоматический взгляд выключен. Платный поворот на месте: Shift + ЛКМ, отпустите ЛКМ для подтверждения.</dd>
-    <dt>C — камера</dt><dd>В свободном WASD переключает следование камеры с сохранением экранной позиции токена. Escape завершает RPG-управление.</dd>
+    <dt>C — камера</dt><dd>Начните движение с WASD вне боя и нажмите C, чтобы включить или выключить сопровождение. Ведите курсор к краю игровой области, чтобы заглянуть вперёд даже на месте. Над панелями смещение и взгляд сохраняются. После ручного сдвига карты нажмите WASD или C, чтобы возобновить сопровождение. Параметры камеры и взгляда доступны в профиле в «Настройках интерфейса». Escape завершает RPG-управление.</dd>
     <dt>Изменить масштаб</dt><dd>Колесо мыши или кнопки «−» и «+».</dd>
     <dt>Показать всю карту</dt><dd>Клавиша F, когда карта в фокусе.</dd>
     <dt>Открыть артворк</dt><dd>Alt + щелчок по токену или объекту с артворком.</dd>

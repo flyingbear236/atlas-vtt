@@ -248,7 +248,7 @@ export class CharacterArtwork {
    try{
     const asset=await this.pick(id,zone.avatar);
     if(!signal.aborted&&asset&&asset!==zone.source)await change(zone,asset);
-   }catch(e){if(!signal.aborted)status.textContent=e.message;}
+   }catch(e){if(!signal.aborted)report(e.message,true);}
    finally{d.picking=false;schedule();}
   },'art-library');
   const remove=button('Убрать',()=>change(active,''),'art-remove');
@@ -275,18 +275,19 @@ export class CharacterArtwork {
    uploadLabel.textContent=source?'Заменить':'Загрузить';
    help.textContent=source?'Перетащите изображение, чтобы выбрать кадр. Колесо мыши меняет масштаб.':'Нажмите на свободную область превью или перетащите сюда изображение.';
   };
-  const failed=e=>{if(this.draft===d){status.textContent=e.message;d.closing=false;d.error=true;}};
+  const report=(message,error=false)=>{status.textContent=message;status.classList.toggle('art-error',error);};
+  const failed=e=>{if(this.draft===d){report(e.message,true);d.closing=false;d.error=true;}};
   d.observer=new ResizeObserver(draw);d.observer.observe(frame);d.observer.observe(this.head);
   const schedule=()=>{
    clearTimeout(d.timer);
    if(art.dirty&&!signal.aborted&&!d.busy&&!d.picking&&!d.error&&!d.zones.some(z=>z.loading))d.timer=setTimeout(d.flush,650);
   };
   const load=(zone,existingURL)=>zone.preview.set(zone.source,scope,e=>{
-   if(zone.changed)failed(e);else status.textContent=e.message;
+   if(zone.changed)failed(e);else report(e.message,true);
   },existingURL);
   const change=async(zone,value)=>{
    if(d.busy||signal.aborted||zone.hit.disabled)return;
-   clearTimeout(d.timer);status.textContent='';d.error=false;
+   clearTimeout(d.timer);report('');d.error=false;
    zone.source=value;zone.p=initial(zone.avatar);zone.changed=true;zone.cropped=false;zone.dirty=false;
    const loading=zone.loading=load(zone);draw();await loading;
    if(signal.aborted||zone.loading!==loading)return;
@@ -298,14 +299,14 @@ export class CharacterArtwork {
   const accept=(zone,f)=>{
    if(!f)return;
    if(f.size>10*1024*1024||!['image/png','image/jpeg','image/webp'].includes(f.type)){
-    status.textContent='Выберите PNG, JPEG или WebP до 10 МиБ';return;
+    report('Выберите PNG, JPEG или WebP до 10 МиБ',true);return;
    }
    change(zone,f);
   };
   fileInput.onchange=()=>{accept(active,fileInput.files[0]);fileInput.value='';};
   d.flush=async()=>{
    if(signal.aborted||d.busy)return;
-   clearTimeout(d.timer);d.busy=true;status.textContent='Сохранение…';draw();
+   clearTimeout(d.timer);d.busy=true;report('Сохранение…');draw();
    try{
     if(art.dirty){
      if(art.changed){
@@ -326,7 +327,7 @@ export class CharacterArtwork {
      if(!signal.aborted)await identity.setAvatar(next);
      avatar.dirty=false;
     }
-    status.textContent='';
+    report('');
    }catch(e){failed(e);}
    finally{if(!signal.aborted){d.busy=false;draw();if(d.closing)this.close();}}
   };

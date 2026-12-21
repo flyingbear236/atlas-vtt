@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 
 	"planar/internal/dice"
 	"planar/internal/maptools"
@@ -53,8 +54,12 @@ type Session struct {
 	edits                editorHistory
 	editing              *editorMutation
 	npcRecording         *npcRecording
-	ID                   string                                `json:"id"`
-	Name                 string                                `json:"name"`
+	ID                   string          `json:"id"`
+	Name                 string          `json:"name"`
+	Cover                string          `json:"cover,omitempty"`
+	LobbyAppearance      json.RawMessage `json:"lobbyAppearance,omitempty"`
+	sceneCount           int
+	publishedSceneCount  int
 	Invite               string                                `json:"invite"`
 	PlayerInvitations    map[string]playerInvitation           `json:"playerInvitations,omitempty"`
 	Members              map[string]*Member                    `json:"members"`

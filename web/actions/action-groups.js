@@ -1,7 +1,10 @@
+import {itemStacks} from '../characters/item-stacks.js';
+
 // Presentation only. The executor continues to address an action by its
 // definition ID and the exact inventory item instance ID (sourceId).
 export function groupSheetActionSources(snapshot, sections) {
   const byEntry = new Map(), handled = new Set(), groups = new Map();
+  const stacks = itemStacks(snapshot).byItem;
   const available = new Map();
   for (const choice of [...(snapshot.effective?.actionSources || []), ...(snapshot.inactiveActionSources || [])]) {
     if (!Object.hasOwn(snapshot.actionSelectors || {}, choice.actionId)) continue;
@@ -16,11 +19,12 @@ export function groupSheetActionSources(snapshot, sections) {
     if (!choices?.length) continue;
     handled.add(key);
     for (const choice of choices) {
-      const sourceKey = choice.sourceId ? `item:${choice.sourceId}` : `action:${actionId}`;
+      const stack = stacks.get(choice.sourceId);
+      const sourceKey = stack ? `object:${stack.objectId}` : choice.sourceId ? `item:${choice.sourceId}` : `action:${actionId}`;
       const groupId = section.configured ? `${section.id}\0${sourceKey}` : sourceKey;
       let group = groups.get(groupId);
       if (!group) {
-        group = {sourceId: choice.sourceId || '', choices: []};
+        group = {sourceId: stack?.item.id || choice.sourceId || '', choices: []};
         groups.set(groupId, group);
         if (!byEntry.has(key)) byEntry.set(key, []);
         byEntry.get(key).push(group);

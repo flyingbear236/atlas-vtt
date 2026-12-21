@@ -385,6 +385,13 @@ func nativePresetFields(current CharacterPresetDefinition, req presetEditorSaveR
 	}
 	fields := maps.Clone(current.Source.Values())
 	fields["name"] = p.Name
+	if p.Hotkeys != nil {
+		if hotkeys := hotkeysTOML(p.Hotkeys, true); hotkeys != nil {
+			fields["hotkeys"] = hotkeys
+		} else {
+			delete(fields, "hotkeys")
+		}
+	}
 	for key, value := range map[string]string{"kind": p.Kind, "artwork": p.Artwork, "avatar": p.AvatarAssetID} {
 		if value == "" {
 			delete(fields, key)

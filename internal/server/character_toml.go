@@ -47,6 +47,7 @@ type characterTOMLBody struct {
 	PortraitText       string           `toml:"portrait_text,omitempty"`
 	ArtworkMode        string           `toml:"artwork_mode,omitempty"` // "placeholder" is distinct from inheritance.
 	Actions            []string         `toml:"actions,omitempty"`
+	Hotkeys            map[string]any   `toml:"hotkeys,omitempty"`
 	Stats              map[string]any   `toml:"stats,omitempty"`
 	ResourceInitial    map[string]any   `toml:"resource_initial,omitempty"`
 	ResourceCurrent    map[string]any   `toml:"resource_current,omitempty"`
@@ -135,6 +136,7 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 	}
 	body := characterTOMLBody{TimedEffects: instance.TimedEffects, Portrait: portrait, PortraitText: instance.PortraitText, ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, Persistent: true,
 		Materialized: instance.Materialized != nil, Artwork: artwork, ArtworkMode: mode,
+		Hotkeys:          hotkeysTOML(instance.Hotkeys, false),
 		InheritInventory: instance.InheritInventory, InheritEffects: instance.InheritEffects, InheritFields: instance.InheritFields, ResourceCurrent: characterTOMLValues(instance.ResourceCurrent), StatFieldOverrides: maps.Clone(instance.StatFieldOverrides), Inventory: inventoryTOML(instance.Inventory), EffectIDs: instance.EffectIDs}
 	if instance.Appearance != nil {
 		data, err := json.Marshal(instance.Appearance)
@@ -245,6 +247,10 @@ func DecodeCharacterTOML(data []byte, media map[string]string, registry Effectiv
 		return CharacterInstance{}, err
 	}
 	instance.EffectIDs = b.EffectIDs
+	instance.Hotkeys, err = decodeHotkeys(b.Hotkeys, false)
+	if err != nil {
+		return CharacterInstance{}, err
+	}
 	instance.InheritInventory, instance.InheritEffects, instance.InheritFields = b.InheritInventory, b.InheritEffects, b.InheritFields
 	if b.V04 != nil {
 		instance.V04, err = defs.NewRulesetFields(*b.V04)
@@ -401,7 +407,7 @@ func sameCharacterDocument(left, right characterTOMLDocument) bool {
 	a, b := left.Character, right.Character
 	return left.SchemaVersion == right.SchemaVersion && a.ID == b.ID && a.Name == b.Name && a.PresetID == b.PresetID &&
 		a.Appearance == b.Appearance && a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.InheritInventory == b.InheritInventory && a.InheritEffects == b.InheritEffects && a.InheritFields == b.InheritFields && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
-		slices.Equal(a.Actions, b.Actions) && equalCharacterTOMLMap(a.Stats, b.Stats) && equalCharacterTOMLMap(a.ResourceInitial, b.ResourceInitial) && equalCharacterTOMLMap(a.ResourceCurrent, b.ResourceCurrent)
+		slices.Equal(a.Actions, b.Actions) && equalCharacterTOMLMap(a.Hotkeys, b.Hotkeys) && equalCharacterTOMLMap(a.Stats, b.Stats) && equalCharacterTOMLMap(a.ResourceInitial, b.ResourceInitial) && equalCharacterTOMLMap(a.ResourceCurrent, b.ResourceCurrent)
 }
 
 func equalCharacterTOMLMap(a, b map[string]any) bool {

@@ -82,7 +82,7 @@ type campaignActor struct {
 }
 
 func catalogSession(ss *Session) *Session {
-	head := &Session{ID: ss.ID, Name: ss.Name, Invite: ss.Invite, Keys: maps.Clone(ss.Keys), Members: make(map[string]*Member, len(ss.Members)), PlayerInvitations: maps.Clone(ss.PlayerInvitations)}
+	head := &Session{ID: ss.ID, Name: ss.Name, Cover: ss.Cover, Invite: ss.Invite, Keys: maps.Clone(ss.Keys), Members: make(map[string]*Member, len(ss.Members)), PlayerInvitations: maps.Clone(ss.PlayerInvitations), sceneCount: len(ss.Scenes), publishedSceneCount: ss.visibleSceneCount(false)}
 	for id, m := range ss.Members {
 		copy := *m
 		head.Members[id] = &copy

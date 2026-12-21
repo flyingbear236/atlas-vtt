@@ -38,6 +38,7 @@ type CharacterPresetDefinition struct {
 	Artwork            string                    `json:"artwork,omitempty"`
 	Stats              map[string]defs.StatValue `json:"stats,omitempty"`
 	ActionIDs          []string                  `json:"actionIds,omitempty"`
+	Hotkeys            characterHotkeys          `json:"hotkeys,omitempty"`
 	Inventory          []InventoryItem           `json:"inventory,omitempty"`
 	EffectIDs          []string                  `json:"effectIds,omitempty"`
 	V04                *defs.RulesetFields       `json:"v04,omitempty"`
@@ -63,6 +64,7 @@ type CharacterInstance struct {
 	TimedEffects       []TimedEffect             `json:"timedEffects,omitempty"`
 	ID                 string                    `json:"id"`
 	PresetID           string                    `json:"presetId,omitempty"`
+	Hotkeys            characterHotkeys          `json:"hotkeys,omitempty"`
 	Name               string                    `json:"name"`
 	AvatarAssetID      *string                   `json:"avatarAssetId,omitempty"`
 	ArtworkPath        string                    `json:"artworkPath,omitempty"`
@@ -439,6 +441,9 @@ func ValidateEffectiveRegistry(registry EffectiveRegistry) error {
 }
 
 func ValidateCharacterInstance(instance CharacterInstance, registry EffectiveRegistry) error {
+	if err := instance.Hotkeys.validate(); err != nil {
+		return err
+	}
 	if err := defs.ValidateID(instance.ID); err != nil {
 		return fmt.Errorf("character id: %w", err)
 	}
@@ -628,6 +633,9 @@ func validateActionDefinition(definition ActionDefinition, stats map[string]defs
 }
 
 func validatePresetDefinition(definition CharacterPresetDefinition, registry EffectiveRegistry) error {
+	if err := definition.Hotkeys.validate(); err != nil {
+		return err
+	}
 	if err := defs.ValidateID(definition.ID); err != nil {
 		return fmt.Errorf("preset id: %w", err)
 	}
@@ -686,6 +694,7 @@ func clonePresetDefinition(definition CharacterPresetDefinition) CharacterPreset
 	}
 	definition.ActionIDs = append([]string(nil), definition.ActionIDs...)
 	definition.Inventory = slices.Clone(definition.Inventory)
+	definition.Hotkeys = maps.Clone(definition.Hotkeys)
 	definition.EffectIDs = slices.Clone(definition.EffectIDs)
 	definition.StatFieldOverrides = maps.Clone(definition.StatFieldOverrides)
 	return definition
@@ -694,6 +703,7 @@ func clonePresetDefinition(definition CharacterPresetDefinition) CharacterPreset
 func cloneCharacterInstance(instance CharacterInstance) CharacterInstance {
 	instance.TimedEffects = slices.Clone(instance.TimedEffects)
 	instance.Inventory = slices.Clone(instance.Inventory)
+	instance.Hotkeys = maps.Clone(instance.Hotkeys)
 	instance.EffectIDs = slices.Clone(instance.EffectIDs)
 	instance.UnplacedOwnerIDs = slices.Clone(instance.UnplacedOwnerIDs)
 	if instance.Materialized != nil {

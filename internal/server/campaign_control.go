@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -48,10 +49,27 @@ func (h *campaignHub) controlHTTP(w http.ResponseWriter, r *http.Request, next h
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	var req struct{ Session, Account, Operation, Name string }
+	var req accountOperation
 	if len(body) > 0 && json.Unmarshal(body, &req) != nil {
 		http.Error(w, "invalid request", 400)
 		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/auth/admin" && req.Operation == "password" {
+		w.Header().Set("Cache-Control", "no-store")
+		if !allowPlayerRequest(w, r) {
+			return
+		}
+		if !h.accessServer().lobbyAdmin(r) {
+			fail(w, 403, "Управление аккаунтами доступно администратору")
+			return
+		}
+		// Derive passwords before reserving campaigns, then check access again
+		// in the coordinator before committing.
+		hashes := h.root.prepareAccountPasswords(w, r, req)
+		if hashes == nil {
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), preparedPasswordsKey{}, hashes))
 	}
 	out := newResponse(w)
 	c := controlCall{done: make(chan any, 1)}
@@ -68,7 +86,11 @@ func (h *campaignHub) controlHTTP(w http.ResponseWriter, r *http.Request, next h
 		switch r.URL.Path {
 		case "/api/join", "/api/auth/accept":
 			ids[req.Session] = true
-		case "/api/auth/invitations", "/api/auth/delete-campaign":
+		case "/api/auth/invitations":
+			if req.Operation != "list" {
+				ids[r.URL.Query().Get("session")] = true
+			}
+		case "/api/auth/delete-campaign":
 			ids[r.URL.Query().Get("session")] = true
 		case "/api/auth/credentials":
 			include(s.playerFromCookie(r))
@@ -78,6 +100,16 @@ func (h *campaignHub) controlHTTP(w http.ResponseWriter, r *http.Request, next h
 			if ac := s.playerFromCookie(r); ac != nil && ac.Admin {
 				if req.Operation == "access" {
 					ids[req.Session] = true
+				}
+				if req.Operation == "accessBatch" && len(req.Sessions) <= 64 && len(req.Accounts) <= 128 {
+					for _, id := range req.Sessions {
+						ids[id] = true
+					}
+				}
+				if req.Operation == "password" && len(req.Accounts) <= maxAdminPasswordBatch {
+					for _, id := range req.Accounts {
+						include(s.players.Accounts[id])
+					}
 				}
 				if req.Operation == "delete" {
 					include(s.players.Accounts[req.Account])

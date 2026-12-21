@@ -65,6 +65,7 @@ type peer struct {
 	characterBaseline            *characterSnapshot
 	movementPreviewAt            time.Time
 	mapEventAt                   time.Time
+	mapEmoteAt                   time.Time
 	mapSyncAt                    time.Time
 	mapEventBudget               float64
 	mapSender                    string
@@ -189,6 +190,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name       string
 		UseAccount bool
+		Cover      string
 	}
 	if !decode(w, r, &req) {
 		return
@@ -196,7 +198,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if req.UseAccount && !allowPlayerRequest(w, r) {
 		return
 	}
-	if len(req.Name) > 120 {
+	if !coverPreset(req.Cover, false) {
+		fail(w, 400, "Неизвестный пресет обложки")
+		return
+	}
+	if len([]rune(req.Name)) > 120 {
 		fail(w, 400, "Слишком длинное название")
 		return
 	}
@@ -235,7 +241,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	scene := newScene(sceneID, "Сцена 1")
 	scene.Published = true
 	ss := &Session{
-		ID: id(), Name: req.Name, Invite: id(), Members: map[string]*Member{m.ID: m}, Keys: keys,
+		ID: id(), Name: req.Name, Cover: req.Cover, Invite: id(), Members: map[string]*Member{m.ID: m}, Keys: keys,
 		Assets: map[string]raster.Asset{}, CampaignRevision: 1, RegistryRevision: 1, CharacterRevision: 1, LibraryRevision: 1, DefinitionOperations: map[string]DefinitionOperationReceipt{}, Scenes: map[string]*Scene{sceneID: scene},
 		Ruleset:            cloneRulesetSnapshot(s.defaultRuleset),
 		CombatSettings:     maptools.CombatSettings{ActionRollMode: "manual", TurnIndicator: "arrow"},
@@ -276,7 +282,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	s.diagnostic(slog.LevelInfo, "campaign.created", "campaign", ss.ID, "scenes", 1)
 	w.Header().Set("Cache-Control", "no-store")
 	if owner != nil {
-		reply(w, campaignAccess{Session: ss.ID, Name: ss.Name, Member: m.ID, CanDelete: true})
+		card := ss.lobbyCard(m)
+		card.Member, card.CanDelete = m.ID, true
+		reply(w, card)
 		return
 	}
 	reply(w, map[string]any{"session": ss.ID, "key": m.Secret, "invite": ss.Invite})

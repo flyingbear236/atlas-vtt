@@ -68,6 +68,11 @@ type Server struct {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/appearance", serveAppearance)
+	mux.HandleFunc("GET /api/lobby/cover", s.lobbyCoverImage)
+	mux.HandleFunc("POST /api/lobby/cover", s.routeCampaign((*Server).uploadLobbyCover))
+	mux.HandleFunc("POST /api/lobby/campaign", s.routeCampaign((*Server).updateCampaignCard))
+	mux.HandleFunc("GET /api/lobby/appearance", s.routeCampaign((*Server).campaignLooks))
+	mux.HandleFunc("POST /api/lobby/appearance", s.routeCampaign((*Server).campaignLooks))
 	mux.HandleFunc("POST /api/sessions", s.create)
 	mux.HandleFunc("GET /api/campaign/export", s.exportSnapshotHTTP)
 	mux.HandleFunc("POST /api/campaign/import/preview", s.importSnapshotHTTP)

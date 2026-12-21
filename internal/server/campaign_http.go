@@ -87,7 +87,11 @@ func (s *Server) routeCampaign(handler func(*Server, http.ResponseWriter, *http.
 			return
 		}
 		cid := r.URL.Query().Get("session")
-		if _, m := s.hub.accessServer().authorizeSession(r, s.hub.accessHead(cid)); m == nil {
+		access := s.hub.accessServer()
+		head := s.hub.accessHead(cid)
+		_, member := access.authorizeSession(r, head)
+		admin := r.URL.Path == "/api/lobby/appearance" && head != nil && access.lobbyAdmin(r)
+		if member == nil && !admin {
 			http.Error(w, "campaign unavailable", 403)
 			return
 		}

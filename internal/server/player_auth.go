@@ -22,6 +22,7 @@ type playerAccount struct {
 	Name               string            `json:"name"`
 	Password           identity.Password `json:"password"`
 	Version            string            `json:"version"`
+	PasswordChangedAt  int64             `json:"passwordChangedAt,omitempty"`
 	Admin              bool              `json:"admin,omitempty"`
 	CanCreateCampaigns *bool             `json:"canCreateCampaigns,omitempty"`
 	Members            map[string]string `json:"members"` // campaign ID -> member ID
@@ -30,6 +31,7 @@ type playerAccount struct {
 type playerInvitation struct {
 	Password           string `json:"password"`
 	ExpiresAt          int64  `json:"expiresAt"`
+	Label              string `json:"label,omitempty"`
 	CanCreateCampaigns bool   `json:"canCreateCampaigns,omitempty"`
 }
 
@@ -209,6 +211,46 @@ type campaignAccess struct {
 	Name      string `json:"name"`
 	Member    string `json:"member,omitempty"`
 	CanDelete bool   `json:"canDelete,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Cover     string `json:"cover,omitempty"`
+	Scenes    int    `json:"scenes"`
+	People    int    `json:"people"`
+}
+
+func (ss *Session) visibleSceneCount(gm bool) int {
+	if ss.Scenes == nil {
+		if gm {
+			return ss.sceneCount
+		}
+		return ss.publishedSceneCount
+	}
+	if gm {
+		return len(ss.Scenes)
+	}
+	count := 0
+	for _, scene := range ss.Scenes {
+		if scene.Published {
+			count++
+		}
+	}
+	return count
+}
+
+func (ss *Session) lobbyCard(member *Member) campaignAccess {
+	gm := memberIsGM(member)
+	card := campaignAccess{Session: ss.ID, Name: ss.Name, Cover: ss.Cover, Scenes: ss.visibleSceneCount(gm)}
+	if member != nil {
+		card.Role = "player"
+		if gm {
+			card.Role, card.CanDelete = "gm", true
+		}
+	}
+	for _, entry := range ss.Members {
+		if !entry.Revoked {
+			card.People++
+		}
+	}
+	return card
 }
 
 type playerView struct {
@@ -230,15 +272,17 @@ func (s *Server) playerView(account *playerAccount) *playerView {
 	for id, memberID := range account.Members {
 		ss := s.sessions[id]
 		if member := account.member(ss, memberID); member != nil {
-			result.Campaigns = append(result.Campaigns, campaignAccess{
-				Session: id, Name: ss.Name, Member: memberID, CanDelete: account.Admin || memberIsGM(member),
-			})
+			card := ss.lobbyCard(member)
+			card.Member, card.CanDelete = memberID, account.Admin || card.CanDelete
+			result.Campaigns = append(result.Campaigns, card)
 		}
 	}
 	if account.Admin {
 		for id, ss := range s.sessions {
 			if account.member(ss, account.Members[id]) == nil {
-				result.OtherCampaigns = append(result.OtherCampaigns, campaignAccess{Session: id, Name: ss.Name, CanDelete: true})
+				card := ss.lobbyCard(nil)
+				card.CanDelete = true
+				result.OtherCampaigns = append(result.OtherCampaigns, card)
 			}
 		}
 		sortCampaigns(result.OtherCampaigns)
@@ -306,7 +350,7 @@ func (s *Server) playerStatus(w http.ResponseWriter, r *http.Request) {
 	for _, entry := range req.Legacy[:min(len(req.Legacy), 12)] {
 		if ss := s.sessions[entry.Session]; ss != nil && entry.Key != "" {
 			if member := ss.Members[ss.Keys[entry.Key]]; member != nil && !member.Revoked {
-				legacy = append(legacy, campaignAccess{Session: ss.ID, Name: ss.Name, CanDelete: memberIsGM(member)})
+				legacy = append(legacy, ss.lobbyCard(member))
 			}
 		}
 	}
@@ -412,6 +456,7 @@ func (s *Server) changePlayerCredentials(w http.ResponseWriter, r *http.Request)
 		account.Name, account.Version = req.Name, id()
 		if req.Password != "" {
 			account.Password = password
+			account.PasswordChangedAt = time.Now().Unix()
 		}
 		oldDirty := s.dirty
 		affected := make([]*Session, 0, len(account.Members))
@@ -456,23 +501,31 @@ func (ss *Session) playerInvitation(token string, now int64) (playerInvitation, 
 }
 
 func (s *Server) inspectPlayerInvitation(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Session, Invite string }
+	var req struct {
+		Session, Invite string
+		Legacy          bool
+	}
 	if !decode(w, r, &req) {
 		return
 	}
 	s.mu.Lock()
 	ss := s.sessions[req.Session]
 	invite, ok := ss.playerInvitation(req.Invite, time.Now().Unix())
-	var name string
+	if req.Legacy {
+		ok = ss != nil && req.Invite != "" && req.Invite == ss.Invite
+		invite = playerInvitation{}
+	}
+	var result map[string]string
 	if ok {
-		name = ss.Name
+		result = map[string]string{"campaign": ss.Name, "cover": ss.Cover, "scenes": strconv.Itoa(ss.visibleSceneCount(false)),
+			"password": invite.Password, "canCreateCampaigns": strconv.FormatBool(invite.CanCreateCampaigns), "expiresAt": strconv.FormatInt(invite.ExpiresAt, 10)}
 	}
 	s.mu.Unlock()
 	if !ok {
 		fail(w, http.StatusForbidden, invalidInvitation)
 		return
 	}
-	reply(w, map[string]string{"campaign": name, "password": invite.Password})
+	reply(w, result)
 }
 
 type managedInvitation struct {
@@ -483,6 +536,9 @@ type managedInvitation struct {
 func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Operation, Token   string
+		Tokens             []string
+		Count              int
+		Label              string
 		CanCreateCampaigns bool
 	}
 	if !decode(w, r, &req) {
@@ -503,6 +559,7 @@ func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request)
 	}
 	now := time.Now().Unix()
 	invitations := ss.PlayerInvitations
+	var created []string
 	if req.Operation != "list" {
 		if s.stopping {
 			s.mu.Unlock()
@@ -517,32 +574,68 @@ func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request)
 		}
 		switch req.Operation {
 		case "create":
-			if len(invitations) >= identity.MaxInvitations {
+			if req.Count == 0 {
+				req.Count = 1
+			}
+			if req.Count < 1 || req.Count > 50 || len([]rune(req.Label)) > 60 {
+				s.mu.Unlock()
+				fail(w, 400, "Проверьте количество приглашений и длину метки")
+				return
+			}
+			if len(invitations)+req.Count > identity.MaxInvitations {
 				s.mu.Unlock()
 				fail(w, http.StatusConflict, "Слишком много активных приглашений. Отзовите одно из них")
 				return
 			}
-			req.Token = id()
-			invitations[req.Token] = playerInvitation{
-				Password: identity.NewInvitationPassword(), ExpiresAt: now + int64(identity.InvitationTTL/time.Second),
-				CanCreateCampaigns: req.CanCreateCampaigns,
+			active := len(invitations)
+			for _, other := range s.sessions {
+				if other == ss {
+					continue
+				}
+				for _, invite := range other.PlayerInvitations {
+					if invite.ExpiresAt > now {
+						active++
+					}
+				}
 			}
-		case "rotate", "revoke", "campaignCreation":
-			invite, ok := invitations[req.Token]
-			if !ok {
+			if active+req.Count > 1000 {
 				s.mu.Unlock()
-				fail(w, http.StatusForbidden, invalidInvitation)
+				fail(w, 409, "Достигнут лимит в 1000 активных приглашений на сервере")
 				return
 			}
-			switch req.Operation {
-			case "rotate":
-				invite.Password = identity.NewInvitationPassword()
-				invitations[req.Token] = invite
-			case "revoke":
-				delete(invitations, req.Token)
-			case "campaignCreation":
-				invite.CanCreateCampaigns = req.CanCreateCampaigns
-				invitations[req.Token] = invite
+			for range req.Count {
+				req.Token = id()
+				invitations[req.Token] = playerInvitation{
+					Password: identity.NewInvitationPassword(), ExpiresAt: now + int64(identity.InvitationTTL/time.Second),
+					Label: strings.TrimSpace(req.Label), CanCreateCampaigns: req.CanCreateCampaigns,
+				}
+				created = append(created, req.Token)
+			}
+		case "rotate", "revoke", "campaignCreation":
+			if len(req.Tokens) == 0 {
+				req.Tokens = []string{req.Token}
+			}
+			tokens := make(map[string]bool, len(req.Tokens))
+			for _, token := range req.Tokens {
+				if _, ok := invitations[token]; !ok {
+					s.mu.Unlock()
+					fail(w, http.StatusForbidden, invalidInvitation)
+					return
+				}
+				tokens[token] = true
+			}
+			for token := range tokens {
+				invite := invitations[token]
+				switch req.Operation {
+				case "rotate":
+					invite.Password = identity.NewInvitationPassword()
+					invitations[token] = invite
+				case "revoke":
+					delete(invitations, token)
+				case "campaignCreation":
+					invite.CanCreateCampaigns = req.CanCreateCampaigns
+					invitations[token] = invite
+				}
 			}
 		default:
 			s.mu.Unlock()
@@ -571,12 +664,13 @@ func (s *Server) managePlayerInvitations(w http.ResponseWriter, r *http.Request)
 		}
 		return active[i].ExpiresAt > active[j].ExpiresAt
 	})
-	reply(w, map[string]any{"invitations": active, "selected": req.Token})
+	reply(w, map[string]any{"invitations": active, "selected": req.Token, "created": created, "limit": identity.MaxInvitations})
 }
 
 func (s *Server) acceptPlayerInvitation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Session, Invite, Name, Password string
+		Mode                            string
 		UseCookie                       bool
 		Remember                        *bool
 	}
@@ -610,6 +704,16 @@ func (s *Server) acceptPlayerInvitation(w http.ResponseWriter, r *http.Request) 
 		}
 		accountID = s.players.byName[strings.ToLower(account.Name)]
 	} else {
+		if req.Mode == "new" && account != nil {
+			s.mu.Unlock()
+			fail(w, http.StatusConflict, "Это имя уже занято. Войдите в аккаунт или выберите другое имя")
+			return
+		}
+		if req.Mode == "existing" && account == nil {
+			s.mu.Unlock()
+			fail(w, http.StatusUnauthorized, invalidCredentials)
+			return
+		}
 		if account == nil && subtle.ConstantTimeCompare([]byte(req.Password), []byte(invite.Password)) != 1 {
 			s.mu.Unlock()
 			fail(w, http.StatusUnauthorized, invalidCredentials)

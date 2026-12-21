@@ -127,7 +127,7 @@ func validID(s string) bool {
 // Load once before compiling rulesets. The client receives the exact same bytes.
 func Load(dir string) (*Catalog, error) {
 	var raw []json.RawMessage
-	for _, name := range []string{"core", "future"} {
+	for _, name := range []string{"core", "future", "cs2", "tside", "tside-bird"} {
 		data, err := bundled.ReadFile("atlas-appearance-" + name + ".json")
 		if err != nil {
 			return nil, err
@@ -164,6 +164,55 @@ func Load(dir string) (*Catalog, error) {
 		}
 	}
 	return build(raw)
+}
+
+// Validate a studio configuration against the same package rules as the
+// built-in catalog. Studio choices apply to previews for this campaign.
+func (c *Catalog) Studio(extra []json.RawMessage, disabled []string) error {
+	var base []json.RawMessage
+	if err := json.Unmarshal(c.JSON, &base); err != nil {
+		return err
+	}
+	positions := make(map[string]int, len(base)+len(extra))
+	ids := make([]string, 0, len(base)+len(extra))
+	for i, entry := range base {
+		var metadata Package
+		if err := json.Unmarshal(entry, &metadata); err != nil {
+			return err
+		}
+		positions[metadata.ID] = i
+		ids = append(ids, metadata.ID)
+	}
+	seen := map[string]bool{}
+	for _, entry := range extra {
+		var metadata Package
+		if err := json.Unmarshal(entry, &metadata); err != nil {
+			return err
+		}
+		if seen[metadata.ID] {
+			return fmt.Errorf("duplicate appearance pack %q", metadata.ID)
+		}
+		seen[metadata.ID] = true
+		if i, ok := positions[metadata.ID]; ok {
+			base[i] = entry
+		} else {
+			positions[metadata.ID] = len(base)
+			base = append(base, entry)
+			ids = append(ids, metadata.ID)
+		}
+	}
+	blocked := make(map[string]bool, len(disabled))
+	for _, id := range disabled {
+		blocked[id] = true
+	}
+	packs := make([]json.RawMessage, 0, len(base))
+	for i, entry := range base {
+		if !blocked[ids[i]] {
+			packs = append(packs, entry)
+		}
+	}
+	_, err := build(packs)
+	return err
 }
 
 func build(raw []json.RawMessage) (*Catalog, error) {

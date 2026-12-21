@@ -148,16 +148,48 @@ export class BestiaryActions{
   const f=await this.dialog('Переименовать персонажа',nameField('Название',e.name));
   if(f)this.update(e,canPlaceSaved(e),{},f.get('name').trim());
  }
- duplicate(entries,folder){
+ duplicate(entries,folder,ownerIds=[]){
   for(const e of unique(entries)){
    const source=e.preset?{presetId:e.id}:{};
-   if(!this.o.queue('characterCreateSaved',{...source,characterName:(e.name.slice(0,72)+' — копия'),collection:{source:e.preset?'':e.id,folder:folder??e.folder??''}}))break;
+   if(!this.o.queue('characterCreateSaved',{...source,token:{ownerIds},characterName:(e.name.slice(0,72)+' — копия'),collection:{source:e.preset?'':e.id,folder:folder??e.folder??''}}))break;
+  }
+ }
+ dropToCollection(entries,folder,same){
+  if(this.p.tab==='collection')return this.move(entries,folder);
+  if(!same)return this.duplicate(entries,folder);
+  for(const entry of unique(entries))if(!this.update(entry,true,{folder}))break;
+ }
+ async dropToPlayer(entries,owner,same){
+  const session=this.o.identity(),scene=this.o.context(),owners=this.o.owners();
+  if(!owners.length)return this.o.toast('В кампании пока нет игроков');
+  if(!owner){
+   if(owners.length===1)owner=owners[0].id;
+   else{
+    const form=await this.dialog('Выбрать игрока',field('Игрок','<select name="owner">'+owners.map(m=>option(m.id,m.name)).join('')+'</select>'),'Назначить');
+    if(!form)return;
+    owner=form.get('owner');
+   }
+  }
+  if(session!==this.o.identity()||scene!==this.o.context()||!this.o.allowed()||!this.o.owners().some(m=>m.id===owner))return;
+  const ownerIds=[owner];
+  if(!same)return this.duplicate(entries,undefined,ownerIds);
+  for(const entry of unique(entries)){
+   try{
+    const data=entry.preset?null:await this.o.load(undefined,{ownership:entry.id});
+    if(session!==this.o.identity()||scene!==this.o.context()||!this.o.allowed())return;
+    if(data?.placements?.length){
+     for(const placement of data.placements){
+      const owners=placement.ownerIds||[];
+      if(!owners.includes(owner)&&!this.o.assignPlacedOwner(placement,[...owners,owner],entry.id))return;
+     }
+    }else if(!this.update(entry,true,{owners:[...new Set([...(entry.ownerIds||[]),owner])]}))return;
+   }catch(error){this.o.toast(error.message);return;}
   }
  }
  async saveEntry(e,loaded){
   const data=loaded||this.p.data||await this.data();if(!data)return;
   const f=await this.dialog('Сохранить в коллекции',nameField('Имя персонажа',e.name)+folders(data,e.folder),'Сохранить','Текущее здоровье, предметы и изменения сохранятся.');
-  if(f)this.update(e,true,{folder:f.get('folder'),mode:'link'},f.get('name').trim());
+  if(f)this.update(e,true,{folder:f.get('folder')},f.get('name').trim());
  }
  async unsave(entries){
   const list=unique(entries).filter(canPlaceSaved);if(!list.length)return;

@@ -38,16 +38,19 @@ test('combined media dock fits two panes or stacks on phones',()=>{
 test('repeated sheet selections preserve the previous panel, including after collapse',()=>{
  const h=new PanelHistory('build');
  h.show('media');h.show('properties');h.show('sheet');h.show('sheet');h.close();
+ assert.equal(h.back,'properties');
  assert.equal(h.last,'sheet');
  assert.equal(h.previous,'media');
  h.forgetSelection();
  assert.equal(h.last,'media');
  h.show('members');h.show('sheet');
  assert.equal(h.previous,'members');
+ assert.equal(h.back,'members');
  h.reset('player');
  assert.equal(h.current,'');
  assert.equal(h.last,'actors');
  assert.equal(h.previous,'actors');
+ assert.equal(h.back,'');
 });
 
 test('GM modes remember separate panels, closed state and selection within a scene',t=>{
@@ -56,7 +59,7 @@ test('GM modes remember separate panels, closed state and selection within a sce
  t.after(()=>{if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;});
  const ui=Object.create(SceneWorkspace.prototype);
  let selection={element:'image-1'};
- Object.assign(ui,{mode:'build',history:new PanelHistory('build'),savedViews:new Map(),
+ Object.assign(ui,{mode:'build',history:new PanelHistory('build'),savedViews:new Map(),panelSelections:new Map(),
   getSelection:()=>selection,canSwitch:()=>true,switchTools(){selection={};},
   render(){},navigation(){},leave(){},restore(name,saved){this.show(name);selection=saved;}
  });

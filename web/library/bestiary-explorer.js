@@ -8,7 +8,7 @@ export const BESTIARY_TABS=[['scene','На сцене'],['collection','Колл�
 export const canPlaceSaved=e=>!!(e.persistent||e.preset);
 export const saveBeforeRepeating='Чтобы разместить повторно, сохраните в кампании';
 export function modeFor(e,ctrl=false){
- const copy=!canPlaceSaved(e)||(e.mode||(e.preset?'copy':'link'))==='copy';
+ const copy=!canPlaceSaved(e)||e.mode!=='link';
  return copy!==ctrl?'copy':'link';
 }
 export function placementOps(entries,ctrl=false,forced=null,count=1){
@@ -22,7 +22,7 @@ export function placementOps(entries,ctrl=false,forced=null,count=1){
  return ops;
 }
 const compare=(a,b)=>a.name.localeCompare(b.name,'ru')||rowKey(a).localeCompare(rowKey(b));
-export function catalogue(entries,dirs,tab,{floors={},byFloor=true,flat=false,ownerName=id=>id}={}){
+export function catalogue(entries,dirs,tab,{floors={},byFloor=true,flat=false,ownerName=id=>id,owners=[]}={}){
  const split=byFloor&&Object.keys(floors).length>1;
  const nodes=new Map(),items=[],labels=new Map();
  function add(path,name,kind='folder'){
@@ -34,6 +34,7 @@ export function catalogue(entries,dirs,tab,{floors={},byFloor=true,flat=false,ow
  }
  const root=add('',BESTIARY_TABS.find(([id])=>id===tab)[1]);
  if(tab==='collection')for(const dir of dirs)add(dir.slice(2));
+ if(tab==='heroes')for(const owner of owners)add(encodeURIComponent(owner.id),owner.name,'owner');
  function include(e,path){items.push(e);add(path).items.push(e);}
  for(const e of entries){
   if(tab==='collection'){
@@ -103,7 +104,7 @@ export class BestiaryExplorer {
    Object.assign(this,this.states.get(key)||{history:[''],folder:'',index:0,expanded:new Set(),collapsed:new Set()});
    this.stateKey=key;this.clearSelection();
   }
-  this.tree=catalogue(p.entries,p.data.directories||[],p.tab,{floors:p.o.floors(),byFloor:p.byFloor,flat:p.flat,ownerName:p.o.ownerName});
+  this.tree=catalogue(p.entries,p.data.directories||[],p.tab,{floors:p.o.floors(),byFloor:p.byFloor,flat:p.flat,ownerName:p.o.ownerName,owners:p.tab==='heroes'?p.o.owners():[]});
   while(this.folder&&!this.tree.nodes.has(this.folder))this.folder=libraryParent(this.folder);
   this.render();
  }
@@ -121,7 +122,8 @@ export class BestiaryExplorer {
   const branch=(n,depth)=>{
    const open=!this.collapsed.has(n.path)&&(!depth||this.expanded.has(n.path));
    const attrs='data-path="'+esc(n.path)+'"';
-   return '<div class="tree-row '+(n.path===this.folder?'active':'')+'" style="--depth:'+Math.min(depth,5)+'" '+attrs+(collection?' data-dest="'+esc(n.path)+'"':'')+'>'+
+   const drop=collection||this.panel.tab==='heroes'?' data-drop-tab="'+this.panel.tab+'" data-dest="'+esc(n.path)+'"':'';
+   return '<div class="tree-row '+(n.path===this.folder?'active':'')+'" style="--depth:'+Math.min(depth,5)+'" '+attrs+drop+'>'+
     (n.children.length?btn('expand',icon(open?'down':'right'),'tree-caret',attrs+' aria-expanded="'+open+'" data-tip="'+(open?'Свернуть':'Развернуть')+'"'):'<span style="width:16px;flex:none"></span>')+
     btn('folder',icon(n.kind==='floor'?'layers':n.kind==='owner'?'person':'folder')+'<span>'+esc(n.name)+'</span>','tree-open',attrs+' data-tip="'+esc(n.name)+'"')+'</div>'+
     (open?n.children.map(c=>branch(c,depth+1)).join(''):'');
@@ -135,7 +137,9 @@ export class BestiaryExplorer {
   el.querySelectorAll('.crumb-sep').forEach(n=>n.textContent='›');
   for(const b of el.querySelectorAll('button')){
    b.dataset.tip=b.title;b.removeAttribute('title');
-   if(this.panel.tab==='collection')b.dataset.dest=b.dataset.folderDest;
+   if(this.panel.tab==='collection'||this.panel.tab==='heroes'){
+    b.dataset.dropTab=this.panel.tab;b.dataset.dest=b.dataset.folderDest;
+   }
   }
   if(this.panel.query.trim())el.insertAdjacentHTML('beforeend','<span class="crumb-sep">› Поиск</span>');
   el.scrollLeft=el.scrollWidth;

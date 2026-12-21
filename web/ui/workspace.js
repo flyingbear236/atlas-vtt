@@ -1,4 +1,6 @@
 import {tabs as settingsPages} from './settings-pages.js';
+import {reactionNames,paintReactionPreviews} from '../tokens/token-emotes.js';
+import {ActionShortcuts} from '../actions/action-shortcuts.js';
 
 // The workspace changes navigation only. Permissions and combat state come from the server.
 const $=id=>document.getElementById(id);
@@ -92,8 +94,11 @@ export class PanelHistory {
  reset(role){
   this.role=role;this.current='';this.previous=role==='player'?'actors':role==='build'?'media':'bestiary';
   this.last=this.previous;
+  this.back=this.lastOpen='';
  }
  show(name){
+  if(this.lastOpen&&name!==this.lastOpen)this.back=this.lastOpen;
+  this.lastOpen=name;
   if(name!=='sheet'&&name!=='properties')this.previous=name;
   this.current=this.last=name;
  }
@@ -109,10 +114,16 @@ export class SceneWorkspace {
   this.mode=load(modeKey)==='build'?'build':'game';
   this.history=new PanelHistory(this.mode);
   this.savedViews=new Map();
+  this.panelSelections=new Map();
   this.dock=$('sceneDock');this.edge=$('panelEdge');this.handle=$('sidebarResize');
   this.width=Number(load(widthKey))||360;
   this.mediaWidth=Number(load(mediaWidthKey))||620;
   this.tabs=$('sceneTabs');
+  this.back=$('dockBack');
+  this.back.onclick=()=>{
+   const name=this.history.back,go=()=>this.restore(name,this.panelSelections.get(name));
+   if(name&&this.canSwitch(go))go();
+  };
   for(const [name,b] of Object.entries(buttons)){
    b.dataset.panel=name;
    if(name!=='members'&&name!=='areas'){
@@ -139,8 +150,8 @@ export class SceneWorkspace {
  get current(){return this.history.current;}
  get role(){return this.history.role;}
  saveView(){
-  const {current,last,previous}=this.history;
-  this.savedViews.set(this.role,{current,last,previous,selection:this.getSelection()});
+  const {current,last,previous,back,lastOpen}=this.history;
+  this.savedViews.set(this.role,{current,last,previous,back,lastOpen,selection:this.getSelection()});
  }
  rememberView(){
   this.saveView();
@@ -152,12 +163,14 @@ export class SceneWorkspace {
   if(!saved)return;
   this.history.previous=saved.previous;
   this.history.last=saved.last;
+  this.history.back=saved.back;
+  this.history.lastOpen=saved.lastOpen;
   this.render();
   if(saved.current)this.restore(saved.current,saved.selection);
  }
  sync({gm,preview,scene,combat,paused,pending}){
   const role=gm?this.mode:'player';
-  if(this.scene!==scene)this.savedViews.clear();
+  if(this.scene!==scene){this.savedViews.clear();this.panelSelections.clear();}
   if(this.scene!==scene||this.role!==role){
    this.close();this.scene=scene;this.history.reset(role);this.render();
   }
@@ -190,6 +203,7 @@ export class SceneWorkspace {
   if(this.tabs.dataset.mode!==role){
    this.tabs.dataset.mode=role;
    for(const name of order)this.tabs.append(this.buttons[name]);
+   this.tabs.append($('recentCharacter'));
   }
  }
  switchTo(mode){
@@ -206,6 +220,7 @@ export class SceneWorkspace {
   else this.render();
  }
  show(name){
+  if(name==='sheet'||name==='properties')this.panelSelections.set(name,this.getSelection());
   if(this.current===name)return;
   if(this.role!=='player'&&!sections[this.role].includes(name)){
    const mode=sections.game.includes(name)?'game':sections.build.includes(name)?'build':'';
@@ -222,7 +237,7 @@ export class SceneWorkspace {
   this.history.close();this.leave(old,'');this.render();
  }
  reset(){
-  this.savedViews.clear();this.resuming=false;this.close();this.scene=null;this.history.reset(this.role);this.render();
+  this.savedViews.clear();this.panelSelections.clear();this.resuming=false;this.close();this.scene=null;this.history.reset(this.role);this.render();
  }
  selectionGone(){
   this.history.forgetSelection();
@@ -238,9 +253,11 @@ export class SceneWorkspace {
   $('sidebarToggle').setAttribute('aria-expanded',String(!!name));
   $('dockTitle').textContent=labels[name]||'';
   $('dockOptions').hidden=this.role==='player'||!['combat','obstacles'].includes(name);
-  const back=$('characterBestiaryLink');
-  back.textContent='‹ '+labels[this.history.previous];
-  back.setAttribute('aria-label','Назад · '+labels[this.history.previous]);
+  this.back.hidden=!this.history.back||this.history.back===name;
+  if(!this.back.hidden){
+   this.back.textContent='‹ '+labels[this.history.back];
+   this.back.setAttribute('aria-label','Назад · '+labels[this.history.back]);
+  }
   for(const [id,b] of Object.entries(this.buttons)){
    const on=id===name;
    b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));
@@ -297,15 +314,9 @@ export class SceneWorkspace {
 const glyph=path=>'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
 const icons={
  smile:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.1M15 9h.1',
- keys:'M2 5h20v14H2zM6 9h.5M10 9h.5M14 9h.5M18 9h.5M6 12h.5M10 12h.5M14 12h.5M18 12h.5M8 15h8',
- eye:'M2 12Q12 -3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
- person:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21q0-7 8-7t8 7'
+ eye:'M2 12Q12 -3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 };
-function iconButton(name,title,fn){
- const b=document.createElement('button');b.type='button';b.title=title;b.setAttribute('aria-label',title);
- b.innerHTML=glyph(icons[name]);b.onclick=fn;return b;
-}
-export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getState,selectedToken,actors,pick,sheet,home}){
+export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getState,selectedToken,actors,pick,home,emoteToken,sendEmote,soundEnabled,toggleEmoteSound,hotkeys}){
  const dialog=$('workspaceDialog'),finder=$('commandDialog'),placeholder=$('placeholderDialog');
  const input=finder.querySelector('input'),results=$('commandResults');
  const closeSettings=()=>settings.close(true);
@@ -319,13 +330,11 @@ export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getSta
    if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)popup.close();
   });
  }
- function stub(type){
-  const emote=type==='emote';
-  placeholder.querySelector('h2').textContent=emote?'Эмоуты персонажа':'Горячие клавиши действий';
-  placeholder.querySelector('p').textContent=emote?'Заглушка. Отправка эмоутов пока недоступна.':'Заглушка. Назначение действий на клавиши 1–6 пока недоступно. Стандартные сочетания указаны в справке.';
+ settings.keys=()=>{
+  placeholder.querySelector('h2').textContent='Горячие клавиши действий';
+  placeholder.querySelector('p').textContent='Клавиши 1–6 выполняют действия из панели. Перетащите действие из чарлиста на слот или откройте список правой кнопкой мыши.';
   placeholder.showModal();
- }
- settings.keys=()=>stub('keys');
+ };
  let choices=[];
  function drawResults(){
   const words=input.value.trim().toLowerCase().replaceAll('ё','е').split(/\s+/);
@@ -411,32 +420,62 @@ export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getSta
  tools.buttons.laser.classList.add('laser-shortcut');
  const dice=document.querySelector('#stage .quick-d20');
  if(dice)toolsBar.append(dice);
- const quick=document.createElement('div');quick.className='actor-shortcuts';quick.hidden=true;
- const actor=iconButton('person','Открыть чарлист',sheet),name=document.createElement('span');
- actor.append(name);
- const actorMenu=flyout('Выбрать персонажа','m6 9 6 6 6-6');
- actorMenu.classList.add('actor-menu');
- actorMenu.ontoggle=()=>{
-  const list=actorMenu.lastChild;list.replaceChildren();
-  if(!actorMenu.open)return;
-  const filter=document.createElement('input');filter.type='search';filter.placeholder='Найти персонажа';filter.setAttribute('aria-label',filter.placeholder);
-  const items=document.createElement('div');list.append(filter,items);
-  const state=getState(),roster=actors().filter(t=>canPickActor(t,isGM(),state?.you.id,state?.playerPreview));
-  filter.oninput=()=>{
-   items.replaceChildren();
-   const query=filter.value.trim().toLowerCase();
-   for(const t of roster){
-    if(!t.name.toLowerCase().includes(query))continue;
-    const b=document.createElement('button');b.type='button';b.textContent=t.name;
-    b.onclick=()=>{actorMenu.open=false;pick(t.id);};items.append(b);
-    if(items.childElementCount>=64)break;
-   }
-   if(!items.childElementCount)items.textContent='Совпадений нет';
-  };
-  filter.oninput();filter.focus();
+ const quick=document.createElement('div');quick.className='action-shortcuts';quick.hidden=true;
+ quick.setAttribute('role','group');quick.setAttribute('aria-label','Быстрые действия');
+ const emotes=flyout('Эмоуты · E',icons.smile);
+ emotes.classList.add('token-emotes');
+ emotes.firstChild.onclick=event=>{if(!emoteToken())event.preventDefault();};
+ const picker=emotes.lastChild;
+ let pickerActorId;
+ const pickerTitle=document.createElement('span'),sound=document.createElement('button'),pickerHeader=document.createElement('div');
+ pickerHeader.className='emote-picker-header';
+ sound.type='button';sound.textContent='Звук';sound.setAttribute('aria-label','Звук эмоутов');
+ sound.onclick=async()=>{
+  await toggleEmoteSound();
+  sound.setAttribute('aria-pressed',String(soundEnabled()));
  };
- quick.append(actor,actorMenu,iconButton('smile','Эмоуты · заглушка',()=>stub('emote')),iconButton('keys','Горячие клавиши · заглушка',()=>stub('keys')));
- document.querySelector('#stage .quick-dice-dock').append(quick);
+ pickerHeader.append(pickerTitle,sound);
+ const reactions=document.createElement('div');
+ reactions.className='emote-reactions';
+ for(const [index,label] of reactionNames.entries()){
+  const button=document.createElement('button');
+  button.type='button';button.title=label;button.setAttribute('aria-label',label);
+  button.onclick=()=>{
+   if(!sendEmote(index+1))return;
+   emotes.open=false;emotes.firstChild.focus();
+  };
+  reactions.append(button);
+ }
+ picker.append(pickerHeader,reactions);
+ emotes.ontoggle=()=>{
+  if(!emotes.open)return;
+  const token=emoteToken();
+  if(!token){emotes.open=false;return;}
+  pickerActorId=token.id;
+  pickerTitle.textContent=token.name;
+  sound.setAttribute('aria-pressed',String(soundEnabled()));
+  if(!reactions.firstChild.firstChild)paintReactionPreviews(Array.from(reactions.children));
+ };
+ const shortcuts=new ActionShortcuts(hotkeys),separator=document.createElement('span');
+ separator.className='action-shortcut-separator';separator.setAttribute('aria-hidden','true');
+ quick.append(emotes,separator,shortcuts.root);
+ const mapDock=document.querySelector('#stage .quick-dice-dock'),sheetDock=$('sceneDock');
+ const overlaySheet=matchMedia('(max-width: 940px)');
+ const mountShortcuts=()=>{
+  const parent=overlaySheet.matches&&sheetDock.dataset.panel==='sheet'?sheetDock:mapDock;
+  if(quick.parentElement!==parent)parent.append(quick);
+ };
+ mountShortcuts();
+ overlaySheet.addEventListener('change',mountShortcuts);
+ new MutationObserver(mountShortcuts).observe(sheetDock,{attributes:true,attributeFilter:['data-panel']});
+ document.addEventListener('keydown',event=>{
+  if(event.code!=='KeyE'||event.defaultPrevented||event.repeat||event.isComposing||
+     event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest?.('input,textarea,select,[contenteditable]')||
+     document.querySelector('dialog[open]')||!quick.getClientRects().length)return;
+  if(!emoteToken())return;
+  emotes.open=!emotes.open;emotes.firstChild.focus();
+  event.preventDefault();
+ });
  document.addEventListener('click',event=>{
   for(const node of flyouts)if(node.open&&!node.contains(event.target))node.open=false;
  });
@@ -450,17 +489,25 @@ export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getSta
  vision.innerHTML='<summary title="Режим просмотра и выбор персонажа" aria-label="Режим просмотра и выбор персонажа">'+glyph(icons.eye)+'<span></span><i class="header-chevron"></i></summary>';
  vision.append(visionMount);$('viewMode').before(vision);
  const summary=vision.querySelector('summary span');
+ const syncShortcuts=()=>{
+  const context=hotkeys.context(),token=emoteToken();
+  quick.hidden=!context&&!token;
+  separator.hidden=!context||!token;
+  emotes.hidden=!token;
+  shortcuts.sync(context);
+ };
  const syncActor=()=>{
   const t=selectedToken(),state=getState();
   const accessible=sheetAvailable(t,isGM(),state?.you?.id,state?.playerPreview,state?.activeTokenId);
-  quick.hidden=!accessible;
   const text=accessible?t.name:'';
-  if(name.textContent!==text)name.textContent=text;
   vision.hidden=isGM()||visionMount.hidden||!state;
   if(vision.hidden)vision.open=false;
-  if(!accessible)actorMenu.open=false;
+  const actor=emoteToken();
+  if(emotes.open&&pickerActorId!==actor?.id)emotes.open=false;
+  emotes.firstChild.setAttribute('aria-disabled',String(!actor));
   const view=state?.playerPreview?text||'Вид игрока':'Персонажи';
   if(summary.textContent!==view)summary.textContent=view;
+  syncShortcuts();
  };
  const sync=()=>{
   const state=getState(),scene=state?.scene;
@@ -474,7 +521,7 @@ export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getSta
  };
  const reset=()=>{
   for(const node of flyouts)node.open=false;
-  closeSettings();finder.close();placeholder.close();vision.open=false;quick.hidden=vision.hidden=true;
+  closeSettings();finder.close();placeholder.close();shortcuts.reset();vision.open=false;quick.hidden=vision.hidden=true;
  };
- return {sync,syncActor,setup,closeSettings,reset,vision};
+ return {sync,syncActor,syncShortcuts,shortcuts,setup,closeSettings,reset,vision};
 }

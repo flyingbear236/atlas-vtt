@@ -8,6 +8,7 @@ import {visualCombatStatus} from '../actions/action-visual-gate.js';
 import {artworkSpec} from '../scene/rendering.js';
 import {drawTagIcon,tagIconInfo} from '../rules/tag-icons.js';
 import {formatMovement} from '../combat/combat-movement.js';
+import {drawAnimatedReaction} from './token-emotes.js';
 
 export function shortCharacterID(id){return String(id||'').slice(0,8);}
 export function tokenDisplayName(token,showCharacterIDs=false){const name=token?.name||'';return showCharacterIDs&&token?.characterInstanceId?`[${shortCharacterID(token.characterInstanceId)}] ${name}`:name;}
@@ -208,7 +209,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
+export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges,emotes}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -274,15 +275,21 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   for(const {face,pose} of sight.poses.values())addItem(face.token,pose,face);
  }
  artwork.begin(items.flatMap(i=>i.diameter>=24||i.marked?[i.spec.key,`label:${appearance.id}:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
- const paintItem=(ctx,item,collectHeadings)=>{const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
+ const paintItem=(ctx,item,collectHeadings)=>{
+  const {t,x,y,diameter,spec,outside,name,reaction}=item;
+  ctx.globalAlpha=item.alpha;
+  const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;
+  if(reaction)drawAnimatedReaction(ctx,reaction,x,y,diameter,spec,image);
+  else if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);
+  else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
   const display=item.history?item.history.display:characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(!item.history&&participants&&t.characterInstanceId&&!participants.has(t.id)),active=!item.history&&participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id,arrow=active&&initiative.turnIndicator==='arrow';
-  if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||paint.muted;ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
+  if(!reaction&&(status||outOfCombat)){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||paint.muted;ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
   if(arrow){
    const tip=y-diameter/2-8;
    ctx.fillStyle='#6fdbff';ctx.strokeStyle='#13222b';ctx.lineWidth=1;
    ctx.beginPath();ctx.moveTo(x-9,tip-12);ctx.lineTo(x+9,tip-12);ctx.lineTo(x,tip);ctx.closePath();ctx.fill();ctx.stroke();
   }else if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#6fdbff';ctx.lineWidth=3;ctx.stroke();}
-  if(item.marked||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:'#f6a14e';ctx.lineWidth=outside?3:2;ctx.stroke();}
+  if(outside||item.marked&&!reaction){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:'#f6a14e';ctx.lineWidth=outside?3:2;ctx.stroke();}
   if(item.highlighted){ctx.beginPath();ctx.arc(x,y,Math.max(14,diameter/2+(item.marked||outside?13:5)),0,Math.PI*2);ctx.strokeStyle=paint.accent;ctx.lineWidth=2;ctx.stroke();}
   if(combatPicks&&!item.history&&!combatPicks.has(t.id)){
    const r=diameter/2,bx=x+r*.8,by=y-r*.8;
@@ -311,12 +318,13 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   if(effectBadges&&item.alpha>0&&showsTokenEffects(display,effectMode))drawTokenEffectBadge(ctx,item,effectTop,display.effectNames,effectMode,effectBadges,viewport);
  };
  for(const item of items){
+  if(!item.history&&item.alpha>0&&emotes?.has(item.t.id)){item.reaction=emotes.get(item.t.id);animating=true;}
   // The chosen observer is painted once, above the mask, with the same
   // sprite and annotations as ordinary tokens. Never switch artwork based
   // on a point-in-polygon test at the apex of a narrow cone.
   if(!item.history&&item.t.id===foregroundTokenId&&deferForeground?.(item.t,visuals.get(item.t.id),()=>{
    const {t,x,y,diameter,spec,name}=item,display=characterDisplays?.[t.characterInstanceId];
-   const radius=diameter/2+Math.max(24,spec.pad*diameter/spec.d);
+   const radius=Math.max(diameter/2+Math.max(24,spec.pad*diameter/spec.d),item.reaction?2.6*diameter:0);
    const nameWidth=diameter>=24||item.marked?Math.max(16,Math.min(650,name.length*9+10)):0;
    const hasResources=resourceOverlays?.some(c=>c.enabled&&display?.resources?.[c.statId]);
    const effects=showsTokenEffects(display,effectMode)?(display.effectNames.temporary?.length||0)+(effectMode==='all'?(display.effectNames.permanent?.length||0):0):0;

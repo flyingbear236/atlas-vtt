@@ -35,6 +35,43 @@ export function cursorHeading(at,cursor,scale,previous){
  if(!cursor||Math.hypot(cursor.x-at.x,cursor.y-at.y)*scale<6)return previous;
  return normalizeHeading(Math.atan2(cursor.y-at.y,cursor.x-at.x)*180/Math.PI);
 }
+// Keep the latch across key releases. Stop at the displayed heading, even
+// when the previous target was still being approached.
+export function rpgHeading(view,at,cursor,scale,angle,radius){
+ if(!cursor)return angle;
+ const dx=cursor.x-at.x,dy=cursor.y-at.y;
+ view.lookLocked=Math.hypot(dx,dy)*scale<=radius+(view.lookLocked?8:0);
+ return view.lookLocked?angle:normalizeHeading(Math.atan2(dy,dx)*180/Math.PI);
+}
+
+// Only the extra offset is filtered, in CSS pixels. Its target depends on
+// the fixed viewport centre, never on the token's projected position.
+export function followRpgCamera(view,camera,viewport,at,cursor,{lead,halfLife},dt){
+ const {w,h}=viewport,limit=.25*(lead/100);
+ if(cursor){
+  const dx=cursor.x-w/2,dy=cursor.y-h/2;
+  const distance=Math.hypot(dx,dy),dead=Math.min(24,w*.08,h*.08);
+  // Fraction of the way to the edge along this ray. Quadratic response
+  // preserves direction on wide screens and reaches both limits at corners.
+  const edge=Math.max(Math.abs(dx)*2/w,Math.abs(dy)*2/h);
+  const travel=distance>dead?(distance-dead)/(distance/edge-dead):0;
+  const gain=edge?2*limit*travel*travel/edge:0;
+  const blend=halfLife?1-2**(-dt*1000/halfLife):1;
+  const tx=dx*gain,ty=dy*gain;
+  view.x+=blend*(tx-view.x);
+  view.y+=blend*(ty-view.y);
+  // End the redraw and viewport-save loop once the remainder is subpixel.
+  if(Math.abs(tx-view.x)<.1)view.x=tx;
+  if(Math.abs(ty-view.y)<.1)view.y=ty;
+ }
+ // A dock can shrink the map while the pointer is over the UI.
+ view.x=Math.max(-w*limit,Math.min(w*limit,view.x));
+ view.y=Math.max(-h*limit,Math.min(h*limit,view.y));
+ const x=at.x-(w/2-view.x)/camera.scale,y=at.y-(h/2-view.y)/camera.scale;
+ if(camera.x===x&&camera.y===y)return false;
+ camera.x=x;camera.y=y;
+ return true;
+}
 export function movementHeading(steering,at,scale,enabled){
  if(!enabled){steering.anchorX=at.x;steering.anchorY=at.y;steering.target=steering.angle;return;}
  const dx=at.x-steering.anchorX,dy=at.y-steering.anchorY;

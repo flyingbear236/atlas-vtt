@@ -93,6 +93,14 @@ func (w *snapshotWriter) require(id string) {
 
 func (w *snapshotWriter) references(k rowKey, body []byte) error {
 	switch k.kind {
+	case campaignRow, sceneRow:
+		var card struct{ Cover string }
+		if err := json.Unmarshal(body, &card); err != nil {
+			return err
+		}
+		if !coverPreset(card.Cover, k.kind == sceneRow) {
+			w.require(card.Cover)
+		}
 	case "asset":
 		var a raster.Asset
 		if err := json.Unmarshal(body, &a); err != nil {

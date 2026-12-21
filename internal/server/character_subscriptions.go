@@ -87,6 +87,7 @@ type inventorySheetEffect struct {
 }
 
 type inventorySheetDetail struct {
+	Stackable      bool                   `json:"stackable,omitempty"`
 	PrimaryTag     string                 `json:"primaryTag,omitempty"`
 	ArtworkAssetID string                 `json:"artworkAssetId,omitempty"`
 	Effects        []inventorySheetEffect `json:"effects,omitempty"`
@@ -135,7 +136,9 @@ func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, ef
 		}
 		var detail inventorySheetDetail
 		if mechanics := registry.mechanics; mechanics != nil {
-			if compiled, ok := mechanics.objects[item.ObjectID]; ok && len(compiled.effects) > 0 && (!effectsOnly || item.Equipped) {
+			compiled := mechanics.objects[item.ObjectID]
+			detail.Stackable = compiled.stackable
+			if len(compiled.effects) > 0 && (!effectsOnly || item.Equipped) {
 				overrides := map[string]int64{}
 				if item.Fields != nil {
 					raw, ok := item.Fields.Values()["effect_overrides"].(map[string]any)
@@ -522,6 +525,8 @@ func sameTimedGrants(a, b []timedEffectView) bool {
 }
 
 type characterSnapshot struct {
+	DefaultHotkeys         characterHotkeys                 `json:"defaultHotkeys,omitempty"`
+	HotkeyNames            map[string]string                `json:"hotkeyNames,omitempty"`
 	SheetLayout            *sheet.Layout                    `json:"sheetLayout,omitempty"`
 	SheetEntries           map[string]sheet.Entry           `json:"sheetEntries,omitempty"`
 	SheetVisible           map[string]bool                  `json:"sheetVisible,omitempty"`
@@ -620,6 +625,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		result.CharacterWatch, result.Revision = watch, session.CharacterRevision
 		result.TimedEffects = timed
 		result.Instance, result.Preset, result.PresetArtwork = wireInstance, preset, presetArtwork
+		result.HotkeyNames = hotkeyNames(registry, result.DefaultHotkeys, instance.Hotkeys)
 		result.PortraitAssetID = characterPortraitAsset(session, instance)
 		result.Effective, result.StatTraces, result.TraceAvailable = effective, traces, traceAvailable
 		result.Permissions = characterPermissions{Edit: true, Manage: memberIsGM(member)}
@@ -733,8 +739,11 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	}
 	combatRefills, combatCosts := sheetCombatSettings(session, stats, actions)
 	sheetLayout, sheetEntries := session.Ruleset.sheetForCharacter(stats, actions)
+	defaults := defaultCharacterHotkeys(session.Ruleset, characterID, preset)
 	return characterSnapshot{
-		SheetLayout: sheetLayout, SheetEntries: sheetEntries, SheetVisible: session.Ruleset.sheetVisibility(sheetEntries, effective),
+		DefaultHotkeys: defaults,
+		HotkeyNames:    hotkeyNames(registry, defaults, instance.Hotkeys),
+		SheetLayout:    sheetLayout, SheetEntries: sheetEntries, SheetVisible: session.Ruleset.sheetVisibility(sheetEntries, effective),
 		artworkRevision: session.sheetArtworkRevision,
 		PortraitAssetID: characterPortraitAsset(session, instance),
 		ActionSelectors: selectors, ActionGroups: groups, ItemNames: itemNames,

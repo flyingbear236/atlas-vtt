@@ -19,10 +19,11 @@ export class Bestiary {
  constructor(mount,o){
   this.mount=mount;this.o=o;this.entries=[];this.items=[];this.byKey=new Map();this.generation=0;
   mount.classList.add('bestiary-panel');mount.hidden=true;
-  this.sheetButton=document.createElement('button');this.sheetButton.id='bestiarySheetLink';
-  this.sheetButton.textContent='‹ Чарлист';this.sheetButton.onclick=()=>o.sheet();
   const find=s=>mount.querySelector(s),action=a=>find('[data-act="'+a+'"]');
-  mount.innerHTML='<div class="dock-head"><div class="tabs">'+BESTIARY_TABS.map(([k,t])=>btn('tab',t,'','data-tab="'+k+'"')).join('')+'</div>'+ib('close','close','Закрыть бестиарий')+'</div>'+
+  mount.innerHTML='<div class="dock-head"><div class="tabs">'+BESTIARY_TABS.map(([k,t])=>{
+   const folder=k==='collection'||k==='heroes';
+   return btn('tab',folder?icon('folder')+' '+t:t,folder?'bestiary-root-folder':'','data-tab="'+k+'"'+(folder?' data-drop-tab="'+k+'"':''));
+  }).join('')+'</div>'+ib('close','close','Закрыть бестиарий')+'</div>'+
    '<div class="explorer-head"><div class="nav-buttons">'+ib('back','back','Назад · Alt + ←')+ib('forward','forward','Вперёд · Alt + →')+ib('up','up','На уровень выше · Alt + ↑')+'</div>'+
    '<div class="address-frame"><div class="address" tabindex="0"></div></div><div class="head-actions">'+ib('view','grid','Вид миниатюр')+ib('more','more','Дополнительные настройки')+'</div></div>'+
    '<div class="explorer-tools"><label class="search-box">'+icon('search')+'<input type="search" autocomplete="off"></label>'+
@@ -162,13 +163,16 @@ export class Bestiary {
  card(e){
   const list=this.view==='rows',scene=this.tab==='scene';
   const info=(name,meta)=>'<div class="card-info"><span class="card-name" data-tip="'+esc(name)+'">'+esc(name)+'</span>'+((meta||!list&&(scene||this.query.trim()))?'<span class="card-meta">'+esc(meta||'')+'</span>':'')+'</div>';
-  if(e.children)return '<div class="card folder" data-path="'+esc(e.path)+'" tabindex="0" role="button" '+(this.tab==='collection'?'data-dest="'+esc(e.path)+'"':'')+'><div class="art">'+folderArt.replace('<svg ','<svg class="folder-art" ')+'</div>'+info(e.name,list?'Папка':'')+'</div>';
+  if(e.children){
+   const drop=this.tab==='collection'||this.tab==='heroes'?'data-drop-tab="'+this.tab+'" data-dest="'+esc(e.path)+'"':'';
+   return '<div class="card folder" data-path="'+esc(e.path)+'" tabindex="0" role="button" '+drop+'><div class="art">'+folderArt.replace('<svg ','<svg class="folder-art" ')+'</div>'+info(e.name,list?'Папка':'')+'</div>';
+  }
   const selected=this.explorer.selection.has(rowKey(e));
   const temporary=!canPlaceSaved(e);
   const inverse=temporary?saveBeforeRepeating:labelForMode(modeFor(e,true));
   const tip=labelForMode(modeFor(e))+' при перетаскивании\nCtrl — '+inverse;
   const badge='<span class="card-badge '+(temporary?'temporary':'same')+'" data-tip="'+
-   esc(scene?(temporary?'Временный персонаж':'Сохранён в коллекции')+'\n'+tip:tip)+'">'+icon(temporary?'clock':'person')+'</span>';
+   esc(scene?(temporary?'Временный персонаж':'Сохранён в коллекции')+'\n'+tip:tip)+'"></span>';
   const center=scene?'<div class="card-bottom-tools">'+ib('center','search','Центрировать на персонаже','','small')+'</div>':'';
   const avatar=avatarKey(e.avatarAssetId,e.appearance);
   const image=avatar?'<img alt="" draggable="false" data-asset="'+esc(avatar)+'">':'<span>'+esc(e.name.slice(0,1))+'</span>';
@@ -285,10 +289,10 @@ export class Bestiary {
   this.dest?.classList.remove('drop-target');this.dest=node;node?.classList.add('drop-target');
  }
  dragAt(d){
-  const node=document.elementFromPoint(d.x,d.y),folder=node?.closest('[data-dest]'),ops=d.ctrl?d.inverse:d.normal;
+  const node=document.elementFromPoint(d.x,d.y),folder=node?.closest('[data-dest],[data-drop-tab]'),ops=d.ctrl?d.inverse:d.normal;
   this.highlightDrop(folder);
   this.dropRing(node===this.o.canvas&&!!ops,d.x,d.y);
-  const key=JSON.stringify([d.ctrl,folder?.dataset.dest]);
+  const key=JSON.stringify([d.ctrl,folder?.dataset.dropTab,folder?.dataset.dest]);
   if(key!==d.caption){
    d.caption=key;
    const copy=ops?.filter(o=>o.copy).length||0;
@@ -296,8 +300,13 @@ export class Bestiary {
    let name=labelForMode(copy?'copy':'link');
    let hint;
    if(folder){
-    name='Переместить в папку';
-    hint=folder.dataset.dest||'Коллекция';
+    const section=folder.dataset.dropTab||'collection';
+    if(section==='collection'&&this.tab==='collection'){
+     name='Переместить в папку';hint=folder.dataset.dest||'Коллекция';
+    }else{
+     name=d.ctrl?(section==='heroes'?'Назначить игроку':'Сохранить персонажа'):'Сохранить копию';
+     hint=section==='heroes'?(folder.dataset.dest?this.o.ownerName(decodeURIComponent(folder.dataset.dest)):'Игроки'):(folder.dataset.dest||'Коллекция');
+    }
    }else if(!ops)hint=saveBeforeRepeating;
    else{
     if(copy&&same)name='Копии '+copy+' · Сохранённые '+same;
@@ -318,9 +327,13 @@ export class Bestiary {
   if(this.resize?.id===e.pointerId){this.resize=null;this.save();return;}
   const d=this.drag;if(d?.id!==e.pointerId)return;this.drag=null;
   if(!d.active)return;
-  const node=document.elementFromPoint(e.clientX,e.clientY),dest=node?.closest('[data-dest]');
+  const node=document.elementFromPoint(e.clientX,e.clientY),dest=node?.closest('[data-dest],[data-drop-tab]');
   this.cancel();this.suppress=true;setTimeout(()=>this.suppress=false,80);
-  if(dest)this.actions.move(d.items,dest.dataset.dest);
+  if(dest){
+   const section=dest.dataset.dropTab||'collection',path=dest.dataset.dest||'';
+   if(section==='heroes')void this.actions.dropToPlayer(d.items,path?decodeURIComponent(path):'',mod(e));
+   else this.actions.dropToCollection(d.items,path,mod(e));
+  }
   else if(node===this.o.canvas){
    const ops=mod(e)?d.inverse:d.normal;
    if(ops)this.o.place(ops,e);

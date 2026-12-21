@@ -18,6 +18,9 @@ func (b *changeBuilder) character(before, after CharacterInstance) {
 	}
 	b.resources(key.ID, before, after)
 	before.ResourceCurrent, after.ResourceCurrent = nil, nil
+	// Consuming the original item may upgrade an old shortcut to an object
+	// binding. Replaying gameplay must keep current interface assignments.
+	before.Hotkeys, after.Hotkeys = nil, nil
 	b.recordObjectFields(key, before, after)
 }
 

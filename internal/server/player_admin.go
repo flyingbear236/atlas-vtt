@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"planar/internal/identity"
 )
@@ -113,10 +114,11 @@ func (s *Server) commitAccountChange(w http.ResponseWriter, rollback func(), cam
 }
 
 type adminAccountView struct {
-	ID      string            `json:"id"`
-	Name    string            `json:"name"`
-	Admin   bool              `json:"admin"`
-	Members map[string]string `json:"members"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Admin             bool              `json:"admin"`
+	PasswordChangedAt int64             `json:"passwordChangedAt,omitempty"`
+	Members           map[string]string `json:"members"`
 }
 
 type adminView struct {
@@ -131,10 +133,14 @@ func (s *Server) adminView(actor *playerAccount) adminView {
 		Campaigns: make([]campaignAccess, 0, len(s.sessions)),
 	}
 	for id, account := range s.players.Accounts {
-		user := adminAccountView{ID: id, Name: account.Name, Admin: account.Admin, Members: map[string]string{}}
+		user := adminAccountView{ID: id, Name: account.Name, Admin: account.Admin, PasswordChangedAt: account.PasswordChangedAt, Members: map[string]string{}}
 		for campaignID, memberID := range account.Members {
 			if member := account.member(s.sessions[campaignID], memberID); member != nil {
-				user.Members[campaignID] = member.Role
+				role := "player"
+				if memberIsGM(member) {
+					role = "gm"
+				}
+				user.Members[campaignID] = role
 			}
 		}
 		result.Accounts = append(result.Accounts, user)
@@ -142,23 +148,20 @@ func (s *Server) adminView(actor *playerAccount) adminView {
 	slices.SortFunc(result.Accounts, func(a, b adminAccountView) int {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-	for id, ss := range s.sessions {
-		result.Campaigns = append(result.Campaigns, campaignAccess{Session: id, Name: ss.Name})
+	for _, ss := range s.sessions {
+		result.Campaigns = append(result.Campaigns, ss.lobbyCard(nil))
 	}
 	sortCampaigns(result.Campaigns)
 	return result
 }
 
 func (s *Server) manageAccounts(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Operation, Account, Session, Role string
-		Admin                             bool
-	}
+	var req accountOperation
 	if !decode(w, r, &req) {
 		return
 	}
 	s.mu.Lock()
-	actor := s.playerFromCookie(r)
+	actor, remember, _ := s.playerSession(r)
 	if actor == nil || !actor.Admin {
 		s.mu.Unlock()
 		fail(w, http.StatusForbidden, "Управление аккаунтами доступно администратору")
@@ -170,9 +173,40 @@ func (s *Server) manageAccounts(w http.ResponseWriter, r *http.Request) {
 		reply(w, view)
 		return
 	}
+	if req.Operation == "invitations" {
+		type entry struct {
+			Session string `json:"session"`
+			managedInvitation
+		}
+		list := make([]entry, 0)
+		now := time.Now().Unix()
+		for sessionID, ss := range s.sessions {
+			for token, invite := range ss.PlayerInvitations {
+				if invite.ExpiresAt > now {
+					list = append(list, entry{Session: sessionID, managedInvitation: managedInvitation{Token: token, playerInvitation: invite}})
+				}
+			}
+		}
+		s.mu.Unlock()
+		slices.SortFunc(list, func(a, b entry) int {
+			if a.ExpiresAt == b.ExpiresAt {
+				return strings.Compare(a.Token, b.Token)
+			}
+			if a.ExpiresAt > b.ExpiresAt {
+				return -1
+			}
+			return 1
+		})
+		reply(w, map[string]any{"invitations": list, "limit": identity.MaxInvitations})
+		return
+	}
 	defer s.mu.Unlock()
 	if s.stopping {
 		fail(w, http.StatusServiceUnavailable, "Сервер останавливается")
+		return
+	}
+	if req.Operation == "accessBatch" || req.Operation == "adminBatch" || req.Operation == "password" {
+		s.accountBatch(w, r, actor, remember, req)
 		return
 	}
 	target := s.players.Accounts[req.Account]
@@ -210,6 +244,213 @@ func (s *Server) manageAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, map[string]bool{"admin": actor.Admin})
+}
+
+type accountOperation struct {
+	Operation, Account, Session, Role, Name string
+	Admin, Downgrade                        bool
+	Accounts, Sessions                      []string
+	Passwords                               map[string]string
+}
+
+const maxAdminPasswordBatch = 16
+
+type preparedPasswordsKey struct{}
+
+func (s *Server) prepareAccountPasswords(w http.ResponseWriter, r *http.Request, req accountOperation) map[string]identity.Password {
+	if len(req.Accounts) == 0 || len(req.Accounts) > maxAdminPasswordBatch {
+		fail(w, 400, "Выберите от 1 до 16 аккаунтов для смены паролей")
+		return nil
+	}
+	for _, id := range req.Accounts {
+		if !identity.ValidPassword(req.Passwords[id]) || len(req.Passwords[id]) > 320 {
+			fail(w, 400, "Введите пароль для каждого выбранного аккаунта")
+			return nil
+		}
+	}
+	if !s.passwordJob(w) {
+		return nil
+	}
+	defer func() { <-s.players.passwordJobs }()
+	hashes := make(map[string]identity.Password, len(req.Accounts))
+	for _, accountID := range req.Accounts {
+		if r.Context().Err() != nil {
+			return nil
+		}
+		if _, exists := hashes[accountID]; !exists {
+			hashes[accountID] = identity.HashPassword(req.Passwords[accountID], id())
+		}
+	}
+	return hashes
+}
+
+func (s *Server) accountBatch(w http.ResponseWriter, r *http.Request, actor *playerAccount, remember bool, req accountOperation) {
+	targets := make(map[string]*playerAccount, len(req.Accounts))
+	for _, id := range req.Accounts {
+		if target := s.players.Accounts[id]; target != nil {
+			targets[id] = target
+		} else {
+			fail(w, 404, "Аккаунт не найден")
+			return
+		}
+	}
+	if len(targets) == 0 || len(targets) > 128 {
+		fail(w, 400, "Выберите от 1 до 128 аккаунтов")
+		return
+	}
+	switch req.Operation {
+	case "accessBatch":
+		if !s.changeAccessBatch(w, targets, req) {
+			return
+		}
+	case "adminBatch":
+		if !req.Admin && targets[s.players.byName[strings.ToLower(actor.Name)]] != nil {
+			fail(w, 409, "Исключите свой аккаунт из выбора")
+			return
+		}
+		before := make(map[*playerAccount]bool, len(targets))
+		for _, account := range targets {
+			before[account], account.Admin = account.Admin, req.Admin
+		}
+		if !s.commitAccountChange(w, func() {
+			for account, admin := range before {
+				account.Admin = admin
+			}
+		}) {
+			return
+		}
+	case "password":
+		hashes, prepared := r.Context().Value(preparedPasswordsKey{}).(map[string]identity.Password)
+		if !prepared {
+			hashes = s.prepareAccountPasswords(w, r, req)
+			if hashes == nil {
+				return
+			}
+		}
+		before := make(map[*playerAccount]playerAccount, len(targets))
+		for accountID, account := range targets {
+			before[account] = *account
+			account.Password = hashes[accountID]
+			account.Version, account.PasswordChangedAt = id(), time.Now().Unix()
+		}
+		if !s.commitAccountChange(w, func() {
+			for account, old := range before {
+				*account = old
+			}
+		}) {
+			return
+		}
+		for _, account := range targets {
+			if account != actor {
+				s.disconnectAccount(account)
+			}
+		}
+		if _, changed := before[actor]; changed {
+			s.issuePlayerCookie(w, r, s.players.byName[strings.ToLower(actor.Name)], actor.Version, remember)
+		}
+	}
+	reply(w, map[string]bool{"admin": actor.Admin})
+}
+
+type accessChange struct {
+	campaign *Session
+	account  *playerAccount
+	member   *Member
+	before   Member
+	added    bool
+}
+
+func (s *Server) changeAccessBatch(w http.ResponseWriter, targets map[string]*playerAccount, req accountOperation) bool {
+	if (req.Role != "none" && req.Role != "player" && req.Role != "gm") || len(req.Sessions) == 0 || len(req.Sessions) > 64 {
+		fail(w, 400, "Выберите кампании и роль")
+		return false
+	}
+	campaigns := make(map[string]*Session, len(req.Sessions))
+	for _, id := range req.Sessions {
+		ss := s.sessions[id]
+		if ss == nil {
+			fail(w, 404, "Кампания не найдена")
+			return false
+		}
+		campaigns[id] = ss
+	}
+	var changes []accessChange
+	affected := make([]*Session, 0, len(campaigns))
+	for _, ss := range campaigns {
+		gms := 0
+		for _, member := range ss.Members {
+			if memberIsGM(member) {
+				gms++
+			}
+		}
+		before := len(changes)
+		for _, target := range targets {
+			member := ss.Members[target.Members[ss.ID]]
+			current := target.member(ss, target.Members[ss.ID])
+			if current == nil && req.Role == "none" || memberIsGM(current) && req.Role == "player" && !req.Downgrade {
+				continue
+			}
+			if current != nil && current.Role == req.Role {
+				continue
+			}
+			change := accessChange{campaign: ss, account: target, member: member, added: member == nil}
+			if member != nil {
+				change.before = *member
+			}
+			changes = append(changes, change)
+			if memberIsGM(current) {
+				gms--
+			}
+			if req.Role == "gm" {
+				gms++
+			}
+		}
+		if len(changes) == before {
+			continue
+		}
+		if gms == 0 {
+			fail(w, 409, "Сначала назначьте другого ведущего в кампании «"+ss.Name+"»")
+			return false
+		}
+		affected = append(affected, ss)
+	}
+	for i := range changes {
+		c := &changes[i]
+		if c.added {
+			c.member = &Member{ID: id(), Name: c.account.Name}
+			c.account.Members[c.campaign.ID] = c.member.ID
+			c.campaign.Members[c.member.ID] = c.member
+		}
+		c.member.Revoked = req.Role == "none"
+		if !c.member.Revoked {
+			c.member.Role, c.member.GM = req.Role, req.Role == "gm"
+		}
+	}
+	for _, ss := range affected {
+		ss.CampaignRevision++
+	}
+	if len(changes) == 0 {
+		return true
+	}
+	if !s.commitAccountChange(w, func() {
+		for _, c := range changes {
+			if c.added {
+				delete(c.account.Members, c.campaign.ID)
+				delete(c.campaign.Members, c.member.ID)
+			} else {
+				*c.member = c.before
+			}
+		}
+		for _, ss := range affected {
+			ss.CampaignRevision--
+		}
+	}, affected...) {
+		return false
+	}
+	for _, change := range changes {
+		s.refreshMemberAccess(change.campaign, change.member)
+	}
+	return true
 }
 
 func (s *Server) hasOtherAdmin(target *playerAccount) bool {

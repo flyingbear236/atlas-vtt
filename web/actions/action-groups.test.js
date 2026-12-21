@@ -1,6 +1,15 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {groupSheetActionSources, shortActionFormula, knownActionFormula} from './action-groups.js';
+
+test('consumable copies share one action card, using an equipped instance',()=>{
+ const stored={id:'one',objectId:'smoke',equipped:false},equipped={id:'two',objectId:'smoke',equipped:true};
+ const active={actionId:'throw',sourceId:'two'},inactive={actionId:'throw',sourceId:'one'};
+ const snapshot={instance:{inventory:[stored,equipped]},itemDetails:{one:{stackable:true},two:{stackable:true}},
+  actions:{throw:{v04:{}}},actionSelectors:{throw:'point'},effective:{actionSources:[active]},inactiveActionSources:[inactive]};
+ const {byEntry}=groupSheetActionSources(snapshot,[{items:['action:throw']}]);
+ assert.deepEqual(byEntry.get('action:throw'),[{sourceId:'two',choices:[active]}]);
+});
 const snapshot = {
   actions: {
     'blade.hit': {v04: true}, 'blade.damage': {v04: true},

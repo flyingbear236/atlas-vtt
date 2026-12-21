@@ -611,6 +611,7 @@ func (v editorBefore) record(ss *Session, b *changeBuilder, sc *Scene, c Command
 type editorSceneInfo struct {
 	Name      string `json:"name"`
 	Published bool   `json:"published"`
+	Cover     string `json:"cover,omitempty"`
 }
 
 func (b *changeBuilder) editorClock(ss *Session, clock *effectClockBatch) {
@@ -678,11 +679,17 @@ func (ss *Session) recordSceneEdit(b *changeBuilder, previous *Scene, info edito
 	k := changeKey{SceneID: b.set.SceneID, Entity: "editorScene", ID: b.set.SceneID}
 	if b.set.Kind == "sceneUpdate" {
 		k.Entity = "sceneInfo"
-		b.recordObjectFields(k, info, editorSceneInfo{sc.Name, sc.Published})
+		b.recordObjectFields(k, info, editorSceneInfo{sc.Name, sc.Published, sc.Cover})
 	} else {
 		b.record(k, previous, previous != nil, sc, sc != nil)
 	}
 	var files []string
+	if ss.Assets[info.Cover].ID != "" {
+		files = append(files, info.Cover)
+	}
+	if sc != nil && ss.Assets[sc.Cover].ID != "" && sc.Cover != info.Cover {
+		files = append(files, sc.Cover)
+	}
 	if sc == nil {
 		for _, v := range previous.Elements {
 			files = append(files, v.AssetID)

@@ -17,7 +17,7 @@ const (
 	PlayerCookieTTL   = 90 * 24 * time.Hour
 	BrowserSessionTTL = 24 * time.Hour
 	InvitationTTL     = 7 * 24 * time.Hour
-	MaxInvitations    = 32
+	MaxInvitations    = 50
 	passwordRounds    = 600_000
 )
 

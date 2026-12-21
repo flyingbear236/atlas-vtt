@@ -498,6 +498,7 @@ func (r *actionExecution) consumeSource(prefix string) error {
 	if i < 0 {
 		return fmt.Errorf("source has already been consumed")
 	}
+	retainStackHotkeys(&c, c.Inventory[i], r.session.Ruleset, r.registry)
 	c.Inventory = slices.Delete(c.Inventory, i, i+1)
 	r.recordOperation(c, ActionOperation{Kind: "consume", Instance: ref}, prefix+"consume", "Предмет израсходован.")
 	return nil

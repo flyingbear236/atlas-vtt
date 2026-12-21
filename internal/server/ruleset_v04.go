@@ -701,6 +701,9 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 }
 
 func (s RulesetSnapshot) validateV04Character(f map[string]any) error {
+	if _, err := decodeHotkeys(f["hotkeys"], true); err != nil {
+		return err
+	}
 	if raw, ok := f["appearance"]; ok {
 		if _, err := resolveAppearance(raw, "validation"); err != nil {
 			return err

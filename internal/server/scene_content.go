@@ -701,7 +701,9 @@ func transitionForMove(scene *Scene, token Token, next geom.ScenePoint) (Transit
 func refreshAssetOrphans(session *Session, now time.Time) bool {
 	references := make(map[string]int, len(session.Assets))
 	session.editorPins(references)
+	references[session.Cover]++
 	for _, scene := range session.Scenes {
+		references[scene.Cover]++
 		for _, element := range scene.Elements {
 			if element.AssetID != "" {
 				references[element.AssetID]++

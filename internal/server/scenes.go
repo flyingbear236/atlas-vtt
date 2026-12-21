@@ -42,6 +42,7 @@ type Scene struct {
 	RealtimeMoveEpoch uint64                  `json:"realtimeMoveEpoch,omitempty"`
 	ID                string                  `json:"id"`
 	Name              string                  `json:"name"`
+	Cover             string                  `json:"cover,omitempty"`
 	Published         bool                    `json:"published"`
 	Revision          uint64                  `json:"revision"`
 	ModelVersion      int                     `json:"modelVersion"`
@@ -68,11 +69,12 @@ type Scene struct {
 }
 
 // SceneSummary is deliberately small. Campaign Home must not reveal scene
-// contents, revisions, map references, or asset identifiers.
+// contents, revisions or map references. Cover is optional presentation data.
 type SceneSummary struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Published bool   `json:"published"`
+	Cover     string `json:"cover,omitempty"`
 }
 
 type SceneMetadata struct {
@@ -514,7 +516,7 @@ func (s *Server) sceneList(ss *Session, member *Member) []SceneSummary {
 	out := make([]SceneSummary, 0, len(ss.Scenes))
 	for _, scene := range ss.Scenes {
 		if sceneVisible(scene, member) {
-			out = append(out, SceneSummary{ID: scene.ID, Name: scene.Name, Published: scene.Published})
+			out = append(out, SceneSummary{ID: scene.ID, Name: scene.Name, Published: scene.Published, Cover: scene.Cover})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

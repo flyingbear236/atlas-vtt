@@ -1,7 +1,7 @@
 import {popupClose} from '../ui/popup-close.js';
 import {themes, current, accents, accent, accentColor, applyAppearance, saveAppearance} from './theme.js';
 
-export function installAppearance({trigger, animationSetting, redraw}) {
+export function installAppearance({trigger, animationSetting, rpgOptions, rpgSettings, saveControlPreference, redraw}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'atlas-accent-dialog';
   dialog.setAttribute('aria-labelledby', 'appearanceTitle');
@@ -17,6 +17,32 @@ export function installAppearance({trigger, animationSetting, redraw}) {
   const status = dialog.querySelector('[role="status"]');
   const done = dialog.querySelector('button');
   if (animationSetting) done.before(animationSetting);
+  const heading = document.createElement('h4');
+  heading.textContent = 'Камера и взгляд в режиме RPG';
+  done.before(heading);
+  const sliders = rpgOptions.map(({key, label, unit, max, step = 1}) => {
+    const row = document.createElement('label');
+    row.className = 'rpg-setting';
+    const input = document.createElement('input');
+    Object.assign(input, {type:'range', min:0, max, step});
+    const value = document.createElement('span');
+    const display = () => {
+      value.textContent = input.value + unit;
+      input.setAttribute('aria-valuetext', value.textContent);
+    };
+    input.oninput = () => {
+      display();
+      rpgSettings[key] = input.valueAsNumber;
+    };
+    input.onchange = () => {
+      if (!saveControlPreference(key, input.valueAsNumber)) {
+        status.textContent = 'Хранилище недоступно. Выбор действует до перезагрузки.';
+      }
+    };
+    row.append(label, value, input);
+    done.before(row);
+    return () => { input.value = rpgSettings[key]; display(); };
+  });
   dialog.prepend(popupClose(() => dialog.close()));
   document.body.append(dialog);
 
@@ -37,6 +63,7 @@ export function installAppearance({trigger, animationSetting, redraw}) {
 
   function sync() {
     picker.value = current.id;
+    for (const syncSlider of sliders) syncSlider();
     swatches.forEach((choice, index) => {
       const button = choices.children[index];
       button.style.setProperty('--swatch', accentColor(choice));

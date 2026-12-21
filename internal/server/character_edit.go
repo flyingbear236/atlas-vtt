@@ -99,6 +99,7 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 	// This command clones the current instance and never changes its portrait.
 	expected := storedCharacterConfig(*draft.ExpectedInstance)
 	expected.PortraitAssetID, expected.PortraitPath, expected.PortraitText = existing.PortraitAssetID, existing.PortraitPath, existing.PortraitText
+	expected.Hotkeys = existing.Hotkeys
 	expectedJSON, err := json.Marshal(expected)
 	if err != nil {
 		return err

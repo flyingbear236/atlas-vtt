@@ -229,13 +229,14 @@ const browserDraftScenario = `(async()=>{
  await wait(()=>!campaignScenes.hidden,'campaign scene navigation');
  if(!campaignMenu.open)campaignMenu.querySelector('summary').click();
  campaignScenes.click();await wait(()=>!document.getElementById('campaignHome').hidden,'campaign home');
- const oldPrompt=window.prompt;window.prompt=()=> 'Reconnect rename';
- try {
-  const published=[...document.querySelectorAll('.scene-card')].find(card=>card.classList.contains('published'));
-  const rename=[...published.querySelectorAll('button')].find(button=>button.textContent==='Переименовать');
-  if(!rename)throw Error('published scene rename control missing');
-  rename.click();
- } finally {window.prompt=oldPrompt;}
+ const published=[...document.querySelectorAll('.scene-card')].find(card=>card.classList.contains('published'));
+ published.querySelector('.options').click();
+ const rename=[...document.querySelectorAll('#atlasMenu button')].find(button=>button.textContent==='Название и обложка');
+ if(!rename)throw Error('published scene rename control missing');
+ rename.click();
+ const editor=document.querySelector('#atlasDialog form');
+ editor.elements.title.value='Reconnect rename';
+ editor.requestSubmit();
  await reconnect();
  const renamed=await wait(()=>[...document.querySelectorAll('.scene-card')].find(card=>card.textContent.includes('Reconnect rename')),'retried rename');
  sceneSocket.snapshot=null;

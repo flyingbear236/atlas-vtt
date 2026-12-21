@@ -403,7 +403,7 @@ func (w *snapshotWriter) row(k rowKey, body []byte) error {
 			body = data
 		}
 		fallthrough
-	case "asset", "media", "element", "token", "itemArtwork", "effectArtwork", "editor":
+	case campaignRow, sceneRow, "asset", "media", "element", "token", "itemArtwork", "effectArtwork", "editor":
 		if err := w.references(k, body); err != nil {
 			return err
 		}

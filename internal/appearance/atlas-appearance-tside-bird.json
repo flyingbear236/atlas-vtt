@@ -1,0 +1,32 @@
+{
+  "format": "atlas-appearance-pack",
+  "schemaVersion": 1,
+  "id": "atlas.tside.bird",
+  "version": "1.0.0",
+  "label": "Сторона T · Птица",
+  "description": "Разрешает птице из atlas.future носить городские комплекты.",
+  "dependencies": [
+    {
+      "id": "atlas.core",
+      "version": "1.1.0"
+    },
+    {
+      "id": "atlas.future",
+      "version": "1.1.0"
+    },
+    {
+      "id": "atlas.tside",
+      "version": "1.0.0"
+    }
+  ],
+  "data": {
+    "compatibility": {
+      "bird": {
+        "modern": [
+          "t_side"
+        ]
+      }
+    }
+  },
+  "geometry": {}
+}

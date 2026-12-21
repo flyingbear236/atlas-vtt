@@ -17,3 +17,15 @@ test('explicit zero and empty inventory are saved without mutating snapshot',()=
  const payload=presetSavePayload(draft);assert.deepEqual(payload.stats,{ammo:n(0),accuracy:n(3)});assert.deepEqual(payload.inventory,[]);assert.deepEqual(payload.effectIds,[]);assert.equal(snapshot.preset.inventory.length,1);assert.deepEqual(snapshot.preset.stats,{ammo:n(20)});
 });
 test('reset of explicit base removes only that override',()=>{const {draft}=fixture();delete draft.resourceInitial.ammo;assert.deepEqual(presetSavePayload(draft).stats,{});});
+test('template hotkeys preserve the exact source and send an empty table when the last default is cleared',()=>{
+ const {snapshot}=fixture();
+ snapshot.preset.hotkeys={1:{actionId:'shoot',sourceId:'bow'}};
+ const draft=presetDraft(snapshot,{base:snapshot,name:'Skeleton',stats:{...snapshot.effective.stats},resourceInitial:{ammo:n(20)}});
+ assert.equal(Object.hasOwn(presetSavePayload(draft),'hotkeys'),false);
+ draft.hotkeys[1]={actionId:'shoot',sourceId:'second_bow'};
+ assert.deepEqual(presetSavePayload(draft).hotkeys,{1:{actionId:'shoot',sourceId:'second_bow'}});
+ delete draft.hotkeys[1];
+ assert.equal(presetDraftChanged(draft),true);
+ assert.deepEqual(presetSavePayload(draft).hotkeys,{});
+ assert.equal(snapshot.preset.hotkeys[1].sourceId,'bow');
+});

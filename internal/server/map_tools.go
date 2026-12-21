@@ -654,6 +654,24 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 			return
 		}
 		e = &maptools.MapEvent{Kind: "ruler", ID: e.ID, A: e.A, B: e.B}
+	case "emote":
+		token, ok := scene.Tokens[e.ID]
+		if !ok || e.Emote < 1 || e.Emote > 6 || !previewContextMatches(p, c) ||
+			tokenFloorID(scene, token) != c.FloorID || !peerCanControlToken(p, token) ||
+			now.Sub(p.mapEmoteAt) < 500*time.Millisecond {
+			return
+		}
+		p.mapEmoteAt = now
+		event := &maptools.MapEvent{Kind: "emote", ID: token.ID, Emote: e.Emote}
+		msg := map[string]any{"type": "mapEvent", "sceneId": scene.ID, "floorId": c.FloorID, "event": event}
+		for other := range s.peers {
+			if other.session == ss.ID && other.sceneID == scene.ID && other.floorID == c.FloorID &&
+				!other.invalidated && sceneVisible(scene, other.member) && other.region != nil &&
+				tokenIntersectsRegion(token, *other.region) && viewerCanSeeToken(ss, scene, other, token, true) {
+				other.enqueue(msg)
+			}
+		}
+		return
 	case "end": // End a pointer/ruler gesture immediately.
 		e = &maptools.MapEvent{Kind: "end"}
 	default:

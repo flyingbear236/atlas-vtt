@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -302,6 +303,17 @@ func (m *characterMutation) configureCollection(c *CharacterInstance, cmd Comman
 		c.ID, c.CollectionRoot, c.CopySource, c.LocalBlocks = key, false, "", 0
 		c.PlacementMode = ""
 		c.TimedEffects = nil
+	}
+	if creating && (edit.Source != "" || cmd.PresetID != "") {
+		var preset *CharacterPresetDefinition
+		if p, ok := r.Presets[c.PresetID]; ok {
+			preset = &p
+		}
+		if defaults := defaultCharacterHotkeys(m.session.Ruleset, edit.Source, preset); len(defaults) > 0 {
+			hotkeys := maps.Clone(defaults)
+			maps.Copy(hotkeys, c.Hotkeys)
+			c.Hotkeys = hotkeys
+		}
 	}
 	if creating && (edit.Source != "" || cmd.PresetID != "") && c.PresetID != "" {
 		// A duplicate in the collection is independent of the original definition.

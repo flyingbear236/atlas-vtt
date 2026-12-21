@@ -209,6 +209,7 @@ type Command struct {
 	After                    uint64                      `json:"after"`
 	SceneID                  string                      `json:"sceneId,omitempty"`
 	SceneName                string                      `json:"sceneName,omitempty"`
+	SceneCover               *string                     `json:"sceneCover,omitempty"`
 	Published                *bool                       `json:"published,omitempty"`
 	Region                   *SceneRegion                `json:"region,omitempty"`
 	ViewFloorID              string                      `json:"viewFloorId,omitempty"`
@@ -264,6 +265,7 @@ type Command struct {
 	Collection               *collectionEdit             `json:"collection,omitempty"`
 	InheritanceBlock         string                      `json:"inheritanceBlock,omitempty"`
 	CharacterEdit            *CharacterEditPayload       `json:"characterEdit,omitempty"`
+	CharacterHotkey          *characterHotkeyEdit        `json:"characterHotkey,omitempty"`
 	TraceEdit                *characterTraceEdit         `json:"traceEdit,omitempty"`
 	CharacterDelta           bool                        `json:"characterDelta,omitempty"`
 	CharacterSequence        uint64                      `json:"characterSequence,omitempty"`
@@ -914,6 +916,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if c.Type == "properties" {
 			v := c.Properties
+			if v.OwnerIDs != nil && c.CharacterID != "" && t.CharacterInstanceID != c.CharacterID {
+				issue = "Персонаж токена изменился. Обновите бестиарий."
+				break
+			}
 			if v.Name != nil {
 				instance := ss.CharacterInstances[t.CharacterInstanceID]
 				if instance.ID == "" {
@@ -1483,7 +1489,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	var info editorSceneInfo
 	var sources map[string]CharacterTOMLSource
 	if previousScene != nil {
-		info = editorSceneInfo{previousScene.Name, previousScene.Published}
+		info = editorSceneInfo{previousScene.Name, previousScene.Published, previousScene.Cover}
 	}
 	var issue, changedSceneID, changedMemberID string
 	characterAccessChanged := false
@@ -1527,8 +1533,19 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Некорректное имя сцены"
 			break
 		}
+		if c.SceneCover != nil && !validLobbyCover(ss, "", *c.SceneCover, true) {
+			issue = "Обложка не найдена в медиа кампании"
+			break
+		}
 		changedSceneID = id()
-		ss.Scenes[changedSceneID] = newScene(changedSceneID, name)
+		scene := newScene(changedSceneID, name)
+		if c.SceneCover != nil {
+			scene.Cover = *c.SceneCover
+		}
+		if c.Published != nil {
+			scene.Published = *c.Published
+		}
+		ss.Scenes[changedSceneID] = scene
 		ss.Scenes[changedSceneID].rebuildRuntime()
 		restore = func() { delete(ss.Scenes, changedSceneID) }
 	case c.Type == "sceneUpdate":
@@ -1542,8 +1559,15 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Некорректное имя сцены"
 			break
 		}
-		oldName, oldPublished := scene.Name, scene.Published
-		restore = func() { scene.Name, scene.Published = oldName, oldPublished }
+		if c.SceneCover != nil && !validLobbyCover(ss, scene.Cover, *c.SceneCover, true) {
+			issue = "Обложка не найдена в медиа кампании"
+			break
+		}
+		oldName, oldPublished, oldCover := scene.Name, scene.Published, scene.Cover
+		restore = func() { scene.Name, scene.Published, scene.Cover = oldName, oldPublished, oldCover }
+		if c.SceneCover != nil {
+			scene.Cover = *c.SceneCover
+		}
 		if c.SceneName != "" {
 			scene.Name = name
 		}

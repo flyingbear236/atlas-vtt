@@ -3,6 +3,8 @@
 .atlas-accent-dialog[open]{display:flex;flex-direction:column;gap:10px}
 .atlas-accent-dialog h3,.atlas-accent-dialog p{margin:0}
 .atlas-accent-dialog h4{margin:8px 0 0;font-size:13px}
+.atlas-accent-dialog .rpg-setting{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px;margin:0;font-size:13px;color:var(--text);font-variant-numeric:tabular-nums}
+.rpg-setting input[type=range]{grid-column:1/-1;width:100%;margin:0;padding:0;accent-color:var(--accent)}
 .atlas-accent-dialog .dice-animation{display:flex;flex-direction:column;gap:6px;font-size:13px;margin:6px 0;color:var(--text)}
 .theme-picker{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;margin:0}
 .theme-picker select{margin:0}

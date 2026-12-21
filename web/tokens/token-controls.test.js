@@ -6,7 +6,7 @@ import {headingDistance} from '../vision/vision-prediction.js';
 import {tokenMovementError} from '../combat/combat-ui.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {motionInput,rememberTurn,currentTokenPosition,transitionView,normalizeHeading,headingStep,cursorHeading,steeringState,movementHeading,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints} from './token-controls.js';
+import {motionInput,rememberTurn,currentTokenPosition,transitionView,normalizeHeading,headingStep,cursorHeading,rpgHeading,followRpgCamera,steeringState,movementHeading,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints} from './token-controls.js';
 test('small cursor and movement noise do not change heading; shift locks and reanchors',()=>{
  const s=steeringState({x:0,y:0},350);movementHeading(s,{x:2,y:1},1,true);assert.equal(s.target,350);
  movementHeading(s,{x:10,y:0},1,true);assert.equal(s.target,0);assert.equal(headingStep(350,0),10);
@@ -17,6 +17,68 @@ test('small cursor and movement noise do not change heading; shift locks and rea
 });
 test('diagonal keys preserve speed; opposite keys stop',()=>{
  const d=keyboardDirection(new Set(['KeyW','KeyD']));assert.ok(Math.abs(Math.hypot(d.x,d.y)-1)<1e-10);assert.equal(keyboardDirection(new Set(['KeyW','KeyS'])),null);
+});
+test('RPG look holds the visible angle until the cursor clears the extra eight screen pixels',()=>{
+ const view={},at={x:20,y:10};
+ const aim=distance=>rpgHeading(view,at,{x:20,y:10+distance/2},2,45,24);
+ assert.equal(aim(27),90);
+ assert.equal(aim(24),45);
+ assert.equal(aim(31),45);
+ assert.equal(aim(33),90);
+ assert.equal(rpgHeading(view,at,null,2,45,24),45);
+});
+test('RPG camera filters only the screen offset, freezes off-canvas and settles to an exact stop',()=>{
+ const view={x:0,y:0},camera={x:9000,y:-800,scale:2},viewport={w:800,h:600};
+ const at={x:10,y:15},settings={lead:100,halfLife:80},corner={x:800,y:0};
+ const tick=(cursor,dt=.08)=>followRpgCamera(view,camera,viewport,at,cursor,settings,dt);
+ const screen=()=>[(at.x-camera.x)*camera.scale,(at.y-camera.y)*camera.scale];
+ tick(corner);
+ assert.deepEqual(screen(),[300,375]);
+ at.x+=99;at.y-=12;tick(null);
+ assert.deepEqual(screen(),[300,375]);
+ camera.scale=.5;tick(null);
+ assert.deepEqual(screen(),[300,375]);
+ for(let i=0;i<80;i++)tick(corner,.016);
+ assert.deepEqual(screen(),[200,450]);
+ assert.equal(tick(corner),false);
+ viewport.w=400;tick(null);
+ assert.deepEqual(screen(),[100,450]);
+ settings.halfLife=0;
+ tick({x:220,y:300});
+ assert.deepEqual(screen(),[200,300]);
+ tick({x:300,y:300});
+ assert.ok(view.x>0&&view.x<50);
+ settings.lead=0;tick(corner);
+ assert.deepEqual(screen(),[200,300]);
+});
+test('RPG frame follows constrained WASD and a pending final without a cone, then respects manual pan and C',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
+ const token={id:'a',floorId:'f',x:10,y:15,size:40};
+ const c={state:{scene:{id:'s'},tokens:{a:token}},currentFloorID:'f',controlledToken:()=>token,controlContext:()=>'a',
+  rpgContext:'a',rpgView:{x:0,y:0},rpgSettings:{lead:100,halfLife:0},followCamera:true,followLook:false,
+  camera:{x:0,y:0,scale:1},viewport:{w:800,h:600},controlCursor:{x:400,y:300},controlFrame:100,
+  drag:{...token,type:'token',input:'keys',sceneId:'s',previewRevision:0,networkX:10,networkY:15},
+  moveKeys:new Set(['KeyD']),keyboardDirection,planPan:null,transitionFollow:null,tokenInputAvailable:()=>true,
+  socket:{readyState:1},WebSocket:{OPEN:1},canMove:()=>true,canTurnLook:()=>false,isEditorView:()=>false,
+  tokenMovementError:()=>'',constrainTokenMovement:(_s,_f,_from,to)=>({...to,x:Math.min(to.x,12)}),
+  npcPlayback:{plans:new Map()},lastMove:100,movementNotice:null,dirty:false,processIdleLook(){},
+  followRpgCamera,renderDiagnostics:{count(){}},saves:0,scheduleViewportSave(){c.saves++;},saveControlPreference(){}};
+ runInNewContext(block('function pauseRpgCamera(', 'function startLookDrag(')+
+  block('function updateRpgCamera(', 'function handleTokenControlKey(')+block('function tickTokenControls(', 'canvas.onpointermove=e=>'),c);
+ c.tickTokenControls(140,true);
+ assert.equal(c.drag.x,12);assert.equal(c.camera.x,12-400);
+ const final=c.drag;c.drag=null;c.queuedPose=()=>final;c.controlCursor.x=800;
+ c.tickTokenControls(156,true);
+ assert.equal(c.camera.x,12-200);
+ c.dirty=false;c.tickTokenControls(172,true);
+ assert.equal(c.dirty,false);assert.equal(c.saves,2);
+ c.pauseRpgCamera();c.camera.x=999;c.tickTokenControls(188,true);
+ assert.equal(c.camera.x,999);
+ c.toggleFollowCamera();c.tickTokenControls(204,true);
+ assert.equal(c.camera.x,12-200);
+ c.toggleFollowCamera();c.controlCursor.x=0;c.tickTokenControls(220,true);
+ assert.equal(c.camera.x,12-200);
 });
 test('camera toggle appears only in RPG and paid standing turn needs explicit gesture',()=>{
  const state={combat:false,paid:false,cone:true,rpg:true,following:false,camera:true};
@@ -79,7 +141,7 @@ test('settled cursor keeps its local heading across delayed final acknowledgemen
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const token={id:'a',floorId:'f',x:0,y:0,lookAngle:0},commands=[],previews=[],queue=[];
  const context={state:{scene:{id:'s'},vision:{floorId:'f',predictionEyes:[{id:'a',heading:0}]},tokens:{a:token}},
-  aimSession:null,controlCursor:{x:0,y:-100},camera:{x:0,y:0,scale:1},drag:null,dirty:false,
+  aimSession:null,rpgContext:'',controlCursor:{x:0,y:-100},camera:{x:0,y:0,scale:1},drag:null,dirty:false,
   positionOutbox:{data:{queue},hasQueuedBehindInflight:()=>false},outbox:{data:{queue:[]}},socket:{bufferedAmount:0},followLook:true,confirmedCombatMoves:new Map(),
   actorCommandPending:()=>false,controlledToken:()=>token,controlContext:()=> 's/f/a',canTurnLook:()=>true,paidTurn:()=>false,combatOwnTurn:()=>true,lookToolAvailable:()=>true,queuedPose:()=>null,lookTokenPose:()=>token,
   motionInput,rememberTurn,normalizeHeading,headingDistance,cursorHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,currentTokenPosition,
@@ -225,7 +287,7 @@ function transitionClient(editor=false){
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
  const token={id:'a',floorId:'first',x:120,y:220,size:40,name:'A',ownerIds:['me']};
- const c={selected:'a',confirmedActiveTokenID:'a',followCamera:true,transitionFollow:null,previewSwitchPending:null,pendingActiveSwitch:null,
+ const c={selected:'a',confirmedActiveTokenID:'a',followCamera:true,rpgView:{x:0,y:0,paused:false},transitionFollow:null,previewSwitchPending:null,pendingActiveSwitch:null,
   npcManager:{opened:false,sync(){}},
   state:{scene:{id:'s'},activeTokenId:'a',tokens:{a:token},ownedTokens:{a:token},tokenCatalog:{a:token},floors:{first:{},second:{}},region:{left:0,top:0,right:800,bottom:600}},
   camera:{x:100,y:200,scale:2},viewport:{w:800,h:600},currentFloorID:'first',isEditorView:()=>editor,canMove:()=>true,
@@ -420,7 +482,7 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
  const calls=[],listeners=[];
- const c={state:{},tokenContextMenu:{hidden:false},closeTokenContextMenu(){c.tokenContextMenu.hidden=true;calls.push('token menu');},
+ const c={state:{},sheetEdit:false,tokenContextMenu:{hidden:false},closeTokenContextMenu(){c.tokenContextMenu.hidden=true;calls.push('token menu');},
   npcManager:{escape:()=>false},
   sceneTree:{contextMenu:{},closeMenu(){this.contextMenu=null;calls.push('image menu');}},
   mediaLibrary:{ui:{viewMenu:{open:false}}},obstacleEditor:{keydown(){return false;}},
@@ -429,10 +491,10 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
   actionTargetPicker:{request:{},close(){this.request=null;calls.push('aim');}},handleTokenControlKey(){return false;},
   transitionsOpen:true,setTransitionsOpen(){c.transitionsOpen=false;calls.push('tabs');},
   selected:'hero',select(value){c.selected=value;calls.push('selection');},
+  characterTracePanel:{host:{hidden:true}},$(){return {click(){c.sheetEdit=false;calls.push('edit');}};},
   window:{addEventListener(_,fn){listeners.push(fn);}},document:{querySelector:()=>null,addEventListener(_,fn){listeners.push(fn);}},
   installPopupEscape(){},canvas:{}};
- runInNewContext(block('function textControl(',"document.addEventListener('keydown',event=>{\n if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||!sheetEdit")+
-  block('installPopupEscape(event=>',"document.addEventListener('scroll',()=>closeTokenContextMenu()")+
+ runInNewContext(block('function textControl(',"document.addEventListener('scroll',()=>closeTokenContextMenu()")+
   block('canvas.onauxclick=e=>','canvas.onkeydown=e=>'),c);
  function escape(){
   const event={key:'Escape',target:{},preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;}};
@@ -441,6 +503,9 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
  for(let i=0;i<5;i++){escape();assert.equal(c.selected,'hero');}
  escape();
  assert.deepEqual(calls,['token menu','image menu','drawing','aim','tabs','selection']);
+ c.selected='hero';c.sheetEdit=true;
+ escape();
+ assert.equal(c.sheetEdit,false);assert.equal(c.selected,'hero');assert.equal(calls.at(-1),'edit');
  c.selected='hero';c.actionTargetPicker.request={};
  c.canvas.oncontextmenu({preventDefault(){}});
  assert.equal(c.actionTargetPicker.request,null);assert.equal(c.selected,'hero');

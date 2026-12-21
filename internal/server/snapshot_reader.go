@@ -147,7 +147,7 @@ func validSnapshotKey(k rowKey) bool {
 		scene, floor, item = true, true, true
 	case "layer", "element", "token", "transition", "npcActor", "npcZone", "order":
 		scene, item = true, true
-	case campaignRow, "rules", "media", "bestiary", "directories", "rollOrder", "battle":
+	case campaignRow, "rules", "media", "lobbyAppearance", "bestiary", "directories", "rollOrder", "battle":
 	default:
 		item = true
 	}

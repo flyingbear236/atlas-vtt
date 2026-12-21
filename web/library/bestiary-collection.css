@@ -101,10 +101,10 @@ svg.i{width:17px;height:17px;display:inline-block;vertical-align:middle;fill:non
 .folder-art{width:78%;height:78%;color:var(--warning);display:block;pointer-events:none}
 .card-name{font-size:11.5px;line-height:1.3;min-height:2.6em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-weight:500;min-width:0;padding:0 1px}
 .card-meta{font-size:10px;color:var(--sub);line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 1px}
-.card-badge{display:flex;align-items:center;justify-content:center;position:absolute;left:3px;bottom:3px;width:19px;height:19px;background:color-mix(in srgb,var(--inset) 87%,transparent);border-radius:3px;color:var(--accent-hi);border:1px solid var(--border);pointer-events:auto}
-.card-badge svg{width:13px;height:13px}
-.card-badge.same{color:var(--ok)}
-.card-badge.temporary,.drag-ghost.temporary strong{color:var(--warning)}
+.card-badge{position:absolute;left:5px;bottom:5px;width:24px;height:24px;background:center/contain no-repeat;filter:drop-shadow(0 1px 1.5px #0e0813aa);pointer-events:auto}
+.card-badge.same{background-image:url("./atlas-glass-character.svg")}
+.card-badge.temporary{background-image:url("./atlas-glass-clock.svg")}
+.drag-ghost.temporary strong{color:var(--warning)}
 .card-bottom-tools{position:absolute;bottom:2px;right:3px;display:flex;align-items:center;gap:1px}
 .card-bottom-tools .icon{background:color-mix(in srgb,var(--inset) 85%,transparent);color:var(--text);opacity:0;width:20px;min-width:20px;height:20px;min-height:20px}
 .card:hover .card-bottom-tools .icon,.card.selected .card-bottom-tools .icon,.card:focus-within .card-bottom-tools .icon{opacity:1}
@@ -114,15 +114,16 @@ svg.i{width:17px;height:17px;display:inline-block;vertical-align:middle;fill:non
 .gallery.rows .card .card-info{min-width:0;flex:1;display:grid;gap:2px}
 .gallery.rows .card-name{min-height:0;display:block;white-space:nowrap;text-overflow:ellipsis;font-size:12px;overflow:hidden}
 .gallery.rows .card-meta{font-size:10px}
-.gallery.rows .card .card-badge{left:auto;right:1px;bottom:1px;width:16px;height:16px}
-.gallery.rows .card .card-badge svg{width:11px;height:11px}
+.gallery.rows .card .card-badge{left:3px;bottom:3px;width:16px;height:16px}
 .gallery.rows .card-bottom-tools{position:static}
 .gallery.rows .card-bottom-tools .icon{background:transparent;opacity:1}
 .gallery.rows .card.folder .art{background:transparent;border:0}
 .gallery.rows .card.folder .card-name{color:var(--warning)}
 .folder .art{background:transparent;border-color:transparent}
 .folder .card-name{color:var(--warning)}
-.folder.drop-target,.tree-row.drop-target,.address button.drop-target{background:var(--accent-border)!important;border-color:var(--accent)!important;outline:1px solid var(--accent);outline-offset:-1px}
+.folder.drop-target,.tree-row.drop-target,.address button.drop-target,.bestiary-root-folder.drop-target{background:var(--accent-border)!important;border-color:var(--accent)!important;outline:1px solid var(--accent);outline-offset:-1px}
+.bestiary-root-folder{display:inline-flex;align-items:center;gap:6px}
+.bestiary-root-folder svg{width:15px;height:15px;flex:none;color:var(--warning);pointer-events:none}
 .empty{color:var(--muted);text-align:center;padding:35px 9px;font-size:12px}
 .footer{display:flex;flex-direction:column;gap:5px;padding:6px 8px 8px;border-top:1px solid var(--border);flex:none;background:var(--panel)}
 .footer-status{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);min-width:0}

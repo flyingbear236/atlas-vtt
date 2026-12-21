@@ -105,6 +105,7 @@ func (b *rowBatch) header(ss *Session) {
 	h.MemberMedia, h.ItemArtwork, h.EffectArtwork, h.UnknownTOML = nil, nil, nil, nil
 	h.Bestiary = bestiaryFolders{}
 	h.MediaLibrary = CampaignMedia{}
+	h.LobbyAppearance = nil
 	h.LibraryDirectories = nil
 	b.put(rowKey{kind: campaignRow}, &h)
 }
@@ -148,6 +149,9 @@ func (b *rowBatch) campaign(ss *Session) {
 		b.put(rowKey{kind: "bestiary"}, ss.Bestiary)
 	}
 	b.put(rowKey{kind: "media"}, ss.MediaLibrary)
+	if len(ss.LobbyAppearance) != 0 {
+		b.put(rowKey{kind: "lobbyAppearance"}, ss.LobbyAppearance)
+	}
 	b.put(rowKey{kind: "directories"}, ss.LibraryDirectories)
 	putRows(b, "member", "", "", ss.Members)
 	putRows(b, "key", "", "", ss.Keys)
@@ -319,6 +323,8 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 		return ss.Bestiary.validate()
 	case "media":
 		return json.Unmarshal(data, &ss.MediaLibrary)
+	case "lobbyAppearance":
+		return json.Unmarshal(data, &ss.LobbyAppearance)
 	case "directories":
 		return json.Unmarshal(data, &ss.LibraryDirectories)
 	case "member":

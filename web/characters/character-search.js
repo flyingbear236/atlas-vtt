@@ -1,5 +1,6 @@
 import {groupSheetActionSources} from '../actions/action-groups.js';
 import {characterEffectsFromSnapshot,effectKey} from './character-effects.js';
+import {itemStacks} from './item-stacks.js';
 
 export const normalizeSheetSearch=value=>String(value??'').trim().toLocaleLowerCase('ru').replaceAll('ё','е');
 const matches=(query,...fields)=>normalizeSheetSearch(fields.join(' ')).includes(query);
@@ -37,7 +38,9 @@ export function searchCharacterSheet(snapshot,layout,entries,rawQuery){
  }
  const grouped=groupSheetActionSources({...snapshot,effective:{...snapshot.effective,actionSources:choices},inactiveActionSources:[]},[{items:actionKeys}]);
  const actionGroups=[...grouped.byEntry.values()].flat();
- for(const item of inventory)if(matches(query,snapshot.itemNames?.[item.id],item.objectId,item.id))items.push(item);
+ for(const stack of itemStacks(snapshot).order){
+  if(stack.items.some(item=>matches(query,snapshot.itemNames?.[item.id],item.objectId,item.id)))items.push(stack.item);
+ }
  // Retain the former effects search fields, now independent of its local state filter.
  for(const effect of characterEffectsFromSnapshot(snapshot))if(matches(query,effect.name,effect.id,effect.definitionId,effect.sourceName,effect.sourceId,effect.status,effect.description,effect.mechanic,effect.formula,...(effect.targets||[])))effects.push(effect);
  const count=stats.length+fallbackActions.length+actionGroups.reduce((n,group)=>n+group.choices.length,0)+items.length+effects.length;

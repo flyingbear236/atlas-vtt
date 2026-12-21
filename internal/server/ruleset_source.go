@@ -43,6 +43,10 @@ func (s RulesetSnapshot) decodeV04Preset(id string, fields *defs.RulesetFields) 
 		return p, err
 	}
 	p.ActionIDs = rulesetGrantIDs(f["actions"])
+	p.Hotkeys, err = decodeHotkeys(f["hotkeys"], true)
+	if err != nil {
+		return p, err
+	}
 	p.EffectIDs = rulesetGrantIDs(f["effects"])
 	p.Inventory, err = decodeInventory(f["inventory"])
 	if err != nil {

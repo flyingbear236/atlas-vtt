@@ -211,6 +211,7 @@ type MapEvent struct {
 	Stroke string          `json:"stroke,omitempty"`
 	Kind   string          `json:"kind"`
 	ID     string          `json:"id,omitempty"`
+	Emote  int             `json:"emote,omitempty"`
 	Ink    *MapInk         `json:"ink,omitempty"`
 	A      geom.ScenePoint `json:"a"`
 	B      geom.ScenePoint `json:"b"`

@@ -641,7 +641,7 @@ folder="Pack/Archers"`})
 		for _, step := range []struct{ action, selector string }{
 			{`document.querySelector('.table-header .brand').click()`, "#lobby:not([hidden]) #resumeList button"},
 			{`history.back()`, "#app:not([hidden]) #workspace:not([hidden])"},
-			{`document.getElementById('sceneExit').click();document.getElementById('leaveCampaign').click()`, "#lobby:not([hidden]) #resumeList button"},
+			{`document.getElementById('sceneExit').click();document.getElementById('atlasSceneBack').click()`, "#lobby:not([hidden]) #resumeList button"},
 			{`history.back()`, "#app:not([hidden]) #campaignHome:not([hidden]) .scene-card"},
 			{`history.forward()`, "#lobby:not([hidden]) #resumeList button"},
 		} {
@@ -1701,11 +1701,11 @@ folder="Pack/Archers"`})
  if(document.getElementById('campaignHome').hidden)throw Error('campaign home not shown');
  if(!document.getElementById('sceneTabs').hidden)throw Error('scene tabs shown on campaign home');
  const campaignMenu=document.getElementById('campaignMenu'),campaignSummary=campaignMenu.querySelector('summary'),campaignScenes=document.getElementById('campaignScenes'),campaignMembers=document.getElementById('campaignMembers');
- campaignSummary.click();
- if(!campaignMenu.open||!campaignMenu.contains(document.getElementById('invite'))||!campaignMenu.contains(document.getElementById('leaveCampaign'))||!campaignScenes.hidden||!campaignMembers.hidden||!document.getElementById('sceneLocation').hidden||document.getElementById('homeRulesetOpen').hidden)throw Error('campaign navigation unavailable');
- campaignSummary.click();
+ if(document.getElementById('atlasSceneBack').offsetWidth===0||document.getElementById('atlasSceneInvite').hidden||!campaignScenes.hidden||!campaignMembers.hidden||!document.getElementById('sceneLocation').hidden||document.getElementById('homeRulesetOpen').hidden)throw Error('campaign navigation unavailable');
  if(performance.getEntriesByType('resource').some(r=>r.name.includes('/api/asset/')))throw Error('campaign home loaded scene assets');
- window.prompt=()=> 'Hidden Browser';document.getElementById('homeSceneAdd').click();await wait(()=>document.querySelectorAll('.scene-card').length===2);
+ document.getElementById('homeSceneAdd').click();
+ const editor=document.querySelector('#atlasDialog form');editor.elements.title.value='Hidden Browser';editor.requestSubmit();
+ await wait(()=>document.querySelectorAll('.scene-card').length===2);
  const hidden=[...document.querySelectorAll('.scene-card')].find(card=>card.textContent.includes('Hidden Browser'));if(!hidden||!hidden.classList.contains('gm-only'))throw Error('hidden scene card missing');
  hidden.querySelector('.primary').click();await wait(()=>!document.getElementById('workspace').hidden);
  if(document.getElementById('sceneTabs').hidden)throw Error('scene tabs hidden inside scene');

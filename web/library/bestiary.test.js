@@ -1,5 +1,6 @@
 import {BestiaryExplorer,catalogue,placementOps,searchCatalogue,rowKey} from './bestiary-explorer.js';
 import {FolderNavigation} from './folder-navigation.js';
+import {BestiaryActions} from './bestiary-actions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Bestiary,bestiaryWindow,entryKey,indexEntries,BESTIARY_TABS} from './bestiary.js';
@@ -26,6 +27,27 @@ test('one collection, individual tokens by floor and shared characters by owner'
  assert.equal(searchCatalogue(players,'','Вика',()=> 'Вика').items.length,1);
  assert.deepEqual(searchCatalogue(scene,'f2','Рыцарь',id=>id).items.map(rowKey),['t:one','t:two']);
  assert.equal(indexEntries(entries).get('c:base'),indexEntries(entries).get('p:boar'));
+});
+
+test('dragging between collection and player folders copies by default and links with Ctrl',async()=>{
+ const writes=[];
+ const actions=Object.create(BestiaryActions.prototype);
+ actions.p={tab:'heroes'};
+ actions.o={queue:(type,payload)=>{writes.push([type,payload]);return true;},identity:()=> 'session',context:()=> 'map',
+  owners:()=>[{id:'a',name:'Игрок'}],allowed:()=>true,load:async()=>({placements:[{sceneId:'other',tokenId:'one',ownerIds:['b']}]}),
+  assignPlacedOwner:(placement,owners)=>{writes.push(['assigned',placement.sceneId,owners]);return true;}};
+ actions.dropToCollection([entries[1]],'Герои',false);
+ actions.dropToCollection([entries[1]],'Герои',true);
+ assert.equal(writes[0][0],'characterCreateSaved');
+ assert.equal(writes[0][1].collection.source,'hero');
+ assert.equal(writes[1][0],'characterSetPersistent');
+ assert.equal(writes[1][1].characterId,'hero');
+ await actions.dropToPlayer([entries[1]],'a',false);
+ assert.deepEqual(writes[2][1].token.ownerIds,['a']);
+ await actions.dropToPlayer([entries[1]],'a',true);
+ assert.deepEqual(writes[3],['assigned','other',['b','a']]);
+ const players=catalogue([],[],'heroes',{owners:[{id:'a',name:'Игрок'}]});
+ assert.equal(players.nodes.get('a').name,'Игрок');
 });
 
 test('Ctrl toggles selected cards and Shift selects a range',()=>{

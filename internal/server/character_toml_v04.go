@@ -61,6 +61,10 @@ func decodeNestedCharacter(id string, fields *defs.RulesetFields, registry Effec
 		return CharacterInstance{}, err
 	}
 	instance.Materialized.ActionIDs = rulesetGrantIDs(fields.Values()["actions"])
+	instance.Hotkeys, err = decodeHotkeys(fields.Values()["hotkeys"], true)
+	if err != nil {
+		return CharacterInstance{}, err
+	}
 	instance.EffectIDs = rulesetGrantIDs(fields.Values()["effects"])
 	instance.Inventory, err = decodeInventory(fields.Values()["inventory"])
 	if err != nil {
@@ -205,6 +209,9 @@ func encodeNestedCharacter(instance CharacterInstance) ([]byte, error) {
 	if instance.Name != "" {
 		fields["name"] = instance.Name
 	}
+	if hotkeys := hotkeysTOML(instance.Hotkeys, true); hotkeys != nil {
+		fields["hotkeys"] = hotkeys
+	}
 	if len(instance.StatFieldOverrides) != 0 {
 		overrides := make(map[string]any, len(instance.StatFieldOverrides))
 		for path, value := range instance.StatFieldOverrides {
@@ -267,6 +274,7 @@ func seedRulesetCharacters(instances map[string]CharacterInstance, previous map[
 		if err != nil {
 			return nil, fmt.Errorf("character.%s: %w", id, err)
 		}
+		instance.Hotkeys = nil // authored defaults are looked up in the current ruleset
 		if err := initializeInventoryResources(instance.Inventory, registry.Objects); err != nil {
 			return nil, fmt.Errorf("character.%s: %w", id, err)
 		}

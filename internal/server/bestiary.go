@@ -83,10 +83,8 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 		switch {
 		case !c.Persistent:
 			entry.Mode = "copy"
-		case entry.Mode == "" && c.CollectionRoot:
-			entry.Mode = "copy"
 		case entry.Mode == "":
-			entry.Mode = "link"
+			entry.Mode = "copy"
 		}
 		entry.OwnerIDs = session.collectionOwners(c)
 		refs := session.characterReferences[c.ID]
@@ -137,6 +135,27 @@ func (s *Server) readBestiary(w http.ResponseWriter, session *Session, request *
 	sceneID := query.Get("scene")
 	if session.Scenes[sceneID] == nil {
 		fail(w, http.StatusBadRequest, "Сцена не найдена")
+		return
+	}
+	if characterID := query.Get("ownership"); characterID != "" {
+		if session.CharacterInstances[characterID].ID == "" {
+			fail(w, http.StatusNotFound, "Персонаж недоступен")
+			return
+		}
+		type placement struct {
+			SceneID  string   `json:"sceneId"`
+			TokenID  string   `json:"tokenId"`
+			OwnerIDs []string `json:"ownerIds,omitempty"`
+		}
+		placements := make([]placement, 0, len(session.characterReferences[characterID]))
+		for ref := range session.characterReferences[characterID] {
+			if scene := session.Scenes[ref.SceneID]; scene != nil {
+				if token, ok := scene.Tokens[ref.TokenID]; ok {
+					placements = append(placements, placement{scene.ID, token.ID, token.OwnerIDs})
+				}
+			}
+		}
+		reply(w, map[string]any{"placements": placements})
 		return
 	}
 	if key := query.Get("impact"); key != "" {

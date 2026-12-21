@@ -230,7 +230,7 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 	changedChars := map[string]bool{}
 	copied := map[string]bool{}
 	removed, structure, tokenChange := false, false, false
-	for _, x := range actual {
+	for i, x := range actual {
 		k := x.Key
 		if k.SceneID != e.SceneID {
 			return nil, errEditConflict
@@ -278,9 +278,9 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 			}
 		case "sceneInfo":
 			structure = true
-			info := editorSceneInfo{next.Name, next.Published}
+			info := editorSceneInfo{next.Name, next.Published, next.Cover}
 			info, _, err = editValue(info, true, x)
-			next.Name, next.Published = info.Name, info.Published
+			next.Name, next.Published, next.Cover = info.Name, info.Published, info.Cover
 		case "editorSource":
 			if first {
 				sources = maps.Clone(sources)
@@ -295,6 +295,15 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 				if characters == nil {
 					characters = map[string]CharacterInstance{}
 				}
+			}
+			// A full character edit recorded before a shortcut assignment
+			// still applies to the same character. Keep the current shortcuts.
+			if current, exists := characters[k.ID]; exists && k.Component == "" && x.Before != nil {
+				x, err = restoreWithCurrentHotkeys(x, current.Hotkeys)
+				if err != nil {
+					return nil, err
+				}
+				actual[i] = x
 			}
 			err = editApply(characters, x)
 			changedChars[k.ID] = true
