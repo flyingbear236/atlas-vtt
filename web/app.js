@@ -835,9 +835,9 @@ const sceneRenderIndex=new SceneRenderIndex();
 const renderBoundsPaths=new FloorRenderBoundsPathCache();
 const boundaryFeather=new RenderBoundaryFeather();
 const renderBoundsResources=new FloorRenderBoundsResourceCache();
-let camera = {x: 0, y: 0, scale: .75}, viewport = {w: 1, h: 1}, grid = null;
+let camera = {x: 0, y: 0, scale: .75}, viewport = {w: 1, h: 1, pixelWidth: 1, pixelHeight: 1}, grid = null;
 const REGION_PREFETCH=.5,MAX_REGION_SPAN=524288,INITIAL_SCENE_SCALE=.75,INITIAL_REGION_WORLD_SPAN=6144,VIEWPORT_SAVE_INTERVAL=10000;let regionInFlight=false,regionZoomScale=null,regionLastZoomAt=-Infinity,regionShrinkAt=Infinity,sceneCameraInitialized=false,viewportSaveTimer,viewportSaveDirty=false,viewportLastSave=0;
-let openingViewport=null,workspaceSize=viewport;
+let openingViewport=null,workspaceSize=viewport,sceneResizePending=false;
 let dirty = true, lastFrame = 0, lastMove = 0;
 let geometryMode='walls',pendingGeometry=null;
 const areaTools={movement:'polygon',render:'polygon'};
@@ -4969,13 +4969,20 @@ const mapDropAllowed=e=>isEditorView()&&!$('workspace').hidden&&!canvas.closest(
 window.addEventListener('paste',async e=>{if(e.defaultPrevented||!mapDropAllowed(e))return;const files=[...(e.clipboardData?.items||[])].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(!files.length){if(e.target===canvas&&pasteAssets())e.preventDefault();return;}e.preventDefault();try{await quickSceneUpload(files);}catch(error){if(error.name!=='AbortError')toast(error.message);}});
 window.addEventListener('dragover',e=>{if(!externalFiles(e)||e.defaultPrevented)return;e.preventDefault();e.dataTransfer.dropEffect=mapDropAllowed(e)?'copy':'none';});
 window.addEventListener('drop',async e=>{if(!externalFiles(e)||e.defaultPrevented)return;e.preventDefault();if(!mapDropAllowed(e))return;const files=[...e.dataTransfer.files].filter(f=>/\.(png|jpe?g|webp|gif|bmp|avif|zip)$/i.test(f.name)||f.type.startsWith('image/'));if(!files.length){toast('Выберите поддерживаемое изображение');return;}const r=canvas.getBoundingClientRect(),onMap=e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom;try{await quickSceneUpload(files,onMap?e:null);}catch(error){if(error.name!=='AbortError')toast(error.message);}});
+function scheduleSceneResize(){sceneResizePending=true;}
 function resize(){
- processMapPan();
+ sceneResizePending=false;
  const {width,height}=$('stage').getBoundingClientRect();
  const next={w:Math.max(1,width),h:Math.max(1,height)};
+ const dpr=Math.min(devicePixelRatio||1,2);
+ next.pixelWidth=Math.round(next.w*dpr);
+ next.pixelHeight=Math.round(next.h*dpr);
  // The right dock crops the stage. Only a resize of the whole workspace
  // should move the camera or change the reference point for saved views.
  const frame={w:Math.max(1,$('workspace').getBoundingClientRect().width),h:next.h};
+ if(next.w===viewport.w&&next.h===viewport.h&&frame.w===workspaceSize.w&&
+    next.pixelWidth===viewport.pixelWidth&&next.pixelHeight===viewport.pixelHeight)return;
+ processMapPan();
  if(sceneCameraInitialized&&(frame.w!==workspaceSize.w||frame.h!==workspaceSize.h)){
   camera=cameraFromCenter(cameraCenter(camera,workspaceSize),frame);
   renderDiagnostics.count('camera_viewport_resize');
@@ -4984,12 +4991,12 @@ function resize(){
  viewport=next;
  if(controlCursor&&(controlCursor.x>next.w||controlCursor.y>next.h))controlCursor=null;
  if(drag?.type==='pan'){drag.x=camera.x;drag.y=camera.y;drag.px=drag.clientX;drag.py=drag.clientY;}
- const dpr=Math.min(devicePixelRatio||1,2),pixelWidth=Math.round(next.w*dpr),pixelHeight=Math.round(next.h*dpr);
- if(canvas.width!==pixelWidth)canvas.width=pixelWidth;
- if(canvas.height!==pixelHeight)canvas.height=pixelHeight;
  dirty=true;
 }
-const sceneResizeObserver=new ResizeObserver(resize);
+// Dock mutations precede rAF. ResizeObserver alone reports the new layout
+// after that frame's draw, leaving the previous map stretched for one paint.
+new MutationObserver(scheduleSceneResize).observe($('sceneDock'),{attributes:true,attributeFilter:['hidden','style']});
+const sceneResizeObserver=new ResizeObserver(scheduleSceneResize);
 sceneResizeObserver.observe($('stage'));
 sceneResizeObserver.observe($('workspace'));
 function fit(){pauseRpgCamera();transitionFollow=null;const bounds=floorCameraBounds(state,currentFloorID),entry=state?.entry;if(bounds){camera.scale=Math.max(.015,Math.min(2,(viewport.w-70)/bounds.width,(viewport.h-70)/bounds.height));camera.x=(bounds.left+bounds.right)/2-viewport.w/2/camera.scale;camera.y=(bounds.top+bounds.bottom)/2-viewport.h/2/camera.scale;}else{const scale=.75,cx=entry?.x??0,cy=entry?.y??0;camera={x:cx-viewport.w/(2*scale),y:cy-viewport.h/(2*scale),scale};}scheduleViewportSave();mapTools.updateWizardStatus();dirty=true;}
@@ -6005,6 +6012,10 @@ function draw(now){
  dirty=false;
  // Keep the last complete frame while the exit floor or region is loading.
  if(transitionFollow){ensureSceneRegion(transitionFollow.view);return;}
+ // Changing either dimension clears the bitmap. Only do it in the draw
+ // that replaces the map and its vision mask together, before paint.
+ if(canvas.width!==viewport.pixelWidth)canvas.width=viewport.pixelWidth;
+ if(canvas.height!==viewport.pixelHeight)canvas.height=viewport.pixelHeight;
  const emotes=tokenEmotes.active.size?tokenEmotes.advance(state?.tokens||{},currentFloorID,now):null;
  tokenEffectBadges.length=0;imagePlans=new Map();fallbackWanted=new Set();const dpr=canvas.width/viewport.w;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=MAP_BACKGROUND;ctx.fillRect(0,0,viewport.w,viewport.h);ctx.save();ctx.scale(camera.scale,camera.scale);ctx.translate(-camera.x,-camera.y);const right=camera.x+viewport.w/camera.scale,bottom=camera.y+viewport.h/camera.scale;ensureSceneRegion({left:camera.x,top:camera.y,right,bottom});let tokenAnimating=false,gm=false;
  const sight=maneuverSight.active?maneuverSight.frame(now,sightContext(),confirmedCombatMoves):null;
@@ -6397,6 +6408,7 @@ diagnosticSettings.prepend(npcDiagnosticMount);
 const npcRecording=new NPCRecording({mount:npcDiagnosticMount,monitor:npcManager.report,send,scene:()=>state?.scene?.id,fov:renderDiagnostics,toast});
 settingsCenter.attachRecorder(renderDiagnostics,npcRecording,journal);
 function loop(now){
+ if(sceneResizePending)resize();
  if(transitionFollow)applyTransitionFollow();
  const active=workspaceActive(),started=performance.now();renderDiagnostics.frame(now,active);processMapPan();const toolsStarted=performance.now();mapTools.tick(now);if(active)renderDiagnostics.sample('map_tools_cpu_ms',performance.now()-toolsStarted);const dragStarted=performance.now();tickTokenControls(now,active);if(active&&drag?.type==='token')renderDiagnostics.sample('token_drag_cpu_ms',performance.now()-dragStarted);
  const cameraMoved=renderDiagnostics.cameraFrame(now,active,camera,viewport);

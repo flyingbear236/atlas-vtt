@@ -152,6 +152,23 @@ test('overscan is limited by pixel and edge budget, with viewport fallback for h
  const huge=maskRasterSize(3840,2160,2);assert.deepEqual(huge,{w:7680,h:4320,padX:0,padY:0});
 });
 
+test('a large fog raster stays smaller through consecutive FOV updates and restores quality when idle',t=>{
+ const {ctx,mount}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
+ const fog={revision:1,paint(){}};
+ const draw=(masks,now)=>mask.draw(ctx,{mode:'selected',floorId:'f',hideOutsideVision:true,masks},camera,2252.83,1652.5,1.2,{now,fog,softEdges:true});
+ const start=[rectangle(0,0,20,20)],next=[rectangle(1,0,21,20)],last=[rectangle(2,0,22,20)];
+ const idle=draw(start,0);
+ assert.ok(idle.pixels>5_000_000);
+ const moving=draw(next,60);
+ assert.ok(moving.pixels<3_150_000);
+ assert.strictEqual(mask.cache.masks,next);
+ assert.equal(draw(last,120).pixels,moving.pixels);
+ assert.equal(mask.needsFrame(369),false);
+ assert.equal(mask.needsFrame(370),true);
+ assert.equal(draw(last,370).pixels,idle.pixels);
+ assert.equal(mask.needsFrame(1000),false);
+});
+
 test('opaque overlay stays above annotations, guards translated edges and releases on disable or mode change',t=>{
  const {ctx,draws,operations,mount,surfaces}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
  const dimmed={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};

@@ -183,6 +183,7 @@ export {MAP_BACKGROUND};
 // One raster around the viewport, never a texture of the whole world. Extra
 // cache area is bounded; on very large displays fall back to viewport size.
 const MASK_CACHE_PIXELS=8*1024*1024,MASK_CACHE_EDGE=4096,ZOOM_SETTLE_MS=140,MAX_ZOOM_REUSE=1.5;
+const GEOMETRY_SETTLE_MS=250,FOG_MOTION_PIXELS=3*1024*1024;
 export function maskRasterSize(width,height,dpr,cached=true,pixelBudget=MASK_CACHE_PIXELS){
  const w=Math.max(1,Math.ceil(width*dpr)),h=Math.max(1,Math.ceil(height*dpr));
  const available=cached?Math.min(1.5,Math.sqrt(pixelBudget/(w*h)),MASK_CACHE_EDGE/w,MASK_CACHE_EDGE/h):1;
@@ -193,25 +194,34 @@ export function maskRasterSize(width,height,dpr,cached=true,pixelBudget=MASK_CAC
 }
 
 export class VisionMask{
- constructor(mount=null){this.mount=mount;this.canvas=null;this.overlay=null;this.cache=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.foreground=null;this.polish=new VisionPolish();this.presented=null;}
+ constructor(mount=null){this.mount=mount;this.canvas=null;this.overlay=null;this.cache=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.fogQualityPending=false;this.foreground=null;this.polish=new VisionPolish();this.presented=null;}
  clear(){
   this.clearForeground();this.polish.clear();this.presented=null;
   if(this.overlay){this.overlay.remove();this.overlay=null;}
   if(this.canvas){this.canvas.width=1;this.canvas.height=1;this.canvas=null;}
-  this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;
+  this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.fogQualityPending=false;
  }
- needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS;}
+ needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS||this.fogQualityPending&&now-this.lastGeometryAt>=GEOMETRY_SETTLE_MS;}
  draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext='',fog=null,lowMemory=false}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
   const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?terrainClips(vision,fog):null;
   const old=this.cache,previousView=this.lastView;
+  const geometryChanged=old&&old.floorId===floorId&&(old.masks!==masks||old.clips!==clips);
+  if(old?.floorId!==floorId)this.lastGeometryAt=-Infinity;
+  else if(geometryChanged)this.lastGeometryAt=now;
+  const stableGeometry=now-this.lastGeometryAt>=GEOMETRY_SETTLE_MS;
   // Avoid toggling history on/off around a single frame interval. After an
   // automatic bypass, require a little headroom before enabling it again.
   const sameReveal=old&&old.floorId===floorId&&old.requestedReveal===smoothReveal&&old.revealMs===revealMs;
   const revealThreshold=sameReveal&&!old.effectiveReveal?frameMs*1.25:frameMs;
   const effectiveReveal=revealEnabled(smoothReveal,revealMs,revealThreshold);
   const budget=fog?fogRasterBudget(width,height,dpr*quality,lowMemory,smoothReveal||softEdges&&masks?.length>1):null;
-  const solid=softEdges||effectiveReveal, density=budget?.density??dpr*quality,scale=camera.scale*density;
+  // Limit fill and compositing work during repeated FOV changes on large
+  // displays. The same contours and clips are rasterized on every rebuild.
+  const idleDensity=budget?.density??dpr*quality;
+  const density=budget&&!stableGeometry?Math.min(idleDensity,Math.sqrt(FOG_MOTION_PIXELS/(width*height))):idleDensity;
+  this.fogQualityPending=density<idleDensity;
+  const solid=softEdges||effectiveReveal,scale=camera.scale*density;
   const panning=previousView&&previousView.floorId===floorId&&previousView.scale===camera.scale&&previousView.width===width&&previousView.height===height&&(previousView.x!==camera.x||previousView.y!==camera.y);
   if(previousView?.floorId!==floorId||previousView?.scale!==camera.scale)this.lastPanAt=-Infinity;
   if(panning)this.lastPanAt=now;
@@ -221,9 +231,8 @@ export class VisionMask{
   const zooming=!!previousView&&previousView.floorId===floorId&&previousView.scale!==camera.scale;
   if(zooming)this.lastZoomAt=now;
   const background=opaque?MAP_BACKGROUND:solid?paint.fog:paint.fogTranslucent;
-  let reason=!old?'initial':old.floorId!==floorId?'floor':old.masks!==masks||old.clips!==clips?'geometry':old.opaque!==opaque||old.background!==background||old.solid!==solid||old.softEdges!==softEdges||old.effectiveReveal!==effectiveReveal?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.width!==width||old.height!==height?'viewport':null;
+  let reason=!old?'initial':old.floorId!==floorId?'floor':geometryChanged?'geometry':old.opaque!==opaque||old.background!==background||old.solid!==solid||old.softEdges!==softEdges||old.effectiveReveal!==effectiveReveal?'opacity':old.mode!==mode?'mode':old.density!==density?'resolution':old.width!==width||old.height!==height?'viewport':null;
   if(!reason&&old.fogRevision!==fog?.revision)reason='fog';
-  if(reason==='geometry')this.lastGeometryAt=now;else if(reason==='floor')this.lastGeometryAt=-Infinity;
   // Map the current viewport into the ORIGINAL raster's world coordinates.
   // Reuse is allowed only with full coverage and bounded magnification.
   const rasterScale=old?.scale??scale;let ratio=scale/rasterScale;
@@ -240,7 +249,6 @@ export class VisionMask{
   const c=this.canvas;
   if(reason){
    // Padding pays off only while the world-space visibility geometry is stable.
-   const stableGeometry=reason!=='geometry'&&now-this.lastGeometryAt>=250;
    const padded=stableGeometry&&(reason==='zoom'?(opaque||!!old&&scale<old.scale):reason!=='zoom-settle'&&(panning||now-this.lastPanAt<250));
    const softPaths=softEdges?singleEyePaths(masks,clips):null;
    const auxiliary=effectiveReveal||softEdges&&softPaths===null;

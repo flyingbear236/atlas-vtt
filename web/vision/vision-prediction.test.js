@@ -132,6 +132,58 @@ test('an almost full ray budget keeps the front walls and a wall crossing the ne
  assert.ok(sees(shown,-.5,0));
 });
 
+test('a 332-edge public floor keeps predicting an offset cone during movement and turns',()=>{
+ const edges=Array.from({length:331},(_,i)=>{
+  const a=i*2*Math.PI/331,b=a+.005;
+  return [12*Math.cos(a),12*Math.sin(a),12*Math.cos(b),12*Math.sin(b)];
+ });
+ edges.push([-2,5,2,5]);
+ const lens={...eye(p(0,0),75),shapeMode:4,nearRadius:3.2,shapeOffset:2};
+ const v={...view(lens,[rect(-10,-10,5,10)],{edges}),predictionGeometryPublic:true,fog:{id:'g'}};
+ const pred=new VisionPredictor({now:()=>0});
+ const east=pred.render(v,{...pose(),stable:true},{now:0});
+ assert.equal(east.predictedPose?.heading,0);
+ assert.ok(east.masks[0].length<=1024);
+ assert.ok(sees({...east,predictionClips:null},8,0));
+ assert.equal(sees(east,8,0),false);
+ const north=pred.render(v,{...pose(0,1,90),stable:true},{now:40});
+ assert.equal(north.predictedPose?.y,1);
+ assert.equal(north.predictedPose?.heading,90);
+ const terrain={...north,predictionClips:null};
+ assert.ok(sees(terrain,0,4));
+ assert.equal(sees(terrain,0,7),false);
+ assert.strictEqual(north.predictionClips[0],v.masks[0]);
+ for(let heading=10;heading<360;heading+=10){
+  const shown=pred.render(v,{...pose(0,0,heading),stable:true},{now:40+heading*6});
+  assert.equal(shown.predictedPose?.heading,heading);
+  assert.ok(shown.masks[0].length<=1024);
+ }
+});
+
+test('an offset cone retains close walls and narrow shoulders beyond the offset circle',()=>{
+ const lens={...eye(p(0,0),30),shapeMode:4,nearRadius:3.2,shapeOffset:2};
+ // The rear wall crosses the near circle with both endpoints far away.
+ // The short wall is outside the circle, inside the extended shoulder.
+ const edges=[[-.6,-16,-.6,16],[8,2.64,8,2.69]];
+ const v={...view(lens,[rect(-20,-20,20,20)],{edges}),predictionGeometryPublic:true};
+ const shown=new VisionPredictor().render(v,{...pose(),stable:true},{now:0});
+ assert.ok(sees(shown,-.3,0));
+ assert.equal(sees(shown,-1,0),false);
+ assert.ok(sees(shown,7,7/3));
+ assert.equal(sees(shown,9,3),false);
+ assert.ok(sees(shown,9,2.8));
+});
+
+test('dense front-facing walls can use the extended public ray budget',()=>{
+ const edges=Array.from({length:332},(_,i)=>[12,-4+i*.02,12,-3.99+i*.02]);
+ const lens={...eye(p(0,0),75),shapeMode:4,nearRadius:3.2,shapeOffset:2};
+ const v={...view(lens,[rect(-20,-20,20,20)],{edges}),predictionGeometryPublic:true};
+ const shown=new VisionPredictor().render(v,{...pose(),stable:true},{now:0});
+ assert.ok(shown.predictedPose);
+ assert.ok(shown.masks[0].length>1024&&shown.masks[0].length<=2304);
+ assert.equal(sees(shown,15,.005),false);
+});
+
 test('dense local geometry has a bounded, throttled authoritative fallback',()=>{
  const pred=new VisionPredictor(),edges=Array.from({length:500},(_,i)=>{const a=i*.012,b=a+.002;return [10*Math.cos(a),10*Math.sin(a),11*Math.cos(b),11*Math.sin(b)];});
  const v={...view(eye(),[rect(-10,-10,5,10)],{edges,smoke:[]}),predictionGeometryPublic:true};

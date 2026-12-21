@@ -2,6 +2,9 @@ import {visionShape} from './vision-shape.js';
 // Presentation-only FOV. Never use these contours for selection, targeting,
 // requests or visibility of server-projected entities.
 const TAU=Math.PI*2, EPS=1e-7, MAX_EDGES=8192, MAX_RESTRICTED_EDGES=2048, MAX_RAYS=1024, ARC_RAYS=128, FRAME_JITTER_MS=.5;
+// Public terrain needs both sides of each obstacle endpoint. Allow a few
+// hundred nearby edges without discarding shadows or waiting for the server.
+const MAX_PUBLIC_RAYS=2304;
 const wrap=a=>((a%TAU)+TAU)%TAU;
 export const headingDistance=(a,b)=>Math.abs(((a-b+540)%360+360)%360-180);
 const finitePoint=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
@@ -75,10 +78,9 @@ function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=
  diskEdges(index,p,r,near);
  for(const edge of near){
   const e=edgeInDisk(edge,p,r);if(!e)continue;
-  // A cone with a near circle spans 360 degrees, but a distant wall
-  // can only contribute endpoint events inside the long-range cone.
-  // Test the whole segment: a wall can cross the circle with both ends outside.
-  const coneOnly=shape.mode===3&&nearRadius<r&&!edgeInDisk(e,p,nearRadius);
+  // Only cull endpoint events if the entire wall misses the near zone.
+  // Rays through the cone still check the complete obstacle index.
+  const coneOnly=shape.outsideConeRadius<r&&!edgeInDisk(e,p,shape.outsideConeRadius);
   for(let i=0;i<4;i+=2){
    const a=Math.atan2(e[i+1]-p.y,e[i]-p.x)-start;
    for(const delta of [-EPS,0,EPS]){
@@ -86,14 +88,17 @@ function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=
     if(v<span&&(!coneOnly||shape.limit(Math.abs(v-span/2),r)===r))events.push(v);
    }
   }
-  if(requireAllEvents&&events.length>MAX_RAYS*4)return null;
+  if(requireAllEvents&&events.length>MAX_PUBLIC_RAYS*4)return null;
  }
  events.sort((a,b)=>a-b);
  const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),shapeEvents=shape.events(r);
- const arc=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),available=MAX_RAYS-1-shapeEvents.length;
+ const arc=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),minArc=Math.ceil(arc*.75);
+ const required=unique.length+shapeEvents.length+minArc+1;
+ const maxRays=requireAllEvents&&required>MAX_RAYS?MAX_PUBLIC_RAYS:MAX_RAYS;
+ const available=maxRays-1-shapeEvents.length;
  // On a marginal overflow spend a few fewer rays on the smooth arc.
  // Keep every public obstacle event and at least 3/4 of the arc samples.
- const count=requireAllEvents?Math.max(Math.ceil(arc*.75),Math.min(arc,available-unique.length)):arc;
+ const count=requireAllEvents?Math.max(minArc,Math.min(arc,available-unique.length)):arc;
  const budget=available-count;
  // A bounded local approximation. The restricted view is clipped again by
  // the server polygon, so downsampling cannot grant additional visibility.

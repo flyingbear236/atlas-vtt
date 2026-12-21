@@ -13,6 +13,14 @@ export function visionShape(angle,mode=1,near=0,offset=0){
  }
  const offsetNumerator=mode===6?offset*Math.sin(half):0;
  const span=mode===3||mode===4||mode===6?TAU:mode===5||mode===7?2*MAX:2*half;
+ let outsideConeRadius=Infinity;
+ if(mode===3)outsideConeRadius=near;
+ if(mode===4){
+  // Bound both the shifted circle and the straight sides up to the cone.
+  // For a narrow cone the sides can extend well beyond the circle.
+  const sideReach=half<PI/2?near/Math.sin(half):0;
+  outsideConeRadius=Math.max(near+Math.min(offset,near),sideReach);
+ }
  function limit(u,r){
   if(u<=half+1e-10)return r;
   let d=0;
@@ -32,5 +40,5 @@ export function visionShape(angle,mode=1,near=0,offset=0){
   if(mode===6){const q=offsetNumerator/r;if(q<1){const a=Math.asin(q);values.push(half+a,half+PI-a);}}
   return values.filter(u=>u>0&&u<span/2).flatMap(u=>[span/2-u,span/2+u]);
  }
- return {mode,span,limit,events};
+ return {mode,span,limit,events,outsideConeRadius};
 }
