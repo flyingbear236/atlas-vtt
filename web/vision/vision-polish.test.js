@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
+import {SettingsCenter} from '../ui/settings.js';
+import {pageMarkup} from '../ui/settings-pages.js';
 import {DEFAULT_VISION_VISUAL,VisionPolish,EntityRevealFades,MAX_POLISH_PIXELS,auxiliaryRasterSize,revealEnabled,singleEyePaths} from './vision-polish.js';
 import {maskRasterSize} from './vision.js';
 
@@ -129,13 +129,17 @@ test('campaign visual defaults keep soft edges but disable territory reveal anim
 
 
 test('campaign shape selector saves a numeric mode and shows the radius and offset used by that shape',async()=>{
- const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
- const near={hidden:false},offset={hidden:false},select={tagName:'SELECT',type:'select-one',value:'4',dataset:{visionVisual:'shapeMode'},reportValidity:()=>true};
- const sent=[];
- const c={visionVisual:{...DEFAULT_VISION_VISUAL},visionVisualRevision:0,DEFAULT_VISION_VISUAL,visionVisualInputs:[select],visionVisualStatuses:[],visionVisualSaving:false,visionVisualView:{querySelector:s=>s==='[data-shape-near]'?near:offset},campaign:null,state:null,dirty:false,credentials:{session:'s'},URLSearchParams,entityReveals:{clear(){}},visionMask:{polish:{invalidate(){}}},api:async(url,config)=>{sent.push(config);return {visionVisual:config,campaignRevision:sent.length};}};
- runInNewContext(source.slice(source.indexOf('function visionVisualStatus('),source.indexOf('for(const input of visionVisualInputs)input.onchange=saveVisionVisual;')),c);
- c.syncVisionVisualControls();assert.equal(near.hidden,true);assert.equal(offset.hidden,true);
- select.value='4';await c.saveVisionVisual({currentTarget:select});assert.equal(sent[0].shapeMode,4);assert.equal(near.hidden,false);assert.equal(offset.hidden,false);
- select.value='6';await c.saveVisionVisual({currentTarget:select});assert.equal(sent[1].shapeMode,6);assert.equal(near.hidden,true);assert.equal(offset.hidden,false);
- select.value='3';await c.saveVisionVisual({currentTarget:select});assert.equal(sent[2].shapeMode,3);assert.equal(near.hidden,false);assert.equal(offset.hidden,true);
+ let v={...DEFAULT_VISION_VISUAL};
+ const c=Object.assign(Object.create(SettingsCenter.prototype),{
+  allowed:()=>true,values:()=>({}),state:()=>({}),visual:()=>v,
+  saveVisual:async cfg=>{v=cfg;},status(){},dialog:{open:false}
+ });
+ for(const mode of [1,4,6,3,5,7]){
+  await c.change('shape',mode);
+  assert.equal(v.shapeMode,mode);
+  const html=pageMarkup('vision',{...v,shape:v.shapeMode,calibration:{metersPerUnit:.01},sources:[]},{});
+  assert.equal(html.includes('id="s-near"'),[3,4,5,7].includes(mode));
+  assert.equal(html.includes('id="s-offset"'),[4,6].includes(mode));
+ }
+
 });

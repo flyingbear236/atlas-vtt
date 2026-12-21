@@ -3,20 +3,51 @@ import assert from 'node:assert/strict';
 import {tokenMovementError} from '../combat/combat-ui.js';
 import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
-test('map tools initialize before a scene loads and mount the optional token effect control',t=>{
- const node=()=>({children:[],dataset:{},style:{},append(...children){this.children.push(...children);},
-  after(){},addEventListener(){},setAttribute(){},getContext(){return {};}});
+function mockMapTools(t){
+ const node=()=>({children:[],dataset:{},style:{},classList:{toggle(){}},append(...children){this.children.push(...children);},
+  closest(){return this;},after(){},addEventListener(){},setAttribute(key,value){this[key]=value;},getContext(){return {};}});
  const previous=globalThis.document;
  globalThis.document={createElement:node,createTextNode:text=>text,getElementById:node};
  t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
 
  const createRuntime=tokenEffectControl=>{
   const board=node();board.parentElement=node();
-  return new MapToolsRuntime({board,dock:node(),combatSettingsMount:node(),tokenEffectControl,getState:()=>null});
+  return new MapToolsRuntime({board,dock:node(),combatSettingsMount:node(),tokenEffectControl,getState:()=>null,isGM:()=>false});
  };
+ return {node,createRuntime};
+}
+
+test('map tools initialize before a scene loads and mount the optional token effect control',t=>{
+ const {node,createRuntime}=mockMapTools(t);
  const control=node(),withControl=createRuntime(control),withoutControl=createRuntime();
  assert.equal(withControl.tracker.children[0],control);
- assert.equal(withoutControl.tracker.children[0],withoutControl.roundLabel);
+ assert.equal(withoutControl.tracker.children[0],withoutControl.combatTracker.navigation);
+});
+
+test('GM administrative movement is available on the lower toolbar with and without combat',t=>{
+ const state={scene:{id:'s'},initiative:{inCombat:false}};
+ let gm=true;
+ const r=mockMapTools(t).createRuntime(),button=r.adminMovement;
+ const strip=r.root.children.find(child=>child.className==='map-tools-strip');
+ assert.ok(strip.children.includes(button));
+ r.getState=()=>state;r.isGM=()=>gm;
+ r.refreshMovementControls();
+ assert.equal(button.hidden,false);
+ button.onclick();
+ assert.equal(r.administrativeMovement(),true);
+ assert.equal(button['aria-pressed'],'true');
+ state.initiative.inCombat=true;r.refreshMovementControls();
+ assert.equal(button.hidden,false);
+ assert.equal(r.administrativeMovement(),false);
+ button.onclick();
+ assert.equal(r.administrativeMovement(),true);
+ state.initiative.inCombat=false;r.refreshMovementControls();
+ assert.equal(r.administrativeMovement(),false);
+ button.onclick();state.scene.id='other';r.refreshMovementControls();
+ assert.equal(r.administrativeMovement(),false);
+ button.onclick();gm=false;r.refreshMovementControls();
+ assert.equal(button.hidden,true);
+ assert.equal(button['aria-pressed'],'false');
 });
 
 test('calibration stores scene units; zoom and display-unit switches preserve the physical distance',()=>{
@@ -168,7 +199,7 @@ test('reference in centimeters, independently sized and repositioned grid, and l
 function wizardRuntime(){
  const {r}=runtime(),queued=[];let reset=0,gm=true,accept=true;
  const control=()=>({hidden:false,value:'',checked:false,disabled:false,textContent:'',classList:{remove(){}},focus(){},select(){}});
- Object.assign(r,{isGM:()=>gm,beforeActivate:()=>true,changed(){},queue(type,payload){if(!accept)return false;queued.push({type,payload});return true;},resetGridPreference(){reset++;},buttons:{},root:{hidden:false,contains:()=>true},mode:'',wizard:null,config:control(),calibrate:control(),rulerHelp:control(),wizardPanel:control(),wizardProgress:control(),wizardTitle:control(),wizardText:control(),wizardFields:control(),wizardGridOptions:control(),wizardBack:control(),wizardNext:control(),wizardLengthLabel:control(),wizardLength:control(),wizardUnit:control(),wizardVisible:control(),wizardMessage:control(),refreshBrush(){}});
+ Object.assign(r,{isGM:()=>gm,beforeActivate:()=>true,changed(){},queue(type,payload){if(!accept)return false;queued.push({type,payload});return true;},resetGridPreference(){reset++;},buttons:{},root:{hidden:false,contains:()=>true},mode:'',wizard:null,rulerHelp:control(),wizardPanel:control(),wizardProgress:control(),wizardTitle:control(),wizardText:control(),wizardFields:control(),wizardGridOptions:control(),wizardBack:control(),wizardNext:control(),wizardLengthLabel:control(),wizardLength:control(),wizardUnit:control(),wizardVisible:control(),wizardMessage:control(),refreshBrush(){}});
  const style=new Map();
  Object.assign(r.board,{style:{setProperty:(name,value)=>style.set(name,value),removeProperty:name=>style.delete(name),getPropertyValue:name=>style.get(name)||''},focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
  return {r,queued,reset:()=>reset,setGM:value=>gm=value,setAccept:value=>accept=value};
@@ -180,11 +211,11 @@ function pickReference(r){
 }
 test('Escape closes map panels without switching Hand to Cursor',()=>{
  const {r}=wizardRuntime();
- Object.assign(r,{areaPanel:{hidden:true},tracker:{hidden:true},settingsButton:{focus(){}}});
+ Object.assign(r,{areaPanel:{hidden:false},areasButton:{focus(){}},tracker:{hidden:true}});
  r.activate('hand');
  assert.equal(r.mode,'hand');
  assert.equal(r.escape({target:r.board}),true);
- assert.equal(r.config.hidden,true);
+ assert.equal(r.areaPanel.hidden,true);
  assert.equal(r.escape({target:r.board}),false);
  r.activate('hand');
  assert.equal(r.mode,'hand');
@@ -207,7 +238,7 @@ test('wizard queues a single atomic settings patch only on successful Save; grid
  assert.equal(r.pointerDown({clientX:7,clientY:8,pointerId:1,button:0,preventDefault(){}}),true);
  setAccept(false);r.wizardNextStep();assert.equal(r.wizard.step,3);assert.equal(queued.length,0);
  setAccept(true);r.wizardNextStep();assert.equal(queued.length,1);assert.equal(reset(),1);assert.equal(r.wizard,null);
- const patch=queued[0].payload.mapToolPatch;assert.deepEqual(queued[0],{type:'mapToolsSet',payload:{mapToolPatch:{calibration:{metersPerUnit:.01,cellSize:50,origin:{x:7,y:8}},gridHidden:true}}});
+ const patch=queued[0].payload.mapToolPatch;assert.deepEqual(queued[0],{type:'mapToolsSet',payload:{mapToolPatch:{calibration:{metersPerUnit:.01,cellSize:50,origin:{x:7,y:8}},unit:'cm',gridHidden:true}}});
  r.getState().mapTools={...settingsOf(null),...patch};r.startWizard(true);assert.equal(r.wizard.step,3);assert.equal(r.wizard.gridOnly,true);assert.equal(r.wizardBack.hidden,true);
  r.wizardLength.value='3';r.updateWizardInput();assert.equal(r.escape({target:r.wizardLength}),true);assert.equal(queued.length,1);assert.equal(r.getState().mapTools.calibration.cellSize,50);r.startWizard(true);
  r.wizardLength.value='2';r.wizardUnit.value='m';r.updateWizardInput();r.wizardNextStep();assert.equal(queued.length,2);assert.equal(queued[1].payload.mapToolPatch.calibration.metersPerUnit,.01);assert.equal(queued[1].payload.mapToolPatch.calibration.cellSize,200);
@@ -258,9 +289,9 @@ test('hand tool selects and drags allowed tokens; empty map and forced pan keep 
  const start=source.indexOf('function beginTokenDrag('),end=source.indexOf('function discardMovement(',start);
  assert.ok(start>=0&&end>start);
  const token={id:'a',characterInstanceId:'hero',floorId:'f',x:10,y:15},calls=[];
- const context={performance:{now:()=>100},canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
+ const context={performance:{now:()=>100},canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',combatTracker:{picking:false},gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
   socket:{readyState:1},WebSocket:{OPEN:1},pendingActiveSwitch:null,confirmedCombatMoves:new Set(),outbox:null,positionOutbox:null,
-  npcManager:{mode:''},npcPlayback:{plans:new Map()},
+  sceneTree:{closeFloorVisibility(){}},npcManager:{mode:''},npcPlayback:{plans:new Map()},
   setControlCursor(){},flushIdleAim(){},controlledToken:()=>null,lookTokenPose:t=>t,queuedPose:()=>null,
   pendingLookAngle:()=>0,probeLookAngle(){},steeringState:()=>({}),rpgContext:'',
   hideAreaInspection(){},point:e=>({x:e.x,y:e.y}),targetedTokenAt:()=>token,canMove:()=>true,isEditorView:()=>false,
@@ -273,5 +304,6 @@ test('hand tool selects and drags allowed tokens; empty map and forced pan keep 
  context.canMove=()=>true;context.spacePressed=true;down();assert.equal(calls.at(-1),'pan');
  context.spacePressed=false;down(1);assert.equal(calls.at(-1),'pan');
  context.targetedTokenAt=()=>null;down();assert.equal(calls.at(-1),'pan');
- context.targetedTokenAt=()=>token;context.state.characterDisplays={hero:{combatStatus:{block:true,label:'Нельзя перемещаться'}}};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
+ context.targetedTokenAt=()=>token;context.state.initiative={inCombat:true,entries:[]};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Персонаж не участвует в бою');
+ context.state.initiative.inCombat=false;context.state.characterDisplays={hero:{combatStatus:{block:true,label:'Нельзя перемещаться'}}};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
 });

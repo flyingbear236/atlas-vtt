@@ -14,7 +14,7 @@ export class ScenesRuntime {
   constructor(elements,{open,home,queue}) {
     this.elements=elements;this.open=open;this.home=home;this.queue=queue;this.campaign=null;this.pending=0;this.connected=false;this.slow=false;this.refreshStatus();
     elements.homeAdd.onclick=()=>this.create();
-    elements.back.onclick=elements.campaignScenes.onclick=()=>this.home();
+    elements.campaignScenes.onclick=()=>this.home();
   }
 
   setPending(count){if(this.pending!==count){this.pending=count;this.refreshStatus();}}
@@ -75,13 +75,12 @@ export class ScenesRuntime {
   }
   renderSceneMenu(scene){
     const scenes=this.campaign?.scenes;
-    if(this.menuSceneId===scene.id&&this.menuSceneName===scene.name&&this.menuScenes===scenes)return;
-    this.menuSceneId=scene.id;this.menuSceneName=scene.name;this.menuScenes=scenes;
-    const {sceneMenu,sceneMenuList,sceneName,staticSceneName}=this.elements;
+    if(this.menuSceneId===scene.id&&this.menuScenes===scenes)return;
+    this.menuSceneId=scene.id;this.menuScenes=scenes;
+    const {sceneMenu,sceneMenuList}=this.elements;
     const alternatives=(scenes||[]).filter(item=>item.id!==scene.id);
     const focused=document.activeElement;
-    sceneName.textContent=staticSceneName.textContent=scene.name;
-    sceneMenu.hidden=!alternatives.length;staticSceneName.hidden=!!alternatives.length;
+    sceneMenu.hidden=!alternatives.length;
     if(sceneMenu.hidden){
       sceneMenu.open=false;
       if(sceneMenu.contains(focused))this.elements.campaignMenu.querySelector('summary').focus();

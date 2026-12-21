@@ -208,10 +208,16 @@ export function directionalIndicators(p,open=false,factor=1){
   ['vision',origin=>v.blocksVision&&applies(visualSide,origin)?'blocked':'allowed'],
   ['action',origin=>actionState(origin)],['projectile',origin=>actionState(origin,'projectile')]].map(([key,read])=>[key,[-1,1].map(side=>read(side*factor))]);
 }
-function compactIndicator(key,pair){
- const item=el('span');item.className='obstacle-direction-indicator';item.title=directionDescription(key,pair);
- const arrow=(x,y,d,status,thin)=>thin?`<path d="M-4 0H4M0 -3L4 0L0 3" transform="translate(${x} ${y}) scale(${d} 1)" fill="none" stroke="var(--${status==='allowed'?'ok':status==='blocked'?'bad':'warning'})" stroke-width="1.6" stroke-linecap="round"/>`:`<path d="M${x-d*2.7} ${y-3.5}L${x+d*3.3} ${y}L${x-d*2.7} ${y+3.5}Z" fill="var(--${status==='allowed'?'ok':status==='blocked'?'bad':'warning'})"/>`;
- const same=pair[0]===pair[1];item.innerHTML=`<svg viewBox="0 0 56 22" aria-hidden="true"><g transform="translate(18 11) scale(.83)">${markerGlyphSVG(key,'var(--muted)')}</g>${arrow(36,same?11:7,-1,pair[0],same)}${arrow(45,same?11:15,1,pair[1],same)}</svg>`;return item;
+function compactIndicator(key,[right,left]){
+ // Marker pairs are indexed by origin. Draw each arrow on its destination side.
+ const item=el('span');item.className='obstacle-direction-indicator';
+ const color=pass=>pass?'var(--ok)':'var(--bad)';
+ const fx=(x,y,effect)=>effect?`<circle cx="${x}" cy="${y}" r="2" fill="var(--warning)"/>`:'';
+ const arrow=(x,d,[pass,effect])=>`<path d="M${x-d*3} 10H${x+d*3}M${x} 7L${x+d*3} 10L${x} 13" fill="none" stroke="${color(pass)}" stroke-width="1.5"/>`+fx(x,4,effect);
+ const mark=left[0]===right[0]&&left[1]===right[1]?arrow(31,-1,left)+arrow(39,1,right):
+  `<path d="M32 4l-6 3.5 6 3.5Z" fill="${color(left[0])}"/><path d="M38 9l6 3.5-6 3.5Z" fill="${color(right[0])}"/>`+fx(27,3,left[1])+fx(43,7,right[1]);
+ item.innerHTML=`<svg viewBox="0 0 46 20" aria-hidden="true"><g transform="translate(11 10) scale(.8)">${markerGlyphSVG(key,'var(--muted)')}</g>${mark}</svg>`;
+ return item;
 }
 const INDICATOR_NAMES={move:'Перемещение',vision:'Зрение',action:'Действия',projectile:'Прострел (projectile)'};
 const PUBLIC_PREVIEW_HINT='Показывать игрокам блокировку или модификаторы действия при пересечении видимого препятствия. Если действие проходит без изменений, подсказки нет.';
@@ -307,12 +313,11 @@ function presetSignature(kind,properties,visual,factor=1){
 }
 const standardSignatures=new Map(entries(STANDARD_PRESETS).map(([id,p])=>[presetSignature(p.kind,p.properties,p),id]));
 export class ObstacleEditor{
- constructor({mount,hudMount,getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending}){
-  Object.assign(this,{getState,getFloor,setFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending});
+ constructor({mount,getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending}){
+  Object.assign(this,{getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending});
   this.mount=mount;mount.classList.add('obstacle-tools');mount.closest('.sidebar')?.addEventListener('scroll',()=>this.hidePresetHint(),{passive:true});this.panel=el('div');this.panel.className='obstacle-panel';mount.append(this.panel);
-  this.floor=el('div');this.floor.className='obstacle-floor-buttons';this.floor.setAttribute('role','group');this.floor.setAttribute('aria-label','Этаж');this.floorButtons=new Map();this.panel.append(this.floor);
   this.tools=el('div');this.tools.className='obstacle-panel';this.panel.append(this.tools);
-  this.mode={value:'chain'};this.toolButtons={};const tools=el('div');tools.className='obstacle-tool-grid';this.tools.append(tools);
+  this.mode={value:'select'};this.toolButtons={};const tools=el('div');tools.className='obstacle-tool-grid';this.tools.append(tools);
   for(const [key,name] of entries(TOOLS)){const click=()=>this.chooseTool(key);const b=ICONS[key]?iconButton(name,key,click):button(name,click);this.toolButtons[key]=b;tools.append(b);}
   this.help=el('div');this.help.className='obstacle-tool-hud';this.help.hidden=true;this.help.setAttribute('role','status');this.helpTitle=el('strong');this.helpText=el('span');this.help.id='obstacleHelp';
   const close=button('×',()=>{this.showHelp(false);this.focus();});
@@ -321,7 +326,7 @@ export class ObstacleEditor{
   this.helpToggle=button('?',()=>{this.showHelp(this.help.hidden);this.focus();});
   this.helpToggle.title='Подсказка по инструменту';this.helpToggle.setAttribute('aria-label',this.helpToggle.title);
   this.helpToggle.setAttribute('aria-controls',this.help.id);tools.append(this.helpToggle);
-  (hudMount||mount).append(this.help);
+  this.tools.append(this.help);
   this.toolOptions=el('div');this.toolOptions.className='obstacle-panel';this.tools.append(this.toolOptions);
   this.doorWidth=pref('door-width',.9);this.windowWidth=pref('window-width',1.5);this.eraserWidth=24;
   this.activePreset=STANDARD_BY_KIND.wall;this.multi=new Set();this.directionMode='asym';this.debugMarkerScale=1;
@@ -357,7 +362,13 @@ export class ObstacleEditor{
   if(mode==='door'||mode==='window'){
    const input=labeled(this.toolOptions,'Ширина по умолчанию (м)',el('input'));input.type='number';input.min='.05';input.max='100';input.step='.05';const key=mode+'Width';input.value=this[key];input.onchange=()=>{const v=Number(input.value);if(v>=.05&&v<=100){this[key]=v;savePref(mode+'-width',v);}else input.value=this[key];};
    if(!(this.getState()?.mapTools?.calibration?.metersPerUnit>0))this.toolOptions.append(el('small','Задайте масштаб для стандартной ширины. Без масштаба ширина выбирается курсором.'));
-  }else if(mode==='erase'){const input=labeled(this.toolOptions,'Диаметр ластика (px)',el('input'));input.type='range';input.min='8';input.max='100';input.value=this.eraserWidth;input.oninput=()=>{this.eraserWidth=Number(input.value);this.changed();};}
+  }else if(mode==='erase'){
+   const label=el('label','Ластик'),input=el('input'),value=el('output');
+   label.className='tree-boundary-size';
+   input.type='range';input.min='4';input.max='160';input.value=value.value=String(this.eraserWidth);
+   input.oninput=()=>{value.value=input.value;this.eraserWidth=input.valueAsNumber;this.changed();};
+   label.append(input,value,el('span','ЛКМ'));this.toolOptions.append(label);
+  }
  }
  presets(){return this.getState()?.obstaclePresets||{};}
  geometry(){return this.getState()?.obstacles?.geometry||emptyGeometry;}
@@ -390,7 +401,7 @@ export class ObstacleEditor{
   this.helpToggle?.setAttribute('aria-expanded',String(visible));
  }
  updateMode(){
-  this.tools.hidden=!this.active;this.selection.inert=!!this.pending;if(this.selectionSummary)this.selectionSummary.inert=!!this.pending;for(const b of this.presetButtons?.values()||[])b.disabled=!!this.pending;for(const b of this.floorButtons.values())b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
+  this.tools.hidden=!this.active;this.selection.inert=!!this.pending;if(this.selectionSummary)this.selectionSummary.inert=!!this.pending;for(const b of this.presetButtons?.values()||[])b.disabled=!!this.pending;for(const [key,b] of entries(this.toolButtons)){b.classList.toggle('active',key===this.mode.value);b.setAttribute('aria-pressed',String(key===this.mode.value));}
   const mode=this.editing()?this.mode.value:'';
   if(this.helpMode!==mode){
    this.helpMode=mode;
@@ -420,7 +431,6 @@ export class ObstacleEditor{
    this.markerCache=null;this.overlayHover=null;this.prepared=null;
    if(this.chain?.first)this.reconcileChain(this.chain,this.geometry());
   }
-  const floors=Object.values(state.floors||{}).sort((a,b)=>(a.order||0)-(b.order||0));const floorKey=JSON.stringify(floors.map(f=>[f.id,f.name]));if(this.floorKey!==floorKey){this.floorKey=floorKey;this.floor.replaceChildren();this.floorButtons.clear();for(const f of floors){const b=button(f.name,()=>{if(this.pending||f.id===this.getFloor())return;this.checkpointChain();this.cancelDraft();this.setFloor(f.id);});b.title=f.name;this.floorButtons.set(f.id,b);this.floor.append(b);}}for(const [id,b] of this.floorButtons){b.classList.toggle('active',id===context.floorId);b.setAttribute('aria-pressed',String(id===context.floorId));}
   const registryKey=`${state.id}/${state.registryRevision||0}`;
   if(this.registryKey!==registryKey){this.markerCache=null;this.directionCache=null;this.registryKey=registryKey;if(!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);this.renderPresets();this.renderSelection();}
   else if(changedContext||changedRevision)this.renderSelection();
@@ -1000,7 +1010,7 @@ export class ObstacleEditor{
     row.hidden=!matchesObstacleSearch(text,words);
     if(!row.hidden)groupMatches=true;
    }
-   section.hidden=words.length>0&&!groupMatches;
+   section.hidden=!groupMatches;
    if(groupMatches)anyMatches=true;
   }
   this.selectMatches.hidden=words.length===0;
@@ -1034,19 +1044,16 @@ export class ObstacleEditor{
    for(const [id,p] of entries(presets)){
     const row=el('div');row.className='obstacle-preset-row';
     const b=button('',()=>{this.hidePresetHint();if(this.pending)return;if(this.multi?.size){this.applyPreset(id);this.focus();return;}const mode=this.mode.value;if(!mode||mode==='select'||mode==='erase'||((mode==='door'||mode==='window')&&p.kind!==mode)){if(!this.chooseTool('chain'))return;}this.setActivePreset(id);this.changed();this.focus();});
-    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';setDashSample(sample,dashColor(p));head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of directionalIndicators(p))if(key!=='projectile')indicators.append(compactIndicator(key,pair));b.append(head,indicators);
+    const head=el('span');head.className='obstacle-preset-head';const name=el('span',p.name);name.className='obstacle-preset-name';const sample=el('span');sample.className='obstacle-preset-dash';setDashSample(sample,dashColor(p));head.append(name,sample);const indicators=el('span');indicators.className='obstacle-preset-indicators';indicators.setAttribute('aria-hidden','true');for(const [key,pair] of wallMarkerRows(p).reverse())indicators.append(compactIndicator(key,pair));b.append(head,indicators);
     b.onpointerenter=()=>this.showPresetHint(b,p);b.onpointerleave=()=>this.hidePresetHint();b.onfocus=()=>this.showPresetHint(b,p);b.onblur=()=>this.hidePresetHint();b.setAttribute('aria-label',p.name);b.setAttribute('aria-description',presetHint(p,this.indicatorOptions));this.presetButtons.set(id,b);
     const edit=iconButton(standard?'Создать пресет ruleset на основе: '+p.name:'Редактировать '+p.name,standard?'copy':'edit',()=>this.presetCard(standard?'':id,p));row.append(b,edit);section.append(row);
     rows.push({row,text:obstacleSearchText(`${KINDS[p.kind]} ${p.kind} ${p.name} ${id}`)});
    }
-   if(!Object.keys(presets).length)section.append(el('small','В ruleset пока нет пресетов'));
    this.presetsPanel.append(section);
    this.presetSearchGroups.push({section,rows});
   };
   group('Стандартные',STANDARD_PRESETS,true);group('Из ruleset',this.presets(),false);
   this.presetsPanel.append(button('+ Новый пресет',()=>{const kind=['door','window'].includes(this.mode.value)?this.mode.value:'wall';this.presetCard('',{...DEFAULT_PRESETS[kind],name:''});}));
-  const legend=el('div');legend.className='obstacle-preset-legend';
-  const statuses=el('div');statuses.className='obstacle-legend-statuses';for(const [status,label] of entries({allowed:'Разрешено',modified:'Модифицируется',blocked:'Запрещено'})){const item=el('span');item.dataset.status=status;const mark=el('b');mark.className='obstacle-legend-arrow';item.append(mark,el('span',label));statuses.append(item);}legend.append(statuses);this.presetsPanel.append(legend);
   this.markPreset();
   this.filterObstacleTypes();
  }

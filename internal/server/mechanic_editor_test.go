@@ -91,3 +91,39 @@ func TestMechanicEditOrderedAppliesAndCostScope(t *testing.T) {
 	}
 	t.Fatal("apply row missing")
 }
+
+func TestVisionSourceEdits(t *testing.T) {
+	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := ParseRulesetTOML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := func(key, value string) mechanicFieldEdit {
+		return mechanicFieldEdit{Path: []string{key}, Value: &value}
+	}
+	edit := func(snapshot RulesetSnapshot, fields ...mechanicFieldEdit) (RulesetSnapshot, error) {
+		return compileMechanicEdits(snapshot, []mechanicDefinitionEdit{{Kind: "stat", ID: "strength", Fields: fields}})
+	}
+	next, err := edit(original, field("vision", `"range"`), field("vision_unit", `"ft"`), field("default", "32"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.vision.distance != "strength" || next.vision.unit != .3048 {
+		t.Fatalf("range: %+v", next.vision)
+	}
+	for _, invalid := range []mechanicFieldEdit{field("name", `"changed"`), field("default", "-1"), field("vision", `"angle"`), field("vision_unit", `"unknown"`)} {
+		if _, err := edit(next, invalid); err == nil {
+			t.Fatal("unexpected stat edit", invalid)
+		}
+	}
+	if _, err := edit(original, field("default", "1")); err == nil {
+		t.Fatal("edited unrelated stat")
+	}
+	reset, err := edit(next, mechanicFieldEdit{Path: []string{"vision"}}, mechanicFieldEdit{Path: []string{"vision_unit"}})
+	if err != nil || reset.vision.distance != "" {
+		t.Fatal("range reset", err)
+	}
+}

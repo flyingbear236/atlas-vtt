@@ -105,7 +105,9 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 	b.set.After = currentChangeRevisions(ss, c.SceneID)
 	// Structural edits also affect references and publication metadata.
 	write := campaignWrite{ChangeSet: &b.set, Full: map[string]*Session{ss.ID: ss}}
-	if e.Kind == inkEditKind {
+	if e.Kind == bestiaryEdit {
+		write.Full = nil
+	} else if e.Kind == inkEditKind {
 		// The receipt is durable, the drawing is not. No scene rewrite or geometry revision.
 		write.Full = nil
 	} else if e.Kind == "patchObstacles" && len(actual) > 0 && slices.IndexFunc(actual, func(x stateChange) bool { return x.Key.Entity != "obstacleSegment" && x.Key.Entity != "obstacleNode" }) < 0 {
@@ -143,6 +145,12 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 	}
 	s.pruneStoredReceipts(ss, stream)
 	ack := map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "sceneId": e.SceneID, "revision": sceneRevision(ss, e.SceneID)}
+	if e.Kind == bestiaryEdit {
+		s.publishBestiaryChanged(ss)
+		s.publishEdits(ss, e.SceneID)
+		s.send(p, ack)
+		return
+	}
 	if e.Kind == "mediaLibrary" {
 		s.publishMediaRevision(ss)
 		s.publishEdits(ss, e.SceneID)
@@ -203,6 +211,9 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 // clock event runs while switching between the two recorded results.
 func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Time) (func(), error) {
 	sc := ss.Scenes[e.SceneID]
+	if e.Kind == bestiaryEdit {
+		return ss.applyBestiaryEdit(e.SceneID, actual)
+	}
 	if e.Kind == "mediaLibrary" {
 		return ss.applyMediaEdit(e.SceneID, actual, now)
 	}

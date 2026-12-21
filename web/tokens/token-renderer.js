@@ -207,7 +207,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
+export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -270,11 +270,23 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
  }
  artwork.begin(items.flatMap(i=>i.diameter>=24||i.t.id===selected?[i.spec.key,`label:${appearance.id}:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
  const paintItem=(ctx,item,collectHeadings)=>{const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
-  const display=item.history?item.history.display:characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(!item.history&&participants&&t.characterInstanceId&&!participants.has(t.id)),active=!item.history&&participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id;
+  const display=item.history?item.history.display:characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(!item.history&&participants&&t.characterInstanceId&&!participants.has(t.id)),active=!item.history&&participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id,arrow=active&&initiative.turnIndicator==='arrow';
   if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||paint.muted;ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
-  if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle=paint.warning;ctx.lineWidth=3;ctx.stroke();}
-  if(!item.history&&t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:paint.accent;ctx.lineWidth=outside?3:2;ctx.stroke();}
-  const showName=diameter>=24||t.id===selected,ring=active?11:!item.history&&t.id===selected||outside?7:0,layout=tokenLabelLayout(diameter,ring,showName);
+  if(arrow){
+   const tip=y-diameter/2-8;
+   ctx.fillStyle='#6fdbff';ctx.strokeStyle='#13222b';ctx.lineWidth=1;
+   ctx.beginPath();ctx.moveTo(x-9,tip-12);ctx.lineTo(x+9,tip-12);ctx.lineTo(x,tip);ctx.closePath();ctx.fill();ctx.stroke();
+  }else if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#6fdbff';ctx.lineWidth=3;ctx.stroke();}
+  if(!item.history&&t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:'#f6a14e';ctx.lineWidth=outside?3:2;ctx.stroke();}
+  if(combatPicks&&!item.history&&!combatPicks.has(t.id)){
+   const r=diameter/2,bx=x+r*.8,by=y-r*.8;
+   ctx.save();ctx.strokeStyle=ctx.fillStyle='#ffcb86';ctx.lineWidth=2;ctx.setLineDash([4,3]);
+   ctx.beginPath();ctx.arc(x,y,r+6,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+   ctx.beginPath();ctx.arc(bx,by,9,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle='#29221b';ctx.fillRect(bx-4,by-1,8,2);ctx.fillRect(bx-1,by-4,2,8);ctx.restore();
+  }
+  const showName=diameter>=24||t.id===selected,ring=active&&!arrow?11:!item.history&&t.id===selected||outside?7:0,layout=tokenLabelLayout(diameter,ring,showName);
+  if(arrow)layout.topBar-=20;
   if(Number.isFinite(item.heading)){
    const radius=diameter/2+ring,hovered=hoveredId===t.id;
    if(collectHeadings){
@@ -303,7 +315,7 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
    const hasResources=resourceOverlays?.some(c=>c.enabled&&display?.resources?.[c.statId]);
    const effects=showsTokenEffects(display,effectMode)?(display.effectNames.temporary?.length||0)+(effectMode==='all'?(display.effectNames.permanent?.length||0):0):0;
    const halfWidth=Math.max(radius,nameWidth/2+2,hasResources?92:0,effects?104:0,(visualCombatStatus(display)||participants&&t.characterInstanceId&&!participants.has(t.id))?105:0);
-   const top=radius+(hasResources?64:4)+Math.min(viewport.h,effects?effects*EFFECT_BADGE_ROW_HEIGHT+4:0);
+   const top=radius+(initiative?.turnIndicator==='arrow'&&initiative.active===t.id?20:0)+(hasResources?64:4)+Math.min(viewport.h,effects?effects*EFFECT_BADGE_ROW_HEIGHT+4:0);
    const bottom=radius+(hasResources?88:NAME_HEIGHT+12);
    return {left:x-halfWidth,top:y-top,width:2*halfWidth,height:top+bottom};
   },g=>paintItem(g,item)))continue;

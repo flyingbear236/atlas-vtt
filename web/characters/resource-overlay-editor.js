@@ -1,3 +1,4 @@
+import {sameValue} from '../session/reliability.js';
 // Campaign-wide token resource indicators. The server remains the authority for the four slots.
 export const RESOURCE_COLORS=['#D96D70','#EF963D','#69AD7E','#6499DF','#A485D6'];
 export const isNumericResource=definition=>definition?.type==='integer'||definition?.type==='number';
@@ -34,26 +35,39 @@ function button(text,callback,className='subtle'){
 }
 
 export class ResourceOverlayEditor {
- constructor(mount,{save,toast=()=>{}}){
-  this.mount=mount;this.save=save;this.toast=toast;this.definitions={};this.items=[];this.original=[];this.selected='';this.saving=false;this.externalChange=false;this.message='';
+ constructor(mount,{save,pending=()=>null}){
+  this.mount=mount;this.save=save;this.pending=pending;this.definitions={};this.items=[];this.selected='';this.message='';
   mount.classList.add('resource-config');
  }
  open(config,definitions){
-  this.definitions=definitions||{};this.original=clone(config);this.items=arrangeResourceOverlays(clone(config).sort((a,b)=>a.position.localeCompare(b.position)||a.slot-b.slot));this.selected=this.items[0]?.statId||'';this.saving=false;this.externalChange=false;this.message='';this.render();
+  this.definitions=definitions||{};
+  this.items=arrangeResourceOverlays(clone(this.pending()??config).sort((a,b)=>a.slot-b.slot));
+  if(!this.items.some(i=>i.statId===this.selected))this.selected=this.items[0]?.statId||'';
+  this.message='';this.render();
  }
  setDefinitions(definitions){this.definitions=definitions||{};this.render();}
- isDirty(){return JSON.stringify(arrangeResourceOverlays(this.items))!==JSON.stringify(arrangeResourceOverlays(clone(this.original).sort((a,b)=>a.position.localeCompare(b.position)||a.slot-b.slot)));}
  onRemote(config,definitions){
-  this.definitions=definitions||this.definitions;
-  if(!this.isDirty()&&!this.saving){this.open(config,this.definitions);return;}
-  this.externalChange=true;this.render();
+  if(sameValue(this.items,this.pending()??config)&&sameValue(this.definitions,definitions))return;
+  this.open(config,definitions||this.definitions);
  }
  onSaved(error,config){
-  this.saving=false;
-  if(error){this.message=`Не удалось сохранить: ${error}`;this.render();return;}
-  this.open(config||this.items,this.definitions);this.message='Изменения сохранены';this.render();
+  if(error&&!this.pending()){
+   this.open(config,this.definitions);
+   this.message='Не удалось сохранить: '+error;this.render();
+  }
  }
- mutate(fn){if(this.saving)return;try{fn();this.items=arrangeResourceOverlays(this.items);this.message='';this.render();}catch(error){this.message=error.message;this.render();}}
+ mutate(fn){
+  const before=clone(this.items),selected=this.selected;
+  try{
+   fn();this.items=arrangeResourceOverlays(this.items);
+   if(!sameValue(before,this.items)){
+    for(const item of this.items)if(!this.definitions[item.statId])throw Error('Характеристика больше недоступна');
+    if(!this.save(clone(this.items)))throw Error('Не удалось отправить настройки');
+   }
+   this.message='';
+  }catch(error){this.items=before;this.selected=selected;this.message=error.message;}
+  this.render();
+ }
  add(statId){this.mutate(()=>{
   if(!this.definitions[statId]||this.items.some(item=>item.statId===statId))return;
   const position=this.items.filter(item=>item.position==='bottom').length<2?'bottom':'top';
@@ -66,12 +80,6 @@ export class ResourceOverlayEditor {
   Object.assign(current,properties);
  });}
  move(statId,delta){this.mutate(()=>{const index=this.items.findIndex(item=>item.statId===statId);if(index<0)return;const peer=this.items.filter(item=>item.position===this.items[index].position),offset=peer.findIndex(item=>item.statId===statId)+delta;if(offset<0||offset>=peer.length)return;const peerIndex=this.items.findIndex(item=>item.statId===peer[offset].statId);[this.items[index],this.items[peerIndex]]=[this.items[peerIndex],this.items[index]];});}
- submit(){if(this.saving||!this.isDirty())return;
-  if(this.externalChange&&!confirm('Настройки были изменены в другом окне. Перезаписать их?'))return;
-  for(const item of this.items){if(!this.definitions[item.statId]){this.message=`Определение характеристики ${item.statId} больше не доступно`;this.render();return;}}
-  const payload=arrangeResourceOverlays(this.items);if(!this.save(payload)){this.message='Не удалось отправить настройки';this.render();return;}
-  this.saving=true;this.message='Ожидание подтверждения сервера…';this.render();
- }
  render(){
   const m=this.mount;m.replaceChildren();const title=make('h3','','Индикаторы характеристик на карте'),help=make('p','muted','Общие правила для всех персонажей кампании. Индикатор появится у персонажа, если у него есть такая характеристика.');m.append(title,help);
   const layout=make('div','resource-config-layout'),preview=make('section','resource-config-preview'),controls=make('section','resource-config-controls');layout.append(preview,controls);m.append(layout);
@@ -99,7 +107,7 @@ export class ResourceOverlayEditor {
   }
   const available=Object.values(this.definitions).filter(def=>def.kind==='resource'&&!this.items.some(item=>item.statId===def.id)).sort((a,b)=>(a.name||a.id).localeCompare(b.name||b.id));
   if(this.items.length<4&&available.length){const add=make('div','resource-config-add'),select=make('select'),option=make('option','','Выберите характеристику');option.value='';select.append(option);
-   for(const def of available){const o=make('option','',def.name||def.id);o.value=def.id;select.append(o);}const addButton=button('+ Добавить',()=>{if(select.value)this.add(select.value)},'primary');addButton.disabled=this.saving;add.append(select,addButton);controls.append(add);
+   for(const def of available){const o=make('option','',def.name||def.id);o.value=def.id;select.append(o);}const addButton=button('+ Добавить',()=>{if(select.value)this.add(select.value)},'primary');add.append(select,addButton);controls.append(add);
   }else if(!available.length&&!this.items.length)controls.append(make('p','muted','Нет характеристик с отслеживаемым значением. Добавьте такую характеристику в чарлисте.'));
   const selected=this.items.find(item=>item.statId===this.selected);
   if(selected){const def=this.definitions[selected.statId],editor=make('section','resource-config-editor');editor.append(make('strong','',def?.name||selected.statId));
@@ -110,8 +118,6 @@ export class ResourceOverlayEditor {
    if(isNumericResource(def)){const showName=make('label','resource-config-checkbox');const check=make('input');check.type='checkbox';check.checked=selected.showName;check.onchange=()=>this.update(selected.statId,{showName:check.checked});showName.append(check,' Подписывать индикатор');editor.append(showName);}
    controls.append(editor);
   }
-  if(this.externalChange)m.append(make('p','resource-config-warning','Настройки изменились в другом окне. Сохранение заменит новую конфигурацию.'));
   if(this.message)m.append(make('p','resource-config-message',this.message));
-  const footer=make('div','resource-config-footer');const reset=button('Отменить изменения',()=>this.open(this.original,this.definitions));reset.disabled=!this.isDirty()||this.saving;const save=button(this.saving?'Сохраняется…':'Сохранить',()=>this.submit(),'primary');save.disabled=!this.isDirty()||this.saving;footer.append(reset,save);m.append(footer);
  }
 }

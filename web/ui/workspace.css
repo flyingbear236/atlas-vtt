@@ -1,5 +1,6 @@
 /* Compact scene navigation. All colour roles come from the selected theme. */
-#app{--table-header-height:50px}
+:root{--scene-header-height:50px}
+#app{--table-header-height:var(--scene-header-height)}
 #app .table-header{--table-control-height:34px;display:flex;align-items:center;padding:0 12px;gap:8px;isolation:isolate;z-index:32}
 .table-header .brand{width:26px;flex:none;font-size:23px}
 .table-header svg,.dock-caption svg{flex:none;width:17px;height:17px}
@@ -12,23 +13,39 @@
  box-shadow:0 12px 30px var(--shadow-ink);background:var(--panel);max-height:calc(100dvh - var(--table-header-height) - 14px);overflow:auto
 }
 #campaignMenu .header-menu-content{width:min(288px,calc(100vw - 24px))}
-#sceneMenu .header-menu-content,.table-header .vision-dock{right:0;left:auto;width:min(315px,calc(100vw - 24px));max-width:calc(100vw - 24px)}
+#sceneMenu>summary{padding:9px 10px;font-size:13px;cursor:pointer;border-radius:6px}
+#sceneMenu>summary:hover{background:var(--hover)}
+#sceneMenuList{padding-left:16px}
+.table-header .vision-dock{right:0;left:auto;width:min(315px,calc(100vw - 24px));max-width:calc(100vw - 24px)}
 .table-header .vision-dock{padding:12px;bottom:auto;gap:10px}
 .table-header .vision-dock :is(select,input){width:100%;min-width:0;padding:7px}
 .vision-menu:has(.vision-dock[hidden]){display:none}
 .table-header .header-menu-content button{min-height:37px}
 .table-header kbd,.workspace-popup kbd{font:11px system-ui;padding:2px 6px;margin-left:auto;border:1px solid var(--border);border-radius:4px;color:var(--muted)}
-.table-header .mode-switch,.setup-sections{display:flex;align-items:center;gap:2px;padding:3px;border-radius:8px;background:var(--inset);flex:none}
-.table-header .mode-switch button,.setup-sections button,.table-header .header-right>button,
-.table-header #viewMode button,#sceneExit,.table-header #sceneMenu>summary,.table-header .journal-button{
+.table-header .mode-switch{display:flex;align-items:center;flex:none;user-select:none}
+.table-header .header-right>button,
+.table-header #viewMode button,.table-header .journal-button{
  display:flex;align-items:center;justify-content:center;gap:6px;min-height:30px;font-size:13px;font-weight:500;
  padding:4px 10px;color:var(--muted);background:transparent;white-space:nowrap;border:1px solid transparent
 }
-.table-header .mode-switch button:hover,.setup-sections button:hover,.table-header .header-right>button:hover,
-.table-header #viewMode button:hover,#sceneExit:hover,.table-header #sceneMenu>summary:hover{color:var(--text);background:var(--hover)}
-.mode-switch button[aria-pressed=true],.setup-sections button[aria-pressed=true]{color:var(--text);background:var(--raised);border-color:var(--border);box-shadow:0 1px 5px var(--shadow-ink);font-weight:650}
-#app .mode-switch button[aria-pressed=true]{color:var(--accent);border-color:var(--accent-border);background:var(--selected)}
+.table-header .header-right>button:hover,
+.table-header #viewMode button:hover{color:var(--text);background:var(--hover)}
+.table-header .mode-switch button{
+ display:flex;align-items:center;gap:5px;height:34px;padding:0 7px;border:0;background:transparent;
+ color:var(--muted);font-size:13px;font-weight:600;transition:color .15s
+}
+.mode-switch button:hover{color:var(--text)}
+.table-header .mode-switch button[aria-pressed=true]{color:var(--accent)}
 .mode-switch svg{width:15px;height:15px}
+.mode-track{position:relative;display:grid;align-items:center;width:36px;height:34px;cursor:pointer}
+.mode-track::before,.mode-track::after{content:"";grid-area:1/1;border-radius:999px}
+.mode-track::before{height:20px;background:var(--selected);border:1px solid var(--accent-border)}
+.mode-track::after{width:14px;height:14px;margin-left:3px;background:var(--accent);transition:transform .16s ease-out}
+#app[data-workspace="game"] .mode-track::after{transform:translateX(16px)}
+.mode-track:hover::before{border-color:var(--accent)}
+@media(prefers-reduced-motion:reduce){
+ .table-header .mode-switch button,.mode-track::after{transition:none}
+}
 #sceneTabs{height:100%;gap:2px;flex:0 1 auto;min-width:0;overflow:auto hidden;scrollbar-width:none;align-items:stretch}
 #sceneTabs .scene-tab{
  display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;
@@ -39,17 +56,20 @@
 #sceneTabs .scene-tab:focus-visible{outline-offset:-3px}
 #sceneTabs .scene-tab.active{color:var(--accent);background:linear-gradient(transparent,var(--selected));box-shadow:none}
 #sceneTabs .scene-tab.active:after{content:"";position:absolute;inset:auto 8px 0;height:2px;background:var(--accent)}
-#sceneTabs .scene-tab svg,.table-header #roleBadge,.table-header .journal-button span,#headerSceneName,
-.table-header #headerSceneNameStatic,#sceneLocation:has(#sceneMenu:not([hidden])) #sceneExit{display:none}
+#sceneTabs .scene-tab svg,.table-header #roleBadge{display:none}
 #sceneTabs .has-battle:before{content:"";border-radius:50%;width:7px;height:7px;background:var(--accent)}
 #sceneTabs .has-pause:not(.active):after{content:"Ⅱ";font-size:11px}
 #sceneTabs .has-pause.active:before{content:"Ⅱ";font-size:11px}
 #app .table-header .header-right{margin-left:auto;gap:2px;flex:none}
 #app .table-header #viewMode{margin:0;padding:0;border:none;background:transparent;min-height:0}
 #app .table-header #previewFog[aria-pressed=true],#app .table-header #gmView{background:var(--selected);color:var(--accent);border-color:var(--accent-border)}
-#headerLogDownload svg{width:18px;height:18px}
+#headerLogDownload svg,#sceneExit svg{width:18px;height:18px}
 @media(max-width:940px){#app .table-header #headerLogDownload{display:none}}
-.table-header .journal-button,#sceneExit,.table-header #sceneMenu>summary{width:32px;height:32px;padding:0}
+#app .table-header :is(#headerLogDownload,#sceneExit){width:32px;height:32px;padding:0}
+.table-header #diceJournalToggle{font-weight:600;background:var(--raised);border-color:var(--border);color:var(--text)}
+.table-header #diceJournalToggle svg{color:var(--accent)}
+.table-header #diceJournalToggle:is(:hover,[aria-expanded=true]){background:var(--selected);border-color:var(--accent-border)}
+@media(max-width:940px){.table-header #diceJournalToggle{width:32px;padding:0}.table-header #diceJournalToggle span{display:none}}
 .table-header .vision-menu>summary{font-size:12px;font-weight:500;max-width:140px}
 #app .table-header #connection{width:10px;font-size:0;padding:0;margin-inline:5px}
 #app .table-header #connection:not(.connected){color:var(--warning);font-size:11px;width:auto;max-width:94px;padding-left:12px}
@@ -57,30 +77,42 @@
 .table-header .profile-menu .header-chevron{display:none}
 .campaign-home-head-actions{flex-wrap:wrap}
 .campaign-home-head-actions .subtle{display:inline-flex;align-items:center;gap:8px}
-#app .combat-hud{top:var(--table-header-height)}
-/* Keep the end-turn button clear of the right panel while the map has room. */
-@media(min-width:941px){
- #app:has(#sceneDock:not([hidden])) .combat-hud{
-  left:clamp(calc(var(--hud-width)/2 + 160px),calc(100% - var(--dock-width) - var(--hud-width)/2 - var(--hud-end-width) - 14px),50%)
- }
- #app:has(#sceneDock:not([hidden])) .combat-hud-side{
-  max-width:clamp(145px,calc(100vw - var(--dock-width) - var(--hud-width) - var(--hud-end-width) - 29px),var(--hud-side-width))
- }
+/* The turn panel and the result cards share the viewport centre, independent of the dock. */
+#combatHudAnchor .combat-hud-toggle{anchor-name:--turn-toggle}
+#app:has(.combat-hud:not([hidden])) ~ .dice-total-overlay{z-index:34}
+#app:has(#workspace:not([hidden])) ~ .dice-total-overlay{
+ --result-top:calc(var(--scene-header-height) + 8px);
+ left:50%;
+ top:var(--result-top);
+ translate:-50% 0;
+ max-height:calc(100dvh - var(--result-top) - 8px);
 }
-
-@media(min-width:941px){
- #app .combat-hud.in-header,#app:has(#sceneDock:not([hidden])) .combat-hud.in-header{
-  top:0;left:var(--hud-center);z-index:33
- }
- #app .combat-hud.in-header .combat-hud-side{top:var(--table-header-height)}
+#app:has(#workspace:not([hidden])):has(.combat-hud:not([hidden],.collapsed)) ~ .dice-total-overlay{
+ --result-top:126px;
+ top:calc(anchor(--turn-toggle bottom) + 8px);
 }
-/* Results are appended to body, above both the turn controls and the header. */
-#app:has(>.combat-hud:not([hidden])) ~ .dice-total-overlay{z-index:34}
+#app:has(#workspace:not([hidden])) ~ .dice-total-overlay:not([hidden]):has(~.dice-total-overlay:not([hidden])){
+ anchor-name:--first-result;
+}
+#app:has(#workspace:not([hidden])) ~ .dice-total-overlay:not([hidden]) ~ .dice-total-overlay{
+ top:68dvh;
+ top:calc(anchor(--first-result bottom) + 8px);
+}
+#app:has(#workspace:not([hidden])) ~ .dice-total-overlay .dice-overlay-content{
+ max-height:calc(100dvh - var(--result-top) - 10px)
+}
+#app:has(#workspace:not([hidden])) ~ .dice-total-overlay:not([hidden]):has(~.dice-total-overlay:not([hidden])) .dice-overlay-content,
+#app:has(#workspace:not([hidden])) ~ .dice-total-overlay:not([hidden]) ~ .dice-total-overlay .dice-overlay-content{
+ max-height:calc((100dvh - var(--result-top) - 20px)/2)
+}
 
 /* One right edge for the unchanged panel contents, including on small screens. */
 #sceneDock{
  position:relative;display:flex;flex-direction:column;height:100%;width:var(--dock-width,360px);flex:0 0 auto;
  min-width:0;border-left:1px solid var(--border);background:var(--panel);z-index:11
+}
+@media(min-width:941px){
+ #sceneDock{padding-top:var(--combat-inset,0px)}
 }
 #dockBody{flex:1;min-width:0;min-height:0;container:panel / inline-size}
 #dockBody>.sidebar-frame,#dockBody>.inspector-frame,#dockBody>.media-library,#dockBody>.map-tool-panel{
@@ -93,29 +125,120 @@
 #dockBody .sidebar-section>.panel-heading{padding-right:0}
 #dockBody>.map-tool-panel{overflow:auto;overscroll-behavior:contain;padding:12px;gap:10px}
 #dockBody>.map-tool-panel>*{flex:none}
-#dockBody>.map-tool-panel button,#sceneControls button{font-size:12px;min-height:30px;padding:5px 8px}
-#dockBody .map-initiative-list{max-height:48dvh}
+#dockBody>.map-tool-panel:not(.npc-manager) button:not(.combat-setting-link){font-size:12px;min-height:30px;padding:5px 8px}
+#dockBody .map-initiative .primary{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:650}
+#dockBody .map-initiative h3{margin:0;font-size:14px}
+#dockBody>.map-initiative{overflow:hidden;padding:0;gap:0}
+#sceneDock:not([data-panel=combat]) .combat-tracker-status{display:none}
+#sceneDock[data-panel=combat] #dockTitle{flex:none}
+.combat-tracker-status{flex:1;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dockBody .map-initiative .map-initiative-controls{align-items:center;margin:12px 12px 0;padding:8px;gap:6px;border:1px solid var(--border);border-radius:7px;background:var(--raised)}
+#dockBody .map-initiative .map-initiative-controls button{flex:1 1 auto}
+#dockBody .map-initiative .combat-settings-group{flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;margin:12px 12px 0;padding:0;border:0;scrollbar-width:thin}
+#dockBody>.map-initiative button.combat-split{position:relative;width:100%;height:18px;min-height:18px;padding:0;background:transparent;border:0;border-radius:0;cursor:ns-resize;touch-action:none}
+.combat-split::before,.combat-split::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);border-radius:4px;background:var(--border)}
+.combat-split::before{width:calc(100% - 24px);height:1px}
+.combat-split::after{width:42px;height:4px;background:var(--muted)}
+.combat-split:hover::after,.combat-split:focus-visible::after{background:var(--accent)}
+#dockBody>.map-initiative button.combat-split.folded{cursor:pointer;height:23px}
+.combat-split.folded::after{content:'⌄';left:var(--grip-x,50%);width:34px;height:18px;background:var(--raised);border:1px solid var(--border);color:var(--accent);font:18px/12px system-ui}
+#stage #board.combat-picking{cursor:crosshair}
+.combat-roster-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 12px 8px}
+#dockBody>.map-initiative .combat-roster-head button{min-height:35px;padding:5px 9px;white-space:nowrap;font-weight:600;background:var(--selected);color:var(--accent);border:1px solid var(--accent-border)}
+#dockBody>.map-initiative .combat-roster-head button[aria-pressed=true]{background:var(--accent);color:var(--on)}
+.combat-pick-help{margin:0 12px 9px;padding:9px 10px;border-radius:6px;border:1px solid var(--accent-border);background:var(--selected);font-size:12px;line-height:1.4}
+.combat-roster-label{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;padding:0 17px 5px;font-size:10px;color:var(--muted)}
+#dockBody>.map-initiative .combat-roster-list{flex:1 0 72px;max-height:none;overflow:auto;overscroll-behavior:contain;padding:2px 12px 12px;gap:3px;scrollbar-width:thin}
+.combat-person{position:relative;display:grid;grid-template-columns:52px minmax(0,1fr) repeat(3,24px);align-items:center;gap:4px;min-height:46px;padding:5px;border:1px solid transparent;border-radius:6px;background:var(--raised)}
+.combat-person.active{border-color:#69b8db;background:color-mix(in srgb,#69b8db 11%,var(--raised))}
+.combat-person input{min-width:0;width:52px;min-height:31px;padding:4px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600}
+.combat-person.pending input{border-color:var(--accent-border);color:var(--accent);background:var(--selected)}
+.combat-person-name{min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px;padding-left:4px;cursor:pointer}
+.combat-person-name:hover strong{color:var(--accent)}
+.combat-person:has(.combat-grip:enabled) .combat-person-name,.combat-grip:enabled{cursor:grab;touch-action:none;user-select:none}
+.combat-person-name strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
+.combat-person-name small{font-size:10px;line-height:1.2;color:var(--accent)}
+.combat-person.active .turn-now{color:#69b8db}
+#dockBody>.map-initiative .combat-person button{border:0;background:transparent;color:var(--muted);min-height:30px;padding:0;display:grid;place-items:center}
+#dockBody>.map-initiative .combat-person button:enabled:hover{color:var(--text);background:var(--inset)}
+.combat-grip:before{content:'';width:8px;height:15px;background:radial-gradient(circle,currentColor 1.1px,transparent 1.3px) center/4px 5px}
+.combat-person.dragging{opacity:.42}
+.combat-person.drop-before::before,.combat-person.drop-after::after{content:'';position:absolute;left:2px;right:2px;height:2px;background:var(--accent);border-radius:1px;z-index:2;pointer-events:none}
+.combat-person.drop-before::before{top:-3px}
+.combat-person.drop-after::after{bottom:-3px}
+.combat-roster-list.dragging,.combat-roster-list.dragging *{cursor:grabbing!important;user-select:none}
+.combat-footer{padding:12px;border-top:1px solid var(--border);background:var(--panel)}
+#dockBody>.map-initiative .combat-footer button{display:block;width:100%;min-height:46px;font-size:15px;font-weight:650;border-radius:7px}
+.combat-footer .battle-end{color:var(--bad);background:transparent;border-color:color-mix(in srgb,var(--bad) 45%,var(--border))}
+@media(max-height:490px){#dockBody>.map-initiative{overflow-y:auto}#dockBody .map-initiative .combat-settings-group{min-height:64px}}
+#dockBody .map-initiative [hidden]{display:none!important}
+/* A compact two-column link block: a single editor for each setting. */
+.combat-settings-group{container-type:inline-size}
+.combat-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.combat-setting-link{
+ display:grid;grid-template-columns:minmax(0,1fr) 22px;grid-template-rows:auto auto;gap:5px 4px;
+ text-align:left;align-content:space-between;align-items:center;min-width:0;min-height:64px;
+ padding:8px;line-height:1.26;white-space:normal;overflow-wrap:anywhere;cursor:pointer;
+ background:var(--raised);border:1px solid var(--accent-border);border-radius:7px
+}
+.combat-setting-title{grid-column:1;font-size:12px;font-weight:500;color:var(--text)}
+.combat-setting-value{grid-column:1/-1;font-size:14px;font-weight:650;color:var(--accent)}
+.combat-setting-icon{
+ grid-column:2;grid-row:1;display:grid;place-items:center;width:22px;height:22px;
+ border-radius:5px;background:var(--selected);color:var(--accent)
+}
+.combat-setting-icon svg{width:16px;height:16px}
+.combat-setting-link:is(:hover,:focus-visible){background:var(--selected);border-color:var(--accent);outline-offset:-2px}
+.combat-setting-link:is(:hover,:focus-visible) .combat-setting-icon{background:var(--accent);color:var(--on)}
+.combat-setting-link:active{box-shadow:inset 0 0 0 1px var(--accent)}
+@container(max-width:299px){
+ .combat-settings-grid{grid-template-columns:1fr}
+ .combat-setting-link{min-height:48px;gap:2px 6px;padding:6px 8px}
+ .combat-setting-value{grid-column:1}
+ .combat-setting-icon{grid-row:1/3}
+}
+.settings-target{outline:2px solid var(--accent-border,var(--accent));outline-offset:3px;border-radius:4px}
 #dockBody .map-initiative-row{flex-wrap:wrap}
 #dockBody .map-initiative-row>span:first-child{min-width:65px}
-#dockBody .npc-manager>header{height:auto;padding:0 0 6px}
-#dockBody .npc-manager>header [data-close]{display:none}
 .dock-caption{display:flex;align-items:center;padding:5px 10px 5px 15px;min-height:42px;border-bottom:1px solid var(--border);gap:4px}
 .dock-caption strong{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dock-caption>button,#sceneDock #sidebarToggle{display:grid;place-items:center;position:static;width:30px;height:30px;padding:0;border:0;background:transparent;color:var(--muted);box-shadow:none;border-radius:6px}
 #sceneDock #sidebarToggle{position:relative;inset:auto}
+#sceneDock:is([data-panel=sheet],[data-panel=bestiary]) #dockTitle,
+#sceneDock:not([data-panel=sheet]) .dock-caption>.character-topbar,
+#sceneDock:not([data-panel=bestiary]) #bestiarySheetLink,
 #sceneDock[data-panel=media] .dock-caption,
-#dockBody .sidebar-section:not(#sidebarMap)>.panel-heading:not(:has(button:not([hidden]))),
+#dockBody .sidebar-section>.panel-heading:not(:has(button:not([hidden]))),
 #dockBody .bestiary-head strong{display:none}
 #dockBody .bestiary-head:not(:has(button:not([hidden]))){display:none}
+#sceneDock[data-panel=sheet]{--sheet-controls:42px}
+#sceneDock[data-panel=sheet] .dock-caption{
+ position:relative;z-index:1;flex:none;min-height:var(--sheet-controls);margin-bottom:calc(-1 * var(--sheet-controls));
+ border-bottom-color:transparent;background:linear-gradient(var(--panel),color-mix(in srgb,var(--panel) 80%,transparent) 65%,transparent)
+}
+#sceneDock[data-panel=sheet] #dockBody>.inspector-frame>.inspector{padding-top:var(--sheet-controls);scroll-padding-top:var(--sheet-controls)}
+.dock-caption>.character-topbar{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.dock-caption #characterBestiaryLink,#sceneDock #bestiarySheetLink{display:block;width:auto;min-width:0;max-width:100%;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:13px;text-decoration:none}
+.dock-caption #characterBestiaryLink{line-height:30px}
+#sceneDock #bestiarySheetLink{padding:0 4px 0 0;text-align:left}
+#sceneDock #bestiarySheetLink:disabled{opacity:.45;cursor:default}
+.dock-caption #characterBestiaryLink:hover,#sceneDock #bestiarySheetLink:enabled:hover{color:var(--text);text-decoration:underline}
+.dock-caption #characterMechanicsToggle{flex:none;padding:4px 7px;min-height:30px;font-size:12px;font-weight:600;background:transparent;border-color:transparent;color:var(--muted)}
+.dock-caption #characterMechanicsToggle:is(:hover,.active){background:var(--selected);color:var(--accent)}
 
-#sceneDock[data-panel=map] .dock-caption{padding:9px 5px 5px 10px}
-#sceneDock[data-panel=map] .dock-caption>button{flex:none}
-
-
-
-#sceneDock:not([data-panel=obstacles]) .obstacle-floor-buttons,#sceneDock[data-panel=obstacles] #dockTitle{display:none}
-#sceneDock[data-panel=obstacles] .dock-caption{padding:9px 5px 5px 10px}
-#sceneDock[data-panel=obstacles] #sidebarToggle{flex:none}
+#sceneDock:not([data-panel=obstacles]) .geometry-floor-grid,#sceneDock[data-panel=obstacles] #dockTitle{display:none}
+#sceneDock[data-panel=obstacles] .dock-caption{display:grid;grid-template-columns:minmax(0,1fr) 24px;grid-template-rows:29px auto;align-items:start;gap:3px 5px;padding:8px;flex:none}
+#sceneDock[data-panel=obstacles] :is(#sidebarToggle,#dockOptions){grid-column:2;width:24px;height:29px}
+#sceneDock[data-panel=obstacles] #sidebarToggle{grid-row:1}
+#sceneDock[data-panel=obstacles] #dockOptions{grid-row:2}
+.geometry-floor-grid{grid-area:1/1/3/2;position:relative;container:geometry / inline-size;display:flex;flex-direction:column;--row-h:36px;--row-gap:4px;gap:var(--row-gap);max-height:calc(4 * var(--row-h) + 3 * var(--row-gap));overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin}
+.geometry-floor-row{flex:none;display:grid;grid-template-columns:minmax(0,.68fr) minmax(0,1.22fr) repeat(2,minmax(0,1fr));height:var(--row-h);gap:3px}
+.geometry-floor-row span{align-self:center;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;font-size:11px;line-height:1.14;font-weight:600;color:var(--muted)}
+.geometry-floor-row button{min-width:0;min-height:0;padding:2px 1px;line-height:1.13;font-size:11px;border-radius:5px;white-space:normal;overflow-wrap:anywhere}
+.geometry-floor-row button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:650}
+@container geometry (max-width:309px){.geometry-floor-row button{font-size:10px}}
+@container geometry (max-width:235px){.geometry-floor-row{grid-template-columns:minmax(0,.6fr) minmax(0,1.16fr) repeat(2,minmax(0,1fr));gap:2px}.geometry-floor-row span{font-size:10px}}
+#dockBody #sidebarObstacles{padding:10px 11px}
 #profileMenu #characterIDToggle.active{color:var(--accent)}
 #profileMenu #characterIDToggle.active:after{content:"✓";margin-left:auto}
 .dock-caption>button:hover,#sceneDock #sidebarToggle:hover{color:var(--text);background:var(--hover)}
@@ -140,7 +263,7 @@
  #dockBody .character-topbar a{overflow-wrap:anywhere;white-space:normal}
 }
 
-/* Scene, battle and campaign settings reuse the live controls. */
+/* Workspace dialogs */
 .workspace-popup{
  padding:16px;width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 40px);overflow:auto;
  border:1px solid var(--border);border-radius:12px;color:var(--text);background:var(--panel);box-shadow:0 16px 50px var(--shadow-ink)
@@ -149,12 +272,6 @@
 .popup-heading{display:flex;align-items:center;gap:12px;margin-bottom:12px}
 .popup-heading h2{margin:0;font-size:17px}
 .popup-heading .popup-close{margin-left:auto;flex:none}
-.setup-sections{margin-bottom:16px}
-.setup-sections button{flex:1}
-#sceneSetup,.campaign-setup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-#sceneControls .map-tool-config{width:auto;padding:0;border:0;gap:10px;box-shadow:none}
-#sceneControls label{line-height:1.35}
-#sceneControls select{padding:5px}
 .setup-links{display:flex;flex-direction:column;gap:4px;min-width:0}
 .setup-links h3{margin:3px 8px 6px;font-size:12px;color:var(--muted)}
 .setup-links button,.map-menu button{
@@ -254,11 +371,11 @@
 @media(max-width:1100px){
  #app .table-header{gap:4px;padding-inline:8px}
  #sceneTabs .scene-tab{padding:0 6px;font-size:12px}
- .table-header .mode-switch button{padding-inline:7px;font-size:12px}
+ .table-header .mode-switch button{padding-inline:5px;font-size:12px}
  .mode-switch svg{display:none}
 }
 @media(max-width:940px){
- #app:has(#workspace:not([hidden])){--table-header-height:84px}
+ :root:has(#workspace:not([hidden])){--scene-header-height:84px}
  #app .table-header{flex-wrap:wrap;align-content:center;row-gap:0}
  #sceneTabs{order:5;flex:0 0 100%;height:37px;justify-content:safe center;margin:0;gap:6px}
  .table-location{max-width:26vw}
@@ -270,14 +387,13 @@
 }
 @media(max-width:690px){
  .table-header .mode-switch svg{display:block}
- .table-header .mode-switch span,.table-header #gmView span,.table-header .vision-menu .header-chevron{display:none}
+ .table-header .mode-switch button span,.table-header #gmView span,.table-header .vision-menu .header-chevron{display:none}
  #app .table-header .brand{width:18px;font-size:18px}
- .table-header .vision-menu>summary,#app .table-header #viewMode button,.table-header #sceneMenu>summary,.table-header .header-right>button,#sceneExit,.table-header .journal-button{padding:3px;width:28px;min-width:0}
+ .table-header .vision-menu>summary,#app .table-header #viewMode button,.table-header .header-right>button,.table-header .journal-button{padding:3px;width:28px;min-width:0}
  #app .table-header .header-right{gap:0}
  .table-location{max-width:calc(100vw - 310px);min-width:32px}
- .table-header .header-menu-content,#sceneMenu .header-menu-content,.table-header .vision-dock{position:fixed;inset:44px 8px auto auto;max-width:calc(100vw - 16px)}
+ .table-header .header-menu-content,.table-header .vision-dock{position:fixed;inset:44px 8px auto auto;max-width:calc(100vw - 16px)}
  #campaignMenu .header-menu-content{right:auto;left:8px}
- #sceneSetup,.campaign-setup{grid-template-columns:1fr}
  .campaign-home-head-actions{justify-content:flex-start}
  #app .table-header #connection{margin:0;width:8px}
  #sceneTabs{justify-content:flex-start}

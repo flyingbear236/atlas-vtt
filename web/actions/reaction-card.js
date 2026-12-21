@@ -110,9 +110,8 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
  const multiple=active.some(q=>q.modes?.length>1&&!mode(q));
  const offered=active.filter(q=>mode(q)?.applicable!==false);
  const applicable=offered.filter(q=>!mode(q)?.requirement);
- const requirement=preparationRequirement(offered.map(mode));
  const executionQuote=q=>mode(q)?.combat||q.execution;
- const execution=requirement|| (executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'Недоступно':costSummary(applicable.map(executionQuote),statDefinitions)));
+ const execution=executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'—':costSummary(applicable.map(executionQuote),statDefinitions));
  const spending=spendSummary(applicable);
  const trigger=({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
  const positionRule=rule.trigger==='defend'?'Без сектора':rule.end_turn?'Сразу завершает ход':'Снимается при отходе';
@@ -121,6 +120,7 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
   metrics:metrics(active.length?active:!variable&&!quotes.length&&preview?[{result:preview}]:[]),
   preparation:costSummary(active.map(q=>q.preparation),statDefinitions),execution:[execution,spending].filter(Boolean).join(' · '),
   preparationDetail:priceDetails(active,statDefinitions,q=>q.preparation),executionDetail:executionOverride??priceDetails(applicable,statDefinitions,executionQuote),
+  preparationShort:active.length>0&&active.every(q=>q.preparation?.available===false),
   unavailable:active.length>0&&active.every(q=>mode(q)?.applicable===false||mode(q)?.requirement||q.preparation?.available===false||(rule.reserve_cost&&(mode(q)?.reserveAvailable??q.reserveAvailable)===false)),
   positionRule,detail:[trigger,positionRule,rule.auto?'Автоматическое исполнение':'Ручное подтверждение','До следующего своего хода',rule.visibility===false?'Видимость не требуется':'Требуется видимость',rule.reserve_cost?'Стоимость исполнения резервируется':'Стоимость исполнения при срабатывании'].join('\n')};
 }
@@ -154,7 +154,7 @@ export function renderReactionCard(container,options){
  if(m.metrics.length)data.append(result);body.append(miniature(doc,m,options.scale),data);
  const price=(label,value,detail)=>{const part=el('span','reaction-price');part.title=detail;part.append(el('small','',label),el('strong','',value));return part;};
  const left=el('span','reaction-left'),right=el('span','reaction-right'),prep=price('Подготовка',m.preparation,m.preparationDetail);
- if(m.unavailable)prep.classList.add('insufficient');
+ if(m.preparationShort)prep.classList.add('insufficient');
  if(options.heading)left.append(options.heading);else if(options.name)left.append(el('strong','reaction-title',options.name));
  left.append(body,prep);
  const mode=el('span',`reaction-mode ${m.auto?'auto':'manual'}`),icon=svgNode(doc,'svg',{viewBox:'0 0 24 24',class:'reaction-mode-icon','aria-hidden':'true'});

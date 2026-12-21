@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionTargetPicker,actionFeedback,actionStartBlocked,activeActionCostOptions,localActionBudgetError,localActionTargeting,selectableActionModes,actionCostPresentation,preparationModesFor,preparationQuoteAvailable,preparationQuoteText,formatActionCost,previewActionAllowed} from './ruleset-sheet.js';
+import {ActionTargetPicker,modeStartReason,preparationBlock,fixedPriceReason,actionFeedback,actionStartBlocked,activeActionCostOptions,localActionBudgetError,localActionTargeting,selectableActionModes,actionCostPresentation,preparationModesFor,preparationQuoteAvailable,preparationQuoteText,formatActionCost,previewActionAllowed} from './ruleset-sheet.js';
 import {catalogDefinitionFields} from './stat-catalog.js';
 
 test('failed requirements remain visible and block a shot before spatial targeting',()=>{
@@ -49,6 +49,47 @@ test('resource notices hide internal operation names and distinguish other failu
  assert.equal(actionFeedback('cost: cost is below resource precision'),'Не удалось рассчитать стоимость действия.');
  assert.equal(actionFeedback('cost: платное действие доступно только в свой ход'),'Платное действие доступно только в свой ход');
  assert.equal(actionFeedback('Цель недоступна'),'Цель недоступна');
+});
+
+test('card reasons follow turn, rule requirements, scoped prices and refills',()=>{
+ const sheet=structuredClone(snapshot);
+ sheet.statDefinitions.time.name='Время действий (с)';
+ sheet.effective.resources.time.current.value=.5;
+ const mode={applicable:true,combat:{available:false,costKnown:true,costs:[{statId:'time',amount:'3/2'}]}};
+ const reason=(m,t=initiative)=>modeStartReason(sheet,m,t,true,tokenFor,true);
+ assert.equal(reason({...mode,requirement:'Магазин пуст'}),'Магазин пуст');
+ assert.equal(reason({applicable:false,reason:'выбранный способ выполнения недоступен'}),'Условия действия не выполнены');
+ assert.equal(reason(mode),'Время действий (с) · нужно 1,5, доступно 0,5');
+ assert.equal(fixedPriceReason(sheet,[{time:1.5}],initiative,tokenFor,true),reason(mode));
+ assert.equal(reason(mode,{inCombat:false}),'');
+ sheet.effective.resources.time.current.value=3;
+ mode.combat.available=true;
+ assert.equal(reason(mode),'');
+ assert.equal(reason(mode,{...initiative,active:'other'}),'Платное действие доступно только в свой ход');
+ assert.equal(reason({combat:{costKnown:true,costs:[]}},{...initiative,active:'other'}),'');
+ assert.equal(fixedPriceReason(sheet,[{time:6},{time:1}],initiative,tokenFor,true),'');
+});
+
+test('a known item shortage stays highlighted when the reason moves to the tooltip',()=>{
+ const snapshot={itemDetails:{gun:{resources:[{name:'Патроны',value:'0'}]}}};
+ const preview={sourceId:'gun',itemSpends:[{name:'Патроны',amount:'1'}]};
+ const mode={requirement:'Магазин пуст'};
+ const price=()=>actionCostPresentation({mode,preview,snapshot}).groups[0][0];
+ assert.equal(price().insufficient,true);
+ preview.itemSpends[0].conditional=true;
+ assert.equal(price().insufficient,false);
+});
+
+test('one radius must allow both preparation and the mode, reservation is optional',()=>{
+ const mode={id:'shot',applicable:true,reserveAvailable:false};
+ const near={modes:[mode],preparation:{available:false}};
+ const far={modes:[{...mode,requirement:'Нет патронов'}],preparation:{available:true}};
+ assert.ok(preparationBlock(snapshot,[near,far],mode,false));
+ assert.equal(preparationBlock(snapshot,[far],mode,false),'Нет патронов');
+ near.preparation.available=true;
+ assert.equal(preparationBlock(snapshot,[near,far],mode,false),'');
+ assert.ok(preparationBlock(snapshot,[near],mode,true));
+ assert.equal(preparationBlock(snapshot,[{preparation:{available:true},execution:{available:false}}],null,false),'');
 });
 
 test('only block new actions on definite shortages, respecting scope, refills and alternatives',()=>{

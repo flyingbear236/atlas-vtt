@@ -47,7 +47,10 @@ test('a locked row allows context actions and reordering but cannot select the a
  const locked=runtime.elementNode(el,null);
  locked.onclick();assert.equal(selection,undefined);
  locked.oncontextmenu({preventDefault(){}});
- menu.find(row=>row?.[0]==='Разблокировать изображение')[1]();
+ assert.equal(menu[0][0],'Разблокировать');
+ assert.equal(menu[1][0],'Свойства изображения');
+ assert.equal(menu[1][2],true);
+ menu[0][1]();
  assert.equal(commands.at(-1)[1].elementProperties.locked,false);
  locked.onpointerdown({button:0,target:{closest:()=>false},preventDefault(){},clientX:5,clientY:8});
  assert.equal(runtime.drag.id,el.id);
@@ -56,6 +59,10 @@ test('a locked row allows context actions and reordering but cannot select the a
  el.locked=false;
  const unlocked=runtime.elementNode(el,null);
  unlocked.onclick();assert.equal(selection,'img');
+ unlocked.oncontextmenu({preventDefault(){}});
+ assert.equal(menu[0][0],'Заблокировать');
+ assert.equal(menu[1][2],false);
+ assert.ok(!menu.some(row=>/Трансформация|Переименовать/.test(row?.[0])));
  const open=unlocked.children.find(b=>b['aria-pressed']==='false');
  assert.notEqual(open.innerHTML,closed.innerHTML);
  open.onclick({stopPropagation(){}});

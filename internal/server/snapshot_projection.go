@@ -8,7 +8,7 @@ import (
 // Filter inside SQLite so that a template never reads large histories or
 // character bodies. The lists are constants, never interpolated user input.
 func (m SnapshotMode) rowKinds() (string, error) {
-	const common = "'" + campaignRow + "','" + sceneRow + "','" + floorRow + "','rules','toml','directories','media','asset','itemArtwork','effectArtwork','element','layer','transition','segment','node'"
+	const common = "'" + campaignRow + "','" + sceneRow + "','" + floorRow + "','rules','toml','directories','media','bestiary','asset','itemArtwork','effectArtwork','element','layer','transition','segment','node'"
 	const state = common + ",'member','memberMedia','character','source','token','progress','initiative','preparations','maneuver','areas','behavior','npcActor','npcZone','order','battle'"
 	switch m {
 	case SnapshotTemplate:
@@ -44,6 +44,18 @@ func (f snapshotFields) keep(names ...string) snapshotFields {
 // must bind them to authenticated destination members explicitly. No row
 // here grants membership or GM permissions on the destination server.
 func (s CampaignSnapshot) project(k rowKey, body []byte) ([]byte, error) {
+	if k.kind == "bestiary" && s.Mode == SnapshotTemplate {
+		var folders bestiaryFolders
+		if err := json.Unmarshal(body, &folders); err != nil {
+			return nil, err
+		}
+		for key := range folders.Items {
+			if len(key) < 2 || key[:2] != "p:" {
+				delete(folders.Items, key)
+			}
+		}
+		return json.Marshal(folders)
+	}
 	switch k.kind {
 	case campaignRow, sceneRow, floorRow, "member", "action", "editor", "battleStep", "change", "maneuver", "battle", "asset":
 	default:

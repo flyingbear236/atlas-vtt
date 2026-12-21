@@ -1,11 +1,13 @@
+import {tabs as settingsPages} from './settings-pages.js';
+
 // The workspace changes navigation only. Permissions and combat state come from the server.
 const $=id=>document.getElementById(id);
 export const sections={
- build:['media','map','obstacles','transitions','bestiary','presets'],
+ build:['media','obstacles','transitions','bestiary','presets'],
  game:['combat','bestiary','presets','npc'],
  player:['actors','combat']
 };
-const labels={media:'Медиатека',map:'Границы',obstacles:'Препятствия',transitions:'Переходы',bestiary:'Бестиарий',presets:'Объекты',npc:'NPC',combat:'Бой',members:'Участники',actors:'Персонажи',sheet:'Чарлист',properties:'Свойства объекта',areas:'Области воздействия'};
+const labels={media:'Карта и слои',obstacles:'Стены',transitions:'Переходы',bestiary:'Бестиарий',presets:'Объекты',npc:'Симуляция NPC',combat:'Бой',members:'Участники',actors:'Персонажи',sheet:'Чарлист',properties:'Свойства объекта',areas:'Области воздействия'};
 const mediaWidthKey='atlas-explorer-width-v1';
 const widthKey='atlas-inspector-width-v1',modeKey='atlas-workspace-mode-v1';
 function load(key){try{return localStorage.getItem(key);}catch{return null;}}
@@ -26,10 +28,69 @@ export function canPickActor(token,gm,userId,preview){
 export function sheetAvailable(token,gm,userId,preview,active){
  return canPickActor(token,gm,userId,preview)&&(gm||!!token.characterInstanceId&&(!preview||token.id===active));
 }
+// An owned offscreen locator can lack a character ID until the server confirms activation.
+export function combatFocusTarget(state,id,token,gm,floor){
+ const turn=state?.initiative;
+ if(!id||!turn?.entries?.some(e=>e.tokenId===id))return null;
+ const position=token||(turn.active===id?turn.activePosition:null);
+ if(!position||!Number.isFinite(position.x)||!Number.isFinite(position.y)||!gm&&position.hidden)return null;
+ const activate=!gm&&!state.playerPreview&&canPickActor(token,false,state.you?.id,false);
+ if(!gm&&!activate&&position.floorId!==floor)return null;
+ return {position,activate,openSheet:sheetAvailable(token,gm,state.you?.id,state.playerPreview,state.activeTokenId)};
+}
+const geometryModes=[['walls','Стены'],['movement','Проходимость'],['render','Границы']];
+export class GeometryFloorGrid{
+ constructor(select){
+  this.root=document.createElement('div');
+  this.root.className='geometry-floor-grid';
+  this.root.setAttribute('role','group');
+  this.root.setAttribute('aria-label','Этаж и инструмент');
+  this.root.onclick=event=>{
+   const cell=event.target.closest('button[data-geometry-mode]');
+   if(cell)select(cell.dataset.geometryFloor,cell.dataset.geometryMode);
+  };
+ }
+ update(floors,current,mode){
+  const key=JSON.stringify(floors.map(f=>[f.id,f.name]));
+  if(key!==this.key){
+   this.key=key;
+   this.active=null;
+   this.root.replaceChildren(...floors.map(f=>{
+    const row=document.createElement('div'),name=document.createElement('span');
+    row.className='geometry-floor-row';
+    name.title=name.textContent=f.name;
+    row.append(name);
+    for(const [kind,label] of geometryModes){
+     const cell=document.createElement('button');
+     cell.type='button';
+     cell.dataset.geometryFloor=f.id;
+     cell.dataset.geometryMode=kind;
+     if(kind==='movement')cell.append('Проходи',document.createElement('wbr'),'мость');
+     else cell.textContent=label;
+     cell.title=f.name+' · '+(kind==='render'?'Границы отрисовки':label);
+     cell.setAttribute('aria-label',cell.title);
+     cell.setAttribute('aria-pressed','false');
+     row.append(cell);
+    }
+    return row;
+   }));
+  }
+  if(this.active?.dataset.geometryFloor===current&&this.active.dataset.geometryMode===mode)return;
+  this.active?.setAttribute('aria-pressed','false');
+  const row=this.root.children[floors.findIndex(f=>f.id===current)];
+  this.active=row?.children[1+geometryModes.findIndex(([id])=>id===mode)];
+  if(!this.active)return;
+  this.active.setAttribute('aria-pressed','true');
+  const top=row.offsetTop,bottom=top+row.offsetHeight;
+  if(top<this.root.scrollTop)this.root.scrollTop=top;
+  else if(bottom>this.root.scrollTop+this.root.clientHeight)this.root.scrollTop=bottom-this.root.clientHeight;
+ }
+}
+
 export class PanelHistory {
  constructor(role){this.reset(role);}
  reset(role){
-  this.role=role;this.current='';this.previous=role==='player'?'actors':role==='build'?'map':'bestiary';
+  this.role=role;this.current='';this.previous=role==='player'?'actors':role==='build'?'media':'bestiary';
   this.last=this.previous;
  }
  show(name){
@@ -43,12 +104,11 @@ export class PanelHistory {
 }
 
 export class SceneWorkspace {
- constructor({buttons,frames,leave,canSwitch,switchTools,restore,setup}){
-  Object.assign(this,{buttons,frames,leave,canSwitch,switchTools,restore,setup});
+ constructor({buttons,frames,leave,canSwitch,switchTools,getSelection,restore,setup}){
+  Object.assign(this,{buttons,frames,leave,canSwitch,switchTools,getSelection,restore,setup});
   this.mode=load(modeKey)==='build'?'build':'game';
   this.history=new PanelHistory(this.mode);
   this.savedViews=new Map();
-  this.hud=document.querySelector('#app .combat-hud');
   this.dock=$('sceneDock');this.edge=$('panelEdge');this.handle=$('sidebarResize');
   this.width=Number(load(widthKey))||360;
   this.mediaWidth=Number(load(mediaWidthKey))||620;
@@ -64,41 +124,36 @@ export class SceneWorkspace {
     }
    },true);
   }
-  for(const b of $('modeSwitch').children)b.onclick=()=>this.switchTo(b.dataset.mode);
+  this.modeButtons=$('modeSwitch').querySelectorAll('button[data-mode]');
+  for(const b of this.modeButtons)b.onclick=()=>this.switchTo(b.dataset.mode);
+  $('modeSwitch').querySelector('.mode-track').onclick=()=>this.switchTo(this.mode==='game'?'build':'game');
   $('sidebarToggle').onclick=()=>this.close();
-  $('dockOptions').onclick=()=>setup(this.current==='combat'?'combat':'scene');
+  $('dockOptions').onclick=()=>setup(this.current==='combat'?'combat':this.dock.dataset.geometry==='walls'?'vision':'map');
   this.edge.onclick=()=>this.restore(this.history.last);
   this.edge.onpointerenter=this.edge.onpointermove=e=>{
    const r=this.edge.getBoundingClientRect();
    this.edge.style.setProperty('--edge-y',Math.max(28,Math.min(e.clientY-r.top,r.height-28))+'px');
   };
   this.bindResize();
-  this.bindCombatHeader();
- }
- bindCombatHeader(){
-  const hud=this.hud,header=this.tabs.closest('.table-header'),right=header?.querySelector('.header-right');
-  if(!hud||!right||typeof ResizeObserver==='undefined')return;
-  const end=hud.querySelector('.combat-hud-end');
-  // Fixed HUD and its animation stay outside the header's stacking context.
-  // Read layout only when controls resize, never on a map frame or resource tick.
-  const layout=new ResizeObserver(()=>{
-   if(hud.hidden)return;
-   const left=this.tabs.getBoundingClientRect().right;
-   const limit=Math.min(right.getBoundingClientRect().left,this.dock.hidden?innerWidth:this.dock.getBoundingClientRect().left);
-   const extra=end.offsetWidth+6;
-   const fits=innerWidth>940&&limit-left>=hud.offsetWidth+extra+16;
-   hud.classList.toggle('in-header',fits);
-   if(fits)hud.style.setProperty('--hud-center',Math.round((left+limit-extra)/2)+'px');
-  });
-  for(const node of [header,...header.children,this.dock,hud,end])layout.observe(node);
  }
  get current(){return this.history.current;}
  get role(){return this.history.role;}
- rememberView(selection){
+ saveView(){
   const {current,last,previous}=this.history;
-  this.savedViews.set(this.role,{current,last,previous,selection});
+  this.savedViews.set(this.role,{current,last,previous,selection:this.getSelection()});
+ }
+ rememberView(){
+  this.saveView();
   this.resuming=true;
   this.close();
+ }
+ restoreView(){
+  const saved=this.savedViews.get(this.role);
+  if(!saved)return;
+  this.history.previous=saved.previous;
+  this.history.last=saved.last;
+  this.render();
+  if(saved.current)this.restore(saved.current,saved.selection);
  }
  sync({gm,preview,scene,combat,paused,pending}){
   const role=gm?this.mode:'player';
@@ -114,16 +169,10 @@ export class SceneWorkspace {
   this.navigation();
   if(this.resuming&&!pending){
    this.resuming=false;
-   const saved=this.savedViews.get(role);
-   if(saved){
-    this.history.previous=saved.previous;
-    this.history.last=saved.last;
-    this.render();
-    // Complete the scene refresh before opening panels with their own lifecycle.
-    if(saved.current)queueMicrotask(()=>{
-     if(this.scene===scene&&this.role===role&&!this.resuming&&!this.current)this.restore(saved.current,saved.selection);
-    });
-   }
+   // Wait for the preview scene and its selection to finish updating.
+   queueMicrotask(()=>{
+    if(this.scene===scene&&this.role===role&&!this.resuming&&!this.current)this.restoreView();
+   });
   }
  }
  updateIndicators(combat,paused){
@@ -133,7 +182,7 @@ export class SceneWorkspace {
  navigation(){
   const role=this.role,order=sections[role];
   $('app').dataset.workspace=role;
-  for(const b of $('modeSwitch').children)b.setAttribute('aria-pressed',String(b.dataset.mode===role));
+  for(const b of this.modeButtons)b.setAttribute('aria-pressed',String(b.dataset.mode===role));
   for(const [name,b] of Object.entries(this.buttons)){
    if(name==='members'||name==='areas')continue;
    b.hidden=!order.includes(name);
@@ -145,14 +194,22 @@ export class SceneWorkspace {
  }
  switchTo(mode){
   if(this.role==='player'||this.mode===mode||!this.canSwitch(()=>this.switchTo(mode)))return;
-  this.close();this.switchTools();
-  this.mode=mode;save(modeKey,mode);this.history.reset(mode);this.navigation();this.render();
+  this.saveView();
+  const shared=!this.savedViews.has(mode)&&sections[mode].includes(this.current);
+  if(!shared)this.close();
+  this.switchTools();
+  this.mode=mode;save(modeKey,mode);
+  if(shared)this.history.role=mode;
+  else this.history.reset(mode);
+  this.navigation();
+  if(this.savedViews.has(mode))this.restoreView();
+  else this.render();
  }
  show(name){
   if(this.current===name)return;
   if(this.role!=='player'&&!sections[this.role].includes(name)){
    const mode=sections.game.includes(name)?'game':sections.build.includes(name)?'build':'';
-   if(mode){this.switchTools();this.mode=mode;save(modeKey,mode);this.history.role=mode;this.navigation();}
+   if(mode){this.saveView();this.switchTools();this.mode=mode;save(modeKey,mode);this.history.role=mode;this.navigation();}
   }
   const old=this.current;
   this.history.show(name);
@@ -180,7 +237,7 @@ export class SceneWorkspace {
   this.edge.setAttribute('aria-label','Открыть панель «'+labels[this.history.last]+'»');
   $('sidebarToggle').setAttribute('aria-expanded',String(!!name));
   $('dockTitle').textContent=labels[name]||'';
-  $('dockOptions').hidden=this.role==='player'||!['combat','map'].includes(name);
+  $('dockOptions').hidden=this.role==='player'||!['combat','obstacles'].includes(name);
   const back=$('characterBestiaryLink');
   back.textContent='‹ '+labels[this.history.previous];
   back.setAttribute('aria-label','Назад · '+labels[this.history.previous]);
@@ -196,7 +253,6 @@ export class SceneWorkspace {
  resize(value){
   const {min,max,width}=this.bounds(value);
   this.dock.style.setProperty('--dock-width',width+'px');
-  this.hud?.style.setProperty('--dock-width',width+'px');
   for(const [key,n] of Object.entries({min,max,now:width}))this.handle.setAttribute('aria-value'+key,String(n));
  }
  bindResize(){
@@ -249,42 +305,13 @@ function iconButton(name,title,fn){
  const b=document.createElement('button');b.type='button';b.title=title;b.setAttribute('aria-label',title);
  b.innerHTML=glyph(icons[name]);b.onclick=fn;return b;
 }
-export function installWorkspaceMenus({ui,tools,combatSettingsView,visionMount,settings,isGM,getState,selectedToken,actors,pick,sheet,home}){
+export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getState,selectedToken,actors,pick,sheet,home}){
  const dialog=$('workspaceDialog'),finder=$('commandDialog'),placeholder=$('placeholderDialog');
  const input=finder.querySelector('input'),results=$('commandResults');
- const originalCombatParent=combatSettingsView.parentNode;
- const config=tools.config;
- const setupPages=[...dialog.querySelectorAll('[data-page]')];
- const views=[...dialog.querySelectorAll('[data-content]')];
- $('sceneExit').onclick=home;
- function closeSettings(){
-  if(dialog.open)dialog.close();
-  if(combatSettingsView.parentNode!==originalCombatParent){
-   originalCombatParent.append(combatSettingsView);
-   combatSettingsView.hidden=true;
-  }
-  if(config.parentNode!==tools.panels){
-   tools.panels.append(config);config.hidden=true;
-  }
- }
- function setup(page){
-  if(!isGM())return;
-  if(!dialog.open){
-   $('sceneControls').append(config);
-   $('battleSetup').append(combatSettingsView);
-   dialog.showModal();
-  }
-  config.hidden=page!=='scene';
-  combatSettingsView.hidden=page!=='combat';
-  for(const b of setupPages)b.setAttribute('aria-pressed',String(b.dataset.page===page));
-  for(const v of views)v.hidden=v.dataset.content!==page;
-  tools.refreshUI();
- }
- dialog.addEventListener('close',()=>{if(!dialog.open)closeSettings();});
- dialog.addEventListener('click',()=>{if(tools.wizard){closeSettings();tools.board.focus();}});
- for(const b of setupPages)b.onclick=()=>setup(b.dataset.page);
+ const closeSettings=()=>settings.close(true);
+ function setup(page){if(isGM())settings.open(page);}
  for(const b of document.querySelectorAll('[data-setup]'))b.onclick=()=>setup(b.dataset.setup);
- for(const popup of [dialog,finder,placeholder]){
+ for(const popup of [finder,placeholder]){
   popup.querySelector('.popup-close').onclick=()=>popup.close();
   popup.addEventListener('click',e=>{
    if(e.target!==popup)return;
@@ -298,13 +325,7 @@ export function installWorkspaceMenus({ui,tools,combatSettingsView,visionMount,s
   placeholder.querySelector('p').textContent=emote?'Заглушка. Отправка эмоутов пока недоступна.':'Заглушка. Назначение действий на клавиши 1–6 пока недоступно. Стандартные сочетания указаны в справке.';
   placeholder.showModal();
  }
- const commands={
-  members:()=>$('campaignMembers').click(),invite:()=>$('invite').click(),home,
-  interface:()=>$('interfaceAccentToggle').click(),help:()=>$('railHelp').click(),keys:()=>stub('keys'),
-  find:()=>find(),grid:()=>$('grid').click(),vision:()=>settings('vision'),
-  objectsConfig:()=>settings('objects'),resources:()=>settings('resources')
- };
- for(const b of dialog.querySelectorAll('[data-command]'))b.onclick=()=>{closeSettings();commands[b.dataset.command]();};
+ settings.keys=()=>stub('keys');
  let choices=[];
  function drawResults(){
   const words=input.value.trim().toLowerCase().replaceAll('ё','е').split(/\s+/);
@@ -323,8 +344,11 @@ export function installWorkspaceMenus({ui,tools,combatSettingsView,visionMount,s
   const state=getState();if(!state?.scene)return;
   const panels=isGM()?new Set([...sections.game,...sections.build,'areas','members']):[...sections.player,'members'];
   choices=Array.from(panels,key=>[labels[key],()=>ui.restore(key)]);
-  if(isGM())choices.push(['Настройки сцены · масштаб и сетка',()=>setup('scene')],['Настройки боя',()=>setup('combat')],['Настройки кампании',()=>setup('campaign')],['Настройки FOV',commands.vision]);
-  choices.push(['Все сцены',home],['Журнал',()=>$('diceJournalToggle').click()],['Справка и управление',commands.help],['Показать всю карту',()=>$('fit').click()]);
+  if(isGM()){
+   choices.push(['Очистить рисунки текущего этажа',()=>tools.clearInk()]);
+   for(const [id,,label] of settingsPages)choices.push(['Настройки · '+label,()=>setup(id)]);
+  }
+  choices.push(['Все сцены',home],['Журнал',()=>$('diceJournalToggle').click()],['Справка и управление',()=>$('railHelp').click()],['Показать всю карту',()=>$('fit').click()]);
   for(const tool of Object.values(tools.buttons))if(!tool.disabled)choices.push([tool.title,()=>tool.click()]);
   for(const t of actors())if(canPickActor(t,isGM(),state.you.id,state.playerPreview)){
    const id=t.id;choices.push(['Персонаж · '+t.name,()=>pick(id)]);
@@ -359,7 +383,9 @@ export function installWorkspaceMenus({ui,tools,combatSettingsView,visionMount,s
  const overlays=flyout('Сетка, координаты и препятствия','M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18');
  overlays.classList.add('overlay-select');
  const extra=[...cameraBar.children].slice([...cameraBar.children].indexOf($('grid')));
- overlays.lastChild.append(...extra);
+ tools.areasButton.append(document.createTextNode('Области воздействия'));
+ overlays.lastChild.append(...extra,tools.areasButton);
+ tools.areasButton.addEventListener('click',()=>{overlays.open=false;});
  cameraBar.prepend(floor);cameraBar.append(overlays);
  const handle=document.querySelector('.scene-label-heading');
  handle.append(document.createTextNode('История'));
@@ -381,9 +407,6 @@ export function installWorkspaceMenus({ui,tools,combatSettingsView,visionMount,s
  const pointerState=new MutationObserver(updatePointer);
  for(const tool of [tools.buttons.hand,tools.buttons.cursor])pointerState.observe(tool,{attributes:true,attributeFilter:['class']});
  updatePointer();
- tools.settingsButton.onclick=()=>tools.wizard?tools.cancelWizard():setup('scene');
- tools.settingsButton.append(document.createTextNode('Масштаб'));
- tools.settingsButton.classList.add('scale-shortcut');
  tools.buttons.laser.append(document.createTextNode('Лазер'));
  tools.buttons.laser.classList.add('laser-shortcut');
  const dice=document.querySelector('#stage .quick-d20');

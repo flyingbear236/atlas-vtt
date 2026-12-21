@@ -93,6 +93,45 @@ test('public smoke blocks local view and a predicted exit immediately restores i
  assert.equal(pred.render(v,pose(1,0),{now:0}).masks[0].length,0);
  const b=pred.render(v,pose(5,0),{now:40});assert.ok(sees(b,10,0));assert.equal(sees(b,-5,0),false);
 });
+test('a dense public cone and near circle track a full turn between server updates',()=>{
+ // 303 distinct endpoint directions generate 909 rays before the arc and lens samples.
+ const edges=Array.from({length:152},(_,i)=>{
+  const a=i*2*Math.PI/152+.001,b=a+.012;
+  return [12*Math.cos(a),12*Math.sin(a),12*Math.cos(b),12*Math.sin(b)];
+ });
+ edges[1][0]=edges[0][2];edges[1][1]=edges[0][3];
+ const geometry={edges:edges.slice(0,127),directed:edges.slice(127).map(e=>[...e,1])};
+ const lens={...eye(p(0,0),75),shapeMode:3,nearRadius:3};
+ const v={...view(lens,[rect(0,-10,10,10)],geometry),predictionGeometryPublic:true,fog:{id:'g'}};
+ const pred=new VisionPredictor({now:()=>0});
+ for(let i=0;i<60;i++){
+  const heading=i*6,theta=heading*Math.PI/180;
+  const shown=pred.render(v,{...pose(0,0,heading),stable:true},{now:i*1000/60});
+  assert.equal(shown.predictedPose?.heading,heading);
+  assert.ok(shown.masks[0].length<=1024);
+  const terrain={...shown,predictionClips:null};
+  assert.ok(sees(terrain,8*Math.cos(theta),8*Math.sin(theta)));
+  assert.equal(sees(terrain,-8*Math.cos(theta),-8*Math.sin(theta)),false);
+  assert.ok(sees(terrain,-2*Math.cos(theta),-2*Math.sin(theta)));
+  assert.equal(sees(shown,-1,0),false);
+  pred.noteMaskCost(.3);
+ }
+});
+
+test('an almost full ray budget keeps the front walls and a wall crossing the near circle',()=>{
+ const edges=Array.from({length:152},(_,i)=>[12,-4+i*.05,12,-3.98+i*.05]);
+ edges.push([-1,-8,-1,8]);
+ const lens={...eye(p(0,0),75),shapeMode:3,nearRadius:3};
+ const v={...view(lens,[rect(-1,-10,5,10)],{edges}),predictionGeometryPublic:true};
+ const shown=new VisionPredictor().render(v,{...pose(),stable:true},{now:0});
+ assert.ok(shown.predictedPose);
+ assert.ok(shown.masks[0].length<=1024);
+ assert.ok(sees(shown,10,0));
+ assert.equal(sees(shown,15,.01),false);
+ assert.equal(sees(shown,-2,0),false);
+ assert.ok(sees(shown,-.5,0));
+});
+
 test('dense local geometry has a bounded, throttled authoritative fallback',()=>{
  const pred=new VisionPredictor(),edges=Array.from({length:500},(_,i)=>{const a=i*.012,b=a+.002;return [10*Math.cos(a),10*Math.sin(a),11*Math.cos(b),11*Math.sin(b)];});
  const v={...view(eye(),[rect(-10,-10,5,10)],{edges,smoke:[]}),predictionGeometryPublic:true};
@@ -148,6 +187,17 @@ test('controlled cone keeps the same contour when delayed authority catches up, 
  assert.strictEqual(player.render(privateView,local,{now:18}),privateView);
  const ahead=player.render(privateView,{...local,x:8},{now:35});
  assert.strictEqual(ahead.predictionClips[0],privateView.masks[0]);
+});
+
+test('a public circular fog mask stays aligned when WASD changes the heading',()=>{
+ const predictor=new VisionPredictor(),v={...view(),predictionGeometryPublic:true,fog:{id:'g'}};
+ const a=predictor.render(v,{...pose(1,0,20),stable:true},{now:0});
+ const b=predictor.render(v,{...pose(1,0,125),stable:true},{now:100});
+ assert.strictEqual(a.masks,b.masks);
+ const c=predictor.render(v,{...pose(2,0,125),stable:true},{now:200});
+ assert.notStrictEqual(a.masks,c.masks);
+ assert.equal(c.masks[0][0].x-a.masks[0][0].x,1);
+ assert.equal(c.masks[0][0].y,a.masks[0][0].y);
 });
 
 test('a cheap cone follows nominal 60 Hz frames without missing alternate frames due to sub-millisecond timing jitter',()=>{

@@ -20,7 +20,10 @@ const (
 // indexed by the cells they touch, including both sides of a grid line.
 type fogSegment struct{ a, b geom.ScenePoint }
 
-type fogScanRow struct{ contour, bounds []int }
+type fogScanRow struct {
+	contour, bounds []int
+	left, right     int // conservative span of the entire contour in this slab
+}
 
 type fogBoundaryTile struct {
 	rows  [64]uint64
@@ -33,7 +36,7 @@ type fogScan struct {
 	minX, minY, maxX, maxY       int
 	step                         float64
 	eye                          *visionEye
-	bounded, limited             bool
+	bounded, limited, radial     bool
 	visits, detailLOS, pointWork int
 	rows                         []fogScanRow
 	segments                     []fogSegment
@@ -45,10 +48,20 @@ type fogScan struct {
 func newFogScan(o fogObservation, contour []geom.ScenePoint, render []geom.Polygon, radius int, sheet fogSheet) *fogScan {
 	step, eye := o.audience.grid.Step, o.eye
 	x, y := int(math.Floor(eye.key.center.X/step)), int(math.Floor(eye.key.center.Y/step))
+	// Keep the eye and all candidate cells in the obstacle query. Any
+	// blocker between them must intersect this box, even for a narrow cone.
+	box := geom.PolygonBounds(geom.Polygon{Outer: contour})
+	left, right := fogTouchedRange(box.MinX/step, box.MaxX/step)
+	top, bottom := fogTouchedRange(box.MinY/step, box.MaxY/step)
 	scan := &fogScan{
-		minX: x - radius, maxX: x + radius, minY: y - radius, maxY: y + radius,
+		minX: max(x-radius, min(x, left)), maxX: min(x+radius, max(x, right)),
+		minY: max(y-radius, min(y, top)), maxY: min(y+radius, max(y, bottom)),
 		step: step, eye: eye, bounded: o.bounds.RenderBounds != nil,
-		rows: make([]fogScanRow, 2*radius+1), tiles: make(map[fogCoord]*fogBoundaryTile), sheet: sheet,
+		tiles: make(map[fogCoord]*fogBoundaryTile), sheet: sheet, radial: true,
+	}
+	scan.rows = make([]fogScanRow, scan.maxY-scan.minY+1)
+	for i := range scan.rows {
+		scan.rows[i].left, scan.rows[i].right = scan.maxX+1, scan.minX-1
 	}
 	scan.ring(contour, false)
 	for _, poly := range render {
@@ -68,7 +81,13 @@ func (s *fogScan) ring(ring []geom.ScenePoint, bounds bool) {
 		return
 	}
 	a := ring[len(ring)-1]
+	eye := s.eye.key.center
 	for _, b := range ring {
+		// Only prune endpoint rays if the eye is on the interior side
+		// of every contour edge (in the kernel of this polygon).
+		if !bounds && obstacleDeterminant(a.X-eye.X, a.Y-eye.Y, b.X-eye.X, b.Y-eye.Y) < 0 {
+			s.radial = false
+		}
 		s.segment(a, b, true, bounds)
 		a = b
 		if s.limited {
@@ -86,6 +105,8 @@ func (s *fogScan) shadows(index *obstacleIndex) {
 	bounds := geom.AABB{MinX: float64(s.minX) * s.step, MaxX: float64(s.maxX+1) * s.step,
 		MinY: float64(s.minY) * s.step, MaxY: float64(s.maxY+1) * s.step}
 	distance := math.Hypot(bounds.MaxX-bounds.MinX, bounds.MaxY-bounds.MinY)
+	// Connected walls cast just one ray per shared vertex.
+	projected := make(map[geom.ScenePoint]struct{})
 	index.within(bounds, func(e obstacleEdge) {
 		if s.limited || !index.allowsRay(e, eye) ||
 			obstacleDeterminant(e[2]-e[0], e[3]-e[1], eye.X-e[0], eye.Y-e[1]) == 0 {
@@ -94,11 +115,38 @@ func (s *fogScan) shadows(index *obstacleIndex) {
 		a, b := geom.ScenePoint{X: e[0], Y: e[1]}, geom.ScenePoint{X: e[2], Y: e[3]}
 		s.segment(a, b, false, false)
 		for _, p := range [2]geom.ScenePoint{a, b} {
+			if _, seen := projected[p]; seen {
+				continue
+			}
+			projected[p] = struct{}{}
+			// A radial contour starts at the eye along each direction.
+			// A shadow starting outside it cannot enter it farther out.
+			if s.radial && !s.shadowCandidate(p) {
+				continue
+			}
 			dx, dy := p.X-eye.X, p.Y-eye.Y
 			scale := distance / math.Hypot(dx, dy)
 			s.segment(p, geom.ScenePoint{X: p.X + dx*scale, Y: p.Y + dy*scale}, false, false)
 		}
 	})
+}
+
+func (s *fogScan) shadowCandidate(p geom.ScenePoint) bool {
+	x, y := p.X/s.step, p.Y/s.step
+	if y < float64(s.minY) || y >= float64(s.maxY+1) {
+		return false
+	}
+	row := &s.rows[int(math.Floor(y))-s.minY]
+	if x < float64(row.left) || x >= float64(row.right+1) {
+		return false
+	}
+	// Reserve at least three quarters of the point budget for cell
+	// details. When pruning becomes expensive, just keep the ray.
+	if s.pointWork+len(row.contour) > fogDetailPointLimit/4 {
+		return true
+	}
+	s.pointWork += len(row.contour)
+	return s.inside(row.contour, x, y)
 }
 
 func (s *fogScan) spend() bool {
@@ -126,8 +174,8 @@ func (s *fogScan) segment(a, b geom.ScenePoint, ring, bounds bool) {
 		if !s.spend() {
 			return
 		}
+		row := &s.rows[y-s.minY]
 		if ring && a.Y != b.Y {
-			row := &s.rows[y-s.minY]
 			if bounds {
 				row.bounds = append(row.bounds, id)
 			} else {
@@ -135,6 +183,13 @@ func (s *fogScan) segment(a, b geom.ScenePoint, ring, bounds bool) {
 			}
 		}
 		left, right := seg.columns(y)
+		if ring && !bounds {
+			row.left, row.right = min(row.left, left), max(row.right, right)
+		} else {
+			// Keep every crossing for parity above, but skip boundary work
+			// outside the contour, including rays behind intervening walls.
+			left, right = max(left, row.left), min(right, row.right)
+		}
 		right = min(right, s.maxX)
 		for x := max(left, s.minX); x <= right; {
 			if !s.spend() {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {NPCManagement,mergeNPCAdmin,mixedSettings,npcInFrame,npcRectangle} from './npc-management.js';
+import {membershipPatch,openNPCEditor} from './npc-editor.js';
+import {packMask} from './npc-brush.js';
+import {groupedRoster,npcActions,NPCManagement,mergeNPCAdmin,mixedSettings,npcInFrame,npcRectangle} from './npc-management.js';
 import {NPCPlayback} from '../tokens/npc-playback.js';
 import {VisionMemory} from '../vision/vision-memory.js';
 
@@ -29,43 +31,39 @@ test('group settings distinguish an empty assignment, different values and ident
  assert.equal(mixedSettings(data,['a','b']).panicRadius,undefined);
 });
 
-test('bulk editor sends only touched fields and binds the command to the original GM view',t=>{
- const admin=snapshot(),state={npcAdmin:admin,id:'campaign',scene:{id:'s'},previewRevision:12};
- class Element{
-  constructor(){this.children=[];this.value='';}
-  append(...items){this.children.push(...items);}
-  replaceChildren(...items){this.children=items;}
- }
- t.after(()=>{delete globalThis.document;delete globalThis.Option;});
- globalThis.document={createElement:()=>new Element()};
- globalThis.Option=class {};
- const form=new Element(),messages=[];
- const manager=Object.assign(Object.create(NPCManagement.prototype),{
-  el:()=>form,getState:()=>state,floor:()=>'f',opened:true,ids:new Set(['a','b']),allowed:()=>true,
-  queue:(kind,payload)=>messages.push([kind,payload])
+test('grouped roster mirrors selection, preserves empty groups and does not duplicate commands',()=>{
+ const data=snapshot(),roster=[{id:'a',name:'A'},{id:'b',name:'B'},{id:'c',name:'C'}];
+ data.config.groups=['Empty'];
+ data.config.actors.a.settings.groups=['Дозор','Охрана'];
+ const {filtered,groups}=groupedRoster(data.config,roster,'');
+ assert.equal(filtered.length,3);assert.equal(groups.get('Empty').length,0);
+ assert.equal(groups.get('Дозор').length,2);assert.equal(groups.get('Охрана')[0],roster[0]);
+ assert.deepEqual(groupedRoster(data.config,roster,'охр').filtered,[roster[0]]);
+ assert.deepEqual(npcActions(data,['a','a','b','c']),{resume:['b','c'],disable:['a']});
+ data.statuses.a.manual=true;
+ assert.deepEqual(npcActions(data,['a','b','a']),{resume:['a','b'],disable:['a']});
+ assert.deepEqual(membershipPatch(new Map([['Охрана',false],['Новая',true]])),{addGroups:['Новая'],removeGroups:['Охрана']});
+});
+
+test('bulk behavior sends only touched fields, validates multipliers and binds to the original GM view',()=>{
+ const admin=snapshot(),messages=[],state={id:'c',scene:{id:'s'},previewRevision:12,npcAdmin:admin};
+ Object.assign(admin.defaults,{waitMin:1,waitMax:2,stayMin:1,stayMax:2,angle:0,resume:0,gaze:'random'});
+ const feedback={},form={reportValidity:()=>true,querySelectorAll:()=>[],querySelector:()=>feedback};
+ const m=Object.assign(Object.create(NPCManagement.prototype),{
+  inspector:form,getState:()=>state,floor:()=>'f',opened:true,ids:new Set(['a','b']),allowed:()=>true,
+  queue:(kind,payload)=>messages.push([kind,payload]),endEditor(){}
  });
- manager.context=manager.key();
- manager.settings();
- const speed=form.children[0].children[1].children[0];
- assert.equal(speed.placeholder,'Разные');
- speed.value='22';speed.valueAsNumber=22;speed.oninput();
- form.onsubmit({preventDefault(){}});
+ m.context=m.key();
+ const enter=(field,n)=>form.oninput({target:{dataset:{field},type:'number',value:String(n)}});
+ const save=()=>form.onsubmit({preventDefault(){}});
+ openNPCEditor(m,'behavior');assert.match(form.innerHTML,/placeholder="Разные"/);
+ enter('speed',22);save();
  assert.deepEqual(messages,[['npcBehavior',{sceneId:'s',previewRevision:12,npcEdit:{operation:'settings',ids:['a','b'],settings:{speed:22}}}]]);
- manager.settings();
- const fields=form.children[0].children.map(label=>label.children[0]);
- const [lo,hi]=fields.slice(2,4),radius=fields.at(-1);
- assert.equal(radius.min,0);
- assert.equal(lo.step,.1);assert.equal(hi.max,4);
- const enter=(field,n)=>{field.value=String(n);field.valueAsNumber=n;field.oninput();};
- enter(lo,1.3);
- let invalid=false;manager.toast=()=>{invalid=true;};
- form.onsubmit({preventDefault(){}});
- assert.equal(invalid,true);assert.equal(messages.length,1);
- enter(hi,3.8);enter(radius,30);
- form.onsubmit({preventDefault(){}});
+ openNPCEditor(m,'behavior');enter('speedMin',1.3);save();
+ assert.match(feedback.textContent,/Множители/);assert.equal(messages.length,1);
+ enter('speedMax',3.8);enter('panicRadius',30);save();
  assert.deepEqual(messages.pop()[1].npcEdit.settings,{speedMin:1.3,speedMax:3.8,panicRadius:30});
- state.scene.id='other';form.onsubmit({preventDefault(){}});
- assert.equal(messages.length,1);
+ state.scene.id='other';save();assert.equal(messages.length,1);
 });
 
 test('automatic place replacement and incremental stops keep unrelated routes and selection data',()=>{
@@ -89,24 +87,28 @@ test('GM rectangle uses displayed motion and only the eligible roster, including
  assert.deepEqual(npcInFrame(roster,box,t=>frame.get(t.id)?.pose||t),['a']);
 });
 
-test('zone drawing uses the active floor, drops cancelled gestures and preserves fields on resize',()=>{
+test('zone brush uses active floor, drops cancelled gestures and preserves fields on redraw',()=>{
  let draft;
- const manager=Object.assign(Object.create(NPCManagement.prototype),{
-  opened:true,mode:'zone',panel:{},allowed:()=>true,camera:()=>({scale:2}),floor:()=>'f',
-  getState:()=>({id:'s',scene:{id:'scene'}}),changed(){},editZone:z=>{draft=z;}
+ const area={bounds:{left:1,top:2,right:10,bottom:15},mask:'bits'};
+ const m=Object.assign(Object.create(NPCManagement.prototype),{
+  opened:true,mode:'zone',panel:{},allowed:()=>true,floor:()=>'f',brush:{record:()=>area},
+  getState:()=>({id:'s',scene:{id:'scene'}}),changed(){},edit:(kind,z)=>{draft=z;},
+  tools:{},help:{},report:{},gesture:{pointerId:1}
  });
- manager.context=manager.key();
- const event={pointerId:1,button:0};
- manager.down(event,{x:10,y:15});manager.up(event,null);
- assert.equal(draft,undefined);
- manager.mode='zone';
- manager.down(event,{x:10,y:15});manager.up(event,{x:1,y:2});
- assert.equal(draft.floorId,'f');
- assert.deepEqual(draft.bounds,{left:1,top:2,right:10,bottom:15});
- manager.draft={...draft,name:'Таверна',groups:['Дозор'],weight:8};
- manager.mode='zone';
- manager.down(event,{x:3,y:4});manager.up(event,{x:30,y:20});
- assert.deepEqual(draft,{...manager.draft,bounds:{left:3,top:4,right:30,bottom:20}});
+ m.context=m.key();m.up({pointerId:1},null);
+ assert.equal(draft,undefined);m.finishBrush();
+ assert.equal(draft.floorId,'f');assert.deepEqual(draft.bounds,area.bounds);
+ const original={...draft,name:'Таверна',groups:['Дозор'],weight:8};
+ m.draft=original;m.mode='zone';m.brush={record:()=>({...area,mask:'more'})};m.finishBrush();
+ assert.deepEqual(draft,{...original,mask:'more'});
+});
+
+test('empty mask never submits a rectangle, packed bits match row major server order',()=>{
+ const rgba=new Uint8ClampedArray(128*128*4);
+ assert.equal(packMask(rgba),null);
+ for(const i of [0,7,128,16383])rgba[4*i+3]=255;
+ const packed=Buffer.from(packMask(rgba),'base64');
+ assert.equal(packed.length,2048);assert.equal(packed[0],129);assert.equal(packed[16],1);assert.equal(packed.at(-1),128);
 });
 
 test('a late passage, manual takeover and combat reset keep different confirmed memories across reconnect',()=>{
@@ -134,23 +136,17 @@ test('a late passage, manual takeover and combat reset keep different confirmed 
  assert.equal(restored[1].size,0);
 });
 
-test('batch placement binds one command to the selected rectangle and GM context',()=>{
- const messages=[],state={id:'c',scene:{id:'s'},previewRevision:3},event={button:0,pointerId:1};
- const inputs={amount:{valueAsNumber:512},enable:{checked:true},spawn:{}};
+test('batch placement binds one command to painted area and GM context',()=>{
+ const messages=[],state={id:'c',scene:{id:'s'},previewRevision:3},area={mask:'bits',bounds:{left:1,top:2,right:10,bottom:15}};
  const m=Object.assign(Object.create(NPCManagement.prototype),{
-  el:name=>inputs[name],allowed:()=>true,opened:true,getState:()=>state,floor:()=>'f',color:'#abcdef',
-  panel:{},camera:()=>({scale:1}),changed(){},toast(){},queue:(kind,payload)=>messages.push([kind,payload])
+  allowed:()=>true,opened:true,getState:()=>state,floor:()=>'f',color:'#abcdef',mode:'spawn',draft:{count:512,enable:true,groups:['A','B']},
+  brush:{record:()=>area},tool:()=>({}),stopDrawing(){},queue:(kind,payload)=>messages.push([kind,payload])
  });
- m.context=m.key();
- const draw=p=>{m.mode='spawn';m.down(event,{x:300,y:150});m.up(event,p);};
- draw(null);
- assert.equal(messages.length,0);
- draw({x:-10,y:15});
- assert.deepEqual(messages,[['npcSpawn',{sceneId:'s',floorId:'f',previewRevision:3,token:{color:'#abcdef'},
-  npcSpawn:{count:512,enable:true,bounds:{left:-10,top:15,right:300,bottom:150}}}]]);
- inputs.amount.valueAsNumber=513;draw({x:1,y:1});
- inputs.amount.valueAsNumber=1;state.scene.id='other';draw({x:1,y:1});
- assert.equal(messages.length,1);
+ m.context=m.key();m.finishBrush();
+ assert.deepEqual(messages,[['npcSpawn',{sceneId:'s',floorId:'f',previewRevision:3,token:{color:'#abcdef'},npcSpawn:{...m.draft,...area}}]]);
+ const cmd=messages[0][1];m.finishBrush();assert.equal(messages.length,1);
+ m.spawnReceipt(cmd,'Мало места');assert.equal(m.pendingSpawn,null);assert.ok(m.brush);
+ state.scene.id='other';m.finishBrush();assert.equal(messages.length,1);
 });
 
 test('all 512 generated IDs fit one reliable settings command',()=>{
@@ -166,18 +162,15 @@ test('all 512 generated IDs fit one reliable settings command',()=>{
  assert.equal(Buffer.from(sent[0].npcEdit.packedIds,'base64').toString('hex'),ids.join(''));
 });
 
-test('scene multiplier uses the reliable editor channel independently of diagnostic polling',t=>{
- const controls=new Map(),messages=[],state={id:'c',scene:{id:'s'},previewRevision:7};
- class Element{
-  append(){}
-  querySelector(key){if(!controls.has(key))controls.set(key,new Element());return controls.get(key);}
- }
- t.after(()=>{delete globalThis.document;});
- globalThis.document={createElement:()=>new Element()};
- const m=new NPCManagement({stage:new Element(),floor:()=>'f',getState:()=>state,allowed:()=>true,
-  queue:(kind,payload)=>messages.push([kind,payload]),transmit:()=>assert.fail('wrong channel')});
- m.opened=true;m.context=m.key();
- m.el('speed').valueAsNumber=1.5;
- m.el('speed-form').onsubmit({preventDefault(){}});
- assert.deepEqual(messages,[['npcBehavior',{sceneId:'s',previewRevision:7,npcEdit:{operation:'speed',speedScale:1.5}}]]);
+test('scene settings use one reliable command for speed and temporary places',()=>{
+ const state={id:'c',scene:{id:'s'},previewRevision:7,npcAdmin:snapshot()},sent=[];
+ const values={sceneSpeed:1.5,tempCount:10,tempMin:10,tempMax:20,tempWeight:4};
+ const dialog={reportValidity:()=>true,querySelectorAll:()=>[],querySelector:id=>({valueAsNumber:values[id.slice(1)],checked:true})};
+ const m=Object.assign(Object.create(NPCManagement.prototype),{
+  dialog,modal:{showModal(){}},ids:new Set(),floor:()=>'f',getState:()=>state,allowed:()=>true,
+  queue:(kind,payload)=>sent.push([kind,payload]),endEditor(){}
+ });
+ m.opened=true;m.context=m.key();openNPCEditor(m,'global');dialog.onsubmit({preventDefault(){}});
+ assert.deepEqual(sent,[['npcBehavior',{sceneId:'s',previewRevision:7,npcEdit:{
+  operation:'configure',speedScale:1.5,value:true,temporary:{count:10,weight:4,min:10,max:20}}}]]);
 });

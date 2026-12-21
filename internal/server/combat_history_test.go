@@ -107,6 +107,10 @@ func TestCombatSharedHistoryAtomicAndDurable(t *testing.T) {
 	if sc.Initiative.ElapsedMS != 30000 || sc.Initiative.Round != 6 || ss.battle.Cursor != 12 {
 		t.Fatal("ten turns must advance five rounds")
 	}
+	entries := ss.combatView(sc.ID).(map[string]any)["entries"].([]combatEntryView)
+	if !entries[ss.battle.Cursor-1].TurnAdvance || entries[1].TurnAdvance {
+		t.Fatal("only a turn handoff should enable the previous turn shortcut")
+	}
 	stale := combatTestRequest(t, ss, false, "late", 1)
 	s.command(ss, gm, combatTestRequest(t, ss, false, "history", 3))
 	if sc.Initiative.ElapsedMS != 24000 || sc.Initiative.Round != 5 {

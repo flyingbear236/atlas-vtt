@@ -80,6 +80,7 @@ type Session struct {
 	MemberMedia          map[string]map[string]bool            `json:"memberMedia,omitempty"`
 	ItemArtwork          map[string]string                     `json:"itemArtwork,omitempty"`
 	EffectArtwork        map[string]string                     `json:"effectArtwork,omitempty"`
+	Bestiary             bestiaryFolders                       `json:"bestiary,omitempty"`
 	MediaLibrary         CampaignMedia                         `json:"mediaLibrary,omitempty"`
 	LibraryDirectories   []string                              `json:"libraryDirectories,omitempty"`
 	UnknownTOML          map[string]string                     `json:"unknownToml,omitempty"`

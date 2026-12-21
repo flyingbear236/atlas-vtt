@@ -158,6 +158,7 @@ type FloorProperties struct {
 	Order                      *int     `json:"order,omitempty"`
 	Opacity                    *float64 `json:"opacity,omitempty"`
 	OpacityWhenViewedFromBelow *float64 `json:"opacityWhenViewedFromBelow,omitempty"`
+	RenderFeather              *int     `json:"renderFeather,omitempty"`
 	ShowWalkableToPlayers      *bool    `json:"showWalkableToPlayers,omitempty"`
 }
 

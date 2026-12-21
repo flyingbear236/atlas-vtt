@@ -32,6 +32,7 @@ type Floor struct {
 	ShowWalkableToPlayers      bool                     `json:"showWalkableToPlayers"`
 	WalkableComponents         []geom.WalkableComponent `json:"walkableComponents"`
 	RenderBounds               *geom.Polygon            `json:"renderBounds"`
+	RenderFeather              int                      `json:"renderFeather,omitempty"`
 	RenderBoundsExtra          []geom.Polygon           `json:"renderBoundsExtra,omitempty"`
 	AreaDrafts                 map[string]AreaDraft     `json:"areaDrafts,omitempty"`
 	ObstacleDraft              *ObstacleDraft           `json:"obstacleDraft,omitempty"`

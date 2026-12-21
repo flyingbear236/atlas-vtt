@@ -119,7 +119,8 @@ go run . -addr 127.0.0.1:8081 -data .tmp/atlas-demo -ruleset examples/definition
 
 Откройте [порт 8081](http://127.0.0.1:8081) и создайте кампанию. При создании сервер копирует в неё правила из `-ruleset`. Изменения файла на диске не затрагивают уже созданные кампании.
 
-- [Руководство по созданию рулсетов](ATLAS-ruleset-authoring-guide-v7-2026-12-14.md) охватывает структуру TOML, формулы, действия и реакции.
+- [Руководство по созданию рулсетов v9](ATLAS-ruleset-authoring-guide-v9-2026-12-21.md) охватывает структуру TOML, папки бестиария, формулы, действия и реакции.
+- [Рулсет CS2 v15](ATLAS-CS2-v15-bestiary-folders.toml) содержит 32 шаблона в одном TOML.
 - В [примерах](examples/definitions/) можно отдельно изучить [движение](examples/definitions/ruleset-v05-movement.toml), [эффекты](examples/definitions/ruleset-v05-effects.toml) и [пространственные действия](examples/definitions/ruleset-v05-spatial.toml).
 
 ## Перенос данных

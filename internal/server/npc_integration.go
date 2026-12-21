@@ -234,6 +234,10 @@ func npcPoseCommand(kind string) bool {
 }
 
 func npcGeometryOrRuleCommand(c Command) bool {
+	// A purely visual width change cannot affect routes or timed areas.
+	if width := c.FloorProperties.RenderFeather; c.Type == "floorUpdate" && width != nil && c.FloorProperties == (FloorProperties{RenderFeather: width}) {
+		return false
+	}
 	if characterCommandType(c.Type) || definitionCommandType(c.Type) || geometryCommand(c.Type) {
 		return true
 	}
@@ -399,7 +403,7 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 		switch c.NPCEdit.Operation {
 		case "wallEditor":
 			return nil, nil
-		case "pauseScene", "editScene", "speed":
+		case "pauseScene", "editScene", "speed", "configure":
 			s.checkpointSceneNPCs(scene, now)
 		case "zone":
 			if z := c.NPCEdit.Zone; z != nil {

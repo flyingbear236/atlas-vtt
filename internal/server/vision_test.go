@@ -610,7 +610,7 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 	ss := s.sessions[gm["session"]]
 	defaults := visionVisualSettings(ss)
 	s.mu.Unlock()
-	if defaults != (vision.VisionVisualSettings{SoftEdges: true, RevealMS: 0, CombatMoveMS: 500, EntityFade: true, ShapeMode: 1, NearRadius: 1.6, ShapeOffset: 1}) {
+	if defaults != (vision.VisionVisualSettings{SoftEdges: true, RevealMS: 100, CombatMoveMS: 180, EntityFade: true, ShapeMode: 3, NearRadius: 1.4, ShapeOffset: .3}) {
 		t.Fatal("wrong defaults")
 	}
 	set(gm["key"], `{"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false,"shapeMode":2,"nearRadius":2.1,"shapeOffset":0.5}`, 400)

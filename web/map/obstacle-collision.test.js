@@ -185,7 +185,8 @@ test('preset colours stay visible without brush-specific switches',t=>{
  const sample=row.children[0].children[0].children[1];
  assert.equal(sample.style.color,'#ded6be');
  row.children[0].onclick();assert.equal(editor.activePreset,'crate');assert.equal(edited,null);
- assert.equal(editor.presetsPanel.children.length,4);
+ assert.equal(editor.presetsPanel.children.length,3);
+ assert.equal(editor.presetsPanel.children[2].textContent,'+ Новый пресет');
  editor.setActivePreset(' standard:window');assert.equal(sample.style.color,'#ded6be');
  editor.mode.value='';editor.markPreset();assert.equal(row.children[0].attributes['aria-pressed'],'false');
  row.children[1].onclick();assert.deepEqual(edited,['crate',preset]);
@@ -197,7 +198,7 @@ test('tool HUD opens once per tool and can be reopened manually',t=>{
  const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)}});
  t.after(()=>{if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;});
- const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,tools:{},selection:{},floorButtons:new Map(),toolButtons:{},help:{},helpTitle:{},helpText:{},mode:{value:'chain'},getState:()=>({}),renderToolOptions(){},changed(){}});
+ const editor=Object.assign(Object.create(ObstacleEditor.prototype),{active:true,allowed:()=>true,tools:{},selection:{},toolButtons:{},help:{},helpTitle:{},helpText:{},mode:{value:'chain'},getState:()=>({}),renderToolOptions(){},changed(){}});
  editor.updateMode();assert.equal(editor.help.hidden,false);assert.equal(editor.helpTitle.textContent,'Рисование');assert.match(editor.helpText.textContent,/разделить ребро/);
  editor.showHelp(false);editor.updateMode();assert.equal(editor.help.hidden,true);
  editor.showHelp(true);editor.updateMode();assert.equal(editor.help.hidden,false);

@@ -158,9 +158,9 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
   controlFrame:0,dirty:false,movementKeys:new Set(['KeyW','KeyA','KeyS','KeyD']),moveKeys:new Set(),keyboardDirection,planPan:null,rpgContext:'',
   performance:{now:()=>now},socket:{readyState:1},WebSocket:{OPEN:1},workspaceActive:()=>true,tokenInputAvailable:()=>true,
   isEditorView:()=>true,canMove:()=>true,canTurnLook:()=>false,followCamera:false,followLook:false,lastMove:100,
-  mapTools:{},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},positionOutbox:null,outbox:null,npcPlayback:{plans:new Map()},
+  mapTools:{administrativeMovement:()=>false},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},positionOutbox:null,outbox:null,npcPlayback:{plans:new Map()},
   pendingLookAngle:()=>0,probeLookAngle(){},flushIdleAim(){},combatTokenError:()=>'',queuedPose:()=>null,lookTokenPose:t=>t,steeringState,
-  actionTargetPicker:{request:null},tokenMovementError,select(){},showMovementNotice:(_token,reason)=>notices.push(reason),
+  actionTargetPicker:{request:null},tokenMovementError,select(){},activatePlayerToken(){},showMovementNotice:(_token,reason)=>notices.push(reason),
   motionInput,movementNotice:null,constrainTokenMovement:(_s,_f,_from,to)=>to,queuePosition:p=>positions.push(p)};
  runInNewContext([
   block('function textControl(', 'function cancelMapInteraction('),
@@ -187,6 +187,12 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
  assert.equal(positions[0].token.y,15);
  assert.equal(positions[0].motion.elapsed,20);
  assert.equal(ctx.drag,null);
+ ctx.state.characterDisplays.char={combatStatus:{label:'Мёртв',block:true}};
+ ctx.mapTools.administrativeMovement=()=>true;
+ assert.ok(ctx.beginTokenDrag(token,10,15,true));
+ assert.equal(ctx.drag.administrativeMove,true);
+ ctx.drag=null;
+ assert.equal(ctx.beginTokenDrag(token,10,15,false),false);
 });
 
 test('GM drag keeps the painted grip offset when an NPC plan advances before the first pointer move',()=>{
@@ -201,7 +207,7 @@ test('GM drag keeps the painted grip offset when an NPC plan advances before the
   dirty:false,movementNotice:null,lastMove:0,positionOutbox:null,outbox:null,rpgContext:'',camera:{scale:1},
   select(){},canMove:()=>true,canTurnLook:()=>false,tokenMovementError:()=>'',isEditorView:()=>true,
   flushIdleAim(){},queuedPose:()=>null,lookTokenPose:()=>painted,probeLookAngle(){},steeringState,
-  obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},motionInput,
+  mapTools:{administrativeMovement:()=>false},obstacleEditor:{ignoreMovement:()=>false},objectPresentation:{hideHover(){}},motionInput,
   constrainTokenMovement:(_s,_f,_from,to)=>to,send:msg=>{sent.push(msg);return true;}};
  runInNewContext(source.slice(source.indexOf('function beginTokenDrag('),source.indexOf('canvas.onpointerdown=e=>'))+
   source.slice(source.indexOf('function processTokenDrag('),source.indexOf('function handleTokenControlKey(')),ctx);
@@ -386,6 +392,30 @@ test('token context menu puts turn-based combat and player assignment first',()=
  buttons()[0].onclick();assert.deepEqual(calls.at(-1),['remove','hero']);
 });
 
+test('realtime fog follows WASD and pointer positions through release, but not a combat draft',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const token={id:'a',floorId:'f',x:10,y:15},queue=[];
+ const vision={floorId:'f',predictionGeometry:{edges:[]},predictionGeometryPublic:true,fog:{id:'g'},predictionEyes:[{id:'a',angle:360}]};
+ const c={state:{scene:{id:'s'},tokens:{a:token},activeTokenId:'a',vision},currentFloorID:'f',
+  controlledToken:()=>token,canMove:()=>true,aimSession:null,previewSwitchPending:false,pendingActiveSwitch:false,
+  socket:{readyState:1},WebSocket:{OPEN:1},isEditorView:()=>false,currentTokenPosition,
+  visuals:new Map(),visionFollow:null,positionOutbox:{data:{queue}},pendingLookAngle:()=>0};
+ runInNewContext(source.slice(source.indexOf('function predictionContext('),source.indexOf('function beginTokenDrag(')),c);
+ for(const input of ['keys','move']){
+  c.drag={...token,type:'token',input,sceneId:'s',x:45};
+  const moving=c.predictionPose(1,null);
+  assert.equal(moving.x,45);assert.equal(moving.stable,true);
+  queue.push({type:'final',sceneId:'s',token:{...token,x:45}});
+  c.drag=null;
+  assert.equal(c.predictionPose(100,null).x,45);
+  queue.length=0;token.x=45;
+  assert.equal(c.predictionPose(800,null).x,45);
+  token.x=10;
+ }
+ c.drag={...token,type:'token',input:'keys',sceneId:'s',x:45,combat:{}};
+ assert.equal(c.predictionPose(900,null),null);
+});
+
 test('Escape dismisses the menu, drawing tool, aiming and panels before token selection',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
@@ -395,7 +425,7 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
   sceneTree:{contextMenu:{},closeMenu(){this.contextMenu=null;calls.push('image menu');}},
   mediaLibrary:{ui:{viewMenu:{open:false}}},obstacleEditor:{keydown(){return false;}},
   areaEditor:{kind:'render',tool:'polygon'},setAreaTool(){c.areaEditor.tool='';calls.push('drawing');},
-  transitionDraft:null,drag:null,assetAreaTool:false,mapTools:{escape(){return false;}},
+  transitionDraft:null,drag:null,assetAreaTool:false,sceneUI:{current:''},mapTools:{combatTracker:{picking:false},escape(){return false;}},
   actionTargetPicker:{request:{},close(){this.request=null;calls.push('aim');}},handleTokenControlKey(){return false;},
   transitionsOpen:true,setTransitionsOpen(){c.transitionsOpen=false;calls.push('tabs');},
   selected:'hero',select(value){c.selected=value;calls.push('selection');},

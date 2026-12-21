@@ -94,13 +94,15 @@ function appendChord(path,left,top,step,start,end){
  path.closePath();
 }
 
-function tilePath(tile,step,overview){
+function tilePath(tile,step,overview,budget=MAX_TILE_SHAPES){
  const path=new Path2D(),left=tile.x*TILE,top=tile.y*TILE;
  if(!tile.data){
   path.rect(left*step,top*step,TILE*step,TILE*step);
   return {path,count:1,emergency:false};
  }
- let count=appendRuns(path,tile.data,0,TILE,left,top,step,MAX_TILE_SHAPES);
+ // The complete cells come first. A complex shoreline must never replace
+ // those cells with a coarse silhouette just because its details overflow.
+ let count=appendRuns(path,tile.data,0,TILE,left,top,step,budget);
  if(count<0)return emergencyPath(tile,step);
  const detail=tile.detail;
  const full=(x,y)=>(tile.data[y*8+(x>>3)]&(1<<(x&7)))!==0;
@@ -113,7 +115,7 @@ function tilePath(tile,step,overview){
    !(full(x-1,y)||full(x+1,y)||full(x,y-1)||full(x,y+1));
   if(kind&1){
    if(show){
-    if(count+2>MAX_TILE_SHAPES)return emergencyPath(tile,step);
+    if(count+2>budget)return {path,count,emergency:true};
     const points=detail[offset]|(detail[offset+1]<<8)|(detail[offset+2]<<16);
     appendChord(path,left+x,top+y,step,points&1023,points>>10);
     count+=2;
@@ -122,8 +124,8 @@ function tilePath(tile,step,overview){
   }
   if(kind&2){
    if(show){
-    const runs=appendRuns(path,detail,offset,8,(left+x)*8,(top+y)*8,step/8,MAX_TILE_SHAPES-count);
-    if(runs<0)return emergencyPath(tile,step);
+    const runs=appendRuns(path,detail,offset,8,(left+x)*8,(top+y)*8,step/8,budget-count);
+    if(runs<0)return {path,count:budget,emergency:true};
     count+=runs;
    }
    offset+=8;
@@ -178,6 +180,10 @@ class FogFloor {
    if(!old&&this.tiles.size+this.newTiles>=MAX_TILES)continue;
    let decoded;
    try{decoded=decodeTile(tile);}catch{continue;}
+   // A reset has a new grid id. An older replacement in the same grid
+   // cannot revoke complete cells that were already displayed.
+   const shown=this.tiles.get(key);
+   if(shown&&decoded.data&&(!shown.data||shown.data.some((bits,i)=>bits&~decoded.data[i])))continue;
    if(old&&sameBytes(old.data,decoded.data)&&sameBytes(old.detail,decoded.detail))continue;
    if(!old)this.newTiles++;
    this.pending.set(key,decoded);
@@ -259,7 +265,7 @@ class FogFloor {
     if(work){work.built++;if(started)work.buildMs+=performance.now()-started;}
    }
    if(job.count+shape.count>MAX_SHAPES){
-    shape=emergencyPath(tile,step);
+    shape=tilePath(tile,step,overview,MAX_SHAPES-job.count);
     if(work)work.emergency++;
    }else if(shape.emergency&&work)work.emergency++;
    if(job.count+shape.count<=MAX_SHAPES){
@@ -283,12 +289,11 @@ export class FogOfWar {
  clear(){
   this.key=null;
   this.patches=0;this.rejected=0;this.lastPatchAt=null;this.deferred=0;
-  this.terrainTurn=false;this.turnBase=null;this.bridge=null;
+  this.terrainPrediction=false;this.confirmedBase=null;this.bridge=null;
   this.current=null;
   this.floors=new Map();
   this.trail=[];
   this.trailPoints=0;
-  this.prediction=null;
   this.live=null;
   this.clip=null;
   this.clips=null;
@@ -307,7 +312,7 @@ export class FogOfWar {
   if(this.current!==state.currentFloorId){
    for(const floor of this.floors.values())floor.releasePaths();
    this.trail=[];this.trailPoints=0;this.last=null;this.bridge=null;
-   this.live=null;this.clips=null;this.clip=null;this.prediction=null;this.terrainTurn=false;this.turnBase=null;this.revision++;
+   this.live=null;this.clips=null;this.clip=null;this.terrainPrediction=false;this.confirmedBase=null;this.revision++;
   }
   this.current=state.currentFloorId;
   for(const id of this.floors.keys())if(!state.floors[id])this.floors.delete(id);
@@ -351,29 +356,21 @@ export class FogOfWar {
     this.revision++;
    }
   }
-  // With public occluders a turn about the confirmed eye can use the same
-  // terrain contour as FOV. Keep the original clips for actors, interactive
-  // objects, targeting, strict geometry and all speculative moves.
+  // Public geometry permits the same local terrain contour for movement
+  // and rotation. Live entities still use both clips, and only confirmed
+  // masks enter the trail. Never look ahead during a recorded maneuver.
   const pose=display.predictedPose;
   const index=pose&&display.predictionClips&&vision.predictionGeometryPublic&&vision.predictionGeometry?
    vision.predictionEyes?.findIndex(e=>e.id===pose.id):-1;
-  const eye=index>=0&&vision.predictionEyes[index];
-  const turn=!!(eye&&eye.angle<360&&eye.center.x===pose.x&&eye.center.y===pose.y&&
-   pose.floorId===this.current&&!pose.confirmed&&!playing&&display.predictionClips[index]===vision.masks[index]);
-  // The previous heading is already known even before its first fog packet.
-  const base=turn?vision.masks[index]:null;
-  if(this.turnBase!==base){this.turnBase=base;this.bridge=null;this.revision++;}
-  if(this.live!==display.masks||this.clips!==display.predictionClips||this.terrainTurn!==turn){
-   this.terrainTurn=turn;
+  const predict=!!(index>=0&&pose.floorId===this.current&&!pose.confirmed&&!playing&&
+   display.predictionClips[index]===vision.masks[index]);
+  const base=predict?vision.masks[index]:null;
+  if(this.confirmedBase!==base){this.confirmedBase=base;this.bridge=null;this.revision++;}
+  this.terrainPrediction=predict;
+  if(this.live!==display.masks||this.clips!==display.predictionClips){
    this.live=display.masks;
    this.clips=display.predictionClips;
    this.clip=null;
-   this.prediction=null;
-   if(!turn&&this.clips&&display.predictionGeometryPublic&&display.predictedPose&&!display.predictedPose.confirmed){
-    const i=Object.keys(this.clips)[0];
-    this.prediction=new Path2D();
-    appendContour(this.prediction,this.live[i]);
-   }
   }
   // Never apply the final exploration map ahead of a confirmed maneuver.
   // Keep the recently displayed, confirmed contours during network latency.
@@ -451,11 +448,11 @@ export class FogOfWar {
   const left=r.x-r.padX/r.scale,top=r.y-r.padY/r.scale;
   const explored=this.visiblePath(floor,{left,top,right:left+r.w/r.scale,bottom:top+r.h/r.scale});
   let path=explored;
-  if(this.trail.length||this.turnBase){
+  if(this.trail.length||this.confirmedBase){
    const job=floor.path;
    if(!this.bridge||this.bridge.job!==job||this.bridge.next!==job.next){
     path=new Path2D(explored);
-    if(this.turnBase)appendContour(path,this.turnBase,true);
+    if(this.confirmedBase)appendContour(path,this.confirmedBase,true);
     for(const entry of this.trail){
      if(!entry.path){entry.path=new Path2D();appendContour(entry.path,entry.polygon,true);}
      path.addPath(entry.path);
@@ -469,11 +466,6 @@ export class FogOfWar {
   ctx.globalAlpha=.4;
   ctx.fillStyle='#000';
   ctx.fill(path);
-  if(this.prediction){
-   ctx.clip(path);
-   ctx.globalAlpha=1;
-   ctx.fill(this.prediction);
-  }
   ctx.restore();
  }
 }

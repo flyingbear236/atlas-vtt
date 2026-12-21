@@ -102,6 +102,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/definitions/ruleset/media/attach", s.routeCampaign((*Server).attachRulesetMedia))
 	mux.HandleFunc("GET /api/characters", s.routeCampaign((*Server).readCharacterCatalog))
 	mux.HandleFunc("GET /api/library", s.routeCampaign((*Server).readLibrary))
+	mux.HandleFunc("POST /api/bestiary/folders", s.routeCampaign((*Server).editBestiaryFolders))
 	mux.HandleFunc("GET /api/media-library", s.routeCampaign((*Server).readCampaignMedia))
 	mux.HandleFunc("GET /api/media-library/available", s.routeCampaign((*Server).playerMediaCatalog))
 	mux.HandleFunc("GET /api/media-library/image", s.routeCampaign((*Server).readCampaignMediaImage))

@@ -460,7 +460,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 			from, goal := auraPoint(t), order.Goal.Point
 			r.path = nil
 			if from != goal && scene.npcDanger(t, at).allows(from, goal) &&
-				(boundary == nil || npcContains(*boundary, from) && npcContains(*boundary, goal)) &&
+				(boundary == nil || npcContains(*boundary, from) && npcContains(*boundary, goal) && scene.npcTerritory(t.ID).allows(from, goal)) &&
 				scene.movementAllowed(t.FloorID, from, goal, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 				r.path = []geom.ScenePoint{goal}
 			} else if from != goal {
@@ -490,7 +490,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		}
 		if order.Next != nil {
 			if order.Activity != "" {
-				if danger.allows(order.Goal.Point, order.Next.Point) && (boundary == nil || npcContains(*boundary, order.Next.Point)) &&
+				if danger.allows(order.Goal.Point, order.Next.Point) && scene.npcTerritory(t.ID).allows(order.Goal.Point, order.Next.Point) && (boundary == nil || npcContains(*boundary, order.Next.Point)) &&
 					scene.movementAllowed(t.FloorID, order.Goal.Point, order.Next.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 					r.nextPath = []geom.ScenePoint{order.Next.Point}
 				} else {

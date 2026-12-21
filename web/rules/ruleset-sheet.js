@@ -147,6 +147,65 @@ export function selectableActionModes(preview){
   return preview?.modes?.filter(mode=>mode.applicable!==false)||[];
 }
 
+// Use the resource's public name and current value, never a private stat ID.
+function shortage(snapshot,costs){
+ for(const {statId,amount} of costs||[]){
+  const name=snapshot.statDefinitions?.[statId]?.name,resource=snapshot.effective?.resources?.[statId];
+  const need=nonnegativeNumber(amount),current=nonnegativeNumber(resource?.current?.value),max=nonnegativeNumber(resource?.initial?.value);
+  if(!name||need===null||current===null||max===null)continue;
+  const have=Math.min(current,max);
+  if(need-have>Number.EPSILON*8*Math.max(need,have)){
+   return name+' · нужно '+formatActionCost(need)+', доступно '+formatActionCost(have);
+  }
+ }
+ return '';
+}
+
+export function fixedPriceReason(snapshot,options,initiative,tokenFor,complete){
+ const reason=paymentError(snapshot,options,initiative,tokenFor,complete);
+ if(reason!==insufficientBudget)return reason;
+ if(options.length===1){
+  const costs=Object.entries(options[0]).map(([statId,base])=>{
+   const multiplier=nonnegativeNumber(snapshot.effective.statValues['stat.'+statId+'.cost_multiplier']??1);
+   const value=typeof base==='number'&&multiplier!==null?base*multiplier:NaN;
+   return {statId,amount:snapshot.statDefinitions?.[statId]?.type==='integer'?Math.ceil(value):value};
+  });
+  return shortage(snapshot,costs)||insufficientBudget;
+ }
+ return 'Не хватает ресурсов ни для одного варианта оплаты';
+}
+
+export function modeStartReason(snapshot,mode,initiative,dynamicSpatial,tokenFor,complete){
+ const quote=initiative?.inCombat===true?mode.combat:initiative?.inCombat===false?mode.outsideCombat:null;
+ if(mode.applicable===false)return 'Условия действия не выполнены';
+ if(mode.requirement)return actionStartBlocked(snapshot,null,{mode,dynamicSpatial})?mode.requirement:'';
+ if(quote?.available===false){
+  const missing=shortage(snapshot,quote.costs);
+  if(missing)return missing;
+  if(!dynamicSpatial)return actionFeedback(quote.reason)||insufficientBudget;
+ }
+ if(initiative?.inCombat&&quote?.costs?.some(c=>nonnegativeNumber(c.amount)>0))
+  return localTurnError(initiative,snapshot.characterId,tokenFor,complete);
+ return '';
+}
+
+// One usable radius is enough. Never combine a cheap radius with a different
+// radius whose requirements pass, or charge a non-reserved reaction up front.
+export function preparationBlock(snapshot,quotes,mode,reserve){
+ if(mode?.requirement)return mode.requirement;
+ if(!quotes?.length)return '';
+ const reasons=[];
+ for(const q of quotes){
+  const sample=preparationMode(q,mode?.id);
+  if(mode&&(!sample||sample.applicable===false))continue;
+  if(preparationQuoteAvailable(q,mode?.id,reserve))return '';
+  reasons.push(sample?.requirement||(q.preparation?.available===false?
+   shortage(snapshot,q.preparation.costs)||'Недостаточно ресурсов для подготовки':
+   'Не хватает ресурсов для резерва'));
+ }
+ return reasons.length&&reasons.every(r=>r===reasons[0])?reasons[0]:'Нет доступного радиуса подготовки';
+}
+
 // Presentation only: item consequences are not an extra payment. Keep OR
 // alternatives separate and never claim that a conditional write is a fixed cost.
 const costNumberFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6,useGrouping:false});
@@ -157,12 +216,21 @@ export function formatActionCost(value){
  return Number(text.replace(',','.'))===n?text:`≈${text}`;
 }
 export function actionCostPresentation({mode,preview,snapshot,initiative,options,declaredCost,showFree=false}){
- if(mode?.requirement)return {groups:[],reason:mode.requirement};
- const item=(preview?.itemSpends||[]).map(spend=>({text:spend.amount==null?`${spend.name}: возможно изменение`:`${spend.name} ${spend.conditional?'возможно −':'−'}${formatActionCost(spend.amount)}`,conditional:!!spend.conditional}));
+ const stock=snapshot?.itemDetails?.[preview?.sourceId]?.resources||[];
+ const item=(preview?.itemSpends||[]).map(spend=>{
+  const amount=nonnegativeNumber(spend.amount);
+  const matches=amount!==null&&!spend.conditional?stock.filter(r=>r.name===spend.name):[];
+  const have=matches.length===1?nonnegativeNumber(matches[0].value):null;
+  return {text:spend.amount==null?`${spend.name}: возможно изменение`:`${spend.name} ${spend.conditional?'возможно −':'−'}${formatActionCost(spend.amount)}`,
+   conditional:!!spend.conditional,insufficient:have!==null&&amount>have};
+ });
+ if(mode?.requirement)return {groups:item.length?[item]:[],reason:mode.requirement};
  const stat=(id,amount,base=false)=>{
   const n=nonnegativeNumber(amount),resource=snapshot.effective?.resources?.[id];
   const current=nonnegativeNumber(resource?.current?.value),maximum=nonnegativeNumber(resource?.initial?.value);
-  const insufficient=!base&&n!==null&&current!==null&&maximum!==null&&n-Math.min(current,maximum)>Number.EPSILON*8*Math.max(n,Math.min(current,maximum));
+  const mult=base?nonnegativeNumber(snapshot.effective?.statValues?.['stat.'+id+'.cost_multiplier']??1):1;
+  const need=n===null||mult===null?null:n*mult;
+  const insufficient=need!==null&&current!==null&&maximum!==null&&need-Math.min(current,maximum)>Number.EPSILON*8*Math.max(need,Math.min(current,maximum));
   return {text:`${snapshot.statDefinitions?.[id]?.name||id} ${n===null?'по формуле':`−${formatActionCost(amount)}`}${base?' (баз.)':''}`,insufficient};
  };
  let groups=[],reason='';

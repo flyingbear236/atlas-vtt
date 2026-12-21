@@ -65,7 +65,7 @@
  flex:none;padding:7px 2px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:7px;
 }
 #workspace > .scene-rail .scene-tab svg{width:24px;height:24px;flex:none}
-#workspace > .scene-rail :is(#mapTab,#definitionsOpen) span{white-space:normal;text-align:center;overflow-wrap:anywhere}
+#workspace > .scene-rail #definitionsOpen span{white-space:normal;text-align:center;overflow-wrap:anywhere}
 #workspace > .scene-rail .scene-tab.active{color:var(--accent);background:var(--selected);border-color:var(--accent-border)}
 #workspace > .scene-rail .rail-help{margin-top:auto}
 .sidebar-section > .panel-heading{padding-right:28px;gap:6px}

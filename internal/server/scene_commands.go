@@ -297,7 +297,12 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			scaleChanged = next.Calibration != old.Calibration
 			oldTokens := scene.Tokens
 			oldObstacleSettings, oldObstacleRevision := scene.ObstacleSettings, scene.ObstacleSettingsRevision
-			resized := rescaleSceneTokens(old, &next, oldTokens)
+			var resized map[string]Token
+			// Resetting a calibrated map can restore the standard size without
+			// changing the scale factor. Never resize artwork during a reset.
+			if command.MapToolPatch.Calibration == nil || next.Calibration.MetersPerUnit != old.Calibration.MetersPerUnit {
+				resized = rescaleSceneTokens(old, &next, oldTokens)
+			}
 			if next != old {
 				scene.MapTools = next
 				if next.Calibration.MetersPerUnit <= 0 {
@@ -600,10 +605,17 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 				floor.OpacityWhenViewedFromBelow = *props.OpacityWhenViewedFromBelow
 			}
+			if props.RenderFeather != nil {
+				if !validRenderFeather(*props.RenderFeather) {
+					issue = "Ширина растушёвки должна быть от 0 до 256 пикселей"
+					break
+				}
+				floor.RenderFeather = *props.RenderFeather
+			}
 			if props.ShowWalkableToPlayers != nil {
 				floor.ShowWalkableToPlayers = *props.ShowWalkableToPlayers
 			}
-			if floor.Name != old.Name || floor.Order != old.Order || floor.Opacity != old.Opacity || floor.OpacityWhenViewedFromBelow != old.OpacityWhenViewedFromBelow || floor.ShowWalkableToPlayers != old.ShowWalkableToPlayers {
+			if floor.Name != old.Name || floor.Order != old.Order || floor.Opacity != old.Opacity || floor.OpacityWhenViewedFromBelow != old.OpacityWhenViewedFromBelow || floor.ShowWalkableToPlayers != old.ShowWalkableToPlayers || floor.RenderFeather != old.RenderFeather {
 				scene.Floors[floor.ID] = floor
 				changed, structural = true, true
 				restore = func() { scene.Floors[old.ID] = old }

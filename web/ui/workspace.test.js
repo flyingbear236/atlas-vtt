@@ -1,9 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {canPickActor,dockSize,PanelHistory,sections,sheetAvailable} from './workspace.js';
+import {canPickActor,combatFocusTarget,dockSize,PanelHistory,SceneWorkspace,sections,sheetAvailable} from './workspace.js';
+
+test('combat lookup distinguishes camera access, ownership, active preview and GM floor changes',()=>{
+ const state={you:{id:'u'},initiative:{active:'a',entries:[{tokenId:'a'},{tokenId:'b'}]}};
+ const token={id:'a',characterInstanceId:'c',floorId:'f',x:0,y:8};
+ const find=(t=token,gm=false,floor='f')=>combatFocusTarget(state,'a',t,gm,floor);
+ assert.deepEqual(find(),{position:token,activate:false,openSheet:false});
+ assert.equal(find(token,false,'other'),null);
+ assert.equal(find({...token,hidden:true}),null);
+ assert.equal(find({...token,hidden:true},true,'other').openSheet,true);
+ const owned={...token,ownerIds:['u']};
+ assert.equal(find(owned).activate,true);
+ assert.equal(find({...owned,characterInstanceId:''}).activate,true);
+ state.playerPreview=true;state.activeTokenId='b';
+ assert.equal(find(owned).activate,false);assert.equal(find(owned).openSheet,false);
+ state.activeTokenId='a';assert.equal(find(owned).openSheet,true);
+ state.initiative.activePosition={x:5,y:2,floorId:'f'};
+ assert.equal(find(null).openSheet,false);
+ state.initiative.entries=[];
+ assert.equal(find(),null);
+});
 
 test('workspace separates building, playing and player navigation',()=>{
- assert.deepEqual(sections.build,['media','map','obstacles','transitions','bestiary','presets']);
+ assert.deepEqual(sections.build,['media','obstacles','transitions','bestiary','presets']);
  assert.deepEqual(sections.game,['combat','bestiary','presets','npc']);
  assert.deepEqual(sections.player,['actors','combat']);
 });
@@ -28,6 +48,35 @@ test('repeated sheet selections preserve the previous panel, including after col
  assert.equal(h.current,'');
  assert.equal(h.last,'actors');
  assert.equal(h.previous,'actors');
+});
+
+test('GM modes remember separate panels, closed state and selection within a scene',t=>{
+ const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{setItem(){}}});
+ t.after(()=>{if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;});
+ const ui=Object.create(SceneWorkspace.prototype);
+ let selection={element:'image-1'};
+ Object.assign(ui,{mode:'build',history:new PanelHistory('build'),savedViews:new Map(),
+  getSelection:()=>selection,canSwitch:()=>true,switchTools(){selection={};},
+  render(){},navigation(){},leave(){},restore(name,saved){this.show(name);selection=saved;}
+ });
+ ui.show('bestiary');
+ ui.switchTo('game');
+ assert.equal(ui.current,'bestiary');
+ ui.show('combat');
+ ui.switchTo('build');
+ ui.show('media');ui.show('properties');selection={element:'image-2'};
+ ui.switchTo('game');
+ assert.equal(ui.current,'combat');
+ ui.close();ui.switchTo('build');
+ assert.equal(ui.current,'properties');
+ assert.equal(ui.history.previous,'media');
+ assert.equal(selection.element,'image-2');
+ ui.switchTo('game');
+ assert.equal(ui.current,'');
+ assert.equal(ui.history.last,'combat');
+ ui.reset();ui.switchTo('build');
+ assert.equal(ui.current,'');
 });
 
 test('drag past minimum has a dead zone and remains bounded on narrow screens',()=>{

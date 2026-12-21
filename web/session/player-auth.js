@@ -63,7 +63,7 @@ function storedCampaigns() {
   }
 }
 
-export function initCampaignLobby({fetch, enter, toast, openInvitations, onReady=()=>{}, onLogout=()=>{}}) {
+export function initCampaignLobby({fetch, enter, toast, openInvitations, onReady=()=>{}, onLogout=()=>{}, onCampaigns=()=>{}}) {
   let invitation = invitationFromURL(location.href);
   let account = null;
   let legacy = [];
@@ -187,6 +187,7 @@ export function initCampaignLobby({fetch, enter, toast, openInvitations, onReady
     setupSwitch.textContent = settingUp
       ? (account ? 'Закрыть настройку' : 'Войти в существующий аккаунт')
       : 'Настроить администратора';
+    onCampaigns(visible);
     if (!visible.size && !status.textContent && !settingUp) {
       status.textContent = account ? 'Доступных кампаний пока нет.' : 'Войдите в аккаунт или откройте приглашение ведущего.';
     }

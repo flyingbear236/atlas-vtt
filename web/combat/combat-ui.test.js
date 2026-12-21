@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition,CombatHUD} from './combat-ui.js';
+import {waitingForCombatants,combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition,CombatHUD} from './combat-ui.js';
 import {turnArrowGeometry} from '../tokens/token-renderer.js';
+import {CombatTracker,combatLinkValues,previousTurnBlock} from './combat-tracker.js';
 import {MapToolsRuntime} from '../map/map-tools.js';
 import {applyCharacterChanges} from '../characters/characters.js';
 
@@ -18,9 +19,76 @@ test('cost overrides use the matching authoritative revision; stale sheets do no
  const next=applyCharacterChanges(sheet,[{path:['combatSettingsRevision'],value:3},{path:['combatCostOverrides','strike'],value:{ap:1}},{path:['combatRefills'],value:{ap:'never'}}]);
  assert.deepEqual(effectiveCombatCost(next,fields,state,'strike'),{ap:1});assert.equal(next.combatRefills.ap,'never');assert.equal(sheet.combatSettingsRevision,2);
 });
+test('quick start requires the GM and sends only one start until receipt',()=>{
+ const state={initiative:{entries:[]}},commands=[];
+ let gm=false;
+ const tools=Object.assign(Object.create(MapToolsRuntime.prototype),{
+  getState:()=>state,isGM:()=>gm,queue:(type,payload)=>{commands.push({type,...payload});return true;},
+  combatTracker:{pick(){},refresh(){}},refreshMovementControls(){},
+ });
+ assert.equal(tools.startBattle(),false);
+ gm=true;state.initiative.otherCombat=true;assert.equal(tools.startBattle(),false);
+ state.initiative.otherCombat=false;assert.equal(tools.startBattle(),true);assert.equal(tools.startBattle(),false);
+ assert.deepEqual(commands,[{type:'initiativeUpdate',initiativeCommand:{operation:'start'}}]);
+ tools.initiativeReceipt(commands[0].initiativeCommand,'rejected');assert.equal(tools.startBattle(),true);
+ state.initiative.inCombat=true;tools.initiativeReceipt(commands[1].initiativeCommand,null);
+ assert.equal(tools.startBattle(),false);
+});
+
+test('GM battle start opens once after both confirmation and map update, in either order',()=>{
+ for(const receiptFirst of [true,false]){
+  const state={scene:{id:'s'},initiative:{}},opened=[];
+  const tools=Object.assign(Object.create(MapToolsRuntime.prototype),{
+   getState:()=>state,isGM:()=>true,queue:()=>true,
+   combatTracker:{pick(){},refresh(){}},refreshMovementControls(){},
+   openBattle:id=>{opened.push(id);tools.syncBattleStart();},
+  });
+  const receipt=()=>tools.initiativeReceipt({operation:'start'},null);
+  const update=()=>{state.initiative.inCombat=true;};
+  tools.startBattle();
+  (receiptFirst?receipt:update)();tools.syncBattleStart();
+  assert.deepEqual(opened,[]);
+  (receiptFirst?update:receipt)();tools.syncBattleStart();tools.syncBattleStart();
+  assert.deepEqual(opened,['s']);
+  assert.equal(tools.pendingStart,false);
+ }
+});
+test('rejected starts, other scenes and player previews do not take over the panel',()=>{
+ for(const reason of ['rejected','scene','preview','remote']){
+  const state={scene:{id:'s'},initiative:{}};
+  const tools=Object.assign(Object.create(MapToolsRuntime.prototype),{
+   getState:()=>state,isGM:()=>!state.playerPreview,queue:()=>true,
+   combatTracker:{pick(){},refresh(){}},refreshMovementControls(){},
+   openBattle:()=>assert.fail(reason)
+  });
+  if(reason!=='remote')tools.startBattle();
+  state.initiative.inCombat=true;
+  if(reason==='scene')state.scene.id='other';
+  if(reason==='preview')state.playerPreview=true;
+  tools.initiativeReceipt({operation:'start'},reason==='rejected'?'rejected':null);
+  tools.syncBattleStart();
+  assert.ok(!tools.pendingStart);
+ }
+});
+test('picking a participant again opens its sheet without another add command or moving the camera',()=>{
+ const calls=[],tracker=Object.assign(Object.create(CombatTracker.prototype),{
+  tools:{isGM:()=>true,initiative:cmd=>calls.push(cmd)},root:{hidden:false},picking:true,roster:new Set(['a']),
+  focusActor:(entry,center)=>calls.push({entry,center}),
+ });
+ tracker.addActor('a');tracker.addActor('b');
+ assert.deepEqual(calls,[{entry:{tokenId:'a'},center:false},{operation:'add',tokenId:'b'}]);
+});
+
+test('only a newly started combat without a roster waits for participants',()=>{
+ assert.ok(waitingForCombatants({inCombat:true,entries:[]}));
+ for(const turn of [{},{inCombat:true,round:1},{inCombat:true,active:'a'},{inCombat:true,entries:[{tokenId:'a'}]}]){
+  assert.equal(waitingForCombatants(turn),false);
+ }
+});
+
 test('player end turn sends a specific authoritative turn only once, then accepts next turn',()=>{
  const r=Object.create(MapToolsRuntime.prototype),commands=[],state={scene:{id:'s'},initiative:{inCombat:true,active:'a',round:1,turnId:'one',entries:[{tokenId:'a'}]},combatHud:{canEnd:false}};
- Object.assign(r,{getState:()=>state,isGM:()=>false,queue:(type,payload)=>{commands.push({type,...payload});return true;},combatHUD:{refresh(){}}});
+ Object.assign(r,{getState:()=>state,isGM:()=>false,queue:(type,payload)=>{commands.push({type,...payload});return true;},combatHUD:{refresh(){}},combatTracker:{refresh(){}}});
  assert.equal(r.finishTurn(),false);state.combatHud.canEnd=true;assert.equal(r.finishTurn(),true);assert.equal(r.finishTurn(),false);
  assert.deepEqual(commands[0].initiativeCommand,{operation:'next',tokenId:'a',round:1,turnId:'one'});
  state.initiative.turnId='two';state.initiative.round=2;r.refreshCombatHUD();assert.equal(r.finishTurn(),true);assert.equal(commands.length,2);
@@ -175,18 +243,35 @@ test('combat HUD introduction and active styling are role-independent, without g
   const classes=new Set(),node=()=>({hidden:false,children:[],textContent:'',replaceChildren(...items){this.children=items;}});
   const hud=Object.assign(Object.create(CombatHUD.prototype),{
    getState:()=>state,isGM:()=>gm,root:{hidden:true,classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}},
-   mode:node(),turn:node(),status:node(),resourceRows:new Map(),resources:node(),resourceBox:node(),nav:node(),dots:node(),end:node(),
+   mode:node(),turn:node(),status:node(),find:node(),resourceRows:new Map(),resources:node(),resourceBox:node(),nav:node(),dots:node(),end:node(),finish:node(),actionBox:node(),
    collapse(){},showPage(){},stopIntro(){},intro(){this.intros++;},applyPreview(){},intros:0,
   });
   return {state,hud,classes};
  };
+ for(const gm of [true,false]){
+  const {state,hud}=makeHUD(gm,false);
+  hud.refresh();
+  state.initiative={inCombat:true,round:0,entries:[]};
+  hud.refresh();
+  assert.equal(hud.turn.textContent,'Ведущий добавляет токены в бой');
+  assert.equal(hud.find.hidden,true);
+  assert.equal(hud.intros,1);assert.equal(hud.end.hidden,true);assert.equal(hud.finish.hidden,!gm);
+  state.initiative.round=1;
+  hud.refresh();
+  if(!gm)assert.equal(hud.turn.textContent,'Ход другого участника');
+  assert.equal(hud.intros,1);
+ }
  for(const [gm,canEnd] of [[true,true],[false,true],[false,false]]){
   const {state,hud,classes}=makeHUD(gm,canEnd);
   hud.refresh();
   state.initiative={inCombat:true,round:1,turnId:'one',active:'a',entries:[{tokenId:'a',name:'A'}]};
   hud.refresh();assert.equal(hud.intros,1);assert.equal(hud.root.hidden,false);
+  assert.equal(hud.finish.hidden,!gm);
+  assert.equal(hud.actionBox.hidden,!gm&&!canEnd);
+  assert.equal(hud.end.textContent,'Завершить ход');
   assert.equal(classes.has('is-own-turn'),canEnd);assert.equal(hud.end.hidden,!canEnd);
   assert.equal(hud.turn.textContent,canEnd&&!gm?'Твой ход · A':'Ход: A');
+  assert.equal(hud.find.hidden,false);
   state.initiative.turnId='two';hud.refresh();assert.equal(hud.intros,1);
   state.initiative.maneuver={};hud.refresh();assert.equal(hud.end.disabled,true);
   delete state.initiative.maneuver;hud.refresh();assert.equal(hud.end.disabled,false);
@@ -197,4 +282,20 @@ test('combat HUD introduction and active styling are role-independent, without g
  const {state,hud}=makeHUD(true,true);
  state.initiative={inCombat:true,round:2,turnId:'existing',active:'a',entries:[{tokenId:'a',name:'A'}]};
  hud.refresh();assert.equal(hud.intros,0); // joining a running battle is not its beginning
+});
+
+test('battle links show persisted overlays, local effects and campaign policies',()=>{
+ const state={initiative:{actionRollMode:'manual',turnIndicator:'arrow'},resourceOverlays:[{enabled:true},{enabled:false}]};
+ assert.deepEqual(combatLinkValues(state,'temporary'),['Не учитывается','Не задан','Только временные','Стрелочка','1 из 4','Бросок на каждый этап']);
+ assert.deepEqual(combatLinkValues({},'off'),['Не учитывается','Не задан','Не отображать','Подсветка','Не отображать','Автоподсчёт']);
+});
+
+test('previous turn cannot undo unrelated actions or cross a locked history boundary',()=>{
+ const combatHistory={cursor:1,entries:[{turnAdvance:true},{label:'Передача хода'}]};
+ assert.equal(previousTurnBlock({combatHistory}),'');
+ combatHistory.cursor=2;
+ assert.ok(previousTurnBlock({combatHistory}));
+ combatHistory.cursor=1;combatHistory.reason='Заблокировано';
+ assert.equal(previousTurnBlock({combatHistory}),'Заблокировано');
+ assert.ok(previousTurnBlock({}));
 });

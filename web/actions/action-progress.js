@@ -1,3 +1,4 @@
+import {setActionBlock} from './action-hint.js';
 import {outcomeText} from './action-outcomes.js';
 import {knownActionFormula,shortActionFormula} from './action-groups.js';
 
@@ -212,8 +213,9 @@ export class ActionProgressPanel {
      if(current){row.setAttribute('aria-current','step');matchedCurrent=true;}
      if(buttonNeeded){
       row.type='button';row.disabled=roll?!canRoll||pending:!first||cannotStart;
+      if(first&&row.disabled&&action.blockReason){row.disabled=false;setActionBlock(row,action.blockReason);}
       if(roll){activeRoll=true;this.bindStepButton(row,progress,'');}
-      else if(first)row.onclick=()=>action.start(phase);
+      else if(first&&!cannotStart)row.onclick=()=>action.start(phase);
      }
      const icon=element('span');icon.className='action-phase-icon';icon.setAttribute('aria-hidden','true');
      icon.innerHTML=phaseIcon(status);
@@ -221,7 +223,7 @@ export class ActionProgressPanel {
      if(phase.conditional){const hint=element('small','Условно');hint.className='action-phase-condition';name.append(hint);}
      const formula=element('span',phaseFormula(phase));formula.className='action-phase-formula';
      const hint=[phase.description,...(phase.notes||[])].filter(Boolean).join('\n');
-     if(hint)row.title=hint;
+     if(hint&&!(first&&action.blockReason))row.title=hint;
      if(completed){
       const total=completed.calculated??completed.total;
       if(total!=null){const value=element('strong',total);value.className='action-phase-result';value.title=completed.calculated!=null?`Бросок: ${completed.total}; расчёт: ${completed.calculated}`:`Итог броска: ${completed.total}`;formula.append(value);}

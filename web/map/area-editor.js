@@ -41,7 +41,7 @@ function brushPath(points,tolerance){
  return points.filter((_,i)=>keep.has(i));
 }
 export class AreaEditor{
- constructor({getState,getFloor,getCamera,queue,changed,toast}){Object.assign(this,{getState,getFloor,getCamera,queue,changed,toast});this.kind='';this.tool='';this.operation='add';this.brushSize=48;this.eraserSize=32;this.drafts=new Map();this.pending=new Set();this.scene='';this.selected=null;this.gesture=null;this.cursor=null;this.timer=null;}
+ constructor({getState,getFloor,getCamera,queue,changed,toast}){Object.assign(this,{getState,getFloor,getCamera,queue,changed,toast});this.kind='';this.tool='';this.operation='add';this.operations={movement:'add',render:'add'};this.brushSize=48;this.eraserSize=32;this.drafts=new Map();this.pending=new Set();this.scene='';this.selected=null;this.gesture=null;this.cursor=null;this.timer=null;}
  sync(){
   const state=this.getState(),scene=state?.scene?.id||'',scope=state?.id+'/'+state?.you?.id+'/'+scene;
   if(scope!==this.scope){
@@ -81,8 +81,8 @@ export class AreaEditor{
  key(floor=this.getFloor(),kind=this.kind){return `${floor}/${kind}`;}
  floor(){return this.getState()?.floors?.[this.getFloor()];}
  draft(){return this.drafts.get(this.key());}
- setTool(kind,tool){this.flush();this.vertexRedo=[];this.kind=tool?kind:'';this.tool=tool;this.selected=null;this.gesture=null;this.cursor=null;this.sync();this.changed();}
- setOperation(op){this.operation=op;this.changed();}
+ setTool(kind,tool){this.flush();this.vertexRedo=[];this.kind=tool?kind:'';if(tool)this.operation=this.operations[kind];this.tool=tool;this.selected=null;this.gesture=null;this.cursor=null;this.sync();this.changed();}
+ setOperation(op){this.operations[this.kind]=this.operation=op;this.changed();}
  flush(){if(!this.timer)return;clearTimeout(this.timer);this.timer=null;this.saveDraft(this.key());}
  saveDraft(key){const [floorId,areaKind]=key.split('/');if(!this.getState()?.floors?.[floorId]||!kinds.includes(areaKind))return;const draft=this.drafts.get(key);this.queue('saveAreaDraft',{floorId,areaKind,areaDraft:draft?structuredClone(draft):null});}
  draftChanged(immediate=false){clearTimeout(this.timer);this.timer=null;const key=this.key(),d=this.draft();if(immediate||!d||d.points.length%5===0)this.saveDraft(key);else this.timer=setTimeout(()=>{this.timer=null;this.saveDraft(key);},300);this.changed();}
@@ -90,14 +90,22 @@ export class AreaEditor{
  submit(op,extra={},kind=this.kind){const f=this.floor();if(!f||this.pending.has(f.id))return false;this.flush();if(!this.queue('editAreaGeometry',{floorId:f.id,expectedGeometryRevision:f.geometryRevision,cooperative:true,areaKind:kind,areaOperation:op,...extra}))return false;this.pending.add(f.id);this.changed();return true;}
  receipt(cmd,error){if(cmd.sceneId!==this.scene||cmd.type!=='editAreaGeometry')return;this.pending.delete(cmd.floorId);if(!error&&(cmd.areaFinishDraft||cmd.areaOperation==='clear')){this.vertexRedo=[];this.drafts.set(this.key(cmd.floorId,cmd.areaKind),null);}this.selected=null;this.changed();}
  clear(kind){return this.submit('clear',{},kind);}
- down(e,point){if(!this.tool||e.button!==0&&!(this.tool==='brush'&&e.button===2)||e.altKey)return false;const f=this.floor();if(!f||this.pending.has(f.id))return true;const p=rounded(point),scale=this.getCamera().scale;this.sync();
+ down(e,point){if(!this.tool||e.button!==0&&e.button!==2||e.altKey)return false;const f=this.floor();if(!f||this.pending.has(f.id))return true;const p=rounded(point),scale=this.getCamera().scale;this.sync();
+  if(e.button===2&&this.tool==='polygon'){
+   this.gesture=null;this.selected=null;this.cursor=null;this.vertexRedo=[];
+   if(this.draft()){
+    this.drafts.set(this.key(),null);
+    this.draftChanged(true);
+   }else this.changed();
+   return true;
+  }
   if(this.tool==='brush'){
    const erase=e.button===2,radius=(erase?this.eraserSize:this.brushSize)/(2*scale);
    this.selected=null;this.cursor=p;
    this.gesture={type:'brush',points:[p],radius,operation:erase?'subtract':'add',revision:f.geometryRevision};
    this.changed();return true;
   }
-  if(this.tool==='rect'||e.ctrlKey||e.metaKey){this.gesture={type:'rect',start:p,current:p,operation:this.operation,revision:f.geometryRevision};this.changed();return true;}
+  if(e.ctrlKey||e.metaKey){this.gesture={type:'rect',start:p,current:p,operation:this.operation,revision:f.geometryRevision};this.changed();return true;}
   const d=this.draft();if(d){const index=d.points.findIndex(v=>Math.hypot(v.x-p.x,v.y-p.y)<=8/scale);if(index>=0){this.selected={draft:true,index,revision:f.geometryRevision};this.gesture={type:'draftVertex',index,start:p,original:d.points[index],closeOnClick:index===0&&d.points.length>=3&&!e.shiftKey,moved:false};this.changed();return true;}}
   if(!d){const polygons=areaPolygons(f,this.kind),hit=areaHit(polygons,p,scale);if(hit){this.selected={...hit,revision:f.geometryRevision};const original=polygons[hit.component],preview=copy(original),ring=ringAt(preview,hit.ring),index=hit.part==='edge'?hit.index+1:hit.index;if(hit.part==='edge')ring.splice(index,0,p);this.gesture={type:'vertex',...hit,index,original,preview,start:p,current:p,revision:f.geometryRevision,moved:hit.part==='edge'};this.changed();return true;}}
   if(d&&(d.points.length>=512||JSON.stringify(d.points).length+JSON.stringify(p).length>10500)){this.toast('Достигнут лимит вершин. Замкните цепочку.');return true;}
@@ -122,7 +130,7 @@ export class AreaEditor{
  draw(ctx){if(!this.tool)return;const f=this.floor();if(!f)return;const scale=this.getCamera().scale,g=this.gesture,d=this.draft(),color=this.kind==='render'?paint.warning:paint.ok;ctx.save();ctx.lineWidth=2/scale;
   const trace=(r,close)=>{if(!r.length)return;ctx.moveTo(r[0].x,r[0].y);for(let i=1;i<r.length;i++)ctx.lineTo(r[i].x,r[i].y);if(close)ctx.closePath();};
   const vertices=(r,selected=-1)=>{for(const [i,p]of r.entries()){ctx.fillStyle=i===selected?paint.text:color;ctx.beginPath();ctx.arc(p.x,p.y,(i===selected?5.5:3.5)/scale,0,Math.PI*2);ctx.fill();}};
-  const drawPolygon=(p,i,preview=false,op='add')=>{ctx.beginPath();for(const r of [p.outer,...(p.holes||[])])trace(r,true);ctx.fillStyle=op==='subtract'?paint.bad+'30':color+'24';ctx.strokeStyle=op==='subtract'?paint.bad:color;ctx.setLineDash(preview?[6/scale,4/scale]:[]);ctx.fill('evenodd');ctx.stroke();ctx.setLineDash([]);for(const [j,r]of [p.outer,...(p.holes||[])].entries())vertices(r,this.selected?.component===i&&this.selected.ring===j?this.selected.index:-1);};
+  const drawPolygon=(p,i,preview=false,op='add')=>{ctx.beginPath();for(const r of [p.outer,...(p.holes||[])])trace(r,true);ctx.fillStyle=op==='subtract'?paint.bad+'30':color+'24';ctx.strokeStyle=op==='subtract'?paint.bad:color;ctx.setLineDash(preview?[6/scale,4/scale]:[]);if(preview||this.kind!=='render')ctx.fill('evenodd');ctx.stroke();ctx.setLineDash([]);for(const [j,r]of [p.outer,...(p.holes||[])].entries())vertices(r,this.selected?.component===i&&this.selected.ring===j?this.selected.index:-1);};
   for(const [i,p]of areaPolygons(f,this.kind).entries())drawPolygon(g?.type==='vertex'&&g.component===i?g.preview:p,i,g?.type==='vertex'&&g.component===i);
   if(g?.type==='rect')drawPolygon(rectangleArea(g.start,g.current),-1,true,g.operation);
   if(this.tool==='brush'&&this.cursor){

@@ -290,11 +290,19 @@ func shapedRadialContour(origin geom.ScenePoint, r, start, span float64, budget 
 			if !ok {
 				return
 			}
+			// A distant wall cannot affect the near circle outside the cone.
+			// Keep all events for segments crossing the circle, even if both
+			// endpoints are outside. Every cast still uses the full index.
+			coneOnly := false
+			if shape != nil && shape.Mode == 3 && shape.Near < r {
+				_, intersects := edgeInDisk(e, origin, shape.Near)
+				coneOnly = !intersects
+			}
 			for j := 0; j < 4; j += 2 {
 				theta := math.Atan2(e[j+1]-origin.Y, e[j]-origin.X)
 				for _, delta := range []float64{-vision.RayAngleInset, 0, vision.RayAngleInset} {
 					a := wrapAngle(theta - start + delta)
-					if a < span {
+					if a < span && (!coneOnly || shape.Limit(math.Abs(a-span/2), r) == r) {
 						angles = append(angles, a)
 					}
 				}

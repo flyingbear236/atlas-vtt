@@ -399,6 +399,7 @@ func newScene(sceneID, name string) *Scene {
 		ID:           sceneID,
 		Name:         name,
 		ModelVersion: geom.SceneModelVersion,
+		MapTools:     maptools.MapToolSettings{Unit: "m", DefaultTokenSize: 75, DefaultTokenMeters: .75, Calibration: maptools.MapCalibration{MetersPerUnit: .01, CellSize: 100}},
 		Bounds:       SceneBounds{Width: geom.DefaultSceneWidth, Height: geom.DefaultSceneHeight},
 		Floors: map[string]board.Floor{floorID: {
 			ID: floorID, Name: "Этаж 1", Order: 0, Opacity: 1,
@@ -517,12 +518,16 @@ func ensureSceneStructure(scene *Scene) bool {
 	return changed
 }
 
+func validRenderFeather(width int) bool {
+	return width >= 0 && width <= 256
+}
+
 func validateSceneStructure(scene *Scene, assets map[string]raster.Asset, members map[string]*Member, characterSets ...map[string]CharacterInstance) bool {
 	if scene == nil || !maptools.ValidMapTools(scene.MapTools) || !maptools.ValidInitiative(scene.Initiative) || scene.ID == "" || strings.TrimSpace(scene.Name) == "" || scene.ModelVersion != geom.SceneModelVersion || !validSceneBounds(scene.Bounds) || len(scene.Floors) == 0 || len(scene.Floors) > geom.MaxSceneFloors || scene.Tokens == nil || scene.Elements == nil || scene.Layers == nil || scene.Transitions == nil {
 		return false
 	}
 	for floorID, floor := range scene.Floors {
-		if floor.ID != floorID || strings.TrimSpace(floor.Name) == "" || !geom.ValidNumber(floor.Opacity) || floor.Opacity < 0 || floor.Opacity > 1 || !geom.ValidNumber(floor.OpacityWhenViewedFromBelow) || floor.OpacityWhenViewedFromBelow < 0 || floor.OpacityWhenViewedFromBelow > 1 || !validFloorGeometry(floor) {
+		if floor.ID != floorID || strings.TrimSpace(floor.Name) == "" || !geom.ValidNumber(floor.Opacity) || floor.Opacity < 0 || floor.Opacity > 1 || !geom.ValidNumber(floor.OpacityWhenViewedFromBelow) || floor.OpacityWhenViewedFromBelow < 0 || floor.OpacityWhenViewedFromBelow > 1 || !validRenderFeather(floor.RenderFeather) || !validFloorGeometry(floor) {
 			return false
 		}
 		if layerIDByKind(scene, floorID, layerKindTokens) == "" {

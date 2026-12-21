@@ -103,6 +103,7 @@ func (b *rowBatch) header(ss *Session) {
 	h.Ruleset = RulesetSnapshot{}
 	h.Members, h.Keys, h.PlayerInvitations = nil, nil, nil
 	h.MemberMedia, h.ItemArtwork, h.EffectArtwork, h.UnknownTOML = nil, nil, nil, nil
+	h.Bestiary = bestiaryFolders{}
 	h.MediaLibrary = CampaignMedia{}
 	h.LibraryDirectories = nil
 	b.put(rowKey{kind: campaignRow}, &h)
@@ -143,6 +144,9 @@ func (b *rowBatch) campaign(ss *Session) {
 		}
 	}
 	b.put(rowKey{kind: "rules"}, ss.Ruleset)
+	if ss.Bestiary.Revision > 0 {
+		b.put(rowKey{kind: "bestiary"}, ss.Bestiary)
+	}
 	b.put(rowKey{kind: "media"}, ss.MediaLibrary)
 	b.put(rowKey{kind: "directories"}, ss.LibraryDirectories)
 	putRows(b, "member", "", "", ss.Members)
@@ -308,6 +312,11 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 		e.size = len(data) + 256
 		ss.edits[k.id] = &e
 		return nil
+	case "bestiary":
+		if err := json.Unmarshal(data, &ss.Bestiary); err != nil {
+			return err
+		}
+		return ss.Bestiary.validate()
 	case "media":
 		return json.Unmarshal(data, &ss.MediaLibrary)
 	case "directories":

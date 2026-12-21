@@ -1,5 +1,9 @@
 // Combat state is derived from the last authoritative map and character updates.
 // Local checks are hints only; all mutations are validated by the server.
+// Players may see an empty list during another character's turn.
+export function waitingForCombatants(turn){
+ return !!turn?.inCombat&&!turn.round&&!turn.active&&!turn.entries?.length;
+}
 export function combatTokenError(state, token) {
  if (!state?.initiative?.inCombat || !token?.characterInstanceId) return '';
  if (!state.initiative.entries?.some(e => e.tokenId === token.id)) return 'Персонаж не участвует в бою';
@@ -43,17 +47,24 @@ export function preparationResourcePreview(quote,reserve=false,modeID=''){
  return [...totals].map(([id,cost])=>({id,cost,allowed}));
 }
 export class CombatHUD {
- constructor({parent,getState,isGM,complete}){
+ constructor({parent,getState,isGM,complete,endCombat,focusActor}){
   Object.assign(this,{getState,isGM});this.root=el('section','combat-hud');this.root.hidden=true;this.root.setAttribute('aria-label','Пошаговый режим');
   this.heading=el('div','combat-hud-heading');this.heading.setAttribute('aria-live','polite');
   this.mode=el('strong','combat-hud-mode');this.turn=el('span','combat-hud-turn');this.status=el('span','combat-hud-status');this.heading.append(this.mode,this.turn,this.status);
+  this.find=button('Найти на карте',()=>focusActor({tokenId:getState()?.initiative?.active}));
+  this.find.className='combat-hud-find';this.heading.append(this.find);
   this.resourceRows=new Map();this.resources=el('div','combat-hud-resources');this.resources.tabIndex=0;this.resources.setAttribute('aria-label','Боевые ресурсы');
   this.dots=el('div','combat-hud-dots');this.prev=button('‹',()=>this.showPage(this.page-1));this.next=button('›',()=>this.showPage(this.page+1));this.prev.title='Предыдущая страница';this.next.title='Следующая страница';
   this.nav=el('div','combat-hud-nav');this.nav.append(this.prev,this.dots,this.next);this.resourceBox=el('div','combat-hud-resource-box');this.resourceBox.append(this.resources,this.nav);
-  this.end=button('Завершить',complete);this.end.className='combat-hud-end';this.end.title='Завершить ход (Enter)';
+  this.end=button('Завершить ход',complete);this.end.className='combat-hud-end';this.end.title='Завершить ход (Enter)';
+  this.finish=button('Завершить бой',endCombat);this.finish.className='combat-hud-finish';this.finish.hidden=true;
+  this.actionBox=el('div','combat-hud-actions');this.actionBox.append(this.end,this.finish);
   this.toggle=button('⌃ Свернуть',()=>this.collapse(!this.collapsed));this.toggle.className='combat-hud-toggle';this.toggle.setAttribute('aria-expanded','true');
   this.side=el('div','combat-hud-side');this.prepared=el('div','combat-hud-prepared');this.prepared.hidden=true;this.side.append(this.prepared);
-  this.root.append(this.heading,this.resourceBox,this.end,this.toggle,this.side);(parent.closest?.('#app')||parent).append(this.root);
+  this.root.append(this.heading,this.resourceBox,this.actionBox,this.toggle,this.side);
+  this.stage=parent;
+  const anchor=document.getElementById('combatHudAnchor'),dock=document.getElementById('sceneDock');
+  anchor.append(this.root);
   this.page=0;this.pageCount=0;this.preparation=[];this.previewRows=[];this.collapsed=false;
   let drag=null,lastWheel=-Infinity;
   this.resources.addEventListener('wheel',e=>{if(this.pageCount<=1)return;const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;if(!delta)return;e.preventDefault();if(performance.now()-lastWheel<280)return;lastWheel=performance.now();this.showPage(this.page+Math.sign(delta));},{passive:false});
@@ -62,9 +73,25 @@ export class CombatHUD {
   this.resources.addEventListener('pointermove',e=>{if(drag?.id===e.pointerId)this.resources.scrollLeft=drag.left+drag.x-e.clientX;});
   const endDrag=(e,cancel=false)=>{if(drag?.id!==e.pointerId)return;const dx=e.clientX-drag.x,p=drag.page+(cancel||Math.abs(dx)<32?0:dx<0?1:-1);drag=null;this.resources.classList.remove('dragging');if(this.resources.hasPointerCapture(e.pointerId))this.resources.releasePointerCapture(e.pointerId);this.showPage(p);};
   this.resources.addEventListener('pointerup',e=>endDrag(e));this.resources.addEventListener('pointercancel',e=>endDrag(e,true));this.resources.addEventListener('lostpointercapture',e=>endDrag(e,true));
-  if(typeof ResizeObserver!=='undefined'){this.resize=new ResizeObserver(()=>{if(!this.root.hidden&&!this.collapsed)this.showPage(this.page,false);});this.resize.observe(this.resources);}
+  if(typeof ResizeObserver!=='undefined'){
+   this.resize=new ResizeObserver(()=>{
+    if(!this.root.hidden&&!this.collapsed)this.showPage(this.page,false);
+    // Measure the resting position, even while the intro is flying in from the map.
+    let inset=0;
+    if(!this.root.hidden&&!this.collapsed&&!dock.hidden){
+     const slot=anchor.getBoundingClientRect(),panel=dock.getBoundingClientRect();
+     const center=slot.left+slot.width/2;
+     if(center+this.root.offsetWidth/2>panel.left){
+      const toggle=center+this.toggle.offsetWidth/2>panel.left?this.toggle.offsetHeight:0;
+      inset=Math.max(0,Math.ceil(slot.top+this.root.offsetHeight+toggle+4-panel.top));
+     }
+    }
+    dock.style.setProperty('--combat-inset',inset+'px');
+   });
+   for(const node of [this.resources,this.root,anchor,dock,this.stage])this.resize.observe(node,{box:'border-box'});
+  }
  }
- collapse(value){if(value===this.collapsed)return;this.collapsed=value;this.root.classList.toggle('collapsed',value);this.toggle.textContent=value?'⌄ Бой':'⌃ Свернуть';this.toggle.setAttribute('aria-expanded',String(!value));this.heading.inert=this.resourceBox.inert=this.end.inert=value;this.side.inert=value;if(!value)this.showPage(this.page,false);}
+ collapse(value){if(value===this.collapsed)return;this.collapsed=value;this.root.classList.toggle('collapsed',value);this.toggle.textContent=value?'⌄ Бой':'⌃ Свернуть';this.toggle.setAttribute('aria-expanded',String(!value));this.heading.inert=this.resourceBox.inert=this.actionBox.inert=value;this.side.inert=value;if(!value)this.showPage(this.page,false);}
  showPage(index,smooth=true){this.page=Math.max(0,Math.min(this.pageCount-1,index));this.resources.scrollTo({left:this.page*this.resources.clientWidth,behavior:smooth&&!matchMedia('(prefers-reduced-motion: reduce)').matches?'smooth':'instant'});this.prev.disabled=this.page===0;this.next.disabled=this.page>=this.pageCount-1;[...this.dots.children].forEach((d,i)=>{d.classList.toggle('active',i===this.page);if(i===this.page)d.setAttribute('aria-current','page');else d.removeAttribute('aria-current');});}
  hide(){this.root.hidden=true;this.key='';this.stopIntro();this.battleActive=false;this.preparation=[];this.movement=null;this.movementKey=null;this.previewRows=[];}
  refresh(pending=false){
@@ -72,10 +99,13 @@ export class CombatHUD {
   const hud=s.combatHud||{},gm=this.isGM(),own=!!hud.canEnd,active=v.entries?.find(e=>e.tokenId===v.active),unit=s.mapTools?.unit||'m';
   const scene=s.scene?.id,was=this.battleActive&&this.scene===scene,start=!was&&this.scene===scene;
   if(!was){this.stopIntro();this.scene=scene;this.battleActive=true;this.collapse(false);this.page=0;}
-  const key=JSON.stringify([scene,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
-  this.root.classList.toggle('is-own-turn',own);this.mode.textContent=`Бой · раунд ${v.round||1}`;
-  this.turn.textContent=own&&!gm?`Твой ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
+  const waiting=waitingForCombatants(v);
+  const key=JSON.stringify([scene,waiting,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
+  this.root.classList.toggle('is-own-turn',own);this.root.classList.toggle('waiting',waiting);
+  this.mode.textContent=waiting?'Бой':`Бой · раунд ${v.round||1}`;
+  this.turn.textContent=waiting?'Ведущий добавляет токены в бой':own&&!gm?`Твой ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
   this.status.hidden=!hud.status;this.status.textContent=hud.status?.label||'';
+  this.find.hidden=!active;
   this.previewRows=[];this.previewKey=null;this.resourceRows.clear();this.resources.replaceChildren();const pages=combatResourcePages(hud.resources||[]);this.pageCount=pages.length;
   for(const [i,entries] of pages.entries()){
    const page=el('div','combat-hud-page');page.dataset.count=String(entries.length);
@@ -83,7 +113,9 @@ export class CombatHUD {
    this.resources.append(page);
   }
   this.resourceBox.hidden=!pages.length;this.nav.hidden=pages.length<2;this.dots.replaceChildren(...pages.map((_,i)=>{const dot=button('',()=>this.showPage(i));dot.title=`Страница ${i+1} из ${pages.length}`;dot.setAttribute('aria-label',dot.title);return dot;}));this.showPage(this.page,false);
-  this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending||!!v.maneuver;this.end.textContent=pending?'Завершение…':'Завершить';
+  this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending||!!v.maneuver;this.end.textContent=pending?'Завершение…':'Завершить ход';
+  this.finish.hidden=!gm;this.finish.disabled=pending;
+  this.actionBox.hidden=this.end.hidden&&this.finish.hidden;
   this.applyPreview();if(start)this.intro();
  }
  paintRow(row,preview){const valid=preview&&Number.isFinite(preview.cost)&&Number.isFinite(row.current),after=valid?Math.max(0,row.current-preview.cost):row.current,pct=n=>Number.isFinite(n)&&row.maximum>0?Math.max(0,Math.min(100,n/row.maximum*100)):0;
@@ -93,10 +125,18 @@ export class CombatHUD {
  setMovementPreview(preview){const key=preview?`${preview.id}/${preview.cost}/${preview.allowed}`:'';if(key===this.movementKey)return;this.movementKey=key;this.movement=preview;this.applyPreview();}
  setPreparationPreview(previews){const previous=JSON.stringify(this.preparation);this.preparation=previews||[];this.applyPreview();if(previous===JSON.stringify(this.preparation))return;const row=this.resourceRows.get(this.preparation[0]?.id);if(row&&row.page!==this.page)this.showPage(row.page);}
  stopIntro(){this.introAnimation?.cancel();this.introAnimation=null;this.sparkLayer?.remove();this.sparkLayer=null;this.root.classList?.remove('intro-running');}
- intro(){this.stopIntro();if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;const rect=this.root.getBoundingClientRect(),dy=innerHeight/2-rect.height/2-rect.top,scale=Math.min(1.18,(innerWidth-24)/rect.width);this.root.classList.add('intro-running');const transform=(y,k,x=0)=>`translate(calc(-50% + ${x}px),${y}px) scale(${k})`;
+ intro(){this.stopIntro();if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;const rect=this.root.getBoundingClientRect();
+  const scale=Math.min(1.18,Math.max(1,(innerWidth-24)/rect.width));
+  this.root.classList.add('intro-running');
+  const center=`translate(-50%,calc(50vh - 50%)) scale(${scale})`;
   const layer=el('div','combat-hud-sparks');layer.setAttribute('aria-hidden','true');this.root.parentElement.append(layer);this.sparkLayer=layer;
   for(let i=0;i<80;i++){const a=i/80*Math.PI*2+Math.sin(i*12.7)*.15,x=Math.cos(a),y=Math.sin(a),distance=100+(i*37)%175,r=Math.min(rect.width*scale/2/Math.max(.001,Math.abs(x)),rect.height*scale/2/Math.max(.001,Math.abs(y))),n=el('i','combat-hud-spark');n.style.cssText=`left:calc(50% + ${x*r}px);top:calc(50% + ${y*r}px);width:${i%4===0?5:18+(i*19)%35}px;height:${2+i%3}px`;layer.append(n);const t=(f,k)=>`translate(${x*distance*f}px,${y*distance*f+35*f*f}px) rotate(${a}rad) scaleX(${k})`;n.animate([{opacity:0,transform:t(0,.35)},{opacity:1,transform:t(.12,1),offset:.10},{opacity:.95,transform:t(.5,1),offset:.4},{opacity:0,transform:t(1,.1)}],{duration:790+(i*29)%400,delay:(i%7)*12,easing:'cubic-bezier(.15,.55,.35,1)',fill:'forwards'});}
-  this.introAnimation=this.root.animate([{opacity:0,transform:transform(dy,scale)},{opacity:1,transform:transform(dy,scale),offset:.07},{transform:transform(dy,scale,3),offset:.12},{transform:transform(dy,scale,-3),offset:.18},{transform:transform(dy,scale,1),offset:.25},{transform:transform(dy,scale),offset:.32,easing:'cubic-bezier(.45,.03,.20,1)'},{opacity:1,transform:transform(0,1)}],{duration:1320,fill:'both'});this.introAnimation.onfinish=()=>this.stopIntro();
+  this.introAnimation=this.root.animate([
+   {opacity:0,transform:center},
+   {opacity:1,transform:center,offset:.07},
+   {transform:center,offset:.32,easing:'cubic-bezier(.45,.03,.20,1)'},
+   {opacity:1,transform:'translate(-50%,0px) scale(1)'}
+  ],{duration:1320,fill:'both'});this.introAnimation.onfinish=()=>this.stopIntro();
  }
 }
 const comparisonOptions=[['==','Равно'],['!=','Не равно'],['<','Меньше'],['<=','Меньше или равно'],['>','Больше'],['>=','Больше или равно']];

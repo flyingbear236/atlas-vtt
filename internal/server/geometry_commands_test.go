@@ -328,6 +328,60 @@ func TestWalkablePersistenceRejectsNonNormalizedGeometry(t *testing.T) {
 	}
 }
 
+func TestRenderFeatherFloorUpdate(t *testing.T) {
+	root := t.TempDir()
+	server := testServer(t, root)
+	host := httptest.NewServer(server.routes())
+	defer host.Close()
+	gm := post(t, host.URL+"/api/sessions", map[string]string{"name": "Render feather"})
+	player := post(t, host.URL+"/api/join", map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Player"})
+	ws := dial(t, host.URL, gm)
+	defer ws.Close()
+	read(t, ws, "snapshot")
+	server.mu.Lock()
+	ss := server.sessions[gm["session"]]
+	scene := firstScene(ss)
+	floor := scene.Floors[firstFloorID(scene)]
+	server.mu.Unlock()
+	for i, width := range []int{256, -1, 257, 0, 64} {
+		c := Command{Type: "floorUpdate", SceneID: scene.ID, Client: "feather", Seq: uint64(i + 1), Floor: board.Floor{ID: floor.ID}, FloorProperties: FloorProperties{RenderFeather: &width}}
+		if npcGeometryOrRuleCommand(c) {
+			t.Fatal("visual edit flagged as NPC geometry")
+		}
+		if err := ws.WriteJSON(c); err != nil {
+			t.Fatal(err)
+		}
+		ack := read(t, ws, "ack")
+		valid := width >= 0 && width <= 256
+		if (string(ack["error"]) == `""`) != valid {
+			t.Fatalf("width %d: %s", width, ack["error"])
+		}
+		if valid {
+			floor.RenderFeather = width
+		}
+		server.mu.Lock()
+		got := ss.Scenes[scene.ID].Floors[floor.ID]
+		server.mu.Unlock()
+		if got.RenderFeather != floor.RenderFeather || got.GeometryRevision != floor.GeometryRevision {
+			t.Fatalf("width %d left floor at %d, geometry revision %d", width, got.RenderFeather, got.GeometryRevision)
+		}
+	}
+	restarted := testServer(t, root)
+	loaded := restarted.sessions[gm["session"]]
+	if got := loaded.Scenes[scene.ID].Floors[floor.ID].RenderFeather; got != 64 {
+		t.Fatalf("restored width %d", got)
+	}
+	loaded.Scenes[scene.ID].Published = true
+	for _, key := range []string{gm["key"], player["key"]} {
+		member := loaded.Members[loaded.Keys[key]]
+		view := restarted.snapshotSceneAtFloor(loaded, member, scene.ID, nil, floor.ID).(map[string]any)
+		floors := view["floors"].(map[string]board.Floor)
+		if got := floors[floor.ID].RenderFeather; got != 64 {
+			t.Fatalf("projected width %d for GM=%v", got, memberIsGM(member))
+		}
+	}
+}
+
 func TestRenderBoundsCommandsPersistAndRejectStaleRevision(t *testing.T) {
 	root := t.TempDir()
 	server := testServer(t, root)

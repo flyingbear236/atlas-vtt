@@ -20,8 +20,9 @@ type combatRequest struct {
 
 type combatStep struct {
 	ChangeSet
-	Label string
-	Size  int
+	Label       string
+	TurnAdvance bool `json:"turnAdvance,omitempty"`
+	Size        int
 }
 
 type combatCorrection struct {
@@ -192,6 +193,7 @@ func (ss *Session) stageCombat(b *changeBuilder) error {
 	switch c.Kind {
 	case "initiativeUpdate":
 		if b.operation == "next" {
+			step.TurnAdvance = true
 			step.Label = fmt.Sprintf("Передача хода · раунд %d", sc.Initiative.Round)
 			if t := sc.Tokens[sc.Initiative.Active]; t.Name != "" {
 				step.Label += " · " + t.Name
@@ -311,10 +313,11 @@ func (ss *Session) combatReason(e *combatStep) string {
 }
 
 type combatEntryView struct {
-	ID     string `json:"id"`
-	Author string `json:"author"`
-	Label  string `json:"label"`
-	Reason string `json:"reason,omitempty"`
+	ID          string `json:"id"`
+	Author      string `json:"author"`
+	Label       string `json:"label"`
+	TurnAdvance bool   `json:"turnAdvance,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 func (ss *Session) combatView(scene string) any {
@@ -330,7 +333,7 @@ func (ss *Session) combatView(scene string) any {
 		if m := ss.Members[name]; m != nil {
 			name = m.Name
 		}
-		item := combatEntryView{ID: k, Author: name, Label: e.Label}
+		item := combatEntryView{ID: k, Author: name, Label: e.Label, TurnAdvance: e.TurnAdvance}
 		if i == h.Cursor-1 || i == h.Cursor {
 			item.Reason = ss.combatReason(e)
 		}

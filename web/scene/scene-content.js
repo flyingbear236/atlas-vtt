@@ -244,6 +244,59 @@ function renderBoundsSegmentsIntersect(a,b,c,d){
   return on(a,c,b)||on(a,d,b)||on(c,a,d)||on(c,b,d)||((o1<0)!==(o2<0))&&((o3<0)!==(o4<0));
 }
 
+// A single screen-sized overlay for the active floor. Blur only the edge
+// colour, never scene pixels. Keep the opaque exterior independent of blur.
+export class RenderBoundaryFeather{
+  clear(){this.mask=null;this.path=null;}
+  draw(ctx,path,width,camera,viewport,background){
+    if(!path||!width){this.clear();return;}
+    const {x,y,scale}=camera,w=viewport.w/scale,h=viewport.h/scale;
+    // At most 48 samples across the gradient and 1536 along the longest side.
+    const density=Math.min(scale,48/width,1536/Math.max(w,h));
+    const pad=48,margin=pad/density;
+    if(!this.mask||this.path!==path||this.width!==width||this.background!==background||
+       this.density!==density||x<this.left||y<this.top||x+w>this.right||y+h>this.bottom){
+      const mask=this.mask??=document.createElement('canvas');
+      const mw=Math.ceil(w*density)+2*pad,mh=Math.ceil(h*density)+2*pad;
+      if(mask.width!==mw)mask.width=mw;
+      if(mask.height!==mh)mask.height=mh;
+      const g=mask.getContext('2d');
+      g.clearRect(0,0,mw,mh);
+      g.save();
+      g.setTransform(density,0,0,density,pad-x*density,pad-y*density);
+      g.fillStyle=g.strokeStyle=background;
+      g.lineJoin='round';
+      const outside=new Path2D(path);
+      outside.rect(x-margin,y-margin,mw/density,mh/density);
+      g.fill(outside,'evenodd');
+      // The centre of the transition is half the requested distance inside.
+      if('filter' in g){
+        g.filter='blur('+width*density/6+'px)';
+        g.lineWidth=width;
+        g.stroke(path);
+        g.filter='none';
+      }else{
+        const steps=Math.max(1,Math.ceil(width*density));
+        for(let i=steps;i>0;i--){
+          g.globalAlpha=1/i;
+          g.lineWidth=2*width*i/steps;
+          g.stroke(path);
+        }
+      }
+      g.lineWidth=2/density;
+      g.stroke(path);
+      g.restore();
+      Object.assign(this,{path,width,background,density,left:x-margin/2,top:y-margin/2,
+        right:x+w+margin/2,bottom:y+h+margin/2});
+    }
+    ctx.save();
+    ctx.globalAlpha=1;
+    ctx.imageSmoothingEnabled=true;
+    ctx.drawImage(this.mask,this.left-margin/2,this.top-margin/2,this.mask.width/density,this.mask.height/density);
+    ctx.restore();
+  }
+}
+
 export class FloorRenderBoundsPathCache{
   constructor(){this.sceneId='';this.entries=new Map();this.builds=0;}
   clear(){this.sceneId='';this.entries.clear();}

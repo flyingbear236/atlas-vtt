@@ -259,7 +259,13 @@ function actionOverlayDuration(text,event){
 }
 
 function appendActionOverlayTitle(container,event){
-  const title=document.createElement('strong');title.className='dice-overlay-title';title.textContent=event.actionName||'Действие';container.append(title);
+  const title=document.createElement('strong');
+  title.className='dice-overlay-title';
+  const full=event.actionName||'Действие',mode=event.modeName;
+  const name=mode&&full.endsWith(' · '+mode)?full.slice(0,-mode.length-3):full;
+  const suffix=mode&&mode.toLowerCase(),lower=name.toLowerCase();
+  title.textContent=suffix&&(lower===suffix||lower.endsWith(' '+suffix))?name:full;
+  container.append(title);
 }
 // Prefer the verified numeric components of the preview; effects depending on
 // a chosen target may change the total, so fall back to the executed result.

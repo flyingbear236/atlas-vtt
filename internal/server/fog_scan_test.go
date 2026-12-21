@@ -6,6 +6,7 @@ import (
 	"time"
 
 	geom "planar/internal/geometry"
+	"planar/internal/vision"
 )
 
 func testFogObservation(contour []geom.ScenePoint, blockers ...obstacleEdge) fogObservation {
@@ -84,6 +85,98 @@ func TestHybridFogDiagonalAndRepeat(t *testing.T) {
 		tile := block.tile(fogCoord{})
 		if block.version != 1 || validateFogDetail(tile.Detail, tile.Bits) != nil {
 			t.Fatal("invalid tile or version changed on repeat")
+		}
+	}
+}
+
+func testFogStreet(crossing bool) fogObservation {
+	// Long sight line down a street with many building edges behind its walls.
+	var walls []obstacleEdge
+	for _, side := range []float64{-7, 7} {
+		if crossing {
+			walls = append(walls, obstacleEdge{side, -100, side, -7}, obstacleEdge{side, 7, side, 100})
+		} else {
+			walls = append(walls, obstacleEdge{side, -100, side, 100})
+		}
+	}
+	for x := -90.; x <= 90; x += 6 {
+		if math.Abs(x) < 10 {
+			continue
+		}
+		for y := -90.; y < 90; y += 6 {
+			if !crossing || y < -7 || y > 7 {
+				walls = append(walls, obstacleEdge{x, y, x, y + 5})
+			}
+		}
+	}
+	o := testFogObservation(nil, walls...)
+	o.eye.shape = vision.NewShape(vision.ShapeConfig{Mode: 1}, o.eye.angle)
+	o.eye.contour = o.eye.buildContour(vision.MaxRadialSamples)
+	return o
+}
+
+func TestHybridFogDenseStreetKeepsDistantExploration(t *testing.T) {
+	for _, crossing := range []bool{false, true} {
+		o := testFogStreet(crossing)
+		scan := newFogScan(o, o.eye.contour, nil, 101, nil)
+		if scan.limited {
+			t.Fatalf("crossing=%v exhausted the scan budget: %d visits", crossing, scan.visits)
+		}
+		t.Logf("crossing=%v visits=%d point work=%d", crossing, scan.visits, scan.pointWork)
+		sheet := fogSheet{}
+		budget := fogRevealBudget{fogFloorLimit, fogFloorDetailLimit}
+		result := sheet.reveal(o, budget, 1)
+		if !testFogCovered(sheet, .5, -70.5) || testFogCovered(sheet, 7.5, -70.5) {
+			t.Fatalf("crossing=%v distant street missing or wall breached: %+v", crossing, result)
+		}
+	}
+}
+
+func TestHybridFogDenseConeNearCircle(t *testing.T) {
+	// Distant edges project many rays onto just a few cells of the
+	// near circle while looking away from a built-up part of the map.
+	var walls []obstacleEdge
+	for i := range 152 {
+		x, y := -40.-float64(i%8)*5, -12.1+float64(i/8)*1.3
+		walls = append(walls, obstacleEdge{x, y, x, y + .95})
+	}
+	o := testFogObservation(nil, walls...)
+	eye := o.eye
+	eye.key.center = geom.ScenePoint{X: .25, Y: .25}
+	eye.angle = 75 * math.Pi / 180
+	eye.shape = vision.NewShape(vision.ShapeConfig{Mode: 3, Near: 8}, eye.angle)
+	sheet := fogSheet{}
+	for i, heading := range []float64{0, 40, 90, 180} {
+		eye.key.heading = heading
+		eye.start = heading*math.Pi/180 - eye.angle/2
+		eye.contour = eye.buildContour(vision.MaxRadialSamples)
+		result := sheet.reveal(o, fogRevealBudget{fogFloorLimit, fogFloorDetailLimit}, uint64(i+1))
+		if result.limited || !testFogCovered(sheet, -6.5, .5) || !testFogCovered(sheet, 60.5, .5) {
+			t.Fatalf("heading=%v vertices=%d incomplete exploration: %+v", heading, len(eye.contour), result)
+		}
+		if i == 0 && testFogCovered(sheet, -12.5, .5) {
+			t.Fatal("exploration exceeded the near circle behind the observer")
+		}
+	}
+}
+
+func TestHybridFogDistantConeSurvivesTurn(t *testing.T) {
+	o := testFogStreet(true)
+	eye := o.eye
+	eye.key.center = geom.ScenePoint{X: -.75, Y: .25}
+	eye.angle = math.Pi / 2
+	eye.shape = vision.NewShape(vision.ShapeConfig{Mode: 3, Near: 8}, eye.angle)
+	sheet := fogSheet{}
+	for i, heading := range []float64{-90, 0, 90, 180} {
+		eye.key.heading = heading
+		eye.start = heading*math.Pi/180 - eye.angle/2
+		eye.contour = eye.buildContour(vision.MaxRadialSamples)
+		result := sheet.reveal(o, fogRevealBudget{fogFloorLimit, fogFloorDetailLimit}, uint64(i+1))
+		if !testFogCovered(sheet, .5, -70.5) || testFogCovered(sheet, 7.5, -70.5) {
+			t.Fatalf("heading=%v distant street missing or wall breached: %+v", heading, result)
+		}
+		if i == 0 && testFogCovered(sheet, .5, 70.5) {
+			t.Fatal("terrain behind the observer was revealed before turning")
 		}
 	}
 }

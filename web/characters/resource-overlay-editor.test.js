@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {arrangeResourceOverlays,resourceOverlayLabel,resourceOverlaySample} from './resource-overlay-editor.js';
+import {ResourceOverlayEditor,arrangeResourceOverlays,resourceOverlayLabel,resourceOverlaySample} from './resource-overlay-editor.js';
 import {drawTokens,resourceOverlayPresentation,truncateOverlayText,tokenLabelLayout,resourceOverlayOffset,showsTokenEffects,tokenEffectBadgeAt} from '../tokens/token-renderer.js';
 
 const overlay=(id,position,slot=1)=>({statId:id,position,slot,enabled:true,showName:true,color:'#ef963d',mode:'text'});
@@ -64,6 +64,22 @@ test('the token badge draws effect icons, filters names and retains its hover hi
  assert.deepEqual(draw('off'),{lines:[],icons:[],effectBadges:[]});
 });
 
+test('indicator edits queue immediately, preserving selection and newer edits across echoes and reopen',()=>{
+ const queue=[],defs={hp:{type:'number'},mp:{type:'integer'}};
+ const editor=new ResourceOverlayEditor({classList:{add(){}}},{save:items=>queue.push(items),pending:()=>queue.at(-1)});
+ editor.render=()=>{};
+ editor.open([overlay('hp','top')],defs);
+ editor.add('mp');editor.update('mp',{color:'#6499DF'});editor.update('mp',{color:'#6499DF'});
+ assert.equal(queue.length,2);
+ const first=queue.shift();
+ assert.notEqual(first[1].color,queue[0][1].color);
+ editor.onRemote(first,defs);editor.onSaved(null,first);editor.open(first,defs);
+ assert.equal(editor.selected,'mp');assert.equal(editor.items[1].color,'#6499DF');
+ queue.shift();editor.onSaved('ошибка',first);
+ assert.deepEqual(editor.items,first);assert.match(editor.message,/ошибка/);
+ editor.save=()=>false;editor.update('hp',{position:'bottom'});assert.deepEqual(editor.items,first);
+});
+
 test('four indicators are assigned unique slots, preserving each side order',()=>{
  const input=[overlay('hp','bottom'),overlay('stamina','top'),overlay('mana','bottom'),overlay('luck','top')];
  const output=arrangeResourceOverlays(input);
@@ -115,11 +131,26 @@ test('controlled observer is painted once above fog using its ordinary artwork a
  let foreground;
  const visuals=new Map();
  drawTokens({ctx:makeCtx(baseDraws),camera:{x:0,y:0,scale:1},viewport:{w:400,h:400},dpr:1,tokens:{observer:token,other},index:{query:()=>[token,other]},visuals,moving:new Set(),queue:[],artwork:{begin(){},get:key=>key},selected:'observer',delta:0,floorId:'floor',foregroundTokenId:'observer',deferForeground:(t,at,bounds,paint)=>{
-  assert.equal(t.id,'observer');assert.deepEqual(at,{x:100,y:100});foreground={bounds:bounds(),paint};return true;
+  assert.equal(t.id,'observer');assert.equal(at.x,100);assert.equal(at.y,100);foreground={bounds:bounds(),paint};return true;
  }});
  assert.equal(baseDraws.length,1);assert.ok(baseDraws[0][0].includes('O'));
  assert.ok(foreground.bounds.width>token.size);assert.equal(overlayDraws.length,0);
  foreground.paint(makeCtx(overlayDraws));
- assert.equal(overlayDraws.length,2);assert.equal(overlayDraws[1][0],'label:Observer');
+ assert.equal(overlayDraws.length,2);assert.match(overlayDraws[1][0],/^label:[^:]+:Observer$/);
  assert.equal(baseDraws.length,1);
+});
+
+test('on-screen active turn and selection use distinct indicators',()=>{
+ const token={id:'a',floorId:'floor',name:'A',x:100,y:100,size:20};
+ for(const turnIndicator of ['highlight','arrow','none']){
+  const colors=[];
+  const ctx={save(){},restore(){},setTransform(){},drawImage(){},beginPath(){},arc(){},moveTo(){},lineTo(){},closePath(){},
+   stroke(){colors.push(this.strokeStyle);},fill(){colors.push(this.fillStyle);}};
+  drawTokens({ctx,camera:{x:0,y:0,scale:1},viewport:{w:400,h:400},dpr:1,tokens:{a:token},index:{query:()=>[token]},
+   visuals:new Map(),moving:new Set(),queue:[],artwork:{begin(){},get:key=>key},selected:'a',delta:0,floorId:'floor',
+   initiative:{inCombat:true,active:'a',entries:[{tokenId:'a'}],turnIndicator}});
+  assert.equal(colors.at(-1),'#f6a14e');
+  assert.equal(colors.includes('#6fdbff'),turnIndicator!=='none');
+  assert.equal(colors.includes('#13222b'),turnIndicator==='arrow');
+ }
 });

@@ -116,6 +116,37 @@ func (s *Server) readMechanicEditor(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		kind, id := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
+		if kind == "resources" {
+			registry, err := MergeDefinitionRegistries(sessionRegistries(ss))
+			if err != nil {
+				fail(w, http.StatusConflict, err.Error())
+				return
+			}
+			reply(w, resourceOverlayDefinitions(registry, ss.ResourceOverlays, true))
+			return
+		}
+		if kind == "vision" {
+			// Project only editable range sources. The client never parses TOML.
+			stats := ss.Ruleset.Registry.Stats
+			choices := make([]map[string]any, 0)
+			for _, key := range defs.SortedIDs(stats) {
+				d := stats[key]
+				if d.V04 == nil || (d.Type != defs.StatTypeNumber && d.Type != defs.StatTypeInteger) {
+					continue
+				}
+				values := d.V04.Values()
+				if values["vision"] == "angle" {
+					continue
+				}
+				unit, _ := values["vision_unit"].(string)
+				if unit == "" {
+					unit = "m"
+				}
+				choices = append(choices, map[string]any{"id": key, "name": d.Name, "type": d.Type, "default": d.Default, "active": values["vision"] == "range", "unit": unit})
+			}
+			reply(w, map[string]any{"stats": choices, "registryRevision": ss.RegistryRevision})
+			return
+		}
 		fields := mechanicDefinition(ss.Ruleset, kind, id)
 		if fields == nil {
 			fail(w, http.StatusNotFound, "Определение не найдено в TOML рулсета")
@@ -251,6 +282,38 @@ func rewriteMechanicSource(name, source, kind, id string, next *defs.RulesetFiel
 	return text, nil
 }
 
+// The settings dialog may change only the two rule families it exposes.
+// Validate decoded TOML values and the resulting role, including removals.
+func validateStatSettingsEdit(stat defs.StatDefinition, edits []mechanicFieldEdit, next map[string]any) error {
+	old := stat.V04.Values()
+	for _, e := range edits {
+		if len(e.Path) != 1 {
+			return fmt.Errorf("Недопустимый путь настройки характеристики")
+		}
+		switch key := e.Path[0]; key {
+		case "turn_cost_percent", "turn_cost_enabled":
+			if !stat.Movement || old["turn_cost_percent"] == nil || e.Value == nil {
+				return fmt.Errorf("Стоимость поворота должна быть задана в рулсете")
+			}
+		case "vision", "vision_unit", "default":
+			if old["vision"] == "angle" || (stat.Type != defs.StatTypeNumber && stat.Type != defs.StatTypeInteger) || next["vision"] != nil && next["vision"] != "range" {
+				return fmt.Errorf("Выберите числовую характеристику дальности")
+			}
+			if next["vision"] == nil && (old["vision"] != "range" || key == "default" || next["vision_unit"] != nil) {
+				return fmt.Errorf("Характеристика не задаёт дальность зрения")
+			}
+			if key == "default" {
+				if n, ok := turnCostPercent(next[key]); !ok || n > 100000 {
+					return fmt.Errorf("Дальность должна быть от 0 до 100000")
+				}
+			}
+		default:
+			return fmt.Errorf("Недопустимое изменение характеристики")
+		}
+	}
+	return nil
+}
+
 func compileMechanicEdits(ruleset RulesetSnapshot, edits []mechanicDefinitionEdit) (RulesetSnapshot, error) {
 	if len(edits) == 0 || len(edits) > 16 {
 		return RulesetSnapshot{}, fmt.Errorf("Укажите от 1 до 16 определений")
@@ -267,19 +330,14 @@ func compileMechanicEdits(ruleset RulesetSnapshot, edits []mechanicDefinitionEdi
 			return RulesetSnapshot{}, fmt.Errorf("Некорректное изменение %s", key)
 		}
 		seen[key] = true
-		if edit.Kind == "stat" {
-			if !ruleset.Registry.Stats[edit.ID].Movement || original.Values()["turn_cost_percent"] == nil {
-				return RulesetSnapshot{}, fmt.Errorf("Стоимость поворота должна быть задана в рулсете")
-			}
-			for _, field := range edit.Fields {
-				if len(field.Path) != 1 || (field.Path[0] != "turn_cost_percent" && field.Path[0] != "turn_cost_enabled") || field.Value == nil {
-					return RulesetSnapshot{}, fmt.Errorf("Недопустимое изменение стоимости поворота")
-				}
-			}
-		}
 		fields, err := editedMechanicFields(original, edit.Fields)
 		if err != nil {
 			return RulesetSnapshot{}, fmt.Errorf("%s: %w", key, err)
+		}
+		if edit.Kind == "stat" {
+			if err := validateStatSettingsEdit(ruleset.Registry.Stats[edit.ID], edit.Fields, fields.Values()); err != nil {
+				return RulesetSnapshot{}, err
+			}
 		}
 		owner, err := definitionFileOwner(ruleset, edit.Kind, edit.ID)
 		if err != nil {
@@ -319,7 +377,7 @@ func (s *Server) saveMechanicEditor(w http.ResponseWriter, r *http.Request) {
 		if ss.CombatSceneID != "" {
 			for _, edit := range req.Definitions {
 				if edit.Kind == "stat" {
-					fail(w, http.StatusConflict, "Стоимость поворота можно изменять только вне боя")
+					fail(w, http.StatusConflict, "Параметры характеристик можно изменять только вне боя")
 					return
 				}
 			}

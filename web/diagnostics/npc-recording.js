@@ -186,6 +186,7 @@ export class NPCRecording {
   this.traffic.disabled=true;
   this.toggle.disabled = true;
   this.status.textContent = this.wire ? 'Завершение…' : 'Запуск…';
+  return true;
  }
  receive(msg, now){
   if(msg.type === 'npcRecording'){
@@ -194,6 +195,7 @@ export class NPCRecording {
     this.toggle.disabled = false;
     this.status.textContent = '';
     this.toast(msg.error);
+    this.onRecordingChange?.('error');
    }else if(msg.phase === 'started'){
     this.wire = new NPCWireMetrics();
     this.monitor.startRecording();
@@ -205,6 +207,7 @@ export class NPCRecording {
     this.map.hidden = this.cpu.hidden = this.txt.disabled = true;
     this.toggle.disabled = false;
     this.toggle.textContent = 'Остановить запись NPC';
+    this.onRecordingChange?.('started');
     this.info.textContent = msg.profile === 'recording' ? 'Идёт запись CPU и показателей сцены' :
      msg.profile === 'busy' ? 'Идёт запись сцены. CPU-профилировщик занят.' : 'Идёт запись показателей сцены';
 
@@ -249,12 +252,13 @@ export class NPCRecording {
   if(this.report?.traffic?.geometryChanged)this.info.textContent+='\nГеометрия изменилась. Карта содержит только первую часть записи.';
   this.status.textContent = this.report ? 'Готово · ' + Math.round(this.report.elapsedSeconds) + ' с' : '';
   if(this.report?.profile === 'sizeLimit')this.info.textContent += '\nПрофиль CPU превысил 4 МиБ.';
+  this.onRecordingChange?.('finished');
   if(this.report?.stopReason === 'limit')this.toast('Запись NPC завершена. TXT доступен в диагностике FOV.');
  }
  disconnected(){
   this.toggle.disabled = false;
   this.traffic.disabled = false;
-  if(!this.wire)return;
+  if(!this.wire){this.onRecordingChange?.('error');return;}
   this.report = {
    scenario:'manual', startedAt:this.startedAt, ...this.report, ...this.wire.report(),
    stopReason:'disconnect', serverSampleSeconds:this.report?.elapsedSeconds ?? null,

@@ -1,50 +1,28 @@
 package server
 
 import (
-	"math"
 	"testing"
+	"time"
 
 	"planar/internal/board"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
 )
 
-func TestCalibrationRescalesExistingAndDefaultTokens(t *testing.T) {
-	old := maptools.NormalizedMapTools(maptools.MapToolSettings{})
-	tokens := map[string]Token{
-		"default": {Size: 80},
-		"larger":  {Size: 96, FloorID: "another-floor"},
+func TestCalibrationPreservesPlacedTokens(t *testing.T) {
+	scene := newScene("s", "test")
+	old := scene.MapTools
+	if old.Calibration.MetersPerUnit != .01 || old.Calibration.CellSize != 100 || old.DefaultTokenSize != 75 || old.DefaultTokenMeters != .75 {
+		t.Fatal(old)
 	}
-	next := old
-	next.Calibration = maptools.MapCalibration{MetersPerUnit: .25, CellSize: 4}
-	resized := rescaleSceneTokens(old, &next, tokens)
-	if next.DefaultTokenSize != 4 || resized["default"].Size != 4 || math.Abs(resized["larger"].Size-4.8) > 1e-9 {
-		t.Fatalf("first calibration did not preserve the 1.2 ratio: %+v %+v", next, resized)
-	}
-	if tokens["larger"].Size != 96 || resized["larger"].FloorID != "another-floor" {
-		t.Fatal("resizing mutated the old scene or moved the token")
-	}
-	grid := next
-	grid.Calibration.CellSize = 12
-	if got := rescaleSceneTokens(next, &grid, resized); got != nil || grid.DefaultTokenSize != 4 {
-		t.Fatal("changing the grid alone resized tokens")
-	}
-	second := next
-	second.Calibration.MetersPerUnit = .125
-	resizedAgain := rescaleSceneTokens(next, &second, resized)
-	if second.DefaultTokenSize != 8 || math.Abs(resizedAgain["larger"].Size-9.6) > 1e-9 {
-		t.Fatal("recalibration changed the relative token size")
-	}
-	extreme := second
-	extreme.Calibration.MetersPerUnit = 1e-9
-	limited := rescaleSceneTokens(second, &extreme, resizedAgain)
-	if math.Abs(limited["larger"].Size-maptools.MaxTokenSize) > 1e-9 || math.Abs(limited["larger"].Size/extreme.DefaultTokenSize-1.2) > 1e-9 {
-		t.Fatal("size limits changed the relative token size")
-	}
-	restored := second
-	got := rescaleSceneTokens(extreme, &restored, limited)
-	if math.Abs(restored.DefaultTokenSize-8) > 1e-9 || math.Abs(got["larger"].Size-9.6) > 1e-9 {
-		t.Fatal("returning to a regular calibration did not recover the intended sizes")
+	tokens := map[string]Token{"a": {Size: 75}, "b": {Size: 96, FloorID: "upper"}}
+	for _, factor := range []float64{.25, .125, 1e-9, .01} {
+		next := old
+		next.Calibration.MetersPerUnit = factor
+		if resized := rescaleSceneTokens(old, &next, tokens); resized != nil || tokens["a"].Size != 75 || tokens["b"].Size != 96 || next.DefaultTokenSize != min(maptools.MaxTokenSize, .75/factor) {
+			t.Fatalf("recalibration changed placed tokens: %+v %+v", next, tokens)
+		}
+		old = next
 	}
 }
 
@@ -74,6 +52,92 @@ func TestDefaultTokenSizeRescalesCalibratedScene(t *testing.T) {
 	}
 	if repeated := rescaleSceneTokens(next, &next, resized); repeated != nil {
 		t.Fatal("the current default diameter caused another resize")
+	}
+}
+
+func TestEmptyCombatFreezesNPCAndStartsFirstTurn(t *testing.T) {
+	ss, scene, _ := maneuverFixture(t, false)
+	scene.Initiative = maptools.InitiativeState{}
+	s := testServer(t, t.TempDir())
+	s.sessions[ss.ID] = ss
+	gm := &Member{ID: "gm", Role: "gm", GM: true}
+	ss.Members[gm.ID] = gm
+	p := &peer{member: gm, session: ss.ID, sceneID: scene.ID, floorID: firstFloorID(scene), out: make(chan any, 64)}
+	var seq uint64
+	update := func(operation, token string) {
+		seq++
+		s.command(ss, p, Command{Type: "initiativeUpdate", Client: "quick-start", Seq: seq, SceneID: scene.ID,
+			InitiativeCommand: &maptools.InitiativeCommand{Operation: operation, TokenID: token}})
+	}
+	goal := npcDestination{Point: geom.ScenePoint{X: 120}, Speed: 10}
+	if err := s.assignNPC(ss, scene, "source", goal, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if route := scene.npcRoutes["source"]; route == nil || route.index < 0 {
+		t.Fatal("expected a moving NPC")
+	}
+	epoch := scene.RealtimeMoveEpoch
+	update("start", "")
+	v := projectInitiative(ss, scene, true)
+	if !v.InCombat || v.Active != "" || v.Round != 0 || v.TurnID != "" || scene.RealtimeMoveEpoch == epoch {
+		t.Fatalf("expected combat without a turn: %+v", v)
+	}
+	if route := scene.npcRoutes["source"]; route == nil || route.index >= 0 || route.reason != npcCombatPause {
+		t.Fatal("NPC route still running")
+	}
+	if _, ok := applyInitiative(scene, &maptools.InitiativeCommand{Operation: "next"}); ok {
+		t.Fatal("cannot advance an empty battle")
+	}
+	update("add", "a")
+	turn := scene.Initiative
+	if turn.Active != "a" || turn.Round != 1 || turn.TurnID == "" || len(turn.MovementReady) != 1 {
+		t.Fatalf("first participant did not get a turn: %+v", turn)
+	}
+	update("set", "source")
+	if len(scene.Initiative.Entries) != 2 || scene.Initiative.TurnID != turn.TurnID {
+		t.Fatalf("adding a participant changed the current turn: %+v", scene.Initiative)
+	}
+	update("remove", "source")
+	update("remove", "a")
+	if ss.CombatSceneID != scene.ID || scene.Initiative.Round != 0 || scene.Initiative.Active != "" {
+		t.Fatal("removing the last token should return to waiting")
+	}
+	update("end", "")
+	if ss.CombatSceneID != "" || scene.npcRoutes["source"] == nil || scene.npcRoutes["source"].index < 0 {
+		t.Fatal("NPC did not resume after empty battle")
+	}
+}
+
+func TestMapToolsInitiativeRoster(t *testing.T) {
+	scene := newScene("s", "test")
+	scene.Tokens = map[string]Token{"a": {}, "b": {}, "c": {}}
+	apply := func(cmd maptools.InitiativeCommand) {
+		t.Helper()
+		next, ok := applyInitiative(scene, &cmd)
+		if !ok {
+			t.Fatalf("rejected %+v", cmd)
+		}
+		scene.Initiative = next
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		apply(maptools.InitiativeCommand{Operation: "add", TokenID: id})
+	}
+	apply(maptools.InitiativeCommand{Operation: "start"})
+	apply(maptools.InitiativeCommand{Operation: "move", TokenID: "c", TargetTokenID: "b"})
+	if e := scene.Initiative.Entries[1]; e.TokenID != "c" || e.Score != 0 {
+		t.Fatal(scene.Initiative.Entries)
+	}
+	apply(maptools.InitiativeCommand{Operation: "move", TokenID: "a", TargetTokenID: "b", After: true})
+	if e := scene.Initiative.Entries[2]; e.TokenID != "a" || e.Score != -1 || scene.Initiative.Active != "a" || scene.Initiative.Round != 1 {
+		t.Fatal(scene.Initiative)
+	}
+	for _, cmd := range []maptools.InitiativeCommand{
+		{Operation: "add", TokenID: "a"},
+		{Operation: "move", TokenID: "a", TargetTokenID: "unknown"},
+	} {
+		if _, ok := applyInitiative(scene, &cmd); ok {
+			t.Fatal(cmd)
+		}
 	}
 }
 

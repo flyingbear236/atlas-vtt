@@ -1,6 +1,8 @@
 import {rectangleArea} from './area-editor.js';
 import {updateAssetArea} from '../scene/asset-selection.js';
 import {NPCDiagnostics} from './npc-diagnostics.js';
+import {groupsOf,groupNames,esc,icon,iconBtn,openNPCEditor} from './npc-editor.js';
+import {NPCBrush,unpackMask} from './npc-brush.js';
 import {paint} from '../themes/theme.js';
 
 export function mergeNPCAdmin(previous,patch){
@@ -37,100 +39,358 @@ export function npcInFrame(roster,box,pose){
  }).map(t=>t.id);
 }
 
-const fields=[
- ['group','Группа','text'],['speed','Скорость, ед/с',.001,10000,'any'],
- ['speedMin','Множитель от, ×',1,4,.1],['speedMax','Множитель до, ×',1,4,.1],
- ['waitMin','Ожидание от, с',1,86400],['waitMax','До, с',1,86400],
- ['stayMin','Пребывание от, с',1,86400],['stayMax','До, с',1,86400],
- ['visit','Вес посещения',0,1000],['wander','Вес прогулки',0,1000],['wait','Вес ожидания',0,1000],
- ['resume','После перехвата, с',0,86400],
- ['gaze','Взгляд на месте',[['travel','По ходу'],['random','Случайный'],['fixed','Фиксированный']]],
- ['angle','Угол, °',0,359.999,'any'],['territory','Граница','zones'],
- ['assigned','Выбор мест',[['false','Все доступные'],['true','Только назначенные']]],
- ['panicRadius','Радиус паники, м',0,10000,'any']
-];
-
-function button(text,run,style='subtle'){
- const b=document.createElement('button');b.type='button';b.textContent=text;b.className=style;b.onclick=run;return b;
-}
-function label(text,input){
- const l=document.createElement('label');l.textContent=text;l.append(input);return l;
-}
-function inputFor([key,title,type,max,step],value,zones){
- const mixed=value===undefined;
- if(type==='zones')type=[['','Весь этаж'],...zones.map(z=>[z.id,z.name])];
- if(Array.isArray(type)){
-  const input=document.createElement('select');
-  if(mixed)input.append(new Option('Разные','__mixed__',true,true));
-  for(const [id,name] of type)input.append(new Option(name,id,false,id===String(value)));
-  return input;
+export function npcActions(admin,ids){
+ const resume=[],disable=[];
+ for(const id of new Set(ids)){
+  const actor=admin.config.actors?.[id];
+  if(!actor?.enabled||(admin.statuses[id]?.manual??actor.manual))resume.push(id);
+  if(actor?.enabled)disable.push(id);
  }
- const input=document.createElement('input');
- if(type==='text'){input.type='text';input.maxLength=80;}
- else{input.type='number';input.min=type;input.max=max;input.step=step||1;}
- if(mixed)input.placeholder='Разные';else input.value=value;
- return input;
+ return {resume,disable};
+}
+
+export function groupedRoster(cfg,roster,query){
+ const q=query.trim().toLocaleLowerCase('ru'),groups=new Map(),filtered=[];
+ for(const g of groupNames(cfg))if(g.toLocaleLowerCase('ru').includes(q))groups.set(g,[]);
+ for(const t of roster){
+  const names=groupsOf(cfg.actors?.[t.id]?.settings);
+  if(q&&![t.name||t.id,...names].some(s=>s.toLocaleLowerCase('ru').includes(q)))continue;
+  filtered.push(t);
+  for(const name of names.length?names:['']){
+   if(!groups.has(name))groups.set(name,[]);
+   groups.get(name).push(t);
+  }
+ }
+ return {groups,filtered};
 }
 
 export class NPCManagement{
  constructor(options){
   Object.assign(this,options);
-  this.ids=new Set();
-  this.toggle=button('NPC',()=>this.report.minimized?this.report.setCompact(false):this.opened?this.close():this.open());
+  this.ids=new Set();this.collapsed=new Set();this.rows=new Map();this.masks=new Map();
+  this.toggle=document.createElement('button');this.toggle.type='button';this.toggle.textContent='Симуляция NPC';
   this.toggle.className='gm npc-toggle';this.toggle.hidden=true;this.toggle.title='Живая сцена и поведение NPC';
+  this.toggle.onclick=()=>this.report.minimized?this.report.setCompact(false):this.opened?this.close():this.open();
   this.stage.querySelector('.canvas-tools').append(this.toggle);
   this.panel=document.createElement('section');
   this.panel.className='npc-manager map-tool-panel';this.panel.hidden=true;
   this.panel.innerHTML=`
-   <header><strong>Живая сцена</strong><button type="button" class="subtle" data-close aria-label="Закрыть">×</button></header>
-   <div class="npc-controls" data-global></div>
-   <form data-speed-form class="npc-inline">
-    <label>Скорость всех NPC сцены, ×<input data-speed type="number" step="any" min="0.1" max="10" value="1" required></label>
-    <button type="submit">Применить</button>
-   </form>
-   <div class="npc-controls"><button type="button" data-add>＋ Пустые токены</button><button type="button" data-report>Диагностика ↗</button></div>
-   <form data-spawn hidden>
-    <label>Сколько токенов создать (1–512)<input data-amount type="number" min="1" max="512" step="1" value="10" required></label>
-    <label class="npc-check"><input type="checkbox" data-enable> Сразу включить поведение NPC</label>
-    <small>Токены сохранятся на текущем этаже. Если места мало, группа не создастся.</small>
-    <button type="submit" class="primary">Выделить область и создать</button>
-   </form>
-   <label class="npc-check"><input type="checkbox" data-auto> Временные места <small data-count></small></label>
-   <details data-zones><summary>Зоны интереса</summary><div data-zone-list></div><div data-editor></div></details>
-   <header><strong data-total></strong><button type="button" data-frame>Рамкой</button></header>
-   <div class="npc-controls"><input type="search" data-filter placeholder="Имя или группа" aria-label="Поиск по имени или группе"><button type="button" data-all>Все</button><button type="button" data-none>Снять</button></div>
-   <div class="npc-roster" data-roster></div>
-   <div class="npc-controls" data-actions></div>
-   <details data-settings><summary>Поведение выбранных</summary><form data-form></form></details>
-   <details data-diagnostics><summary>Счётчики сцены</summary><small data-work></small></details>`;
-  this.stage.append(this.panel);
+   <div class="npc-home" data-home>
+    <div class="scene-control">
+     <button class="scene-text" data-action="global" title="Настройки симуляции NPC">
+      <span class="state-line"><span data-dot class="dot"></span><span data-state></span></span><small data-active></small>
+     </button>
+     <button data-speed class="speed-chip" data-action="global" title="Настройки симуляции NPC"></button>
+     <button class="simulation-switch" data-action="pause" role="switch" aria-label="Симуляция NPC всей сцены" title="Индивидуальные настройки сохраняются"></button>
+     ${iconBtn('close','x','Закрыть панель')}
+    </div>
+    <button data-action="endEdit" hidden>Завершить правку карты</button>
+    <div class="dock-subnav"><button data-action="npc"></button><button data-action="zones"></button></div>
+    <section class="npc-page" data-list>
+     <div class="dock-tools">
+      <div class="row"><input type="search" data-filter placeholder="Имя или группа" aria-label="Имя или группа"><button data-action="spawn">+ NPC</button><button data-action="new">+ Группа</button></div>
+      <div class="list-meta"><span class="select-count" data-total></span><div class="spacer"></div><button data-action="all"></button><button data-action="none">Снять выбор</button></div>
+     </div>
+     <div class="roster-scroll" data-scroll><div data-entry></div><div class="roster" data-roster></div></div>
+     <div class="dock-bottom"><div class="selection-bar">
+      <div class="selection-actions"><button data-action="resume" class="primary"></button><button data-action="disable" class="danger-fill"></button></div>
+      <button data-action="behavior" class="behavior-open">${icon('gear')} Настроить поведение</button>
+     </div></div>
+    </section>
+    <section class="npc-page" data-places hidden>
+     <div class="zone-top"><strong data-zone-title></strong><button data-action="draw" class="primary">+ Нарисовать зону</button></div>
+     <div class="roster-scroll"><div class="zone-list" data-zone-list></div><div class="temp-row"><span class="dot" data-temp-dot></span><span data-count></span><div class="spacer"></div><button class="quiet" data-action="global">Настроить</button></div></div>
+    </section>
+    <div class="panel-footer"><span class="floor-note" data-floor></span><div class="spacer"></div><button data-action="report">Диагностика ↗</button></div>
+   </div>
+   <form class="npc-inspector" data-inspector hidden></form>`;
   this.el=name=>this.panel.querySelector('[data-'+name+']');
-  this.el('close').onclick=()=>this.close();
-  this.el('filter').oninput=()=>this.list();
-  this.el('all').onclick=()=>this.select(this.filtered.map(t=>t.id));
-  this.el('none').onclick=()=>this.select([]);
-  this.el('frame').onclick=()=>this.begin('selection');
-  this.report=new NPCDiagnostics(this);
-  this.el('report').onclick=()=>this.report.open();
-  this.el('speed-form').onsubmit=e=>{
-   e.preventDefault();
-   this.send({operation:'speed',speedScale:this.el('speed').valueAsNumber});
-  };
-  this.el('add').onclick=()=>this.showSpawn(!this.el('spawn').hidden);
-  this.el('spawn').onsubmit=e=>{
-   e.preventDefault();
-   this.begin('spawn');
-  };
-  this.el('auto').onchange=e=>this.send({operation:'automatic',value:e.target.checked});
-  for(const [op,title] of [['enable','Включить'],['pause','Пауза'],['resume','Возобновить'],['disable','Отключить']]){
-   this.el('actions').append(button(title,()=>this.send({operation:op,ids:[...this.ids]}),op==='enable'?'primary':'subtle'));
+  this.action=name=>this.panel.querySelector('[data-action="'+name+'"]');
+  this.inspector=this.el('inspector');
+  this.modal=document.createElement('dialog');this.modal.className='npc-modal';this.modal.setAttribute('aria-labelledby','npcModalTitle');
+  this.dialog=document.createElement('form');this.modal.append(this.dialog);
+  this.modal.oncancel=e=>{e.preventDefault();this.escape();};
+  this.modal.onclick=e=>{if(e.target===this.modal)this.endEditor();};
+  this.help=document.createElement('div');this.help.className='npc-help';this.help.hidden=true;
+  this.help.textContent='ЛКМ на карте и перетаскивание — выбрать NPC рамкой';
+  const template=document.createElement('template');template.innerHTML=`<div class="npc-drawing" data-drawing hidden><div class="draw-toolbar-row"><strong data-drawText></strong><button class="iconbtn quiet" data-cancelDrawing title="Отмена · Esc" aria-label="Отменить рисование">×</button></div><div data-brushTools class="map-brush-panel"><label>Кисть <input data-brushSize type="range" min="4" max="160" value="48"><output data-brushValue>48</output><span>ЛКМ</span></label><label>Ластик <input data-eraserSize type="range" min="4" max="160" value="32"><output data-eraserValue>32</output><span>ПКМ</span></label><div class="brush-toolbar-actions"><button data-action="clearBrush" title="Очистить нарисованную область">Очистить</button><button data-finishBrush class="primary" data-action="finishBrush">Готово</button></div></div></div>`;
+  this.tools=template.content.firstElementChild;
+  this.tool=k=>this.tools.querySelector('[data-'+k+']');
+  this.tool('cancelDrawing').onclick=()=>this.escape();
+  for(const name of ['brush','eraser']){
+   const slider=this.tool(name+'Size');slider.oninput=()=>{this.tool(name+'Value').value=slider.value;};
   }
-  this.el('settings').ontoggle=()=>{if(this.el('settings').open)this.settings();};
-  this.el('diagnostics').ontoggle=()=>this.diagnostics();
-  this.el('zones').ontoggle=()=>this.changed();
+  this.tools.querySelector('[data-action=clearBrush]').onclick=()=>{if(this.pendingSpawn)return;this.brush=new NPCBrush();this.changed();};
+  this.tool('finishBrush').onclick=()=>this.finishBrush();
+  this.stage.append(this.panel,this.tools,this.help);document.body.append(this.modal);
+  this.report=new NPCDiagnostics(this);
+  this.el('filter').oninput=()=>this.list();
+  this.el('home').onclick=e=>this.click(e);
+  this.el('home').onchange=e=>{
+   const d=e.target.dataset;
+   if(d.select)this.pick([d.select],e.target.checked);
+   if(d.group!==undefined)this.pick(this.groups.get(d.group).map(t=>t.id),e.target.checked);
+  };
+  this.el('scroll').onscroll=()=>this.paintRows();
+  this.resize=new ResizeObserver(()=>this.paintRows());
  }
  get admin(){return this.getState()?.npcAdmin;}
  get zones(){return Object.values(this.admin?.config.zones||{}).filter(z=>z.floorId===this.floor());}
+ get floorName(){return this.getState()?.floors?.[this.floor()]?.name||'Текущий этаж';}
+ get canFrame(){return this.opened&&!this.mode&&!this.editor&&!this.placeTab&&!this.report.visible&&!this.panel.hidden;}
+ key(){return JSON.stringify([this.getState()?.id,this.getState()?.scene?.id,this.floor()]);}
+ open(id){
+  if(!this.allowed()||!this.admin)return;
+  this.close();this.opened=true;this.context=this.key();
+  this.toggle.setAttribute('aria-pressed','true');this.panel.hidden=false;
+  this.el('filter').value='';this.placeTab=false;
+  if(id)this.ids.add(id);
+  this.refresh();this.resize.observe(this.el('scroll'));
+ }
+ close(){
+  this.report.close();this.toggle.setAttribute('aria-pressed','false');
+  this.opened=false;this.panel.hidden=true;this.mode='';this.cursor=this.gesture=this.draft=this.brush=this.pendingSpawn=null;this.ids.clear();
+  this.help.hidden=this.tools.hidden=true;this.resize.disconnect();
+  this.roster=[];this.filtered=[];this.byID=null;this.activeIDs=new Set();this.manualIDs=new Set();this.rows.clear();this.groups=null;this.lines=null;this.collapsed.clear();this.masks.clear();
+  this.el('roster').replaceChildren();this.el('entry').replaceChildren();this.el('zone-list').replaceChildren();
+  this.endEditor();this.changed();
+ }
+ edit(kind,draft){
+  this.gesture=null;this.editor=kind;this.help.hidden=true;
+  this.inspector.hidden=kind==='global'||kind==='spawn';this.el('home').hidden=!this.inspector.hidden;
+  if(kind==='zone'){
+   this.previewZone={...draft,image:draft.mask?unpackMask(draft.mask):null};
+   this.changed();
+  }
+  openNPCEditor(this,kind,draft);
+ }
+ endEditor(){
+  if(this.previewZone){this.previewZone=null;this.changed();}
+  this.modal.close();this.editor='';
+  for(const root of [this.dialog,this.inspector]){
+   root.onkeydown=root.onclick=root.onchange=root.oninput=root.onsubmit=null;root.replaceChildren();
+  }
+  this.inspector.hidden=true;this.el('home').hidden=false;
+  this.help.hidden=!this.canFrame;
+ }
+ showSpawn(){this.edit('spawn');}
+ sync(){
+  if(!this.opened)return;
+  if(!this.allowed()||this.context!==this.key()||!this.admin)this.close();else if(!this.report.minimized)this.refresh();
+ }
+ update(patch){
+  if(!this.opened)return;
+  if(patch.config){this.sync();return;}
+  if(this.report.minimized)return;
+  if(patch.temporary)this.count();
+  let buttonsChanged=false;
+  for(const id of Object.keys(patch.statuses)){
+   const manual=this.manualIDs.has(id);
+   this.trackState(id);
+   if(this.ids.has(id)&&manual!==this.manualIDs.has(id))buttonsChanged=true;
+   this.status(id);
+  }
+  if(buttonsChanged)this.buttons();
+  this.sceneInfo();
+  if(this.ids.size===1||patch.temporary)this.changed();
+ }
+ trackState(id){
+  const actor=this.admin.config.actors?.[id],status=this.admin.statuses[id];
+  const manual=status?.manual??actor?.manual;
+  if(manual)this.manualIDs.add(id);else this.manualIDs.delete(id);
+  if(actor?.enabled&&!manual&&!status?.stop)this.activeIDs.add(id);else this.activeIDs.delete(id);
+ }
+ sceneInfo(){
+  const cfg=this.admin.config,battle=this.getState().initiative?.inCombat;
+  const stopped=cfg.paused||battle||cfg.editing;
+  const active=stopped?0:this.activeIDs.size,enabled=this.enabled;
+  const msg='Вся сцена · работают '+active+' из '+enabled+' включённых'+(battle?' · бой':cfg.editing?' · правка карты':'');
+  if(this.el('active').textContent!==msg)this.el('active').textContent=msg;
+  const dot=this.el('dot'),cls='dot'+(cfg.paused?' off':stopped?' pause':'');
+  if(dot.className!==cls)dot.className=cls;
+ }
+ count(){
+  const cfg=this.admin.config,total=(this.admin.temporary||[]).filter(z=>z.floorId===this.floor()).length;
+  this.el('temp-dot').className='dot'+(cfg.automatic?'':' off');
+  this.el('count').textContent=cfg.automatic?'Временные места · '+total+' из '+(cfg.temporary?.count??5):'Временные места выключены';
+ }
+ refresh(){
+  const cfg=this.admin.config,state=this.getState();
+  this.enabled=0;this.activeIDs.clear();this.manualIDs.clear();
+  for(const [id,a] of Object.entries(cfg.actors||{})){
+   if(a.enabled)this.enabled++;
+   this.trackState(id);
+  }
+  this.sceneInfo();this.count();
+  this.action('endEdit').hidden=!cfg.editing;
+  this.el('state').textContent=cfg.paused?'Симуляция выключена':'Симуляция включена';
+  this.el('speed').textContent='×'+(cfg.speedScale||1).toLocaleString('ru');
+  this.action('pause').setAttribute('aria-checked',String(!cfg.paused));
+  this.roster=Object.values(state.tokenCatalog||state.tokens||{}).filter(t=>t.floorId===this.floor()&&this.eligible(t));
+  const live=this.byID=new Map(this.roster.map(t=>[t.id,t]));
+  for(const id of this.ids)if(!live.has(id))this.ids.delete(id);
+  this.el('floor').textContent=this.floorName+' · NPC '+this.roster.length;
+  this.action('npc').textContent='NPC · '+this.roster.length;
+  this.action('zones').textContent='Зоны интереса · '+this.zones.length;
+  this.el('zone-title').textContent='Зоны интереса · '+this.floorName;
+  this.el('zone-list').innerHTML=this.zones.map(z=>`<button class="zone-row" data-action="zone" data-id="${esc(z.id)}">
+   <span class="zone-icon">${icon('zone')}</span><span class="zone-text"><strong>${esc(z.name)}</strong>
+   <small>Вес ${z.weight} · ${z.activity==='stay'?'На месте':'Прогулка'}${z.groups?.length?' · '+esc(z.groups.join(', ')):''}</small></span>${icon('edit')}</button>`).join('')||'<p class="empty">На этаже пока нет зон интереса</p>';
+  for(const [id,item] of this.masks)if(item.data!==cfg.zones?.[id]?.mask)this.masks.delete(id);
+  this.tab(this.placeTab);
+ }
+ tab(places){
+  if(this.placeTab!==places)this.gesture=null;
+  this.placeTab=places;
+  this.action('zones').classList.toggle('selected',places);this.action('npc').classList.toggle('selected',!places);
+  this.el('list').hidden=places;this.el('places').hidden=!places;this.help.hidden=!this.canFrame;
+  if(!places)this.list();
+  this.changed();
+ }
+ click(e){
+  const b=e.target.closest('button');if(!b)return;
+  const {action,id,name}=b.dataset;
+  switch(action){
+   case 'close':this.close();break;
+   case 'global':this.edit('global');break;
+   case 'endEdit':this.send({operation:'editScene',value:false});break;
+   case 'pause':this.send({operation:'pauseScene',value:!this.admin.config.paused});break;
+   case 'report':this.report.open();this.help.hidden=true;break;
+   case 'npc':case 'zones':this.tab(action==='zones');break;
+   case 'draw':this.begin('zone');break;
+   case 'zone':this.edit('zone',this.admin.config.zones[id]);break;
+   case 'spawn':this.showSpawn();break;
+   case 'new':this.editGroup();break;
+   case 'rename':this.editGroup(name,b);break;
+   case 'collapse':
+    if(this.collapsed.has(name))this.collapsed.delete(name);else this.collapsed.add(name);
+    this.list();break;
+   case 'pick':this.pick([id],!this.ids.has(id));break;
+   case 'center':this.center(id);break;
+   case 'all':this.select(this.allSelected?[]:this.filtered.map(t=>t.id));break;
+   case 'none':this.select([]);break;
+   case 'behavior':if(this.ids.size)this.edit('behavior');break;
+   case 'resume':case 'disable':{
+    const ids=npcActions(this.admin,this.ids)[action];
+    if(ids.length)this.send({operation:action,ids});
+    break;
+   }
+  }
+ }
+ editGroup(old,anchor){
+  const host=this.el('entry'),ids=[...this.ids];
+  const input=document.createElement('input');input.type='text';input.className='group-edit';input.maxLength=80;
+  input.placeholder='Название новой группы';input.setAttribute('aria-label',old?'Название группы':input.placeholder);input.value=old||'';
+  if(anchor)anchor.replaceWith(input);else{
+   host.className='group-header';host.replaceChildren(input);this.el('scroll').scrollTop=0;
+  }
+  let done=false;
+  const finish=save=>{
+   if(done)return;
+   const name=input.value.trim();
+   if(save&&name!==old){
+    if(!name||name.includes(',')||groupNames(this.admin.config).includes(name)){
+     this.toast('Укажите уникальное название без запятой');input.focus();return;
+    }
+    if(!this.send(old?{operation:'renameGroup',group:old,name}:{operation:'createGroup',name,ids}))return;
+    if(old&&this.collapsed.delete(old))this.collapsed.add(name);
+    this.el('filter').value='';
+   }
+   done=true;host.replaceChildren();host.className='';this.list();
+  };
+  input.onkeydown=e=>{
+   if(['Enter','Escape'].includes(e.key)){e.preventDefault();e.stopPropagation();finish(e.key==='Enter');}
+  };
+  input.onblur=()=>finish(!!old&&!!input.value.trim()&&!groupNames(this.admin.config).includes(input.value.trim()));
+  input.focus();input.select();
+ }
+ list(){
+  const {groups,filtered}=groupedRoster(this.admin.config,this.roster,this.el('filter').value);
+  this.groups=groups;this.filtered=filtered;
+  this.lines=[];let y=0;
+  for(const [name,members] of groups){
+   this.lines.push({name,y});y+=37;
+   if(!this.collapsed.has(name))for(const t of members){this.lines.push({token:t,y});y+=53;}
+  }
+  this.el('roster').style.height=y+'px';
+  this.paintRows(true);this.buttons();
+ }
+ // Keep duplicate appearances in sync without building up to 512 × 32 rows.
+ paintRows(force=false){
+  if(!this.lines||!this.opened)return;
+  const scroll=this.el('scroll'),host=this.el('roster');
+  const top=scroll.scrollTop-80,bottom=top+scroll.clientHeight+200;
+  let lo=0,hi=this.lines.length;
+  while(lo<hi){const mid=(lo+hi)>>1;if(this.lines[mid].y<top)lo=mid+1;else hi=mid;}
+  let end=lo;while(end<this.lines.length&&this.lines[end].y<bottom)end++;
+  if(!force&&this.first===lo&&this.end===end)return;
+  this.first=lo;this.end=end;this.rows.clear();
+  host.innerHTML=this.lines.slice(lo,end).map(({token:t,name,y})=>{
+   if(!t){
+    const g=esc(name),closed=this.collapsed.has(name),count=this.groups.get(name).length;
+    return `<div class="group-header" style="top:${y}px">
+     <input type="checkbox" aria-label="Выбрать группу ${g||'Без группы'}" data-group="${g}" ${count?'':'disabled'}>
+     <button class="group-toggle" data-action="collapse" data-name="${g}" aria-expanded="${!closed}" title="${closed?'Развернуть':'Свернуть'}">${icon('chevron')}</button>
+     ${name?'<button class="group-title" data-action="rename" title="Переименовать группу" data-name="'+g+'">'+g+'</button>':'<span class="group-title">Без группы</span>'}
+     <span class="group-count">· ${count}</span></div>`;
+   }
+   const id=esc(t.id),title=esc(t.name||t.id);
+   return `<div class="npc-row" style="top:${y}px" data-npc-row="${id}">
+    <input type="checkbox" data-select="${id}" aria-label="Выбрать ${title}">
+    <span class="npc-avatar">${esc((t.name||'?')[0])}</span>
+    <button class="npc-name" data-action="pick" data-id="${id}" title="${title}"><strong>${title}</strong></button>
+    <span class="npc-status"><span class="dot"></span><span class="status-text"></span></span>
+    ${iconBtn('center','search','Центрировать на '+t.name,'data-id="'+id+'"')}</div>`;
+  }).join('')||(!this.lines.length?'<p class="empty">На этаже нет подходящих NPC</p>':'');
+  for(const row of host.querySelectorAll('[data-npc-row]')){
+   const id=row.dataset.npcRow;
+   if(!this.rows.has(id))this.rows.set(id,[]);
+   this.rows.get(id).push(row);
+   row.querySelector('.npc-avatar').style.backgroundColor=this.byID.get(id)?.color||this.color;
+  }
+  for(const id of this.rows.keys())this.status(id);
+  this.checks();
+ }
+ status(id){
+  const rows=this.rows.get(id);if(!rows)return;
+  const a=this.admin.config.actors?.[id],s=this.admin.statuses[id],manual=s?.manual??a?.manual;
+  const text=!a?.enabled?'Выключен':this.getState().initiative?.inCombat?'Бой':this.admin.config.paused?'Сцена выключена':manual?'Вручную':s?.stop||s?.activity||'Подготовка';
+  const kind=!a?.enabled?'off':manual||s?.stop||this.admin.config.paused||this.getState().initiative?.inCombat?'pause':'run';
+  for(const row of rows){
+   const note=row.querySelector('.npc-status');
+   if(note.lastElementChild.textContent!==text)note.lastElementChild.textContent=text;
+   note.title=s?.stop||text;note.className='npc-status '+kind;note.firstElementChild.className='dot '+kind;
+  }
+ }
+ pick(ids,on){
+  const next=new Set(this.ids);
+  for(const id of ids)if(on)next.add(id);else next.delete(id);
+  this.select([...next]);
+ }
+ select(ids){
+  if(ids.length>512){this.checks();this.toast('Выберите до 512 NPC');return;}
+  this.ids=new Set(ids);this.checks();this.buttons();this.changed();
+ }
+ checks(){
+  for(const [id,rows] of this.rows)for(const row of rows){
+   const on=this.ids.has(id);row.querySelector('input').checked=on;row.classList.toggle('selected',on);
+  }
+  for(const box of this.el('roster').querySelectorAll('[data-group]')){
+   const members=this.groups.get(box.dataset.group),n=members.filter(t=>this.ids.has(t.id)).length;
+   box.checked=n>0&&n===members.length;box.indeterminate=n>0&&n<members.length;
+  }
+ }
+ buttons(){
+  this.el('total').textContent=this.ids.size+' из '+this.roster.length+' выбрано';
+  this.allSelected=this.filtered.length>0&&this.filtered.every(t=>this.ids.has(t.id));
+  this.action('all').textContent=this.allSelected?'Снять всё':'Выбрать все';
+  this.action('none').hidden=!this.ids.size||this.allSelected;
+  const sets=npcActions(this.admin,this.ids);
+  for(const op of ['resume','disable']){
+   const b=this.action(op);b.textContent=(op==='resume'?'Возобновить ':'Выключить ')+sets[op].length;b.disabled=!sets[op].length;
+  }
+  const b=this.action('behavior');b.disabled=!this.ids.size;b.classList.toggle('primary',!!this.ids.size);
+ }
  send(npcEdit){
   if(!this.allowed()||!this.opened||this.context!==this.key())return false;
   const state=this.getState();
@@ -145,217 +405,131 @@ export class NPCManagement{
   if(new TextEncoder().encode(JSON.stringify(payload)).length>15000){this.toast('Слишком большая команда. Разделите группу на части');return false;}
   return this.queue('npcBehavior',payload);
  }
- showSpawn(hide=false){
-  this.el('spawn').hidden=hide;
-  if(!hide)this.el('amount').select();
- }
- spawn(bounds){
-  if(!this.allowed()||!this.opened||this.context!==this.key())return;
-  const state=this.getState(),count=this.el('amount').valueAsNumber;
-  if(!Number.isInteger(count)||count<1||count>512)return this.toast('Введите целое число от 1 до 512');
-  if(this.queue('npcSpawn',{sceneId:state.scene.id,floorId:this.floor(),previewRevision:state.previewRevision||0,
-   token:{color:this.color},npcSpawn:{count,bounds,enable:this.el('enable').checked}})){
-   this.showSpawn(true);this.toast('Отправлено на сервер · '+count+' токенов');
-  }
- }
- key(){return JSON.stringify([this.getState()?.id,this.getState()?.scene?.id,this.floor()]);}
- open(id){
-  if(!this.allowed()||!this.admin)return;
-  this.close();this.opened=true;this.context=this.key();
-  this.toggle.setAttribute('aria-pressed','true');this.panel.hidden=false;
-  this.el('filter').value='';this.el('editor').replaceChildren();
-  if(id)this.ids.add(id);
-  this.refresh();this.changed();
- }
- close(){
-  this.report.close();this.el('spawn').hidden=true;this.el('enable').checked=false;
-  this.toggle.setAttribute('aria-pressed','false');
-  this.opened=false;this.panel.hidden=true;this.mode='';this.gesture=null;this.draft=null;this.ids.clear();
-  this.roster=[];this.filtered=[];this.rows=new Map();
-  this.el('roster').replaceChildren();this.el('editor').replaceChildren();this.el('form').replaceChildren();
-  this.changed();
- }
- sync(){
-  if(!this.opened)return;
-  if(!this.allowed()||this.context!==this.key()||!this.admin)this.close();else if(!this.report.minimized)this.refresh();
- }
- update(patch){
-  if(!this.opened)return;
-  if(patch.config){this.sync();return;}
-  if(this.report.minimized)return;
-  if(patch.temporary)this.count();
-  for(const id of Object.keys(patch.statuses))this.status(id);
-  this.diagnostics();
-  if(this.ids.size===1||patch.temporary)this.changed();
- }
- count(){this.el('count').textContent='· '+(this.admin.temporary||[]).filter(z=>z.floorId===this.floor()).length;}
- refresh(){
-  const cfg=this.admin.config;
-  this.el('global').replaceChildren(
-   button(cfg.paused?'Снять паузу сцены':'Пауза сцены',()=>this.send({operation:'pauseScene',value:!cfg.paused}),cfg.paused?'primary':'subtle'),
-   button(cfg.editing?'Завершить правку':'Пауза для правки',()=>this.send({operation:'editScene',value:!cfg.editing}),cfg.editing?'primary':'subtle'));
-  if(document.activeElement!==this.el('speed'))this.el('speed').value=cfg.speedScale||1;
-  this.el('auto').checked=cfg.automatic;this.count();
-  const list=this.el('zone-list');list.replaceChildren();
-  for(const z of this.zones)list.append(button(z.name+' · вес '+z.weight,()=>this.editZone(z)));
-  list.append(button('＋ Нарисовать зону',()=>this.begin('zone')));
-  const state=this.getState();
-  this.roster=Object.values(state.tokenCatalog||state.tokens||{}).filter(t=>t.floorId===this.floor()&&this.eligible(t));
-  const live=new Set(this.roster.map(t=>t.id));
-  for(const id of this.ids)if(!live.has(id))this.ids.delete(id);
-  this.list();this.selectionChanged();this.diagnostics();this.changed();
- }
- list(){
-  const query=this.el('filter').value.trim().toLocaleLowerCase('ru'),cfg=this.admin.config;
-  const host=this.el('roster'),scroll=host.scrollTop;
-  this.rows=new Map();host.replaceChildren();
-  this.filtered=this.roster.filter(t=>(t.name+' '+(cfg.actors?.[t.id]?.settings.group||'')).toLocaleLowerCase('ru').includes(query));
-  for(const t of this.filtered.slice(0,512)){
-   const row=document.createElement('label'),check=document.createElement('input'),name=document.createElement('span'),note=document.createElement('small');
-   check.type='checkbox';check.checked=this.ids.has(t.id);
-   check.onchange=()=>{if(check.checked)this.ids.add(t.id);else this.ids.delete(t.id);this.selectionChanged();};
-   const group=cfg.actors?.[t.id]?.settings.group;
-   name.textContent=(t.name||t.id)+(group?' · '+group:'');row.append(check,name,note);
-   this.rows.set(t.id,{check,note});host.append(row);this.status(t.id);
-  }
-  if(!this.filtered.length)host.append('На этаже нет подходящих NPC');
-  if(this.filtered.length>512)host.append('Показаны первые 512. Уточните поиск');
-  host.scrollTop=scroll;
- }
- status(id){
-  const row=this.rows.get(id);if(!row)return;
-  const status=this.admin.statuses[id],enabled=this.admin.config.actors?.[id]?.enabled;
-  const text=status?.stop||status?.activity||(enabled?'Подготовка':'Отключён');
-  if(row.note.textContent!==text)row.note.textContent=text;
-  row.note.classList.toggle('npc-paused',!!status?.stop);
- }
- select(ids){
-  if(ids.length>512){this.toast('Выберите до 512 NPC');return;}
-  this.ids=new Set(ids);for(const [id,row] of this.rows)row.check.checked=this.ids.has(id);
-  this.selectionChanged();
- }
- selectionChanged(){
-  this.el('total').textContent='Выбрано '+this.ids.size+' из '+this.roster.length;
-  for(const b of this.el('actions').children)b.disabled=!this.ids.size;
-  if(this.el('settings').open)this.settings();
-  this.changed();
- }
- settings(){
-  const form=this.el('form');form.replaceChildren();
-  if(!this.ids.size){form.append('Сначала выберите NPC');return;}
-  const values=mixedSettings(this.admin,[...this.ids]),patch={},zones=this.zones;
-  const grid=document.createElement('div');grid.className='npc-fields';
-  for(const field of fields){
-   const [key,title]=field,input=inputFor(field,values[key],zones);
-   input.oninput=()=>{
-    if(input.value==='__mixed__'||input.type==='number'&&!input.value){delete patch[key];return;}
-    patch[key]=input.type==='number'?input.valueAsNumber:key==='assigned'?input.value==='true':input.value.trim();
-   };
-   grid.append(label(title,input));
-  }
-  const places=document.createElement('select');places.multiple=true;
-  for(const z of zones)places.append(new Option(z.name,z.id,false,values.places?.includes(z.id)));
-  places.onchange=()=>{patch.places=Array.from(places.selectedOptions,o=>o.value);};
-  const info=document.createElement('small');info.textContent='На каждый новый маршрут NPC выбирает множитель в заданном диапазоне с шагом 0,1. Множитель сцены действует дополнительно.';
-  const panic=document.createElement('small');panic.textContent='NPC реагирует на опасное действие рядом с исполнителем или целью и на опасный эффект у самого NPC. Радиус 0 отключает обе реакции. Без калибровки радиус измеряется в единицах карты.';
-  const help=document.createElement('small');help.textContent='0 с после перехвата — ручная пауза до команды «Возобновить». Меняются только отредактированные поля.';
-  const save=button('Применить к выбранным',null,'primary');save.type='submit';
-  form.append(grid,info,panic,help);
-  if(zones.length){
-   form.append(label(values.places?'Назначенные места':'Назначенные места · разные',places));
-   form.append(button('Очистить назначения',()=>{places.selectedIndex=-1;patch.places=[];}));
-  }
-  form.append(save);
-  form.onsubmit=e=>{
-   e.preventDefault();
-   if(!Object.keys(patch).length){this.toast('Выберите поля для изменения');return;}
-   if(('speedMin' in patch||'speedMax' in patch)&&(patch.speedMin??values.speedMin)>(patch.speedMax??values.speedMax)){
-    this.toast('Минимальный множитель не может превышать максимальный');return;
-   }
-   this.send({operation:'settings',ids:[...this.ids],settings:patch});
-  };
- }
- editZone(zone){
-  const host=this.el('editor'),form=document.createElement('form'),grid=document.createElement('div');
-  grid.className='npc-fields';host.replaceChildren(form);
-  const fields=[['name','Название','text'],['weight','Вес',0,1000],['stayMin','От, с',0,86400],['stayMax','До, с',0,86400],
-   ['activity','Занятие',[['stay','На месте'],['wander','Прогулка']]],['groups','Группы через запятую','text']];
-  const inputs={};
-  for(const field of fields){
-   const key=field[0],value=key==='groups'?(zone.groups||[]).join(', '):zone[key];
-   const input=inputFor(field,value);
-   if(key==='groups')input.maxLength=1500;else input.required=true;
-   grid.append(label(field[1],input));inputs[key]=input;
-  }
-  const read=()=>({...zone,name:inputs.name.value.trim(),weight:inputs.weight.valueAsNumber,
-   stayMin:inputs.stayMin.valueAsNumber,stayMax:inputs.stayMax.valueAsNumber,activity:inputs.activity.value,
-   groups:inputs.groups.value.split(',').map(g=>g.trim()).filter(Boolean)});
-  const save=button('Сохранить зону',null,'primary');save.type='submit';
-  const hint=document.createElement('small');hint.textContent='0–0 берёт время NPC. Пустой список разрешает все группы. Вес 0 оставляет только границу.';
-  form.append(grid,hint,button('Изменить границы на карте',()=>this.begin('zone',read())),save);
-  if(this.admin.config.zones?.[zone.id])form.append(button('Удалить зону',()=>{
-   if(confirm('Удалить зону «'+zone.name+'» из назначений?')&&this.send({operation:'deleteZone',zoneId:zone.id}))host.replaceChildren();
-  },'danger'));
-  form.append(button('Отмена',()=>{host.replaceChildren();this.draft=null;this.changed();}));
-  form.onsubmit=e=>{
-   e.preventDefault();const z=read();
-   if(z.stayMin>z.stayMax||!z.stayMin&&z.stayMax){this.toast('Укажите диапазон от 1 с или оставьте оба значения нулевыми');return;}
-   if(this.send({operation:'zone',zone:z})){host.replaceChildren();this.draft=null;this.changed();}
-  };
-  this.draft=zone;this.changed();inputs.name.focus();
- }
- begin(mode,zone){
+ begin(mode,draft){
   if(!this.prepare())return;
-  this.mode=mode;this.draft=zone;this.panel.hidden=true;
-  if(this.report?.visible)this.report.panel.hidden=true;
-  this.toast(mode==='spawn'?'Обведите место для '+this.el('amount').value+' токенов. Esc отменяет создание':mode==='selection'?'Обведите NPC рамкой. Esc отменяет выбор':'Обведите зону на карте. Esc отменяет действие');
+  this.endEditor();this.mode=mode;this.draft=draft;this.gesture=null;
+  this.panel.hidden=true;this.help.hidden=true;this.tools.hidden=false;
+  this.brush=new NPCBrush(mode==='zone'?draft:null);
+  this.tool('drawText').textContent=mode==='zone'?'Зона интереса':'Разместить NPC · '+draft.count;
+  this.tool('finishBrush').disabled=false;
+  this.tool('finishBrush').textContent=mode==='zone'?'Готово':'Создать '+draft.count+' токенов';
   this.changed();
+ }
+ stopDrawing(){
+  this.brush=this.gesture=this.cursor=this.draft=this.pendingSpawn=null;this.mode='';
+  this.panel.hidden=false;this.tools.hidden=true;this.help.hidden=!this.canFrame;this.changed();
+ }
+ spawnReceipt(cmd,error){
+  if(!this.pendingSpawn||cmd.sceneId!==this.getState()?.scene?.id||cmd.floorId!==this.floor()||cmd.npcSpawn.mask!==this.pendingSpawn.mask)return;
+  this.pendingSpawn=null;
+  if(error){
+   this.tool('finishBrush').disabled=false;
+   this.tool('finishBrush').textContent='Создать '+this.draft.count+' токенов';
+  }else this.stopDrawing();
+ }
+ finishBrush(){
+  if(this.pendingSpawn)return;
+  const area=this.brush.record();if(!area)return this.toast('Закрасьте область кистью');
+  const draft=this.draft;
+  if(this.mode==='spawn'){
+   if(!this.allowed()||!this.opened||this.context!==this.key())return;
+   const state=this.getState(),npcSpawn={...draft,...area};
+   if(new TextEncoder().encode(JSON.stringify(npcSpawn)).length>15000)return this.toast('Слишком много групп. Уменьшите выбор');
+   if(this.queue('npcSpawn',{sceneId:state.scene.id,floorId:this.floor(),previewRevision:state.previewRevision||0,
+    token:{color:this.color},npcSpawn})){
+    this.pendingSpawn=npcSpawn;
+    const finish=this.tool('finishBrush');finish.disabled=true;finish.textContent='Создание…';
+   }
+  }else{
+   this.stopDrawing();
+   this.edit('zone',{...(draft||{id:'place_'+(crypto.randomUUID?.()||Date.now()),floorId:this.floor(),name:'',weight:5,stayMin:0,stayMax:0,activity:'wander'}),...area});
+  }
  }
  escape(){
-  if(!this.opened)return false;
-  if(this.report?.minimized)return false;
-  if(!this.mode&&this.report?.visible){this.report.close();return true;}
-  if(this.mode){
-   this.gesture=null;this.mode='';this.panel.hidden=false;
-   if(this.report?.visible)this.report.panel.hidden=false;
-   this.changed();
-  }else this.close();
+  if(!this.opened||this.report.minimized)return false;
+  const picker=(this.modal.open?this.dialog:this.inspector).querySelector('.group-picker-trigger[aria-expanded=true]');
+  if(picker){picker.click();return true;}
+  if(this.report.visible){this.report.close();this.help.hidden=!this.canFrame;}
+  else if(this.mode){
+   const {mode,draft}=this;this.stopDrawing();
+   if(draft)this.edit(mode,draft);
+  }else if(this.gesture){this.gesture=null;this.changed();}
+  else if(this.editor)this.endEditor();
+  else this.close();
   return true;
  }
  down(e,point){
-  if(!this.mode||e.button!==0||!this.allowed())return false;
-  this.gesture={pointerId:e.pointerId,start:point,current:point};return true;
+  if(this.pendingSpawn)return true;
+  if(this.gesture||!this.allowed()||!(this.mode||this.canFrame))return false;
+  if(e.button!==0&&!(this.mode&&e.button===2))return false;
+  this.gesture={pointerId:e.pointerId,start:point,current:point,erase:e.button===2,base:e.shiftKey?[...this.ids]:[]};
+  if(this.mode)this.move(e,point);
+  return true;
  }
  move(e,point){
-  if(this.gesture?.pointerId!==e.pointerId)return false;
-  updateAssetArea(this.gesture,point,this.camera().scale);this.changed();return true;
+  const g=this.gesture;
+  if(g&&g.pointerId!==e.pointerId)return false;
+  if(this.mode){
+   const erase=g?.erase??!!(e.buttons&2),radius=Number(this.tool(erase?'eraserSize':'brushSize').value)/2/this.camera().scale;
+   if(g){this.brush.stroke(g.current,point,radius,erase);g.current=point;}
+   this.cursor={...point,erase,radius};
+  }else if(g)updateAssetArea(g,point,this.camera().scale);
+  else return false;
+  this.changed();return !!g;
  }
  up(e,point){
-  if(!this.gesture||this.gesture.pointerId!==e.pointerId)return false;
-  const g=this.gesture,mode=this.mode;if(point)this.move(e,point);
-  this.escape();
-  if(!point||!g.moved||!this.allowed()||this.context!==this.key())return true;
-  const bounds=npcRectangle(g.start,g.current);
-  if(mode==='spawn')this.spawn(bounds);
-  else if(mode==='selection')this.select(npcInFrame(this.roster,bounds,t=>this.pose(this.getState().tokens?.[t.id]||this.getState().tokenCatalog?.[t.id]||t)));
-  else this.editZone({...(this.draft||{id:'place_'+(crypto.randomUUID?.()||Date.now()),floorId:this.floor(),name:'',weight:5,stayMin:0,stayMax:0,activity:'stay'}),bounds});
+  const g=this.gesture;if(!g||g.pointerId!==e.pointerId)return false;
+  if(point)this.move(e,point);
+  this.gesture=null;this.changed();
+  if(!point||this.mode||!this.allowed()||this.context!==this.key())return true;
+  const state=this.getState(),pose=t=>this.pose(state.tokens?.[t.id]||state.tokenCatalog?.[t.id]||t);
+  if(g.moved){
+   const ids=npcInFrame(this.roster,npcRectangle(g.start,g.current),pose);
+   this.select([...new Set([...g.base,...ids])]);
+  }else{
+   const hit=this.roster.findLast(t=>{const p=pose(t);return Math.hypot(p.x-point.x,p.y-point.y)<=t.size/2;});
+   if(hit)this.select([...new Set([...g.base,hit.id])]);
+  }
   return true;
  }
  draw(ctx){
   if(!this.opened||this.report.minimized||!this.admin||this.context!==this.key())return;
   const scale=this.camera().scale;
   ctx.save();ctx.lineWidth=2/scale;ctx.setLineDash([6/scale,4/scale]);ctx.font=(12/scale)+'px sans-serif';
-  const box=(b,color,name)=>{
-   ctx.strokeStyle=color;ctx.strokeRect(b.left,b.top,b.right-b.left,b.bottom-b.top);
-   if(name){ctx.fillStyle=color;ctx.fillText(name,b.left,b.top-4/scale);}
+  const box=(b,color,name,image)=>{
+   ctx.strokeStyle=color;ctx.fillStyle=color;
+   if(image){
+    ctx.save();ctx.globalAlpha=.46;ctx.drawImage(image,b.left,b.top,b.right-b.left,b.bottom-b.top);ctx.restore();
+   }else ctx.strokeRect(b.left,b.top,b.right-b.left,b.bottom-b.top);
+   if(name)ctx.fillText(name,b.left,b.top-4/scale);
   };
-  if(this.el('zones').open||this.mode==='zone'){
-   for(const z of this.zones)if(z.id!==this.draft?.id)box(z.bounds,paint.accent,z.name);
+  if(this.placeTab){
+   for(const z of this.zones)if(z.id!==this.draft?.id&&z.id!==this.previewZone?.id){
+    if(z.mask&&!this.masks.has(z.id))this.masks.set(z.id,{data:z.mask,image:unpackMask(z.mask)});
+    box(z.bounds,paint.accent,z.name,this.masks.get(z.id)?.image);
+   }
+   if(this.previewZone)box(this.previewZone.bounds,paint.warning,this.previewZone.name,this.previewZone.image);
    for(const z of this.admin.temporary||[])if(z.floorId===this.floor())box(z.bounds,paint.ok);
-   if(this.draft)box(this.draft.bounds,paint.warning,this.draft.name);
   }
-  if(this.gesture)box(npcRectangle(this.gesture.start,this.gesture.current),paint.warning);
-  if(this.ids.size===1){
+  if(this.brush?.bounds)box(this.brush.bounds,paint.accent,'',this.brush.canvas);
+  if(this.mode&&this.cursor){
+   const {x,y,radius,erase}=this.cursor;
+   ctx.strokeStyle=erase?'#ff9e9e':paint.accent;ctx.setLineDash([]);ctx.beginPath();ctx.arc(x,y,radius,0,Math.PI*2);ctx.stroke();
+  }else if(this.gesture?.moved){
+   const b=npcRectangle(this.gesture.start,this.gesture.current);
+   box(b,paint.accent);ctx.fillStyle='#ffb75a30';ctx.fillRect(b.left,b.top,b.right-b.left,b.bottom-b.top);
+  }
+  if(!this.mode&&!this.placeTab&&this.ids.size){
+   ctx.strokeStyle=paint.accent;ctx.setLineDash([]);ctx.beginPath();
+   const state=this.getState();
+   for(const id of this.ids){
+    const t=state.tokens?.[id]||this.byID.get(id);if(!t)continue;
+    const p=this.pose(t),r=t.size/2+4/scale;
+    ctx.moveTo(p.x+r,p.y);ctx.arc(p.x,p.y,r,0,2*Math.PI);
+   }
+   ctx.stroke();ctx.setLineDash([6/scale,4/scale]);
+  }
+  if(!this.placeTab&&!this.mode&&this.ids.size===1){
    const id=this.ids.values().next().value,status=this.admin.statuses[id],t=this.getState().tokens?.[id];
    if(t&&status?.goal&&t.floorId===this.floor()){
     const at=this.pose(t);ctx.strokeStyle=paint.accent;ctx.beginPath();ctx.moveTo(at.x,at.y);
@@ -364,10 +538,5 @@ export class NPCManagement{
    }
   }
   ctx.restore();
- }
- diagnostics(){
-  if(!this.el('diagnostics').open||!this.admin)return;
-  const {work:w,scheduled,routes}=this.admin;
-  this.el('work').textContent='Маршруты '+routes+' · в очереди решений '+scheduled+' · решений '+w.Decisions+' · повторов '+w.Retries+' · поисков '+w.Searches+' · графов '+w.GraphBuilds+' · проверок рёбер '+w.EdgeChecks+' · пар аур '+w.AuraPairs+' · расчётов обзора '+w.SightSchedules+' · пакетов маршрутов '+w.PlanMessages+' · записей '+w.PlanEntries;
  }
 }

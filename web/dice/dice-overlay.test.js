@@ -130,9 +130,11 @@ test('new roll details refresh the reading time and duplicate messages keep the 
  t.mock.timers.enable({apis:['setTimeout']});
  try{
   const dice=runtimeFixture(),overlay=dice.overlay;
-  const event={executionId:'shot',sceneId:'scene',userId:'user',actionName:'Одиночный выстрел',
+  const event={executionId:'shot',sceneId:'scene',userId:'user',actionName:'Одиночный выстрел',modeName:'Выстрел',
    roll:{total:34,dice:[{count:1,sides:10,results:[1]}]},outcomes:[{stepId:"action",id:"miss",name:"Неудача"}]};
   dice.handle({type:'actionRoll',event});
+  assert.equal(overlay.querySelector('.dice-overlay-title').textContent,'Одиночный выстрел');
+  assert.equal(dice.events[0].actionName,'Одиночный выстрел · Выстрел');
   const before=dice.overlayCard.countdown;
   assert.equal(before.duration,3000);
   assert.deepEqual(before.frames,[{transform:'scaleX(1)'},{transform:'scaleX(0)'}]);

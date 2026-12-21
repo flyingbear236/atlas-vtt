@@ -75,11 +75,26 @@ function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=
  diskEdges(index,p,r,near);
  for(const edge of near){
   const e=edgeInDisk(edge,p,r);if(!e)continue;
-  for(let i=0;i<4;i+=2){const a=Math.atan2(e[i+1]-p.y,e[i]-p.x)-start;for(const delta of [-EPS,0,EPS]){const v=wrap(a+delta);if(v<span)events.push(v);}}
+  // A cone with a near circle spans 360 degrees, but a distant wall
+  // can only contribute endpoint events inside the long-range cone.
+  // Test the whole segment: a wall can cross the circle with both ends outside.
+  const coneOnly=shape.mode===3&&nearRadius<r&&!edgeInDisk(e,p,nearRadius);
+  for(let i=0;i<4;i+=2){
+   const a=Math.atan2(e[i+1]-p.y,e[i]-p.x)-start;
+   for(const delta of [-EPS,0,EPS]){
+    const v=wrap(a+delta);
+    if(v<span&&(!coneOnly||shape.limit(Math.abs(v-span/2),r)===r))events.push(v);
+   }
+  }
   if(requireAllEvents&&events.length>MAX_RAYS*4)return null;
  }
  events.sort((a,b)=>a-b);
- const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),count=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),shapeEvents=shape.events(r),budget=MAX_RAYS-count-1-shapeEvents.length;
+ const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),shapeEvents=shape.events(r);
+ const arc=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),available=MAX_RAYS-1-shapeEvents.length;
+ // On a marginal overflow spend a few fewer rays on the smooth arc.
+ // Keep every public obstacle event and at least 3/4 of the arc samples.
+ const count=requireAllEvents?Math.max(Math.ceil(arc*.75),Math.min(arc,available-unique.length)):arc;
+ const budget=available-count;
  // A bounded local approximation. The restricted view is clipped again by
  // the server polygon, so downsampling cannot grant additional visibility.
  if(requireAllEvents&&unique.length>budget)return null;
@@ -140,7 +155,7 @@ export class VisionPredictor{
   const changedSource=this.geometry!==source;
   const cache=this.cache,shapeMode=eye.shapeMode??1,nearRadius=eye.nearRadius??0,shapeOffset=eye.shapeOffset??0;
   const sameShape=cache&&cache.shapeMode===shapeMode&&cache.nearRadius===nearRadius&&cache.shapeOffset===shapeOffset;
-  const exact=sameShape&&samePoint(cache.pose,pose)&&headingDistance(cache.pose.heading,pose.heading)<=.01&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
+  const exact=sameShape&&samePoint(cache.pose,pose)&&(eye.angle>=360||headingDistance(cache.pose.heading,pose.heading)<=.01)&&cache.radius===eye.radius&&cache.angle===eye.angle&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry;
   if(!changedSource&&exact){cache.matched=matched;cache.pose.stable=!!pose.stable;cache.pose.confirmed=!!pose.confirmed;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   if(!pose.confirmed&&!pose.done&&!changedSource&&sameShape&&!cache.pose.confirmed&&cache.restricted===restricted&&cache.publicGeometry===publicGeometry&&cache.radius===eye.radius&&cache.angle===eye.angle&&now-this.lastBuild+FRAME_JITTER_MS<this.interval){this.pending=true;return cache.contour===null?vision:this.compose(vision,i,cache.contour,restricted,cache.pose);}
   const started=this.now();
@@ -163,7 +178,7 @@ export class VisionPredictor{
   // its boundary is also used as an occlusion index.
   const outside=restricted&&!polygonContains(base,pose);
   const blocked=!restricted&&(source.smoke||[]).some(poly=>polygonContains(poly,pose));
-  const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,pose.heading,outside?null:this.index,publicGeometry,shapeMode,nearRadius,shapeOffset);
+  const contour=blocked?[]:radialContour(pose,eye.radius,eye.angle,eye.angle>=360?0:pose.heading,outside?null:this.index,publicGeometry,shapeMode,nearRadius,shapeOffset);
   const ms=this.now()-started;
   this.lastCalcMs=ms;this.lastBuild=now;this.cache={pose:{...pose},contour,radius:eye.radius,angle:eye.angle,shapeMode,nearRadius,shapeOffset,restricted,publicGeometry,matched};
   if(contour===null){this.display=null;this.noteMaskCost(0);diagnostics?.count('prediction_geometry_limit');diagnostics?.sample('prediction_fallback_cpu_ms',ms);return vision;}
@@ -171,8 +186,8 @@ export class VisionPredictor{
   return this.compose(vision,i,contour,restricted,this.cache.pose);
  }
  compose(vision,i,contour,restricted,pose){
-  // Keep the live layer inside the server envelope. Only confirmed terrain
-  // can be lit beyond it while the next movement acknowledgement is in flight.
+  // Keep the live layer inside the server envelope. FogOfWar can present
+  // the public terrain separately without changing entity visibility.
   restricted ||= !!vision.fog&&!pose.confirmed;
   const previous=this.display;
   if(previous&&previous.index===i&&previous.contour===contour&&previous.restricted===restricted&&

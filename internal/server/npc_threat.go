@@ -104,10 +104,11 @@ func (d npcDanger) allowsPath(from geom.ScenePoint, path []geom.ScenePoint) bool
 // path is safe. Fall back to the same search result before giving up.
 func (scene *Scene) npcSafeTrajectory(ss *Session, t Token, speed float64, boundary *SceneRegion, path []geom.ScenePoint, danger npcDanger) ([]geom.ScenePoint, bool) {
 	varied := scene.npcTrajectory(ss, t, speed, boundary, path)
-	if danger.allowsPath(auraPoint(t), varied) {
+	territory := scene.npcTerritory(t.ID)
+	if danger.allowsPath(auraPoint(t), varied) && territory.allowsPath(auraPoint(t), varied) {
 		return varied, true
 	}
-	return path, danger.allowsPath(auraPoint(t), path)
+	return path, danger.allowsPath(auraPoint(t), path) && territory.allowsPath(auraPoint(t), path)
 }
 
 func npcShotForAction(ss *Session, scene *Scene, req ActionExecutionRequest, at time.Time) *npcShot {
@@ -441,7 +442,7 @@ func (s *Server) npcEscape(ss *Session, scene *Scene, t Token, danger geom.Scene
 			}
 			// A ray only proposes a leg. Always check actual movement rules.
 			checks--
-			if boundary != nil && !npcContains(*boundary, q) || !CanOccupyTokenPoint(scene, t.FloorID, q) ||
+			if boundary != nil && (!npcContains(*boundary, q) || !scene.npcTerritory(t.ID).allows(start, q)) || !CanOccupyTokenPoint(scene, t.FloorID, q) ||
 				!scene.npcCanWalk(t.FloorID, g.presets, start, q) {
 				continue
 			}

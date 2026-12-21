@@ -154,6 +154,8 @@ type InitiativeCommand struct {
 	EffectTimeDisabled *bool           `json:"effectTimeDisabled,omitempty"`
 	Operation          string          `json:"operation"`
 	TokenID            string          `json:"tokenId,omitempty"`
+	TargetTokenID      string          `json:"targetTokenId,omitempty"`
+	After              bool            `json:"after,omitempty"`
 	Score              float64         `json:"score,omitempty"`
 	RoundSeconds       float64         `json:"roundSeconds,omitempty"`
 }

@@ -188,12 +188,6 @@
 .media-library .media-picker-confirm{font-size:13px;font-weight:700;min-height:34px;background:var(--selected);color:var(--accent)}
 .media-dialog .media-head{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
 .media-dialog .media-grow{flex:1}
-.media-transform .media-head{justify-content:space-between;margin-bottom:12px}
-.media-transform .media-head button{padding:3px 8px;font-size:19px}
-.media-transform form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.media-transform label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
-.media-transform input{width:100%;min-width:0}
-.media-transform form :is(label:first-child,button){grid-column:1/-1}
 @container gallery (max-width:290px){
  .media-library .media-dropzone button:nth-child(2) span{display:none}
  .media-library .media-toolbar select{max-width:76px}

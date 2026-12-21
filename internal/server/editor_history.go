@@ -95,6 +95,8 @@ func editorLabel(kind string) string {
 		return "Правка слоя"
 	case "floorCreate", "floorDelete", "floorUpdate":
 		return "Правка этажа"
+	case bestiaryEdit:
+		return "Папки бестиария"
 	case "mediaLibrary":
 		return "Медиатека"
 	case "transitionVisibility":

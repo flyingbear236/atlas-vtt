@@ -11,6 +11,7 @@ import (
 type bestiaryEntry struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
+	Folder         string   `json:"folder,omitempty"`
 	Preset         bool     `json:"preset,omitempty"`
 	Persistent     bool     `json:"persistent,omitempty"`
 	TokenID        string   `json:"tokenId,omitempty"`
@@ -23,10 +24,10 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 	entries := make([]bestiaryEntry, 0, len(registry.Presets)+len(session.CharacterInstances))
 	for _, preset := range registry.Presets {
 		asset := resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID
-		entries = append(entries, bestiaryEntry{ID: preset.ID, Name: preset.Name, Preset: true, AvatarAssetID: asset, ArtworkAssetID: asset})
+		entries = append(entries, bestiaryEntry{ID: preset.ID, Name: preset.Name, Preset: true, Folder: session.Bestiary.path("p:"+preset.ID, preset), AvatarAssetID: asset, ArtworkAssetID: asset})
 	}
 	for _, c := range session.CharacterInstances {
-		entry := bestiaryEntry{ID: c.ID, Name: c.Name, Persistent: c.Persistent}
+		entry := bestiaryEntry{ID: c.ID, Name: c.Name, Persistent: c.Persistent, Folder: session.Bestiary.Items["c:"+c.ID].Path}
 		owners := map[string]bool{}
 		refs := session.characterReferences[c.ID]
 		for ref := range refs {
@@ -85,7 +86,7 @@ func (s *Server) readBestiary(w http.ResponseWriter, session *Session, sceneID s
 		fail(w, http.StatusInternalServerError, "Registry повреждён")
 		return
 	}
-	reply(w, map[string]any{"entries": bestiaryEntries(session, sceneID, registry)})
+	reply(w, map[string]any{"entries": bestiaryEntries(session, sceneID, registry), "directories": session.Bestiary.directories(), "revision": session.Bestiary.Revision, "registry": session.RegistryRevision})
 }
 
 // Invalidate only on catalogue metadata changes; resource ticks and movement

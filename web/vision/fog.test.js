@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {FogOfWar,fogRasterBudget} from './fog.js';
-import {VisionMask,maskRasterSize,visionContains} from './vision.js';
+import {VisibleWalls,VisionMask,maskRasterSize,visionContains} from './vision.js';
 import {VisionPredictor} from './vision-prediction.js';
-import {MapToolsRuntime} from '../map/map-tools.js';
+import {SettingsCenter} from '../ui/settings.js';
 
 const state=()=>({id:'c',scene:{id:'s'},you:{id:'u'},previewRevision:1,currentFloorId:'low',
  floors:{low:{},high:{}},vision:{floorId:'low',mode:'selected',hideOutsideVision:true,fog:{id:'g',step:2},masks:[]}});
@@ -109,6 +109,21 @@ test('replacing a hybrid tile preserves its neighbors and coalesces pending vers
  assert.deepEqual(path.rectangles,[[130,0,.5,.5]]);
 });
 
+test('a late tile cannot cover previously displayed cells, but a grid reset can',t=>{
+ installPaths(t);
+ const f=new FogOfWar(),s=state(),tile=Buffer.alloc(512);
+ tile[0]=1;f.configure(s);
+ const patch=()=>packet([{x:0,y:0,bits:tile.toString('base64')}]);
+ f.accept(patch(),s);
+ f.frame(s.vision,false,0);
+ tile[0]=3;assert.ok(f.accept(patch(),s));
+ tile[0]=0;assert.equal(f.accept(patch(),s),false);
+ f.frame(s.vision,false,1);
+ assert.deepEqual(f.floors.get('low').visiblePath(2,view).rectangles,[[0,0,4,2]]);
+ s.vision.fog.id='fresh';f.configure(s);
+ assert.equal(f.floors.get('low').visiblePath(2,view).rectangles.length,0);
+});
+
 test('geometry preparation continues across frames and overview retains isolated partial cells',t=>{
  installPaths(t);
  const f=new FogOfWar(),s=state(),v=s.vision;
@@ -129,10 +144,11 @@ test('geometry preparation continues across frames and overview retains isolated
  assert.equal(f.overview,false);
 });
 
-test('a highly fragmented tile falls back to confirmed complete blocks',t=>{
+test('overflowing detail never removes complete cells from a fragmented tile',t=>{
  installPaths(t);
  const f=new FogOfWar(),s=state(),base=Buffer.alloc(512),detail=Buffer.alloc(8191);
  base.fill(255,448);
+ base[320]=4; // isolated cell (2,40) outside any complete 8x8 block
  detail[0]=1;
  for(let cell=0;cell<819;cell++){
   const offset=1+cell*10;
@@ -143,7 +159,8 @@ test('a highly fragmented tile falls back to confirmed complete blocks',t=>{
  f.accept(packet([{x:0,y:0,bits:base.toString('base64'),detail:detail.toString('base64')}]),s);
  f.frame(s.vision,false,0);
  const floor=f.floors.get('low'),path=floor.visiblePath(2,view);
- assert.deepEqual(path.rectangles,[[0,112,128,16]]);
+ assert.deepEqual(path.rectangles.slice(0,2),[[4,80,2,2],[0,112,128,16]]);
+ assert.ok(path.rectangles.length<=2048);
  assert.equal(floor.tiles.get('0,0').shape.emergency,true);
 });
 
@@ -197,7 +214,7 @@ test('changing floors releases geometry and limits the trail under frequent turn
  f.paint(null,{floorId:'low'});
 });
 
-test('unconfirmed movement lights only explored terrain outside the authorized live area',t=>{
+test('public movement presents terrain immediately without granting discovery or live visibility',t=>{
  installPaths(t);
  const s=state(),predictor=new VisionPredictor();
  const v={...s.vision,predictionGeometryPublic:true,predictionGeometry:{edges:[],smoke:[]},
@@ -210,10 +227,21 @@ test('unconfirmed movement lights only explored terrain outside the authorized l
  f.configure(s);
  f.accept(packet([{x:0,y:0}]),s);
  f.frame(v,false,1,display);
+ assert.equal(f.terrainPrediction,true);
+ assert.equal(visionContains(display,'low',23,10),false);
+ const clips=[];
+ f.clipLive({clip:path=>clips.push(path)});
+ assert.equal(clips.length,2);
+ assert.equal(f.trail.length,0);
  const calls=[];
  f.paint({save(){},restore(){},setTransform(){},fill(){calls.push(this.globalAlpha);},clip(path){calls.push(path.rectangles);}},
   {floorId:'low',scale:1,x:0,y:0,padX:0,padY:0,w:200,h:200});
- assert.deepEqual(calls,[.4,[[0,0,128,128]],1]);
+ assert.deepEqual(calls,[.4]);
+ f.frame(v,true,2,display);
+ assert.equal(f.terrainPrediction,false);
+ const strict={...v,predictionGeometryPublic:false,predictionGeometry:null};
+ f.frame(strict,false,3,new VisionPredictor().render(strict,pose,{now:3}));
+ assert.equal(f.terrainPrediction,false);
  assert.equal(predictor.render(v,{...pose,confirmed:true},{now:30}).predictionClips,null);
  assert.ok(predictor.render(v,{...pose,x:16},{now:31}).predictionClips);
 });
@@ -227,7 +255,7 @@ test('public turns move the terrain mask immediately, but never grant live visib
  const pose={id:'a',floorId:'low',x:10,y:10,heading:180,stable:true};
  const display=predictor.render(v,pose,{now:1});
  f.configure(s);f.frame(v,false,1,display);
- assert.equal(f.terrainTurn,true);
+ assert.equal(f.terrainPrediction,true);
  assert.equal(visionContains(display,'low',5,10),false);
  assert.equal(f.floors.get('low').tiles.size,0);
  const clips=[];
@@ -242,8 +270,33 @@ test('public turns move the terrain mask immediately, but never grant live visib
  assert.equal(mask.cache.clips,null);
  const privateView={...v,predictionGeometryPublic:false,predictionGeometry:null};
  f.frame(privateView,false,80,predictor.render(privateView,pose,{now:80}));
- assert.equal(f.terrainTurn,false);
+ assert.equal(f.terrainPrediction,false);
 });
+test('wall dashes follow the current terrain on turns and movement before a server update',()=>{
+ const f=new FogOfWar(),s=state(),predictor=new VisionPredictor(),walls=new VisibleWalls();
+ const lines=[{edge:[5,0,5,20],color:'#ded6be'}];
+ const v={...s.vision,predictionGeometryPublic:true,predictionGeometry:{edges:[lines[0].edge]},
+  masks:[[{x:10,y:10},{x:20,y:0},{x:20,y:20}]],
+  predictionEyes:[{id:'a',center:{x:10,y:10},radius:12,heading:0,angle:90}]};
+ f.configure(s);
+ const draw=display=>{
+  const cuts=[];
+  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},stroke(){},moveTo(x,y){cuts.push(y);},lineTo(x,y){cuts.push(y);}};
+  walls.draw(ctx,lines,display,'low',{x:0,y:0,scale:1},{right:20,bottom:20},null,false,f);
+  return cuts;
+ };
+ for(const [now,heading,y] of [[0,165,10],[50,180,10],[100,180,11],[150,195,11]]){
+  const display=predictor.render(v,{id:'a',floorId:'low',x:10,y,heading,stable:true},{now});
+  f.frame(v,false,now,display);
+  const [top,bottom]=draw(display);
+  const at=angle=>y-5*Math.tan(angle*Math.PI/180);
+  assert.ok(Math.abs(top-at(heading+45))<1e-5&&Math.abs(bottom-at(heading-45))<1e-5);
+  assert.equal(visionContains(display,'low',6,y),false);
+  f.frame(v,true,now,display);
+  assert.deepEqual(draw(display),[]);
+ }
+});
+
 test('confirmed terrain survives slow packets, then resets on grid change',t=>{
  installPaths(t);
  const f=new FogOfWar(),s=state();
@@ -280,25 +333,25 @@ test('a budgeted rebuild retains the last complete view until all replacements a
  assert.equal(floor.previousPath,null);
  assert.equal(f.diagnostics(s,30).fog_age_ms,20);
 });
-test('GM switch preserves other settings and reset requires confirmation and revision',t=>{
- const node=()=>({dataset:{},style:{},append(){},after(){},addEventListener(){},setAttribute(){},getContext(){return {};}});
- const {document,confirm}=globalThis;
- t.after(()=>Object.assign(globalThis,{document,confirm}));
- globalThis.document={createElement:node,createTextNode:text=>text,getElementById:node};
+test('GM switch preserves other settings and reset requires confirmation and revision',async t=>{
+ const previous=globalThis.confirm;
+ t.after(()=>{globalThis.confirm=previous;});
  const s={obstacleSettings:{fieldOfView:true,collisions:true},obstacleSettingsRevision:5},commands=[];
  let gm=true;
- const tools=new MapToolsRuntime({board:{...node(),parentElement:node()},dock:node(),combatSettingsMount:node(),
-  getState:()=>s,isGM:()=>gm,queue:(type,payload)=>commands.push({type,...payload})});
- tools.obstacleChecks.fogOfWar.checked=true;
- tools.obstacleChecks.fogOfWar.onchange();
- assert.deepEqual(commands.shift(),{type:'setObstacleSettings',expectedObstacleSettingsRevision:5,obstacleSettings:{...s.obstacleSettings,fogOfWar:true}});
+ const tools=Object.assign(Object.create(SettingsCenter.prototype),{
+  allowed:()=>gm,state:()=>s,values:()=>({}),status(){},dialog:{open:false},
+  queue:(type,payload)=>commands.push({type,...payload})
+ });
+ await tools.change('fogMode','fog');
+ tools.pending=null;
+ assert.deepEqual(commands.shift(),{type:'setObstacleSettings',expectedObstacleSettingsRevision:5,obstacleSettings:{...s.obstacleSettings,fogOfWar:true,hideOutsideVision:false}});
  s.obstacleSettings.fogOfWar=true;s.obstacleSettingsRevision++;
  globalThis.confirm=()=>false;
- tools.resetFog.onclick();
+ await tools.action('resetFog');
  gm=false;globalThis.confirm=()=>true;
- tools.resetFog.onclick();
+ await tools.action('resetFog');
  assert.equal(commands.length,0);
- gm=true;tools.resetFog.onclick();
+ gm=true;await tools.action('resetFog');
  assert.deepEqual(commands,[{type:'resetFog',expectedObstacleSettingsRevision:6}]);
 });
 

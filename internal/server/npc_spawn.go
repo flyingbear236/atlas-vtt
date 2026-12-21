@@ -11,6 +11,8 @@ import (
 )
 
 type npcSpawnRequest struct {
+	Groups []string    `json:"groups,omitempty"`
+	Mask   npcMask     `json:"mask,omitempty"`
 	Count  int         `json:"count"`
 	Bounds SceneRegion `json:"bounds"`
 	Enable bool        `json:"enable"`
@@ -22,7 +24,7 @@ type npcSpawnRequest struct {
 func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float64, at time.Time) ([]geom.ScenePoint, error) {
 	b := req.Bounds
 	width, height := b.Right-b.Left, b.Bottom-b.Top
-	if !b.valid() || !maptools.ValidTokenSize(size) || width < size || height < size ||
+	if !req.Mask.valid() || !b.valid() || !maptools.ValidTokenSize(size) || width < size || height < size ||
 		!geom.ValidNumber(b.Left) || !geom.ValidNumber(b.Right) || !geom.ValidNumber(b.Top) || !geom.ValidNumber(b.Bottom) {
 		return nil, fmt.Errorf("Выберите область не меньше размера токена")
 	}
@@ -56,7 +58,7 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 			continue
 		}
 		p := geom.ScenePoint{X: b.Left + (float64(i%cols)+.5)*dx, Y: b.Top + (float64(i/cols)+.5)*dy}
-		if CanOccupyTokenPoint(scene, floor, p) {
+		if req.Mask.fits(b, p, size/2) && CanOccupyTokenPoint(scene, floor, p) {
 			points = append(points, p)
 			if len(points) == req.Count {
 				return points, nil
@@ -74,7 +76,18 @@ func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (
 		return nil, fmt.Errorf("Проверьте этаж, лимит сцены и количество токенов (1–512)")
 	}
 	oldBehavior := scene.NPCBehavior
-	if req.Enable && oldBehavior != nil && len(oldBehavior.Actors)+req.Count > maxNPCRoutesPerScene {
+	configured := req.Enable || len(req.Groups) > 0
+	if len(req.Groups) > 32 {
+		return nil, fmt.Errorf("Выберите до 32 групп")
+	}
+	seen := map[string]bool{}
+	for _, g := range req.Groups {
+		if seen[g] || g != "" && !validNPCGroup(g) {
+			return nil, fmt.Errorf("Проверьте группы NPC")
+		}
+		seen[g] = true
+	}
+	if configured && oldBehavior != nil && len(oldBehavior.Actors)+req.Count > maxNPCRoutesPerScene {
 		return nil, fmt.Errorf("На сцене можно настроить до 512 NPC")
 	}
 	size := maptools.NormalizedMapTools(scene.MapTools).DefaultTokenSize
@@ -117,11 +130,34 @@ func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (
 		ids = append(ids, t.ID)
 	}
 	scene.runtime = nil
-	if req.Enable {
-		next, _, err := scene.editNPCs(ss, &npcEdit{Operation: "enable", IDs: ids})
+	if configured {
+		op := "enable"
+		if !req.Enable {
+			op = "disable"
+		}
+		next, _, err := scene.editNPCs(ss, &npcEdit{Operation: op, IDs: ids})
 		if err != nil {
 			rollback()
 			return nil, err
+		}
+		if len(req.Groups) > 0 {
+			for i, id := range ids {
+				if g := req.Groups[i%len(req.Groups)]; g != "" {
+					a := next.Actors[id]
+					a.Settings.Groups = []string{g}
+					next.Actors[id] = a
+				}
+			}
+			for _, g := range req.Groups {
+				if g != "" {
+					next.Groups = append(next.Groups, g)
+				}
+			}
+			next.Groups = next.groupNames()
+			if err := next.validate(); err != nil {
+				rollback()
+				return nil, err
+			}
 		}
 		scene.NPCBehavior = next
 	}

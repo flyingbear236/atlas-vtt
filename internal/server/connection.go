@@ -14,7 +14,9 @@ import (
 
 	"planar/internal/diagnostics"
 	geom "planar/internal/geometry"
+	"planar/internal/maptools"
 	"planar/internal/raster"
+	"planar/internal/vision"
 )
 
 type peer struct {
@@ -236,6 +238,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		ID: id(), Name: req.Name, Invite: id(), Members: map[string]*Member{m.ID: m}, Keys: keys,
 		Assets: map[string]raster.Asset{}, CampaignRevision: 1, RegistryRevision: 1, CharacterRevision: 1, LibraryRevision: 1, DefinitionOperations: map[string]DefinitionOperationReceipt{}, Scenes: map[string]*Scene{sceneID: scene},
 		Ruleset:            cloneRulesetSnapshot(s.defaultRuleset),
+		CombatSettings:     maptools.CombatSettings{ActionRollMode: "manual", TurnIndicator: "arrow"},
+		VisionVisual:       &vision.VisionVisualSettings{SoftEdges: true, EntityFade: true, ShapeMode: 3, NearRadius: 1.4, ShapeOffset: .3, RevealMS: 100, CombatMoveMS: 180},
 		CharacterInstances: map[string]CharacterInstance{}, characterReferences: map[string]map[CharacterTokenReference]struct{}{},
 	}
 	if len(ss.Ruleset.Characters) != 0 {

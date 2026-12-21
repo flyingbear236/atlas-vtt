@@ -1,5 +1,5 @@
-# ATLAS VTT — Counter-Strike 2 / Competitive: настольная адаптация v14 — единый выстрел и оружейные особенности
-# Контракт ATLAS по руководству v8. Для проверки условий оружия нужен движок с поддержкой modes.requirements.
+# ATLAS VTT — Counter-Strike 2 / Competitive v15 — папки бестиария и причины недоступности действий
+# Контракт ATLAS по руководству v9. Для проверки условий оружия нужен движок с поддержкой modes.requirements.
 # Это авторская пошаговая модель компьютерной игры, а не физическая симуляция.
 #
 # НАСТРОЙКА ГМа
@@ -23,8 +23,9 @@
 #    экземпляра из stock.loaded и stock.reserve, объявленных в resource_fields.
 #    По умолчанию оружие заряжено, резерв соответствует initial_reserve.
 #    Для магазинного оружия резерв — число полных магазинов; для поштучного
-#    пополнения — число запасных зарядов. Остатки видны в инвентаре и группе
-#    действий оружия; расход отображается у соответствующего действия.
+#    пополнения — число запасных зарядов. Остатки видны в инвентаре и шапке оружия.
+#    Наведи курсор на недоступное действие или нажми на него, чтобы узнать причину.
+#    Например, с одним патроном Glock-18 стреляет одиночным, но тройка недоступна.
 #    Готовые шаблоны сохраняют явно заданные остатки, включая нулевые значения.
 #    При замене магазина остаток патронов теряется; резерв уменьшается на один.
 #    Игровое обновление Valve 18.03.2026: магазин заменяется целиком;
@@ -379,7 +380,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "source.shot_s", movement = "source.fire_move" } } }
@@ -397,10 +398,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 2", message = "Для выстрела нужно минимум 2 патрона" }
+  { when = "source.stock.loaded >= 2", message = "Для тройки нужно хотя бы 2 патрона" }
 ], cost = { time = 2.5 } } }
 roll = "1d100 + stat.aim + source.accuracy - 12 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(3, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 12 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - 12 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -416,10 +417,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 2", message = "Для выстрела нужно минимум 2 патрона" }
+  { when = "source.stock.loaded >= 2", message = "Для дуплета нужны 2 патрона" }
 ], cost = { time = 2 } } }
 roll = "1d100 + stat.aim + source.accuracy - 8 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(2, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 8 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -435,7 +436,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = 1.5 } } }
@@ -453,7 +454,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "source.tap_s + 1" } } }
@@ -471,7 +472,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = 2.5 } } }
@@ -489,10 +490,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 2", message = "Для выстрела нужно минимум 2 патрона" }
+  { when = "source.stock.loaded >= 2", message = "Для быстрой серии нужно хотя бы 2 патрона" }
 ], cost = { time = 1.75 } } }
 roll = "1d100 + stat.aim + source.accuracy - source.shot_penalty - 14 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(3, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 14 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 14 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -508,10 +509,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 4", message = "Для выстрела нужно минимум 4 патрона" }
+  { when = "source.stock.loaded >= 4", message = "Для длинной серии нужно хотя бы 4 патрона" }
 ], cost = { time = 4 } } }
 roll = "1d100 + stat.aim + source.accuracy - source.shot_penalty - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(6, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r4 = "if(var.rounds >= 4, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r5 = "if(var.rounds >= 5, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r6 = "if(var.rounds >= 6, 1d100 + stat.aim + source.accuracy - source.shot_penalty - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.head_dc, 1, 0) + if(var.rounds >= 4 AND var.r4 >= var.head_dc, 1, 0) + if(var.rounds >= 5 AND var.r5 >= var.head_dc, 1, 0) + if(var.rounds >= 6 AND var.r6 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0) + if(var.rounds >= 4 AND var.r4 >= var.hit_dc AND var.r4 < var.head_dc, 1, 0) + if(var.rounds >= 5 AND var.r5 >= var.hit_dc AND var.r5 < var.head_dc, 1, 0) + if(var.rounds >= 6 AND var.r6 >= var.hit_dc AND var.r6 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -527,10 +528,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 2", message = "Для выстрела нужно минимум 2 патрона" }
+  { when = "source.stock.loaded >= 2", message = "Для контрольной тройки нужно хотя бы 2 патрона" }
 ], cost = { time = 3.5 } } }
 roll = "1d100 + stat.aim + source.accuracy - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(3, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -546,7 +547,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = 2 } } }
@@ -564,7 +565,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = 3.25 } } }
@@ -582,7 +583,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = 1.75 } } }
@@ -600,10 +601,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 2", message = "Для выстрела нужно минимум 2 патрона" }
+  { when = "source.stock.loaded >= 2", message = "Для повторного выстрела нужны 2 патрона" }
 ], cost = { time = 3.75, movement = 900 } } }
 roll = "1d100 + stat.aim + source.accuracy - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(2, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 12 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -619,10 +620,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 4", message = "Для выстрела нужно минимум 4 патрона" }
+  { when = "source.stock.loaded >= 4", message = "Для непрерывного огня нужно хотя бы 4 патрона" }
 ], cost = { time = 5, movement = 1800 } } }
 roll = "1d100 + stat.aim + source.accuracy - source.shot_penalty - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(6, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - source.shot_penalty - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r4 = "if(var.rounds >= 4, 1d100 + stat.aim + source.accuracy - 5 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r5 = "if(var.rounds >= 5, 1d100 + stat.aim + source.accuracy + 3 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r6 = "if(var.rounds >= 6, 1d100 + stat.aim + source.accuracy + 3 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.head_dc, 1, 0) + if(var.rounds >= 4 AND var.r4 >= var.head_dc, 1, 0) + if(var.rounds >= 5 AND var.r5 >= var.head_dc, 1, 0) + if(var.rounds >= 6 AND var.r6 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0) + if(var.rounds >= 4 AND var.r4 >= var.hit_dc AND var.r4 < var.head_dc, 1, 0) + if(var.rounds >= 5 AND var.r5 >= var.hit_dc AND var.r5 < var.head_dc, 1, 0) + if(var.rounds >= 6 AND var.r6 >= var.hit_dc AND var.r6 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -638,10 +639,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 4", message = "Для выстрела нужно минимум 4 патрона" }
+  { when = "source.stock.loaded >= 4", message = "Для плотной серии нужно хотя бы 4 патрона" }
 ], cost = { time = 4.5, movement = 1500 } } }
 roll = "1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(5, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r3 = "if(var.rounds >= 3, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r4 = "if(var.rounds >= 4, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", r5 = "if(var.rounds >= 5, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.head_dc, 1, 0) + if(var.rounds >= 4 AND var.r4 >= var.head_dc, 1, 0) + if(var.rounds >= 5 AND var.r5 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0) + if(var.rounds >= 3 AND var.r3 >= var.hit_dc AND var.r3 < var.head_dc, 1, 0) + if(var.rounds >= 4 AND var.r4 >= var.hit_dc AND var.r4 < var.head_dc, 1, 0) + if(var.rounds >= 5 AND var.r5 >= var.hit_dc AND var.r5 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -657,10 +658,10 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Выстрел", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" },
-  { when = "source.stock.loaded >= 2", message = "Для выстрела нужно минимум 2 патрона" }
+  { when = "source.stock.loaded >= 2", message = "Для двойного залпа нужны 2 заряда" }
 ], cost = { time = 3.5 } } }
 roll = "1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { rounds = "min(2, source.stock.loaded)", base_damage = "source.damage", hit_dc = "48 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", head_dc = "95 + clamp(target.stat.cover, 0, 30) + target.stat.evasion", r2 = "if(var.rounds >= 2, 1d100 + stat.aim + source.accuracy - 15 - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0), -1000)", heads = "if(roll >= var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.head_dc, 1, 0)", bodies = "if(roll >= var.hit_dc AND roll < var.head_dc, 1, 0) + if(var.rounds >= 2 AND var.r2 >= var.hit_dc AND var.r2 < var.head_dc, 1, 0)", head_damage = "floor(var.heads * var.base_damage * source.head_factor)", body_damage = "var.bodies * var.base_damage", raw = "var.head_damage + var.body_damage", protected = "if(target.stat.vest, var.body_damage, 0) + if(target.stat.helmet, var.head_damage, 0)", nominal = "floor(var.protected * (100 - source.armor_ratio) / 100)", absorbed = "min(var.nominal, max(0, target.stat.armor.current) * 2)", armor_loss = "ceil(var.absorbed / 2)", hp_loss = "min(max(0, target.stat.hp.current), max(0, var.raw - var.absorbed))", reward = "if(target.stat.hp.current > 0 AND var.hp_loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -674,7 +675,7 @@ tags = ["action.reload"]
 description = "Только при полностью пустом магазине: замена за 1 с, расход одного запасного магазина."
 target = "source"
 modes = { standard = { name = "Перезарядить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded == 0", message = "Экстренная перезарядка доступна только при пустом магазине" },
   { when = "source.stock.reserve > 0", message = "Нет запасных магазинов" }
 ], cost = { time = 1 } } }
@@ -689,10 +690,11 @@ tags = ["action.reload"]
 description = "Два заряда за 1,25 с, если есть место и резерв для обоих."
 target = "source"
 modes = { standard = { name = "Перезарядить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded >= 0", message = "Некорректное число патронов" },
-  { when = "source.stock.loaded + 2 <= source.capacity", message = "Нет места для двух патронов" },
-  { when = "source.stock.reserve >= 2", message = "В резерве нужно минимум 2 патрона" }
+  { when = "source.stock.loaded + 2 <= source.capacity", message = "Нет места для двух зарядов" },
+  { when = "source.stock.reserve > 0", message = "Нет запасных зарядов" },
+  { when = "source.stock.reserve >= 2", message = "Нужно 2 запасных заряда" }
 ], cost = { time = 1.25 } } }
 apply = [{ path = "source.stock.loaded", formula = "value + 2" }, { path = "source.stock.reserve", formula = "value - 2" }]
 message = "{actor.name}: {source.name} — добавлены два заряда."
@@ -707,7 +709,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -724,7 +726,7 @@ tags = ["action.reload"]
 description = "Заменяет магазин целиком; оставшиеся в нем патроны теряются. Резерв измеряется полными магазинами."
 target = "source"
 modes = { standard = { name = "Перезарядить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded >= 0", message = "Некорректное число патронов" },
   { when = "source.stock.loaded < source.capacity", message = "Магазин полон" },
   { when = "source.stock.reserve > 0", message = "Нет запасных магазинов" }
@@ -740,10 +742,10 @@ tags = ["action.reload"]
 description = "Поштучное пополнение: один заряд из резерва в оружие."
 target = "source"
 modes = { standard = { name = "Перезарядить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded >= 0", message = "Некорректное число патронов" },
   { when = "source.stock.loaded < source.capacity", message = "Магазин полон" },
-  { when = "source.stock.reserve > 0", message = "Нет запасных патронов" }
+  { when = "source.stock.reserve > 0", message = "Нет запасных зарядов" }
 ], cost = { time = "source.reload_s" } } }
 apply = [{ path = "source.stock.loaded", formula = "value + 1" }, { path = "source.stock.reserve", formula = "value - 1" }]
 message = "{actor.name}: {source.name} — добавлен один заряд."
@@ -761,7 +763,7 @@ target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Удар", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 1.0 } } }
 roll = "1d100 + stat.aim - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { raw = "35", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -776,7 +778,7 @@ target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Удар", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2.0 } } }
 roll = "1d100 + stat.aim - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { raw = "65", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -792,7 +794,7 @@ target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Применить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded == 1", message = "Нет заряда" }
 ], cost = { time = 2 } } }
 roll = "1d100 + stat.aim - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
@@ -810,7 +812,7 @@ target = "select(point)"
 spatial_category = "grenade"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Бросить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 area = { mode = "instant", effect = "effect.he", shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "blast" }
 consume = "source"
@@ -826,7 +828,7 @@ target = "select(point)"
 spatial_category = "grenade"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Бросить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 area = { mode = "instant", grant = { effect = "effect.flash", duration = 6 }, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "blast" }
 consume = "source"
@@ -842,7 +844,7 @@ target = "select(point)"
 spatial_category = "grenade"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Бросить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 area = { mode = "persistent", effect = "effect.smoke", duration = 18, retain_on_exit = false, color = "#b9c1c1", visible = true, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "gas", blocks_vision = false, public_preview = true, actor_effects = ["smoke"] }
 consume = "source"
@@ -858,7 +860,7 @@ target = "select(point)"
 spatial_category = "grenade"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Бросить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 area = { mode = "persistent", effect = "effect.fire", duration = 12, tick_at = "turn_start", retain_on_exit = false, color = "#e2a36e", visible = true, public_preview = true, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "fire" }
 consume = "source"
@@ -873,7 +875,7 @@ target = "select(point)"
 spatial_category = "grenade"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Бросить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 consume = "source"
 message = "{actor.name}: использована ложная граната; шум определяет ГМ."
@@ -887,7 +889,7 @@ target = "select(object)"
 spatial_category = "interaction"
 range = { formula = "3", unit = "m" }
 modes = { standard = { name = "Осмотреть", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 1 } } }
 roll = "1d100 + stat.aim - if(stat.blind, 45, 0)"
 message = "{actor.name}: осмотр, результат {roll}."
@@ -902,7 +904,7 @@ target = "select(object)"
 spatial_category = "interaction"
 range = { formula = "2", unit = "m" }
 modes = { standard = { name = "Взаимодействовать", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 1 } } }
 message = "{actor.name}: взаимодействие с {target.name}."
 ui = { tab = "tactics", section = "Взаимодействия", order = 20, view = "list" }
@@ -916,8 +918,9 @@ description = "Игровая установка на разрешенной т�
 target = "select(object)"
 spatial_category = "interaction"
 range = { formula = "2", unit = "m" }
-modes = { standard = { name = "Установка", when = "stat.team == 'Т'", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+modes = { standard = { name = "Установка", requirements = [
+  { when = "stat.hp.current > 0", message = "Выбыл" },
+  { when = "stat.team == 'Т'", message = "Установить C4 могут только Т" }
 ], cost = { time = 3.2 } } }
 message = "{actor.name}: попытка установки C4."
 ui = { tab = "tactics", section = "Цель раунда", order = 30, view = "list" }
@@ -930,8 +933,9 @@ description = "5 с с набором; без набора два непреры
 target = "select(object)"
 spatial_category = "interaction"
 range = { formula = "2", unit = "m" }
-modes = { standard = { name = "Обезвреживание", when = "stat.team == 'КТ'", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+modes = { standard = { name = "Обезвреживание", requirements = [
+  { when = "stat.hp.current > 0", message = "Выбыл" },
+  { when = "stat.team == 'КТ'", message = "Обезвредить C4 могут только КТ" }
 ], cost = { time = 5 } } }
 message = "{actor.name}: попытка обезвреживания C4."
 ui = { tab = "tactics", section = "Цель раунда", order = 40, view = "list" }
@@ -942,7 +946,10 @@ name = "Прервать обезвреживание"
 tags = ["action.interact"]
 description = "Сбрасывает личный прогресс; ГМ также сбрасывает его при прерывании другими действиями."
 target = "self"
-modes = { standard = { name = "Прервать", when = "stat.team == 'КТ' AND stat.defusing", cost = {  } } }
+modes = { standard = { name = "Прервать", requirements = [
+  { when = "stat.team == 'КТ'", message = "Обезвредить C4 могут только КТ" },
+  { when = "stat.defusing", message = "Обезвреживание ещё не начато" }
+], cost = {} } }
 apply = { path = "actor.stat.defusing.base", formula = "false" }
 message = "{actor.name}: обезвреживание прервано."
 ui = { tab = "tactics", section = "Цель раунда", order = 50, view = "list", visibility = "conditional", visible_when = "stat.defusing" }
@@ -976,7 +983,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -996,7 +1003,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -1016,7 +1023,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -1036,7 +1043,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -1056,7 +1063,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -1076,7 +1083,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = "max(3.5, source.tap_s)", movement = "source.fire_move" } } }
@@ -1095,7 +1102,7 @@ target = "select(character)"
 spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded > 0", message = "Магазин пуст" },
   { when = "source.stock.loaded <= source.capacity", message = "Число патронов превышает ёмкость магазина" }
 ], cost = { time = 2 } } }
@@ -1115,7 +1122,7 @@ target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 roll = "1d100 + stat.aim + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
 var = { camp_bonus = "round(10 - 20 * (reaction.radius - reaction.min_radius) / (reaction.max_radius - reaction.min_radius))", raw = "65", loss = "min(max(0, target.stat.hp.current), var.raw)", reward = "if(target.stat.hp.current > 0 AND var.loss >= target.stat.hp.current AND target.stat.team != stat.team, min(source.reward, max(0, 16000 - stat.cash)), 0)" }
@@ -1133,7 +1140,7 @@ target = "select(character)"
 spatial_category = "melee"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Исполнить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" },
+  { when = "stat.hp.current > 0", message = "Выбыл" },
   { when = "source.stock.loaded == 1", message = "Нет заряда" }
 ], cost = { time = 2 } } }
 roll = "1d100 + stat.aim + var.camp_bonus - if(stat.blind, 45, 0) - if(stat.smoked, 25, 0)"
@@ -1150,7 +1157,7 @@ tags = ["action.defend", "action.prepare"]
 primary_tag = "action.defend"
 target = "self"
 modes = { standard = { name = "Уклониться", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 1.5 } } }
 reaction = { only = true, target_when = "target.stat.team != stat.team AND target.stat.hp.current > 0", trigger = "defend", targets = "all", visibility = false, auto = true, uses = 1, priority = 40, reserve_cost = false, prepare_cost = { time = 1.5 } }
 grant = { effect = "effect.evasion", duration = 6 }
@@ -2169,6 +2176,7 @@ buy_team = "Т"
 actions = ["action.plant"]
 
 [preset.t_pistol]
+folder = "Террористы/Штурмовики"
 name = "Т — стартовый боец"
 kind = "character"
 description = "Пистолетный раунд; без закупки. ГМ назначает носителя C4."
@@ -2187,6 +2195,7 @@ object = "object.knife"
 equipped = true
 
 [preset.ct_pistol]
+folder = "Контртеррористы/Штурмовики"
 name = "КТ — стартовый боец"
 kind = "character"
 description = "Пистолетный раунд; без закупки."
@@ -2205,6 +2214,7 @@ object = "object.knife"
 equipped = true
 
 [preset.t_carrier]
+folder = "Террористы/Поддержка"
 name = "Т — носитель C4"
 kind = "character"
 description = "Стартовый боец с единственной C4 команды."
@@ -2228,6 +2238,7 @@ object = "object.c4"
 equipped = true
 
 [preset.t_rifle]
+folder = "Террористы/Штурмовики"
 name = "Т — стрелок"
 kind = "character"
 description = "Основной комплект с дымом и световой гранатой."
@@ -2267,6 +2278,7 @@ object = "object.flash"
 equipped = true
 
 [preset.ct_rifle]
+folder = "Контртеррористы/Штурмовики"
 name = "КТ — стрелок"
 kind = "character"
 description = "Основной комплект с дымом и осколочной гранатой."
@@ -2306,6 +2318,7 @@ object = "object.he"
 equipped = true
 
 [preset.t_entry]
+folder = "Террористы/Штурмовики"
 name = "Т — штурмовик"
 kind = "character"
 description = "Подвижный комплект с MAC-10 и гранатами."
@@ -2350,6 +2363,7 @@ object = "object.molotov"
 equipped = true
 
 [preset.ct_entry]
+folder = "Контртеррористы/Штурмовики"
 name = "КТ — штурмовик"
 kind = "character"
 description = "Комплект с MP9 и гранатами."
@@ -2389,6 +2403,7 @@ object = "object.incendiary"
 equipped = true
 
 [preset.t_sniper]
+folder = "Террористы/Снайперы"
 name = "Т — снайпер"
 kind = "character"
 description = "Снайперский комплект с AWP."
@@ -2423,6 +2438,7 @@ object = "object.smoke"
 equipped = true
 
 [preset.ct_sniper]
+folder = "Контртеррористы/Снайперы"
 name = "КТ — снайпер"
 kind = "character"
 description = "Снайперский комплект с AWP."
@@ -2457,6 +2473,7 @@ object = "object.smoke"
 equipped = true
 
 [preset.ct_defuser]
+folder = "Контртеррористы/Поддержка"
 name = "КТ — сапер"
 kind = "character"
 description = "Винтовка и набор обезвреживания."
@@ -2501,6 +2518,7 @@ object = "object.flash"
 equipped = true
 
 [preset.t_support]
+folder = "Террористы/Поддержка"
 name = "Т — поддержка"
 kind = "character"
 description = "Galil и набор гранат."
@@ -2550,6 +2568,7 @@ object = "object.molotov"
 equipped = true
 
 [preset.ct_support]
+folder = "Контртеррористы/Поддержка"
 name = "КТ — поддержка"
 kind = "character"
 description = "FAMAS и набор гранат."
@@ -2599,6 +2618,7 @@ object = "object.incendiary"
 equipped = true
 
 [preset.t_eco]
+folder = "Террористы/Штурмовики"
 name = "Т — экономный комплект"
 kind = "character"
 description = "Desert Eagle, нож и Zeus; остаток денег задает ГМ."
@@ -2623,6 +2643,7 @@ equipped = true
 stock = { loaded = 1, reserve = 0 }
 
 [preset.ct_eco]
+folder = "Контртеррористы/Штурмовики"
 name = "КТ — экономный комплект"
 kind = "character"
 description = "P250 и нож; остаток денег задает ГМ."
@@ -2826,7 +2847,7 @@ target = "select(door)"
 spatial_category = "interaction"
 range = { formula = "2", unit = "m" }
 modes = { standard = { name = "Открыть", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 1 } } }
 door = "open"
 ui = { tab = "tactics", section = "Взаимодействия", order = 22, view = "list" }
@@ -2838,7 +2859,7 @@ target = "select(door)"
 spatial_category = "interaction"
 range = { formula = "2", unit = "m" }
 modes = { standard = { name = "Закрыть", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 1 } } }
 door = "close"
 ui = { tab = "tactics", section = "Взаимодействия", order = 23, view = "list" }
@@ -2852,7 +2873,7 @@ target = "select(point)"
 spatial_category = "grenade"
 range = { formula = "source.range_m", unit = "m" }
 modes = { standard = { name = "Бросить", requirements = [
-  { when = "stat.hp.current > 0", message = "Персонаж выбыл" }
+  { when = "stat.hp.current > 0", message = "Выбыл" }
 ], cost = { time = 2 } } }
 area = { mode = "persistent", effect = "effect.dense_smoke", duration = 18, retain_on_exit = false, color = "#808080", visible = true, shape = "circle", radius = { formula = "source.radius", unit = "m" }, category = "gas", blocks_vision = true, public_preview = true, actor_effects = ["smoke"] }
 consume = "source"
@@ -2907,6 +2928,7 @@ steps = [{ id = "target", kind = "target", next = "aim" }, { id = "aim", kind = 
 ui = { tab = "tactics", section = "Полигон", order = 120, view = "list" }
 
 [preset.t_gunner]
+folder = "Террористы/Поддержка"
 name = "Т — пулемётчик"
 kind = "character"
 description = "Готовый комплект с Negev; Большой магазин, слабый одиночный и устойчивый продолжительный огонь; медленная перезарядка."
@@ -2946,6 +2968,7 @@ object = "object.molotov"
 equipped = true
 
 [preset.t_heavy_gunner]
+folder = "Террористы/Поддержка"
 name = "Т — тяжёлый пулемётчик"
 kind = "character"
 description = "Готовый комплект с M249; Пулемёт с более удобным одиночным, хорошим бронепробитием и ёмким магазином."
@@ -2985,6 +3008,7 @@ object = "object.he"
 equipped = true
 
 [preset.t_scout]
+folder = "Террористы/Снайперы"
 name = "Т — разведчик"
 kind = "character"
 description = "Готовый комплект с SSG 08; Лёгкая снайперская винтовка, высокая точность и мобильность; серия означает два последовательных выстрела."
@@ -3024,6 +3048,7 @@ object = "object.smoke"
 equipped = true
 
 [preset.t_breacher]
+folder = "Террористы/Штурмовики"
 name = "Т — ближний бой"
 kind = "character"
 description = "Готовый комплект с Sawed-Off; Большой урон, менее точный выстрел; серия — два последовательных выстрела."
@@ -3063,6 +3088,7 @@ object = "object.molotov"
 equipped = true
 
 [preset.t_marksman]
+folder = "Террористы/Снайперы"
 name = "Т — оптический стрелок"
 kind = "character"
 description = "Готовый комплект с SG 553; Оптическая винтовка с точным одиночным и высоким бронепробитием; медленнее в серии."
@@ -3102,6 +3128,7 @@ object = "object.flash"
 equipped = true
 
 [preset.t_auto_sniper]
+folder = "Террористы/Снайперы"
 name = "Т — самозарядный снайпер"
 kind = "character"
 description = "Готовый комплект с G3SG1; Полуавтоматическая снайперская винтовка, быстрый повторный выстрел и большой магазин."
@@ -3141,6 +3168,7 @@ object = "object.he"
 equipped = true
 
 [preset.t_mobile]
+folder = "Террористы/Штурмовики"
 name = "Т — мобильный стрелок"
 kind = "character"
 description = "Готовый комплект с P90; Большой магазин и много выстрелов за атаку; низкий урон отдельного попадания."
@@ -3180,6 +3208,7 @@ object = "object.smoke"
 equipped = true
 
 [preset.ct_gunner]
+folder = "Контртеррористы/Поддержка"
 name = "КТ — пулемётчик"
 kind = "character"
 description = "Готовый комплект с Negev; Большой магазин, слабый одиночный и устойчивый продолжительный огонь; медленная перезарядка."
@@ -3219,6 +3248,7 @@ object = "object.incendiary"
 equipped = true
 
 [preset.ct_heavy_gunner]
+folder = "Контртеррористы/Поддержка"
 name = "КТ — тяжёлый пулемётчик"
 kind = "character"
 description = "Готовый комплект с M249; Пулемёт с более удобным одиночным, хорошим бронепробитием и ёмким магазином."
@@ -3258,6 +3288,7 @@ object = "object.he"
 equipped = true
 
 [preset.ct_scout]
+folder = "Контртеррористы/Снайперы"
 name = "КТ — разведчик"
 kind = "character"
 description = "Готовый комплект с SSG 08; Лёгкая снайперская винтовка, высокая точность и мобильность; серия означает два последовательных выстрела."
@@ -3297,6 +3328,7 @@ object = "object.smoke"
 equipped = true
 
 [preset.ct_breacher]
+folder = "Контртеррористы/Штурмовики"
 name = "КТ — ближний бой"
 kind = "character"
 description = "Готовый комплект с MAG-7; Мощный дробовик с магазинной перезарядкой; серия — два последовательных выстрела."
@@ -3336,6 +3368,7 @@ object = "object.incendiary"
 equipped = true
 
 [preset.ct_marksman]
+folder = "Контртеррористы/Снайперы"
 name = "КТ — оптический стрелок"
 kind = "character"
 description = "Готовый комплект с AUG; Оптическая винтовка с точным одиночным и хорошей защитопробиваемостью."
@@ -3375,6 +3408,7 @@ object = "object.flash"
 equipped = true
 
 [preset.ct_auto_sniper]
+folder = "Контртеррористы/Снайперы"
 name = "КТ — самозарядный снайпер"
 kind = "character"
 description = "Готовый комплект с SCAR-20; Полуавтоматическая снайперская винтовка с точной парой выстрелов и большим магазином."
@@ -3414,6 +3448,7 @@ object = "object.he"
 equipped = true
 
 [preset.ct_mobile]
+folder = "Контртеррористы/Штурмовики"
 name = "КТ — мобильный стрелок"
 kind = "character"
 description = "Готовый комплект с P90; Большой магазин и много выстрелов за атаку; низкий урон отдельного попадания."
@@ -3453,6 +3488,7 @@ object = "object.smoke"
 equipped = true
 
 [preset.spatial_shooter]
+folder = "Тестовые персонажи/Пространственные действия"
 name = "Полигон — стрелок"
 kind = "character"
 stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
@@ -3480,6 +3516,7 @@ object = "object.he"
 equipped = true
 
 [preset.spatial_target]
+folder = "Тестовые персонажи/Пространственные действия"
 name = "Полигон — мишень"
 kind = "character"
 stat = { team = { base = "КТ" }, cash = { base = 800 }, armor = { base = 0 } }
@@ -3807,6 +3844,7 @@ tags = ["item.gear"]
 actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.aura_lab.recovery", "action.aura_lab.damage"]
 
 [preset.aura_lab_operator]
+folder = "Тестовые персонажи/Полигон аур"
 name = "Полигон аур — оператор"
 description = "NPC-источник полей. Разместить на карте с масштабом. ГМ может перемещать источник."
 kind = "npc"
@@ -3819,6 +3857,7 @@ object = "object.aura_lab_console"
 equipped = true
 
 [preset.aura_lab_runner]
+folder = "Тестовые персонажи/Полигон аур"
 name = "Полигон аур — участник"
 description = "Назначить владельца-игрока. Для прогона без блокировки начальные HP и движение оставь полными. Для проверки остановки выставь 12 текущих HP."
 kind = "character"
@@ -3881,7 +3920,8 @@ actions = ["action.open_door", "action.close_door"]
 # H. Реакции не должны появляться в свободном режиме. Обязательные проверки
 #    аур остаются независимыми. Это сценарии приёмки, не выполненные прогоны.
 
-# === Приёмка v14 ===
+# === Приёмка v15 ===
+# В новой кампании проверь 32 шаблона в 8 папках каталога бестиария.
 # I. Зажигательная зона живёт 12 с, урон и выход из зоны как в v12.
 # J. У каждого огнестрела одна основная атака. У автоматов при остатках 1/2/3
 #    расход 1/2/3; лишних проверок попадания нет. Пистолет расходует один заряд.

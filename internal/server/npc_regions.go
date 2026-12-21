@@ -198,23 +198,33 @@ func (r *npcRegions) samples(sc *Scene, floor string, box SceneRegion) *npcZoneS
 	return z
 }
 
-func (s *Server) npcGoalPoint(sc *Scene, floor string, regions *npcRegions, from geom.ScenePoint, origin npcRegion, box SceneRegion, fixed bool) (geom.ScenePoint, bool) {
+func (s *Server) npcGoalPoint(sc *Scene, floor string, regions *npcRegions, from geom.ScenePoint, origin npcRegion, box SceneRegion, zone, territory *npcZone) (geom.ScenePoint, bool) {
+	painted := len(zone.Mask) > 0 || len(territory.Mask) > 0
+	inside := func(p geom.ScenePoint) bool {
+		return !painted || zone.Mask.includes(zone.Bounds, p) && territory.Mask.includes(territory.Bounds, p)
+	}
 	valid := func(p geom.ScenePoint) bool {
 		return npcDistance(from, p) >= .001 && CanOccupyTokenPoint(sc, floor, p) && !origin.separate(regions.locate(p))
 	}
 	var samples *npcZoneSamples
-	if fixed && (len(regions.rings) > 0 || len(regions.walk) > 0 || len(regions.render) > 0) {
+	if zone.ID != "" && (painted || len(regions.rings) > 0 || len(regions.walk) > 0 || len(regions.render) > 0) {
 		samples = regions.samples(sc, floor, box)
 	}
 	p := s.npcPoint(box)
-	if valid(p) {
+	// Cheap mask probes don't multiply the budget for obstacle and region checks.
+	if painted {
+		for i := 0; i < 15 && !inside(p); i++ {
+			p = s.npcPoint(box)
+		}
+	}
+	if inside(p) && valid(p) {
 		return p, true
 	}
 	if samples != nil {
 		var options [64]int
 		count := 0
 		for i, c := range samples.cells {
-			if !origin.separate(c.region) && npcDistance(from, c.point) >= .001 {
+			if inside(c.point) && !origin.separate(c.region) && npcDistance(from, c.point) >= .001 {
 				options[count] = i
 				count++
 			}
@@ -224,7 +234,7 @@ func (s *Server) npcGoalPoint(sc *Scene, floor string, regions *npcRegions, from
 			dx, dy := (box.Right-box.Left)/16, (box.Bottom-box.Top)/16
 			cell := SceneRegion{Left: max(box.Left, c.X-dx), Right: min(box.Right, c.X+dx), Top: max(box.Top, c.Y-dy), Bottom: min(box.Bottom, c.Y+dy)}
 			p = s.npcPoint(cell)
-			if !valid(p) {
+			if !inside(p) || !valid(p) {
 				p = c
 			}
 			sc.npcWork.ZoneResamples++

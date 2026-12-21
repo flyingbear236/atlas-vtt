@@ -333,6 +333,41 @@ test('player dashes without FOV use the whole visible edge, but restricted views
  draw(null,true);assert.deepEqual(segments,[[30,40]]);
 });
 
+test('wall vertices survive roundoff at both ends but stay hidden beyond a real cut',()=>{
+ const line=[0,5,100,5];
+ for(const inset of [0,1e-12,1e-10]){
+  const v={mode:'selected',floorId:'f',masks:[rectangle(inset,0,100-inset,10)]};
+  assert.deepEqual(visibleWallIntervals(line,v,'f'),[[0,1]]);
+  assert.deepEqual(visibleWallIntervals(line,{...v,predictionClips:{0:rectangle(1,0,99,10)}},'f'),[[.01,.99]]);
+ }
+});
+
+test('wall clipping crosses mask blocks, a concave gap and a second observer',()=>{
+ const corners=[p(0,0),p(10,0),p(10,10),p(7,10),p(7,3),p(3,3),p(3,10),p(0,10)];
+ const contour=corners.flatMap((a,i)=>{
+  const b=corners[(i+1)%corners.length];
+  return Array.from({length:16},(_,j)=>p(a.x+(b.x-a.x)*j/16,a.y+(b.y-a.y)*j/16));
+ });
+ const v={mode:'union',floorId:'f',masks:[contour,rectangle(4,4,6,6)],predictionClips:{0:rectangle(1,0,9,10)}};
+ assert.deepEqual(visibleWallIntervals([0,5,10,5],v,'f'),[[.1,.3],[.4,.6],[.7,.9]]);
+ assert.deepEqual(visibleWallIntervals([0,3,10,3],v,'f'),[[.1,.9]]);
+});
+
+test('moving FOV keeps the dash phase at a fixed point on a diagonal wall',()=>{
+ const walls=new VisibleWalls(),lines=[{edge:[0,0,60,80],color:'#ded6be'}];
+ const ctx={save(){},restore(){},beginPath(){},lineTo(){},stroke(){},setLineDash([dash,gap]){this.period=dash+gap;},
+  moveTo(x,y){this.start=Math.hypot(x,y);}};
+ for(const scale of [.33,1,2]){
+  for(const left of [1,6.25,12,17.5]){
+   const vision={mode:'selected',floorId:'f',masks:[rectangle(left,0,55,80)]};
+   walls.draw(ctx,lines,vision,'f',{x:0,y:0,scale},{right:60,bottom:80},null);
+   // (30,40) is 50 units along the original wall, regardless of clipping.
+   const phase=(ctx.lineDashOffset+50-ctx.start)%ctx.period;
+   assert.ok(Math.abs(phase-50%ctx.period)<1e-8);
+  }
+ }
+});
+
 test('visible wall thickness remains constant in screen pixels and defaults to 1.5',()=>{
  const walls=new VisibleWalls(),widths=[],dots=[],ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){widths.push(this.lineWidth);},arc(x,y,r){dots.push(r);},fill(){}};
  const vision={mode:'selected',floorId:'f',masks:[rectangle(-1,-1,11,2)]};
@@ -354,7 +389,19 @@ test('wall overlay clears when the view loses its active field of vision or chan
  t.after(()=>{globalThis.document=document;});
  const walls=new VisibleWalls(),overlay=element(),ctx={save(){},restore(){},setLineDash(){}};
  const lines=[{edge:[-5,5,15,5],color:'#123456'}],vision={mode:'selected',floorId:'f',masks:[rectangle(0,0,10,10)]};
- const draw=(view,floor='f')=>walls.draw(ctx,lines,view,floor,{x:0,y:0,scale:1},{right:20,bottom:20},overlay);
+ const draw=(view,floor='f',fog=null)=>walls.draw(ctx,lines,view,floor,{x:0,y:0,scale:1},{right:20,bottom:20},overlay,false,fog);
+ // Changing just the terrain clip must invalidate cached intervals in both directions.
+ const predicted={...vision,predictionClips:{0:rectangle(3,0,8,10)}};
+ for(const active of [false,true,false]){
+  draw(predicted,'f',{terrainPrediction:active});
+  assert.equal(overlay.lastChild.children[0].attributes.d,active?'M0 5L10 5':'M3 5L8 5');
+ }
+ for(const left of [0,1.5,5,6]){
+  draw({...vision,predictionClips:{0:rectangle(left,0,10,10)}});
+  const path=overlay.lastChild.children[0].attributes;
+  assert.equal(path.d,`M${left} 5L10 5`);
+  assert.equal(Number(path['stroke-dashoffset'])%9,(left+5)%9);
+ }
  for(const [view,floor] of [[{...vision,mode:'none'},'f'],[{...vision,mode:'full'},'f'],[null,'f'],[vision,'other']]){
   draw(vision);
   assert.deepEqual(overlay.lastChild.children.map(node=>node.attributes.d),['M0 5L10 5']);

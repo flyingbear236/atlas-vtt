@@ -14,12 +14,14 @@ import (
 // Only settings and committed intentions survive a restart. Automatic places,
 // decision deadlines and navigation graphs belong to this process.
 type npcBehavior struct {
-	SpeedScale float64             `json:"speedScale,omitempty"`
-	Paused     bool                `json:"paused"`
-	Editing    bool                `json:"editing"`
-	Automatic  bool                `json:"automatic"`
-	Actors     map[string]npcActor `json:"actors"`
-	Zones      map[string]npcZone  `json:"zones"`
+	Groups     []string              `json:"groups,omitempty"`
+	Temporary  *npcTemporarySettings `json:"temporary,omitempty"`
+	SpeedScale float64               `json:"speedScale,omitempty"`
+	Paused     bool                  `json:"paused"`
+	Editing    bool                  `json:"editing"`
+	Automatic  bool                  `json:"automatic"`
+	Actors     map[string]npcActor   `json:"actors"`
+	Zones      map[string]npcZone    `json:"zones"`
 }
 type npcActor struct {
 	Character string      `json:"character"`
@@ -44,12 +46,14 @@ type npcSettings struct {
 	Gaze        string   `json:"gaze"`
 	Angle       float64  `json:"angle"`
 	Resume      int      `json:"resume"`
-	Group       string   `json:"group"`
+	Group       string   `json:"group,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
 	Territory   string   `json:"territory"`
 	Assigned    bool     `json:"assigned"`
 	Places      []string `json:"places"`
 }
 type npcZone struct {
+	Mask     npcMask     `json:"mask,omitempty"`
 	ID       string      `json:"id"`
 	Name     string      `json:"name"`
 	Floor    string      `json:"floorId"`
@@ -206,12 +210,13 @@ func (s *Server) seedNPCPlace(ss *Session, scene *Scene, floor string, places *n
 		if !ok || slices.ContainsFunc(places.zones, func(z npcZone) bool { return regionOverlaps(z.Bounds, bounds) }) {
 			continue
 		}
-		z := npcZone{Name: "Временное место", Floor: floor, Bounds: bounds, Weight: 1, Activity: "stay"}
-		if len(places.zones) < 5 {
+		cfg := scene.NPCBehavior.temporarySettings()
+		z := npcZone{Name: "Временное место", Floor: floor, Bounds: bounds, Weight: cfg.Weight, Activity: "stay"}
+		if len(places.zones) < cfg.Count {
 			places.zones = append(places.zones, z)
 		} else {
 			places.zones[places.cursor] = z
-			places.cursor = (places.cursor + 1) % 5
+			places.cursor = (places.cursor + 1) % cfg.Count
 		}
 		return true
 	}
@@ -223,6 +228,7 @@ func (s *Server) updateNPCPlaces(ss *Session, scene *Scene, at time.Time, rotate
 		return
 	}
 	floors := map[string][]string{}
+	cfg := b.temporarySettings()
 	if b.Automatic && scene.npcPause(ss) == "" {
 		for _, id := range defs.SortedIDs(b.Actors) {
 			a, t := b.Actors[id], scene.Tokens[id]
@@ -247,7 +253,7 @@ func (s *Server) updateNPCPlaces(ss *Session, scene *Scene, at time.Time, rotate
 		if places == nil || places.key != key {
 			places = &npcPlaces{key: key}
 			scene.npcPlaces[floor] = places
-			for range 5 {
+			for range cfg.Count {
 				s.seedNPCPlace(ss, scene, floor, places, floors[floor], at)
 			}
 			changed = true
@@ -261,14 +267,14 @@ func (s *Server) updateNPCPlaces(ss *Session, scene *Scene, at time.Time, rotate
 	if len(floors) == 0 {
 		s.cancelNPCDecision(scene, "")
 	} else if scene.npcPending[""] == nil {
-		s.enqueueNPCDecision(ss, scene, "", at.Add(time.Duration(s.npcSeconds(30, 60))*time.Millisecond), "")
+		s.enqueueNPCDecision(ss, scene, "", at.Add(time.Duration(s.npcSeconds(cfg.Min, cfg.Max))*time.Millisecond), "")
 	}
 }
 
 func (scene *Scene) npcChoices(t Token, p npcSettings, boundary *SceneRegion) []npcZone {
 	var out []npcZone
 	add := func(z npcZone) {
-		if z.Floor != t.FloorID || z.Weight == 0 || len(z.Groups) > 0 && !slices.Contains(z.Groups, p.Group) {
+		if z.Floor != t.FloorID || z.Weight == 0 || !p.matches(z.Groups) {
 			return
 		}
 		// Preserve the original zone for traffic counters. chooseNPC clips
@@ -311,10 +317,11 @@ func (s *Server) pickNPCZone(zones []npcZone) int {
 
 // One decision has a fixed attempt budget. A local wander inside a place
 // uses a second directly reachable point and spends the rest of the stay
-// there. Convexity keeps that second leg wholly inside the place.
+// there. Painted areas also require checking the interior of that leg.
 func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, danger npcDanger) (npcOrder, []geom.ScenePoint, string) {
 	boundary := scene.npcBoundary(t)
-	if boundary != nil && !npcContains(*boundary, auraPoint(t)) {
+	territory := scene.npcTerritory(t.ID)
+	if boundary != nil && (!npcContains(*boundary, auraPoint(t)) || !territory.Mask.includes(territory.Bounds, auraPoint(t))) {
 		return npcOrder{}, nil, "За пределами территории"
 	}
 	if !CanOccupyTokenPoint(scene, t.FloorID, auraPoint(t)) {
@@ -373,7 +380,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 				selection.Attempts++
 			}
 		}
-		goal.Point, ok = s.npcGoalPoint(scene, t.FloorID, regions, from, origin, box, zone.ID != "")
+		goal.Point, ok = s.npcGoalPoint(scene, t.FloorID, regions, from, origin, box, &zone, &territory)
 		if !ok {
 			continue
 		}
@@ -425,7 +432,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 		if activity == "visit" && zone.Activity == "wander" {
 			point := s.npcPoint(box)
 			travel := npcStepDuration(npcDistance(goal.Point, point), scene.npcBaseSpeed(goal.Speed)).Milliseconds()
-			if travel > 0 && travel < goal.WaitMS && danger.allows(goal.Point, point) &&
+			if travel > 0 && travel < goal.WaitMS && zone.allows(goal.Point, point) && territory.allows(goal.Point, point) && danger.allows(goal.Point, point) &&
 				scene.movementAllowed(t.FloorID, goal.Point, point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 				next := goal
 				next.Point = point

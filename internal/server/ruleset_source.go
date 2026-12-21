@@ -22,6 +22,9 @@ func (s RulesetSnapshot) decodeV04Preset(id string, fields *defs.RulesetFields) 
 	if p.Name, err = rulesource.String(f, "name", true); err != nil {
 		return p, err
 	}
+	if folder, err := rulesource.String(f, "folder", false); err != nil || !validBestiaryPath(folder) {
+		return p, fmt.Errorf("invalid preset folder")
+	}
 	if p.Kind, err = rulesource.String(f, "kind", false); err != nil {
 		return p, err
 	}

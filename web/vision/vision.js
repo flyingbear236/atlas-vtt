@@ -25,36 +25,83 @@ export function visionContains(vision,floor,x,y){
  }
  return false;
 }
+// Only terrain and server-provided wall markings may follow a public
+// prediction ahead of confirmation. Live objects still use visionContains.
+function terrainClips(vision,fog){
+ return fog?.terrainPrediction?null:vision.predictionClips;
+}
 function wallVisionMasks(vision,floor){
  return vision&&vision.floorId===floor&&(vision.mode==='selected'||vision.mode==='union')?vision.masks:null;
 }
+// FOV polygons are replaced on a pose change. Group consecutive edges
+// once per polygon, including the closing edge, and let old indices expire
+// with their masks. Both intersections and point tests use the same boxes.
+const wallMaskBlocks=new WeakMap(),WALL_EPS=1e-6,CUT_EPS=1e-10;
+function wallBlocks(poly){
+ let blocks=wallMaskBlocks.get(poly);
+ if(blocks)return blocks;
+ blocks=[];
+ for(let start=0;start<poly.length;start+=16){
+  const end=Math.min(start+16,poly.length),prev=poly[start?start-1:poly.length-1];
+  let left=prev.x,right=prev.x,top=prev.y,bottom=prev.y;
+  for(let i=start;i<end;i++){
+   const {x,y}=poly[i];
+   left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+  }
+  const pad=2*WALL_EPS;
+  blocks.push({start,end,left:left-pad,right:right+pad,top:top-pad,bottom:bottom+pad});
+ }
+ wallMaskBlocks.set(poly,blocks);
+ return blocks;
+}
+
+function wallMaskContains(poly,x,y){
+ if(!poly||poly.length<3)return false;
+ let inside=false;
+ for(const block of wallBlocks(poly)){
+  if(y<block.top||y>block.bottom||x>block.right)continue;
+  for(let i=block.start,j=i?i-1:poly.length-1;i<block.end;j=i++){
+   const p=poly[j],q=poly[i],dx=q.x-p.x,dy=q.y-p.y;
+   if((p.y>y)!==(q.y>y)&&x<p.x+dx*(y-p.y)/dy)inside=!inside;
+   if(x<block.left)continue;
+   const u=x-p.x,v=y-p.y,length2=dx*dx+dy*dy;
+   if(!length2)continue;
+   const eps=WALL_EPS*Math.sqrt(length2),along=u*dx+v*dy;
+   if(Math.abs(dx*v-dy*u)<=eps&&along>=-eps&&along<=length2+eps)return true;
+  }
+ }
+ return inside;
+}
+
 // Clip the centreline, including polygon boundaries, rather than clipping the
 // painted stroke. Restricted eyes must satisfy both of their contours.
-export function visibleWallIntervals(edge,vision,floor){
+export function visibleWallIntervals(edge,vision,floor,fog=null){
  const polys=wallVisionMasks(vision,floor);
  if(!polys?.length)return [];
  const [x,y,a,b]=edge,dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
  if(!len)return [];
- const cross=(u,v)=>dx*v-dy*u,eps=1e-6;
- const cuts=[0,1],clips=vision.predictionClips||{};
- const add=t=>{if(t>0&&t<1)cuts.push(t);};
- const collect=poly=>{for(let i=0,j=poly.length-1;i<poly.length;j=i++){
-  const p=poly[j],q=poly[i],u=p.x-x,v=p.y-y,s=q.x-p.x,t=q.y-p.y,den=cross(s,t);
-  if(Math.abs(den)>1e-12){const k=-cross(u,v)/den;if(k>=0&&k<=1)add((u*t-v*s)/den);}
-  else if(Math.abs(cross(u,v))<=eps*len){add((u*dx+v*dy)/(len*len));add(((q.x-x)*dx+(q.y-y)*dy)/(len*len));}
- }};
- const contains=(poly,px,py)=>{if(!poly?.length)return false;if(polygonContainsPoint(poly,px,py))return true;
-  for(let i=0,j=poly.length-1;i<poly.length;j=i++){
-   const p=poly[j],q=poly[i],u=q.x-p.x,v=q.y-p.y,l=Math.hypot(u,v);if(!l)continue;
-   const xx=px-p.x,yy=py-p.y,d=xx*u+yy*v;
-   if(Math.abs(u*yy-v*xx)<=eps*l&&d>=-eps*l&&d<=l*l+eps*l)return true;
-  }return false;
+ const left=Math.min(x,a),right=Math.max(x,a),top=Math.min(y,b),bottom=Math.max(y,b);
+ const cross=(u,v)=>dx*v-dy*u;
+ const cuts=[0,1],clips=terrainClips(vision,fog);
+ // Discard cuts indistinguishable from 0/1 before sorting. Otherwise a
+ // skipped sliver leaves the visible interval just short of its end dot.
+ const add=t=>{if(t>CUT_EPS&&t<1-CUT_EPS)cuts.push(t);};
+ const collect=poly=>{
+  if(!poly?.length)return;
+  for(const block of wallBlocks(poly)){
+   if(right<block.left||left>block.right||bottom<block.top||top>block.bottom)continue;
+   for(let i=block.start,j=i?i-1:poly.length-1;i<block.end;j=i++){
+    const p=poly[j],q=poly[i],u=p.x-x,v=p.y-y,s=q.x-p.x,t=q.y-p.y,den=cross(s,t);
+    if(Math.abs(den)>1e-12){const k=-cross(u,v)/den;if(k>=0&&k<=1)add((u*t-v*s)/den);}
+    else if(Math.abs(cross(u,v))<=WALL_EPS*len){add((u*dx+v*dy)/(len*len));add(((q.x-x)*dx+(q.y-y)*dy)/(len*len));}
+   }
+  }
  };
- for(let i=0;i<polys.length;i++){collect(polys[i]);if(clips[i])collect(clips[i]);}
+ for(let i=0;i<polys.length;i++){collect(polys[i]);if(clips?.[i])collect(clips[i]);}
  cuts.sort((a,b)=>a-b);const result=[];
- for(let i=1;i<cuts.length;i++){const lo=cuts[i-1],hi=cuts[i];if(hi-lo<1e-10)continue;const t=(lo+hi)/2,px=x+dx*t,py=y+dy*t;
-  if(polys.some((poly,j)=>contains(poly,px,py)&&(!(j in clips)||contains(clips[j],px,py)))){
-   const last=result.at(-1);if(last&&lo-last[1]<1e-10)last[1]=hi;else result.push([lo,hi]);
+ for(let i=1;i<cuts.length;i++){const lo=cuts[i-1],hi=cuts[i];if(hi-lo<CUT_EPS)continue;const t=(lo+hi)/2,px=x+dx*t,py=y+dy*t;
+  if(polys.some((poly,j)=>wallMaskContains(poly,px,py)&&(!clips||!(j in clips)||wallMaskContains(clips[j],px,py)))){
+   const last=result.at(-1);if(last&&lo-last[1]<CUT_EPS)last[1]=hi;else result.push([lo,hi]);
   }
  }return result;
 }
@@ -63,24 +110,27 @@ export function visibleWallIntervals(edge,vision,floor){
 const FULL_WALL=[[0,1]];
 export class VisibleWalls{
  constructor(){this.svg=null;this.cache=new WeakMap();this.masks=null;this.clips=null;this.floor=null;}
- draw(ctx,lines,vision,floor,camera,view,overlay,unrestricted=false){
+ draw(ctx,lines,vision,floor,camera,view,overlay,unrestricted=false,fog=null){
   const direct=unrestricted&&!vision&&!!lines?.length;
   const masks=lines?.length?wallVisionMasks(vision,floor):null;
-  const clips=masks?.length?vision.predictionClips:null;
+  const clips=masks?.length?terrainClips(vision,fog):null;
   if(this.masks!==masks||this.clips!==clips||this.floor!==floor){this.cache=new WeakMap();this.masks=masks;this.clips=clips;this.floor=floor;}
   if(this.svg&&(!masks?.length||this.svg.parentNode!==overlay)){this.svg.remove();this.svg=null;}
   if(!direct&&!masks?.length)return;
   const ns='http://www.w3.org/2000/svg',scale=camera.scale,r=1/scale;
   if(!direct&&overlay&&!this.svg){this.svg=document.createElementNS(ns,'svg');this.svg.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';overlay.append(this.svg);}
   const svg=this.svg;if(svg){if(overlay.lastChild!==svg)overlay.append(svg);svg.setAttribute('viewBox',`${camera.x} ${camera.y} ${view.right-camera.x} ${view.bottom-camera.y}`);svg.replaceChildren();}
-  ctx.save();ctx.setLineDash([5*r,4*r]);
+  const dash=5*r,gap=4*r;
+  ctx.save();ctx.setLineDash([dash,gap]);
   for(const line of lines){const [x,y,a,b]=line.edge,width=(line.lineWidth||1.5)*r,dot=Math.max(2*r,width/2),pad=dot;if(Math.min(x,a)>view.right+pad||Math.max(x,a)<camera.x-pad||Math.min(y,b)>view.bottom+pad||Math.max(y,b)<camera.y-pad)continue;
    ctx.lineWidth=width;
-   let intervals=direct?FULL_WALL:this.cache.get(line);if(!intervals){intervals=visibleWallIntervals(line.edge,vision,floor);this.cache.set(line,intervals);}
+   let intervals=direct?FULL_WALL:this.cache.get(line);if(!intervals){intervals=visibleWallIntervals(line.edge,vision,floor,fog);this.cache.set(line,intervals);}
    const dx=a-x,dy=b-y,len=Math.hypot(dx,dy);
    for(const [lo,hi] of intervals){const x1=x+dx*lo,y1=y+dy*lo,x2=x+dx*hi,y2=y+dy*hi;
-    if(svg){const path=document.createElementNS(ns,'path');path.setAttribute('d',`M${x1} ${y1}L${x2} ${y2}`);path.setAttribute('stroke',line.color);path.setAttribute('stroke-width',width);path.setAttribute('stroke-dasharray',`${5*r} ${4*r}`);path.setAttribute('stroke-dashoffset',-lo*len);svg.append(path);}
-    else{ctx.strokeStyle=line.color;ctx.lineDashOffset=-lo*len;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
+    // Advance past the hidden prefix so every fragment follows the original wall's pattern.
+    const offset=(lo*len)%(dash+gap);
+    if(svg){const path=document.createElementNS(ns,'path');path.setAttribute('d',`M${x1} ${y1}L${x2} ${y2}`);path.setAttribute('stroke',line.color);path.setAttribute('stroke-width',width);path.setAttribute('stroke-dasharray',`${dash} ${gap}`);path.setAttribute('stroke-dashoffset',offset);svg.append(path);}
+    else{ctx.strokeStyle=line.color;ctx.lineDashOffset=offset;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
     for(const t of [lo,hi]){if(t!==0&&t!==1)continue;const px=x+dx*t,py=y+dy*t;
      if(svg){const c=document.createElementNS(ns,'circle');c.setAttribute('cx',px);c.setAttribute('cy',py);c.setAttribute('r',dot);c.setAttribute('fill',line.color);svg.append(c);}
      else{ctx.fillStyle=line.color;ctx.beginPath();ctx.arc(px,py,dot,0,Math.PI*2);ctx.fill();}
@@ -152,7 +202,7 @@ export class VisionMask{
  needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS;}
  draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext='',fog=null,lowMemory=false}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
-  const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId&&!fog?.terrainTurn?vision.predictionClips:null;
+  const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?terrainClips(vision,fog):null;
   const old=this.cache,previousView=this.lastView;
   // Avoid toggling history on/off around a single frame interval. After an
   // automatic bypass, require a little headroom before enabling it again.

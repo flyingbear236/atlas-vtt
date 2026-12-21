@@ -187,6 +187,7 @@ func (b *rowBatch) seenScene(id string) bool {
 }
 
 func (b *rowBatch) command(ss *Session, c *ChangeSet) {
+	var wroteBestiary bool
 	if c.After.Action > c.Before.Action {
 		for i := len(ss.ActionHistory) - 1; i >= 0; i-- {
 			e := ss.ActionHistory[i]
@@ -206,6 +207,11 @@ func (b *rowBatch) command(ss *Session, c *ChangeSet) {
 		k := change.Key
 		sc := ss.Scenes[k.SceneID]
 		switch k.Entity {
+		case "bestiaryDirectory", "bestiaryPlacement":
+			if !wroteBestiary {
+				b.put(rowKey{kind: "bestiary"}, ss.Bestiary)
+				wroteBestiary = true
+			}
 		case "campaign": // covered by header
 		case "editorCharacter", "editorAreas": // Covered by the original clock changes.
 		case "character":

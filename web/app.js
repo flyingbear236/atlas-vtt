@@ -1,5 +1,5 @@
 import {TransitionsPanel} from './scene/transitions-panel.js';
-import {defaultTokenColor,defaultGlowColor} from './scene/defaults.js';
+import {defaultTokenColor} from './scene/defaults.js';
 import {elementPreviewTransforms,previewElement} from './scene/element-preview.js';
 import {AreaEditor} from './map/area-editor.js';
 import {CursorCoordinates} from './map/cursor-coordinates.js';
@@ -11,6 +11,7 @@ import {MAP_BACKGROUND,VisionControls,VisionMask,VisibleWalls,visionContains,upd
 import {spatialTargetStatus,drawSceneAreas,drawAreaCircle,AreaProjection,AreaBursts,areasAtPoint,areaInspectionLines,traceActionGuide,traceMovementGuide,actionDoorAt,drawActionDoors} from './actions/spatial-actions.js';
 import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides,MIN_TOKEN_SIZE,MAX_TOKEN_SIZE} from './map/map-tools.js';
 import {bindCampaignSnapshots} from './session/campaign-snapshot.js';
+import {screenHistory} from './session/screen-history.js';
 import {initCampaignLobby,bindInvitationDialog} from './session/player-auth.js';
 import {journal,diag,commandMetadata,commandIntentMetadata,recordReceipt,gestureMetadata,failureMetadata,reconcileTransitions,diagnosticFetch} from './diagnostics/diagnostic-journal.js';
 import {installPopupEscape,popupClose} from './ui/popup-close.js';
@@ -18,6 +19,7 @@ import {loadLayout,saveLayout,resetLayout,buildSheet,moveEntry,normalizeLayout,s
 import {groupSheetActionSources,knownActionFormula,shortActionFormula} from './actions/action-groups.js';
 import {createInventoryCreator} from './inventory/inventory-creator.js';
 import {renderReactionCard} from './actions/reaction-card.js';
+import {installActionHint,setActionBlock} from './actions/action-hint.js';
 import {actionFormulaPreviews,actionPreviewForSource} from './actions/action-preview-index.js';
 import {canPatchCharacterSnapshot} from './characters/character-live-update.js';
 import {normalizeSheetSearch,searchCharacterSheet} from './characters/character-search.js';
@@ -27,11 +29,11 @@ import {expireRemotePositions} from './tokens/motion-playback.js';
 import {confirmedCombatPose,startConfirmedCombatMove,queueRemoteTokenPosition,drawHeadingWedge,drawTokens,shortCharacterID,showsTokenEffects,tokenEffectBadgeAt,turnArrowGeometry,TokenHeadingOverlay} from './tokens/token-renderer.js';
 import {NPCPlayback} from './tokens/npc-playback.js';
 import {NPCManagement,mergeNPCAdmin} from './map/npc-management.js';
-import {preparationResourcePreview,combatTokenError,effectiveCombatCost,rememberRealtimeMovementBlock,tokenMovementError,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat/combat-ui.js';
+import {preparationResourcePreview,waitingForCombatants,combatTokenError,effectiveCombatCost,rememberRealtimeMovementBlock,tokenMovementError,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition} from './combat/combat-ui.js';
 import {Outbox, Drafts, CacheWriteBudget,blockedMoveCorrection,sameValue} from './session/reliability.js';
 import {ScenesRuntime,cameraCenter,cameraFromCenter,needsActiveTokenRequest} from './scene/scenes.js';
 import {editableAsset,assetShortcut,updateAssetArea,finishAssetArea,groupBounds,transformGroup} from './scene/asset-selection.js';
-import {assetLocked,FloorRenderBoundsPathCache,FloorRenderBoundsResourceCache,SceneRenderIndex,scenePrefetchRegion,scenePrefetchGuard,abortUnwantedImageLoads,clipFloorRenderBounds,drawPlayerWalkableOverlay,drawPlayerTransitionMarkers,drawSceneStack,drawTransitionOverlay,elementHandleAt,elementsAtPoint,compositeFloors,floorCameraBounds,hitElement,inversePoint,orderedFloors,orderedLayers,pointInPlayableArea,pointInRenderBounds,renderBoundsAABB,transitionHit,transitionShape,transformTransitionEndpoint,transformedFromDrag} from './scene/scene-content.js';
+import {assetLocked,RenderBoundaryFeather,FloorRenderBoundsPathCache,FloorRenderBoundsResourceCache,SceneRenderIndex,scenePrefetchRegion,scenePrefetchGuard,abortUnwantedImageLoads,clipFloorRenderBounds,drawPlayerWalkableOverlay,drawPlayerTransitionMarkers,drawSceneStack,drawTransitionOverlay,elementHandleAt,elementsAtPoint,compositeFloors,floorCameraBounds,hitElement,inversePoint,orderedFloors,orderedLayers,pointInPlayableArea,pointInRenderBounds,renderBoundsAABB,transitionHit,transitionShape,transformTransitionEndpoint,transformedFromDrag} from './scene/scene-content.js';
 import {SceneTreeRuntime} from './scene/scene-tree.js';
 import {ObjectMasks,SceneObjectEditor,ObjectPresentation,isSceneObject} from './scene/scene-objects.js';
 import {constrainTokenMovement,canMoveTokenSegment} from './map/movement-geometry.js';
@@ -42,7 +44,7 @@ import {movementLimited,paidTurn,formatMovement,movementContext,movementContextV
 import {motionInput,rememberTurn,resumeMotionSequence,normalizeHeading,headingStep,cursorHeading,movementHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints,currentTokenPosition,transitionView} from './tokens/token-controls.js';
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters/characters.js';
 import {DefinitionsEditor} from './rules/definitions.js';
-import {ActionTargetPicker,displayRulesetValue,actionFeedback,actionStartBlocked,localActionBudgetError,localActionTargeting,preparationRadius,preparationQuoteForRadius,selectedPreparationRadius,activeActionCostOptions,selectableActionModes,preparationModesFor,actionCostPresentation,previewActionAllowed} from './rules/ruleset-sheet.js';
+import {ActionTargetPicker,displayRulesetValue,actionFeedback,actionStartBlocked,modeStartReason,preparationBlock,fixedPriceReason,localActionBudgetError,localActionTargeting,preparationRadius,preparationQuoteForRadius,selectedPreparationRadius,activeActionCostOptions,selectableActionModes,preparationModesFor,actionCostPresentation,previewActionAllowed} from './rules/ruleset-sheet.js';
 import {ActionProgressPanel,phaseFormula,actionTargetProgressChanged} from './actions/action-progress.js';
 import {CharacterTracePanel} from './characters/character-trace.js';
 import {collectStatDependencies,catalogDefinitionFields,catalogDerivedFields,catalogActionEntries,catalogFullPath,catalogParentPath} from './rules/stat-catalog.js';
@@ -67,9 +69,11 @@ import {ObjectPresetCatalog,OBJECT_PRESET_DRAG,objectActionChoices,objectPlaceme
 import {installAppearance} from './themes/settings.js';
 import {paint} from './themes/theme.js';
 import {CharacterArtwork} from './characters/character-artwork.js';
-import {SceneWorkspace, sheetAvailable, installWorkspaceMenus} from './ui/workspace.js';
+import {GeometryFloorGrid, SceneWorkspace, sheetAvailable, combatFocusTarget, installWorkspaceMenus} from './ui/workspace.js';
 const $ = id => document.getElementById(id);
-let sceneUI,workspaceMenus;
+import {SettingsCenter} from './ui/settings.js';
+import {campaignExplorer} from './library/campaign-explorer.js';
+let sceneUI,workspaceMenus,settingsCenter;
 const isGM=member=>!!member&&!member.revoked&&(member.gm||member.role==='gm');
 const isEditorView=()=>!!state&&isGM(state.you)&&!state.playerPreview&&!previewSwitchPending;
 const usesPlayerInteraction=()=>!!state&&!isEditorView();
@@ -88,8 +92,10 @@ characterPanel.innerHTML=`
   <div id="characterUnavailable" class="muted" hidden>Персонаж недоступен.</div>
   <div id="characterSummary" hidden>
     <div class="character-head">
-      <div class="character-avatar"><img id="characterAvatar" alt="" hidden><span id="characterAvatarEmpty">◇</span></div>
-      <div class="character-head-text"><h2 id="characterName"></h2><p id="characterSubtitle" class="muted"></p><label id="characterDescriptionRow" hidden>Описание персонажа<textarea id="characterDescription" maxlength="2000" rows="2" placeholder="Описание персонажа" aria-label="Описание персонажа"></textarea></label></div>
+      <button type="button" class="character-avatar" disabled><img id="characterAvatar" alt="" hidden><span id="characterAvatarEmpty">◇</span></button>
+      <div class="character-head-text"><h2 id="characterName"></h2><p id="characterSubtitle" class="muted"></p><label id="characterDescriptionRow" hidden>Описание персонажа<textarea id="characterDescription" maxlength="2000" rows="2" placeholder="Описание персонажа" aria-label="Описание персонажа"></textarea></label>
+        <button id="characterPersistentToggle" class="subtle gm character-persistent-toggle" type="button" hidden></button>
+      </div>
       <button id="characterLayoutToggle" type="button" class="subtle character-tool" hidden aria-hidden="true" tabindex="-1">☷</button>
       <button id="characterSettingsToggle" type="button" class="subtle character-tool" hidden title="Настройки персонажа" aria-label="Настройки персонажа" aria-expanded="false">⚙</button>
     </div>
@@ -97,7 +103,7 @@ characterPanel.innerHTML=`
     <p id="characterLayoutHint" class="character-layout-hint" hidden></p>
     <div id="characterEditHeader" class="character-edit-header" hidden>
       <div id="characterEditIdentity" class="character-edit-identity"></div>
-      <div class="character-edit-footer"><span id="characterEditFeedback" role="status" class="muted"></span><button type="button" id="characterTokenOptions" class="subtle" hidden>Токен</button><button type="button" id="characterArtworkToggle" class="subtle" title="Артворк и оформление" hidden>Артворк</button></div>
+      <div class="character-edit-footer"><span id="characterEditFeedback" role="status" class="muted"></span></div>
     </div>
     <div id="characterAddToolbar" class="character-add-toolbar" hidden><button id="characterAddToggle" type="button" class="subtle">＋ Добавить</button><span class="muted">Статы и действия</span></div>
     <section id="characterAddPopover" class="character-add-popover" hidden><div id="characterAddActionRow"></div></section>
@@ -123,11 +129,11 @@ characterPanel.innerHTML=`
     <div id="characterActionsTab" role="tabpanel" aria-labelledby="characterTabActions" hidden>
       <div id="characterActions" class="character-action-grid"></div>
     </div>
-    <div id="characterSettingsPanel" class="character-settings" hidden>
-      <h3>Настройки персонажа</h3>
+    <details id="characterSettingsPanel" class="character-settings" hidden>
+      <summary>Свойства персонажа</summary>
       <details id="characterIdentitySection" class="character-settings-section"><summary>Персонаж</summary>
         <label id="characterRenameRow">Имя персонажа<input id="characterRename" maxlength="200"></label>
-        <div id="characterAvatarControls"><label class="file-button">Загрузить изображение<input id="characterAvatarUpload" type="file" accept="image/png,image/jpeg,image/webp" hidden></label><button id="characterMediaPick" class="subtle" type="button">Выбрать из галереи</button><button id="characterAvatarReset" class="subtle" type="button">Наследовать</button><button id="characterAvatarPlaceholder" class="subtle" type="button">Без изображения</button></div>
+
       </details>
       <details id="characterMechanicsSection" class="character-settings-section" hidden><summary>Редактирование механики</summary>
         <h4>Параметры персонажа</h4>
@@ -156,15 +162,15 @@ characterPanel.innerHTML=`
       </details>
       <details id="characterLinkSection" class="character-settings-section gm" hidden><summary>Связь токена с персонажем</summary>
         <div id="characterGM" class="character-gm"><label>Создать из пресета<select id="characterPreset"></select></label><button id="characterCreatePreset" class="primary wide" type="button">Сменить персонажа: новый из шаблона</button><button id="characterPresetMore" class="subtle wide" type="button" hidden>Ещё пресеты</button><div class="divider"></div><label>Сохранённый персонаж<select id="characterRoster"></select></label><button id="characterLink" class="subtle wide" type="button">Сменить на существующего персонажа</button><button id="characterRosterMore" class="subtle wide" type="button" hidden>Показать ещё</button></div>
-        <button id="characterPersistentToggle" class="subtle gm character-persistent-toggle" type="button" hidden></button>
       </details>
       <details id="characterTechnicalSection" class="character-settings-section gm" hidden><summary>Техническая информация</summary><dl class="character-technical"><dt>Character ID</dt><dd id="characterTechnicalID"></dd><dt>Пресет</dt><dd id="characterTechnicalPreset"></dd><dt>Механика</dt><dd id="characterTechnicalMechanics"></dd><dt>Artwork</dt><dd id="characterTechnicalArtwork"></dd></dl></details>
-    </div>
+    </details>
   </div>`;
 document.querySelector('.inspector .panel-heading').after(characterPanel);
+const characterTopbar=characterPanel.querySelector('.character-topbar');
 // Settings remain reachable if a linked character becomes unavailable.
 $('characterSummary').after($('characterSettingsPanel'));
-$('characterSettingsPanel').prepend($('properties'));
+$('characterSettingsPanel').querySelector('summary').after($('properties'));
 // Identity editing belongs to the header itself.
 $('characterHeadNameSlot')?.remove();
 const characterNameRow=$('characterRenameRow');
@@ -186,23 +192,20 @@ sheetHintDismiss.onclick=()=>{sheetHintDismissed=true;sheetHintPanel.hidden=true
 const characterAvatarFrame=$('characterAvatar').closest('.character-avatar');
 const characterAvatarWrap=document.createElement('div');characterAvatarWrap.className='character-avatar-wrap';
 characterAvatarFrame.before(characterAvatarWrap);characterAvatarWrap.append(characterAvatarFrame);
-const characterAvatarClear=document.createElement('button');characterAvatarClear.type='button';characterAvatarClear.className='character-avatar-clear';characterAvatarClear.textContent='×';characterAvatarClear.title='Убрать аватар';characterAvatarClear.setAttribute('aria-label','Убрать аватар');
-const characterAvatarRestore=document.createElement('button');characterAvatarRestore.type='button';characterAvatarRestore.className='character-avatar-restore';characterAvatarRestore.textContent='Сбросить';characterAvatarRestore.title='Вернуть аватар из пресета персонажа';
-characterAvatarWrap.append(characterAvatarClear,characterAvatarRestore);
-characterAvatarFrame.tabIndex=0;characterAvatarFrame.title='Нажмите, чтобы выбрать аватар в галерее';
-characterAvatarFrame.onclick=()=>{if(characterEditSession||playerCharacterDraft)openCharacterAvatarGallery();};
-characterAvatarFrame.onkeydown=e=>{if((characterEditSession||playerCharacterDraft)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openCharacterAvatarGallery();}};
-characterAvatarClear.onclick=()=>{$('characterAvatarPlaceholder').click();};
-characterAvatarRestore.onclick=()=>{$('characterAvatarReset').click();};
+const characterAvatarRestore=document.createElement('button');characterAvatarRestore.type='button';characterAvatarRestore.className='character-avatar-restore';characterAvatarRestore.textContent='Вернуть аватар шаблона';characterAvatarRestore.title='Вернуть аватар из пресета персонажа';
+$('characterEditHeader').append(characterAvatarRestore);
+characterAvatarRestore.onclick=()=>{
+ const d=characterEditSession||playerCharacterDraft;if(!d)return;
+ clearCharacterImageDraft(d);d.resetAvatar=true;d.placeholderAvatar=false;renderCharacterPanel();
+};
 $('characterEditIdentity').hidden=true;
-$('characterAvatarControls').hidden=true;
 $('characterAddPopover').append($('characterParameterAdd'));
 $('characterAddActionRow').append($('characterActionManage'));
 $('characterParameterKind').innerHTML='<option value="all">Все</option><option value="stat">Характеристики</option><option value="action">Действия</option>';
 const actionSelectLabel=document.createElement('label');actionSelectLabel.id='characterExistingActionLabel';actionSelectLabel.hidden=true;actionSelectLabel.innerHTML='Действие<select id="characterExistingAction"></select>';
 $('characterParameterSelect').closest('label').after(actionSelectLabel);
 
-const characterRecoveryToggle=document.createElement('button');characterRecoveryToggle.id='characterRecoveryToggle';characterRecoveryToggle.type='button';characterRecoveryToggle.className='subtle wide';characterRecoveryToggle.textContent='Сменить персонажа';characterRecoveryToggle.hidden=true;$('characterUnavailable').after(characterRecoveryToggle);characterRecoveryToggle.onclick=()=>{characterSettingsOpen=!characterSettingsOpen;$('characterSettingsPanel').hidden=!characterSettingsOpen;};
+const characterRecoveryToggle=document.createElement('button');characterRecoveryToggle.id='characterRecoveryToggle';characterRecoveryToggle.type='button';characterRecoveryToggle.className='subtle wide';characterRecoveryToggle.textContent='Сменить персонажа';characterRecoveryToggle.hidden=true;$('characterUnavailable').after(characterRecoveryToggle);characterRecoveryToggle.onclick=()=>{characterSettingsOpen=!characterSettingsOpen;$('characterSettingsPanel').hidden=!characterSettingsOpen;$('characterSettingsPanel').open=characterSettingsOpen;};
 const tokenCreateControls=document.createElement('div');
 tokenCreateControls.id='tokenCreateControls';tokenCreateControls.className='token-create-panel';tokenCreateControls.hidden=true;
 tokenCreateControls.innerHTML=`
@@ -300,7 +303,9 @@ function initOutbox(){
        }
       }
       if(cmd.type==='actionExecute'&&npcManager.report.active)npcManager.report.event(error?'Действие отклонено':'Действие подтверждено');
+      if(cmd.type==='npcSpawn')npcManager.spawnReceipt(cmd,error);
       areaEditor.receipt(cmd,error);
+      if(error&&cmd.type==='floorUpdate'&&cmd.floorProperties?.renderFeather!=null&&sceneTree.section==='boundaries')sceneTree.rebuild();
       dirty=true;
       dice.handleReceipt(cmd,receipt);
       if(cmd.actionStep||cmd.action)actionProgressPanel.receipt(cmd,receipt);
@@ -311,6 +316,7 @@ function initOutbox(){
       if(cmd.type==='characterItemEquip')renderCharacterPanel();
       if(!position)inventoryCreator.handleCompleted(cmd,error);
       definitionsEditor.handleCompleted(cmd,error);
+ settingsCenter?.receipt(cmd,error);
       if(cmd.type==='characterTraceEdit'&&characterTracePanel.complete(cmd,error)){
         if(!error&&characterTracePanel.openId)openCharacterTrace(characterWatch.snapshot,characterTracePanel.openId,true);
         updateEditButtons();
@@ -343,7 +349,7 @@ function initOutbox(){
       else if(cmd.type==='characterParameterAdd')clearCharacterParameterDraft(!!cmd.statDefinition);
       else if(cmd.type==='characterSetPersistent'||cmd.type==='characterCreateSaved'){refreshCharacterCatalog();bestiary.changed();}
       if(cmd.type==='resourceOverlayConfigSet')resourceOverlayEditor.onSaved(error,resourceOverlayState().resourceOverlays);
-      if(cmd.type==='initiativeUpdate'){mapTools.initiativeReceipt(cmd.initiativeCommand||{},error);if(cmd.sceneId===state?.scene?.id)mapTools.refreshUI();}
+      if(cmd.type==='initiativeUpdate'&&cmd.sceneId===state?.scene?.id){mapTools.initiativeReceipt(cmd.initiativeCommand||{},error);mapTools.refreshUI();}
       else if(cmd.sceneId===state?.scene?.id){
         if(cmd.type==='setObstacleSettings')obstacleEditor.updateSceneVisibility();
         if(cmd.type==='mapToolsSet'||cmd.type==='setObstacleSettings'||cmd.type==='resetFog')mapTools.refreshUI();
@@ -488,17 +494,18 @@ function previewSceneObject(element,assets){if(!isEditorView())return;const old=
 async function saveSceneObject(scene,id,properties){const query=new URLSearchParams({session:credentials.session,scene,id});return api(`/api/scene/object?${query}`,properties);}
 const objectEditor=new SceneObjectEditor({read:readSceneObject,pick:options=>mediaLibrary.openPicker(options),fetchPart:fetchObjectImagePart,context:objectContext,toast,optimistic:previewSceneObject,save:saveSceneObject});
 const objectPresentation=new ObjectPresentation({send,context:objectContext,fetchPart:fetchObjectImagePart,toast,onHover:id=>{if(hoveredObject!==id){hoveredObject=id;dirty=true;}}});
-const characterArtwork=new CharacterArtwork({summary:$('characterSummary'),head:characterPanel.querySelector('.character-head'),inspector:characterPanel.closest('.inspector'),trigger:$('characterArtworkToggle'),
+const characterArtwork=new CharacterArtwork({head:characterPanel.querySelector('.character-head'),avatar:characterAvatarFrame,
+ pick:pickCharacterArtwork,cancelPick:()=>{if(mediaLibrary.picker)mediaLibrary.finishPicker(null);},
+ identity:characterArtworkIdentity,loadAvatar:loadDefinitionAvatar,upload:uploadCharacterArtwork,
  context:()=>credentials&&state?.you?.id?`${credentials.session}/${state.you.id}`:'',
  load:(id,signal)=>fetchObjectImagePart({asset:{id},sheet:true},'artwork.png',signal),
- pick:pickCharacterArtwork,save:(characterId,assetId,text,keepImage)=>mediaRequest('/character-artwork',{characterId,assetId,text,keepImage}),toast,
- cancelPick:()=>{if(mediaLibrary.picker)mediaLibrary.finishPicker(null);}});
+ save:(characterId,assetId,text,signal)=>mediaRequest('/character-artwork',{characterId,assetId,text},signal),toast});
 installAppearance({
  trigger:$('interfaceAccentToggle'),
  animationSetting:dice.animation.closest('label'),
  redraw:()=>{dirty=true;}
 });
-const headerMenus=[$('campaignMenu'),$('sceneMenu'),$('profileMenu')];
+const headerMenus=[$('campaignMenu'),$('profileMenu')];
 for(const menu of headerMenus){
  const summary=menu.querySelector('summary');
  menu.addEventListener('click',e=>{
@@ -571,7 +578,7 @@ async function requestPortableImport(operation,file,options,preview=null,draft=n
  const response=await diagnosticFetch(`/api/definitions/package/${operation}?${query}`,{method:'POST',headers:campaignHeaders(),body});
  if(!response.ok)throw new Error(await response.text());return response.json();
 }
-const definitionDocuments={previewImport:(file,options,draft)=>requestPortableImport('preview',file,options,null,draft),applyImport:(file,options,preview,draft)=>requestPortableImport('apply',file,options,preview,draft),exportPackage:(includeMedia,includeObstacles)=>downloadDefinitionsFile('/api/definitions/package/export','atlas-export.zip',{includeMedia:String(includeMedia),includeObstacles:String(!!includeObstacles)}),currentFile:async name=>{const query=new URLSearchParams({session:credentials.session,name});const response=await diagnosticFetch(`/api/definitions/file?${query}`,{headers:campaignHeaders()});if(!response.ok)throw new Error(await response.text());return response.text();}};
+const definitionDocuments={previewImport:(file,options,draft)=>requestPortableImport('preview',file,options,null,draft),applyImport:(file,options,preview,draft)=>requestPortableImport('apply',file,options,preview,draft),exportPackage:(includeMedia,includeObstacles)=>downloadDefinitionsFile('/api/definitions/package/export','atlas-export.zip',{includeMedia:String(includeMedia),includeObstacles:String(!!includeObstacles)}),currentFile:async name=>{const query=new URLSearchParams({session:credentials.session,path:name});const response=await diagnosticFetch(`/api/library/file/download?${query}`,{headers:campaignHeaders()});if(!response.ok)throw new Error(await response.text());return response.text();}};
 const libraryTransport={
   list:()=>presetAPI('/api/library'),
   inspect:path=>presetAPI('/api/library/inspect?path='+encodeURIComponent(path)),
@@ -582,9 +589,9 @@ const libraryTransport={
   previewImport:definitionDocuments.previewImport,
   inventoryImport:file=>requestPortableImport('inventory',file,{mode:'selected'}),
   applyImport:definitionDocuments.applyImport,
-  openCharacter:id=>{const tokenID=Object.keys(state?.tokenCatalog||state?.tokens||{}).find(key=>navigationToken(key)?.characterInstanceId===id);if(tokenID){definitionsEditor.close(true);select(tokenID);}else toast('Для открытия чарлиста персонаж должен находиться на текущей сцене');},
+  openCharacter:id=>{const tokenID=Object.keys(state?.tokenCatalog||state?.tokens||{}).find(key=>navigationToken(key)?.characterInstanceId===id);if(tokenID){if(settingsCenter.close())select(tokenID);}else toast('Для открытия чарлиста персонаж должен находиться на текущей сцене');},
 };
-const definitionsEditor=new DefinitionsEditor($('definitionsMount'),{load:loadDefinitions,queue:queueCommand,getCharacter:()=>characterWatch.snapshot,toast,documents:definitionDocuments,uploadPresetAvatar,loadAvatar:loadDefinitionAvatar,mediaTransport,libraryTransport,openPreset:id=>{definitionsEditor.close(true);openPresetSheet(id);}});
+const definitionsEditor=new DefinitionsEditor($('definitionsMount'),{load:loadDefinitions,queue:queueCommand,getCharacter:()=>characterWatch.snapshot,toast,documents:definitionDocuments,uploadPresetAvatar,loadAvatar:loadDefinitionAvatar,mediaTransport,libraryTransport:campaignExplorer(libraryTransport,mediaRequest,()=>state?.scene.id,(files,dest)=>mediaLibrary.importRaw(files,dest)),openPreset:id=>{if(settingsCenter.close())openPresetSheet(id);}});
 async function loadRulesetMediaThumbnail(assetID,signal){const query=new URLSearchParams({session:credentials.session}),response=await diagnosticFetch(`/api/definitions/ruleset/media/asset/${encodeURIComponent(assetID)}?${query}`,{headers:campaignHeaders(),signal});if(!response.ok)throw new Error('Изображение недоступно');return response.blob();}
 $('characterLinkSection').append($('editCharacterPreset'));
 $('editCharacterPreset').onclick=()=>{const id=sheetSnapshot()?.instance?.presetId;if(id)openPresetSheet(id);};
@@ -629,17 +636,6 @@ async function presetRegistryChanged(revision){
   renderCharacterPanel();
  }catch(error){if(presetSheetState===current){closePresetSheetNow();updateInspectorState();toast(error.message);}}
 }
-// Reuse the existing ruleset editor dialog as the campaign settings window.
-const settingsPanel=definitionsEditor.backdrop.querySelector('.definitions-panel');
-const settingsHeader=settingsPanel.querySelector('header');
-settingsHeader.querySelector('small').textContent='КАМПАНИЯ';
-settingsHeader.querySelector('h2').textContent='Настройки кампании';
-const settingsTabs=document.createElement('nav');settingsTabs.className='campaign-settings-tabs';settingsTabs.setAttribute('aria-label','Раздел настроек кампании');settingsTabs.setAttribute('role','tablist');
-const resourceTab=document.createElement('button'),rulesetTab=document.createElement('button'),objectTab=document.createElement('button'),combatTab=document.createElement('button'),visionVisualTab=document.createElement('button'),visionDiagnosticsTab=document.createElement('button');
-for(const [tab,label] of [[rulesetTab,'Рулсеты и файлы'],[combatTab,'Бой'],[resourceTab,'Индикаторы токенов'],[objectTab,'Интерактивные объекты'],[visionVisualTab,'Настройки FOV'],[visionDiagnosticsTab,'Диагностика FOV']]){tab.type='button';tab.textContent=label;tab.setAttribute('role','tab');settingsTabs.append(tab);}
-const rulesetView=document.createElement('section');rulesetView.className='campaign-settings-ruleset';
-for(const node of [...settingsPanel.children].filter(node=>node!==settingsHeader))rulesetView.append(node);
-const resourceView=document.createElement('section');resourceView.className='campaign-settings-resources';
 const tokenEffectModes=[['temporary','Только временные'],['all','Все активные'],['off','Не отображать']];
 const tokenEffectPreference='atlas-map-token-effects-v1',tokenEffectSelects=[],tokenEffectBadges=[];
 let tokenEffectMode='temporary';
@@ -657,58 +653,13 @@ function createTokenEffectControl(){
  };
  return label;
 }
-const resourceEditorMount=document.createElement('div');resourceView.append(createTokenEffectControl(),resourceEditorMount);
-const combatSettingsView=document.createElement('section');combatSettingsView.className='campaign-settings-combat';combatSettingsView.hidden=true;
-const objectSettingsView=document.createElement('section');objectSettingsView.className='campaign-settings-objects';objectSettingsView.hidden=true;
-objectSettingsView.innerHTML='<div class="scene-object-settings-row"><label>Режим свечения<select data-object-glow-mode><option value="always">Всегда</option><option value="hover">При наведении</option><option value="never">Никогда</option></select></label><label>Цвет контура<input type="color" data-object-glow-color value="' + defaultGlowColor + '"></label><label>Порог перекрытия при назначении, %<input type="number" min="1" max="100" step="1" required data-object-occlusion value="85"></label></div><p>Порог определяет, при какой накопленной непрозрачности верхние изображения скрывают нижнюю цель. Общие настройки для всех интерактивных объектов кампании. Подсветка не влияет на доступность взаимодействия.</p><small data-object-glow-status></small>';
-const objectGlowMode=objectSettingsView.querySelector('[data-object-glow-mode]'),objectGlowColor=objectSettingsView.querySelector('[data-object-glow-color]'),objectGlowStatus=objectSettingsView.querySelector('[data-object-glow-status]'),objectOcclusion=objectSettingsView.querySelector('[data-object-occlusion]');let objectGlowSaving=false;
-function syncObjectGlowControls(){const g=(state||campaign)?.objectGlow||{mode:'hover',color:defaultGlowColor};objectGlowMode.value=g.mode;objectGlowColor.value=g.color;objectOcclusion.value=g.occlusionThreshold??85;}
-async function saveObjectGlow(){if(objectGlowSaving)return;if(!objectOcclusion.reportValidity())return;objectGlowSaving=true;objectGlowMode.disabled=objectGlowColor.disabled=objectOcclusion.disabled=true;objectGlowStatus.textContent='Сохранение…';try{const query=new URLSearchParams({session:credentials.session});const g=await api(`/api/scene/object/glow?${query}`,{mode:objectGlowMode.value,color:objectGlowColor.value,occlusionThreshold:Number(objectOcclusion.value)});if(state)state.objectGlow=g;if(campaign)campaign.objectGlow=g;dirty=true;objectGlowStatus.textContent='Сохранено';}catch(e){objectGlowStatus.textContent=e.message;syncObjectGlowControls();}finally{objectGlowSaving=false;objectGlowMode.disabled=objectGlowColor.disabled=objectOcclusion.disabled=false;}}
-objectGlowMode.onchange=objectGlowColor.onchange=objectOcclusion.onchange=saveObjectGlow;
-const visionDiagnosticsView=document.createElement('section');visionDiagnosticsView.hidden=true;
-const visionVisualView=document.createElement('section');visionVisualView.className='campaign-settings-vision';visionVisualView.hidden=true;
-visionVisualView.innerHTML=`<h3>Геометрия поля зрения</h3>
- <label><select data-vision-visual="shapeMode"><option value="1">01. Обычный конус</option><option value="3">03. Конус + круг 360°</option><option value="4">04. Круг + конус с прямыми плечами</option><option value="5">05. Конус с плавными плечами</option><option value="6">06. Смещённая форма</option><option value="7">07. Скруглённые прямые плечи</option></select><span><strong>Форма FOV</strong><small>Как в лаборатории FOV. Все формы проверяют препятствия из центра токена и ограничены дальностью из рулсета.</small></span></label>
- <label data-shape-near><input type="number" min="0" max="4" step="0.1" required data-vision-visual="nearRadius"><span><strong>Ближняя зона, R</strong><small>В радиусах токена, включая сам токен. 0 — обычный конус.</small></span></label>
- <label data-shape-offset><input type="number" min="0" max="1" step="0.05" required data-vision-visual="shapeOffset"><span><strong>Смещение формы, R</strong><small>Для формы 06 — назад, для формы 04 — смещение круга вперёд. Источник проверки стен остаётся в центре.</small></span></label>
- <h3>Отображение поля зрения</h3>
- <label><select data-vision-visual="memoryDisabled"><option value="false">Последняя известная позиция</option><option value="true">Выключено</option></select><span><strong>Память наблюдателя</strong><small>Пунктирная отметка исчезает после повторного осмотра. Выключение очищает память кампании.</small></span></label>
- <label><input type="checkbox" data-vision-visual="softEdges"><span><strong>Мягкие границы видимости</strong><small>Плавный переход в затемнение вдоль внутренней границы FOV.</small></span></label>
- <label><input type="number" min="0" max="2000" step="1" required data-vision-visual="revealMs"><span><strong>Плавное раскрытие территории, мс</strong><small>0 — выключено. Потеря видимости происходит сразу.</small></span></label>
- <label><input type="number" min="0" max="360" step="1" required data-vision-visual="angleOverride"><span><strong>Угол зрения, °</strong><small>0 — по рулсету (по умолчанию 360°). 1–360 — общий угол для всех персонажей, переопределяет рулсет.</small></span></label>
- <label><input type="number" min="0" max="3000" step="1" required data-vision-visual="combatMoveMs"><span><strong>Анимация перемещения и поворота в бою, мс</strong><small>Движение и поворот выполняются одновременно после подтверждения сервером. 0 — мгновенно. Стоимость манёвра не меняется.</small></span></label>
- <label><input type="checkbox" data-vision-visual="entityFade"><span><strong>Плавное появление обнаруженных сущностей</strong><small>Персонажи и интерактивные объекты проявляются за 100 мс после обнаружения. Загрузка региона камеры не анимируется.</small></span></label>
- <p>Настройки сохраняются в кампании и применяются ко всем участникам. Форма и угол зрения влияют на игровую видимость и проверки действий. Анимации не меняют правила.</p><small data-vision-visual-status role="status"></small>`;
-const combatAnimationSettings=document.createElement('section');combatAnimationSettings.className='campaign-settings-vision';
-combatAnimationSettings.innerHTML='<h3>Анимация перемещения и поворота</h3><label><input type="number" min="0" max="3000" step="1" required data-vision-visual="combatMoveMs"><span><strong>Длительность манёвра в бою, мс</strong><small>0 — мгновенно. Движение и поворот начинаются и заканчиваются одновременно после подтверждения сервером. Стоимость манёвра не меняется.</small></span></label><small data-vision-visual-status role="status"></small>';
-const turnCostSettings=document.createElement('section');turnCostSettings.className='campaign-settings-vision';
-turnCostSettings.innerHTML=`<h3>Стоимость поворота в бою</h3>
- <label><input type="checkbox" data-turn-enabled><span><strong>Платные повороты</strong><small>Поворот расходует ресурс перемещения. Вне боя поворот свободный.</small></span></label>
- <label><input type="number" min="0" max="100" step="any" required data-turn-cost><span><strong>Стоимость 5° (% полного запаса перемещения)</strong><small>Эффекты персонажа могут изменять эту стоимость.</small></span></label>
- <small data-turn-status role="status"></small>`;
-const turnEnabled=turnCostSettings.querySelector('[data-turn-enabled]'),turnPrice=turnCostSettings.querySelector('[data-turn-cost]'),turnStatus=turnCostSettings.querySelector('[data-turn-status]');
-let turnSaving=false,turnSettingsKey='';
-function refreshTurnSettings(){
- const v=state?.initiative,rule=v?.turnCost,locked=!!(v?.inCombat||v?.otherCombat),gm=isEditorView(),key=JSON.stringify([rule,locked,gm,turnSaving,state?.registryRevision]);
- if(key===turnSettingsKey)return;turnSettingsKey=key;
- turnEnabled.checked=!!rule?.enabled;turnPrice.value=rule?.percent??'';
- turnEnabled.disabled=turnPrice.disabled=turnSaving||!rule||locked||!gm;
- const message=!rule?'В рулсете не задано turn_cost_percent у ресурса перемещения. Повороты бесплатные.':locked?'Изменение правил доступно вне боя.':'Изменения записываются непосредственно в TOML рулсета.';
- turnEnabled.title=turnPrice.title=message;if(!turnSaving)turnStatus.textContent=message;
-}
-async function saveTurnSettings(){
- const v=state?.initiative,rule=v?.turnCost;if(turnSaving||!rule||!isEditorView()||v.inCombat||v.otherCombat||!turnPrice.reportValidity()){turnSettingsKey='';refreshTurnSettings();return;}
- const scene=state.scene.id,session=credentials.session,percent=turnPrice.valueAsNumber,enabled=turnEnabled.checked;
- if(!Number.isFinite(percent)||percent<0||percent>100)return;
- turnSaving=true;refreshTurnSettings();turnStatus.textContent='Сохранение в рулсет…';
- try{await presetAPI('/api/definitions/mechanic',{expectedRevision:state.registryRevision,definitions:[{kind:'stat',id:rule.resource,fields:[{path:['turn_cost_percent'],value:String(percent)},{path:['turn_cost_enabled'],value:String(enabled)}]}]});if(state?.scene?.id===scene&&credentials.session===session){turnStatus.textContent='Сохранено в рулсет';}}
- catch(e){toast(e.message);}
- finally{turnSaving=false;turnSettingsKey='';refreshTurnSettings();}
-}
-turnEnabled.onchange=turnPrice.onchange=saveTurnSettings;
-const visionVisualInputs=[...visionVisualView.querySelectorAll('[data-vision-visual]'),...combatAnimationSettings.querySelectorAll('[data-vision-visual]')],visionVisualStatuses=[visionVisualView.querySelector('[data-vision-visual-status]'),combatAnimationSettings.querySelector('[data-vision-visual-status]')];let visionVisualSaving=false;
-function visionVisualStatus(text){for(const node of visionVisualStatuses)node.textContent=text;}
-function syncVisionVisualControls(){for(const input of visionVisualInputs){const value=visionVisual[input.dataset.visionVisual];if(input.type==='checkbox')input.checked=!!value;else input.value=value;}visionVisualView.querySelector('[data-shape-near]').hidden=![3,4,5,7].includes(visionVisual.shapeMode);visionVisualView.querySelector('[data-shape-offset]').hidden=![4,6].includes(visionVisual.shapeMode);}
+const resourceEditorMount=document.createElement('div');
+resourceEditorMount.className='native-mount campaign-settings-resources';
+const combatSettingsView=document.createElement('section');
+combatSettingsView.className='native-mount campaign-settings-combat';
+const visionDiagnosticsView=document.createElement('section');
+visionDiagnosticsView.hidden=true;
+$('workspaceDialog').after(visionDiagnosticsView);
 function acceptVisionVisual(config,revision){
  if(!config||!Number.isFinite(revision)||revision<visionVisualRevision)return;
  const maskChanged=visionVisual.softEdges!==config.softEdges||visionVisual.revealMs!==config.revealMs,changed=maskChanged||visionVisual.entityFade!==config.entityFade||visionVisual.combatMoveMs!==config.combatMoveMs||visionVisual.angleOverride!==config.angleOverride||visionVisual.shapeMode!==config.shapeMode||visionVisual.nearRadius!==config.nearRadius||visionVisual.shapeOffset!==config.shapeOffset;
@@ -718,46 +669,22 @@ function acceptVisionVisual(config,revision){
  if(campaign)campaign.visionVisual=visionVisual;if(state)state.visionVisual=visionVisual;
  if(!visionVisual.entityFade)entityReveals.clear();
  if(maskChanged)visionMask.polish.invalidate();if(changed)dirty=true;
- syncVisionVisualControls();
+ if(changed||memoryChanged)settingsCenter?.refresh('vision','combat');
 }
-async function saveVisionVisual(event){
- if(visionVisualSaving)return;
- const input=event.currentTarget;if(!input.reportValidity()){syncVisionVisualControls();return;}
- const key=input.dataset.visionVisual;
- const value=key==='memoryDisabled'?input.value==='true':input.type==='checkbox'?input.checked:input.tagName==='SELECT'?Number(input.value):input.valueAsNumber;
- const config={...visionVisual,[key]:value};
- visionVisualSaving=true;for(const input of visionVisualInputs)input.disabled=true;visionVisualStatus('Сохранение…');
- try{const query=new URLSearchParams({session:credentials.session}),result=await api(`/api/campaign/vision-visual?${query}`,config);acceptVisionVisual(result.visionVisual,result.campaignRevision);visionVisualStatus('Сохранено');}
- catch(e){visionVisualStatus(e.message);syncVisionVisualControls();}
- finally{visionVisualSaving=false;for(const input of visionVisualInputs)input.disabled=false;}
+async function saveVisual(config){
+ const session=credentials.session,result=await api('/api/campaign/vision-visual?'+new URLSearchParams({session}),config);
+ if(credentials?.session===session)acceptVisionVisual(result.visionVisual,result.campaignRevision);
 }
-for(const input of visionVisualInputs)input.onchange=saveVisionVisual;
-settingsPanel.append(settingsTabs,resourceView,objectSettingsView,combatSettingsView,visionVisualView,visionDiagnosticsView,rulesetView);
-const resourceOverlayEditor=new ResourceOverlayEditor(resourceEditorMount,{save:resourceOverlays=>queueCommand('resourceOverlayConfigSet',{resourceOverlays}),toast});
-definitionsEditor.onBeforeClose=()=>{
- if(resourceOverlayEditor.saving||resourceOverlayEditor.isDirty()&&!confirm('Несохранённые настройки индикаторов будут потеряны. Закрыть?'))return false;
- const field=document.activeElement;
- if(combatSettingsView.contains(field))field.blur();
- return true;
-};
-function showCampaignSettingsTab(tab){
- for(const [name,button,view] of [['resources',resourceTab,resourceView],['rulesets',rulesetTab,rulesetView],['objects',objectTab,objectSettingsView],['combat',combatTab,combatSettingsView],['vision',visionVisualTab,visionVisualView],['visionDiagnostics',visionDiagnosticsTab,visionDiagnosticsView]]){
-  const active=tab===name;
-  view.hidden=!active;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));
- }
- if(tab==='objects')syncObjectGlowControls();if(tab==='vision'||tab==='combat')syncVisionVisualControls();
+async function saveGlow(config){
+ const session=credentials.session,g=await api('/api/scene/object/glow?'+new URLSearchParams({session}),config);
+ if(credentials?.session!==session)return;
+ if(state)state.objectGlow=g;if(campaign)campaign.objectGlow=g;dirty=true;
 }
-resourceTab.onclick=()=>showCampaignSettingsTab('resources');rulesetTab.onclick=()=>showCampaignSettingsTab('rulesets');objectTab.onclick=()=>showCampaignSettingsTab('objects');combatTab.onclick=()=>showCampaignSettingsTab('combat');visionVisualTab.onclick=()=>showCampaignSettingsTab('vision');visionDiagnosticsTab.onclick=()=>showCampaignSettingsTab('visionDiagnostics');
-async function openCampaignSettings(tab='rulesets'){
- if(!isGM(state?.you||campaign?.you)||state?.playerPreview)return;
- const source=resourceOverlayState();
- resourceOverlayEditor.open(source.resourceOverlays||[],source.resourceOverlayDefinitions||{});
- showCampaignSettingsTab(tab);await definitionsEditor.open();
- if(definitionsEditor.backdrop.hidden)return;
- const stats=definitionsEditor.registry?.effective?.stats;
- if(stats)resourceOverlayEditor.setDefinitions(stats);
-};
-$('definitionsOpen').onclick=$('homeRulesetOpen').onclick=()=>{workspaceMenus?.closeSettings();return openCampaignSettings();};
+const resourceOverlayEditor=new ResourceOverlayEditor(resourceEditorMount,{
+ save:resourceOverlays=>queueCommand('resourceOverlayConfigSet',{resourceOverlays}),
+ pending:()=>outbox?.data.queue.findLast(c=>c.type==='resourceOverlayConfigSet')?.resourceOverlays
+});
+$('homeRulesetOpen').onclick=()=>settingsCenter.open('rules');
 const elementDrafts=new Drafts(),transitionPropertyDrafts=new Drafts(),FORM_AUTOSAVE_DELAY=650;let tokenAutosaveTimer,elementAutosaveTimer;
 function commandAlreadyQueued(box,type,id,field,value){return !!box?.data.queue.some(command=>command.type===type&&(command.token?.id===id||command.element?.id===id)&&Object.hasOwn(command.properties||command.elementProperties||command.element?.transform||{},field)&&sameValue((command.properties||command.elementProperties||command.element.transform)[field],value));}
 function tokenFieldValue(id){return id==='tokenHidden'?$(id).checked:Number($(id).value);}
@@ -769,10 +696,10 @@ for(const [id,field] of [['tokenSize','size'],['tokenOpacity','opacity'],['token
 }
 const uploadControllers=new Set();
 const scenes=new ScenesRuntime({
- homeAdd:$('homeSceneAdd'),back:$('toScenes'),home:$('campaignHome'),workspace:$('workspace'),
+ homeAdd:$('homeSceneAdd'),home:$('campaignHome'),workspace:$('workspace'),
  campaignMenu:$('campaignMenu'),campaignScenes:$('campaignScenes'),
  campaignMembers:$('campaignMembers'),sceneLocation:$('sceneLocation'),sceneMenu:$('sceneMenu'),sceneMenuList:$('sceneMenuList'),
- sceneName:$('headerSceneName'),staticSceneName:$('headerSceneNameStatic'),cards:$('sceneCards'),empty:$('emptyScenes'),
+ cards:$('sceneCards'),empty:$('emptyScenes'),
  status:$('sceneLoadStatus'),campaignName:$('campaignName'),sceneTabs:$('sceneTabs')
 },{open:openScene,home:goCampaignHome,queue:queueCommand});
 let transitionsOpen=false,selectedTransitionKey='';
@@ -786,11 +713,12 @@ function mediaSceneContext(floorId=currentFloorID){
  const sceneId=state?.scene?.id||'';
  if(mediaLayerScene!==sceneId){mediaLayersByFloor.clear();mediaLayerScene=sceneId;}
  // Dragging onto a specific layer is explicit. Automatic placement requires visibility.
- const layers=state?orderedLayers(state,floorId).filter(l=>l.kind==='visual'&&!l.locked):[];
+ const visual=state?orderedLayers(state,floorId).filter(l=>l.kind==='visual'):[];
+ const layers=visual.filter(l=>!l.locked);
  const visible=state?.floors?.[floorId]?.opacity>0?layers.filter(l=>l.visible&&l.opacity>0):[];
  const chosen=mediaLayersByFloor.get(floorId);
  const layerId=visible.find(l=>l.id===chosen)?.id||visible.at(-1)?.id||'';
- return {sceneId,floorId,layerId,layers};
+ return {sceneId,floorId,layerId,layers,allLocked:visual.length>0&&!layers.length};
 }
 function mediaMarkLayer(){
  if(!isEditorView()||!mediaLibrary.opened||mediaLibrary.picker)return;
@@ -805,7 +733,7 @@ function mediaSelectLayer(layerID){
  if(l?.kind!=='visual'||!isEditorView())return;
  mediaLayersByFloor.set(l.floorId,l.id);mediaMarkLayer();
 }
-async function mediaRequest(path,body,signal,blob=false){const url=new URL('/api/media-library'+path,location.origin);url.searchParams.set('session',credentials.session);const headers=campaignHeaders();if(body!==undefined&&!(body instanceof FormData))headers['Content-Type']='application/json';const res=await diagnosticFetch(url,{headers,method:body===undefined?'GET':'POST',body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal});if(!res.ok){const raw=await res.text();let msg=raw;try{msg=JSON.parse(raw).error||JSON.parse(raw).message||raw;}catch{}throw Error(msg);}return blob?res.blob():res.json();}
+async function mediaRequest(path,body,signal,blob=false){const url=new URL('/api/media-library'+path,location.origin);url.searchParams.set('session',credentials.session);const headers=campaignHeaders();if(body!==undefined&&!(body instanceof FormData))headers['Content-Type']='application/json';const res=await diagnosticFetch(url,{headers,method:body===undefined?'GET':'POST',body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal});if(!res.ok){const raw=await res.text();let msg=raw;try{msg=JSON.parse(raw).error||JSON.parse(raw).message||raw;}catch{}throw Object.assign(Error(msg),{status:res.status});}return blob?res.blob():res.json();}
 const mediaLibrary=new CampaignMediaLibrary({mount:$('mediaLibraryMount'),workspace:$('workspace'),canvas:$('board'),toggle:$('mediaLibraryToggle'),request:mediaRequest,identity:()=>`${credentials?.session||''}/${state?.you?.id||''}`,allowed:isEditorView,toast,
  tree:sceneTree,context:mediaSceneContext,
  mapKey:key=>{
@@ -824,6 +752,7 @@ const mediaLibrary=new CampaignMediaLibrary({mount:$('mediaLibraryMount'),worksp
  place:async(paths,event,layer)=>{
   if(!isEditorView())return;
   const ctx=mediaSceneContext(layer?.floorId),layerId=layer?.id||ctx.layerId;
+  if(ctx.allLocked)throw Error('Все слои заблокированы');
   if(!layerId)throw Error('Для размещения нужен видимый незаблокированный слой изображений');
   if(!ctx.layers.some(l=>l.id===layerId))throw Error('Выбранный слой больше недоступен');
   const p=event?point(event):{x:viewport.w/2,y:viewport.h/2};
@@ -855,23 +784,54 @@ $('sceneTree').addEventListener('click',e=>{const row=e.target.closest('.tree-la
 const transitionNameLabel=document.createElement('label'),transitionNameInput=document.createElement('input'),transitionShowName=document.createElement('button');transitionNameLabel.textContent='Название';transitionNameInput.id='transitionName';transitionNameInput.maxLength=120;transitionNameLabel.append(transitionNameInput);transitionShowName.id='transitionShowName';transitionShowName.type='button';transitionShowName.className='subtle wide';$('transitionProperties').querySelector('h2').after(transitionNameLabel,transitionShowName);let transitionNameTimer=null;
 const sceneRenderIndex=new SceneRenderIndex();
 const renderBoundsPaths=new FloorRenderBoundsPathCache();
+const boundaryFeather=new RenderBoundaryFeather();
 const renderBoundsResources=new FloorRenderBoundsResourceCache();
 let camera = {x: 0, y: 0, scale: .75}, viewport = {w: 1, h: 1}, grid = null;
 const REGION_PREFETCH=.5,MAX_REGION_SPAN=524288,INITIAL_SCENE_SCALE=.75,INITIAL_REGION_WORLD_SPAN=6144,VIEWPORT_SAVE_INTERVAL=10000;let regionInFlight=false,regionZoomScale=null,regionLastZoomAt=-Infinity,regionShrinkAt=Infinity,sceneCameraInitialized=false,viewportSaveTimer,viewportSaveDirty=false,viewportLastSave=0;
-let openingViewport=null;
+let openingViewport=null,workspaceSize=viewport;
 let dirty = true, lastFrame = 0, lastMove = 0;
-const sidebarSections={map:{button:$('mapTab'),panel:$('sidebarMap')},actors:{button:$('objectsTab'),panel:$('sidebarObjects')},members:{button:$('campaignMembers'),panel:$('sidebarMembers')},obstacles:{button:$('obstaclesTab'),panel:$('sidebarObstacles')}};
+let geometryMode='walls',pendingGeometry=null;
+const areaTools={movement:'polygon',render:'polygon'};
+const floorGrid=new GeometryFloorGrid((floorId,mode)=>{
+ if(!isEditorView()||drag||obstacleEditor.pending||pendingGeometry||!state?.floors?.[floorId])return;
+ if(floorId!==currentFloorID){
+  // The board still belongs to the old floor until the view response arrives.
+  if(setFloor(floorId))pendingGeometry={floorId,mode};
+  return;
+ }
+ activateGeometry(mode);
+});
+function refreshGeometry(){
+ if(sceneUI?.current!=='obstacles')return;
+ if(pendingGeometry&&!state.floors[pendingGeometry.floorId])pendingGeometry=null;
+ if(pendingGeometry?.floorId===currentFloorID){
+  const {mode}=pendingGeometry;
+  pendingGeometry=null;
+  if(activateGeometry(mode))return;
+ }
+ floorGrid.update(orderedFloors(state).reverse(),currentFloorID,geometryMode);
+}
+function activateGeometry(mode){
+ if(mode==='walls'&&!obstacleEditor.open())return false;
+ geometryMode=mode;
+ $('sceneDock').dataset.geometry=mode;
+ $('sidebarMap').hidden=mode==='walls';
+ if(mode!=='walls'){
+  $('sidebarMap').prepend($('sceneTree'));
+  sceneTree.section='boundaries';
+  sceneTree.boundaryKind=mode;
+  setAreaTool(mode,areaTools[mode]);
+ }else if(!obstacleEditor.mode.value)obstacleEditor.chooseTool('select');
+ $('sidebar').scrollTop=0;
+ floorGrid.update(orderedFloors(state).reverse(),currentFloorID,mode);
+ return true;
+}
+const sidebarSections={actors:{button:$('objectsTab'),panel:$('sidebarObjects')},members:{button:$('campaignMembers'),panel:$('sidebarMembers')},obstacles:{button:$('obstaclesTab'),panel:$('sidebarObstacles')}};
 function showSidebarSection(name){
  if(!state||(!isEditorView()&&name!=='actors'&&name!=='members'))return;
- if(name==='obstacles'&&!obstacleEditor.open())return;
- if(name!=='map'&&(walkableTool||renderBoundsTool))setRenderBoundsTool('');
  for(const [key,{panel}] of Object.entries(sidebarSections))panel.hidden=key!==name;
  sceneUI.show(name);
- if(name==='map'){
-  $('sidebarMap').prepend($('sceneTree'));sceneTree.section='boundaries';
-  if(!walkableTool&&!renderBoundsTool)setRenderBoundsTool('polygon');
-  sceneTree.update(state,selectedElement,selectedTransition,true);
- }
+ if(name==='obstacles'&&!activateGeometry(geometryMode))sceneUI.close();
 }
 for(const [name,section] of Object.entries(sidebarSections))section.button.onclick=()=>showSidebarSection(name);
 const inspector=document.querySelector('.inspector'),inspectorFrame=document.createElement('div');
@@ -881,7 +841,7 @@ inspector.before(inspectorFrame);inspectorFrame.append(inspector);
 // character. Detached character sheets use that same subscription, not a token.
 const bestiaryMount=document.createElement('section');bestiaryMount.id='bestiaryMount';inspectorFrame.append(bestiaryMount);
 const bestiaryToggle=$('bestiaryToggle');
-const inheritanceHint=document.createElement('div');inheritanceHint.className='character-inheritance';inheritanceHint.hidden=true;characterPanel.querySelector('.character-head').after(inheritanceHint);
+const inheritanceHint=document.createElement('div');inheritanceHint.className='character-inheritance';inheritanceHint.hidden=true;$('characterEditHeader').append(inheritanceHint);
 const floatHandle=document.createElement('header');floatHandle.className='bestiary-float-handle';floatHandle.hidden=true;const floatTitle=document.createElement('span');floatTitle.textContent='Чарлист';const floatDock=document.createElement('button');floatDock.type='button';floatDock.className='subtle';floatDock.textContent='Пристыковать';floatDock.onclick=()=>showBestiarySheet(false);const floatClose=document.createElement('button');floatClose.type='button';floatClose.className='subtle';floatClose.textContent='×';floatClose.title='Вернуться в бестиарий';floatClose.onclick=()=>openBestiary();floatHandle.append(floatTitle,floatDock,floatClose);inspector.prepend(floatHandle);
 let floatingSheet=false,floatDrag=null,lastBestiarySheet=null;
 // Remember only the identity, not a second snapshot or subscription.
@@ -902,7 +862,19 @@ function returnToBestiarySheet(){
 }
 function sheetIsOpen(){const snapshot=sheetSnapshot();return !!snapshot&&snapshot.characterId===(presetSheetState?.data.sheet.characterId||directSheetID||navigationToken(selected)?.characterInstanceId)&&!characterPanel.hidden;}
 function syncBestiarySheet(){if(bestiary)bestiary.sheetButton.disabled=!hasBestiarySheet();if(floatingSheet&&!sheetIsOpen()&&!directSheetID&&!presetSheetState&&!selected)setSheetFloating(false);}
-function setSheetFloating(value){if(floatingSheet===!!value)return;floatingSheet=!!value;inspectorFrame.classList.toggle('bestiary-floating',floatingSheet);floatHandle.hidden=!floatingSheet;if(!floatingSheet){for(const prop of ['left','top','width','height'])inspector.style.removeProperty(prop);}else{inspectorFrame.classList.add('mobile-open');}}
+function setSheetFloating(value){
+ if(floatingSheet===!!value)return;
+ floatingSheet=!!value;
+ inspectorFrame.classList.toggle('bestiary-floating',floatingSheet);
+ floatHandle.hidden=!floatingSheet;
+ if(floatingSheet){
+  characterPanel.prepend(characterTopbar);
+  inspectorFrame.classList.add('mobile-open');
+ }else{
+  $('dockTitle').after(characterTopbar);
+  for(const prop of ['left','top','width','height'])inspector.style.removeProperty(prop);
+ }
+}
 floatHandle.onpointerdown=e=>{if(e.button!==0||e.target.closest('button'))return;const r=inspector.getBoundingClientRect();floatDrag={id:e.pointerId,x:e.clientX-r.left,y:e.clientY-r.top};floatHandle.setPointerCapture(e.pointerId);e.preventDefault();};
 floatHandle.onpointermove=e=>{if(floatDrag?.id!==e.pointerId)return;const w=inspector.offsetWidth,h=inspector.offsetHeight;inspector.style.left=`${Math.max(0,Math.min(innerWidth-w,e.clientX-floatDrag.x))}px`;inspector.style.top=`${Math.max(0,Math.min(innerHeight-h,e.clientY-floatDrag.y))}px`;};
 floatHandle.onlostpointercapture=()=>{floatDrag=null;};
@@ -916,13 +888,47 @@ function openBestiaryEntry(entry,floating=false){if(!isEditorView()||!entry||tra
  select(null,true);directSheetID=entry.id;selectedAssets.clear();selectedElement=null;selectedTransition='';closeTokenCreatePanel();syncCharacterWatch();fillProperties();fillElementProperties();fillTransitionProperties();showBestiarySheet(floating);}
 function placeBestiaryEntry(entry,event=null){if(!isEditorView()||!entry)return;if(!currentFloorID||actionTargetPicker.request||transitionDraft||walkableTool||renderBoundsTool){toast('Сначала завершите текущую операцию на карте');return;}
  const payload=entry.preset?{presetId:entry.id}:{characterId:entry.id,ownerIds:entry.ownerIds||[]};if(event){const p=point(event);addToken(payload,camera.x+p.x/camera.scale,camera.y+p.y/camera.scale);}else addToken(payload);}
-function centerBestiaryEntry(entry){if(!isEditorView())return;const token=navigationToken(entry.tokenId);if(!token)return;camera.x=token.x-viewport.w/(2*camera.scale);camera.y=token.y-viewport.h/(2*camera.scale);scheduleViewportSave();if(token.floorId!==currentFloorID)setFloor(token.floorId,true);else ensureSceneRegion(currentViewRegion());dirty=true;}
-function deleteBestiaryEntry(entry){if(!isEditorView()||entry.preset||!entry.tokenId)return;const token=navigationToken(entry.tokenId);if(!token||token.characterInstanceId!==entry.id)return toast('Персонаж уже вне сцены');if(!confirm(`Убрать «${entry.name}» с текущей сцены?`))return;if(queueCommand('delete',{token:{id:token.id}})&&selected===token.id)select(null,true);}
+function centerBestiaryEntry(entry){if(isEditorView())centerMapToken(navigationToken(entry.tokenId));}
+function centerMapToken(token){
+ if(!token)return;
+ camera.x=token.x-viewport.w/(2*camera.scale);
+ camera.y=token.y-viewport.h/(2*camera.scale);
+ scheduleViewportSave();
+ if(token.floorId!==currentFloorID)setFloor(token.floorId,true);
+ else ensureSceneRegion(currentViewRegion());
+ dirty=true;
+}
+function focusCombatActor({tokenId},center=true){
+ if(!state||pendingActiveSwitch||previewSwitchPending)return;
+ const gm=isEditorView(),token=navigationToken(tokenId);
+ const target=combatFocusTarget(state,tokenId,token,gm,currentFloorID);
+ if(!target)return toast('Положение участника недоступно');
+ const {position,activate,openSheet}=target;
+ if(activate){activatePlayerToken(token,center);return;}
+ if(!gm&&!openSheet&&(hiddenByVision(position.x,position.y)||!pointInRenderBounds(state,position.floorId,position.x,position.y)))return toast('Участник вне поля зрения');
+ if(openSheet){
+  if(!confirmLeaveEdit(()=>focusCombatActor({tokenId},center)))return;
+  select(tokenId);
+  if(selected!==tokenId)return;
+ }
+ if(center||!openSheet)centerMapToken(position);
+}
+function deleteBestiaryEntry(entry){if(!isEditorView()||entry.preset||!entry.tokenId)return;const token=navigationToken(entry.tokenId);if(!token||token.characterInstanceId!==entry.id)return toast('Персонаж уже вне сцены');const consequence=entry.persistent?'Персонаж останется в кампании.':'Если это последний токен, персонаж будет удалён. Чтобы оставить его, сначала нажмите «Сохранить в кампании» в чарлисте.';
+ if(!confirm(`Убрать «${entry.name}» с текущей сцены?\n\n${consequence}`))return;
+ if(queueCommand('delete',{token:{id:token.id}})&&selected===token.id)select(null,true);}
 
-function bestiaryContextMenu(entry,event){const dialog=document.createElement('dialog');dialog.className='bestiary-context';const title=document.createElement('strong');title.textContent=entry.name;dialog.append(title);const add=(text,action)=>{const b=document.createElement('button');b.type='button';b.className='subtle';b.textContent=text;b.onclick=()=>{dialog.close();action();};dialog.append(b);};add('Открыть чарлист',()=>openBestiaryEntry(entry));add('Открыть в отдельном окне',()=>openBestiaryEntry(entry,true));add(entry.preset?'Создать из шаблона на карте':'Разместить на карте',()=>placeBestiaryEntry(entry));if(!entry.preset)add(entry.persistent?'Не сохранять вне сцен':'Сохранить в кампании',()=>{if(!entry.tokenId&&entry.persistent&&!confirm('Персонаж может быть удалён, если у него нет токенов ни на одной сцене. Продолжить?'))return;queueCommand('characterSetPersistent',{characterId:entry.id,persistent:!entry.persistent});});add('Закрыть',()=>{});document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});dialog.showModal();const r=dialog.getBoundingClientRect();dialog.style.left=`${Math.max(4,Math.min(innerWidth-r.width-4,event.clientX))}px`;dialog.style.top=`${Math.max(4,Math.min(innerHeight-r.height-4,event.clientY))}px`;}
-function addBestiaryCharacter(tab){if(!isEditorView())return;if(tab==='presets'){const input=document.createElement('input');input.type='file';input.accept='.toml';input.multiple=true;const context=credentials.session;input.onchange=async()=>{const files=[...input.files];if(!files.length)return;try{if(files.some(f=>!f.name.toLowerCase().endsWith('.toml'))||files.reduce((n,f)=>n+f.size,0)>1048576)throw Error('Выберите TOML-файлы общим размером до 1 МиБ');const zip=await libraryFilesZip(files);if(!isEditorView()||credentials.session!==context)return;await $('definitionsOpen').onclick();if(isEditorView()&&credentials.session===context&&!definitionsEditor.backdrop.hidden)definitionsEditor.browser.openImport(zip,new Set(files.map(f=>f.name)));}catch(e){toast(e.message);}};input.click();return;}
- const dialog=document.createElement('dialog');dialog.className='account-dialog bestiary-create';const form=document.createElement('form');const h=document.createElement('h2');h.textContent='Новый персонаж';const name=document.createElement('input');name.required=true;name.maxLength=80;name.placeholder='Имя персонажа';name.value='Новый персонаж';const nameLabel=document.createElement('label');nameLabel.textContent='Имя';nameLabel.append(name);const ownerLabel=document.createElement('label');ownerLabel.textContent='Управление';const owners=document.createElement('select');if(tab!=='heroes')owners.append(new Option('ГМ (NPC)',''));else owners.append(new Option('Выберите игрока',''));for(const m of Object.values(state.members||{}))if(!isGM(m)&&!m.revoked)owners.append(new Option(m.name,m.id));owners.required=tab==='heroes';ownerLabel.append(owners);const save=document.createElement('button');save.type='submit';save.className='primary';save.textContent=tab==='scene'?'Добавить на сцену':'Создать и сохранить';const cancel=document.createElement('button');cancel.type='button';cancel.className='subtle';cancel.textContent='Отмена';cancel.onclick=()=>dialog.close();form.append(h,nameLabel,ownerLabel,save,cancel);dialog.append(form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});const context=objectContext();form.onsubmit=e=>{e.preventDefault();if(!isEditorView()||context!==objectContext())return dialog.close();const characterName=name.value.trim();if(!characterName)return;const ownerIds=owners.value?[owners.value]:[];const ok=tab==='scene'?addToken({characterName,ownerIds}):queueCommand('characterCreateSaved',{characterName,token:{ownerIds}});if(ok)dialog.close();};dialog.showModal();name.select();}
+function toggleCharacterPersistence(character){
+ if(!isEditorView()||!character||character.preset)return;
+ if(character.persistent&&!confirm(`Перестать сохранять «${character.name}» в кампании?\n\nПосле удаления последнего токена персонаж исчезнет. Если токенов уже нет ни на одной сцене, персонаж удалится сразу.`))return;
+ queueCommand('characterSetPersistent',{characterId:character.id,persistent:!character.persistent});
+}
+function bestiaryContextMenu(entry,event){const dialog=document.createElement('dialog');dialog.className='bestiary-context';const title=document.createElement('strong');title.textContent=entry.name;dialog.append(title);const add=(text,action)=>{const b=document.createElement('button');b.type='button';b.className='subtle';b.textContent=text;b.onclick=()=>{dialog.close();action();};dialog.append(b);};add('Открыть чарлист',()=>openBestiaryEntry(entry));add('Открыть в отдельном окне',()=>openBestiaryEntry(entry,true));add(entry.preset?'Создать из шаблона на карте':'Разместить на карте',()=>placeBestiaryEntry(entry));if(!entry.preset)add(entry.persistent?'Отменить сохранение в кампании':'Сохранить в кампании',()=>toggleCharacterPersistence(entry));add('Закрыть',()=>{});document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});dialog.showModal();const r=dialog.getBoundingClientRect();dialog.style.left=`${Math.max(4,Math.min(innerWidth-r.width-4,event.clientX))}px`;dialog.style.top=`${Math.max(4,Math.min(innerHeight-r.height-4,event.clientY))}px`;}
+function addBestiaryCharacter(tab){if(!isEditorView())return;if(tab==='presets'){const input=document.createElement('input');input.type='file';input.accept='.toml';input.multiple=true;const context=credentials.session;input.onchange=async()=>{const files=[...input.files];if(!files.length)return;try{if(files.some(f=>!f.name.toLowerCase().endsWith('.toml'))||files.reduce((n,f)=>n+f.size,0)>1048576)throw Error('Выберите TOML-файлы общим размером до 1 МиБ');const zip=await libraryFilesZip(files);if(!isEditorView()||credentials.session!==context)return;await settingsCenter.open('rules');if(isEditorView()&&credentials.session===context&&!definitionsEditor.backdrop.hidden)definitionsEditor.browser.openImport(zip,new Set(files.map(f=>f.name)));}catch(e){toast(e.message);}};input.click();return;}
+ const dialog=document.createElement('dialog');dialog.className='account-dialog bestiary-create';const form=document.createElement('form');const h=document.createElement('h2');h.textContent='Новый персонаж';const name=document.createElement('input');name.required=true;name.maxLength=80;name.placeholder='Имя персонажа';name.value='Новый персонаж';const nameLabel=document.createElement('label');nameLabel.textContent='Имя';nameLabel.append(name);const ownerLabel=document.createElement('label');ownerLabel.textContent='Управление';const owners=document.createElement('select');if(tab!=='heroes')owners.append(new Option('ГМ (NPC)',''));else owners.append(new Option('Выберите игрока',''));for(const m of Object.values(state.members||{}))if(!isGM(m)&&!m.revoked)owners.append(new Option(m.name,m.id));owners.required=tab==='heroes';ownerLabel.append(owners);const save=document.createElement('button');save.type='submit';save.className='primary';save.textContent=tab==='scene'?'Добавить на сцену':'Создать и сохранить';const cancel=document.createElement('button');cancel.type='button';cancel.className='subtle';cancel.textContent='Отмена';cancel.onclick=()=>dialog.close();const hint=document.createElement('small');hint.className='muted';
+ hint.textContent=tab==='scene'?'Временный персонаж исчезнет вместе с последним токеном. Чтобы оставить его, нажмите «Сохранить в кампании» в чарлисте.':'Персонаж останется в кампании, даже если удалить все его токены.';
+ form.append(h,nameLabel,ownerLabel,hint,save,cancel);dialog.append(form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});const context=objectContext();form.onsubmit=e=>{e.preventDefault();if(!isEditorView()||context!==objectContext())return dialog.close();const characterName=name.value.trim();if(!characterName)return;const ownerIds=owners.value?[owners.value]:[];const ok=tab==='scene'?addToken({characterName,ownerIds}):queueCommand('characterCreateSaved',{characterName,token:{ownerIds}});if(ok)dialog.close();};dialog.showModal();name.select();}
 bestiary=new Bestiary(bestiaryMount,{allowed:isEditorView,identity:()=>`${credentials?.session||''}/${state?.you?.id||''}`,context:objectContext,ownerName:id=>state?.members?.[id]?.name||id,hasSheet:hasBestiarySheet,sheet:returnToBestiarySheet,openEntry:openBestiaryEntry,center:centerBestiaryEntry,remove:deleteBestiaryEntry,menu:bestiaryContextMenu,add:addBestiaryCharacter,toast,
+ organize:body=>presetAPI('/api/bestiary/folders',body),
  load:async signal=>{const query=new URLSearchParams({session:credentials.session,kind:'bestiary',scene:objectContext()});const response=await diagnosticFetch(`/api/characters?${query}`,{headers:campaignHeaders(),signal,cache:'no-store'});if(!response.ok)throw Error(await response.text());return response.json();},thumb:loadDefinitionAvatar,artwork:(id,signal)=>fetchObjectImagePart({asset:{id},sheet:true},'artwork.png',signal)});
 const objectPresetsMount=document.createElement('section');objectPresetsMount.id='objectPresetsMount';inspectorFrame.append(objectPresetsMount);
 const objectPresetsToggle=$('objectPresetsToggle');
@@ -994,7 +1000,15 @@ function renderInheritanceHint(snapshot){const c=snapshot?.instance;inheritanceH
  const blocks=[['mechanics','Статы и действия',!c.materialized&&!Object.keys(c.statFieldOverrides||{}).length],['inventory','Инвентарь',!!c.inheritInventory],['effects','Эффекты',!!c.inheritEffects],['fields','Поля',!!c.inheritFields]];
  const key=JSON.stringify([c.id,c.presetId,snapshot.preset?.name,snapshot.registryRevision,blocks,!!snapshot.permissions?.manage]);if(key===inheritanceRenderKey)return;inheritanceRenderKey=key;const wasOpen=inheritanceHint.querySelector('details')?.open||false;inheritanceHint.replaceChildren();
  const detail=document.createElement('details');detail.open=wasOpen;const title=document.createElement('summary');title.textContent=`Шаблон: ${snapshot.preset?.name||c.presetId}`;detail.append(title);const content=document.createElement('div');content.className='character-inheritance-content';detail.append(content);inheritanceHint.append(detail);
- const reset=(block,label)=>{const current=sheetSnapshot();if(!isEditorView()||current?.instance?.id!==c.id||current.presetMode||sheetEdit||characterEditSession){toast('Завершите редактирование чарлиста');return;}if(confirm(`Восстановить наследование (${label}) из актуального шаблона? Индивидуальные изменения выбранных блоков будут потеряны. Текущие ресурсы и временные эффекты сохранятся.`)){if(queueCommand('characterResetInheritance',{characterId:c.id,inheritanceBlock:block,expectedRegistryRevision:current.registryRevision}))confirmedMechanicalEdits.delete(c.id);}};
+ const reset=(block,label)=>{
+  if(!confirm(`Восстановить наследование (${label}) из актуального шаблона? Индивидуальные изменения выбранных блоков будут потеряны. Текущие ресурсы и временные эффекты сохранятся.`))return;
+  const apply=()=>{
+   const current=sheetSnapshot();
+   if(!isEditorView()||current?.instance?.id!==c.id||current.instance.presetId!==c.presetId||current.presetMode||!current.permissions?.manage)return;
+   if(queueCommand('characterResetInheritance',{characterId:c.id,inheritanceBlock:block,expectedRegistryRevision:snapshot.registryRevision}))confirmedMechanicalEdits.delete(c.id);
+  };
+  if(confirmLeaveEdit(apply))apply();
+ };
  for(const [block,name,inherited] of blocks){const mark=document.createElement(inherited||!snapshot.permissions?.manage?'span':'button');mark.className=inherited?'inherited':'individual';mark.textContent=`${name}: ${inherited?'шаблон':'свои'}`;mark.title=inherited?`${name}: наследуются из актуального шаблона`:`${name}: индивидуальные; изменения шаблона не распространяются. Нажмите для восстановления наследования.`;if(mark.tagName==='BUTTON'){mark.type='button';mark.onclick=()=>reset(block,name);}content.append(mark);}
  if(snapshot.permissions?.manage&&blocks.some(b=>!b[2])){const all=document.createElement('button');all.type='button';all.className='inheritance-reset';all.textContent='Восстановить всё';all.onclick=()=>reset('all','все блоки');content.append(all);}inheritanceHint.title='Изменение текущих ресурсов и временные эффекты не разрывают наследование.';
 }
@@ -1009,6 +1023,7 @@ const npcPlayback=new NPCPlayback();
 const eligibleNPC=token=>token.characterInstanceId&&!token.ownerIds?.some(owner=>state.members[owner]&&!isGM(state.members[owner])&&!state.members[owner].revoked);
 const npcManager=new NPCManagement({
  color:defaultTokenColor,transmit:send,
+ center:id=>centerBestiaryEntry({tokenId:id}),
  resources:()=>({images:memoryBytes+artwork.bytes,disk:diskEnabled?diskBytes:null,diskReads,diskWrites,tileBytes,playing:npcPlayback.activeCount}),
  stage:$('stage'),getState:()=>state,floor:()=>currentFloorID,camera:()=>camera,allowed:isEditorView,
  pose:t=>npcPlayback.plans.get(t.id)?.pose||displayedToken(t),eligible:eligibleNPC,queue:queueCommand,toast,changed:()=>{dirty=true;},
@@ -1157,9 +1172,20 @@ async function api(path,body,raw=false,signal) {
   if(!res.ok)throw new Error(await res.text());return res.json();
 }
 const openInvitations=bindInvitationDialog({fetch:diagnosticFetch,getSession:()=>credentials.session,headers:campaignHeaders,toast});
+const screens=screenHistory(window,canLeaveScreen,restoreScreen);
 bindCampaignSnapshots({fetch:diagnosticFetch,enter,download:downloadDefinitionsFile});
-initCampaignLobby({fetch:diagnosticFetch,enter,toast,openInvitations,onReady:()=>diceAnimator.warmup(),onLogout:()=>diceAnimator.cancel()});
-function enter(c){void diceAnimator.warmup();resourceDefinitionRegistry=null;credentials=c;loadControlPreferences();visionVisual=DEFAULT_VISION_VISUAL;visionVisualRevision=-1;entityReveals.clear();try{showCharacterIDs=localStorage.getItem(characterIDStorageKey())==='1';}catch{showCharacterIDs=false;}stopped=false;initOutbox();if(stopped)return;$('lobby').hidden=true;$('app').hidden=false;resize();connect();}
+initCampaignLobby({fetch:diagnosticFetch,enter,toast,openInvitations,onCampaigns:restoreCampaign,onReady:()=>diceAnimator.warmup(),onLogout:()=>diceAnimator.cancel()});
+function restoreCampaign(available){
+ const {session,scene}=screens.current;
+ if(!session||credentials)return;
+ const access=available.get(session);
+ if(access?.key||access?.member)enter(access,scene);
+ else screens.visit('','',true);
+}
+function enter(c,sceneID=''){
+ screens.visit(c.session,sceneID);
+ desiredSceneID=sceneID;
+ void diceAnimator.warmup();resourceDefinitionRegistry=null;credentials=c;loadControlPreferences();visionVisual=DEFAULT_VISION_VISUAL;visionVisualRevision=-1;entityReveals.clear();try{showCharacterIDs=localStorage.getItem(characterIDStorageKey())==='1';}catch{showCharacterIDs=false;}stopped=false;initOutbox();if(stopped)return;$('lobby').hidden=true;$('app').hidden=false;resize();connect();}
 function send(value){
  if(socket?.readyState!==WebSocket.OPEN)return false;
  if(value.type==='actionExecute'&&!state&&desiredSceneID===value.sceneId)return false;
@@ -1180,6 +1206,7 @@ $('previewFog').onclick=()=>{
  send({type:'previewFog',sceneId:state.scene.id,previewRevision:state.previewRevision,enabled:!state.vision?.fog});
 };
 function renderInteractionMode(){
+ $('sceneExit').hidden=!state?.scene;
  refreshPreviewFog();
  const authorized=isGM(state?.you||campaign?.you),preview=!!state?.playerPreview,pending=!!previewSwitchPending;
  const traceWasEnabled=actionTraceJournal.enabled;actionTraceJournal.setContext(state?.scene?.id||'',authorized&&!preview);if(traceWasEnabled!==actionTraceJournal.enabled)dice.refreshPresentation();updateJournalHistoryButton();$('technicalLogGMTrace').hidden=!actionTraceJournal.enabled;
@@ -1211,7 +1238,7 @@ function attemptPreviewSwitch(){
 }
 function requestPlayerPreview(enabled){
  if(!state?.scene?.id||!isGM(state.you)||previewSwitchPending||!!state.playerPreview===enabled)return;
- sceneUI.rememberView({token:selected,element:selectedElement,transition:selectedTransition,key:selectedTransitionKey});
+ sceneUI.rememberView();
  clearBuildInteraction();hideAreaInspection();mechanicEditor.close(true);preferredPlayerPreview=enabled;previewSwitchPending={enabled,sent:false};renderPanels();attemptPreviewSwitch();dirty=true;
 }
 $('gmView').onclick=()=>requestPlayerPreview(false);
@@ -1236,15 +1263,16 @@ function saveViewportNow(){
  clearTimeout(viewportSaveTimer);viewportSaveTimer=null;
  if(!viewportSaveDirty||!sceneCameraInitialized||!state?.scene?.id||!credentials)return;
  try{
-  const saved={...cameraCenter(camera,viewport),map:'',floorId:currentFloorID};
+  const saved={...cameraCenter(camera,workspaceSize),map:'',floorId:currentFloorID};
   localStorage.setItem(viewportStorageKey(state.scene.id),JSON.stringify(saved));
   viewportSaveDirty=false;viewportLastSave=Date.now();
  }catch{}
 }
 function scheduleViewportSave(){if(!state?.scene?.id)return;viewportSaveDirty=true;if(viewportSaveTimer)return;const delay=Math.max(0,VIEWPORT_SAVE_INTERVAL-(Date.now()-viewportLastSave));viewportSaveTimer=setTimeout(()=>{viewportSaveTimer=null;saveViewportNow();},delay);}
 function initializeSceneCamera(snapshot,floorId,saved){
+ const restore=saved&&(!saved.floorId||saved.floorId===floorId);
  let center=saved;
- if(!center||center.floorId&&center.floorId!==floorId){
+ if(!restore){
   const bounds=floorCameraBounds(snapshot,floorId),entry=snapshot.entry;
   const fitScale=bounds?Math.min(2,(viewport.w-70)/bounds.width,(viewport.h-70)/bounds.height):INITIAL_SCENE_SCALE;
   const regionScale=Math.max(viewport.w,viewport.h)*(1+REGION_PREFETCH*2)/INITIAL_REGION_WORLD_SPAN;
@@ -1254,7 +1282,7 @@ function initializeSceneCamera(snapshot,floorId,saved){
    scale:Math.min(2,Math.max(INITIAL_SCENE_SCALE,regionScale,fitScale))
   };
  }
- camera=cameraFromCenter(center,viewport);sceneCameraInitialized=true;
+ camera=cameraFromCenter(center,restore?workspaceSize:viewport);sceneCameraInitialized=true;
  viewportLastSave=Date.now();dirty=true;
  if(saved?.floorId!==floorId)scheduleViewportSave();
 }
@@ -1284,16 +1312,49 @@ function ensureSceneRegion(view){
 }
 function currentViewRegion(){return {left:camera.x,top:camera.y,right:camera.x+viewport.w/camera.scale,bottom:camera.y+viewport.h/camera.scale};}
 function pruneAssetMetadata(assetID){if(!assetID)return;for(const token of Object.values(state?.tokens||{}))if(token.asset===assetID)return;for(const element of Object.values(state?.elements||{}))if(element.assetId===assetID)return;delete state.assets?.[assetID];}
-function openScene(sceneID,preserveCharacterWatch=false){
- if(!sceneID||state?.scene?.id===sceneID)return;
- if(state&&outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');
- if(!confirmLeaveEdit(()=>openScene(sceneID,preserveCharacterWatch)))return;
+function canLeaveScreen(retry){
+ if(outbox?.data.queue.some(command=>command.type==='actionExecute')){
+  toast('Дождитесь подтверждения действия');
+  return false;
+ }
+ if(settingsCenter&&!settingsCenter.close())return false;
+ return confirmLeaveEdit(retry);
+}
+function restoreScreen({session,scene}){
+ // Keep the connection and asset cache within one campaign. Cross-campaign
+ // navigation starts with a fresh auth/status and no previous campaign data.
+ if(session!==(credentials?.session||'')){
+  saveViewportNow();stopped=true;socket?.close();location.reload();
+  return;
+ }
+ if(!session)return;
+ for(const menu of headerMenus)menu.open=false;
+ if(scene&&(!campaign||campaign.scenes.some(item=>item.id===scene))){
+  if(!campaign)desiredSceneID=scene;
+  else if(state?.scene?.id!==scene)subscribeScene(scene);
+  return;
+ }
+ if(scene)screens.visit(session,'',true);
+ desiredSceneID='';
+ clearSceneState();
+ if(campaign){scenes.showHome();send({type:'subscribe',sceneId:''});}
+}
+function openScene(sceneID){
+ if(!sceneID||desiredSceneID===sceneID||!canLeaveScreen(()=>openScene(sceneID)))return;
+ screens.visit(credentials.session,sceneID);
+ subscribeScene(sceneID);
+}
+function subscribeScene(sceneID,preserveCharacterWatch=false){
  desiredSceneID=sceneID;clearSceneState(preserveCharacterWatch);$('connection').textContent='Открываем сцену…';
  openingViewport=readSavedViewport(sceneID);
  const gm=isGM(campaign?.you),viewFloorId=gm&&!preferredPlayerPreview?openingViewport?.floorId||undefined:undefined;
  send({type:'subscribe',sceneId:sceneID,activeTokenId:readSavedActiveToken(sceneID),playerDetails,viewFloorId,enabled:gm?preferredPlayerPreview:undefined});
 }
-function goCampaignHome(){if(outbox?.data.queue.some(command=>command.type==='actionExecute'))return toast('Дождитесь подтверждения действия');if(!confirmLeaveEdit(goCampaignHome))return;desiredSceneID='';clearSceneState();if(campaign)scenes.showHome();send({type:'subscribe',sceneId:''});}
+function goCampaignHome(){
+ if(!desiredSceneID||!canLeaveScreen(goCampaignHome))return;
+ screens.visit(credentials.session);
+ restoreScreen(screens.current);
+}
 function connect(){
  npcPlayback.clear();npcPlayback.clock.reset();
  resetMapPan();
@@ -1303,6 +1364,7 @@ function connect(){
  socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
  socket.onopen=()=>{if(socket!==connection)return;diag('info','websocket.open');clearTimeout(campaignSnapshotTimer);campaignSnapshotTimer=setTimeout(()=>{diag('warn','campaign.snapshot_timeout',{campaign:credentials.session,duration_ms:10000});scenes.setSlow();},10000);const {session,key,member}=credentials;socket.send(JSON.stringify({session,key,member}));};
  const connection=socket;
+ let firstCampaignSnapshot=true;
  const incoming=renderDiagnostics.attach((msg,received)=>{
   if(socket!==connection||connection.readyState!==WebSocket.OPEN)return;
   const started=performance.now();renderDiagnostics.dispatched(received);handleMessage(msg,received,started);
@@ -1394,11 +1456,11 @@ function connect(){
     acceptMovementGuides(msg);state.mapTools=msg.mapTools;state.initiative=msg.initiative;actionProgressPanel.setManeuver(state.initiative?.maneuver,state.initiative?.preparations);if(actionTargetPicker.request?.preparation&&actionTargetPicker.request.preparation.turnId!==state.initiative?.turnId)actionTargetPicker.close();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
     if(msg.combatSettings!==undefined)state.combatSettings=msg.combatSettings;
    if(priorInitiative?.inCombat!==state.initiative?.inCombat)sceneUI.updateIndicators(state.initiative?.inCombat,state.npcAdmin?.config?.paused);
-    if(snapshot&&(priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode||reactionCardsChanged(priorInitiative,state.initiative)))renderCharacterPanel();
-    else if(token&&(priorInitiative?.active!==state.initiative?.active||priorError!==combatTokenError(state,token)))refreshCharacterCombatNotice(sheetSnapshot());
+    if(snapshot&&(priorError!==combatTokenError(state,token)||priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode||actionCardsChanged(priorInitiative,state.initiative)))renderCharacterPanel();
+    else if(token&&priorInitiative?.active!==state.initiative?.active)refreshCharacterCombatNotice(sheetSnapshot());
     cancelStaleMovement();if(priorUnit!==state.mapTools?.unit)refreshMovementSheet();
     if(Number.isSafeInteger(msg.revision))state.revision=Math.max(state.revision,msg.revision);
-    $('revision').textContent=`Ревизия ${state.revision}`;mapTools.refreshUI();objectPresentation.refreshTokenEffects();dirty=true;
+    $('revision').textContent=`Ревизия ${state.revision}`;mapTools.refreshUI();settingsCenter.refresh('map','access','combat');objectPresentation.refreshTokenEffects();dirty=true;
    }
    return;
   }
@@ -1425,9 +1487,9 @@ function connect(){
     if(changedEdges&&drag?.type==='token')drag.pointerDirty=true;dirty=true;
    }
    if(state){state.registryRevision=msg.registryRevision;cancelStaleMovement();if(isEditorView()){state.obstaclePresets=msg.obstaclePresets;state.obstacleOptions=msg.obstacleOptions;obstacleEditor.refresh();}}
-   bestiary.changed();objectPresets.refresh();objectPresetEditor.refresh();void presetRegistryChanged(msg.registryRevision);if(state&&isEditorView()){state.manualAreaOptions=msg.manualAreaOptions||[];mapTools.refreshUI();}objectEditor.refresh();resourceDefinitionRegistry=null;actionDefinitionRegistry=null;if(isGM(state?.you||campaign?.you)){if(characterMechanicsOpen)refreshResourceDefinitions();refreshCharacterCatalog();definitionsEditor.registryChanged().then(()=>{if(!definitionsEditor.backdrop.hidden)resourceOverlayEditor.setDefinitions(definitionsEditor.registry?.effective?.stats||{});});}return;}
+   bestiary.changed();objectPresets.refresh();objectPresetEditor.refresh();void presetRegistryChanged(msg.registryRevision);if(state&&isEditorView()){state.manualAreaOptions=msg.manualAreaOptions||[];mapTools.refreshUI();}objectEditor.refresh();resourceDefinitionRegistry=null;actionDefinitionRegistry=null;if(isGM(state?.you||campaign?.you)){if(characterMechanicsOpen)refreshResourceDefinitions();refreshCharacterCatalog();settingsCenter.registryChanged();}return;}
   if(msg.type==='visionVisualChanged'){acceptVisionVisual(msg.visionVisual,msg.campaignRevision);if(campaign)campaign.campaignRevision=Math.max(campaign.campaignRevision||0,msg.campaignRevision);return;}
-  if(msg.type==='objectGlowChanged'){if(campaign){campaign.objectGlow=msg.objectGlow;campaign.campaignRevision=msg.campaignRevision;}if(state){state.objectGlow=msg.objectGlow;dirty=true;}syncObjectGlowControls();return;}
+  if(msg.type==='objectGlowChanged'){if(campaign){campaign.objectGlow=msg.objectGlow;campaign.campaignRevision=msg.campaignRevision;}if(state){state.objectGlow=msg.objectGlow;dirty=true;}settingsCenter.refresh('objects');return;}
   if(objectPresentation.handle(msg))return;
   if(msg.type==='resourceOverlayConfigChanged'){if(state&&msg.combatSettings!==undefined){state.combatSettings=msg.combatSettings;if(isEditorView()&&characterWatch.snapshot)renderCharacterPanel();}if(campaign){campaign.resourceOverlays=msg.resourceOverlays||[];campaign.resourceOverlayDefinitions=msg.resourceOverlayDefinitions||{};}if(state){state.resourceOverlays=msg.resourceOverlays||[];state.resourceOverlayDefinitions=msg.resourceOverlayDefinitions||{};state.characterDisplays=msg.characterDisplays||{};displayUpdateSeq.clear();cancelStaleMovement();mapTools.refreshUI();dirty=true;}resourceOverlayEditor.onRemote(msg.resourceOverlays||[],msg.resourceOverlayDefinitions||{});return;}
   if(msg.type==='characterDisplayChanged'){receiveCharacterDisplay(()=>state,displayUpdateSeq,actionVisualGate,msg,()=>{
@@ -1444,7 +1506,11 @@ function connect(){
      }
     }
    }
-   if(state?.initiative?.inCombat&&sheetSnapshot()?.characterId===msg.characterId)refreshCharacterCombatNotice(sheetSnapshot());
+   if(state?.initiative?.inCombat&&sheetSnapshot()?.characterId===msg.characterId){
+    const sheet=sheetSnapshot(),reason=combatTokenError(state,actionActorToken(sheet));
+    if(reason!==$('characterCombatNotice').dataset.block)renderCharacterPanel();
+    else refreshCharacterCombatNotice(sheet);
+   }
    cancelStaleMovement();dirty=true;
   },()=>{objectPresentation.refreshTokenEffects(msg.characterId);dirty=true;});return;}
   if(msg.type==='presence'&&state){
@@ -1456,6 +1522,7 @@ function connect(){
    if(state?.scene.id===msg.sceneId){
     state.battleContext=msg.battleContext;
     state.combatHistory=isEditorView()?msg.history:null;
+    mapTools.combatTracker.refreshPrevious();
     refreshCombatHistory();
    }
    return;
@@ -1465,6 +1532,8 @@ function connect(){
    return;
   }
   if(msg.type==='campaignSnapshot'){
+   const resumeScene=firstCampaignSnapshot;
+   firstCampaignSnapshot=false;
    npcPlayback.clock.ping(performance.now(),send);
    journal.setContext({campaign:msg.id,role:isGM(msg.you)?'gm':'player',campaign_revision:msg.campaignRevision,registry_revision:msg.registryRevision});
    clearTimeout(campaignSnapshotTimer);
@@ -1476,7 +1545,13 @@ function connect(){
    const active=state?.scene?.id,summary=msg.scenes.find(scene=>scene.id===active),accessible=id=>msg.scenes.some(scene=>scene.id===id);
    if(active&&summary){state.scene={...state.scene,name:summary.name,published:summary.published};workspaceMenus?.sync();scenes.showScene(state.scene);return;}
    if(active&&!accessible(active))desiredSceneID='';
-   if(!state&&desiredSceneID&&accessible(desiredSceneID)){const target=desiredSceneID;desiredSceneID='';openScene(target,resumeCharacterWatch);return;}
+   if(!state&&desiredSceneID&&accessible(desiredSceneID)){
+    // A previous unsubscribe may still be returning its campaign snapshot.
+    // Only the first snapshot on a new socket needs to restore a subscription.
+    if(resumeScene)subscribeScene(desiredSceneID,resumeCharacterWatch);
+    return;
+   }
+   screens.visit(credentials.session,'',true);
    desiredSceneID='';clearSceneState();scenes.showHome();
    return;
   }
@@ -1585,7 +1660,7 @@ function connect(){
    if(!isEditorView()&&selected===state.activeTokenId&&selected===pendingSheetToken&&sheetAvailable(navigationToken(selected),false,state.you.id,state.playerPreview,state.activeTokenId))sceneUI.show('sheet');
    pendingSheetToken='';
   }
-  mapTools.syncContext();dirty=true;ensureSceneRegion(currentViewRegion());if(!outbox.inflight)outbox.flush();if(!positionOutbox.inflight)positionOutbox.flush();return;
+  mapTools.syncContext();settingsCenter.refresh('map','access','vision','combat','npc');dirty=true;ensureSceneRegion(currentViewRegion());if(!outbox.inflight)outbox.flush();if(!positionOutbox.inflight)positionOutbox.flush();return;
   }
   if(msg.type==='error'){
    const correction=blockedMoveCorrection(msg,drag,state?.tokens?.[msg.id],state?.scene?.id);
@@ -1606,7 +1681,8 @@ function connect(){
     if(correction.token){state.tokens[msg.id]=correction.token;tokenIndex.set(correction.token);movingTokens.add(msg.id);if(msg.stateBlocked)cancelStaleMovement();}
     dirty=true;return;
    }
-   regionInFlight=false;transitionFollow=null;pendingActiveFocus='';pendingSheetToken='';if(msg.operation==='playerPreview'){preferredPlayerPreview=!!state?.playerPreview;previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;renderInteractionMode();}if(msg.operation==='activeToken'&&pendingActiveSwitch&&state){state.activeTokenId=pendingActiveSwitch.activeTokenId;state.currentFloorId=pendingActiveSwitch.floorId;currentFloorID=pendingActiveSwitch.floorId;camera=cameraFromCenter(pendingActiveSwitch.center,viewport);scheduleViewportSave();rememberActiveToken(state.scene.id,state.activeTokenId||'');pendingActiveSwitch=null;renderPanels();send({type:'sync'});dirty=true;}diag('warn','protocol.rejected',{preview:!!state?.playerPreview,published:state?.scene?.published,region:!!state?.region,operation:msg.operation,error_code:msg.errorCode,server_reason:msg.diagnosticReason||'unclassified_error',scene:state?.scene?.id});toast(msg.message);if(drag?.type==='pan')endMapPan();drag=null;if(!state&&desiredSceneID){desiredSceneID='';scenes.showHome();}return;
+   if(msg.operation==='view')pendingGeometry=null;
+   regionInFlight=false;transitionFollow=null;pendingActiveFocus='';pendingSheetToken='';if(msg.operation==='playerPreview'){preferredPlayerPreview=!!state?.playerPreview;previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;renderInteractionMode();}if(msg.operation==='activeToken'&&pendingActiveSwitch&&state){state.activeTokenId=pendingActiveSwitch.activeTokenId;state.currentFloorId=pendingActiveSwitch.floorId;currentFloorID=pendingActiveSwitch.floorId;camera=cameraFromCenter(pendingActiveSwitch.center,workspaceSize);scheduleViewportSave();rememberActiveToken(state.scene.id,state.activeTokenId||'');pendingActiveSwitch=null;renderPanels();send({type:'sync'});dirty=true;}diag('warn','protocol.rejected',{preview:!!state?.playerPreview,published:state?.scene?.published,region:!!state?.region,operation:msg.operation,error_code:msg.errorCode,server_reason:msg.diagnosticReason||'unclassified_error',scene:state?.scene?.id});toast(msg.message);if(drag?.type==='pan')endMapPan();drag=null;if(!state&&desiredSceneID){desiredSceneID='';screens.visit(credentials.session,'',true);scenes.showHome();}return;
   }
   // Older clients may still use the server target-preview protocol.
   if(msg.type==='actionTargets')return;
@@ -1701,7 +1777,8 @@ function connect(){
     if(isEditorView()){
      const started=performance.now();
      state.npcAdmin=mergeNPCAdmin(state.npcAdmin,msg.npcAdmin);npcManager.update(msg.npcAdmin);
-    if(msg.npcAdmin.config)sceneUI.updateIndicators(state.initiative?.inCombat,state.npcAdmin?.config?.paused);
+    if(msg.npcAdmin.config)settingsCenter.refresh('npc');
+   if(msg.npcAdmin.config)sceneUI.updateIndicators(state.initiative?.inCombat,state.npcAdmin?.config?.paused);
      renderDiagnostics.sample('npc_admin_cpu_ms',performance.now()-started);
     }
     return;
@@ -1767,11 +1844,21 @@ function connect(){
  socket.onclose=event=>{
   if(socket!==connection)return;
   if(npcManager.report.active)npcManager.report.event('WebSocket закрыт · код '+event.code);
-  wallEditorScene='';obstacleEditor.deactivate();npcRecording.disconnected();
+  pendingGeometry=null;wallEditorScene='';obstacleEditor.deactivate();npcRecording.disconnected();
   npcPlayback.clear();npcPlayback.clock.reset();positionOutbox.inflight=false;discardMovement(()=>true);resetTokenControls();visuals.clear();movingTokens.clear();maneuverSight.clear();visionMemory.clear();renderDiagnostics.disconnected(incoming,event.code);confirmedCombatMoves.clear();entityReveals.clear();visionMask.polish.invalidate();visionPredictor.clear();visionFollow=null;resetMapPan();mapTools.reset();clearTimeout(campaignSnapshotTimer);saveViewportNow();scenes.setConnected(false);diag(stopped?'info':'warn','websocket.closed',{code:event.code,attempt:retry});closeBestiary();closeObjectPresets();objectPresetEditor.reset();mediaLibrary.closeAll();mechanicEditor.close(true);objectPointer=null;hideAreaInspection();objectPresentation.reset();characterArtwork.reset();actionGeneration=null;actionTargetPicker.close();actionProgressPanel.setScene('');clearTimeout(commandTimer);clearTimeout(positionCommandTimer);abortUploads();characterWatch.disconnect();clearActionPresentation();dice.disconnect();if(stopped)return;outbox.inflight=false;positionOutbox.inflight=false;if(drag?.combat)endDrag(false);else if(drag?.type==='token'||drag?.type==='element'||drag?.type==='vision')endDrag();drag=null;dirty=true;$('connection').textContent='Нет связи · повтор…';$('connection').className='status';reconnectTimer=setTimeout(connect,Math.min(1000*2**retry++,10000));};
  socket.onerror=()=>{if(socket!==connection)return;diag('warn','websocket.error');connection.close();};
 }
-$('leaveCampaign').onclick=function leaveCampaign(){if(!confirmLeaveEdit(leaveCampaign))return;saveViewportNow();stopped=true;socket?.close();location.href='/';};
+$('sceneExit').onclick=goCampaignHome;
+function leaveCampaign(){
+ if(!canLeaveScreen(leaveCampaign))return;
+ screens.visit();
+ restoreScreen(screens.current);
+}
+$('leaveCampaign').onclick=leaveCampaign;
+document.querySelector('.table-header .brand').onclick=event=>{
+ if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
+ event.preventDefault();leaveCampaign();
+};
 function acceptCombatAnimation(msg,old,next){
  if(!next)return;
  if(old&&(next.floorId!==old.floorId||next.transitionRevision!==old.transitionRevision||next.characterInstanceId!==old.characterInstanceId)){
@@ -1904,7 +1991,7 @@ function applyVisionPatch(msg,received){
  // The projection carries initiative and areas on every FOV update, including
  // geometry-only updates. Do not refresh unrelated DOM on that hot path.
  const uiStarted=performance.now();
- if(reactionCardsChanged(priorInitiative,state.initiative))renderCharacterPanel();
+ if(actionCardsChanged(priorInitiative,state.initiative))renderCharacterPanel();
  const rosterChanged=visionUIChanged(priorVision,state.vision)||priorSelected!==selected;
  const selectedToken=navigationToken(selected);
  const toolsChanged=priorSelected!==selected||priorSelectedToken?.size!==selectedToken?.size||!!priorSelectedToken!==!!selectedToken||
@@ -1928,7 +2015,7 @@ function choosePreviewToken(id,focus){
  if(drag||positionOutbox?.data.queue.length||outbox?.data.queue.some(actorCommandPending)){toast('Дождитесь подтверждения предыдущей команды');return false;}
  const region=boundedRegion(currentViewRegion());
  if(!send({type:'activeToken',sceneId:state.scene.id,activeTokenId:id,focus,region,previewRevision:state.previewRevision||0}))return false;
- pendingActiveSwitch={activeTokenId:state.activeTokenId,floorId:currentFloorID,center:cameraCenter(camera,viewport)};
+ pendingActiveSwitch={activeTokenId:state.activeTokenId,floorId:currentFloorID,center:cameraCenter(camera,workspaceSize)};
  pendingSheetToken=id||'';
  pendingActiveFocus=focus?id:'';
  regionInFlight=true;
@@ -1940,7 +2027,7 @@ function activatePlayerToken(token,focus){
  if(!token||!usesPlayerInteraction()||(!isGM(state.you)&&(token.hidden||!token.ownerIds?.includes(state.you.id))))return false;
  if(token.id!==selected&&!confirmLeaveEdit(()=>activatePlayerToken(navigationToken(token.id),focus)))return false;
  if(!needsActiveTokenRequest(token,focus,confirmedActiveTokenID,confirmedFloorID,pendingActiveSwitch)){select(token.id);dirty=true;return true;}
- const targetView=focus?{left:token.x-viewport.w/(2*camera.scale),top:token.y-viewport.h/(2*camera.scale),right:token.x+viewport.w/(2*camera.scale),bottom:token.y+viewport.h/(2*camera.scale)}:currentViewRegion();const region=boundedRegion(targetView),previous={activeTokenId:confirmedActiveTokenID,floorId:confirmedFloorID||currentFloorID,center:cameraCenter(camera,viewport)};
+ const targetView=focus?{left:token.x-viewport.w/(2*camera.scale),top:token.y-viewport.h/(2*camera.scale),right:token.x+viewport.w/(2*camera.scale),bottom:token.y+viewport.h/(2*camera.scale)}:currentViewRegion();const region=boundedRegion(targetView),previous={activeTokenId:confirmedActiveTokenID,floorId:confirmedFloorID||currentFloorID,center:cameraCenter(camera,workspaceSize)};
  if(!send({type:'activeToken',sceneId:state.scene.id,activeTokenId:token.id,focus,region,previewRevision:state.previewRevision||0}))return false;
  regionInFlight=true;pendingActiveSwitch=previous;pendingSheetToken=token.id;
  if(focus){pendingActiveFocus=token.id;camera.x=token.x-viewport.w/(2*camera.scale);camera.y=token.y-viewport.h/(2*camera.scale);scheduleViewportSave();}
@@ -1967,7 +2054,7 @@ function clearSceneState(preserveCharacterWatch=false){
  assetClipboard=null;selectedAssets.clear();setAssetAreaTool(false);
  mediaLibrary.closeAll();mechanicEditor.close(true);mediaLayersByFloor.clear();mediaLayerScene='';
  objectEditor.reset();objectPresentation.reset();characterArtwork.reset();objectMasks.clear();assignmentMasks.clear();clearPresetDrop();objectPointer=null;hideAreaInspection();
- actionTraceJournal.setContext('',false);clearActionPresentation();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;actionGeneration=null;actionTargetPicker.close();closeTokenContextMenu();closeTokenCreatePanel();saveViewportNow();clearTimeout(viewportSaveTimer);clearTimeout(tokenAutosaveTimer);clearTimeout(elementAutosaveTimer);clearTimeout(transitionNameTimer);clearTimeout(previewSwitchTimer);viewportSaveTimer=null;tokenAutosaveTimer=null;elementAutosaveTimer=null;transitionNameTimer=null;transitionPropertyDrafts.clear();previewSwitchTimer=null;previewSwitchPending=null;viewportSaveDirty=false;abortUploads();dice.setScene('');if(preserveCharacterWatch){const previous=selected;selected=null;if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');fillProperties();}else{select(null);discardCharacterPanelDisplay();}selectElement(null);selectedTransition='';transitionDraft=null;transitionCursor=null;walkableTool='';renderBoundsTool='';areaEditor.setTool('','');drag=null;state=null;refreshCombatHistory();if(!preserveCharacterWatch)characterWatch.unwatch();currentFloorID='';pendingActiveFocus='';confirmedActiveTokenID='';confirmedFloorID='';pendingActiveSwitch=null;regionInFlight=false;regionZoomScale=null;regionLastZoomAt=-Infinity;regionShrinkAt=Infinity;sceneCameraInitialized=false;tokenIndex.clear();sceneRenderIndex.clear();renderBoundsPaths.clear();renderBoundsResources.clear();visuals.clear();movingTokens.clear();for(const id of [...tokenRows.keys()])removeTokenRow(id);wanted.clear();imagePlans.clear();for(const controller of pending.values())controller.abort();$('emptyMap').hidden=false;renderInteractionMode();dirty=true;}
+ actionTraceJournal.setContext('',false);clearActionPresentation();actionVisualGate.clear();objectReactionGate.clear();impactGate.clear();actionImpacts.clear();areaBursts.clear();displayUpdateSeq.clear();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;actionGeneration=null;actionTargetPicker.close();closeTokenContextMenu();closeTokenCreatePanel();saveViewportNow();clearTimeout(viewportSaveTimer);clearTimeout(tokenAutosaveTimer);clearTimeout(elementAutosaveTimer);clearTimeout(transitionNameTimer);clearTimeout(previewSwitchTimer);viewportSaveTimer=null;tokenAutosaveTimer=null;elementAutosaveTimer=null;transitionNameTimer=null;transitionPropertyDrafts.clear();previewSwitchTimer=null;previewSwitchPending=null;viewportSaveDirty=false;abortUploads();dice.setScene('');if(preserveCharacterWatch){const previous=selected;selected=null;if(previous&&tokenRows.has(previous))tokenRows.get(previous).classList.remove('selected');fillProperties();}else{select(null);discardCharacterPanelDisplay();}selectElement(null);selectedTransition='';transitionDraft=null;transitionCursor=null;walkableTool='';renderBoundsTool='';areaEditor.setTool('','');drag=null;state=null;refreshCombatHistory();if(!preserveCharacterWatch)characterWatch.unwatch();currentFloorID='';pendingActiveFocus='';confirmedActiveTokenID='';confirmedFloorID='';pendingActiveSwitch=null;regionInFlight=false;regionZoomScale=null;regionLastZoomAt=-Infinity;regionShrinkAt=Infinity;sceneCameraInitialized=false;tokenIndex.clear();sceneRenderIndex.clear();renderBoundsPaths.clear();boundaryFeather.clear();renderBoundsResources.clear();visuals.clear();movingTokens.clear();for(const id of [...tokenRows.keys()])removeTokenRow(id);wanted.clear();imagePlans.clear();for(const controller of pending.values())controller.abort();$('emptyMap').hidden=false;renderInteractionMode();dirty=true;}
 function rebuildTokenIndex(){tokenIndex.clear();movingTokens.clear();for(const t of Object.values(state.tokens)){tokenIndex.set(t);const v=visuals.get(t.id);if(v&&(v.x!==t.x||v.y!==t.y||v.remotePositions?.samples.length>1||confirmedCombatMoves.has(t.id)))movingTokens.add(t.id);}}
 function renderMembers(){
  $('members').replaceChildren();let online=0;
@@ -1992,7 +2079,7 @@ let floorDragID='',floorButtonsKey='';
 function renderSceneLocation(){const floor=state?.floors?.[currentFloorID];$('sceneLabel').textContent=floor?.name||'Этажи';const floors=orderedFloors(state).reverse(),buttons=$('floorButtons'),key=JSON.stringify([state?.scene?.id,currentFloorID,isEditorView(),floors.map(f=>[f.id,f.name,f.order])]);if(key===floorButtonsKey)return;floorButtonsKey=key;buttons.replaceChildren();if(!isEditorView()||floors.length<2){buttons.hidden=true;return;}buttons.hidden=false;for(const item of floors){const button=document.createElement('button');button.type='button';button.textContent=item.name;button.className=item.id===currentFloorID?'active':'';button.setAttribute('aria-pressed',String(item.id===currentFloorID));button.title='Открыть этаж «'+item.name+'». Перетащите для изменения порядка.';button.draggable=true;button.ondragstart=e=>{floorDragID=item.id;e.dataTransfer.setData('text/plain',item.id);e.dataTransfer.effectAllowed='move';};button.ondragover=e=>{if(floorDragID&&floorDragID!==item.id){e.preventDefault();button.classList.add('floor-drop-target');}};button.ondragleave=()=>button.classList.remove('floor-drop-target');button.ondragend=()=>{floorDragID='';for(const b of buttons.children)b.classList.remove('floor-drop-target');};button.ondrop=e=>{e.preventDefault();button.classList.remove('floor-drop-target');const id=floorDragID;floorDragID='';if(id&&id!==item.id&&state.floors[id])queueCommand('floorUpdate',{floor:{id},floorProperties:{swapWith:item.id}});};button.onclick=()=>setFloor(item.id);buttons.append(button);}}
 function renderPanels(){
  refreshEditorHistory();
- const gm=isEditorView();renderInteractionMode();
+ const gm=isEditorView();renderInteractionMode();refreshGeometry();
  $('noSelection').querySelector('p').textContent=gm?'Выберите элемент сцены или переход':'Здесь появится лист персонажа';
  const elementCount=Object.keys(gm?state.elementCatalog||{}:state.elements||{}).length;$('emptyMap').hidden=!!elementCount;mapTools.updateSceneElementWarning(gm?elementCount:0);renderSceneLocation();
 	 renderMembers();renderTokenList();refreshVisionControls();fillProperties();fillElementProperties();fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,gm);mediaMarkLayer();revealPlacedImage();
@@ -2006,12 +2093,7 @@ function focusListedToken(id){
  const token=navigationToken(id);if(!token)return;
  if(usesPlayerInteraction()){activatePlayerToken(token,true);return;}
  if(id!==selected||sceneUI.current!=='sheet'){select(id);if(selected!==id)return;}
- camera.x=token.x-viewport.w/(2*camera.scale);
- camera.y=token.y-viewport.h/(2*camera.scale);
- scheduleViewportSave();
- if(token.floorId!==currentFloorID)setFloor(token.floorId,true);
- else ensureSceneRegion(currentViewRegion());
- dirty=true;
+ centerMapToken(token);
 }
 const tokenContextMenu=document.createElement('div');tokenContextMenu.id='tokenContextMenu';tokenContextMenu.className='token-context-menu';tokenContextMenu.setAttribute('role','menu');tokenContextMenu.hidden=true;document.body.append(tokenContextMenu);
 let tokenContextID='';
@@ -2103,11 +2185,13 @@ function textControl(target){
  return target?.isContentEditable||target?.closest?.('input:not([type="range"],[type="checkbox"],[type="radio"],[type="button"]),textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"]');
 }
 function cancelMapInteraction(event){
+ if(mapTools.combatTracker.picking){mapTools.combatTracker.pick(false);return true;}
  if(!tokenContextMenu.hidden){closeTokenContextMenu();return true;}
  if(npcManager.escape())return true;
  if(sceneTree.contextMenu){sceneTree.closeMenu();return true;}
  if(sceneTree.drag){sceneTree.cancelDrag();return true;}
  if(mediaLibrary.pointer||mediaLibrary.ui.viewMenu.open){mediaLibrary.finishDrag();mediaLibrary.ui.viewMenu.open=false;return true;}
+ if(sceneUI.current==='media'&&sceneTree.closeFloorVisibility())return true;
  if(obstacleEditor.keydown(event))return true;
  if(areaEditor.tool){
   if(areaEditor.gesture||areaEditor.selected)areaEditor.keydown(event);
@@ -2127,7 +2211,7 @@ function cancelMapInteraction(event){
 }
 window.addEventListener('keydown',event=>{
  if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||!state||document.querySelector('dialog:modal,.map-menu[open],.header-menu[open]'))return;
- if(event.target.closest?.('.tree-rename'))return;
+ if(event.target.closest?.('.tree-rename,.npc-manager .group-edit,.npc-manager #newGroupName'))return;
  if(!event.repeat&&!cancelMapInteraction(event)){
   if(!state.playerPreview||sheetEdit||textControl(event.target)||document.querySelector('.header-menu[open]'))return;
   requestPlayerPreview(false);
@@ -2225,9 +2309,15 @@ function onCharacterWatchChange(snapshot,reason,characterID){
  characterWatchReason=snapshot?'':reason;if(!snapshot){const revoked=reason==='accessRevoked'||reason==='unavailable'||reason==='closed';cancelCharacterStatTimers(characterID,revoked);if(revoked)for(const key of [...pendingNewStats])if(key.startsWith(`${characterID}/`))pendingNewStats.delete(key);if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarUploads.get(characterID)?.abort();}updateInspectorState(!!snapshot);
 }
 function avatarPath(assetID){const query=new URLSearchParams({session:credentials.session});if(state?.visionAssetKey){query.set('scene',state.scene.id);query.set('visionKey',state.visionAssetKey);}return `/api/asset/${encodeURIComponent(assetID)}/avatar.png?${query}`;}
-async function showCharacterAvatar(assetID,characterID){
- if(assetID===characterAvatarAsset)return;if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarDisplayController=null;if(characterAvatarURL)URL.revokeObjectURL(characterAvatarURL);characterAvatarURL='';characterAvatarAsset=assetID||'';$('characterAvatar').hidden=true;$('characterAvatarEmpty').hidden=false;characterAvatarClear.hidden=true;if(!assetID)return;
- const controller=new AbortController();characterAvatarDisplayController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);const blob=await response.blob();if(controller.signal.aborted||sheetSnapshot()?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;characterAvatarClear.hidden=!(characterEditSession||playerCharacterDraft);}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
+async function showCharacterAvatar(assetID,characterID,preview=''){
+ if(!preview&&assetID===characterAvatarAsset)return;
+ characterAvatarDisplayController?.abort();characterAvatarDisplayController=null;
+ if(characterAvatarURL)URL.revokeObjectURL(characterAvatarURL);
+ characterAvatarURL='';characterAvatarAsset=preview?null:assetID||'';
+ $('characterAvatar').hidden=!preview;$('characterAvatarEmpty').hidden=!!preview;
+ if(preview){if($('characterAvatar').src!==preview)$('characterAvatar').src=preview;return;}
+ if(!assetID)return;
+ const controller=new AbortController();characterAvatarDisplayController=controller;try{const response=await diagnosticFetch(avatarPath(assetID),{headers:campaignHeaders(),signal:controller.signal});if(!response.ok)throw new Error(`Avatar: HTTP ${response.status}`);const blob=await response.blob();if(controller.signal.aborted||sheetSnapshot()?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
 }
 function confirmMechanicalEdit(snapshot){if(!snapshot?.permissions?.manage)return false;const instance=snapshot.instance;if(!instance?.presetId||instance.materialized||confirmedMechanicalEdits.has(instance.id))return true;if(!confirm('Изменение механики создаст самостоятельный снимок персонажа. Дальнейшие изменения механики шаблона перестанут применяться. Продолжить?'))return false;confirmedMechanicalEdits.add(instance.id);return true;}
 function queueCharacterStat(characterID,statID,value,isNew=false){if(!confirmMechanicalEdit(sheetSnapshot()))return false;if(!sheetSnapshot()?.permissions?.edit||characterWatch.characterId!==characterID)return false;if(outbox?.data.queue.some(command=>command.type==='characterStatSet'&&command.characterId===characterID&&command.statId===statID&&sameValue(command.statValue,value)))return true;if(isNew)pendingNewStats.add(`${characterID}/${statID}`);return queueCommand('characterStatSet',{characterId:characterID,statId:statID,statValue:value});}
@@ -2775,8 +2865,9 @@ function doorActionMenuItems(door){
  }}else items.push([name,()=>executeRulesetActionChoice(snapshot,source,undefined,undefined,undefined,door),false]);}
  return items.length?items:[['Нет доступных действий',()=>{},true]];
 }
-function reactionCardsChanged(before,after){
- return (before?.active!==after?.active||!!before?.maneuver!==!!after?.maneuver||!sameVisibleData(before?.preparations||[],after?.preparations||[]))&&!!document.querySelector('.character-source-roll[data-prepared-action]');
+function actionCardsChanged(before,after){
+ if(before?.active!==after?.active||before?.inCombat!==after?.inCombat)return !!document.querySelector('.character-source-roll');
+ return (!!before?.maneuver!==!!after?.maneuver||!sameVisibleData(before?.preparations||[],after?.preparations||[]))&&!!document.querySelector('.character-source-roll[data-prepared-action]');
 }
 function preparationUnavailable(actor){
  const initiative=state?.initiative;
@@ -2837,30 +2928,36 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
  }else{actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,action,firstRollId))toast('Действие недоступно');}
 }
 const expandedActionSources=new Map();
+installActionHint(message=>toast(message,true));
 function renderActionCostChips(output,presentation){
  output.replaceChildren();
  for(const [index,group] of presentation.groups.entries()){
   if(index){const or=document.createElement('span');or.className='character-cost-or';or.textContent='или';output.append(or);}
   const part=document.createElement('span');part.className='character-cost-group';
-  for(const entry of group){const chip=document.createElement('span');chip.className='character-cost-chip';chip.classList.toggle('insufficient',!!entry.insufficient);chip.classList.toggle('conditional',!!entry.conditional);chip.textContent=entry.text;if(entry.insufficient)chip.title='Недостаточно ресурса';part.append(chip);}
+  for(const entry of group){const chip=document.createElement('span');chip.className='character-cost-chip';chip.classList.toggle('insufficient',!!entry.insufficient);chip.classList.toggle('conditional',!!entry.conditional);chip.textContent=entry.text;part.append(chip);}
   if(part.children.length)output.append(part);
  }
- if(presentation.reason){const reason=document.createElement('small');reason.className='character-cost-reason';reason.textContent=presentation.reason;output.append(reason);}
  output.hidden=!output.children.length;
 }
 function refreshCharacterCombatNotice(snapshot){
  const notice=$('characterCombatNotice'),token=snapshot&&actionActorToken(snapshot),initiative=state?.initiative;
- const reason=token?(combatTokenError(state,token)||(initiative?.inCombat&&initiative.active!==token.id?'Платные действия доступны только в свой ход':'')):'';
+ const block=token?combatTokenError(state,token):'';
+ notice.dataset.block=block;
+ const reason=token?(block||(initiative?.inCombat&&initiative.active!==token.id?'Платные действия доступны только в свой ход':'')):'';
  notice.textContent=reason;notice.hidden=!reason;
 }
 function setActionModePrice(output,snapshot,mode,preview,showFree){
  renderActionCostChips(output,actionCostPresentation({mode,preview,snapshot,initiative:state?.initiative,showFree}));
 }
+function allBlocked(reasons){
+ if(!reasons.length||reasons.some(reason=>!reason))return '';
+ return reasons.every(reason=>reason===reasons[0])?reasons[0]:'Нет доступных способов выполнения';
+}
 function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
  const inspect=canInspectAction(snapshot)||!!snapshot.actions?.[choice.actionId]?.v04,id=choice.actionId,name=snapshot.actions?.[id]?.name||id;
  const preview=actionPreviewForSource(snapshot,id,choice.sourceId);
  const costFields=catalogDefinitionFields(snapshot.actions?.[id]),rule=costFields.reaction,onlyReaction=rule?.only===true;
- const actor=rule?actionActorToken(snapshot):null,prepared=actor&&state?.initiative?.preparations?.find(p=>p.tokenId===actor.id&&p.actionId===id&&(p.sourceId||'')===(choice.sourceId||''));
+ const actor=actionActorToken(snapshot),prepared=rule&&actor&&state?.initiative?.preparations?.find(p=>p.tokenId===actor.id&&p.actionId===id&&(p.sourceId||'')===(choice.sourceId||''));
  const phases=(preview?.phases||[]).filter(phase=>phase.kind!=='target'),inlinePhases=inspect&&phases.length>0&&!onlyReaction;
  const manual=state?.initiative?.actionRollMode==='manual';
  const unequipped=!!item&&!item.equipped;
@@ -2890,28 +2987,42 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
  const dynamicSpatial=state?.spatialActionsEnabled&&['select(character)','select(object)','select(point)','select(door)'].includes(snapshot.actionSelectors?.[id])&&costFields.spatial!==false&&!costFields.ignore_spatial;
  const reactionQuotes=preview?.reactionQuotes||[];
  const preparationModes=rule?preparationModesFor(preview):[];
- const modes=onlyReaction?preparationModes:dynamicSpatial?(preview?.modes||[]):selectableActionModes(preview);
+ const modes=onlyReaction?preparationModes:selectableActionModes(preview);
  const hasModes=!!(preview?.modes?.length||costFields.modes);
  const formula=onlyReaction?null:renderActionFormula(preview?.formula||preview?.parts?.length?preview:undefined);
  if(formula&&!preview?.parts?.length&&preview?.formula)formula.textContent=preview.formula;
- const blockedMode=mode=>actionStartBlocked(snapshot,null,{mode,initiative:state?.initiative,dynamicSpatial,onlyReaction});
- let startBlocked=hasModes&&modes.length>0&&modes.every(blockedMode);
+ const initiative=state?.initiative;
+ const combatReason=combatTokenError(state,actor);
+ const status=state?.characterDisplays?.[snapshot.characterId]?.combatStatus;
+ const missingMode=hasModes&&!modes.length?(preview?.modes?(status?.block&&status.label||'Условия действия не выполнены'):'Уточняется доступность действия'):'';
+ const prepContext=rule?preparationUnavailable(actor):'';
+ const prepModeReason=mode=>preparationBlock(snapshot,reactionQuotes,mode,rule.reserve_cost);
+ const prepReasons=preparationModes.map(prepModeReason);
+ const reasons=onlyReaction?prepReasons:modes.map(mode=>modeStartReason(snapshot,mode,initiative,dynamicSpatial&&!status?.block,navigationToken,isEditorView()));
+ const prepCostReason=rule&&!reactionQuotes.length?localActionBudgetError(snapshot,{cost:rule.prepare_cost,cost_scope:'always'},initiative,navigationToken,isEditorView()):'';
+ const prepBlock=prepContext||prepCostReason;
+ let prepareReason=prepBlock;
+ if(rule&&!prepareReason){
+  if(!hasModes)prepareReason=prepModeReason();
+  else if(preparationModes.length)prepareReason=allBlocked(prepReasons);
+  else prepareReason=missingMode||'Условия подготовки не выполнены';
+ }
+ let startReason=onlyReaction?prepareReason:combatReason||missingMode||allBlocked(reasons);
  let standaloneCosts,singleModePrice;
  if(!hasModes&&!onlyReaction){
   const declaredCost=effectiveCombatCost(snapshot,costFields,state,id);
   const options=activeActionCostOptions(snapshot,{...costFields,cost:declaredCost},state?.initiative);
   const costs=document.createElement('span');costs.className='character-costs';
-  if(!dynamicSpatial&&options?.length){
+  if(options?.length){
    row.priceOptions=options;
-   row.priceBlocked=startBlocked=actionStartBlocked(snapshot,options);
+   row.priceReason=fixedPriceReason(snapshot,options,initiative,navigationToken,isEditorView());
+   startReason||=row.priceReason;
   }
   const presentation=actionCostPresentation({preview,snapshot,initiative:state?.initiative,options,declaredCost});
-  if(startBlocked)presentation.reason='Не хватает ресурса';
   renderActionCostChips(costs,presentation);
   if(!costs.hidden)standaloneCosts=costs;
  }
  if(summary)formula?.querySelector('.character-formula-uncertain')?.remove();
- if(formula&&unequipped&&!preview)formula.textContent='Доступно после экипировки';
  if(!onlyReaction&&!phases.length&&!preview?.named?.length)content.append(formula);
  if(rule){
   const compact=document.createElement('span');compact.className='reaction-card-summary';
@@ -2925,28 +3036,43 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
  }
  if(standaloneCosts)content.append(standaloneCosts);
  const execute=inspect?content:row;
- execute.type='button';execute.disabled=!!snapshot.presetMode||!!directSheetID||unequipped||!snapshot.permissions?.edit||!previewActionAllowed(state,state?.playerPreview?actionActorToken(snapshot)?.id:undefined,previewSwitchPending,pendingActiveSwitch)||sheetEdit;
  const source=choice.sourceId?snapshot.itemNames?.[choice.sourceId]||choice.sourceId:'';
- const prepareReason=rule?(preparationUnavailable(actor)||localActionBudgetError(snapshot,{cost:rule.prepare_cost,cost_scope:'always'},state?.initiative,navigationToken,isEditorView())||(reactionQuotes.length&&reactionQuotes.every(q=>q.preparation?.available===false)?'Недостаточно ресурсов для подготовки':'')):'';
- if(onlyReaction&&(prepareReason||hasModes&&!modes.length)){execute.disabled=true;if(prepareReason)execute.title=prepareReason;}
+ execute.type='button';
+ const accessReason=snapshot.presetMode||directSheetID?'Выберите персонажа на сцене':
+  unequipped?'Сначала экипируйте предмет':!snapshot.permissions?.edit?'Нет прав на выполнение действия':
+  !previewActionAllowed(state,actor?.id,previewSwitchPending,pendingActiveSwitch)?'Выберите активного персонажа':
+  sheetEdit?'Завершите редактирование персонажа':'';
+ const unavailable=!!accessReason,startBlocked=!!startReason;
+ const blockReason=accessReason||startReason;
+ // A resource can change while its server quote still says "unavailable".
+ // Track only costs that can affect the explanation shown for this row.
+ if(!accessReason&&(startBlocked||prepareReason||reasons.some(Boolean)||prepReasons.some(Boolean))){
+  const ids=new Set();
+  for(const mode of modes){
+   const quote=initiative?.inCombat?mode.combat:mode.outsideCombat;
+   if(quote?.available===false)for(const cost of quote.costs||[])ids.add(cost.statId);
+  }
+  for(const q of reactionQuotes)if(q.preparation?.available===false)for(const cost of q.preparation.costs||[])ids.add(cost.statId);
+  if(ids.size)row.blockedStats=[...ids];
+ }
+ if(blockReason)setActionBlock(execute,blockReason);
  execute.setAttribute('aria-label',`${onlyReaction?'Подготовить':'Выполнить'} ${name}${source?` · ${source}`:''}`);
  const modePrice=mode=>{
   const line=document.createElement('span');line.className='character-mode-summary';
   const label=document.createElement('span');label.className='character-mode-name';label.textContent=mode.name;
   const price=document.createElement('span');price.className='character-mode-price character-costs';price.dataset.modeId=mode.id;
-  if(onlyReaction&&!rule.reserve_cost){const presentation=actionCostPresentation({mode,preview,snapshot,initiative:state?.initiative,showFree:modes.length>1});if(mode.combat?.available===false)presentation.reason='Текущего запаса не хватает для исполнения; будет проверен при реакции';renderActionCostChips(price,presentation);}else setActionModePrice(price,snapshot,mode,preview,modes.length>1);if(modes.length>1)line.append(label);line.append(price);return line;
+  setActionModePrice(price,snapshot,mode,preview,modes.length>1);if(modes.length>1)line.append(label);line.append(price);return line;
  };
  let chooser,showChooser,firstRollId,resumeRoll;
- const unavailable=execute.disabled;
  const applyStartState=disabled=>{
-  execute.disabled=disabled||startBlocked;
-  for(const button of chooser?.querySelectorAll('button')||[])button.disabled=disabled||button.hasAttribute('data-price-blocked');
+  execute.disabled=disabled&&!blockReason;
+  for(const button of chooser?.querySelectorAll('button')||[])button.disabled=disabled&&!button.hasAttribute('aria-disabled');
  };
  const initialPhaseId=!onlyReaction&&manual&&phases[0]?.kind==='roll'?phases[0].id:undefined;
  const start=(mode,phaseId)=>{
   if(hasModes&&!mode){
    refreshActionModeProjection(snapshot.characterId);
-   toast(preview?.modes?'У действия нет применимых способов':'Обновляется доступность способов');return;
+   toast(missingMode||'Действие недоступно');return;
   }
   executeRulesetActionChoice(sheetSnapshot()||snapshot,choice,mode,phaseId);
  };
@@ -2957,33 +3083,33 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
     content.append(singleModePrice);
    }
   }
-  else if(modes.length===0){const status=document.createElement('small');status.textContent=preview?.modes?'Нет применимых способов':'Уточняется доступность способов';content.append(status);}
-  else{
+  else if(modes.length>1){
    const label=document.createElement('small');label.className='character-mode-prompt';label.textContent='Выбрать способ';content.append(label);
    chooser=document.createElement('div');chooser.className='character-mode-choices';chooser.setAttribute('role','group');chooser.setAttribute('aria-label',`Способы выполнения · ${name}`);
    showChooser=(open,focus=false)=>{
     chooser.hidden=!open;execute.setAttribute('aria-expanded',String(open));
-    if(focus)(open?chooser.querySelector('button:not(:disabled)'):execute)?.focus();
+    if(focus)(open?chooser.querySelector('button:not(:disabled,[aria-disabled])'):execute)?.focus();
    };
    showChooser(chooserOpen||unavailable||startBlocked);
-   for(const mode of modes){
+   for(const [index,mode] of modes.entries()){
     const option=document.createElement('button');option.type='button';option.dataset.modeId=mode.id;
-    option.toggleAttribute('data-price-blocked',blockedMode(mode));
-    if(onlyReaction)option.textContent=mode.requirement?mode.name+' — '+mode.requirement:mode.name;else option.append(modePrice(mode));
+    const reason=accessReason||(onlyReaction?prepBlock:combatReason)||reasons[index];
+    if(reason)setActionBlock(option,reason);
+    if(onlyReaction)option.textContent=mode.name;else option.append(modePrice(mode));
     option.onclick=()=>{showChooser(false,true);start(mode,firstRollId);firstRollId=undefined;};
     chooser.append(option);
    }
    execute.setAttribute('aria-label',`Выбрать способ ${onlyReaction?'подготовки':''} · ${name}${source?` · ${source}`:''}`);
    execute.onclick=()=>{if(resumeRoll){resumeRoll();return;}firstRollId=initialPhaseId;showChooser(chooser.hidden,true);};
-   row.addEventListener('keydown',event=>{if(event.key==='Escape'&&!chooser.hidden&&!execute.disabled){event.stopPropagation();showChooser(false,true);}});
+   row.addEventListener('keydown',event=>{if(event.key==='Escape'&&!chooser.hidden&&!execute.disabled&&!blockReason){event.stopPropagation();showChooser(false,true);}});
   }
  }
  applyStartState(unavailable);
  if(!unavailable){
   if(!startBlocked)row.classList.add('is-runnable');
   if(!chooser)execute.onclick=()=>{if(resumeRoll)resumeRoll();else start(modes[0],initialPhaseId);};
-  if(inspect)row.onclick=event=>{if(!event.target.closest('button,select,input,textarea,a,[data-action-phases]')||(!manual&&!event.target.closest('button,select,input,textarea,a')&&event.target.closest('.action-phase-strip')))execute.click();};
  }
+ if(inspect)row.onclick=event=>{if(!event.target.closest('button,select,input,textarea,a,[data-action-phases]')||(!manual&&!event.target.closest('button,select,input,textarea,a')&&event.target.closest('.action-phase-strip')))execute.click();};
  row.append(content);if(reference)row.append(reference);
  if(chooser)row.append(chooser);
  if(rule&&inspect){
@@ -2991,34 +3117,35 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false){
    const status=document.createElement('small');status.textContent='Подготовлено · ожидание события';content.append(status);
    const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Отменить подготовку';cancel.disabled=!prepared.canCancel||actionProgressPanel.isPending(prepared.id);
    cancel.onclick=()=>{if(!actionProgressPanel.isPending(prepared.id)&&actionProgressPanel.cancelPreparation(state.scene.id,prepared.id))cancel.disabled=true;};row.append(cancel);
-  }else if(onlyReaction&&prepareReason&&prepareReason!=='Подготовка доступна только в свой ход'){
-   const status=document.createElement('small');status.className='reaction-unavailable';status.textContent=prepareReason;content.append(status);
-  }else if(!onlyReaction&&!unavailable&&!prepareReason){
+  }else if(!onlyReaction&&!unavailable){
    const tools=document.createElement('div');tools.className='character-mode-choices';
    const mode=document.createElement('select');mode.setAttribute('aria-label','Способ реакции');
-   for(const m of preparationModes){
-    const o=document.createElement('option');o.value=m.id;o.disabled=!!m.requirement;
-    o.textContent=m.requirement?m.name+' — '+m.requirement:m.name;mode.append(o);
+   for(const [index,m] of preparationModes.entries()){
+    const o=document.createElement('option');o.value=m.id;o.disabled=!!prepReasons[index];
+    o.textContent=m.name;mode.append(o);
    }
-   if(preparationModes.length>1)tools.append(mode);
-   const button=document.createElement('button');button.type='button';button.textContent='Подготовить';button.disabled=hasModes&&!preparationModes.some(m=>!m.requirement);
-   if(button.disabled&&preparationModes[0]?.requirement)button.title=preparationModes[0].requirement;
+   if(preparationModes.length>1){
+    mode.disabled=!!prepareReason;
+    tools.append(mode);
+   }
+   const button=document.createElement('button');button.type='button';button.textContent='Подготовить';
+   if(prepareReason)setActionBlock(button,prepareReason);
    button.onclick=()=>startReactionPreparation(sheetSnapshot()||snapshot,choice,preparationModes.find(m=>m.id===mode.value),rule);tools.append(button);row.append(tools);
   }
  }
  if(inlinePhases){
   const slot=document.createElement('div');slot.className='character-action-phases';
-  const disabled=unavailable||hasModes&&!modes.length;
-  actionProgressPanel.attach(slot,{characterId:snapshot.characterId,actionId:id,sourceId:choice.sourceId||'',phases,disabled,startBlocked,manual,
+  actionProgressPanel.attach(slot,{characterId:snapshot.characterId,actionId:id,sourceId:choice.sourceId||'',phases,disabled:unavailable,startBlocked,blockReason,manual,
    start:phase=>{
     const phaseId=phase.kind==='roll'?phase.id:undefined;
     if(chooser){firstRollId=phaseId;showChooser(true,true);}else start(modes[0],phaseId);
    },setStartingDisabled:applyStartState,
    setHeaderRoll:(resume,pending,progress)=>{
     resumeRoll=resume;
-    if(resume)execute.disabled=pending;
+    if(progress)execute.disabled=!resume||pending;
+    if(blockReason)setActionBlock(execute,progress?'':blockReason);
     if(chooser&&(progress||startBlocked))showChooser(!progress);
-    row.classList.toggle('is-runnable',!execute.disabled);
+    row.classList.toggle('is-runnable',!execute.disabled&&!execute.hasAttribute('aria-disabled'));
     const price=standaloneCosts||singleModePrice;
     if(startBlocked&&price)price.hidden=!!progress;
    }});
@@ -3043,13 +3170,15 @@ function renderSourceActionGroup(snapshot,group,{searchMode=false,dragPreview=fa
  const toggle=document.createElement('button');toggle.type='button';toggle.className='character-source-toggle';toggle.setAttribute('aria-expanded',String(open));toggle.setAttribute('aria-label',`${label}: ${open?'свернуть':'развернуть'}`);
  const icon=renderActionSourceIcon(snapshot.itemDetails?.[group.sourceId],!dragPreview);
  const title=document.createElement('strong');title.className='character-source-name';title.textContent=label;
- const chevron=document.createElement('span');chevron.className='character-source-chevron';chevron.textContent='⌄';toggle.append(icon,title,chevron);
+ const chevron=document.createElement('span');chevron.className='character-source-chevron';chevron.textContent='⌄';
+ const summary=document.createElement('span');summary.className='character-source-summary';summary.append(title);
+ if(item)summary.append(renderItemResourceSummary(snapshot,item.id));
+ toggle.append(icon,summary,chevron);
  const body=document.createElement('div');body.className='character-source-body';body.hidden=!open;
  toggle.onclick=()=>{const expanded=body.hidden;body.hidden=!expanded;toggle.setAttribute('aria-expanded',String(expanded));toggle.setAttribute('aria-label',`${label}: ${expanded?'свернуть':'развернуть'}`);if(!searchMode)expandedActionSources.set(key,expanded);actionProgressPanel.render();};
  head.append(toggle);
- if(item){const badge=document.createElement('span');badge.className='character-source-equipped'+(item.equipped?'':' off');badge.textContent=item.equipped?'Экипирован':'Не экипирован';head.append(badge);}
+ if(item&&!item.equipped){const badge=document.createElement('span');badge.className='character-source-equipped off';badge.textContent='Не экипирован';head.append(badge);}
  root.append(head);
- if(item)root.append(renderItemResourceSummary(snapshot,item.id));
  for(const choice of group.choices){const card=renderActionChoiceCard(snapshot,choice,item);if(snapshot.presetMode&&!item&&characterEditSession?.actionIds.includes(choice.actionId))card.append(editRemoveButton(choice.actionId,'action'));body.append(card);}
  root.append(body);return root;
 }
@@ -3493,11 +3622,11 @@ function scheduleCharacterEdit(){
  },FORM_AUTOSAVE_DELAY);
 }
 function updateEditButtons(){
- const d=characterEditSession,identity=d||playerCharacterDraft;$('characterArtworkToggle').hidden=!canEditCharacterArtwork(sheetSnapshot());$('characterEditHeader').hidden=!identity;$('characterAddToolbar').hidden=!(d&&sheetEdit);$('characterTokenOptions').hidden=!!presetSheetState||!(d&&isEditorView());$('characterTokenOptions').textContent=directSheetID?'Персонаж':'Токен';
+ const d=characterEditSession,identity=d||playerCharacterDraft;$('characterEditHeader').hidden=!identity;$('characterAddToolbar').hidden=!(d&&sheetEdit);
  sheetHintPanel.hidden=!sheetEdit||sheetHintClosed||sheetHintDismissed;
  sheetHint.hidden=sheetHintPanel.hidden;
  sheetHint.textContent=!sheetEdit?'':'Перетаскивайте строки между разделами и вкладками. Правый клик открывает настройки вкладки или раздела. Правки сохраняются автоматически.';
- characterPanel.classList.toggle('character-sheet-editing',sheetEdit);characterPanel.classList.toggle('character-drag-locked',sheetEdit&&!canReorderSheet());characterAvatarFrame.classList.toggle('character-avatar-editable',!!identity);characterAvatarFrame.tabIndex=identity?0:-1;characterAvatarFrame.setAttribute('role',identity?'button':'img');characterAvatarFrame.setAttribute('aria-label',identity?'Выбрать аватар персонажа':'Аватар персонажа');characterNameRow.hidden=!identity;$('characterName').hidden=!!identity;$('characterDescriptionRow').hidden=!identity;$('characterSubtitle').hidden=!!identity||!$('characterSubtitle').textContent;characterAvatarWrap.classList.toggle('editing',!!identity);
+ characterPanel.classList.toggle('character-sheet-editing',sheetEdit);characterPanel.classList.toggle('character-drag-locked',sheetEdit&&!canReorderSheet());characterNameRow.hidden=!identity;$('characterName').hidden=!!identity;$('characterDescriptionRow').hidden=!identity;$('characterSubtitle').hidden=!!identity||!$('characterSubtitle').textContent;characterAvatarWrap.classList.toggle('editing',!!identity);
  $('characterMechanicsToggle').classList.toggle('active',sheetEdit);$('characterMechanicsToggle').setAttribute('aria-expanded',String(sheetEdit));$('characterMechanicsToggle').textContent=sheetEdit?'Готово':'Настроить';$('characterMechanicsToggle').setAttribute('aria-label',sheetEdit?'Завершить редактирование персонажа':'Настроить персонажа');$('characterMechanicsToggle').title=sheetEdit?'Завершить редактирование (Esc)':'Настроить персонажа';
  characterPanel.inert=characterPanel.hasAttribute('aria-busy')||!!identity?.saving||!!characterTracePanel.pending;
  scheduleCharacterEdit();
@@ -3610,7 +3739,7 @@ $('characterBestiaryLink').onclick=event=>{
 };
 // A click on a related floating editor or a modal must not exit sheet editing.
 function sheetExternalEditor(target){
- return target?.closest?.('dialog,.character-trace-shell,.character-sheet-hint-panel,.action-reference-shell,.effect-reference-shell,.character-item-drawer,#mediaLibraryMount,#bestiaryMount,#bestiaryToggle,#objectPresetsMount,#objectPresetsToggle,.bestiary-float-handle,#sidebarResize');
+ return target?.closest?.('dialog,.character-trace-shell,.character-sheet-hint-panel,.action-reference-shell,.effect-reference-shell,.character-item-drawer,.character-topbar,#mediaLibraryMount,#bestiaryMount,#bestiarySheetLink,#bestiaryToggle,#objectPresetsMount,#objectPresetsToggle,.bestiary-float-handle,#sidebarResize');
 }
 document.addEventListener('click',event=>{
  const path=event.composedPath();
@@ -4064,13 +4193,14 @@ $('characterSearchClear').onclick=()=>{$('characterGlobalSearch').focus();update
 function updateCharacterPanelMode(){
  syncCharacterSearchBar();
  $('characterStatsTab').hidden=true;$('characterActionsTab').hidden=true;
- $('characterSettingsPanel').hidden=!sheetEdit||!characterSettingsOpen;
+ $('characterSettingsPanel').hidden=!isEditorView()||!!presetSheetState||!(sheetEdit||characterSettingsOpen);
+ $('characterSettingsPanel').open=characterSettingsOpen;
  $('characterSettingsToggle').hidden=true;
  $('characterLayoutToggle').hidden=true;
  $('characterMechanicsToggle').setAttribute('aria-expanded',String(sheetEdit));
  $('characterMechanicsToggle').classList.toggle('active',sheetEdit);
 }
-$('characterTokenOptions').onclick=()=>{if(presetSheetState||!sheetEdit||!isEditorView())return;characterSettingsOpen=!characterSettingsOpen;updateCharacterPanelMode();};
+$('characterSettingsPanel').ontoggle=()=>{characterSettingsOpen=$('characterSettingsPanel').open;};
 $('characterLayoutToggle').onclick=()=>{};
 $('characterSettingsToggle').onclick=()=>{};
 $('characterMechanicsToggle').onclick=()=>{
@@ -4086,8 +4216,10 @@ $('characterMechanicsToggle').onclick=()=>{
 let lastRenderedCharacterSnapshot=null;
 const sameVisibleData=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
 // A refill can make a fixed price affordable without changing any roll preview.
-function actionPriceChanged(row,snapshot){
- return row.priceOptions&&row.priceBlocked!==actionStartBlocked(snapshot,row.priceOptions);
+function actionPriceChanged(row,snapshot,previous){
+ if(row.priceOptions&&row.priceReason!==fixedPriceReason(snapshot,row.priceOptions,state?.initiative,navigationToken,isEditorView()))return true;
+ return row.blockedStats?.some(id=>previous.effective?.resources?.[id]?.current?.value!==snapshot.effective?.resources?.[id]?.current?.value||
+  previous.effective?.resources?.[id]?.initial?.value!==snapshot.effective?.resources?.[id]?.initial?.value);
 }
 function patchCharacterLiveView(previous,snapshot){
  const searching=characterSearching();
@@ -4135,7 +4267,9 @@ function patchCharacterLiveView(previous,snapshot){
  }
  for(const row of content.querySelectorAll('.character-source-roll[data-action-id]')){
   const id=row.dataset.actionId,source=row.dataset.sourceId;
-  if(!actionPriceChanged(row,snapshot)&&sameVisibleData(actionPreviewForSource(previous,id,source),actionPreviewForSource(snapshot,id,source)))continue;
+  const preview=actionPreviewForSource(snapshot,id,source);
+  const stockChanged=preview?.itemSpends?.length&&!sameVisibleData(previous.itemDetails?.[source]?.resources,snapshot.itemDetails?.[source]?.resources);
+  if(!stockChanged&&!actionPriceChanged(row,snapshot,previous)&&sameVisibleData(actionPreviewForSource(previous,id,source),preview))continue;
   const item=source?snapshot.instance.inventory.find(entry=>entry.id===source):null;
   const active=document.activeElement,wasFocused=row.contains(active),focusedMode=active?.dataset.modeId;
   const next=renderActionChoiceCard(snapshot,{actionId:id,...(source?{sourceId:source}:{})},item,!!row.querySelector('.character-mode-choices:not([hidden])'));
@@ -4178,7 +4312,7 @@ function patchCharacterLiveView(previous,snapshot){
   }
  }
  // Only the open item's action preview or status may need updating.
- if((searching||characterActiveTab==='inventory')&&!inventoryDrawer.hidden&&(!sameVisibleData(previous.actionPreviews,snapshot.actionPreviews)||!sameVisibleData(previous.itemDetails,snapshot.itemDetails)||[...inventoryDrawer.querySelectorAll('.character-source-roll')].some(row=>actionPriceChanged(row,snapshot)))){
+ if((searching||characterActiveTab==='inventory')&&!inventoryDrawer.hidden&&(!sameVisibleData(previous.actionPreviews,snapshot.actionPreviews)||!sameVisibleData(previous.itemDetails,snapshot.itemDetails)||[...inventoryDrawer.querySelectorAll('.character-source-roll')].some(row=>actionPriceChanged(row,snapshot,previous)))){
   characterSelectInventory(snapshot,characterBrowseItem,true);
  }
  if(searching)characterSearchResults=nextSearch;
@@ -4272,7 +4406,7 @@ function renderCharacterPanelContent(incremental){
    else{$('characterActions').replaceChildren();$('characterActionRemoveList').replaceChildren();}
   }
   renderSheetLayout(view,full,entries,revealActive,searchResults);if(!searchResults&&characterActiveTab==='inventory')renderCharacterInventory(view);updateEditButtons();
-  $('characterAvatarControls').hidden=true;
+
   const draft=characterEditSession||playerCharacterDraft,hasPreset=!!instance.presetId&&!!snapshot.preset;
   const avatarOverridden=!!(instance.artworkPath||instance.avatarAssetId!==undefined&&instance.avatarAssetId!==null);
   const presetArtwork=snapshot.presetArtwork;
@@ -4281,9 +4415,8 @@ function renderCharacterPanelContent(incremental){
   const resetPending=!!draft?.resetAvatar;
   characterAvatarRestore.hidden=template||!draft||!hasPreset||resetPending||!changedAvatar&&(!avatarOverridden||sameAsPreset);
   const avatarId=resetPending?(presetArtwork?.assetId||''):draft?.placeholderAvatar?'':snapshot.effective?.hasAvatar?snapshot.effective.avatarAssetId:'';
-  showCharacterAvatar(avatarId,snapshot.characterId);
-  if(draft?.avatarPreview){$('characterAvatar').src=draft.avatarPreview;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;}
-  characterAvatarClear.hidden=!draft||$('characterAvatar').hidden;
+  showCharacterAvatar(avatarId,snapshot.characterId,draft?.avatarPreview);
+  characterArtwork.syncAvatar(!!draft,!!(avatarId||draft?.avatarPreview));
   if(!canManage){characterMechanicsOpen=false;}
   updateCharacterPanelMode();
  }else{showCharacterAvatar('','');}
@@ -4292,7 +4425,12 @@ function renderCharacterPanelContent(incremental){
  $('characterCreatePreset').disabled=!gm||!$('characterPreset').value;$('characterLink').disabled=!gm||!$('characterRoster').value;
  $('characterPresetMore').hidden=!gm||!characterCatalog.next.presets;$('characterPresetMore').disabled=characterCatalog.loading.has('presets');
  $('characterRosterMore').hidden=!gm||!characterCatalog.next.roster;$('characterRosterMore').disabled=characterCatalog.loading.has('roster');
- $('characterPersistentToggle').hidden=template||!gm||!ready;$('characterPersistentToggle').classList.toggle('active',!!instance?.persistent);$('characterPersistentToggle').textContent=instance?.persistent?'✓ Сохранён в кампании':'＋ Сохранить в кампании';
+ const saveCharacter=$('characterPersistentToggle'),saved=!!instance?.persistent;
+ saveCharacter.hidden=template||!gm||!ready;
+ saveCharacter.classList.toggle('active',saved);
+ saveCharacter.setAttribute('aria-pressed',String(saved));
+ saveCharacter.textContent=saved?'✓ Сохранён в кампании':'＋ Сохранить в кампании';
+ saveCharacter.title=saved?'Останется в кампании без токенов. Нажмите, чтобы отменить сохранение.':'Сохранить персонажа после удаления последнего токена.';
  // Snapshot updates replace action nodes; keep the current vertical scroll.
  if(ready){if(preserveScroll&&scrollOwner)scrollOwner.scrollTop=savedScrollTop;characterPanel.dataset.renderedTab=characterActiveTab;lastRenderedCharacterSnapshot=snapshot;}
 }
@@ -4314,7 +4452,21 @@ function updateInspectorState(incremental=false){renderCharacterPanel(incrementa
 function elementRotationAllowed(element){return !!element;}
 function cancelTransitionDraft(){transitionDraft=null;transitionCursor=null;if(drag?.type?.startsWith('transition'))drag=null;fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function beginTransition(shape){if(!isEditorView()||transitionDraft||!confirmLeaveEdit(()=>beginTransition(shape)))return;setTransitionsOpen(true);obstacleEditor.deactivate();mapTools.deactivate();select(null);selectElement(null);selectedTransition='';transitionDraft={phase:'placingA',shape,endpointA:null,endpointB:null,direction:'bidirectional',showToPlayers:false,showName:false};transitionCursor=null;fillTransitionProperties();sceneTree.update(state,selectedElement,selectedTransition,true);canvas.focus();toast('Поставьте точку A перехода');dirty=true;}
-function setAreaTool(kind,tool){if(!isEditorView())return;if(tool){obstacleEditor.deactivate();mapTools.deactivate();if(assetAreaTool)setAssetAreaTool(false);}walkableTool=kind==='movement'?tool:'';renderBoundsTool=kind==='render'?tool:'';areaEditor.setTool(kind,tool);if(tool){select(null);selectElement(null);selectedTransition='';transitionDraft=null;}sceneTree.update(state,selectedElement,selectedTransition,true);canvas.focus();dirty=true;}
+function setAreaTool(kind,tool){
+ if(!isEditorView())return;
+ if(tool){
+  areaTools[kind]=tool;
+  if(obstacleEditor.active)obstacleEditor.deactivate();
+  mapTools.deactivate();
+  if(assetAreaTool)setAssetAreaTool(false);
+ }
+ walkableTool=kind==='movement'?tool:'';
+ renderBoundsTool=kind==='render'?tool:'';
+ areaEditor.setTool(kind,tool);
+ if(tool){select(null);selectElement(null);selectedTransition='';transitionDraft=null;}
+ sceneTree.update(state,selectedElement,selectedTransition,true);
+ canvas.focus();dirty=true;
+}
 function setWalkableTool(tool){setAreaTool('movement',tool);}
 function setRenderBoundsTool(tool){setAreaTool('render',tool);}
 function syncCharacterWatch(){const id=state?.playerPreview?state.activeCharacterId:directSheetID||navigationToken(selected)?.characterInstanceId||(!isEditorView()&&navigationToken(state?.activeTokenId)?.characterInstanceId);if(id)characterWatch.watch(id);else characterWatch.unwatch();}
@@ -4372,11 +4524,12 @@ mediaMarkLayer();fillProperties();fillElementProperties();fillTransitionProperti
 function selectTransition(id,key=''){if(id&&transitionDraft)return;if(id&&!isEditorView())return;if(!confirmLeaveEdit(()=>selectTransition(id,key)))return;if(id){closeBestiary();closeObjectPresets();}select(null);selectedAssets.clear();selectedElement=null;transitionDraft=null;selectedTransition=id||'';selectedTransitionKey=key;if(id&&!transitionsOpen)sceneUI.show('properties');fillProperties();fillElementProperties();fillTransitionProperties();if(state)sceneTree.update(state,selectedElement,selectedTransition,isEditorView());dirty=true;}
 function setFloor(id,preserveTransition=false,view=currentViewRegion()){
  if(!state?.floors?.[id]||!isEditorView()||id===currentFloorID)return;
+ pendingGeometry=null;
  if(npcManager.opened)npcManager.close();
  areaEditor.floorChanged();obstacleEditor.checkpointChain?.();objectPointer=null;hideAreaInspection();objectPresentation.pointer(null,0,0,false);
  if(!preserveTransition&&!transitionDraft){select(null);selectElement(null);selectedTransition='';}
  const region=boundedRegion(view);
- if(send({type:'view',sceneId:state.scene.id,viewFloorId:id,region}))regionInFlight=true;
+ if(send({type:'view',sceneId:state.scene.id,viewFloorId:id,region})){regionInFlight=true;return true;}
 }
 function focusElement(element){if(!element||!state?.elementCatalog?.[element.id])return;selectElement(element.id);const t=element.transform,angle=t.rotation*Math.PI/180,width=Math.abs(t.width*Math.cos(angle))+Math.abs(t.height*Math.sin(angle)),height=Math.abs(t.width*Math.sin(angle))+Math.abs(t.height*Math.cos(angle)),fitScale=Math.max(.015,Math.min(4,(viewport.w-100)/Math.max(1,width),(viewport.h-100)/Math.max(1,height)));camera.scale=Math.min(camera.scale,fitScale);camera.x=t.x+t.width/2-viewport.w/(2*camera.scale);camera.y=t.y+t.height/2-viewport.h/(2*camera.scale);scheduleViewportSave();if(element.floorId!==currentFloorID)setFloor(element.floorId,true);else ensureSceneRegion(currentViewRegion());dirty=true;}
 function fillProperties(){
@@ -4426,7 +4579,10 @@ $('characterRoster').onchange=renderCharacterPanel;
 $('characterPresetMore').onclick=()=>characterCatalog.more('presets').catch(error=>toast(error.message));
 $('characterCreatePreset').onclick=()=>{const token=state?.tokens?.[selected],presetId=$('characterPreset').value;if(token&&presetId&&isEditorView())queueCommand('characterCreate',{sceneId:state.scene.id,tokenId:token.id,presetId});};
 $('characterLink').onclick=()=>{const token=state?.tokens?.[selected],characterId=$('characterRoster').value;if(token&&characterId&&isEditorView())queueCommand('characterLink',{sceneId:state.scene.id,tokenId:token.id,characterId});};
-$('characterPersistentToggle').onclick=()=>{const snapshot=sheetSnapshot(),instance=snapshot?.instance;if(instance&&!snapshot.presetMode&&isEditorView()){if(directSheetID&&instance.persistent&&!confirm('Если у персонажа нет токенов на других сценах, он будет удалён. Продолжить?'))return;queueCommand('characterSetPersistent',{characterId:instance.id,persistent:!instance.persistent});}};
+$('characterPersistentToggle').onclick=()=>{
+ const snapshot=sheetSnapshot();
+ if(!sheetEdit&&!snapshot?.presetMode)toggleCharacterPersistence(snapshot?.instance);
+};
 $('characterRosterMore').onclick=()=>characterCatalog.more('roster').catch(error=>toast(error.message));
 $('characterActionAdd').onchange=()=>{$('characterActionAddButton').disabled=!$('characterActionAdd').value;};
 $('characterActionAddButton').onclick=()=>assignActionToEdit($('characterActionAdd').value);
@@ -4507,45 +4663,48 @@ function setCharacterAvatarFile(file){
  const d=characterEditSession||playerCharacterDraft;if(!d||!file)return;
  if(file.size>10*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('Выберите PNG, JPEG или WebP до 10 МиБ');
  if(d.avatarPreview)URL.revokeObjectURL(d.avatarPreview);
- if(characterAvatarDisplayController)characterAvatarDisplayController.abort();
  d.avatarFile=file;d.avatarPreview=URL.createObjectURL(file);d.resetAvatar=false;d.placeholderAvatar=false;d.artworkPath='';d.selectedMediaAsset='';
  renderCharacterPanel();
 }
-$('characterAvatarUpload').onchange=e=>{const file=e.target.files?.[0];e.target.value='';try{setCharacterAvatarFile(file);}catch(error){toast(error.message);}};
+
 $('characterDescription').oninput=()=>{const d=characterEditSession||playerCharacterDraft;if(d){d.description=$('characterDescription').value;updateEditButtons();}};
 $('characterRename').oninput=()=>{if(characterEditSession||playerCharacterDraft){(characterEditSession||playerCharacterDraft).name=$('characterRename').value;updateEditButtons();}};$('characterRename').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('characterRename').blur();}};
 function clearCharacterImageDraft(d){
  d.avatarFile=null;d.selectedMediaAsset='';d.artworkPath='';if(d.avatarPreview){URL.revokeObjectURL(d.avatarPreview);d.avatarPreview='';}
  if(mediaLibrary.picker)mediaLibrary.finishPicker(null);
 }
-$('characterAvatarReset').onclick=()=>{const d=characterEditSession||playerCharacterDraft;if(!d)return;clearCharacterImageDraft(d);d.resetAvatar=true;d.placeholderAvatar=false;renderCharacterPanel();};
-$('characterAvatarPlaceholder').onclick=()=>{const d=characterEditSession||playerCharacterDraft;if(!d)return;clearCharacterImageDraft(d);d.resetAvatar=false;d.placeholderAvatar=true;renderCharacterPanel();};
-async function selectCharacterLibraryAsset(d,file){
- if(!d||!file?.assetId)return;
- d.selectedMediaAsset=file.assetId;d.artworkPath='';d.avatarFile=null;d.resetAvatar=false;d.placeholderAvatar=false;
- if(d.avatarPreview)URL.revokeObjectURL(d.avatarPreview);d.avatarPreview='';
- const blob=await loadDefinitionAvatar(file.assetId);
- if((characterEditSession||playerCharacterDraft)!==d||d.selectedMediaAsset!==file.assetId)return;
- d.avatarPreview=URL.createObjectURL(blob);renderCharacterPanel();
+async function uploadCharacterArtwork(characterId,file,signal){
+ const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId,stage:'1',filename:file.name});
+ const result=await api(`/api/upload?${query}`,file,true,signal);
+ return result.id;
 }
-async function openCharacterAvatarGallery(){
- const d=characterEditSession||playerCharacterDraft;if(!d)return;const restricted=!!playerCharacterDraft;
- try{const result=await mediaLibrary.openPicker({title:'Аватар персонажа',variant:'avatar.png',restricted,
- list:signal=>mediaRequest('/available',undefined,signal),image:async(file,variant,signal)=>{const part=variant==='thumb'?'media-thumb.png':'avatar.png';const query=new URLSearchParams({session:credentials.session});const response=await diagnosticFetch(`/api/asset/${encodeURIComponent(file.assetId)}/${part}?${query}`,{headers:campaignHeaders(),signal});if(!response.ok)throw Error('Изображение недоступно');return response.blob();},
- onLocalFile:async(file,signal)=>{if(d.presetBase)return uploadSharedMedia(file);const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId:d.characterId,stage:'1',filename:file.name});return api(`/api/upload?${query}`,file,true,signal);}});
- if(result?.file&&(characterEditSession||playerCharacterDraft)===d)await selectCharacterLibraryAsset(d,result.file);
- }catch(error){toast(error.message);}
+async function pickCharacterArtwork(characterId,avatar){
+ const restricted=!isEditorView(),variant=avatar?'avatar.png':'artwork.png';
+ const result=await mediaLibrary.openPicker({
+  title:avatar?'Аватар персонажа':'Артворк персонажа',variant,restricted,
+  list:signal=>mediaRequest(avatar?'/available':'/available?portrait=1',undefined,signal),
+  image:(file,part,signal)=>fetchObjectImagePart({asset:{id:file.assetId},sheet:true},part==='thumb'?'media-thumb.png':variant,signal),
+  onLocalFile:async(file,signal)=>({id:await uploadCharacterArtwork(characterId,file,signal)})
+ });
+ return result?.asset?.id||result?.file?.assetId||'';
 }
-async function pickCharacterArtwork(characterId){
- const restricted=!isEditorView();
- const result=await mediaLibrary.openPicker({title:'Артворк персонажа',variant:'artwork.png',restricted,
-  list:signal=>mediaRequest('/available?portrait=1',undefined,signal),
-  image:(file,variant,signal)=>fetchObjectImagePart({asset:{id:file.assetId},sheet:true},variant==='thumb'?'media-thumb.png':'artwork.png',signal),
-  onLocalFile:async(file,signal)=>{const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId,stage:'1',filename:file.name});return api(`/api/upload?${query}`,file,true,signal);}});
- return result?.file?.assetId||'';
+function characterArtworkIdentity(){
+ const d=characterEditSession||playerCharacterDraft,snapshot=sheetSnapshot();
+ const source=d.avatarFile||d.selectedMediaAsset||(d.resetAvatar?snapshot.presetArtwork?.assetId:d.placeholderAvatar?'':snapshot.effective?.avatarAssetId)||'';
+ return {
+  name:d.name,description:d.description,source,avatar:$('characterAvatar').hidden?'':$('characterAvatar').src,
+  setAvatar:async value=>{
+   if((characterEditSession||playerCharacterDraft)!==d)return;
+   if(value instanceof File){setCharacterAvatarFile(value);return;}
+   if(!value){clearCharacterImageDraft(d);d.resetAvatar=false;d.placeholderAvatar=true;renderCharacterPanel();return;}
+   const blob=await loadDefinitionAvatar(value);
+   if((characterEditSession||playerCharacterDraft)!==d)return;
+   clearCharacterImageDraft(d);d.selectedMediaAsset=value;d.resetAvatar=false;d.placeholderAvatar=false;
+   d.avatarPreview=URL.createObjectURL(blob);renderCharacterPanel();
+  }
+ };
 }
-$('characterMediaPick').onclick=openCharacterAvatarGallery;
-$('characterAvatarUpload').parentElement.hidden=true;
+
 
 function rememberElementField(id,field){const element=state?.elements?.[selectedElement]||state?.elementCatalog?.[selectedElement];if(!element)return;const control=$(id);let value=control.type==='checkbox'?control.checked:control.type==='number'||control.type==='range'?Number(control.value):control.value;if(field==='layerId'){const layer=state.layers[value];if(!layer)return;elementDrafts.set(element.id,'floorId',layer.floorId);}elementDrafts.set(element.id,field,value);}
 function commitElementProperties(id=selectedElement){clearTimeout(elementAutosaveTimer);elementAutosaveTimer=null;const loaded=state?.elements?.[id],element=previewElement(loaded||state?.elementCatalog?.[id],elementPreviewTransforms(state?.scene?.id,positionOutbox?.data.queue,drag));if(!element||!isEditorView()||!$('elementProperties').checkValidity())return;const draft={...elementDrafts.get(id)},properties={},transform={},unchanged={},unavailable={};for(const [field,raw] of Object.entries(draft)){const transformField=field in element.transform;if(transformField&&!loaded){unavailable[field]=raw;continue;}const value=field==='name'?String(raw).trim():raw,base=transformField?element.transform[field]:element[field],type=transformField?'elementTransform':'elementUpdate',box=transformField?positionOutbox:outbox;if(value!==raw)elementDrafts.set(id,field,value);if(base===value)unchanged[field]=value;else if(!commandAlreadyQueued(box,type,id,field,value))(transformField?transform:properties)[field]=value;}if(Object.keys(unavailable).length)elementDrafts.confirm(id,unavailable);if(Object.keys(unchanged).length)elementDrafts.confirm(id,unchanged);if(Object.keys(properties).length)queueCommand('elementUpdate',{element:{id},elementProperties:properties});if(Object.keys(transform).length)queueTransform('elementTransform',{element:{id,transform:{...element.transform,...transform}}});if(!Object.keys(properties).length&&!Object.keys(transform).length&&id===selectedElement)fillElementProperties();}
@@ -4632,10 +4791,14 @@ function resize(){
  processMapPan();
  const {width,height}=$('stage').getBoundingClientRect();
  const next={w:Math.max(1,width),h:Math.max(1,height)};
- if(sceneCameraInitialized&&(next.w!==viewport.w||next.h!==viewport.h)){
-  camera=cameraFromCenter(cameraCenter(camera,viewport),next);
+ // The right dock crops the stage. Only a resize of the whole workspace
+ // should move the camera or change the reference point for saved views.
+ const frame={w:Math.max(1,$('workspace').getBoundingClientRect().width),h:next.h};
+ if(sceneCameraInitialized&&(frame.w!==workspaceSize.w||frame.h!==workspaceSize.h)){
+  camera=cameraFromCenter(cameraCenter(camera,workspaceSize),frame);
   renderDiagnostics.count('camera_viewport_resize');
  }
+ workspaceSize=frame;
  viewport=next;
  if(drag?.type==='pan'){drag.x=camera.x;drag.y=camera.y;drag.px=drag.clientX;drag.py=drag.clientY;}
  const dpr=Math.min(devicePixelRatio||1,2),pixelWidth=Math.round(next.w*dpr),pixelHeight=Math.round(next.h*dpr);
@@ -4643,7 +4806,9 @@ function resize(){
  if(canvas.height!==pixelHeight)canvas.height=pixelHeight;
  dirty=true;
 }
-new ResizeObserver(resize).observe($('stage'));
+const sceneResizeObserver=new ResizeObserver(resize);
+sceneResizeObserver.observe($('stage'));
+sceneResizeObserver.observe($('workspace'));
 function fit(){transitionFollow=null;const bounds=floorCameraBounds(state,currentFloorID),entry=state?.entry;if(bounds){camera.scale=Math.max(.015,Math.min(2,(viewport.w-70)/bounds.width,(viewport.h-70)/bounds.height));camera.x=(bounds.left+bounds.right)/2-viewport.w/2/camera.scale;camera.y=(bounds.top+bounds.bottom)/2-viewport.h/2/camera.scale;}else{const scale=.75,cx=entry?.x??0,cy=entry?.y??0;camera={x:cx-viewport.w/(2*scale),y:cy-viewport.h/(2*scale),scale};}scheduleViewportSave();mapTools.updateWizardStatus();dirty=true;}
 function zoom(factor,x=viewport.w/2,y=viewport.h/2){transitionFollow=null;processMapPan();renderDiagnostics.count('camera_zoom_input');objectPointer=null;hideAreaInspection();objectPresentation.pointer(null,0,0,false);const wx=camera.x+x/camera.scale,wy=camera.y+y/camera.scale;camera.scale=Math.max(.015,Math.min(4,camera.scale*factor));camera.x=wx-x/camera.scale;camera.y=wy-y/camera.scale;if(drag?.type==='pan'){drag.x=camera.x;drag.y=camera.y;drag.px=drag.clientX;drag.py=drag.clientY;}scheduleViewportSave();mapTools.updateWizardStatus();dirty=true;}
 $('fit').onclick=fit;$('plus').onclick=()=>zoom(1.25);$('minus').onclick=()=>zoom(.8);$('grid').onclick=()=>{if(mapTools.toggleGridPreview())return;const presentation=mapTools.gridPresentation(grid);grid={key:presentation.key,visible:!presentation.visible};dirty=true;};
@@ -4782,15 +4947,26 @@ function visualHit(t,x,y){
  const v=visuals.get(t.id)||t;
  return (x-v.x)**2+(y-v.y)**2<=(t.size/2)**2;
 }
-function targetedTokenAt(x,y){
+function targetedTokenAt(x,y,picking=false){
  if(!state)return null;
- const candidates=visualCandidates(x,y,x,y).reverse(),gm=isEditorView();
+ const pad=picking?12/camera.scale:0;
+ const candidates=visualCandidates(x-pad,y-pad,x+pad,y+pad).reverse(),gm=isEditorView();
  if(!candidates.length||hiddenByVision(x,y))return null;
  for(const {floor,alpha} of compositeFloors(state,currentFloorID).reverse()){
   if(alpha<=0||!gm&&!pointInRenderBounds(state,floor.id,x,y))continue;
   const layers=orderedLayers(state,floor.id).reverse(),hits=elementsAtPoint(state,floor.id,x,y,sceneRenderIndex);
   for(const layer of layers){
    if(layer.kind==='tokens'){
+    if(picking&&gm){
+     let nearest=null,distance=Infinity;
+     for(const t of candidates){
+      if(t.floorId!==floor.id||(t.opacity??1)<=0)continue;
+      const pose=visuals.get(t.id)||t,d=Math.hypot(pose.x-x,pose.y-y);
+      if(d<distance&&d<=Math.max(pad,t.size/2)){nearest=t;distance=d;}
+     }
+     if(nearest)return nearest;
+     continue;
+    }
     const token=candidates.find(t=>t.floorId===floor.id&&t.characterInstanceId&&(gm||!t.hidden)&&(t.opacity??1)>0&&visualHit(t,x,y)&&(gm||guidePointVisible(visuals.get(t.id)||t)));
     if(token)return token;
    }else if(layer.visible&&layer.opacity>0){
@@ -5075,8 +5251,8 @@ function predictionPose(now,confirmedPose=confirmedVisionPose(now)){
  if(!eyes?.length||state.vision.floorId!==currentFloorID){visionFollow=null;return null;}
  const eligible=id=>{const t=state.tokens?.[id];return t&&t.floorId===currentFloorID&&canMove(t)&&eyes.some(e=>e.id===id)?t:null;};
  // The accepted manoeuvre owns both position and heading for this frame.
- const stableCone=id=>!!(state.vision.predictionGeometry&&(isEditorView()||state.vision.predictionGeometryPublic===true)&&eyes.some(e=>e.id===id&&e.angle<360));
- if(confirmedPose){confirmedPose.stable=stableCone(confirmedPose.id);visionFollow={context,id:confirmedPose.id,until:now+500};return confirmedPose;}
+ const stableContour=id=>!!(state.vision.predictionGeometry&&(isEditorView()||state.vision.predictionGeometryPublic===true)&&eyes.some(e=>e.id===id&&(e.angle<360||state.vision.fog)));
+ if(confirmedPose){confirmedPose.stable=stableContour(confirmedPose.id);visionFollow={context,id:confirmedPose.id,until:now+500};return confirmedPose;}
  let t=null,pose=null;
  if(drag?.type==='token'&&!drag.combat&&drag.floorId===currentFloorID&&drag.sceneId===state.scene.id&&(t=eligible(drag.id))){
   pose={id:t.id,floorId:t.floorId,x:drag.x,y:drag.y,heading:Number.isFinite(drag.angle)?drag.angle:pendingLookAngle(t)};
@@ -5091,15 +5267,15 @@ function predictionPose(now,confirmedPose=confirmedVisionPose(now)){
   t=eligible(aimSession?.id||final?.token.id||turn?.token.id);
   if(t){const at=final?.token.id===t.id?final.token:visuals.get(t.id)||t;pose={id:t.id,floorId:t.floorId,x:at.x,y:at.y,heading:pendingLookAngle(t)};}
  }
- // Keep one consistent contour generator for the locally controlled cone.
+ // Keep one consistent contour generator for the locally controlled eye.
  // Exact server confirmations must not toggle the presentation between two
  // differently sampled polygons. Restricted prediction remains clipped.
- if(pose){pose.stable=stableCone(pose.id);visionFollow={context,id:pose.id,until:now+500};return pose;}
+ if(pose){pose.stable=stableContour(pose.id);visionFollow={context,id:pose.id,until:now+500};return pose;}
  // Follow the rendered position during reconciliation. For a controlled
- // cone with public/editor geometry, retain the same generator at rest too;
+ // eye with public/editor geometry, retain the same generator at rest too;
  // it uses the confirmed eye heading after local control is released.
  if(visionFollow?.context===context&&(t=eligible(visionFollow.id))){
-  const v=visuals.get(t.id)||t,stable=stableCone(t.id)&&controlledToken()?.id===t.id;
+  const v=visuals.get(t.id)||t,stable=stableContour(t.id)&&controlledToken()?.id===t.id;
   if(stable||now<=visionFollow.until&&Math.hypot(v.x-t.x,v.y-t.y)>.1)return {id:t.id,floorId:t.floorId,x:v.x,y:v.y,heading:pendingLookAngle(t),stable};
  }
  visionFollow=null;return null;
@@ -5108,7 +5284,7 @@ function beginTokenDrag(t,wx,wy,gm,input='move'){
  if(!t||socket?.readyState!==WebSocket.OPEN)return false;
  const sameFloor=t.floorId===currentFloorID;if(input==='move'){if(!gm)activatePlayerToken(t,false);else select(t.id);}
  if(selected!==t.id&&state.activeTokenId!==t.id||!sameFloor||!canMove(t)||pendingActiveSwitch)return false;
- const administrativeMove=input!=='look'&&gm&&state.initiative?.inCombat&&mapTools.administrativeMovement();
+ const administrativeMove=input!=='look'&&gm&&mapTools.administrativeMovement();
  if(state.wallEditing)return false;
  const blocked=administrativeMove?'':input==='look'?combatTokenError(state,t):tokenMovementError(state,t);
  if(blocked){showMovementNotice(t,blocked,{x:wx,y:wy});return false;}
@@ -5128,7 +5304,7 @@ function beginTokenDrag(t,wx,wy,gm,input='move'){
  if(combat){drag.angle=combat.fromAngle;drag.startAngle=drag.angle;drag.steering=steeringState(at,drag.angle);}
  objectPresentation.hideHover();dirty=true;return true;
 }
-canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||previewSwitchPending)return;
+canvas.onpointerdown=e=>{sceneTree.closeFloorVisibility();hideAreaInspection();setControlCursor(e);if(!state||previewSwitchPending)return;
  if(transitionFollow)return;
  if(drag?.input==='keys'){
   if(drag.combat){if(drag.commitWhenPreview)return;if(e.button===1){captureMapPointer(e);e.preventDefault();planPan={id:e.pointerId,at:point(e),x:camera.x,y:camera.y};return;}if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();if(followLook&&canTurnLook(state.tokens[drag.id]))drag.angle=cursorHeading(drag,cursorWorld(),camera.scale,drag.angle);drag.pointerDirty=true;endDrag(true);return;}return;}
@@ -5141,7 +5317,13 @@ canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||pre
  if(e.button===1||e.button===0&&spacePressed){
   captureMapPointer(e);startMapPan(e);return;
  }
- if(npcManager.mode&&npcManager.down(e,npcMapPoint(e))){captureMapPointer(e);e.preventDefault();return;}
+ if(e.button===0&&mapTools.combatTracker.picking&&isEditorView()){
+  const p=point(e),token=targetedTokenAt(camera.x+p.x/camera.scale,camera.y+p.y/camera.scale,true);
+  captureMapPointer(e);startMapPan(e);
+  drag.pickToken=token?.id;
+  return;
+ }
+ if((npcManager.mode||npcManager.canFrame&&!actionTargetPicker.request)&&npcManager.down(e,npcMapPoint(e))){captureMapPointer(e);e.preventDefault();return;}
  if(state.vision&&startLookDrag(e))return;
  if(e.button===0&&mapTools.mode==='hand'&&!actionTargetPicker.request){
   const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale;
@@ -5161,6 +5343,7 @@ canvas.onpointerdown=e=>{hideAreaInspection();setControlCursor(e);if(!state||pre
  }
  if(mapTools.pointerDown(e))return;
  const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView(),building=gm&&sceneUI.role==='build';if(e.altKey&&e.button===0){e.preventDefault();updateObjectPointer(e,wx,wy);return;}objectPresentation.hideHover();captureMapPointer(e);
+ if(pendingGeometry){e.preventDefault();return;}
  if(obstacleEditor.pointerDown(e,{x:wx,y:wy}))return;
  if(building&&areaEditor.down(e,{x:wx,y:wy})){e.preventDefault();return;}
  if(building&&e.button===0&&!e.altKey&&!transitionDraft&&(assetAreaTool||e.ctrlKey||e.metaKey)){e.preventDefault();const additive=e.ctrlKey||e.metaKey,hit=elementsAtPoint(state,currentFloorID,wx,wy,sceneRenderIndex).find(e=>editableAsset(state,e,currentFloorID));drag={type:'assetArea',floorId:currentFloorID,start:{x:wx,y:wy},current:{x:wx,y:wy},base:additive?[...selectedAssets]:[],hit:hit?.id,moved:false};dirty=true;return;}
@@ -5351,7 +5534,7 @@ function tickTokenControls(now,active){
  if(!drag)processIdleLook(now,dt);
 }
 canvas.onpointermove=e=>{
- if(npcManager.gesture&&npcManager.move(e,npcMapPoint(e)))return;
+ if((npcManager.gesture||npcManager.mode)&&npcManager.move(e,npcMapPoint(e)))return;
  setControlCursor(e);if(drag?.commitWhenPreview)return;
  if(transitionFollow){const g=transitionFollow.resume;if(g?.input==='move'){if(!(e.buttons&1))g.released=true;else{const p=point(e),prior=g.pendingCursor;if(prior){g.pointerX+=(p.x-prior.x)/camera.scale;g.pointerY+=(p.y-prior.y)/camera.scale;}g.pendingCursor=p;}}return;}
  if(planPan){if(e.pointerId===planPan.id){const p=point(e);camera.x=planPan.x-(p.x-planPan.at.x)/camera.scale;camera.y=planPan.y-(p.y-planPan.at.y)/camera.scale;scheduleViewportSave();dirty=true;}return;}
@@ -5396,7 +5579,11 @@ canvas.onpointerup=e=>{
  if(transitionFollow?.resume?.input==='move'){transitionFollow.resume.released=true;return;}
  if(planPan&&e.pointerId===planPan.id){planPan=null;dirty=true;return;}if(drag?.input==='keys')return;
  if(drag?.type==='pan'){
-  if(e.pointerId===drag.pointerId){drag.clientX=e.clientX;drag.clientY=e.clientY;drag.pointerDirty=true;endMapPan();}
+  if(e.pointerId===drag.pointerId){
+   const pick=drag.pickToken&&Math.hypot(e.clientX-drag.px,e.clientY-drag.py)<5?drag.pickToken:null;
+   drag.clientX=e.clientX;drag.clientY=e.clientY;drag.pointerDirty=true;endMapPan();
+   if(pick)mapTools.combatTracker.addActor(pick);
+  }
   return;
  }
  const obstaclePoint=point(e);
@@ -5414,7 +5601,7 @@ canvas.onauxclick=e=>{if(e.button===1)e.preventDefault();};
 canvas.oncontextmenu=e=>{
  e.preventDefault();
  if(actionTargetPicker.request){actionTargetPicker.close();return;}
- if(!state||drag?.type==='pan'||mapTools.mode==='pen'||areaEditor.tool==='brush'||obstacleEditor.editing())return;
+ if(!state||npcManager.mode||drag?.type==='pan'||mapTools.mode==='pen'||areaEditor.tool||obstacleEditor.editing())return;
  const p=point(e),wx=camera.x+p.x/camera.scale,wy=camera.y+p.y/camera.scale,gm=isEditorView();
  const token=targetedTokenAt(wx,wy);
  if(gm&&token&&canMove(token)){openTokenContextMenu(token.id,e.clientX,e.clientY);return;}
@@ -5620,7 +5807,7 @@ function draw(now){
  }:undefined;
  const objectMaskRevision=objectMasks.revision;
  actionImpacts.update(now);
- if(state){const floor=state.floors?.[currentFloorID],bounds=renderBoundsAABB(floor),selectedSceneElement=state.elements?.[selectedElement];gm=isEditorView();ctx.save();ctx.fillStyle=paint.map;if(floor?.renderBounds){clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);if(bounds)ctx.fillRect(bounds.left,bounds.top,bounds.width,bounds.height);}else ctx.fillRect(camera.x,camera.y,right-camera.x,bottom-camera.y);ctx.restore();const stackStarted=performance.now();drawSceneStack({ctx,state,fog,elementTransforms:gm?elementPreviewTransforms(state.scene.id,positionOutbox?.data.queue,drag):null,currentFloorId:currentFloorID,view:{left:camera.x,top:camera.y,right,bottom},camera,dpr,requestImage,peekImage,selectedElement:selectedAssets.size>1?null:selectedElement,editor:gm,elementRevealAlpha:!gm&&entityReveals.elements.size?id=>entityReveals.alpha('elements',id,now):undefined,publicPrefetchView:hybridPlayerVision()?scenePrefetchRegion({left:camera.x,top:camera.y,right,bottom},MAX_REGION_SPAN,true):null,renderIndex:sceneRenderIndex,renderBoundsPaths,resourceBounds:renderBoundsResources,showRotationHandle:elementRotationAllowed(selectedSceneElement),drawObjectOutline:(element,asset)=>{if(asset)objectMasks.draw(ctx,element,asset,camera,requestImage,state.objectGlow,hoveredObject);return element.id===hoveredObject;},drawTokenLayer:(floorId,alpha)=>{const tokenFloor=state.floors?.[floorId],resourceVisible=!gm&&tokenFloor?.renderBounds?(x,y,radius)=>renderBoundsResources.intersectsCircle(state,tokenFloor,x,y,radius):null;const outOfBounds=gm?(x,y)=>!pointInPlayableArea(state,floorId,x,y):null;tokenAnimating=drawTokens({ctx,sight:floorId===currentFloorID?sight:null,npc,npcVisible,npcDrawn:npcPlayback.drawn,camera,viewport,dpr,tokens:state.tokens,index:tokenIndex,visuals,moving:movingTokens,confirmedCombatMoves,correct:safeCorrection,now,drag:drag?.combat?null:drag,aim:aimSession,hover:controlCursor,selected,queue:[...(outbox?.data.queue||[]),...(positionOutbox?.data.queue||[])],requestImage,artwork,delta:now-lastFrame,floorId,alpha,revealAlpha:!gm&&entityReveals.tokens.size?id=>entityReveals.alpha('tokens',id,now):undefined,outOfBounds,resourceVisible,characterDisplays:state.characterDisplays,resourceOverlays:state.resourceOverlays,resourceOverlayDefinitions:state.resourceOverlayDefinitions,movementSettings:settingsOf(state),initiative:state.initiative,showCharacterIDs:characterIDsEnabled(),effectMode:tokenEffectMode,effectBadges:tokenEffectBadges,foregroundTokenId:foregroundId,deferForeground,headingWedges:floorId===currentFloorID?headingWedges:null})||tokenAnimating;if(floorId!==currentFloorID)actionImpacts.draw({ctx,camera,viewport,dpr,tokens:state.tokens,visuals,floorId,alpha,resourceVisible,now});}});renderDiagnostics.sample('scene_stack_cpu_ms',performance.now()-stackStarted);}
+ if(state){const floor=state.floors?.[currentFloorID],bounds=renderBoundsAABB(floor),selectedSceneElement=state.elements?.[selectedElement];gm=isEditorView();ctx.save();ctx.fillStyle=paint.map;if(floor?.renderBounds){clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);if(bounds)ctx.fillRect(bounds.left,bounds.top,bounds.width,bounds.height);}else ctx.fillRect(camera.x,camera.y,right-camera.x,bottom-camera.y);ctx.restore();const stackStarted=performance.now();drawSceneStack({ctx,state,fog,elementTransforms:gm?elementPreviewTransforms(state.scene.id,positionOutbox?.data.queue,drag):null,currentFloorId:currentFloorID,view:{left:camera.x,top:camera.y,right,bottom},camera,dpr,requestImage,peekImage,selectedElement:selectedAssets.size>1?null:selectedElement,editor:gm,elementRevealAlpha:!gm&&entityReveals.elements.size?id=>entityReveals.alpha('elements',id,now):undefined,publicPrefetchView:hybridPlayerVision()?scenePrefetchRegion({left:camera.x,top:camera.y,right,bottom},MAX_REGION_SPAN,true):null,renderIndex:sceneRenderIndex,renderBoundsPaths,resourceBounds:renderBoundsResources,showRotationHandle:elementRotationAllowed(selectedSceneElement),drawObjectOutline:(element,asset)=>{if(asset)objectMasks.draw(ctx,element,asset,camera,requestImage,state.objectGlow,hoveredObject);return element.id===hoveredObject;},drawTokenLayer:(floorId,alpha)=>{const tokenFloor=state.floors?.[floorId],resourceVisible=!gm&&tokenFloor?.renderBounds?(x,y,radius)=>renderBoundsResources.intersectsCircle(state,tokenFloor,x,y,radius):null;const outOfBounds=gm?(x,y)=>!pointInPlayableArea(state,floorId,x,y):null;tokenAnimating=drawTokens({ctx,sight:floorId===currentFloorID?sight:null,npc,npcVisible,npcDrawn:npcPlayback.drawn,camera,viewport,dpr,tokens:state.tokens,index:tokenIndex,visuals,moving:movingTokens,confirmedCombatMoves,correct:safeCorrection,now,drag:drag?.combat?null:drag,aim:aimSession,hover:controlCursor,selected,queue:[...(outbox?.data.queue||[]),...(positionOutbox?.data.queue||[])],requestImage,artwork,delta:now-lastFrame,floorId,alpha,revealAlpha:!gm&&entityReveals.tokens.size?id=>entityReveals.alpha('tokens',id,now):undefined,outOfBounds,resourceVisible,characterDisplays:state.characterDisplays,resourceOverlays:state.resourceOverlays,resourceOverlayDefinitions:state.resourceOverlayDefinitions,movementSettings:settingsOf(state),initiative:state.initiative,combatPicks:mapTools.combatTracker.picking?mapTools.combatTracker.roster:null,showCharacterIDs:characterIDsEnabled(),effectMode:tokenEffectMode,effectBadges:tokenEffectBadges,foregroundTokenId:foregroundId,deferForeground,headingWedges:floorId===currentFloorID?headingWedges:null})||tokenAnimating;if(floorId!==currentFloorID)actionImpacts.draw({ctx,camera,viewport,dpr,tokens:state.tokens,visuals,floorId,alpha,resourceVisible,now});}});renderDiagnostics.sample('scene_stack_cpu_ms',performance.now()-stackStarted);}
  const gridView=mapTools.gridPresentation(grid);if(grid&&grid.key!==gridView.key)grid=null;$('grid').classList.toggle('active',gridView.visible);if(gridView.visible){const {step,x:originX,y:originY}=gridSpec(gridView.settings);const screenStep=step*camera.scale;if(screenStep>=12){ctx.save();const floor=state?.floors?.[currentFloorID];if(!gm&&floor?.renderBounds)clipFloorRenderBounds(ctx,state,floor,renderBoundsPaths);ctx.strokeStyle=gridView.preview?paint.accent+'65':paint.mapline+'47';ctx.lineWidth=1/camera.scale;ctx.beginPath();for(let x=originX+Math.floor((camera.x-originX)/step)*step;x<right;x+=step){ctx.moveTo(x,camera.y);ctx.lineTo(x,bottom);}for(let y=originY+Math.floor((camera.y-originY)/step)*step;y<bottom;y+=step){ctx.moveTo(camera.x,y);ctx.lineTo(right,y);}ctx.stroke();ctx.restore();}}
  if(gm){const group=selectedAssetElements();if(drag?.type==='assetGroup'&&drag.transforms){const transforms=new Map(drag.transforms.map(e=>[e.id,e.transform]));for(let i=0;i<group.length;i++)if(transforms.has(group[i].id))group[i]={...group[i],transform:transforms.get(group[i].id)};}if(group.length>1){const b=groupBounds(group);ctx.save();ctx.strokeStyle=paint.accent;ctx.fillStyle=paint.accent;ctx.lineWidth=2/camera.scale;ctx.strokeRect(b.left,b.top,b.right-b.left,b.bottom-b.top);ctx.setLineDash([4/camera.scale,4/camera.scale]);for(const e of group){const t=e.transform;ctx.save();ctx.translate(t.x+t.width/2,t.y+t.height/2);ctx.rotate(t.rotation*Math.PI/180);ctx.strokeRect(-t.width/2,-t.height/2,t.width,t.height);ctx.restore();}ctx.setLineDash([]);ctx.beginPath();ctx.moveTo(b.x,b.top);ctx.lineTo(b.x,b.top-28/camera.scale);ctx.stroke();ctx.beginPath();ctx.arc(b.x,b.top-28/camera.scale,5/camera.scale,0,Math.PI*2);ctx.fill();ctx.restore();}if(drag?.type==='assetArea'&&drag.moved){const a=drag.start,b=drag.current;ctx.save();ctx.strokeStyle=defaultTokenColor;ctx.fillStyle=paint.accent+'22';ctx.lineWidth=1/camera.scale;ctx.fillRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.strokeRect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.restore();}}
  guideAreaLabels.length=0;
@@ -5674,7 +5861,9 @@ function draw(now){
  const obstacleLines=!gm&&state?.obstacles?.floorId===currentFloorID?state.obstacles.lines:null;
  const clipWalls=obstacleLines?.length&&!wallVision&&state.floors?.[currentFloorID]?.renderBounds;
  if(clipWalls){ctx.save();clipFloorRenderBounds(ctx,state,state.floors[currentFloorID],renderBoundsPaths);}
- visibleWalls.draw(ctx,obstacleLines,wallVision,currentFloorID,camera,{right,bottom},visionMask.overlay,!gm);
+ const wallStarted=obstacleLines?.length?performance.now():null;
+ visibleWalls.draw(ctx,obstacleLines,wallVision,currentFloorID,camera,{right,bottom},visionMask.overlay,!gm,fog);
+ if(wallStarted!==null)renderDiagnostics.sample('visible_walls_cpu_ms',performance.now()-wallStarted);
  if(clipWalls)ctx.restore();
  if(actionVisualGate.movement.size)actionVisualGate.advanceMovement(now,state?.tokens,visuals,confirmedCombatMoves,currentFloorID);
  const visibleHeadings=headingWedges?.filter(({id,history,x,y})=>{
@@ -5690,6 +5879,10 @@ function draw(now){
  if(state){const floor=state.floors?.[currentFloorID],resourceVisible=!gm&&floor?.renderBounds?(x,y,radius)=>renderBoundsResources.intersectsCircle(state,floor,x,y,radius):null;
   actionImpacts.drawForeground({ctx,camera,viewport,dpr,tokens:state.tokens,visuals,floorId:currentFloorID,resourceVisible,visible:p=>visionContains(wallVision,currentFloorID,p.x,p.y),now},visionMask.overlay);
  }else actionImpacts.clearForeground();
+ const activeFloor=state?.floors?.[currentFloorID];
+ const feather=activeFloor?.renderBounds?sceneTree.renderFeather(activeFloor):0;
+ if(feather)boundaryFeather.draw(ctx,renderBoundsPaths.path(state,activeFloor),feather,camera,viewport,MAP_BACKGROUND);
+ else if(boundaryFeather.mask)boundaryFeather.clear();
  if(gm)drawPresetDropTarget();
  const guideStarted=performance.now();drawPreparedZones();drawSpatialGuide();renderDiagnostics.sample('spatial_guides_cpu_ms',performance.now()-guideStarted);
  if(gm){const token=mapTools.scaleOpen()?state.tokens?.[selected]:null,visual=token&&visuals.get(token.id);drawDimensionGuides(ctx,camera,state,currentFloorID,token&&visual?{...token,x:visual.x,y:visual.y}:token,state.elements?.[selectedElement]);npcManager.draw(ctx);}
@@ -5703,9 +5896,21 @@ function draw(now){
  }
  const imagesStarted=performance.now();scheduleImages();renderDiagnostics.sample('image_schedule_cpu_ms',performance.now()-imagesStarted);const zoomText=`${Math.round(camera.scale*100)}%`;if($('zoom').textContent!==zoomText)$('zoom').textContent=zoomText;
 }
-const mapTools=new MapToolsRuntime({dock:$('stage').querySelector('.quick-dice-dock'),board:canvas,combatSettingsMount:combatSettingsView,tokenEffectControl:createTokenEffectControl(),getState:()=>state,getCamera:()=>camera,getFloor:()=>currentFloorID,getSelected:()=>navigationToken(selected),isGM:isEditorView,editAreaDefinition:(id,manualDefaults)=>openMechanicEditor('effect',id,{manualDefaults}),editAreaAction:id=>openMechanicEditor('action',id),send,queue:queueCommand,toast,changed:()=>{dirty=true;},resetGridPreference:()=>{grid=null;},beforeActivate:()=>{if(!state||previewSwitchPending||drag||obstacleEditor.nodeDrag||actionTargetPicker.request)return false;obstacleEditor.deactivate();if(transitionDraft)cancelTransitionDraft();if(walkableTool)setWalkableTool('');if(renderBoundsTool)setRenderBoundsTool('');if(assetAreaTool)setAssetAreaTool(false);objectPresentation.hideHover();hideAreaInspection();return true;}});
+const mapTools=new MapToolsRuntime({dock:$('stage').querySelector('.quick-dice-dock'),board:canvas,combatSettingsMount:combatSettingsView,tokenEffectControl:createTokenEffectControl(),
+ combatNavigation:{
+  openBattle:sceneId=>{
+   const show=()=>{
+    if(!isEditorView()||state.scene?.id!==sceneId||!state.initiative?.inCombat)return;
+    sceneUI.show('combat');
+    if(waitingForCombatants(state.initiative))mapTools.combatTracker.pick(true);
+   };
+   if(confirmLeaveEdit(show))show();
+  },
+  openSettings:(page,target)=>settingsCenter.open(page,target),focusActor:focusCombatActor,
+  undoTurn:()=>$('combatHistory').querySelector('[data-direction="undo"]').click()
+ },getState:()=>state,getCamera:()=>camera,getFloor:()=>currentFloorID,getSelected:()=>navigationToken(selected),isGM:isEditorView,editAreaDefinition:(id,manualDefaults)=>openMechanicEditor('effect',id,{manualDefaults}),editAreaAction:id=>openMechanicEditor('action',id),send,queue:queueCommand,toast,changed:()=>{dirty=true;},resetGridPreference:()=>{grid=null;},beforeActivate:()=>{if(!state||previewSwitchPending||drag||obstacleEditor.nodeDrag||actionTargetPicker.request)return false;obstacleEditor.deactivate();if(transitionDraft)cancelTransitionDraft();if(walkableTool)setWalkableTool('');if(renderBoundsTool)setRenderBoundsTool('');if(assetAreaTool)setAssetAreaTool(false);objectPresentation.hideHover();hideAreaInspection();return true;}});
 actionProgressPanel.preparedHost=mapTools.combatHUD.prepared;
-combatSettingsView.append(combatAnimationSettings,turnCostSettings);
+
 const controlHint=document.createElement('div');controlHint.className='token-control-hints';controlHint.hidden=true;mapTools.root.querySelector('.map-tools-strip').append(controlHint);
 let controlHintKey='';
 const spatialGuide=new SpatialGuide($('stage'),(id,signal)=>fetchSheetThumbnail(id,signal,true),()=>{dirty=true;});
@@ -5721,9 +5926,9 @@ function updateTokenControlUI(){
 
 let wallEditorScene='';
 const obstacleEditor=new ObstacleEditor({
- mount:$('obstaclesMount'),hudMount:$('stage'),getState:()=>state,getFloor:()=>currentFloorID,setFloor,getCamera:()=>camera,
+ mount:$('obstaclesMount'),getState:()=>state,getFloor:()=>currentFloorID,getCamera:()=>camera,
  obstacleSettingsPending:()=>outbox?.data.queue.some(cmd=>cmd.type==='setObstacleSettings'&&cmd.sceneId===state?.scene?.id),
- ignoreMovement:()=>isEditorView()&&mapTools.ignoreObstacleMovement.checked,onDeactivate:()=>{if(wallEditorScene){queueCommand('npcBehavior',{sceneId:wallEditorScene,npcEdit:{operation:'wallEditor',value:false,editorSession:state?.wallEditorSession},previewRevision:state?.previewRevision||0});wallEditorScene='';}if(sceneUI?.current==='obstacles')sceneUI.close();},
+ ignoreMovement:()=>isEditorView()&&mapTools.ignoreObstacleMovement,onDeactivate:()=>{if(wallEditorScene){queueCommand('npcBehavior',{sceneId:wallEditorScene,npcEdit:{operation:'wallEditor',value:false,editorSession:state?.wallEditorSession},previewRevision:state?.previewRevision||0});wallEditorScene='';}if(sceneUI?.current==='obstacles'&&geometryMode==='walls')sceneUI.close();},
  allowed:()=>isEditorView()&&!previewSwitchPending,queue:queueCommand,changed:()=>{dirty=true;refreshEditorHistory();},toast,focus:()=>canvas.focus(),
  savePreset:body=>presetAPI('/api/definitions/obstacle-preset',body),
  activate:()=>{
@@ -5759,7 +5964,7 @@ wallMarkerSizeDebug.innerHTML='Иконки <input type="range" min="50" max="20
 const wallMarkerSizeRange=wallMarkerSizeDebug.querySelector('input'),wallMarkerSizeValue=wallMarkerSizeDebug.querySelector('span');
 wallMarkerSizeRange.oninput=()=>{obstacleEditor.debugMarkerScale=wallMarkerSizeRange.valueAsNumber/100;wallMarkerSizeValue.textContent=wallMarkerSizeRange.value+'%';dirty=true;};
 $('showGMObstacleDirections').after(wallMarkerSizeDebug);
-for(const id of ['mediaLibraryToggle','objectPresetsToggle','bestiaryToggle','definitionsOpen'])$(id).addEventListener('click',()=>obstacleEditor.deactivate(),true);
+for(const id of ['mediaLibraryToggle','objectPresetsToggle','bestiaryToggle'])$(id).addEventListener('click',()=>obstacleEditor.deactivate(),true);
 const visionMount=document.createElement('section');visionMount.className='vision-dock';visionMount.hidden=true;visionMount.setAttribute('aria-label','Поле зрения');$('stage').append(visionMount);
 visionControls=new VisionControls({mount:visionMount,mode:sendVisionMode,avatar:loadDefinitionAvatar,choose:(id,focus)=>{
  if(state?.playerPreview){choosePreviewToken(id,!!id);return;}
@@ -5792,15 +5997,19 @@ function restoreWorkspacePanel(name,saved){
  if(sceneUI.current!==name)sceneUI.buttons[name]?.click();
 }
 function leaveWorkspacePanel(name,next){
- if(name==='obstacles')obstacleEditor.deactivate();
+ if(name==='obstacles'){
+  pendingGeometry=null;
+  if(obstacleEditor.active)obstacleEditor.deactivate();
+  sceneTree.lastBoundaryHelp='';
+  if(walkableTool||renderBoundsTool)setRenderBoundsTool('');
+ }
  if(name==='transitions'&&transitionsOpen)setTransitionsOpen(false);
  if(name==='bestiary')closeBestiary();
  if(name==='presets')closeObjectPresets();
  if(name==='media'&&!mediaLibrary.picker)mediaLibrary.closePanel();
  if(name==='npc'&&npcManager.opened)npcManager.close();
- if(name==='combat')mapTools.tracker.hidden=true;
+ if(name==='combat'){mapTools.combatTracker.pick(false);mapTools.tracker.hidden=true;}
  if(name==='areas')mapTools.areaPanel.hidden=true;
- if(name==='map'&&(walkableTool||renderBoundsTool)&&next!=='map')setRenderBoundsTool('');
  if(!next&&$('sceneDock').contains(document.activeElement))canvas.focus({preventScroll:true});
 }
 function changeWorkspaceTools(){
@@ -5812,15 +6021,17 @@ function changeWorkspaceTools(){
  mapTools.deactivate();mapTools.refreshUI();actionTargetPicker.close();
 }
 function installSceneWorkspace(){
- $('dockTitle').after(obstacleEditor.floor);
+ $('dockTitle').after(characterTopbar,bestiary.sheetButton,floorGrid.root);
 const body=$('dockBody'),media=$('mediaLibraryMount'),sidebar=$('sidebarFrame');
- const buttons={map:$('mapTab'),actors:$('objectsTab'),members:$('campaignMembers'),obstacles:$('obstaclesTab'),transitions:$('transitionsTab'),media:$('mediaLibraryToggle'),bestiary:bestiaryToggle,presets:objectPresetsToggle,npc:npcManager.toggle,combat:mapTools.initiativeButton,areas:mapTools.areasButton};
+ const buttons={actors:$('objectsTab'),members:$('campaignMembers'),obstacles:$('obstaclesTab'),transitions:$('transitionsTab'),media:$('mediaLibraryToggle'),bestiary:bestiaryToggle,presets:objectPresetsToggle,npc:npcManager.toggle,combat:mapTools.initiativeButton,areas:mapTools.areasButton};
  buttons.combat.append(document.createTextNode('Бой'));
  buttons.combat.setAttribute('aria-label','Бой');
  $('sceneTabs').append(buttons.combat,buttons.npc);
+ $('dockTitle').after(mapTools.combatTracker.round);
  body.append(mapTools.tracker,mapTools.areaPanel,npcManager.panel);
  sceneUI=new SceneWorkspace({
-  buttons,frames:{map:sidebar,actors:sidebar,members:sidebar,obstacles:sidebar,sheet:inspectorFrame,properties:inspectorFrame,transitions:inspectorFrame,bestiary:inspectorFrame,presets:inspectorFrame,media,combat:mapTools.tracker,areas:mapTools.areaPanel,npc:npcManager.panel},
+  buttons,frames:{actors:sidebar,members:sidebar,obstacles:sidebar,sheet:inspectorFrame,properties:inspectorFrame,transitions:inspectorFrame,bestiary:inspectorFrame,presets:inspectorFrame,media,combat:mapTools.tracker,areas:mapTools.areaPanel,npc:npcManager.panel},
+  getSelection:()=>({token:selected,element:selectedElement,transition:selectedTransition,key:selectedTransitionKey}),
   canSwitch:confirmLeaveEdit,leave:leaveWorkspacePanel,switchTools:changeWorkspaceTools,restore:restoreWorkspacePanel,setup:page=>workspaceMenus.setup(page)
  });
  // These controls can also open from map gestures, NPC commands, the HUD and keyboard.
@@ -5836,7 +6047,7 @@ const body=$('dockBody'),media=$('mediaLibraryMount'),sidebar=$('sidebarFrame');
  }
  sceneUI.render();
  workspaceMenus=installWorkspaceMenus({
-  ui:sceneUI,tools:mapTools,combatSettingsView,visionMount,settings:openCampaignSettings,
+  ui:sceneUI,tools:mapTools,visionMount,settings:settingsCenter,
   isGM:isEditorView,getState:()=>state,selectedToken:()=>navigationToken(selected),
   actors:()=>state?.playerPreview&&state.previewTokenChoices?[...state.previewTokenChoices.values()]:
    Object.values(isEditorView()?state?.tokenCatalog||state?.tokens||{}:state?.ownedTokens||{}),
@@ -5847,6 +6058,14 @@ const body=$('dockBody'),media=$('mediaLibraryMount'),sidebar=$('sidebarFrame');
   if(event.target.closest('summary'))for(const menu of headerMenus)if(menu!==workspaceMenus.vision)menu.open=false;
  });
 }
+settingsCenter=new SettingsCenter({
+ tools:mapTools,definitions:definitionsEditor,editor:resourceOverlayEditor,resources:resourceEditorMount,
+ combat:combatSettingsView,dice,queue:queueCommand,request:presetAPI,saveVisual,saveGlow,
+ visual:()=>visionVisual,state:()=>state,campaign:()=>campaign,overlayState:resourceOverlayState,
+ allowed:()=>isGM(state?.you||campaign?.you)&&!state?.playerPreview,grid:()=>grid,redraw:()=>{dirty=true;},
+ effectMode:()=>tokenEffectMode,setEffectMode:value=>{const control=tokenEffectSelects[0];control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));},
+ openNPC:()=>restoreWorkspacePanel('npc'),home:goCampaignHome
+});
 installSceneWorkspace();
 const diagnosticMount=document.createElement('section');diagnosticMount.className='render-diag-mount';diagnosticMount.setAttribute('aria-label','Диагностика отрисовки и сети');const diagnosticSettings=document.createElement('div');diagnosticSettings.className='vision-diagnostics-settings';
 const inspectorDiagnostics=document.querySelector('.inspector-diagnostics');
@@ -5874,6 +6093,7 @@ npcDiagnosticMount.className='render-diag-mount gm';
 npcDiagnosticMount.hidden=true;
 diagnosticSettings.prepend(npcDiagnosticMount);
 const npcRecording=new NPCRecording({mount:npcDiagnosticMount,monitor:npcManager.report,send,scene:()=>state?.scene?.id,fov:renderDiagnostics,toast});
+settingsCenter.attachRecorder(renderDiagnostics,npcRecording,journal);
 function loop(now){
  if(transitionFollow)applyTransitionFollow();
  const active=workspaceActive(),started=performance.now();renderDiagnostics.frame(now,active);processMapPan();const toolsStarted=performance.now();mapTools.tick(now);if(active)renderDiagnostics.sample('map_tools_cpu_ms',performance.now()-toolsStarted);const dragStarted=performance.now();tickTokenControls(now,active);if(active&&drag?.type==='token')renderDiagnostics.sample('token_drag_cpu_ms',performance.now()-dragStarted);
@@ -5883,7 +6103,7 @@ function loop(now){
  if(active&&npcPlayback.activeCount)npcPlayback.clock.ping(now,send);
  if(active&&confirmedCombatMoves.size)renderDiagnostics.count('combat_move_animation_frames');
  if(active&&entityReveals.tick(now)){dirty=true;renderDiagnostics.count('entity_reveal_frames');}
- if(!$('app').hidden&&(dirty||$('continuous').checked)){updateTokenControlUI();refreshTurnSettings();const drawStarted=performance.now();draw(now);if(active)renderDiagnostics.draw(now,performance.now()-drawStarted,cameraMoved);}
+ if(!$('app').hidden&&(dirty||$('continuous').checked)){updateTokenControlUI();const drawStarted=performance.now();draw(now);if(active)renderDiagnostics.draw(now,performance.now()-drawStarted,cameraMoved);}
  if(active&&cursorCoordinates.enabled)cursorCoordinates.frame(camera,viewport);
  if(npcManager.report.active)npcManager.report.frame(now,active,performance.now()-started);
  if(active){renderDiagnostics.sample('loop_cpu_ms',performance.now()-started);if(drag?.type)renderDiagnostics.count('drag_'+drag.type);if(drag?.combat)renderDiagnostics.count('combat_drag_frames');}

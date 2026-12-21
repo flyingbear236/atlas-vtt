@@ -11,25 +11,20 @@ import (
 	"planar/internal/maptools"
 )
 
-// Keep one multiplier for the whole scene so individual size adjustments
-// survive a default size change or recalibration, including at the size limits.
+// Calibration changes the default for future tokens only. A separate
+// diameter edit scales placed tokens by a common factor across all floors.
 func rescaleSceneTokens(old maptools.MapToolSettings, next *maptools.MapToolSettings, tokens map[string]Token) map[string]Token {
 	base := maptools.NormalizedMapTools(old).DefaultTokenSize
 	factor := next.Calibration.MetersPerUnit
 	if factor <= 0 {
 		return nil
 	}
-	target := next.DefaultTokenSize
 	if factor != old.Calibration.MetersPerUnit {
-		if next.DefaultTokenMeters == 0 {
-			next.DefaultTokenMeters = 1
-			if old.Calibration.MetersPerUnit > 0 && base != maptools.DefaultTokenSize {
-				// A nonstandard default in a previously calibrated scene was set explicitly.
-				next.DefaultTokenMeters = base * old.Calibration.MetersPerUnit
-			}
-		}
-		target = next.DefaultTokenMeters / factor
+		next.DefaultTokenSize = min(maptools.MaxTokenSize, max(maptools.MinTokenSize, .75/factor))
+		next.DefaultTokenMeters = next.DefaultTokenSize * factor
+		return nil
 	}
+	target := next.DefaultTokenSize
 	if target == base {
 		return nil
 	}
@@ -41,6 +36,7 @@ func rescaleSceneTokens(old maptools.MapToolSettings, next *maptools.MapToolSett
 	}
 	multiplier := min(max(target/base, maptools.MinTokenSize/smallest), maptools.MaxTokenSize/largest)
 	next.DefaultTokenSize = min(maptools.MaxTokenSize, max(maptools.MinTokenSize, base*multiplier))
+	next.DefaultTokenMeters = next.DefaultTokenSize * factor
 	if multiplier == 1 || len(tokens) == 0 {
 		return nil
 	}
@@ -131,11 +127,41 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 		return -1
 	}
 	switch c.Operation {
-	case "set":
+	case "move":
+		from, target := index(c.TokenID), index(c.TargetTokenID)
+		if from < 0 || target < 0 || from == target {
+			return v, false
+		}
+		to := target
+		if c.After {
+			to++
+		}
+		if from < to {
+			to--
+		}
+		if from == to {
+			return v, false
+		}
+		entry := v.Entries[from]
+		rest := slices.Delete(v.Entries, from, from+1)
+		// Insert explicitly so equal scores retain the GM's chosen order.
+		if to < len(rest) {
+			entry.Score = min(1e9, rest[to].Score+1)
+			if to > 0 {
+				entry.Score = min(entry.Score, rest[to-1].Score)
+			}
+		} else {
+			entry.Score = max(-1e9, rest[to-1].Score-1)
+		}
+		v.Entries = slices.Insert(rest, to, entry)
+	case "set", "add":
 		if _, ok := scene.Tokens[c.TokenID]; !ok || !maptools.RegionNumber(c.Score) {
 			return v, false
 		}
 		i := index(c.TokenID)
+		if c.Operation == "add" && (i >= 0 || c.Score != 0) {
+			return v, false
+		}
 		if i >= 0 {
 			v.Entries[i].Score = c.Score
 		} else {
@@ -165,11 +191,12 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 			v.Round = 0
 		}
 	case "start":
-		if len(v.Entries) == 0 {
-			return v, false
+		v.Active = ""
+		v.Round = 0
+		if len(v.Entries) > 0 {
+			v.Active = v.Entries[0].TokenID
+			v.Round = 1
 		}
-		v.Active = v.Entries[0].TokenID
-		v.Round = 1
 		v.Acted = nil
 		v.ElapsedMS = 0
 		v.RoundSpanMS = 0
@@ -255,6 +282,12 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 	ss := b.ss
 	active := ss.CombatSceneID == scene.ID
 	switch cmd.Operation {
+	case "add", "set":
+		// An empty battle already stops realtime movement, but has no turn yet.
+		if active && len(old.Entries) == 0 {
+			next.Active = next.Entries[0].TokenID
+			next.Round = 1
+		}
 	case "start":
 		if ss.CombatSceneID != "" {
 			return old, fmt.Errorf("в кампании уже идёт бой")
@@ -408,7 +441,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		next.Acted = nil
 	}
 	// A start-phase effect is charged once per character per round, before movement refill.
-	if ss.CombatSceneID == scene.ID && (cmd.Operation == "start" || cmd.Operation == "next" || cmd.Operation == "remove" && old.Active != next.Active) {
+	if ss.CombatSceneID == scene.ID && next.Active != "" && (cmd.Operation == "start" || cmd.Operation == "next" || old.Active != next.Active) {
 		cid := scene.Tokens[next.Active].CharacterInstanceID
 		if cid != "" && !slices.Contains(next.Acted, cid) {
 			if err := b.advancePhase(cid, now, next.RoundSpanMS, true, false, false, true); err != nil {
@@ -428,7 +461,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 	if cmd.Operation == "start" || cmd.Operation == "next" || old.Active != next.Active || old.Round != next.Round {
 		next.TurnID = id()
 	}
-	if ss.CombatSceneID != scene.ID {
+	if ss.CombatSceneID != scene.ID || next.Active == "" {
 		next.TurnID = ""
 	}
 	if err := b.beginMovementTurn(scene, old, &next, cmd.Operation); err != nil {

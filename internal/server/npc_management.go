@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	defs "planar/internal/definition"
@@ -16,14 +15,19 @@ import (
 )
 
 type npcEdit struct {
-	EditorSession string          `json:"editorSession,omitempty"`
-	SpeedScale    float64         `json:"speedScale,omitempty"`
-	Operation     string          `json:"operation"`
-	IDs           []string        `json:"ids,omitempty"`
-	Settings      json.RawMessage `json:"settings,omitempty"`
-	Value         bool            `json:"value,omitempty"`
-	Zone          *npcZone        `json:"zone,omitempty"`
-	ZoneID        string          `json:"zoneId,omitempty"`
+	Group         string                `json:"group,omitempty"`
+	Name          string                `json:"name,omitempty"`
+	AddGroups     []string              `json:"addGroups,omitempty"`
+	RemoveGroups  []string              `json:"removeGroups,omitempty"`
+	Temporary     *npcTemporarySettings `json:"temporary,omitempty"`
+	EditorSession string                `json:"editorSession,omitempty"`
+	SpeedScale    float64               `json:"speedScale,omitempty"`
+	Operation     string                `json:"operation"`
+	IDs           []string              `json:"ids,omitempty"`
+	Settings      json.RawMessage       `json:"settings,omitempty"`
+	Value         bool                  `json:"value,omitempty"`
+	Zone          *npcZone              `json:"zone,omitempty"`
+	ZoneID        string                `json:"zoneId,omitempty"`
 }
 
 // Expand before checkpointing or digesting a command. Invalid blocks
@@ -51,11 +55,8 @@ func (e *npcEdit) UnmarshalJSON(data []byte) error {
 }
 
 func validNPCSeconds(lo, hi int) bool { return lo >= 1 && lo <= hi && hi <= 86400 }
-func validNPCGroup(g string) bool {
-	return len(g) <= 80 && !strings.Contains(g, ",") && defs.ValidateID(g) == nil
-}
 func validNPCZone(z npcZone) bool {
-	if !geom.ValidNumber(z.Bounds.Left) || !geom.ValidNumber(z.Bounds.Top) || !geom.ValidNumber(z.Bounds.Right) || !geom.ValidNumber(z.Bounds.Bottom) {
+	if !z.Mask.valid() || !geom.ValidNumber(z.Bounds.Left) || !geom.ValidNumber(z.Bounds.Top) || !geom.ValidNumber(z.Bounds.Right) || !geom.ValidNumber(z.Bounds.Bottom) {
 		return false
 	}
 	if defs.ValidateID(z.ID) != nil || defs.ValidateID(z.Name) != nil || z.Floor == "" || !z.Bounds.valid() || z.Weight < 0 || z.Weight > 1000 ||
@@ -74,6 +75,13 @@ func validNPCZone(z npcZone) bool {
 func (b *npcBehavior) validate() error {
 	if b == nil {
 		return nil
+	}
+	cfg := b.temporarySettings()
+	if cfg.Count < 1 || cfg.Count > 64 || cfg.Weight < 0 || cfg.Weight > 1000 || !validNPCSeconds(cfg.Min, cfg.Max) {
+		return fmt.Errorf("Проверьте параметры временных мест")
+	}
+	if !validNPCGroups(b.Groups, 512) {
+		return fmt.Errorf("Проверьте названия и число групп сцены (до 512)")
 	}
 	if b.SpeedScale != 0 && !(b.SpeedScale >= .1 && b.SpeedScale <= 10) {
 		return fmt.Errorf("Множитель скорости должен быть от 0,1 до 10")
@@ -99,7 +107,7 @@ func (b *npcBehavior) validate() error {
 			!(p.Speed >= .001 && p.Speed <= 10000) || !validNPCSeconds(p.WaitMin, p.WaitMax) || !validNPCSeconds(p.StayMin, p.StayMax) ||
 			p.Visit < 0 || p.Visit > 1000 || p.Wander < 0 || p.Wander > 1000 || p.Wait < 0 || p.Wait > 1000 || p.Visit+p.Wander+p.Wait == 0 ||
 			p.Resume < 0 || p.Resume > 86400 || p.Gaze != "travel" && p.Gaze != "fixed" && p.Gaze != "random" || !validLookAngle(&p.Angle) ||
-			p.Group != "" && !validNPCGroup(p.Group) || len(p.Places) > 128 {
+			p.Group != "" && (!validNPCGroup(p.Group) || len(p.Groups) > 0) || !validNPCGroups(p.Groups, 32) || len(p.Places) > 128 {
 			return fmt.Errorf("Проверьте скорость, интервалы, веса занятий и направление NPC")
 		}
 		if p.Territory != "" && b.Zones[p.Territory].ID == "" {
@@ -122,12 +130,21 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 	b := &npcBehavior{Automatic: true, Actors: map[string]npcActor{}, Zones: map[string]npcZone{}}
 	if old := scene.NPCBehavior; old != nil {
 		b.Automatic, b.Editing, b.Paused = old.Automatic, old.Editing, old.Paused
-		b.SpeedScale = old.SpeedScale
+		b.SpeedScale, b.Temporary, b.Groups = old.SpeedScale, old.Temporary, old.groupNames()
 		maps.Copy(b.Actors, old.Actors)
 		maps.Copy(b.Zones, old.Zones)
 	}
 	reset := map[string]bool{}
 	switch e.Operation {
+	case "configure":
+		if e.SpeedScale == 0 || e.Temporary == nil {
+			return nil, nil, fmt.Errorf("Не заданы настройки симуляции")
+		}
+		b.Automatic, b.SpeedScale, b.Temporary = e.Value, e.SpeedScale, e.Temporary
+	case "renameGroup":
+		if err := b.renameGroup(e.Group, e.Name); err != nil {
+			return nil, nil, err
+		}
 	case "speed":
 		if e.SpeedScale == 0 {
 			return nil, nil, fmt.Errorf("Укажите множитель скорости")
@@ -150,7 +167,7 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 		}
 		b.Zones[z.ID] = *z
 		for id, a := range b.Actors {
-			if a.Settings.Territory == z.ID && old.Bounds != z.Bounds {
+			if a.Settings.Territory == z.ID && (old.Bounds != z.Bounds || !bytes.Equal(old.Mask, z.Mask)) {
 				reset[id] = true
 			}
 		}
@@ -165,8 +182,17 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 				b.Actors[id] = a
 			}
 		}
-	case "enable", "disable", "pause", "resume", "settings":
-		if len(e.IDs) == 0 || len(e.IDs) > maxNPCRoutesPerScene {
+	case "createGroup", "enable", "disable", "pause", "resume", "settings":
+		if e.Operation == "createGroup" {
+			if !validNPCGroup(e.Name) || slices.Contains(b.Groups, e.Name) {
+				return nil, nil, fmt.Errorf("Недопустимое или занятое название группы")
+			}
+			b.Groups = append(b.Groups, e.Name)
+		}
+		if !validNPCGroups(e.AddGroups, 32) || !validNPCGroups(e.RemoveGroups, 512) {
+			return nil, nil, fmt.Errorf("Некорректное изменение групп")
+		}
+		if len(e.IDs) == 0 && e.Operation != "createGroup" || len(e.IDs) > maxNPCRoutesPerScene {
 			return nil, nil, fmt.Errorf("Выберите от 1 до 512 NPC")
 		}
 		for _, id := range e.IDs {
@@ -179,15 +205,26 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 				a = npcActor{Character: t.CharacterInstanceID, Settings: defaultNPCSettings()}
 			}
 			switch e.Operation {
+			case "createGroup":
+				a.Settings.editGroups([]string{e.Name}, nil)
 			case "settings":
 				// Unmarshalling into a non-nil slice may reuse the saved backing array.
 				old := a.Settings
 				a.Settings.SpeedMin, a.Settings.SpeedMax = old.speedRange()
 				a.Settings.Places = slices.Clone(old.Places)
+				a.Settings.Groups = slices.Clone(old.Groups)
 				decoder := json.NewDecoder(bytes.NewReader(e.Settings))
 				decoder.DisallowUnknownFields()
 				if decoder.Decode(&a.Settings) != nil || a.Settings.SpeedMin == 0 || a.Settings.SpeedMax == 0 {
 					return nil, nil, fmt.Errorf("Некорректные поля поведения NPC")
+				}
+				if a.Settings.Group != old.Group {
+					a.Settings.Groups = nil
+				} else if !slices.Equal(a.Settings.Groups, old.Groups) {
+					a.Settings.Group = ""
+				}
+				if len(e.AddGroups)+len(e.RemoveGroups) > 0 {
+					a.Settings.editGroups(e.AddGroups, e.RemoveGroups)
 				}
 				if a.Settings.Territory != "" && b.Zones[a.Settings.Territory].Floor != t.FloorID {
 					return nil, nil, fmt.Errorf("Территория на другом этаже")
@@ -221,6 +258,7 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 	default:
 		return nil, nil, fmt.Errorf("Неизвестная настройка NPC")
 	}
+	b.Groups = b.groupNames()
 	if err := b.validate(); err != nil {
 		return nil, nil, err
 	}
@@ -228,7 +266,12 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 }
 
 func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
-	if e.Operation == "settings" {
+	if e.Operation == "configure" {
+		scene.npcPlaces = nil
+		s.cancelNPCDecision(scene, "")
+		s.markNPCPlaces(scene)
+	}
+	if e.Operation == "settings" || e.Operation == "createGroup" {
 		for _, id := range e.IDs {
 			if pending := scene.npcPending[id]; pending != nil && (pending.retryLevel > 0 || pending.threat != nil && scene.npcActor(id).Settings.PanicRadius == 0) {
 				s.cancelNPCDecision(scene, id)
@@ -250,7 +293,7 @@ func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[
 			s.closeNPC(r)
 		}
 	}
-	if e.Operation == "speed" {
+	if e.Operation == "speed" || e.Operation == "configure" {
 		// The checkpoint already advanced each pose and reduced remaining
 		// wait/turn times. Geometry and destinations are unchanged.
 		for _, id := range defs.SortedIDs(scene.npcRoutes) {
