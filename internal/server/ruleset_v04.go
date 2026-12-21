@@ -701,6 +701,11 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 }
 
 func (s RulesetSnapshot) validateV04Character(f map[string]any) error {
+	if raw, ok := f["appearance"]; ok {
+		if _, err := resolveAppearance(raw, "validation"); err != nil {
+			return err
+		}
+	}
 	if err := s.validateV04Grants(f, "character"); err != nil {
 		return err
 	}

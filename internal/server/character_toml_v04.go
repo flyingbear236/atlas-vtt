@@ -43,8 +43,14 @@ func decodeNestedCharacter(id string, fields *defs.RulesetFields, registry Effec
 	if err := s.validateV04Character(fields.Values()); err != nil {
 		return CharacterInstance{}, err
 	}
-	instance := NewCharacterInstance(id, nil)
+	instance := characterBase(id, nil)
 	var err error
+	if raw, ok := fields.Values()["appearance"]; ok {
+		instance.Appearance, err = resolveAppearance(raw, newAppearanceSeed())
+		if err != nil {
+			return CharacterInstance{}, err
+		}
+	}
 	instance.Name, err = rulesource.String(fields.Values(), "name", false)
 	if err != nil {
 		return CharacterInstance{}, err
@@ -263,6 +269,9 @@ func seedRulesetCharacters(instances map[string]CharacterInstance, previous map[
 		}
 		if err := initializeInventoryResources(instance.Inventory, registry.Objects); err != nil {
 			return nil, fmt.Errorf("character.%s: %w", id, err)
+		}
+		if instance.Appearance == nil {
+			instance.Appearance = presetAppearance(nil, newAppearanceSeed())
 		}
 		created[id] = instance
 	}

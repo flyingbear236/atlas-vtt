@@ -6,6 +6,7 @@ const sameKeys = (a,b) => a===b || equal(Object.keys(a||{}).sort(),Object.keys(b
 export function canPatchCharacterSnapshot(previous, next) {
  if(!previous||!next||previous.characterId!==next.characterId||previous.registryRevision!==next.registryRevision||previous.combatSettingsRevision!==next.combatSettingsRevision)return false;
  if(!equal(previous.permissions,next.permissions)||!equal(previous.instance?.inventory,next.instance?.inventory))return false;
+ if(!equal(previous.instance?.appearance,next.instance?.appearance))return false;
  if(!equal(previous.instance?.effectIds,next.instance?.effectIds))return false;
  if(previous.instance?.name!==next.instance?.name||previous.instance?.presetId!==next.instance?.presetId||previous.instance?.persistent!==next.instance?.persistent||!!previous.instance?.materialized!==!!next.instance?.materialized)return false;
  if(previous.effective?.description!==next.effective?.description||previous.effective?.name!==next.effective?.name||previous.effective?.avatarAssetId!==next.effective?.avatarAssetId||!equal(previous.effective?.artwork,next.effective?.artwork))return false;

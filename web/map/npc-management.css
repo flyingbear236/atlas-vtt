@@ -52,7 +52,8 @@
  & .npc-row{display:flex;align-items:center;gap:7px;min-height:49px;padding:5px 7px;border:1px solid transparent;border-radius:7px;background:var(--raised)}
  & .npc-row:hover{background:var(--hover)}
  & .npc-row.selected{border-color:var(--accent-border);background:var(--selected)}
- & .npc-avatar{display:grid;place-items:center;width:31px;height:31px;flex:none;border-radius:7px;background:var(--raised);color:#1b2926;font-size:13px;font-weight:750}
+ & .npc-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+ & .npc-avatar{position:relative;overflow:hidden;display:grid;place-items:center;width:31px;height:31px;flex:none;border-radius:7px;background:var(--raised);color:#1b2926;font-size:13px;font-weight:750}
  & .npc-name{flex:1;min-width:0;cursor:pointer}
  & .npc-name strong{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
  & .npc-status{max-width:102px;display:flex;align-items:center;gap:4px;white-space:nowrap;font-size:10px;flex:none;color:var(--muted);min-width:0}

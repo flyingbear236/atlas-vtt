@@ -261,6 +261,7 @@ type Command struct {
 	ExpectedRegistryRevision *uint64                     `json:"expectedRegistryRevision,omitempty"`
 	CharacterID              string                      `json:"characterId,omitempty"`
 	CharacterDefinitionID    string                      `json:"characterDefinitionId,omitempty"`
+	Collection               *collectionEdit             `json:"collection,omitempty"`
 	InheritanceBlock         string                      `json:"inheritanceBlock,omitempty"`
 	CharacterEdit            *CharacterEditPayload       `json:"characterEdit,omitempty"`
 	TraceEdit                *characterTraceEdit         `json:"traceEdit,omitempty"`
@@ -841,8 +842,13 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			t.Name = ""
 			t.Asset = ""
 			if c.CharacterID != "" {
-				if ss.CharacterInstances[c.CharacterID].ID == "" {
+				character := ss.CharacterInstances[c.CharacterID]
+				if character.ID == "" {
 					issue = "Персонаж не найден"
+					break
+				}
+				if !character.Persistent && len(ss.characterReferences[character.ID]) > 0 {
+					issue = saveCharacterBeforeRepeating
 					break
 				}
 				t.CharacterInstanceID = c.CharacterID
@@ -1749,6 +1755,9 @@ func (s *Server) publishTokenLocator(p *peer, sceneID, kind string, old Token, e
 		message["type"] = "tokenLocatorUpsert"
 		message["locator"] = tokenLocator(token)
 		message["avatarAssetId"] = token.Asset
+		if token.Appearance != nil {
+			message["appearance"] = token.Appearance
+		}
 	}
 	s.send(p, message)
 }

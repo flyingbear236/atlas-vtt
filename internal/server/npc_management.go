@@ -15,6 +15,7 @@ import (
 )
 
 type npcEdit struct {
+	IgnoreTraffic *bool                 `json:"ignoreTraffic,omitempty"`
 	Group         string                `json:"group,omitempty"`
 	Name          string                `json:"name,omitempty"`
 	AddGroups     []string              `json:"addGroups,omitempty"`
@@ -129,6 +130,7 @@ func (b *npcBehavior) validate() error {
 func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]bool, error) {
 	b := &npcBehavior{Automatic: true, Actors: map[string]npcActor{}, Zones: map[string]npcZone{}}
 	if old := scene.NPCBehavior; old != nil {
+		b.IgnoreTraffic = old.IgnoreTraffic
 		b.Automatic, b.Editing, b.Paused = old.Automatic, old.Editing, old.Paused
 		b.SpeedScale, b.Temporary, b.Groups = old.SpeedScale, old.Temporary, old.groupNames()
 		maps.Copy(b.Actors, old.Actors)
@@ -136,9 +138,14 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 	}
 	reset := map[string]bool{}
 	switch e.Operation {
+	case "traffic":
+		b.IgnoreTraffic = !e.Value
 	case "configure":
 		if e.SpeedScale == 0 || e.Temporary == nil {
 			return nil, nil, fmt.Errorf("Не заданы настройки симуляции")
+		}
+		if e.IgnoreTraffic != nil {
+			b.IgnoreTraffic = *e.IgnoreTraffic
 		}
 		b.Automatic, b.SpeedScale, b.Temporary = e.Value, e.SpeedScale, e.Temporary
 	case "renameGroup":
@@ -266,6 +273,12 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 }
 
 func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
+	if e.Operation == "traffic" {
+		// A routing preference applies at the next decision. Keep live orders,
+		// speed checkpoints and temporary destinations intact.
+		s.markNPCAdmin(scene, "")
+		return
+	}
 	if e.Operation == "configure" {
 		scene.npcPlaces = nil
 		s.cancelNPCDecision(scene, "")

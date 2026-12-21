@@ -11,11 +11,13 @@ import (
 )
 
 type npcSpawnRequest struct {
-	Groups []string    `json:"groups,omitempty"`
-	Mask   npcMask     `json:"mask,omitempty"`
-	Count  int         `json:"count"`
-	Bounds SceneRegion `json:"bounds"`
-	Enable bool        `json:"enable"`
+	Placements []collectionPlacement `json:"placements,omitempty"`
+	Center     geom.ScenePoint       `json:"center,omitempty"`
+	Groups     []string              `json:"groups,omitempty"`
+	Mask       npcMask               `json:"mask,omitempty"`
+	Count      int                   `json:"count"`
+	Bounds     SceneRegion           `json:"bounds"`
+	Enable     bool                  `json:"enable"`
 }
 
 // Sample a bounded lattice in random order without replacement. Spacing
@@ -68,8 +70,12 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 	return nil, fmt.Errorf("Нашлось только %d свободных мест из %d. Увеличьте область", len(points), req.Count)
 }
 
-// One reliable command, one revision and one rollback for the whole batch.
 func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (func(), error) {
+	return scene.spawnTokenBatch(ss, c, clock, nil)
+}
+
+// One reliable command, one revision and one rollback for the whole batch.
+func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBatch, history *editorBefore) (func(), error) {
 	req := c.NPCSpawn
 	layer := layerIDByKind(scene, c.FloorID, layerKindTokens)
 	if req == nil || req.Count < 1 || req.Count > maxNPCRoutesPerScene || layer == "" || scene.Floors[c.FloorID].ID == "" || len(c.Token.Color) > 32 || len(scene.Tokens)+req.Count > maxSceneTokens {
@@ -91,7 +97,13 @@ func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (
 		return nil, fmt.Errorf("На сцене можно настроить до 512 NPC")
 	}
 	size := maptools.NormalizedMapTools(scene.MapTools).DefaultTokenSize
-	points, err := scene.npcSpawnPoints(c.FloorID, *req, size, c.at)
+	var points []geom.ScenePoint
+	var err error
+	if len(req.Placements) > 0 {
+		points, err = scene.collectionPoints(c.FloorID, req, size, c.at)
+	} else {
+		points, err = scene.npcSpawnPoints(c.FloorID, *req, size, c.at)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -99,23 +111,50 @@ func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (
 	if err != nil {
 		return nil, err
 	}
+	var batch []collectionToken
+	if len(req.Placements) > 0 {
+		batch, err = ss.collectionTokens(req, registry)
+		if err != nil {
+			return nil, err
+		}
+		// Record only pre-existing heroes. A newly linked preset may occur
+		// more than once in this batch, so check before inserting any tokens.
+		if history != nil {
+			history.linkedCharacters = map[string]bool{}
+			for _, item := range batch {
+				id := item.character.ID
+				if _, exists := ss.CharacterInstances[id]; exists {
+					history.linkedCharacters[id] = true
+				}
+			}
+		}
+	}
 	oldRev := ss.CharacterRevision
 	ids := make([]string, 0, len(points))
 	rollback := func() {
 		clock.rollback()
 		scene.NPCBehavior = oldBehavior
 		ss.CharacterRevision = oldRev
-		for _, key := range ids {
+		for i, key := range ids {
 			t := scene.Tokens[key]
 			updateCharacterReference(ss, scene.ID, t, true, Token{}, false)
 			delete(scene.Tokens, key)
-			delete(ss.CharacterInstances, t.CharacterInstanceID)
+			if batch == nil || batch[i].created {
+				delete(ss.CharacterInstances, t.CharacterInstanceID)
+			}
 		}
 		scene.runtime = nil
 	}
-	for _, p := range points {
-		ch := NewCharacterInstance(nextCharacterID(ss), nil)
-		ch.Name = fmt.Sprintf("NPC %d", len(scene.Tokens)+1)
+	for i, p := range points {
+		var ch CharacterInstance
+		owners := []string{}
+		if batch == nil {
+			ch = NewCharacterInstance(nextCharacterID(ss), nil)
+			ch.Name = fmt.Sprintf("NPC %d", len(scene.Tokens)+1)
+		} else {
+			ch = batch[i].character
+			owners = batch[i].owners
+		}
 		if err = ValidateCharacterInstance(ch, registry); err == nil && registry.statPlan != nil {
 			_, err = characterStatsForRegistry(ch, registry)
 		}
@@ -123,7 +162,7 @@ func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (
 			rollback()
 			return nil, err
 		}
-		t := Token{ID: id(), CharacterInstanceID: ch.ID, FloorID: c.FloorID, LayerID: layer, X: p.X, Y: p.Y, Size: size, Color: c.Token.Color, Opacity: 1, OwnerIDs: []string{}}
+		t := Token{ID: id(), CharacterInstanceID: ch.ID, FloorID: c.FloorID, LayerID: layer, X: p.X, Y: p.Y, Size: size, Color: c.Token.Color, Opacity: 1, OwnerIDs: owners}
 		ss.CharacterInstances[ch.ID] = ch
 		scene.Tokens[t.ID] = t
 		updateCharacterReference(ss, scene.ID, Token{}, false, t, true)

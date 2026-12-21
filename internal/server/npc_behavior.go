@@ -14,14 +14,15 @@ import (
 // Only settings and committed intentions survive a restart. Automatic places,
 // decision deadlines and navigation graphs belong to this process.
 type npcBehavior struct {
-	Groups     []string              `json:"groups,omitempty"`
-	Temporary  *npcTemporarySettings `json:"temporary,omitempty"`
-	SpeedScale float64               `json:"speedScale,omitempty"`
-	Paused     bool                  `json:"paused"`
-	Editing    bool                  `json:"editing"`
-	Automatic  bool                  `json:"automatic"`
-	Actors     map[string]npcActor   `json:"actors"`
-	Zones      map[string]npcZone    `json:"zones"`
+	Groups        []string              `json:"groups,omitempty"`
+	Temporary     *npcTemporarySettings `json:"temporary,omitempty"`
+	SpeedScale    float64               `json:"speedScale,omitempty"`
+	Paused        bool                  `json:"paused"`
+	Editing       bool                  `json:"editing"`
+	Automatic     bool                  `json:"automatic"`
+	IgnoreTraffic bool                  `json:"ignoreTraffic,omitempty"`
+	Actors        map[string]npcActor   `json:"actors"`
+	Zones         map[string]npcZone    `json:"zones"`
 }
 type npcActor struct {
 	Character string      `json:"character"`
@@ -389,6 +390,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 			continue
 		}
 		var path []geom.ScenePoint
+		pref := npcPreference{actor: t.ID}
 		if directOnly {
 			if !danger.allows(from, goal.Point) || !scene.movementAllowed(t.FloorID, from, goal.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
 				continue
@@ -396,7 +398,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 			path = []geom.ScenePoint{goal.Point}
 		} else {
 			var err error
-			path, err = scene.findNPCPathWithin(ss, t.FloorID, from, goal.Point, boundary)
+			path, err = scene.searchNPCPath(ss, t.FloorID, from, goal.Point, boundary, &pref)
 			if err != nil {
 				reason = err.Error()
 				// One exhausted search is enough work for this decision.
@@ -407,6 +409,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 			}
 		}
 		goal.Speed = s.npcTripSpeed(p)
+		planned := path
 		path, ok = scene.npcSafeTrajectory(ss, t, goal.Speed, boundary, path, danger)
 		if !ok {
 			// Avoidance must never turn a successful search into multiple
@@ -415,6 +418,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 			reason = npcUnsafeRoute
 			continue
 		}
+		pref.accept(scene, from, planned, len(path))
 		if selection != nil {
 			selection.Planned++
 		}

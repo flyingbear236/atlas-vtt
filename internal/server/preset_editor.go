@@ -363,7 +363,7 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 // A preview has no persistent identity. It is never registered, watched or
 // accepted by any of the live character/action command paths.
 func presetSheet(session *Session, member *Member, preset CharacterPresetDefinition, registry EffectiveRegistry) (characterSnapshot, error) {
-	instance := NewCharacterInstance(" preset:"+preset.ID, &preset)
+	instance := previewInstance(&preset)
 	sheet, err := buildCharacterSheet(session, member, instance, registry, 0, false, nil, true)
 	if err == nil {
 		// The same artwork is used by the avatar and the template sheet. The
@@ -529,7 +529,7 @@ func (s *Server) saveNativePreset(w http.ResponseWriter, session *Session, membe
 	}
 	// Validate a preview and dependent instances only. Existing explicit
 	// currents, timed effects and independent blocks are never rewritten.
-	if _, err = characterStatsForRegistry(NewCharacterInstance(" preset:"+p.ID, &p), registry); err == nil {
+	if _, err = characterStatsForRegistry(previewInstance(&p), registry); err == nil {
 		for id, c := range session.CharacterInstances {
 			if c.PresetID != p.ID {
 				continue

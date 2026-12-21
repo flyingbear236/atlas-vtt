@@ -115,8 +115,8 @@ var ReservedFields = map[string][]string{
 	"object":       {"name", "description", "tags", "primary_tag", "actions", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
 	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview", "color", "line_width", "vision_side", "hide_tokens", "movement_side", "action_side", "effect_side", "movement_effect_side", "crossing_effects"},
-	"character":    {"name", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
-	"preset":       {"name", "kind", "folder", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
+	"character":    {"name", "appearance", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
+	"preset":       {"name", "appearance", "kind", "folder", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides"},
 }
 
 // Reserved subtables can imply a containing entity when the author uses only
@@ -146,6 +146,8 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 	case "scene_object.attributes", "scene_object.reactions", "scene_object.hover":
 		return len(table) > 0
 	case "obstacle.actions", "obstacle.areas":
+		return true
+	case "character.appearance", "preset.appearance":
 		return true
 	case "character.stat", "preset.stat":
 		return hasSavedStatFields(table)

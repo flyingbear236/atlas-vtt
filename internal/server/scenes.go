@@ -577,6 +577,7 @@ type TokenLocator struct {
 // GM locators keep a lightweight character link for sheets outside the viewport.
 // Player locators deliberately exclude character IDs and artwork metadata.
 type GMTokenLocator struct {
+	Appearance *appearanceRecord `json:"appearance,omitempty"`
 	TokenLocator
 	CharacterInstanceID string  `json:"characterInstanceId,omitempty"`
 	Asset               string  `json:"asset,omitempty"`
@@ -584,7 +585,7 @@ type GMTokenLocator struct {
 }
 
 func gmTokenLocator(token Token) GMTokenLocator {
-	return GMTokenLocator{TokenLocator: tokenLocator(token), CharacterInstanceID: token.CharacterInstanceID, Asset: token.Asset, Opacity: token.Opacity}
+	return GMTokenLocator{Appearance: token.Appearance, TokenLocator: tokenLocator(token), CharacterInstanceID: token.CharacterInstanceID, Asset: token.Asset, Opacity: token.Opacity}
 }
 
 func gmTokenCatalog(session *Session, registry EffectiveRegistry, scene *Scene) map[string]GMTokenLocator {
@@ -622,6 +623,7 @@ func presentToken(session *Session, registry EffectiveRegistry, token Token) Tok
 	}
 	presented.Name = instance.Name
 	presented.Asset = effectiveCharacterAvatar(session, instance, registry)
+	presented.Appearance = displayedAppearance(instance, presented.Asset)
 	return presented
 }
 
@@ -643,8 +645,8 @@ func ownedTokenLocators(session *Session, registry EffectiveRegistry, scene *Sce
 	return owned
 }
 
-func ownedTokenListAvatars(session *Session, registry EffectiveRegistry, scene *Scene, member *Member) map[string]string {
-	avatars := map[string]string{}
+func ownedTokenListAvatars(session *Session, registry EffectiveRegistry, scene *Scene, member *Member) map[string]any {
+	avatars := map[string]any{}
 	if scene == nil || member == nil || memberIsGM(member) {
 		return avatars
 	}
@@ -652,24 +654,30 @@ func ownedTokenListAvatars(session *Session, registry EffectiveRegistry, scene *
 		if !tokenHasLocator(token, member) {
 			continue
 		}
-		if assetID := presentToken(session, registry, token).Asset; assetID != "" {
-			avatars[tokenID] = assetID
+		presented := presentToken(session, registry, token)
+		if presented.Asset != "" {
+			avatars[tokenID] = presented.Asset
+		} else if presented.Appearance != nil {
+			avatars[tokenID] = presented.Appearance
 		}
 	}
 	return avatars
 }
 
-func tokenListAvatarsForPeer(session *Session, registry EffectiveRegistry, scene *Scene, member *Member, peer *peer) map[string]string {
+func tokenListAvatarsForPeer(session *Session, registry EffectiveRegistry, scene *Scene, member *Member, peer *peer) map[string]any {
 	if member == nil || !memberIsGM(member) || peer == nil || !peer.playerPreview {
 		return ownedTokenListAvatars(session, registry, scene, member)
 	}
-	avatars := make(map[string]string, len(scene.Tokens))
+	avatars := make(map[string]any, len(scene.Tokens))
 	for tokenID, token := range scene.Tokens {
 		if scene.ObstacleSettings.FieldOfView && !visionOwnToken(peer, token) {
 			continue
 		}
-		if assetID := presentToken(session, registry, token).Asset; assetID != "" {
-			avatars[tokenID] = assetID
+		presented := presentToken(session, registry, token)
+		if presented.Asset != "" {
+			avatars[tokenID] = presented.Asset
+		} else if presented.Appearance != nil {
+			avatars[tokenID] = presented.Appearance
 		}
 	}
 	return avatars
@@ -860,6 +868,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"characterDisplays":     characterDisplaysForViewer(ss, registry, tokens, member, p != nil && p.playerPreview),
 		"ownedTokens":           ownedTokenLocators(ss, registry, scene, member),
 		"tokenListAvatars":      tokenListAvatarsForPeer(ss, registry, scene, member, p),
+		"appearanceCatalog":     appearanceRevision(),
 		"transitions":           transitions,
 		"transitionMarkers":     markers,
 		"assets":                assets,

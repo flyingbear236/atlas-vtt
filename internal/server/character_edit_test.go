@@ -311,7 +311,11 @@ func TestResourceOverlayConfigPersistsAndResourceChangeUsesCompactEvent(t *testi
 
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "overlay-character", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["wolf1"], PresetID: "wolf"})
 	characterID := characterIDFromACK(t, read(t, gmWS, "ack"))
-	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "overlay-character", Seq: 2, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["wolf2"], CharacterID: characterID})
+	writeCharacterCommand(t, gmWS, Command{Type: "characterSetPersistent", Client: "overlay-character", Seq: 2, CharacterID: characterID, Persistent: boolPointer(true)})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
+		t.Fatal(issue)
+	}
+	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "overlay-character", Seq: 3, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["wolf2"], CharacterID: characterID})
 	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}

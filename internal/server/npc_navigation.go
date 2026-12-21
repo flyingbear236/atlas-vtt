@@ -110,6 +110,8 @@ type npcNavigation struct {
 	nodes       []geom.ScenePoint
 	edges       npcEdgeCache
 	neighbours  []npcNeighbourRow
+	heat        *[npcHeatSlots]npcHeat
+	heatScale   float64
 	prepared    int
 }
 
@@ -354,10 +356,13 @@ type npcNeighbour struct {
 }
 
 // Indices are local to this exact k-d tree. Rebuild on geometry changes,
-// even when some directed edge tests can be reused. At most 260 KiB/floor.
+// even when some directed edge tests can be reused. At most 280 KiB/floor.
 type npcNeighbourRow struct {
-	count uint16
-	ids   [64]uint16
+	count    uint16
+	ids      [64]uint16
+	far      [4]uint16
+	farCount uint8
+	farReady bool
 }
 
 func (row *npcNeighbourRow) store(near []npcNeighbour) {
@@ -365,6 +370,7 @@ func (row *npcNeighbourRow) store(near []npcNeighbour) {
 		row.ids[i] = uint16(n.id)
 	}
 	row.count = uint16(len(near))
+	row.farReady = false
 }
 
 // Prepare a few more rows for future trips out of the unused visit budget.
@@ -488,6 +494,9 @@ func (g *npcNavigation) link(scene *Scene, floor string, i, j int) bool {
 	allowed := scene.npcCanWalk(floor, g.floorData.presets, g.nodes[i], g.nodes[j])
 	if allowed {
 		g.edges.put(i, j, npcOpenEdge)
+		if i < len(g.neighbours) {
+			g.neighbours[i].farReady = false
+		}
 	} else {
 		g.edges.put(i, j, npcBlockedEdge)
 	}
@@ -499,6 +508,10 @@ func (scene *Scene) findNPCPath(ss *Session, floorID string, from, to geom.Scene
 }
 
 func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom.ScenePoint, boundary *SceneRegion) ([]geom.ScenePoint, error) {
+	return scene.searchNPCPath(ss, floorID, from, to, boundary, nil)
+}
+
+func (scene *Scene) searchNPCPath(ss *Session, floorID string, from, to geom.ScenePoint, boundary *SceneRegion, pref *npcPreference) ([]geom.ScenePoint, error) {
 	scene.npcWork.Searches++
 	started := time.Now()
 	defer func() {
@@ -528,6 +541,9 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 		return nil, fmt.Errorf("цель NPC в изолированной области")
 	}
 	graph := scene.npcNavigation(ss, floorID)
+	if pref != nil {
+		pref.init(scene, graph, to, started.Unix())
+	}
 	start := len(graph.nodes)
 	goal := start + 1
 	point := func(i int) geom.ScenePoint {
@@ -567,6 +583,12 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 					if len(path) == maxNPCPathPoints {
 						return nil, fmt.Errorf("маршрут NPC слишком сложный")
 					}
+					if pref != nil && pass == 0 && !dense && boundary == nil && i < start && visits[i].parent < len(graph.neighbours) {
+						row := &graph.neighbours[visits[i].parent]
+						if slices.Contains(row.far[:row.farCount], uint16(i)) {
+							pref.farLinks++
+						}
+					}
 					path = append(path, point(i))
 				}
 				slices.Reverse(path)
@@ -591,6 +613,11 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 						}
 						j--
 					}
+					if pref != nil && !pref.splitTried && j > i {
+						if turn, ok := pref.split(scene, floorID, limits.presets, initialChecks, at, path[i:j+1]); ok {
+							out = append(out, turn)
+						}
+					}
 					at = path[j]
 					out = append(out, at)
 					i = j + 1
@@ -602,13 +629,17 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 			}
 			p := point(v.id)
 			count := start
-			var cached []uint16
+			var cached, far []uint16
 			if !dense {
 				cached = graph.nearest(&nearby, v.id, p)
 				count = len(nearby.near)
 				if cached != nil {
 					count = len(cached)
 					scene.npcWork.NeighbourHits++
+					if pref != nil && pass == 0 {
+						far = graph.distant(v.id, pref.seed, &nearby.remaining)
+						count += len(far)
+					}
 				}
 			}
 			for j := -1; j < count; j++ {
@@ -622,7 +653,11 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 					if dense {
 						i = j
 					} else if cached != nil {
-						i = int(cached[j])
+						if j < len(cached) {
+							i = int(cached[j])
+						} else {
+							i = int(far[j-len(cached)])
+						}
 					} else {
 						i = nearby.near[j].id
 					}
@@ -639,7 +674,11 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				// rejected from the matrix without computing a distance.
 				var cost float64
 				if w.index >= 0 {
-					cost = v.cost + npcDistance(p, q)
+					distance := npcDistance(p, q)
+					if v.cost+distance >= w.cost {
+						continue
+					}
+					cost = v.cost + pref.cost(p, q, distance)
 					if cost >= w.cost {
 						continue
 					}
@@ -655,7 +694,7 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 					continue
 				}
 				if w.index < 0 {
-					cost = v.cost + npcDistance(p, q)
+					cost = v.cost + pref.cost(p, q, npcDistance(p, q))
 				}
 				w.parent, w.cost, w.score = v.id, cost, cost+npcDistance(q, to)
 				if w.index < 0 {
@@ -663,8 +702,8 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 				} else {
 					heap.Fix(&frontier, w.index)
 				}
-				// A visible goal attains this popped node's lower bound.
-				if i == goal {
+				// Only an unpenalized finish attains the Euclidean lower bound.
+				if i == goal && pref == nil {
 					break
 				}
 			}

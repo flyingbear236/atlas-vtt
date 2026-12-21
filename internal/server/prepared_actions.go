@@ -470,6 +470,19 @@ func (c *reactionFilterContext) matches(owner, target Token, r *reactionRule) bo
 	for address, value := range targetStats {
 		bindings["target."+address] = value
 	}
+	for _, dep := range r.TargetFilter.Dependencies {
+		root, key, found := strings.Cut(dep, ".appearance.")
+		if !found {
+			continue
+		}
+		characterID := owner.CharacterInstanceID
+		if root == "target" {
+			characterID = target.CharacterInstanceID
+		}
+		if record := c.ss.CharacterInstances[characterID].Appearance; record != nil {
+			bindings[dep] = record.Tag(key)
+		}
+	}
 	frame := ExpressionFrame{Bindings: bindings}
 	value, err := frame.Evaluate(r.TargetFilter)
 	return err == nil && value.flag

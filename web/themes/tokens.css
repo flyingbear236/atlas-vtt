@@ -19,3 +19,8 @@
   --mask-ink:black;
 }
 ::selection{background:var(--accent);color:var(--on)}
+
+/* Bestiary illustration palette for the graphite theme. */
+:root[data-theme="graphite"] :is(#bestiaryMount,.bc-layer){
+  --bg:#181b1d; --panel:#222628; --raised:#292e31; --inset:#1b1f21; --border:#3b4246; --border-hi:#50585b; --text:#e5e7e8; --muted:#a4a9ad; --sub:#7d858a; --accent:#eda95e; --accent-hi:#f3c38e; --selected:#4c3928; --on:#271c11; --bad:#ed9b98; --hover:#303639;
+}

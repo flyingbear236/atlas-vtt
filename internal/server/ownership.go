@@ -8,23 +8,24 @@ import (
 )
 
 type tokenJSON struct {
-	TransitionRevision  uint64          `json:"transitionRevision,omitempty"`
-	ID                  string          `json:"id"`
-	Name                string          `json:"name"`
-	FloorID             string          `json:"floorId"`
-	LayerID             string          `json:"layerId"`
-	X                   float64         `json:"x"`
-	Y                   float64         `json:"y"`
-	Size                float64         `json:"size"`
-	Rotation            float64         `json:"rotation"`
-	LookAngle           float64         `json:"lookAngle"`
-	Color               string          `json:"color"`
-	Opacity             *float64        `json:"opacity,omitempty"`
-	OwnerIDs            json.RawMessage `json:"ownerIds"`
-	LegacyOwner         json.RawMessage `json:"owner,omitempty"`
-	Hidden              bool            `json:"hidden"`
-	Asset               string          `json:"asset"`
-	CharacterInstanceID string          `json:"characterInstanceId,omitempty"`
+	Appearance          *appearanceRecord `json:"appearance,omitempty"`
+	TransitionRevision  uint64            `json:"transitionRevision,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	FloorID             string            `json:"floorId"`
+	LayerID             string            `json:"layerId"`
+	X                   float64           `json:"x"`
+	Y                   float64           `json:"y"`
+	Size                float64           `json:"size"`
+	Rotation            float64           `json:"rotation"`
+	LookAngle           float64           `json:"lookAngle"`
+	Color               string            `json:"color"`
+	Opacity             *float64          `json:"opacity,omitempty"`
+	OwnerIDs            json.RawMessage   `json:"ownerIds"`
+	LegacyOwner         json.RawMessage   `json:"owner,omitempty"`
+	Hidden              bool              `json:"hidden"`
+	Asset               string            `json:"asset"`
+	CharacterInstanceID string            `json:"characterInstanceId,omitempty"`
 }
 
 func (token Token) MarshalJSON() ([]byte, error) {
@@ -37,6 +38,7 @@ func (token Token) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(tokenJSON{
+		Appearance:         token.Appearance,
 		TransitionRevision: token.TransitionRevision,
 		ID:                 token.ID, Name: token.Name, FloorID: token.FloorID, LayerID: token.LayerID,
 		X: token.X, Y: token.Y, Size: token.Size, Rotation: token.Rotation, LookAngle: token.LookAngle, Color: token.Color, Opacity: &token.Opacity,

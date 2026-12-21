@@ -15,7 +15,7 @@
 .bestiary-meta.saved{color:var(--accent)}
 .bestiary-tools input{flex:1;min-width:0;height:32px;padding:5px 8px;border-radius:3px;font-size:13px}
 .bestiary-tools button{font-size:19px}
-.bestiary-tools button.active,.bestiary-favorite.active{color:var(--accent)}
+.bestiary-tools button.active{color:var(--accent)}
 .bestiary-scroll{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .be-body{display:flex;flex:1;min-height:0;min-width:0}
 .be-body .bestiary-scroll{min-width:0;container-type:inline-size}
@@ -57,8 +57,6 @@
 .bestiary-name,.bestiary-meta{display:block;width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:1px 3px;line-height:16px}
 .bestiary-name{font-size:13px;font-weight:600}
 .bestiary-meta{font-size:11px;color:var(--muted)}
-.bestiary-favorite{position:absolute;top:3px;right:3px;min-width:24px;padding:2px 5px;border:0;border-radius:3px;background:var(--inset);color:var(--text);font-size:16px;line-height:20px;opacity:0}
-.bestiary-card:hover .bestiary-favorite,.bestiary-favorite:focus-visible,.bestiary-favorite.active{opacity:1}
 .bestiary-add{cursor:pointer;align-items:center;text-align:center}
 .bestiary-add .bestiary-art{border:1px dashed var(--muted);background:transparent;font-size:30px;color:var(--accent)}
 .bestiary-add .bestiary-name{font-weight:400;font-size:12px}

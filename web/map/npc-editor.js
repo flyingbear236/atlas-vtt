@@ -70,7 +70,10 @@ function behaviorSection(k){
  function editorShell(title,sub,body,foot,small=false){return '<section class="editor '+(small?'small':'')+'" role="dialog" aria-modal="true" aria-labelledby="npcModalTitle"><header class="editor-head"><div class="editor-title"><h2 id="npcModalTitle">'+title+'</h2>'+(sub?'<p>'+sub+'</p>':'')+'</div>'+iconBtn('closeOverlay','x','Закрыть')+'</header><div class="editor-body">'+body+'</div><footer class="editor-foot"><div class="feedback" id="feedback"></div>'+foot+'</footer></section>';}
  function globalFields(){
  const c=config;
- return '<label class="form-field"><span>Скорость всех NPC сцены, ×</span><input id="sceneSpeed" type="number" min=".1" max="10" step=".1" value="'+c.speedScale+'"><small>От 0,1 до 10. Умножает собственную скорость каждого NPC, включая случайный множитель маршрута.</small></label><section class="form-section"><h3>Временные места</h3><label class="check"><input id="automaticPlaces" type="checkbox" '+(c.automatic?'checked':'')+'> Создавать автоматически</label><fieldset class="temp-fields" id="tempFields" '+(!c.automatic?'disabled':'')+'><div class="field-pair"><label class="form-field"><span>Количество на этаж</span><input id="tempCount" type="number" min="1" max="64" step="1" value="'+c.tempCount+'"></label><label class="form-field"><span>Вес посещения</span><input id="tempWeight" type="number" min="0" max="1000" step="1" value="'+c.tempWeight+'"></label></div><div class="range-label">Интервал замены одного места, с</div><div class="field-pair"><label class="form-field"><span>От</span><input id="tempMin" type="number" min="1" max="86400" step="1" value="'+c.tempMin+'"></label><label class="form-field"><span>До</span><input id="tempMax" type="number" min="1" max="86400" step="1" value="'+c.tempMax+'"></label></div><p class="help">Общие параметры сцены, отдельный набор на каждом этаже. Вес определяет вероятность выбора места относительно других зон; 0 исключает его из посещений.</p></fieldset></section>';
+ return '<label class="form-field"><span>Скорость всех NPC сцены, ×</span><input id="sceneSpeed" type="number" min=".1" max="10" step=".1" value="'+c.speedScale+'"><small>От 0,1 до 10. Умножает собственную скорость каждого NPC, включая случайный множитель маршрута.</small></label>'+
+ '<label class="check"><input id="useTraffic" type="checkbox" '+(cfg.ignoreTraffic?'':'checked')+'> Реже выбирать загруженные пути</label>'+
+ '<p class="help">При следующем выборе маршрута NPC учитывают недавние проходы по этому этажу. Единственный проход остаётся доступным.</p>'+
+ '<section class="form-section"><h3>Временные места</h3><label class="check"><input id="automaticPlaces" type="checkbox" '+(c.automatic?'checked':'')+'> Создавать автоматически</label><fieldset class="temp-fields" id="tempFields" '+(!c.automatic?'disabled':'')+'><div class="field-pair"><label class="form-field"><span>Количество на этаж</span><input id="tempCount" type="number" min="1" max="64" step="1" value="'+c.tempCount+'"></label><label class="form-field"><span>Вес посещения</span><input id="tempWeight" type="number" min="0" max="1000" step="1" value="'+c.tempWeight+'"></label></div><div class="range-label">Интервал замены одного места, с</div><div class="field-pair"><label class="form-field"><span>От</span><input id="tempMin" type="number" min="1" max="86400" step="1" value="'+c.tempMin+'"></label><label class="form-field"><span>До</span><input id="tempMax" type="number" min="1" max="86400" step="1" value="'+c.tempMax+'"></label></div><p class="help">Общие параметры сцены, отдельный набор на каждом этаже. Вес определяет вероятность выбора места относительно других зон; 0 исключает его из посещений.</p></fieldset></section>';
 }
 function editedGroups(groups){
  const names=new Set(groups);
@@ -193,7 +196,12 @@ function zoneFields(){
    const number=id=>id!=='sceneSpeed'&&!$('automaticPlaces').checked&&!Number.isFinite($(id).valueAsNumber)?config[id]:$(id).valueAsNumber;
    const temporary={count:number('tempCount'),weight:number('tempWeight'),min:number('tempMin'),max:number('tempMax')};
    if(temporary.min>temporary.max)return feedback('Проверьте интервал замены');
-   command={operation:'configure',speedScale:number('sceneSpeed'),value:$('automaticPlaces').checked,temporary};
+   const speedScale=number('sceneSpeed'),value=$('automaticPlaces').checked,ignoreTraffic=!$('useTraffic').checked;
+   const samePlaces=value===config.automatic&&temporary.count===config.tempCount&&temporary.weight===config.tempWeight&&
+    temporary.min===config.tempMin&&temporary.max===config.tempMax;
+   command=speedScale===config.speedScale&&samePlaces
+    ?{operation:'traffic',value:!ignoreTraffic}
+    :{operation:'configure',speedScale,value,temporary,ignoreTraffic};
   }
   if(manager.send(command))manager.endEditor();
  }

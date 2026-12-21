@@ -134,7 +134,13 @@ func resolveCharacterArtwork(session *Session, instance CharacterInstance, prese
 		}
 		return ArtworkResolution{Source: "character", Status: "missing"}
 	}
-	return resolvePresetArtwork(preset, snapshot, session.Assets)
+	result := resolvePresetArtwork(preset, snapshot, session.Assets)
+	if result.AssetID == "" && instance.Appearance != nil {
+		if portrait := characterPortraitAsset(session, instance); portrait != "" {
+			return ArtworkResolution{Source: "character", Status: "resolved", AssetID: portrait}
+		}
+	}
+	return result
 }
 
 func rulesetArtworkWarnings(snapshot RulesetSnapshot, assets map[string]raster.Asset) []ArtworkWarning {

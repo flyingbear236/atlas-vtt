@@ -842,11 +842,14 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		}
 		renamed := map[string]bool{}
 		for _, change := range m.plan.Changes {
-			if change.Instance.ItemID == "" && change.Field == "name" {
+			if change.Instance.ItemID == "" && (change.Field == "name" || strings.HasPrefix(change.Field, "appearance.")) {
 				renamed[change.Instance.CharacterID] = false
 			}
 		}
 		s.publishCharacterTokens(session, renamed)
+		if len(renamed) > 0 {
+			s.publishBestiaryChanged(session)
+		}
 		s.publishCharacterDisplayChanged(session, m.changed, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
 	}

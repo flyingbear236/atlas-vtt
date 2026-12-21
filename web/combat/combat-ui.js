@@ -47,7 +47,7 @@ export function preparationResourcePreview(quote,reserve=false,modeID=''){
  return [...totals].map(([id,cost])=>({id,cost,allowed}));
 }
 export class CombatHUD {
- constructor({parent,getState,isGM,complete,endCombat,focusActor}){
+ constructor({getState,isGM,complete,endCombat,focusActor}){
   Object.assign(this,{getState,isGM});this.root=el('section','combat-hud');this.root.hidden=true;this.root.setAttribute('aria-label','Пошаговый режим');
   this.heading=el('div','combat-hud-heading');this.heading.setAttribute('aria-live','polite');
   this.mode=el('strong','combat-hud-mode');this.turn=el('span','combat-hud-turn');this.status=el('span','combat-hud-status');this.heading.append(this.mode,this.turn,this.status);
@@ -62,9 +62,7 @@ export class CombatHUD {
   this.toggle=button('⌃ Свернуть',()=>this.collapse(!this.collapsed));this.toggle.className='combat-hud-toggle';this.toggle.setAttribute('aria-expanded','true');
   this.side=el('div','combat-hud-side');this.prepared=el('div','combat-hud-prepared');this.prepared.hidden=true;this.side.append(this.prepared);
   this.root.append(this.heading,this.resourceBox,this.actionBox,this.toggle,this.side);
-  this.stage=parent;
-  const anchor=document.getElementById('combatHudAnchor'),dock=document.getElementById('sceneDock');
-  anchor.append(this.root);
+  document.getElementById('combatHudAnchor').append(this.root);
   this.page=0;this.pageCount=0;this.preparation=[];this.previewRows=[];this.collapsed=false;
   let drag=null,lastWheel=-Infinity;
   this.resources.addEventListener('wheel',e=>{if(this.pageCount<=1)return;const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;if(!delta)return;e.preventDefault();if(performance.now()-lastWheel<280)return;lastWheel=performance.now();this.showPage(this.page+Math.sign(delta));},{passive:false});
@@ -76,19 +74,8 @@ export class CombatHUD {
   if(typeof ResizeObserver!=='undefined'){
    this.resize=new ResizeObserver(()=>{
     if(!this.root.hidden&&!this.collapsed)this.showPage(this.page,false);
-    // Measure the resting position, even while the intro is flying in from the map.
-    let inset=0;
-    if(!this.root.hidden&&!this.collapsed&&!dock.hidden){
-     const slot=anchor.getBoundingClientRect(),panel=dock.getBoundingClientRect();
-     const center=slot.left+slot.width/2;
-     if(center+this.root.offsetWidth/2>panel.left){
-      const toggle=center+this.toggle.offsetWidth/2>panel.left?this.toggle.offsetHeight:0;
-      inset=Math.max(0,Math.ceil(slot.top+this.root.offsetHeight+toggle+4-panel.top));
-     }
-    }
-    dock.style.setProperty('--combat-inset',inset+'px');
    });
-   for(const node of [this.resources,this.root,anchor,dock,this.stage])this.resize.observe(node,{box:'border-box'});
+   this.resize.observe(this.resources,{box:'border-box'});
   }
  }
  collapse(value){if(value===this.collapsed)return;this.collapsed=value;this.root.classList.toggle('collapsed',value);this.toggle.textContent=value?'⌄ Бой':'⌃ Свернуть';this.toggle.setAttribute('aria-expanded',String(!value));this.heading.inert=this.resourceBox.inert=this.actionBox.inert=value;this.side.inert=value;if(!value)this.showPage(this.page,false);}

@@ -17,6 +17,7 @@ type bestiaryPlacement struct {
 	Path string `json:"path"`
 }
 type bestiaryFolders struct {
+	Hidden   map[string]bool              `json:"hidden,omitempty"`
 	Revision uint64                       `json:"revision"`
 	Dirs     map[string]bool              `json:"dirs,omitempty"`
 	Items    map[string]bestiaryPlacement `json:"items,omitempty"`
@@ -67,6 +68,7 @@ func (f bestiaryFolders) validate() error {
 }
 func (f bestiaryFolders) clone() bestiaryFolders {
 	next := bestiaryFolders{Revision: f.Revision + 1, Dirs: map[string]bool{}, Items: map[string]bestiaryPlacement{}}
+	next.Hidden = maps.Clone(f.Hidden)
 	maps.Copy(next.Dirs, f.Dirs)
 	maps.Copy(next.Items, f.Items)
 	return next
@@ -85,9 +87,10 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 	old := ss.Bestiary
 	fail := func(msg string) (bestiaryFolders, error) { return old, errors.New(msg) }
 	prefix := "p:"
+	unified := req.Tab == "collection"
 	if req.Tab == "away" {
 		prefix = "c:"
-	} else if req.Tab != "presets" {
+	} else if !unified && req.Tab != "presets" {
 		return fail("Неизвестный каталог")
 	}
 	if !validBestiaryPath(req.Path) || !validBestiaryPath(req.Target) {
@@ -102,7 +105,7 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 		}
 	}
 	for k := range old.Dirs {
-		if strings.HasPrefix(k, prefix) {
+		if unified || strings.HasPrefix(k, prefix) {
 			addPath(k[2:])
 		}
 	}
@@ -110,7 +113,7 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 	// character is on the map. Renames must include those links as well.
 	placements := map[string]string{}
 	for k, v := range old.Items {
-		if strings.HasPrefix(k, prefix) {
+		if unified || strings.HasPrefix(k, prefix) {
 			placements[k] = v.Path
 		}
 	}
@@ -129,7 +132,13 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 		}
 		for _, id := range req.IDs {
 			key := prefix + id
-			if prefix == "p:" {
+			if unified {
+				if len(id) <= 2 || (id[:2] != "p:" && id[:2] != "c:") {
+					return fail("Некорректный персонаж")
+				}
+				key, id = id, id[2:]
+			}
+			if strings.HasPrefix(key, "p:") {
 				if _, ok := registry.Presets[id]; !ok {
 					return fail("Шаблон недоступен")
 				}
@@ -164,24 +173,33 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 		if parent := mediaParent(req.Path); parent != "" {
 			next.Dirs[prefix+parent] = true
 		}
+		destination := func(path string) string {
+			if req.Operation == "rename" {
+				return req.Target + path[len(req.Path):]
+			}
+			if !unified {
+				return ""
+			}
+			// Remove only the selected directory, retaining every nested level.
+			return strings.TrimPrefix(mediaParent(req.Path)+path[len(req.Path):], "/")
+		}
 		for p := range dirs {
 			if !inside(p) {
 				continue
 			}
 			delete(next.Dirs, prefix+p)
-			if req.Operation == "rename" {
-				next.Dirs[prefix+req.Target+p[len(req.Path):]] = true
+			if unified {
+				delete(next.Dirs, "c:"+p)
+			}
+			if dest := destination(p); dest != "" {
+				next.Dirs[prefix+dest] = true
 			}
 		}
 		for k, p := range placements {
 			if !inside(p) {
 				continue
 			}
-			dest := ""
-			if req.Operation == "rename" {
-				dest = req.Target + p[len(req.Path):]
-			}
-			next.Items[k] = bestiaryPlacement{dest}
+			next.Items[k] = bestiaryPlacement{destination(p)}
 		}
 	default:
 		return fail("Неизвестная операция бестиария")

@@ -1,5 +1,7 @@
 # ATLAS VTT — Counter-Strike 2 / Competitive v15 — папки бестиария и причины недоступности действий
-# Контракт ATLAS по руководству v9. Для проверки условий оружия нужен движок с поддержкой modes.requirements.
+# Контракт ATLAS по руководству v10. Для проверки условий оружия нужен движок с поддержкой modes.requirements.
+# Внешность бойцов из atlas.core для современной эпохи. Берет Т и шлем КТ
+# служат визуальными ориентирами. Команду задаёт stat.team, защиту даёт экипировка.
 # Это авторская пошаговая модель компьютерной игры, а не физическая симуляция.
 #
 # НАСТРОЙКА ГМа
@@ -2177,6 +2179,7 @@ actions = ["action.plant"]
 
 [preset.t_pistol]
 folder = "Террористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — стартовый боец"
 kind = "character"
 description = "Пистолетный раунд; без закупки. ГМ назначает носителя C4."
@@ -2196,6 +2199,7 @@ equipped = true
 
 [preset.ct_pistol]
 folder = "Контртеррористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — стартовый боец"
 kind = "character"
 description = "Пистолетный раунд; без закупки."
@@ -2215,6 +2219,7 @@ equipped = true
 
 [preset.t_carrier]
 folder = "Террористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — носитель C4"
 kind = "character"
 description = "Стартовый боец с единственной C4 команды."
@@ -2239,6 +2244,7 @@ equipped = true
 
 [preset.t_rifle]
 folder = "Террористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — стрелок"
 kind = "character"
 description = "Основной комплект с дымом и световой гранатой."
@@ -2279,6 +2285,7 @@ equipped = true
 
 [preset.ct_rifle]
 folder = "Контртеррористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — стрелок"
 kind = "character"
 description = "Основной комплект с дымом и осколочной гранатой."
@@ -2319,6 +2326,7 @@ equipped = true
 
 [preset.t_entry]
 folder = "Террористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — штурмовик"
 kind = "character"
 description = "Подвижный комплект с MAC-10 и гранатами."
@@ -2364,6 +2372,7 @@ equipped = true
 
 [preset.ct_entry]
 folder = "Контртеррористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — штурмовик"
 kind = "character"
 description = "Комплект с MP9 и гранатами."
@@ -2404,6 +2413,7 @@ equipped = true
 
 [preset.t_sniper]
 folder = "Террористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — снайпер"
 kind = "character"
 description = "Снайперский комплект с AWP."
@@ -2439,6 +2449,7 @@ equipped = true
 
 [preset.ct_sniper]
 folder = "Контртеррористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — снайпер"
 kind = "character"
 description = "Снайперский комплект с AWP."
@@ -2474,6 +2485,7 @@ equipped = true
 
 [preset.ct_defuser]
 folder = "Контртеррористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — сапер"
 kind = "character"
 description = "Винтовка и набор обезвреживания."
@@ -2519,6 +2531,7 @@ equipped = true
 
 [preset.t_support]
 folder = "Террористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — поддержка"
 kind = "character"
 description = "Galil и набор гранат."
@@ -2569,6 +2582,7 @@ equipped = true
 
 [preset.ct_support]
 folder = "Контртеррористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — поддержка"
 kind = "character"
 description = "FAMAS и набор гранат."
@@ -2619,6 +2633,7 @@ equipped = true
 
 [preset.t_eco]
 folder = "Террористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — экономный комплект"
 kind = "character"
 description = "Desert Eagle, нож и Zeus; остаток денег задает ГМ."
@@ -2644,6 +2659,7 @@ stock = { loaded = 1, reserve = 0 }
 
 [preset.ct_eco]
 folder = "Контртеррористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — экономный комплект"
 kind = "character"
 description = "P250 и нож; остаток денег задает ГМ."
@@ -2929,6 +2945,7 @@ ui = { tab = "tactics", section = "Полигон", order = 120, view = "list" }
 
 [preset.t_gunner]
 folder = "Террористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — пулемётчик"
 kind = "character"
 description = "Готовый комплект с Negev; Большой магазин, слабый одиночный и устойчивый продолжительный огонь; медленная перезарядка."
@@ -2969,6 +2986,7 @@ equipped = true
 
 [preset.t_heavy_gunner]
 folder = "Террористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — тяжёлый пулемётчик"
 kind = "character"
 description = "Готовый комплект с M249; Пулемёт с более удобным одиночным, хорошим бронепробитием и ёмким магазином."
@@ -3009,6 +3027,7 @@ equipped = true
 
 [preset.t_scout]
 folder = "Террористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — разведчик"
 kind = "character"
 description = "Готовый комплект с SSG 08; Лёгкая снайперская винтовка, высокая точность и мобильность; серия означает два последовательных выстрела."
@@ -3049,6 +3068,7 @@ equipped = true
 
 [preset.t_breacher]
 folder = "Террористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — ближний бой"
 kind = "character"
 description = "Готовый комплект с Sawed-Off; Большой урон, менее точный выстрел; серия — два последовательных выстрела."
@@ -3089,6 +3109,7 @@ equipped = true
 
 [preset.t_marksman]
 folder = "Террористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — оптический стрелок"
 kind = "character"
 description = "Готовый комплект с SG 553; Оптическая винтовка с точным одиночным и высоким бронепробитием; медленнее в серии."
@@ -3129,6 +3150,7 @@ equipped = true
 
 [preset.t_auto_sniper]
 folder = "Террористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — самозарядный снайпер"
 kind = "character"
 description = "Готовый комплект с G3SG1; Полуавтоматическая снайперская винтовка, быстрый повторный выстрел и большой магазин."
@@ -3169,6 +3191,7 @@ equipped = true
 
 [preset.t_mobile]
 folder = "Террористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Т — мобильный стрелок"
 kind = "character"
 description = "Готовый комплект с P90; Большой магазин и много выстрелов за атаку; низкий урон отдельного попадания."
@@ -3209,6 +3232,7 @@ equipped = true
 
 [preset.ct_gunner]
 folder = "Контртеррористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — пулемётчик"
 kind = "character"
 description = "Готовый комплект с Negev; Большой магазин, слабый одиночный и устойчивый продолжительный огонь; медленная перезарядка."
@@ -3249,6 +3273,7 @@ equipped = true
 
 [preset.ct_heavy_gunner]
 folder = "Контртеррористы/Поддержка"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — тяжёлый пулемётчик"
 kind = "character"
 description = "Готовый комплект с M249; Пулемёт с более удобным одиночным, хорошим бронепробитием и ёмким магазином."
@@ -3289,6 +3314,7 @@ equipped = true
 
 [preset.ct_scout]
 folder = "Контртеррористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — разведчик"
 kind = "character"
 description = "Готовый комплект с SSG 08; Лёгкая снайперская винтовка, высокая точность и мобильность; серия означает два последовательных выстрела."
@@ -3329,6 +3355,7 @@ equipped = true
 
 [preset.ct_breacher]
 folder = "Контртеррористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — ближний бой"
 kind = "character"
 description = "Готовый комплект с MAG-7; Мощный дробовик с магазинной перезарядкой; серия — два последовательных выстрела."
@@ -3369,6 +3396,7 @@ equipped = true
 
 [preset.ct_marksman]
 folder = "Контртеррористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — оптический стрелок"
 kind = "character"
 description = "Готовый комплект с AUG; Оптическая винтовка с точным одиночным и хорошей защитопробиваемостью."
@@ -3409,6 +3437,7 @@ equipped = true
 
 [preset.ct_auto_sniper]
 folder = "Контртеррористы/Снайперы"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — самозарядный снайпер"
 kind = "character"
 description = "Готовый комплект с SCAR-20; Полуавтоматическая снайперская винтовка с точной парой выстрелов и большим магазином."
@@ -3449,6 +3478,7 @@ equipped = true
 
 [preset.ct_mobile]
 folder = "Контртеррористы/Штурмовики"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "КТ — мобильный стрелок"
 kind = "character"
 description = "Готовый комплект с P90; Большой магазин и много выстрелов за атаку; низкий урон отдельного попадания."
@@ -3489,6 +3519,7 @@ equipped = true
 
 [preset.spatial_shooter]
 folder = "Тестовые персонажи/Пространственные действия"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "shooter", variation = "auto", outfitVariant = "auto" }
 name = "Полигон — стрелок"
 kind = "character"
 stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
@@ -3517,6 +3548,7 @@ equipped = true
 
 [preset.spatial_target]
 folder = "Тестовые персонажи/Пространственные действия"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
 name = "Полигон — мишень"
 kind = "character"
 stat = { team = { base = "КТ" }, cash = { base = 800 }, armor = { base = 0 } }
@@ -3845,6 +3877,7 @@ actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.au
 
 [preset.aura_lab_operator]
 folder = "Тестовые персонажи/Полигон аур"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "scientist", variation = "auto", outfitVariant = "auto" }
 name = "Полигон аур — оператор"
 description = "NPC-источник полей. Разместить на карте с масштабом. ГМ может перемещать источник."
 kind = "npc"
@@ -3858,6 +3891,7 @@ equipped = true
 
 [preset.aura_lab_runner]
 folder = "Тестовые персонажи/Полигон аур"
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
 name = "Полигон аур — участник"
 description = "Назначить владельца-игрока. Для прогона без блокировки начальные HP и движение оставь полными. Для проверки остановки выставь 12 текущих HP."
 kind = "character"

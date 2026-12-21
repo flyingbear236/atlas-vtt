@@ -11,8 +11,7 @@ import (
 	"planar/internal/raster"
 )
 
-// A portrait is presentation metadata of a character instance. It never
-// participates in token avatar resolution or in the mechanical projection.
+// A user portrait takes precedence over a generated avatar.
 func characterPortraitAsset(ss *Session, c CharacterInstance) string {
 	id := c.PortraitAssetID
 	if id == "" && c.PortraitPath != "" {
@@ -31,6 +30,7 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 		Text        string `json:"text"`
 		// When only editing the text, preserve unresolved portable paths too.
 		KeepImage bool `json:"keepImage"`
+		Propagate bool `json:"propagate,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || defs.ValidateText("portrait text", req.Text, 8192, true) != nil {
 		fail(w, 400, "Некорректный артворк или слишком длинное описание")
@@ -57,16 +57,26 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		assets, rev, dirty := cloneAssetRegistry(ss.Assets), ss.CharacterRevision, s.dirty
-		ss.CharacterInstances[req.CharacterID] = next
+		mutation := newCharacterMutation(ss)
+		mutation.setInstance(next)
+		if err := mutation.syncCollection(req.CharacterID, req.Propagate && memberIsGM(m)); err != nil {
+			mutation.rollback()
+			fail(w, 400, err.Error())
+			return
+		}
 		ss.CharacterRevision++
 		refreshAssetOrphans(ss, time.Now())
 		s.dirty = true
 		if err := s.saveCampaignLocked(ss); err != nil {
-			ss.CharacterInstances[req.CharacterID], ss.Assets, ss.CharacterRevision, s.dirty = old, assets, rev, dirty
+			mutation.rollback()
+			ss.Assets, ss.CharacterRevision, s.dirty = assets, rev, dirty
 			fail(w, 500, "Ошибка сохранения артворка")
 			return
 		}
-		s.refreshCharacterWatches(ss, map[string]bool{req.CharacterID: false}, false)
+		if next.PortraitAssetID != old.PortraitAssetID || next.PortraitPath != old.PortraitPath {
+			s.publishCharacterTokens(ss, mutation.changedCharacters)
+		}
+		s.refreshCharacterWatches(ss, mutation.changedCharacters, false)
 		s.publishBestiaryChanged(ss)
 		reply(w, map[string]any{"assetId": characterPortraitAsset(ss, next), "text": next.PortraitText})
 	})

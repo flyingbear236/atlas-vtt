@@ -114,7 +114,7 @@ export class MapToolsRuntime{
   const strip=el('div',{class:'map-tools-strip',role:'group','aria-label':'Инструменты карты'});
   this.root.append(this.panels,strip);
   dock.append(this.root);
-  this.combatHUD=new CombatHUD({parent:this.board.parentElement,getState:this.getState,isGM:this.isGM,focusActor:combatNavigation.focusActor,complete:()=>this.finishTurn(),endCombat:()=>this.endBattle()});
+  this.combatHUD=new CombatHUD({getState:this.getState,isGM:this.isGM,focusActor:combatNavigation.focusActor,complete:()=>this.finishTurn(),endCombat:()=>this.endBattle()});
   this.buttons={};
   for(const [mode,label,title] of [
    ['cursor','Курсор','Курсор — выделение (V)'],

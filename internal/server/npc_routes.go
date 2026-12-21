@@ -471,7 +471,11 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 				s.markTokenPose(ss, scene, t.ID)
 			}
 		} else {
-			r.path, err = scene.findNPCPathWithin(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary)
+			var pref *npcPreference
+			if autonomous {
+				pref = &npcPreference{actor: t.ID}
+			}
+			r.path, err = scene.searchNPCPath(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary, pref)
 			if err == nil && autonomous {
 				var safe bool
 				r.path, safe = scene.npcSafeTrajectory(ss, t, order.Goal.Speed, boundary, r.path, danger)

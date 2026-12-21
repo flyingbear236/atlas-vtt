@@ -195,17 +195,19 @@ const (
 )
 
 type characterSummary struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	PresetID      string `json:"presetId,omitempty"`
-	AvatarAssetID string `json:"avatarAssetId,omitempty"`
+	Appearance    *appearanceRecord `json:"appearance,omitempty"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	PresetID      string            `json:"presetId,omitempty"`
+	AvatarAssetID string            `json:"avatarAssetId,omitempty"`
 }
 
 type presetSummary struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Kind          string `json:"kind,omitempty"`
-	AvatarAssetID string `json:"avatarAssetId,omitempty"`
+	Appearance    *appearanceRecord `json:"appearance,omitempty"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Kind          string            `json:"kind,omitempty"`
+	AvatarAssetID string            `json:"avatarAssetId,omitempty"`
 }
 
 type actionSummary struct {
@@ -254,7 +256,7 @@ func (s *Server) readCharacterCatalog(w http.ResponseWriter, request *http.Reque
 		}
 		kind := request.URL.Query().Get("kind")
 		if kind == "bestiary" {
-			s.readBestiary(w, session, request.URL.Query().Get("scene"))
+			s.readBestiary(w, session, request)
 			return
 		}
 		response := characterCatalogResponse{Kind: kind, CharacterRevision: session.CharacterRevision, RegistryRevision: session.RegistryRevision}
@@ -280,7 +282,8 @@ func (s *Server) readCharacterCatalog(w http.ResponseWriter, request *http.Reque
 			response.Characters = make([]characterSummary, 0, len(page))
 			for _, characterID := range page {
 				instance := session.CharacterInstances[characterID]
-				response.Characters = append(response.Characters, characterSummary{ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, AvatarAssetID: effectiveCharacterAvatar(session, instance, registry)})
+				asset := effectiveCharacterAvatar(session, instance, registry)
+				response.Characters = append(response.Characters, characterSummary{ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, AvatarAssetID: asset, Appearance: displayedAppearance(instance, asset)})
 			}
 			response.NextCursor = next
 		case "presets":
@@ -292,7 +295,7 @@ func (s *Server) readCharacterCatalog(w http.ResponseWriter, request *http.Reque
 			response.Presets = make([]presetSummary, 0, len(page))
 			for _, presetID := range page {
 				preset := registry.Presets[presetID]
-				response.Presets = append(response.Presets, presetSummary{ID: preset.ID, Name: preset.Name, Kind: preset.Kind, AvatarAssetID: resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID})
+				response.Presets = append(response.Presets, presetSummary{Appearance: previewAppearance(&preset), ID: preset.ID, Name: preset.Name, Kind: preset.Kind, AvatarAssetID: resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID})
 			}
 			response.NextCursor = next
 		case "actions":

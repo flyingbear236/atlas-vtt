@@ -48,7 +48,8 @@ func (a *editorAssembly) accept(c *Command, now time.Time) (bool, error) {
 	*a = editorAssembly{}
 	var final Command
 	if err := json.Unmarshal(raw, &final); err != nil || final.Seq == 0 || final.EditorChunk != nil ||
-		(final.Type != "patchObstacles" && final.Type != "editorElements") {
+		(final.Type != "patchObstacles" && final.Type != "editorElements" &&
+			!(final.Type == "npcSpawn" && final.NPCSpawn != nil && len(final.NPCSpawn.Placements) > 0 && len(final.NPCSpawn.Placements) <= maxNPCRoutesPerScene)) {
 		return false, errEditConflict
 	}
 	final.assembled = true

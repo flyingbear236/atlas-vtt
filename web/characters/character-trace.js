@@ -108,6 +108,15 @@ export class CharacterTracePanel{
   if(!this.edits.size){this.render();return false;}
   const changes=[...this.edits.entries()].map(([key,value])=>{const [kind,statId,itemId,effectId,target]=key.split(':');return {kind,statId,itemId,effectId,target,value};});
   this.pending=this.canEdit(this.snapshot)?this.save(this.snapshot,changes):null;
+  if(this.pending instanceof Promise){
+   const confirmation=this.pending;
+   confirmation.then(receipt=>{
+    if(this.pending!==confirmation)return;
+    this.pending=receipt;
+    if(!receipt){this.closeAfterSave=false;this.edits.clear();}
+    this.render();
+   });
+  }
   if(!this.pending)this.saveError='Не удалось отправить изменения. Проверьте данные или откройте расчёт заново.';
   this.render();return !!this.pending;
  }

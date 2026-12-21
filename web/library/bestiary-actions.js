@@ -1,0 +1,220 @@
+import {entryKey,rowKey,catalogue,canPlaceSaved,modeFor,saveBeforeRepeating} from './bestiary-explorer.js';
+import {libraryParent,libraryBasename} from './library-explorer.js';
+import {BLOCKS,esc,ib,btn,icon,labelForMode,menuButton,sep} from './bestiary-layout.js';
+
+const unique=entries=>[...new Map(entries.map(e=>[entryKey(e),e])).values()];
+const field=(label,inner)=>'<label class="form-field"><span>'+label+'</span>'+inner+'</label>';
+const nameField=(label,value='')=>field(label,'<input name="name" maxlength="80" placeholder="'+label+'" value="'+esc(value)+'" required autofocus>');
+const option=(id,label,chosen)=>'<option value="'+esc(id)+'" '+(chosen===id?'selected':'')+'>'+esc(label)+'</option>';
+function folders(data,chosen='',label='Папка'){
+ const tree=catalogue(data.entries,data.directories||[],'collection');
+ return field(label,'<select name="folder">'+[...tree.nodes.keys()].sort((a,b)=>a.localeCompare(b,'ru')).map(k=>option(k,k||'Коллекция (корень)',chosen)).join('')+'</select>');
+}
+
+export class BestiaryActions{
+ constructor(panel){this.p=panel;this.o=panel.o;}
+ async data(params){
+  const scene=this.o.context(),identity=this.o.identity();
+  try{
+   const data=await this.o.load(undefined,params);
+   if(this.o.allowed()&&this.o.context()===scene&&this.o.identity()===identity)return data;
+  }catch(e){this.o.toast(e.message);}
+ }
+ dialog(title,body,primary='Сохранить',sub='',danger=false){
+  const scene=this.o.context(),identity=this.o.identity(),el=document.createElement('dialog');
+  this.p.menu.hidden=true;this.p.hideTip();this.p.hidePreview();
+  el.className='bc-layer';el.setAttribute('aria-label',title);
+  el.innerHTML='<div class="modal-overlay"><form class="modal"><div class="modal-head"><div><h2>'+esc(title)+'</h2>'+(sub?'<p>'+esc(sub)+'</p>':'')+'</div>'+ib('closeModal','close','Закрыть')+'</div><div class="modal-body">'+body+'</div><div class="modal-foot"><span class="error"></span>'+btn('closeModal','Отмена','quiet')+'<button type="submit" class="'+(danger?'danger-fill':'primary')+'">'+primary+'</button></div></form></div>';
+  document.body.append(el);
+  return new Promise(resolve=>{
+   const form=el.querySelector('form');
+   el.onclose=()=>{
+    const result=el.returnValue&&this.o.allowed()&&this.o.context()===scene&&this.o.identity()===identity?new FormData(form):null;
+    result?.set('action',el.returnValue);el.remove();resolve(result);
+   };
+   el.onclick=e=>{
+    const act=e.target.closest('[data-act]')?.dataset.act;
+    if(e.target===form.parentNode||act==='closeModal')el.close('');
+    if(act==='restore')el.close('restore');
+   };
+   form.onsubmit=e=>{
+    e.preventDefault();
+    const name=form.elements.namedItem('name');
+    if(name&&!name.value.trim()){form.querySelector('.error').textContent='Укажите название.';return;}
+    el.close('submit');
+   };
+   el.showModal();form.querySelector('input[autofocus]')?.select();
+  });
+ }
+ menu(html,x,y,handle){
+  const p=this.p,m=p.menu;p.hideTip();p.hidePreview();
+  m.innerHTML=html;m.hidden=false;
+  m.style.left=Math.max(4,Math.min(x,innerWidth-m.offsetWidth-5))+'px';
+  m.style.top=Math.max(4,Math.min(y,innerHeight-m.offsetHeight-5))+'px';
+  m.onclick=ev=>{
+   const button=ev.target.closest('button');if(!button)return;
+   m.hidden=true;handle(button.dataset.act,button.dataset);
+  };
+ }
+ options(b,act){
+  const {tab,treeVisible,byFloor:sceneByFloor,flat:sceneFlat,view}=this.p;
+  const r=b.getBoundingClientRect();
+  const anchorMenu=(_,html)=>this.menu(html,r.right-215,r.bottom+3,(a,d)=>this.run(a,d));
+  if(act==='view'){anchorMenu(b,[['small','grid','Мелкие значки'],['large','large','Крупные значки'],['rows','list','Список']].map(([k,ic,t])=>menuButton('setView',ic,t+(k===view?'<span class="checkish"> ✓</span>':''),'data-view="'+k+'"')).join(''));}
+  else{let html=menuButton('toggleTree','tree',(treeVisible?'Скрыть':'Показать')+' дерево папок');if(tab==='scene')html+=sep+menuButton('toggleFloors','layers','Группировать по этажам'+(sceneByFloor?' ✓':''))+menuButton('toggleFlat','list','Без папок'+(sceneFlat?' ✓':''));if(tab==='collection')html+=sep+menuButton('newFolder','folderAdd','Создать папку')+menuButton('newCharacter','person','Создать персонажа')+menuButton('import','upload','Импорт TOML');anchorMenu(b,html);}
+ }
+ context(ev){
+  const p=this.p,x=p.explorer;if(!p.loaded||ev.target.closest('input'))return;
+  ev.preventDefault();
+  const e=p.visible.get(ev.target.closest('[data-card]')?.dataset.card);
+  if(!e){
+   const path=ev.target.closest('[data-path]')?.dataset.path??x.folder;
+   const node=x.tree.nodes.get(path);if(!node)return;
+   let html='<div class="menu-title">'+esc(node.name)+'</div>'+menuButton('open','folder','Открыть');
+   if(p.tab==='collection')html+=menuButton('newFolder','folderAdd','Создать папку')+(path?sep+menuButton('renameFolder','edit','Переименовать')+menuButton('deleteFolder','trash','Удалить папку','','danger'):'');
+   return this.menu(html,ev.clientX,ev.clientY,a=>this.run(a,{path}));
+  }
+  if(!x.selection.has(rowKey(e))){x.select(e,ev);p.syncSelection();}
+  const selected=p.selected(),entries=unique(selected),n=entries.length,c={...e,saved:canPlaceSaved(e)},isScene=p.tab==='scene';
+ const header='<div class="menu-title">'+esc(n>1?'Выбрано: '+n:c.name)+'</div>';
+ let html=header+menuButton('contextSheet','book','Открыть чарлист')+menuButton('contextFloat','float','Открыть в отдельном окне')+sep+
+ menuButton('contextPlace','clock',labelForMode('copy'),'data-mode="copy"',modeFor(c)==='copy'?'menu-preferred':'')+
+ (entries.every(canPlaceSaved)?menuButton('contextPlace','person',labelForMode('link'),'data-mode="link"',modeFor(c)==='link'?'menu-preferred':''):'')+
+ menuButton('contextMultiple','people','Создать несколько копий…')+sep;
+ if(isScene){html+=menuButton('contextCenter','search','Центрировать на персонаже')+(c.saved?menuButton('contextUnsave','person','Убрать из коллекции'):menuButton('contextSave','person','Сохранить в коллекции'))+menuButton('contextRename','edit','Переименовать','','','F2')+sep+menuButton('contextRemove','trash','Убрать со сцены','','danger','Del');}
+ else{html+=menuButton('contextDuplicate','people','Дублировать в коллекции')+menuButton('contextRename','edit','Переименовать','','','F2')+(c.saved?menuButton('contextMove','folder','Переместить'):menuButton('contextSave','person','Сохранить в коллекции'))+sep+(c.saved?menuButton('contextUnsave','trash','Удалить','','danger','Del'):'');}
+  this.menu(html,ev.clientX,ev.clientY,async(a,d)=>{
+   switch(a){
+    case 'contextSheet':case 'contextFloat':return p.openSheet(e,a==='contextFloat');
+    case 'contextCenter':return this.o.center(e);
+    case 'contextPlace':return p.start(entries,d.mode);
+    case 'contextMultiple':{
+     const max=Math.floor(512/n);
+     if(!max)return this.o.toast('Выберите до 512 персонажей');
+     const f=await this.dialog('Создать несколько копий',field('Количество персонажей (1–'+max+')','<input name="count" type="number" min="1" max="'+max+'" value="'+Math.min(10,max)+'" required autofocus>'),'Разместить на карте',n===1?e.name:'Выбрано: '+n);
+     if(f)p.start(entries,'copy',Number(f.get('count')));return;
+    }
+    case 'contextRemove':return this.remove(n===1?[e]:selected);
+    case 'contextDuplicate':return this.duplicate(entries);
+    case 'contextRename':return this.rename(e);
+    case 'contextSave':return this.saveEntry(e);
+    case 'contextUnsave':return this.unsave(entries);
+    case 'contextMove':{
+     const f=await this.dialog('Переместить в папку',folders(p.data,x.folder,'Папка назначения'),'Переместить',n===1?e.name:'Выбрано: '+n);
+     if(f)this.move(entries,f.get('folder'));return;
+    }
+   }
+  });
+ }
+ async run(a,{path=this.p.explorer.folder,view}={}){
+  const p=this.p;
+  switch(a){
+   case 'toggleTree':p.treeVisible=!p.treeVisible;break;
+   case 'toggleFloors':p.byFloor=!p.byFloor;p.flat=false;break;
+   case 'toggleFlat':p.flat=!p.flat;break;
+   case 'setView':p.view=view;break;
+   case 'open':return p.explorer.changeFolder(path);
+   case 'import':return this.o.add('presets');
+   case 'newCharacter':{
+    const f=await this.dialog('Создать персонажа',nameField('Имя')+folders(p.data,path)+field('При перетаскивании','<select name="mode"><option value="link">Размещать сохранённого</option><option value="copy">Создавать независимую копию</option></select>'),'Создать');
+    if(f)this.o.queue('characterCreateSaved',{characterName:f.get('name').trim(),collection:{mode:f.get('mode'),folder:f.get('folder')}});
+    return;
+   }
+   case 'newFolder':case 'renameFolder':{
+    const rename=a==='renameFolder',base=rename?libraryParent(path):path;
+    const f=await this.dialog(rename?'Переименовать папку':'Создать папку',nameField('Название',rename?libraryBasename(path):''),rename?'Сохранить':'Создать');
+    if(f)await this.organize(rename?'rename':'create',path,[base,f.get('name').trim()].filter(Boolean).join('/'));return;
+   }
+   case 'deleteFolder':
+    if(await this.dialog('Удалить папку','<p>Папка «'+esc(libraryBasename(path))+'» будет удалена. Её персонажи и вложенные папки перейдут на уровень выше.</p>','Удалить','',true))await this.organize('delete',path);
+    return;
+   default:return;
+  }
+  p.save();p.rebuild();
+ }
+ async organize(operation,path,target='',ids=[]){
+  const p=this.p;if(!p.loaded||p.tab!=='collection')return;
+  const {revision,registry}=p.data;
+  try{
+   await this.o.organize({operation,path,target,ids,revision,registry,sceneId:this.o.context(),tab:'collection'});
+   p.refresh();
+  }catch(e){this.o.toast(e.message);p.changed();}
+ }
+ move(entries,target){return this.organize('move','',target,unique(entries).map(entryKey));}
+ update(e,persistent,collection={},characterName){
+  return this.o.queue('characterSetPersistent',{[e.preset?'presetId':'characterId']:e.id,persistent,collection,characterName});
+ }
+ async rename(e){
+  const f=await this.dialog('Переименовать персонажа',nameField('Название',e.name));
+  if(f)this.update(e,canPlaceSaved(e),{},f.get('name').trim());
+ }
+ duplicate(entries,folder){
+  for(const e of unique(entries)){
+   const source=e.preset?{presetId:e.id}:{};
+   if(!this.o.queue('characterCreateSaved',{...source,characterName:(e.name.slice(0,72)+' — копия'),collection:{source:e.preset?'':e.id,folder:folder??e.folder??''}}))break;
+  }
+ }
+ async saveEntry(e,loaded){
+  const data=loaded||this.p.data||await this.data();if(!data)return;
+  const f=await this.dialog('Сохранить в коллекции',nameField('Имя персонажа',e.name)+folders(data,e.folder),'Сохранить','Текущее здоровье, предметы и изменения сохранятся.');
+  if(f)this.update(e,true,{folder:f.get('folder'),mode:'link'},f.get('name').trim());
+ }
+ async unsave(entries){
+  const list=unique(entries).filter(canPlaceSaved);if(!list.length)return;
+  const count=list.filter(e=>!e.references).length;
+  const msg=(list.length===1?'Удалить «'+list[0].name+'» из коллекции?':'Убрать '+list.length+' персонажей из коллекции?')+(count<list.length?' Токены на сценах и их текущее состояние сохранятся. После удаления последнего токена персонаж исчезнет.':'')+(count?' Без токенов будут удалены из коллекции: '+count+'.':'');
+  if(await this.dialog('Убрать из коллекции','<p>'+esc(msg)+'</p>','Убрать','',true))for(const e of list)if(!this.update(e,false))break;
+ }
+ async remove(entries){
+  if(this.p.tab!=='scene')return this.unsave(entries);
+  if(await this.dialog('Убрать со сцены','<p>Убрать токены со сцены ('+entries.length+')? Несохранённые персонажи исчезнут вместе с последним токеном.</p>','Убрать','',true))this.o.remove(entries);
+ }
+ async persistence(id,preset=false){
+  const data=await this.data(),e=data?.entries.find(x=>!!x.preset===preset&&x.id===id);
+  if(e)return canPlaceSaved(e)?this.unsave([e]):this.saveEntry(e,data);
+ }
+ async settings(id,preset,token){
+  const data=await this.data(),e=data?.entries.find(x=>!!x.preset===preset&&x.id===id);
+  if(!e)return;
+  const src=e.source&&(data.entries.find(x=>entryKey(x)===e.source)||(e.sourceName&&{name:e.sourceName}));
+  const owners=token?.ownerIds||e.ownerIds||[],owner=owners[0]||'';
+  const placeSaved=canPlaceSaved(e);
+  const modes=[['copy','Создавать независимую копию','Новый независимый персонаж'],['link','Размещать сохранённого','Общее состояние на разных сценах']];
+  const body='<div class="sheet-modal-settings"><div class="settings-item"><h3>При перетаскивании на карту</h3>'+(placeSaved?modes.map(([mode,t,d])=>'<label class="radio-row"><input type="radio" name="mode" value="'+mode+'" '+(modeFor(e)===mode?'checked':'')+'><span>'+t+'<small class="subtle" style="display:block">'+d+'</small></span></label>').join('')+'<span class="subtle">Ctrl временно меняет способ размещения.</span>':'<p class="subtle">'+saveBeforeRepeating+'</p>')+'</div>'+
+   field('Владелец','<select name="owner" '+(e.references&&!token?'disabled':'')+'>'+option('','Ведущий',owner)+this.o.owners().map(m=>option(m.id,m.name,owner)).join('')+'</select>')+
+   (src?'<div class="settings-item"><h3>Исходные настройки</h3><span class="subtle">'+esc(src.name)+'</span>'+btn('restore',icon('reset')+' Восстановить настройки блоков')+'</div>':'')+'</div>';
+  const f=await this.dialog('Настройки персонажа',body,'Готово');if(!f)return;
+  if(f.get('action')==='restore')return this.restore(e,src,e.individual||0,data.registry);
+  const mode=f.get('mode'),next=f.get('owner'),edit={};
+  if(placeSaved&&mode!==null&&mode!==modeFor(e))edit.mode=mode;
+  if(next!==null&&next!==owner){
+   const ownerIds=next?[next]:[];
+   if(token)this.o.queue('properties',{token:{id:token.id},properties:{ownerIds}});
+   else edit.owners=ownerIds;
+  }
+  if(Object.keys(edit).length)this.update(e,canPlaceSaved(e),edit);
+ }
+ async restore(e,src,mask,expectedRegistryRevision){
+  const body=BLOCKS.map(([key,t],i)=>'<label class="check-line"><input type="checkbox" name="block" value="'+key+'" '+(mask&(1<<i)?'checked':'')+'>'+esc(t)+(mask&(1<<i)?' <span class="subtle">(индивидуально)</span>':'')+'</label>').join('')+'<p class="subtle">Текущее здоровье и расходуемые ресурсы останутся прежними.</p>';
+  const f=await this.dialog('Восстановить исходные настройки',body,'Восстановить','Источник: '+src.name);
+  if(!f)return;
+  const inheritanceBlock=f.getAll('block').join(',');
+  if(!inheritanceBlock)return this.o.toast('Выберите хотя бы один блок');
+  this.o.queue('characterResetInheritance',{characterId:e.id,expectedRegistryRevision,inheritanceBlock});
+ }
+ inCollection(id){
+  const ctx=this.p.sheetContext;
+  return this.o.allowed()&&ctx?.tab==='collection'&&ctx.session===this.o.identity()&&ctx.scene===this.o.context()&&ctx.id===id;
+ }
+ async confirmChanges(id,bits,preset=false){
+  if(!bits||(!preset&&!this.inCollection(id)))return true;
+  const result=await this.data({impact:(preset?'p:':'c:')+id,mask:bits});
+  if(!result)return false;
+  const {receivers,blocked}=result;
+  if(!receivers&&!blocked)return true;
+  const title=({1:'характеристик',2:'инвентаря',4:'эффектов',8:'полей',16:'изображений'})[bits]||'настроек персонажа';
+  const form=new Intl.PluralRules('ru').select(receivers);
+  const target=form==='one'?'персонаж':form==='few'?'персонажа':'персонажей';
+  return !!await this.dialog('Изменение '+title,'<div class="impact"><p>Изменения получ'+(form==='one'?'ит':'ат')+' <strong>'+receivers+' '+target+'</strong>.</p><p>У '+blocked+(new Intl.PluralRules('ru').select(blocked)==='one'?' персонажа ':' персонажей ')+(bits&(bits-1)?'часть блоков настроена':'этот блок настроен')+' индивидуально.</p></div>');
+ }
+}

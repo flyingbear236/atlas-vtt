@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"path"
@@ -34,6 +35,7 @@ type characterTOMLDocument struct {
 }
 
 type characterTOMLBody struct {
+	Appearance         string           `toml:"appearance_record,omitempty"`
 	TimedEffects       []TimedEffect    `toml:"timed_effects,omitempty"`
 	ID                 string           `toml:"id"`
 	Name               string           `toml:"name"`
@@ -134,6 +136,13 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 	body := characterTOMLBody{TimedEffects: instance.TimedEffects, Portrait: portrait, PortraitText: instance.PortraitText, ID: instance.ID, Name: instance.Name, PresetID: instance.PresetID, Persistent: true,
 		Materialized: instance.Materialized != nil, Artwork: artwork, ArtworkMode: mode,
 		InheritInventory: instance.InheritInventory, InheritEffects: instance.InheritEffects, InheritFields: instance.InheritFields, ResourceCurrent: characterTOMLValues(instance.ResourceCurrent), StatFieldOverrides: maps.Clone(instance.StatFieldOverrides), Inventory: inventoryTOML(instance.Inventory), EffectIDs: instance.EffectIDs}
+	if instance.Appearance != nil {
+		data, err := json.Marshal(instance.Appearance)
+		if err != nil {
+			return characterTOMLDocument{}, err
+		}
+		body.Appearance = string(data)
+	}
 	if instance.V04 != nil {
 		values := instance.V04.Values()
 		body.V04 = &values
@@ -149,7 +158,7 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 // EncodeCharacterTOML is intentionally pure: writing a character's current HP does
 // not rewrite the originating TOML or mutate the session at runtime.
 func EncodeCharacterTOML(instance CharacterInstance, media map[string]string, registry EffectiveRegistry) ([]byte, error) {
-	if instance.Persistent && len(instance.TimedEffects) == 0 && canEncodeNestedCharacter(instance, registry) {
+	if instance.Appearance == nil && instance.Persistent && len(instance.TimedEffects) == 0 && canEncodeNestedCharacter(instance, registry) {
 		if err := ValidateCharacterInstance(instance, registry); err != nil {
 			return nil, err
 		}
@@ -205,6 +214,11 @@ func DecodeCharacterTOML(data []byte, media map[string]string, registry Effectiv
 		return CharacterInstance{}, fmt.Errorf("inherited character cannot define materialized mechanics")
 	}
 	instance := CharacterInstance{TimedEffects: b.TimedEffects, ID: b.ID, Name: b.Name, PresetID: b.PresetID, Persistent: true, ArtworkPath: b.Artwork, PortraitPath: b.Portrait, PortraitText: b.PortraitText}
+	record, err := decodeAppearance(b.Appearance)
+	if err != nil {
+		return CharacterInstance{}, err
+	}
+	instance.Appearance = record
 	if b.ArtworkMode == "placeholder" {
 		empty := ""
 		instance.AvatarAssetID = &empty
@@ -298,7 +312,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 	if !ok || origin.Source == "" {
 		return canonical, nil
 	}
-	if instance.InheritInventory || instance.InheritEffects || instance.InheritFields || instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") || strings.Contains(origin.Source, "inventory") || strings.Contains(origin.Source, "effect_ids") || strings.Contains(origin.Source, "ruleset_v04") || strings.Contains(origin.Source, "stat_field_overrides") || strings.Contains(origin.Source, "inherit_") {
+	if instance.Appearance != nil || instance.InheritInventory || instance.InheritEffects || instance.InheritFields || instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") || strings.Contains(origin.Source, "inventory") || strings.Contains(origin.Source, "effect_ids") || strings.Contains(origin.Source, "ruleset_v04") || strings.Contains(origin.Source, "stat_field_overrides") || strings.Contains(origin.Source, "inherit_") {
 		source := []byte(origin.Source)
 		matches := func(data []byte) bool {
 			original, err := DecodeCharacterTOML(data, session.Ruleset.Media, registry)
@@ -386,7 +400,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 func sameCharacterDocument(left, right characterTOMLDocument) bool {
 	a, b := left.Character, right.Character
 	return left.SchemaVersion == right.SchemaVersion && a.ID == b.ID && a.Name == b.Name && a.PresetID == b.PresetID &&
-		a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.InheritInventory == b.InheritInventory && a.InheritEffects == b.InheritEffects && a.InheritFields == b.InheritFields && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
+		a.Appearance == b.Appearance && a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.InheritInventory == b.InheritInventory && a.InheritEffects == b.InheritEffects && a.InheritFields == b.InheritFields && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
 		slices.Equal(a.Actions, b.Actions) && equalCharacterTOMLMap(a.Stats, b.Stats) && equalCharacterTOMLMap(a.ResourceInitial, b.ResourceInitial) && equalCharacterTOMLMap(a.ResourceCurrent, b.ResourceCurrent)
 }
 

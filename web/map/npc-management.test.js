@@ -172,5 +172,9 @@ test('scene settings use one reliable command for speed and temporary places',()
  });
  m.opened=true;m.context=m.key();openNPCEditor(m,'global');dialog.onsubmit({preventDefault(){}});
  assert.deepEqual(sent,[['npcBehavior',{sceneId:'s',previewRevision:7,npcEdit:{
-  operation:'configure',speedScale:1.5,value:true,temporary:{count:10,weight:4,min:10,max:20}}}]]);
+  operation:'configure',speedScale:1.5,value:true,ignoreTraffic:false,temporary:{count:10,weight:4,min:10,max:20}}}]]);
+ Object.assign(values,{sceneSpeed:1,tempCount:5,tempMin:30,tempMax:60,tempWeight:1});
+ dialog.querySelector=id=>({valueAsNumber:values[id.slice(1)],checked:id!=='#useTraffic'});
+ dialog.onsubmit({preventDefault(){}});
+ assert.deepEqual(sent[1][1].npcEdit,{operation:'traffic',value:false});
 });

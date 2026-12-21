@@ -7,6 +7,7 @@ import (
 )
 
 type npcMeasurements struct {
+	Trips, TripLegs, FarLinks, RetainedTurns, BusyLegs                                 uint64
 	ZoneResamples, GoalRejects, RegionRejects, OffsetPaths, RoundedTurns, OffsetChecks uint64
 	NeighbourHits, Shots, PanicQueued, Escapes, PanicTrapped                           uint64
 	Direct, Widenings, CacheHits, BudgetStops, Blocked, SearchUS, LongestUS            uint64

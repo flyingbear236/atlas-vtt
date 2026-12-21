@@ -11,22 +11,23 @@ import (
 )
 
 type Token struct {
-	TransitionRevision  uint64   `json:"transitionRevision,omitempty"`
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	FloorID             string   `json:"floorId"`
-	LayerID             string   `json:"layerId"`
-	X                   float64  `json:"x"`
-	Y                   float64  `json:"y"`
-	Size                float64  `json:"size"`
-	Rotation            float64  `json:"rotation"`
-	LookAngle           float64  `json:"lookAngle"`
-	Color               string   `json:"color"`
-	Opacity             float64  `json:"opacity"`
-	OwnerIDs            []string `json:"ownerIds"`
-	Hidden              bool     `json:"hidden"`
-	Asset               string   `json:"asset"`
-	CharacterInstanceID string   `json:"characterInstanceId,omitempty"`
+	Appearance          *appearanceRecord `json:"-"` // presentation only, never accepted from token commands
+	TransitionRevision  uint64            `json:"transitionRevision,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	FloorID             string            `json:"floorId"`
+	LayerID             string            `json:"layerId"`
+	X                   float64           `json:"x"`
+	Y                   float64           `json:"y"`
+	Size                float64           `json:"size"`
+	Rotation            float64           `json:"rotation"`
+	LookAngle           float64           `json:"lookAngle"`
+	Color               string            `json:"color"`
+	Opacity             float64           `json:"opacity"`
+	OwnerIDs            []string          `json:"ownerIds"`
+	Hidden              bool              `json:"hidden"`
+	Asset               string            `json:"asset"`
+	CharacterInstanceID string            `json:"characterInstanceId,omitempty"`
 
 	legacyOwnerField bool
 	legacyOpacity    bool

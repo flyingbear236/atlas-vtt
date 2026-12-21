@@ -1192,7 +1192,7 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 	}
 	var renamed map[string]bool
 	for id, old := range b.before {
-		if old.Name != b.ss.CharacterInstances[id].Name {
+		if current := b.ss.CharacterInstances[id]; old.Name != current.Name || old.Appearance != current.Appearance {
 			if renamed == nil {
 				renamed = map[string]bool{}
 			}
@@ -1201,6 +1201,7 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 	}
 	if len(renamed) > 0 {
 		s.publishCharacterTokens(b.ss, renamed)
+		s.publishBestiaryChanged(b.ss)
 	}
 	if len(b.mechanical) > 0 {
 		if b.registry.Stats != nil {

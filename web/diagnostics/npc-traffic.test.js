@@ -66,11 +66,16 @@ test('standalone map runs without app state and renders each layer',()=>{
 
 test('routing counters remain available without recording map coordinates',()=>{
  const report={elapsedSeconds:5,measuredZoneResamples:17,measuredGoalRejects:13,measuredRegionRejects:7,
+  measuredTrips:5,measuredTripLegs:17,measuredFarLinks:4,measuredRetainedTurns:1,measuredBusyLegs:6,
+  measuredSearchUS:2345,measuredEdgeChecks:81,measuredCacheHits:101,measuredWidenings:0,
   measuredBudgetStops:3,measuredOffsetPaths:23,measuredRoundedTurns:31,measuredOffsetChecks:89};
  const header=npcReportText(report,[]).split('Сводка (JSON)')[0];
  assert.match(header,/Новая точка в зоне  17 .*до поиска  13/);
  assert.match(header,/Раздельные области при поиске  7 .*бюджет поиска  3/);
  assert.match(header,/Путей со смещением  23 .*Скруглений  31 .*отрезков  89/);
+ assert.match(header,/Принято маршрутов  5 .*на маршрут  3\.40/);
+ assert.match(header,/Дальних связей A\*  4 .*поворотов  1 .*ячейкам  6/);
+ assert.match(header,/Время поиска, мс  2\.3 .*Проверок  81/);
  assert.doesNotMatch(header,/Карта движения/);
 });
 

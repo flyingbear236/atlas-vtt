@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"planar/internal/appearance"
 	"planar/internal/board"
 	defs "planar/internal/definition"
 	"planar/internal/dice"
@@ -567,10 +568,10 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
-	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && p[1] == "stat") {
-		return "", fmt.Errorf("reaction.target_when may only read actor and target stats: %q", address)
+	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance")) {
+		return "", fmt.Errorf("reaction.target_when may only read actor and target stats or appearance: %q", address)
 	}
-	if (site.kind == "actionMode" || site.kind == "reactionPrice") && p[0] != "reaction" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && p[1] == "stat") {
+	if (site.kind == "actionMode" || site.kind == "reactionPrice") && p[0] != "reaction" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance")) {
 		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
 	}
 	switch p[0] {
@@ -672,6 +673,13 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 func (c *expressionCompiler) instanceField(kind string, path []string) (exprType, error) {
 	if len(path) == 0 {
 		return "", fmt.Errorf("expected a scalar instance field")
+	}
+	if path[0] == "appearance" && kind != "object" {
+		c.stats.usesAppearance = true
+		if len(path) != 2 || !appearance.IsTag(path[1]) {
+			return "", fmt.Errorf("unknown appearance tag %q", rulesource.Path(path))
+		}
+		return exprText, nil
 	}
 	if path[0] == "stat" && kind != "object" {
 		return c.addressType(rulesource.Path(path))

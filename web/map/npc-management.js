@@ -1,3 +1,5 @@
+import {avatarKey} from '../characters/appearance.js';
+import {ThumbnailPool} from '../characters/thumbnail-pool.js';
 import {rectangleArea} from './area-editor.js';
 import {updateAssetArea} from '../scene/asset-selection.js';
 import {NPCDiagnostics} from './npc-diagnostics.js';
@@ -142,12 +144,14 @@ export class NPCManagement{
  open(id){
   if(!this.allowed()||!this.admin)return;
   this.close();this.opened=true;this.context=this.key();
+  this.avatars=new ThumbnailPool(this.avatar);
   this.toggle.setAttribute('aria-pressed','true');this.panel.hidden=false;
   this.el('filter').value='';this.placeTab=false;
   if(id)this.ids.add(id);
   this.refresh();this.resize.observe(this.el('scroll'));
  }
  close(){
+  this.avatars?.destroy();this.avatars=null;
   this.report.close();this.toggle.setAttribute('aria-pressed','false');
   this.opened=false;this.panel.hidden=true;this.mode='';this.cursor=this.gesture=this.draft=this.brush=this.pendingSpawn=null;this.ids.clear();
   this.help.hidden=this.tools.hidden=true;this.resize.disconnect();
@@ -342,12 +346,22 @@ export class NPCManagement{
     <span class="npc-status"><span class="dot"></span><span class="status-text"></span></span>
     ${iconBtn('center','search','Центрировать на '+t.name,'data-id="'+id+'"')}</div>`;
   }).join('')||(!this.lines.length?'<p class="empty">На этаже нет подходящих NPC</p>':'');
+  const images=new Map();
   for(const row of host.querySelectorAll('[data-npc-row]')){
    const id=row.dataset.npcRow;
    if(!this.rows.has(id))this.rows.set(id,[]);
    this.rows.get(id).push(row);
-   row.querySelector('.npc-avatar').style.backgroundColor=this.byID.get(id)?.color||this.color;
+   const token=this.byID.get(id),frame=row.querySelector('.npc-avatar');
+   frame.style.backgroundColor=token?.color||this.color;
+   const key=avatarKey(token?.asset,token?.appearance);
+   if(key){
+    const image=document.createElement('img');
+    image.alt='';frame.append(image);
+    if(!images.has(key))images.set(key,[]);
+    images.get(key).push(image);
+   }
   }
+  this.avatars?.sync(images);
   for(const id of this.rows.keys())this.status(id);
   this.checks();
  }

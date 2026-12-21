@@ -54,6 +54,9 @@ func seedRulesetTransitionCharacters(base, next *Session, registry EffectiveRegi
 	for id, instance := range created {
 		if removed[id] != "" {
 			instance.UnplacedOwnerIDs = base.CharacterInstances[id].UnplacedOwnerIDs
+			if saved := base.CharacterInstances[id].Appearance; saved != nil {
+				instance.Appearance = saved
+			}
 			created[id] = instance
 		}
 	}

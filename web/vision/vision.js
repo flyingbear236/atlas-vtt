@@ -1,3 +1,4 @@
+import {avatarKey} from '../characters/appearance.js';
 import {paint,mapBackground as MAP_BACKGROUND} from '../themes/theme.js';
 import {fogRasterBudget} from './fog.js';
 import {VisionPolish,MAX_POLISH_PIXELS,MIN_REVEAL_MS,revealEnabled,singleEyePaths} from './vision-polish.js';
@@ -470,7 +471,7 @@ export class VisionControls{
   for(const id of this.rows.keys())if(!wanted.has(id))this.remove(id);
   for(const t of tokens){
    let row=this.rows.get(t.id);
-   const asset=state.tokenListAvatars?.[t.id]||'';
+   const asset=avatarKey(state.tokenListAvatars?.[t.id]);
    if(row&&row.asset!==asset){this.remove(t.id);row=null;}
    if(!row){
     const button=node('button'),name=node('span'),image=node('img'),initial=node('span');

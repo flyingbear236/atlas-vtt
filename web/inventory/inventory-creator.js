@@ -229,6 +229,11 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   const seq=submit(type,payload);
   if(!seq)return;
   pending=seq;
+  if(seq instanceof Promise)seq.then(value=>{
+   if(pending!==seq)return;
+   pending=value;
+   if(!value){content.inert=footer.inert=tabs.inert=false;dialog.removeAttribute('aria-busy');}
+  });
   dialog.setAttribute('aria-busy','true');
   content.inert=footer.inert=tabs.inert=true;
  }

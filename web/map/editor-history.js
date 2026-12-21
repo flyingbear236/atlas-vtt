@@ -10,7 +10,7 @@ export function sendEdit(cmd,send){
     const {element,elementProperties,...meta}=cmd;
     return send({...meta,type:'editorElements',editorElements:[{operation:'elementInsert',id:element.id,floorId:p.floorId,layerId:p.layerId,zOrder:Math.ceil(p.zOrder)}]});
   }
- if(!['patchObstacles','editorElements'].includes(cmd.type))return send(cmd);
+ if(!['patchObstacles','editorElements'].includes(cmd.type)&&!(cmd.type==='npcSpawn'&&cmd.npcSpawn?.placements?.length))return send(cmd);
  const bytes=encoder.encode(JSON.stringify(cmd)),patch=cmd.obstaclePatch;
  const entries=patch?Object.keys(patch.nodes||{}).length+Object.keys(patch.segments||{}).length+(patch.remove?.length||0):0;
  if(bytes.length<=12*1024&&entries<=128)return send(cmd);

@@ -42,6 +42,7 @@ type characterTokenMutation struct {
 }
 
 type characterMutation struct {
+	oldBestiary          *bestiaryFolders
 	session              *Session
 	oldRuleset           RulesetSnapshot
 	oldRegistryRevision  uint64
@@ -148,6 +149,9 @@ func (mutation *characterMutation) setToken(sceneID string, scene *Scene, old To
 }
 
 func (mutation *characterMutation) rollback() {
+	if mutation.oldBestiary != nil {
+		mutation.session.Bestiary = *mutation.oldBestiary
+	}
 	if mutation.campaignTouched {
 		mutation.session.Ruleset = mutation.oldRuleset
 	}
@@ -273,11 +277,14 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		if !exists {
 			return errors.New("character not found")
 		}
-		instance, err = resetCharacterInheritance(instance, registry, command.InheritanceBlock)
+		instance, err = restoreCollectionBlocks(session, instance, registry, command.InheritanceBlock)
 		if err != nil {
 			return err
 		}
 		mutation.setInstance(instance)
+		if collectionDiff(mutation.instances[instance.ID].instance, instance)&imagesBlock != 0 {
+			mutation.refreshAssets()
+		}
 		mutation.resultCharacterID = instance.ID
 	case "characterCreateSaved":
 		if command.CharacterDefinitionID != "" {
@@ -286,6 +293,11 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		instance, err := createCharacterInstance(session, command, registry)
 		if err != nil {
 			return err
+		}
+		if command.Collection != nil {
+			if err := mutation.configureCollection(&instance, command, registry, true); err != nil {
+				return err
+			}
 		}
 		instance.Persistent = true
 		instance.UnplacedOwnerIDs, _ = normalizeOwnerIDs(command.Token.OwnerIDs)
@@ -394,7 +406,8 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		mutation.resultCharacterID = instance.ID
 	case "characterLink":
-		if session.CharacterInstances[command.CharacterID].ID == "" {
+		character := session.CharacterInstances[command.CharacterID]
+		if character.ID == "" {
 			return errors.New("character not found")
 		}
 		scene, token, err := characterTargetToken(session, sceneID, command.TokenID)
@@ -403,6 +416,9 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		old := cloneToken(token)
 		oldCharacterID := token.CharacterInstanceID
+		if oldCharacterID != character.ID && !character.Persistent && len(session.characterReferences[character.ID]) > 0 {
+			return errors.New(saveCharacterBeforeRepeating)
+		}
 		token.CharacterInstanceID = command.CharacterID
 		mutation.setToken(sceneID, scene, old, token)
 		mutation.gcCharacter(oldCharacterID)
@@ -422,12 +438,27 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		mutation.resultCharacterID = command.CharacterID
 	case "characterSetPersistent":
+		if command.Collection != nil && command.PresetID != "" && command.CharacterID == "" {
+			if err := mutation.configurePreset(command, registry); err != nil {
+				return err
+			}
+			break
+		}
 		if command.Persistent == nil {
 			return errors.New("persistent value is required")
 		}
 		instance, exists := session.CharacterInstances[command.CharacterID]
 		if !exists {
 			return errors.New("character not found")
+		}
+		if instance.Persistent && !*command.Persistent && len(session.characterReferences[instance.ID]) > 1 {
+			return errors.New("Сначала уберите лишние токены персонажа со сцен")
+		}
+		if command.Collection != nil {
+			if err := mutation.configureCollection(&instance, command, registry, false); err != nil {
+				return err
+			}
+			mutation.setInstance(instance)
 		}
 		if instance.Persistent != *command.Persistent {
 			instance.Persistent = *command.Persistent
@@ -790,6 +821,11 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		return errors.New("unknown character command")
 	}
 
+	if command.Type != "characterResetInheritance" && command.Type != "characterResourceCurrentSet" && command.Type != "characterResourceCurrentReset" {
+		if err := mutation.syncCollection(command.CharacterID, memberIsGM(member) && command.Collection != nil && command.Collection.Propagate); err != nil {
+			return err
+		}
+	}
 	switch command.Type {
 	case "characterResetInheritance", "characterCreate", "characterEdit", "characterNameSet", "characterStatSet", "characterStatReset", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterItemRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove", "characterTraceEdit",
 		"characterResourceInitialSet", "characterResourceCurrentSet", "characterResourceCurrentReset":
@@ -869,6 +905,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		changes = newChangeBuilder(session, sceneID, peer.member.ID, command, stream, digest, currentChangeRevisions(session, sceneID))
 	}
 	issue := session.combatIssue(command)
+	if issue == "" && command.Collection != nil && (!memberIsGM(peer.member) || peer.playerPreview) {
+		issue = "Действие доступно ведущему"
+	}
 	if issue == "" && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove") && peer.playerPreview {
 		issue = "Действие доступно ведущему"
 	} else if issue == "" {
@@ -877,7 +916,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			mutation.rollback()
 		}
 	}
-	if mutation.registryChanged || mutation.itemArtworkChanged || mutation.token != nil || mutation.oldAssets != nil {
+	if mutation.oldBestiary != nil || mutation.registryChanged || mutation.itemArtworkChanged || mutation.token != nil || mutation.oldAssets != nil {
 		changes = nil
 	}
 	if issue == "" && session.CombatSceneID != "" && (changes == nil || sceneID != session.CombatSceneID) {
@@ -952,7 +991,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 				s.publishMapState(session, sc)
 			}
 		}
-		if command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
+		if command.Type == "characterResetInheritance" || command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
 			s.publishCharacterTokens(session, mutation.changedCharacters)
 		}
 		derivedResourcesChanged := session.Ruleset.Registry.statPlan != nil &&
@@ -977,7 +1016,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			}
 		}
 		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
-		if bestiaryCharacterMetadataChanged(mutation) {
+		if mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {
 			s.publishBestiaryChanged(session)
 		}
 	}

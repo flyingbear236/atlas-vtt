@@ -45,7 +45,11 @@ func TestCharacterWatchCrossSceneRevisionRevocationAndReconnect(t *testing.T) {
 	read(t, gmWS, "campaignSnapshot")
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "watch-setup", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["cross-a"], PresetID: "wolf"})
 	characterID := characterIDFromACK(t, read(t, gmWS, "ack"))
-	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "watch-setup", Seq: 2, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["cross-b"], CharacterID: characterID})
+	writeCharacterCommand(t, gmWS, Command{Type: "characterSetPersistent", Client: "watch-setup", Seq: 2, CharacterID: characterID, Persistent: boolPointer(true)})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
+		t.Fatal(issue)
+	}
+	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "watch-setup", Seq: 3, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["cross-b"], CharacterID: characterID})
 	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}

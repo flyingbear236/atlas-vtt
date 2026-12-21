@@ -112,6 +112,8 @@ func (r *actionExecution) savedField(draft *CharacterInstance, ref ActionInstanc
 		return defs.StatValue{}, nil, fmt.Errorf("unknown item field")
 	}
 	switch path[0] {
+	case "appearance":
+		return savedAppearance(draft, path)
 	case "stat":
 		return r.savedStat(draft, path)
 	case "name":

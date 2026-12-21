@@ -1,3 +1,5 @@
+import {avatarKey} from '../characters/appearance.js';
+import {ThumbnailPool} from '../characters/thumbnail-pool.js';
 import {combatHead} from '../map/combat-history.js';
 
 const links=[
@@ -42,7 +44,8 @@ function actions(...items){
 }
 
 export class CombatTracker {
- constructor(tools,localEffects,{openSettings,focusActor,undoTurn}){
+ constructor(tools,localEffects,{openSettings,focusActor,undoTurn,avatar}){
+  this.avatars=new ThumbnailPool(avatar);
   this.tools=tools;this.effects=localEffects;this.focusActor=focusActor;
   const root=this.root=node('div','map-tool-panel map-initiative');
   root.hidden=true;
@@ -86,6 +89,16 @@ export class CombatTracker {
   this.labels=node('div','combat-roster-label');
   this.labels.append(node('span','','Иниц.'),node('span','','Персонаж'));
   this.list=node('div','map-initiative-list combat-roster-list');
+  this.visibleAvatars=new Set();
+  if(typeof IntersectionObserver!=='undefined'){
+   this.avatarObserver=new IntersectionObserver(entries=>{
+    for(const entry of entries){
+     if(entry.isIntersecting&&this.list.contains(entry.target))this.visibleAvatars.add(entry.target);
+     else this.visibleAvatars.delete(entry.target);
+    }
+    this.syncAvatars();
+   },{root:this.list,rootMargin:'64px'});
+  }
   this.bindRoster();
   this.footer=node('div','combat-footer');
   this.footer.append(this.start,this.end);
@@ -218,6 +231,15 @@ export class CombatTracker {
    this.move(row,down?row.nextElementSibling:row.previousElementSibling,down);
   };
  }
+ syncAvatars(){
+  const images=new Map();
+  for(const image of this.visibleAvatars){
+   const key=image.dataset.avatar;
+   if(!images.has(key))images.set(key,[]);
+   images.get(key).push(image);
+  }
+  this.avatars.sync(images);
+ }
  refreshLinks(){
   if(!this.tools.isGM())return;
   const values=combatLinkValues(this.tools.getState(),this.effects?.querySelector('select')?.value||'temporary');
@@ -243,9 +265,16 @@ export class CombatTracker {
   this.next.disabled=!gm||!!turn.maneuver||!entries.length||!!tools.pendingTurn;
   this.focus.disabled=!turn.active;
   this.refreshPrevious();this.refreshLinks();
+  const avatars=entries.map(({tokenId})=>{
+   const token=state.tokenCatalog?.[tokenId]||state.tokens?.[tokenId];
+   return avatarKey(token?.asset||state.tokenListAvatars?.[tokenId],token?.appearance);
+  });
   const key=JSON.stringify([gm,battle,turn.otherCombat,turn.round,turn.active,!!turn.maneuver,entries]);
-  if(key===this.key)return;
+  if(key===this.key&&avatars.every((value,i)=>value===this.avatarKeys?.[i]))return;
+  this.avatarKeys=avatars;
   this.key=key;
+  this.avatarObserver?.disconnect();
+  this.visibleAvatars.clear();
   this.roster=new Set(entries.map(e=>e.tokenId));
   this.round.textContent=(turn.otherCombat?'Бой на другой сцене':battle?(turn.round?'Раунд '+turn.round:'Ожидание участников'):'Подготовка')+' · '+entries.length+' в списке';
   this.labels.hidden=!entries.length;
@@ -254,7 +283,7 @@ export class CombatTracker {
   const scroll=this.list.scrollTop;
   this.list.replaceChildren();
   if(!entries.length)this.list.append(node('p','muted',gm?'Добавьте персонажей с карты.':'Нет участников'));
-  for(const entry of entries){
+  for(const [index,entry] of entries.entries()){
    const name=entry.name||'Токен',id=entry.tokenId,active=battle&&id===turn.active;
    const pending=!entry.score,disabled=!gm||!!turn.maneuver;
    const row=node('div','combat-person'+(active?' active':'')+(pending?' pending':''));
@@ -272,6 +301,14 @@ export class CombatTracker {
    };
    const label=node('div','combat-person-name');label.title=name;
    label.onclick=()=>this.focusActor({tokenId:id},false);
+   const avatar=avatars[index];
+   if(avatar){
+    const image=node('img','combat-avatar');
+    image.alt='';label.append(image);
+    image.dataset.avatar=avatar;
+    if(this.avatarObserver)this.avatarObserver.observe(image);
+    else this.visibleAvatars.add(image);
+   }
    label.append(node('strong','',name));
    if(pending)label.append(node('small','','Задайте инициативу'));
    else if(active)label.append(node('small','turn-now','Сейчас ходит'));
@@ -288,6 +325,7 @@ export class CombatTracker {
    this.list.append(row);
    if(focus===id)grip.focus({preventScroll:true});
   }
+  this.syncAvatars();
   this.list.scrollTop=scroll;
  }
 }

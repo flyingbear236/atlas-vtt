@@ -55,6 +55,11 @@ type CharacterMechanicalState struct {
 }
 
 type CharacterInstance struct {
+	Appearance         *appearanceRecord         `json:"appearance,omitempty"`
+	CopySource         string                    `json:"copySource,omitempty"`
+	LocalBlocks        uint8                     `json:"localBlocks,omitempty"`
+	CollectionRoot     bool                      `json:"collectionRoot,omitempty"`
+	PlacementMode      string                    `json:"placementMode,omitempty"`
 	TimedEffects       []TimedEffect             `json:"timedEffects,omitempty"`
 	ID                 string                    `json:"id"`
 	PresetID           string                    `json:"presetId,omitempty"`
@@ -131,6 +136,12 @@ type EffectiveCharacter struct {
 }
 
 func NewCharacterInstance(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
+	instance := characterBase(instanceID, preset)
+	instance.Appearance = presetAppearance(preset, id())
+	return instance
+}
+
+func characterBase(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
 	instance := CharacterInstance{ID: instanceID, Name: defs.DefaultCharacterName}
 	if preset != nil {
 		instance.PresetID = preset.ID

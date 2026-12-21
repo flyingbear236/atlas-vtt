@@ -629,7 +629,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 			result.SheetVisible = session.Ruleset.sheetVisibility(result.SheetEntries, effective)
 		}
 		if statValuesChanged ||
-			!reflect.DeepEqual(previous.Instance.V04, instance.V04) || previous.Instance.Name != instance.Name {
+			previous.Instance.Appearance != instance.Appearance || !reflect.DeepEqual(previous.Instance.V04, instance.V04) || previous.Instance.Name != instance.Name {
 			result.ActionPreviews = actionPreviewsForSheet(session.Ruleset, instance, effective, registry)
 		}
 		return result, nil

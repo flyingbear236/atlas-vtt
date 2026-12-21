@@ -1,3 +1,4 @@
+import {tokenPortrait} from '../characters/appearance.js';
 import {currentTokenPosition,headingStep,normalizeHeading} from './token-controls.js';
 import {playRemoteTokenPosition,segmentHeading} from './motion-playback.js';
 import {passageProgress} from '../vision/maneuver-sight.js';
@@ -207,7 +208,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
+export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
@@ -232,8 +233,12 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   const opacity=alpha*(t.hidden?.45:1)*(t.opacity??1)*(history?1:revealAlpha?.(t.id)??1);
   if(opacity>0&&npc?.has(t.id))npcDrawn?.add(t.id);
   if(!history&&hover&&opacity>0&&(hover.x-x)**2+(hover.y-y)**2<=(diameter/2)**2)hoveredId=t.id;
-  const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):null,spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
-  items.push({t,history,x,y,diameter,spec,outside,name,alpha:opacity,heading:v.heading});
+  const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):tokenPortrait(t.appearance),spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
+  // Only the clicked token controls movement, vision and actions. Share the visual selection.
+  const character=t.characterInstanceId;
+  const marked=!history&&(t.id===selected||!!character&&(character===selectedCharacterId||markedCharacters?.has(character)));
+  const highlighted=!history&&!!character&&character===hoveredCharacterId;
+  items.push({t,history,x,y,diameter,spec,outside,name,marked,highlighted,alpha:opacity,heading:v.heading});
  };
  for(const t of candidates.values()){
   const prior=visuals.get(t.id);
@@ -268,7 +273,7 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
  if(sight?.report.floorId===floorId){
   for(const {face,pose} of sight.poses.values())addItem(face.token,pose,face);
  }
- artwork.begin(items.flatMap(i=>i.diameter>=24||i.t.id===selected?[i.spec.key,`label:${appearance.id}:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
+ artwork.begin(items.flatMap(i=>i.diameter>=24||i.marked?[i.spec.key,`label:${appearance.id}:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
  const paintItem=(ctx,item,collectHeadings)=>{const {t,x,y,diameter,spec,outside,name}=item;ctx.globalAlpha=item.alpha;const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
   const display=item.history?item.history.display:characterDisplays?.[t.characterInstanceId],status=visualCombatStatus(display),outOfCombat=!!(!item.history&&participants&&t.characterInstanceId&&!participants.has(t.id)),active=!item.history&&participants&&initiative.turnIndicator!=='none'&&initiative.active===t.id,arrow=active&&initiative.turnIndicator==='arrow';
   if(status||outOfCombat){ctx.save();ctx.beginPath();ctx.arc(x,y,diameter/2,0,Math.PI*2);ctx.clip();ctx.fillStyle=status?.color||paint.muted;ctx.globalAlpha=item.alpha*.56;ctx.fillRect(x-diameter/2,y-diameter/2,diameter,diameter);ctx.restore();}
@@ -277,7 +282,8 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
    ctx.fillStyle='#6fdbff';ctx.strokeStyle='#13222b';ctx.lineWidth=1;
    ctx.beginPath();ctx.moveTo(x-9,tip-12);ctx.lineTo(x+9,tip-12);ctx.lineTo(x,tip);ctx.closePath();ctx.fill();ctx.stroke();
   }else if(active){ctx.beginPath();ctx.arc(x,y,diameter/2+9,0,Math.PI*2);ctx.strokeStyle='#6fdbff';ctx.lineWidth=3;ctx.stroke();}
-  if(!item.history&&t.id===selected||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:'#f6a14e';ctx.lineWidth=outside?3:2;ctx.stroke();}
+  if(item.marked||outside){ctx.beginPath();ctx.arc(x,y,diameter/2+5,0,Math.PI*2);ctx.strokeStyle=outside?paint.bad:'#f6a14e';ctx.lineWidth=outside?3:2;ctx.stroke();}
+  if(item.highlighted){ctx.beginPath();ctx.arc(x,y,Math.max(14,diameter/2+(item.marked||outside?13:5)),0,Math.PI*2);ctx.strokeStyle=paint.accent;ctx.lineWidth=2;ctx.stroke();}
   if(combatPicks&&!item.history&&!combatPicks.has(t.id)){
    const r=diameter/2,bx=x+r*.8,by=y-r*.8;
    ctx.save();ctx.strokeStyle=ctx.fillStyle='#ffcb86';ctx.lineWidth=2;ctx.setLineDash([4,3]);
@@ -285,7 +291,7 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
    ctx.beginPath();ctx.arc(bx,by,9,0,Math.PI*2);ctx.fill();
    ctx.fillStyle='#29221b';ctx.fillRect(bx-4,by-1,8,2);ctx.fillRect(bx-1,by-4,2,8);ctx.restore();
   }
-  const showName=diameter>=24||t.id===selected,ring=active&&!arrow?11:!item.history&&t.id===selected||outside?7:0,layout=tokenLabelLayout(diameter,ring,showName);
+  const showName=diameter>=24||item.marked,ring=active&&!arrow?11:item.marked||outside?7:0,layout=tokenLabelLayout(diameter,ring,showName);
   if(arrow)layout.topBar-=20;
   if(Number.isFinite(item.heading)){
    const radius=diameter/2+ring,hovered=hoveredId===t.id;
@@ -295,7 +301,7 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
    layout.nameTop+=10;layout.bottomBar+=10;layout.topBar-=9;
   }
   if(showName){const width=Math.max(16,Math.min(650,name.length*9+10)),label=artwork.get(`label:${appearance.id}:${name}`,width,NAME_HEIGHT,g=>{g.font='11px system-ui';g.fillStyle=paint.panel+'ed';g.fillRect(0,0,width,NAME_HEIGHT);g.fillStyle=paint.text;g.textAlign='center';g.textBaseline='middle';g.fillText(name,width/2,NAME_HEIGHT/2);});if(label)ctx.drawImage(label,x-width/2,y+layout.nameTop);else{ctx.font='11px system-ui';ctx.fillStyle=paint.text;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(name,x,y+layout.nameTop+NAME_HEIGHT/2);}}
-  if((status||outOfCombat)&&(diameter>=18||t.id===selected)){ctx.save();ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const text=truncateOverlayText(ctx,[status?.label,outOfCombat?'Вне боя':''].filter(Boolean).join(' · '),Math.max(70,Math.min(200,diameter+35))),width=ctx.measureText(text).width+8;ctx.fillStyle=paint.panel+'ed';ctx.fillRect(x-width/2,y-9,width,18);ctx.fillStyle=status?paint.bad:paint.text;ctx.fillText(text,x,y);ctx.restore();}
+  if((status||outOfCombat)&&(diameter>=18||item.marked)){ctx.save();ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const text=truncateOverlayText(ctx,[status?.label,outOfCombat?'Вне боя':''].filter(Boolean).join(' · '),Math.max(70,Math.min(200,diameter+35))),width=ctx.measureText(text).width+8;ctx.fillStyle=paint.panel+'ed';ctx.fillRect(x-width/2,y-9,width,18);ctx.fillStyle=status?paint.bad:paint.text;ctx.fillText(text,x,y);ctx.restore();}
   let effectTop=layout.topBar;
   for(const config of resourceOverlays||[]){
    if(config.enabled&&drawResourceOverlay(ctx,item,config,resourceOverlayDefinitions,display,movementSettings,layout)&&config.position==='top'){
@@ -311,7 +317,7 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   if(!item.history&&item.t.id===foregroundTokenId&&deferForeground?.(item.t,visuals.get(item.t.id),()=>{
    const {t,x,y,diameter,spec,name}=item,display=characterDisplays?.[t.characterInstanceId];
    const radius=diameter/2+Math.max(24,spec.pad*diameter/spec.d);
-   const nameWidth=diameter>=24||t.id===selected?Math.max(16,Math.min(650,name.length*9+10)):0;
+   const nameWidth=diameter>=24||item.marked?Math.max(16,Math.min(650,name.length*9+10)):0;
    const hasResources=resourceOverlays?.some(c=>c.enabled&&display?.resources?.[c.statId]);
    const effects=showsTokenEffects(display,effectMode)?(display.effectNames.temporary?.length||0)+(effectMode==='all'?(display.effectNames.permanent?.length||0):0):0;
    const halfWidth=Math.max(radius,nameWidth/2+2,hasResources?92:0,effects?104:0,(visualCombatStatus(display)||participants&&t.characterInstanceId&&!participants.has(t.id))?105:0);

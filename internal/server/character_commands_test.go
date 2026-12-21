@@ -319,9 +319,25 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "cross", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["cross-a"], CharacterName: "Transient"})
 	transientID := characterIDFromACK(t, read(t, gmWS, "ack"))
-	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "cross", Seq: 2, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["cross-b"], CharacterID: transientID})
+	link := Command{Type: "characterLink", Client: "cross", Seq: 2, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["cross-b"], CharacterID: transientID}
+	writeCharacterCommand(t, gmWS, link)
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != saveCharacterBeforeRepeating {
+		t.Fatalf("expected a save requirement for the second token, got %q", issue)
+	}
+	save := Command{Type: "characterSetPersistent", Client: "cross", Seq: 3, CharacterID: transientID, Persistent: boolPointer(true)}
+	writeCharacterCommand(t, gmWS, save)
 	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
+	}
+	link.Seq = 4
+	writeCharacterCommand(t, gmWS, link)
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
+		t.Fatal(issue)
+	}
+	save.Seq, save.Persistent = 5, boolPointer(false)
+	writeCharacterCommand(t, gmWS, save)
+	if issue := ackError(t, read(t, gmWS, "ack")); issue == "" {
+		t.Fatal("removed a saved character with two tokens from the collection")
 	}
 	writeCharacterCommand(t, gmWS, Command{Type: "delete", Client: "cross-delete", Seq: 1, SceneID: fixture.sceneA.ID, Token: Token{ID: fixture.tokens["cross-a"]}})
 	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
@@ -330,9 +346,14 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	fixture.server.mu.Lock()
 	if _, exists := fixture.session.CharacterInstances[transientID]; !exists || len(fixture.session.characterReferences[transientID]) != 1 {
 		fixture.server.mu.Unlock()
-		t.Fatal("cross-scene reference did not protect transient character")
+		t.Fatal("cross-scene reference did not survive token deletion")
 	}
 	fixture.server.mu.Unlock()
+	save.Seq = 6
+	writeCharacterCommand(t, gmWS, save)
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
+		t.Fatal(issue)
+	}
 
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "persistent", Seq: 1, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["lancelot"], CharacterName: "Persistent"})
 	persistentID := characterIDFromACK(t, read(t, gmWS, "ack"))
@@ -435,7 +456,11 @@ func TestCharacterGCIndexRelinkSceneDeleteAndSaveRollback(t *testing.T) {
 	sceneOnlyID := characterIDFromACK(t, read(t, gmWS, "ack"))
 	writeCharacterCommand(t, gmWS, Command{Type: "characterCreate", Client: "scene-gc", Seq: 2, SceneID: fixture.sceneA.ID, TokenID: fixture.tokens["wolf2"], CharacterName: "Shared"})
 	sharedID := characterIDFromACK(t, read(t, gmWS, "ack"))
-	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "scene-gc", Seq: 3, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["return"], CharacterID: sharedID})
+	writeCharacterCommand(t, gmWS, Command{Type: "characterSetPersistent", Client: "scene-gc", Seq: 3, CharacterID: sharedID, Persistent: boolPointer(true)})
+	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
+		t.Fatal(issue)
+	}
+	writeCharacterCommand(t, gmWS, Command{Type: "characterLink", Client: "scene-gc", Seq: 4, SceneID: fixture.sceneB.ID, TokenID: fixture.tokens["return"], CharacterID: sharedID})
 	if issue := ackError(t, read(t, gmWS, "ack")); issue != "" {
 		t.Fatal(issue)
 	}

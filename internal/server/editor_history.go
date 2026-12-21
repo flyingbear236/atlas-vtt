@@ -456,12 +456,13 @@ func editMap[T any](b *changeBuilder, kind string, old, next map[string]T) {
 }
 
 type editorBefore struct {
-	floors      map[string]board.Floor
-	layers      map[string]Layer
-	elements    map[string]SceneElement
-	transitions map[string]Transition
-	behavior    *npcBehavior
-	tokens      map[string]Token
+	floors           map[string]board.Floor
+	layers           map[string]Layer
+	elements         map[string]SceneElement
+	transitions      map[string]Transition
+	behavior         *npcBehavior
+	linkedCharacters map[string]bool
+	tokens           map[string]Token
 }
 
 func captureEditor(sc *Scene, c Command) (v editorBefore) {
@@ -501,6 +502,9 @@ func (v editorBefore) record(ss *Session, b *changeBuilder, sc *Scene, c Command
 			}
 			b.record(changeKey{SceneID: sc.ID, Entity: "editorToken", ID: id}, nil, false, t, true)
 			cid := t.CharacterInstanceID
+			if v.linkedCharacters[cid] {
+				continue
+			}
 			instance := ss.CharacterInstances[cid]
 			files = append(files, t.Asset, characterPortraitAsset(ss, instance))
 			if instance.AvatarAssetID != nil {

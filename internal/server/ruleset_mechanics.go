@@ -53,6 +53,9 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 			return CharacterInstance{}, fmt.Errorf("unknown character definition %q", id)
 		}
 		instance, err := decodeNestedCharacter(id, definition, registry)
+		if err == nil && instance.Appearance == nil {
+			instance.Appearance = presetAppearance(nil, newAppearanceSeed())
+		}
 		if err == nil {
 			err = initializeInventoryResources(instance.Inventory, registry.Objects)
 		}
@@ -250,6 +253,9 @@ func characterInstanceBindings(instance CharacterInstance) map[string]any {
 		maps.Copy(fields, instance.V04.Values())
 	}
 	fields["id"], fields["name"] = instance.ID, instance.Name
+	if instance.Appearance != nil {
+		fields["appearance"] = appearanceBindings(instance.Appearance)
+	}
 	return fields
 }
 
@@ -418,6 +424,7 @@ func (s RulesetSnapshot) sheetVisibility(entries map[string]sheet.Entry, effecti
 
 // Compiled addresses are shared by projections of the same ruleset.
 type statPlan struct {
+	usesAppearance           bool
 	steps                    []statStep
 	constants                map[string]any
 	types                    map[string]defs.StatType
@@ -509,6 +516,9 @@ func projectCharacterStatsInternal(instance CharacterInstance, preset *Character
 			}
 		}
 		state.activeEffects = effects
+	}
+	if actorFields == nil && instance.Appearance != nil && registry.statPlan != nil && registry.statPlan.usesAppearance {
+		actorFields = characterInstanceBindings(instance)
 	}
 	if actorFields == nil && instance.V04 != nil {
 		actorFields = instance.V04.Values()

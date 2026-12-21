@@ -6,6 +6,27 @@ import {runInNewContext} from 'node:vm';
 import {VisionPredictor} from '../vision/vision-prediction.js';
 import {visionContains} from '../vision/vision.js';
 
+test('selection rings follow visible placements, without selecting independent copies or unlinked tokens',()=>{
+ const entries=['hero','hero','copy',undefined,undefined].map((characterInstanceId,i)=>({
+  id:'t'+i,characterInstanceId,name:'Стрелок',x:20+i*50,y:30,floorId:'f',size:20
+ }));
+ function rings(options){
+  const result=[];
+  drawTokens({
+   ctx:{save(){},restore(){},setTransform(){},drawImage(){},beginPath(){},arc(x){result.push(x);},stroke(){}},
+   camera:{x:0,y:0,scale:1},viewport:{w:260,h:100},dpr:1,tokens:Object.fromEntries(entries.map(t=>[t.id,t])),
+   index:{query:()=>entries},visuals:new Map(),moving:new Set(),queue:[],artwork:{begin(){},get:()=>({})},
+   delta:16,floorId:'f',headingWedges:[],...options
+  });
+  return result;
+ }
+ assert.deepEqual(rings({selected:'t0'}),[20,70]);
+ assert.deepEqual(rings({hoveredCharacterId:'hero'}),[20,70]);
+ assert.deepEqual(rings({markedCharacters:new Set(['hero'])}),[20,70]);
+ assert.deepEqual(rings({selected:'t3'}),[170]);
+ assert.deepEqual(rings({}),[]);
+});
+
 test('confirmed combat animation uses the exact server segment and configured duration',()=>{
  const move=startConfirmedCombatMove({x:10,y:20},{x:70,y:50},1000,600);
  assert.deepEqual(confirmedCombatPose(move,900),{x:10,y:20,done:false});

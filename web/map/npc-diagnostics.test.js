@@ -52,7 +52,7 @@ function sample(n){
   activity:activitySummary({config:{actors:{secret:{enabled:true},b:{enabled:true},off:{enabled:false}}},
    statuses:{secret:{activity:'В пути · Secret Tavern'},b:{stop:'повтор позже'}}}),
   work:{Searches:n*4,Decisions:n*2,Retries:n,EdgeChecks:n*200,GraphBuilds:0,AuraPairs:0,SightSchedules:n,PlanMessages:n*3,PlanEntries:n*2},
-  nav:{PacketBytes:4096*n,Direct:n,Blocked:n,Widenings:n,CacheHits:n*20,SearchUS:8000*n,LongestUS:3000,BudgetStops:n,Events:n*15,LateEvents:0},
+  nav:{Trips:3*n,TripLegs:12*n,FarLinks:5*n,RetainedTurns:n,BusyLegs:2*n,PacketBytes:4096*n,Direct:n,Blocked:n,Widenings:n,CacheHits:n*20,SearchUS:8000*n,LongestUS:3000,BudgetStops:n,Events:n*15,LateEvents:0},
   cpu:3*n,heap:1048576,alloc:2097152*n,gc:n,edges:20,nodes:12,
   wsIn:1024*n,wsOut:8192*n,npcOut:2048*n,queued:0,rtt:14,db:null,
   client:{playing:1,tileBytes:0,images:1048576,disk:null,diskReads:0,diskWrites:0}
@@ -61,6 +61,8 @@ function sample(n){
 
 test('diagnostic report separates traffic, CPU, timing and unavailable data without exporting names',()=>{
  const r=intervalStats(sample(1),sample(2),[16,61,17,15],12,1);
+ assert.equal(r.trips,3);assert.equal(r.legsPerTrip,4);
+ assert.equal(r.farLinks,5);assert.equal(r.retainedTurns,1);assert.equal(r.busyLegs,2);
  assert.equal(r.cpuCores,1.5);
  assert.equal(r.downKBps,4);assert.equal(r.upKBps,.5);assert.equal(r.npcKBps,1);assert.equal(r.sceneNpcKBps,2);
  assert.equal(r.allocMBps,1);assert.equal(r.jsMB,null);assert.equal(r.dbMS,null);

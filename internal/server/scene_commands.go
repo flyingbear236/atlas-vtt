@@ -147,7 +147,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			var err error
-			restore, err = scene.spawnNPCs(session, command, &clock)
+			restore, err = scene.spawnTokenBatch(session, command, &clock, &editorBase)
 			if err != nil {
 				issue = err.Error()
 				break

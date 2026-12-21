@@ -104,12 +104,18 @@ export function npcReportText(report, samples, fov, profile){
    'Раздельные области при поиске  '+report.measuredRegionRejects+' · Исчерпан бюджет поиска  '+report.measuredBudgetStops,
    'Путей со смещением  '+report.measuredOffsetPaths+' · Скруглений  '+report.measuredRoundedTurns+' · Проверок отрезков  '+report.measuredOffsetChecks
   ]:[]),
+  ...(report.measuredTrips!=null?[
+   'Принято маршрутов  '+report.measuredTrips+' · Отрезков на маршрут  '+(report.measuredTrips?(report.measuredTripLegs/report.measuredTrips).toFixed(2):'—'),
+   'Дальних связей A*  '+report.measuredFarLinks+' · Сохранено поворотов  '+report.measuredRetainedTurns+' · Повторных проходов по ячейкам  '+report.measuredBusyLegs,
+   'Время поиска, мс  '+(report.measuredSearchUS/1000).toFixed(1)+' · Проверок  '+report.measuredEdgeChecks+' · Попаданий в кэш  '+report.measuredCacheHits+' · Расширений  '+report.measuredWidenings
+  ]:[]),
   'RTT p50 / p95 / p99 / max, мс  ' + (report.pingMs ? ['p50','p95','p99','max'].map(k=>report.pingMs[k]).join(' / ') : '—'),
   'CPU, память и GC относятся ко всему процессу сервера. Сеть и подтверждения относятся к этой вкладке.',
   'Потери HP учитывают списания hp и aura_hp. В npcResourceLoss указаны списания каждого ресурса по источникам.',
   ...(route?[
    'Карта движения · выбранный при старте этаж. Файл содержит координаты.',
    'Участки движения  '+route.legs+' · Длина в единицах карты  '+route.distance,
+   'Доля пути в 10% самых посещаемых ячеек  '+route.topDecileDistancePercent+'%',
    'Известные проходимые рёбра  '+route.open+' · Из них без выборов A*  '+route.unusedBySearch,
    'Нет в кеше  '+route.unknown+' · Заблокированы  '+route.blocked,
    'Рёбра в edges записаны как [откуда, куда, выборы A*, после спрямления]. Нумерация с нуля.',

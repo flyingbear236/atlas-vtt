@@ -67,6 +67,7 @@ type Server struct {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/appearance", serveAppearance)
 	mux.HandleFunc("POST /api/sessions", s.create)
 	mux.HandleFunc("GET /api/campaign/export", s.exportSnapshotHTTP)
 	mux.HandleFunc("POST /api/campaign/import/preview", s.importSnapshotHTTP)
@@ -157,6 +158,10 @@ func Main() {
 	logLevel := flag.String("log-level", "info", "diagnostic level: off, error, warn, info, debug, trace")
 	rulesetPath := flag.String("ruleset", "", "default ruleset TOML for new sessions")
 	flag.Parse()
+	appearanceDirectory = filepath.Join(*root, "appearance")
+	if _, err := loadAppearance(); err != nil {
+		log.Fatal(err)
+	}
 	level, ok := diagnostics.ParseLevel(*logLevel)
 	if !ok {
 		log.Fatal("Invalid -log-level")

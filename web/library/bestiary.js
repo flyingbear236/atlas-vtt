@@ -1,104 +1,380 @@
-import {BestiaryExplorer} from './bestiary-explorer.js';
-// The catalogue owns only summaries and local UI preferences. A single shared
-// inspector owns the real character/preset sheet and its watch.
-export const BESTIARY_DRAG='application/x-atlas-bestiary';
-export const BESTIARY_TABS=[['scene','На сцене'],['away','Сохранённые'],['presets','Каталог'],['heroes','Игроки']];
-export const entryKey=e=>`${e.preset?'p':'c'}:${e.id}`;
-export function bestiaryItems(entries,tab,query='',favorites=null,order=[],nameOf=id=>id){
- const needle=query.trim().toLocaleLowerCase('ru'),rank=new Map(order.map((key,i)=>[key,i]));
- return entries.filter(e=>{
-  const match=tab==='presets'?e.preset:!e.preset&&(tab==='scene'?!!e.tokenId:tab==='away'?e.persistent&&!e.tokenId:(e.ownerIds||[]).length>0);
-  return match&&(!favorites||favorites.has(entryKey(e)))&&(!needle||[e.name,e.id,e.folder,...(e.ownerIds||[]).map(nameOf)].join(' ').toLocaleLowerCase('ru').includes(needle));
- }).sort((a,b)=>(rank.get(entryKey(a))??Infinity)-(rank.get(entryKey(b))??Infinity)||a.name.localeCompare(b.name,'ru')||entryKey(a).localeCompare(entryKey(b)));
-}
+import {avatarKey} from '../characters/appearance.js';
+import {ThumbnailPool} from '../characters/thumbnail-pool.js';
+import {BestiaryExplorer,BESTIARY_TABS,entryKey,rowKey,placementOps,searchCatalogue,modeFor,canPlaceSaved,saveBeforeRepeating} from './bestiary-explorer.js';
+import {btn,ib,esc,icon,labelForMode,clamp} from './bestiary-layout.js';
+import {folderArt} from './media-layout.js';
+import {BestiaryActions} from './bestiary-actions.js';
+export {BESTIARY_TABS,entryKey};
 export function bestiaryWindow(count,width,height,scroll,size=108){
  const cols=Math.max(1,Math.floor((Math.max(1,width)-8)/size)),tile=Math.max(1,Math.floor((width-8-(cols-1)*6)/cols)),step=tile+43;
  const rows=Math.ceil(count/cols),first=Math.max(0,Math.floor(scroll/step)-1),last=Math.min(rows,Math.ceil((scroll+height)/step)+1);
  return {cols,tile,step,height:rows*step+8,start:Math.min(count,first*cols),end:Math.min(count,last*cols)};
 }
-export function reorderBestiary(order,visible,source,target,after=false){
- if(source===target||!visible.includes(source)||!visible.includes(target))return order;
- const next=[...new Set([...order,...visible])].filter(key=>key!==source),index=next.indexOf(target);
- next.splice(index+(after?1:0),0,source);return next;
-}
-const el=(tag,cls='',text='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;};
-const button=(text,title,click)=>{const b=el('button','subtle',text);b.type='button';b.title=title;b.setAttribute('aria-label',title);b.onclick=click;return b;};
-const validTab=t=>BESTIARY_TABS.some(([id])=>id===t);
-const MAX_PREFS=20000;
+export {ThumbnailPool};
 
-// One URL and at most one download per visible asset, including a grid of
-// identical skeletons. Off-screen assets are aborted/released immediately.
-export class ThumbnailPool {
- constructor(load){this.load=load;this.assets=new Map();this.active=0;this.closed=false;}
- sync(images){
-  for(const [id,asset] of this.assets)if(!images.has(id)){asset.controller?.abort();if(asset.url)URL.revokeObjectURL(asset.url);this.assets.delete(id);}
-  for(const [id,nodes] of images){let asset=this.assets.get(id);if(!asset){asset={nodes};this.assets.set(id,asset);}else asset.nodes=nodes;if(asset.url)for(const img of nodes)img.src=asset.url;}
-  this.pump();
- }
- pump(){if(this.closed)return;for(const [id,asset] of this.assets){if(this.active>=4)return;if(asset.controller||asset.url||asset.failed)continue;const controller=new AbortController();asset.controller=controller;this.active++;
-  Promise.resolve().then(()=>this.load(id,controller.signal)).then(blob=>{if(this.closed||controller.signal.aborted||this.assets.get(id)!==asset)return;asset.url=URL.createObjectURL(blob);for(const img of asset.nodes)img.src=asset.url;}).catch(()=>{asset.failed=true;}).finally(()=>{this.active--;asset.controller=null;this.pump();});}}
- destroy(){this.closed=true;this.sync(new Map());}
-}
+const mod=e=>e.ctrlKey||e.metaKey;
+const viewGlyph={large:'large',rows:'list',small:'grid'};
+
 export class Bestiary {
- constructor(mount,options){
-  this.mount=mount;this.o=options;this.opened=false;this.entries=[];this.byKey=new Map();this.items=[];this.cards=new Map();this.tab='scene';this.views={};this.order=[];this.favorites=new Set();this.key='';this.generation=0;this.dragKey='';this.frame=0;this.pendingRefresh=false;this.loaded=false;this.hover=null;this.alt=false;
+ constructor(mount,o){
+  this.mount=mount;this.o=o;this.entries=[];this.items=[];this.byKey=new Map();this.generation=0;
   mount.classList.add('bestiary-panel');mount.hidden=true;
-  this.sheetButton=button('‹ Чарлист','Вернуться к последнему открытому листу',()=>this.o.sheet());
-  this.sheetButton.id='bestiarySheetLink';
-  this.tabs=el('nav','bestiary-tabs');this.tabs.setAttribute('aria-label','Разделы бестиария');for(const [id,name] of BESTIARY_TABS){const b=button(name,name,()=>this.changeTab(id));b.dataset.tab=id;this.tabs.append(b);}
-  this.savedHint=el('div','bestiary-saved-hint','Здесь сохранённые персонажи без токена на текущей сцене. Они остаются в кампании даже после удаления последнего токена.');
-  const tools=el('div','bestiary-tools');this.search=el('input');this.search.type='search';this.search.maxLength=300;this.search.placeholder='Поиск…';this.search.setAttribute('aria-label','Поиск персонажей и шаблонов');this.favButton=button('☆','Только избранное',()=>{this.view().fav=!this.view().fav;this.resetFilter();});tools.append(this.search,this.favButton);
-  this.scroll=el('div','bestiary-scroll');this.grid=el('div','bestiary-grid');this.scroll.append(this.grid);this.status=el('div','bestiary-status');this.status.setAttribute('role','status');mount.append(this.tabs,this.savedHint,tools,this.scroll,this.status);
-  this.explorer=new BestiaryExplorer(this,tools);
-  this.search.oninput=()=>{this.view().query=this.search.value;this.resetFilter();};
-  this.scroll.onscroll=()=>{if(!this.opened||!this.loaded||this.restoring||this.pendingScroll!=null||!this.scroll.clientHeight)return;this.view().scroll=this.scroll.scrollTop;this.schedule();};
-  this.ro=new ResizeObserver(()=>this.schedule());
-  this.scroll.addEventListener('dragstart',e=>{const card=e.target.closest('[data-entry]');if(!card||e.target.closest('button')){e.preventDefault();return;}this.dragKey=card.dataset.entry;e.dataTransfer.setData(BESTIARY_DRAG,this.dragKey);e.dataTransfer.effectAllowed='copyMove';this.hidePreview();});
-  this.scroll.addEventListener('dragover',e=>{if(this.dragKey&&e.target.closest('[data-entry]')){e.preventDefault();e.dataTransfer.dropEffect='move';}});
-  this.scroll.addEventListener('drop',e=>{const target=e.target.closest('[data-entry]');if(!this.dragKey||!target)return;e.preventDefault();const bounds=target.getBoundingClientRect();this.order=reorderBestiary(this.order,this.items.filter(x=>!x.directory).map(entryKey),this.dragKey,target.dataset.entry,e.clientX>bounds.left+bounds.width/2);this.dragKey='';this.save();this.filter();});
-  this.scroll.addEventListener('pointerover',e=>{const card=e.target.closest('[data-entry]');if(!card||card===this.hover)return;this.hover=card;if(e.altKey||this.alt)this.showPreview();});
-  this.scroll.addEventListener('pointerout',e=>{if(this.hover&&!this.hover.contains(e.relatedTarget)){this.hover=null;this.hidePreview();}});
-  document.addEventListener('dragend',()=>{this.dragKey='';});
-  document.addEventListener('keydown',e=>{if(e.key==='Alt'&&this.opened){this.alt=true;this.showPreview();}});
-  document.addEventListener('keyup',e=>{if(e.key==='Alt'){this.alt=false;this.hidePreview();}});
-  window.addEventListener('blur',()=>{this.alt=false;this.hidePreview();});
-  this.preview=el('div','bestiary-artwork-preview');this.preview.hidden=true;document.body.append(this.preview);
+  this.sheetButton=document.createElement('button');this.sheetButton.id='bestiarySheetLink';
+  this.sheetButton.textContent='‹ Чарлист';this.sheetButton.onclick=()=>o.sheet();
+  const find=s=>mount.querySelector(s),action=a=>find('[data-act="'+a+'"]');
+  mount.innerHTML='<div class="dock-head"><div class="tabs">'+BESTIARY_TABS.map(([k,t])=>btn('tab',t,'','data-tab="'+k+'"')).join('')+'</div>'+ib('close','close','Закрыть бестиарий')+'</div>'+
+   '<div class="explorer-head"><div class="nav-buttons">'+ib('back','back','Назад · Alt + ←')+ib('forward','forward','Вперёд · Alt + →')+ib('up','up','На уровень выше · Alt + ↑')+'</div>'+
+   '<div class="address-frame"><div class="address" tabindex="0"></div></div><div class="head-actions">'+ib('view','grid','Вид миниатюр')+ib('more','more','Дополнительные настройки')+'</div></div>'+
+   '<div class="explorer-tools"><label class="search-box">'+icon('search')+'<input type="search" autocomplete="off"></label>'+
+   ib('newFolder','folderAdd','Создать папку')+btn('newCharacter','+ Персонаж','tools-action')+ib('import','upload','Импорт TOML')+ib('toggleTree','tree','Показать или скрыть дерево папок')+'</div>'+
+   '<div class="explorer-body"><div class="tree-pane"><div class="tree-top"><strong>Папки</strong>'+ib('toggleTree','tree','Свернуть дерево','','small')+'</div><div class="tree-scroll"></div></div>'+
+   '<div class="splitter" role="separator" aria-label="Ширина дерева"></div><div class="gallery-pane"><div class="gallery-scroll" tabindex="0"><div class="gallery" role="listbox" aria-multiselectable="true"></div></div></div></div><div class="footer"></div>';
+  this.explorer=new BestiaryExplorer(this,{navBack:action('back'),navForward:action('forward'),navUp:action('up'),address:find('.address'),tree:find('.tree-scroll')});
+  this.search=find('input');this.scroll=find('.gallery-scroll');this.grid=find('.gallery');this.footer=find('.footer');
+  this.layer=document.createElement('div');this.layer.className='bc-layer';
+  this.layer.innerHTML=['context','tooltip','art-preview','drag-ghost','drop-ring','placement-banner'].map(c=>'<div class="'+c+'" hidden></div>').join('');
+  document.body.append(this.layer);
+  [this.menu,this.tip,this.preview,this.ghost,this.ring,this.banner]=this.layer.children;
+  this.actions=new BestiaryActions(this);
+  this.search.oninput=()=>{this.query=this.search.value;if(this.loaded)this.filter();};
+  this.ro=new ResizeObserver(()=>this.schedule());this.scroll.onscroll=()=>this.schedule();
+  mount.onclick=e=>this.click(e);mount.oncontextmenu=e=>this.actions.context(e);
+  mount.onpointerdown=e=>this.down(e);mount.onpointerover=e=>this.over(e);
+  mount.onpointerout=e=>{
+   for(const selector of ['[data-tip]','[data-card]']){
+    const el=e.target.closest(selector);
+    if(el&&!el.contains(e.relatedTarget)){
+     if(selector==='[data-tip]')this.hideTip();else this.setHover(null);
+    }
+   }
+  };
+  this.banner.onclick=()=>this.cancel();
+  window.addEventListener('keydown',e=>this.keyboard(e,true),true);
+  window.addEventListener('keyup',e=>this.keyboard(e,false),true);
+  window.addEventListener('blur',()=>{this.alt=false;this.cancel();});
+  window.addEventListener('pointermove',e=>this.move(e),true);
+  window.addEventListener('pointerup',e=>this.up(e),true);
+  window.addEventListener('pointercancel',()=>this.cancel());
+  window.addEventListener('pointerdown',e=>{
+   if(!this.menu.contains(e.target))this.menu.hidden=true;
+   if(this.pending&&e.target===o.canvas){
+    e.stopImmediatePropagation();e.preventDefault();
+    if(e.button===0)this.complete(this.pending,e);
+    if(e.button===2)this.cancel();
+   }
+  },true);
  }
- view(){return this.views[this.tab]??=( {query:'',fav:false,scroll:0} );}
- restore(){const key=this.o.identity();if(key===this.key)return;this.key=key;this.explorer.clear();this.tab='scene';this.views={};this.order=[];this.favorites=new Set();try{const p=JSON.parse(localStorage.getItem('atlas-bestiary-v1/'+key));if(p){this.tab=validTab(p.tab)?p.tab:'scene';for(const [id] of BESTIARY_TABS){const v=p.views?.[id];if(v)this.views[id]={folder:typeof v.folder==='string'?v.folder:'',collapsed:!!v.collapsed,large:!!v.large,query:String(v.query||'').slice(0,300),fav:!!v.fav,scroll:Math.max(0,Number(v.scroll)||0)};}this.order=Array.isArray(p.order)?p.order.filter(x=>typeof x==='string').slice(0,MAX_PREFS):[];this.favorites=new Set(Array.isArray(p.favorites)?p.favorites.filter(x=>typeof x==='string').slice(0,MAX_PREFS):[]);}}catch{}}
- save(){if(!this.key)return;try{localStorage.setItem('atlas-bestiary-v1/'+this.key,JSON.stringify({tab:this.tab,views:this.views,order:this.order.slice(0,MAX_PREFS),favorites:[...this.favorites].slice(0,MAX_PREFS)}));}catch{}}
- syncControls(){this.savedHint.hidden=this.tab!=='away';this.search.value=this.view().query;this.favButton.classList.toggle('active',this.view().fav);this.favButton.setAttribute('aria-pressed',String(this.view().fav));for(const b of this.tabs.children){b.classList.toggle('active',b.dataset.tab===this.tab);b.setAttribute('aria-pressed',String(b.dataset.tab===this.tab));}this.sheetButton.disabled=!this.o.hasSheet();}
- open(){if(!this.o.allowed())return;this.restore();if(this.opened){this.syncControls();return;}this.opened=true;this.mount.hidden=false;this.loaded=false;this.syncControls();this.pool=new ThumbnailPool(this.o.thumb);this.ro.observe(this.scroll);this.refresh();}
- close(){if(!this.opened)return;if(this.loaded&&this.scroll.clientHeight&&this.pendingScroll==null)this.view().scroll=this.scroll.scrollTop;this.save();this.opened=false;this.loaded=false;this.pendingScroll=null;this.generation++;this.controller?.abort();this.controller=null;clearTimeout(this.refreshTimer);this.pendingRefresh=false;this.ro.disconnect();cancelAnimationFrame(this.frame);this.frame=0;this.hidePreview();this.hover=null;this.dragKey='';this.pool?.destroy();this.pool=null;this.cards.clear();this.explorer.clear();this.explorer.data=null;this.explorer.tree.replaceChildren();this.entries=[];this.byKey.clear();this.items=[];this.grid.replaceChildren();this.grid.style.height='0px';this.mount.hidden=true;}
- changed(){if(!this.opened)return;clearTimeout(this.refreshTimer);this.refreshTimer=setTimeout(()=>this.refresh(),100);}
- async refresh(){if(!this.opened||!this.o.allowed())return;if(this.controller){this.pendingRefresh=true;return;}const generation=++this.generation,context=this.o.context(),controller=new AbortController();this.controller=controller;if(!this.loaded)this.status.textContent='Загрузка…';try{const result=await this.o.load(controller.signal);if(!this.opened||generation!==this.generation||context!==this.o.context())return;this.entries=result.entries||[];this.byKey=new Map(this.entries.map(e=>[entryKey(e),e]));this.explorer.setData(result);this.loaded=true;this.status.textContent='Перетащите на карту · Alt — артворк';this.filter();}catch(e){if(!controller.signal.aborted&&this.opened){this.status.textContent=e.message;this.o.toast(e.message);}}finally{if(this.controller===controller)this.controller=null;if(generation===this.generation&&this.pendingRefresh&&this.opened){this.pendingRefresh=false;this.refresh();}}}
- changeTab(tab){if(tab===this.tab)return;if(this.loaded&&this.scroll.clientHeight&&this.pendingScroll==null)this.view().scroll=this.scroll.scrollTop;this.tab=tab;this.syncControls();this.save();this.filter();}
- resetFilter(){this.view().scroll=0;this.syncControls();this.save();this.filter();}
- filter(){this.items=bestiaryItems(this.entries,this.tab,this.view().query,this.view().fav?this.favorites:null,this.order,this.o.ownerName);this.syncControls();if(!this.loaded)return;this.items=this.explorer.filter(this.items);this.restoring=true;this.render(true,this.view().scroll);this.restoring=false;}
- schedule(){if(!this.opened||!this.loaded||this.frame)return;this.frame=requestAnimationFrame(()=>{this.frame=0;this.render();});}
- render(force=false,restoreScroll=null){if(!this.opened||!this.loaded)return;const width=this.scroll.clientWidth,height=this.scroll.clientHeight;if(!width||!height){if(restoreScroll!==null)this.pendingScroll=restoreScroll;return;}if(restoreScroll===null&&this.pendingScroll!=null){restoreScroll=this.pendingScroll;force=true;}this.pendingScroll=null;const size=this.explorer.enabled?(this.view().large?143:91):108;let w=bestiaryWindow(this.items.length+1,width,height,restoreScroll??this.scroll.scrollTop,size);this.grid.style.height=`${w.height}px`;if(restoreScroll!==null){this.scroll.scrollTop=restoreScroll;w=bestiaryWindow(this.items.length+1,width,height,this.scroll.scrollTop,size);}
-  const wanted=new Map();for(let i=w.start;i<w.end;i++){const item=i?this.items[i-1]:null,key=item?.directory?'d:'+item.path:item?entryKey(item):'+';let card=this.cards.get(key);if(!card||force){if(card){if(this.hover===card){this.hover=null;this.hidePreview();}card.remove();}card=item?.directory?this.explorer.directoryCard(item):item?this.card(item):this.addCard();this.grid.append(card);}card.style.left=`${4+(i%w.cols)*(w.tile+6)}px`;card.style.top=`${4+Math.floor(i/w.cols)*w.step}px`;card.style.width=`${w.tile}px`;card.style.setProperty('--bestiary-tile',`${w.tile}px`);wanted.set(key,card);}
-  for(const [key,card] of this.cards)if(!wanted.has(key)){if(this.hover===card){this.hover=null;this.hidePreview();}card.remove();}this.cards=wanted;
-  const images=new Map();for(const card of wanted.values()){const img=card.querySelector('img[data-asset]');if(img){const id=img.dataset.asset;if(!images.has(id))images.set(id,[]);images.get(id).push(img);}}this.pool.sync(images);
+ restore(){
+  const key=this.o.identity();if(key===this.identity)return;
+  this.identity=key;let prefs={};
+  try{prefs=JSON.parse(localStorage.getItem('atlas-bestiary-v1/'+key))||{};}catch{}
+  this.tab=BESTIARY_TABS.some(([k])=>k===prefs.tab)?prefs.tab:'collection';
+  this.view=Object.hasOwn(viewGlyph,prefs.view)?prefs.view:'small';
+  this.treeVisible=prefs.tree!==false;this.treeWidth=clamp(Number(prefs.treeWidth)||128,96,414);
+  this.flat=!!prefs.flat;this.byFloor=prefs.byFloor!==false;
+  this.query=this.search.value='';this.clipboard=[];
+  this.explorer.states.clear();this.explorer.stateKey=null;this.explorer.clearSelection();
  }
- addCard(){const card=el('button','bestiary-card bestiary-add');card.type='button';card.append(el('span','bestiary-art','+'),el('span','bestiary-name',this.tab==='presets'?'Импорт TOML':'Добавить персонажа'));card.onclick=()=>this.o.add(this.tab);return card;}
- clickEntry(entry,ev){
-  if(ev.target.closest('button'))return;
-  const ctrl=ev.ctrlKey||ev.metaKey;
-  if(this.explorer.writable&&(ctrl||ev.shiftKey))this.explorer.select(entryKey(entry),ev.shiftKey);
-  else this.o.openEntry(entry,ctrl);
+ save(){
+  if(!this.identity)return;
+  const {tab,view,treeWidth,byFloor,flat}=this;
+  try{localStorage.setItem('atlas-bestiary-v1/'+this.identity,JSON.stringify({tab,view,treeWidth,byFloor,flat,tree:this.treeVisible}));}catch{}
  }
- card(e){const key=entryKey(e),card=el('article','bestiary-card');card.dataset.entry=key;card.draggable=true;card.tabIndex=0;card.setAttribute('role','button');card.setAttribute('aria-label',e.name);card.title=e.name+(this.explorer.writable?' · Ctrl+клик — выделить или снять выделение · Shift+клик — диапазон':' · Ctrl+клик — отдельное окно');const art=el('div','bestiary-art'),fallback=el('span','bestiary-fallback',(e.name||'?').slice(0,1).toUpperCase());art.append(fallback);if(e.avatarAssetId){const img=el('img');img.alt='';img.draggable=false;img.dataset.asset=e.avatarAssetId;art.append(img);}const fav=button(this.favorites.has(key)?'★':'☆','Избранное',ev=>{ev.stopPropagation();if(this.favorites.has(key))this.favorites.delete(key);else this.favorites.add(key);this.save();this.filter();});fav.className='bestiary-favorite'+(this.favorites.has(key)?' active':'');art.append(fav);if(e.tokenId){const center=button('','Центрировать на персонаже',ev=>{ev.stopPropagation();this.o.center?.(e);});center.className='bestiary-card-control';center.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="6"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg>';art.append(center);}if(!e.preset&&e.tokenId){const remove=button('','Убрать персонажа с текущей сцены',ev=>{ev.stopPropagation();this.o.remove?.(e);});remove.className='bestiary-card-control bestiary-card-delete';remove.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';art.append(remove);}const name=el('div','bestiary-name',e.name||e.id);name.title=e.name;const owners=(e.ownerIds||[]).map(this.o.ownerName).join(', ');
-  const status=e.preset?'Шаблон':e.persistent?'Сохранён':'Временный';
-  const meta=el('small','bestiary-meta',(this.tab==='heroes'?[owners,status]:[status,owners]).filter(Boolean).join(' · '));
-  meta.title=meta.textContent;
-  if(e.persistent)meta.classList.add('saved');
-  card.append(art,name,meta);
-  this.explorer.decorate(card,art,key);
-  card.onclick=ev=>this.clickEntry(e,ev);
-  card.onkeydown=ev=>{if(ev.target===card&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();this.o.openEntry(e,ev.ctrlKey||ev.metaKey);}};
-  card.oncontextmenu=ev=>{ev.preventDefault();this.o.menu(e,ev);};return card;}
- readDrop(event){if(!this.opened||!this.dragKey||event.dataTransfer.getData(BESTIARY_DRAG)!==this.dragKey)return null;const item=this.byKey?.get(this.dragKey);this.dragKey='';return item||null;}
- showPreview(){const card=this.hover,item=this.byKey?.get(card?.dataset.entry);if(!item?.artworkAssetId||this.previewKey===entryKey(item))return;this.hidePreview();const controller=new AbortController();this.previewController=controller;this.previewKey=entryKey(item);this.o.artwork(item.artworkAssetId,controller.signal).then(blob=>{if(controller.signal.aborted||this.hover!==card||!this.opened)return;this.previewURL=URL.createObjectURL(blob);const img=el('img');img.src=this.previewURL;img.alt=item.name;this.preview.replaceChildren(img);this.preview.hidden=false;const r=card.getBoundingClientRect();this.preview.style.right=`${Math.max(8,innerWidth-r.left+8)}px`;this.preview.style.top=`${Math.max(8,Math.min(r.top,innerHeight-280))}px`;}).catch(()=>{});}
- hidePreview(){this.previewController?.abort();this.previewController=null;this.previewKey='';if(this.previewURL)URL.revokeObjectURL(this.previewURL);this.previewURL='';this.preview.hidden=true;this.preview.replaceChildren();}
+ open(){
+  if(this.opened)return;
+  this.restore();this.opened=true;this.mount.hidden=false;this.pool=new ThumbnailPool(this.o.thumb);
+  this.ro.observe(this.scroll);this.refresh();
+ }
+ close(){
+  if(!this.opened)return;
+  this.save();this.cancel();this.savedScroll=this.scroll.scrollTop;
+  this.o.markSelection(null);
+  this.opened=this.loaded=false;this.mount.hidden=true;this.generation++;
+  this.controller?.abort();clearTimeout(this.refreshTimer);this.ro.disconnect();
+  this.pool.destroy();this.grid.replaceChildren();this.byKey.clear();this.entries=[];this.items=[];
+  this.explorer.tree=null;this.explorer.ui.tree.replaceChildren();this.data=null;this.visible?.clear();this.rows=[];this.hover=null;
+ }
+ changed(){if(this.opened){clearTimeout(this.refreshTimer);this.refreshTimer=setTimeout(()=>this.refresh(),100);}}
+ async refresh(){
+  if(!this.opened||!this.o.allowed())return;
+  if(this.controller){this.again=true;return;}
+  const gen=++this.generation,context=this.o.context(),controller=this.controller=new AbortController();
+  if(!this.loaded)this.grid.textContent='Загрузка…';
+  try{
+   const data=await this.o.load(controller.signal);
+   if(gen!==this.generation||!this.opened||context!==this.o.context())return;
+   this.data=data;this.entries=data.entries;this.byKey=indexEntries(this.entries);
+   this.loaded=true;this.rebuild(true);
+  }catch(e){if(!controller.signal.aborted)this.o.toast(e.message);}
+  finally{this.controller=null;if(this.again&&this.opened){this.again=false;this.refresh();}}
+ }
+ rebuild(keep=false){this.explorer.setData();this.filter(keep);}
+ filter(keep=false){
+  const scroll=keep?(this.savedScroll??this.scroll.scrollTop):0;
+  this.savedScroll=null;
+  const {mount,explorer:x}=this;
+  for(const b of mount.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===this.tab);
+  for(const b of mount.querySelectorAll('.explorer-tools>button'))b.hidden=(b.dataset.act==='toggleTree')===(this.tab==='collection');
+  mount.querySelector('.explorer-tools [data-act=toggleTree]').setAttribute('aria-pressed',String(this.treeVisible));
+  for(const n of mount.querySelectorAll('.tree-pane,.splitter'))n.hidden=!this.treeVisible;
+  mount.style.setProperty('--tree-w',this.treeWidth+'px');
+  mount.querySelector('[data-act=view]').innerHTML=icon(viewGlyph[this.view]);
+  this.search.placeholder={collection:'Поиск по коллекции',scene:'Поиск по сцене',heroes:'Имя персонажа или игрока'}[this.tab];
+  x.address();
+  const {folders,items}=searchCatalogue(x.tree,x.folder,this.query,this.o.ownerName);
+  this.items=items;this.rows=[...folders,...items];this.visible=new Map(items.map(e=>[rowKey(e),e]));
+  for(const k of x.selection)if(!this.visible.has(k))x.selection.delete(k);
+  if(this.tab==='scene'&&x.selection.size){
+   // A search or refresh can bring additional placements into the current list.
+   const keys=new Set(this.selected().map(entryKey));
+   for(const item of items)if(keys.has(entryKey(item)))x.selection.add(rowKey(item));
+  }
+  this.grid.className='gallery '+this.view;this.range=null;
+  this.render(scroll);this.scroll.scrollTop=scroll;this.syncSelection();
+ }
+ schedule(){
+  if(!this.loaded||this.frame)return;
+  this.frame=requestAnimationFrame(()=>{this.frame=null;if(this.loaded)this.render(this.scroll.scrollTop);});
+ }
+ render(scroll){
+  const {grid,rows}=this;
+  const css=getComputedStyle(grid),cols=this.view==='rows'?1:Math.max(1,css.gridTemplateColumns.split(' ').length);
+  const width=grid.clientWidth;
+  if(!width)return;
+  const gap=parseFloat(css.rowGap)||0,meta=this.tab==='scene'||this.query.trim();
+  const cell=(width-(cols-1)*(parseFloat(css.columnGap)||0))/cols;
+  const step=this.view==='rows'?49+gap:cell+2+(this.mount.clientWidth<=425?28.6:29.9)+(meta?14:0)+gap;
+  const n=Math.ceil(rows.length/cols),first=clamp(Math.floor(scroll/step)-2,0,Math.max(0,n-1));
+  const end=Math.min(n,Math.ceil((scroll+this.scroll.clientHeight)/step)+2);
+  const range=[width,first,end].join('/');
+  if(range===this.range)return;
+  this.setHover(null);
+  this.range=range;
+  grid.style.paddingTop=first*step+'px';grid.style.paddingBottom=(n-end)*step+'px';
+  const images=new Map();
+  grid.innerHTML=rows.slice(first*cols,end*cols).map(e=>this.card(e)).join('')||
+   '<div class="empty" style="grid-column:1/-1">'+(this.query.trim()?'Ничего не найдено':'Папка пуста')+'</div>';
+  for(const img of grid.querySelectorAll('[data-asset]')){
+   const id=img.dataset.asset;if(!images.has(id))images.set(id,[]);images.get(id).push(img);
+  }
+  this.pool.sync(images);
+ }
+ card(e){
+  const list=this.view==='rows',scene=this.tab==='scene';
+  const info=(name,meta)=>'<div class="card-info"><span class="card-name" data-tip="'+esc(name)+'">'+esc(name)+'</span>'+((meta||!list&&(scene||this.query.trim()))?'<span class="card-meta">'+esc(meta||'')+'</span>':'')+'</div>';
+  if(e.children)return '<div class="card folder" data-path="'+esc(e.path)+'" tabindex="0" role="button" '+(this.tab==='collection'?'data-dest="'+esc(e.path)+'"':'')+'><div class="art">'+folderArt.replace('<svg ','<svg class="folder-art" ')+'</div>'+info(e.name,list?'Папка':'')+'</div>';
+  const selected=this.explorer.selection.has(rowKey(e));
+  const temporary=!canPlaceSaved(e);
+  const inverse=temporary?saveBeforeRepeating:labelForMode(modeFor(e,true));
+  const tip=labelForMode(modeFor(e))+' при перетаскивании\nCtrl — '+inverse;
+  const badge='<span class="card-badge '+(temporary?'temporary':'same')+'" data-tip="'+
+   esc(scene?(temporary?'Временный персонаж':'Сохранён в коллекции')+'\n'+tip:tip)+'">'+icon(temporary?'clock':'person')+'</span>';
+  const center=scene?'<div class="card-bottom-tools">'+ib('center','search','Центрировать на персонаже','','small')+'</div>':'';
+  const avatar=avatarKey(e.avatarAssetId,e.appearance);
+  const image=avatar?'<img alt="" draggable="false" data-asset="'+esc(avatar)+'">':'<span>'+esc(e.name.slice(0,1))+'</span>';
+  const meta=scene?[this.o.health(e),e.floorId!==this.o.floor()?e.floorName:''].filter(Boolean).join(' · '):(this.query.trim()?e.folder:'');
+  return '<div class="card '+(selected?'selected':'')+'" data-card="'+esc(rowKey(e))+'" role="option" aria-selected="'+selected+'" tabindex="0" aria-label="'+esc(e.name)+'"><div class="art">'+image+badge+(list?'':center)+'</div>'+info(e.name,meta)+(list?center:'')+'</div>';
+ }
+ syncSelection(){
+  const selected=this.explorer.selection,n=selected.size,count=this.items.length;
+  this.o.markSelection(this.tab==='scene'&&n?new Set(this.selected().map(e=>e.id)):null);
+  for(const node of this.grid.querySelectorAll('[data-card]')){
+   const on=selected.has(node.dataset.card);node.classList.toggle('selected',on);node.setAttribute('aria-selected',String(on));
+  }
+  this.footer.innerHTML='<div class="footer-status"><span>Персонажей: '+count+(n?' · Выбрано: '+n:'')+'</span>'+btn('selectAll',count&&n===count?'Снять все':'Выбрать все','quiet',count?'':'disabled')+'</div><div class="footer-actions">'+
+   (this.tab==='scene'?btn('remove','Убрать со сцены','danger',n?'':'disabled'):btn('place',icon('pin')+' На карту','primary',n?'':'disabled'))+'</div>';
+ }
+ selected(){return [...this.explorer.selection].map(k=>this.visible.get(k)).filter(Boolean);}
+
+ click(ev){
+  if(ev.target.closest('[data-act=close]'))return this.o.close();
+  if(this.suppress||!this.loaded)return;
+  const target=ev.target,b=target.closest('[data-act]'),act=b?.dataset.act,x=this.explorer;
+  const item=this.visible.get(target.closest('[data-card]')?.dataset.card);
+  if(act==='tab'){
+   this.tab=b.dataset.tab;this.query=this.search.value='';this.rebuild();
+  }else if(act==='folder'||target.closest('.card.folder'))x.changeFolder((b||target.closest('.card.folder')).dataset.path);
+  else if(act==='expand')x.toggle(b.dataset.path);
+  else if(act==='center')this.o.center(item);
+  else if(act==='selectAll'){x.selection=x.selection.size===this.items.length?new Set():new Set(this.visible.keys());this.syncSelection();}
+  else if(act==='place')this.start(this.selected());
+  else if(act==='remove')this.actions.remove(this.selected());
+  else if(['view','more'].includes(act))this.actions.options(b,act);
+  else if(act)this.actions.run(act);
+  else if(item){
+   x.select(item,ev);
+   if(!mod(ev)&&!ev.shiftKey)this.openSheet(item,false);
+  }
+  this.save();
+ }
+ openSheet(e,float){
+  this.o.openEntry(e,float,{id:e.id,folder:e.folder,tab:this.tab,session:this.o.identity(),scene:this.o.context()});
+ }
+ keyboard(e,down){
+  if(!this.opened||!this.loaded||document.querySelector('dialog[open]'))return;
+  if(e.key==='Alt'){this.alt=down;this.hideTip();if(down)this.showPreview();else this.hidePreview();}
+  if((e.key==='Control'||e.key==='Meta')&&this.drag?.active){this.drag.ctrl=mod(e);this.dragAt(this.drag);return;}
+  if(!down)return;
+  const x=this.explorer,key=e.key;
+  if(key==='Escape'&&(this.drag||this.pending||!this.menu.hidden||x.selection.size)){
+   this.cancel();x.clearSelection();this.syncSelection();
+  }else if(e.target.closest?.('input,textarea,select,[contenteditable=true]')||this.o.floating())return;
+  else if(e.altKey&&key==='ArrowLeft')x.travel(-1);
+  else if(e.altKey&&key==='ArrowRight')x.travel(1);
+  else if(e.altKey&&key==='ArrowUp')x.ui.navUp.click();
+  else if(mod(e)&&e.code==='KeyA'){x.selection=new Set(this.visible.keys());this.syncSelection();}
+  else if(mod(e)&&e.code==='KeyC'&&this.tab==='collection'&&x.selection.size){
+   this.clipboard=this.selected().map(entryKey);this.o.toast('Скопировано: '+this.clipboard.length);
+  }else if(mod(e)&&e.code==='KeyV'&&this.tab==='collection'&&this.clipboard.length){
+   this.actions.duplicate(this.clipboard.map(k=>this.byKey.get(k)).filter(Boolean),x.folder);
+  }else if(key==='F2'&&x.selection.size){
+   const entries=this.selected();
+   if(entries.every(e=>entryKey(e)===entryKey(entries[0])))this.actions.rename(entries[0]);
+  }
+  else if(key==='Delete'&&x.selection.size)this.actions.remove(this.selected());
+  else if(['Enter',' '].includes(key)&&e.target.closest?.('.card')&&!e.target.closest('button'))e.target.click();
+  else return;
+  e.preventDefault();e.stopImmediatePropagation();
+ }
+ start(entries,forced,count=1){
+  this.cancel();
+  this.pending=placementOps(entries,false,forced,count);
+  if(!this.pending)return this.o.toast(saveBeforeRepeating);
+  const n=this.pending.length*count;
+  const title=this.pending.every(o=>o.copy)?(n===1?'Независимая копия':'Независимые копии · '+n):this.pending.every(o=>!o.copy)?(n===1?'Разместить сохранённого':'Разместить сохранённых · '+n):'Разместить выбранных персонажей';
+  this.banner.innerHTML='<strong>'+title+' · укажите место на карте</strong>'+btn('cancelPlace','Esc · Отмена','quiet');
+  this.banner.style.top=this.o.canvas.getBoundingClientRect().top+14+'px';this.banner.hidden=false;
+  if(innerWidth<=570)this.mount.closest('#sceneDock')?.classList.add('bc-placing');
+ }
+ complete(ops,e){this.cancel();this.o.place(ops,e);}
+ cancel(){
+  this.drag=null;this.resize=null;this.pending=null;this.hideTip();this.hidePreview();
+  this.highlightDrop(null);this.menu.hidden=this.ring.hidden=this.banner.hidden=this.ghost.hidden=true;
+  this.mount.closest('#sceneDock')?.classList.remove('bc-placing');
+  this.setHover(null);
+ }
+ down(e){
+  if(e.button!==0||!this.loaded)return;
+  if(e.target.closest('.splitter')){this.resize={id:e.pointerId,x:e.clientX,width:this.explorer.ui.tree.parentElement.offsetWidth};e.preventDefault();return;}
+  if(e.target.closest('button'))return;
+  const card=e.target.closest('[data-card]'),item=this.visible.get(card?.dataset.card);if(!item)return;
+  const items=this.explorer.selection.has(rowKey(item))?this.selected():[item];
+  this.drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,items,normal:placementOps(items),inverse:placementOps(items,true),img:card.querySelector('img')?.src};
+ }
+ move(e){
+  if(!this.opened)return;
+  this.pointer=e;
+  if(this.resize?.id===e.pointerId){
+   this.treeWidth=clamp(this.resize.width+e.clientX-this.resize.x,96,Math.max(96,this.mount.clientWidth*.45));
+   this.mount.style.setProperty('--tree-w',this.treeWidth+'px');return;
+  }
+  const d=this.drag;
+  if(d?.id===e.pointerId){
+   d.x=e.clientX;d.y=e.clientY;d.ctrl=mod(e);
+   if(!d.active&&Math.hypot(d.x-d.sx,d.y-d.sy)>=5){
+    this.cancel();this.drag=d;d.active=true;
+   }
+   if(d.active){e.preventDefault();this.dragAt(d);}return;
+  }
+  if(this.pending)this.dropRing(e.target===this.o.canvas,e.clientX,e.clientY);
+  if(!this.preview.hidden)this.positionPreview();
+ }
+ dropRing(on,x,y){this.ring.hidden=!on;if(on)Object.assign(this.ring.style,{left:x+'px',top:y+'px'});}
+ highlightDrop(node){
+  if(node===this.dest)return;
+  this.dest?.classList.remove('drop-target');this.dest=node;node?.classList.add('drop-target');
+ }
+ dragAt(d){
+  const node=document.elementFromPoint(d.x,d.y),folder=node?.closest('[data-dest]'),ops=d.ctrl?d.inverse:d.normal;
+  this.highlightDrop(folder);
+  this.dropRing(node===this.o.canvas&&!!ops,d.x,d.y);
+  const key=JSON.stringify([d.ctrl,folder?.dataset.dest]);
+  if(key!==d.caption){
+   d.caption=key;
+   const copy=ops?.filter(o=>o.copy).length||0;
+   const same=(ops?.length||0)-copy;
+   let name=labelForMode(copy?'copy':'link');
+   let hint;
+   if(folder){
+    name='Переместить в папку';
+    hint=folder.dataset.dest||'Коллекция';
+   }else if(!ops)hint=saveBeforeRepeating;
+   else{
+    if(copy&&same)name='Копии '+copy+' · Сохранённые '+same;
+    else if(copy>1)name='Независимые копии · '+copy;
+    else if(same>1)name='Разместить сохранённых · '+same;
+    hint=copy&&!same?'Ctrl — разместить сохранённого':'Ctrl — переключить способ';
+    if(!d.ctrl&&!d.inverse)hint=saveBeforeRepeating;
+   }
+   this.ghost.classList.toggle('same',!folder&&!copy);
+   this.ghost.classList.toggle('temporary',!folder&&!!copy);
+   const glyph=folder?'folder':copy?'clock':'person';
+   this.ghost.innerHTML=(d.img?'<img alt="" src="'+esc(d.img)+'">':'')+'<div><strong>'+icon(glyph)+' '+esc(name)+'</strong><small>'+esc(hint)+'</small></div>';
+   this.ghost.hidden=false;d.box=this.ghost.getBoundingClientRect();
+  }
+  Object.assign(this.ghost.style,{left:clamp(d.x+13,5,innerWidth-d.box.width-5)+'px',top:clamp(d.y+13,5,innerHeight-d.box.height-5)+'px'});
+ }
+ up(e){
+  if(this.resize?.id===e.pointerId){this.resize=null;this.save();return;}
+  const d=this.drag;if(d?.id!==e.pointerId)return;this.drag=null;
+  if(!d.active)return;
+  const node=document.elementFromPoint(e.clientX,e.clientY),dest=node?.closest('[data-dest]');
+  this.cancel();this.suppress=true;setTimeout(()=>this.suppress=false,80);
+  if(dest)this.actions.move(d.items,dest.dataset.dest);
+  else if(node===this.o.canvas){
+   const ops=mod(e)?d.inverse:d.normal;
+   if(ops)this.o.place(ops,e);
+   else this.o.toast(saveBeforeRepeating);
+  }
+ }
+ over(e){
+  const el=e.target.closest('[data-tip]'),card=e.target.closest('[data-card]');
+  if(el&&!el.contains(e.relatedTarget)){
+   this.hideTip();this.timer=setTimeout(()=>{
+    if(!el.isConnected||this.drag?.active||this.alt||!this.menu.hidden)return;
+    const r=el.getBoundingClientRect(),t=this.tip;t.textContent=el.dataset.tip;t.hidden=false;
+    t.style.left=clamp(r.left+(r.width-t.offsetWidth)/2,4,innerWidth-t.offsetWidth-4)+'px';
+    t.style.top=(r.bottom+7+t.offsetHeight<innerHeight?r.bottom+6:Math.max(4,r.top-t.offsetHeight-6))+'px';
+   },420);
+  }
+  if(card&&!card.contains(e.relatedTarget)){
+   this.setHover(this.visible.get(card.dataset.card));
+   if(this.alt)this.showPreview();
+  }
+ }
+ setHover(entry){
+  if(this.hover===entry)return;
+  this.hidePreview();
+  this.hover=entry;
+  const key=entry&&this.tab==='scene'?entryKey(entry):null;
+  for(const node of this.grid.querySelectorAll('[data-card]')){
+   const item=this.visible.get(node.dataset.card);
+   node.classList.toggle('linked-hover',!!(key&&item&&entryKey(item)===key));
+  }
+  this.o.highlight(entry);
+ }
+ hideTip(){clearTimeout(this.timer);this.tip.hidden=true;}
+ hidePreview(){this.artController?.abort();this.preview.hidden=true;if(this.url)URL.revokeObjectURL(this.url);this.url=null;}
+ positionPreview(){
+  const p=this.pointer;if(!p)return;
+  const box=this.preview;box.style.left=clamp(p.clientX-box.offsetWidth-13,5,innerWidth-box.offsetWidth-5)+'px';
+  box.style.top=clamp(p.clientY-20,5,innerHeight-box.offsetHeight-5)+'px';
+ }
+ async showPreview(){
+  const e=this.hover;if(!e||this.drag?.active)return;
+  this.hidePreview();const {signal}=this.artController=new AbortController();
+  const box=this.preview;
+  box.innerHTML='<div>'+esc(e.name)+'</div><small>'+esc(e.description)+'</small>';box.hidden=false;this.positionPreview();
+  const avatar=avatarKey(e.artworkAssetId,e.appearance);
+  if(!avatar)return;
+  try{
+   const blob=await (e.artworkAssetId?this.o.artwork:this.o.thumb)(avatar,signal);if(signal.aborted)return;
+   const img=new Image();img.onload=()=>this.positionPreview();img.src=this.url=URL.createObjectURL(blob);box.prepend(img);
+  }catch{}
+ }
+}
+export function indexEntries(entries){
+ const map=new Map();
+ for(const e of entries){map.set(entryKey(e),e);if(!e.preset)map.set('c:'+e.id,e);}
+ return map;
 }

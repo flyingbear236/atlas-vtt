@@ -27,12 +27,15 @@ export function intervalStats(a,b,frames,loopMS,playbackMS){
  const samples=frames.slice().sort((x,y)=>x-y);
  const work=k=>delta(a.work,b.work,k),nav=k=>delta(a.nav,b.nav,k);
  const searches=work('Searches'),searchMS=nav('SearchUS')/1000;
+ const trips=nav('Trips')||0;
  const r={
   time:new Date(b.at).toISOString(),seconds,tokens:b.tokens,clients:b.clients,speed:b.speed,...b.activity,
   paused:b.paused===a.paused?Number(!!b.paused):null,segments:b.segments??0,fov:Number(!!b.fov),fog:Number(!!b.fog),
   routes:b.routes,scheduled:b.scheduled,zones:b.zones,playing:b.client.playing,
   areas:b.areas??null,areaReplans:a.nav.AreaReplans==null||b.nav.AreaReplans==null?null:nav('AreaReplans'),
   decisions:work('Decisions'),retries:work('Retries'),searches,direct:nav('Direct'),blocked:nav('Blocked'),
+  trips,legsPerTrip:trips?nav('TripLegs')/trips:null,
+  farLinks:nav('FarLinks')||0,retainedTurns:nav('RetainedTurns')||0,busyLegs:nav('BusyLegs')||0,
   expanded:nav('Widenings'),budget:nav('BudgetStops'),checks:work('EdgeChecks'),hits:nav('CacheHits'),
   builds:work('GraphBuilds'),nodes:b.nodes,edges:b.edges,searchMS,meanSearchMS:searches?searchMS/searches:null,
   maxSearchEverMS:b.nav.LongestUS/1000,events:nav('Events'),late:nav('LateEvents'),
@@ -82,6 +85,8 @@ function sections(r){
 Поисков ${r.searches} · напрямую ${r.direct} · перекрыто ${r.blocked}
 Расширений ${r.expanded} · остановок по бюджету ${r.budget}
 Проверок ${r.checks} · попаданий в кэш ${r.hits}
+Принято маршрутов ${r.trips} · отрезков на маршрут ${fmt(r.legsPerTrip,2)}
+Дальних связей A* ${r.farLinks} · сохранено поворотов ${r.retainedTurns} · повторных проходов ${r.busyLegs}
 Всего ${fmt(r.searchMS)} мс · среднее ${fmt(r.meanSearchMS,2)} мс
 Максимум за жизнь сцены ${fmt(r.maxSearchEverMS)} мс`],
   ['Сервер · все кампании',`CPU процесса ${fmt(r.cpuCores,2)} ядра · лимит Go ${r.cores}
