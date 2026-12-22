@@ -9,7 +9,8 @@
 .scene-tree .tree-row{display:flex;flex-wrap:nowrap;gap:4px;min-height:32px;padding:4px 5px;border-radius:6px}
 .scene-tree .tree-floor-row{min-height:44px;padding-left:5px;background:var(--raised)}
 .scene-tree .tree-item-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:550;margin:0;cursor:pointer}
-.scene-tree .tree-floor-row .tree-floor-name{font-weight:700;color:var(--text);padding:4px 3px;text-align:left;background:transparent;border:0;cursor:text}
+.scene-tree .tree-floor-row :is(.tree-floor-name,.tree-add-floor-label){font-weight:700;padding:4px 3px;text-align:left}
+.scene-tree .tree-floor-row .tree-floor-name{color:var(--text);background:transparent;border:0;cursor:text}
 .scene-tree .tree-floor-name:is(:hover,:focus-visible){color:var(--accent);background:var(--hover);text-decoration:underline dotted;text-underline-offset:3px}
 .scene-tree .tree-floor-row .tree-create-layer{width:auto;flex:none;gap:1px;padding:2px 4px;color:var(--text);background:var(--panel);border:1px solid var(--border)}
 .scene-tree .tree-create-layer svg:first-child{width:12px}
@@ -37,7 +38,8 @@
 .scene-tree .tree-person-row{margin-left:23px;color:var(--text)}
 .scene-tree .tree-person-row .tree-symbol{color:var(--warning)}
 .scene-tree .tree-element-row.selected{background:var(--selected)}
-.scene-tree .tree-add-floor{width:100%;min-height:44px;display:flex;align-items:center;justify-content:center;gap:6px;background:var(--raised);border:1px dashed var(--strong-border);border-radius:7px;color:var(--muted);font-size:12px;padding:8px}
+.scene-tree .tree-floor-row.tree-add-floor{width:100%;flex-wrap:nowrap;background:var(--panel);border:1px dashed var(--strong-border);color:var(--muted);cursor:pointer}
+.scene-tree .tree-add-floor > svg{flex:0 0 24px}
 .scene-tree .tree-add-floor:is(:hover,:focus-visible){color:var(--accent);border-color:currentColor;background:var(--hover)}
 .scene-tree .tree-rename{font-size:11px;flex:1;min-width:0;padding:4px 6px}
 .scene-tree .tree-floor-visibility-toggle{min-width:0;font-size:10px;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

@@ -63,6 +63,7 @@ type Server struct {
 	defaultRuleset  RulesetSnapshot
 
 	pendingAssetRemovals map[string]bool
+	looksPreview         appearancePreview
 }
 
 func (s *Server) routes() http.Handler {
@@ -73,6 +74,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/lobby/campaign", s.routeCampaign((*Server).updateCampaignCard))
 	mux.HandleFunc("GET /api/lobby/appearance", s.routeCampaign((*Server).campaignLooks))
 	mux.HandleFunc("POST /api/lobby/appearance", s.routeCampaign((*Server).campaignLooks))
+	mux.HandleFunc("POST /api/lobby/appearance/validate", s.validateLooks)
 	mux.HandleFunc("POST /api/sessions", s.create)
 	mux.HandleFunc("GET /api/campaign/export", s.exportSnapshotHTTP)
 	mux.HandleFunc("POST /api/campaign/import/preview", s.importSnapshotHTTP)

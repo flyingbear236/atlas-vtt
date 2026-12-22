@@ -551,7 +551,7 @@ func rulesetDraftCompilerIssues(files map[string]string, first error) []portable
 	var issues []portableImportIssue
 	if len(documents) != 0 && len(documents) == len(files) {
 		if snapshot, err := assembleRulesetV04(files, names, documents); err == nil {
-			_ = visitRulesetV04Problems(snapshot, func(problem error) bool {
+			_ = visitRulesetV04Problems(snapshot, true, func(problem error) bool {
 				issues = append(issues, locateRulesetDraftError(names, index, problem))
 				return len(issues) < maxPortableImportIssues
 			})

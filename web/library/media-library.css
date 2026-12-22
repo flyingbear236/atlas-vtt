@@ -24,8 +24,8 @@
 .media-library .tree-foot button{margin-left:auto}
 .media-library .scene-tree .tree-floor{background:transparent;margin-bottom:12px;border-radius:5px}
 .media-library .scene-tree .tree-floor.active{box-shadow:inset 2px 0 var(--accent);background:transparent}
-.media-library .scene-tree .tree-floor-row{min-height:34px;background:var(--raised);padding:3px 3px;gap:3px}
-.media-library .scene-tree .tree-floor-row .tree-floor-name{font-size:12px;padding:2px 0}
+.media-library .scene-tree .tree-floor-row{min-height:34px;padding:3px 3px;gap:3px}
+.media-library .scene-tree .tree-floor-row :is(.tree-floor-name,.tree-add-floor-label){font-size:12px;padding:2px 0}
 .media-library .scene-tree .tree-floor-row .tree-create-layer{padding:2px 3px;width:33px;min-width:33px;gap:0}
 .media-library .scene-tree .tree-floor-row .tree-create-layer span{display:none}
 .media-library .scene-tree .tree-floor-visibility-toggle{font-size:0;width:22px;min-width:22px;flex:0 0 22px;order:0;padding:2px;color:var(--muted);border:0}
@@ -48,7 +48,7 @@
 .media-library .scene-tree .tree-row .tree-action[data-hover=true]{opacity:.24;transition:opacity .1s}
 .media-library .scene-tree .tree-row:is(:hover,:focus-within,.selected) .tree-action[data-hover=true]{opacity:1}
 .media-library .scene-tree .tree-row .tree-action.tree-lock[aria-pressed=true]{opacity:1;color:#d9b786}
-.media-library .scene-tree .tree-add-floor{background:transparent;margin-top:8px;min-height:34px;font-size:12px;color:var(--muted)}
+.media-library .scene-tree .tree-add-floor > svg{flex-basis:21px}
 .media-library .scene-tree .tree-layer-drop-slot{height:2px}
 .media-library .scene-tree.tree-layer-dragging .tree-layer-drop-slot{height:12px}
 .media-library .scene-tree .tree-layer-drop-slot.tree-layer-drop-active{height:32px}

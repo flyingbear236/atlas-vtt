@@ -74,8 +74,13 @@ export class SceneTreeRuntime{
         const floors=orderedFloors(this.state);
         for(const floor of floors.reverse())container.append(this.floorNode(floor,current,selectedElement));
         if(floors.length<2){
-          const add=action('plus','Создать новый этаж',()=>this.createFloor());
-          add.classList.add('tree-add-floor');add.append('Создать новый этаж');container.append(add);
+          const add=document.createElement('button');
+          add.type='button';
+          add.className='tree-row tree-floor-row tree-add-floor';
+          add.innerHTML=icon('plus');
+          add.append(text('span','tree-item-name tree-add-floor-label','Создать новый этаж'));
+          add.onclick=()=>this.createFloor();
+          container.append(add);
         }
       }
     }

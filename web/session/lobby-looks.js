@@ -31,7 +31,7 @@ async function read(fetch,campaign,signal) {
 
 let builtins;
 function stock(fetch) {
-  builtins ??= fetch('/api/appearance').then(response=>{
+  builtins ??= fetch('/api/appearance?packs=1').then(response=>{
     if (!response.ok) throw new Error('Не удалось загрузить каталог внешности');
     return response.json();
   }).catch(error=>{builtins=null;throw error;});
@@ -53,7 +53,7 @@ const fields = [['species','Вид'],['gender','Гендер'],['era','Эпох�
 
 export function openLooks({fetch,campaigns,selected,toast}) {
   let campaign = campaigns.find(item=>item.session===selected) || campaigns[0];
-  let draft = {}, engine, base, controller, uploadVersion = 0, seed = 0;
+  let draft = {}, engine, revision, base, controller, uploadVersion = 0, paintVersion = 0, seed = 0;
   openDialog('Внешности', `<label class="field">Кампания<select name="campaign">${options(campaigns.map(item=>[item.session,item.name]),campaign.session)}</select></label>
     <div class="manager" id="pane">${upload}<p class="note" role="status"></p><div data-packs></div>
     <div class="studio"><canvas width="220" height="220" aria-label="Предпросмотр внешности"></canvas><div class="fields">
@@ -61,7 +61,7 @@ export function openLooks({fetch,campaigns,selected,toast}) {
     </div></div><div class="line between"><p class="muted" data-stats></p>${button('Другой портрет','dice','link','data-reroll')}</div>
     <div class="line foot">${button('Встроенные наборы','','link','data-restore')}<button class="primary" type="submit">${icon('check')}Применить к кампании</button></div></div>`,{
     submit:'Сохранить', wide:true,
-    close:()=>{controller?.abort();uploadVersion++;},
+    close:()=>{controller?.abort();uploadVersion++;paintVersion++;},
     async onSubmit() {
       if (!engine) return false;
       await requestJSON(fetch,path(campaign),draft,campaignAuthorization(campaign));
@@ -79,22 +79,69 @@ export function openLooks({fetch,campaigns,selected,toast}) {
         elements[key].innerHTML=options(items.map(item=>[item.id,item.label]),preferred);
       };
       const controls = [...form.querySelectorAll('.manager input,.manager select,.manager button')];
-      const makeEngine = state=>AtlasAppearance.createEngine(combine(base,state.extra).filter(pack=>!state.off?.includes(pack.id)));
+      const makeEngine = async state=>{
+        const reply = await requestJSON(fetch,path(campaign),{...state,preview:'catalog'},campaignAuthorization(campaign));
+        return {engine:AtlasAppearance.createEngine(reply.catalog),revision:reply.revision};
+      };
       const selectedFields = () => ({species:value('species'),gender:value('gender'),profession:value('profession'),era:value('era'),seed:`atlas-lobby-${seed}`});
-      const paint = () => {
+      const paint = async () => {
+        const active = ++paintVersion;
+        const shown = engine;
+        const scope = campaign;
         try {
           const params = selectedFields();
-          const variants = engine.availableVariants(params);
+          const variants = shown.options(params);
+          if (!variants.length) throw Error('Для выбранных тегов нет наряда');
           elements.variant.closest('label').hidden=variants.length<2;
           choose('variant',[{id:'auto',label:'Случайный'},...variants]);
-          engine.render(form.querySelector('canvas'),{...params,outfitVariant:value('variant')},undefined,300);
-        } catch (error) { notice(error.message,true); }
+          const {seed,...tags} = params;
+          tags.outfit=value('variant');
+          const signal=controller.signal;
+          const fetchRecord = rev=>fetch(path(scope),{
+            method:'POST',headers:{...campaignAuthorization(scope),'Content-Type':'application/json'},
+            body:JSON.stringify({preview:'record',revision:rev,params:tags,seed}),
+            signal,
+          });
+          let response = await fetchRecord(revision);
+          if (response.status===409 && active===paintVersion) {
+            const refreshed = await makeEngine(draft);
+            if (active!==paintVersion) return;
+            response = await fetchRecord(refreshed.revision);
+          }
+          if (active!==paintVersion) return;
+          if (!response.ok) throw Error((await response.text()).trim());
+          const record = await response.json();
+          if (active!==paintVersion) return;
+          const result = shown.render(form.querySelector('canvas'),record,undefined,300);
+          if (result.diagnostic) notice(result.diagnostic,true);
+          else if (form.querySelector('.note').classList.contains('error')) notice();
+        } catch (error) { if (active===paintVersion) notice(error.message,true); }
       };
       const professions = (preferred=value('profession')) => {
         const cat=engine.catalog;
-        const allowed=cat.compatibility[value('species')][value('era')];
-        choose('profession',cat.professions.filter(item=>allowed.includes(item.id)),preferred);
-        paint();
+        const outfits=engine.options({...selectedFields(),profession:''});
+        choose('profession',Object.values(cat.professions).filter(({id})=>outfits.some(o=>!o.tags.profession?.length||o.tags.profession.includes(id))),preferred);
+        void paint();
+      };
+      const configure = async (next,focus,message) => {
+        const active=++uploadVersion;
+        const apply=form.querySelector('.manager [type=submit]');
+        apply.disabled=true;
+        try {
+          const setup=await makeEngine(next);
+          if (active!==uploadVersion) return false;
+          ({engine,revision}=setup);
+          draft=next;
+          controls.forEach(control=>{control.disabled=false;});
+          redraw(focus);
+          notice(message);
+          return true;
+        } catch (error) {
+          if (active===uploadVersion) notice(error.message,true);
+          return false;
+        } finally {
+          if (active===uploadVersion) apply.disabled=!engine;
+        }
       };
       function redraw(focus) {
         const cat = engine.catalog;
@@ -106,29 +153,25 @@ export function openLooks({fetch,campaigns,selected,toast}) {
           row.className='line pack';
           row.innerHTML=`<span class="full"><b title="${esc(pack.label)}">${esc(pack.label)}</b><small>${esc(pack.id)} · ${esc(pack.version)} · ${draft.extra?.includes(pack)?'Загружен':'Встроен'}</small></span><input type="checkbox"${enabled?' checked':''}${pack.id==='atlas.core'?' disabled':''}>`;
           const control = row.querySelector('input');
-          control.onchange = () => {
+          control.onchange = async () => {
             const off = new Set(draft.off || []);
             if (control.checked) off.delete(pack.id); else off.add(pack.id);
-            try {
-              const next = {...draft,off:[...off]};
-              engine = makeEngine(next);
-              draft=next;
-              redraw(control.checked ? pack : null);
-              notice('Изменения вступят в силу после применения к кампании.');
-            } catch (error) { control.checked=enabled; notice(error.message,true); }
+            const next = {...draft,off:[...off]};
+            if (!await configure(next,control.checked ? pack : null,'Изменения вступят в силу после применения к кампании.')) control.checked=enabled;
           };
           list.append(row);
         }
-        choose('species',cat.species,focus?.data?.species?.[0]?.id || value('species'));
-        choose('gender',cat.genders,focus?.data?.genders?.[0]?.id || value('gender'));
-        choose('era',cat.eras,focus?.data?.eras?.[0]?.id || value('era'));
+        choose('species',Object.values(cat.species),focus?.data?.species?.[0]?.id || value('species') || 'human');
+        choose('gender',Object.values(cat.genders),focus?.data?.genders?.[0]?.id || value('gender') || 'unspecified');
+        choose('era',Object.values(cat.eras),focus?.data?.eras?.[0]?.id || value('era') || 'medieval');
         professions(focus?.data?.professions?.[0]?.id);
-        form.querySelector('[data-stats]').textContent=`Виды · ${cat.species.length} / Эпохи · ${cat.eras.length} / Профессии · ${cat.professions.length}`;
+        form.querySelector('[data-stats]').textContent=`Виды · ${Object.keys(cat.species).length} / Эпохи · ${Object.keys(cat.eras).length} / Профессии · ${Object.keys(cat.professions).length}`;
       }
       async function load() {
         controller?.abort();
         const active = controller = new AbortController();
         uploadVersion++;
+        paintVersion++;
         engine = null;
         controls.forEach(control=>{control.disabled=true;});
         form.querySelector('[data-packs]').replaceChildren();
@@ -139,39 +182,36 @@ export function openLooks({fetch,campaigns,selected,toast}) {
           if (active.signal.aborted) return;
           base=bundled;
           draft=state;
-          engine=makeEngine(draft);
+          const setup=await makeEngine(draft);
+          if (active.signal.aborted) return;
+          ({engine,revision}=setup);
           controls.forEach(control=>{control.disabled=false;});
           redraw();
           notice();
-        } catch (error) { if (!active.signal.aborted) notice(error.message,true); }
+        } catch (error) {
+          if (!active.signal.aborted) {
+            form.querySelector('[data-restore]').disabled=!base;
+            notice(error.message,true);
+          }
+        }
       }
       async function add(files) {
         if (!files.length || !engine) return;
         const version = ++uploadVersion;
-        const apply = form.querySelector('.manager [type=submit]');
-        apply.disabled=true;
         try {
           const incoming = await validateFiles(files);
           if (uploadVersion !== version) return;
           const next = importPacks(draft,incoming);
-          engine=makeEngine(next);
-          draft=next;
-          redraw(incoming.at(-1));
-          notice('Проверено · '+incoming.map(pack=>pack.label).join(', ')+'. Примените изменения к кампании.');
+          await configure(next,incoming.at(-1),'Проверено · '+incoming.map(pack=>pack.label).join(', ')+'. Примените изменения к кампании.');
         } catch(error) { if (uploadVersion === version) notice(error.message,true); }
-        finally {
-          if (uploadVersion === version) { elements.packages.value=''; apply.disabled=false; }
-        }
+        finally { if (controller && !controller.signal.aborted) elements.packages.value=''; }
       }
       elements.campaign.onchange = () => { campaign=campaigns.find(item=>item.session===value('campaign')); void load(); };
-      for (const key of ['species','era']) elements[key].onchange=()=>professions();
-      for (const key of ['gender','profession','variant']) elements[key].onchange=paint;
-      form.querySelector('[data-reroll]').onclick=()=>{seed++;paint();};
+      for (const key of ['species','era','gender']) elements[key].onchange=()=>professions();
+      for (const key of ['profession','variant']) elements[key].onchange=()=>void paint();
+      form.querySelector('[data-reroll]').onclick=()=>{seed++;void paint();};
       form.querySelector('[data-restore]').onclick=()=>{
-        draft={};
-        engine=makeEngine(draft);
-        redraw();
-        notice('После сохранения в кампании будут доступны встроенные наборы.');
+        void configure({},null,'После сохранения в кампании будут доступны встроенные наборы.');
       };
       elements.packages.onchange=()=>add([...elements.packages.files]);
       const drop = form.querySelector('[data-drop]');
@@ -184,8 +224,8 @@ export function openLooks({fetch,campaigns,selected,toast}) {
 }
 
 export async function readLooksFile(fetch,file) {
-  const [base,extra] = await Promise.all([stock(fetch),validateFiles([file])]);
-  AtlasAppearance.createEngine(combine(base,extra));
+  const extra = await validateFiles([file]);
+  await requestJSON(fetch,'/api/lobby/appearance/validate',{extra});
   return {extra};
 }
 

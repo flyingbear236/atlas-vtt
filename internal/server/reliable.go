@@ -277,6 +277,7 @@ type Command struct {
 	ItemID                   string                      `json:"itemId,omitempty"`
 	ObjectID                 string                      `json:"objectId,omitempty"`
 	ItemCount                int                         `json:"itemCount,omitempty"`
+	ItemGrants               []characterItemGrant        `json:"itemGrants,omitempty"`
 	ObjectDraft              *CharacterObjectDraft       `json:"objectDraft,omitempty"`
 	Equipped                 *bool                       `json:"equipped,omitempty"`
 	PresetID                 string                      `json:"presetId,omitempty"`

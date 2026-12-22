@@ -12,8 +12,8 @@ import (
 
 type appearanceRecord = appearance.Record
 
-// Configured before loading the default ruleset. All campaign actors share one
-// immutable catalog and the HTTP endpoint serves the identical package set.
+// Configured before loading the default ruleset. Campaign actors share one
+// immutable catalog and the renderer receives its compiled assets.
 var appearanceDirectory string
 var loadAppearance = sync.OnceValues(func() (*appearance.Catalog, error) {
 	return appearance.Load(appearanceDirectory)
@@ -27,7 +27,7 @@ func appearanceRevision() string {
 	return catalog.Revision
 }
 
-func serveAppearance(w http.ResponseWriter, _ *http.Request) {
+func serveAppearance(w http.ResponseWriter, r *http.Request) {
 	catalog, err := loadAppearance()
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -35,6 +35,10 @@ func serveAppearance(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-cache")
+	if r.URL.Query().Get("packs") == "1" {
+		w.Write(catalog.RawJSON)
+		return
+	}
 	w.Write(catalog.JSON)
 }
 
@@ -48,12 +52,20 @@ func resolveAppearance(raw any, seed string) (*appearanceRecord, error) {
 	return catalog.Generate(raw, seed)
 }
 
+func checkAppearance(raw any) error {
+	catalog, err := loadAppearance()
+	if err != nil {
+		return err
+	}
+	return catalog.Check(raw)
+}
+
 func presetAppearance(p *CharacterPresetDefinition, seed string) *appearanceRecord {
 	var raw any
 	if p != nil && p.Source != nil {
 		raw = p.Source.Values()["appearance"]
 	}
-	// Native declarations are validated before entering the registry.
+	// Saved rulesets can outlive an installed appearance pack.
 	record, _ := resolveAppearance(raw, seed)
 	return record
 }
@@ -108,7 +120,7 @@ func decodeAppearance(data string) (*appearanceRecord, error) {
 }
 
 func appearanceBindings(r *appearanceRecord) map[string]any {
-	fields := map[string]any{}
+	fields := map[string]any{"outfit": r.Outfit}
 	for key := range r.Tags {
 		fields[key] = r.Tag(key)
 	}

@@ -45,8 +45,8 @@ function portrait(key,record){
   portraits.delete(key);
  }else{
   const canvas = document.createElement('canvas');
-  const input = engine.loadRecord(record || JSON.parse(key));
-  engine.render(canvas,input);
+  const result = engine.render(canvas,record || JSON.parse(key));
+  if(result.diagnostic)console.warn('ATLAS · '+result.diagnostic);
   entry = {canvas};
   if(portraits.size>=limit)portraits.delete(portraits.keys().next().value);
  }

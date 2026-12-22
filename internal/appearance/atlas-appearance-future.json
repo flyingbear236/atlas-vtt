@@ -1,14 +1,14 @@
 {
   "format": "atlas-appearance-pack",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "atlas.future",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "label": "ATLAS — экспериментальная эпоха",
   "description": "Птица с четырьмя вариациями, эпоха futuristic, три профессии и комплекты экипировки. Расширение исключительно декларативными данными.",
   "dependencies": [
     {
       "id": "atlas.core",
-      "version": "1.1.0"
+      "version": "2.0.0"
     }
   ],
   "data": {
@@ -16,29 +16,28 @@
       {
         "id": "bird",
         "label": "Птица",
-        "rig": "beast",
-        "shape": "bird",
+        "rig": "bird",
         "anatomy": "bird",
         "backgroundPool": [
-          "moss",
-          "forest",
-          "teal",
-          "slate",
-          "violet",
-          "clay",
-          "sand",
-          "rose",
-          "ash",
+          "atlas.core:moss",
+          "atlas.core:forest",
+          "atlas.core:teal",
+          "atlas.core:slate",
+          "atlas.core:violet",
+          "atlas.core:clay",
+          "atlas.core:sand",
+          "atlas.core:rose",
+          "atlas.core:ash",
           "orbital"
         ],
         "hairPool": [
-          "brown",
-          "charcoal",
-          "chestnut",
-          "blond",
-          "grey",
-          "dark",
-          "auburn"
+          "atlas.core:brown",
+          "atlas.core:charcoal",
+          "atlas.core:chestnut",
+          "atlas.core:blond",
+          "atlas.core:grey",
+          "atlas.core:dark",
+          "atlas.core:auburn"
         ],
         "variations": [
           {
@@ -94,296 +93,20 @@
         "shade": "#263943"
       }
     ],
-    "outfitPalettes": {
-      "future_tech": [
-        {
-          "id": "slate",
-          "label": "Графит",
-          "main": "#647888",
-          "shade": "#384855",
-          "trim": "#a4b9bf"
-        },
-        {
-          "id": "ochre",
-          "label": "Песочный",
-          "main": "#a28f70",
-          "shade": "#645644",
-          "trim": "#c6bd97"
-        },
-        {
-          "id": "teal",
-          "label": "Бирюзовый",
-          "main": "#597e7c",
-          "shade": "#395657",
-          "trim": "#a1bcb0"
-        }
-      ]
-    },
     "professions": [
       {
         "id": "pilot",
-        "label": "Пилот",
-        "outfits": {
-          "futuristic": {
-            "label": "Пилот",
-            "style": "future_flight",
-            "headwear": "future_flight_helmet",
-            "paletteSet": "future_tech",
-            "accessories": [
-              "tactical_glasses"
-            ],
-            "variants": [
-              {
-                "id": "open_crown",
-                "label": "Пилот · открытый шлем",
-                "when": {
-                  "genders": [
-                    "female"
-                  ],
-                  "species": [
-                    "bird"
-                  ]
-                },
-                "weight": 3,
-                "style": "future_flight",
-                "headwear": "flight_open_crown"
-              }
-            ]
-          }
-        }
+        "label": "Пилот"
       },
       {
         "id": "technician",
-        "label": "Техник",
-        "outfits": {
-          "futuristic": {
-            "label": "Техник",
-            "style": "future_technical",
-            "headwear": "future_technical_cap",
-            "paletteSet": "future_tech",
-            "accessories": [
-              "round_glasses"
-            ]
-          }
-        }
+        "label": "Техник"
       },
       {
         "id": "explorer",
-        "label": "Исследователь",
-        "outfits": {
-          "futuristic": {
-            "label": "Исследователь",
-            "style": "future_explorer",
-            "headwear": "future_explorer_helmet",
-            "paletteSet": "future_tech",
-            "accessories": []
-          }
-        }
+        "label": "Исследователь"
       }
     ],
-    "outfitAdditions": {
-      "none": {
-        "futuristic": {
-          "label": "Без одежды",
-          "style": "none",
-          "headwear": "none",
-          "paletteSet": null,
-          "accessories": []
-        }
-      }
-    },
-    "compatibility": {
-      "bird": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "human": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "elf": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "dwarf": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "goblin": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "orc": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "troll": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "wolf": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "fox": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "hare": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "cat": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "bear": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "demon": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "angel": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "vampire": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "skeleton": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "golem": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "lizard": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      },
-      "octopus": {
-        "futuristic": [
-          "none"
-        ]
-      },
-      "slime": {
-        "futuristic": [
-          "none"
-        ]
-      },
-      "monster": {
-        "futuristic": [
-          "none",
-          "pilot",
-          "technician",
-          "explorer"
-        ]
-      }
-    },
     "rigProfiles": {
       "bird": {
         "crown": [
@@ -501,11 +224,256 @@
         "cut": null,
         "top": 63
       }
-    }
+    },
+    "palettes": {
+      "future_tech": [
+        {
+          "id": "slate",
+          "label": "Графит",
+          "main": "#647888",
+          "shade": "#384855",
+          "trim": "#a4b9bf"
+        },
+        {
+          "id": "ochre",
+          "label": "Песочный",
+          "main": "#a28f70",
+          "shade": "#645644",
+          "trim": "#c6bd97"
+        },
+        {
+          "id": "teal",
+          "label": "Бирюзовый",
+          "main": "#597e7c",
+          "shade": "#395657",
+          "trim": "#a1bcb0"
+        }
+      ]
+    },
+    "outfits": [
+      {
+        "id": "future_flight",
+        "label": "Пилот",
+        "tags": {
+          "era": [
+            "futuristic"
+          ],
+          "profession": [
+            "pilot"
+          ],
+          "species": [
+            "bird",
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "future_flight",
+        "palette": "future_tech",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "future_flight_helmet"
+          },
+          "eyewear": {
+            "mode": "pool",
+            "chance": 0.45,
+            "items": [
+              "atlas.core:tactical_glasses"
+            ]
+          }
+        }
+      },
+      {
+        "id": "open_crown",
+        "label": "Пилот · открытый шлем",
+        "tags": {
+          "era": [
+            "futuristic"
+          ],
+          "profession": [
+            "pilot"
+          ],
+          "species": [
+            "bird"
+          ],
+          "gender": [
+            "female"
+          ]
+        },
+        "weight": 3,
+        "clothes": "future_flight",
+        "palette": "future_tech",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "flight_open_crown"
+          },
+          "eyewear": {
+            "mode": "pool",
+            "chance": 0.45,
+            "items": [
+              "atlas.core:tactical_glasses"
+            ]
+          }
+        }
+      },
+      {
+        "id": "future_technical",
+        "label": "Техник",
+        "tags": {
+          "era": [
+            "futuristic"
+          ],
+          "profession": [
+            "technician"
+          ],
+          "species": [
+            "bird",
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "future_technical",
+        "palette": "future_tech",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "future_technical_cap"
+          },
+          "eyewear": {
+            "mode": "pool",
+            "chance": 0.5,
+            "items": [
+              "atlas.core:round_glasses"
+            ]
+          }
+        }
+      },
+      {
+        "id": "future_explorer",
+        "label": "Исследователь",
+        "tags": {
+          "era": [
+            "futuristic"
+          ],
+          "profession": [
+            "explorer"
+          ],
+          "species": [
+            "bird",
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "future_explorer",
+        "palette": "future_tech",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "future_explorer_helmet"
+          }
+        }
+      },
+      {
+        "id": "unclothed_futuristic",
+        "label": "Без одежды",
+        "tags": {
+          "era": [
+            "futuristic"
+          ],
+          "profession": [
+            "none"
+          ]
+        },
+        "weight": 1,
+        "clothes": "atlas.core:none"
+      }
+    ],
+    "accessories": [
+      {
+        "id": "future_flight_helmet",
+        "label": "???????? ??????? ? future_flight_helmet",
+        "slot": "headwear",
+        "geometry": "headwear/flight",
+        "fitting": "future_flight_helmet"
+      },
+      {
+        "id": "future_technical_cap",
+        "label": "???????? ??????? ? future_technical_cap",
+        "slot": "headwear",
+        "geometry": "headwear/technical",
+        "fitting": "future_technical_cap"
+      },
+      {
+        "id": "future_explorer_helmet",
+        "label": "???????? ??????? ? future_explorer_helmet",
+        "slot": "headwear",
+        "geometry": "headwear/explorer",
+        "fitting": "future_explorer_helmet"
+      },
+      {
+        "id": "flight_open_crown",
+        "label": "???????? ??????? ? flight_open_crown",
+        "slot": "headwear",
+        "geometry": "headwear/flight_open_crown",
+        "fitting": "flight_open_crown"
+      }
+    ]
   },
   "geometry": {
     "templates": {
-      "atlas.future:bird/face": [
+      "bird/face": [
         [
           "poly",
           [
@@ -979,7 +947,7 @@
           ]
         ]
       ],
-      "atlas.future:bird/crest": [
+      "bird/crest": [
         [
           "poly",
           [
@@ -1091,7 +1059,7 @@
           "$skin.light"
         ]
       ],
-      "atlas.future:bird/shoulders": [
+      "bird/shoulders": [
         [
           "poly",
           [
@@ -1233,8 +1201,8 @@
           "$skin.shade"
         ]
       ],
-      "atlas.future:empty": [],
-      "atlas.future:clothes/flight": [
+      "empty": [],
+      "clothes/flight": [
         [
           "poly",
           [
@@ -1529,7 +1497,7 @@
           "$cloth.trim"
         ]
       ],
-      "atlas.future:clothes/technical": [
+      "clothes/technical": [
         [
           "poly",
           [
@@ -1803,7 +1771,7 @@
           3
         ]
       ],
-      "atlas.future:clothes/explorer": [
+      "clothes/explorer": [
         [
           "poly",
           [
@@ -2071,7 +2039,7 @@
           "#91b7ac"
         ]
       ],
-      "atlas.future:headwear/flight": [
+      "headwear/flight": [
         [
           "poly",
           [
@@ -2252,7 +2220,7 @@
           2
         ]
       ],
-      "atlas.future:headwear/technical": [
+      "headwear/technical": [
         [
           "poly",
           [
@@ -2375,7 +2343,7 @@
           2
         ]
       ],
-      "atlas.future:headwear/explorer": [
+      "headwear/explorer": [
         [
           "poly",
           [
@@ -2607,7 +2575,7 @@
           "#9abdb8"
         ]
       ],
-      "atlas.future:bird/face-male-v2": [
+      "bird/face-male-v2": [
         [
           "poly",
           [
@@ -3081,7 +3049,7 @@
           ]
         ]
       ],
-      "atlas.future:bird/face-female-v2": [
+      "bird/face-female-v2": [
         [
           "poly",
           [
@@ -3609,7 +3577,7 @@
           ]
         ]
       ],
-      "atlas.future:headwear/flight_open_crown": [
+      "headwear/flight_open_crown": [
         [
           "poly",
           [
@@ -3766,42 +3734,35 @@
     },
     "anatomies": {
       "bird": {
-        "shoulders": "atlas.future:bird/shoulders",
+        "shoulders": "bird/shoulders",
         "face": {
-          "unspecified": "atlas.future:bird/face",
-          "male": "atlas.future:bird/face-male-v2",
-          "female": "atlas.future:bird/face-female-v2"
+          "unspecified": "bird/face",
+          "male": "bird/face-male-v2",
+          "female": "bird/face-female-v2"
         },
-        "appendages": "atlas.future:bird/crest",
+        "appendages": "bird/crest",
         "backHair": {
           "open": {
-            "default": "atlas.future:empty"
+            "default": "empty"
           },
           "covered": {
-            "default": "atlas.future:empty"
+            "default": "empty"
           }
         },
         "frontHair": {
           "open": {
-            "default": "atlas.future:empty"
+            "default": "empty"
           },
           "covered": {
-            "default": "atlas.future:empty"
+            "default": "empty"
           }
         }
       }
     },
     "clothes": {
-      "future_flight": "atlas.future:clothes/flight",
-      "future_technical": "atlas.future:clothes/technical",
-      "future_explorer": "atlas.future:clothes/explorer"
-    },
-    "headwear": {
-      "future_flight_helmet": "atlas.future:headwear/flight",
-      "future_technical_cap": "atlas.future:headwear/technical",
-      "future_explorer_helmet": "atlas.future:headwear/explorer",
-      "flight_open_crown": "atlas.future:headwear/flight_open_crown"
-    },
-    "eyewear": {}
+      "future_flight": "clothes/flight",
+      "future_technical": "clothes/technical",
+      "future_explorer": "clothes/explorer"
+    }
   }
 }

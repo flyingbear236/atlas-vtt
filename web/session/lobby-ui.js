@@ -122,10 +122,16 @@ export function popup(anchor, title, items) {
     pop.lastElementChild.onclick = () => { closeMenu(); action(); };
   }
   pop.hidden = false;
+  pop.style.maxHeight = '';
   const pos = anchor.getBoundingClientRect();
+  const below = innerHeight - pos.bottom - 13;
+  const above = pos.top - 13;
+  const openBelow = pop.offsetHeight <= below || below > above;
+  const available = openBelow ? below : above;
+  if (pop.offsetHeight > available) pop.style.maxHeight = `${Math.max(0, available)}px`;
   pop.style.left = `${Math.max(8, Math.min(pos.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8))}px`;
-  pop.style.top = `${Math.max(8, pos.bottom + pop.offsetHeight + 8 < innerHeight ? pos.bottom + 5 : pos.top - pop.offsetHeight - 5)}px`;
-  pop.querySelector('button').focus();
+  pop.style.top = `${Math.max(8, openBelow ? pos.bottom + 5 : pos.top - pop.offsetHeight - 5)}px`;
+  pop.querySelector('button').focus({preventScroll:true});
 }
 
 export function closeMenu() {
@@ -150,7 +156,7 @@ export function bindLobbyMenu() {
     }
   });
   window.addEventListener('resize', closeMenu);
-  window.addEventListener('scroll', closeMenu, true);
+  window.addEventListener('scroll', event => { if (!(event.target instanceof Node) || !pop.contains(event.target)) closeMenu(); }, true);
 }
 
 export function openDialog(title, body, {submit, onSubmit, ready, danger = false, close, cancel = 'Отмена', wide = false} = {}) {
@@ -340,7 +346,7 @@ export function bindShelf({tools, root, scene = false, open, menu, coverOptions,
       const tag = scene ? (item.published ? 'pub' : 'priv') : role;
       if (scope && scope !== tag || !item.name.toLocaleLowerCase('ru').includes(term)) continue;
       const card = document.createElement('article');
-      card.className = scene ? `tile scene-card ${item.published ? 'published' : 'gm-only'}` : 'tile';
+      card.className = scene ? `tile scene-card ${item.published ? 'published' : 'gm-only'}` : 'tile campaign-card';
       if (scene) card.dataset.sceneId = item.id;
       const art = coverOptions(item);
       const people = item.people || 0;
@@ -348,13 +354,18 @@ export function bindShelf({tools, root, scene = false, open, menu, coverOptions,
       const meta = scene ? (item.published ? `<span class="visible">${icon('eye',16)}Опубликована</span>` : `<span>${icon('lock',15)}Только ведущему</span>`) :
         `<span class="role-${role}">${icon(roleIcons[role],16)}${roleNames[role]}</span>
          <span>${icon('map',16)}${scenesCount(item.scenes || 0)}</span><span title="${people} ${peopleText}">${icon('users',17)}${people}</span>`;
-      card.innerHTML = `<button type="button" class="open${scene ? ' primary' : ''}"${role === 'none' && !scene ? ' aria-disabled="true"' : ''}>
-        <span class="cover">${coverMarkup(item.cover, art)}</span><span class="caption"><strong>${escapeHTML(item.name)}</strong><span class="meta">${meta}</span></span></button>`;
-      card.firstElementChild.onclick = () => open(item);
+      const cover = `<span class="cover">${coverMarkup(item.cover, art)}</span>`;
+      const caption = escapeHTML(item.name);
+      card.innerHTML = scene
+        ? `<button type="button" class="open primary">${cover}<span class="caption"><strong>${caption}</strong><span class="meta">${meta}</span></span></button>`
+        : `${cover}<div class="campaign-caption"><button type="button" class="campaign-open"${role === 'none' ? ' aria-disabled="true"' : ''}>${caption}</button><div class="campaign-meta meta">${meta}</div></div>`;
+      card.querySelector('button').onclick = () => open(item);
+      if (!scene) card.onclick = event => { if (!event.target.closest('button')) open(item); };
       const entries = menu(item);
       if (entries.length) {
-        card.insertAdjacentHTML('beforeend', button('', 'more', 'tiny options', `aria-label="Меню · ${escapeHTML(item.name)}" aria-expanded="false"`));
-        card.lastElementChild.onclick = event => popup(event.currentTarget, item.name, entries);
+        const owner = scene ? card : card.querySelector('.campaign-caption');
+        owner.insertAdjacentHTML('beforeend', button('', 'more', scene ? 'tiny options' : 'campaign-options', `aria-label="Меню · ${caption}" aria-controls="atlasMenu" aria-expanded="false"`));
+        owner.lastElementChild.onclick = event => popup(event.currentTarget, item.name, entries);
       }
       root.append(card);
       if (art.key && card.querySelector('[data-cover-src]')) {

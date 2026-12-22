@@ -1,8 +1,8 @@
 {
   "format": "atlas-appearance-pack",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "atlas.core",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "label": "ATLAS — базовая внешность",
   "description": "Геометрия и палитры из согласованного генератора v2.1. Все фигуры являются декларативными векторными командами.",
   "dependencies": [],
@@ -229,41 +229,7 @@
     "era": "medieval",
     "profession": "none",
     "gender": "unspecified",
-    "variation": "auto",
-    "preview": {
-      "species": "goblin",
-      "era": "medieval",
-      "profession": "fighter",
-      "gender": "male",
-      "variation": "auto",
-      "seed": "atlas-3"
-    }
-  },
-  "authoring": {
-    "units": "220×220 canonical bust coordinates. Species-specific rig points are measured in that same canvas.",
-    "structure": "Add species, rigProfiles and matching geometry.anatomies; create named templates and reference them from anatomy/garments. Add eras, professions, outfitPalettes, headwearFittings and compatibility rows. Existing IDs cannot be replaced. Existing professions gain new eras via outfitAdditions. Compatibility lists are additive. Geometry template IDs must start with the package id followed by colon.",
-    "commands": [
-      "[\"poly\", [[x,y],...], color]",
-      "[\"ellipse\", x,y,rx,ry,color]",
-      "[\"strokeEllipse\",x,y,rx,ry,color,width]",
-      "[\"line\", [[x,y],...], color, width?]",
-      "[\"rect\",x,y,w,h,color]",
-      "[\"curve\",start,end,optionalLineEndOrNull,quadraticControl,color,width]"
-    ],
-    "expressions": "A literal number or #RRGGBB/#RRGGBBAA, a $reference, [\"mix\", color, color, t], or a numeric [\"add\"|\"sub\"|\"mul\"|\"min\"|\"max\", operands...]. Supported color references: $skin.base, $skin.shade, $skin.light, $skin.iris, $skin.accent (if defined), $cloth.main, $cloth.shade, $cloth.trim, $hair.color, $background.color, $background.shade. Numeric variables may use $layout.headTop, $rig.* and earlier $var.*; variables are evaluated in declaration order. No code expressions or external assets.",
-    "anatomy": "shoulders and appendages are template IDs; face maps gender IDs (unspecified is fallback); backHair/frontHair map open/covered then hairShape IDs (default is fallback); optional variables. Appendages are painted behind the head; their tips can be repainted using rig.appendages root/tip/split.",
-    "stability": "Each species has a fixed explicitly ordered backgroundPool and hairPool; existing variation/palette lists may not be overwritten. Export resolved avatar documents to retain exact variation, palette, background, hairstyle, hair color and accessories. Seed is kept for provenance and new independent instances. Records also store resolved gender and outfitVariant. Geometry-changing updates require new package versions.",
-    "example": {
-      "appearance": {
-        "species": "goblin",
-        "era": "modern",
-        "profession": "shooter",
-        "gender": "female",
-        "variation": "olive"
-      }
-    },
-    "gender": "A gender with resolveTo is a random choice among those gender IDs. Use male/female to fix anatomy. The resolved gender is persisted with the avatar.",
-    "outfitVariants": "Each outfit can include variants: [{id,label,when:{genders:[...],species:[...]},weight,style,headwear,paletteSet?,accessories?}]. Base outfit remains available with weight 1. Omitted conditions match any. Variants inherit unspecified fields; all geometry is reusable. Set outfitVariant = \"base\" or a variant ID to choose explicitly, omit or use \"auto\" for seeded weighted selection."
+    "variation": "auto"
   },
   "data": {
     "genders": [
@@ -373,8 +339,7 @@
       {
         "id": "human",
         "label": "Человек",
-        "rig": "humanoid",
-        "shape": "human",
+        "rig": "human",
         "variations": [
           {
             "id": "light",
@@ -442,8 +407,7 @@
       {
         "id": "elf",
         "label": "Эльф",
-        "rig": "humanoid",
-        "shape": "elf",
+        "rig": "elf",
         "variations": [
           {
             "id": "fair",
@@ -503,8 +467,7 @@
       {
         "id": "dwarf",
         "label": "Дворф",
-        "rig": "humanoid",
-        "shape": "dwarf",
+        "rig": "dwarf",
         "variations": [
           {
             "id": "light",
@@ -572,8 +535,7 @@
       {
         "id": "goblin",
         "label": "Гоблин",
-        "rig": "humanoid",
-        "shape": "goblin",
+        "rig": "goblin",
         "variations": [
           {
             "id": "olive",
@@ -633,8 +595,7 @@
       {
         "id": "orc",
         "label": "Орк",
-        "rig": "humanoid",
-        "shape": "orc",
+        "rig": "orc",
         "variations": [
           {
             "id": "green",
@@ -686,8 +647,7 @@
       {
         "id": "troll",
         "label": "Тролль",
-        "rig": "humanoid",
-        "shape": "troll",
+        "rig": "troll",
         "variations": [
           {
             "id": "moss",
@@ -739,8 +699,7 @@
       {
         "id": "wolf",
         "label": "Волк",
-        "rig": "beast",
-        "shape": "wolf",
+        "rig": "wolf",
         "variations": [
           {
             "id": "grey",
@@ -800,8 +759,7 @@
       {
         "id": "fox",
         "label": "Лиса",
-        "rig": "beast",
-        "shape": "fox",
+        "rig": "fox",
         "variations": [
           {
             "id": "red",
@@ -853,8 +811,7 @@
       {
         "id": "hare",
         "label": "Заяц",
-        "rig": "beast",
-        "shape": "hare",
+        "rig": "hare",
         "variations": [
           {
             "id": "grey",
@@ -914,8 +871,7 @@
       {
         "id": "cat",
         "label": "Кот",
-        "rig": "beast",
-        "shape": "cat",
+        "rig": "cat",
         "variations": [
           {
             "id": "black",
@@ -983,8 +939,7 @@
       {
         "id": "bear",
         "label": "Медведь",
-        "rig": "beast",
-        "shape": "bear",
+        "rig": "bear",
         "variations": [
           {
             "id": "brown",
@@ -1036,8 +991,7 @@
       {
         "id": "demon",
         "label": "Демон",
-        "rig": "humanoid",
-        "shape": "demon",
+        "rig": "demon",
         "variations": [
           {
             "id": "crimson",
@@ -1097,8 +1051,7 @@
       {
         "id": "angel",
         "label": "Ангел",
-        "rig": "humanoid",
-        "shape": "angel",
+        "rig": "angel",
         "variations": [
           {
             "id": "ivory",
@@ -1150,8 +1103,7 @@
       {
         "id": "vampire",
         "label": "Вампир",
-        "rig": "humanoid",
-        "shape": "vampire",
+        "rig": "vampire",
         "variations": [
           {
             "id": "pale",
@@ -1203,8 +1155,7 @@
       {
         "id": "skeleton",
         "label": "Скелет",
-        "rig": "humanoid",
-        "shape": "skeleton",
+        "rig": "skeleton",
         "variations": [
           {
             "id": "ivory",
@@ -1256,8 +1207,7 @@
       {
         "id": "golem",
         "label": "Голем",
-        "rig": "humanoid",
-        "shape": "golem",
+        "rig": "golem",
         "variations": [
           {
             "id": "stone",
@@ -1317,8 +1267,7 @@
       {
         "id": "lizard",
         "label": "Ящер",
-        "rig": "beast",
-        "shape": "lizard",
+        "rig": "lizard",
         "variations": [
           {
             "id": "green",
@@ -1378,8 +1327,7 @@
       {
         "id": "octopus",
         "label": "Осьминог",
-        "rig": "special",
-        "shape": "octopus",
+        "rig": "octopus",
         "variations": [
           {
             "id": "violet",
@@ -1439,8 +1387,7 @@
       {
         "id": "slime",
         "label": "Слизень",
-        "rig": "special",
-        "shape": "slime",
+        "rig": "slime",
         "variations": [
           {
             "id": "green",
@@ -1500,8 +1447,7 @@
       {
         "id": "monster",
         "label": "Монстр",
-        "rig": "humanoid",
-        "shape": "monster",
+        "rig": "monster",
         "variations": [
           {
             "id": "moss",
@@ -1551,1181 +1497,214 @@
         ]
       }
     ],
-    "outfitPalettes": {
-      "leather": [
-        {
-          "id": "umber",
-          "label": "Кожа",
-          "main": "#786044",
-          "shade": "#4e4031",
-          "trim": "#b0996a"
-        },
-        {
-          "id": "moss",
-          "label": "Мох",
-          "main": "#61704b",
-          "shade": "#404e38",
-          "trim": "#9e9a6e"
-        },
-        {
-          "id": "wine",
-          "label": "Вино",
-          "main": "#855a52",
-          "shade": "#593e3c",
-          "trim": "#bb8f72"
-        },
-        {
-          "id": "slate",
-          "label": "Сланец",
-          "main": "#68757a",
-          "shade": "#444f58",
-          "trim": "#9ca9a8"
-        }
-      ],
-      "steel": [
-        {
-          "id": "steel",
-          "label": "Сталь",
-          "main": "#8c9da3",
-          "shade": "#596d77",
-          "trim": "#cbd1d0"
-        },
-        {
-          "id": "iron",
-          "label": "Железо",
-          "main": "#78808a",
-          "shade": "#46535c",
-          "trim": "#aab4bc"
-        },
-        {
-          "id": "bronze",
-          "label": "Бронза",
-          "main": "#a28b64",
-          "shade": "#655941",
-          "trim": "#d1ba86"
-        }
-      ],
-      "tactical": [
-        {
-          "id": "olive",
-          "label": "Олива",
-          "main": "#788565",
-          "shade": "#48563f",
-          "trim": "#a6ac91"
-        },
-        {
-          "id": "forest",
-          "label": "Лес",
-          "main": "#596e55",
-          "shade": "#35483a",
-          "trim": "#879a79"
-        },
-        {
-          "id": "sand",
-          "label": "Песок",
-          "main": "#aa9975",
-          "shade": "#695d48",
-          "trim": "#c7bb9c"
-        },
-        {
-          "id": "graphite",
-          "label": "Графит",
-          "main": "#697379",
-          "shade": "#39454d",
-          "trim": "#969fa1"
-        }
-      ],
-      "robes": [
-        {
-          "id": "indigo",
-          "label": "Индиго",
-          "main": "#686b92",
-          "shade": "#41425f",
-          "trim": "#a3a6bc"
-        },
-        {
-          "id": "purple",
-          "label": "Лиловый",
-          "main": "#74637e",
-          "shade": "#4c405d",
-          "trim": "#b6a2c3"
-        },
-        {
-          "id": "wine",
-          "label": "Бордо",
-          "main": "#965f5d",
-          "shade": "#603d48",
-          "trim": "#cf9890"
-        },
-        {
-          "id": "green",
-          "label": "Зелёный",
-          "main": "#617d65",
-          "shade": "#3c5649",
-          "trim": "#a6b18c"
-        },
-        {
-          "id": "charcoal",
-          "label": "Графит",
-          "main": "#585962",
-          "shade": "#35343f",
-          "trim": "#94919a"
-        }
-      ],
-      "uniform": [
-        {
-          "id": "navy",
-          "label": "Тёмно-синий",
-          "main": "#56667b",
-          "shade": "#344456",
-          "trim": "#889caf"
-        },
-        {
-          "id": "green",
-          "label": "Зелёный",
-          "main": "#607365",
-          "shade": "#3e5046",
-          "trim": "#a6af99"
-        },
-        {
-          "id": "charcoal",
-          "label": "Графит",
-          "main": "#66696f",
-          "shade": "#3c4248",
-          "trim": "#9ca1a5"
-        }
-      ],
-      "royal": [
-        {
-          "id": "burgundy",
-          "label": "Бордо",
-          "main": "#946143",
-          "shade": "#5a3b3d",
-          "trim": "#d6ae59"
-        },
-        {
-          "id": "purple",
-          "label": "Пурпур",
-          "main": "#77628a",
-          "shade": "#493c66",
-          "trim": "#d3b479"
-        },
-        {
-          "id": "blue",
-          "label": "Синий",
-          "main": "#60788b",
-          "shade": "#394b62",
-          "trim": "#d7b87d"
-        }
-      ],
-      "suit": [
-        {
-          "id": "navy",
-          "label": "Синий",
-          "main": "#52667b",
-          "shade": "#354554",
-          "trim": "#afbec2"
-        },
-        {
-          "id": "charcoal",
-          "label": "Графит",
-          "main": "#64696b",
-          "shade": "#3b4246",
-          "trim": "#c3bdb3"
-        },
-        {
-          "id": "umber",
-          "label": "Кофейный",
-          "main": "#7f6a58",
-          "shade": "#514535",
-          "trim": "#ccc0a7"
-        }
-      ],
-      "common": [
-        {
-          "id": "linen",
-          "label": "Лён",
-          "main": "#b6a98a",
-          "shade": "#80725c",
-          "trim": "#dbceb1"
-        },
-        {
-          "id": "clay",
-          "label": "Глина",
-          "main": "#a68168",
-          "shade": "#725843",
-          "trim": "#d4b298"
-        },
-        {
-          "id": "moss",
-          "label": "Мох",
-          "main": "#7e9074",
-          "shade": "#535f4c",
-          "trim": "#b5bc9b"
-        },
-        {
-          "id": "blue",
-          "label": "Синий",
-          "main": "#788c9a",
-          "shade": "#4c6170",
-          "trim": "#aebdc1"
-        }
-      ],
-      "medical": [
-        {
-          "id": "ivory",
-          "label": "Слоновая кость",
-          "main": "#d7d2c2",
-          "shade": "#979e99",
-          "trim": "#eee9d9"
-        },
-        {
-          "id": "blue",
-          "label": "Голубой",
-          "main": "#91b2be",
-          "shade": "#5d8798",
-          "trim": "#cae0dc"
-        },
-        {
-          "id": "green",
-          "label": "Зелёный",
-          "main": "#8fae9a",
-          "shade": "#577c70",
-          "trim": "#c5d9bb"
-        }
-      ],
-      "work": [
-        {
-          "id": "blue",
-          "label": "Синий",
-          "main": "#667e95",
-          "shade": "#40556b",
-          "trim": "#a1b6c4"
-        },
-        {
-          "id": "khaki",
-          "label": "Хаки",
-          "main": "#a19776",
-          "shade": "#685f4a",
-          "trim": "#cabc9b"
-        },
-        {
-          "id": "rust",
-          "label": "Ржавый",
-          "main": "#ac8260",
-          "shade": "#775641",
-          "trim": "#d8b48d"
-        }
-      ],
-      "cook": [
-        {
-          "id": "ivory",
-          "label": "Кремовый",
-          "main": "#ddd0b6",
-          "shade": "#a99c83",
-          "trim": "#f1e6ce"
-        },
-        {
-          "id": "linen",
-          "label": "Лён",
-          "main": "#c0b8a7",
-          "shade": "#857c70",
-          "trim": "#dfd8c7"
-        },
-        {
-          "id": "grey",
-          "label": "Серый",
-          "main": "#a8b1ae",
-          "shade": "#778581",
-          "trim": "#d5d9cc"
-        }
-      ]
-    },
     "professions": [
       {
         "id": "none",
-        "label": "Без профессии",
-        "outfits": {
-          "medieval": {
-            "label": "Без одежды",
-            "style": "none",
-            "paletteSet": null,
-            "headwear": "none",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Без одежды",
-            "style": "none",
-            "paletteSet": null,
-            "headwear": "none",
-            "accessories": []
-          }
-        }
+        "label": "Без профессии"
       },
       {
         "id": "fighter",
-        "label": "Боец",
-        "outfits": {
-          "medieval": {
-            "label": "Наёмник",
-            "style": "leather",
-            "paletteSet": "leather",
-            "headwear": "leather_cap",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Боец",
-            "style": "tactical_light",
-            "paletteSet": "tactical",
-            "headwear": "beret",
-            "accessories": []
-          }
-        }
+        "label": "Боец"
       },
       {
         "id": "shooter",
-        "label": "Стрелок",
-        "outfits": {
-          "medieval": {
-            "label": "Лучник",
-            "style": "archer",
-            "paletteSet": "leather",
-            "headwear": "hood",
-            "accessories": [],
-            "variants": [
-              {
-                "id": "forest_scout",
-                "label": "Лесной следопыт",
-                "when": {
-                  "genders": [
-                    "female"
-                  ],
-                  "species": [
-                    "elf",
-                    "hare",
-                    "fox"
-                  ]
-                },
-                "weight": 2,
-                "style": "forest_mantle",
-                "headwear": "forest_band"
-              }
-            ]
-          },
-          "modern": {
-            "label": "Стрелок",
-            "style": "tactical",
-            "paletteSet": "tactical",
-            "headwear": "helmet",
-            "accessories": [
-              "tactical_glasses"
-            ]
-          }
-        }
+        "label": "Стрелок"
       },
       {
         "id": "knight",
-        "label": "Рыцарь",
-        "outfits": {
-          "medieval": {
-            "label": "Рыцарь",
-            "style": "knight",
-            "paletteSet": "steel",
-            "headwear": "knight_helmet",
-            "accessories": []
-          }
-        }
-      },
-      {
-        "id": "soldier",
-        "label": "Военный",
-        "outfits": {
-          "modern": {
-            "label": "Военный",
-            "style": "soldier",
-            "paletteSet": "tactical",
-            "headwear": "helmet",
-            "accessories": [
-              "tactical_glasses"
-            ]
-          }
-        }
+        "label": "Рыцарь"
       },
       {
         "id": "wizard",
-        "label": "Волшебник",
-        "outfits": {
-          "medieval": {
-            "label": "Маг",
-            "style": "wizard",
-            "paletteSet": "robes",
-            "headwear": "wizard_hat",
-            "accessories": [],
-            "variants": [
-              {
-                "id": "circlet",
-                "label": "Маг в диадеме",
-                "when": {
-                  "genders": [
-                    "female"
-                  ]
-                },
-                "weight": 3,
-                "style": "arcane_mantle",
-                "headwear": "arcane_circlet"
-              },
-              {
-                "id": "rune_keeper",
-                "label": "Хранитель рун",
-                "when": {
-                  "genders": [
-                    "male"
-                  ],
-                  "species": [
-                    "elf",
-                    "dwarf"
-                  ]
-                },
-                "weight": 2,
-                "style": "arcane_mantle",
-                "headwear": "rune_band"
-              }
-            ]
-          },
-          "modern": {
-            "label": "Оккультист",
-            "style": "occultist",
-            "paletteSet": "robes",
-            "headwear": "hood_dark",
-            "accessories": []
-          }
-        }
+        "label": "Волшебник"
       },
       {
         "id": "guard",
-        "label": "Страж / охранник",
-        "outfits": {
-          "medieval": {
-            "label": "Стражник",
-            "style": "guard",
-            "paletteSet": "uniform",
-            "headwear": "guard_helmet",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Охранник",
-            "style": "uniform",
-            "paletteSet": "uniform",
-            "headwear": "service_cap",
-            "accessories": []
-          }
-        }
+        "label": "Страж / охранник"
       },
       {
         "id": "ruler",
-        "label": "Правитель",
-        "outfits": {
-          "medieval": {
-            "label": "Король / королева",
-            "style": "royal",
-            "paletteSet": "royal",
-            "headwear": "crown",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Правитель",
-            "style": "suit",
-            "paletteSet": "suit",
-            "headwear": "none",
-            "accessories": []
-          }
-        }
+        "label": "Правитель"
       },
       {
         "id": "scientist",
-        "label": "Учёный",
-        "outfits": {
-          "medieval": {
-            "label": "Алхимик",
-            "style": "alchemist",
-            "paletteSet": "robes",
-            "headwear": "alchemist_cap",
-            "accessories": [
-              "round_glasses"
-            ]
-          },
-          "modern": {
-            "label": "Учёный",
-            "style": "scientist",
-            "paletteSet": "medical",
-            "headwear": "none",
-            "accessories": [
-              "round_glasses"
-            ]
-          }
-        }
+        "label": "Учёный"
       },
       {
         "id": "cook",
-        "label": "Повар",
-        "outfits": {
-          "medieval": {
-            "label": "Повар",
-            "style": "cook",
-            "paletteSet": "cook",
-            "headwear": "cook_cap",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Шеф-повар",
-            "style": "cook_modern",
-            "paletteSet": "cook",
-            "headwear": "chef_hat",
-            "accessories": []
-          }
-        }
+        "label": "Повар"
       },
       {
         "id": "farmer",
-        "label": "Крестьянин / фермер",
-        "outfits": {
-          "medieval": {
-            "label": "Крестьянин",
-            "style": "farmer",
-            "paletteSet": "common",
-            "headwear": "straw_hat",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Фермер",
-            "style": "farmer_modern",
-            "paletteSet": "common",
-            "headwear": "flat_cap",
-            "accessories": []
-          }
-        }
+        "label": "Крестьянин / фермер"
       },
       {
         "id": "worker",
-        "label": "Рабочий",
-        "outfits": {
-          "medieval": {
-            "label": "Ремесленник",
-            "style": "worker",
-            "paletteSet": "common",
-            "headwear": "leather_cap",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Рабочий",
-            "style": "worker_modern",
-            "paletteSet": "work",
-            "headwear": "hardhat",
-            "accessories": []
-          }
-        }
+        "label": "Рабочий"
       },
       {
         "id": "medic",
-        "label": "Лекарь / медик",
-        "outfits": {
-          "medieval": {
-            "label": "Лекарь",
-            "style": "medic",
-            "paletteSet": "common",
-            "headwear": "medic_cap",
-            "accessories": []
-          },
-          "modern": {
-            "label": "Медик",
-            "style": "medic_modern",
-            "paletteSet": "medical",
-            "headwear": "none",
-            "accessories": []
-          }
-        }
+        "label": "Лекарь / медик"
       }
     ],
-    "compatibility": {
-      "human": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "elf": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "dwarf": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "goblin": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "orc": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "troll": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "wolf": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "fox": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "hare": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "cat": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "bear": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "demon": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "angel": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "vampire": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "skeleton": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "golem": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "lizard": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      },
-      "octopus": {
-        "medieval": [
-          "none",
-          "wizard",
-          "ruler",
-          "scientist",
-          "cook"
-        ],
-        "modern": [
-          "none",
-          "wizard",
-          "ruler",
-          "scientist",
-          "cook"
-        ]
-      },
-      "slime": {
-        "medieval": [
-          "none",
-          "wizard",
-          "ruler"
-        ],
-        "modern": [
-          "none",
-          "wizard",
-          "ruler"
-        ]
-      },
-      "monster": {
-        "medieval": [
-          "none",
-          "fighter",
-          "shooter",
-          "knight",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ],
-        "modern": [
-          "none",
-          "fighter",
-          "shooter",
-          "soldier",
-          "wizard",
-          "guard",
-          "ruler",
-          "scientist",
-          "cook",
-          "farmer",
-          "worker",
-          "medic"
-        ]
-      }
-    },
     "accessories": [
       {
         "id": "tactical_glasses",
         "label": "Защитные очки",
-        "probability": 0.45
+        "slot": "eyewear",
+        "eyeGeometry": {
+          "1": "accessory/tactical_glasses-1",
+          "2": "accessory/tactical_glasses-2"
+        }
       },
       {
         "id": "round_glasses",
         "label": "Круглые очки",
-        "probability": 0.5
+        "slot": "eyewear",
+        "eyeGeometry": {
+          "1": "accessory/round_glasses-1",
+          "2": "accessory/round_glasses-2"
+        }
+      },
+      {
+        "id": "leather_cap",
+        "label": "???????? ??????? ? leather_cap",
+        "slot": "headwear",
+        "geometry": "headwear/leather_cap",
+        "fitting": "leather_cap"
+      },
+      {
+        "id": "beret",
+        "label": "???????? ??????? ? beret",
+        "slot": "headwear",
+        "geometry": "headwear/beret",
+        "fitting": "beret"
+      },
+      {
+        "id": "hood",
+        "label": "???????? ??????? ? hood",
+        "slot": "headwear",
+        "geometry": "headwear/hood",
+        "fitting": "hood"
+      },
+      {
+        "id": "helmet",
+        "label": "???????? ??????? ? helmet",
+        "slot": "headwear",
+        "geometry": "headwear/helmet",
+        "fitting": "helmet"
+      },
+      {
+        "id": "knight_helmet",
+        "label": "???????? ??????? ? knight_helmet",
+        "slot": "headwear",
+        "geometry": "headwear/knight_helmet",
+        "fitting": "knight_helmet"
+      },
+      {
+        "id": "wizard_hat",
+        "label": "???????? ??????? ? wizard_hat",
+        "slot": "headwear",
+        "geometry": "headwear/wizard_hat",
+        "fitting": "wizard_hat"
+      },
+      {
+        "id": "hood_dark",
+        "label": "???????? ??????? ? hood_dark",
+        "slot": "headwear",
+        "geometry": "headwear/hood",
+        "fitting": "hood_dark"
+      },
+      {
+        "id": "guard_helmet",
+        "label": "???????? ??????? ? guard_helmet",
+        "slot": "headwear",
+        "geometry": "headwear/guard_helmet",
+        "fitting": "guard_helmet"
+      },
+      {
+        "id": "service_cap",
+        "label": "???????? ??????? ? service_cap",
+        "slot": "headwear",
+        "geometry": "headwear/service_cap",
+        "fitting": "service_cap"
+      },
+      {
+        "id": "crown",
+        "label": "???????? ??????? ? crown",
+        "slot": "headwear",
+        "geometry": "headwear/crown",
+        "fitting": "crown"
+      },
+      {
+        "id": "alchemist_cap",
+        "label": "???????? ??????? ? alchemist_cap",
+        "slot": "headwear",
+        "geometry": "headwear/alchemist_cap",
+        "fitting": "alchemist_cap"
+      },
+      {
+        "id": "cook_cap",
+        "label": "???????? ??????? ? cook_cap",
+        "slot": "headwear",
+        "geometry": "headwear/cook_cap",
+        "fitting": "cook_cap"
+      },
+      {
+        "id": "chef_hat",
+        "label": "???????? ??????? ? chef_hat",
+        "slot": "headwear",
+        "geometry": "headwear/chef_hat",
+        "fitting": "chef_hat"
+      },
+      {
+        "id": "straw_hat",
+        "label": "???????? ??????? ? straw_hat",
+        "slot": "headwear",
+        "geometry": "headwear/straw_hat",
+        "fitting": "straw_hat"
+      },
+      {
+        "id": "flat_cap",
+        "label": "???????? ??????? ? flat_cap",
+        "slot": "headwear",
+        "geometry": "headwear/flat_cap",
+        "fitting": "flat_cap"
+      },
+      {
+        "id": "hardhat",
+        "label": "???????? ??????? ? hardhat",
+        "slot": "headwear",
+        "geometry": "headwear/hardhat",
+        "fitting": "hardhat"
+      },
+      {
+        "id": "medic_cap",
+        "label": "???????? ??????? ? medic_cap",
+        "slot": "headwear",
+        "geometry": "headwear/medic_cap",
+        "fitting": "medic_cap"
+      },
+      {
+        "id": "arcane_circlet",
+        "label": "???????? ??????? ? arcane_circlet",
+        "slot": "headwear",
+        "geometry": "headwear/arcane_circlet",
+        "fitting": "arcane_circlet"
+      },
+      {
+        "id": "rune_band",
+        "label": "???????? ??????? ? rune_band",
+        "slot": "headwear",
+        "geometry": "headwear/rune_band",
+        "fitting": "rune_band"
+      },
+      {
+        "id": "forest_band",
+        "label": "???????? ??????? ? forest_band",
+        "slot": "headwear",
+        "geometry": "headwear/forest_band",
+        "fitting": "forest_band"
       }
     ],
     "rigProfiles": {
@@ -2786,6 +1765,16 @@
           [
             163,
             101
+          ]
+        ],
+        "ears": [
+          [
+            58,
+            119
+          ],
+          [
+            162,
+            119
           ]
         ]
       },
@@ -2869,6 +1858,16 @@
           [
             163,
             101
+          ]
+        ],
+        "ears": [
+          [
+            54,
+            105
+          ],
+          [
+            164,
+            105
           ]
         ]
       },
@@ -3427,6 +2426,16 @@
           [
             181,
             101
+          ]
+        ],
+        "ears": [
+          [
+            44,
+            49
+          ],
+          [
+            174,
+            49
           ]
         ]
       },
@@ -4227,11 +3236,6 @@
       }
     },
     "headwearFittings": {
-      "none": {
-        "seat": 78,
-        "cut": null,
-        "top": 30
-      },
       "knight_helmet": {
         "seat": 78,
         "cut": 65,
@@ -4362,11 +3366,1316 @@
         "id": "auburn",
         "color": "#825642"
       }
+    ],
+    "palettes": {
+      "leather": [
+        {
+          "id": "umber",
+          "label": "Кожа",
+          "main": "#786044",
+          "shade": "#4e4031",
+          "trim": "#b0996a"
+        },
+        {
+          "id": "moss",
+          "label": "Мох",
+          "main": "#61704b",
+          "shade": "#404e38",
+          "trim": "#9e9a6e"
+        },
+        {
+          "id": "wine",
+          "label": "Вино",
+          "main": "#855a52",
+          "shade": "#593e3c",
+          "trim": "#bb8f72"
+        },
+        {
+          "id": "slate",
+          "label": "Сланец",
+          "main": "#68757a",
+          "shade": "#444f58",
+          "trim": "#9ca9a8"
+        }
+      ],
+      "steel": [
+        {
+          "id": "steel",
+          "label": "Сталь",
+          "main": "#8c9da3",
+          "shade": "#596d77",
+          "trim": "#cbd1d0"
+        },
+        {
+          "id": "iron",
+          "label": "Железо",
+          "main": "#78808a",
+          "shade": "#46535c",
+          "trim": "#aab4bc"
+        },
+        {
+          "id": "bronze",
+          "label": "Бронза",
+          "main": "#a28b64",
+          "shade": "#655941",
+          "trim": "#d1ba86"
+        }
+      ],
+      "tactical": [
+        {
+          "id": "olive",
+          "label": "Олива",
+          "main": "#788565",
+          "shade": "#48563f",
+          "trim": "#a6ac91"
+        },
+        {
+          "id": "forest",
+          "label": "Лес",
+          "main": "#596e55",
+          "shade": "#35483a",
+          "trim": "#879a79"
+        },
+        {
+          "id": "sand",
+          "label": "Песок",
+          "main": "#aa9975",
+          "shade": "#695d48",
+          "trim": "#c7bb9c"
+        },
+        {
+          "id": "graphite",
+          "label": "Графит",
+          "main": "#697379",
+          "shade": "#39454d",
+          "trim": "#969fa1"
+        }
+      ],
+      "robes": [
+        {
+          "id": "indigo",
+          "label": "Индиго",
+          "main": "#686b92",
+          "shade": "#41425f",
+          "trim": "#a3a6bc"
+        },
+        {
+          "id": "purple",
+          "label": "Лиловый",
+          "main": "#74637e",
+          "shade": "#4c405d",
+          "trim": "#b6a2c3"
+        },
+        {
+          "id": "wine",
+          "label": "Бордо",
+          "main": "#965f5d",
+          "shade": "#603d48",
+          "trim": "#cf9890"
+        },
+        {
+          "id": "green",
+          "label": "Зелёный",
+          "main": "#617d65",
+          "shade": "#3c5649",
+          "trim": "#a6b18c"
+        },
+        {
+          "id": "charcoal",
+          "label": "Графит",
+          "main": "#585962",
+          "shade": "#35343f",
+          "trim": "#94919a"
+        }
+      ],
+      "uniform": [
+        {
+          "id": "navy",
+          "label": "Тёмно-синий",
+          "main": "#56667b",
+          "shade": "#344456",
+          "trim": "#889caf"
+        },
+        {
+          "id": "green",
+          "label": "Зелёный",
+          "main": "#607365",
+          "shade": "#3e5046",
+          "trim": "#a6af99"
+        },
+        {
+          "id": "charcoal",
+          "label": "Графит",
+          "main": "#66696f",
+          "shade": "#3c4248",
+          "trim": "#9ca1a5"
+        }
+      ],
+      "royal": [
+        {
+          "id": "burgundy",
+          "label": "Бордо",
+          "main": "#946143",
+          "shade": "#5a3b3d",
+          "trim": "#d6ae59"
+        },
+        {
+          "id": "purple",
+          "label": "Пурпур",
+          "main": "#77628a",
+          "shade": "#493c66",
+          "trim": "#d3b479"
+        },
+        {
+          "id": "blue",
+          "label": "Синий",
+          "main": "#60788b",
+          "shade": "#394b62",
+          "trim": "#d7b87d"
+        }
+      ],
+      "suit": [
+        {
+          "id": "navy",
+          "label": "Синий",
+          "main": "#52667b",
+          "shade": "#354554",
+          "trim": "#afbec2"
+        },
+        {
+          "id": "charcoal",
+          "label": "Графит",
+          "main": "#64696b",
+          "shade": "#3b4246",
+          "trim": "#c3bdb3"
+        },
+        {
+          "id": "umber",
+          "label": "Кофейный",
+          "main": "#7f6a58",
+          "shade": "#514535",
+          "trim": "#ccc0a7"
+        }
+      ],
+      "common": [
+        {
+          "id": "linen",
+          "label": "Лён",
+          "main": "#b6a98a",
+          "shade": "#80725c",
+          "trim": "#dbceb1"
+        },
+        {
+          "id": "clay",
+          "label": "Глина",
+          "main": "#a68168",
+          "shade": "#725843",
+          "trim": "#d4b298"
+        },
+        {
+          "id": "moss",
+          "label": "Мох",
+          "main": "#7e9074",
+          "shade": "#535f4c",
+          "trim": "#b5bc9b"
+        },
+        {
+          "id": "blue",
+          "label": "Синий",
+          "main": "#788c9a",
+          "shade": "#4c6170",
+          "trim": "#aebdc1"
+        }
+      ],
+      "medical": [
+        {
+          "id": "ivory",
+          "label": "Слоновая кость",
+          "main": "#d7d2c2",
+          "shade": "#979e99",
+          "trim": "#eee9d9"
+        },
+        {
+          "id": "blue",
+          "label": "Голубой",
+          "main": "#91b2be",
+          "shade": "#5d8798",
+          "trim": "#cae0dc"
+        },
+        {
+          "id": "green",
+          "label": "Зелёный",
+          "main": "#8fae9a",
+          "shade": "#577c70",
+          "trim": "#c5d9bb"
+        }
+      ],
+      "work": [
+        {
+          "id": "blue",
+          "label": "Синий",
+          "main": "#667e95",
+          "shade": "#40556b",
+          "trim": "#a1b6c4"
+        },
+        {
+          "id": "khaki",
+          "label": "Хаки",
+          "main": "#a19776",
+          "shade": "#685f4a",
+          "trim": "#cabc9b"
+        },
+        {
+          "id": "rust",
+          "label": "Ржавый",
+          "main": "#ac8260",
+          "shade": "#775641",
+          "trim": "#d8b48d"
+        }
+      ],
+      "cook": [
+        {
+          "id": "ivory",
+          "label": "Кремовый",
+          "main": "#ddd0b6",
+          "shade": "#a99c83",
+          "trim": "#f1e6ce"
+        },
+        {
+          "id": "linen",
+          "label": "Лён",
+          "main": "#c0b8a7",
+          "shade": "#857c70",
+          "trim": "#dfd8c7"
+        },
+        {
+          "id": "grey",
+          "label": "Серый",
+          "main": "#a8b1ae",
+          "shade": "#778581",
+          "trim": "#d5d9cc"
+        }
+      ]
+    },
+    "outfits": [
+      {
+        "id": "unclothed_medieval",
+        "label": "Без одежды",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "none"
+          ]
+        },
+        "weight": 1,
+        "clothes": "none"
+      },
+      {
+        "id": "unclothed_modern",
+        "label": "Без одежды",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "none"
+          ]
+        },
+        "weight": 1,
+        "clothes": "none"
+      },
+      {
+        "id": "leather",
+        "label": "Наёмник",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "fighter"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "leather",
+        "palette": "leather",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "leather_cap"
+          }
+        }
+      },
+      {
+        "id": "tactical_light",
+        "label": "Боец",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "fighter"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "tactical_light",
+        "palette": "tactical",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "beret"
+          }
+        }
+      },
+      {
+        "id": "archer",
+        "label": "Лучник",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "shooter"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "archer",
+        "palette": "leather",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "hood"
+          }
+        }
+      },
+      {
+        "id": "forest_scout",
+        "label": "Лесной следопыт",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "shooter"
+          ],
+          "species": [
+            "elf",
+            "fox",
+            "hare"
+          ],
+          "gender": [
+            "female"
+          ]
+        },
+        "weight": 2,
+        "clothes": "forest_mantle",
+        "palette": "leather",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "forest_band"
+          }
+        }
+      },
+      {
+        "id": "tactical",
+        "label": "Стрелок",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "shooter"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "tactical",
+        "palette": "tactical",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "helmet"
+          },
+          "eyewear": {
+            "mode": "pool",
+            "chance": 0.45,
+            "items": [
+              "tactical_glasses"
+            ]
+          }
+        }
+      },
+      {
+        "id": "knight",
+        "label": "Рыцарь",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "knight"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "knight",
+        "palette": "steel",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "knight_helmet"
+          }
+        }
+      },
+      {
+        "id": "wizard",
+        "label": "Маг",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "wizard"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "wizard",
+        "palette": "robes",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "wizard_hat"
+          }
+        }
+      },
+      {
+        "id": "circlet",
+        "label": "Маг в диадеме",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "wizard"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ],
+          "gender": [
+            "female"
+          ]
+        },
+        "weight": 3,
+        "clothes": "arcane_mantle",
+        "palette": "robes",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "arcane_circlet"
+          }
+        }
+      },
+      {
+        "id": "rune_keeper",
+        "label": "Хранитель рун",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "wizard"
+          ],
+          "species": [
+            "elf",
+            "dwarf"
+          ],
+          "gender": [
+            "male"
+          ]
+        },
+        "weight": 2,
+        "clothes": "arcane_mantle",
+        "palette": "robes",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "rune_band"
+          }
+        }
+      },
+      {
+        "id": "occultist",
+        "label": "Оккультист",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "wizard"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "occultist",
+        "palette": "robes",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "hood_dark"
+          }
+        }
+      },
+      {
+        "id": "guard",
+        "label": "Стражник",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "guard"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "guard",
+        "palette": "uniform",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "guard_helmet"
+          }
+        }
+      },
+      {
+        "id": "uniform",
+        "label": "Охранник",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "guard"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "uniform",
+        "palette": "uniform",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "service_cap"
+          }
+        }
+      },
+      {
+        "id": "royal",
+        "label": "Король / королева",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "ruler"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "royal",
+        "palette": "royal",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "crown"
+          }
+        }
+      },
+      {
+        "id": "suit",
+        "label": "Правитель",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "ruler"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "slime",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "suit",
+        "palette": "suit"
+      },
+      {
+        "id": "alchemist",
+        "label": "Алхимик",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "scientist"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "alchemist",
+        "palette": "robes",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "alchemist_cap"
+          },
+          "eyewear": {
+            "mode": "pool",
+            "chance": 0.5,
+            "items": [
+              "round_glasses"
+            ]
+          }
+        }
+      },
+      {
+        "id": "scientist",
+        "label": "Учёный",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "scientist"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "scientist",
+        "palette": "medical",
+        "slots": {
+          "eyewear": {
+            "mode": "pool",
+            "chance": 0.5,
+            "items": [
+              "round_glasses"
+            ]
+          }
+        }
+      },
+      {
+        "id": "cook",
+        "label": "Повар",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "cook"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "cook",
+        "palette": "cook",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "cook_cap"
+          }
+        }
+      },
+      {
+        "id": "cook_modern",
+        "label": "Шеф-повар",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "cook"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "octopus",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "cook_modern",
+        "palette": "cook",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "chef_hat"
+          }
+        }
+      },
+      {
+        "id": "farmer",
+        "label": "Крестьянин",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "farmer"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "farmer",
+        "palette": "common",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "straw_hat"
+          }
+        }
+      },
+      {
+        "id": "farmer_modern",
+        "label": "Фермер",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "farmer"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "farmer_modern",
+        "palette": "common",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "flat_cap"
+          }
+        }
+      },
+      {
+        "id": "worker",
+        "label": "Ремесленник",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "worker"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "worker",
+        "palette": "common",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "leather_cap"
+          }
+        }
+      },
+      {
+        "id": "worker_modern",
+        "label": "Рабочий",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "worker"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "worker_modern",
+        "palette": "work",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "hardhat"
+          }
+        }
+      },
+      {
+        "id": "medic",
+        "label": "Лекарь",
+        "tags": {
+          "era": [
+            "medieval"
+          ],
+          "profession": [
+            "medic"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "medic",
+        "palette": "common",
+        "slots": {
+          "headwear": {
+            "mode": "fixed",
+            "default": "medic_cap"
+          }
+        }
+      },
+      {
+        "id": "medic_modern",
+        "label": "Медик",
+        "tags": {
+          "era": [
+            "modern"
+          ],
+          "profession": [
+            "medic"
+          ],
+          "species": [
+            "human",
+            "elf",
+            "dwarf",
+            "goblin",
+            "orc",
+            "troll",
+            "wolf",
+            "fox",
+            "hare",
+            "cat",
+            "bear",
+            "demon",
+            "angel",
+            "vampire",
+            "skeleton",
+            "golem",
+            "lizard",
+            "monster"
+          ]
+        },
+        "weight": 1,
+        "clothes": "medic_modern",
+        "palette": "medical"
+      }
     ]
   },
   "geometry": {
     "templates": {
-      "atlas.core:human/shoulders": [
+      "human/shoulders": [
         [
           "poly",
           [
@@ -4508,7 +4817,7 @@
           "$skin.shade"
         ]
       ],
-      "atlas.core:human/appendages": [
+      "human/appendages": [
         [
           "ellipse",
           61,
@@ -4526,7 +4835,7 @@
           "$skin.base"
         ]
       ],
-      "atlas.core:human/face-unspecified": [
+      "human/face-unspecified": [
         [
           "poly",
           [
@@ -4824,8 +5133,8 @@
           3
         ]
       ],
-      "atlas.core:human/back-hair-open-short": [],
-      "atlas.core:human/front-hair-open-short": [
+      "human/back-hair-open-short": [],
+      "human/front-hair-open-short": [
         [
           "poly",
           [
@@ -4896,7 +5205,7 @@
           ]
         ]
       ],
-      "atlas.core:human/front-hair-open-crop": [
+      "human/front-hair-open-crop": [
         [
           "poly",
           [
@@ -4963,7 +5272,7 @@
           ]
         ]
       ],
-      "atlas.core:human/back-hair-open-bob": [
+      "human/back-hair-open-bob": [
         [
           "poly",
           [
@@ -5034,7 +5343,7 @@
           "$hair.color"
         ]
       ],
-      "atlas.core:human/front-hair-open-bob": [
+      "human/front-hair-open-bob": [
         [
           "poly",
           [
@@ -5125,7 +5434,7 @@
           ]
         ]
       ],
-      "atlas.core:human/front-hair-open-long": [
+      "human/front-hair-open-long": [
         [
           "poly",
           [
@@ -5278,7 +5587,7 @@
           ]
         ]
       ],
-      "atlas.core:human/front-hair-covered-short": [
+      "human/front-hair-covered-short": [
         [
           "poly",
           [
@@ -5332,7 +5641,7 @@
           "$hair.color"
         ]
       ],
-      "atlas.core:human/back-hair-covered-bob": [
+      "human/back-hair-covered-bob": [
         [
           "poly",
           [
@@ -5434,7 +5743,7 @@
           "$hair.color"
         ]
       ],
-      "atlas.core:human/front-hair-covered-bob": [
+      "human/front-hair-covered-bob": [
         [
           "poly",
           [
@@ -5509,7 +5818,7 @@
           ]
         ]
       ],
-      "atlas.core:human/front-hair-covered-long": [
+      "human/front-hair-covered-long": [
         [
           "poly",
           [
@@ -5584,7 +5893,7 @@
           ]
         ]
       ],
-      "atlas.core:elf/appendages": [
+      "elf/appendages": [
         [
           "poly",
           [
@@ -5676,7 +5985,7 @@
           "$skin.shade"
         ]
       ],
-      "atlas.core:dwarf/face-unspecified": [
+      "dwarf/face-unspecified": [
         [
           "poly",
           [
@@ -6098,7 +6407,7 @@
           3
         ]
       ],
-      "atlas.core:goblin/appendages": [
+      "goblin/appendages": [
         [
           "poly",
           [
@@ -6190,7 +6499,7 @@
           "$skin.shade"
         ]
       ],
-      "atlas.core:goblin/face-unspecified": [
+      "goblin/face-unspecified": [
         [
           "poly",
           [
@@ -6524,7 +6833,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:orc/appendages": [
+      "orc/appendages": [
         [
           "poly",
           [
@@ -6616,7 +6925,7 @@
           "$skin.shade"
         ]
       ],
-      "atlas.core:orc/face-unspecified": [
+      "orc/face-unspecified": [
         [
           "poly",
           [
@@ -6950,7 +7259,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:troll/face-unspecified": [
+      "troll/face-unspecified": [
         [
           "poly",
           [
@@ -7284,7 +7593,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:wolf/appendages": [
+      "wolf/appendages": [
         [
           "poly",
           [
@@ -7368,7 +7677,7 @@
           ]
         ]
       ],
-      "atlas.core:wolf/face-unspecified": [
+      "wolf/face-unspecified": [
         [
           "poly",
           [
@@ -7666,7 +7975,7 @@
           2
         ]
       ],
-      "atlas.core:fox/appendages": [
+      "fox/appendages": [
         [
           "poly",
           [
@@ -7796,7 +8105,7 @@
           ]
         ]
       ],
-      "atlas.core:fox/face-unspecified": [
+      "fox/face-unspecified": [
         [
           "poly",
           [
@@ -8258,7 +8567,7 @@
           1.2
         ]
       ],
-      "atlas.core:hare/appendages": [
+      "hare/appendages": [
         [
           "poly",
           [
@@ -8398,7 +8707,7 @@
           ]
         ]
       ],
-      "atlas.core:hare/face-unspecified": [
+      "hare/face-unspecified": [
         [
           "poly",
           [
@@ -8914,7 +9223,7 @@
           1.2
         ]
       ],
-      "atlas.core:cat/appendages": [
+      "cat/appendages": [
         [
           "poly",
           [
@@ -8998,7 +9307,7 @@
           ]
         ]
       ],
-      "atlas.core:cat/face-unspecified": [
+      "cat/face-unspecified": [
         [
           "poly",
           [
@@ -9408,7 +9717,7 @@
           1.2
         ]
       ],
-      "atlas.core:bear/appendages": [
+      "bear/appendages": [
         [
           "ellipse",
           63,
@@ -9452,7 +9761,7 @@
           ]
         ]
       ],
-      "atlas.core:bear/face-unspecified": [
+      "bear/face-unspecified": [
         [
           "poly",
           [
@@ -9750,7 +10059,7 @@
           2
         ]
       ],
-      "atlas.core:demon/appendages": [
+      "demon/appendages": [
         [
           "poly",
           [
@@ -9918,7 +10227,7 @@
           "$skin.base"
         ]
       ],
-      "atlas.core:demon/face-unspecified": [
+      "demon/face-unspecified": [
         [
           "poly",
           [
@@ -10216,7 +10525,7 @@
           3
         ]
       ],
-      "atlas.core:angel/halo": [
+      "angel/halo": [
         [
           "strokeEllipse",
           110,
@@ -10240,7 +10549,7 @@
           1.5
         ]
       ],
-      "atlas.core:vampire/face-unspecified": [
+      "vampire/face-unspecified": [
         [
           "poly",
           [
@@ -10574,7 +10883,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:skeleton/shoulders": [
+      "skeleton/shoulders": [
         [
           "poly",
           [
@@ -10776,7 +11085,7 @@
           "$skin.light"
         ]
       ],
-      "atlas.core:skeleton/face-unspecified": [
+      "skeleton/face-unspecified": [
         [
           "poly",
           [
@@ -11171,7 +11480,7 @@
           ]
         ]
       ],
-      "atlas.core:golem/face-unspecified": [
+      "golem/face-unspecified": [
         [
           "poly",
           [
@@ -11580,7 +11889,7 @@
           ]
         ]
       ],
-      "atlas.core:lizard/appendages": [
+      "lizard/appendages": [
         [
           "poly",
           [
@@ -11682,7 +11991,7 @@
           2
         ]
       ],
-      "atlas.core:lizard/face-unspecified": [
+      "lizard/face-unspecified": [
         [
           "poly",
           [
@@ -12105,7 +12414,7 @@
           ]
         ]
       ],
-      "atlas.core:octopus/face-unspecified": [
+      "octopus/face-unspecified": [
         [
           "poly",
           [
@@ -12562,7 +12871,7 @@
           ]
         ]
       ],
-      "atlas.core:slime/face-unspecified": [
+      "slime/face-unspecified": [
         [
           "poly",
           [
@@ -12864,7 +13173,7 @@
           ]
         ]
       ],
-      "atlas.core:monster/face-unspecified": [
+      "monster/face-unspecified": [
         [
           "poly",
           [
@@ -13130,7 +13439,7 @@
           3
         ]
       ],
-      "atlas.core:clothes/leather": [
+      "clothes/leather": [
         [
           "poly",
           [
@@ -13381,7 +13690,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:headwear/leather_cap": [
+      "headwear/leather_cap": [
         [
           "poly",
           [
@@ -13447,7 +13756,7 @@
           "$cloth.main"
         ]
       ],
-      "atlas.core:clothes/tactical_light": [
+      "clothes/tactical_light": [
         [
           "poly",
           [
@@ -13841,7 +14150,7 @@
           2
         ]
       ],
-      "atlas.core:headwear/beret": [
+      "headwear/beret": [
         [
           "poly",
           [
@@ -14009,7 +14318,7 @@
           1.6
         ]
       ],
-      "atlas.core:clothes/archer": [
+      "clothes/archer": [
         [
           "poly",
           [
@@ -14301,7 +14610,7 @@
           3
         ]
       ],
-      "atlas.core:headwear/hood": [
+      "headwear/hood": [
         [
           "poly",
           [
@@ -14391,7 +14700,7 @@
           "$cloth.main"
         ]
       ],
-      "atlas.core:clothes/tactical": [
+      "clothes/tactical": [
         [
           "poly",
           [
@@ -14744,7 +15053,7 @@
           ]
         ]
       ],
-      "atlas.core:headwear/helmet": [
+      "headwear/helmet": [
         [
           "poly",
           [
@@ -14906,7 +15215,7 @@
           3
         ]
       ],
-      "atlas.core:clothes/knight": [
+      "clothes/knight": [
         [
           "poly",
           [
@@ -15226,7 +15535,7 @@
           "$cloth.trim"
         ]
       ],
-      "atlas.core:headwear/knight_helmet": [
+      "headwear/knight_helmet": [
         [
           "poly",
           [
@@ -15367,406 +15676,7 @@
           3
         ]
       ],
-      "atlas.core:clothes/soldier": [
-        [
-          "poly",
-          [
-            [
-              12,
-              220
-            ],
-            [
-              23,
-              179
-            ],
-            [
-              60,
-              157
-            ],
-            [
-              78,
-              153
-            ],
-            [
-              85,
-              172
-            ],
-            [
-              110,
-              190
-            ],
-            [
-              135,
-              172
-            ],
-            [
-              142,
-              153
-            ],
-            [
-              162,
-              160
-            ],
-            [
-              198,
-              180
-            ],
-            [
-              209,
-              220
-            ]
-          ],
-          "$cloth.main"
-        ],
-        [
-          "poly",
-          [
-            [
-              22,
-              220
-            ],
-            [
-              50,
-              176
-            ],
-            [
-              77,
-              174
-            ],
-            [
-              95,
-              220
-            ]
-          ],
-          "$cloth.shade"
-        ],
-        [
-          "poly",
-          [
-            [
-              129,
-              220
-            ],
-            [
-              143,
-              174
-            ],
-            [
-              176,
-              174
-            ],
-            [
-              199,
-              220
-            ]
-          ],
-          [
-            "mix",
-            "$cloth.main",
-            "$cloth.trim",
-            0.3
-          ]
-        ],
-        [
-          "line",
-          [
-            [
-              81,
-              170
-            ],
-            [
-              110,
-              190
-            ],
-            [
-              139,
-              170
-            ]
-          ],
-          [
-            "mix",
-            "$cloth.shade",
-            "#25272a",
-            0.28
-          ],
-          2
-        ],
-        [
-          "poly",
-          [
-            [
-              51,
-              163
-            ],
-            [
-              68,
-              159
-            ],
-            [
-              82,
-              194
-            ],
-            [
-              74,
-              220
-            ],
-            [
-              49,
-              220
-            ]
-          ],
-          "$cloth.shade"
-        ],
-        [
-          "poly",
-          [
-            [
-              153,
-              159
-            ],
-            [
-              170,
-              167
-            ],
-            [
-              171,
-              220
-            ],
-            [
-              145,
-              220
-            ],
-            [
-              137,
-              195
-            ]
-          ],
-          "$cloth.shade"
-        ],
-        [
-          "poly",
-          [
-            [
-              70,
-              184
-            ],
-            [
-              85,
-              180
-            ],
-            [
-              110,
-              193
-            ],
-            [
-              135,
-              180
-            ],
-            [
-              152,
-              185
-            ],
-            [
-              153,
-              220
-            ],
-            [
-              70,
-              220
-            ]
-          ],
-          [
-            "mix",
-            "$cloth.shade",
-            "#29312f",
-            0.3
-          ]
-        ],
-        [
-          "poly",
-          [
-            [
-              79,
-              192
-            ],
-            [
-              99,
-              192
-            ],
-            [
-              99,
-              210
-            ],
-            [
-              78,
-              210
-            ]
-          ],
-          "$cloth.main"
-        ],
-        [
-          "poly",
-          [
-            [
-              103,
-              195
-            ],
-            [
-              116,
-              195
-            ],
-            [
-              116,
-              210
-            ],
-            [
-              103,
-              210
-            ]
-          ],
-          "$cloth.main"
-        ],
-        [
-          "poly",
-          [
-            [
-              120,
-              192
-            ],
-            [
-              140,
-              192
-            ],
-            [
-              141,
-              210
-            ],
-            [
-              120,
-              210
-            ]
-          ],
-          "$cloth.main"
-        ],
-        [
-          "line",
-          [
-            [
-              79,
-              195
-            ],
-            [
-              92,
-              195
-            ]
-          ],
-          "$cloth.trim",
-          1.8
-        ],
-        [
-          "line",
-          [
-            [
-              103,
-              195
-            ],
-            [
-              116,
-              195
-            ]
-          ],
-          "$cloth.trim",
-          1.8
-        ],
-        [
-          "line",
-          [
-            [
-              120,
-              195
-            ],
-            [
-              133,
-              195
-            ]
-          ],
-          "$cloth.trim",
-          1.8
-        ],
-        [
-          "rect",
-          26,
-          186,
-          22,
-          10,
-          [
-            "mix",
-            "$cloth.main",
-            "$cloth.trim",
-            0.6
-          ]
-        ],
-        [
-          "rect",
-          174,
-          184,
-          19,
-          10,
-          [
-            "mix",
-            "$cloth.main",
-            "$cloth.trim",
-            0.6
-          ]
-        ],
-        [
-          "rect",
-          26,
-          186,
-          22,
-          3,
-          "$cloth.trim"
-        ],
-        [
-          "rect",
-          26,
-          189,
-          22,
-          3,
-          "$cloth.shade"
-        ],
-        [
-          "line",
-          [
-            [
-              73,
-              185
-            ],
-            [
-              70,
-              214
-            ]
-          ],
-          "$cloth.trim",
-          3
-        ],
-        [
-          "line",
-          [
-            [
-              148,
-              185
-            ],
-            [
-              151,
-              214
-            ]
-          ],
-          "$cloth.trim",
-          3
-        ]
-      ],
-      "atlas.core:clothes/wizard": [
+      "clothes/wizard": [
         [
           "poly",
           [
@@ -16038,7 +15948,7 @@
           3
         ]
       ],
-      "atlas.core:headwear/wizard_hat": [
+      "headwear/wizard_hat": [
         [
           "poly",
           [
@@ -16135,7 +16045,7 @@
           "#d7b478"
         ]
       ],
-      "atlas.core:clothes/occultist": [
+      "clothes/occultist": [
         [
           "poly",
           [
@@ -16447,7 +16357,7 @@
           1.5
         ]
       ],
-      "atlas.core:clothes/guard": [
+      "clothes/guard": [
         [
           "poly",
           [
@@ -16751,7 +16661,7 @@
           "$cloth.trim"
         ]
       ],
-      "atlas.core:headwear/guard_helmet": [
+      "headwear/guard_helmet": [
         [
           "poly",
           [
@@ -16928,7 +16838,7 @@
           3
         ]
       ],
-      "atlas.core:headwear/service_cap": [
+      "headwear/service_cap": [
         [
           "poly",
           [
@@ -17037,7 +16947,7 @@
           "$cloth.trim"
         ]
       ],
-      "atlas.core:clothes/royal": [
+      "clothes/royal": [
         [
           "poly",
           [
@@ -17294,7 +17204,7 @@
           3
         ]
       ],
-      "atlas.core:headwear/crown": [
+      "headwear/crown": [
         [
           "poly",
           [
@@ -17368,7 +17278,7 @@
           "#a94e4a"
         ]
       ],
-      "atlas.core:clothes/suit": [
+      "clothes/suit": [
         [
           "poly",
           [
@@ -17660,7 +17570,7 @@
           "#93645a"
         ]
       ],
-      "atlas.core:clothes/alchemist": [
+      "clothes/alchemist": [
         [
           "poly",
           [
@@ -17956,7 +17866,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:headwear/alchemist_cap": [
+      "headwear/alchemist_cap": [
         [
           "poly",
           [
@@ -18045,7 +17955,7 @@
           "$cloth.trim"
         ]
       ],
-      "atlas.core:clothes/scientist": [
+      "clothes/scientist": [
         [
           "poly",
           [
@@ -18354,7 +18264,7 @@
           "#617e8a"
         ]
       ],
-      "atlas.core:clothes/cook": [
+      "clothes/cook": [
         [
           "poly",
           [
@@ -18618,7 +18528,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:headwear/cook_cap": [
+      "headwear/cook_cap": [
         [
           "poly",
           [
@@ -18706,7 +18616,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:clothes/cook_modern": [
+      "clothes/cook_modern": [
         [
           "poly",
           [
@@ -18970,7 +18880,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:headwear/chef_hat": [
+      "headwear/chef_hat": [
         [
           "poly",
           [
@@ -19156,7 +19066,7 @@
           ]
         ]
       ],
-      "atlas.core:clothes/farmer": [
+      "clothes/farmer": [
         [
           "poly",
           [
@@ -19408,7 +19318,7 @@
           "$cloth.main"
         ]
       ],
-      "atlas.core:headwear/straw_hat": [
+      "headwear/straw_hat": [
         [
           "poly",
           [
@@ -19549,7 +19459,7 @@
           2
         ]
       ],
-      "atlas.core:headwear/flat_cap": [
+      "headwear/flat_cap": [
         [
           "poly",
           [
@@ -19641,7 +19551,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:clothes/worker": [
+      "clothes/worker": [
         [
           "poly",
           [
@@ -19909,7 +19819,7 @@
           "$cloth.shade"
         ]
       ],
-      "atlas.core:clothes/worker_modern": [
+      "clothes/worker_modern": [
         [
           "poly",
           [
@@ -20186,7 +20096,7 @@
           4
         ]
       ],
-      "atlas.core:headwear/hardhat": [
+      "headwear/hardhat": [
         [
           "poly",
           [
@@ -20324,7 +20234,7 @@
           "#c3a45e"
         ]
       ],
-      "atlas.core:clothes/medic": [
+      "clothes/medic": [
         [
           "poly",
           [
@@ -20551,7 +20461,7 @@
           "#f1e7cf"
         ]
       ],
-      "atlas.core:clothes/medic_modern": [
+      "clothes/medic_modern": [
         [
           "poly",
           [
@@ -20876,7 +20786,7 @@
           "#e1ddc2"
         ]
       ],
-      "atlas.core:accessory/tactical_glasses-1": [
+      "accessory/tactical_glasses-1": [
         [
           "poly",
           [
@@ -20980,7 +20890,7 @@
           3
         ]
       ],
-      "atlas.core:accessory/tactical_glasses-2": [
+      "accessory/tactical_glasses-2": [
         [
           "poly",
           [
@@ -21110,7 +21020,7 @@
           3
         ]
       ],
-      "atlas.core:accessory/round_glasses-1": [
+      "accessory/round_glasses-1": [
         [
           "strokeEllipse",
           110,
@@ -21166,7 +21076,7 @@
           2
         ]
       ],
-      "atlas.core:accessory/round_glasses-2": [
+      "accessory/round_glasses-2": [
         [
           "strokeEllipse",
           85,
@@ -21265,7 +21175,7 @@
           2
         ]
       ],
-      "atlas.core:human/face-male-v2": [
+      "human/face-male-v2": [
         [
           "poly",
           [
@@ -21563,7 +21473,7 @@
           3.6
         ]
       ],
-      "atlas.core:human/face-female-v2": [
+      "human/face-female-v2": [
         [
           "poly",
           [
@@ -21915,7 +21825,7 @@
           2.8
         ]
       ],
-      "atlas.core:elf/face-male-v2": [
+      "elf/face-male-v2": [
         [
           "poly",
           [
@@ -22213,7 +22123,7 @@
           3.6
         ]
       ],
-      "atlas.core:elf/face-female-v2": [
+      "elf/face-female-v2": [
         [
           "poly",
           [
@@ -22565,7 +22475,7 @@
           2.8
         ]
       ],
-      "atlas.core:dwarf/face-male-v2": [
+      "dwarf/face-male-v2": [
         [
           "poly",
           [
@@ -22987,7 +22897,7 @@
           3
         ]
       ],
-      "atlas.core:dwarf/face-female-v2": [
+      "dwarf/face-female-v2": [
         [
           "poly",
           [
@@ -23339,7 +23249,7 @@
           2.8
         ]
       ],
-      "atlas.core:goblin/face-male-v2": [
+      "goblin/face-male-v2": [
         [
           "poly",
           [
@@ -23673,7 +23583,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:goblin/face-female-v2": [
+      "goblin/face-female-v2": [
         [
           "poly",
           [
@@ -24061,7 +23971,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:orc/face-male-v2": [
+      "orc/face-male-v2": [
         [
           "poly",
           [
@@ -24395,7 +24305,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:orc/face-female-v2": [
+      "orc/face-female-v2": [
         [
           "poly",
           [
@@ -24783,7 +24693,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:troll/face-male-v2": [
+      "troll/face-male-v2": [
         [
           "poly",
           [
@@ -25117,7 +25027,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:troll/face-female-v2": [
+      "troll/face-female-v2": [
         [
           "poly",
           [
@@ -25505,7 +25415,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:wolf/face-male-v2": [
+      "wolf/face-male-v2": [
         [
           "poly",
           [
@@ -25803,7 +25713,7 @@
           2
         ]
       ],
-      "atlas.core:wolf/face-female-v2": [
+      "wolf/face-female-v2": [
         [
           "poly",
           [
@@ -26155,7 +26065,7 @@
           2
         ]
       ],
-      "atlas.core:fox/face-male-v2": [
+      "fox/face-male-v2": [
         [
           "poly",
           [
@@ -26617,7 +26527,7 @@
           1.2
         ]
       ],
-      "atlas.core:fox/face-female-v2": [
+      "fox/face-female-v2": [
         [
           "poly",
           [
@@ -27133,7 +27043,7 @@
           1.2
         ]
       ],
-      "atlas.core:hare/face-male-v2": [
+      "hare/face-male-v2": [
         [
           "poly",
           [
@@ -27649,7 +27559,7 @@
           1.2
         ]
       ],
-      "atlas.core:hare/face-female-v2": [
+      "hare/face-female-v2": [
         [
           "poly",
           [
@@ -28219,7 +28129,7 @@
           1.2
         ]
       ],
-      "atlas.core:cat/face-male-v2": [
+      "cat/face-male-v2": [
         [
           "poly",
           [
@@ -28629,7 +28539,7 @@
           1.2
         ]
       ],
-      "atlas.core:cat/face-female-v2": [
+      "cat/face-female-v2": [
         [
           "poly",
           [
@@ -29093,7 +29003,7 @@
           1.2
         ]
       ],
-      "atlas.core:bear/face-male-v2": [
+      "bear/face-male-v2": [
         [
           "poly",
           [
@@ -29391,7 +29301,7 @@
           2
         ]
       ],
-      "atlas.core:bear/face-female-v2": [
+      "bear/face-female-v2": [
         [
           "poly",
           [
@@ -29743,7 +29653,7 @@
           2
         ]
       ],
-      "atlas.core:demon/face-male-v2": [
+      "demon/face-male-v2": [
         [
           "poly",
           [
@@ -30041,7 +29951,7 @@
           3.6
         ]
       ],
-      "atlas.core:demon/face-female-v2": [
+      "demon/face-female-v2": [
         [
           "poly",
           [
@@ -30393,7 +30303,7 @@
           2.8
         ]
       ],
-      "atlas.core:angel/face-male-v2": [
+      "angel/face-male-v2": [
         [
           "poly",
           [
@@ -30691,7 +30601,7 @@
           3.6
         ]
       ],
-      "atlas.core:angel/face-female-v2": [
+      "angel/face-female-v2": [
         [
           "poly",
           [
@@ -31043,7 +30953,7 @@
           2.8
         ]
       ],
-      "atlas.core:vampire/face-male-v2": [
+      "vampire/face-male-v2": [
         [
           "poly",
           [
@@ -31377,7 +31287,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:vampire/face-female-v2": [
+      "vampire/face-female-v2": [
         [
           "poly",
           [
@@ -31765,7 +31675,7 @@
           "#e3d3ad"
         ]
       ],
-      "atlas.core:skeleton/face-male-v2": [
+      "skeleton/face-male-v2": [
         [
           "poly",
           [
@@ -32160,7 +32070,7 @@
           ]
         ]
       ],
-      "atlas.core:skeleton/face-female-v2": [
+      "skeleton/face-female-v2": [
         [
           "poly",
           [
@@ -32555,7 +32465,7 @@
           ]
         ]
       ],
-      "atlas.core:golem/face-male-v2": [
+      "golem/face-male-v2": [
         [
           "poly",
           [
@@ -32964,7 +32874,7 @@
           ]
         ]
       ],
-      "atlas.core:golem/face-female-v2": [
+      "golem/face-female-v2": [
         [
           "poly",
           [
@@ -33427,7 +33337,7 @@
           ]
         ]
       ],
-      "atlas.core:lizard/face-male-v2": [
+      "lizard/face-male-v2": [
         [
           "poly",
           [
@@ -33850,7 +33760,7 @@
           ]
         ]
       ],
-      "atlas.core:lizard/face-female-v2": [
+      "lizard/face-female-v2": [
         [
           "poly",
           [
@@ -34327,7 +34237,7 @@
           ]
         ]
       ],
-      "atlas.core:octopus/face-male-v2": [
+      "octopus/face-male-v2": [
         [
           "poly",
           [
@@ -34784,7 +34694,7 @@
           ]
         ]
       ],
-      "atlas.core:octopus/face-female-v2": [
+      "octopus/face-female-v2": [
         [
           "poly",
           [
@@ -35295,7 +35205,7 @@
           ]
         ]
       ],
-      "atlas.core:slime/face-male-v2": [
+      "slime/face-male-v2": [
         [
           "poly",
           [
@@ -35597,7 +35507,7 @@
           ]
         ]
       ],
-      "atlas.core:slime/face-female-v2": [
+      "slime/face-female-v2": [
         [
           "poly",
           [
@@ -35953,7 +35863,7 @@
           ]
         ]
       ],
-      "atlas.core:monster/face-male-v2": [
+      "monster/face-male-v2": [
         [
           "poly",
           [
@@ -36219,7 +36129,7 @@
           3
         ]
       ],
-      "atlas.core:monster/face-female-v2": [
+      "monster/face-female-v2": [
         [
           "poly",
           [
@@ -36517,7 +36427,7 @@
           3
         ]
       ],
-      "atlas.core:headwear/medic_cap": [
+      "headwear/medic_cap": [
         [
           "poly",
           [
@@ -36644,7 +36554,7 @@
           "#f1e7cf"
         ]
       ],
-      "atlas.core:headwear/arcane_circlet": [
+      "headwear/arcane_circlet": [
         [
           "poly",
           [
@@ -36790,7 +36700,7 @@
           "#eee2b8"
         ]
       ],
-      "atlas.core:clothes/arcane_mantle": [
+      "clothes/arcane_mantle": [
         [
           "poly",
           [
@@ -37100,7 +37010,7 @@
           2
         ]
       ],
-      "atlas.core:headwear/rune_band": [
+      "headwear/rune_band": [
         [
           "poly",
           [
@@ -37284,7 +37194,7 @@
           2
         ]
       ],
-      "atlas.core:headwear/forest_band": [
+      "headwear/forest_band": [
         [
           "poly",
           [
@@ -37395,7 +37305,7 @@
           "$cloth.trim"
         ]
       ],
-      "atlas.core:clothes/forest_mantle": [
+      "clothes/forest_mantle": [
         [
           "poly",
           [
@@ -37761,485 +37671,485 @@
     },
     "anatomies": {
       "human": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:human/face-unspecified",
-          "male": "atlas.core:human/face-male-v2",
-          "female": "atlas.core:human/face-female-v2"
+          "unspecified": "human/face-unspecified",
+          "male": "human/face-male-v2",
+          "female": "human/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-bob",
-            "long": "atlas.core:human/back-hair-open-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-bob",
+            "long": "human/back-hair-open-bob"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-covered-bob",
-            "long": "atlas.core:human/back-hair-covered-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-covered-bob",
+            "long": "human/back-hair-covered-bob"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:human/appendages"
+        "appendages": "human/appendages"
       },
       "elf": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:human/face-unspecified",
-          "male": "atlas.core:elf/face-male-v2",
-          "female": "atlas.core:elf/face-female-v2"
+          "unspecified": "human/face-unspecified",
+          "male": "elf/face-male-v2",
+          "female": "elf/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-bob",
-            "long": "atlas.core:human/back-hair-open-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-bob",
+            "long": "human/back-hair-open-bob"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-covered-bob",
-            "long": "atlas.core:human/back-hair-covered-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-covered-bob",
+            "long": "human/back-hair-covered-bob"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:elf/appendages"
+        "appendages": "elf/appendages"
       },
       "dwarf": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:dwarf/face-unspecified",
-          "male": "atlas.core:dwarf/face-male-v2",
-          "female": "atlas.core:dwarf/face-female-v2"
+          "unspecified": "dwarf/face-unspecified",
+          "male": "dwarf/face-male-v2",
+          "female": "dwarf/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-bob",
-            "long": "atlas.core:human/back-hair-open-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-bob",
+            "long": "human/back-hair-open-bob"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-covered-bob",
-            "long": "atlas.core:human/back-hair-covered-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-covered-bob",
+            "long": "human/back-hair-covered-bob"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:human/appendages"
+        "appendages": "human/appendages"
       },
       "goblin": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:goblin/face-unspecified",
-          "male": "atlas.core:goblin/face-male-v2",
-          "female": "atlas.core:goblin/face-female-v2"
+          "unspecified": "goblin/face-unspecified",
+          "male": "goblin/face-male-v2",
+          "female": "goblin/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:goblin/appendages"
+        "appendages": "goblin/appendages"
       },
       "orc": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:orc/face-unspecified",
-          "male": "atlas.core:orc/face-male-v2",
-          "female": "atlas.core:orc/face-female-v2"
+          "unspecified": "orc/face-unspecified",
+          "male": "orc/face-male-v2",
+          "female": "orc/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:orc/appendages"
+        "appendages": "orc/appendages"
       },
       "troll": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:troll/face-unspecified",
-          "male": "atlas.core:troll/face-male-v2",
-          "female": "atlas.core:troll/face-female-v2"
+          "unspecified": "troll/face-unspecified",
+          "male": "troll/face-male-v2",
+          "female": "troll/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:goblin/appendages"
+        "appendages": "goblin/appendages"
       },
       "wolf": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:wolf/face-unspecified",
-          "male": "atlas.core:wolf/face-male-v2",
-          "female": "atlas.core:wolf/face-female-v2"
+          "unspecified": "wolf/face-unspecified",
+          "male": "wolf/face-male-v2",
+          "female": "wolf/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:wolf/appendages"
+        "appendages": "wolf/appendages"
       },
       "fox": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:fox/face-unspecified",
-          "male": "atlas.core:fox/face-male-v2",
-          "female": "atlas.core:fox/face-female-v2"
+          "unspecified": "fox/face-unspecified",
+          "male": "fox/face-male-v2",
+          "female": "fox/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:fox/appendages"
+        "appendages": "fox/appendages"
       },
       "hare": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:hare/face-unspecified",
-          "male": "atlas.core:hare/face-male-v2",
-          "female": "atlas.core:hare/face-female-v2"
+          "unspecified": "hare/face-unspecified",
+          "male": "hare/face-male-v2",
+          "female": "hare/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:hare/appendages"
+        "appendages": "hare/appendages"
       },
       "cat": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:cat/face-unspecified",
-          "male": "atlas.core:cat/face-male-v2",
-          "female": "atlas.core:cat/face-female-v2"
+          "unspecified": "cat/face-unspecified",
+          "male": "cat/face-male-v2",
+          "female": "cat/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:cat/appendages"
+        "appendages": "cat/appendages"
       },
       "bear": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:bear/face-unspecified",
-          "male": "atlas.core:bear/face-male-v2",
-          "female": "atlas.core:bear/face-female-v2"
+          "unspecified": "bear/face-unspecified",
+          "male": "bear/face-male-v2",
+          "female": "bear/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:bear/appendages"
+        "appendages": "bear/appendages"
       },
       "demon": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:demon/face-unspecified",
-          "male": "atlas.core:demon/face-male-v2",
-          "female": "atlas.core:demon/face-female-v2"
+          "unspecified": "demon/face-unspecified",
+          "male": "demon/face-male-v2",
+          "female": "demon/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:demon/appendages"
+        "appendages": "demon/appendages"
       },
       "angel": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:human/face-unspecified",
-          "male": "atlas.core:angel/face-male-v2",
-          "female": "atlas.core:angel/face-female-v2"
+          "unspecified": "human/face-unspecified",
+          "male": "angel/face-male-v2",
+          "female": "angel/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-bob",
-            "long": "atlas.core:human/back-hair-open-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-bob",
+            "long": "human/back-hair-open-bob"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-covered-bob",
-            "long": "atlas.core:human/back-hair-covered-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-covered-bob",
+            "long": "human/back-hair-covered-bob"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:angel/halo",
+        "appendages": "angel/halo",
         "variables": {
           "haloY": [
             "max",
@@ -38279,324 +38189,290 @@
         }
       },
       "vampire": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:vampire/face-unspecified",
-          "male": "atlas.core:vampire/face-male-v2",
-          "female": "atlas.core:vampire/face-female-v2"
+          "unspecified": "vampire/face-unspecified",
+          "male": "vampire/face-male-v2",
+          "female": "vampire/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-bob",
-            "long": "atlas.core:human/back-hair-open-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-bob",
+            "long": "human/back-hair-open-bob"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-covered-bob",
-            "long": "atlas.core:human/back-hair-covered-bob"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-covered-bob",
+            "long": "human/back-hair-covered-bob"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/front-hair-open-short",
-            "crop": "atlas.core:human/front-hair-open-crop",
-            "bob": "atlas.core:human/front-hair-open-bob",
-            "long": "atlas.core:human/front-hair-open-long"
+            "short": "human/front-hair-open-short",
+            "crop": "human/front-hair-open-crop",
+            "bob": "human/front-hair-open-bob",
+            "long": "human/front-hair-open-long"
           },
           "covered": {
-            "short": "atlas.core:human/front-hair-covered-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/front-hair-covered-bob",
-            "long": "atlas.core:human/front-hair-covered-long"
+            "short": "human/front-hair-covered-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/front-hair-covered-bob",
+            "long": "human/front-hair-covered-long"
           }
         },
-        "appendages": "atlas.core:elf/appendages"
+        "appendages": "elf/appendages"
       },
       "skeleton": {
-        "shoulders": "atlas.core:skeleton/shoulders",
+        "shoulders": "skeleton/shoulders",
         "face": {
-          "unspecified": "atlas.core:skeleton/face-unspecified",
-          "male": "atlas.core:skeleton/face-male-v2",
-          "female": "atlas.core:skeleton/face-female-v2"
+          "unspecified": "skeleton/face-unspecified",
+          "male": "skeleton/face-male-v2",
+          "female": "skeleton/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:human/back-hair-open-short"
+        "appendages": "human/back-hair-open-short"
       },
       "golem": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:golem/face-unspecified",
-          "male": "atlas.core:golem/face-male-v2",
-          "female": "atlas.core:golem/face-female-v2"
+          "unspecified": "golem/face-unspecified",
+          "male": "golem/face-male-v2",
+          "female": "golem/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:human/back-hair-open-short"
+        "appendages": "human/back-hair-open-short"
       },
       "lizard": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:lizard/face-unspecified",
-          "male": "atlas.core:lizard/face-male-v2",
-          "female": "atlas.core:lizard/face-female-v2"
+          "unspecified": "lizard/face-unspecified",
+          "male": "lizard/face-male-v2",
+          "female": "lizard/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:lizard/appendages"
+        "appendages": "lizard/appendages"
       },
       "octopus": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:octopus/face-unspecified",
-          "male": "atlas.core:octopus/face-male-v2",
-          "female": "atlas.core:octopus/face-female-v2"
+          "unspecified": "octopus/face-unspecified",
+          "male": "octopus/face-male-v2",
+          "female": "octopus/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:human/back-hair-open-short"
+        "appendages": "human/back-hair-open-short"
       },
       "slime": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:slime/face-unspecified",
-          "male": "atlas.core:slime/face-male-v2",
-          "female": "atlas.core:slime/face-female-v2"
+          "unspecified": "slime/face-unspecified",
+          "male": "slime/face-male-v2",
+          "female": "slime/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:human/back-hair-open-short"
+        "appendages": "human/back-hair-open-short"
       },
       "monster": {
-        "shoulders": "atlas.core:human/shoulders",
+        "shoulders": "human/shoulders",
         "face": {
-          "unspecified": "atlas.core:monster/face-unspecified",
-          "male": "atlas.core:monster/face-male-v2",
-          "female": "atlas.core:monster/face-female-v2"
+          "unspecified": "monster/face-unspecified",
+          "male": "monster/face-male-v2",
+          "female": "monster/face-female-v2"
         },
         "backHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
         "frontHair": {
           "open": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           },
           "covered": {
-            "short": "atlas.core:human/back-hair-open-short",
-            "crop": "atlas.core:human/back-hair-open-short",
-            "bob": "atlas.core:human/back-hair-open-short",
-            "long": "atlas.core:human/back-hair-open-short"
+            "short": "human/back-hair-open-short",
+            "crop": "human/back-hair-open-short",
+            "bob": "human/back-hair-open-short",
+            "long": "human/back-hair-open-short"
           }
         },
-        "appendages": "atlas.core:goblin/appendages"
+        "appendages": "goblin/appendages"
       }
     },
     "clothes": {
-      "none": "atlas.core:human/back-hair-open-short",
-      "leather": "atlas.core:clothes/leather",
-      "tactical_light": "atlas.core:clothes/tactical_light",
-      "archer": "atlas.core:clothes/archer",
-      "tactical": "atlas.core:clothes/tactical",
-      "knight": "atlas.core:clothes/knight",
-      "soldier": "atlas.core:clothes/soldier",
-      "wizard": "atlas.core:clothes/wizard",
-      "occultist": "atlas.core:clothes/occultist",
-      "guard": "atlas.core:clothes/guard",
-      "uniform": "atlas.core:clothes/guard",
-      "royal": "atlas.core:clothes/royal",
-      "suit": "atlas.core:clothes/suit",
-      "alchemist": "atlas.core:clothes/alchemist",
-      "scientist": "atlas.core:clothes/scientist",
-      "cook": "atlas.core:clothes/cook",
-      "cook_modern": "atlas.core:clothes/cook_modern",
-      "farmer": "atlas.core:clothes/farmer",
-      "farmer_modern": "atlas.core:clothes/farmer",
-      "worker": "atlas.core:clothes/worker",
-      "worker_modern": "atlas.core:clothes/worker_modern",
-      "medic": "atlas.core:clothes/medic",
-      "medic_modern": "atlas.core:clothes/medic_modern",
-      "arcane_mantle": "atlas.core:clothes/arcane_mantle",
-      "forest_mantle": "atlas.core:clothes/forest_mantle"
-    },
-    "headwear": {
-      "none": "atlas.core:human/back-hair-open-short",
-      "leather_cap": "atlas.core:headwear/leather_cap",
-      "beret": "atlas.core:headwear/beret",
-      "hood": "atlas.core:headwear/hood",
-      "helmet": "atlas.core:headwear/helmet",
-      "knight_helmet": "atlas.core:headwear/knight_helmet",
-      "wizard_hat": "atlas.core:headwear/wizard_hat",
-      "hood_dark": "atlas.core:headwear/hood",
-      "guard_helmet": "atlas.core:headwear/guard_helmet",
-      "service_cap": "atlas.core:headwear/service_cap",
-      "crown": "atlas.core:headwear/crown",
-      "alchemist_cap": "atlas.core:headwear/alchemist_cap",
-      "cook_cap": "atlas.core:headwear/cook_cap",
-      "chef_hat": "atlas.core:headwear/chef_hat",
-      "straw_hat": "atlas.core:headwear/straw_hat",
-      "flat_cap": "atlas.core:headwear/flat_cap",
-      "hardhat": "atlas.core:headwear/hardhat",
-      "medic_cap": "atlas.core:headwear/medic_cap",
-      "arcane_circlet": "atlas.core:headwear/arcane_circlet",
-      "rune_band": "atlas.core:headwear/rune_band",
-      "forest_band": "atlas.core:headwear/forest_band"
-    },
-    "eyewear": {
-      "tactical_glasses": {
-        "1": "atlas.core:accessory/tactical_glasses-1",
-        "2": "atlas.core:accessory/tactical_glasses-2"
-      },
-      "round_glasses": {
-        "1": "atlas.core:accessory/round_glasses-1",
-        "2": "atlas.core:accessory/round_glasses-2"
-      }
+      "none": "human/back-hair-open-short",
+      "leather": "clothes/leather",
+      "tactical_light": "clothes/tactical_light",
+      "archer": "clothes/archer",
+      "tactical": "clothes/tactical",
+      "knight": "clothes/knight",
+      "wizard": "clothes/wizard",
+      "occultist": "clothes/occultist",
+      "guard": "clothes/guard",
+      "uniform": "clothes/guard",
+      "royal": "clothes/royal",
+      "suit": "clothes/suit",
+      "alchemist": "clothes/alchemist",
+      "scientist": "clothes/scientist",
+      "cook": "clothes/cook",
+      "cook_modern": "clothes/cook_modern",
+      "farmer": "clothes/farmer",
+      "farmer_modern": "clothes/farmer",
+      "worker": "clothes/worker",
+      "worker_modern": "clothes/worker_modern",
+      "medic": "clothes/medic",
+      "medic_modern": "clothes/medic_modern",
+      "arcane_mantle": "clothes/arcane_mantle",
+      "forest_mantle": "clothes/forest_mantle"
     }
   }
 }

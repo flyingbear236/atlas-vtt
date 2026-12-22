@@ -217,7 +217,7 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 		return compactImportIssues(issues), true
 	}
 
-	ruleset, err := CompileRulesetFiles(files)
+	ruleset, err := compileRulesetFiles(files, archive.checksAppearanceCatalog())
 	if err != nil {
 		if archive.Draft != nil {
 			return rulesetDraftCompilerIssues(files, err), true

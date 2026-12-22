@@ -31,6 +31,18 @@ export function inventoryGrantPayload(characterId, selected, count, equipped, dr
  return {type:'characterItemAdd',payload:{characterId,objectId:selected,itemCount:count,equipped}};
 }
 
+export function inventoryBatchPayload(characterId, selected, equipped) {
+ const itemGrants=[...selected].map(([objectId,count])=>({objectId,itemCount:Number(count)}));
+ if(!characterId||!itemGrants.length)throw new Error('Выберите предметы для выдачи');
+ let total=0;
+ for(const {objectId,itemCount} of itemGrants){
+  if(!objectId||!Number.isSafeInteger(itemCount)||itemCount<1)throw new Error('Укажите количество для каждого выбранного предмета');
+  total+=itemCount;
+ }
+ if(total>20)throw new Error('За одну выдачу можно добавить до 20 предметов');
+ return {type:'characterItemAdd',payload:{characterId,itemGrants,equipped}};
+}
+
 const make=(tag,cls='',text='')=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el;};
 const field=(title,input)=>{const label=make('label','item-create-field');label.append(make('span','',title),input);return label;};
 const inp=(placeholder,type='text')=>{const el=make('input');el.type=type;el.placeholder=placeholder;return el;};
@@ -43,6 +55,8 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  let charId='',catalog=null,revision=0,mode='existing',chosen='',query='',itemId='';
  let existingOnly=false;
  let template=null,fromMode='existing',newEditor=null,editor=null,generation=0,pending=0;
+ const selected=new Map(),rows=new Map();
+ let equipped=false,newCount='1';
  const header=make('div','item-create-header');
  const title=make('h2');title.id='inventoryCreatorTitle';
  const hint=make('small');
@@ -52,7 +66,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
  header.append(head,closeButton);
  const tabs=make('div','item-create-tabs');
- for(const [id,label] of [['existing','Существующие'],['new','Новый'],['from-existing','Создать новый из существующего']]){
+ for(const [id,label] of [['existing','Существующие'],['new','Новый'],['from-existing','Из шаблона']]){
   const tab=button(label);tab.dataset.mode=id;
   tab.onclick=()=>{mode=id;sync();};
   tabs.append(tab);
@@ -63,11 +77,21 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  const search=inp('Поиск по названию или ID','search');search.setAttribute('aria-label','Поиск предметов');search.oninput=()=>{query=search.value.toLocaleLowerCase();renderObjects();};
  const split=make('div','item-create-split');const list=make('div','item-create-list');const preview=make('div','item-create-preview');split.append(list,preview);existing.append(search,split);
  const footer=make('div','item-create-footer');
+ const summary=make('p','item-create-summary');summary.setAttribute('aria-live','polite');
+ const grantControls=make('div','item-create-controls');
  const count=inp('1','number');count.value='1';count.min='1';count.max='20';count.step='1';
- const equip=make('input');equip.type='checkbox';
- const equipLabel=field('Сразу экипировать',equip);equipLabel.classList.add('item-create-check');
+ count.oninput=()=>{
+  if(mode==='new')newCount=count.value;
+  else if(selected.has(chosen))selected.set(chosen,count.value);
+  syncGrantState();
+ };
+ const equip=button('','equipment-switch');
+ equip.setAttribute('role','switch');equip.setAttribute('aria-checked','false');
+ equip.append(make('span','equipment-track'),make('span','','Экипировать'));
+ equip.onclick=()=>{equipped=!equipped;equip.setAttribute('aria-checked',String(equipped));};
  const countLabel=field('Количество',count);
  const action=button('Выдать персонажу','primary');
+ grantControls.append(countLabel,equip,action);
  const editButton=button('Редактировать шаблон');
  editButton.onclick=()=>startEditing();
  const back=button('К каталогу');
@@ -84,26 +108,79 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
 
  function selectedObject(){return catalog?.objects.find(item=>item.id===chosen);}
 
+ function syncGrantState(){
+  if(mode==='edit')return;
+  if(mode==='from-existing'){action.disabled=!selectedObject();return;}
+  if(mode==='new'){action.disabled=!catalog;return;}
+  let total=0,valid=true;
+  for(const value of selected.values()){
+   const number=Number(value);
+   if(Number.isSafeInteger(number)&&number>0)total+=number;
+   else valid=false;
+  }
+  summary.textContent=!selected.size?'Отметьте предметы в списке':!valid?'Проверьте количество выбранных предметов':
+   total>20?`К выдаче: ${total} шт. · максимум 20`:`К выдаче: ${total} шт.`;
+  summary.classList.toggle('limit',!valid||total>20);
+  action.disabled=!catalog||!selected.size||!valid||total>20;
+ }
+
+ function syncCount(){
+  const item=selectedObject();
+  count.value=mode==='new'?newCount:(selected.get(chosen)??'');
+  count.disabled=mode==='existing'&&!selected.has(chosen);
+  count.setAttribute('aria-label',mode==='existing'&&item?`Количество: ${item.name}`:'Количество');
+  syncGrantState();
+ }
+
+ function selectObject(id){
+  rows.get(chosen)?.setAttribute('aria-pressed','false');
+  chosen=id;
+  rows.get(chosen)?.setAttribute('aria-pressed','true');
+  renderObjectPreview();
+  syncCount();
+ }
+
  function renderObjects(){
   if(!catalog)return;
-  releaseArtwork('item-catalog');list.replaceChildren();preview.replaceChildren();
+  releaseArtwork('item-catalog');list.replaceChildren();rows.clear();
   const objects=catalog.objects.filter(item=>`${item.name} ${item.id} ${item.description||''}`.toLocaleLowerCase().includes(query));
   for(const item of objects){
    const row=button('','item-create-catalog-row');
-   row.setAttribute('aria-pressed',String(chosen===item.id));row.append(artworkPreview(item.artworkAssetId,item,'item-catalog'),make('strong','',item.name),make('small','',item.id));
-   row.onclick=()=>{chosen=item.id;action.disabled=false;renderObjects();};list.append(row);
+   row.setAttribute('aria-pressed',String(chosen===item.id));
+   row.append(artworkPreview(item.artworkAssetId,item,'item-catalog'),make('strong','',item.name),make('small','',item.id));
+   row.onclick=()=>selectObject(item.id);
+   rows.set(item.id,row);
+   if(mode==='existing'){
+    const choice=make('div','item-create-choice');
+    const pick=make('label','item-create-pick'), check=inp('','checkbox');
+    check.checked=selected.has(item.id);
+    check.setAttribute('aria-label',`Выдать: ${item.name}`);
+    check.onchange=()=>{
+     if(check.checked)selected.set(item.id,'1');else selected.delete(item.id);
+     selectObject(item.id);
+    };
+    pick.append(check);choice.append(row,pick);list.append(choice);
+   }else list.append(row);
   }
   if(!objects.length)list.append(make('p','muted','Предметы не найдены'));
+ }
+
+ function renderObjectPreview(){
+  releaseArtwork('item-catalog-preview');preview.replaceChildren();
   const item=selectedObject();
   if(!item){preview.append(make('p','muted','Выберите определение предмета слева'));return;}
-  preview.append(make('h3','',item.name),make('small','',`object.${item.id}`));
+  const heading=make('div','item-create-preview-head'), identity=make('div');
+  identity.append(make('h3','',item.name),make('small','',`object.${item.id}`));
+  heading.append(identity);
+  if(mode==='existing'&&!existingOnly)heading.append(editButton);
+  preview.append(heading);
   if(item.description)preview.append(make('p','',item.description));
   if(item.properties?.length){preview.append(make('h4','','Свойства'));for(const row of item.properties.slice(0,20))preview.append(make('div','item-create-catalog-detail',`${row.path?.join('.')}: ${row.value}`));}
   const allActions=new Map(catalog.actions.map(a=>[a.id,a.name]));const allEffects=new Map(catalog.effects.map(a=>[a.id,a]));
   if(item.actions?.length){preview.append(make('h4','','Действия'));for(const id of item.actions)preview.append(make('div','item-create-catalog-detail',allActions.get(id)||id));}
   if(item.effects?.length){preview.append(make('h4','','Эффекты'));for(const id of item.effects){
    const effect=allEffects.get(id),row=make('div','item-create-catalog-detail effect-choice');
-   row.append(artworkPreview(effect?.artworkAssetId,effect,'item-catalog','effect.modifier'),document.createTextNode(effect?.name||id));preview.append(row);
+   row.append(artworkPreview(effect?.artworkAssetId,effect,'item-catalog-preview','effect.modifier'),document.createTextNode(effect?.name||id));preview.append(row);
   }}
  }
 
@@ -213,12 +290,12 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   }else{
    releaseArtwork();
    content.replaceChildren(existing);
+   renderObjects();renderObjectPreview();
   }
   if(!editing){
    action.textContent=mode==='from-existing'?'Редактировать выбранный':mode==='new'?'Создать и выдать':'Выдать персонажу';
-   action.disabled=!catalog||(mode!=='new'&&!selectedObject())||!!itemId;
-   footer.replaceChildren(...(itemId?[]:mode==='existing'?[...(existingOnly?[]:[editButton]),countLabel,equipLabel,action]:mode==='new'?[countLabel,equipLabel,action]:[action]));
-   editButton.disabled=!selectedObject();
+   footer.replaceChildren(...(itemId?[]:mode==='existing'?[summary,grantControls]:mode==='new'?[grantControls]:[action]));
+   syncCount();
   }
   content.scrollTop=0;
   showError();
@@ -242,7 +319,9 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   if(mode==='from-existing'){startEditing();return;}
   showError();
   try{
-   const {type,payload}=inventoryGrantPayload(charId,chosen,Number(count.value),equip.checked,mode==='new'?newEditor.read():null);
+   const {type,payload}=mode==='new'
+    ? inventoryGrantPayload(charId,'',Number(count.value),equipped,newEditor.read())
+    : inventoryBatchPayload(charId,selected,equipped);
    send(type,payload);
   }catch(error){showError(error.message);}
  };
@@ -260,8 +339,9 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  function close(){
   if(!dialog.open)return;
   generation++;
-  dialog.close();releaseArtwork();releaseArtwork('new-item-grants');releaseArtwork('item-grants');releaseArtwork('item-catalog');
+  dialog.close();releaseArtwork();releaseArtwork('new-item-grants');releaseArtwork('item-grants');releaseArtwork('item-catalog');releaseArtwork('item-catalog-preview');
   catalog=template=editor=newEditor=null;
+  rows.clear();selected.clear();
   list.replaceChildren();preview.replaceChildren();content.replaceChildren();footer.replaceChildren();
   pending=0;content.inert=footer.inert=tabs.inert=false;dialog.removeAttribute('aria-busy');
  }
@@ -270,7 +350,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   close();
   const request=++generation;
   existingOnly=only;charId=characterId;itemId=source?.id||'';mode='existing';query='';search.value='';chosen='';
-  count.value='1';equip.checked=false;
+  newCount='1';equipped=false;equip.setAttribute('aria-checked','false');
   list.replaceChildren(make('p','muted','Загрузка каталога…'));
   sync();
   dialog.showModal();
@@ -283,7 +363,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
     if(!selectedObject())throw new Error('Шаблон предмета не найден');
     startEditing();
    }else{
-    renderObjects();sync();
+    sync();
    }
   }catch(error){
    if(request!==generation)return;
@@ -296,8 +376,10 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   if(!pending||command.seq!==pending)return;
   pending=0;content.inert=footer.inert=tabs.inert=false;dialog.removeAttribute('aria-busy');
   if(error){showError(error);return;}
+  const total=command.itemGrants?.reduce((sum,item)=>sum+item.itemCount,0)||command.itemCount||1;
   const message=command.type==='characterItemUpdate'?'Текущий шаблон сохранён':
-   command.type==='characterItemCopy'?'Новый шаблон сохранён':existingOnly?'Предмет добавлен в шаблон':'Предмет выдан';
+   command.type==='characterItemCopy'?'Новый шаблон сохранён':
+   existingOnly?`Добавлено в шаблон: ${total} шт.`:`Выдано: ${total} шт.`;
   close();toast(message);
  }};
 }

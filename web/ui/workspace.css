@@ -118,6 +118,9 @@
 }
 #dockBody>.inspector-frame:not([hidden]){display:block}
 #dockBody>.inspector-frame:not(.bestiary-floating)>.inspector{display:flex;position:static;width:100%;height:100%;max-height:none;border:0;border-radius:0}
+#sceneDock[data-panel=sheet] #dockBody>.inspector-frame:not(.bestiary-floating)>.inspector{--sheet-inset:16px;padding:0 var(--sheet-inset) 20px}
+#sceneDock[data-panel=sheet] #characterPanel .character-head{margin:0 calc(-1 * var(--sheet-inset,0px)) 10px;padding-inline:var(--sheet-inset,12px);border:0;border-radius:0}
+#sceneDock[data-panel=sheet] #characterPanel .character-head .art-hit{border-radius:0}
 #dockBody .sidebar{width:100%;border:0}
 #dockBody .sidebar-section>.panel-heading{padding-right:0}
 #dockBody>.map-tool-panel{overflow:auto;overscroll-behavior:contain;padding:12px;gap:10px}
@@ -199,23 +202,21 @@
 .settings-target{outline:2px solid var(--accent-border,var(--accent));outline-offset:3px;border-radius:4px}
 #dockBody .map-initiative-row{flex-wrap:wrap}
 #dockBody .map-initiative-row>span:first-child{min-width:65px}
+#dockNavigation{display:flex;align-items:center;gap:6px;min-height:36px;padding:3px 8px;flex:none;border-bottom:1px solid var(--border)}
+#sceneDock:not([data-panel=sheet]) #dockNavigation:not(:has(#dockBack:not([hidden]))),
+#sceneDock:not([data-panel=sheet]) #dockNavigation > .character-topbar{display:none}
+#dockNavigation > .character-topbar{margin-left:auto}
+#dockBack{min-width:0;max-width:100%;height:28px;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;border:0;border-radius:5px;background:transparent;color:var(--muted)}
+#dockBack:is(:hover,:focus-visible){background:var(--hover);color:var(--text)}
 .dock-caption{display:flex;align-items:center;padding:5px 10px 5px 15px;min-height:42px;border-bottom:1px solid var(--border);gap:4px}
 .dock-caption strong{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dock-caption>button,#sceneDock #sidebarToggle{display:grid;place-items:center;position:static;width:30px;height:30px;padding:0;border:0;background:transparent;color:var(--muted);box-shadow:none;border-radius:6px}
 #sceneDock #sidebarToggle{position:relative;inset:auto}
-#sceneDock:is([data-panel=sheet],[data-panel=bestiary]) #dockTitle,
-#sceneDock:is([data-panel=sheet],[data-panel=media]) .dock-caption:not(:has(#dockBack:not([hidden]))),
-#sceneDock:is([data-panel=sheet],[data-panel=media]) .dock-caption>:not(#dockBack),
+#sceneDock[data-panel=bestiary] #dockTitle,
+#sceneDock:is([data-panel=sheet],[data-panel=media]) .dock-caption,
 #dockBody .sidebar-section>.panel-heading:not(:has(button:not([hidden]))),
 #dockBody .bestiary-head strong{display:none}
 #dockBody .bestiary-head:not(:has(button:not([hidden]))){display:none}
-#sceneDock:is([data-panel=sheet],[data-panel=media]) .dock-caption{min-height:25px;padding-block:0;border-bottom:0}
-#dockBack{display:block;flex:none;width:auto;height:24px;min-height:0;max-width:48%;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
-#sceneDock[data-panel=obstacles] #dockBack:not([hidden]){grid-column:1/-1;grid-row:1}
-#sceneDock[data-panel=obstacles] .dock-caption:has(#dockBack:not([hidden])){grid-template-rows:24px 29px auto}
-#sceneDock[data-panel=obstacles] .dock-caption:has(#dockBack:not([hidden])) .geometry-floor-grid{grid-row:2/4}
-#sceneDock[data-panel=obstacles] .dock-caption:has(#dockBack:not([hidden])) #sidebarToggle{grid-row:2}
-#sceneDock[data-panel=obstacles] .dock-caption:has(#dockBack:not([hidden])) #dockOptions{grid-row:3}
 
 #sceneDock:not([data-panel=obstacles]) .geometry-floor-grid,#sceneDock[data-panel=obstacles] #dockTitle{display:none}
 #sceneDock[data-panel=obstacles] .dock-caption{display:grid;grid-template-columns:minmax(0,1fr) 24px;grid-template-rows:29px auto;align-items:start;gap:3px 5px;padding:8px;flex:none}
@@ -246,12 +247,12 @@
 @media(hover:none){#panelEdge span{opacity:.82;pointer-events:auto}}
 @container panel (max-width:355px){
  #dockBody .sidebar,#dockBody .inspector-frame>.inspector{padding-inline:10px}
- #dockBody :is(.bestiary-head,.bestiary-tools,.character-topbar,.media-foot){flex-wrap:wrap}
+ #sceneDock[data-panel=sheet] #dockBody>.inspector-frame:not(.bestiary-floating)>.inspector{--sheet-inset:10px}
+ #dockBody :is(.bestiary-head,.bestiary-tools,.media-foot){flex-wrap:wrap}
  #dockBody .bestiary-tabs{scrollbar-width:thin}
  #dockBody .bestiary-tabs button{font-size:11px;padding-inline:4px}
 
  #dockBody :is(input,select){min-width:0;max-width:100%}
- #dockBody .character-topbar a{overflow-wrap:anywhere;white-space:normal}
 }
 
 /* Workspace dialogs */

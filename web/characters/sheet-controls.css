@@ -1,9 +1,9 @@
-/* Use the inspector's existing top padding: the artwork frame stays in place. */
-#characterPanel .character-topbar{position:relative;margin:-19px 0 -1px;z-index:2;height:20px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-#characterPanel .character-topbar a{color:var(--muted);font-size:12px;text-decoration:none;white-space:nowrap;line-height:1.2}
-#characterPanel .character-topbar a:hover{color:var(--text);text-decoration:underline}
-#characterPanel .character-topbar #characterMechanicsToggle{width:auto;height:20px;min-height:0;padding:2px 7px;font-size:12px;line-height:1.15;font-weight:600;background:transparent;border-color:transparent;color:var(--muted);white-space:nowrap}
-#characterPanel .character-topbar #characterMechanicsToggle:hover,#characterPanel .character-topbar #characterMechanicsToggle.active{color:var(--accent);border-color:var(--border);background:var(--panel)}
+.character-topbar{display:flex;align-items:center;flex:none;gap:3px}
+.character-topbar > button{display:inline-grid;place-items:center;width:29px;height:29px;min-height:0;padding:4px;border:0;border-radius:5px;background:transparent;color:var(--muted)}
+.character-topbar:not(.collection-tools) > #characterMechanicsToggle{width:auto;padding-inline:7px;font-size:12px;white-space:nowrap}
+.character-topbar > button:is(:hover,:focus-visible,.active){background:var(--selected);color:var(--accent)}
+.character-topbar .i{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;width:17px;height:17px}
+.bestiary-float-handle #characterClose{display:none}
 #characterPanel .character-head-text{min-width:0;overflow-wrap:anywhere;align-self:center}
 #characterPanel .character-head-text :is(#characterName,#characterSubtitle){max-width:100%;overflow-wrap:anywhere}
 #characterPanel .character-head{margin-bottom:10px}
@@ -15,8 +15,6 @@
 #characterPanel .character-tabs-arrow:disabled{opacity:.28;cursor:default}
 #characterPanel .sheet-drag-preview-heading{font-size:12px;color:var(--muted);padding:4px 0}
 #characterPanel .sheet-drag-preview-list{min-height:44px;padding-bottom:8px;margin-bottom:8px}
-@media(max-width:800px){#characterPanel .character-topbar{margin:-16px 0 -2px;height:18px}
-#characterPanel .character-topbar #characterMechanicsToggle{height:18px}}
 
 #characterPanel .character-layout-tabs>button:not([role=tab]),#characterPanel .character-action-section-tabs>.sheet-section-add{flex:0 0 auto}
 #characterPanel .sheet-source-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}

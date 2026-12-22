@@ -1,8 +1,8 @@
 # ATLAS VTT — Counter-Strike 2 / Competitive v15 — папки бестиария и причины недоступности действий
 # Контракт ATLAS по руководству v10. Для проверки условий оружия нужен движок с поддержкой modes.requirements.
 # В современной эпохе бойцы могут быть любого совместимого вида.
-# КТ выбирают между стрелком и бойцом. Т выбирают между городскими комплектами t_side
-# и одеждой bandit. Городские комплекты подходят в том числе птице, слайм и осьминог носят bandit.
+# КТ используют современную форму военного (soldier), Т — одежду бандита (bandit).
+# При создании персонажа ATLAS выбирает совместимый комплект, включая базовый.
 # Команду задаёт stat.team, защиту даёт экипировка.
 # Это авторская пошаговая модель компьютерной игры, а не физическая симуляция.
 #
@@ -2181,12 +2181,20 @@ actions = ["action.plant"]
 
 [preset.t_pistol]
 folder = "Террористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — стартовый боец"
 kind = "character"
 description = "Пистолетный раунд; без закупки. ГМ назначает носителя C4."
 stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_pistol.hotkeys]
+"1" = { action = "action.gun.fire", source = "glock_1" }
+"2" = { action = "action.knife.slash", source = "knife_2" }
+"3" = "action.interact"
+"4" = { action = "action.gun.riposte", source = "glock_1" }
+"5" = { action = "action.gun.reload", source = "glock_1" }
+"6" = { action = "action.gun.glock_triple", source = "glock_1" }
 
 [[preset.t_pistol.inventory]]
 id = "glock_1"
@@ -2201,12 +2209,20 @@ equipped = true
 
 [preset.ct_pistol]
 folder = "Контртеррористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — стартовый боец"
 kind = "character"
 description = "Пистолетный раунд; без закупки."
 stat = { team = { base = "КТ" }, cash = { base = 800 }, armor = { base = 0 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_pistol.hotkeys]
+"1" = { action = "action.gun.fire", source = "usp_1" }
+"2" = { action = "action.knife.slash", source = "knife_2" }
+"3" = "action.defuse"
+"4" = { action = "action.gun.riposte", source = "usp_1" }
+"5" = { action = "action.gun.reload", source = "usp_1" }
+"6" = { action = "action.gun.precision", source = "usp_1" }
 
 [[preset.ct_pistol.inventory]]
 id = "usp_1"
@@ -2221,12 +2237,20 @@ equipped = true
 
 [preset.t_carrier]
 folder = "Террористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — носитель C4"
 kind = "character"
 description = "Стартовый боец с единственной C4 команды."
 stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_carrier.hotkeys]
+"1" = { action = "action.gun.fire", source = "glock_1" }
+"2" = { action = "action.knife.slash", source = "knife_2" }
+"3" = { action = "action.plant", source = "c4_3" }
+"4" = { action = "action.gun.riposte", source = "glock_1" }
+"5" = { action = "action.gun.reload", source = "glock_1" }
+"6" = { action = "action.gun.glock_triple", source = "glock_1" }
 
 [[preset.t_carrier.inventory]]
 id = "glock_1"
@@ -2246,12 +2270,20 @@ equipped = true
 
 [preset.t_rifle]
 folder = "Террористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — стрелок"
 kind = "character"
 description = "Основной комплект с дымом и световой гранатой."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_rifle.hotkeys]
+"1" = { action = "action.gun.fire", source = "ak_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "ak_1" }
+"6" = { action = "action.gun.economy", source = "ak_1" }
 
 [[preset.t_rifle.inventory]]
 id = "ak_1"
@@ -2287,12 +2319,20 @@ equipped = true
 
 [preset.ct_rifle]
 folder = "Контртеррористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — стрелок"
 kind = "character"
 description = "Основной комплект с дымом и осколочной гранатой."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_rifle.hotkeys]
+"1" = { action = "action.gun.fire", source = "m4s_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.he", object = "object.he" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "m4s_1" }
+"6" = { action = "action.gun.controlled", source = "m4s_1" }
 
 [[preset.ct_rifle.inventory]]
 id = "m4s_1"
@@ -2328,12 +2368,20 @@ equipped = true
 
 [preset.t_entry]
 folder = "Террористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — штурмовик"
 kind = "character"
 description = "Подвижный комплект с MAC-10 и гранатами."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_entry.hotkeys]
+"1" = { action = "action.gun.fire", source = "mac10_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "mac10_1" }
+"6" = { action = "action.gun.rapid", source = "mac10_1" }
 
 [[preset.t_entry.inventory]]
 id = "mac10_1"
@@ -2374,12 +2422,20 @@ equipped = true
 
 [preset.ct_entry]
 folder = "Контртеррористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — штурмовик"
 kind = "character"
 description = "Комплект с MP9 и гранатами."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_entry.hotkeys]
+"1" = { action = "action.gun.fire", source = "mp9_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "mp9_1" }
+"6" = { action = "action.gun.rapid", source = "mp9_1" }
 
 [[preset.ct_entry.inventory]]
 id = "mp9_1"
@@ -2415,12 +2471,20 @@ equipped = true
 
 [preset.t_sniper]
 folder = "Террористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — снайпер"
 kind = "character"
 description = "Снайперский комплект с AWP."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_sniper.hotkeys]
+"1" = { action = "action.gun.fire", source = "awp_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "awp_1" }
+"6" = { action = "action.gun.camp_awp", source = "awp_1" }
 
 [[preset.t_sniper.inventory]]
 id = "awp_1"
@@ -2451,12 +2515,20 @@ equipped = true
 
 [preset.ct_sniper]
 folder = "Контртеррористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — снайпер"
 kind = "character"
 description = "Снайперский комплект с AWP."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_sniper.hotkeys]
+"1" = { action = "action.gun.fire", source = "awp_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "awp_1" }
+"6" = { action = "action.gun.camp_awp", source = "awp_1" }
 
 [[preset.ct_sniper.inventory]]
 id = "awp_1"
@@ -2487,12 +2559,20 @@ equipped = true
 
 [preset.ct_defuser]
 folder = "Контртеррористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — сапер"
 kind = "character"
 description = "Винтовка и набор обезвреживания."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_defuser.hotkeys]
+"1" = { action = "action.gun.fire", source = "m4_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "m4_1" }
+"6" = "action.defuse"
 
 [[preset.ct_defuser.inventory]]
 id = "m4_1"
@@ -2533,12 +2613,20 @@ equipped = true
 
 [preset.t_support]
 folder = "Террористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — поддержка"
 kind = "character"
 description = "Galil и набор гранат."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_support.hotkeys]
+"1" = { action = "action.gun.fire", source = "galil_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.he", object = "object.he" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "galil_1" }
+"6" = { action = "action.gun.economy", source = "galil_1" }
 
 [[preset.t_support.inventory]]
 id = "galil_1"
@@ -2584,12 +2672,20 @@ equipped = true
 
 [preset.ct_support]
 folder = "Контртеррористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — поддержка"
 kind = "character"
 description = "FAMAS и набор гранат."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_support.hotkeys]
+"1" = { action = "action.gun.fire", source = "famas_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.he", object = "object.he" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "famas_1" }
+"6" = { action = "action.gun.controlled", source = "famas_1" }
 
 [[preset.ct_support.inventory]]
 id = "famas_1"
@@ -2635,12 +2731,20 @@ equipped = true
 
 [preset.t_eco]
 folder = "Террористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — экономный комплект"
 kind = "character"
 description = "Desert Eagle, нож и Zeus; остаток денег задает ГМ."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 0 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_eco.hotkeys]
+"1" = { action = "action.gun.fire", source = "deagle_1" }
+"2" = { action = "action.zeus", source = "zeus_3" }
+"3" = { action = "action.knife.slash", source = "knife_2" }
+"4" = { action = "action.gun.riposte", source = "deagle_1" }
+"5" = { action = "action.gun.reload", source = "deagle_1" }
+"6" = { action = "action.gun.precision", source = "deagle_1" }
 
 [[preset.t_eco.inventory]]
 id = "deagle_1"
@@ -2661,12 +2765,20 @@ stock = { loaded = 1, reserve = 0 }
 
 [preset.ct_eco]
 folder = "Контртеррористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — экономный комплект"
 kind = "character"
 description = "P250 и нож; остаток денег задает ГМ."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 0 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_eco.hotkeys]
+"1" = { action = "action.gun.fire", source = "p250_1" }
+"2" = { action = "action.knife.slash", source = "knife_2" }
+"3" = "action.defuse"
+"4" = { action = "action.gun.riposte", source = "p250_1" }
+"5" = { action = "action.gun.reload", source = "p250_1" }
+"6" = { action = "action.gun.armor_check", source = "p250_1" }
 
 [[preset.ct_eco.inventory]]
 id = "p250_1"
@@ -2947,12 +3059,20 @@ ui = { tab = "tactics", section = "Полигон", order = 120, view = "list" }
 
 [preset.t_gunner]
 folder = "Террористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — пулемётчик"
 kind = "character"
 description = "Готовый комплект с Negev; Большой магазин, слабый одиночный и устойчивый продолжительный огонь; медленная перезарядка."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_gunner.hotkeys]
+"1" = { action = "action.gun.fire", source = "negev_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "negev_1" }
+"6" = { action = "action.gun.sustain", source = "negev_1" }
 
 [[preset.t_gunner.inventory]]
 id = "negev_1"
@@ -2988,12 +3108,20 @@ equipped = true
 
 [preset.t_heavy_gunner]
 folder = "Террористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — тяжёлый пулемётчик"
 kind = "character"
 description = "Готовый комплект с M249; Пулемёт с более удобным одиночным, хорошим бронепробитием и ёмким магазином."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_heavy_gunner.hotkeys]
+"1" = { action = "action.gun.fire", source = "m249_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "m249_1" }
+"6" = { action = "action.gun.heavy_series", source = "m249_1" }
 
 [[preset.t_heavy_gunner.inventory]]
 id = "m249_1"
@@ -3029,12 +3157,20 @@ equipped = true
 
 [preset.t_scout]
 folder = "Террористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — разведчик"
 kind = "character"
 description = "Готовый комплект с SSG 08; Лёгкая снайперская винтовка, высокая точность и мобильность; серия означает два последовательных выстрела."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_scout.hotkeys]
+"1" = { action = "action.gun.fire", source = "ssg_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "ssg_1" }
+"6" = { action = "action.gun.scout_snap", source = "ssg_1" }
 
 [[preset.t_scout.inventory]]
 id = "ssg_1"
@@ -3070,12 +3206,20 @@ equipped = true
 
 [preset.t_breacher]
 folder = "Террористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — ближний бой"
 kind = "character"
 description = "Готовый комплект с Sawed-Off; Большой урон, менее точный выстрел; серия — два последовательных выстрела."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_breacher.hotkeys]
+"1" = { action = "action.gun.fire", source = "sawed_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.load_one", source = "sawed_1" }
+"6" = { action = "action.gun.load_two", source = "sawed_1" }
 
 [[preset.t_breacher.inventory]]
 id = "sawed_1"
@@ -3111,12 +3255,20 @@ equipped = true
 
 [preset.t_marksman]
 folder = "Террористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — оптический стрелок"
 kind = "character"
 description = "Готовый комплект с SG 553; Оптическая винтовка с точным одиночным и высоким бронепробитием; медленнее в серии."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_marksman.hotkeys]
+"1" = { action = "action.gun.fire", source = "sg_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "sg_1" }
+"6" = { action = "action.gun.optic", source = "sg_1" }
 
 [[preset.t_marksman.inventory]]
 id = "sg_1"
@@ -3152,12 +3304,20 @@ equipped = true
 
 [preset.t_auto_sniper]
 folder = "Террористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — самозарядный снайпер"
 kind = "character"
 description = "Готовый комплект с G3SG1; Полуавтоматическая снайперская винтовка, быстрый повторный выстрел и большой магазин."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_auto_sniper.hotkeys]
+"1" = { action = "action.gun.fire", source = "g3_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "g3_1" }
+"6" = { action = "action.gun.followup", source = "g3_1" }
 
 [[preset.t_auto_sniper.inventory]]
 id = "g3_1"
@@ -3193,12 +3353,20 @@ equipped = true
 
 [preset.t_mobile]
 folder = "Террористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["t_side", "bandit"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "bandit" }
 name = "Т — мобильный стрелок"
 kind = "character"
 description = "Готовый комплект с P90; Большой магазин и много выстрелов за атаку; низкий урон отдельного попадания."
 stat = { team = { base = "Т" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.t_mobile.hotkeys]
+"1" = { action = "action.gun.fire", source = "p90_1" }
+"2" = { action = "action.gun.fire", source = "glock_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "glock_2" }
+"5" = { action = "action.gun.reload", source = "p90_1" }
+"6" = { action = "action.gun.extended", source = "p90_1" }
 
 [[preset.t_mobile.inventory]]
 id = "p90_1"
@@ -3234,12 +3402,20 @@ equipped = true
 
 [preset.ct_gunner]
 folder = "Контртеррористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — пулемётчик"
 kind = "character"
 description = "Готовый комплект с Negev; Большой магазин, слабый одиночный и устойчивый продолжительный огонь; медленная перезарядка."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_gunner.hotkeys]
+"1" = { action = "action.gun.fire", source = "negev_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "negev_1" }
+"6" = { action = "action.gun.sustain", source = "negev_1" }
 
 [[preset.ct_gunner.inventory]]
 id = "negev_1"
@@ -3275,12 +3451,20 @@ equipped = true
 
 [preset.ct_heavy_gunner]
 folder = "Контртеррористы/Поддержка"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — тяжёлый пулемётчик"
 kind = "character"
 description = "Готовый комплект с M249; Пулемёт с более удобным одиночным, хорошим бронепробитием и ёмким магазином."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_heavy_gunner.hotkeys]
+"1" = { action = "action.gun.fire", source = "m249_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "m249_1" }
+"6" = { action = "action.gun.heavy_series", source = "m249_1" }
 
 [[preset.ct_heavy_gunner.inventory]]
 id = "m249_1"
@@ -3316,12 +3500,20 @@ equipped = true
 
 [preset.ct_scout]
 folder = "Контртеррористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — разведчик"
 kind = "character"
 description = "Готовый комплект с SSG 08; Лёгкая снайперская винтовка, высокая точность и мобильность; серия означает два последовательных выстрела."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_scout.hotkeys]
+"1" = { action = "action.gun.fire", source = "ssg_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "ssg_1" }
+"6" = { action = "action.gun.scout_snap", source = "ssg_1" }
 
 [[preset.ct_scout.inventory]]
 id = "ssg_1"
@@ -3357,12 +3549,20 @@ equipped = true
 
 [preset.ct_breacher]
 folder = "Контртеррористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — ближний бой"
 kind = "character"
 description = "Готовый комплект с MAG-7; Мощный дробовик с магазинной перезарядкой; серия — два последовательных выстрела."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_breacher.hotkeys]
+"1" = { action = "action.gun.fire", source = "mag7_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "mag7_1" }
+"6" = { action = "action.gun.empty_reload", source = "mag7_1" }
 
 [[preset.ct_breacher.inventory]]
 id = "mag7_1"
@@ -3398,12 +3598,20 @@ equipped = true
 
 [preset.ct_marksman]
 folder = "Контртеррористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — оптический стрелок"
 kind = "character"
 description = "Готовый комплект с AUG; Оптическая винтовка с точным одиночным и хорошей защитопробиваемостью."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_marksman.hotkeys]
+"1" = { action = "action.gun.fire", source = "aug_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "aug_1" }
+"6" = { action = "action.gun.optic", source = "aug_1" }
 
 [[preset.ct_marksman.inventory]]
 id = "aug_1"
@@ -3439,12 +3647,20 @@ equipped = true
 
 [preset.ct_auto_sniper]
 folder = "Контртеррористы/Снайперы"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — самозарядный снайпер"
 kind = "character"
 description = "Готовый комплект с SCAR-20; Полуавтоматическая снайперская винтовка с точной парой выстрелов и большим магазином."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_auto_sniper.hotkeys]
+"1" = { action = "action.gun.fire", source = "scar_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "scar_1" }
+"6" = { action = "action.gun.followup", source = "scar_1" }
 
 [[preset.ct_auto_sniper.inventory]]
 id = "scar_1"
@@ -3480,12 +3696,20 @@ equipped = true
 
 [preset.ct_mobile]
 folder = "Контртеррористы/Штурмовики"
-appearance = { era = "modern", species = "any", gender = "unspecified", profession = ["shooter", "fighter"], variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", profession = "soldier" }
 name = "КТ — мобильный стрелок"
 kind = "character"
 description = "Готовый комплект с P90; Большой магазин и много выстрелов за атаку; низкий урон отдельного попадания."
 stat = { team = { base = "КТ" }, cash = { base = 0 }, armor = { base = 100 } }
 actions = ["action.inspect", "action.interact", "action.defuse", "action.cancel_defuse", "action.open_door", "action.close_door", "action.evade"]
+
+[preset.ct_mobile.hotkeys]
+"1" = { action = "action.gun.fire", source = "p90_1" }
+"2" = { action = "action.gun.fire", source = "usp_2" }
+"3" = { action = "action.flash", object = "object.flash" }
+"4" = { action = "action.gun.riposte", source = "usp_2" }
+"5" = { action = "action.gun.reload", source = "p90_1" }
+"6" = { action = "action.gun.extended", source = "p90_1" }
 
 [[preset.ct_mobile.inventory]]
 id = "p90_1"
@@ -3521,11 +3745,19 @@ equipped = true
 
 [preset.spatial_shooter]
 folder = "Тестовые персонажи/Пространственные действия"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "shooter", variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "shooter", variation = "auto" }
 name = "Полигон — стрелок"
 kind = "character"
 stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
 actions = ["action.open_door", "action.close_door", "action.spatial_probe", "action.spatial_probe_ignore", "action.spatial_probe_steps", "action.spatial_probe_selective"]
+
+[preset.spatial_shooter.hotkeys]
+"1" = { action = "action.gun.fire", source = "ak_1" }
+"2" = "action.spatial_probe"
+"3" = { action = "action.smoke", object = "object.smoke" }
+"4" = "action.spatial_probe_selective"
+"5" = { action = "action.gun.reload", source = "ak_1" }
+"6" = { action = "action.dense_smoke", object = "object.dense_smoke" }
 
 [[preset.spatial_shooter.inventory]]
 id = "ak_1"
@@ -3550,11 +3782,19 @@ equipped = true
 
 [preset.spatial_target]
 folder = "Тестовые персонажи/Пространственные действия"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto" }
 name = "Полигон — мишень"
 kind = "character"
 stat = { team = { base = "КТ" }, cash = { base = 800 }, armor = { base = 0 } }
 actions = ["action.open_door", "action.close_door", "action.spatial_probe", "action.spatial_probe_ignore", "action.spatial_probe_steps", "action.spatial_probe_selective"]
+
+[preset.spatial_target.hotkeys]
+"1" = "action.spatial_probe"
+"2" = "action.spatial_probe_ignore"
+"3" = "action.spatial_probe_steps"
+"4" = "action.spatial_probe_selective"
+"5" = "action.open_door"
+"6" = "action.close_door"
 
 
 # Денежная зона из ранее выданного дополнения.
@@ -3879,12 +4119,20 @@ actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.au
 
 [preset.aura_lab_operator]
 folder = "Тестовые персонажи/Полигон аур"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "scientist", variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "scientist", variation = "auto" }
 name = "Полигон аур — оператор"
 description = "NPC-источник полей. Разместить на карте с масштабом. ГМ может перемещать источник."
 kind = "npc"
 stat = { team = { base = "Т" }, cash = { base = 0 } }
 actions = ["action.open_door", "action.close_door"]
+
+[preset.aura_lab_operator.hotkeys]
+"1" = { action = "action.aura_lab.drag_field", source = "aura_console_1" }
+"2" = { action = "action.aura_lab.challenge", source = "aura_console_1" }
+"3" = { action = "action.aura_lab.recovery", source = "aura_console_1" }
+"4" = { action = "action.aura_lab.damage", source = "aura_console_1" }
+"5" = "action.open_door"
+"6" = "action.close_door"
 
 [[preset.aura_lab_operator.inventory]]
 id = "aura_console_1"
@@ -3893,12 +4141,20 @@ equipped = true
 
 [preset.aura_lab_runner]
 folder = "Тестовые персонажи/Полигон аур"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto", outfitVariant = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto" }
 name = "Полигон аур — участник"
 description = "Назначить владельца-игрока. Для прогона без блокировки начальные HP и движение оставь полными. Для проверки остановки выставь 12 текущих HP."
 kind = "character"
 stat = { team = { base = "КТ" }, cash = { base = 0 } }
 actions = ["action.open_door", "action.close_door"]
+
+[preset.aura_lab_runner.hotkeys]
+"1" = "action.open_door"
+"2" = "action.close_door"
+"3" = {}
+"4" = {}
+"5" = {}
+"6" = {}
 
 # Прогон новых механик
 # 1. Размести оператора и участника на одном откалиброванном этаже.

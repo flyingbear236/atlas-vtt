@@ -155,6 +155,10 @@ func decodeRulesetSourceFile(name, content string) (rulesource.DefinitionsTOMLDo
 }
 
 func CompileRulesetFiles(files map[string]string) (RulesetSnapshot, error) {
+	return compileRulesetFiles(files, true)
+}
+
+func compileRulesetFiles(files map[string]string, checkAppearanceCatalog bool) (RulesetSnapshot, error) {
 	if len(files) > MaxRulesetFiles {
 		return RulesetSnapshot{}, fmt.Errorf("ruleset package may contain at most %d TOML files", MaxRulesetFiles)
 	}
@@ -191,7 +195,7 @@ func CompileRulesetFiles(files map[string]string) (RulesetSnapshot, error) {
 	if len(documents) != len(files) {
 		return RulesetSnapshot{}, fmt.Errorf("v0.4 ruleset cannot include legacy definition sources")
 	}
-	return compileRulesetV04(files, names, documents)
+	return compileRulesetV04(files, names, documents, checkAppearanceCatalog)
 }
 
 func compileLegacyRulesetFiles(files map[string]string, names []string) (RulesetSnapshot, error) {

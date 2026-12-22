@@ -43,7 +43,11 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 			continue
 		}
 		asset := resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID
-		entries = append(entries, bestiaryEntry{ID: preset.ID, Name: preset.Name, Key: "p:" + preset.ID, Mode: "copy", Description: characterDescription(CharacterInstance{V04: preset.V04}), Preset: true, Folder: session.Bestiary.path("p:"+preset.ID, preset), AvatarAssetID: asset, ArtworkAssetID: asset, Appearance: previewAppearance(&preset)})
+		artwork := ""
+		if preset.Artwork != "" {
+			artwork = asset
+		}
+		entries = append(entries, bestiaryEntry{ID: preset.ID, Name: preset.Name, Key: "p:" + preset.ID, Mode: "copy", Description: characterDescription(CharacterInstance{V04: preset.V04}), Preset: true, Folder: session.Bestiary.path("p:"+preset.ID, preset), AvatarAssetID: asset, ArtworkAssetID: artwork, Appearance: previewAppearance(&preset)})
 	}
 	// Cache ancestry during this catalogue read, including missing sources.
 	folders := map[string]string{}
@@ -116,9 +120,6 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 		entry.AvatarAssetID = effectiveCharacterAvatar(session, c, registry)
 		entry.Appearance = displayedAppearance(c, entry.AvatarAssetID)
 		entry.ArtworkAssetID = characterPortraitAsset(session, c)
-		if entry.ArtworkAssetID == "" {
-			entry.ArtworkAssetID = entry.AvatarAssetID
-		}
 		entries = append(entries, entry)
 	}
 	sort.Slice(entries, func(i, j int) bool {

@@ -1,9 +1,17 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {inventoryGrantPayload} from './inventory-creator.js';
+import {inventoryBatchPayload,inventoryGrantPayload} from './inventory-creator.js';
 import {knownActionFormula} from '../actions/action-groups.js';
 test('grant existing object has no draft and keeps exact definition ID',()=>{
  assert.deepEqual(inventoryGrantPayload('hero','weapon.rune',2,false),{type:'characterItemAdd',payload:{characterId:'hero',objectId:'weapon.rune',itemCount:2,equipped:false}});
+});
+test('one inventory grant keeps the quantity of each selected definition',()=>{
+ assert.deepEqual(inventoryBatchPayload('hero',new Map([['weapon.rune','2'],['ring',1]]),true),{
+  type:'characterItemAdd',payload:{characterId:'hero',itemGrants:[{objectId:'weapon.rune',itemCount:2},{objectId:'ring',itemCount:1}],equipped:true},
+ });
+ assert.throws(()=>inventoryBatchPayload('hero',new Map(),false),/Выберите/);
+ assert.throws(()=>inventoryBatchPayload('hero',new Map([['ring','']]),false),/количество/);
+ assert.throws(()=>inventoryBatchPayload('hero',new Map([['ring',19],['weapon.rune',2]]),false),/20/);
 });
 test('create object and grant as one command with typed properties and grants',()=>{
  const {type,payload}=inventoryGrantPayload('hero','',1,true,{name:'  Эликсир силы  ',description:'Для героя',properties:[{name:'charges',value:'3'}],actions:['lab.recover'],effects:['ring_strength']});

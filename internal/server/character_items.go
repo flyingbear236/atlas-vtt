@@ -251,20 +251,36 @@ func applyCharacterItemTemplate(session *Session, command Command, registry Effe
 	return nil
 }
 
+type characterItemGrant struct {
+	ObjectID  string `json:"objectId"`
+	ItemCount int    `json:"itemCount"`
+}
+
 func applyCharacterItemAdd(session *Session, command Command, mutation *characterMutation) error {
 	instance, exists := session.CharacterInstances[command.CharacterID]
 	if !exists {
 		return errors.New("character not found")
 	}
-	count := command.ItemCount
-	if count < 1 || count > 20 {
+	grants := command.ItemGrants
+	if grants == nil {
+		grants = []characterItemGrant{{ObjectID: command.ObjectID, ItemCount: command.ItemCount}}
+	} else if command.Type != "characterItemAdd" || command.ObjectID != "" || command.ItemCount != 0 || command.ObjectDraft != nil {
+		return errors.New("batch grants must use only itemGrants")
+	}
+	total := 0
+	for _, grant := range grants {
+		if grant.ItemCount < 1 || grant.ItemCount > 20-total {
+			return errors.New("item count must be 1–20")
+		}
+		total += grant.ItemCount
+	}
+	if total == 0 {
 		return errors.New("item count must be 1–20")
 	}
 	registry := EffectiveRegistry{Presets: session.Ruleset.Registry.Presets}
-	if len(effectiveCharacterConfig(instance, registry).Inventory)+count > 2000 {
+	if len(effectiveCharacterConfig(instance, registry).Inventory)+total > 2000 {
 		return errors.New("inventory limit reached")
 	}
-	objectID := command.ObjectID
 	if command.Type == "characterItemCreate" {
 		if !session.Ruleset.usesV04() {
 			return errors.New("creating objects requires a v0.4 ruleset")
@@ -281,26 +297,31 @@ func applyCharacterItemAdd(session *Session, command Command, mutation *characte
 		if err != nil {
 			return err
 		}
-		objectID = createdID
+		grants[0].ObjectID = createdID
 		mutation.setObjectRuleset(next)
 		if artwork != nil {
-			mutation.setItemArtwork(objectID, *artwork)
+			mutation.setItemArtwork(createdID, *artwork)
 		}
 	} else if command.ObjectDraft != nil {
 		return errors.New("draft only allowed when creating an object")
 	}
-	if session.Ruleset.Registry.Objects[objectID] == nil {
-		return fmt.Errorf("unknown object %q", objectID)
+	equipped := command.Equipped != nil && *command.Equipped
+	items := make([]InventoryItem, 0, total)
+	for _, grant := range grants {
+		definition := session.Ruleset.Registry.Objects[grant.ObjectID]
+		if definition == nil {
+			return fmt.Errorf("unknown object %q", grant.ObjectID)
+		}
+		for i := 0; i < grant.ItemCount; i++ {
+			item := InventoryItem{ID: "item_" + id(), ObjectID: grant.ObjectID, Equipped: equipped}
+			if err := initializeItemResources(&item, definition); err != nil {
+				return err
+			}
+			items = append(items, item)
+		}
 	}
 	instance = ownCharacterInventory(instance, registry)
-	equipped := command.Equipped != nil && *command.Equipped
-	for i := 0; i < count; i++ {
-		item := InventoryItem{ID: "item_" + id(), ObjectID: objectID, Equipped: equipped}
-		if err := initializeItemResources(&item, session.Ruleset.Registry.Objects[objectID]); err != nil {
-			return err
-		}
-		instance.Inventory = append(instance.Inventory, item)
-	}
+	instance.Inventory = append(instance.Inventory, items...)
 	mutation.setInstance(instance)
 	mutation.resultCharacterID = instance.ID
 	return nil

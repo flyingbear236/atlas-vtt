@@ -378,10 +378,10 @@ export class Bestiary {
   this.hidePreview();const {signal}=this.artController=new AbortController();
   const box=this.preview;
   box.innerHTML='<div>'+esc(e.name)+'</div><small>'+esc(e.description)+'</small>';box.hidden=false;this.positionPreview();
-  const avatar=avatarKey(e.artworkAssetId,e.appearance);
-  if(!avatar)return;
+  const image=e.artworkAssetId||avatarKey(e.avatarAssetId,e.appearance);
+  if(!image)return;
   try{
-   const blob=await (e.artworkAssetId?this.o.artwork:this.o.thumb)(avatar,signal);if(signal.aborted)return;
+   const blob=await (e.artworkAssetId?this.o.artwork:this.o.thumb)(image,signal);if(signal.aborted)return;
    const img=new Image();img.onload=()=>this.positionPreview();img.src=this.url=URL.createObjectURL(blob);box.prepend(img);
   }catch{}
  }

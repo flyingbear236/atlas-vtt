@@ -71,12 +71,16 @@ func TestCharacterHoverVisibleTokenGrant(t *testing.T) {
 	ss.Assets[asset.ID] = asset
 	instance := ss.CharacterInstances[id]
 	instance.PortraitAssetID, instance.PortraitText = asset.ID, "Public"
+	description := "Character description"
+	if _, err := setCharacterDescription(&instance, &description); err != nil {
+		t.Fatal(err)
+	}
 	ss.CharacterInstances[id] = instance
 	p := &peer{member: viewer, sceneID: scene.ID, floorID: firstFloorID(scene), region: &SceneRegion{Left: 0, Top: 0, Right: 500, Bottom: 500}, out: make(chan any, 1)}
 	c := Command{SceneID: scene.ID, TokenID: id, Seq: 1}
 	send := func() map[string]any { s.sendCharacterHover(ss, p, c); return (<-p.out).(map[string]any) }
 	msg := send()
-	if msg["text"] != "Public" {
+	if msg["text"] != "Public" || msg["avatarFallback"] != nil {
 		t.Fatal(msg)
 	}
 	media, ok := msg["media"].(map[string]any)
@@ -90,25 +94,33 @@ func TestCharacterHoverVisibleTokenGrant(t *testing.T) {
 	token := scene.Tokens[id]
 	token.Hidden = true
 	scene.Tokens[id] = token
-	if msg = send(); msg["media"] != nil || msg["text"] != nil {
+	if msg = send(); msg["media"] != nil || msg["text"] != nil || msg["avatarFallback"] != nil {
 		t.Fatal("hidden token disclosed portrait")
 	}
 	token.Hidden = false
 	scene.Tokens[id] = token
 	p.region = &SceneRegion{Left: 1000, Top: 1000, Right: 1500, Bottom: 1500}
-	if msg = send(); msg["media"] != nil {
+	if msg = send(); msg["media"] != nil || msg["avatarFallback"] != nil {
 		t.Fatal("unloaded token disclosed portrait")
 	}
 	p.region = &SceneRegion{Left: 0, Top: 0, Right: 500, Bottom: 500}
 	instance.PortraitAssetID = ""
-	avatar := "avatar-a"
-	instance.AvatarAssetID = &avatar
 	ss.CharacterInstances[id] = instance
-	if msg = send(); msg["media"] != nil || msg["text"] != "Public" {
-		t.Fatal("avatar must not be used as fallback")
+	if msg = send(); msg["media"] != nil || msg["avatarFallback"] != true || msg["text"] != "Public" {
+		t.Fatal(msg)
+	}
+	p.member = ss.Members["player"]
+	if msg = send(); msg["avatarFallback"] != true || msg["text"] != description+"\n\nPublic" {
+		t.Fatal(msg)
+	}
+	p.member = viewer
+	token.OwnerIDs = nil
+	scene.Tokens[id] = token
+	if msg = send(); msg["avatarFallback"] != true || msg["text"] != description+"\n\nPublic" {
+		t.Fatal(msg)
 	}
 	scene.Published = false
-	if msg = send(); msg["text"] != nil {
+	if msg = send(); msg["text"] != nil || msg["avatarFallback"] != nil {
 		t.Fatal("unpublished scene disclosed portrait")
 	}
 }

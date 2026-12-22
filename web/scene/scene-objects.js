@@ -107,7 +107,24 @@ export async function objectImageBlob(media,maxSide,fetchPart,signal){
 class MediaView {
   constructor(fetchPart){this.fetchPart=fetchPart;this.controller=null;this.url='';}
   clear(){this.controller?.abort();this.controller=null;if(this.url)URL.revokeObjectURL(this.url);this.url='';}
-  async show(media,img,maxSide,onReady,onError){this.clear();const controller=this.controller=new AbortController();try{const blob=await objectImageBlob(media,maxSide,this.fetchPart,controller.signal);if(controller.signal.aborted)return;this.url=URL.createObjectURL(blob);img.src=this.url;await img.decode();if(!controller.signal.aborted)onReady?.();}catch(e){if(!controller.signal.aborted){diag('warn','object.artwork_failed',failureMetadata(e));onError?.(e);}} }
+  show(media,img,maxSide,onReady,onError){return this.showBlob(img,signal=>objectImageBlob(media,maxSide,this.fetchPart,signal),onReady,onError);}
+  async showBlob(img,load,onReady,onError){
+    this.clear();
+    const controller=this.controller=new AbortController();
+    try{
+      const blob=await load(controller.signal);
+      if(controller.signal.aborted)return;
+      this.url=URL.createObjectURL(blob);
+      img.src=this.url;
+      await img.decode();
+      if(!controller.signal.aborted)onReady?.();
+    }catch(e){
+      if(!controller.signal.aborted){
+        diag('warn','object.artwork_failed',failureMetadata(e));
+        onError?.(e);
+      }
+    }
+  }
 }
 
 // All private fields stay in this editor only. The scene snapshot contains
@@ -296,8 +313,8 @@ export class SceneObjectEditor {
 }
 
 export class ObjectPresentation {
-  constructor({send,context,fetchPart,toast,onHover}){
-    Object.assign(this,{send,context,toast,onHover});this.hoverMedia=new MediaView(fetchPart);this.resultMedia=new MediaView(fetchPart);this.hovered=null;this.alt=false;this.seq=0;this.openTimer=null;this.last=null;this.imageQueue=[];this.seenImages=new Set();
+  constructor({send,context,fetchPart,toast,onHover,characterAvatarKey,loadAvatar}){
+    Object.assign(this,{send,context,toast,onHover,characterAvatarKey,loadAvatar});this.hoverMedia=new MediaView(fetchPart);this.resultMedia=new MediaView(fetchPart);this.hovered=null;this.alt=false;this.seq=0;this.openTimer=null;this.last=null;this.imageQueue=[];this.seenImages=new Set();
     this.tooltip=node('div','scene-object-tooltip');this.tooltip.hidden=true;document.body.append(this.tooltip);
     this.dialog=node('dialog','scene-object-image-dialog');this.dialog.setAttribute('aria-label','Изображение результата действия');document.body.append(this.dialog);
     this.dialog.addEventListener('click',e=>{if(e.target===this.dialog)this.closeImage();});this.dialog.addEventListener('cancel',e=>{e.preventDefault();this.closeImage();});
@@ -345,11 +362,22 @@ export class ObjectPresentation {
         this.tooltip.hidden=!msg.effects?.length;
         this.tooltip.scrollTop=scroll;
       }else{
-        if(!msg.text&&!msg.media)return true;
         this.tooltip.replaceChildren();
         if(msg.text)this.tooltip.append(node('div','scene-object-hover-text',msg.text));
-        if(msg.media){const img=node('img');img.alt=msg.id.startsWith('character:')?'Артворк персонажа':'Описание объекта';this.tooltip.append(img);this.hoverMedia.show(msg.media,img,320,()=>{if(this.last)this.position(this.last.x,this.last.y);},()=>img.remove());}
-        this.tooltip.hidden=false;
+        this.tooltip.hidden=!msg.text;
+        const tokenId=this.last?.element?.characterTokenId;
+        const avatar=!msg.media&&msg.avatarFallback&&tokenId?this.characterAvatarKey(tokenId):'';
+        if(msg.media||avatar){
+          const img=node('img');
+          img.alt=avatar?'Аватар персонажа':tokenId?'Артворк персонажа':'Описание объекта';
+          const show=()=>{
+            this.tooltip.append(img);
+            this.tooltip.hidden=false;
+            if(this.last)this.position(this.last.x,this.last.y);
+          };
+          if(avatar)this.hoverMedia.showBlob(img,signal=>this.loadAvatar(avatar,signal),show);
+          else this.hoverMedia.show(msg.media,img,320,show);
+        }
       }
       if(this.last&&!this.tooltip.hidden)this.position(this.last.x,this.last.y);
       return true;

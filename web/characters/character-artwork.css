@@ -2,16 +2,6 @@
 #characterPanel .character-head{display:flex;position:relative;isolation:isolate;align-items:flex-start;gap:13px;padding:12px;min-height:var(--character-header-height,164px);margin:0 0 8px;overflow:hidden;border:1px solid var(--border);border-radius:10px;background:var(--panel)}
 #characterPanel .character-head:has(.art-hit:not([hidden])){padding-bottom:42px}
 #characterPanel .character-head-text{min-width:0;flex:1;padding-top:14px;pointer-events:none}
-#characterPanel .character-head>.character-topbar{
- position:absolute;z-index:1;inset:5px 5px auto auto;display:flex;gap:2px;align-items:center;
- padding:2px;border-radius:6px;background:color-mix(in srgb,var(--panel) 88%,transparent)
-}
-#characterPanel .character-head>.character-topbar>button{width:26px;height:26px;min-height:0;padding:4px;border:0;background:transparent;color:var(--text)}
-#characterPanel .character-head>.character-topbar:not(.collection-tools)>#characterMechanicsToggle{width:auto;padding-inline:6px}
-.character-topbar .i{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;width:17px;height:17px}
-#characterPanel .character-head>.character-topbar>button:is(:hover,:focus-visible,.active){background:var(--selected);color:var(--accent)}
-#characterPanel .character-head:has(.character-topbar) .character-head-text{padding-top:29px}
-.bestiary-floating #characterClose{display:none}
 #characterPanel .character-head-text :is(input,textarea,button){pointer-events:auto}
 #characterPanel .character-head-text label{margin:0;font-size:0}
 #characterPanel .character-head-text :is(input,textarea){display:block;width:100%;margin:0;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:color-mix(in srgb,var(--panel) 91%,transparent);color:var(--text)}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"planar/internal/appearance"
 	defs "planar/internal/definition"
 	"planar/internal/rulesource"
 )
@@ -705,7 +706,7 @@ func (s RulesetSnapshot) validateV04Character(f map[string]any) error {
 		return err
 	}
 	if raw, ok := f["appearance"]; ok {
-		if _, err := resolveAppearance(raw, "validation"); err != nil {
+		if err := appearance.ValidateDeclaration(raw); err != nil {
 			return err
 		}
 	}
@@ -833,11 +834,7 @@ func (s RulesetSnapshot) walkV04CharacterStats(parts []string, table map[string]
 	return nil
 }
 
-func validateRulesetV04(s RulesetSnapshot) error {
-	return visitRulesetV04Problems(s, nil)
-}
-
-func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
+func visitRulesetV04Problems(s RulesetSnapshot, checkCatalog bool, visit func(error) bool) error {
 	doc := s.v04Document(nil)
 	executable := make([]string, 0, len(doc["action"]))
 	for _, id := range defs.SortedIDs(doc["action"]) {
@@ -871,6 +868,11 @@ func visitRulesetV04Problems(s RulesetSnapshot, visit func(error) bool) error {
 			}
 			if err == nil && kind == "effect" {
 				err = defs.ValidateEffectPreview(fields.Values())
+			}
+			if err == nil && checkCatalog && (kind == "character" || kind == "preset") {
+				if raw, ok := fields.Values()["appearance"]; ok {
+					err = checkAppearance(raw)
+				}
 			}
 			if err == nil {
 				switch kind {
@@ -964,12 +966,12 @@ func validateV04Namespace(kind, id string, fields *defs.RulesetFields, ids []str
 	return nil
 }
 
-func compileRulesetV04(files map[string]string, names []string, documents map[string]rulesource.V04Document) (RulesetSnapshot, error) {
+func compileRulesetV04(files map[string]string, names []string, documents map[string]rulesource.V04Document, checkCatalog bool) (RulesetSnapshot, error) {
 	snapshot, err := assembleRulesetV04(files, names, documents)
 	if err != nil {
 		return RulesetSnapshot{}, err
 	}
-	if err := snapshot.prepareRulesetExpressions(); err != nil {
+	if err := snapshot.prepareRulesetExpressionsWithCatalog(checkCatalog); err != nil {
 		return RulesetSnapshot{}, fmt.Errorf("ruleset package: %w", err)
 	}
 	return snapshot, nil

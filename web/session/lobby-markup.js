@@ -34,10 +34,10 @@ export function mountLobby(root) {
     </main>
     <header id="atlasLobbyHeader" hidden></header>
     <main id="atlasHub" class="atlas-hub" hidden>
+      <section class="tip" id="atlasCampaignTip"></section>
       <div class="title"><h1>Кампании</h1><div class="toolsRight"><button id="campaignImport" type="button" hidden>Импорт ZIP</button><button id="atlasCampaignAdd" class="primary" type="button" hidden>${icon('plus')}<span class="long">Создать кампанию</span><span class="short">Кампания</span></button></div></div>
       <div id="atlasCampaignTools" class="bar"></div>
       <p class="statusLine" id="lobbyStatus" role="status"></p><div id="resumeList" class="shelf" aria-label="Доступные кампании"></div>
-      <section class="tip" id="atlasCampaignTip"></section>
     </main>
     <main id="atlasAdmin" hidden>
       <button id="atlasReturnScene" class="link" type="button" hidden>${icon('back')}К сценам</button>

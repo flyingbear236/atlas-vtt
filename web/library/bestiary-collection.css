@@ -148,10 +148,11 @@ svg.i{width:17px;height:17px;display:inline-block;vertical-align:middle;fill:non
 .art-preview img{width:100%;max-height:62vh;object-fit:contain;display:block;border-radius:3px;background:var(--inset)}
 .art-preview div{font-weight:650;padding:6px 6px 2px}
 .art-preview small{display:block;color:var(--muted);padding:2px 6px 5px;font-size:11px}
-.drag-ghost{position:fixed;z-index:130;pointer-events:none;display:flex;align-items:center;gap:8px;background:color-mix(in srgb,var(--panel) 91%,transparent);border:1px solid var(--accent-border);border-radius:5px;box-shadow:0 6px 18px var(--shadow-ink);padding:6px 8px;max-width:min(300px,85vw)}
-.drag-ghost img{width:36px;height:36px;object-fit:cover;border:1px solid var(--strong-border);border-radius:4px}
-.drag-ghost strong{font-size:12px;display:flex;align-items:center;gap:5px;color:var(--accent-hi)}
-.drag-ghost small{font-size:10px;color:var(--muted)}
+.drag-ghost{position:fixed;z-index:130;pointer-events:none;display:flex;align-items:center;gap:12px;background:color-mix(in srgb,var(--panel) 91%,transparent);border:1px solid var(--accent-border);border-radius:7px;box-shadow:0 6px 18px var(--shadow-ink);padding:10px 14px;max-width:min(380px,85vw)}
+.drag-ghost img{flex:none;width:56px;height:56px;object-fit:cover;border:1px solid var(--strong-border);border-radius:5px}
+.drag-ghost > div{min-width:0;overflow-wrap:anywhere}
+.drag-ghost strong{font-size:16px;display:flex;align-items:center;gap:7px;color:var(--accent-hi)}
+.drag-ghost small{display:block;margin-top:3px;font-size:13px;color:var(--muted)}
 .drag-ghost.same{border-color:var(--ok)}
 .drag-ghost.same strong{color:var(--ok)}
 .form-field{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:12px}

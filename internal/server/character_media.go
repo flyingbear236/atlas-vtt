@@ -11,7 +11,7 @@ import (
 	"planar/internal/raster"
 )
 
-// A user portrait takes precedence over a generated avatar.
+// Resolve dedicated character artwork from its asset ID or imported path.
 func characterPortraitAsset(ss *Session, c CharacterInstance) string {
 	id := c.PortraitAssetID
 	if id == "" && c.PortraitPath != "" {
@@ -126,9 +126,9 @@ func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 		return
 	}
 	text := strings.TrimSpace(instance.PortraitText)
-	// The description of an NPC is public on the same visible token as its artwork.
 	token := ss.Scenes[p.sceneID].Tokens[c.TokenID]
-	if ss.auraNPC(token) {
+	// NPC descriptions are public. Player character descriptions follow sheet access.
+	if ss.auraNPC(token) || !peerUsesPlayerProjection(p) || memberOwnsPublishedCharacter(ss, p.member, instance.ID) {
 		if description := strings.TrimSpace(characterDescription(effectiveCharacterConfig(instance, EffectiveRegistry{Presets: ss.Ruleset.Registry.Presets}))); description != "" && description != text {
 			if text != "" {
 				description += "\n\n" + text
@@ -139,6 +139,8 @@ func (s *Server) sendCharacterHover(ss *Session, p *peer, c Command) {
 	response["text"] = text
 	if id := characterPortraitAsset(ss, instance); id != "" {
 		response["media"] = visionHoverMedia(ss, p, id, "character", token.ID)
+	} else {
+		response["avatarFallback"] = true
 	}
 }
 

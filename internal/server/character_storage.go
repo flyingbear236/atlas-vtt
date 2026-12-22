@@ -345,11 +345,15 @@ func ValidateRulesetSnapshot(snapshot RulesetSnapshot) error {
 	if snapshot.usesV04() && snapshot.expressions == nil {
 		return snapshot.prepareRulesetExpressions()
 	}
-	return validateRulesetStructure(snapshot)
+	return validateRulesetStructure(snapshot, false)
 }
 
 func (s *RulesetSnapshot) prepareRulesetExpressions() error {
-	if err := validateRulesetStructure(*s); err != nil {
+	return s.prepareRulesetExpressionsWithCatalog(false)
+}
+
+func (s *RulesetSnapshot) prepareRulesetExpressionsWithCatalog(checkCatalog bool) error {
+	if err := validateRulesetStructure(*s, checkCatalog); err != nil {
 		return err
 	}
 	plan, err := compileObstaclePresets(*s)
@@ -364,7 +368,7 @@ func (s *RulesetSnapshot) prepareRulesetExpressions() error {
 	return s.compileExpressions()
 }
 
-func validateRulesetStructure(snapshot RulesetSnapshot) error {
+func validateRulesetStructure(snapshot RulesetSnapshot, checkCatalog bool) error {
 	if len(snapshot.Media) > maxRulesetMediaEntries {
 		return errors.New("ruleset media entries exceed limit")
 	}
@@ -398,7 +402,7 @@ func validateRulesetStructure(snapshot RulesetSnapshot) error {
 		return fmt.Errorf("invalid ruleset registry: %w", err)
 	}
 	if snapshot.usesV04() {
-		return validateRulesetV04(snapshot)
+		return visitRulesetV04Problems(snapshot, checkCatalog, nil)
 	}
 	return nil
 }

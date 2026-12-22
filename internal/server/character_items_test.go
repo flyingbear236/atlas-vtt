@@ -44,6 +44,42 @@ func TestItemGrantInstancesAreIndependentAndProtected(t *testing.T) {
 	}
 }
 
+func TestItemBatchGrantCommitsTogether(t *testing.T) {
+	session := itemCommandSession(t)
+	member := &Member{GM: true}
+	original := len(session.CharacterInstances["hero"].Inventory)
+	command := Command{
+		Type: "characterItemAdd", CharacterID: "hero", Equipped: boolPointer(true),
+		ItemGrants: []characterItemGrant{{ObjectID: "ring", ItemCount: 2}, {ObjectID: "missing", ItemCount: 1}},
+	}
+	if err := applyCharacterItemAdd(session, command, newCharacterMutation(session)); err == nil {
+		t.Fatal("accepted a batch with a missing definition")
+	}
+	if len(session.CharacterInstances["hero"].Inventory) != original {
+		t.Fatal("invalid batch added some items")
+	}
+	command.ItemGrants[1].ObjectID = "sword"
+	command.ItemGrants[1].ItemCount = 19
+	if err := applyCharacterItemAdd(session, command, newCharacterMutation(session)); err == nil {
+		t.Fatal("accepted a batch above the command limit")
+	}
+	command.ItemGrants[1].ItemCount = 1
+	if err := applyCharacterCommand(session, member, "", command, newCharacterMutation(session)); err != nil {
+		t.Fatal(err)
+	}
+	items := session.CharacterInstances["hero"].Inventory[original:]
+	if len(items) != 3 || items[0].ObjectID != "ring" || items[1].ObjectID != "ring" || items[2].ObjectID != "sword" {
+		t.Fatalf("wrong batch: %+v", items)
+	}
+	ids := map[string]bool{}
+	for _, item := range items {
+		if !item.Equipped || ids[item.ID] {
+			t.Fatalf("bad issued item: %+v", item)
+		}
+		ids[item.ID] = true
+	}
+}
+
 func TestCreateObjectWithGrantsRoundTripAndRollback(t *testing.T) {
 	session := itemCommandSession(t)
 	original := len(session.Ruleset.Registry.Objects)

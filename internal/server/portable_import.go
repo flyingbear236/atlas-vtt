@@ -42,6 +42,12 @@ type portableImportArchive struct {
 	Obstacles    portableObstacleGeometry
 }
 
+func (a portableImportArchive) checksAppearanceCatalog() bool {
+	// Saved character records stand on their own when a portable campaign is
+	// moved to a server without the original appearance packs.
+	return len(a.Characters) == 0 || a.Draft != nil && !a.Draft.current
+}
+
 type portableImportIssue struct {
 	File     string               `json:"file,omitempty"`
 	Message  string               `json:"message"`
@@ -389,7 +395,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	slices.Sort(info.AddedFiles)
 	slices.Sort(info.ReplacedFiles)
 	slices.Sort(info.RemovedFiles)
-	ruleset, e := CompileRulesetFiles(files)
+	ruleset, e := compileRulesetFiles(files, a.checksAppearanceCatalog())
 	if e != nil {
 		return candidate, e
 	}

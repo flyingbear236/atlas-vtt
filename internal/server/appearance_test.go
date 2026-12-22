@@ -1,10 +1,38 @@
 package server
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestSavedRulesetCanBeReadWithoutAppearancePack(t *testing.T) {
+	const source = `
+[preset.guard]
+name = "Guard"
+appearance = { profession = "guard", outfit = "removed.pack:coat" }
+`
+	files := map[string]string{"ruleset.toml": source}
+	if _, err := CompileRulesetFiles(files); err == nil {
+		t.Fatal("an unavailable outfit passed authoring validation")
+	}
+	snapshot, err := compileRulesetFiles(files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored RulesetSnapshot
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRulesetSnapshot(restored); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAppearanceConstraintsAndMaterialization(t *testing.T) {
 	const source = `
@@ -16,7 +44,7 @@ species = "any"
 gender = "unspecified"
 profession = "pilot"
 variation = "auto"
-outfitVariant = "open_crown"
+outfit = "atlas.future:open_crown"
 `
 	snapshot, err := ParseRulesetTOML([]byte(source))
 	if err != nil {
@@ -31,7 +59,7 @@ outfitVariant = "open_crown"
 		t.Fatal("missing individual seeds")
 	}
 	record := a.Appearance
-	if record.Tag("gender") != "female" || record.Tag("species") != "bird" || record.Choices.OutfitVariant != "open_crown" || len(record.Packages) != 2 {
+	if record.Tag("gender") != "female" || record.Tag("species") != "bird" || record.Outfit != "atlas.future:open_crown" || len(record.Packages) != 2 {
 		t.Fatalf("incompatible outfit: %+v", record)
 	}
 	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: snapshot.Registry})
@@ -91,7 +119,7 @@ profession = ["cook","worker","farmer"]
 		t.Fatal("appearance change was not staged atomically")
 	}
 	x, y := before.Choices, after.Choices
-	if before.Seed != after.Seed || x.Variation != y.Variation || x.Gender != y.Gender || x.Background != y.Background || x.HairColor != y.HairColor || x.HairShape != y.HairShape {
+	if before.Seed != after.Seed || before.Tag("variation") != after.Tag("variation") || before.Tag("gender") != after.Tag("gender") || !reflect.DeepEqual(x.Skin, y.Skin) || x.Background != y.Background || x.Hair != y.Hair || x.HairShape != y.HairShape {
 		t.Fatal("changing clothes changed the character")
 	}
 }
