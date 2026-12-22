@@ -95,10 +95,12 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 	if err != nil {
 		return err
 	}
-	// The separate portrait editor can save while the character form is open.
-	// This command clones the current instance and never changes its portrait.
+	// Artwork can be saved independently while the character form is open.
 	expected := storedCharacterConfig(*draft.ExpectedInstance)
 	expected.PortraitAssetID, expected.PortraitPath, expected.PortraitText = existing.PortraitAssetID, existing.PortraitPath, existing.PortraitText
+	if !draft.ResetAvatar && !draft.PlaceholderAvatar && draft.AvatarAssetID == "" && draft.ArtworkPath == "" {
+		expected.AvatarAssetID, expected.ArtworkPath = existing.AvatarAssetID, existing.ArtworkPath
+	}
 	expected.Hotkeys = existing.Hotkeys
 	expectedJSON, err := json.Marshal(expected)
 	if err != nil {

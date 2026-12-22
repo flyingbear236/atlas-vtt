@@ -312,7 +312,7 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			var rendered RulesetSnapshot
-			rendered, err = compileRulesetPackage(pkg)
+			rendered, err = candidate.compilePackage(pkg)
 			if err == nil && !equalRulesetRegistries(rendered.Registry, candidate.Registry) {
 				err = errors.New("rendered TOML changed unrelated ruleset definitions")
 			}
@@ -363,7 +363,7 @@ func (s *Server) savePresetEditor(w http.ResponseWriter, r *http.Request) {
 // A preview has no persistent identity. It is never registered, watched or
 // accepted by any of the live character/action command paths.
 func presetSheet(session *Session, member *Member, preset CharacterPresetDefinition, registry EffectiveRegistry) (characterSnapshot, error) {
-	instance := previewInstance(&preset)
+	instance := registry.previewInstance(&preset)
 	sheet, err := buildCharacterSheet(session, member, instance, registry, 0, false, nil, true)
 	if err == nil {
 		// The same artwork is used by the avatar and the template sheet. The
@@ -505,7 +505,7 @@ func compileNativePresetEdit(ruleset RulesetSnapshot, current CharacterPresetDef
 		}
 		media[path] = id
 	}
-	return compileRulesetPackage(rulesetPackage{Files: files, Media: media})
+	return ruleset.compilePackage(rulesetPackage{Files: files, Media: media})
 }
 
 func (s *Server) saveNativePreset(w http.ResponseWriter, session *Session, member *Member, current CharacterPresetDefinition, req presetEditorSaveRequest) {
@@ -536,7 +536,7 @@ func (s *Server) saveNativePreset(w http.ResponseWriter, session *Session, membe
 	}
 	// Validate a preview and dependent instances only. Existing explicit
 	// currents, timed effects and independent blocks are never rewritten.
-	if _, err = characterStatsForRegistry(previewInstance(&p), registry); err == nil {
+	if _, err = characterStatsForRegistry(registry.previewInstance(&p), registry); err == nil {
 		for id, c := range session.CharacterInstances {
 			if c.PresetID != p.ID {
 				continue

@@ -56,7 +56,11 @@ func validateRulesetMediaAssets(session *Session, snapshot RulesetSnapshot) erro
 }
 
 func compileRulesetPackage(pkg rulesetPackage) (RulesetSnapshot, error) {
-	snapshot, err := CompileRulesetFiles(pkg.Files)
+	return (RulesetSnapshot{}).compilePackage(pkg)
+}
+
+func (s RulesetSnapshot) compilePackage(pkg rulesetPackage) (RulesetSnapshot, error) {
+	snapshot, err := s.compileFiles(pkg.Files, true)
 	if err != nil {
 		return RulesetSnapshot{}, err
 	}
@@ -127,6 +131,7 @@ func resolveCharacterArtwork(session *Session, instance CharacterInstance, prese
 	}
 	if instance.AvatarAssetID != nil {
 		if *instance.AvatarAssetID == "" {
+			// An explicit empty override selects the character's saved appearance.
 			return ArtworkResolution{Source: "placeholder", Status: "placeholder"}
 		}
 		if raster.IsCharacterArtworkAsset(session.Assets[*instance.AvatarAssetID]) {
@@ -134,13 +139,7 @@ func resolveCharacterArtwork(session *Session, instance CharacterInstance, prese
 		}
 		return ArtworkResolution{Source: "character", Status: "missing"}
 	}
-	result := resolvePresetArtwork(preset, snapshot, session.Assets)
-	if result.AssetID == "" && instance.Appearance != nil {
-		if portrait := characterPortraitAsset(session, instance); portrait != "" {
-			return ArtworkResolution{Source: "character", Status: "resolved", AssetID: portrait}
-		}
-	}
-	return result
+	return resolvePresetArtwork(preset, snapshot, session.Assets)
 }
 
 func rulesetArtworkWarnings(snapshot RulesetSnapshot, assets map[string]raster.Asset) []ArtworkWarning {

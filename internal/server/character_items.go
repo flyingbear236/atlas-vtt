@@ -147,7 +147,7 @@ func compileObjectChange(ruleset RulesetSnapshot, objectID string, fields *defs.
 	if err != nil {
 		return RulesetSnapshot{}, "", err
 	}
-	next, err := CompileRulesetFiles(sources)
+	next, err := ruleset.compileFiles(sources, true)
 	next.Media = ruleset.Media
 	return next, objectID, err
 }

@@ -107,6 +107,7 @@ func (b *rowBatch) header(ss *Session) {
 	h.MediaLibrary = CampaignMedia{}
 	h.LobbyAppearance = nil
 	h.LibraryDirectories = nil
+	h.AppearancePacks = nil
 	b.put(rowKey{kind: campaignRow}, &h)
 }
 
@@ -163,6 +164,7 @@ func (b *rowBatch) campaign(ss *Session) {
 	putRows(b, "itemArtwork", "", "", ss.ItemArtwork)
 	putRows(b, "effectArtwork", "", "", ss.EffectArtwork)
 	putRows(b, "toml", "", "", ss.UnknownTOML)
+	putRows(b, "appearancePack", "", "", ss.AppearancePacks)
 	putRows(b, "receipt", "", "", ss.Receipts)
 	putRows(b, "stream", "", "", ss.ActionStreams)
 	putRows(b, "progress", "", "", ss.PendingActions)
@@ -347,6 +349,8 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 		return readItem(&ss.EffectArtwork, k.id, data)
 	case "toml":
 		return readItem(&ss.UnknownTOML, k.id, data)
+	case "appearancePack":
+		return readItem(&ss.AppearancePacks, k.id, data)
 	case "receipt":
 		return readItem(&ss.Receipts, k.id, data)
 	case "stream":

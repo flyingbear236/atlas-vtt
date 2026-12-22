@@ -870,7 +870,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		"characterDisplays":     characterDisplaysForViewer(ss, registry, tokens, member, p != nil && p.playerPreview),
 		"ownedTokens":           ownedTokenLocators(ss, registry, scene, member),
 		"tokenListAvatars":      tokenListAvatarsForPeer(ss, registry, scene, member, p),
-		"appearanceCatalog":     appearanceRevision(),
+		"appearanceCatalog":     ss.appearanceRevision(),
 		"transitions":           transitions,
 		"transitionMarkers":     markers,
 		"assets":                assets,

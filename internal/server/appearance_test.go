@@ -1,11 +1,86 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+
+	"planar/internal/appearance"
+	"planar/internal/portable"
 )
+
+func TestCampaignAppearancePackImportAndReuse(t *testing.T) {
+	const name = "looks/local.json"
+	const source = `{
+	  "format":"atlas-appearance-pack","schemaVersion":2,"id":"test.campaign","version":"1.0.0","label":"Campaign",
+	  "dependencies":[{"id":"atlas.core","version":"2.0.0"}],
+	  "data":{"eras":[{"id":"campaign-era","label":"Campaign era"}],
+	    "professions":[{"id":"campaign-role","label":"Campaign role"}],
+	    "outfits":[{"id":"coat","label":"Campaign coat","clothes":"atlas.core:none",
+	      "tags":{"era":["campaign-era"],"profession":["campaign-role"],"species":["human"]}}]}
+	}`
+	const rules = `
+[preset.local]
+name = "Local"
+appearance = { outfit = "test.campaign:coat" }
+`
+	a, err := plainArchive(t, map[string][]byte{name: []byte(source), "rules.toml": []byte(rules), "other.json": []byte(`{"note":"ordinary JSON"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.AppearancePacks[name] != source || !reflect.DeepEqual(a.Skipped, []string{"other.json"}) {
+		t.Fatal("JSON classification changed")
+	}
+	base := &Session{Ruleset: RulesetSnapshot{Registry: emptyRulesetRegistry()}}
+	opts := portable.ImportOptions{Mode: "selected", SelectedFiles: []string{name, "rules.toml"}}
+	result, err := buildPortableImportCandidate(context.Background(), base, a, opts, t.TempDir(), nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: result.Ruleset.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preset := registry.Presets["local"]
+	if record := registry.previewAppearance(&preset); record == nil || record.Outfit != "test.campaign:coat" {
+		t.Fatal("ruleset did not resolve the local outfit")
+	}
+	unrestricted := false
+	for i := 0; i < 128; i++ {
+		record, err := registry.generateAppearance(map[string]any{}, fmt.Sprint(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Tag("era") == "campaign-era" && record.Tag("profession") == "campaign-role" {
+			unrestricted = true
+			break
+		}
+	}
+	if !unrestricted {
+		t.Fatal("unrestricted NPC generation missed the local era and profession")
+	}
+	if err := base.Ruleset.Registry.checkAppearance(map[string]any{"outfit": "test.campaign:coat"}); err == nil {
+		t.Fatal("a local pack leaked into a different campaign")
+	}
+	project := &Session{Ruleset: result.Ruleset, AppearancePacks: result.AppearancePacks}
+	export := snapshotPortableExport(project)
+	files, _, err := portableExportFiles(&export, false)
+	if err != nil || string(files[name]) != source {
+		t.Fatalf("export did not preserve the original pack: %v", err)
+	}
+	ref := fmt.Sprintf(`{"format":"%s","sha256":"%s"}`, appearanceReferenceFormat, appearance.SourceDigest(source))
+	retry := portableImportArchive{AppearancePacks: map[string]string{name: ref}}
+	if err := retry.prepareAppearance(project, opts); err != nil || retry.projectPacks[name] != source || retry.appearance != project.Ruleset.Registry.appearance {
+		t.Fatalf("reuse did not preserve the current catalog: %v", err)
+	}
+	retry = portableImportArchive{AppearancePacks: map[string]string{name: ref}}
+	if err := retry.prepareAppearance(base, opts); err == nil {
+		t.Fatal("a file reference resolved outside the authorized campaign")
+	}
+}
 
 func TestSavedRulesetCanBeReadWithoutAppearancePack(t *testing.T) {
 	const source = `
@@ -51,7 +126,8 @@ outfit = "atlas.future:open_crown"
 		t.Fatal(err)
 	}
 	p := snapshot.Registry.Presets["pilot"]
-	if !reflect.DeepEqual(previewAppearance(&p), previewAppearance(&p)) {
+	common := EffectiveRegistry{}
+	if !reflect.DeepEqual(common.previewAppearance(&p), common.previewAppearance(&p)) {
 		t.Fatal("unstable preview")
 	}
 	a, b := NewCharacterInstance("first", &p), NewCharacterInstance("second", &p)

@@ -74,6 +74,15 @@
 
 .scene-object-tooltip{max-width:min(440px,calc(100vw - 16px));font-size:17px;line-height:1.55;padding:12px 14px;max-height:calc(100dvh - 16px);overflow:hidden}
 .scene-object-tooltip img{max-width:100%;max-height:min(300px,45dvh)}
+.scene-character-tooltip{
+ max-width:min(360px,calc(100vw - 16px));padding:10px;background:var(--panel);font-size:14px;line-height:1.45
+}
+.scene-character-tooltip:not([hidden]){display:grid;gap:9px}
+.scene-character-tooltip:has(> img){
+ width:min(340px,calc(100vw - 16px));grid-template-rows:auto minmax(0,1fr)
+}
+.scene-character-tooltip > img{width:100%;max-height:min(320px,55dvh)}
+.scene-character-tooltip > .scene-object-hover-text{min-height:0;max-height:calc(100dvh - 38px);overflow:auto;scrollbar-width:thin}
 .scene-object-tooltip.token-effect-inspection{z-index:45;width:min(340px,calc(100vw - 20px));max-height:min(72vh,500px);overflow:auto;padding:10px 12px;border-color:var(--accent-border);background:var(--panel);color:var(--text);font-size:12px;line-height:1.4;white-space:normal}
 .token-effect-inspection section+section{margin-top:7px;padding-top:7px;border-top:1px solid var(--border)}
 .token-effect-inspection p{margin:2px 0;color:var(--text)}

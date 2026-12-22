@@ -872,7 +872,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 					preset = &definition
 				}
 				createdCharacterID = nextCharacterID(ss)
-				instance := NewCharacterInstance(createdCharacterID, preset)
+				instance := registry.newCharacterInstance(createdCharacterID, preset)
 				if preset == nil {
 					if name := strings.TrimSpace(c.CharacterName); name != "" {
 						instance.Name = name

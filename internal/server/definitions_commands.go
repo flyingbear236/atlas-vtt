@@ -468,7 +468,7 @@ func validateUnifiedDefinitionCandidate(session *Session, candidate RulesetSnaps
 		}
 		files[name] = content
 	}
-	parsed, err := CompileRulesetFiles(files)
+	parsed, err := candidate.compileFiles(files, true)
 	if err != nil {
 		return err
 	}
@@ -610,7 +610,7 @@ func (s *Server) publishRegistryChanged(session *Session) {
 	}
 	for peer := range s.peers {
 		if peer.session == session.ID {
-			msg := map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision}
+			msg := map[string]any{"type": "registryChanged", "registryRevision": session.RegistryRevision, "appearanceCatalog": session.appearanceRevision()}
 			if !peerUsesPlayerProjection(peer) {
 				msg["manualAreaOptions"] = manualAreaOptions(session)
 				msg["obstaclePresets"] = obstaclePresetProjection(session.Ruleset)
@@ -910,7 +910,7 @@ func (s *Server) previewRulesetInstall(w http.ResponseWriter, request *http.Requ
 		if packageData.Media == nil {
 			packageData.Media = session.Ruleset.Media // TOML-only clients preserve ownership.
 		}
-		snapshot, err := compileRulesetPackage(packageData)
+		snapshot, err := session.Ruleset.compilePackage(packageData)
 		var impact *rulesetReplacementImpact
 		if err == nil {
 			_, impact, err = prepareRulesetInstall(session, snapshot)
@@ -1039,7 +1039,7 @@ func (s *Server) applyRulesetInstall(w http.ResponseWriter, request *http.Reques
 		if candidatePackage.Media == nil {
 			candidatePackage.Media = session.Ruleset.Media
 		}
-		snapshot, parseErr := compileRulesetPackage(candidatePackage)
+		snapshot, parseErr := session.Ruleset.compilePackage(candidatePackage)
 		var next Session
 		var impact *rulesetReplacementImpact
 		if parseErr == nil {

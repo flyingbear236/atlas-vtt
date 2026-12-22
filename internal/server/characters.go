@@ -85,13 +85,14 @@ type CharacterInstance struct {
 }
 
 type RulesetRegistry struct {
-	statPlan  *statPlan
-	mechanics *rulesetMechanics
-	Stats     map[string]defs.StatDefinition       `json:"stats,omitempty"`
-	Actions   map[string]ActionDefinition          `json:"actions,omitempty"`
-	Presets   map[string]CharacterPresetDefinition `json:"presets,omitempty"`
-	Effects   map[string]*defs.RulesetFields       `json:"effects,omitempty"`
-	Objects   map[string]*defs.RulesetFields       `json:"objects,omitempty"`
+	appearance *appearanceCatalog
+	statPlan   *statPlan
+	mechanics  *rulesetMechanics
+	Stats      map[string]defs.StatDefinition       `json:"stats,omitempty"`
+	Actions    map[string]ActionDefinition          `json:"actions,omitempty"`
+	Presets    map[string]CharacterPresetDefinition `json:"presets,omitempty"`
+	Effects    map[string]*defs.RulesetFields       `json:"effects,omitempty"`
+	Objects    map[string]*defs.RulesetFields       `json:"objects,omitempty"`
 }
 
 type CampaignRegistry struct {
@@ -106,13 +107,14 @@ type DefinitionRegistries struct {
 }
 
 type EffectiveRegistry struct {
-	statPlan  *statPlan
-	mechanics *rulesetMechanics
-	Stats     map[string]defs.StatDefinition       `json:"stats"`
-	Actions   map[string]ActionDefinition          `json:"actions"`
-	Presets   map[string]CharacterPresetDefinition `json:"presets"`
-	Effects   map[string]*defs.RulesetFields       `json:"effects,omitempty"`
-	Objects   map[string]*defs.RulesetFields       `json:"objects,omitempty"`
+	appearance *appearanceCatalog
+	statPlan   *statPlan
+	mechanics  *rulesetMechanics
+	Stats      map[string]defs.StatDefinition       `json:"stats"`
+	Actions    map[string]ActionDefinition          `json:"actions"`
+	Presets    map[string]CharacterPresetDefinition `json:"presets"`
+	Effects    map[string]*defs.RulesetFields       `json:"effects,omitempty"`
+	Objects    map[string]*defs.RulesetFields       `json:"objects,omitempty"`
 }
 
 type EffectiveResource struct {
@@ -138,8 +140,12 @@ type EffectiveCharacter struct {
 }
 
 func NewCharacterInstance(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
+	return (EffectiveRegistry{}).newCharacterInstance(instanceID, preset)
+}
+
+func (r EffectiveRegistry) newCharacterInstance(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
 	instance := characterBase(instanceID, preset)
-	instance.Appearance = presetAppearance(preset, id())
+	instance.Appearance = r.presetAppearance(preset, id())
 	return instance
 }
 
@@ -159,13 +165,14 @@ func characterBase(instanceID string, preset *CharacterPresetDefinition) Charact
 
 func MergeDefinitionRegistries(registries DefinitionRegistries) (EffectiveRegistry, error) {
 	merged := EffectiveRegistry{
-		statPlan:  registries.Ruleset.statPlan,
-		mechanics: registries.Ruleset.mechanics,
-		Stats:     make(map[string]defs.StatDefinition, len(registries.Ruleset.Stats)+len(registries.Campaign.Stats)),
-		Actions:   make(map[string]ActionDefinition, len(registries.Ruleset.Actions)+len(registries.Campaign.Actions)),
-		Presets:   make(map[string]CharacterPresetDefinition, len(registries.Ruleset.Presets)+len(registries.Campaign.Presets)),
-		Effects:   maps.Clone(registries.Ruleset.Effects),
-		Objects:   maps.Clone(registries.Ruleset.Objects),
+		appearance: registries.Ruleset.appearance,
+		statPlan:   registries.Ruleset.statPlan,
+		mechanics:  registries.Ruleset.mechanics,
+		Stats:      make(map[string]defs.StatDefinition, len(registries.Ruleset.Stats)+len(registries.Campaign.Stats)),
+		Actions:    make(map[string]ActionDefinition, len(registries.Ruleset.Actions)+len(registries.Campaign.Actions)),
+		Presets:    make(map[string]CharacterPresetDefinition, len(registries.Ruleset.Presets)+len(registries.Campaign.Presets)),
+		Effects:    maps.Clone(registries.Ruleset.Effects),
+		Objects:    maps.Clone(registries.Ruleset.Objects),
 	}
 	for id, definition := range registries.Ruleset.Stats {
 		if definition.Type == "" && merged.statPlan != nil {

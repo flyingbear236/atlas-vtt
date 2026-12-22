@@ -348,7 +348,7 @@ func compileMechanicEdits(ruleset RulesetSnapshot, edits []mechanicDefinitionEdi
 			return RulesetSnapshot{}, err
 		}
 	}
-	return compileRulesetPackage(rulesetPackage{Files: sources, Media: ruleset.Media})
+	return ruleset.compilePackage(rulesetPackage{Files: sources, Media: ruleset.Media})
 }
 
 func (s *Server) saveMechanicEditor(w http.ResponseWriter, r *http.Request) {

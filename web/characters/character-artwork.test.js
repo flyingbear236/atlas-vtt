@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {avatarGeometry,artworkGeometry,zoomArtwork,normalizeArtworkPlacement,artworkPreferences} from './character-artwork.js';
+import {ArtworkImage,avatarGeometry,artworkGeometry,zoomArtwork,normalizeArtworkPlacement,artworkPreferences} from './character-artwork.js';
 const frame={width:350,height:80}, portrait={width:600,height:1200};
 test('vertical portrait preserves proportions and feathered edges in header',()=>{
  const g=artworkGeometry(frame,portrait,{},'header');
@@ -48,4 +48,33 @@ test('header resize is bounded and persists independently from zoom',()=>{
  assert.equal(artworkPreferences({headerHeight:900}).headerHeight,320);
  assert.equal(artworkPreferences({headerHeight:1}).headerHeight,112);
  assert.equal(artworkPreferences({headerHeight:185,header:{zoom:2}}).headerHeight,185);
+});
+
+test('a failed artwork download or decode permits retrying the same image',async()=>{
+ let downloads=0,decodes=0,ready=0;
+ const errors=[];
+ const img={
+  removeAttribute(name){delete this[name];},
+  async decode(){if(++decodes===1)throw Error('decode failed');}
+ };
+ const image=new ArtworkImage(img,async()=>{
+  if(++downloads===1)throw Error('download failed');
+  return new Blob(['image']);
+ },()=>ready++);
+ const load=retry=>image.set('asset','sheet',error=>errors.push(error.message),undefined,retry);
+ try{
+  await load();
+  assert.equal(image.failed,true);
+  assert.equal(img.hidden,true);
+  await load(true);
+  assert.equal(image.failed,true);
+  assert.equal(image.url,'');
+  await load(true);
+  await load();
+  assert.equal(image.failed,false);
+  assert.equal(img.hidden,false);
+  assert.equal(downloads,3);
+  assert.equal(ready,1);
+  assert.deepEqual(errors,['download failed','decode failed']);
+ }finally{image.clear();}
 });

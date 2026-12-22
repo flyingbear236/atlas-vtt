@@ -185,6 +185,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.actionPlans = snapshot.actionPlans
 	result.Registry.mechanics = snapshot.Registry.mechanics
 	result.Registry.statPlan = snapshot.Registry.statPlan
+	result.Registry.appearance = snapshot.Registry.appearance
 	result.Registry.Effects = maps.Clone(snapshot.Registry.Effects)
 	result.Registry.Objects = maps.Clone(snapshot.Registry.Objects)
 	result.SceneObjects = maps.Clone(snapshot.SceneObjects)

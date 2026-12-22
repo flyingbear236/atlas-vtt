@@ -21,14 +21,18 @@ func TestCharacterPortraitAssignmentAndProjection(t *testing.T) {
 	private.ID = "portrait-private"
 	ss.Assets[portrait.ID], ss.Assets[private.ID] = portrait, private
 	ss.MemberMedia = map[string]map[string]bool{player.ID: {portrait.ID: true}}
-	set := func(key, asset, text string, keep bool) int {
+	save := func(key string, fields map[string]any) int {
 		t.Helper()
-		data, _ := json.Marshal(map[string]any{"characterId": id, "assetId": asset, "text": text, "keepImage": keep})
+		fields["characterId"] = id
+		data, _ := json.Marshal(fields)
 		req := httptest.NewRequest("POST", "/api/media-library/character-artwork?session="+ss.ID, strings.NewReader(string(data)))
 		req.Header.Set("Authorization", "Bearer "+key)
 		w := httptest.NewRecorder()
 		s.setCharacterPortrait(w, req)
 		return w.Code
+	}
+	set := func(key, asset, text string, keep bool) int {
+		return save(key, map[string]any{"assetId": asset, "text": text, "keepImage": keep})
 	}
 	before, err := characterSnapshotForMember(ss, player, id, 1)
 	if err != nil {
@@ -58,6 +62,45 @@ func TestCharacterPortraitAssignmentAndProjection(t *testing.T) {
 	}
 	if code := set("gm-key", "", "", false); code != 200 || characterPortraitAsset(ss, ss.CharacterInstances[id]) != "" {
 		t.Fatalf("remove image: %d", code)
+	}
+	if code := save("owner", map[string]any{"assetId": portrait.ID, "avatarAssetId": private.ID}); code != 403 {
+		t.Fatalf("inaccessible avatar: %d", code)
+	}
+	if instance := ss.CharacterInstances[id]; instance.PortraitAssetID != "" || instance.AvatarAssetID != nil {
+		t.Fatal("invalid avatar left a partial update")
+	}
+	if code := save("owner", map[string]any{"assetId": portrait.ID, "avatarAssetId": portrait.ID, "text": "Public text"}); code != 200 {
+		t.Fatalf("combined image update: %d", code)
+	}
+	if code := save("owner", map[string]any{"avatarAssetId": "", "keepImage": true}); code != 200 {
+		t.Fatalf("remove avatar: %d", code)
+	}
+	if instance := ss.CharacterInstances[id]; instance.PortraitAssetID != portrait.ID || instance.PortraitText != "Public text" || instance.AvatarAssetID == nil || *instance.AvatarAssetID != "" {
+		t.Fatal("removing the avatar changed the background or its text")
+	}
+	if code := save("owner", map[string]any{"resetAvatar": true, "keepImage": true}); code != 200 || ss.CharacterInstances[id].AvatarAssetID != nil {
+		t.Fatalf("restore inheritance: %d", code)
+	}
+}
+
+func TestCharacterGeneratedAvatarIndependentOfBackground(t *testing.T) {
+	background := raster.Asset{ID: "background", Kind: raster.AssetKindScene, RepresentationVersion: raster.UniversalRepresentationVersion}
+	presetAvatar := raster.Asset{ID: "preset-avatar", Kind: raster.AssetKindAvatar}
+	ss := &Session{Assets: map[string]raster.Asset{background.ID: background, presetAvatar.ID: presetAvatar}}
+	record := new(appearanceRecord)
+	c := CharacterInstance{Appearance: record, PortraitAssetID: background.ID}
+	if avatar := resolveCharacterArtwork(ss, c, nil, ss.Ruleset).AssetID; avatar != "" || displayedAppearance(c, avatar) != record {
+		t.Fatal("the background replaced the saved appearance")
+	}
+	preset := &CharacterPresetDefinition{AvatarAssetID: presetAvatar.ID}
+	c = WithAvatarOverride(c, "")
+	avatar := resolveCharacterArtwork(ss, c, preset, ss.Ruleset).AssetID
+	if avatar != "" || displayedAppearance(c, avatar) != c.Appearance {
+		t.Fatal("removing the avatar did not restore the saved appearance")
+	}
+	c = ResetAvatarOverride(c)
+	if avatar := resolveCharacterArtwork(ss, c, preset, ss.Ruleset).AssetID; avatar != presetAvatar.ID || displayedAppearance(c, avatar) != nil {
+		t.Fatal("restoring inheritance did not resolve the preset avatar")
 	}
 }
 

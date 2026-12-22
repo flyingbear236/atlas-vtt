@@ -1,26 +1,30 @@
 import {AtlasAppearance} from './appearance-engine.js';
 
-let engine, loading, revision;
+let engine, loading, revision, campaign='', authHeaders;
 const keys = new WeakMap();
 const tokenImages = new WeakMap();
 const portraits = new Map();
 // 128 reference-size canvases occupy about 24 MiB, plus optional encoded thumbnails.
 const limit = 128;
 
-export function loadAppearance(version=revision){
- if(!loading || version!==revision){
+export function loadAppearance(version=revision,session=campaign,headers=authHeaders){
+ if(!loading||version!==revision||session!==campaign){
   revision=version;
+  campaign=session;
+  authHeaders=headers;
   engine=null;
   portraits.clear();
-  loading = fetch('/api/appearance',{cache:'no-cache'}).then(response=>{
+  const url=session?'/api/campaign/appearance?'+new URLSearchParams({session}):'/api/appearance';
+  const request=fetch(url,{headers,cache:'no-cache'}).then(response=>{
    if(!response.ok)throw Error('Не удалось загрузить каталог внешности');
    return response.json();
   }).then(packs=>{
-   if(version===revision)engine = AtlasAppearance.createEngine(packs);
+   if(loading===request)engine=AtlasAppearance.createEngine(packs);
   }).catch(error=>{
-   if(version===revision)loading = null;
+   if(loading===request)loading=null;
    throw error;
   });
+  loading=request;
  }
  return loading;
 }
@@ -55,8 +59,10 @@ function portrait(key,record){
 }
 
 export async function generatedAvatar(key,signal){
- await loadAppearance();
+ const request=loadAppearance();
+ await request;
  signal?.throwIfAborted();
+ if(loading!==request)throw new DOMException('Каталог внешности изменился','AbortError');
  const entry = portrait(key);
  entry.blob ??= new Promise((resolve,reject)=>{
   entry.canvas.toBlob(blob=>blob ? resolve(blob) : reject(Error('Не удалось отрисовать аватар')));

@@ -90,6 +90,7 @@ type Session struct {
 	MediaLibrary         CampaignMedia                         `json:"mediaLibrary,omitempty"`
 	LibraryDirectories   []string                              `json:"libraryDirectories,omitempty"`
 	UnknownTOML          map[string]string                     `json:"unknownToml,omitempty"`
+	AppearancePacks      map[string]string                     `json:"appearancePacks,omitempty"`
 	VisionVisual         *vision.VisionVisualSettings          `json:"visionVisual,omitempty"`
 	ObjectGlow           ObjectGlowSettings                    `json:"objectGlow,omitempty"`
 	ResourceOverlays     []ResourceOverlayConfig               `json:"resourceOverlays,omitempty"`

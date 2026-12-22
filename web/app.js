@@ -73,7 +73,7 @@ import {Bestiary} from './library/bestiary.js';
 import {ObjectPresetCatalog,OBJECT_PRESET_DRAG,objectActionChoices,objectPlacementLayer,objectAssignmentTarget} from './library/object-presets.js';
 import {installAppearance} from './themes/settings.js';
 import {paint} from './themes/theme.js';
-import {CharacterArtwork} from './characters/character-artwork.js';
+import {ArtworkImage,CharacterArtwork} from './characters/character-artwork.js';
 import {GeometryFloorGrid, SceneWorkspace, sheetAvailable, combatFocusTarget, installWorkspaceMenus} from './ui/workspace.js';
 const $ = id => document.getElementById(id);
 import {SettingsCenter} from './ui/settings.js';
@@ -207,12 +207,6 @@ sheetHintDismiss.onclick=()=>{sheetHintDismissed=true;sheetHintPanel.hidden=true
 const characterAvatarFrame=$('characterAvatar').closest('.character-avatar');
 const characterAvatarWrap=document.createElement('div');characterAvatarWrap.className='character-avatar-wrap';
 characterAvatarFrame.before(characterAvatarWrap);characterAvatarWrap.append(characterAvatarFrame);
-const characterAvatarRestore=document.createElement('button');characterAvatarRestore.type='button';characterAvatarRestore.className='character-avatar-restore';characterAvatarRestore.textContent='Вернуть аватар шаблона';characterAvatarRestore.title='Вернуть аватар из пресета персонажа';
-$('characterEditHeader').append(characterAvatarRestore);
-characterAvatarRestore.onclick=()=>{
- const d=characterEditSession||playerCharacterDraft;if(!d)return;
- clearCharacterImageDraft(d);d.resetAvatar=true;d.placeholderAvatar=false;renderCharacterPanel();
-};
 $('characterEditIdentity').hidden=true;
 $('characterAddPopover').append($('characterParameterAdd'));
 $('characterAddActionRow').append($('characterActionManage'));
@@ -410,7 +404,7 @@ function queuePosition(payload){return queueTransform('final',{...payload,previe
 let campaignSnapshotTimer;
 let credentials, state, campaign, desiredSceneID='', socket, reconnectTimer, selected, selectedElement, selectedTransition='', transitionDraft=null, transitionCursor=null, walkableTool='', renderBoundsTool='', currentFloorID='', pendingActiveFocus='', confirmedActiveTokenID='', confirmedFloorID='', pendingActiveSwitch=null, drag, outbox, positionOutbox, commandTimer, positionCommandTimer, saveRetry, positionSaveRetry, outboxNeedsResume=true, preferredPlayerPreview=false, previewSwitchPending=null, previewSwitchTimer=null,showCharacterIDs=false; const drafts=new Drafts();
 const selectedAssets=new Set();let assetClipboard=null,assetAreaTool=false;
-let resourceDefinitionRegistry=null,actionDefinitionRegistry=null;const characterDrafts=new Drafts(),characterStatTimers=new Map(),pendingNewStats=new Set(),characterAvatarUploads=new Map(),confirmedMechanicalEdits=new Set();let characterWatchReason='',characterAvatarAsset='',characterAvatarURL='',characterAvatarDisplayController=null;
+let resourceDefinitionRegistry=null,actionDefinitionRegistry=null;const characterDrafts=new Drafts(),characterStatTimers=new Map(),pendingNewStats=new Set(),confirmedMechanicalEdits=new Set();let characterWatchReason='';
 const characterWatch=new CharacterWatch(value=>send(value.type==='characterWatch'?{...value,playerDetails}:value),onCharacterWatchChange,onCharacterTraceResponse);let characterWatchNeedsResume=true,characterCatalogSession='';
 let presetSheetState=null,presetSheetRequest=0,directSheetID='',bestiary=null;
 const sheetSnapshot=()=>presetSheetState?.data.sheet||characterWatch.snapshot;
@@ -540,15 +534,22 @@ const objectPresentation=new ObjectPresentation({
  loadAvatar:(key,signal)=>loadDefinitionAvatar(key,signal,true),
  onHover:id=>{if(hoveredObject!==id){hoveredObject=id;dirty=true;}}
 });
+const characterAvatarMedia=new ArtworkImage($('characterAvatar'),
+ (source,signal)=>source instanceof Blob?source:loadDefinitionAvatar(source,signal),
+ ()=>{$('characterAvatarEmpty').hidden=true;},true);
 const characterArtwork=new CharacterArtwork({head:characterPanel.querySelector('.character-head'),avatar:characterAvatarFrame,
  pick:pickCharacterArtwork,cancelPick:()=>{if(mediaLibrary.picker)mediaLibrary.finishPicker(null);},
- identity:characterArtworkIdentity,loadAvatar:loadDefinitionAvatar,upload:uploadCharacterArtwork,
+ identity:characterArtworkIdentity,loadAvatar:loadDefinitionAvatar,onClose:scheduleCharacterEdit,
  context:()=>credentials&&state?.you?.id?`${credentials.session}/${state.you.id}`:'',
  load:(id,signal)=>fetchObjectImagePart({asset:{id},sheet:true},'artwork.png',signal),
- save:async(characterId,assetId,text,signal)=>{
+ save:async(characterId,{avatar,resetAvatar,portrait},signal)=>{
   const propagate=bestiary.actions.inCollection(characterId);
-  if(propagate&&!await bestiary.actions.confirmChanges(characterId,16))throw Error('Изменения отменены');
-  return mediaRequest('/character-artwork',{characterId,assetId,text,propagate},signal);
+  if(propagate&&!await bestiary.actions.confirmChanges(characterId,16))return false;
+  signal.throwIfAborted();
+  const avatarAssetId=avatar instanceof File?await uploadCharacterArtwork(characterId,avatar,signal):avatar;
+  const assetId=portrait instanceof File?await uploadCharacterArtwork(characterId,portrait,signal):portrait;
+  await mediaRequest('/character-artwork',{characterId,assetId,keepImage:portrait===undefined,avatarAssetId,resetAvatar,propagate},signal);
+  return true;
  },toast});
 installAppearance({
  trigger:$('interfaceAccentToggle'),
@@ -1159,6 +1160,14 @@ const visuals = new Map(), memory = new Map(), failures = new Map(), pending = n
 const MIB=1024*1024,DISK_LIMIT=512*MIB,DISK_LOW_WATER=Math.floor(DISK_LIMIT*9/10),IMAGE_MEMORY_SETTING_KEY='atlas-image-memory-budget-v1',IMAGE_MEMORY_SETTINGS=new Set(['auto','64','128','256','512']);
 const DISK_WRITE_QUEUE_LIMIT=32*1024*1024,DISK_WRITE_QUEUE_COUNT=64;
 const ARTWORK_LIMIT=8*MIB;const tokenIndex=new SpatialIndex(),movingTokens=new Set(),artwork=new ArtworkCache(ARTWORK_LIMIT);
+let appearanceRequest;
+function syncAppearanceCatalog(revision){
+ if(!revision||!credentials?.session)return;
+ const request=loadAppearance(revision,credentials.session,campaignHeaders());
+ if(request===appearanceRequest)return;
+ appearanceRequest=request;
+ request.then(()=>{if(appearanceRequest===request){artwork.clear();dirty=true;}}).catch(error=>{if(appearanceRequest===request)toast(error.message);});
+}
 const tokenEmotes=new TokenEmotes();
 let emoteAudio,emoteScore,emoteSound=false,emoteSource,emoteBuffer,emoteSoundPending=false;
 function stopEmoteSound(){
@@ -1601,6 +1610,7 @@ function connect(){
    return;
   }
   if(msg.type==='registryChanged'){
+   syncAppearanceCatalog(msg.appearanceCatalog);
    if(state&&msg.obstacleSceneId===state.scene.id&&msg.actionHints){state.actionHints=msg.actionHints;dirty=true;}
    visionProbe=null;if(state)acceptMovementGuides(msg);
    if(state&&msg.obstacleSceneId===state.scene.id&&msg.obstacleCollision?.floorId===currentFloorID){
@@ -1712,7 +1722,7 @@ function connect(){
   }
   if(msg.type==='snapshot'){
    if(!desiredSceneID||msg.scene.id!==desiredSceneID)return;
-   loadAppearance(msg.appearanceCatalog).then(()=>{dirty=true;}).catch(error=>toast(error.message));
+   syncAppearanceCatalog(msg.appearanceCatalog);
    acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);msg.visionVisual=visionVisual;
    const battleChanged=state?.scene.id===msg.scene.id&&state.battleContext!==msg.battleContext;
    if(battleChanged){
@@ -2418,7 +2428,7 @@ function renderTokenList(){
 }
 function fillCatalogSelect(control,items,emptyText){const selectedValue=control.value;control.replaceChildren();const empty=document.createElement('option');empty.value='';empty.textContent=emptyText;control.append(empty);for(const item of items){const option=document.createElement('option');option.value=item.id;option.textContent=item.name||item.id;control.append(option);}if(items.some(item=>item.id===selectedValue))control.value=selectedValue;}
 function cancelCharacterStatTimers(characterID='',discard=false){for(const [key,timer]of characterStatTimers)if(!characterID||key.startsWith(`${characterID}/`)){clearTimeout(timer);characterStatTimers.delete(key);}if(discard&&characterID)characterDrafts.delete(characterID);}
-function characterEditFields({portraitAssetId,portraitPath,portraitText,hotkeys,...fields}){return fields;}
+function characterEditFields({avatarAssetId,artworkPath,portraitAssetId,portraitPath,portraitText,hotkeys,...fields}){return fields;}
 function sameCharacterEditInstance(expected,actual){return sameVisibleData(characterEditFields(expected),characterEditFields(actual));}
 function onCharacterWatchChange(snapshot,reason,characterID){
  if(!snapshot&&reason==='accessRevoked'&&!isEditorView())sceneUI?.selectionGone();
@@ -2435,7 +2445,14 @@ function onCharacterWatchChange(snapshot,reason,characterID){
   if(characterEditHasChanges()||d.invalid.size)d.conflict=true;
   else Object.assign(d,makeCharacterEdit(snapshot));
  }
- characterWatchReason=snapshot?'':reason;if(!snapshot){const revoked=reason==='accessRevoked'||reason==='unavailable'||reason==='closed';cancelCharacterStatTimers(characterID,revoked);if(revoked)for(const key of [...pendingNewStats])if(key.startsWith(`${characterID}/`))pendingNewStats.delete(key);if(characterAvatarDisplayController)characterAvatarDisplayController.abort();characterAvatarUploads.get(characterID)?.abort();}updateInspectorState(!!snapshot);
+ characterWatchReason=snapshot?'':reason;
+ if(!snapshot){
+  const revoked=reason==='accessRevoked'||reason==='unavailable'||reason==='closed';
+  cancelCharacterStatTimers(characterID,revoked);
+  if(revoked)for(const key of [...pendingNewStats])if(key.startsWith(`${characterID}/`))pendingNewStats.delete(key);
+  if(characterAvatarMedia.controller||characterAvatarMedia.failed)showCharacterAvatar('','');
+ }
+ updateInspectorState(!!snapshot);
 }
 function avatarPath(assetID,sceneView){
  const query=new URLSearchParams({session:credentials.session});
@@ -2447,15 +2464,13 @@ function avatarPath(assetID,sceneView){
  if(state?.visionAssetKey){query.set('scene',state.scene.id);query.set('visionKey',state.visionAssetKey);}
  return `/api/asset/${encodeURIComponent(assetID)}/avatar.png?${query}`;
 }
-async function showCharacterAvatar(assetID,characterID,preview=''){
- if(!preview&&assetID===characterAvatarAsset)return;
- characterAvatarDisplayController?.abort();characterAvatarDisplayController=null;
- if(characterAvatarURL)URL.revokeObjectURL(characterAvatarURL);
- characterAvatarURL='';characterAvatarAsset=preview?null:assetID||'';
- $('characterAvatar').hidden=!preview;$('characterAvatarEmpty').hidden=!!preview;
- if(preview){if($('characterAvatar').src!==preview)$('characterAvatar').src=preview;return;}
- if(!assetID)return;
- const controller=new AbortController();characterAvatarDisplayController=controller;try{const blob=await loadDefinitionAvatar(assetID,controller.signal);if(controller.signal.aborted||sheetSnapshot()?.characterId!==characterID||characterAvatarAsset!==assetID)return;characterAvatarURL=URL.createObjectURL(blob);$('characterAvatar').src=characterAvatarURL;$('characterAvatar').hidden=false;$('characterAvatarEmpty').hidden=true;}catch(error){if(error.name!=='AbortError')toast(error.message);}finally{if(characterAvatarDisplayController===controller)characterAvatarDisplayController=null;}
+function sheetAvatarSource(snapshot,draft){
+ return draft?.avatarFile||avatarKey(draft?.selectedMediaAsset||(draft?.placeholderAvatar?'':snapshot.effective?.avatarAssetId),snapshot.instance.appearance);
+}
+function showCharacterAvatar(source,characterID){
+ const scope=characterID?`${credentials.session}/${state?.you?.id||''}/${characterID}`:'';
+ characterAvatarMedia.set(source,scope,error=>toast(error.message));
+ $('characterAvatarEmpty').hidden=!$('characterAvatar').hidden;
 }
 function confirmMechanicalEdit(snapshot){if(!snapshot?.permissions?.manage)return false;const instance=snapshot.instance;if(bestiary.actions.inCollection(snapshot.characterId)||!instance?.presetId||instance.materialized||confirmedMechanicalEdits.has(instance.id))return true;if(!confirm('Изменение механики создаст самостоятельный снимок персонажа. Дальнейшие изменения механики шаблона перестанут применяться. Продолжить?'))return false;confirmedMechanicalEdits.add(instance.id);return true;}
 function queueCharacterStat(characterID,statID,value,isNew=false){if(!confirmMechanicalEdit(sheetSnapshot()))return false;if(!sheetSnapshot()?.permissions?.edit||characterWatch.characterId!==characterID)return false;if(outbox?.data.queue.some(command=>command.type==='characterStatSet'&&command.characterId===characterID&&command.statId===statID&&sameValue(command.statValue,value)))return true;if(isNew)pendingNewStats.add(`${characterID}/${statID}`);return queueConfigured('characterStatSet',{characterId:characterID,statId:statID,statValue:value},1);}
@@ -3723,7 +3738,7 @@ function makeCharacterEdit(snapshot){
   base:snapshot,name:snapshot.instance.name,description:snapshot.effective?.description||'',expectedInstance:cloneEdit(snapshot.instance),stats:cloneEdit(snapshot.effective.stats||{}),
   resourceInitial:Object.fromEntries(Object.entries(snapshot.effective.resources||{}).map(([id,r])=>[id,cloneEdit(r.initial)])),
   resourceCurrent:Object.fromEntries(Object.entries(snapshot.effective.resources||{}).map(([id,r])=>[id,cloneEdit(r.current)])),
-  actionIds:[...(snapshot.effective.actionIds||[])],definitions:[],resetAvatar:false,placeholderAvatar:false,artworkPath:'',selectedMediaAsset:'',avatarFile:null,avatarPreview:'',places:[],saving:false,invalid:new Set(),conflict:false,leaveAfterSave:false,afterSave:null,saveError:''};
+  actionIds:[...(snapshot.effective.actionIds||[])],definitions:[],places:[],saving:false,invalid:new Set(),conflict:false,leaveAfterSave:false,afterSave:null,saveError:''};
  return snapshot.presetMode?presetDraft(snapshot,draft):draft;
 }
 function editSnapshot(snapshot){
@@ -3765,13 +3780,13 @@ function removeEditItem(id,kind){
 function editRemoveButton(id,kind){const b=document.createElement('button');b.type='button';b.className='subtle character-edit-remove';b.title='Убрать у персонажа (определение останется в кампании)';b.textContent='Убрать';b.onclick=()=>removeEditItem(id,kind);return b;}
 function playerCharacterHasChanges(){
  const d=playerCharacterDraft;
- return !!(d&&sheetSnapshot()?.characterId===d.characterId&&(d.name.trim()!==d.baseName||d.description.trim()!==d.baseDescription||d.avatarFile||d.selectedMediaAsset||d.resetAvatar||d.placeholderAvatar||Object.keys(d.stats).length));
+ return !!(d&&sheetSnapshot()?.characterId===d.characterId&&(d.name.trim()!==d.baseName||d.description.trim()!==d.baseDescription||Object.keys(d.stats).length));
 }
 function characterEditHasChanges(){
  const d=characterEditSession;if(!d||d.characterId!==sheetSnapshot()?.characterId)return false;
  if(d.presetBase)return presetDraftChanged(d)||d.name.trim()!==d.base.instance.name||d.description.trim()!==(d.base.effective?.description||'')||!!(d.avatarFile||d.selectedMediaAsset||d.placeholderAvatar);
  const current=Object.fromEntries(Object.entries(d.base.effective?.resources||{}).map(([id,value])=>[id,value.current]));
- return characterEditMechanicsChanged(d,d.base)||JSON.stringify(d.resourceCurrent)!==JSON.stringify(current)||d.name.trim()!==(d.base.instance.name||'')||d.description.trim()!==(d.base.effective?.description||'')||!!(d.avatarFile||d.selectedMediaAsset||d.artworkPath||d.resetAvatar||d.placeholderAvatar);
+ return characterEditMechanicsChanged(d,d.base)||JSON.stringify(d.resourceCurrent)!==JSON.stringify(current)||d.name.trim()!==(d.base.instance.name||'')||d.description.trim()!==(d.base.effective?.description||'');
 }
 function canReorderSheet(){return sheetEdit&&!characterPanel.querySelector('.character-stat-value-slot.active');}
 function canEditCharacterArtwork(snapshot){
@@ -3809,18 +3824,12 @@ function updateEditButtons(){
  if(!d)return;
  for(const el of characterPanel.querySelectorAll('.sheet-entry[draggable],.character-layout-tabs button[draggable],.character-action-section-tabs button[draggable],.sheet-heading[draggable]'))el.draggable=canReorderSheet();
 }
-function releaseEditSession(){if(statCatalogDialog.open)statCatalogDialog.close();if(actionDependenciesDialog.open)actionDependenciesDialog.close();const d=characterEditSession;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);if(mediaLibrary.picker)mediaLibrary.finishPicker(null);characterEditSession=null;updateEditButtons();}
-function releasePlayerEdit(){if(mediaLibrary.picker?.restricted)mediaLibrary.finishPicker(null);const d=playerCharacterDraft;if(d?.avatarPreview)URL.revokeObjectURL(d.avatarPreview);playerCharacterDraft=null;scheduleCharacterEdit();}
-async function savePlayerCharacterEdit(){
+function releaseEditSession(){if(statCatalogDialog.open)statCatalogDialog.close();if(actionDependenciesDialog.open)actionDependenciesDialog.close();if(mediaLibrary.picker)mediaLibrary.finishPicker(null);characterEditSession=null;updateEditButtons();}
+function releasePlayerEdit(){if(mediaLibrary.picker?.restricted)mediaLibrary.finishPicker(null);playerCharacterDraft=null;scheduleCharacterEdit();}
+function savePlayerCharacterEdit(){
  const d=playerCharacterDraft;if(!d||d.saving||!d.name.trim()||d.invalid.size||d.characterId!==sheetSnapshot()?.characterId)return;
  d.saving=true;updateEditButtons();
  try{
-  if(d.selectedMediaAsset){if(!queueCommand('characterAvatarSet',{characterId:d.characterId,avatarAssetId:d.selectedMediaAsset}))throw Error('Не удалось сохранить аватар');}
-  else if(d.avatarFile){const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId:d.characterId,filename:d.avatarFile.name});await api(`/api/upload?${query}`,d.avatarFile,true);}
-  else if(d.resetAvatar){if(!queueCommand('characterAvatarReset',{characterId:d.characterId}))throw new Error('Не удалось отправить сброс аватара');}
-  else if(d.placeholderAvatar){if(!queueCommand('characterAvatarSet',{characterId:d.characterId,avatarAssetId:''}))throw new Error('Не удалось отправить очистку аватара');}
-  if(playerCharacterDraft!==d)return;
-  clearCharacterImageDraft(d);d.resetAvatar=false;d.placeholderAvatar=false;
   for(const [statId,statValue] of Object.entries(d.stats)){if(!queueCommand('characterStatSet',{characterId:d.characterId,statId,statValue}))throw new Error(`Не удалось сохранить ${statId}`);delete d.stats[statId];}
   const name=d.name.trim(),description=d.description.trim();
   if((name!==d.baseName||description!==d.baseDescription)&&!queueCommand('characterNameSet',{characterId:d.characterId,characterName:name,characterDescription:description}))throw new Error('Не удалось сохранить имя и описание');
@@ -3867,7 +3876,7 @@ function collectionEditMask(d){
  const changed=k=>JSON.stringify(d[k])!==JSON.stringify(d.presetBase[k]);
  const mechanics=d.presetBase?['stats','actionIds','resourceInitial'].some(changed):characterEditMechanicsChanged(d,d.base);
  return (mechanics?1:0)|(d.presetBase&&changed('inventory')?2:0)|(d.presetBase&&changed('effectIds')?4:0)|
-  (d.description.trim()!==(d.base.effective?.description||'')?8:0)|(d.avatarFile||d.selectedMediaAsset||d.artworkPath||d.resetAvatar||d.placeholderAvatar?16:0);
+  (d.description.trim()!==(d.base.effective?.description||'')?8:0)|(d.avatarFile||d.selectedMediaAsset||d.placeholderAvatar?16:0);
 }
 async function saveCharacterEdit(){const d=characterEditSession;if(!d||d.saving||d.invalid.size||d.conflict)return;
  if(d.presetBase)return savePresetSheetEdit(d);
@@ -3875,20 +3884,15 @@ async function saveCharacterEdit(){const d=characterEditSession;if(!d||d.saving|
  const original=sheetSnapshot();if(d.characterId!==original?.characterId||!sameCharacterEditInstance(d.expectedInstance,original.instance)){d.conflict=true;updateEditButtons();return;}
  if(characterEditMechanicsChanged(d,original)&&!confirmMechanicalEdit(original)){d.saveError='Изменения механики требуют подтверждения.';d.leaveAfterSave=false;updateEditButtons();return;}
  d.saving=true;updateEditButtons();
- let preparedArtwork='',preparedAsset='';
  const propagate=bestiary.actions.inCollection(d.characterId);
  try{
    if(propagate&&!await bestiary.actions.confirmChanges(d.characterId,collectionEditMask(d))){
     d.saving=false;d.afterSave=null;d.leaveAfterSave=false;updateEditButtons();return;
    }
    if(characterEditSession!==d)return;
-   if(d.avatarFile){const result=await uploadSharedMedia(d.avatarFile);preparedAsset=result.asset.id;}
-   else if(d.selectedMediaAsset){preparedAsset=d.selectedMediaAsset;}
-   else if(d.artworkPath){preparedArtwork=d.artworkPath;}
-   if(characterEditSession!==d){return;}
    const request={expectedCharacterRevision:d.revision,expectedRegistryRevision:d.registryRevision,expectedInstance:d.expectedInstance,
      name:d.name.trim(),description:d.description.trim(),stats:d.stats,resourceInitial:d.resourceInitial,resourceCurrent:d.resourceCurrent,actionIds:d.actionIds,
-     definitions:d.definitions,resetAvatar:d.resetAvatar,placeholderAvatar:d.placeholderAvatar,...(preparedArtwork?{artworkPath:preparedArtwork}:{}),...(preparedAsset?{avatarAssetId:preparedAsset}:{})};
+     definitions:d.definitions};
    if(!queueCommand('characterEdit',{characterId:d.characterId,characterEdit:request,...(propagate?{collection:{propagate:true}}:{})})){
      d.saving=false;d.saveError='Не удалось отправить изменения';updateEditButtons();
    }
@@ -4393,7 +4397,7 @@ $('characterMechanicsToggle').onclick=()=>{
  if(sheetEdit){if(characterEditSession||playerCharacterDraft){confirmLeaveEdit();return;}sheetEdit=false;characterSettingsOpen=false;renderCharacterPanel();return;}
  const snapshot=sheetSnapshot();if(!snapshot)return;
  if(snapshot.permissions.manage&&isEditorView())openCharacterEdit();
- else if(snapshot.permissions?.edit&&!state?.playerPreview){const name=snapshot.instance.name||'',description=snapshot.effective?.description||'';playerCharacterDraft={characterId:snapshot.characterId,name,description,baseName:name.trim(),baseDescription:description.trim(),avatarFile:null,avatarPreview:'',resetAvatar:false,placeholderAvatar:false,saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
+ else if(snapshot.permissions?.edit&&!state?.playerPreview){const name=snapshot.instance.name||'',description=snapshot.effective?.description||'';playerCharacterDraft={characterId:snapshot.characterId,name,description,baseName:name.trim(),baseDescription:description.trim(),saving:false,stats:{},invalid:new Set()};sheetHintClosed=false;sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
  else{sheetEdit=true;characterSettingsOpen=false;renderCharacterPanel();}
 };
 // Frequent server snapshots change values much more often than the sheet
@@ -4541,7 +4545,7 @@ function renderCharacterPanelContent(incremental){
  characterPanel.hidden=(!token&&!template&&!directSheetID)||deferInitial;
  characterPanel.inert=retainDisplayed||!!(characterEditSession||playerCharacterDraft)?.saving||!!characterTracePanel.pending;if(retainDisplayed)characterPanel.setAttribute('aria-busy','true');else characterPanel.removeAttribute('aria-busy');
  if(!token&&!template&&!directSheetID){
-  characterArtwork.reset();releaseSheetThumbs('list');lastRenderedCharacterSnapshot=null;effectReferencePanel.close();closeInventoryDrawer();
+  characterArtwork.reset();showCharacterAvatar('','');releaseSheetThumbs('list');lastRenderedCharacterSnapshot=null;effectReferencePanel.close();closeInventoryDrawer();
   if(observedSectionTabs){sheetTabObserver.unobserve(observedSectionTabs);observedSectionTabs=null;}
   if(characterEditSession)releaseEditSession();if(playerCharacterDraft)releasePlayerEdit();
   characterDisplayedID='';characterActiveTab='';sheetEdit=false;characterSettingsOpen=false;characterMechanicsOpen=false;resetCharacterSearch();sheetDragContext=null;
@@ -4549,7 +4553,12 @@ function renderCharacterPanelContent(incremental){
  }
  if(retainDisplayed||deferInitial){characterArtwork.reset();return;}
  refreshCharacterCombatNotice(ready?snapshot:null);
- characterArtwork.sync(ready?snapshot:null,ready&&canEditCharacterArtwork(snapshot));
+ const draft=characterEditSession||playerCharacterDraft;
+ const canEditArtwork=ready&&canEditCharacterArtwork(snapshot);
+ const avatarSource=ready?sheetAvatarSource(snapshot,draft):'';
+ showCharacterAvatar(avatarSource,ready?snapshot.characterId:'');
+ characterArtwork.sync(ready?snapshot:null,canEditArtwork);
+ characterArtwork.syncAvatar(canEditArtwork||ready&&template&&!!draft,!!avatarSource);
  if(incremental&&ready&&!sheetEdit&&!characterEditSession&&!playerCharacterDraft
    &&characterPanel.dataset.characterId===linkedID&&characterPanel.dataset.renderedTab===characterActiveTab
    &&canPatchCharacterSnapshot(lastRenderedCharacterSnapshot,snapshot)
@@ -4601,20 +4610,9 @@ function renderCharacterPanelContent(incremental){
   }
   renderSheetLayout(view,full,entries,revealActive,searchResults);if(!searchResults&&characterActiveTab==='inventory')renderCharacterInventory(view);updateEditButtons();
 
-  const draft=characterEditSession||playerCharacterDraft,hasPreset=!!instance.presetId&&!!snapshot.preset;
-  const avatarOverridden=!!(instance.artworkPath||instance.avatarAssetId!==undefined&&instance.avatarAssetId!==null);
-  const presetArtwork=snapshot.presetArtwork;
-  const sameAsPreset=(snapshot.effective?.avatarAssetId||'')===(presetArtwork?.assetId||'');
-  const changedAvatar=!!(draft?.avatarFile||draft?.selectedMediaAsset||draft?.artworkPath||draft?.placeholderAvatar);
-  const resetPending=!!draft?.resetAvatar;
-  characterAvatarRestore.hidden=template||!draft||!hasPreset||resetPending||!changedAvatar&&(!avatarOverridden||sameAsPreset);
-  const avatarId=resetPending?(presetArtwork?.assetId||''):draft?.placeholderAvatar?'':snapshot.effective?.hasAvatar?snapshot.effective.avatarAssetId:'';
-  const placeholder=draft?.placeholderAvatar||!resetPending&&instance.avatarAssetId==='';
-  showCharacterAvatar(avatarKey(avatarId,placeholder?null:instance.appearance),snapshot.characterId,draft?.avatarPreview);
-  characterArtwork.syncAvatar(!!draft,!!(avatarId||draft?.avatarPreview));
   if(!canManage){characterMechanicsOpen=false;}
   updateCharacterPanelMode();
- }else{showCharacterAvatar('','');}
+ }
  fillCatalogSelect($('characterPreset'),characterCatalog.presets,characterCatalog.loading.has('presets')?'Загрузка…':'Выберите пресет');
  fillCatalogSelect($('characterRoster'),characterCatalog.roster,characterCatalog.loading.has('roster')?'Загрузка…':'Выберите персонажа');
  $('characterCreatePreset').disabled=!gm||!$('characterPreset').value;$('characterLink').disabled=!gm||!$('characterRoster').value;
@@ -4859,20 +4857,8 @@ $('characterParameterCreate').onclick=()=>{
  }catch(error){toast(error.message);}
 };
 updateCharacterParameterValue(true);
-function setCharacterAvatarFile(file){
- const d=characterEditSession||playerCharacterDraft;if(!d||!file)return;
- if(file.size>10*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('Выберите PNG, JPEG или WebP до 10 МиБ');
- if(d.avatarPreview)URL.revokeObjectURL(d.avatarPreview);
- d.avatarFile=file;d.avatarPreview=URL.createObjectURL(file);d.resetAvatar=false;d.placeholderAvatar=false;d.artworkPath='';d.selectedMediaAsset='';
- renderCharacterPanel();
-}
-
 $('characterDescription').oninput=()=>{const d=characterEditSession||playerCharacterDraft;if(d){d.description=$('characterDescription').value;updateEditButtons();}};
 $('characterRename').oninput=()=>{if(characterEditSession||playerCharacterDraft){(characterEditSession||playerCharacterDraft).name=$('characterRename').value;updateEditButtons();}};$('characterRename').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('characterRename').blur();}};
-function clearCharacterImageDraft(d){
- d.avatarFile=null;d.selectedMediaAsset='';d.artworkPath='';if(d.avatarPreview){URL.revokeObjectURL(d.avatarPreview);d.avatarPreview='';}
- if(mediaLibrary.picker)mediaLibrary.finishPicker(null);
-}
 async function uploadCharacterArtwork(characterId,file,signal){
  const query=new URLSearchParams({session:credentials.session,kind:'avatar',characterId,stage:'1',filename:file.name});
  const result=await api(`/api/upload?${query}`,file,true,signal);
@@ -4890,18 +4876,20 @@ async function pickCharacterArtwork(characterId,avatar){
 }
 function characterArtworkIdentity(){
  const d=characterEditSession||playerCharacterDraft,snapshot=sheetSnapshot();
- const source=d.avatarFile||d.selectedMediaAsset||(d.resetAvatar?snapshot.presetArtwork?.assetId:d.placeholderAvatar?'':snapshot.effective?.avatarAssetId)||'';
+ const source=sheetAvatarSource(snapshot,d);
  return {
-  name:d.name,description:d.description,source,avatar:$('characterAvatar').hidden?'':$('characterAvatar').src,
-  setAvatar:async value=>{
-   if((characterEditSession||playerCharacterDraft)!==d)return;
-   if(value instanceof File){setCharacterAvatarFile(value);return;}
-   if(!value){clearCharacterImageDraft(d);d.resetAvatar=false;d.placeholderAvatar=true;renderCharacterPanel();return;}
-   const blob=await loadDefinitionAvatar(value);
-   if((characterEditSession||playerCharacterDraft)!==d)return;
-   clearCharacterImageDraft(d);d.selectedMediaAsset=value;d.resetAvatar=false;d.placeholderAvatar=false;
-   d.avatarPreview=URL.createObjectURL(blob);renderCharacterPanel();
-  }
+  name:d.name,description:d.description,source,avatar:characterAvatarMedia.id===source&&!$('characterAvatar').hidden?characterAvatarMedia.url:'',
+  generated:avatarKey('',snapshot.instance.appearance),
+  presetAvatar:snapshot.presetArtwork?.assetId||'',
+  canRestore:!snapshot.presetMode&&!!snapshot.preset,
+  inheritsAvatar:snapshot.instance.avatarAssetId==null&&!snapshot.instance.artworkPath,
+  setPresetAvatar:d.presetBase?value=>{
+   if(characterEditSession!==d)return;
+   d.avatarFile=value instanceof File?value:null;
+   d.selectedMediaAsset=typeof value==='string'?value:'';
+   d.placeholderAvatar=value==='';
+   renderCharacterPanel();
+  }:null
  };
 }
 
@@ -5294,7 +5282,7 @@ function sampleBitmapAlpha(bitmap,x,y){if(!bitmap||x<0||y<0||x>=bitmap.width||y>
 function elementAlphaAt(element,x,y){if(!element.assetId&&element.interaction)return 255;const asset=state?.assets?.[element.assetId];if(!asset)return null;const local=inversePoint(element.transform,x,y),u=local.x/element.transform.width*asset.width,v=local.y/element.transform.height*asset.height;if(u<0||v<0||u>=asset.width||v>=asset.height)return 0;if(asset.renderMode==='tiled'){for(let z=0;z<asset.levels;z++){const unit=512*2**z,tx=Math.floor(u/unit),ty=Math.floor(v/unit),entry=memory.get(cacheKey(`${asset.id}/${z}_${tx}_${ty}.png`));if(!entry)continue;const spanX=Math.min(unit,asset.width-tx*unit),spanY=Math.min(unit,asset.height-ty*unit),px=(u-tx*unit)/spanX*entry.bitmap.width,py=(v-ty*unit)/spanY*entry.bitmap.height;return sampleBitmapAlpha(entry.bitmap,px,py);}return null;}const entry=memory.get(cacheKey(`${asset.id}/image.png`));if(!entry)return null;return sampleBitmapAlpha(entry.bitmap,u/asset.width*entry.bitmap.width,v/asset.height*entry.bitmap.height);}
  const TRANSITION_DEFAULT_RADIUS=48;
  function placeTransitionPoint(x,y){if(!transitionDraft||transitionDraft.phase==='awaitingCreate')return;const endpoint=transitionShape({floorId:currentFloorID,position:{x,y},radius:TRANSITION_DEFAULT_RADIUS},transitionDraft.shape);if(transitionDraft.phase==='placingA'){transitionDraft={...transitionDraft,endpointA:endpoint,phase:'placingB'};transitionCursor={x,y};toast('Поставьте точку B перехода');}else if(transitionDraft.phase==='placingB'){const completed={...transitionDraft,endpointB:endpoint},payload={name:'',endpointA:cloneTransitionEndpoint(completed.endpointA),endpointB:cloneTransitionEndpoint(endpoint),direction:'bidirectional',showToPlayers:false,showName:false};transitionDraft=completed;if(queueCommand('transitionCreate',{transition:payload}))transitionDraft={...completed,phase:'awaitingCreate',priorIds:Object.keys(state?.transitions||{})};}fillTransitionProperties();dirty=true;}
-canvas.onwheel=e=>{e.preventDefault();if(drag?.commitWhenPreview)return;const heading=drag?.combat&&canTurnLook(state?.tokens?.[drag.id])&&!planPan?combatWheelHeading(drag.input,followLook,drag.angle,e.deltaY):null;if(heading!==null){if(heading!==drag.angle){drag.angle=heading;drag.pointerDirty=true;dirty=true;}return;}if(e.altKey&&objectPresentation.scrollTokenEffects(e.deltaY))return;const p=point(e);zoom(Math.exp(-e.deltaY*.001),p.x,p.y);};
+canvas.onwheel=e=>{e.preventDefault();if(drag?.commitWhenPreview)return;const heading=drag?.combat&&canTurnLook(state?.tokens?.[drag.id])&&!planPan?combatWheelHeading(drag.input,followLook,drag.angle,e.deltaY):null;if(heading!==null){if(heading!==drag.angle){drag.angle=heading;drag.pointerDirty=true;dirty=true;}return;}if(e.altKey&&objectPresentation.scrollHover(e.deltaY))return;const p=point(e);zoom(Math.exp(-e.deltaY*.001),p.x,p.y);};
 function lookTokenPose(token){const v=token&&visuals.get(token.id);return v?{...token,x:v.x,y:v.y}:token;}
 function controlPreferenceKey(name){return `atlas-control/${credentials?.session||''}/${campaignStorageID()}/${name}`;}
 function loadControlPreferences(){

@@ -100,7 +100,7 @@ func prepareRulesetDraft(base *Session, archive *portableImportArchive, draft *r
 	plan := &rulesetDraftPlan{current: draft.BaseRevision != nil, removed: map[string]bool{}, items: map[ActionInstanceRef]bool{}}
 	archive.Draft = plan
 	if plan.current {
-		if len(archive.DraftSources) != 0 || len(archive.Media) != 0 || len(archive.Unknown) != 0 || len(archive.Directories) != 0 {
+		if len(archive.DraftSources) != 0 || len(archive.Media) != 0 || len(archive.Unknown) != 0 || len(archive.AppearancePacks) != 0 || len(archive.Directories) != 0 {
 			return fmt.Errorf("для изменения установленного рулсета нужен черновик без импорта")
 		}
 		original, err := RulesetSnapshotWithSources(base.Ruleset)
@@ -535,7 +535,7 @@ func (s rulesetDraftSource) location(entity rulesetDraftEntity, field, ref strin
 	return location
 }
 
-func rulesetDraftCompilerIssues(files map[string]string, first error) []portableImportIssue {
+func rulesetDraftCompilerIssues(files map[string]string, first error, catalog *appearanceCatalog) []portableImportIssue {
 	names := defs.SortedIDs(files)
 	documents := map[string]rulesource.V04Document{}
 	index := map[string]rulesetDraftSource{}
@@ -551,6 +551,7 @@ func rulesetDraftCompilerIssues(files map[string]string, first error) []portable
 	var issues []portableImportIssue
 	if len(documents) != 0 && len(documents) == len(files) {
 		if snapshot, err := assembleRulesetV04(files, names, documents); err == nil {
+			snapshot.Registry.appearance = catalog
 			_ = visitRulesetV04Problems(snapshot, true, func(problem error) bool {
 				issues = append(issues, locateRulesetDraftError(names, index, problem))
 				return len(issues) < maxPortableImportIssues

@@ -35,6 +35,7 @@ func snapshotPortableExport(session *Session) portableExportSnapshot {
 		MediaLibrary:       cloneCampaignMedia(session.MediaLibrary),
 		LibraryDirectories: append([]string(nil), session.LibraryDirectories...),
 		UnknownTOML:        maps.Clone(session.UnknownTOML),
+		AppearancePacks:    maps.Clone(session.AppearancePacks),
 	}
 	for id, instance := range session.CharacterInstances {
 		if instance.Persistent {
@@ -204,6 +205,12 @@ func portableExportFiles(snapshot *portableExportSnapshot, includeMedia bool) (m
 		if totalTOML > portable.MaxTOMLBytes {
 			return nil, plan, fmt.Errorf("export TOML exceeds %d bytes", portable.MaxTOMLBytes)
 		}
+	}
+	for name, source := range ss.AppearancePacks {
+		if _, exists := files[name]; exists {
+			return nil, plan, fmt.Errorf("archive path collision %q", name)
+		}
+		files[name] = []byte(source)
 	}
 	return files, plan, nil
 }

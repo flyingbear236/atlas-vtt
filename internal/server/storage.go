@@ -249,6 +249,9 @@ func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 		if err := validateLibrary(ss); err != nil {
 			return false, fmt.Errorf("invalid library in session %s: %w", sessionID, err)
 		}
+		if err := ss.compileAppearancePacks(); err != nil {
+			return false, fmt.Errorf("invalid appearance packs in session %s: %w", sessionID, err)
+		}
 		// Older saves contain gameplay journals without reversible values.
 		// An existing encounter starts at the loaded state, including any prompt.
 		if sc := ss.Scenes[ss.CombatSceneID]; sc != nil && ss.battle == nil {

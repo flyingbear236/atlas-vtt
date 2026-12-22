@@ -140,6 +140,7 @@ type Catalog struct {
 	clothFields    map[string][]string
 	refs           json.RawMessage
 	background     json.RawMessage
+	sourceFiles    map[string]string
 }
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,80}$`)
@@ -192,6 +193,81 @@ func Load(dir string) (*Catalog, error) {
 			}
 			raw = append(raw, data)
 		}
+	}
+	c, err := build(raw)
+	if err != nil {
+		return nil, err
+	}
+	c.sourceFiles = make(map[string]string, len(raw))
+	for _, data := range raw {
+		source := string(data)
+		c.sourceFiles[SourceDigest(source)] = source
+	}
+	return c, nil
+}
+
+const MaxPackBytes = 4 << 20
+const MaxLocalPackBytes = 16 << 20
+const MaxPacks = 24
+
+func SourceDigest(source string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(source))) }
+
+func (c *Catalog) SourceFile(digest string) (string, bool) {
+	source, ok := c.sourceFiles[digest]
+	return source, ok
+}
+
+func (c *Catalog) SourceDigests() []string { return keys(c.sourceFiles) }
+
+// Extend combines project packs with the common catalog. Multiple paths can
+// reference the same pack, but different definitions cannot share a pack ID.
+func (c *Catalog) Extend(files map[string]string) (*Catalog, error) {
+	if len(files) == 0 {
+		return c, nil
+	}
+	if len(files) > MaxPacks {
+		return nil, fmt.Errorf("more than %d project appearance files", MaxPacks)
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(c.RawJSON, &raw); err != nil {
+		return nil, err
+	}
+	byID := make(map[string]json.RawMessage, len(raw))
+	for _, entry := range raw {
+		var metadata Package
+		if err := json.Unmarshal(entry, &metadata); err != nil {
+			return nil, err
+		}
+		byID[metadata.ID] = entry
+	}
+	total, added := 0, false
+	for _, name := range keys(files) {
+		source := files[name]
+		total += len(source)
+		if len(source) > MaxPackBytes || total > MaxLocalPackBytes {
+			return nil, fmt.Errorf("appearance pack size limit: %s", name)
+		}
+		encoded, err := json.Marshal(json.RawMessage(source))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		entry := json.RawMessage(encoded)
+		var metadata Package
+		if err := json.Unmarshal(entry, &metadata); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if previous, ok := byID[metadata.ID]; ok {
+			if !bytes.Equal(previous, entry) {
+				return nil, fmt.Errorf("%s: conflicting appearance pack %q", name, metadata.ID)
+			}
+			continue
+		}
+		byID[metadata.ID] = entry
+		raw = append(raw, entry)
+		added = true
+	}
+	if !added {
+		return c, nil
 	}
 	return build(raw)
 }

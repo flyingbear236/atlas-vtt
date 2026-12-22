@@ -31,6 +31,9 @@ func appendImportIssue(issues []portableImportIssue, file, message string) []por
 // structure: readPortableImportArchive rejects it before this function runs.
 func diagnosePortableImport(base *Session, archive portableImportArchive, opts portable.ImportOptions) ([]portableImportIssue, bool) {
 	issues := append([]portableImportIssue(nil), archive.Diagnostics...)
+	if err := archive.prepareAppearance(base, opts); err != nil {
+		return appendImportIssue(issues, "", err.Error()), true
+	}
 	incomplete := len(issues) > 0
 	files := map[string]string{}
 	if opts.Mode == "selected" {
@@ -54,8 +57,8 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 			issues = appendImportIssue(issues, name, "Файл выбран несколько раз")
 		}
 		selected[name] = true
-		if _, ok := archive.Ruleset[name]; !ok {
-			issues = appendImportIssue(issues, name, "Выбранного TOML нет среди корректных definitions архива")
+		if _, ok := archive.Ruleset[name]; !ok && archive.AppearancePacks[name] == "" {
+			issues = appendImportIssue(issues, name, "Выбранного файла нет среди корректных определений или пакетов внешности")
 		}
 	}
 	for name, content := range archive.Ruleset {
@@ -217,10 +220,11 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 		return compactImportIssues(issues), true
 	}
 
-	ruleset, err := compileRulesetFiles(files, archive.checksAppearanceCatalog())
+	sourceRuleset := RulesetSnapshot{Registry: RulesetRegistry{appearance: archive.appearance}}
+	ruleset, err := sourceRuleset.compileFiles(files, archive.checksAppearanceCatalog())
 	if err != nil {
 		if archive.Draft != nil {
-			return rulesetDraftCompilerIssues(files, err), true
+			return rulesetDraftCompilerIssues(files, err, archive.appearance), true
 		}
 		return []portableImportIssue{{Message: err.Error()}}, true
 	}

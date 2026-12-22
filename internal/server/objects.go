@@ -286,7 +286,7 @@ func compileSceneObjectPresetEdit(r RulesetSnapshot, key string, req sceneObject
 		const file = "scene-object-presets.toml"
 		files[file] = strings.TrimRight(files[file], "\r\n") + "\n\n[scene_object." + key + "]\n" + nextFields.TOML() + "\n"
 	}
-	return compileRulesetPackage(rulesetPackage{Files: files, Media: media})
+	return r.compilePackage(rulesetPackage{Files: files, Media: media})
 }
 
 func (s *Server) saveSceneObjectPreset(w http.ResponseWriter, r *http.Request) {

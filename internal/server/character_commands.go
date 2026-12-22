@@ -795,7 +795,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 			return errors.New("character access denied")
 		}
 		instance := session.CharacterInstances[command.CharacterID]
-		if instance.AvatarAssetID != nil {
+		if instance.AvatarAssetID != nil || instance.ArtworkPath != "" {
 			mutation.setInstance(ResetAvatarOverride(instance))
 			mutation.refreshAssets()
 		}

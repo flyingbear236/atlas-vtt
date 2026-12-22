@@ -21,6 +21,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"planar/internal/appearance"
 	defs "planar/internal/definition"
 	"planar/internal/library"
 	"planar/internal/maptools"
@@ -30,16 +31,19 @@ import (
 )
 
 type portableImportArchive struct {
-	Directories  []string
-	Skipped      []string
-	Ruleset      map[string]string
-	Characters   map[string][]byte
-	Media        map[string]*zip.File
-	Unknown      map[string]string
-	Diagnostics  []portableImportIssue
-	DraftSources map[string]string
-	Draft        *rulesetDraftPlan
-	Obstacles    portableObstacleGeometry
+	Directories     []string
+	Skipped         []string
+	Ruleset         map[string]string
+	Characters      map[string][]byte
+	Media           map[string]*zip.File
+	Unknown         map[string]string
+	AppearancePacks map[string]string
+	projectPacks    map[string]string
+	appearance      *appearanceCatalog
+	Diagnostics     []portableImportIssue
+	DraftSources    map[string]string
+	Draft           *rulesetDraftPlan
+	Obstacles       portableObstacleGeometry
 }
 
 func (a portableImportArchive) checksAppearanceCatalog() bool {
@@ -90,6 +94,7 @@ type portableImportCandidate struct {
 	Sources           map[string]CharacterTOMLSource
 	Assets            map[string]raster.Asset
 	Unknown           map[string]string
+	AppearancePacks   map[string]string
 	Directories       []string
 	Overlays          []ResourceOverlayConfig
 	CombatSettings    maptools.CombatSettings
@@ -123,6 +128,7 @@ func readPortableDraftArchive(reader *zip.Reader, collectDiagnostics bool, edits
 	keys := make(map[string]string, len(reader.File))
 	files, dirs := map[string]string{}, map[string]string{}
 	var total, totalTOML, totalRules uint64
+	appearanceBytes := 0
 	for _, f := range reader.File {
 		isDir := f.FileInfo().IsDir()
 		name := f.Name
@@ -159,7 +165,27 @@ func readPortableDraftArchive(reader *zip.Reader, collectDiagnostics bool, edits
 		switch strings.ToLower(path.Ext(name)) {
 		case ".json":
 			if name != portableObstacleFile {
-				a.Skipped = append(a.Skipped, name)
+				if f.UncompressedSize64 > appearance.MaxPackBytes {
+					a.Skipped = append(a.Skipped, name)
+					break
+				}
+				data, err := portable.ReadImportEntry(f, appearance.MaxPackBytes)
+				if err != nil {
+					return a, err
+				}
+				var header appearanceFileHeader
+				if err := json.Unmarshal(data, &header); err != nil || header.Format != appearancePackFormat && header.Format != appearanceReferenceFormat {
+					a.Skipped = append(a.Skipped, name)
+					break
+				}
+				appearanceBytes += len(data)
+				if len(a.AppearancePacks) >= appearance.MaxPacks || appearanceBytes > appearance.MaxLocalPackBytes {
+					return a, fmt.Errorf("appearance pack import size limit: %s", name)
+				}
+				if a.AppearancePacks == nil {
+					a.AppearancePacks = map[string]string{}
+				}
+				a.AppearancePacks[name] = string(data)
 				break
 			}
 			data, err := portable.ReadImportEntry(f, maxPortableObstacleBytes)
@@ -309,8 +335,11 @@ func readPortableDraftArchive(reader *zip.Reader, collectDiagnostics bool, edits
 }
 
 func (a portableImportArchive) fileNames() []string {
-	out := make([]string, 0, len(a.Ruleset))
+	out := make([]string, 0, len(a.Ruleset)+len(a.AppearancePacks))
 	for p := range a.Ruleset {
+		out = append(out, p)
+	}
+	for p := range a.AppearancePacks {
 		out = append(out, p)
 	}
 	slices.Sort(out)
@@ -329,6 +358,7 @@ func cloneForPortableImport(ss *Session) *Session {
 	copy.ResourceOverlays = cloneResourceOverlayConfig(ss.ResourceOverlays)
 	copy.Assets = cloneAssetRegistry(ss.Assets)
 	copy.UnknownTOML = maps.Clone(ss.UnknownTOML)
+	copy.AppearancePacks = maps.Clone(ss.AppearancePacks)
 	copy.LibraryDirectories = append([]string(nil), ss.LibraryDirectories...)
 	// Candidate validation never reads or changes scene data before the final locked apply.
 	copy.Scenes = nil
@@ -342,6 +372,9 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	info := portableImportPreview{AddedMedia: []string{}, ConflictingUnknown: []string{}, UnknownFiles: []string{}, SkippedFiles: append([]string(nil), a.Skipped...), AvailableFiles: a.fileNames(), AddedFiles: []string{}, ReplacedFiles: []string{}, RemovedFiles: []string{}, AddedCharacters: []string{}, ConflictingCharacters: []string{}, ConflictingMedia: []string{}, MissingMedia: []string{}}
 	if opts.Mode != "replace" && opts.Mode != "selected" {
 		return candidate, errors.New("import mode must be replace or selected")
+	}
+	if err := a.prepareAppearance(base, opts); err != nil {
+		return candidate, err
 	}
 	files := map[string]string{}
 	if opts.Mode == "selected" {
@@ -362,7 +395,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 		if selected[name] {
 			return candidate, fmt.Errorf("duplicate selected ruleset file %q", name)
 		}
-		if _, ok := a.Ruleset[name]; !ok {
+		if _, ok := a.Ruleset[name]; !ok && a.AppearancePacks[name] == "" {
 			return candidate, fmt.Errorf("unknown or duplicate selected ruleset file %q", name)
 		}
 		selected[name] = true
@@ -391,11 +424,19 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	for name := range a.Unknown {
 		info.UnknownFiles = append(info.UnknownFiles, name)
 	}
+	for name, source := range a.projectPacks {
+		if previous, ok := base.AppearancePacks[name]; !ok {
+			info.AddedFiles = append(info.AddedFiles, name)
+		} else if previous != source {
+			info.ReplacedFiles = append(info.ReplacedFiles, name)
+		}
+	}
 	slices.Sort(info.UnknownFiles)
 	slices.Sort(info.AddedFiles)
 	slices.Sort(info.ReplacedFiles)
 	slices.Sort(info.RemovedFiles)
-	ruleset, e := compileRulesetFiles(files, a.checksAppearanceCatalog())
+	sourceRuleset := RulesetSnapshot{Registry: RulesetRegistry{appearance: a.appearance}}
+	ruleset, e := sourceRuleset.compileFiles(files, a.checksAppearanceCatalog())
 	if e != nil {
 		return candidate, e
 	}
@@ -581,6 +622,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	for id, inst := range updates {
 		next.CharacterInstances[id] = inst
 	}
+	next.AppearancePacks = a.projectPacks
 	if e = validateLibrary(next); e != nil {
 		return candidate, e
 	}
@@ -631,6 +673,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	candidate.Sources = next.CharacterSources
 	candidate.Assets = next.Assets
 	candidate.Unknown = next.UnknownTOML
+	candidate.AppearancePacks = next.AppearancePacks
 	candidate.Directories = next.LibraryDirectories
 	candidate.Overlays = next.ResourceOverlays
 	candidate.CombatSettings = next.CombatSettings
@@ -760,6 +803,10 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+	}
+	if err := archive.prepareAppearance(base, opts); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	issues, incomplete := diagnosePortableImport(base, archive, opts)
 	if len(issues) != 0 {
@@ -962,6 +1009,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		oldOverlays := ss.ResourceOverlays
 		oldCombatSettings := ss.CombatSettings
 		oldUnknown, oldDirs := ss.UnknownTOML, ss.LibraryDirectories
+		oldPacks := ss.AppearancePacks
 		oldReg, oldChar, oldLibrary, oldDirty := ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty
 		ss.Ruleset = next.Ruleset
 		ss.CharacterInstances = next.Characters
@@ -978,6 +1026,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		}
 		ss.Assets = next.Assets
 		ss.UnknownTOML, ss.LibraryDirectories = next.Unknown, next.Directories
+		ss.AppearancePacks = next.AppearancePacks
 		ss.RegistryRevision++
 		ss.CharacterRevision++
 		ss.LibraryRevision++
@@ -991,6 +1040,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			ss.CombatSettings = oldCombatSettings
 			ss.MediaLibrary = oldMedia
 			ss.UnknownTOML, ss.LibraryDirectories = oldUnknown, oldDirs
+			ss.AppearancePacks = oldPacks
 			ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision, s.dirty = oldReg, oldChar, oldLibrary, oldDirty
 
 			fail(w, http.StatusInternalServerError, "Ошибка сохранения импорта: "+err.Error())

@@ -43,9 +43,9 @@ export function rulesetCharacterImpactText(character) {
 // Blob parts reference original File objects. Only one file is read into RAM
 // at a time for CRC32; the archive is not duplicated in a large byte array.
 function crc32(data){let crc=0xffffffff;for(const b of data){crc^=b;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
-export async function libraryFilesZip(files, prefix='') {
+export async function libraryFilesZip(files, prefix='', appearanceDigests) {
   const encoder=new TextEncoder(), local=[],central=[];let offset=0;
-  for(const file of files){
+  for(const file of await reuseAppearanceFiles(files,appearanceDigests)){
     const name=prefix+file.name,encoded=encoder.encode(name);
     if(!name || name.includes('\\') || name.startsWith('/') || name.split('/').some(part=>!part||part==='.'||part==='..') || encoded.length>65535 || file.size>0xffffffff)throw Error(`Недопустимый файл ${name}`);
     const checksum=crc32(new Uint8Array(await file.arrayBuffer()));
@@ -60,6 +60,18 @@ export async function libraryFilesZip(files, prefix='') {
   const end=new Uint8Array(22),view=new DataView(end.buffer),centralSize=central.reduce((n,p)=>n+p.length,0);
   view.setUint32(0,0x06054b50,true);view.setUint16(8,files.length,true);view.setUint16(10,files.length,true);view.setUint32(12,centralSize,true);view.setUint32(16,offset,true);
   return new File([...local,...central,end],'library-files.zip',{type:'application/zip'});
+}
+
+async function reuseAppearanceFiles(files,digests){
+  if(!digests?.length||!globalThis.crypto?.subtle)return files;
+  const known=new Set(digests),result=[];
+  for(const file of files){
+    if(!/\.json$/i.test(file.name)||file.size>4*1048576){result.push(file);continue;}
+    const bytes=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+    const sha256=[...new Uint8Array(bytes)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+    result.push(known.has(sha256)?new File([JSON.stringify({format:'atlas-appearance-pack-reference',sha256})],file.name,{type:'application/json'}):file);
+  }
+  return result;
 }
 
 export class ViewportPreviews {
@@ -147,7 +159,7 @@ export class LibraryAssetPicker {
 
 export class LibraryBrowser {
   constructor(mount,api){this.mount=mount;this.api=api;this.tree=null;this.registry=null;this.mode='explorer';this.selection='';this.activeDirectory='';this.scrollPositions={explorer:0,gallery:0};this.expanded=new Set();this.collapsedGallery=new Set();this.generation=0;this.pending=false;this.previewLoader=null;this.dialogKind='';this.destroyed=false;
-    mount.innerHTML=`<div class="lb-top"><div class="lb-actions"><button type="button" data-lb-add aria-label="Создать папку" title="Создать папку"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v13H3zM12 10v7m-3.5-3.5h7"/></svg></button><button type="button" data-lb-import>Импорт файлов</button><button type="button" data-lb-export class="primary">Экспорт ZIP</button></div></div><div class="lb-message" role="status" aria-live="polite" hidden></div><div class="lb-columns"><div class="lb-left" data-lb-left></div><div class="lb-right" data-lb-right></div></div><div class="lb-menu" data-lb-menu hidden></div><input type="file" data-lb-files multiple accept=".zip,.toml,image/png,image/jpeg,image/webp" hidden><dialog class="lb-dialog" data-lb-dialog aria-label="Операция с библиотекой"><button type="button" data-lb-dialog-close class="popup-close popup-close-corner subtle" title="Закрыть" aria-label="Закрыть">×</button><div data-lb-dialog-body></div></dialog>`;
+    mount.innerHTML=`<div class="lb-top"><div class="lb-actions"><button type="button" data-lb-add aria-label="Создать папку" title="Создать папку"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v13H3zM12 10v7m-3.5-3.5h7"/></svg></button><button type="button" data-lb-import>Импорт файлов</button><button type="button" data-lb-export class="primary">Экспорт ZIP</button></div></div><div class="lb-message" role="status" aria-live="polite" hidden></div><div class="lb-columns"><div class="lb-left" data-lb-left></div><div class="lb-right" data-lb-right></div></div><div class="lb-menu" data-lb-menu hidden></div><input type="file" data-lb-files multiple accept=".zip,.toml,.json,image/png,image/jpeg,image/webp" hidden><dialog class="lb-dialog" data-lb-dialog aria-label="Операция с библиотекой"><button type="button" data-lb-dialog-close class="popup-close popup-close-corner subtle" title="Закрыть" aria-label="Закрыть">×</button><div data-lb-dialog-body></div></dialog>`;
     this.left=mount.querySelector('[data-lb-left]');this.right=mount.querySelector('[data-lb-right]');this.menu=mount.querySelector('[data-lb-menu]');this.dialog=mount.querySelector('[data-lb-dialog]');
     mount.querySelectorAll('[data-lb-mode]').forEach(b=>b.onclick=()=>this.setMode(b.dataset.lbMode));
     mount.querySelector('[data-lb-add]').onclick=()=>this.createFolder(this.activeDirectory);
@@ -200,7 +212,7 @@ export class LibraryBrowser {
     };
     node(root,0);
     const rootTarget=button('/  Корень',()=>{this.activeDirectory='';this.selection='';this.render();},'lb-root-drop'+(!this.activeDirectory&&!this.selection?' selected':''));rootTarget.title='Перетащите файл или папку сюда для перемещения в корень';this.droppable(rootTarget,'');scroll.prepend(rootTarget);
-    if(!this.tree.files.length&&!this.tree.directories.length)scroll.append(element('p','muted','Библиотека пуста. Добавьте TOML или изображения.'));
+    if(!this.tree.files.length&&!this.tree.directories.length)scroll.append(element('p','muted','Библиотека пуста. Добавьте TOML, пакеты внешности или изображения.'));
   }
   droppable(el,directory){el.ondragover=e=>{if(!e.dataTransfer.types.includes('application/x-atlas-library'))return;e.preventDefault();el.classList.add('lb-drop-target');};el.ondragleave=()=>el.classList.remove('lb-drop-target');el.ondrop=e=>{el.classList.remove('lb-drop-target');const raw=e.dataTransfer.getData('application/x-atlas-library');if(!raw)return;e.preventDefault();let info;try{info=JSON.parse(raw);}catch{return;}const newPath=(directory?directory+'/':'')+libraryBasename(info.path);if(newPath===info.path||info.type==='directory'&&(directory===info.path||directory.startsWith(info.path+'/')))return;this.operate(info.type==='directory'?'moveDirectory':'moveFile',info.path,newPath);};}
   renderInspector(){if(!this.right||this.mode!=='explorer'||!this.tree)return;this.previewLoader?.destroy();this.previewLoader=null;this.right.replaceChildren();const file=this.tree.files.find(f=>f.path===this.selection);
@@ -213,6 +225,7 @@ export class LibraryBrowser {
       for(const [kind,label,ids] of mapKinds){const section=element('section','lb-details');section.append(element('h4','',`${label} (${ids?.length||0})`));for(const id of ids||[]){const def=maps[`${kind}s`]?.[id];section.append(button((def?.name||id)+(def?.name&&def.name!==id?` · ${id}`:''),()=>['stat','action','preset'].includes(kind)?this.api.openDefinition(kind,id):this.api.openSource(file.path),'lb-definition-link'));}box.append(section);}if(!file.sourcePreserved)box.append(element('p','muted','Создано в интерфейсе ATLAS'));}
     else if(file.type==='character'){box.append(element('h4','',file.name||file.characterId),element('p','muted','ID: '+file.characterId.slice(0,12)),element('p','',`Шаблон: ${file.presetId||'нет'}`),element('p','',`Persistent: ${file.persistent?'да':'нет'} · Materialized: ${file.materialized?'да':'нет'}`));const resources=element('section','lb-details');resources.append(element('h4','','Ресурсы'));const resourceList=element('div','', 'Загрузка…');resources.append(resourceList);const inspectedPath=file.path;this.api.inspect(inspectedPath).then(detail=>{if(this.selection!==inspectedPath||!resourceList.isConnected)return;resourceList.replaceChildren();for(const [id,value] of Object.entries(detail.resourceCurrent||{})){const initial=detail.resourceInitial?.[id];resourceList.append(element('p','',`${id}: ${value?.value??'—'}${initial?'/'+initial.value:''}`));}if(!resourceList.childElementCount)resourceList.textContent='Нет текущих ресурсов';}).catch(error=>{if(resourceList.isConnected)resourceList.textContent=error.message;});box.append(resources,element('p','muted',`Изображение: ${file.hasArtwork?'задано':'наследуется'}`),button('Открыть чарлист',()=>this.api.openCharacter(file.characterId)));}
     else if(file.type==='image'){const image=element('img','lb-preview');image.alt='Превью '+file.path;image.loading='lazy';box.append(image);this.previewLoader=new ViewportPreviews(this.api.thumbnail);this.previewLoader.observe(image,file.assetId);box.append(element('p','muted',`${file.mimeType||'Изображение'} · ${file.width||'?'} × ${file.height||'?'} · ${humanSize(file.size)}`));}
+    else if(file.type==='appearance-pack')box.append(element('p','muted','Пакет внешности кампании · '+humanSize(file.size)));
     else box.append(element('p','muted','Неинтерпретируемый TOML. Хранится без влияния на игровые определения.'));
   }
   renderGallery(){const groups=libraryGalleryGroups(this.tree);const container=element('div','lb-gallery-scroll');this.left.append(container);this.previewLoader=new ViewportPreviews(this.api.thumbnail);
@@ -338,10 +351,10 @@ export class LibraryBrowser {
     if(rulesetAction==='replace'&&!draft)draft={edits:{},delete:[]};
     const title=removing?'Удалить рулсет':editing?'Удалить определение':rulesetAction?'Заменить рулсет':'Импорт ZIP';
     const body=element('section','lb-dialog-content');body.append(element('h3','',title));
-    const input=element('input');input.type='file';input.accept=rulesetAction?'.toml,.zip,application/zip':'.zip,application/zip';input.multiple=rulesetAction==='replace';
+    const input=element('input');input.type='file';input.accept=rulesetAction?'.toml,.json,.zip,application/zip':'.zip,application/zip';input.multiple=rulesetAction==='replace';
     input.setAttribute('aria-label',rulesetAction?'Файлы нового рулсета':'Архив ZIP');
     if(!file)body.append(input);else if(!removing&&!editing)body.append(element('p','',file.name));
-    const modeLabel=element('p','lb-import-mode',removing?'Будут удалены все определения рулсета.':editing?draft.delete[0].id:rulesetAction?'Выберите TOML нового рулсета или архив ZIP.':'Добавить / обновить файлы');body.append(modeLabel);
+    const modeLabel=element('p','lb-import-mode',removing?'Будут удалены все определения рулсета.':editing?draft.delete[0].id:rulesetAction?'Выберите TOML, пакеты внешности или архив ZIP.':'Добавить / обновить файлы');body.append(modeLabel);
     const advanced=element('details','lb-import-advanced');const summary=element('summary','','Дополнительные действия');advanced.append(summary);
     const replaceButton=button('Заменить все определения',()=>switchMode('replace'),'subtle');
     advanced.append(element('p','muted','Проверка покажет, какие определения и персонажей затронет полная замена.'));
@@ -373,10 +386,10 @@ export class LibraryBrowser {
       if(!source&&rulesetAction==='replace'){
         const files=[...input.files];
         if(files.length===1&&/\.zip$/i.test(files[0].name))source=files[0];
-        else if(files.length&&files.every(file=>/\.toml$/i.test(file.name))){
-          if(files.reduce((size,file)=>size+file.size,0)>1048576)throw Error('TOML нового рулсета превышает 1 МиБ');
-          source=await libraryFilesZip(files);
-        }else throw Error('Выберите один ZIP или файлы TOML нового рулсета');
+        else if(files.length&&files.every(file=>/\.(?:toml|json)$/i.test(file.name))){
+          if(files.filter(file=>/\.toml$/i.test(file.name)).reduce((size,file)=>size+file.size,0)>1048576)throw Error('TOML нового рулсета превышает 1 МиБ');
+          source=await libraryFilesZip(files,'',this.tree?.appearanceDigests);
+        }else throw Error('Выберите один ZIP или файлы TOML и JSON');
       }
       source=source||input.files[0];
       if(!source)throw Error('Выберите архив');
@@ -427,5 +440,5 @@ export class LibraryBrowser {
     this.showDialog('import',body);if(file)runPreview();
   }
   async uploadFiles(files){if(this.pending)return;const total=files.reduce((n,f)=>n+f.size,0);if(total>64*1048576){this.message('За один раз можно добавить не больше 64 МиБ. Для больших библиотек используйте импорт ZIP.',true);return;}
-    this.pending=true;this.message('Подготовка файлов…');try{const prefix=this.activeDirectory;if(await this.api.uploadMedia?.(this.tree,prefix,files)){await this.refresh();this.message('Изображения загружены');return;}const zip=await libraryFilesZip(files,prefix?prefix+'/':'');this.openImport(zip,new Set(files.map(f=>(prefix?prefix+'/':'')+f.name)));}catch(e){this.message(e.message,true);}finally{this.pending=false;}}
+    this.pending=true;this.message('Подготовка файлов…');try{const prefix=this.activeDirectory;if(await this.api.uploadMedia?.(this.tree,prefix,files)){await this.refresh();this.message('Изображения загружены');return;}const zip=await libraryFilesZip(files,prefix?prefix+'/':'',this.tree?.appearanceDigests);this.openImport(zip,new Set(files.map(f=>(prefix?prefix+'/':'')+f.name)));}catch(e){this.message(e.message,true);}finally{this.pending=false;}}
 }

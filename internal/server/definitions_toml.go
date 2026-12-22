@@ -159,11 +159,17 @@ func CompileRulesetFiles(files map[string]string) (RulesetSnapshot, error) {
 }
 
 func compileRulesetFiles(files map[string]string, checkAppearanceCatalog bool) (RulesetSnapshot, error) {
+	return (RulesetSnapshot{}).compileFiles(files, checkAppearanceCatalog)
+}
+
+func (s RulesetSnapshot) compileFiles(files map[string]string, checkAppearanceCatalog bool) (RulesetSnapshot, error) {
 	if len(files) > MaxRulesetFiles {
 		return RulesetSnapshot{}, fmt.Errorf("ruleset package may contain at most %d TOML files", MaxRulesetFiles)
 	}
 	if len(files) == 0 {
-		return RulesetSnapshot{Registry: emptyRulesetRegistry(), Files: map[string]RulesetFileManifest{}}, nil
+		registry := emptyRulesetRegistry()
+		registry.appearance = s.Registry.appearance
+		return RulesetSnapshot{Registry: registry, Files: map[string]RulesetFileManifest{}}, nil
 	}
 
 	totalBytes := 0
@@ -190,12 +196,14 @@ func compileRulesetFiles(files map[string]string, checkAppearanceCatalog bool) (
 		}
 	}
 	if len(documents) == 0 {
-		return compileLegacyRulesetFiles(files, names)
+		next, err := compileLegacyRulesetFiles(files, names)
+		next.Registry.appearance = s.Registry.appearance
+		return next, err
 	}
 	if len(documents) != len(files) {
 		return RulesetSnapshot{}, fmt.Errorf("v0.4 ruleset cannot include legacy definition sources")
 	}
-	return compileRulesetV04(files, names, documents, checkAppearanceCatalog)
+	return compileRulesetV04(files, names, documents, checkAppearanceCatalog, s.Registry.appearance)
 }
 
 func compileLegacyRulesetFiles(files map[string]string, names []string) (RulesetSnapshot, error) {

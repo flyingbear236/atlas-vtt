@@ -113,7 +113,7 @@ func (r *actionExecution) savedField(draft *CharacterInstance, ref ActionInstanc
 	}
 	switch path[0] {
 	case "appearance":
-		return savedAppearance(draft, path)
+		return r.registry.savedAppearance(draft, path)
 	case "stat":
 		return r.savedStat(draft, path)
 	case "name":

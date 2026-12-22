@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {File} from 'node:buffer';
+import {createHash} from 'node:crypto';
 import {libraryHierarchy,libraryGalleryGroups,filterLibraryImages,libraryFilesZip,ViewportPreviews,LibraryBrowser,rulesetCharacterImpactText} from './library-explorer.js';
 
 const tree={directories:['rules','rules/monsters','art','art/monsters','empty'],files:[
@@ -69,6 +70,23 @@ test('single-file ZIP uses user paths and preserves original file data',async()=
 });
 test('ZIP rejects traversal paths',async()=>{
  await assert.rejects(libraryFilesZip([new File(['x'],'evil.toml')],'../'),/Недопустимый файл/);
+});
+test('ZIP uses a reference only for JSON already available to the campaign',async()=>{
+ const existing='{"format":"atlas-appearance-pack","id":"example.existing"}';
+ const fresh='{"format":"atlas-appearance-pack","id":"example.fresh"}';
+ const sha256=createHash('sha256').update(existing).digest('hex');
+ const zip=await libraryFilesZip([new File([existing],'existing.json'),new File([fresh],'fresh.json')],'looks/',[sha256]);
+ const bytes=new Uint8Array(await zip.arrayBuffer()),view=new DataView(bytes.buffer),decoder=new TextDecoder();
+ const entry=offset=>{
+  assert.equal(view.getUint32(offset,true),0x04034b50);
+  const start=offset+30,end=start+view.getUint16(offset+26,true),next=end+view.getUint32(offset+18,true);
+  return {path:decoder.decode(bytes.slice(start,end)),data:decoder.decode(bytes.slice(end,next)),next};
+ };
+ const first=entry(0),second=entry(first.next);
+ assert.equal(first.path,'looks/existing.json');
+ assert.deepEqual(JSON.parse(first.data),{format:'atlas-appearance-pack-reference',sha256});
+ assert.equal(second.path,'looks/fresh.json');
+ assert.equal(second.data,fresh);
 });
 test('ruleset removal can use an empty archive and explains placed and unplaced characters',async()=>{
  const zip=await libraryFilesZip([]);

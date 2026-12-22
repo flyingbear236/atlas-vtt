@@ -120,7 +120,7 @@ func rewriteNativePresetArtwork(snapshot *RulesetSnapshot, changes map[string]st
 			return err
 		}
 	}
-	next, err := CompileRulesetFiles(sources)
+	next, err := snapshot.compileFiles(sources, true)
 	if err != nil {
 		return err
 	}

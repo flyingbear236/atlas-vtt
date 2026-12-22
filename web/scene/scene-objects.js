@@ -343,9 +343,14 @@ export class ObjectPresentation {
       this.scheduleHover(element,this.currentID,this.currentScene);
     }
   }
-  scrollTokenEffects(delta){
-    if(this.tooltip.hidden||!this.last?.element?.tokenEffects)return false;
-    this.tooltip.scrollTop+=delta;
+  scrollHover(delta){
+    if(this.tooltip.hidden)return false;
+    const element=this.last?.element;
+    const effects=element?.tokenEffects;
+    const content=effects?this.tooltip:
+      element?.characterTokenId?this.tooltip.querySelector('.scene-object-hover-text'):null;
+    if(!content||!effects&&content.scrollHeight<=content.clientHeight)return false;
+    content.scrollTop+=delta;
     return true;
   }
   setAlt(value){if(value===this.alt)return;if(!value){this.alt=false;this.hideHover();}else if(this.last)this.pointer(this.last.element,this.last.x,this.last.y,true);else this.alt=true;}
@@ -355,7 +360,9 @@ export class ObjectPresentation {
     if(msg.type==='objectHover'){
       if(msg.sceneId!==this.context()||msg.seq!==this.seq||!this.alt||msg.id!==this.hovered)return true;
       const effects=!!this.last?.element?.tokenEffects;
+      const tokenId=this.last?.element?.characterTokenId;
       this.tooltip.classList.toggle('token-effect-inspection',effects);
+      this.tooltip.classList.toggle('scene-character-tooltip',!!tokenId&&!effects);
       if(effects){
         const scroll=this.tooltip.scrollTop;
         this.tooltip.replaceChildren(renderTokenEffectInspection(msg.effects||[]));
@@ -365,13 +372,13 @@ export class ObjectPresentation {
         this.tooltip.replaceChildren();
         if(msg.text)this.tooltip.append(node('div','scene-object-hover-text',msg.text));
         this.tooltip.hidden=!msg.text;
-        const tokenId=this.last?.element?.characterTokenId;
         const avatar=!msg.media&&msg.avatarFallback&&tokenId?this.characterAvatarKey(tokenId):'';
         if(msg.media||avatar){
           const img=node('img');
           img.alt=avatar?'Аватар персонажа':tokenId?'Артворк персонажа':'Описание объекта';
           const show=()=>{
-            this.tooltip.append(img);
+            if(tokenId)this.tooltip.prepend(img);
+            else this.tooltip.append(img);
             this.tooltip.hidden=false;
             if(this.last)this.position(this.last.x,this.last.y);
           };

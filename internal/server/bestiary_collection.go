@@ -273,7 +273,7 @@ func (m *characterMutation) configurePreset(cmd Command, r EffectiveRegistry) er
 		f.Hidden[p.ID] = true
 		return nil
 	}
-	c := NewCharacterInstance(nextCharacterID(m.session), &p)
+	c := r.newCharacterInstance(nextCharacterID(m.session), &p)
 	c.Persistent, c.CollectionRoot, c.PlacementMode = true, true, "copy"
 	if err := m.configureCollection(&c, cmd, r, false); err != nil {
 		return err

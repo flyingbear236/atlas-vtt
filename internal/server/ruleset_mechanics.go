@@ -56,7 +56,7 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 		instance, err := decodeNestedCharacter(id, definition, registry)
 		instance.Hotkeys = nil // authored defaults are looked up in the current ruleset
 		if err == nil && instance.Appearance == nil {
-			instance.Appearance = presetAppearance(nil, newAppearanceSeed())
+			instance.Appearance = registry.presetAppearance(nil, newAppearanceSeed())
 		}
 		if err == nil {
 			err = initializeInventoryResources(instance.Inventory, registry.Objects)
@@ -68,9 +68,9 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 		if !exists {
 			return CharacterInstance{}, fmt.Errorf("unknown preset %q", cmd.PresetID)
 		}
-		return NewCharacterInstance(nextCharacterID(session), &preset), nil
+		return registry.newCharacterInstance(nextCharacterID(session), &preset), nil
 	}
-	instance := NewCharacterInstance(nextCharacterID(session), nil)
+	instance := registry.newCharacterInstance(nextCharacterID(session), nil)
 	if name := strings.TrimSpace(cmd.CharacterName); name != "" {
 		instance.Name = name
 	}

@@ -47,7 +47,7 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 		if preset.Artwork != "" {
 			artwork = asset
 		}
-		entries = append(entries, bestiaryEntry{ID: preset.ID, Name: preset.Name, Key: "p:" + preset.ID, Mode: "copy", Description: characterDescription(CharacterInstance{V04: preset.V04}), Preset: true, Folder: session.Bestiary.path("p:"+preset.ID, preset), AvatarAssetID: asset, ArtworkAssetID: artwork, Appearance: previewAppearance(&preset)})
+		entries = append(entries, bestiaryEntry{ID: preset.ID, Name: preset.Name, Key: "p:" + preset.ID, Mode: "copy", Description: characterDescription(CharacterInstance{V04: preset.V04}), Preset: true, Folder: session.Bestiary.path("p:"+preset.ID, preset), AvatarAssetID: asset, ArtworkAssetID: artwork, Appearance: registry.previewAppearance(&preset)})
 	}
 	// Cache ancestry during this catalogue read, including missing sources.
 	folders := map[string]string{}

@@ -631,5 +631,5 @@ func compileObstaclePresetEdit(r RulesetSnapshot, key string, p board.ObstaclePr
 		}
 		files[file] = strings.TrimRight(files[file], "\r\n") + "\n\n[" + rulesource.Path(append([]string{"obstacle"}, strings.Split(key, ".")...)) + "]\n" + next.TOML()
 	}
-	return compileRulesetPackage(rulesetPackage{Files: files, Media: r.Media})
+	return r.compilePackage(rulesetPackage{Files: files, Media: r.Media})
 }

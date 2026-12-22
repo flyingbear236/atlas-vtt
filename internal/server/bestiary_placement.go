@@ -58,7 +58,7 @@ func (ss *Session) collectionTokens(req *npcSpawnRequest, r EffectiveRegistry) (
 				src = characterBase("", &p)
 				if !op.Copy {
 					src.ID = nextCharacterID(ss)
-					src.Appearance = presetAppearance(&p, id())
+					src.Appearance = r.presetAppearance(&p, id())
 					src.Persistent, src.CollectionRoot, src.PlacementMode = true, true, "copy"
 					pending[key] = src
 					fresh = true

@@ -149,7 +149,12 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 		var ch CharacterInstance
 		owners := []string{}
 		if batch == nil {
-			ch = NewCharacterInstance(nextCharacterID(ss), nil)
+			ch = characterBase(nextCharacterID(ss), nil)
+			ch.Appearance, err = registry.generateAppearance(map[string]any{}, newAppearanceSeed())
+			if err != nil {
+				rollback()
+				return nil, err
+			}
 			ch.Name = fmt.Sprintf("NPC %d", len(scene.Tokens)+1)
 		} else {
 			ch = batch[i].character

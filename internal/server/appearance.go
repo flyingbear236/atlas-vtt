@@ -11,6 +11,7 @@ import (
 )
 
 type appearanceRecord = appearance.Record
+type appearanceCatalog = appearance.Catalog
 
 // Configured before loading the default ruleset. Campaign actors share one
 // immutable catalog and the renderer receives its compiled assets.
@@ -19,8 +20,31 @@ var loadAppearance = sync.OnceValues(func() (*appearance.Catalog, error) {
 	return appearance.Load(appearanceDirectory)
 })
 
-func appearanceRevision() string {
-	catalog, err := loadAppearance()
+func activeAppearance(catalog *appearanceCatalog) (*appearanceCatalog, error) {
+	if catalog != nil {
+		return catalog, nil
+	}
+	return loadAppearance()
+}
+
+func (ss *Session) compileAppearancePacks() error {
+	if len(ss.AppearancePacks) == 0 {
+		ss.Ruleset.Registry.appearance = nil
+		return nil
+	}
+	base, err := loadAppearance()
+	if err != nil {
+		return err
+	}
+	catalog, err := base.Extend(ss.AppearancePacks)
+	if err == nil {
+		ss.Ruleset.Registry.appearance = catalog
+	}
+	return err
+}
+
+func (ss *Session) appearanceRevision() string {
+	catalog, err := activeAppearance(ss.Ruleset.Registry.appearance)
 	if err != nil {
 		return ""
 	}
@@ -33,8 +57,33 @@ func serveAppearance(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	writeAppearance(w, r, catalog)
+}
+
+func (s *Server) readCampaignAppearance(w http.ResponseWriter, r *http.Request) {
+	var catalog *appearanceCatalog
+	s.mu.Lock()
+	ss, member := s.auth(r)
+	if ss != nil && member != nil {
+		catalog = ss.Ruleset.Registry.appearance
+	}
+	s.mu.Unlock()
+	if ss == nil || member == nil {
+		fail(w, http.StatusForbidden, "Кампания недоступна")
+		return
+	}
+	catalog, err := activeAppearance(catalog)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Vary", "Authorization, Cookie")
+	writeAppearance(w, r, catalog)
+}
+
+func writeAppearance(w http.ResponseWriter, r *http.Request, catalog *appearanceCatalog) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	if r.URL.Query().Get("packs") == "1" {
 		w.Write(catalog.RawJSON)
 		return
@@ -44,29 +93,29 @@ func serveAppearance(w http.ResponseWriter, r *http.Request) {
 
 func newAppearanceSeed() string { return id() }
 
-func resolveAppearance(raw any, seed string) (*appearanceRecord, error) {
-	catalog, err := loadAppearance()
+func (r EffectiveRegistry) generateAppearance(raw any, seed string) (*appearanceRecord, error) {
+	catalog, err := activeAppearance(r.appearance)
 	if err != nil {
 		return nil, err
 	}
 	return catalog.Generate(raw, seed)
 }
 
-func checkAppearance(raw any) error {
-	catalog, err := loadAppearance()
+func (r RulesetRegistry) checkAppearance(raw any) error {
+	catalog, err := activeAppearance(r.appearance)
 	if err != nil {
 		return err
 	}
 	return catalog.Check(raw)
 }
 
-func presetAppearance(p *CharacterPresetDefinition, seed string) *appearanceRecord {
+func (r EffectiveRegistry) presetAppearance(p *CharacterPresetDefinition, seed string) *appearanceRecord {
 	var raw any
 	if p != nil && p.Source != nil {
 		raw = p.Source.Values()["appearance"]
 	}
 	// Saved rulesets can outlive an installed appearance pack.
-	record, _ := resolveAppearance(raw, seed)
+	record, _ := r.generateAppearance(raw, seed)
 	return record
 }
 
@@ -74,24 +123,24 @@ func presetAppearance(p *CharacterPresetDefinition, seed string) *appearanceReco
 // tags, including any explicit change of clothes, and give it a fresh seed.
 func copyAppearance(source CharacterInstance, registry EffectiveRegistry) (*appearanceRecord, error) {
 	if source.PresetID == "" && source.Appearance != nil {
-		return resolveAppearance(appearanceBindings(source.Appearance), id())
+		return registry.generateAppearance(appearanceBindings(source.Appearance), id())
 	}
 	p := registry.Presets[source.PresetID]
-	return presetAppearance(&p, id()), nil
+	return registry.presetAppearance(&p, id()), nil
 }
 
-func previewAppearance(p *CharacterPresetDefinition) *appearanceRecord {
-	return presetAppearance(p, "preset:"+p.ID)
+func (r EffectiveRegistry) previewAppearance(p *CharacterPresetDefinition) *appearanceRecord {
+	return r.presetAppearance(p, "preset:"+p.ID)
 }
 
-func previewInstance(p *CharacterPresetDefinition) CharacterInstance {
+func (r EffectiveRegistry) previewInstance(p *CharacterPresetDefinition) CharacterInstance {
 	instance := characterBase(" preset:"+p.ID, p)
-	instance.Appearance = previewAppearance(p)
+	instance.Appearance = r.previewAppearance(p)
 	return instance
 }
 
 func displayedAppearance(c CharacterInstance, asset string) *appearanceRecord {
-	if asset != "" || c.AvatarAssetID != nil && *c.AvatarAssetID == "" {
+	if asset != "" {
 		return nil
 	}
 	return c.Appearance
@@ -127,14 +176,14 @@ func appearanceBindings(r *appearanceRecord) map[string]any {
 	return fields
 }
 
-func savedAppearance(draft *CharacterInstance, path []string) (defs.StatValue, savedFieldWriter, error) {
+func (r EffectiveRegistry) savedAppearance(draft *CharacterInstance, path []string) (defs.StatValue, savedFieldWriter, error) {
 	if len(path) != 2 || !appearance.IsTag(path[1]) || draft.Appearance == nil {
 		return defs.StatValue{}, nil, fmt.Errorf("unknown or unavailable appearance tag")
 	}
 	key := path[1]
 	before := draft.Appearance.Tag(key)
 	return defs.StringStatValue(before), func(v defs.StatValue) error {
-		catalog, err := loadAppearance()
+		catalog, err := activeAppearance(r.appearance)
 		if err != nil {
 			return err
 		}

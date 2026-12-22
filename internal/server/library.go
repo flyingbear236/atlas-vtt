@@ -29,7 +29,8 @@ import (
 
 // The library is a namespace over existing storage, not an additional file store.
 // Ruleset.Files owns source TOML, CharacterSources owns character TOML, and
-// Ruleset.Media names immutable assets. UnknownTOML owns uninterpreted documents.
+// Ruleset.Media names immutable assets, and AppearancePacks owns project JSON.
+// UnknownTOML owns uninterpreted documents.
 const maxLibraryDirectories = 4096
 
 const maxUnknownTOMLFiles = 256
@@ -68,6 +69,7 @@ type LibraryTree struct {
 	RegistryRevision    uint64        `json:"registryRevision"`
 	LibraryRevision     uint64        `json:"libraryRevision"`
 	CharacterRevision   uint64        `json:"characterRevision"`
+	AppearanceDigests   []string      `json:"appearanceDigests,omitempty"`
 }
 
 func libraryFiles(ss *Session) []LibraryFile {
@@ -99,6 +101,9 @@ func libraryFiles(ss *Session) []LibraryFile {
 	for p := range ss.UnknownTOML {
 		files = append(files, LibraryFile{Path: p, Type: "unknown-toml", SourcePreserved: true})
 	}
+	for p, source := range ss.AppearancePacks {
+		files = append(files, LibraryFile{Path: p, Type: "appearance-pack", SourcePreserved: true, Size: int64(len(source))})
+	}
 	slices.SortFunc(files, func(a, b LibraryFile) int { return strings.Compare(a.Path, b.Path) })
 	return files
 }
@@ -126,7 +131,7 @@ func libraryTree(ss *Session) LibraryTree {
 	sort.Strings(all)
 	explicit := append([]string(nil), ss.LibraryDirectories...)
 	sort.Strings(explicit)
-	return LibraryTree{Directories: all, ExplicitDirectories: explicit, Files: files, RegistryRevision: ss.RegistryRevision, CharacterRevision: ss.CharacterRevision, LibraryRevision: ss.LibraryRevision}
+	return LibraryTree{Directories: all, ExplicitDirectories: explicit, Files: files, RegistryRevision: ss.RegistryRevision, CharacterRevision: ss.CharacterRevision, LibraryRevision: ss.LibraryRevision, AppearanceDigests: ss.appearanceDigests()}
 }
 
 func validateLibrary(ss *Session) error {
@@ -180,6 +185,11 @@ func validateLibrary(ss *Session) error {
 	for p := range ss.UnknownTOML {
 		if !strings.EqualFold(path.Ext(p), ".toml") {
 			return fmt.Errorf("unknown TOML %q has invalid extension", p)
+		}
+	}
+	for p := range ss.AppearancePacks {
+		if !strings.EqualFold(path.Ext(p), ".json") || library.Key(p) == library.Key(portableObstacleFile) {
+			return fmt.Errorf("invalid appearance pack path %q", p)
 		}
 	}
 	return nil
@@ -363,6 +373,8 @@ func (s *Server) downloadLibraryFile(w http.ResponseWriter, r *http.Request) {
 		data, found = []byte(content), true
 	} else if source, ok := ss.UnknownTOML[name]; ok {
 		data, found = []byte(source), true
+	} else if source, ok := ss.AppearancePacks[name]; ok {
+		data, found = []byte(source), true
 	} else if assetID, ok := ss.Ruleset.Media[name]; ok {
 		asset, found, imageFile = ss.Assets[assetID], true, true
 	} else {
@@ -408,7 +420,11 @@ func (s *Server) downloadLibraryFile(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, path.Base(name), time.Time{}, file)
 		return
 	}
-	w.Header().Set("Content-Type", "application/toml; charset=utf-8")
+	contentType := "application/toml; charset=utf-8"
+	if strings.EqualFold(path.Ext(name), ".json") {
+		contentType = "application/json"
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(name)))
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
@@ -431,6 +447,7 @@ func cloneLibrarySession(ss *Session) *Session {
 	candidate.CharacterInstances = maps.Clone(ss.CharacterInstances)
 	candidate.CharacterSources = maps.Clone(ss.CharacterSources)
 	candidate.UnknownTOML = maps.Clone(ss.UnknownTOML)
+	candidate.AppearancePacks = maps.Clone(ss.AppearancePacks)
 	candidate.LibraryDirectories = append([]string(nil), ss.LibraryDirectories...)
 	return &candidate
 }
@@ -530,6 +547,10 @@ func deleteLibraryFile(ss *Session, p string) error {
 	if _, ok := ss.UnknownTOML[p]; ok {
 		delete(ss.UnknownTOML, p)
 		return nil
+	}
+	if _, ok := ss.AppearancePacks[p]; ok {
+		delete(ss.AppearancePacks, p)
+		return ss.compileAppearancePacks()
 	}
 	return fmt.Errorf("unknown library file %q", p)
 }
@@ -647,6 +668,11 @@ func applyLibraryOperation(ss *Session, req libraryRequest) error {
 			nextUnknown[move(p)] = v
 		}
 		ss.UnknownTOML = nextUnknown
+		nextPacks := make(map[string]string, len(ss.AppearancePacks))
+		for p, source := range ss.AppearancePacks {
+			nextPacks[move(p)] = source
+		}
+		ss.AppearancePacks = nextPacks
 		for id, src := range ss.CharacterSources {
 			if src.FileName != "" {
 				name := move(src.FileName)
@@ -750,8 +776,10 @@ func (s *Server) libraryOperation(w http.ResponseWriter, r *http.Request) {
 		}
 		oldRuleset, oldCharacters, oldSources, oldAssets := ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets
 		oldDirs, oldUnknown, oldDirty, oldRegRev, oldCharRev, oldLibraryRev := ss.LibraryDirectories, ss.UnknownTOML, s.dirty, ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision
+		oldPacks := ss.AppearancePacks
 		ss.Ruleset, ss.CharacterInstances, ss.CharacterSources = candidate.Ruleset, candidate.CharacterInstances, candidate.CharacterSources
 		ss.LibraryDirectories, ss.UnknownTOML = candidate.LibraryDirectories, candidate.UnknownTOML
+		ss.AppearancePacks = candidate.AppearancePacks
 		if req.Operation == "deleteFile" {
 			ss.Assets = cloneAssetRegistry(ss.Assets)
 			refreshAssetOrphans(ss, time.Now())
@@ -769,6 +797,7 @@ func (s *Server) libraryOperation(w http.ResponseWriter, r *http.Request) {
 		if err := s.saveCampaignLocked(ss); err != nil {
 			ss.Ruleset, ss.CharacterInstances, ss.CharacterSources, ss.Assets = oldRuleset, oldCharacters, oldSources, oldAssets
 			ss.LibraryDirectories, ss.UnknownTOML = oldDirs, oldUnknown
+			ss.AppearancePacks = oldPacks
 			ss.RegistryRevision, ss.CharacterRevision, ss.LibraryRevision = oldRegRev, oldCharRev, oldLibraryRev
 			s.dirty = oldDirty
 			fail(w, http.StatusInternalServerError, err.Error())

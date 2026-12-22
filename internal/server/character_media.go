@@ -25,14 +25,18 @@ func characterPortraitAsset(ss *Session, c CharacterInstance) string {
 
 func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		CharacterID string `json:"characterId"`
-		AssetID     string `json:"assetId"`
-		Text        string `json:"text"`
-		// When only editing the text, preserve unresolved portable paths too.
-		KeepImage bool `json:"keepImage"`
-		Propagate bool `json:"propagate,omitempty"`
+		CharacterID string  `json:"characterId"`
+		AssetID     string  `json:"assetId"`
+		Text        *string `json:"text"`
+		// Preserve the current artwork, including unresolved portable paths.
+		KeepImage     bool    `json:"keepImage"`
+		AvatarAssetID *string `json:"avatarAssetId,omitempty"`
+		ResetAvatar   bool    `json:"resetAvatar,omitempty"`
+		Propagate     bool    `json:"propagate,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || defs.ValidateText("portrait text", req.Text, 8192, true) != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil ||
+		req.Text != nil && defs.ValidateText("portrait text", *req.Text, 8192, true) != nil ||
+		req.ResetAvatar && req.AvatarAssetID != nil {
 		fail(w, 400, "Некорректный артворк или слишком длинное описание")
 		return
 	}
@@ -44,7 +48,9 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 		}
 		old := ss.CharacterInstances[req.CharacterID]
 		next := old
-		next.PortraitText = strings.TrimSpace(req.Text)
+		if req.Text != nil {
+			next.PortraitText = strings.TrimSpace(*req.Text)
+		}
 		if !req.KeepImage {
 			if req.AssetID != "" && (!raster.UniversalMedia(ss.Assets[req.AssetID]) || !(req.AssetID == characterPortraitAsset(ss, old) || avatarAssetVisibleTo(ss, m, req.AssetID))) {
 				fail(w, 403, "Изображение недоступно")
@@ -52,7 +58,19 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 			}
 			next.PortraitAssetID, next.PortraitPath = req.AssetID, ""
 		}
-		if next.PortraitAssetID == old.PortraitAssetID && next.PortraitPath == old.PortraitPath && next.PortraitText == old.PortraitText {
+		if req.ResetAvatar && (old.AvatarAssetID != nil || old.ArtworkPath != "") {
+			next = ResetAvatarOverride(next)
+		}
+		if avatar := req.AvatarAssetID; avatar != nil && (old.AvatarAssetID == nil || *old.AvatarAssetID != *avatar || old.ArtworkPath != "") {
+			if *avatar != "" && (!raster.IsCharacterArtworkAsset(ss.Assets[*avatar]) || !avatarAssetVisibleTo(ss, m, *avatar)) {
+				fail(w, 403, "Аватар недоступен")
+				return
+			}
+			next = WithAvatarOverride(next, *avatar)
+		}
+		imageChanged := next.PortraitAssetID != old.PortraitAssetID || next.PortraitPath != old.PortraitPath ||
+			next.AvatarAssetID != old.AvatarAssetID || next.ArtworkPath != old.ArtworkPath
+		if !imageChanged && next.PortraitText == old.PortraitText {
 			reply(w, map[string]any{"assetId": characterPortraitAsset(ss, old), "text": old.PortraitText})
 			return
 		}
@@ -73,7 +91,7 @@ func (s *Server) setCharacterPortrait(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "Ошибка сохранения артворка")
 			return
 		}
-		if next.PortraitAssetID != old.PortraitAssetID || next.PortraitPath != old.PortraitPath {
+		if imageChanged {
 			s.publishCharacterTokens(ss, mutation.changedCharacters)
 		}
 		s.refreshCharacterWatches(ss, mutation.changedCharacters, false)

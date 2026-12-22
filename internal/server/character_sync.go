@@ -295,7 +295,7 @@ func (s *Server) readCharacterCatalog(w http.ResponseWriter, request *http.Reque
 			response.Presets = make([]presetSummary, 0, len(page))
 			for _, presetID := range page {
 				preset := registry.Presets[presetID]
-				response.Presets = append(response.Presets, presetSummary{Appearance: previewAppearance(&preset), ID: preset.ID, Name: preset.Name, Kind: preset.Kind, AvatarAssetID: resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID})
+				response.Presets = append(response.Presets, presetSummary{Appearance: registry.previewAppearance(&preset), ID: preset.ID, Name: preset.Name, Kind: preset.Kind, AvatarAssetID: resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID})
 			}
 			response.NextCursor = next
 		case "actions":

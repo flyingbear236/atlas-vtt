@@ -35,11 +35,18 @@ const imageSize=img=>({width:img.naturalWidth,height:img.naturalHeight});
 function geometryFor(layer,img,placement,mode){return artworkGeometry(frameSize(layer),imageSize(img),placement,mode);}
 function paint(layer,img,placement,mode){const g=geometryFor(layer,img,placement,mode);if(!g)return;Object.assign(img.style,{width:`${g.width}px`,height:`${g.height}px`,left:`${g.left}px`,top:`${g.top}px`,opacity:g.opacity});img.style.setProperty('--art-feather',`${g.feather}px`);}
 // Each layer owns at most one URL. Previews can borrow an already loaded sheet URL.
-class ArtworkImage {
- constructor(img,load,ready){Object.assign(this,{img,load,ready});this.id='';this.url='';}
- clear(){this.controller?.abort();this.controller=null;if(this.url)URL.revokeObjectURL(this.url);this.url='';this.id='';this.img.removeAttribute('src');this.img.hidden=true;}
- async set(id,scope,onError,existingURL){
-  if(this.id===id&&this.scope===scope)return;
+export class ArtworkImage {
+ constructor(img,load,ready,retryOnFailure=false){Object.assign(this,{img,load,ready,retryOnFailure});this.id='';this.url='';}
+ clear(){
+  clearTimeout(this.retryTimer);
+  this.controller?.abort();this.controller=null;
+  if(this.url)URL.revokeObjectURL(this.url);
+  this.url='';this.id='';this.failed=false;this.img.removeAttribute('src');this.img.hidden=true;
+ }
+ async set(id,scope,onError,existingURL,retry=false){
+  const same=this.id===id&&this.scope===scope;
+  if(same&&(!this.failed||!retry&&performance.now()<this.retryAt))return;
+  const wasFailed=same&&this.failed;
   this.clear();this.scope=scope;this.id=id;if(!id)return;
   const controller=this.controller=new AbortController();
   try{
@@ -53,8 +60,11 @@ class ArtworkImage {
    this.img.hidden=false;this.ready();
   }catch(e){
    if(!controller.signal.aborted){
-    diag('warn','character.artwork_failed',{asset:id,...failureMetadata(e)});
-    this.clear();this.id=id;this.scope=scope;onError?.(e);
+    diag('warn','character.artwork_failed',failureMetadata(e));
+    this.clear();this.id=id;this.scope=scope;this.failed=true;this.retryAt=performance.now()+1500;
+    if(this.retryOnFailure&&!wasFailed){
+     this.retryTimer=setTimeout(()=>this.set(id,scope,onError,undefined,true),1500);
+    }else onError?.(e);
    }
   }finally{if(this.controller===controller)this.controller=null;}
  }
@@ -144,7 +154,7 @@ export class CharacterArtwork {
   const {head,avatar,load}=this;
   this.prefs=artworkPreferences();this.snapshot=null;this.scope='';this.asset='';
   const {layer,img}=makeLayer();this.layer=layer;this.img=img;
-  this.media=new ArtworkImage(img,load,()=>this.resize());
+  this.media=new ArtworkImage(img,load,()=>this.resize(),true);
   this.trigger=button('',()=>this.open('art'),'art-hit');this.trigger.hidden=true;
   this.artLabel=node('span','art-label');this.trigger.append(this.artLabel);
   head.prepend(layer,this.trigger);layer.hidden=true;
@@ -168,7 +178,7 @@ export class CharacterArtwork {
   handle.onlostpointercapture=e=>{if(drag?.id!==e.pointerId)return;if(drag.character===this.snapshot?.characterId)setHeight(this.prefs.headerHeight,true);drag=null;};
   handle.onkeydown=e=>{if(!['ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();setHeight(this.prefs.headerHeight+(e.key==='ArrowDown'?12:-12),true);};
   const dialog=this.dialog=node('dialog','character-artwork-dialog');document.body.append(dialog);
-  dialog.setAttribute('aria-labelledby','artEditorTitle');
+  dialog.setAttribute('aria-label','Редактирование оформления персонажа');
   dialog.oncancel=e=>{e.preventDefault();this.close();};
   dialog.onclick=e=>{if(e.target===dialog)this.close();};
  }
@@ -179,13 +189,13 @@ export class CharacterArtwork {
   const scope=this.context(),id=snapshot?.characterId||'';
   if(!id||!scope){this.reset();return;}
   const changed=this.scope!==scope||this.snapshot?.characterId!==id;
-  if(changed){this.close(true);this.scope=scope;this.prefs=this.loadPreferences(scope,id);}
+  if(changed){this.close(true);this.media.clear();this.scope=scope;this.prefs=this.loadPreferences(scope,id);}
   const asset=snapshot.portraitAssetId||'';
   this.snapshot=snapshot;
-  if(changed||this.asset!==asset){
-   this.asset=asset;this.media.set(asset,scope,e=>this.toast(e.message));
-   this.render();
-  }
+  const assetChanged=this.asset!==asset;
+  this.asset=asset;
+  this.media.set(asset,scope,e=>this.toast(e.message));
+  if(changed||assetChanged)this.render();
   this.trigger.hidden=!editable;this.handle.hidden=!editable||!asset;
   const label=asset?'Изменить артворк':'Загрузить артворк';
   if(this.trigger.getAttribute('aria-label')!==label){
@@ -195,6 +205,7 @@ export class CharacterArtwork {
  }
  syncAvatar(editable,has){
   this.avatar.disabled=!editable;
+  if(!editable)this.close(true);
   const text=editable?(has?'Изменить аватар':'Загрузить аватар'):'Аватар персонажа';
   if(this.avatar.getAttribute('aria-label')===text)return;
   this.avatar.setAttribute('aria-label',text);this.avatarLabel.replaceChildren(icon('upload'),text);
@@ -211,15 +222,11 @@ export class CharacterArtwork {
   this.resize();
  }
  close(force=false){
-  const d=this.draft;if(!d)return;
-  if(!force){
-   if(d.busy||d.zones.some(z=>z.loading)){d.closing=true;return;}
-   if(d.error&&!confirm('Изменения не сохранены. Закрыть окно?'))return;
-   if(!d.error&&d.zones.some(z=>z.dirty)){d.closing=true;d.flush();return;}
-  }
-  clearTimeout(d.timer);d.controller.abort();if(d.picking)this.cancelPick();d.observer.disconnect();
+  const d=this.draft;if(!d||d.busy&&!force)return;
+  d.controller.abort();if(d.picking)this.cancelPick();d.observer.disconnect();
   for(const z of d.zones)z.preview.clear();
   this.draft=null;this.dialog.close();this.dialog.replaceChildren();
+  if(!force)this.onClose?.();
  }
  open(target='art',file){
   const trigger=target==='avatar'?this.avatar:this.trigger;
@@ -233,68 +240,87 @@ export class CharacterArtwork {
   const d=this.draft={controller:new AbortController(),zones:[art,avatar],busy:false};
   const signal=d.controller.signal;
   const panel=node('div','art-editor'),top=node('div','art-editor-head');
-  const title=node('h1','','Артворк персонажа');title.id='artEditorTitle';
+  const modes=node('div','art-editor-modes');
+  modes.setAttribute('role','group');modes.setAttribute('aria-label','Область редактирования');
+  const artMode=button('Артворк',()=>select(art));
+  const avatarMode=button('Аватар',()=>select(avatar));
+  modes.append(artMode,avatarMode);
   const close=button('',()=>this.close(),'art-close');close.setAttribute('aria-label','Закрыть');close.append(icon('close'));
-  top.append(title,close,node('p','','Загрузите картинку, связанную с вашим персонажем: она отобразится в листе персонажа, а другие увидят её, зажав клавишу Alt.'));
+  top.append(modes,close);
   const wrap=node('div','art-preview-wrap'),frame=node('div','character-artwork-preview-frame');
   frame.append(art.hit,previewIdentity(identity,avatar.hit));
-  const tools=node('div','art-tools'),help=node('p','art-help'),editing=node('span','art-target');
-  editing.setAttribute('aria-live','polite');
+  const tools=node('div','art-tools'),sources=node('div','art-source-tools'),help=node('p','art-help');
   const fileInput=node('input');fileInput.type='file';fileInput.hidden=true;fileInput.accept='image/png,image/jpeg,image/webp';
   const upload=button('',()=>fileInput.click()),library=button('Из медиатеки',async()=>{
    if(d.busy||d.picking)return;
-   d.picking=true;clearTimeout(d.timer);
+   d.picking=true;draw();
    const zone=active;
    try{
     const asset=await this.pick(id,zone.avatar);
     if(!signal.aborted&&asset&&asset!==zone.source)await change(zone,asset);
    }catch(e){if(!signal.aborted)report(e.message,true);}
-   finally{d.picking=false;schedule();}
+   finally{d.picking=false;if(!signal.aborted)draw();}
   },'art-library');
   const remove=button('Убрать',()=>change(active,''),'art-remove');
+  const restore=button('Вернуть аватар шаблона',()=>change(avatar,identity.presetAvatar,true));
+  const retry=button('Повторить загрузку',()=>load(active,undefined,true));
   const uploadLabel=node('span');upload.append(icon('upload'),uploadLabel);library.prepend(icon('folder'));remove.prepend(icon('trash'));
-  tools.append(editing,upload,library,remove,fileInput);
+  sources.append(upload,library);
+  tools.append(sources,remove,restore,retry,fileInput);
   const fields=node('div','art-fields'),zoom=range('Масштаб',20,1200),brightness=range('Яркость',10,100);
   fields.append(zoom.field,brightness.field);
   const footer=node('div','art-footer'),status=node('span');status.setAttribute('role','status');
-  const done=button('Готово',()=>this.close(),'primary');
-  footer.append(status,done);wrap.append(frame,tools,help);panel.append(top,wrap,fields,footer);dialog.append(panel);
+  const cancel=button('Отмена',()=>this.close());
+  const done=button(identity.setPresetAvatar?'Применить к черновику':'Сохранить оформление',()=>save(),'primary');
+  footer.append(status,cancel,done);wrap.append(frame,tools,help);panel.append(top,wrap,fields,footer);dialog.append(panel);
+  const isGenerated=zone=>!!identity.generated&&zone.avatar&&zone.source===identity.generated;
   const syncFields=()=>{
-   const {source,img,p}=active,locked=!source||img.hidden||d.busy;
+   const {source,img,p}=active,locked=!source||img.hidden||d.busy||isGenerated(active);
    zoom.update(p.zoom,locked);brightness.update(art.p.opacity,locked);
+  };
+  const syncSave=()=>{
+   done.disabled=d.busy||d.picking||d.zones.some(z=>z.loading||z.changed&&z.replacement&&!z.reset&&z.img.hidden)||
+    !(art.changed||art.adjusted||avatar.changed||avatar.cropped);
+   restore.hidden=active!==avatar||!identity.canRestore||avatar.reset&&!avatar.cropped||
+    !avatar.changed&&!avatar.cropped&&identity.inheritsAvatar;
   };
   const draw=()=>{
    if(this.head.clientWidth)frame.style.aspectRatio=this.head.clientWidth+'/'+this.head.clientHeight;
    for(const zone of d.zones)zone.draw(active);
-   const {source,avatar}=active;
-   editing.textContent=avatar?'Редактируется: аватар':'Редактируется: артворк';
-   zoom.input.min=avatar?100:20;zoom.input.max=avatar?400:1200;
-   brightness.field.hidden=avatar;syncFields();
-   upload.disabled=library.disabled=remove.disabled=done.disabled=d.busy;
-   remove.hidden=!source;
+   const {source,avatar:editingAvatar}=active;
+   const locked=d.busy||d.picking;
+   artMode.setAttribute('aria-pressed',String(!editingAvatar));
+   avatarMode.setAttribute('aria-pressed',String(editingAvatar));
+   artMode.disabled=art.hit.disabled||locked;
+   avatarMode.disabled=avatar.hit.disabled||locked;
+   zoom.input.min=editingAvatar?100:20;zoom.input.max=editingAvatar?400:1200;
+   brightness.field.hidden=editingAvatar;syncFields();
+   upload.disabled=library.disabled=remove.disabled=restore.disabled=retry.disabled=locked;
+   close.disabled=cancel.disabled=d.busy;
+   remove.hidden=!source||isGenerated(active);
+   retry.hidden=!active.preview?.failed;
    uploadLabel.textContent=source?'Заменить':'Загрузить';
-   help.textContent=source?'Перетащите изображение, чтобы выбрать кадр. Колесо мыши меняет масштаб.':'Нажмите на свободную область превью или перетащите сюда изображение.';
+   help.textContent=isGenerated(active)?'Аватар создан из сохранённой внешности персонажа.':source?'Перетащите изображение, чтобы выбрать кадр. Колесо мыши меняет масштаб.':'Нажмите на свободную область превью или перетащите сюда изображение.';
+   syncSave();
   };
   const report=(message,error=false)=>{status.textContent=message;status.classList.toggle('art-error',error);};
-  const failed=e=>{if(this.draft===d){report(e.message,true);d.closing=false;d.error=true;}};
   d.observer=new ResizeObserver(draw);d.observer.observe(frame);d.observer.observe(this.head);
-  const schedule=()=>{
-   clearTimeout(d.timer);
-   if(art.dirty&&!signal.aborted&&!d.busy&&!d.picking&&!d.error&&!d.zones.some(z=>z.loading))d.timer=setTimeout(d.flush,650);
-  };
-  const load=(zone,existingURL)=>zone.preview.set(zone.source,scope,e=>{
-   if(zone.changed)failed(e);else report(e.message,true);
-  },existingURL);
-  const change=async(zone,value)=>{
-   if(d.busy||signal.aborted||zone.hit.disabled)return;
-   clearTimeout(d.timer);report('');d.error=false;
-   zone.source=value;zone.p=initial(zone.avatar);zone.changed=true;zone.cropped=false;zone.dirty=false;
-   const loading=zone.loading=load(zone);draw();await loading;
+  const load=async(zone,existingURL,retry=false)=>{
+   report('');
+   const loading=zone.loading=zone.preview.set(zone.source,scope,e=>report(e.message,true),existingURL,retry);
+   draw();await loading;
    if(signal.aborted||zone.loading!==loading)return;
-   zone.loading=null;
-   if(value&&zone.img.hidden)return;
-   zone.dirty=true;schedule();
-   if(d.closing)this.close();
+   zone.loading=null;draw();
+  };
+  const change=(zone,value,reset=false)=>{
+   if(d.busy||signal.aborted||zone.hit.disabled)return;
+   zone.source=value||(zone.avatar?identity.generated:'');
+   zone.replacement=value;
+   zone.reset=reset;
+   zone.p=initial(zone.avatar);
+   zone.changed=true;
+   zone.cropped=false;
+   return load(zone);
   };
   const accept=(zone,f)=>{
    if(!f)return;
@@ -304,37 +330,34 @@ export class CharacterArtwork {
    change(zone,f);
   };
   fileInput.onchange=()=>{accept(active,fileInput.files[0]);fileInput.value='';};
-  d.flush=async()=>{
-   if(signal.aborted||d.busy)return;
-   clearTimeout(d.timer);d.busy=true;report('Сохранение…');draw();
+  const save=async()=>{
+   if(signal.aborted||done.disabled)return;
+   d.busy=true;report('Сохранение…');draw();
    try{
-    if(art.dirty){
-     if(art.changed){
-      const asset=art.source instanceof Blob?await this.upload(id,art.source,signal):art.source;
-      if(signal.aborted)return;
-      const result=await this.save(id,asset,this.snapshot.instance?.portraitText||'',signal);
-      if(signal.aborted)return;
-      this.asset=art.source=result.assetId||'';art.changed=false;
-      this.media.set(this.asset,scope,e=>this.toast(e.message));
-     }
+    const avatarSource=avatar.cropped?await cropAvatar(avatar.img,avatar.p):avatar.changed&&!avatar.reset?avatar.replacement:undefined;
+    signal.throwIfAborted();
+    if(identity.setPresetAvatar)identity.setPresetAvatar(avatarSource);
+    else if(art.changed||avatar.changed||avatar.cropped){
+     const saved=await this.save(id,{
+      avatar:avatarSource,resetAvatar:!!avatar.reset&&!avatar.cropped,
+      portrait:art.changed?art.replacement:undefined
+     },signal);
+     if(!saved||signal.aborted){report('');return;}
+    }
+    if(art.changed||art.adjusted){
      const prefs={...this.prefs,header:{...art.p}};
-     if(!this.storePreferences(scope,id,prefs))throw Error('Браузер не сохранил настройки оформления');
-     this.prefs=prefs;this.render();art.dirty=false;
+     if(!this.storePreferences(scope,id,prefs))this.toast('Браузер не сохранил настройки кадра');
+     this.prefs=prefs;this.render();
     }
-    // Keep the original avatar available for reframing until the dialog closes.
-    if(d.closing&&avatar.dirty){
-     const next=avatar.cropped?await cropAvatar(avatar.img,avatar.p):avatar.source;
-     if(!signal.aborted)await identity.setAvatar(next);
-     avatar.dirty=false;
-    }
-    report('');
-   }catch(e){failed(e);}
-   finally{if(!signal.aborted){d.busy=false;draw();if(d.closing)this.close();}}
+    d.busy=false;this.close();
+   }catch(e){if(!signal.aborted)report(e.message,true);}
+   finally{if(!signal.aborted){d.busy=false;draw();}}
   };
   const update=next=>{
    const g=active.geometry(next);if(!g)return;
-   active.p={...next,x:g.x,y:g.y,zoom:g.zoom};active.cropped=true;active.dirty=true;
-   active.paint();syncFields();if(active===art)schedule();
+   active.p={...next,x:g.x,y:g.y,zoom:g.zoom};
+   if(active===avatar)active.cropped=true;else active.adjusted=true;
+   active.paint();syncFields();syncSave();
   };
   const zoomAt=(value,x=.5,y=.5)=>{
    if(zoom.input.disabled)return;
@@ -351,7 +374,7 @@ export class CharacterArtwork {
   brightness.input.oninput=()=>{if(active===art)update({...art.p,opacity:Number(brightness.input.value)/100});};
   let drag;
   const select=zone=>{
-   if(zone.hit.disabled||d.busy)return false;
+   if(zone.hit.disabled||d.busy||d.picking)return false;
    if(active!==zone){active=zone;drag=null;draw();}
    return true;
   };
@@ -386,7 +409,8 @@ export class CharacterArtwork {
     else zoomAt(p.zoom*(e.key==='-'?.9:1.1));
    };
   }
-  dialog.showModal();close.focus({preventScroll:true});draw();
+  draw();dialog.showModal();
+  (active===art?artMode:avatarMode).focus({preventScroll:true});
   for(const zone of d.zones){
    if(zone===active&&file)accept(zone,file);
    else load(zone,zone.avatar?identity.avatar:this.media.url);

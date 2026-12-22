@@ -871,7 +871,7 @@ func visitRulesetV04Problems(s RulesetSnapshot, checkCatalog bool, visit func(er
 			}
 			if err == nil && checkCatalog && (kind == "character" || kind == "preset") {
 				if raw, ok := fields.Values()["appearance"]; ok {
-					err = checkAppearance(raw)
+					err = s.Registry.checkAppearance(raw)
 				}
 			}
 			if err == nil {
@@ -966,11 +966,12 @@ func validateV04Namespace(kind, id string, fields *defs.RulesetFields, ids []str
 	return nil
 }
 
-func compileRulesetV04(files map[string]string, names []string, documents map[string]rulesource.V04Document, checkCatalog bool) (RulesetSnapshot, error) {
+func compileRulesetV04(files map[string]string, names []string, documents map[string]rulesource.V04Document, checkCatalog bool, catalog *appearanceCatalog) (RulesetSnapshot, error) {
 	snapshot, err := assembleRulesetV04(files, names, documents)
 	if err != nil {
 		return RulesetSnapshot{}, err
 	}
+	snapshot.Registry.appearance = catalog
 	if err := snapshot.prepareRulesetExpressionsWithCatalog(checkCatalog); err != nil {
 		return RulesetSnapshot{}, fmt.Errorf("ruleset package: %w", err)
 	}
