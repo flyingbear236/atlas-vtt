@@ -11,25 +11,20 @@ import (
 	"testing"
 )
 
-const testDependency = `{"id":"atlas.core","version":"2.0.0"}`
+const testDependency = `{"id":"atlas.core","version":"3.0.0"}`
 
 func testPack(id, dependencies, data, geometry string) json.RawMessage {
-	return json.RawMessage(fmt.Sprintf(`{"format":"atlas-appearance-pack","schemaVersion":2,
+	return json.RawMessage(fmt.Sprintf(`{"format":"atlas-appearance-pack","schemaVersion":3,
 		"id":%q,"version":"1.0.0","label":%q,"dependencies":[%s],"data":%s,"geometry":%s}`,
 		id, id, dependencies, data, geometry))
 }
 
 func testCatalog(t *testing.T, extra ...json.RawMessage) *Catalog {
 	t.Helper()
-	catalog, err := Load("")
+	raw := []json.RawMessage{defaultCore}
+	catalog, err := build(append(raw, extra...))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(extra) > 0 {
-		catalog, err = catalog.Studio(extra, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 	return catalog
 }
@@ -46,20 +41,54 @@ func materialize(t *testing.T, c *Catalog, seed string, f map[string]any) *Recor
 	return record
 }
 
+func TestOutfitRollPrecedesEraAndProfession(t *testing.T) {
+	pack := testPack("test.town", testDependency, `{"outfits":[
+		{"id":"coat","label":"Coat","clothes":"coat","weight":6,"tags":{"era":["medieval"],"profession":["citizen"]}},
+		{"id":"robe","label":"Robe","clothes":"robe","weight":2,"tags":{"era":["medieval"],"profession":["wizard"]}},
+		{"id":"suit","label":"Suit","clothes":"suit","weight":2,"tags":{"era":["modern"],"profession":["guard","citizen"]}}
+	]}`, `{"clothes":{"coat":"coat","robe":"robe","suit":"suit"},"templates":{
+		"coat":[["rect",70,170,80,40,"#113355"]],
+		"robe":[["rect",70,170,80,40,"#224466"]],
+		"suit":[["rect",70,170,80,40,"#335577"]]
+	}}`)
+	c := testCatalog(t, pack)
+	counts := map[string]int{}
+	for i := range 1000 {
+		r, err := c.GenerateNPC(fmt.Sprint(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := c.outfits[r.Outfit]; o == nil || !o.fitsRecord(r) {
+			t.Fatalf("outfit %q does not match %v", r.Outfit, r.Tags)
+		}
+		counts[r.Outfit]++
+	}
+	// A tag-first roll gives the suit 50% and each medieval outfit 25%.
+	for id, want := range map[string]int{"coat": 600, "robe": 200, "suit": 200} {
+		if got := counts["test.town:"+id]; got < want-60 || got > want+60 {
+			t.Fatalf("expected 6:2:2 outfit weights, got %v", counts)
+		}
+	}
+	r := materialize(t, c, "pinned", map[string]any{"era": "modern", "profession": "citizen"})
+	if r.Outfit != "test.town:suit" || r.Tag("profession") != "citizen" || r.Tag("era") != "modern" {
+		t.Fatal("wardrobe restrictions ignored", r)
+	}
+}
+
 func TestOutfitPacksAreIndependentAndDeduplicateByVisual(t *testing.T) {
 	a := testPack("test.a", testDependency, `{
-	  "eras":[{"id":"victorian","label":"Victorian"}],
-	  "professions":[{"id":"noble","label":"Noble"}],
+	  "eras":[{"id":"victorian","label":"Victorian"},{"id":"modern","label":"Modern"}],
+	  "professions":[{"id":"noble","label":"Noble"},{"id":"guard","label":"Guard"}],
 	  "outfits":[
-	    {"id":"coat","label":"Travel coat","weight":2,"tags":{"era":["victorian","modern"],"profession":["noble","guard"]},"clothes":"atlas.core:none"},
+	    {"id":"coat","label":"Travel coat","weight":2,"tags":{"era":["victorian","modern"],"profession":["noble","guard"]},"clothes":"travel"},
 	    {"id":"formal","label":"Formal coat","weight":3,"tags":{"era":["victorian"],"profession":["noble"]},"clothes":"coat"}
 	  ]
-	}`, `{"clothes":{"coat":"coat"},"templates":{"coat":[["rect",70,170,80,40,"#113355"]]}}`)
+	}`, `{"clothes":{"coat":"coat","travel":"travel"},"templates":{"coat":[["rect",70,170,80,40,"#113355"]],"travel":[["rect",65,170,90,40,"#112233"]]}}`)
 	b := testPack("test.b", testDependency+`,{"id":"test.a","version":"1.0.0"}`, `{
 	  "outfits":[
 	    {"id":"coat","label":"Different name","weight":1,"tags":{"era":["victorian"],"profession":["noble"]},"clothes":"empty"}
 	  ]
-	}`, `{"clothes":{"empty":"empty"},"templates":{"empty":[]}}`)
+	}`, `{"clothes":{"empty":"empty"},"templates":{"empty":[["rect",65,170,90,40,"#112233"]]}}`)
 	base, both, reordered := testCatalog(t, a), testCatalog(t, a, b), testCatalog(t, b, a)
 	if !bytes.Equal(both.JSON, reordered.JSON) || both.Revision != reordered.Revision {
 		t.Fatal("package order changed the catalog")
@@ -107,28 +136,30 @@ func TestOutfitPacksAreIndependentAndDeduplicateByVisual(t *testing.T) {
 
 func slotPacks() (json.RawMessage, json.RawMessage) {
 	authored := testPack("test.looks", testDependency, `{
+      "eras":[{"id":"modern","label":"Modern"}],
+      "professions":[{"id":"guard","label":"Guard"},{"id":"shooter","label":"Shooter"}],
 	  "palettes":{"velvet":[{"id":"red","label":"Red","main":"#660022","shade":"#330011","trim":"#ffeecc"}]},
 	  "headwearFittings":{"hat":{"seat":78,"top":44,"cut":null}},
 	  "outfits":[
-	    {"id":"fixed","label":"Fixed","clothes":"atlas.core:none","palette":"velvet","slots":{"headwear":{"mode":"fixed","default":"bow"}}},
-	    {"id":"open","label":"Open","clothes":"atlas.core:none","palette":"velvet","slots":{
+	    {"id":"fixed","label":"Fixed","clothes":"coat","palette":"velvet","slots":{"headwear":{"mode":"fixed","default":"bow"}}},
+	    {"id":"open","label":"Open","clothes":"coat","palette":"velvet","slots":{
 	      "headwear":{"mode":"open","default":"bow","replaceChance":1,"accept":["formal"],"exclude":["military"]},
 	      "neckwear":{"mode":"open","chance":1,"accept":["jewelry"]},
 	      "earwear":{"mode":"open","chance":1,"accept":["jewelry"]}
 	    }},
-	    {"id":"limited","label":"Limited","clothes":"atlas.core:none","palette":"velvet","maxSlotChanges":1,"slots":{
+	    {"id":"limited","label":"Limited","clothes":"coat","palette":"velvet","maxSlotChanges":1,"slots":{
 	      "headwear":{"mode":"open","default":"bow","replaceChance":1,"accept":["formal"],"exclude":["military"]},
 	      "neckwear":{"mode":"open","chance":1,"accept":["jewelry"]}
 	    }},
-	    {"id":"locked","label":"Locked","clothes":"atlas.core:none","palette":"velvet","maxSlotChanges":0,"slots":{
+	    {"id":"locked","label":"Locked","clothes":"coat","palette":"velvet","maxSlotChanges":0,"slots":{
 	      "headwear":{"mode":"open","default":"bow","replaceChance":1,"accept":["formal"],"exclude":["military"]}
 	    }},
-	    {"id":"mask","label":"Mask","clothes":"atlas.core:none","palette":"velvet","slots":{
+	    {"id":"mask","label":"Mask","clothes":"coat","palette":"velvet","slots":{
 	      "facewear":{"mode":"fixed","default":"mask"},
 	      "eyewear":{"mode":"open","chance":1},
 	      "neckwear":{"mode":"pool","chance":1,"items":["chain"]}
 	    }},
-	    {"id":"conflict","label":"Conflict","clothes":"atlas.core:none","palette":"velvet","slots":{
+	    {"id":"conflict","label":"Conflict","clothes":"coat","palette":"velvet","slots":{
 	      "facewear":{"mode":"pool","chance":1,"items":["mask"]},
 	      "eyewear":{"mode":"pool","chance":1,"items":["glasses"]}
 	    }}
@@ -139,7 +170,8 @@ func slotPacks() (json.RawMessage, json.RawMessage) {
 	    {"id":"chain","label":"Chain","slot":"neckwear","geometry":"chain"},
 	    {"id":"glasses","label":"Glasses","slot":"eyewear","geometry":"glasses"}
 	  ]
-	}`, `{"templates":{
+	}`, `{"clothes":{"coat":"coat"},"templates":{
+      "coat":[["rect",70,170,80,40,"$cloth.main"]],
 	  "bow":[["rect",96,51,28,12,"#0044aa"]],
 	  "mask":[["rect",70,112,80,45,"#003300"]],
 	  "chain":[["ellipse",110,190,20,6,"#ffcc11"]],
@@ -185,7 +217,7 @@ func TestSlotModesCompatibilityAndConflicts(t *testing.T) {
 	want(newRecord, "neckwear", "test.jewelry:choker")
 	want(newRecord, "earwear", "test.jewelry:earring")
 	if old.OutfitHash != newRecord.OutfitHash || old.Choices.Hair != newRecord.Choices.Hair ||
-		old.Tag("variation") != newRecord.Tag("variation") || old.Choices.HairShape != newRecord.Choices.HairShape {
+		old.Tag("variation") != newRecord.Tag("variation") || !reflect.DeepEqual(old.Choices.Traits, newRecord.Choices.Traits) {
 		t.Fatal("adding a slot candidate changed an independent choice")
 	}
 	restored, _ := json.Marshal(old)
@@ -231,6 +263,28 @@ func TestSlotModesCompatibilityAndConflicts(t *testing.T) {
 	}
 }
 
+func TestWardrobeTagInferenceAndImportBoundaries(t *testing.T) {
+	clothes := testPack("test.a", testDependency,
+		`{"outfits":[{"id":"coat","label":"Coat","clothes":"coat","tags":{"era":["modern"],"profession":["custom"]}}]}`,
+		`{"clothes":{"coat":"coat"},"templates":{"coat":[["rect",70,170,80,40,"#113355"]]}}`)
+	labels := testPack("test.b", testDependency, `{"eras":[{"id":"modern","label":"Modern age"}]}`, `{}`)
+	c := testCatalog(t, clothes, labels)
+	if c.eras["modern"].Label != "Modern age" || c.professions["custom"].Label != "custom" {
+		t.Fatal("declared labels must win over inferred tags")
+	}
+	v2 := strings.Replace(string(clothes), `"schemaVersion":3`, `"schemaVersion":2`, 1)
+	for _, invalid := range []string{
+		strings.Replace(v2, "test.a", coreID, 1),
+		strings.Replace(v2, `"outfits":`, `"species":[],"outfits":`, 1),
+		strings.Replace(v2, `"templates":`, `"anatomies":{},"templates":`, 1),
+		strings.Replace(v2, `"label":"Coat"`, `"label":"Coat","label":"Duplicate"`, 1),
+	} {
+		if _, err := ImportWardrobe([]byte(invalid)); err == nil {
+			t.Fatal("invalid wardrobe accepted", invalid)
+		}
+	}
+}
+
 func TestPackValidation(t *testing.T) {
 	base := testCatalog(t)
 	a, b := slotPacks()
@@ -249,8 +303,9 @@ func TestPackValidation(t *testing.T) {
 	}{
 		{"missing dependency", []json.RawMessage{cycleA}},
 		{"cyclic dependency", []json.RawMessage{cycleA, cycleB}},
-		{"incompatible version", []json.RawMessage{replace(a, `"version":"2.0.0"`, `"version":"9.0.0"`)}},
-		{"undeclared cross-pack reference", []json.RawMessage{replace(a, testDependency, "")}},
+		{"incompatible version", []json.RawMessage{replace(a, `"version":"3.0.0"`, `"version":"9.0.0"`)}},
+		{"undeclared cross-pack reference", []json.RawMessage{replace(json.RawMessage(clothesV3), testDependency, "")}},
+		{"unsupported pack schema", []json.RawMessage{replace(a, `"schemaVersion":3`, `"schemaVersion":2`)}},
 		{"duplicate local ID", []json.RawMessage{replace(a, `"id":"open"`, `"id":"fixed"`)}},
 		{"duplicate JSON key", []json.RawMessage{replace(a, `"id":"fixed"`, `"id":"fixed","id":"duplicate"`)}},
 		{"unknown geometry", []json.RawMessage{replace(b, `"geometry":"tiara"`, `"geometry":"missing"`)}},
@@ -269,13 +324,12 @@ func TestPackValidation(t *testing.T) {
 	}
 }
 
-func TestBundledPortraitsRenderFromServerRecords(t *testing.T) {
-	c := testCatalog(t)
-	count := map[string]int{}
+func TestOptionalPacksRenderFromServerRecords(t *testing.T) {
+	a, b := slotPacks()
+	c := testCatalog(t, a, b)
 	var records []*Record
 	for _, id := range keys(c.outfits) {
 		o := c.outfits[id]
-		count[c.owners["outfit/"+id]]++
 		// Try each supported anatomy and pin the outfit. The browser test
 		// exercises the resulting canvas command stream without a browser.
 		for _, species := range o.species {
@@ -283,12 +337,7 @@ func TestBundledPortraitsRenderFromServerRecords(t *testing.T) {
 			records = append(records, materialize(t, c, id+":"+species, f))
 		}
 	}
-	if count["atlas.core"] != 26 || count["atlas.future"] != 5 ||
-		count["atlas.modern.bandit"] != 23 || count["atlas.modern.soldier"] != 21 {
-		t.Fatal(count)
-	}
-	a, b := slotPacks()
-	studio := testCatalog(t, a, b)
+	studio := c
 	example := materialize(t, studio, "render-test", map[string]any{
 		"outfit": "test.looks:open", "species": "hare", "gender": "female", "era": "modern", "profession": "guard",
 	})
@@ -317,11 +366,11 @@ func TestBundledPortraitsRenderFromServerRecords(t *testing.T) {
 func TestMoreThan32OutfitsCanShareScope(t *testing.T) {
 	var outfits []string
 	for i := 0; i < 40; i++ {
-		outfits = append(outfits, fmt.Sprintf(`{"id":"coat_%d","label":"Coat %d","clothes":"atlas.core:none",
+		outfits = append(outfits, fmt.Sprintf(`{"id":"coat_%d","label":"Coat %d","clothes":"coat",
 			"tags":{"era":["modern"],"profession":["guard"]}}`, i, i))
 	}
-	c := testCatalog(t, testPack("test.bulk", testDependency, `{"outfits":[`+strings.Join(outfits, ",")+`]}`, `{}`))
-	if got := c.outfitIndex["profession"]["guard"]; len(got) <= 40 || !slices.Contains(got, c.outfits["test.bulk:coat_39"]) {
+	c := testCatalog(t, testPack("test.bulk", testDependency, `{"eras":[{"id":"modern","label":"Modern"}],"professions":[{"id":"guard","label":"Guard"}],"outfits":[`+strings.Join(outfits, ",")+`]}`, `{"clothes":{"coat":"coat"},"templates":{"coat":[["rect",70,170,80,40,"#113355"]]}}`))
+	if got := c.outfitIndex["profession"]["guard"]; len(got) < 40 || !slices.Contains(got, c.outfits["test.bulk:coat_39"]) {
 		t.Fatal("catalog failed to index additional outfits")
 	}
 }

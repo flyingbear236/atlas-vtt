@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
+	"slices"
 
 	"planar/internal/appearance"
 )
@@ -20,6 +22,25 @@ type appearanceStudioConfig struct {
 	Off   []string          `json:"off,omitempty"`
 }
 
+func savedStudioConfig(data json.RawMessage) (appearanceStudioConfig, error) {
+	var config appearanceStudioConfig
+	if len(data) == 0 {
+		return config, nil
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return config, err
+	}
+	// Only the server provides Core. Ignore obsolete preview uploads.
+	config.Extra = slices.DeleteFunc(config.Extra, func(entry json.RawMessage) bool {
+		var p struct {
+			ID            string
+			SchemaVersion int
+		}
+		return json.Unmarshal(entry, &p) == nil && (p.ID == "atlas.core" || p.SchemaVersion != appearance.PackSchemaVersion)
+	})
+	return config, nil
+}
+
 func readStudioConfig(w http.ResponseWriter, r *http.Request, request any, config *appearanceStudioConfig) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	decoder := json.NewDecoder(r.Body)
@@ -28,6 +49,21 @@ func readStudioConfig(w http.ResponseWriter, r *http.Request, request any, confi
 		len(config.Extra) > 24 || len(config.Off) > 48 {
 		fail(w, 400, "Выберите до 24 пакетов внешности суммарным размером до 4 МБ")
 		return false
+	}
+	for i, entry := range config.Extra {
+		var header appearanceFileHeader
+		if err := json.Unmarshal(entry, &header); err != nil {
+			fail(w, 400, err.Error())
+			return false
+		}
+		if header.SchemaVersion == 2 {
+			upgraded, err := appearance.ImportWardrobe(entry)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return false
+			}
+			config.Extra[i] = upgraded
+		}
 	}
 	return true
 }
@@ -52,8 +88,12 @@ func (s *Server) campaignLooks(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	ss := s.lobbyAppearanceSession(r)
 	var stored json.RawMessage
+	var files map[string]string
+	var revision uint64
 	if ss != nil {
 		stored = ss.LobbyAppearance
+		files = maps.Clone(ss.AppearancePacks)
+		revision = ss.RegistryRevision
 	}
 	s.mu.Unlock()
 	if ss == nil {
@@ -62,10 +102,30 @@ func (s *Server) campaignLooks(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodGet {
-		if len(stored) == 0 {
-			stored = json.RawMessage("{}")
+		config, err := savedStudioConfig(stored)
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
 		}
-		reply(w, stored)
+		if r.URL.Query().Get("project") == "1" {
+			type summary struct {
+				appearance.Package
+				Label string `json:"label"`
+			}
+			files = activeProjectPacks(files)
+			project := make([]summary, 0, len(files))
+			for _, name := range slices.Sorted(maps.Keys(files)) {
+				var p summary
+				if err := json.Unmarshal([]byte(files[name]), &p); err != nil {
+					fail(w, 500, err.Error())
+					return
+				}
+				project = append(project, p)
+			}
+			reply(w, map[string]any{"config": config, "project": project})
+			return
+		}
+		reply(w, config)
 		return
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -107,7 +167,7 @@ func (s *Server) campaignLooks(w http.ResponseWriter, r *http.Request) {
 		reply(w, record)
 		return
 	}
-	compiled, err := catalog.Studio(req.Extra, req.Off)
+	compiled, err := catalog.Configure(activeProjectPacks(files), req.Extra, req.Off)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -135,13 +195,39 @@ func (s *Server) campaignLooks(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "Доступ к кампании изменился")
 			return
 		}
+		if ss.RegistryRevision != revision || !maps.Equal(files, ss.AppearancePacks) {
+			fail(w, http.StatusConflict, "Пакеты кампании изменились. Откройте примерочную заново.")
+			return
+		}
 		before, dirty := ss.LobbyAppearance, s.dirty
+		oldCatalog, oldCharacters := ss.Ruleset.Registry.appearance, ss.CharacterInstances
+		candidate := *ss
+		candidate.Ruleset.Registry.appearance = compiled
+		candidate.CharacterInstances = maps.Clone(oldCharacters)
+		changed, err := candidate.refreshAppearances()
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		ss.Ruleset.Registry.appearance = compiled
+		ss.CharacterInstances = candidate.CharacterInstances
+		ss.RegistryRevision++
+		if changed {
+			ss.CharacterRevision++
+		}
 		ss.LobbyAppearance, s.dirty = next, true
 		if err := s.saveCampaignLocked(ss); err != nil {
 			ss.LobbyAppearance, s.dirty = before, dirty
+			ss.Ruleset.Registry.appearance, ss.CharacterInstances = oldCatalog, oldCharacters
+			ss.RegistryRevision--
+			if changed {
+				ss.CharacterRevision--
+			}
 			fail(w, 500, "Ошибка сохранения")
 			return
 		}
+		s.publishRegistryChanged(ss)
+		s.refreshCharacterWatches(ss, nil, true)
 		reply(w, map[string]bool{"saved": true})
 	})
 }

@@ -125,6 +125,10 @@ formula = "target + 20"
 	sc.rebuildRuntime()
 	p := &peer{member: m, sceneID: sc.ID, activeTokenID: "a", floorID: floor}
 	first := visionForPeer(ss, sc, p, floor)
+	cachedRules := ss.movementRules
+	if cachedRules == nil {
+		t.Fatal("vision did not cache the rules for the observer")
+	}
 	if !first.seesPoint(floor, geom.ScenePoint{X: 25, Y: 0}) || first.seesPoint(floor, geom.ScenePoint{X: -25, Y: 0}) || first.seesPoint(floor, geom.ScenePoint{X: 250, Y: 0}) {
 		t.Fatalf("effective cone or computed range is incorrect: %+v", first.eyes[0].key.lens)
 	}
@@ -145,6 +149,9 @@ formula = "target + 20"
 	ss.CharacterRevision++
 	if lens := resolveVisionLens(ss, c.ID); lens.meters != 44 {
 		t.Fatalf("range bonus not applied: %v", lens.meters)
+	}
+	if ss.movementRules != cachedRules {
+		t.Fatal("a character effect needlessly rebuilt the vision rules")
 	}
 	c.EffectIDs = []string{"blind"}
 	ss.CharacterInstances[c.ID] = c

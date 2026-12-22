@@ -3,6 +3,7 @@ package server
 import (
 	"container/heap"
 	"math"
+	"reflect"
 	"slices"
 	"time"
 
@@ -23,13 +24,16 @@ type npcWireStep struct {
 }
 
 type npcWirePlan struct {
-	Version uint64            `json:"version"`
-	Token   *Token            `json:"token,omitempty"`
-	Display *CharacterDisplay `json:"display,omitempty"`
-	Asset   *raster.Asset     `json:"asset,omitempty"`
-	Active  *npcWireStep      `json:"active,omitempty"`
-	Next    *npcWireStep      `json:"next,omitempty"`
-	Stop    string            `json:"stop,omitempty"`
+	Version      uint64            `json:"version"`
+	BaseVersion  uint64            `json:"baseVersion,omitempty"`
+	ClearDisplay bool              `json:"clearDisplay,omitempty"`
+	FinalPose    *sightPose        `json:"finalPose,omitempty"`
+	Token        *Token            `json:"token,omitempty"`
+	Display      *CharacterDisplay `json:"display,omitempty"`
+	Asset        *raster.Asset     `json:"asset,omitempty"`
+	Active       *npcWireStep      `json:"active,omitempty"`
+	Next         *npcWireStep      `json:"next,omitempty"`
+	Stop         string            `json:"stop,omitempty"`
 }
 
 type npcPlanPatch struct {
@@ -43,6 +47,19 @@ type npcSentPlan struct {
 	version uint64
 	asset   string
 	until   int64
+	token   *Token
+	artwork *raster.Asset
+	display *CharacterDisplay
+}
+
+// Only the ordered plan stream can supply this baseline. The scene's token
+// set is independent: a prefetched route can enter view before its token.
+func (sent npcSentPlan) sameToken(t Token) bool {
+	if sent.token == nil || sent.version == 0 || sent.token.Appearance != t.Appearance {
+		return false
+	}
+	t.X, t.Y, t.LookAngle = sent.token.X, sent.token.Y, sent.token.LookAngle
+	return tokensEqual(*sent.token, t)
 }
 
 func (s *Server) changeNPCPlan(r *npcRoute) {
@@ -75,7 +92,6 @@ func (s *Server) markNPCSight(ss *Session, scene *Scene) {
 }
 
 func (s *Server) flushNPCProjections(now time.Time) {
-	s.flushNPCAdmin()
 	for scene, ss := range s.npcSightDirty {
 		if ss.Scenes[scene.ID] == scene {
 			for _, r := range scene.npcRoutes {
@@ -86,10 +102,11 @@ func (s *Server) flushNPCProjections(now time.Time) {
 		}
 	}
 	clear(s.npcSightDirty)
-	if len(s.npcPlansDirty) == 0 {
+	if len(s.npcPlansDirty) == 0 && len(s.npcAdminDirty) == 0 {
 		return
 	}
 	registries := map[*Session]EffectiveRegistry{}
+	views := map[*Scene]map[string]any{}
 	for p := range s.peers {
 		ss := s.sessions[p.session]
 		if ss == nil {
@@ -97,23 +114,43 @@ func (s *Server) flushNPCProjections(now time.Time) {
 		}
 		scene := ss.Scenes[p.sceneID]
 		changed := s.npcPlansDirty[scene]
-		if len(changed) == 0 || !sceneVisible(scene, p.member) {
+		if scene == nil || !sceneVisible(scene, p.member) {
 			continue
 		}
-		registry, ok := registries[ss]
-		if !ok {
-			registry = s.npcRegistry(ss)
-			registries[ss] = registry
+		var admin map[string]any
+		if dirty := s.npcAdminDirty[scene]; len(dirty) != 0 && memberIsGM(p.member) && !peerUsesPlayerProjection(p) {
+			if views[scene] == nil {
+				views[scene] = scene.npcAdminView(ss, dirty)
+			}
+			admin = views[scene]
 		}
-		patch := projectNPCPlans(ss, scene, p, registry, p.region, p.floorID, changed, now, false)
+		var patch *npcPlanPatch
+		if len(changed) != 0 {
+			registry, ok := registries[ss]
+			if !ok {
+				registry = s.npcRegistry(ss)
+				registries[ss] = registry
+			}
+			patch = projectNPCPlans(ss, scene, p, registry, p.region, p.floorID, changed, now, false)
+		}
+		if admin != nil && (patch == nil || !p.npcPlanDelta) {
+			p.delivery++
+			s.sendNPCPacket(p, scene, map[string]any{"type": "npcAdmin", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcAdmin": admin})
+			admin = nil
+		}
 		if patch != nil {
 			scene.npcWork.PlanMessages++
 			scene.npcWork.PlanEntries += uint64(len(patch.Plans))
 			p.delivery++
-			s.sendNPCPacket(p, scene, map[string]any{"type": "npcPlans", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcPlans": patch})
+			packet := map[string]any{"type": "npcPlans", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcPlans": patch}
+			if admin != nil {
+				packet["npcAdmin"] = admin
+			}
+			s.sendNPCPacket(p, scene, packet)
 		}
 	}
 	clear(s.npcPlansDirty)
+	clear(s.npcAdminDirty)
 }
 
 func wireNPCStep(step npcRouteStep, from, until time.Time) *npcWireStep {
@@ -184,19 +221,17 @@ func projectNPCPlans(ss *Session, scene *Scene, p *peer, registry EffectiveRegis
 						portable := raster.PublicAsset(asset)
 						plan.Asset = &portable
 					}
-					if p.npcPlans == nil {
-						p.npcPlans = map[string]npcSentPlan{}
+				} else {
+					if old := prior[id]; p.npcPlanDelta && !reset && old.sameToken(t) {
+						final := observedPose(t)
+						plan.BaseVersion, plan.FinalPose, plan.Token = old.version, &final, nil
 					}
-					until := plan.Active.End
-					if plan.Next != nil {
-						until = plan.Next.End
+					if plan.Stop != "" {
+						if p.npcPlans == nil {
+							p.npcPlans = map[string]npcSentPlan{}
+						}
+						p.npcPlans[id] = npcSentPlan{version: r.version}
 					}
-					p.npcPlans[id] = npcSentPlan{r.version, t.Asset, until}
-				} else if plan.Stop != "" {
-					if p.npcPlans == nil {
-						p.npcPlans = map[string]npcSentPlan{}
-					}
-					p.npcPlans[id] = npcSentPlan{version: r.version}
 				}
 			}
 		}
@@ -211,14 +246,36 @@ func projectNPCPlans(ss *Session, scene *Scene, p *peer, registry EffectiveRegis
 	if len(patch.Plans) == 0 {
 		return nil
 	}
-	if displays := characterDisplaysForViewer(ss, registry, presented, p.member, p.playerPreview); len(displays) > 0 {
-		for id, token := range presented {
-			if display, ok := displays[token.CharacterInstanceID]; ok {
-				plan := patch.Plans[id]
-				plan.Display = &display
-				patch.Plans[id] = plan
+	if len(presented) == 0 {
+		return patch
+	}
+	if p.npcPlans == nil {
+		p.npcPlans = make(map[string]npcSentPlan, len(presented))
+	}
+	displays := characterDisplaysForViewer(ss, registry, presented, p.member, p.playerPreview)
+	for id, token := range presented {
+		plan := patch.Plans[id]
+		if display, ok := displays[token.CharacterInstanceID]; ok {
+			plan.Display = &display
+		}
+		sent := npcSentPlan{version: plan.Version, asset: token.Asset, until: plan.Active.End}
+		if plan.Next != nil {
+			sent.until = plan.Next.End
+		}
+		if p.npcPlanDelta {
+			sent.token, sent.artwork, sent.display = plan.Token, plan.Asset, plan.Display
+			if old := prior[id]; !reset && old.sameToken(token) && reflect.DeepEqual(old.artwork, plan.Asset) {
+				plan.BaseVersion = old.version
+				plan.Token, plan.Asset = nil, nil
+				if reflect.DeepEqual(old.display, plan.Display) {
+					plan.Display = nil
+				} else if plan.Display == nil {
+					plan.ClearDisplay = true
+				}
 			}
 		}
+		p.npcPlans[id] = sent
+		patch.Plans[id] = plan
 	}
 	return patch
 }

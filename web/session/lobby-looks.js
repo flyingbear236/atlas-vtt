@@ -5,8 +5,9 @@ const maxBytes = 4 * 1024 * 1024;
 const path = campaign => '/api/lobby/appearance?'+new URLSearchParams({session:campaign.session});
 
 async function validateFiles(files) {
-  if (!files.length || files.length > 24 || files.reduce((total,file)=>total+file.size,0) > maxBytes) {
-    throw new Error('Выберите до 24 пакетов суммарным размером до 4 МБ');
+  if (!files.length || files.length > 24 || files.some(file=>file.size>maxBytes) ||
+      files.reduce((total,file)=>total+file.size,0) > 16*1024*1024) {
+    throw new Error('Выберите до 24 файлов, до 4 МБ каждый и до 16 МБ суммарно');
   }
   const packages = new Map();
   for (const file of files) {
@@ -14,7 +15,8 @@ async function validateFiles(files) {
     try { data = JSON.parse(await file.text()); }
     catch { throw new Error(`Не удалось прочитать JSON в файле «${file.name}»`); }
     for (const item of Array.isArray(data) ? data : [data]) {
-      AtlasAppearance.validateRaw(item);
+      try { AtlasAppearance.validateRaw(item); }
+      catch (error) { throw new Error(`«${file.name}» — ${error.message}`); }
       if (packages.has(item.id)) throw new Error(`Повтор пакета ${item.id}`);
       packages.set(item.id,item);
     }
@@ -24,7 +26,7 @@ async function validateFiles(files) {
 }
 
 async function read(fetch,campaign,signal) {
-  const response = await fetch(path(campaign),{headers:campaignAuthorization(campaign),signal});
+  const response = await fetch(path(campaign)+'&project=1',{headers:campaignAuthorization(campaign),signal});
   if (!response.ok) throw new Error((await response.text()).trim());
   return response.json();
 }
@@ -48,8 +50,8 @@ function importPacks(state, incoming) {
   return {extra,off:(state.off || []).filter(id=>!incoming.some(item=>item.id===id))};
 }
 
-const upload = `<label class="upload" data-drop>${icon('upload',25)}<span><b>Загрузить appearances.json</b><span class="small">Выберите файл или перетащите сюда пакет ATLAS</span></span><input aria-label="Загрузить appearances.json" type="file" name="packages" accept=".json,application/json" multiple></label>`;
-const fields = [['species','Вид'],['gender','Гендер'],['era','Эпоха'],['profession','Профессия'],['variant','Вариант одежды']];
+const upload = `<label class="upload" data-drop>${icon('upload',25)}<span><b>Загрузить пакеты внешности</b><span class="small">Выберите или перетащите JSON-пакеты v3 или одежду v2</span></span><input aria-label="Загрузить пакеты внешности" type="file" name="packages" accept=".json,application/json" multiple></label>`;
+const fields = [['species','Вид'],['gender','Гендер'],['age','Возраст'],['era','Эпоха'],['profession','Профессия'],['variant','Вариант одежды']];
 
 export function openLooks({fetch,campaigns,selected,toast}) {
   let campaign = campaigns.find(item=>item.session===selected) || campaigns[0];
@@ -59,7 +61,7 @@ export function openLooks({fetch,campaigns,selected,toast}) {
     <div class="studio"><canvas width="220" height="220" aria-label="Предпросмотр внешности"></canvas><div class="fields">
       ${fields.map(([id,label])=>`<label>${label}<select name="${id}"></select></label>`).join('')}
     </div></div><div class="line between"><p class="muted" data-stats></p>${button('Другой портрет','dice','link','data-reroll')}</div>
-    <div class="line foot">${button('Встроенные наборы','','link','data-restore')}<button class="primary" type="submit">${icon('check')}Применить к кампании</button></div></div>`,{
+    <div class="line foot">${button('Сервер и файлы проекта','','link','data-restore')}<button class="primary" type="submit">${icon('check')}Применить к кампании</button></div></div>`,{
     submit:'Сохранить', wide:true,
     close:()=>{controller?.abort();uploadVersion++;paintVersion++;},
     async onSubmit() {
@@ -77,13 +79,14 @@ export function openLooks({fetch,campaigns,selected,toast}) {
       };
       const choose = (key,items,preferred = value(key)) => {
         elements[key].innerHTML=options(items.map(item=>[item.id,item.label]),preferred);
+        elements[key].closest('label').hidden=!items.length||key==='age'&&items.length===1;
       };
       const controls = [...form.querySelectorAll('.manager input,.manager select,.manager button')];
       const makeEngine = async state=>{
         const reply = await requestJSON(fetch,path(campaign),{...state,preview:'catalog'},campaignAuthorization(campaign));
         return {engine:AtlasAppearance.createEngine(reply.catalog),revision:reply.revision};
       };
-      const selectedFields = () => ({species:value('species'),gender:value('gender'),profession:value('profession'),era:value('era'),seed:`atlas-lobby-${seed}`});
+      const selectedFields = () => ({species:value('species'),age:value('age')||'adult',gender:value('gender'),profession:value('profession'),era:value('era'),seed:`atlas-lobby-${seed}`});
       const paint = async () => {
         const active = ++paintVersion;
         const shown = engine;
@@ -91,11 +94,11 @@ export function openLooks({fetch,campaigns,selected,toast}) {
         try {
           const params = selectedFields();
           const variants = shown.options(params);
-          if (!variants.length) throw Error('Для выбранных тегов нет наряда');
-          elements.variant.closest('label').hidden=variants.length<2;
-          choose('variant',[{id:'auto',label:'Случайный'},...variants]);
+          choose('variant',variants.length?[{id:'auto',label:'Случайный'},{id:'none',label:'Без одежды'},...variants]:[]);
           const {seed,...tags} = params;
-          tags.outfit=value('variant');
+          tags.outfit=value('variant')||'none';
+          if(!tags.era||tags.outfit==='none')delete tags.era;
+          if(!tags.profession||tags.outfit==='none')delete tags.profession;
           const signal=controller.signal;
           const fetchRecord = rev=>fetch(path(scope),{
             method:'POST',headers:{...campaignAuthorization(scope),'Content-Type':'application/json'},
@@ -122,6 +125,15 @@ export function openLooks({fetch,campaigns,selected,toast}) {
         const outfits=engine.options({...selectedFields(),profession:''});
         choose('profession',Object.values(cat.professions).filter(({id})=>outfits.some(o=>!o.tags.profession?.length||o.tags.profession.includes(id))),preferred);
         void paint();
+      };
+      const profiles = (focus) => {
+        const cat=engine.catalog,sp=cat.species[value('species')];
+        const tags=focus?.data?.outfits?.[0]?.tags;
+        choose('age',Object.values(cat.ages).filter(a=>sp.profiles[a.id]),value('age')||'adult');
+        const available=engine.options({...selectedFields(),era:'',profession:''});
+        choose('era',Object.values(cat.eras).filter(e=>available.some(o=>!o.tags.era?.length||o.tags.era.includes(e.id))),
+          focus?.data?.eras?.[0]?.id || tags?.era?.[0] || value('era') || 'medieval');
+        professions(focus?.data?.professions?.[0]?.id || tags?.profession?.[0]);
       };
       const configure = async (next,focus,message) => {
         const active=++uploadVersion;
@@ -151,7 +163,8 @@ export function openLooks({fetch,campaigns,selected,toast}) {
           const enabled = !draft.off?.includes(pack.id);
           const row = document.createElement('label');
           row.className='line pack';
-          row.innerHTML=`<span class="full"><b title="${esc(pack.label)}">${esc(pack.label)}</b><small>${esc(pack.id)} · ${esc(pack.version)} · ${draft.extra?.includes(pack)?'Загружен':'Встроен'}</small></span><input type="checkbox"${enabled?' checked':''}${pack.id==='atlas.core'?' disabled':''}>`;
+          const source=draft.extra?.includes(pack)?'Примерочная':pack.project?'Файл проекта':'Сервер';
+          row.innerHTML=`<span class="full"><b title="${esc(pack.label)}">${esc(pack.label)}</b><small>${esc(pack.id)} · ${esc(pack.version)} · ${source}</small></span><input type="checkbox"${enabled?' checked':''}${pack.id==='atlas.core'?' disabled':''}>`;
           const control = row.querySelector('input');
           control.onchange = async () => {
             const off = new Set(draft.off || []);
@@ -163,8 +176,7 @@ export function openLooks({fetch,campaigns,selected,toast}) {
         }
         choose('species',Object.values(cat.species),focus?.data?.species?.[0]?.id || value('species') || 'human');
         choose('gender',Object.values(cat.genders),focus?.data?.genders?.[0]?.id || value('gender') || 'unspecified');
-        choose('era',Object.values(cat.eras),focus?.data?.eras?.[0]?.id || value('era') || 'medieval');
-        professions(focus?.data?.professions?.[0]?.id);
+        profiles(focus);
         form.querySelector('[data-stats]').textContent=`Виды · ${Object.keys(cat.species).length} / Эпохи · ${Object.keys(cat.eras).length} / Профессии · ${Object.keys(cat.professions).length}`;
       }
       async function load() {
@@ -180,8 +192,8 @@ export function openLooks({fetch,campaigns,selected,toast}) {
         try {
           const [bundled,state] = await Promise.all([stock(fetch),read(fetch,campaign,active.signal)]);
           if (active.signal.aborted) return;
-          base=bundled;
-          draft=state;
+          base=combine(bundled,state.project.map(pack=>({...pack,project:true})));
+          draft=state.config;
           const setup=await makeEngine(draft);
           if (active.signal.aborted) return;
           ({engine,revision}=setup);
@@ -207,11 +219,12 @@ export function openLooks({fetch,campaigns,selected,toast}) {
         finally { if (controller && !controller.signal.aborted) elements.packages.value=''; }
       }
       elements.campaign.onchange = () => { campaign=campaigns.find(item=>item.session===value('campaign')); void load(); };
-      for (const key of ['species','era','gender']) elements[key].onchange=()=>professions();
+      for (const key of ['species','age','gender']) elements[key].onchange=()=>profiles();
+      elements.era.onchange=()=>professions();
       for (const key of ['profession','variant']) elements[key].onchange=()=>void paint();
       form.querySelector('[data-reroll]').onclick=()=>{seed++;void paint();};
       form.querySelector('[data-restore]').onclick=()=>{
-        void configure({},null,'После сохранения в кампании будут доступны встроенные наборы.');
+        void configure({},null,'После сохранения останутся наборы сервера и файлов проекта.');
       };
       elements.packages.onchange=()=>add([...elements.packages.files]);
       const drop = form.querySelector('[data-drop]');

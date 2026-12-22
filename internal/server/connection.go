@@ -28,6 +28,7 @@ type peer struct {
 	owner                        *Server
 	sightArtwork                 sightArtwork
 	npcPlans                     map[string]npcSentPlan
+	npcPlanDelta                 bool
 	npcClockAt                   time.Time
 	npcDiagnosticAt              time.Time
 	wsIn, wsOut, npcOut          uint64
@@ -343,9 +344,10 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	c.SetReadLimit(maxWebSocketMessageBytes)
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var hello struct {
-		Session string
-		Key     string
-		Member  string
+		Session      string
+		Key          string
+		Member       string
+		NPCPlanDelta string
 	}
 	if c.ReadJSON(&hello) != nil {
 		s.diagnostic(slog.LevelWarn, "websocket.handshake_failed")
@@ -411,6 +413,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p = &peer{wallEditorSession: id(), queuedBytes: new(atomic.Int64), owner: s, conn: c, member: m, session: ss.ID, out: make(chan any, 128), previewRevision: 1}
+		p.npcPlanDelta = hello.NPCPlanDelta == "v1"
 		s.peerWG.Add(1)
 		s.peers[p] = true
 		s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)

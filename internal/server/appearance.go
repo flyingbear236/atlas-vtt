@@ -28,7 +28,7 @@ func activeAppearance(catalog *appearanceCatalog) (*appearanceCatalog, error) {
 }
 
 func (ss *Session) compileAppearancePacks() error {
-	if len(ss.AppearancePacks) == 0 {
+	if len(ss.AppearancePacks) == 0 && len(ss.LobbyAppearance) == 0 {
 		ss.Ruleset.Registry.appearance = nil
 		return nil
 	}
@@ -36,11 +36,37 @@ func (ss *Session) compileAppearancePacks() error {
 	if err != nil {
 		return err
 	}
-	catalog, err := base.Extend(ss.AppearancePacks)
+	catalog, err := ss.campaignAppearance(base, ss.AppearancePacks)
 	if err == nil {
 		ss.Ruleset.Registry.appearance = catalog
 	}
 	return err
+}
+
+func (ss *Session) campaignAppearance(base *appearanceCatalog, files map[string]string) (*appearanceCatalog, error) {
+	cfg, err := savedStudioConfig(ss.LobbyAppearance)
+	if err != nil {
+		return nil, err
+	}
+	return base.Configure(activeProjectPacks(files), cfg.Extra, cfg.Off)
+}
+
+// Apply wardrobe changes only to the detached import/library candidate or
+// restored session. Shared records are immutable and may still be in use.
+func (ss *Session) refreshAppearances() (bool, error) {
+	catalog, err := activeAppearance(ss.Ruleset.Registry.appearance)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	for id, ch := range ss.CharacterInstances {
+		if next := catalog.Refresh(ch.Appearance); next != ch.Appearance {
+			ch.Appearance = next
+			ss.CharacterInstances[id] = ch
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 func (ss *Session) appearanceRevision() string {
@@ -115,7 +141,18 @@ func (r EffectiveRegistry) presetAppearance(p *CharacterPresetDefinition, seed s
 		raw = p.Source.Values()["appearance"]
 	}
 	// Saved rulesets can outlive an installed appearance pack.
-	record, _ := r.generateAppearance(raw, seed)
+	record, err := r.generateAppearance(raw, seed)
+	if fields, ok := raw.(map[string]any); err != nil && ok {
+		// Keep the biological constraints when a saved outfit or profession
+		// disappears. Authoring still validates the full declaration.
+		fallback := make(map[string]any)
+		for key, value := range fields {
+			if key != "era" && key != "profession" && (key != "outfit" || value == "none") {
+				fallback[key] = value
+			}
+		}
+		record, _ = r.generateAppearance(fallback, seed)
+	}
 	return record
 }
 
@@ -123,7 +160,11 @@ func (r EffectiveRegistry) presetAppearance(p *CharacterPresetDefinition, seed s
 // tags, including any explicit change of clothes, and give it a fresh seed.
 func copyAppearance(source CharacterInstance, registry EffectiveRegistry) (*appearanceRecord, error) {
 	if source.PresetID == "" && source.Appearance != nil {
-		return registry.generateAppearance(appearanceBindings(source.Appearance), id())
+		fields := appearanceBindings(source.Appearance)
+		if source.Appearance.Outfit == "" && !source.Appearance.NoOutfit {
+			delete(fields, "outfit")
+		}
+		return registry.generateAppearance(fields, id())
 	}
 	p := registry.Presets[source.PresetID]
 	return registry.presetAppearance(&p, id()), nil
@@ -169,7 +210,7 @@ func decodeAppearance(data string) (*appearanceRecord, error) {
 }
 
 func appearanceBindings(r *appearanceRecord) map[string]any {
-	fields := map[string]any{"outfit": r.Outfit}
+	fields := map[string]any{"outfit": r.Tag("outfit"), "age": r.Tag("age")}
 	for key := range r.Tags {
 		fields[key] = r.Tag(key)
 	}

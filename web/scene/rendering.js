@@ -63,7 +63,26 @@ export function planLRUEviction(entries,protectedKeys,projectedBytes,highWaterma
 export class ArtworkCache {
   constructor(limit){this.limit=limit;this.bytes=0;this.items=new Map();this.pinned=new Set();}
   begin(keys){this.pinned=new Set(keys);}
-  get(key,w,h,paint){let item=this.items.get(key);if(item)return item.canvas;const size=w*h*4;if(size>this.limit)return null;for(const [k,v]of this.items){if(this.bytes+size<=this.limit)break;if(!this.pinned.has(k)){this.bytes-=v.size;v.canvas.width=0;v.canvas.height=0;this.items.delete(k);}}if(this.bytes+size>this.limit)return null;const canvas=new OffscreenCanvas(w,h);paint(canvas.getContext('2d'));this.items.set(key,{canvas,size});this.bytes+=size;return canvas;}
+  get(key,w,h,paint){
+    const item=this.items.get(key);
+    if(item)return item.canvas;
+    const size=w*h*4;
+    if(!paint||size>this.limit)return null;
+    for(const [k,v] of this.items){
+      if(this.bytes+size<=this.limit)break;
+      if(!this.pinned.has(k)){
+        this.bytes-=v.size;
+        v.canvas.width=v.canvas.height=0;
+        this.items.delete(k);
+      }
+    }
+    if(this.bytes+size>this.limit)return null;
+    const canvas=new OffscreenCanvas(w,h);
+    paint(canvas.getContext('2d'));
+    this.items.set(key,{canvas,size});
+    this.bytes+=size;
+    return canvas;
+  }
   clear(){for(const v of this.items.values()){v.canvas.width=0;v.canvas.height=0;}this.items.clear();this.bytes=0;}
 }
 
@@ -118,4 +137,8 @@ export function fitPlansToBudget(items,budget){
   return total;
 }
 
-export function artworkSpec(t,bitmap,diameter){const d=Math.min(512,Math.max(4,2**Math.ceil(Math.log2(Math.max(1,diameter))))),pad=6,key=JSON.stringify([appearance.id,paint.accent,bitmap?t.asset:t.name.slice(0,1),t.color,d,bitmap?.width,bitmap?.height])+(bitmap?.draw?bitmap.key:'');return {key,d,pad,w:d+pad*2,h:d+pad*2,paint(g){const r=d/2,c=pad+r;g.fillStyle=t.color||paint.accent;g.shadowColor=paint.shadowInk;g.shadowBlur=5;g.beginPath();g.arc(c,c,r,0,Math.PI*2);g.fill();g.shadowBlur=0;if(bitmap){g.save();g.clip();const scale=Math.max(d/bitmap.width,d/bitmap.height);g.drawImage(bitmap.draw?bitmap.draw():bitmap,c-bitmap.width*scale/2,c-bitmap.height*scale/2,bitmap.width*scale,bitmap.height*scale);g.restore();}else{g.fillStyle=t.color?paint.swatchInk:paint.on;g.font=`600 ${r}px system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(t.name.slice(0,1)||'◆',c,c);}g.strokeStyle=paint.text;g.lineWidth=1.5;g.stroke();}};}
+export const artworkPadding=6;
+export function artworkSpec(t,bitmap,diameter,fixedSize){
+ const d=fixedSize??Math.min(512,Math.max(4,2**Math.ceil(Math.log2(Math.max(1,diameter)))));
+ const pad=artworkPadding,key=JSON.stringify([appearance.id,paint.accent,bitmap?t.asset:t.name.slice(0,1),t.color,d,bitmap?.width,bitmap?.height]);
+ return {key,d,pad,w:d+pad*2,h:d+pad*2,paint(g){const r=d/2,c=pad+r;g.fillStyle=t.color||paint.accent;g.shadowColor=paint.shadowInk;g.shadowBlur=5;g.beginPath();g.arc(c,c,r,0,Math.PI*2);g.fill();g.shadowBlur=0;if(bitmap){g.save();g.clip();const scale=Math.max(d/bitmap.width,d/bitmap.height);g.drawImage(bitmap,c-bitmap.width*scale/2,c-bitmap.height*scale/2,bitmap.width*scale,bitmap.height*scale);g.restore();}else{g.fillStyle=t.color?paint.swatchInk:paint.on;g.font=`600 ${r}px system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(t.name.slice(0,1)||'◆',c,c);}g.strokeStyle=paint.text;g.lineWidth=1.5;g.stroke();}};}

@@ -1,12 +1,115 @@
 package server
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
 
 	geom "planar/internal/geometry"
 )
+
+func TestNPCPlanDeltaLifetime(t *testing.T) {
+	s, ss, scene, npc := npcTestScene(t)
+	start := time.Now()
+	if err := s.assignNPC(ss, scene, npc.ID, npcDestination{Point: geom.ScenePoint{X: 100}, Speed: 5}, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	r := scene.npcRoutes[npc.ID]
+	region := &SceneRegion{Left: -200, Top: -200, Right: 200, Bottom: 200}
+	p := &peer{member: ss.Members["player"], region: region, floorID: npc.FloorID, npcPlanDelta: true}
+	reg := s.npcRegistry(ss)
+	project := func(reset bool) npcWirePlan {
+		t.Helper()
+		patch := projectNPCPlans(ss, scene, p, reg, region, npc.FloorID, map[string]*npcRoute{npc.ID: r}, start.Add(time.Millisecond), reset)
+		if patch == nil || len(patch.Plans) != 1 {
+			t.Fatalf("missing plan: %+v", patch)
+		}
+		return patch.Plans[npc.ID]
+	}
+	initial := project(true)
+	if initial.Active == nil || initial.Token == nil || initial.BaseVersion != 0 {
+		t.Fatal("snapshot must establish an independent baseline")
+	}
+	s.changeNPCPlan(r)
+	delta := project(false)
+	if delta.BaseVersion != initial.Version || delta.Token != nil || delta.Display != nil || delta.Asset != nil || delta.Active == nil {
+		t.Fatalf("unchanged presentation resent: %+v", delta)
+	}
+	raw, err := json.Marshal(delta)
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &fields) != nil || fields["token"] != nil || fields["baseVersion"] == nil {
+		t.Fatalf("unexpected wire delta: %s", raw)
+	}
+	c := ss.CharacterInstances[npc.CharacterInstanceID]
+	c.Appearance = &appearanceRecord{Seed: "updated"}
+	ss.CharacterInstances[c.ID] = c
+	if plan := project(false); plan.Token == nil || plan.Token.Appearance != c.Appearance || plan.BaseVersion != 0 {
+		t.Fatal("changed portrait did not refresh the presentation")
+	}
+	ss.ResourceOverlays = []ResourceOverlayConfig{{Enabled: true, StatID: "movement"}}
+	if plan := project(false); plan.Token != nil || plan.Display == nil {
+		t.Fatal("display update should not resend the portrait")
+	}
+	ss.ResourceOverlays = nil
+	if plan := project(false); !plan.ClearDisplay || plan.Display != nil || plan.Token != nil {
+		t.Fatal("removed display was not invalidated")
+	}
+	if plan := project(true); plan.Token == nil || plan.BaseVersion != 0 {
+		t.Fatal("region reset reused the previous baseline")
+	}
+	hidden := scene.Tokens[npc.ID]
+	hidden.Hidden = true
+	scene.Tokens[npc.ID] = hidden
+	if plan := project(false); plan.Active != nil || plan.Token != nil || plan.FinalPose != nil || len(p.npcPlans) != 0 {
+		t.Fatal("hidden NPC exposed a final pose or retained the baseline")
+	}
+	scene.Tokens[npc.ID] = npc
+	if plan := project(false); plan.Token == nil || plan.BaseVersion != 0 {
+		t.Fatal("reappearing NPC must establish a new baseline")
+	}
+	delete(scene.npcRoutes, npc.ID)
+	if plan := project(false); plan.FinalPose == nil || plan.Token != nil || plan.BaseVersion != r.version || len(p.npcPlans) != 0 {
+		t.Fatalf("wrong final pose or stale baseline: %+v", plan)
+	}
+}
+
+func TestNPCPlanPacketAudience(t *testing.T) {
+	s, ss, sc, npc := npcTestScene(t)
+	start := time.Now()
+	if err := s.assignNPC(ss, sc, npc.ID, npcDestination{Point: geom.ScenePoint{X: 100}, Speed: 5}, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	gm := &Member{ID: "gm", Role: "gm", GM: true}
+	join := func(delta, preview bool) *peer {
+		p := &peer{member: gm, session: ss.ID, sceneID: sc.ID, floorID: npc.FloorID, npcPlanDelta: delta, playerPreview: preview,
+			region: &SceneRegion{Left: -200, Top: -200, Right: 200, Bottom: 200}, out: make(chan any, 8)}
+		s.peers[p] = true
+		t.Cleanup(func() { delete(s.peers, p) })
+		return p
+	}
+	editor, preview, legacy := join(true, false), join(true, true), join(false, false)
+	for i := 1; i <= 2; i++ {
+		s.changeNPCPlan(sc.npcRoutes[npc.ID])
+		s.flushNPCProjections(start)
+		if len(editor.out) != 1 || len(preview.out) != 1 || len(legacy.out) != 2 {
+			t.Fatal("unexpected number of NPC packets")
+		}
+		if msg := (<-legacy.out).(map[string]any); msg["type"] != "npcAdmin" {
+			t.Fatal("legacy admin order changed")
+		}
+		for _, p := range []*peer{editor, preview, legacy} {
+			msg := (<-p.out).(map[string]any)
+			if msg["type"] != "npcPlans" || (msg["npcAdmin"] != nil) != (p == editor) || msg["delivery"] != p.delivery {
+				t.Fatalf("incorrect audience or delivery: %+v", msg)
+			}
+			plan := msg["npcPlans"].(*npcPlanPatch).Plans[npc.ID]
+			if (plan.Token == nil) != (i == 2 && p.npcPlanDelta) {
+				t.Fatal("unexpected presentation for negotiated protocol")
+			}
+		}
+	}
+}
 
 func TestNPCFacesEachLegBeforeTurningAtDestination(t *testing.T) {
 	s, ss, scene, npc := npcTestScene(t)

@@ -2,6 +2,7 @@ package appearance
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -12,7 +13,8 @@ import (
 var color = regexp.MustCompile(`^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`)
 
 // Reject duplicate keys before decoding into maps (including template IDs).
-func checkDocument(data []byte) error {
+// Wardrobe conversion also collects qualified asset references in this pass.
+func checkDocument(data []byte, refs map[string]bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	count := 0
 	var visit func(int) error
@@ -33,6 +35,11 @@ func checkDocument(data []byte) error {
 		case string:
 			if len(v) > 20000 {
 				return fmt.Errorf("string too long")
+			}
+			if refs != nil {
+				if pkg, _, ok := strings.Cut(v, ":"); ok && validID(pkg) {
+					refs[pkg] = true
+				}
 			}
 		case json.Delim:
 			seen := map[string]bool{}
@@ -113,8 +120,37 @@ func validRig(r rig) bool {
 	return true
 }
 
+// Wardrobes can name eras and professions directly in filters. Explicit
+// declarations from any installed pack take precedence over inferred labels.
+func (c *Catalog) inferWardrobeTags() {
+	labels := map[string]string{
+		"medieval": "Средневековье", "modern": "Современность", "futuristic": "Будущее",
+		"bandit": "Бандит", "soldier": "Солдат", "guard": "Стражник", "wizard": "Маг",
+		"shooter": "Стрелок", "fighter": "Боец", "scientist": "Учёный", "undead": "Нежить",
+		"villager": "Житель деревни", "citizen": "Горожанин",
+	}
+	add := func(dst map[string]tag, ids []string) {
+		for _, id := range ids {
+			if _, exists := dst[id]; !exists && validID(id) {
+				dst[id] = tag{ID: id, Label: cmp.Or(labels[id], id)}
+			}
+		}
+	}
+	infer := func(tags constraints) {
+		add(c.eras, tags["era"])
+		add(c.professions, tags["profession"])
+	}
+	for _, o := range c.outfits {
+		infer(o.Tags)
+	}
+	for _, a := range c.accessories {
+		infer(a.Tags)
+	}
+}
+
 func (c *Catalog) validate() error {
-	if len(c.species) > 200 || len(c.eras) > 32 || len(c.professions) > 200 || len(c.genders) > 64 ||
+	c.inferWardrobeTags()
+	if len(c.ages) > 32 || len(c.species) > 200 || len(c.eras) > 32 || len(c.professions) > 200 || len(c.genders) > 64 ||
 		len(c.geometry.Templates) > 3000 || len(c.outfits) > 4000 || len(c.accessories) > 4000 {
 		return fmt.Errorf("appearance catalog limit")
 	}
@@ -129,14 +165,10 @@ func (c *Catalog) validate() error {
 		if !validLabel(g.Label) {
 			return fmt.Errorf("invalid gender %s", id)
 		}
-		if g.ResolveTo == nil {
-			if len(g.HairChoices) == 0 || !validHairChoices(g.HairChoices) {
-				return fmt.Errorf("missing or invalid hairstyles for %s", id)
-			}
-		} else if len(g.ResolveTo) > 32 || !validFilter(g.ResolveTo, func(id string) bool {
+		if len(g.ResolveTo) > 32 || !validFilter(g.ResolveTo, func(id string) bool {
 			other, exists := c.genders[id]
 			return exists && other.ResolveTo == nil
-		}) || !validHairChoices(g.HairChoices) {
+		}) {
 			return fmt.Errorf("invalid gender choices for %s", id)
 		}
 	}
@@ -166,19 +198,26 @@ func (c *Catalog) validate() error {
 		}
 	}
 	c.clothFields = map[string][]string{}
+	bodyRefs := map[string][]string{}
 	for id, cmds := range c.geometry.Templates {
 		if cmds == nil || len(cmds) > 500 {
 			return fmt.Errorf("invalid template %s", id)
 		}
 		cloth := map[string]bool{}
+		body := map[string]bool{}
 		for _, cmd := range cmds {
 			if !validCommand(cmd) {
 				return fmt.Errorf("invalid drawing command in %s", id)
 			}
-			for _, name := range expressionRefs(cmd, "$cloth.") {
-				cloth[name] = true
+			for _, ref := range expressionRefs(cmd, "$") {
+				if name, ok := strings.CutPrefix(ref, "cloth."); ok {
+					cloth[name] = true
+				} else {
+					body[ref] = true
+				}
 			}
 		}
+		bodyRefs[id] = keys(body)
 		c.clothFields[id] = keys(cloth)
 	}
 	for id, ref := range c.geometry.Clothes {
@@ -186,31 +225,49 @@ func (c *Catalog) validate() error {
 			return fmt.Errorf("invalid clothing template for %s: %s", id, ref)
 		}
 	}
-	for id, a := range c.geometry.Anatomies {
-		if err := c.validateAnatomy(id, a); err != nil {
-			return err
-		}
-	}
 	variations := map[string]bool{}
+	profileAges := map[string]bool{}
 	for id, s := range c.species {
 		pkg := c.owners["species/"+id]
-		if !validLabel(s.Label) || !c.ref(pkg, "anatomy", s.Anatomy) || !c.ref(pkg, "rig", s.Rig) ||
-			!validPalette(s.Variations, "base", "shade", "light", "iris") ||
-			len(s.BackgroundPool) == 0 || !validFilter(s.BackgroundPool, func(id string) bool { return c.ref(pkg, "background", id) }) ||
-			len(s.HairPool) == 0 || !validFilter(s.HairPool, func(id string) bool { return c.ref(pkg, "hair", id) }) {
-			return fmt.Errorf("invalid species %s", id)
+		if !validLabel(s.Label) || !validPalette(s.Variations, "base", "shade", "light", "iris") ||
+			len(s.BackgroundPool) == 0 || !validFilter(s.BackgroundPool, func(id string) bool { return c.ref(pkg, "background", id) }) {
+			return fmt.Errorf("%s: invalid species %s", pkg, id)
+		}
+		for age, prof := range s.Profiles {
+			profileAges[age] = true
+			if c.ages[age].ID == "" || !c.ref(pkg, "anatomy", prof.Anatomy) || !c.ref(pkg, "rig", prof.Rig) ||
+				!validFilter(prof.HairPool, func(id string) bool { return c.ref(pkg, "hair", id) }) {
+				return fmt.Errorf("%s: invalid profile %s/%s", pkg, id, age)
+			}
 		}
 		for _, v := range s.Variations {
 			variations[v["id"]] = true
 		}
 	}
 	c.domains = map[string][]string{
-		"species": keys(c.species), "era": keys(c.eras), "profession": keys(c.professions),
+		"species": keys(c.species), "age": keys(profileAges), "era": keys(c.eras), "profession": keys(c.professions),
 		"variation": keys(variations),
 	}
 	for _, id := range keys(c.genders) {
 		if c.genders[id].ResolveTo == nil {
 			c.domains["gender"] = append(c.domains["gender"], id)
+		}
+	}
+	for id, a := range c.geometry.Anatomies {
+		if err := c.validateAnatomy(id, a, bodyRefs); err != nil {
+			return err
+		}
+	}
+	for _, sp := range c.species {
+		skin := commonColors(sp.Variations)
+		for age, prof := range sp.Profiles {
+			a := c.geometry.Anatomies[prof.Anatomy]
+			if !hasFields(skin, a.skinFields) {
+				return fmt.Errorf("%s/%s: missing skin colors for %s", sp.ID, age, prof.Anatomy)
+			}
+			if a.needsHair && len(prof.HairPool) == 0 {
+				return fmt.Errorf("%s/%s: missing hairPool", sp.ID, age)
+			}
 		}
 	}
 	for _, a := range c.accessories {
@@ -261,13 +318,27 @@ func validBackgroundDesign(data json.RawMessage) bool {
 	return !slices.ContainsFunc(design.Commands, func(cmd []any) bool { return !validCommand(cmd) })
 }
 
-func validHairChoices(list []string) bool {
-	return len(list) <= 256 && !slices.ContainsFunc(list, func(id string) bool { return !validID(id) })
-}
-
-func (c *Catalog) validateAnatomy(id string, a anatomy) error {
+func (c *Catalog) validateAnatomy(id string, a anatomy, bodyRefs map[string][]string) error {
 	pkg := c.owners["anatomy/"+id]
-	template := func(ref string) bool { return c.ref(pkg, "template", ref) }
+	skin := map[string]bool{}
+	template := func(ref string) bool {
+		if !c.ref(pkg, "template", ref) || len(c.clothFields[ref]) != 0 {
+			return false
+		}
+		for _, field := range bodyRefs[ref] {
+			switch root, key, _ := strings.Cut(field, "."); root {
+			case "hair":
+				a.needsHair = true
+			case "var":
+				if _, ok := a.Variables[key]; !ok {
+					return false
+				}
+			case "skin":
+				skin[key] = true
+			}
+		}
+		return true
+	}
 	if !template(a.Shoulders) || !template(a.Appendages) {
 		return fmt.Errorf("invalid shoulders or appendages for %s", id)
 	}
@@ -281,38 +352,56 @@ func (c *Catalog) validateAnatomy(id string, a anatomy) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", id, err)
 	}
-	c.geometry.Anatomies[id] = a
-	for _, ref := range a.Face {
-		if !template(ref) {
-			return fmt.Errorf("%s: invalid face template %s", id, ref)
-		}
+	if len(a.TraitGroups) > maxTraitGroups {
+		return fmt.Errorf("%s: too many trait groups", id)
 	}
-	for _, hair := range []map[string]map[string]string{a.BackHair, a.FrontHair} {
-		for _, mode := range []string{"open", "covered"} {
-			for _, ref := range hair[mode] {
-				if !template(ref) {
-					return fmt.Errorf("%s: invalid hair template %s", id, ref)
-				}
+	seen := map[string]bool{}
+	for _, group := range a.TraitGroups {
+		if !validID(group.ID) || seen[group.ID] || !validProbability(group.Chance) || len(group.Items) == 0 || len(group.Items) > 256 {
+			return fmt.Errorf("%s: invalid or duplicate trait group %q", id, group.ID)
+		}
+		seen[group.ID] = true
+		if err := c.validateConditions(group.Tags, generationConditions{}); err != nil {
+			return fmt.Errorf("%s/%s: %w", id, group.ID, err)
+		}
+		variants := map[string]bool{}
+		for _, item := range group.Items {
+			if !validID(item.ID) || variants[item.ID] || item.Weight <= 0 || len(item.Layers) == 0 {
+				return fmt.Errorf("%s/%s: invalid or duplicate trait %q", id, group.ID, item.ID)
 			}
-		}
-	}
-	for _, g := range c.genders {
-		if g.ResolveTo != nil {
-			continue
-		}
-		if !template(a.Face[g.ID]) && !template(a.Face["unspecified"]) && !template(a.Face["default"]) {
-			return fmt.Errorf("missing face template for %s/%s", id, g.ID)
-		}
-		for _, hair := range []map[string]map[string]string{a.BackHair, a.FrontHair} {
-			for _, mode := range []string{"open", "covered"} {
-				for _, shape := range g.HairChoices {
-					if !template(hair[mode][shape]) && !template(hair[mode]["default"]) {
-						return fmt.Errorf("missing %s hair template for %s/%s", mode, id, shape)
+			variants[item.ID] = true
+			for _, layers := range []map[string]string{item.Layers, item.Covered} {
+				for stage, ref := range layers {
+					if !slices.Contains([]string{"back", "appendages", "markings", "features", "front"}, stage) || !template(ref) {
+						return fmt.Errorf("%s/%s/%s: invalid trait layer %s/%s", id, group.ID, item.ID, stage, ref)
 					}
 				}
 			}
 		}
 	}
+	slices.SortFunc(a.TraitGroups, func(x, y traitGroup) int {
+		if x.Order != y.Order {
+			return cmp.Compare(x.Order, y.Order)
+		}
+		return cmp.Compare(x.ID, y.ID)
+	})
+	for _, ref := range a.FaceBase {
+		if !template(ref) {
+			return fmt.Errorf("%s: invalid face base template %s", id, ref)
+		}
+	}
+	for _, ref := range a.Face {
+		if !template(ref) {
+			return fmt.Errorf("%s: invalid face template %s", id, ref)
+		}
+	}
+	for _, g := range c.genders {
+		if g.ResolveTo == nil && (!template(a.FaceBase[g.ID]) || !template(a.Face[g.ID])) {
+			return fmt.Errorf("missing face layers for %s/%s", id, g.ID)
+		}
+	}
+	a.skinFields = keys(skin)
+	c.geometry.Anatomies[id] = a
 	return nil
 }
 

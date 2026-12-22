@@ -10,6 +10,58 @@ const step=(start,end,from,to)=>({start,end,from,to});
 const update=(serverTime,version,active,next)=>({serverTime,plans:{npc:{version,token,active,next}}});
 const sample=(playback,now)=>playback.frame(now).get('npc')?.pose;
 
+test('ordered route deltas retain portraits, replace or clear displays, and release shared assets',()=>{
+ const p=new NPCPlayback(),active=step(0,2000,pose(0),pose(100));
+ const asset={id:'shared'},display={id:'hero'},other={...token,id:'other'};
+ const send=(serverTime,plans)=>p.apply({serverTime,plans},serverTime);
+ send(0,{npc:{version:1,active,token,display,asset},other:{version:1,active,token:other,asset}});
+ const frame=p.frame(10),position=frame.get('npc').pose;
+ assert.equal(p.activeCount,2);
+ send(20,{npc:{version:2,baseVersion:1,active}});
+ assert.equal(p.frame(30),frame);
+ assert.equal(p.plans.get('npc').pose,position);
+ assert.equal(p.plans.get('npc').plan.token,token);
+ assert.equal(p.plans.get('npc').plan.display,display);
+ send(40,{npc:{version:2,baseVersion:2,display:{id:'updated'},active}});
+ send(35,{npc:{version:2,baseVersion:1,active}});
+ assert.equal(p.plans.get('npc').plan.display.id,'updated');
+ send(50,{npc:{version:3,baseVersion:2,clearDisplay:true,active}});
+ assert.equal(p.plans.get('npc').plan.display,undefined);
+ assert.deepEqual(send(60,{npc:{version:4,baseVersion:3,finalPose:pose(4,5,90)}}),[{...token,x:4,y:5,lookAngle:90}]);
+ assert.equal(p.activeCount,1);
+ assert.equal(p.assets.shared,asset);
+ send(70,{other:{version:2}});
+ assert.equal(p.activeCount,0);
+ assert.equal(p.assets.shared,undefined);
+ assert.equal(p.assetRefs.size,0);
+});
+
+test('missing route baseline requests one resync and never revives a cancelled appearance',()=>{
+ const p=new NPCPlayback(),active=step(0,1000,pose(0),pose(10));
+ const delta={serverTime:20,plans:{npc:{version:2,baseVersion:1,active}}};
+ p.apply(update(0,1,active),0);
+ p.apply(undefined,10,10,true);
+ assert.equal(p.apply(delta,20),null);
+ assert.deepEqual(p.apply(delta,25),[]);
+ assert.equal(sample(p,30),undefined);
+ p.apply(update(40,3,active),40,40,true);
+ assert.equal(p.activeCount,1);
+ assert.deepEqual(p.apply(delta,50),[]);
+ assert.equal(p.plans.get('npc').plan.version,3);
+ assert.equal(p.apply({...delta,plans:{npc:{version:5,baseVersion:4,active}}},60),null);
+ assert.equal(p.activeCount,0);
+});
+
+test('offscreen NPCs keep their live pose without requesting visibility or artwork',()=>{
+ const p=new NPCPlayback(),visuals=new Map();
+ p.apply(update(0,1,step(0,1000,pose(300),pose(500))),0);
+ const npc=p.frame(500);
+ drawTokens({ctx:{save(){},restore(){},setTransform(){}},npc,npcVisible:()=>assert.fail('offscreen vision check'),
+  camera:{x:0,y:0,scale:1},viewport:{w:100,h:100},dpr:1,tokens:{npc:token},index:{query:()=>[]},
+  visuals,moving:new Set(),queue:[],artwork:{begin(){},get(){assert.fail('offscreen artwork');}},floorId:'f'});
+ assert.equal(visuals.get('npc').x,400);
+});
+
 function synchronizedClock(offset,delay){
  const clock=new NPCClock();
  let nonce;
@@ -103,7 +155,7 @@ test('a late update follows the old corner and does not jump into the forecast',
   if(at.y>0&&at.y<20)assert.equal(at.heading,90);
   assert.ok(Math.hypot(at.x-prior.x,at.y-prior.y)<5);
   if(at.y>0&&at.y<20)corner=true;
-  prior=at;
+  prior={...at};
  }
  assert.ok(corner);
  assert.deepEqual(sample(p,2100),pose(180,20));

@@ -14,8 +14,22 @@ const appearancePackFormat = "atlas-appearance-pack"
 const appearanceReferenceFormat = "atlas-appearance-pack-reference"
 
 type appearanceFileHeader struct {
-	Format string `json:"format"`
-	Digest string `json:"sha256"`
+	Format        string `json:"format"`
+	Digest        string `json:"sha256"`
+	SchemaVersion int    `json:"schemaVersion"`
+}
+
+// Keep archived files available for export and deletion without treating
+// unsupported formats as part of the active wardrobe.
+func activeProjectPacks(files map[string]string) map[string]string {
+	active := make(map[string]string, len(files))
+	for name, source := range files {
+		var header appearanceFileHeader
+		if json.Unmarshal([]byte(source), &header) == nil && header.SchemaVersion == appearance.PackSchemaVersion {
+			active[name] = source
+		}
+	}
+	return active
 }
 
 func (ss *Session) appearanceDigests() []string {
@@ -74,11 +88,23 @@ func (a *portableImportArchive) prepareAppearance(base *Session, opts portable.I
 				if !ok {
 					return fmt.Errorf("%s: исходный пакет больше недоступен. Добавьте исходный JSON заново", name)
 				}
+				if err := json.Unmarshal([]byte(source), &header); err != nil {
+					return err
+				}
+			}
+			if header.SchemaVersion == 2 {
+				upgraded, err := appearance.ImportWardrobe([]byte(source))
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				source = string(upgraded)
+			} else if header.SchemaVersion != appearance.PackSchemaVersion && source != base.AppearancePacks[name] {
+				return fmt.Errorf("%s: требуется пакет внешности ATLAS v%d", name, appearance.PackSchemaVersion)
 			}
 			packs[name] = source
 		}
 		if !maps.Equal(packs, base.AppearancePacks) {
-			catalog, err = common.Extend(packs)
+			catalog, err = base.campaignAppearance(common, packs)
 			if err != nil {
 				return err
 			}

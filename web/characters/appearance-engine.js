@@ -12,7 +12,10 @@ export const AtlasAppearance=(()=>{
  const safeKey=k=>!['__proto__','prototype','constructor'].includes(k);
 
  function validateRaw(p){
-  assert(obj(p)&&p.format===FORMAT&&p.schemaVersion===2,'Ожидается пакет ATLAS формата atlas-appearance-pack / 2.');
+  assert(obj(p)&&p.format===FORMAT,'Ожидается JSON-пакет внешности ATLAS.');
+  assert(p.id!=='atlas.core'||(p.schemaVersion===3&&/^3\./.test(p.version)),'Для базовой внешности требуется Core v3.');
+  const wardrobe=p.schemaVersion===2&&(p.data?.outfits?.length||p.data?.accessories?.length);
+  assert(p.schemaVersion===3||wardrobe,'Поддерживаются пакеты v3 и совместимые пакеты одежды v2.');
   assert(typeof p.id==='string'&&/^[a-z][a-z0-9._-]{0,80}$/.test(p.id)&&typeof p.version==='string'&&/^\d+\.\d+\.\d+$/.test(p.version)&&typeof p.label==='string','Некорректные ID, версия или название пакета.');
   return p;
  }
@@ -108,23 +111,30 @@ export const AtlasAppearance=(()=>{
    }
    return index;
   };
-  const outfitsByHash=byHash(c.outfits), accessoriesByHash=byHash(c.accessories);
+  const outfitsByHash=byHash(c.outfits||{}), accessoriesByHash=byHash(c.accessories||{});
   const known=(assets,id)=>own(assets,id)?assets[id]:undefined;
   const allows=(values,id)=>!values?.length||values.includes(id);
   const tagMatch=(asset,t)=>Object.entries(asset.tags||{}).every(([key,ids])=>allows(ids,t[key]));
   const accessoryFits=(a,sp,rig)=>allows(a.anatomies,sp.anatomy)&&allows(a.rigs,sp.rig)&&
     (a.attachment!=='ears'||rig.ears?.length>0)&&(!a.eyeGeometry||own(a.eyeGeometry,String(rig.eyes.length)));
-  function options({species,era,profession,gender}){
+  const profileFor=(sp,age)=>known(sp?.profiles,age);
+  const outfitFits=(o,species,age)=>o.species.includes(species)&&allows(o.profileAges?.[species],age)&&allows(o.tags?.age,age);
+  function options({species,era,profession,gender,age='adult',variation}){
    const sp=known(c.species,species);
+   if(!profileFor(sp,age))return [];
    const genderDefinition=known(c.genders,gender);
    const genders=genderDefinition?.resolveTo||[gender];
-   return Object.values(c.outfits).filter(o=>sp&&o.species.includes(species)&&allows(o.tags.era,era)&&
-    (!profession||allows(o.tags.profession,profession))&&genders.some(g=>allows(o.tags.gender,g))&&
-    sp.variations.some(v=>allows(o.tags.variation,v.id)));
+   return Object.values(c.outfits||{}).filter(o=>c.templates[o.clothes]?.length&&outfitFits(o,species,age)&&(!era||allows(o.tags?.era,era))&&
+    (!profession||allows(o.tags?.profession,profession))&&(!gender||genders.some(g=>allows(o.tags?.gender,g)))&&
+    sp.variations.some(v=>(!variation||variation==='auto'||variation===v.id)&&allows(o.tags?.variation,v.id)));
   }
   function loadRecord(r){
-   assert(r?.format===AVATAR_FORMAT&&r.schemaVersion===3&&obj(r.tags)&&obj(r.choices),
+   assert(r?.format===AVATAR_FORMAT&&r.schemaVersion===4&&obj(r.tags)&&obj(r.choices),
     'Неподдерживаемая запись внешности ATLAS.');
+   assert(r.tags.age&&obj(r.choices.traits),'Нет возрастного профиля или сохранённых черт.');
+   assert(own(r,'outfit')===own(r,'outfitHash')&&(!r.noOutfit&&r.outfit&&r.outfitHash||
+    !own(r,'outfit')&&!r.tags.era&&!r.tags.profession&&!r.choices.palette&&!Object.keys(r.choices.accessories||{}).length),
+    'Неполная запись одежды.');
    return r;
   }
   function resolve(r){
@@ -136,26 +146,43 @@ export const AtlasAppearance=(()=>{
    function unavailable(asset){
     throw Error('Недоступен '+asset+(missingPackages.length?' · пакеты '+missingPackages.join(', '):''));
    }
-   if(!sp||c.bodyHashes[sp.id]!==r.bodyHash)unavailable('анатомический профиль '+t.species);
-   const rig=c.rigs[sp.rig];
-   let outfit=known(c.outfits,r.outfit);
-   if(outfit?.hash!==r.outfitHash){
-    outfit=outfitsByHash.get(r.outfitHash)?.find(candidate=>candidate.species.includes(t.species)&&tagMatch(candidate,t));
+   const age=t.age,profile=profileFor(sp,age);
+   const rig=known(c.rigs,profile?.rig),an=known(c.anatomies,profile?.anatomy);
+   const profileName='анатомический профиль '+t.species+'/'+age;
+   if(!rig||!an)unavailable(profileName);
+   const traits=[];
+   const parts=['profile/'+sp.id+'/'+age,'face/'+profile.anatomy+'/'+t.gender];
+   for(const group of an.traitGroups||[]){
+    if(!own(x.traits,group.id))continue;
+    const id=x.traits[group.id],item=group.items.find(v=>v.id===id);
+    if(!item)unavailable('вариант '+group.id+'/'+id);
+    traits.push(item);
+    parts.push('trait/'+profile.anatomy+'/'+group.id+'/'+id);
    }
-   if(!outfit)unavailable('наряд '+r.outfit);
+   if(traits.length!==Object.keys(x.traits).length)unavailable('набор черт '+profile.anatomy);
+   const hashes=r.bodyHash?.split('.')||[];
+   if(hashes.length!==parts.length+1||parts.some((key,i)=>!hashes[i]||hashes[i]!==c.bodyParts?.[key]))unavailable(profileName);
+   let outfit;
+   if(r.outfit){
+    const fits=o=>outfitFits(o,t.species,age)&&tagMatch(o,t);
+    outfit=known(c.outfits,r.outfit);
+    if(!outfit||outfit.hash!==r.outfitHash||!fits(outfit))outfit=outfitsByHash.get(r.outfitHash)?.find(fits);
+   }
    const accessories=[];
-   for(const [slot,pin] of Object.entries(x.accessories||{})){
+   // A previous snapshot can outlive a removed pack. Keep drawing the body
+   // until the refreshed server record arrives, without orphan accessories.
+   if(outfit)for(const [slot,pin] of Object.entries(x.accessories||{})){
     let a=known(c.accessories,pin.id);
-    if(a?.hash!==pin.hash||a.slot!==slot||!accessoryFits(a,sp,rig)){
-     a=accessoriesByHash.get(pin.hash)?.find(item=>item.slot===slot&&tagMatch(item,t)&&accessoryFits(item,sp,rig));
+    if(!a||a.hash!==pin.hash||a.slot!==slot||!tagMatch(a,t)||!accessoryFits(a,profile,rig)){
+     a=accessoriesByHash.get(pin.hash)?.find(item=>item.slot===slot&&tagMatch(item,t)&&accessoryFits(item,profile,rig));
     }
-    if(!a)unavailable('аксессуар '+pin.id+' ('+slot+')');
+    if(!a)continue;
     accessories.push({asset:a,palette:pin.palette?.colors});
    }
    const order={earwear:0,eyewear:1,facewear:2};
    accessories.sort(({asset:a},{asset:b})=>a.order-b.order||(order[a.slot]||0)-(order[b.slot]||0)||
     (a.slot<b.slot?-1:a.slot>b.slot?1:0));
-   return {record:r,sp,rig,outfit,accessories,missingPackages};
+   return {record:r,sp,profile,an,rig,traits,outfit,accessories,missingPackages};
   }
   function bgImage(bg){
    const key=bg.id+'|'+bg.color+'|'+bg.shade;
@@ -176,10 +203,10 @@ export const AtlasAppearance=(()=>{
    return canvas;
   }
   function drawPortrait(canvas,a,mask,size){
-   const {record:r,sp,rig,outfit,accessories}=a,choice=r.choices,an=c.anatomies[sp.anatomy];
+   const {record:r,an,rig,traits,outfit,accessories}=a,choice=r.choices;
    const hat=mask.headwear&&accessories.find(item=>item.asset.layer==='headwear');
    const head=hat&&attachment(c,rig,hat.asset.fitting,'headwear');
-   const covered=head&&head.profile.cut!==null,mode=covered?'covered':'open';
+   const covered=head&&head.profile.cut!==null;
    const headTop=head?head.y(head.profile.top):ref.noHeadwearTop;
    const env={skin:choice.skin,cloth:choice.palette?.colors||{},hair:choice.hair,background:choice.background,rig,layout:{headTop},var:dict()};
    for(const k of an.variableOrder||[])env.var[k]=evalExpr(an.variables[k],env);
@@ -200,22 +227,37 @@ export const AtlasAppearance=(()=>{
    const drawLayer=layer=>{
     if(mask.accessories)for(const item of accessories)if(item.asset.layer===layer)drawAccessory(item);
    };
-   const hair=kind=>an[kind][mode][choice.hairShape]||an[kind][mode].default;
+   const drawTraits=stage=>{
+    for(const item of traits){
+     const layers=covered&&item.covered!=null?item.covered:item.layers;
+     if(layers[stage])draw(p,layers[stage]);
+    }
+   };
+   const appendages=()=>{draw(p,an.appendages);drawTraits('appendages');};
    if(mask.background)x.drawImage(bgImage(choice.background),0,0,w,h);
+   // Keep the entire silhouette anchored at the bottom center, including gear.
+   const age=r.tags.age,base=age==='child'?0.76:age==='teen'?0.88:1;
+   const proportions=prng(hash(r.seed+'\0silhouette:'+age));
+   const sx=base*(0.96+0.08*proportions()),sy=base*(0.975+0.05*proportions());
+   x.translate(w*(1-sx)/2,h*(1-sy));
+   x.scale(sx,sy);
    drawLayer('back');
-   if(mask.anatomy_back){draw(p,hair('backHair'));draw(p,an.appendages);}
+   if(mask.anatomy_back){drawTraits('back');appendages();}
    if(mask.body_face)draw(b,an.shoulders);
-   if(mask.clothes)draw(b,outfit.clothes);
+   if(mask.clothes&&outfit)draw(b,outfit.clothes);
    drawLayer('neck');
    if(mask.body_face){
     if(covered){x.save();const cut=head.y(head.profile.cut);x.beginPath();x.rect(0,cut,w,h-cut);x.clip();}
-    draw(p,an.face[r.tags.gender]||an.face.unspecified||an.face.default);
-    draw(p,hair('frontHair'));
+    draw(p,an.faceBase[r.tags.gender]);
+    drawTraits('markings');
+    draw(p,an.face[r.tags.gender]);
+    drawTraits('features');
+    drawTraits('front');
     if(covered)x.restore();
    }
    if(hat)drawAccessory(hat);
    if(mask.anatomy_front&&(!mask.anatomy_back||hat)){
-    x.save();if(tips(x,rig,ref.canvas))draw(p,an.appendages);x.restore();
+    x.save();if(tips(x,rig,ref.canvas))appendages();x.restore();
    }
    drawLayer('front');
    x.restore();

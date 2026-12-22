@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,11 +16,12 @@ import (
 func TestCampaignAppearancePackImportAndReuse(t *testing.T) {
 	const name = "looks/local.json"
 	const source = `{
-	  "format":"atlas-appearance-pack","schemaVersion":2,"id":"test.campaign","version":"1.0.0","label":"Campaign",
-	  "dependencies":[{"id":"atlas.core","version":"2.0.0"}],
+	  "format":"atlas-appearance-pack","schemaVersion":3,"id":"test.campaign","version":"1.0.0","label":"Campaign",
+	  "dependencies":[{"id":"atlas.core","version":"3.0.0"}],
+	  "geometry":{"clothes":{"coat":"coat"},"templates":{"coat":[["rect",40,180,120,40,"#113355"]]}},
 	  "data":{"eras":[{"id":"campaign-era","label":"Campaign era"}],
 	    "professions":[{"id":"campaign-role","label":"Campaign role"}],
-	    "outfits":[{"id":"coat","label":"Campaign coat","clothes":"atlas.core:none",
+	    "outfits":[{"id":"coat","label":"Campaign coat","clothes":"coat",
 	      "tags":{"era":["campaign-era"],"profession":["campaign-role"],"species":["human"]}}]}
 	}`
 	const rules = `
@@ -34,7 +36,7 @@ appearance = { outfit = "test.campaign:coat" }
 	if a.AppearancePacks[name] != source || !reflect.DeepEqual(a.Skipped, []string{"other.json"}) {
 		t.Fatal("JSON classification changed")
 	}
-	base := &Session{Ruleset: RulesetSnapshot{Registry: emptyRulesetRegistry()}}
+	base := &Session{RegistryRevision: 1, CharacterRevision: 1, Ruleset: RulesetSnapshot{Registry: emptyRulesetRegistry()}}
 	opts := portable.ImportOptions{Mode: "selected", SelectedFiles: []string{name, "rules.toml"}}
 	result, err := buildPortableImportCandidate(context.Background(), base, a, opts, t.TempDir(), nil, nil, true)
 	if err != nil {
@@ -107,6 +109,131 @@ appearance = { profession = "guard", outfit = "removed.pack:coat" }
 	if err := ValidateRulesetSnapshot(restored); err != nil {
 		t.Fatal(err)
 	}
+	preset := restored.Registry.Presets["guard"]
+	if r := (EffectiveRegistry{}).previewAppearance(&preset); r == nil || r.Outfit != "" {
+		t.Fatal("missing wardrobe hid the entire portrait")
+	}
+}
+
+func wardrobeFixture(name string) string {
+	return fmt.Sprintf(`{"format":"atlas-appearance-pack","schemaVersion":3,"id":"test.%[1]s","version":"1.0.0","label":"Wardrobe",
+    "dependencies":[{"id":"atlas.core","version":"3.0.0"}],
+    "data":{"eras":[{"id":"modern","label":"Modern"}],"professions":[{"id":"%[1]s","label":"Role"}],
+    "outfits":[{"id":"coat","label":"Coat","clothes":"coat","tags":{"era":["modern"],"profession":["%[1]s"]}}]},
+    "geometry":{"clothes":{"coat":"coat"},"templates":{"coat":[["rect",70,170,80,40,"#113355"]]}}}`, name)
+}
+
+func TestWardrobeImportInLobbyAndProject(t *testing.T) {
+	old := strings.NewReplacer(
+		`"schemaVersion":3`, `"schemaVersion":2`,
+		`"version":"3.0.0"`, `"version":"2.0.0"},{"id":"unused.roles","version":"2.0.0"`,
+		`"eras":[{"id":"modern","label":"Modern"}],"professions":[{"id":"guard","label":"Role"}],`, "",
+		`"modern"`, `"medieval"`,
+	).Replace(wardrobeFixture("guard"))
+	modern := strings.Replace(wardrobeFixture("soldier"), `"eras":[{"id":"modern","label":"Modern"}],`, "", 1)
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"extra":[`+old+","+modern+`]}`))
+	w := httptest.NewRecorder()
+	var config appearanceStudioConfig
+	if !readStudioConfig(w, req, &config, &config) {
+		t.Fatal(w.Body.String())
+	}
+	stored, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err = savedStudioConfig(stored)
+	if err != nil || len(config.Extra) != 2 {
+		t.Fatal("wardrobe was lost on reload", err)
+	}
+	common, err := loadAppearance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := common.Studio(config.Extra, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for era, profession := range map[string]string{"medieval": "guard", "modern": "soldier"} {
+		r, err := catalog.Generate(map[string]any{"era": era, "profession": profession}, "preview")
+		if err != nil || r.Outfit != "test."+profession+":coat" {
+			t.Fatal(era, r, err)
+		}
+	}
+	archive := portableImportArchive{AppearancePacks: map[string]string{"guard.json": old}}
+	if err := archive.prepareAppearance(&Session{}, portable.ImportOptions{Mode: "replace"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(activeProjectPacks(archive.projectPacks)) != 1 || archive.projectPacks["guard.json"] != string(config.Extra[0]) {
+		t.Fatal("project and lobby imports must produce the same v3 pack")
+	}
+}
+
+func TestSavedUnsupportedPacksAreInactive(t *testing.T) {
+	const old = `{"format":"atlas-appearance-pack","schemaVersion":2,"id":"test.old"}`
+	ss := &Session{
+		AppearancePacks: map[string]string{"old.json": old},
+		LobbyAppearance: json.RawMessage(`{"extra":[` + old + `]}`),
+	}
+	if err := ss.compileAppearancePacks(); err != nil {
+		t.Fatal(err)
+	}
+	base, err := loadAppearance()
+	if err != nil || ss.appearanceRevision() != base.Revision || ss.AppearancePacks["old.json"] != old {
+		t.Fatal("obsolete files must stay archived without affecting the active catalog", err)
+	}
+	archive := portableImportArchive{AppearancePacks: map[string]string{"new.json": old}}
+	if err := archive.prepareAppearance(ss, portable.ImportOptions{Mode: "replace"}); err == nil {
+		t.Fatal("new upload of an unsupported pack was accepted")
+	}
+}
+
+func TestCampaignWardrobeSelection(t *testing.T) {
+	bandit, soldier := wardrobeFixture("bandit"), json.RawMessage(wardrobeFixture("soldier"))
+	original, err := (EffectiveRegistry{}).generateAppearance(map[string]any{"species": "wolf", "age": "teen"}, "wolf")
+	if err != nil || original.Outfit != "" {
+		t.Fatal(original, err)
+	}
+	ss := &Session{AppearancePacks: map[string]string{"bandit.json": bandit},
+		CharacterInstances: map[string]CharacterInstance{"npc": {ID: "npc", Appearance: original}}}
+	apply := func(off []string, want string) {
+		t.Helper()
+		data, err := json.Marshal(appearanceStudioConfig{Extra: []json.RawMessage{soldier}, Off: off})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ss.LobbyAppearance = data
+		if err := ss.compileAppearancePacks(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ss.refreshAppearances(); err != nil {
+			t.Fatal(err)
+		}
+		r := ss.CharacterInstances["npc"].Appearance
+		if r.Tag("profession") != want || (r.Outfit == "") != (want == "") || r.BodyHash != original.BodyHash || r.Seed != original.Seed {
+			t.Fatal(r)
+		}
+	}
+	apply([]string{"test.bandit"}, "soldier")
+	apply([]string{"test.soldier"}, "bandit")
+	apply([]string{"test.bandit", "test.soldier"}, "")
+	apply([]string{"test.bandit"}, "soldier")
+}
+
+func withAppearancePacks(t *testing.T, names ...string) RulesetSnapshot {
+	t.Helper()
+	base, err := appearance.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, name := range names {
+		files[name+".json"] = wardrobeFixture(name)
+	}
+	catalog, err := base.Extend(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return RulesetSnapshot{Registry: RulesetRegistry{appearance: catalog}}
 }
 
 func TestAppearanceConstraintsAndMaterialization(t *testing.T) {
@@ -114,33 +241,39 @@ func TestAppearanceConstraintsAndMaterialization(t *testing.T) {
 [preset.pilot]
 name = "Pilot"
 [preset.pilot.appearance]
-era = "futuristic"
+era = "modern"
 species = "any"
 gender = "unspecified"
 profession = "pilot"
 variation = "auto"
-outfit = "atlas.future:open_crown"
+outfit = "test.pilot:coat"
 `
-	snapshot, err := ParseRulesetTOML([]byte(source))
+	base := withAppearancePacks(t)
+	pilot := strings.Replace(wardrobeFixture("pilot"), `"tags":{`, `"tags":{"species":["wolf"],"gender":["female"],`, 1)
+	catalog, err := base.Registry.appearance.Extend(map[string]string{"pilot.json": pilot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Registry.appearance = catalog
+	snapshot, err := base.compileFiles(map[string]string{"rules.toml": source}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := snapshot.Registry.Presets["pilot"]
-	common := EffectiveRegistry{}
-	if !reflect.DeepEqual(common.previewAppearance(&p), common.previewAppearance(&p)) {
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: snapshot.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(registry.previewAppearance(&p), registry.previewAppearance(&p)) {
 		t.Fatal("unstable preview")
 	}
-	a, b := NewCharacterInstance("first", &p), NewCharacterInstance("second", &p)
+	a, b := registry.newCharacterInstance("first", &p), registry.newCharacterInstance("second", &p)
 	if a.Appearance == nil || b.Appearance == nil || a.Appearance.Seed == b.Appearance.Seed {
 		t.Fatal("missing individual seeds")
 	}
 	record := a.Appearance
-	if record.Tag("gender") != "female" || record.Tag("species") != "bird" || record.Outfit != "atlas.future:open_crown" || len(record.Packages) != 2 {
+	if record.Tag("gender") != "female" || record.Tag("species") != "wolf" || record.Outfit != "test.pilot:coat" || len(record.Packages) != 2 {
 		t.Fatalf("incompatible outfit: %+v", record)
-	}
-	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: snapshot.Registry})
-	if err != nil {
-		t.Fatal(err)
 	}
 	a.Persistent = true
 	data, err := EncodeCharacterTOML(a, nil, registry)
@@ -153,10 +286,10 @@ outfit = "atlas.future:open_crown"
 	}
 	for _, invalid := range []string{
 		strings.Replace(source, "unspecified", "male", 1),
-		strings.Replace(source, "\"any\"", "[\"bird\", \"unknown\"]", 1),
-		strings.Replace(source, "open_crown", "missing", 1),
+		strings.Replace(source, "\"any\"", "[\"wolf\", \"unknown\"]", 1),
+		strings.Replace(source, "test.pilot:coat", "test.pilot:missing", 1),
 	} {
-		if _, err := ParseRulesetTOML([]byte(invalid)); err == nil {
+		if _, err := base.compileFiles(map[string]string{"rules.toml": invalid}, true); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}
 	}
@@ -165,14 +298,15 @@ outfit = "atlas.future:open_crown"
 func TestAppearanceActionStagesOnlyClothing(t *testing.T) {
 	session, member := executorSession(t)
 	source := strings.Replace(executorRules, `apply = { path = "actor.stat.hp.current", formula = "value + 3" }`,
-		`apply = { path = "actor.appearance.profession", formula = "if(actor.appearance.species == 'orc', 'guard', 'wizard')" }`, 1)
+		`apply = { path = "actor.appearance.profession", formula = "if(actor.appearance.species == 'orc', 'soldier', 'bandit')" }`, 1)
 	source += `
 [character.hero.appearance]
 species = "orc"
-era = "medieval"
-profession = ["cook","worker","farmer"]
+era = "modern"
+profession = "bandit"
 `
-	snapshot, err := ParseRulesetTOML([]byte(source))
+	base := withAppearancePacks(t, "bandit", "soldier")
+	snapshot, err := base.compileFiles(map[string]string{"rules.toml": source}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,11 +325,66 @@ profession = ["cook","worker","farmer"]
 		t.Fatalf("action failed: %v", err)
 	}
 	after := result.Plan.replacements["hero"].Appearance
-	if after == nil || after.Tag("profession") != "guard" || before.Tag("profession") == "guard" || session.CharacterInstances["hero"].Appearance != before {
+	if after == nil || after.Tag("profession") != "soldier" || before.Tag("profession") != "bandit" || session.CharacterInstances["hero"].Appearance != before {
 		t.Fatal("appearance change was not staged atomically")
 	}
 	x, y := before.Choices, after.Choices
-	if before.Seed != after.Seed || before.Tag("variation") != after.Tag("variation") || before.Tag("gender") != after.Tag("gender") || !reflect.DeepEqual(x.Skin, y.Skin) || x.Background != y.Background || x.Hair != y.Hair || x.HairShape != y.HairShape {
+	if before.Seed != after.Seed || before.Tag("variation") != after.Tag("variation") || before.Tag("gender") != after.Tag("gender") || !reflect.DeepEqual(x.Skin, y.Skin) || x.Background != y.Background || x.Hair != y.Hair || !reflect.DeepEqual(x.Traits, y.Traits) {
 		t.Fatal("changing clothes changed the character")
+	}
+}
+
+func TestBiologyAppearanceTOMLAndAction(t *testing.T) {
+	base := withAppearancePacks(t)
+	source := strings.Replace(executorRules, `apply = { path = "actor.stat.hp.current", formula = "value + 3" }`,
+		`apply = { path = "actor.appearance.age", formula = "if(actor.appearance.age == 'child', 'teen', 'adult')" }`, 1) + `
+[character.hero.appearance]
+age = "child"
+species = "human"
+outfit = "none"
+
+[preset.random]
+name = "Random"
+[preset.random.appearance]
+species = ["human", "wolf"]
+age = ["teen","adult"]
+`
+	if _, err := base.compileFiles(map[string]string{"rules.toml": strings.Replace(source, `"teen","adult"`, `"teen","missing"`, 1)}, true); err == nil {
+		t.Fatal("missing age accepted")
+	}
+	rules, err := base.compileFiles(map[string]string{"rules.toml": source}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, member := executorSession(t)
+	session.Ruleset = rules
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: rules.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.CharacterInstances, err = seedRulesetCharacters(nil, nil, rules, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hero := session.CharacterInstances["hero"]
+	copy, err := copyAppearance(hero, registry)
+	if err != nil || copy.Outfit != "" || copy.Tag("age") != "child" || copy.Seed == hero.Appearance.Seed {
+		t.Fatal(copy, err)
+	}
+	result, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: "recover"}, nil)
+	if err != nil || result.Plan == nil {
+		t.Fatal(err)
+	}
+	next := result.Plan.replacements["hero"]
+	if next.Appearance.Tag("age") != "teen" || next.Appearance.Outfit != "" || hero.Appearance.Tag("age") != "child" || next.Appearance.Seed != hero.Appearance.Seed {
+		t.Fatal(next.Appearance)
+	}
+	data, err := EncodeCharacterTOML(next, nil, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeCharacterTOML(data, nil, registry)
+	if err != nil || !reflect.DeepEqual(next.Appearance, restored.Appearance) {
+		t.Fatal("round trip", err)
 	}
 }

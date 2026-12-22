@@ -313,8 +313,8 @@ export class SceneObjectEditor {
 }
 
 export class ObjectPresentation {
-  constructor({send,context,fetchPart,toast,onHover,characterAvatarKey,loadAvatar}){
-    Object.assign(this,{send,context,toast,onHover,characterAvatarKey,loadAvatar});this.hoverMedia=new MediaView(fetchPart);this.resultMedia=new MediaView(fetchPart);this.hovered=null;this.alt=false;this.seq=0;this.openTimer=null;this.last=null;this.imageQueue=[];this.seenImages=new Set();
+  constructor({send,context,fetchPart,toast,onHover,characterAvatarKey,characterAvatarDetails,loadAvatar}){
+    Object.assign(this,{send,context,toast,onHover,characterAvatarKey,characterAvatarDetails,loadAvatar});this.hoverMedia=new MediaView(fetchPart);this.resultMedia=new MediaView(fetchPart);this.hovered=null;this.alt=false;this.seq=0;this.openTimer=null;this.last=null;this.imageQueue=[];this.seenImages=new Set();
     this.tooltip=node('div','scene-object-tooltip');this.tooltip.hidden=true;document.body.append(this.tooltip);
     this.dialog=node('dialog','scene-object-image-dialog');this.dialog.setAttribute('aria-label','Изображение результата действия');document.body.append(this.dialog);
     this.dialog.addEventListener('click',e=>{if(e.target===this.dialog)this.closeImage();});this.dialog.addEventListener('cancel',e=>{e.preventDefault();this.closeImage();});
@@ -370,8 +370,18 @@ export class ObjectPresentation {
         this.tooltip.scrollTop=scroll;
       }else{
         this.tooltip.replaceChildren();
-        if(msg.text)this.tooltip.append(node('div','scene-object-hover-text',msg.text));
-        this.tooltip.hidden=!msg.text;
+        const details=tokenId&&(msg.avatarFallback||msg.media)&&this.characterAvatarDetails?.(tokenId);
+        if(msg.text||details){
+          const content=node('div','scene-object-hover-text');
+          if(details){
+            const list=node('dl','token-avatar-details');
+            for(const [key,value] of details)list.append(node('dt','',key),node('dd','',value));
+            content.append(list);
+          }
+          if(msg.text)content.append(node('div','',msg.text));
+          this.tooltip.append(content);
+        }
+        this.tooltip.hidden=!msg.text&&!details;
         const avatar=!msg.media&&msg.avatarFallback&&tokenId?this.characterAvatarKey(tokenId):'';
         if(msg.media||avatar){
           const img=node('img');

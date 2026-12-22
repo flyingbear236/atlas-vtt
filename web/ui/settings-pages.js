@@ -137,6 +137,7 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
   +sec('Состояния, ресурсы и стоимость действий','campaign','<div id="combatNativeSlot"></div>');
 
   case 'tokens':return sec('Отображение эффектов','local',select('effectOverlay','Эффекты над токенами',[['temporary','Только временные'],['all','Все активные'],['off','Не отображать']]))
+  +sec('Подсказка по Alt','local',toggle('avatarDetails','Параметры сгенерированного аватара','Возраст, вид, пол, вариация и одежда персонажа при наведении на токен.'))
   +sec('Индикаторы над токенами','campaign','<div id="resourceNativeSlot"></div>');
 
   case 'objects':return sec('Интерактивные объекты','campaign',

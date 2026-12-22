@@ -16,6 +16,14 @@ test('range source changes remove the old role and unit in the same revision',()
  assert.deepEqual(rangeEdits(sources,'visionSource','old'),[]);
 });
 
+test('the Alt avatar switch is local and off by default',()=>{
+ for(const [avatarDetails,expected] of [[undefined,false],[true,true]]){
+  const html=pageMarkup('tokens',{avatarDetails},{});
+  assert.match(html,/Подсказка по Alt[\s\S]*Только у вас/);
+  assert.ok(html.includes('aria-checked="'+expected+'" data-toggle="avatarDetails"'));
+ }
+});
+
 test('FOV labels preserve all three server modes',()=>{
  for(const [key,label] of [['hide','Скрыть'],['regular','Затемнить'],['fog','Fog of War']]){
   const html=pageMarkup('vision',{calibration:{metersPerUnit:.01},sources:[],fieldOfView:true,fogOfWar:key==='fog',hideOutsideVision:key==='hide'},{});

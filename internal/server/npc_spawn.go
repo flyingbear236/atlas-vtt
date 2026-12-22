@@ -112,6 +112,7 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 		return nil, err
 	}
 	var batch []collectionToken
+	var catalog *appearanceCatalog
 	if len(req.Placements) > 0 {
 		batch, err = ss.collectionTokens(req, registry)
 		if err != nil {
@@ -127,6 +128,11 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 					history.linkedCharacters[id] = true
 				}
 			}
+		}
+	} else {
+		catalog, err = activeAppearance(registry.appearance)
+		if err != nil {
+			return nil, err
 		}
 	}
 	oldRev := ss.CharacterRevision
@@ -150,7 +156,7 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 		owners := []string{}
 		if batch == nil {
 			ch = characterBase(nextCharacterID(ss), nil)
-			ch.Appearance, err = registry.generateAppearance(map[string]any{}, newAppearanceSeed())
+			ch.Appearance, err = catalog.GenerateNPC(newAppearanceSeed())
 			if err != nil {
 				rollback()
 				return nil, err

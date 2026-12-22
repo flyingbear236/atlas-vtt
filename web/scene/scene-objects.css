@@ -83,6 +83,11 @@
 }
 .scene-character-tooltip > img{width:100%;max-height:min(320px,55dvh)}
 .scene-character-tooltip > .scene-object-hover-text{min-height:0;max-height:calc(100dvh - 38px);overflow:auto;scrollbar-width:thin}
+.token-avatar-details{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;margin:0;font-size:13px;white-space:normal}
+.token-avatar-details:not(:last-child){padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--border)}
+.token-avatar-details dt{color:var(--muted)}
+.token-avatar-details dd{margin:0}
+.token-avatar-details dd:first-of-type{font-weight:700;font-size:15px;color:var(--accent)}
 .scene-object-tooltip.token-effect-inspection{z-index:45;width:min(340px,calc(100vw - 20px));max-height:min(72vh,500px);overflow:auto;padding:10px 12px;border-color:var(--accent-border);background:var(--panel);color:var(--text);font-size:12px;line-height:1.4;white-space:normal}
 .token-effect-inspection section+section{margin-top:7px;padding-top:7px;border-top:1px solid var(--border)}
 .token-effect-inspection p{margin:2px 0;color:var(--text)}

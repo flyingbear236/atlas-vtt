@@ -5,7 +5,9 @@ import (
 	"slices"
 )
 
-var semanticTags = []string{"species", "era", "profession", "gender", "variation"}
+var biologyTags = []string{"species", "age", "gender", "variation"}
+var wardrobeTags = []string{"era", "profession"}
+var semanticTags = slices.Concat(biologyTags, wardrobeTags)
 
 type generationConditions struct {
 	RequiresThemes []string `json:"requiresThemes,omitempty"`
@@ -21,11 +23,11 @@ type outfit struct {
 	Slots          map[string]slotRule  `json:"slots,omitempty"`
 	MaxSlotChanges *int                 `json:"maxSlotChanges,omitempty"`
 
-	hash       string
-	allowed    constraints
-	species    []string
-	variations []string
-	cloth      []string
+	hash        string
+	allowed     constraints
+	species     []string
+	profileAges map[string][]string
+	cloth       []string
 }
 
 type slotRule struct {
@@ -76,7 +78,7 @@ var slots = map[string]slotDefinition{
 }
 var slotNames = keys(slots)
 
-func (a *accessory) fits(sp species, r rig) bool {
+func (a *accessory) fits(sp profile, r rig) bool {
 	return allows(a.Anatomies, sp.Anatomy) && allows(a.Rigs, sp.Rig) &&
 		(a.Attachment != "ears" || len(r.Ears) != 0) &&
 		(len(a.EyeGeometry) == 0 || a.EyeGeometry[eyeCount(r)] != "")
@@ -93,7 +95,7 @@ func eyeCount(r rig) string {
 	}
 }
 
-func (a *accessory) matches(t map[string]string, sp species, r rig) bool {
+func (a *accessory) matches(t map[string]string, sp profile, r rig) bool {
 	if !a.fits(sp, r) {
 		return false
 	}
@@ -213,7 +215,7 @@ func (c *Catalog) assemble(o *outfit, t map[string]string, seed string) map[stri
 	if o.MaxSlotChanges != nil {
 		limit = *o.MaxSlotChanges
 	}
-	sp := c.species[t["species"]]
+	sp := c.species[t["species"]].Profiles[t["age"]]
 	rig := c.rigs[sp.Rig]
 	for _, name := range flexible {
 		if limit == 0 {
@@ -264,9 +266,14 @@ func conflictsIn(name string, a *accessory, current map[string]*accessory) bool 
 
 func (c *Catalog) compileOutfit(o *outfit) error {
 	pkg := c.owners["outfit/"+o.ID]
-	if !validLabel(o.Label) || !validWeight(o.Weight) || !c.ref(pkg, "clothes", o.Clothes) ||
-		o.Palette != "" && !c.ref(pkg, "palette", o.Palette) {
+	if !validLabel(o.Label) || !validWeight(o.Weight) {
 		return fmt.Errorf("invalid outfit %s", o.ID)
+	}
+	if !c.ref(pkg, "clothes", o.Clothes) {
+		return fmt.Errorf("%s: missing clothing or undeclared dependency %s", o.ID, o.Clothes)
+	}
+	if o.Palette != "" && !c.ref(pkg, "palette", o.Palette) {
+		return fmt.Errorf("%s: missing palette or undeclared dependency %s", o.ID, o.Palette)
 	}
 	if err := c.validateConditions(o.Tags, o.Conditions); err != nil {
 		return fmt.Errorf("%s: %w", o.ID, err)
@@ -327,36 +334,40 @@ func (c *Catalog) compileOutfit(o *outfit) error {
 		}
 		o.allowed[k] = list
 	}
-	// Keep only the species supported by the required elements. Variation
-	// availability depends on the species and is checked alongside this index.
-	var variations = map[string]bool{}
+	// Required accessories can further narrow the set of ages for each species.
 	for _, id := range c.domains["species"] {
 		sp := c.species[id]
-		if !allows(o.allowed["species"], id) {
+		if !allows(o.allowed["species"], id) || !sp.hasVariation(o.allowed["variation"], nil) {
 			continue
 		}
-		ok := true
-		for _, a := range fixed {
-			if !a.fits(sp, c.rigs[sp.Rig]) {
-				ok = false
-				break
+		var ages []string
+		for age, prof := range sp.Profiles {
+			if !allows(o.allowed["age"], age) {
+				continue
+			}
+			fits := true
+			for _, a := range fixed {
+				if !a.fits(prof, c.rigs[prof.Rig]) {
+					fits = false
+					break
+				}
+			}
+			if fits {
+				ages = append(ages, age)
 			}
 		}
-		if !ok {
+		if len(ages) == 0 {
 			continue
 		}
-		hasVariation := false
-		for _, v := range sp.Variations {
-			if allows(o.allowed["variation"], v["id"]) {
-				variations[v["id"]] = true
-				hasVariation = true
+		o.species = append(o.species, id)
+		if len(ages) < len(sp.Profiles) {
+			if o.profileAges == nil {
+				o.profileAges = map[string][]string{}
 			}
-		}
-		if hasVariation {
-			o.species = append(o.species, id)
+			slices.Sort(ages)
+			o.profileAges[id] = ages
 		}
 	}
-	o.variations = keys(variations)
 	if len(o.species) == 0 {
 		return fmt.Errorf("%s: no compatible anatomy and variation", o.ID)
 	}

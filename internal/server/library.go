@@ -550,7 +550,11 @@ func deleteLibraryFile(ss *Session, p string) error {
 	}
 	if _, ok := ss.AppearancePacks[p]; ok {
 		delete(ss.AppearancePacks, p)
-		return ss.compileAppearancePacks()
+		if err := ss.compileAppearancePacks(); err != nil {
+			return err
+		}
+		_, err := ss.refreshAppearances()
+		return err
 	}
 	return fmt.Errorf("unknown library file %q", p)
 }

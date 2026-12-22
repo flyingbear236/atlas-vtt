@@ -32,6 +32,29 @@ export function truncateOverlayText(ctx,text,maxWidth){
 }
 
 const NAME_HEIGHT=18,RESOURCE_ROW=22;
+const labels=new WeakMap();
+const buffers=new WeakMap();
+function tokenBuffers(artwork){
+ const work=buffers.get(artwork);
+ // Only completed draws return empty buffers for reuse.
+ if(work)buffers.set(artwork,null);
+ return work||{candidates:new Map(),items:[],pinned:[],finals:new Map(),headings:new Map()};
+}
+
+function tokenLabel(token,name){
+ let label=labels.get(token);
+ if(!label||label.name!==name||label.theme!==appearance.id){
+  label={name,theme:appearance.id,key:`label:${appearance.id}:${name}`,width:Math.max(16,Math.min(650,name.length*9+10))};
+  labels.set(token,label);
+ }
+ return label;
+}
+function drawTokenLabel(ctx,name,x,y,width){
+ ctx.font='11px system-ui';ctx.fillStyle=paint.panel+'ed';
+ ctx.fillRect(x,y,width,NAME_HEIGHT);
+ ctx.fillStyle=paint.text;ctx.textAlign='center';ctx.textBaseline='middle';
+ ctx.fillText(name,x+width/2,y+NAME_HEIGHT/2,width);
+}
 // All distances are screen pixels. Never change the physical token size to fit UI.
 export function tokenLabelLayout(diameter,ring=0,showName=true){
  const edge=diameter/2+ring+3;
@@ -160,19 +183,25 @@ export function followTokenHeading(visual,heading,delta,snap=false){
 
 const HEADING_WEDGE=[[8,0],[0,-3.5],[0,3.5]];
 const headingWedgePath=HEADING_WEDGE.map(([x,y],i)=>`${i?'L':'M'}${x} ${y}`).join('')+'Z';
+const wedge=typeof Path2D==='function'?new Path2D(headingWedgePath):null;
 const headingOpacity=(hovered,alpha)=>alpha*(hovered?1:.48);
 
 export function drawHeadingWedge(ctx,x,y,radius,heading,hovered,alpha=1,scale=1){
  if(!Number.isFinite(heading))return;
- ctx.save();ctx.translate(x,y);ctx.rotate(heading*Math.PI/180);ctx.scale(scale,scale);
+ ctx.save();ctx.translate(x,y);ctx.rotate(heading*Math.PI/180);
+ if(scale!==1)ctx.scale(scale,scale);
  const base=radius/scale+3;
- ctx.beginPath();
- ctx.moveTo(base+HEADING_WEDGE[0][0],HEADING_WEDGE[0][1]);
- for(let i=1;i<HEADING_WEDGE.length;i++)ctx.lineTo(base+HEADING_WEDGE[i][0],HEADING_WEDGE[i][1]);
- ctx.closePath();
  ctx.globalAlpha=headingOpacity(hovered,alpha);
  ctx.fillStyle=paint.text;ctx.strokeStyle=paint.panel;ctx.lineWidth=1;
- ctx.fill();ctx.stroke();ctx.restore();
+ if(wedge){
+  ctx.translate(base,0);ctx.fill(wedge);ctx.stroke(wedge);
+ }else{
+  ctx.beginPath();
+  ctx.moveTo(base+HEADING_WEDGE[0][0],HEADING_WEDGE[0][1]);
+  for(let i=1;i<HEADING_WEDGE.length;i++)ctx.lineTo(base+HEADING_WEDGE[i][0],HEADING_WEDGE[i][1]);
+  ctx.closePath();ctx.fill();ctx.stroke();
+ }
+ ctx.restore();
 }
 
 // An opaque mask lives above the map canvas, so paint eligible wedges in its
@@ -212,8 +241,10 @@ export class TokenHeadingOverlay{
 export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges,emotes}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
- const candidates=new Map(index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin).filter(t=>t.floorId===floorId).map(t=>[t.id,t]));
- const finals=new Map(),headings=new Map();
+ const work=tokenBuffers(artwork),{candidates,items,pinned,finals,headings}=work;
+ for(const t of index.query(camera.x-margin,camera.y-margin,camera.x+viewport.w/camera.scale+margin,camera.y+viewport.h/camera.scale+margin)){
+  if(t.floorId===floorId)candidates.set(t.id,t);
+ }
  for(const c of queue){
   if(c.token?.floorId!==floorId)continue;
   const token=tokens[c.token.id];if(!currentTokenPosition(c,token,initiative?.realtimeMoveEpoch))continue;
@@ -227,19 +258,21 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
  for(const id of moving)if(tokens[id]?.floorId===floorId)candidates.set(id,tokens[id]);
  for(const [id,r] of npc||[])if(r.plan.token.floorId===floorId&&tokens[id])candidates.set(id,tokens[id]);
  if(drag?.type==='token'&&tokens[drag.id]?.floorId===floorId)candidates.set(drag.id,tokens[drag.id]);
- const items=[];let animating=false,hoveredId;
- const addItem=(t,v,history)=>{
+ let animating=false,hoveredId,portraitCount=0;
+ const addItem=(t,v,history,checkVisibility=false)=>{
   const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale,y=(v.y-camera.y)*camera.scale;
   if(x+diameter/2<-20||y+diameter/2<-20||x-diameter/2>viewport.w+20||y-diameter/2>viewport.h+20||resourceVisible&&!resourceVisible(v.x,v.y,t.size/2))return;
+  if(checkVisibility&&!npcVisible(t,v))return;
   const opacity=alpha*(t.hidden?.45:1)*(t.opacity??1)*(history?1:revealAlpha?.(t.id)??1);
   if(opacity>0&&npc?.has(t.id))npcDrawn?.add(t.id);
   if(!history&&hover&&opacity>0&&(hover.x-x)**2+(hover.y-y)**2<=(diameter/2)**2)hoveredId=t.id;
-  const bitmap=t.asset?requestImage(`${t.asset}/token.png`,diameter*dpr):tokenPortrait(t.appearance),spec=artworkSpec(t,bitmap,diameter*dpr),outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
+  const outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
   // Only the clicked token controls movement, vision and actions. Share the visual selection.
   const character=t.characterInstanceId;
   const marked=!history&&(t.id===selected||!!character&&(character===selectedCharacterId||markedCharacters?.has(character)));
   const highlighted=!history&&!!character&&character===hoveredCharacterId;
-  items.push({t,history,x,y,diameter,spec,outside,name,marked,highlighted,alpha:opacity,heading:v.heading});
+  if(!t.asset&&t.appearance)portraitCount++;
+  items.push({t,history,x,y,diameter,outside,name,marked,highlighted,alpha:opacity,heading:v.heading});
  };
  for(const t of candidates.values()){
   const prior=visuals.get(t.id);
@@ -264,21 +297,33 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   if(movingPosition||turning){animating=true;moving.add(t.id);}
   else if(local||final) moving.add(t.id); // Recheck the displaced pose on release/ACK, even outside the camera.
   else moving.delete(t.id);
-  visuals.set(t.id,v);
-  if(!sight?.managed.has(t.id)&&(!autonomous||local||final||npcVisible(t,v)))addItem(t,v);
+  if(!compatible)visuals.set(t.id,v);
+  if(!sight?.managed.has(t.id))addItem(t,v,null,autonomous&&!local&&!final);
  }
  for(const [id,r] of npc||[]){
-  const {token,display}=r.plan;
-  if(!tokens[id]&&token.floorId===floorId&&!sight?.managed.has(id)&&npcVisible(token,r.pose))addItem(token,r.pose,{display});
+  const {token}=r.plan;
+  if(!tokens[id]&&token.floorId===floorId&&!sight?.managed.has(id))addItem(token,r.pose,r.plan,true);
  }
  if(sight?.report.floorId===floorId){
   for(const {face,pose} of sight.poses.values())addItem(face.token,pose,face);
  }
- artwork.begin(items.flatMap(i=>i.diameter>=24||i.marked?[i.spec.key,`label:${appearance.id}:${i.name}`]:[i.spec.key]));ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
+ for(const item of items){
+  const {t,diameter}=item,edge=diameter*dpr;
+  const portrait=!t.asset&&tokenPortrait(t,edge,portraitCount);
+  item.spec=portrait||artworkSpec(t,t.asset?requestImage(`${t.asset}/token.png`,edge):null,edge);
+  if(!portrait)pinned.push(item.spec.key);
+  if(diameter>=24||item.marked){
+   item.label=tokenLabel(t,item.name);
+   pinned.push(item.label.key);
+  }
+ }
+ artwork.begin(pinned);ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
+ // Crossing the label threshold can reveal hundreds of names at once.
+ let labelsCreated=0;
  const paintItem=(ctx,item,collectHeadings)=>{
   const {t,x,y,diameter,spec,outside,name,reaction}=item;
   ctx.globalAlpha=item.alpha;
-  const image=artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;
+  const image=spec.canvas||artwork.get(spec.key,spec.w,spec.h,spec.paint),scale=diameter/spec.d,pad=spec.pad*scale;
   if(reaction)drawAnimatedReaction(ctx,reaction,x,y,diameter,spec,image);
   else if(image)ctx.drawImage(image,x-diameter/2-pad,y-diameter/2-pad,diameter+2*pad,diameter+2*pad);
   else{ctx.save();ctx.translate(x-diameter/2-pad,y-diameter/2-pad);ctx.scale(scale,scale);spec.paint(ctx);ctx.restore();}
@@ -307,7 +352,15 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
    }else drawHeadingWedge(ctx,x,y,radius,item.heading,hovered,item.alpha);
    layout.nameTop+=10;layout.bottomBar+=10;layout.topBar-=9;
   }
-  if(showName){const width=Math.max(16,Math.min(650,name.length*9+10)),label=artwork.get(`label:${appearance.id}:${name}`,width,NAME_HEIGHT,g=>{g.font='11px system-ui';g.fillStyle=paint.panel+'ed';g.fillRect(0,0,width,NAME_HEIGHT);g.fillStyle=paint.text;g.textAlign='center';g.textBaseline='middle';g.fillText(name,width/2,NAME_HEIGHT/2);});if(label)ctx.drawImage(label,x-width/2,y+layout.nameTop);else{ctx.font='11px system-ui';ctx.fillStyle=paint.text;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(name,x,y+layout.nameTop+NAME_HEIGHT/2);}}
+  if(showName){
+   const {width,key}=item.label;
+   const label=artwork.get(key,width,NAME_HEIGHT,labelsCreated>=24?null:g=>{
+    labelsCreated++;
+    drawTokenLabel(g,name,0,0,width);
+   });
+   if(label)ctx.drawImage(label,x-width/2,y+layout.nameTop);
+   else drawTokenLabel(ctx,name,x-width/2,y+layout.nameTop,width);
+  }
   if((status||outOfCombat)&&(diameter>=18||item.marked)){ctx.save();ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const text=truncateOverlayText(ctx,[status?.label,outOfCombat?'Вне боя':''].filter(Boolean).join(' · '),Math.max(70,Math.min(200,diameter+35))),width=ctx.measureText(text).width+8;ctx.fillStyle=paint.panel+'ed';ctx.fillRect(x-width/2,y-9,width,18);ctx.fillStyle=status?paint.bad:paint.text;ctx.fillText(text,x,y);ctx.restore();}
   let effectTop=layout.topBar;
   for(const config of resourceOverlays||[]){
@@ -323,9 +376,9 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   // sprite and annotations as ordinary tokens. Never switch artwork based
   // on a point-in-polygon test at the apex of a narrow cone.
   if(!item.history&&item.t.id===foregroundTokenId&&deferForeground?.(item.t,visuals.get(item.t.id),()=>{
-   const {t,x,y,diameter,spec,name}=item,display=characterDisplays?.[t.characterInstanceId];
+   const {t,x,y,diameter,spec}=item,display=characterDisplays?.[t.characterInstanceId];
    const radius=Math.max(diameter/2+Math.max(24,spec.pad*diameter/spec.d),item.reaction?2.6*diameter:0);
-   const nameWidth=diameter>=24||item.marked?Math.max(16,Math.min(650,name.length*9+10)):0;
+   const nameWidth=item.label?.width??0;
    const hasResources=resourceOverlays?.some(c=>c.enabled&&display?.resources?.[c.statId]);
    const effects=showsTokenEffects(display,effectMode)?(display.effectNames.temporary?.length||0)+(effectMode==='all'?(display.effectNames.permanent?.length||0):0):0;
    const halfWidth=Math.max(radius,nameWidth/2+2,hasResources?92:0,effects?104:0,(visualCombatStatus(display)||participants&&t.characterInstanceId&&!participants.has(t.id))?105:0);
@@ -335,5 +388,9 @@ export function drawTokens({ctx,sight,npc,npcVisible,npcDrawn,camera,viewport,dp
   },g=>paintItem(g,item)))continue;
   paintItem(ctx,item,!!headingWedges);
  }
- ctx.restore();return animating;
+ ctx.restore();
+ candidates.clear();finals.clear();headings.clear();
+ items.length=pinned.length=0;
+ buffers.set(artwork,work);
+ return animating;
 }

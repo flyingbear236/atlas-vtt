@@ -82,29 +82,31 @@ func (c *Catalog) computeVisualHashes() {
 		}
 		return out
 	}
-	type anatomyVisual struct {
-		Shoulders, Appendages string
-		Face                  map[string]string
-		BackHair, FrontHair   map[string]map[string]string
-		Variables             map[string]any
-	}
-	anatomyHashes := map[string]string{}
-	for id, a := range c.geometry.Anatomies {
-		anatomyHashes[id] = visualHash(anatomyVisual{
-			templateHashes[a.Shoulders], templateHashes[a.Appendages], replaceRefs(a.Face),
-			map[string]map[string]string{"open": replaceRefs(a.BackHair["open"]), "covered": replaceRefs(a.BackHair["covered"])},
-			map[string]map[string]string{"open": replaceRefs(a.FrontHair["open"]), "covered": replaceRefs(a.FrontHair["covered"])},
-			a.Variables,
-		})
-	}
 	// Decode raw core metadata so different JSON key order does not invalidate
 	// an existing appearance.
 	var ref, background any
 	_ = json.Unmarshal(c.refs, &ref)
 	_ = json.Unmarshal(c.background, &background)
 	coreVisual := visualHash([]any{ref, background})
+	c.bodyParts = map[string]string{}
 	for id, sp := range c.species {
-		c.bodyHashes[id] = visualHash([]any{coreVisual, anatomyHashes[sp.Anatomy], c.rigs[sp.Rig]})
+		for age, p := range sp.Profiles {
+			c.bodyParts["profile/"+id+"/"+age] = visualHash([]any{coreVisual, id, age, p.Rig, p.Anatomy, c.rigs[p.Rig]})
+		}
+	}
+	for id, a := range c.geometry.Anatomies {
+		for gender, face := range a.Face {
+			c.bodyParts["face/"+id+"/"+gender] = visualHash([]any{templateHashes[a.Shoulders], templateHashes[a.Appendages], templateHashes[a.FaceBase[gender]], templateHashes[face], a.Variables})
+		}
+		for _, group := range a.TraitGroups {
+			for _, item := range group.Items {
+				var covered map[string]string
+				if item.Covered != nil {
+					covered = replaceRefs(item.Covered)
+				}
+				c.bodyParts["trait/"+id+"/"+group.ID+"/"+item.ID] = visualHash([]any{group.Order, group.ID, item.ID, replaceRefs(item.Layers), covered})
+			}
+		}
 	}
 	type accessoryVisual struct {
 		Geometry, Attachment, Slot, Layer, Palette string
@@ -200,12 +202,33 @@ func (c *Catalog) computeVisualHashes() {
 	}
 }
 
+// Keep the component digests separate so the synchronous Canvas renderer
+// can verify just the selected assets without hashing geometry or enumerating
+// every combination. Stored colors are checked independently of the catalog.
+func colorHash(x Choices) string {
+	return visualHash([]any{x.Skin, x.Hair.Color, x.Background.ID, x.Background.Color, x.Background.Shade})
+}
+
+func (c *Catalog) bodyHash(r *Record) string {
+	species, age := r.Tag("species"), r.Tag("age")
+	id := c.species[species].Profiles[age].Anatomy
+	gender := r.Tag("gender")
+	parts := []string{c.bodyParts["profile/"+species+"/"+age], c.bodyParts["face/"+id+"/"+gender]}
+	for _, group := range c.geometry.Anatomies[id].TraitGroups {
+		if item := r.Choices.Traits[group.ID]; item != "" {
+			parts = append(parts, c.bodyParts["trait/"+id+"/"+group.ID+"/"+item])
+		}
+	}
+	return strings.Join(append(parts, colorHash(r.Choices)), ".")
+}
+
 type renderOutfit struct {
 	tag
-	Hash    string      `json:"hash"`
-	Clothes string      `json:"clothes"`
-	Tags    constraints `json:"tags"`
-	Species []string    `json:"species"`
+	Hash        string              `json:"hash"`
+	Clothes     string              `json:"clothes"`
+	Tags        constraints         `json:"tags"`
+	Species     []string            `json:"species"`
+	ProfileAges map[string][]string `json:"profileAges,omitempty"`
 }
 
 type renderAccessory struct {
@@ -234,7 +257,7 @@ func (c *Catalog) renderData() any {
 	}
 	outfits := make(map[string]renderOutfit, len(c.outfits))
 	for id, o := range c.outfits {
-		outfits[id] = renderOutfit{o.tag, o.hash, c.geometry.Clothes[o.Clothes], o.allowed, o.species}
+		outfits[id] = renderOutfit{o.tag, o.hash, c.geometry.Clothes[o.Clothes], o.allowed, o.species, o.profileAges}
 	}
 	accessories := make(map[string]renderAccessory, len(c.accessories))
 	for id, a := range c.accessories {
@@ -253,7 +276,7 @@ func (c *Catalog) renderData() any {
 		"format": "atlas-appearance-render-catalog", "schemaVersion": 1,
 		"reference": c.refs, "backgroundDesign": c.background, "packages": c.packages,
 		"species": c.species, "genders": c.genders, "eras": c.eras, "professions": c.professions,
-		"bodyHashes": c.bodyHashes, "anatomies": anatomies, "rigs": c.rigs,
+		"ages": c.ages, "bodyParts": c.bodyParts, "anatomies": anatomies, "rigs": c.rigs,
 		"templates": c.geometry.Templates, "outfits": outfits, "accessories": accessories,
 	}
 }

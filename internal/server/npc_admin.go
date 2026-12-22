@@ -154,25 +154,3 @@ func (s *Server) markNPCAdmin(scene *Scene, id string) {
 	}
 	s.npcAdminDirty[scene][id] = true
 }
-func (s *Server) flushNPCAdmin() {
-	if len(s.npcAdminDirty) == 0 {
-		return
-	}
-	views := map[*Scene]map[string]any{}
-	for p := range s.peers {
-		ss := s.sessions[p.session]
-		if ss == nil || !memberIsGM(p.member) || peerUsesPlayerProjection(p) {
-			continue
-		}
-		scene := ss.Scenes[p.sceneID]
-		if scene == nil || len(s.npcAdminDirty[scene]) == 0 || !sceneVisible(scene, p.member) {
-			continue
-		}
-		if views[scene] == nil {
-			views[scene] = scene.npcAdminView(ss, s.npcAdminDirty[scene])
-		}
-		p.delivery++
-		s.sendNPCPacket(p, scene, map[string]any{"type": "npcAdmin", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery, "npcAdmin": views[scene]})
-	}
-	clear(s.npcAdminDirty)
-}

@@ -229,3 +229,14 @@ node --test web/vision/fog.test.js web/map/npc-management.test.js web/tokens/npc
 ```
 
 [run-diagnostics.ps1](scripts/run-diagnostics.ps1) запускает расширенные проверки и записывает `atlas-diagnostics.txt`. Параметр `-SkipBrowserProfile` пропускает профилирование в браузере. Для отдельных нагрузочных прогонов используйте [run-load-tests.ps1](scripts/run-load-tests.ps1). Путь к браузеру на базе Chromium можно задать через `ATLAS_CHROME`.
+
+### 500 NPC с аватарками
+
+Серверный тест создаёт временную кампанию и подключает ведущего по WebSocket. У каждого NPC свой сгенерированный портрет. NPC ходят самостоятельно с обычной скоростью. Запустите из корня проекта в PowerShell.
+
+```powershell
+$env:ATLAS_NPC_PORTRAITS_OUT = Join-Path $PWD '.tmp/npc-portraits'
+go test ./internal/server -run '^TestProfileNPCPortraits500$' -count=1 -timeout=3m -v
+```
+
+После 10 секунд прогрева тест измеряет нагрузку 45 секунд и отправляет 180 запросов для замера RTT. Файл `.tmp/npc-portraits/results.json` перезаписывается при каждом прогоне. В нём есть трафик NPC, число сообщений, p50/p95/p99 RTT и показатели памяти и CPU процесса вместе с тестовым клиентом. Браузер и отрисовка в этот тест не входят. Без `ATLAS_NPC_PORTRAITS_OUT` тест пропускается.

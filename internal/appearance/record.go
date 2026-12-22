@@ -11,7 +11,7 @@ import (
 )
 
 const recordFormat = "atlas-appearance-record"
-const recordVersion = 3
+const recordVersion = 4
 
 // Records are immutable. Changes create a replacement so snapshots and rollback
 // retain the previous materialized choices as the catalog changes.
@@ -20,8 +20,9 @@ type Record struct {
 	SchemaVersion int               `json:"schemaVersion"`
 	Tags          map[string]string `json:"tags"`
 	Seed          string            `json:"seed"`
-	Outfit        string            `json:"outfit"`
-	OutfitHash    string            `json:"outfitHash"`
+	Outfit        string            `json:"outfit,omitempty"`
+	NoOutfit      bool              `json:"noOutfit,omitempty"`
+	OutfitHash    string            `json:"outfitHash,omitempty"`
 	BodyHash      string            `json:"bodyHash"`
 	Choices       Choices           `json:"choices"`
 	Packages      []Package         `json:"packages"`
@@ -29,6 +30,9 @@ type Record struct {
 
 func (r *Record) Tag(key string) string {
 	if key == "outfit" {
+		if r.Outfit == "" {
+			return "none"
+		}
 		return r.Outfit
 	}
 	return r.Tags[key]
@@ -38,8 +42,8 @@ type Choices struct {
 	Palette     *PaletteChoice             `json:"palette,omitempty"`
 	Skin        palette                    `json:"skin"`
 	Background  colorAsset                 `json:"background"`
-	Hair        colorAsset                 `json:"hair"`
-	HairShape   string                     `json:"hairShape"`
+	Hair        colorAsset                 `json:"hair,omitzero"`
+	Traits      map[string]string          `json:"traits"`
 	Accessories map[string]AccessoryChoice `json:"accessories"`
 }
 
@@ -65,7 +69,7 @@ func parse(raw any) (constraints, error) {
 	}
 	f := constraints{}
 	for key, value := range table {
-		if !IsTag(key) {
+		if !IsTag(key) && key != "hair" {
 			return nil, fmt.Errorf("unknown appearance.%s", key)
 		}
 		list, err := rulesource.Strings(value, "appearance."+key, true)
@@ -73,6 +77,13 @@ func parse(raw any) (constraints, error) {
 			return nil, fmt.Errorf("invalid appearance.%s", key)
 		}
 		if len(list) == 1 && (list[0] == "any" || list[0] == "auto") {
+			continue
+		}
+		if key == "hair" || key == "outfit" && len(list) == 1 && list[0] == "none" {
+			if len(list) != 1 || list[0] != "none" {
+				return nil, fmt.Errorf("expected appearance.%s = none", key)
+			}
+			f[key] = list
 			continue
 		}
 		validateID := validID
@@ -109,6 +120,11 @@ func (c *Catalog) index() {
 	c.outfitIndex = map[string]map[string][]*outfit{"era": {}, "profession": {}}
 	for _, id := range keys(c.outfits) {
 		o := c.outfits[id]
+		// Some old packs encode "unclothed" as an empty outfit. It can
+		// still be named explicitly, but must never win an automatic roll.
+		if len(c.geometry.Templates[c.geometry.Clothes[o.Clothes]]) == 0 {
+			continue
+		}
 		c.allOutfits = append(c.allOutfits, o)
 		for k, index := range c.outfitIndex {
 			values := o.allowed[k]
@@ -171,24 +187,45 @@ func domainOverlap(a, b []string) bool {
 	return len(a) == 0 || len(b) == 0 || intersects(a, b)
 }
 
-func (c *Catalog) compatible(o *outfit, f constraints) bool {
-	for _, key := range []string{"era", "profession", "gender"} {
-		if !domainOverlap(o.allowed[key], f[key]) {
-			return false
+func (sp species) hasVariation(a, b []string) bool {
+	for _, v := range sp.Variations {
+		if allows(a, v["id"]) && allows(b, v["id"]) {
+			return true
 		}
 	}
-	if !domainOverlap(o.species, f["species"]) || !domainOverlap(o.variations, f["variation"]) {
-		return false
+	return false
+}
+
+// A nil outfit checks only biology. Never expand the product of species,
+// ages, colors and clothing when checking author-supplied lists.
+func (c *Catalog) compatible(o *outfit, f constraints) bool {
+	var variations []string
+	speciesIDs := f["species"]
+	if o != nil {
+		for _, k := range []string{"era", "profession", "gender"} {
+			if !domainOverlap(o.allowed[k], f[k]) {
+				return false
+			}
+		}
+		variations = o.allowed["variation"]
+		if len(speciesIDs) == 0 {
+			speciesIDs = o.species
+		}
+	} else if len(speciesIDs) == 0 {
+		speciesIDs = c.domains["species"]
 	}
-	if len(f["species"]) == 0 || len(f["variation"]) == 0 {
-		return true
-	}
-	for _, id := range f["species"] {
-		if _, ok := slices.BinarySearch(o.species, id); !ok {
+	for _, id := range speciesIDs {
+		if o != nil {
+			if _, ok := slices.BinarySearch(o.species, id); !ok {
+				continue
+			}
+		}
+		sp := c.species[id]
+		if !sp.hasVariation(variations, f["variation"]) {
 			continue
 		}
-		for _, v := range c.species[id].Variations {
-			if allows(o.allowed["variation"], v["id"]) && slices.Contains(f["variation"], v["id"]) {
+		for _, age := range f["age"] {
+			if _, ok := sp.Profiles[age]; ok && (o == nil || allows(o.profileAges[id], age)) {
 				return true
 			}
 		}
@@ -196,14 +233,20 @@ func (c *Catalog) compatible(o *outfit, f constraints) bool {
 	return false
 }
 
+func (f constraints) requiresOutfit() bool {
+	return len(f["era"]) != 0 || len(f["profession"]) != 0 || len(f["outfit"]) != 0
+}
+
 func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
-	f := make(constraints, len(raw))
+	f := constraints{"age": {"adult"}}
 	for k, list := range raw {
 		for _, id := range list {
-			known := false
+			var known bool
 			switch k {
 			case "outfit":
-				known = c.outfits[id] != nil
+				known = id == "none" || c.outfits[id] != nil
+			case "hair":
+				known = id == "none"
 			case "gender":
 				_, known = c.genders[id]
 			default:
@@ -216,19 +259,25 @@ func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
 		f[k] = list
 	}
 	f["gender"] = c.genderChoices(f["gender"])
+	disabled := slices.Contains(f["outfit"], "none")
+	if disabled && (len(f["era"]) > 0 || len(f["profession"]) > 0) {
+		return nil, nil, fmt.Errorf("appearance.outfit = none excludes era and profession")
+	}
 	var candidates []*outfit
-	for _, o := range c.candidateOutfits(f) {
-		if c.compatible(o, f) {
-			candidates = append(candidates, o)
+	if !disabled && f.requiresOutfit() {
+		for _, o := range c.candidateOutfits(f) {
+			if c.compatible(o, f) {
+				candidates = append(candidates, o)
+			}
 		}
+		if len(candidates) == 0 {
+			return nil, nil, fmt.Errorf("no compatible outfit for appearance %v", raw)
+		}
+	} else if !c.compatible(nil, f) {
+		return nil, nil, fmt.Errorf("no compatible biological profile for appearance %v", raw)
 	}
-	if len(candidates) == 0 {
-		return nil, nil, fmt.Errorf("no compatible appearance combination")
-	}
-	// Check every explicitly supplied alternative, including a variation
-	// that might be supported by only one of the requested species.
 	for k, ids := range raw {
-		if len(ids) == 1 {
+		if len(ids) < 2 {
 			continue
 		}
 		old := f[k]
@@ -237,15 +286,23 @@ func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
 			if k == "gender" {
 				f[k] = c.genderChoices(f[k])
 			}
-			if !slices.ContainsFunc(candidates, func(o *outfit) bool {
-				return (k != "outfit" || o.ID == id) && c.compatible(o, f)
-			}) {
-				return nil, nil, fmt.Errorf("unknown or incompatible appearance %s/%s", k, id)
+			ok := c.compatible(nil, f)
+			if len(candidates) > 0 {
+				ok = slices.ContainsFunc(candidates, func(o *outfit) bool { return (k != "outfit" || o.ID == id) && c.compatible(o, f) })
+			}
+			if !ok {
+				return nil, nil, fmt.Errorf("incompatible appearance %s/%s", k, id)
 			}
 		}
 		f[k] = old
 	}
 	return candidates, f, nil
+}
+
+// GenerateNPC samples all available ages for the chosen species. Authored
+// presets and character declarations retain their usual default age.
+func (c *Catalog) GenerateNPC(seed string) (*Record, error) {
+	return c.generate(constraints{"age": c.domains["age"]}, seed)
 }
 
 func (c *Catalog) Generate(raw any, seed string) (*Record, error) {
@@ -276,6 +333,10 @@ func (c *Catalog) Check(raw any) error {
 }
 
 func (c *Catalog) generate(f constraints, seed string) (*Record, error) {
+	return c.materialize(f, seed, nil)
+}
+
+func (c *Catalog) materialize(f constraints, seed string, previous *Record) (*Record, error) {
 	if seed == "" || len(seed) > 160 {
 		return nil, fmt.Errorf("invalid appearance seed")
 	}
@@ -283,16 +344,62 @@ func (c *Catalog) generate(f constraints, seed string) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := make(map[string]string, len(semanticTags))
-	for _, k := range semanticTags {
+	tags := make(map[string]string, len(semanticTags))
+	candidates, err = c.selectTags(biologyTags, remaining, candidates, tags, seed)
+	if err != nil {
+		return nil, err
+	}
+	// With no clothing constraints, resolve biology first. Lack of a
+	// compatible outfit is then a complete and valid result.
+	if !remaining.requiresOutfit() {
+		for _, o := range c.allOutfits {
+			if c.compatible(o, remaining) {
+				candidates = append(candidates, o)
+			}
+		}
+	}
+	// Roll across all compatible outfits. Only the chosen outfit's remaining
+	// era and profession options participate in the subsequent tag rolls.
+	var selected *outfit
+	if len(candidates) > 0 {
+		weighted := make([]weightedVisual[*outfit], 0, len(candidates))
+		for _, o := range candidates {
+			weighted = append(weighted, weightedVisual[*outfit]{o.ID, o.hash, weight(o.Weight), o})
+		}
+		selected = chooseVisual(weighted, seed, "outfit")
+		if _, err := c.selectTags(wardrobeTags, remaining, []*outfit{selected}, tags, seed); err != nil {
+			return nil, err
+		}
+	}
+	r, err := c.makeRecord(tags, selected, seed, previous, len(f["hair"]) != 0)
+	if err == nil {
+		r.NoOutfit = slices.Contains(f["outfit"], "none")
+	}
+	return r, err
+}
+
+func (c *Catalog) selectTags(keys []string, remaining constraints, candidates []*outfit, t map[string]string, seed string) ([]*outfit, error) {
+	for _, k := range keys {
+		if (k == "era" || k == "profession") && len(c.domains[k]) == 0 {
+			continue
+		}
 		var options []string
 		pinned := remaining[k]
-		for _, value := range c.domains[k] {
+		domain := c.domains[k]
+		if k == "variation" {
+			domain = nil
+			for _, v := range c.species[t["species"]].Variations {
+				domain = append(domain, v["id"])
+			}
+			slices.Sort(domain)
+		}
+		for _, value := range domain {
 			if !allows(pinned, value) {
 				continue
 			}
 			remaining[k] = []string{value}
-			if slices.ContainsFunc(candidates, func(o *outfit) bool { return c.compatible(o, remaining) }) {
+			if (len(candidates) == 0 && c.compatible(nil, remaining)) ||
+				slices.ContainsFunc(candidates, func(o *outfit) bool { return c.compatible(o, remaining) }) {
 				options = append(options, value)
 			}
 		}
@@ -303,25 +410,91 @@ func (c *Catalog) generate(f constraints, seed string) (*Record, error) {
 		remaining[k] = []string{t[k]}
 		candidates = slices.DeleteFunc(candidates, func(o *outfit) bool { return !c.compatible(o, remaining) })
 	}
-	weighted := make([]weightedVisual[*outfit], 0, len(candidates))
-	for _, o := range candidates {
-		weighted = append(weighted, weightedVisual[*outfit]{o.ID, o.hash, weight(o.Weight), o})
-	}
-	o := chooseVisual(weighted, seed, "outfit")
-	sp, g := c.species[t["species"]], c.genders[t["gender"]]
+	return candidates, nil
+}
+
+func (c *Catalog) makeRecord(t map[string]string, o *outfit, seed string, previous *Record, noHair bool) (*Record, error) {
+	sp := c.species[t["species"]]
+	prof := sp.Profiles[t["age"]]
 	v := sp.Variations[slices.IndexFunc(sp.Variations, func(v palette) bool { return v["id"] == t["variation"] })]
 	r := &Record{
 		Format: recordFormat, SchemaVersion: recordVersion, Tags: t, Seed: seed,
-		Outfit: o.ID, OutfitHash: o.hash, BodyHash: c.bodyHashes[sp.ID],
-		Choices: Choices{
-			Palette: c.pickPalette(o.Palette, seed, "clothes:palette"), Skin: colors(v),
-			Background: c.backgrounds[pick(sp.BackgroundPool, seed, "background")],
-			Hair:       c.hairColors[pick(sp.HairPool, seed, "hair-color")], HairShape: pick(g.HairChoices, seed, "hair-shape"),
-			Accessories: c.assemble(o, t, seed),
-		},
+		Choices: Choices{Skin: colors(v), Background: c.backgrounds[pick(sp.BackgroundPool, seed, "background")],
+			Accessories: map[string]AccessoryChoice{}, Traits: map[string]string{}},
 	}
+	if len(prof.HairPool) > 0 {
+		r.Choices.Hair = c.hairColors[pick(prof.HairPool, seed, "hair-color")]
+	}
+	if o != nil {
+		r.Outfit, r.OutfitHash = o.ID, o.hash
+		r.Choices.Palette = c.pickPalette(o.Palette, seed, "clothes:palette")
+		r.Choices.Accessories = c.assemble(o, t, seed)
+	}
+	if err := c.selectTraits(r, previous, noHair); err != nil {
+		return nil, err
+	}
+	if previous != nil {
+		c.retainChoices(r, previous)
+	}
+	r.BodyHash = c.bodyHash(r)
 	r.Packages = c.required(r)
 	return r, nil
+}
+
+func (g traitGroup) matches(tags map[string]string) bool {
+	for k, ids := range g.Tags {
+		if !allows(ids, tags[k]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Catalog) selectTraits(r, old *Record, noHair bool) error {
+	prof := c.species[r.Tag("species")].Profiles[r.Tag("age")]
+	var prior []traitGroup
+	if old != nil && old.Tag("species") == r.Tag("species") {
+		prev := c.species[old.Tag("species")].Profiles[old.Tag("age")]
+		prior = c.geometry.Anatomies[prev.Anatomy].TraitGroups
+	}
+	for _, group := range c.geometry.Anatomies[prof.Anatomy].TraitGroups {
+		if !group.matches(r.Tags) || noHair && group.ID == "hair" {
+			continue
+		}
+		if old != nil && old.Tag("species") == r.Tag("species") {
+			id := old.Choices.Traits[group.ID]
+			if id != "" && slices.ContainsFunc(group.Items, func(i traitItem) bool { return i.ID == id }) {
+				r.Choices.Traits[group.ID] = id
+				continue
+			}
+			if old.Tag("age") == r.Tag("age") && old.Tag("gender") == r.Tag("gender") && old.Tag("variation") == r.Tag("variation") {
+				if id != "" {
+					return fmt.Errorf("unavailable appearance trait %s/%s", group.ID, id)
+				}
+				continue
+			}
+			if id == "" && slices.ContainsFunc(prior, func(g traitGroup) bool { return g.ID == group.ID && g.matches(old.Tags) }) {
+				continue
+			}
+		}
+		channel := "trait:" + group.ID
+		if random(r.Seed, channel+":chance") >= *group.Chance {
+			continue
+		}
+		total := 0.0
+		for _, item := range group.Items {
+			total += item.Weight
+		}
+		roll := random(r.Seed, channel+":item") * total
+		for i, item := range group.Items {
+			roll -= item.Weight
+			if roll < 0 || i == len(group.Items)-1 {
+				r.Choices.Traits[group.ID] = item.ID
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) pickPalette(id, seed, channel string) *PaletteChoice {
@@ -345,7 +518,7 @@ func (c *Catalog) required(r *Record) []Package {
 		}
 	}
 	add(coreID)
-	for _, k := range []string{"species", "gender", "era", "profession"} {
+	for _, k := range []string{"species", "age", "gender", "era", "profession"} {
 		add(c.owners[k+"/"+r.Tags[k]])
 	}
 	add(c.owners["outfit/"+r.Outfit])
@@ -372,20 +545,48 @@ func (c *Catalog) Validate(r *Record) error {
 		return nil
 	}
 	bad := fmt.Errorf("invalid materialized appearance")
-	if r.Format != recordFormat || r.SchemaVersion != recordVersion || r.Seed == "" || len(r.Seed) > 160 ||
-		!validFullID(r.Outfit) || !validHash(r.OutfitHash) || !validHash(r.BodyHash) || len(r.Tags) != len(semanticTags) {
+	if r.Format != recordFormat || r.SchemaVersion != recordVersion || r.Seed == "" || len(r.Seed) > 160 {
 		return bad
 	}
-	for _, key := range semanticTags {
-		if !validID(r.Tags[key]) {
+	x := r.Choices
+	if r.Outfit == "" {
+		if r.OutfitHash != "" || x.Palette != nil || len(x.Accessories) != 0 || r.Tags["era"] != "" || r.Tags["profession"] != "" {
+			return bad
+		}
+	} else if r.NoOutfit || !validFullID(r.Outfit) || !validHash(r.OutfitHash) {
+		return bad
+	}
+	for key, value := range r.Tags {
+		if !slices.Contains(semanticTags, key) || !validID(value) {
 			return bad
 		}
 	}
-	x := r.Choices
+	if r.Tags["species"] == "" || r.Tags["gender"] == "" || r.Tags["variation"] == "" {
+		return bad
+	}
+	if r.Tags["age"] == "" || x.Traits == nil || len(x.Traits) > maxTraitGroups {
+		return bad
+	}
+	for group, item := range x.Traits {
+		if !validID(group) || !validID(item) {
+			return bad
+		}
+	}
+	count := 3 + len(x.Traits)
+	if len(r.BodyHash) != count*65-1 {
+		return bad
+	}
+	parts := strings.Split(r.BodyHash, ".")
+	if len(parts) != count || slices.ContainsFunc(parts, func(part string) bool { return !validHash(part) }) {
+		return bad
+	}
 	if !validColors(x.Skin, "base", "shade", "light", "iris") || !validPaletteChoice(x.Palette) ||
-		!validID(x.HairShape) || !validFullID(x.Hair.ID) || !color.MatchString(x.Hair.Color) ||
+		x.Hair != (colorAsset{}) && (!validFullID(x.Hair.ID) || !color.MatchString(x.Hair.Color)) ||
 		!validFullID(x.Background.ID) || !color.MatchString(x.Background.Color) || !color.MatchString(x.Background.Shade) ||
 		x.Accessories == nil || len(x.Accessories) > len(slotNames) {
+		return bad
+	}
+	if !strings.HasSuffix(r.BodyHash, "."+colorHash(x)) {
 		return bad
 	}
 	for name, a := range x.Accessories {
@@ -431,40 +632,134 @@ func validColors(p palette, required ...string) bool {
 	return true
 }
 
+// ValidateStored accepts an obsolete record only as a regeneration request.
+// No old geometry, colors, accessories or wardrobe choices are interpreted.
+func (c *Catalog) ValidateStored(r *Record) error {
+	if r != nil && r.SchemaVersion > 0 && r.SchemaVersion < recordVersion && r.Format == recordFormat &&
+		len(r.Seed) > 0 && len(r.Seed) <= 160 && validID(r.Tags["species"]) && validID(r.Tags["gender"]) && validID(r.Tags["variation"]) {
+		return nil
+	}
+	return c.Validate(r)
+}
+
+// Refresh runs on catalog changes and save import, never per token or frame.
+// Keep a usable outfit pinned. An empty wardrobe is temporary, unlike an
+// explicit outfit = "none". A missing species can return with its pack.
+func (c *Catalog) Refresh(old *Record) *Record {
+	if old == nil {
+		return nil
+	}
+	if old.SchemaVersion != recordVersion {
+		// Only reuse the saved identity. Missing species stay pending until
+		// their extension is installed, without substituting a different one.
+		f := constraints{}
+		for _, k := range biologyTags {
+			if v := old.Tags[k]; v != "" {
+				f[k] = []string{v}
+			}
+		}
+		if old.NoOutfit {
+			f["outfit"] = []string{"none"}
+		}
+		if next, err := c.generate(f, old.Seed); err == nil {
+			return next
+		}
+		return old
+	}
+	o := c.outfits[old.Outfit]
+	if old.NoOutfit || old.Outfit == "" && len(c.allOutfits) == 0 {
+		return old
+	}
+	if o != nil && o.hash == old.OutfitHash && o.fitsRecord(old) && c.accessoriesStillFit(old, old.Choices.Accessories) {
+		return old
+	}
+	if c.bodyHash(old) != old.BodyHash {
+		return old
+	}
+	f := constraints{}
+	for _, k := range biologyTags {
+		f[k] = []string{old.Tag(k)}
+	}
+	if o != nil {
+		f["outfit"] = []string{o.ID}
+	}
+	next, err := c.materialize(f, old.Seed, old)
+	if err != nil && o != nil {
+		delete(f, "outfit")
+		next, err = c.materialize(f, old.Seed, old)
+	}
+	if err != nil || next.Outfit == "" && old.Outfit == "" {
+		return old
+	}
+	return next
+}
+
+func (o *outfit) fitsRecord(r *Record) bool {
+	if _, ok := slices.BinarySearch(o.species, r.Tag("species")); !ok || !allows(o.profileAges[r.Tag("species")], r.Tag("age")) {
+		return false
+	}
+	for k, ids := range o.allowed {
+		if !allows(ids, r.Tag(k)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Catalog) Change(old *Record, key, value string) (*Record, error) {
-	if old == nil || !IsTag(key) || key == "outfit" && !validFullID(value) || key != "outfit" && !validID(value) {
+	automaticVariation := key == "variation" && value == "auto"
+	if old == nil || !IsTag(key) || key == "outfit" && value != "none" && !validFullID(value) || key != "outfit" && !automaticVariation && !validID(value) {
 		return nil, fmt.Errorf("invalid appearance change")
 	}
-	if old.Tag(key) == value {
+	if old.Tag(key) == value && !(key == "outfit" && value == "none" && !old.NoOutfit) {
 		return old, nil
 	}
-	if key == "gender" && !slices.Contains(c.domains["gender"], value) {
-		return nil, fmt.Errorf("expected a concrete gender")
+	if old.SchemaVersion != recordVersion || c.bodyHash(old) != old.BodyHash {
+		return nil, fmt.Errorf("unavailable appearance profile or trait for %s/%s", old.Tag("species"), old.Tag("age"))
 	}
-	f := constraints{"outfit": {old.Outfit}}
+	f := constraints{"age": {old.Tag("age")}}
+	if old.Outfit != "" || old.NoOutfit {
+		f["outfit"] = []string{old.Tag("outfit")}
+	}
 	for k, v := range old.Tags {
 		f[k] = []string{v}
 	}
 	if key == "species" {
 		delete(f, "variation")
 	}
-	f[key] = []string{value}
-	next, err := c.generate(f, old.Seed)
-	if err != nil && key != "outfit" {
-		delete(f, "outfit")
-		next, err = c.generate(f, old.Seed)
+	if automaticVariation {
+		delete(f, key)
+	} else {
+		f[key] = []string{value}
+	}
+	next, err := c.materialize(f, old.Seed, old)
+	if err != nil && key == "outfit" {
+		delete(f, "era")
+		delete(f, "profession")
+		return c.materialize(f, old.Seed, old)
 	}
 	if err != nil {
-		return nil, err
+		delete(f, "outfit")
+		next, err = c.materialize(f, old.Seed, old)
 	}
+	if err != nil && (key == "age" || key == "species" || key == "variation" || key == "gender") {
+		delete(f, "era")
+		delete(f, "profession")
+		next, err = c.materialize(f, old.Seed, old)
+	}
+	return next, err
+}
+
+func (c *Catalog) retainChoices(next, old *Record) {
 	if next.Tags["species"] == old.Tags["species"] {
-		next.Choices.Background, next.Choices.Hair = old.Choices.Background, old.Choices.Hair
+		next.Choices.Background = old.Choices.Background
+		prof := c.species[next.Tag("species")].Profiles[next.Tag("age")]
+		if slices.Contains(prof.HairPool, old.Choices.Hair.ID) {
+			next.Choices.Hair = old.Choices.Hair
+		}
 		if next.Tags["variation"] == old.Tags["variation"] {
 			next.Choices.Skin = old.Choices.Skin
 		}
-	}
-	if next.Tags["gender"] == old.Tags["gender"] {
-		next.Choices.HairShape = old.Choices.HairShape
 	}
 	if next.OutfitHash == old.OutfitHash {
 		next.Choices.Palette = old.Choices.Palette
@@ -472,12 +767,10 @@ func (c *Catalog) Change(old *Record, key, value string) (*Record, error) {
 			next.Choices.Accessories = old.Choices.Accessories
 		}
 	}
-	next.Packages = c.required(next)
-	return next, nil
 }
 
 func (c *Catalog) accessoriesStillFit(r *Record, choices map[string]AccessoryChoice) bool {
-	sp := c.species[r.Tags["species"]]
+	sp := c.species[r.Tags["species"]].Profiles[r.Tag("age")]
 	current := map[string]*accessory{}
 	for slot, choice := range choices {
 		a := c.accessories[choice.ID]

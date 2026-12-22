@@ -623,6 +623,11 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 		next.CharacterInstances[id] = inst
 	}
 	next.AppearancePacks = a.projectPacks
+	if a.appearance != base.Ruleset.Registry.appearance || len(a.Characters) != 0 {
+		if _, e = next.refreshAppearances(); e != nil {
+			return candidate, e
+		}
+	}
 	if e = validateLibrary(next); e != nil {
 		return candidate, e
 	}

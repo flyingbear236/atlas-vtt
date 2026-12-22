@@ -82,7 +82,8 @@ func resolveVisionLens(ss *Session, cid string) visionLens {
 	if (config.angle == "" || override > 0) && config.distance == "" {
 		return lens
 	}
-	registry, err := rollRegistry(ss)
+	// Reuse definitions across observers, but evaluate each character's current effects.
+	registry, err := ss.movementRegistry()
 	if err != nil {
 		return visionLens{}
 	}

@@ -283,10 +283,19 @@ func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 		}
 		// Records are immutable and writes are validated at generation or import.
 		// Check restored pins once here, outside the per-command save path.
+		catalog, err := activeAppearance(ss.Ruleset.Registry.appearance)
+		if err != nil {
+			return false, err
+		}
 		for characterID, instance := range ss.CharacterInstances {
-			if err := validateAppearance(instance.Appearance); err != nil {
+			if err := catalog.ValidateStored(instance.Appearance); err != nil {
 				return false, fmt.Errorf("session %s character %q: %w", sessionID, characterID, err)
 			}
+		}
+		if changed, err := ss.refreshAppearances(); err != nil {
+			return false, err
+		} else if changed {
+			migrated = true
 		}
 		if err := validateSessionCharacterState(ss); err != nil {
 			return false, fmt.Errorf("invalid character state in session %s: %w", sessionID, err)

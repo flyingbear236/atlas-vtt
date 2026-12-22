@@ -4,7 +4,7 @@ package appearance
 import (
 	"bytes"
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,11 +15,11 @@ import (
 	"strings"
 )
 
-//go:embed atlas-appearance-*.json
-var bundled embed.FS
+//go:embed atlas-appearance-core-v3.json
+var defaultCore []byte
 
 const coreID = "atlas.core"
-const schemaVersion = 2
+const PackSchemaVersion = 3
 
 type Package struct {
 	ID      string `json:"id"`
@@ -40,7 +40,7 @@ type pack struct {
 type packData struct {
 	Species                 []species
 	Genders                 []gender
-	Eras, Professions       []tag
+	Ages, Eras, Professions []tag
 	Backgrounds, HairColors []colorAsset
 	Outfits                 []outfit
 	Accessories             []accessory
@@ -65,18 +65,21 @@ type colorAsset struct {
 	Shade string `json:"shade,omitempty"`
 }
 type palette map[string]string
+type profile struct {
+	Anatomy  string   `json:"anatomy"`
+	Rig      string   `json:"rig"`
+	HairPool []string `json:"hairPool,omitempty"`
+}
+
 type species struct {
+	Profiles map[string]profile `json:"profiles,omitempty"`
 	tag
-	Anatomy        string    `json:"anatomy"`
-	Rig            string    `json:"rig"`
 	Variations     []palette `json:"variations"`
 	BackgroundPool []string  `json:"backgroundPool"`
-	HairPool       []string  `json:"hairPool"`
 }
 type gender struct {
 	tag
-	ResolveTo   []string `json:"resolveTo,omitempty"`
-	HairChoices []string `json:"hairChoices,omitempty"`
+	ResolveTo []string `json:"resolveTo,omitempty"`
 }
 type rig struct {
 	Crown            []float64   `json:"crown"`
@@ -101,14 +104,34 @@ type fitting struct {
 	Top  float64  `json:"top"`
 	Cut  *float64 `json:"cut"`
 }
+
+const maxTraitGroups = 32
+
+type traitGroup struct {
+	ID     string      `json:"id"`
+	Chance *float64    `json:"chance"`
+	Order  int         `json:"order"`
+	Tags   constraints `json:"tags,omitempty"`
+	Items  []traitItem `json:"items"`
+}
+
+type traitItem struct {
+	ID      string            `json:"id"`
+	Weight  float64           `json:"weight"`
+	Layers  map[string]string `json:"layers"`
+	Covered map[string]string `json:"covered"`
+}
+
 type anatomy struct {
-	Shoulders  string                       `json:"shoulders"`
-	Appendages string                       `json:"appendages"`
-	Face       map[string]string            `json:"face"`
-	BackHair   map[string]map[string]string `json:"backHair"`
-	FrontHair  map[string]map[string]string `json:"frontHair"`
-	Variables  map[string]any               `json:"variables,omitempty"`
-	varOrder   []string
+	FaceBase    map[string]string `json:"faceBase,omitempty"`
+	TraitGroups []traitGroup      `json:"traitGroups,omitempty"`
+	Shoulders   string            `json:"shoulders"`
+	Appendages  string            `json:"appendages"`
+	Face        map[string]string `json:"face"`
+	Variables   map[string]any    `json:"variables,omitempty"`
+	varOrder    []string
+	needsHair   bool
+	skinFields  []string
 }
 
 type Catalog struct {
@@ -122,6 +145,7 @@ type Catalog struct {
 	owners         map[string]string
 	species        map[string]species
 	genders        map[string]gender
+	ages           map[string]tag
 	eras           map[string]tag
 	professions    map[string]tag
 	backgrounds    map[string]colorAsset
@@ -135,7 +159,7 @@ type Catalog struct {
 	accessorySlots map[string][]*accessory
 	outfitIndex    map[string]map[string][]*outfit
 	allOutfits     []*outfit
-	bodyHashes     map[string]string
+	bodyParts      map[string]string
 	domains        map[string][]string
 	clothFields    map[string][]string
 	refs           json.RawMessage
@@ -156,40 +180,62 @@ func validFullID(id string) bool {
 	return ok && validID(pkg) && validID(local)
 }
 
+// Load selects one biological Core and the server's explicitly installed
+// extensions. A server-supplied v3 Core replaces the embedded default.
 func Load(dir string) (*Catalog, error) {
-	var raw []json.RawMessage
-	for _, name := range []string{"core", "future", "modern-bandit", "modern-soldier"} {
-		data, err := bundled.ReadFile("atlas-appearance-" + name + ".json")
-		if err != nil {
-			return nil, err
-		}
-		raw = append(raw, data)
-	}
+	raw := []json.RawMessage{defaultCore}
+	sources := map[string]string{}
+	var coreFile string
 	if dir != "" {
 		files, err := os.ReadDir(dir)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		remaining := int64(16 << 20)
+		remaining := int64(MaxLocalPackBytes)
 		for _, file := range files {
-			if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
+			if file.IsDir() || !strings.EqualFold(filepath.Ext(file.Name()), ".json") {
 				continue
-			}
-			if len(raw) >= 24 {
-				return nil, fmt.Errorf("more than 24 appearance packs")
 			}
 			f, err := os.Open(filepath.Join(dir, file.Name()))
 			if err != nil {
 				return nil, err
 			}
-			data, err := io.ReadAll(io.LimitReader(f, min(remaining, 4<<20)+1))
+			data, err := io.ReadAll(io.LimitReader(f, min(remaining, MaxPackBytes)+1))
 			f.Close()
 			if err != nil {
 				return nil, err
 			}
 			remaining -= int64(len(data))
-			if remaining < 0 || len(data) > 4<<20 {
+			if remaining < 0 || len(data) > MaxPackBytes {
 				return nil, fmt.Errorf("appearance pack size limit: %s", file.Name())
+			}
+			var header struct {
+				ID            string
+				SchemaVersion int
+			}
+			if err := json.Unmarshal(data, &header); err != nil {
+				return nil, fmt.Errorf("%s: %w", file.Name(), err)
+			}
+			if header.ID == coreID {
+				if header.SchemaVersion != PackSchemaVersion {
+					return nil, fmt.Errorf("%s: server Core must use schema v%d", file.Name(), PackSchemaVersion)
+				}
+				if coreFile != "" {
+					return nil, fmt.Errorf("multiple server Core files: %s and %s", coreFile, file.Name())
+				}
+				coreFile, raw[0] = file.Name(), data
+				continue
+			}
+			if len(raw) >= MaxPacks {
+				return nil, fmt.Errorf("more than %d appearance packs", MaxPacks)
+			}
+			source := string(data)
+			sources[SourceDigest(source)] = source
+			if header.SchemaVersion == 2 {
+				data, err = ImportWardrobe(data)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", file.Name(), err)
+				}
 			}
 			raw = append(raw, data)
 		}
@@ -198,11 +244,9 @@ func Load(dir string) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.sourceFiles = make(map[string]string, len(raw))
-	for _, data := range raw {
-		source := string(data)
-		c.sourceFiles[SourceDigest(source)] = source
-	}
+	core := string(raw[0])
+	sources[SourceDigest(core)] = core
+	c.sourceFiles = sources
 	return c, nil
 }
 
@@ -219,10 +263,80 @@ func (c *Catalog) SourceFile(digest string) (string, bool) {
 
 func (c *Catalog) SourceDigests() []string { return keys(c.sourceFiles) }
 
+// ImportWardrobe upgrades only the envelope of a v2 clothing pack. Geometry,
+// slot rules and references still pass through the full v3 catalog validator.
+func ImportWardrobe(data json.RawMessage) (json.RawMessage, error) {
+	if len(data) > MaxPackBytes {
+		return nil, fmt.Errorf("appearance pack size limit")
+	}
+	refs := map[string]bool{}
+	if err := checkDocument(data, refs); err != nil {
+		return nil, err
+	}
+	var p struct {
+		Package
+		Format        string                     `json:"format"`
+		SchemaVersion int                        `json:"schemaVersion"`
+		Label         string                     `json:"label"`
+		Description   string                     `json:"description,omitempty"`
+		Dependencies  []Package                  `json:"dependencies"`
+		Data          map[string]json.RawMessage `json:"data"`
+		Geometry      map[string]json.RawMessage `json:"geometry"`
+	}
+	if err := decodeStrict(data, &p); err != nil {
+		return nil, err
+	}
+	if p.Format != "atlas-appearance-pack" || p.ID == coreID || p.SchemaVersion != 2 || len(p.Dependencies) > MaxPacks {
+		return nil, fmt.Errorf("ожидается пакет одежды v2 для импорта в Core v3")
+	}
+	for k := range p.Data {
+		switch k {
+		case "eras", "professions", "outfits", "accessories", "palettes", "headwearFittings":
+		default:
+			return nil, fmt.Errorf("%s: пакет одежды v2 не может содержать data.%s", p.ID, k)
+		}
+	}
+	for k := range p.Geometry {
+		if k != "templates" && k != "clothes" {
+			return nil, fmt.Errorf("%s: пакет одежды v2 не может содержать geometry.%s", p.ID, k)
+		}
+	}
+	hasItems := func(key string) bool {
+		var items []struct{}
+		return json.Unmarshal(p.Data[key], &items) == nil && len(items) != 0
+	}
+	if !hasItems("outfits") && !hasItems("accessories") {
+		return nil, fmt.Errorf("%s: в пакете v2 нет одежды или аксессуаров", p.ID)
+	}
+	// Some v2 dependencies only supplied shared tag names. Keep dependencies
+	// on actual assets, which are always qualified as "package:asset".
+	p.Dependencies = slices.DeleteFunc(p.Dependencies, func(dep Package) bool {
+		return dep.ID != coreID && !refs[dep.ID]
+	})
+	for i, dep := range p.Dependencies {
+		if dep.ID == coreID && strings.HasPrefix(dep.Version, "2.") {
+			p.Dependencies[i].Version = "3.0.0"
+		}
+	}
+	p.SchemaVersion = PackSchemaVersion
+	return json.Marshal(p)
+}
+
 // Extend combines project packs with the common catalog. Multiple paths can
 // reference the same pack, but different definitions cannot share a pack ID.
 func (c *Catalog) Extend(files map[string]string) (*Catalog, error) {
-	if len(files) == 0 {
+	return c.Configure(files, nil, nil)
+}
+
+// Studio returns the same compiled catalog used by generation.
+func (c *Catalog) Studio(extra []json.RawMessage, disabled []string) (*Catalog, error) {
+	return c.Configure(nil, extra, disabled)
+}
+
+// Configure resolves the project and lobby selections together, including
+// dependencies between them. The shared server catalog stays immutable.
+func (c *Catalog) Configure(files map[string]string, extra []json.RawMessage, disabled []string) (*Catalog, error) {
+	if len(files)+len(extra)+len(disabled) == 0 {
 		return c, nil
 	}
 	if len(files) > MaxPacks {
@@ -240,7 +354,7 @@ func (c *Catalog) Extend(files map[string]string) (*Catalog, error) {
 		}
 		byID[metadata.ID] = entry
 	}
-	total, added := 0, false
+	total, changed := 0, false
 	for _, name := range keys(files) {
 		source := files[name]
 		total += len(source)
@@ -263,32 +377,7 @@ func (c *Catalog) Extend(files map[string]string) (*Catalog, error) {
 			continue
 		}
 		byID[metadata.ID] = entry
-		raw = append(raw, entry)
-		added = true
-	}
-	if !added {
-		return c, nil
-	}
-	return build(raw)
-}
-
-// Studio returns the same compiled catalog used by generation. Configuration
-// is scoped to the existing campaign preview tool.
-func (c *Catalog) Studio(extra []json.RawMessage, disabled []string) (*Catalog, error) {
-	if len(extra) == 0 && len(disabled) == 0 {
-		return c, nil
-	}
-	var base []json.RawMessage
-	if err := json.Unmarshal(c.RawJSON, &base); err != nil {
-		return nil, err
-	}
-	byID := map[string]json.RawMessage{}
-	for _, entry := range base {
-		var metadata Package
-		if err := json.Unmarshal(entry, &metadata); err != nil {
-			return nil, err
-		}
-		byID[metadata.ID] = entry
+		changed = true
 	}
 	seen := map[string]bool{}
 	for _, entry := range extra {
@@ -300,10 +389,20 @@ func (c *Catalog) Studio(extra []json.RawMessage, disabled []string) (*Catalog, 
 			return nil, fmt.Errorf("duplicate appearance pack %q", metadata.ID)
 		}
 		seen[metadata.ID] = true
+		if metadata.ID == coreID && !bytes.Equal(byID[coreID], entry) {
+			return nil, fmt.Errorf("the campaign cannot replace %s", coreID)
+		}
 		byID[metadata.ID] = entry
+		changed = true
 	}
 	for _, id := range disabled {
+		if _, ok := byID[id]; ok {
+			changed = true
+		}
 		delete(byID, id)
+	}
+	if !changed {
+		return c, nil
 	}
 	var packs []json.RawMessage
 	for _, id := range keys(byID) {
@@ -339,11 +438,11 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 	}
 	c := &Catalog{
 		owners: map[string]string{}, dependencies: map[string][]Package{},
-		species: map[string]species{}, genders: map[string]gender{}, eras: map[string]tag{}, professions: map[string]tag{},
+		species: map[string]species{}, ages: map[string]tag{}, genders: map[string]gender{}, eras: map[string]tag{}, professions: map[string]tag{},
 		backgrounds: map[string]colorAsset{}, hairColors: map[string]colorAsset{},
 		rigs: map[string]rig{}, fittings: map[string]fitting{}, palettes: map[string][]palette{},
 		geometry: packGeometry{map[string][][]any{}, map[string]anatomy{}, map[string]string{}},
-		outfits:  map[string]*outfit{}, accessories: map[string]*accessory{}, bodyHashes: map[string]string{},
+		outfits:  map[string]*outfit{}, accessories: map[string]*accessory{},
 	}
 	byID := map[string]*pack{}
 	rawByID := map[string]json.RawMessage{}
@@ -352,13 +451,13 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 			return nil, fmt.Errorf("appearance pack %d exceeds 4 MiB", i)
 		}
 		p := new(pack)
-		if err := checkDocument(data); err != nil {
+		if err := checkDocument(data, nil); err != nil {
 			return nil, fmt.Errorf("appearance pack %d: %w", i, err)
 		}
 		if err := decodeStrict(data, p); err != nil {
-			return nil, fmt.Errorf("appearance pack %d: %w", i, err)
+			return nil, fmt.Errorf("appearance pack %d (%s): %w", i, p.ID, err)
 		}
-		if p.Format != "atlas-appearance-pack" || p.SchemaVersion != schemaVersion || !validID(p.ID) || !version.MatchString(p.Version) || !validLabel(p.Label) || byID[p.ID] != nil {
+		if p.Format != "atlas-appearance-pack" || p.SchemaVersion != PackSchemaVersion || !validID(p.ID) || !version.MatchString(p.Version) || !validLabel(p.Label) || byID[p.ID] != nil {
 			return nil, fmt.Errorf("invalid or duplicate appearance pack %q", p.ID)
 		}
 		if p.ID != coreID && (p.Reference != nil || p.BackgroundDesign != nil || p.Defaults != nil) {
@@ -367,7 +466,7 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 		byID[p.ID], rawByID[p.ID] = p, data
 	}
 	core := byID[coreID]
-	if core == nil || len(core.Dependencies) != 0 {
+	if core == nil || !strings.HasPrefix(core.Version, "3.") || len(core.Dependencies) != 0 {
 		return nil, fmt.Errorf("missing or invalid %s", coreID)
 	}
 	c.refs, c.background = core.Reference, core.BackgroundDesign
@@ -380,6 +479,7 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("core defaults: %w", err)
 	}
+	sortedIDs := keys(byID)
 	visited := map[string]bool{}
 	var visit func(*pack) error
 	visit = func(p *pack) error {
@@ -405,7 +505,6 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 		c.dependencies[p.ID] = p.Dependencies
 		return nil
 	}
-	sortedIDs := keys(byID)
 	sortedRaw := make([]json.RawMessage, 0, len(sortedIDs))
 	for _, id := range sortedIDs {
 		p := byID[id]
@@ -490,22 +589,46 @@ func mergeTags(c *Catalog, pkg, kind string, list []tag, to map[string]tag) erro
 
 func (c *Catalog) merge(p *pack) error {
 	d, g := p.Data, p.Geometry
-	if err := mergeTags(c, p.ID, "era", d.Eras, c.eras); err != nil {
-		return err
+	// Wardrobes may independently declare a shared era or profession.
+	// Sorted package order makes the label choice deterministic.
+	for kind, list := range map[string][]tag{"era": d.Eras, "profession": d.Professions} {
+		seen := map[string]bool{}
+		for _, v := range list {
+			key := kind + "/" + v.ID
+			if seen[v.ID] || !validID(v.ID) || !validLabel(v.Label) {
+				return fmt.Errorf("invalid %s/%s", kind, v.ID)
+			}
+			seen[v.ID] = true
+			if c.owners[key] != "" {
+				continue
+			}
+			c.owners[key] = p.ID
+			if kind == "era" {
+				c.eras[v.ID] = v
+			} else {
+				c.professions[v.ID] = v
+			}
+		}
 	}
-	if err := mergeTags(c, p.ID, "profession", d.Professions, c.professions); err != nil {
+	if err := mergeTags(c, p.ID, "age", d.Ages, c.ages); err != nil {
 		return err
 	}
 	for _, s := range d.Species {
 		if _, err := c.claim(p.ID, "species", s.ID, false); err != nil {
 			return err
 		}
-		s.Anatomy, s.Rig = qualify(p.ID, s.Anatomy), qualify(p.ID, s.Rig)
 		for i, id := range s.BackgroundPool {
 			s.BackgroundPool[i] = qualify(p.ID, id)
 		}
-		for i, id := range s.HairPool {
-			s.HairPool[i] = qualify(p.ID, id)
+		if len(s.Profiles) == 0 {
+			return fmt.Errorf("expected age profiles for %s", s.ID)
+		}
+		for age, prof := range s.Profiles {
+			prof.Anatomy, prof.Rig = qualify(p.ID, prof.Anatomy), qualify(p.ID, prof.Rig)
+			for i, id := range prof.HairPool {
+				prof.HairPool[i] = qualify(p.ID, id)
+			}
+			s.Profiles[age] = prof
 		}
 		c.species[s.ID] = s
 	}
@@ -532,9 +655,11 @@ func (c *Catalog) merge(p *pack) error {
 	for id, a := range g.Anatomies {
 		a.Shoulders, a.Appendages = qualify(p.ID, a.Shoulders), qualify(p.ID, a.Appendages)
 		qualifyMap(p.ID, a.Face)
-		for _, hair := range []map[string]map[string]string{a.BackHair, a.FrontHair} {
-			for _, m := range hair {
-				qualifyMap(p.ID, m)
+		qualifyMap(p.ID, a.FaceBase)
+		for _, group := range a.TraitGroups {
+			for _, item := range group.Items {
+				qualifyMap(p.ID, item.Layers)
+				qualifyMap(p.ID, item.Covered)
 			}
 		}
 		g.Anatomies[id] = a

@@ -41,10 +41,12 @@ export class NPCClock {
 
 function stepAt(plan,at){return plan.next&&at>=plan.next.start?plan.next:plan.active;}
 
-function poseAt(step,at){
+function poseAt(step,at,pose={}){
  const f=segmentFraction(at,step.start,step.end);
- return {x:step.from.x+(step.to.x-step.from.x)*f,y:step.from.y+(step.to.y-step.from.y)*f,
-  heading:segmentHeading(step.from.heading,step.to.heading,f)};
+ pose.x=step.from.x+(step.to.x-step.from.x)*f;
+ pose.y=step.from.y+(step.to.y-step.from.y)*f;
+ pose.heading=segmentHeading(step.from.heading,step.to.heading,f);
+ return pose;
 }
 
 function timeOnLeg(step,old){
@@ -68,7 +70,7 @@ function reconcile(r,oldStep,at){
    cursor=plan.active.start-(end-start);
    if(Math.abs(cursor-at)<=MAX_CORRECTION){
     // Finish the old leg before adopting the heading around the corner.
-    r.lead={from:pose,to:{...plan.active.from,heading:pose.heading},start:cursor,end:plan.active.start};
+    r.lead={from:{...pose},to:{...plan.active.from,heading:pose.heading},start:cursor,end:plan.active.start};
    }
   }
  }
@@ -79,25 +81,57 @@ function changesPose(step){return step.from.x!==step.to.x||step.from.y!==step.to
 
 export class NPCPlayback {
  constructor(clock=new NPCClock()){this.clock=clock;this.clear();}
- clear(){this.plans=new Map();this.versions=new Map();this.drawn=new Set();this.assets={};this.activeCount=0;this.nextFrameAt=Infinity;}
+ clear(){
+  this.plans=new Map();this.active=new Map();this.versions=new Map();this.drawn=new Set();
+  this.assets={};this.assetRefs=new Map();this.nextFrameAt=Infinity;this.awaitingReset=false;
+ }
+ get activeCount(){return this.active.size;}
+ updateAsset(previous,next){
+  if(previous===next)return;
+  if(previous&&previous.id!==next?.id){
+   const refs=this.assetRefs.get(previous.id)-1;
+   if(refs)this.assetRefs.set(previous.id,refs);
+   else{this.assetRefs.delete(previous.id);delete this.assets[previous.id];}
+  }
+  if(next){
+   if(previous?.id!==next.id)this.assetRefs.set(next.id,(this.assetRefs.get(next.id)||0)+1);
+   this.assets[next.id]=next;
+  }
+ }
  apply(patch,received,now=received,reset=false){
-  if(!patch&&!reset)return [];
-  const prior=this.plans;
-  if(reset||patch?.reset){this.plans=new Map();this.versions.clear();}
+  reset=reset||!!patch?.reset;
+  if(!reset&&(!patch||this.awaitingReset))return [];
+  const prior=this.plans,drawn=this.drawn;
+  if(reset)this.clear();
   this.clock.seed(patch?.serverTime,received);
   const at=this.clock.at(now),cancelled=[];
-  for(const [id,plan] of Object.entries(patch?.plans||{})){
+  for(const [id,wire] of Object.entries(patch?.plans||{})){
    const seen=this.versions.get(id);
-   if(seen&&(plan.version<seen.version||plan.version===seen.version&&patch.serverTime<seen.time))continue;
+   if(seen&&(wire.version<seen.version||wire.version===seen.version&&patch.serverTime<seen.time))continue;
+   const old=prior.get(id),token=old?.plan.token;
+   let plan=wire;
+   if(wire.baseVersion!==undefined){
+    if(reset||!old?.plan.active||!token||old.plan.version!==wire.baseVersion){
+     // A route without its presentation must never borrow a scene token.
+     this.clear();this.awaitingReset=true;return null;
+    }
+    if(wire.finalPose){
+     const {x,y,heading}=wire.finalPose;
+     plan={...wire,token:{...token,x,y,lookAngle:heading}};
+    }else{
+     plan={...wire,token,asset:old.plan.asset,display:wire.clearDisplay?undefined:wire.display??old.plan.display};
+    }
+   }
+   this.updateAsset(reset?undefined:old?.plan.asset,plan.asset);
    this.versions.delete(id);
    this.versions.set(id,{version:plan.version,time:patch.serverTime});
    if(!plan.active){
+    this.active.delete(id);this.drawn.delete(id);
     this.plans.delete(id);
     if(plan.stop)this.plans.set(id,{plan});
     if(plan.token)cancelled.push(plan.token);
     continue;
    }
-   const old=prior.get(id),token=old?.plan.token;
    const compatible=old?.pose&&token?.floorId===plan.token?.floorId&&
     token?.transitionRevision===plan.token?.transitionRevision&&token?.characterInstanceId===plan.token?.characterInstanceId;
    const r={plan,correction:0,previous:now};
@@ -108,24 +142,20 @@ export class NPCPlayback {
     reconcile(r,old.step,at-(now-r.previous));
    }
    this.plans.set(id,r);
+   this.active.set(id,r);
+   if(reset&&compatible&&drawn.has(id))this.drawn.add(id);
   }
   while(this.versions.size>MAX_VERSIONS)this.versions.delete(this.versions.keys().next().value);
-  this.assets={};this.activeCount=0;
-  for(const {plan} of this.plans.values()){
-   if(plan.active)this.activeCount++;
-   if(plan.asset)this.assets[plan.asset.id]=plan.asset;
-  }
-  for(const id of this.drawn)if(!this.plans.get(id)?.plan.active)this.drawn.delete(id);
   this.nextFrameAt=now;
   return cancelled;
  }
+ // The map and poses are live. Copy coordinates before retaining a past frame.
  frame(now,heldId){
-  const at=this.clock.at(now),out=new Map();
+  const at=this.clock.at(now);
   this.nextFrameAt=Infinity;
-  for(const [id,r] of this.plans){
-   if(!r.plan.active)continue;
+  for(const [id,r] of this.active){
    if(id===heldId&&r.pose){
-    r.held=true;r.previous=now;out.set(id,r);continue;
+    r.held=true;r.previous=now;continue;
    }
    if(r.held){r.held=false;reconcile(r,r.step,at);r.previous=now;}
    const dt=Math.max(0,now-r.previous);
@@ -135,11 +165,10 @@ export class NPCPlayback {
    const playing=at+r.correction;
    if(r.lead&&playing>=r.lead.end)r.lead=null;
    const step=r.step=r.lead||stepAt(r.plan,playing);
-   r.pose=poseAt(step,playing);
-   out.set(id,r);
+   r.pose=poseAt(step,playing,r.pose);
    if(changesPose(step)&&playing<step.end)this.nextFrameAt=Math.min(this.nextFrameAt,now+Math.max(0,step.start-playing));
    if(r.plan.next&&playing<r.plan.next.start)this.nextFrameAt=Math.min(this.nextFrameAt,now+r.plan.next.start-playing);
   }
-  return out;
+  return this.active;
  }
 }

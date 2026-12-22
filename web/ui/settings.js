@@ -11,6 +11,7 @@ const movementKeys={movementLimit:'disabled',allowOutside:'allowOutsideTurn',sin
 const networkKeys=['incomingDelay','incomingJitter','outgoingDelay','outgoingJitter','incomingBatch','outgoingBatch'];
 const obstacleKeys=['collisions','spatialActions','fieldOfView','strictVisionPrediction','hideWallLines'];
 const scenePages=['map','vision','combat','npc','access'];
+const avatarDetailsKey='atlas-map-avatar-details-v1';
 
 export function rangeEdits(sources,key,value){
  const active=sources.find(s=>s.active),edits=[];
@@ -29,6 +30,8 @@ export function rangeEdits(sources,key,value){
 export class SettingsCenter {
  constructor(api){
   Object.assign(this,api);
+  this.avatarDetails=false;
+  try{this.avatarDetails=localStorage.getItem(avatarDetailsKey)==='1';}catch{}
   this.dialog=$('workspaceDialog');
   this.content=$('settingsContent');
   this.nav=$('settingsNav');
@@ -173,6 +176,7 @@ export class SettingsCenter {
    drawAllowed:!map.blockDrawing,laserAllowed:!map.blockLaser,
    members:Object.values(state?.members||{}).filter(m=>!m.revoked).map(m=>({name:m.name,role:m.gm||m.role==='gm'?'ГМ':'Игрок'})),
    theme:current.id,accent:accent?.id||'',diceAnimation:this.dice.animation.value!=='off',effectOverlay:this.effectMode(),
+   avatarDetails:this.avatarDetails,
    ...r.options,trafficReady:this.npc.report?.traffic&&r.completedNPC===this.npc.startedAt,
    cpuReady:this.npc.profile&&r.completedNPC===this.npc.startedAt,
    cache:$('imageCacheBudget').value,continuous:$('continuous').checked,maskMode:f.maskMode,maskQuality:f.maskQuality,
@@ -268,6 +272,14 @@ export class SettingsCenter {
     this.redraw();
     if(!saveAppearance(window))throw Error('Хранилище недоступно. Тема действует до перезагрузки.');
    }else if(key==='effectOverlay')this.setEffectMode(value);
+   else if(key==='avatarDetails'){
+    this.avatarDetails=value;
+    const control=$('s-avatarDetails');
+    control.classList.toggle('on',value);
+    control.setAttribute('aria-checked',String(value));
+    try{localStorage.setItem(avatarDetailsKey,value?'1':'0');}
+    catch{throw Error('Настройка действует до перезагрузки. Хранилище браузера недоступно.');}
+   }
    else if(key==='diceAnimation'){
     if(!value)this.diceMode=this.dice.animation.value;
     this.dice.animation.value=value?this.diceMode||'all':'off';
