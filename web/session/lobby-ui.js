@@ -71,16 +71,19 @@ export async function copyText(value, toast) {
 }
 
 const campaignCovers = ['Багровое око','Зов глубин','Сады забвения','Ходячий город','Пустыня','Космос','D&D','Война','Спорт','Лаборатория','Зима','Ужастик'];
-const sceneCovers = ['Цитадель','Рынок','Каналы','Погост','Архив','Затмение',...campaignCovers];
+const sceneCovers = ['Цитадель','Рынок','Каналы','Погост','Архив','Затмение'];
 
 export function coverMarkup(cover, {session = '', scene = '', invitation = '', key = '', thumb = false} = {}) {
   const preset = /^preset:(\d+)$/.exec(cover || '');
   if (preset) {
     const index = Number(preset[1]);
-    if (scene && index >= 6) return coverMarkup(`preset:${index - 6}`);
-    const sheet = scene ? 'sceneArt' : index >= 8 ? 'sheetB' : index >= 4 ? 'sheetA' : '';
-    const tile = scene ? index : index % 4;
-    return `<span aria-hidden="true" class="art ${sheet}" style="--x:${tile % 2 * 100}%;--y:${Math.floor(tile / 2) * (scene ? 50 : 100)}%"></span>`;
+    const sceneOnly = scene && index < sceneCovers.length;
+    const fileIndex = scene && !sceneOnly ? index - sceneCovers.length : index;
+    if (sceneOnly || fileIndex < campaignCovers.length) {
+      const kind = sceneOnly ? 'scene' : 'campaign';
+      return `<span class="art preset-art" aria-hidden="true"><img alt="" decoding="async" loading="lazy" src="/session/cover-${kind}-${fileIndex}.webp"></span>`;
+    }
+    return '<span class="art empty-art" aria-hidden="true"></span>';
   }
   if (!cover || !session) return '<span class="art empty-art" aria-hidden="true"></span>';
   const query = new URLSearchParams({session, v:cover, ...(scene && {scene}), ...(invitation && {invite:invitation}), ...(thumb && {size:'thumb'})});
@@ -218,7 +221,7 @@ export function coverEditor({item, campaign, scene = false, submit, extra = '', 
   let file = null;
   let previewURL;
   let release = () => {};
-  const names = scene ? sceneCovers : campaignCovers;
+  const names = scene ? [...sceneCovers, ...campaignCovers] : campaignCovers;
   const placeholder = scene ? 'Новая сцена' : 'Новая кампания';
   return openDialog(item ? 'Название и обложка' : placeholder, `
     <label class="field">Название<input name="title" maxlength="80" autocomplete="off" placeholder="${placeholder}" value="${escapeHTML(item?.name)}" required></label>

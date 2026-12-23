@@ -4,7 +4,7 @@ export function mountLobby(root) {
   root.innerHTML = `
     <main id="atlasGate">
       <div class="entry">
-        <div class="entryArt" id="entryArt"><span class="art" style="--x:100%;--y:0%"></span><section class="tip" id="atlasLoginTip"></section></div>
+        <div class="entryArt" id="entryArt"><span class="art login-art" aria-hidden="true"></span><section class="tip" id="atlasLoginTip"></section></div>
         <form id="atlasLogin" hidden>
           <div class="logo">${brand}</div>
           <h1 id="atlasLoginTitle">Вход в аккаунт</h1>

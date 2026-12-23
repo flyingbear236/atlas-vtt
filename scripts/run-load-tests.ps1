@@ -6,10 +6,9 @@ server diagnostics profiles. Use -SoloDice for just the manual roll profile.
 .DESCRIPTION
 Runs on this machine with Go, Chromium (ATLAS_CHROME) and libvips. Logs stay
 under .tmp/atlas-load. On success, the JSON reports and a run manifest
-are copied to testdata/load-results/<UTC time>-<commit> for Git.
-Commit the report directory to retain a run. Compare the same scenario
-version and workload on the same machine and toolchain. worktreeDirty
-indicates that the commit alone does not identify the measured checkout.
+are archived locally in testdata/load-results/<UTC time>-<commit>.
+Compare runs with the same scenario version, workload, machine and toolchain.
+If worktreeDirty is true, the measured checkout includes local changes.
 #>
 [CmdletBinding()]
 param([switch]$SoloDice, [switch]$All)
@@ -146,7 +145,7 @@ try {
     $manifest['finishedAtUtc'] = [DateTimeOffset]::UtcNow.ToString('o')
     $manifestJson = $manifest | ConvertTo-Json -Depth 6
     [IO.File]::WriteAllText((Join-Path $archive 'run.json'), $manifestJson + [Environment]::NewLine)
-    Write-Host "Git-ready reports: testdata/load-results/$key/"
+    Write-Host "Local reports: testdata/load-results/$key/"
 } finally {
     foreach ($variable in $previous.Keys) {
         [Environment]::SetEnvironmentVariable($variable, $previous[$variable])

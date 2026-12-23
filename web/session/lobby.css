@@ -219,8 +219,6 @@
 }
 @media(max-width:370px){
 .atlas-entry-ui .bar .right button{font-size:11px}}
-.atlas-entry-ui .art:before{content:"";display:block;width:max(100cqw,150cqh);aspect-ratio:1.5;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(1.015);background-position:var(--x) var(--y);background-size:200% 200%;background-image:url(/session/cover-campaign-a.webp)}
-.atlas-entry-ui .art.sceneArt:before{background-size:200% 300%;background-image:url(/session/cover-scenes.webp)}
 .atlas-entry-ui .manager .note{margin-top:12px;padding:10px 12px;font-size:12px;line-height:1.5;color:var(--accent);border-radius:7px;background:var(--tint);overflow-wrap:anywhere}
 .atlas-entry-ui .manager .note:empty{display:none}
 .atlas-entry-ui .manager .note.error,.atlas-entry-ui .error{color:#ffa092;background:#ef705111}
@@ -272,9 +270,9 @@
 .atlas-entry-ui .tile .open{display:block;width:100%;height:100%;color:var(--text);text-align:left;background:none;border:none;font-weight:400;padding:0;white-space:normal;overflow:hidden;border-radius:7px}
 .atlas-entry-ui .tile .open:hover{background:#ffffff04}
 .atlas-entry-ui .cover{display:block;position:relative;isolation:isolate;width:100%;aspect-ratio:1.55;border-bottom:1px solid var(--hair);overflow:hidden}
-.atlas-entry-ui .art{position:absolute;inset:0;overflow:hidden;border-radius:inherit;z-index:-1;container-type:size;background:var(--inset)}
+.atlas-entry-ui .art{position:absolute;inset:0;overflow:hidden;border-radius:inherit;z-index:-1;background:var(--inset)}
 .atlas-entry-ui .scenes .cover{aspect-ratio:2.55}
-.atlas-entry-ui .scenes .art:before{top:43%;transform:translate(-50%,-43%) scale(1.015)}
+.atlas-entry-ui .scenes .preset-art img{object-position:center 43%}
 .atlas-entry-ui .caption{display:block;padding:17px 17px 15px}
 .atlas-entry-ui .caption strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;font-weight:620;letter-spacing:-.3px;padding-right:32px}
 .atlas-entry-ui .caption .meta{gap:15px;display:flex;align-items:center;font-size:13px;margin-top:12px;color:var(--muted);flex-wrap:wrap}
@@ -447,7 +445,7 @@
 .atlas-entry-ui .entry{width:min(942px,100%);display:grid;grid-template-columns:1fr 1.04fr;background:var(--panel);border:1px solid var(--border);border-radius:11px;overflow:hidden;box-shadow:0 20px 65px #0003}
 .atlas-entry-ui .entryArt{position:relative;isolation:isolate;display:flex;align-items:end;overflow:hidden;background:#122829;border-right:1px solid var(--border)}
 .atlas-entry-ui .entryArt .art{z-index:-1}
-.atlas-entry-ui .entryArt .art:before{transform:translate(-50%,-50%) scale(1.015)}
+.atlas-entry-ui .entryArt .login-art{background:var(--inset) url(/session/cover-campaign-1.webp) center / cover no-repeat}
 .atlas-entry-ui .entryArt:after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,transparent 43%,#0a161a25 54%,#091216ec 83%,#091216 100%);pointer-events:none;z-index:-1}
 .atlas-entry-ui .entryArt .tip{width:100%;margin:0;padding:24px 31px 30px;background:none;border:0;border-radius:0;display:grid;grid-template-columns:1fr auto;gap:7px;align-content:end}
 .atlas-entry-ui .entryArt .tip .tipIcon{display:none}
@@ -483,7 +481,7 @@
 .atlas-entry-ui #atlasGate{padding:16px 13px}
 .atlas-entry-ui .entry{display:flex;flex-direction:column;max-width:435px}
 .atlas-entry-ui .entryArt{order:2;min-height:168px;border:0;border-top:1px solid var(--border)}
-.atlas-entry-ui .entryArt .art:before{top:26%;transform:translate(-50%,-26%) scale(1.015)}
+.atlas-entry-ui .entryArt .login-art{background-position:center 26%}
 .atlas-entry-ui .entryArt:after{background:linear-gradient(180deg,#0712134d,#071213cd 48%,#071213f5)}
 .atlas-entry-ui .entryArt .tip{padding:16px 22px 18px;gap:5px}
 .atlas-entry-ui .entryArt .tip p{font-size:13px;min-height:4.65em}
@@ -551,7 +549,7 @@
 .atlas-entry-ui #atlasJoin .entry,.atlas-entry-ui #joinFooter{width:min(470px,100%)}
 .atlas-entry-ui #atlasJoin .entry{grid-template-columns:1fr;min-height:0}
 .atlas-entry-ui #atlasJoin .entryArt{order:0;min-height:196px;border-right:none}
-.atlas-entry-ui #atlasJoin .entryArt .art:before{top:39%;transform:translate(-50%,-39%) scale(1.015)}
+.atlas-entry-ui #atlasJoin .entryArt .preset-art img{object-position:center 39%}
 .atlas-entry-ui .joinForm{padding:21px 22px 18px}
 .atlas-entry-ui .joinBrand{display:none}
 .atlas-entry-ui .joinCaption{padding:18px 22px}
@@ -574,8 +572,6 @@
 .atlas-entry-ui .joinCaption{padding:17px}
 .atlas-entry-ui .joinSwitch{font-size:12px}
 .atlas-entry-ui .joinSwitch .link{font-size:12px}}
-.atlas-entry-ui .art.sheetA:before{background-image:url(/session/cover-campaign-b.webp)}
-.atlas-entry-ui .art.sheetB:before{background-image:url(/session/cover-campaign-c.webp)}
 .atlas-entry-ui #atlasJoin[hidden]{display:none}
 .atlas-entry-ui header .navset{gap:20px}
 @media(max-width:1020px){
@@ -597,7 +593,6 @@
 @media(max-width:520px){
 .atlas-entry-ui header .navset{gap:6px}
 .atlas-entry-ui header .navset button{font-size:11.5px}}
-.atlas-entry-ui #atlasJoin .entry .entryArt .art:before{left:50%}
 .atlas-entry-ui #atlasJoinForm .loginFields .field{gap:2px}
 .atlas-entry-ui #atlasJoinForm .loginFields .field label{margin-bottom:5px}
 .atlas-modal:has(.choices) .field{min-width:0}
@@ -646,7 +641,6 @@
 
 
 .atlas-entry-ui { --hair:color-mix(in srgb,var(--border) 76%,var(--inset)); }
-.atlas-entry-ui .empty-art::before { content:none; }
 .atlas-entry-ui label { margin:0; }
 .atlas-entry-ui input, .atlas-entry-ui select { width:auto; }
 .atlas-entry-ui label input, .atlas-entry-ui label select { margin:0; }
