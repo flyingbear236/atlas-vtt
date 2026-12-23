@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {AtlasAppearance} from './appearance-engine.js';
-import {beginPortraitFrame,clearPortraits,loadAppearance,portraitStats,tokenAvatarDetails,tokenPortrait} from './appearance.js';
+import {beginPortraitFrame,clearPortraits,loadAppearance,portraitStats,setTokenSilhouette,tokenAvatarDetails,tokenPortrait,tokenSilhouette} from './appearance.js';
 
 function canvas(){
  const commands=[];
@@ -104,6 +104,16 @@ test('seed and age vary the dressed silhouette around the bottom center independ
   const other=paint(engine,{...r,seed:'other'}).commands[4];
   assert.notEqual(other[1],shape[0]);
   assert.notEqual(other[2],shape[1]);
+  const neutral=canvas();
+  const disabled={childScale:100,teenScale:100,widthSpread:0,heightSpread:0};
+  assert.equal(engine.render(neutral,r,undefined,220,disabled).diagnostic,undefined);
+  assert.ok(neutral.commands.slice(3).every(([op])=>op!=='translate'&&op!=='scale'));
+  const adjusted=canvas();
+  const custom={...disabled,childScale:67,teenScale:82,widthSpread:5};
+  assert.equal(engine.render(adjusted,r,undefined,220,custom).diagnostic,undefined);
+  const [,sx,sy]=adjusted.commands[4];
+  assert.equal(sy,age==='child'?0.67:age==='teen'?0.82:1);
+  assert.ok(sx>=sy*0.95&&sx<=sy*1.05);
  }
  assert.equal(proportions.size,4);
 });
@@ -186,8 +196,10 @@ test('Alt describes only generated portraits using saved choices and cached labe
 });
 
 test('crowd portraits warm incrementally and survive zoom and fresh copies of the same records',async t=>{
- const saved={fetch:globalThis.fetch,document:globalThis.document,OffscreenCanvas:globalThis.OffscreenCanvas};
+ const saved={fetch:globalThis.fetch,document:globalThis.document,OffscreenCanvas:globalThis.OffscreenCanvas,window:globalThis.window};
+ const initialSilhouette=tokenSilhouette();
  t.after(()=>{
+  setTokenSilhouette(initialSilhouette);
   clearPortraits();
   for(const [key,value] of Object.entries(saved)){
    if(value===undefined)delete globalThis[key];
@@ -196,6 +208,8 @@ test('crowd portraits warm incrementally and survive zoom and fresh copies of th
  });
  globalThis.fetch=async()=>({ok:true,json:async()=>catalog});
  globalThis.document={createElement:canvas};
+ const storage=new Map();
+ globalThis.window={localStorage:{setItem:(key,value)=>storage.set(key,value)}};
  globalThis.OffscreenCanvas=class {
   getContext(){return {...canvas().getContext(),arc(){}};}
  };
@@ -219,6 +233,16 @@ test('crowd portraits warm incrementally and survive zoom and fresh copies of th
  }
  beginPortraitFrame();
  assert.equal(tokenPortrait(tokens[0],200).d,220);
+ const original=tokenPortrait(tokens[0],200);
+ const neutral={childScale:100,teenScale:100,widthSpread:0,heightSpread:0};
+ assert.equal(setTokenSilhouette(neutral),true);
+ assert.deepEqual(JSON.parse(storage.values().next().value),neutral);
+ beginPortraitFrame();
+ const updated=tokenPortrait(tokens[0],200);
+ assert.notEqual(updated.canvas,original.canvas);
+ assert.ok(updated.silhouetteRevision>original.silhouetteRevision);
+ assert.equal(tokenPortrait(tokens[0],200),updated);
+ assert.equal(portraitStats.rendered,1);
  await loadAppearance('changed');
  assert.equal(portraitStats.bytes,0);
 });

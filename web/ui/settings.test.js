@@ -24,6 +24,15 @@ test('the Alt avatar switch is local and off by default',()=>{
  }
 });
 
+test('token proportions expose four adjustable sliders and an apply action',()=>{
+ const silhouette={childScale:74,teenScale:90,widthSpread:0,heightSpread:2.5};
+ const html=pageMarkup('tokens',{silhouette},{});
+ for(const [key,value] of Object.entries(silhouette)){
+  assert.match(html,new RegExp('type="range"[^>]+value="'+value+'" data-silhouette="'+key+'"'));
+ }
+ assert.match(html,/data-action="applySilhouette"/);
+});
+
 test('FOV labels preserve all three server modes',()=>{
  for(const [key,label] of [['hide','Скрыть'],['regular','Затемнить'],['fog','Fog of War']]){
   const html=pageMarkup('vision',{calibration:{metersPerUnit:.01},sources:[],fieldOfView:true,fogOfWar:key==='fog',hideOutsideVision:key==='hide'},{});

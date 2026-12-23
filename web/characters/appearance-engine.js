@@ -1,3 +1,5 @@
+export const defaultSilhouette = Object.freeze({childScale:76,teenScale:88,widthSpread:4,heightSpread:2.5});
+
 // Canvas renderer for server-materialized ATLAS appearance records.
 export const AtlasAppearance=(()=>{
  'use strict';
@@ -202,7 +204,7 @@ export const AtlasAppearance=(()=>{
    if(bgCache.size>24)bgCache.delete(bgCache.keys().next().value);
    return canvas;
   }
-  function drawPortrait(canvas,a,mask,size){
+  function drawPortrait(canvas,a,mask,size,silhouette){
    const {record:r,an,rig,traits,outfit,accessories}=a,choice=r.choices;
    const hat=mask.headwear&&accessories.find(item=>item.asset.layer==='headwear');
    const head=hat&&attachment(c,rig,hat.asset.fitting,'headwear');
@@ -236,11 +238,16 @@ export const AtlasAppearance=(()=>{
    const appendages=()=>{draw(p,an.appendages);drawTraits('appendages');};
    if(mask.background)x.drawImage(bgImage(choice.background),0,0,w,h);
    // Keep the entire silhouette anchored at the bottom center, including gear.
-   const age=r.tags.age,base=age==='child'?0.76:age==='teen'?0.88:1;
-   const proportions=prng(hash(r.seed+'\0silhouette:'+age));
-   const sx=base*(0.96+0.08*proportions()),sy=base*(0.975+0.05*proportions());
-   x.translate(w*(1-sx)/2,h*(1-sy));
-   x.scale(sx,sy);
+   const age=r.tags.age;
+   const base=age==='child'?silhouette.childScale/100:age==='teen'?silhouette.teenScale/100:1;
+   const {widthSpread,heightSpread}=silhouette;
+   if(base!==1||widthSpread||heightSpread){
+    const proportions=prng(hash(r.seed+'\0silhouette:'+age));
+    const sx=base*(1+widthSpread*(2*proportions()-1)/100);
+    const sy=base*(1+heightSpread*(2*proportions()-1)/100);
+    x.translate(w*(1-sx)/2,h*(1-sy));
+    x.scale(sx,sy);
+   }
    drawLayer('back');
    if(mask.anatomy_back){drawTraits('back');appendages();}
    if(mask.body_face)draw(b,an.shoulders);
@@ -262,11 +269,11 @@ export const AtlasAppearance=(()=>{
    drawLayer('front');
    x.restore();
   }
-  function render(canvas,record,mask=LAYERS,size=220){
+  function render(canvas,record,mask=LAYERS,size=220,silhouette=defaultSilhouette){
    assert(bounded(size,1,2048),'Недопустимый размер портрета.');
    try{
     const appearance=resolve(record);
-    drawPortrait(canvas,appearance,mask,size);
+    drawPortrait(canvas,appearance,mask,size,silhouette);
     return appearance;
    }catch(error){
     canvas.width=size;canvas.height=size;

@@ -14,6 +14,22 @@ function snapshot(){
   defaults,statuses:{a:{activity:'В пути',goal:{x:10,y:15}}},temporary:[]};
 }
 
+test('NPC selection requires Ctrl and the left button while brush gestures work without Ctrl',()=>{
+ const manager={canFrame:true,allowed:()=>true,ids:new Set(),move:()=>{}};
+ const point={x:10,y:15};
+ const down=(button,ctrlKey)=>NPCManagement.prototype.down.call(manager,{button,ctrlKey,pointerId:1},point);
+ assert.equal(down(0,false),false);
+ assert.equal(down(2,true),false);
+ assert.equal(down(0,true),true);
+ assert.equal(manager.gesture.start,point);
+ manager.mode='zone';
+ for(const button of [0,2]){
+  manager.gesture=null;
+  assert.equal(down(button,false),true);
+  assert.equal(manager.gesture.erase,button===2);
+ }
+});
+
 test('group settings distinguish an empty assignment, different values and identical defaults',()=>{
  const data=snapshot(),mixed=mixedSettings(data,['a','b']);
  assert.equal(mixed.group,'Дозор');

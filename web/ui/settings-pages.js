@@ -1,6 +1,7 @@
 import {physicalDistance} from '../map/map-tools.js';
 import {visionShape} from '../vision/vision-shape.js';
 import {themes,accents} from '../themes/theme.js';
+import {silhouetteRanges,tokenSilhouette} from '../characters/appearance.js';
 
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const glyphs={
@@ -41,6 +42,12 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
   const val=S[k],off=opts.disabled?'disabled':'',id='s-'+k;let control;
   if(type==='switch')control='<button type="button" id="'+id+'" class="switch '+(val?'on':'')+'" role="switch" aria-label="'+esc(label)+'" aria-checked="'+!!val+'" data-toggle="'+k+'" '+off+'></button>';
   else if(type==='select')control='<select id="'+id+'" data-key="'+k+'" '+off+'>'+opts.options.map(([a,b])=>'<option value="'+esc(a)+'" '+(String(val)===String(a)?'selected':'')+'>'+esc(b)+'</option>').join('')+'</select>';
+  else if(type==='range'){
+   const {min,max,step}=silhouetteRanges[k];
+   const percent=S.silhouette?.[k]??tokenSilhouette()[k];
+   const prefix=k.endsWith('Spread')?'±':'';
+   control='<div class="setting-range"><input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+esc(percent)+'" data-silhouette="'+k+'"><output for="'+id+'" data-prefix="'+prefix+'">'+prefix+esc(percent)+'%</output></div>';
+  }
   else control='<input id="'+id+'" type="'+type+'" '+(type==='number'?'required inputmode="decimal" step="'+(opts.step||'any')+'" min="'+(opts.min??0)+'" '+(opts.max!=null?'max="'+opts.max+'"':''):'')+' value="'+esc(val)+'" data-key="'+k+'" '+off+'>';
   const badge=opts.scope?'<span class="scope">'+scopeNames[opts.scope]+'</span>':'';
   return '<div class="setting-row"><label class="setting-label" for="'+id+'"><strong>'+label+badge+'</strong>'+(opts.hint?'<span class="help">'+opts.hint+'</span>':'')+'</label>'+control+'</div>';
@@ -137,6 +144,13 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
   +sec('Состояния, ресурсы и стоимость действий','campaign','<div id="combatNativeSlot"></div>');
 
   case 'tokens':return sec('Отображение эффектов','local',select('effectOverlay','Эффекты над токенами',[['temporary','Только временные'],['all','Все активные'],['off','Не отображать']]))
+  +sec('Пропорции фигур на токенах','local',
+    row('childScale','Масштаб детей','range'),
+    row('teenScale','Масштаб подростков','range'),
+    row('widthSpread','Разброс по ширине','range'),
+    row('heightSpread','Разброс по высоте','range'),
+    note('Действует во всех сценах. 100% отключает уменьшение по возрасту, 0% отключает разброс по выбранной оси.'),
+    actions(action('applySilhouette','Применить к токенам','primary')))
   +sec('Подсказка по Alt','local',toggle('avatarDetails','Параметры сгенерированного аватара','Возраст, вид, пол, вариация и одежда персонажа при наведении на токен.'))
   +sec('Индикаторы над токенами','campaign','<div id="resourceNativeSlot"></div>');
 

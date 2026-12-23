@@ -1,4 +1,4 @@
-import {AtlasAppearance} from './appearance-engine.js';
+import {AtlasAppearance,defaultSilhouette} from './appearance-engine.js';
 import {artworkPadding,artworkSpec} from '../scene/rendering.js';
 import {paint} from '../themes/theme.js';
 
@@ -10,6 +10,42 @@ const thumbnailLimit = 40;
 const mapBytes = 16*1024*1024;
 const maxPortraitsPerFrame = 12, portraitBudgetMs = 3;
 const mapImages = new Map();
+const silhouetteKey = 'atlas-map-silhouette-v1';
+export const silhouetteRanges = Object.freeze({
+ childScale:{min:50,max:100,step:1},
+ teenScale:{min:50,max:100,step:1},
+ widthSpread:{min:0,max:10,step:0.5},
+ heightSpread:{min:0,max:10,step:0.5},
+});
+
+function normalizeSilhouette(value){
+ const result={...defaultSilhouette};
+ for(const [key,{min,max}] of Object.entries(silhouetteRanges)){
+  const number=value?.[key];
+  if(Number.isFinite(number))result[key]=Math.max(min,Math.min(max,number));
+ }
+ return result;
+}
+
+function readSilhouette(){
+ try{return normalizeSilhouette(JSON.parse(window.localStorage.getItem(silhouetteKey)));}
+ catch{return {...defaultSilhouette};}
+}
+
+let silhouette = readSilhouette();
+let silhouetteRevision = 0;
+export function tokenSilhouette(){return {...silhouette};}
+
+export function setTokenSilhouette(value){
+ const next=normalizeSilhouette(value);
+ if(Object.keys(next).some(key=>next[key]!==silhouette[key])){
+  silhouette=next;
+  silhouetteRevision++;
+ }
+ try{window.localStorage.setItem(silhouetteKey,JSON.stringify(next));return true;}
+ catch{return false;}
+}
+
 let frame = 0;
 export const portraitStats = {bytes:0,rendered:0,deferred:0,ms:0};
 
@@ -85,9 +121,9 @@ export function tokenAvatarDetails(token){
  ].filter(([,value])=>value);
 }
 
-function renderPortrait(record,size){
+function renderPortrait(record,size,proportions){
  const canvas = document.createElement('canvas');
- const result = engine.render(canvas,record,undefined,size);
+ const result = engine.render(canvas,record,undefined,size,proportions);
  if(result.diagnostic)console.warn('ATLAS · '+result.diagnostic);
  return canvas;
 }
@@ -132,7 +168,7 @@ export function tokenPortrait(token,diameter,visible=1){
   mapImages.delete(key);
   old.frame=frame;
   mapImages.set(key,old);
-  if(old.d>=size&&old.d<=cap&&old.theme===paint)return old;
+  if(old.d>=size&&old.d<=cap&&old.theme===paint&&old.silhouetteRevision===silhouetteRevision)return old;
  }
  // Never queue records across frames. Retry only still-visible portraits,
  // keeping the previous resolution (or the token initial) in the meantime.
@@ -150,12 +186,12 @@ export function tokenPortrait(token,diameter,visible=1){
   portraitStats.bytes-=first.bytes;
  }
  const start=performance.now();
- const spec=artworkSpec(token,renderPortrait(record,size),diameter,size);
+ const spec=artworkSpec(token,renderPortrait(record,size,silhouette),diameter,size);
  const canvas=new OffscreenCanvas(edge,edge);
  spec.paint(canvas.getContext('2d'));
  portraitStats.ms+=performance.now()-start;
  portraitStats.rendered++;
- const image={key,d:size,w:edge,h:edge,pad:artworkPadding,frame,bytes,canvas,theme:paint};
+ const image={key,d:size,w:edge,h:edge,pad:artworkPadding,frame,bytes,canvas,theme:paint,silhouetteRevision};
  portraitStats.bytes+=extra;
  mapImages.set(key,image);
  return image;

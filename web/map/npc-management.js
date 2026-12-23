@@ -114,7 +114,7 @@ export class NPCManagement{
   this.modal.oncancel=e=>{e.preventDefault();this.escape();};
   this.modal.onclick=e=>{if(e.target===this.modal)this.endEditor();};
   this.help=document.createElement('div');this.help.className='npc-help';this.help.hidden=true;
-  this.help.textContent='ЛКМ на карте и перетаскивание — выбрать NPC рамкой';
+  this.help.textContent='Ctrl + ЛКМ и перетаскивание — выбрать NPC рамкой';
   const template=document.createElement('template');template.innerHTML=`<div class="npc-drawing" data-drawing hidden><div class="draw-toolbar-row"><strong data-drawText></strong><button class="iconbtn quiet" data-cancelDrawing title="Отмена · Esc" aria-label="Отменить рисование">×</button></div><div data-brushTools class="map-brush-panel"><label>Кисть <input data-brushSize type="range" min="4" max="160" value="48"><output data-brushValue>48</output><span>ЛКМ</span></label><label>Ластик <input data-eraserSize type="range" min="4" max="160" value="32"><output data-eraserValue>32</output><span>ПКМ</span></label><div class="brush-toolbar-actions"><button data-action="clearBrush" title="Очистить нарисованную область">Очистить</button><button data-finishBrush class="primary" data-action="finishBrush">Готово</button></div></div></div>`;
   this.tools=template.content.firstElementChild;
   this.tool=k=>this.tools.querySelector('[data-'+k+']');
@@ -476,6 +476,7 @@ export class NPCManagement{
   if(this.pendingSpawn)return true;
   if(this.gesture||!this.allowed()||!(this.mode||this.canFrame))return false;
   if(e.button!==0&&!(this.mode&&e.button===2))return false;
+  if(!this.mode&&!e.ctrlKey)return false;
   this.gesture={pointerId:e.pointerId,start:point,current:point,erase:e.button===2,base:e.shiftKey?[...this.ids]:[]};
   if(this.mode)this.move(e,point);
   return true;

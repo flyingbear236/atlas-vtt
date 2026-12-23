@@ -3,6 +3,7 @@ import {settingsOf} from '../map/map-tools.js';
 import {current,accent,applyAppearance,saveAppearance} from '../themes/theme.js';
 import {SettingsRecording,downloadReport} from '../diagnostics/settings-recording.js';
 import {defaultGlowColor} from '../scene/defaults.js';
+import {setTokenSilhouette,tokenSilhouette} from '../characters/appearance.js';
 
 const $=id=>document.getElementById(id);
 const visionKeys={shape:'shapeMode',near:'nearRadius',offset:'shapeOffset',angleOverride:'angleOverride',
@@ -53,6 +54,14 @@ export class SettingsCenter {
    const val=input.type==='checkbox'?input.checked:input.value;
    this.change(key,input.type==='number'||['shape','maskQuality',...networkKeys].includes(key)?Number(val):val);
   };
+  this.content.oninput=e=>{
+   const input=e.target,key=input.dataset.silhouette;
+   if(!key)return;
+   this.silhouetteDraft??=tokenSilhouette();
+   this.silhouetteDraft[key]=input.valueAsNumber;
+   const output=input.nextElementSibling;
+   output.value=output.dataset.prefix+input.value+'%';
+  };
   this.dialog.oncancel=e=>{e.preventDefault();this.close();};
   this.dialog.onclose=()=>{if(!this.dialog.open)this.cleanup();};
   this.dialog.onclick=e=>{
@@ -84,6 +93,7 @@ export class SettingsCenter {
  cleanup(){
   if(!this.page)return;
   this.page=null;this.sources=[];this.pending=null;this.resourceRequest=null;this.sourceRequest=null;
+  this.silhouetteDraft=null;
   this.definitions.close(true);
   this.park.append(this.definitions.mount,this.combat,this.resources);
   this.content.replaceChildren();
@@ -98,7 +108,7 @@ export class SettingsCenter {
   if(!this.dialog.open){
    const source=this.overlayState();
    this.editor.open(source.resourceOverlays||[],source.resourceOverlayDefinitions||{});
-   this.status('Изменения применяются сразу');
+   this.status('Настройки кампании');
    this.dialog.showModal();
   }
   this.page=page;
@@ -176,7 +186,7 @@ export class SettingsCenter {
    drawAllowed:!map.blockDrawing,laserAllowed:!map.blockLaser,
    members:Object.values(state?.members||{}).filter(m=>!m.revoked).map(m=>({name:m.name,role:m.gm||m.role==='gm'?'ГМ':'Игрок'})),
    theme:current.id,accent:accent?.id||'',diceAnimation:this.dice.animation.value!=='off',effectOverlay:this.effectMode(),
-   avatarDetails:this.avatarDetails,
+   avatarDetails:this.avatarDetails,silhouette:this.silhouetteDraft??tokenSilhouette(),
    ...r.options,trafficReady:this.npc.report?.traffic&&r.completedNPC===this.npc.startedAt,
    cpuReady:this.npc.profile&&r.completedNPC===this.npc.startedAt,
    cache:$('imageCacheBudget').value,continuous:$('continuous').checked,maskMode:f.maskMode,maskQuality:f.maskQuality,
@@ -305,6 +315,14 @@ export class SettingsCenter {
   const r=this.recorder;
   try{
    switch(key){
+    case 'applySilhouette':{
+     if(!this.allowed())return;
+     const saved=setTokenSilhouette(this.silhouetteDraft??tokenSilhouette());
+     this.silhouetteDraft=null;
+     this.redraw();
+     this.status(saved?'Пропорции токенов обновлены':'Пропорции действуют до перезагрузки. Хранилище браузера недоступно.',!saved);
+     return;
+    }
     case 'wizardGrid':case 'wizardScale':
      if(!this.close())return;
      this.tools.startWizard(key==='wizardGrid');
