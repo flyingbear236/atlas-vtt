@@ -432,6 +432,7 @@ export class LibraryBrowser {
       if(unresolved){report.textContent+='\nВыберите решения конфликтов и повторите проверку.';return;}
       if(result.checksIncomplete)return;
       setChecked(result);
+      if(removing||editing)apply.focus({preventScroll:true});
     }catch(e){if(request===generation&&visible()){report.textContent=e.message;this.message(e.message,true);}}finally{if(!resultToApply)preview.textContent='Проверить';preview.disabled=false;input.disabled=false;replaceButton.disabled=false;resolver.setBusy(false);}};
     const runApply=async()=>{if(!resultToApply||this.pending||!visible())return;
       if(importMode==='replace'&&!confirm(title+'? Изменения из предпросмотра вступят в силу.'))return;

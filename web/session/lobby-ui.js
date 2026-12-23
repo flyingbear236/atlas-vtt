@@ -180,6 +180,9 @@ export function openDialog(title, body, {submit, onSubmit, ready, danger = false
   };
   let busy = false;
   const submitButton = form.querySelector('[type=submit]');
+  if (submitButton && !form.querySelector('input:not([type=checkbox]), select, textarea')) {
+    submitButton.autofocus = true;
+  }
   for (const control of form.querySelectorAll('[data-close]')) control.onclick = () => { if (!busy) dialog.close(); };
   form.onsubmit = async event => {
     event.preventDefault();

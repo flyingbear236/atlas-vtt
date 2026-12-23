@@ -1,0 +1,109 @@
+# Зелья для ATLAS-CS2-v15-bestiary-folders.toml.
+# Используются характеристики CS2: hp, sight_range, blind и movement.
+# Экипируйте зелье из инвентаря, чтобы открыть действие в разделе «Зелья» вкладки «Бой».
+# Для временных зелий включите время эффектов.
+
+[object.potion_healing]
+name = "Зелье лечения"
+description = "Мгновенно восстанавливает до 8 здоровья. При полном здоровье флакон сохраняется."
+tags = ["item.consumable"]
+healing = 8
+actions = ["action.drink_healing"]
+
+[action.drink_healing]
+name = "Выпить зелье лечения"
+description = "Восстанавливает недостающее здоровье в пределах силы зелья."
+tags = ["action.consume"]
+target = "self"
+var.healing = "max(0, min(source.healing, stat.hp - stat.hp.current))"
+ui.tab = "actions"
+ui.section = "Зелья"
+ui.order = 10
+ui.preview = { "Лечение" = "var.healing" }
+outcomes = [
+  { id = "healed", name = "Здоровье восстановлено", when = "var.healing > 0", apply = { path = "actor.stat.hp.current", formula = "value + var.healing" }, consume = "source", message = "{actor.name}: восстановлено {var.healing} здоровья. Флакон израсходован." },
+  { id = "full", name = "Лечение не требуется", message = "{actor.name}: здоровье полное. Флакон сохранён." },
+]
+
+[object.potion_regeneration]
+name = "Зелье регенерации"
+description = "В течение 18 секунд восстанавливает до 3 здоровья каждые 6 секунд."
+tags = ["item.consumable"]
+actions = ["action.drink_regeneration"]
+
+[action.drink_regeneration]
+name = "Выпить зелье регенерации"
+description = "Запускает постепенное восстановление здоровья на 18 секунд. В бою лечение срабатывает в конце своего хода."
+tags = ["action.consume"]
+target = "self"
+grant = { effect = "effect.potion_regeneration", duration = 18 }
+consume = "source"
+ui.tab = "actions"
+ui.section = "Зелья"
+ui.order = 20
+message = "{actor.name}: действует регенерация. Флакон израсходован."
+
+[effect.potion_regeneration]
+name = "Регенерация"
+description = "Восстанавливает до 3 здоровья за срабатывание. Каждая выпитая порция действует независимо."
+tags = ["effect.regeneration"]
+application = ["action"]
+kind = "periodic"
+tick_at = "turn_end"
+tick_interval = 6
+apply = { path = "target.stat.hp.current", formula = "value + max(0, min(3, target.stat.hp - value))" }
+
+[object.potion_far_sight]
+name = "Зелье зоркости"
+description = "Увеличивает дальность обзора на 12 м на 30 секунд. При ослеплении бонус приостанавливается."
+tags = ["item.consumable"]
+actions = ["action.drink_far_sight"]
+
+[action.drink_far_sight]
+name = "Выпить зелье зоркости"
+description = "Увеличивает дальность обзора на 12 м на 30 секунд. При ослеплении бонус приостанавливается. Бонус от нескольких порций не складывается."
+tags = ["action.consume"]
+target = "self"
+grant = { effect = "effect.potion_far_sight", duration = 30 }
+consume = "source"
+ui.tab = "actions"
+ui.section = "Зелья"
+ui.order = 30
+message = "{actor.name}: действует зоркость. Флакон израсходован."
+
+[effect.potion_far_sight]
+name = "Зоркость"
+description = "Дальность обзора увеличена на 12 м, пока персонаж не ослеплён."
+tags = ["effect.buff"]
+application = ["action"]
+target = "stat.sight_range"
+formula = "target + 12"
+when = "NOT stat.blind"
+stack = "unique"
+
+[object.potion_haste]
+name = "Зелье быстроты"
+description = "На 12 секунд уменьшает расход запаса движения вдвое."
+tags = ["item.consumable"]
+actions = ["action.drink_haste"]
+
+[action.drink_haste]
+name = "Выпить зелье быстроты"
+description = "На 12 секунд уменьшает расход запаса движения вдвое. Бонус от нескольких порций не складывается."
+tags = ["action.consume"]
+target = "self"
+grant = { effect = "effect.potion_haste", duration = 12 }
+consume = "source"
+ui.tab = "actions"
+ui.section = "Зелья"
+ui.order = 40
+message = "{actor.name}: действует быстрота. Флакон израсходован."
+
+[effect.potion_haste]
+name = "Быстрота"
+description = "Расход запаса движения уменьшен вдвое."
+tags = ["effect.haste"]
+application = ["action"]
+target = "stat.movement.cost_multiplier"
+formula = "target * 0.5"
+stack = "unique"

@@ -65,22 +65,18 @@ func seedRulesetTransitionCharacters(base, next *Session, registry EffectiveRegi
 
 // base is the current campaign snapshot. next already contains the new rules
 // and any explicit character saves that the import will install.
-func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, imported map[string]CharacterTOMLSource, draft *rulesetDraftPlan) (map[string]string, []string, error) {
-	// Removing or renaming a referenced preset must never silently detach
-	// or delete its instances during either surgical edits or a full import.
-	for _, c := range base.CharacterInstances {
-		if c.PresetID != "" {
-			if _, exists := registry.Presets[c.PresetID]; !exists {
-				return nil, nil, fmt.Errorf("Шаблон %q используется персонажем %q", c.PresetID, c.ID)
-			}
-		}
-	}
+func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, imported map[string]CharacterTOMLSource, draft *rulesetDraftPlan, removeWithoutScenes bool) (map[string]string, []string, error) {
 	current, err := MergeDefinitionRegistries(sessionRegistries(base))
 	if err != nil {
 		return nil, nil, err
 	}
 	var removed map[string]string
 	for id, original := range base.CharacterInstances {
+		_, hasPreset := registry.Presets[original.PresetID]
+		missingPreset := original.PresetID != "" && !hasPreset
+		if missingPreset && !removeWithoutScenes {
+			return nil, nil, fmt.Errorf("Шаблон %q используется персонажем %q", original.PresetID, original.ID)
+		}
 		if _, replacedBySave := imported[id]; replacedBySave {
 			continue
 		}
@@ -88,6 +84,8 @@ func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, 
 		surgical := draft != nil && draft.current
 		var reason string
 		switch {
+		case missingPreset:
+			reason = fmt.Sprintf("Шаблон «%s» удаляется вместе с рулсетом", original.PresetID)
 		case draft != nil && draft.removed["character."+id]:
 			reason = "Удаление персонажа из черновика"
 		case oldDeclaration != nil && newDeclaration == nil:

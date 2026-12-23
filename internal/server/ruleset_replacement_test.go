@@ -175,4 +175,39 @@ base = 12
 		len(scene.Tokens) != 0 || len(other.Tokens) != 0 || len(scene.Initiative.Entries) != 0 {
 		t.Fatal("ruleset removal did not preserve the independent character")
 	}
+
+	files := map[string]string{"scout.toml": "[preset.scout]\nname = 'Scout'\nkind = 'character'\n"}
+	apply(files, preview(files), "", http.StatusOK)
+	server.mu.Lock()
+	preset := ss.Ruleset.Registry.Presets["scout"]
+	scout := NewCharacterInstance("saved-scout", &preset)
+	scout.Persistent = true
+	ss.CharacterInstances[scout.ID] = scout
+	ss.CharacterRevision++
+	server.mu.Unlock()
+	var blocked portableImportPreview
+	upload("/api/definitions/package/preview", map[string]string{}, &blocked)
+	if len(blocked.Errors) == 0 {
+		t.Fatal("detached ZIP candidate lost track of the live scenes")
+	}
+
+	server.mu.Lock()
+	clear(ss.Scenes)
+	ss.CampaignRevision++
+	server.mu.Unlock()
+	var unplaced portableImportPreview
+	upload("/api/definitions/package/preview", map[string]string{}, &unplaced)
+	impact := unplaced.ReplacementImpact
+	if len(unplaced.Errors) != 0 || impact == nil || len(impact.Characters) != 1 || impact.Characters[0].ID != scout.ID ||
+		impact.Characters[0].Recreated || impact.Digest == "" || ss.CharacterInstances[scout.ID].PresetID != preset.ID {
+		t.Fatalf("expected a pending removal of the saved scout: %+v", unplaced)
+	}
+	upload("/api/definitions/package/apply", map[string]string{
+		"digest": unplaced.Digest, "optionsDigest": unplaced.OptionsDigest, "impactDigest": impact.Digest,
+		"campaignRevision": fmt.Sprint(unplaced.CampaignRevision), "characterRevision": fmt.Sprint(unplaced.CharacterRevision),
+		"registryRevision": fmt.Sprint(unplaced.RegistryRevision), "libraryRevision": fmt.Sprint(unplaced.LibraryRevision),
+	}, nil)
+	if rulesetInstalled(ss.Ruleset) || len(ss.CharacterInstances) != 1 || ss.CharacterInstances["standalone"].ID == "" {
+		t.Fatal("removal without scenes must preserve the independent character and remove the saved scout")
+	}
 }

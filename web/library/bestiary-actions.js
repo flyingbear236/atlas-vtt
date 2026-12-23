@@ -43,7 +43,9 @@ export class BestiaryActions{
     if(name&&!name.value.trim()){form.querySelector('.error').textContent='Укажите название.';return;}
     el.close('submit');
    };
-   el.showModal();form.querySelector('input[autofocus]')?.select();
+   const input=form.querySelector('input[autofocus]');
+   if(!input)form.querySelector('button[type=submit]').autofocus=true;
+   el.showModal();input?.select();
   });
  }
  menu(html,x,y,handle){

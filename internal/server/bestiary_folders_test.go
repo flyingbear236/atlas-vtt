@@ -24,11 +24,23 @@ func TestBestiaryFolderDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules, err := CompileRulesetFiles(map[string]string{"rules.toml": string(data)})
+	packs := map[string]string{}
+	for _, name := range []string{"atlas-appearance-modern-bandit-core-v3.json", "atlas-appearance-modern-soldier-core-v3.json"} {
+		source, err := os.ReadFile("appearance dlc/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packs[name] = string(source)
+	}
+	var ss Session
+	ss.AppearancePacks = packs
+	if err := ss.compileAppearancePacks(); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := ss.Ruleset.compileFiles(map[string]string{"rules.toml": string(data)}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ss Session
 	reg := EffectiveRegistry{Presets: rules.Registry.Presets}
 	if len(reg.Presets) < 32 {
 		t.Fatal(len(reg.Presets))

@@ -2,7 +2,10 @@
 # Контракт ATLAS по руководству v10. Для проверки условий оружия нужен движок с поддержкой modes.requirements.
 # В современной эпохе бойцы могут быть любого совместимого вида.
 # КТ используют современную форму военного (soldier), Т — одежду бандита (bandit).
-# При создании персонажа ATLAS выбирает совместимый комплект, включая базовый.
+# Для Core v3 подключите оба пакета из папки «appearance dlc» до импорта
+# или выберите их вместе с этим TOML в окне «Импорт файлов».
+#   atlas-appearance-modern-bandit-core-v3.json
+#   atlas-appearance-modern-soldier-core-v3.json
 # Команду задаёт stat.team, защиту даёт экипировка.
 # Это авторская пошаговая модель компьютерной игры, а не физическая симуляция.
 #
@@ -3745,7 +3748,7 @@ equipped = true
 
 [preset.spatial_shooter]
 folder = "Тестовые персонажи/Пространственные действия"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "shooter", variation = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "bandit", variation = "auto" }
 name = "Полигон — стрелок"
 kind = "character"
 stat = { team = { base = "Т" }, cash = { base = 800 }, armor = { base = 0 } }
@@ -4119,7 +4122,7 @@ actions = ["action.aura_lab.drag_field", "action.aura_lab.challenge", "action.au
 
 [preset.aura_lab_operator]
 folder = "Тестовые персонажи/Полигон аур"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "scientist", variation = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "bandit", variation = "auto" }
 name = "Полигон аур — оператор"
 description = "NPC-источник полей. Разместить на карте с масштабом. ГМ может перемещать источник."
 kind = "npc"
@@ -4141,7 +4144,7 @@ equipped = true
 
 [preset.aura_lab_runner]
 folder = "Тестовые персонажи/Полигон аур"
-appearance = { era = "modern", species = "human", gender = "unspecified", profession = "fighter", variation = "auto" }
+appearance = { era = "modern", species = "human", gender = "unspecified", profession = "soldier", variation = "auto" }
 name = "Полигон аур — участник"
 description = "Назначить владельца-игрока. Для прогона без блокировки начальные HP и движение оставь полными. Для проверки остановки выставь 12 текущих HP."
 kind = "character"

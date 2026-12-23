@@ -44,6 +44,8 @@ type portableImportArchive struct {
 	DraftSources    map[string]string
 	Draft           *rulesetDraftPlan
 	Obstacles       portableObstacleGeometry
+
+	removeWithoutScenes bool
 }
 
 func (a portableImportArchive) checksAppearanceCatalog() bool {
@@ -574,7 +576,7 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	}
 	// Explicit saves take precedence over initial declarations.
 	if opts.Mode == "replace" {
-		candidate.RemovedCharacters, candidate.RemovedOverlays, e = prepareRulesetReplacement(base, next, registry, candidate.Sources, a.Draft)
+		candidate.RemovedCharacters, candidate.RemovedOverlays, e = prepareRulesetReplacement(base, next, registry, candidate.Sources, a.Draft, a.removeWithoutScenes)
 		if e != nil {
 			return candidate, e
 		}
@@ -785,6 +787,9 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		fail(w, http.StatusForbidden, "Доступ запрещён")
 		return
 	}
+	// The remove command sends an empty ZIP. Capture scene presence under
+	// the lock because the detached candidate always omits the scene graph.
+	archive.removeWithoutScenes = opts.Mode == "replace" && draft == nil && len(zipReader.File) == 0 && len(ss.Scenes) == 0
 	base := cloneForPortableImport(ss)
 	regRev, charRev, campaignRev, libRev := ss.RegistryRevision, ss.CharacterRevision, ss.CampaignRevision, ss.LibraryRevision
 	s.mu.Unlock()

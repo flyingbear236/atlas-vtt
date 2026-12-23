@@ -174,16 +174,18 @@ export class Bestiary {
   const badge='<span class="card-badge '+(temporary?'temporary':'same')+'" data-tip="'+
    esc(scene?(temporary?'Временный персонаж':'Сохранён в коллекции')+'\n'+tip:tip)+'"></span>';
   const center=scene?'<div class="card-bottom-tools">'+ib('center','search','Центрировать на персонаже','','small')+'</div>':'';
+  const check=ib('toggleSelection','check','Выделить · Shift для диапазона','role="checkbox" aria-checked="'+selected+'"','card-check');
   const avatar=avatarKey(e.avatarAssetId,e.appearance);
   const image=avatar?'<img alt="" draggable="false" data-asset="'+esc(avatar)+'">':'<span>'+esc(e.name.slice(0,1))+'</span>';
   const meta=scene?[this.o.health(e),e.floorId!==this.o.floor()?e.floorName:''].filter(Boolean).join(' · '):(this.query.trim()?e.folder:'');
-  return '<div class="card '+(selected?'selected':'')+'" data-card="'+esc(rowKey(e))+'" role="option" aria-selected="'+selected+'" tabindex="0" aria-label="'+esc(e.name)+'"><div class="art">'+image+badge+(list?'':center)+'</div>'+info(e.name,meta)+(list?center:'')+'</div>';
+  return '<div class="card '+(selected?'selected':'')+'" data-card="'+esc(rowKey(e))+'" role="option" aria-selected="'+selected+'" tabindex="0" aria-label="'+esc(e.name)+'"><div class="art">'+image+badge+check+(list?'':center)+'</div>'+info(e.name,meta)+(list?center:'')+'</div>';
  }
  syncSelection(){
   const selected=this.explorer.selection,n=selected.size,count=this.items.length;
   this.o.markSelection(this.tab==='scene'&&n?new Set(this.selected().map(e=>e.id)):null);
   for(const node of this.grid.querySelectorAll('[data-card]')){
    const on=selected.has(node.dataset.card);node.classList.toggle('selected',on);node.setAttribute('aria-selected',String(on));
+   node.querySelector('.card-check').setAttribute('aria-checked',String(on));
   }
   this.footer.innerHTML='<div class="footer-status"><span>Персонажей: '+count+(n?' · Выбрано: '+n:'')+'</span>'+btn('selectAll',count&&n===count?'Снять все':'Выбрать все','quiet',count?'':'disabled')+'</div><div class="footer-actions">'+
    (this.tab==='scene'?btn('remove','Убрать со сцены','danger',n?'':'disabled'):btn('place',icon('pin')+' На карту','primary',n?'':'disabled'))+'</div>';
@@ -200,6 +202,7 @@ export class Bestiary {
   }else if(act==='folder'||target.closest('.card.folder'))x.changeFolder((b||target.closest('.card.folder')).dataset.path);
   else if(act==='expand')x.toggle(b.dataset.path);
   else if(act==='center')this.o.center(item);
+  else if(act==='toggleSelection')x.select(item,{ctrlKey:true,shiftKey:ev.shiftKey});
   else if(act==='selectAll'){x.selection=x.selection.size===this.items.length?new Set():new Set(this.visible.keys());this.syncSelection();}
   else if(act==='place')this.start(this.selected());
   else if(act==='remove')this.actions.remove(this.selected());

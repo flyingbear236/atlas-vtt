@@ -875,7 +875,8 @@ func prepareRulesetInstall(session *Session, snapshot RulesetSnapshot) (Session,
 	if err = validateCampaignObstacleReferences(session.Scenes, snapshot); err != nil {
 		return next, nil, err
 	}
-	removed, overlays, err := prepareRulesetReplacement(session, &next, registry, nil, nil)
+	removeWithoutScenes := len(session.Scenes) == 0 && len(snapshot.Files) == 0 && !rulesetSnapshotHasContent(snapshot)
+	removed, overlays, err := prepareRulesetReplacement(session, &next, registry, nil, nil, removeWithoutScenes)
 	if err != nil {
 		return next, nil, err
 	}
