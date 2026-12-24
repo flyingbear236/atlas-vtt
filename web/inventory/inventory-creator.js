@@ -67,25 +67,30 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  const closeButton=button('×','subtle item-create-close');closeButton.setAttribute('aria-label','Закрыть');
  closeButton.onclick=close;
  dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
- header.append(head,closeButton);
  const tabs=make('div','item-create-tabs');
  for(const [id,label] of [['existing','Существующие'],['new','Новый'],['from-existing','Из шаблона']]){
   const tab=button(label);tab.dataset.mode=id;
   tab.onclick=()=>{mode=id;sync();};
   tabs.append(tab);
  }
+ const shortcuts=make('div','item-create-shortcuts');
+ for(const [key,change] of [['ЛКМ','+1'],['ПКМ','−1'],['Ctrl','×10']]){
+  const step=make('span');
+  step.append(make('kbd','',key),' '+change);
+  shortcuts.append(step);
+ }
+ shortcuts.append(make('span','',`До ${grantLimit} шт. за раз`));
+ head.append(tabs);
+ header.append(head,shortcuts,closeButton);
  const content=make('div','item-create-content');
  const errorMessage=make('p','item-create-error');errorMessage.setAttribute('role','alert');errorMessage.hidden=true;
  const existing=make('div','item-create-existing');
  const search=inp('Поиск предметов','search');search.setAttribute('aria-label','Поиск предметов');search.autocomplete='off';
  search.oninput=()=>{query=search.value.trim().toLocaleLowerCase();renderObjects();syncGrantState();};
- const split=make('div','item-create-split'),pane=make('div','item-create-list-pane');
+ const split=make('div','item-create-split');
  const list=make('div','item-create-list'),preview=make('div','item-create-preview');
  list.setAttribute('role','group');list.setAttribute('aria-label','Список предметов');
- const shortcuts=make('div','item-create-shortcuts'),step=make('span');
- step.append(make('kbd','','Ctrl'),' ×10');
- shortcuts.append(make('span','','ЛКМ +1 · ПКМ −1'),step,make('span','',`До ${grantLimit} шт. за раз`));
- pane.append(list,shortcuts);split.append(pane,preview);existing.append(search,split);
+ split.append(list,preview);existing.append(search,split);
  const footer=make('div','item-create-footer');
  const summary=make('p','item-create-summary');summary.setAttribute('aria-live','polite');
  const units=make('strong'),types=make('span');
@@ -107,7 +112,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
  const saveCurrent=button('Сохранить как текущий');
  saveCurrent.title='Применить изменения ко всем экземплярам шаблона';
  const saveNew=button('Сохранить как новый','primary');
- dialog.append(header,tabs,content,errorMessage,footer);
+ dialog.append(header,content,errorMessage,footer);
 
  function showError(message=''){
   errorMessage.textContent=message;
@@ -189,7 +194,6 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
 
  function renderObjects(){
   const granting=mode==='existing';
-  shortcuts.hidden=!granting;
   if(!catalog)return;
   releaseArtwork('item-catalog');list.replaceChildren();rows.clear();
   const objects=catalog.objects.filter(item=>`${item.name} ${item.id} ${item.description||''}`.toLocaleLowerCase().includes(query));
@@ -326,6 +330,7 @@ export function createInventoryCreator({loadCatalog,submit,toast,pickArtwork,art
   hint.textContent=editing?
    'Сохранение текущего обновит все экземпляры шаблона.'+(itemId?' Новый шаблон будет назначен выбранному экземпляру.':''):'';
   hint.hidden=!hint.textContent;
+  shortcuts.hidden=mode!=='existing'||!!itemId;
   tabs.hidden=editing||!!itemId||existingOnly;
   for(const tab of tabs.children)tab.setAttribute('aria-pressed',String(tab.dataset.mode===mode));
   if(editing){

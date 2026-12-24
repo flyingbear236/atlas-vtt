@@ -158,6 +158,44 @@ func TestWardrobeRefresh(t *testing.T) {
 	}
 }
 
+func TestRestoreSchema2PortraitJSON(t *testing.T) {
+	base := biology(t)
+	const saved = `{
+		"format":"atlas-appearance-record","schemaVersion":2,"seed":"saved",
+		"tags":{"species":"human","gender":"any","variation":"auto","era":"old","profession":"guard","outfitVariant":"default"},
+		"choices":{"gender":"female","variation":"light","background":"moss","palette":"blue","accessories":["hat"]},
+		"packages":[{"id":"atlas.core","version":"1.0.0"}]
+	}`
+	var old Record
+	if err := json.Unmarshal([]byte(saved), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.SchemaVersion != 2 || base.Validate(&old) == nil || base.ValidateStored(&old) != nil {
+		t.Fatal("expected a stored identity, not a current portrait")
+	}
+	next := base.Refresh(&old)
+	if base.Validate(next) != nil || next.Seed != "saved" || next.Tag("species") != "human" ||
+		next.Tag("gender") != "female" || next.Tag("variation") != "light" || next.Tag("age") != "adult" {
+		t.Fatal(next)
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Record
+	if err := json.Unmarshal(data, &restored); err != nil || !reflect.DeepEqual(next, &restored) {
+		t.Fatal("regenerated portrait changed on reload", err)
+	}
+	for _, invalid := range []string{
+		`{"format":"atlas-appearance-record","schemaVersion":4,"choices":{"background":"moss"}}`,
+		`{"format":"atlas-appearance-record","schemaVersion":2,"tags":{"species":42},"choices":{"background":"moss"}}`,
+	} {
+		if json.Unmarshal([]byte(invalid), &restored) == nil {
+			t.Fatal("accepted invalid portrait", invalid)
+		}
+	}
+}
+
 func TestRestoreObsoletePortraitFromIdentity(t *testing.T) {
 	base := biology(t)
 	saved := &Record{Format: recordFormat, SchemaVersion: recordVersion - 1, Seed: "saved", Tags: map[string]string{"gender": "female", "species": "human", "variation": "light"}}

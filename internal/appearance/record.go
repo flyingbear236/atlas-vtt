@@ -3,6 +3,7 @@ package appearance
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,6 +27,34 @@ type Record struct {
 	BodyHash      string            `json:"bodyHash"`
 	Choices       Choices           `json:"choices"`
 	Packages      []Package         `json:"packages"`
+}
+
+func (r *Record) UnmarshalJSON(data []byte) error {
+	type wire Record
+	var current wire
+	if err := json.Unmarshal(data, &current); err != nil {
+		// Schema 2 stored color and palette IDs as strings and accessories as
+		// an array. Refresh only needs the identity, including resolved tags.
+		var legacy struct {
+			wire
+			Choices struct {
+				Gender    string `json:"gender"`
+				Variation string `json:"variation"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(data, &legacy) != nil || legacy.Format != recordFormat || legacy.SchemaVersion != 2 {
+			return err
+		}
+		current = legacy.wire
+		if current.Tags["gender"] != "" && legacy.Choices.Gender != "" {
+			current.Tags["gender"] = legacy.Choices.Gender
+		}
+		if current.Tags["variation"] == "auto" && legacy.Choices.Variation != "" {
+			current.Tags["variation"] = legacy.Choices.Variation
+		}
+	}
+	*r = Record(current)
+	return nil
 }
 
 func (r *Record) Tag(key string) string {
