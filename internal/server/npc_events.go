@@ -1,6 +1,7 @@
 package server
 
 import (
+	"container/heap"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 )
 
 var errNPCBacklog = errors.New("сервер ещё обрабатывает события движения NPC")
+var errNPCStorage = errors.New("не удалось сохранить событие NPC")
 
 // Exact circle and contour crossings partition the segment into intervals
 // on which the static area's membership is constant. Return the first
@@ -199,7 +201,7 @@ func matchingNPCContact(scene *Scene, mover string, event auraEvent, at time.Tim
 // batch at this boundary is the ordinary campaign effect executor.
 func (r *npcRoute) nextEffectDeadline(step npcRouteStep) time.Time {
 	ss, scene := r.ss, r.scene
-	if ss.EffectTimeDisabled || ss.CombatSceneID != "" || ss.Ruleset.Registry.mechanics == nil {
+	if ss.EffectTimeDisabled || ss.sceneMode(scene.ID) != realTime || ss.Ruleset.Registry.mechanics == nil {
 		return time.Time{}
 	}
 	mechanics := ss.Ruleset.Registry.mechanics
@@ -220,12 +222,12 @@ func (r *npcRoute) nextEffectDeadline(step npcRouteStep) time.Time {
 	cid := step.path.From.CharacterInstanceID
 	for _, e := range ss.CharacterInstances[cid].TimedEffects {
 		d := mechanics.effects[e.EffectID]
-		if d != nil && !e.Paused && !e.Permanent && e.AreaID == "" && !e.immediate(d) {
+		if (ss.sim == nil && !ss.inBattle(cid) || ss.sim != nil && ss.sim.timers[cid]) && d != nil && !e.Paused && !e.Permanent && e.AreaID == "" && !e.immediate(d) {
 			add(e.anchor, nextEventMS(e, d, interval))
 		}
 	}
 	for _, a := range scene.Areas {
-		if a.FloorID != r.floor || a.Paused {
+		if a.FloorID != r.floor || a.Paused || !ss.acceptsSpatial(scene, cid) {
 			continue
 		}
 		d := mechanics.effects[a.EffectID]
@@ -281,6 +283,11 @@ func (s *Server) advanceNPCEvents(now time.Time) error {
 }
 
 func (s *Server) advanceNPCWork(now time.Time, includeDecisions bool) error {
+	if s.actor != nil {
+		if err := s.sessions[s.actor.id].boundaryError(); err != nil {
+			return err
+		}
+	}
 	started := time.Now()
 	if a := s.actor; a != nil && !s.stopping && len(s.npcEvents) > 0 && !s.npcEvents[0].deadline().After(now) {
 		// Charge elapsed work (including durable writes) only against starting
@@ -327,10 +334,20 @@ func (s *Server) advanceNPCWork(now time.Time, includeDecisions bool) error {
 		}
 		s.unscheduleNPC(r)
 		if err := s.executeNPCEvent(r, when); err != nil {
+			if sim := r.ss.sim; sim != nil && errors.Is(err, errNPCStorage) {
+				// The pose and its effects rolled back together. Keep the
+				// original event and suspend the actor until the next flush.
+				heap.Push(&s.npcEvents, r)
+				if !sim.settling {
+					s.holdBoundary(r.ss, simulationBoundary{at: when, npc: true}, err)
+				}
+				return err
+			}
 			r.reason = err.Error()
 			s.changeNPCPlan(r)
 			s.diagnostic(slog.LevelWarn, "npc.route_stopped", "scene", r.scene.ID, "token", r.tokenID, "error", err.Error())
-			if s.storageDegraded {
+			if errors.Is(err, errNPCStorage) {
+				s.storageDegraded = true
 				return err
 			}
 		}
@@ -374,6 +391,10 @@ func (s *Server) npcStepSight(r *npcRoute, old, next Token) *maneuverSight {
 
 func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	scene, ss := r.scene, r.ss
+	if ss.sceneMode(scene.ID) != realTime {
+		s.unscheduleNPC(r)
+		return nil
+	}
 	step := r.step
 	old := scene.Tokens[r.tokenID]
 	if old.ID == "" || npcAnchor(old) != scene.NPCOrders[r.tokenID].Anchor || !ss.auraNPC(old) ||
@@ -392,6 +413,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	batch := &effectClockBatch{ss: ss, clockTime: at, sweeping: true}
 	sight := s.npcStepSight(r, old, next)
 	oldRevision, oldCharacter, oldCombat := scene.Revision, ss.CharacterRevision, ss.CombatSceneID
+	oldBattle := ss.battle
 	oldInitiative, oldManeuver, oldEpoch := scene.Initiative, scene.Maneuver, scene.RealtimeMoveEpoch
 	oldHistory, oldAction, oldRoll, oldDirty := ss.ActionHistory, ss.ActionRevision, ss.RollRevision, s.dirty
 	oldOrder := scene.NPCOrders[r.tokenID]
@@ -401,6 +423,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 			return
 		}
 		batch.rollback()
+		ss.battle = oldBattle
 		ss.CombatSceneID, ss.CharacterRevision = oldCombat, oldCharacter
 		ss.ActionHistory, ss.ActionRevision, ss.RollRevision = oldHistory, oldAction, oldRoll
 		scene.Tokens[old.ID] = old
@@ -456,6 +479,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 			return err
 		}
 		scene.Initiative, scene.Maneuver = initiative, batch.maneuver
+		ss.battle = ss.transitionHistory(at)
 		scene.RealtimeMoveEpoch = scene.Revision + 1
 	}
 	batch.commitManeuverChecks()
@@ -490,8 +514,7 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 			write.Full = map[string]*Session{ss.ID: ss}
 		}
 		if err := s.persistLocked(write); err != nil {
-			s.storageDegraded = true
-			return fmt.Errorf("не удалось сохранить событие NPC: %w", err)
+			return fmt.Errorf("%w: %w", errNPCStorage, err)
 		}
 	} else if poseChanged || step.phase != "move" {
 		s.markTokenPose(ss, scene, r.tokenID)
@@ -505,6 +528,8 @@ func (s *Server) executeNPCEvent(r *npcRoute, at time.Time) error {
 	}
 	if oldCombat != ss.CombatSceneID {
 		s.pauseSceneNPCs(scene)
+		s.syncBattleClocks(ss, at)
+		s.publishCombatHistory(ss, true)
 	}
 	sight.commitMemory(scene)
 	s.commitFog(sight)

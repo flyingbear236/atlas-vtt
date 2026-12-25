@@ -236,7 +236,13 @@ func (a *snapshotReader) initialize(ss *Session, gm string) error {
 			if len(ss.PendingActions) == 1 {
 				p.OwnerID = gm
 			}
-			p.Deadline = time.Now().Add(actionStepLifetime)
+			sc := ss.Scenes[p.SceneID]
+			if sc == nil {
+				return errInvalidSnapshot
+			}
+			if p.Deadline.IsZero() {
+				p.Deadline = time.UnixMilli(sc.GameMS).Add(actionStepLifetime)
+			}
 			if p.Call == nil {
 				break
 			}

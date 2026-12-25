@@ -35,6 +35,9 @@ type characterTOMLDocument struct {
 }
 
 type characterTOMLBody struct {
+	AutoAppearance     string           `toml:"auto_appearance_record,omitempty"`
+	UseAppearance      bool             `toml:"use_appearance,omitempty"`
+	Generation         string           `toml:"generation_record,omitempty"`
 	Appearance         string           `toml:"appearance_record,omitempty"`
 	TimedEffects       []TimedEffect    `toml:"timed_effects,omitempty"`
 	ID                 string           `toml:"id"`
@@ -138,8 +141,27 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 		Materialized: instance.Materialized != nil, Artwork: artwork, ArtworkMode: mode,
 		Hotkeys:          hotkeysTOML(instance.Hotkeys, false),
 		InheritInventory: instance.InheritInventory, InheritEffects: instance.InheritEffects, InheritFields: instance.InheritFields, ResourceCurrent: characterTOMLValues(instance.ResourceCurrent), StatFieldOverrides: maps.Clone(instance.StatFieldOverrides), Inventory: inventoryTOML(instance.Inventory), EffectIDs: instance.EffectIDs}
+	body.UseAppearance = instance.UseAppearance
+	if instance.AutoAppearance != nil {
+		data, err := json.Marshal(instance.AutoAppearance)
+		if err != nil {
+			return characterTOMLDocument{}, err
+		}
+		body.AutoAppearance = string(data)
+	}
+	if instance.Generation != nil {
+		data, err := json.Marshal(instance.Generation)
+		if err != nil {
+			return characterTOMLDocument{}, err
+		}
+		body.Generation = string(data)
+	}
 	if instance.Appearance != nil {
-		data, err := json.Marshal(instance.Appearance)
+		saved := instance.Appearance
+		if instance.OriginalAppearance != nil {
+			saved = instance.OriginalAppearance
+		}
+		data, err := json.Marshal(saved)
 		if err != nil {
 			return characterTOMLDocument{}, err
 		}
@@ -160,7 +182,7 @@ func buildCharacterTOMLDocument(instance CharacterInstance, media map[string]str
 // EncodeCharacterTOML is intentionally pure: writing a character's current HP does
 // not rewrite the originating TOML or mutate the session at runtime.
 func EncodeCharacterTOML(instance CharacterInstance, media map[string]string, registry EffectiveRegistry) ([]byte, error) {
-	if instance.Appearance == nil && instance.Persistent && len(instance.TimedEffects) == 0 && canEncodeNestedCharacter(instance, registry) {
+	if instance.Generation == nil && instance.Appearance == nil && instance.Persistent && len(instance.TimedEffects) == 0 && canEncodeNestedCharacter(instance, registry) {
 		if err := ValidateCharacterInstance(instance, registry); err != nil {
 			return nil, err
 		}
@@ -221,6 +243,15 @@ func DecodeCharacterTOML(data []byte, media map[string]string, registry Effectiv
 		return CharacterInstance{}, err
 	}
 	instance.Appearance = record
+	instance.UseAppearance = b.UseAppearance
+	if instance.AutoAppearance, err = decodeAppearance(b.AutoAppearance); err != nil {
+		return CharacterInstance{}, err
+	}
+	if b.Generation != "" {
+		if err := json.Unmarshal([]byte(b.Generation), &instance.Generation); err != nil {
+			return CharacterInstance{}, err
+		}
+	}
 	if b.ArtworkMode == "placeholder" {
 		empty := ""
 		instance.AvatarAssetID = &empty
@@ -318,7 +349,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 	if !ok || origin.Source == "" {
 		return canonical, nil
 	}
-	if instance.Appearance != nil || instance.InheritInventory || instance.InheritEffects || instance.InheritFields || instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") || strings.Contains(origin.Source, "inventory") || strings.Contains(origin.Source, "effect_ids") || strings.Contains(origin.Source, "ruleset_v04") || strings.Contains(origin.Source, "stat_field_overrides") || strings.Contains(origin.Source, "inherit_") {
+	if instance.Generation != nil || strings.Contains(origin.Source, "generation_record") || instance.Appearance != nil || instance.InheritInventory || instance.InheritEffects || instance.InheritFields || instance.V04 != nil || len(instance.Inventory) > 0 || len(instance.EffectIDs) > 0 || len(instance.TimedEffects) > 0 || strings.Contains(origin.Source, "timed_effects") || strings.Contains(origin.Source, "inventory") || strings.Contains(origin.Source, "effect_ids") || strings.Contains(origin.Source, "ruleset_v04") || strings.Contains(origin.Source, "stat_field_overrides") || strings.Contains(origin.Source, "inherit_") {
 		source := []byte(origin.Source)
 		matches := func(data []byte) bool {
 			original, err := DecodeCharacterTOML(data, session.Ruleset.Media, registry)
@@ -406,7 +437,7 @@ func CurrentCharacterTOML(session *Session, id string) ([]byte, error) {
 func sameCharacterDocument(left, right characterTOMLDocument) bool {
 	a, b := left.Character, right.Character
 	return left.SchemaVersion == right.SchemaVersion && a.ID == b.ID && a.Name == b.Name && a.PresetID == b.PresetID &&
-		a.Appearance == b.Appearance && a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.InheritInventory == b.InheritInventory && a.InheritEffects == b.InheritEffects && a.InheritFields == b.InheritFields && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
+		a.AutoAppearance == b.AutoAppearance && a.UseAppearance == b.UseAppearance && a.Generation == b.Generation && a.Appearance == b.Appearance && a.Persistent == b.Persistent && a.Materialized == b.Materialized && a.InheritInventory == b.InheritInventory && a.InheritEffects == b.InheritEffects && a.InheritFields == b.InheritFields && a.Artwork == b.Artwork && a.ArtworkMode == b.ArtworkMode && a.Portrait == b.Portrait && a.PortraitText == b.PortraitText &&
 		slices.Equal(a.Actions, b.Actions) && equalCharacterTOMLMap(a.Hotkeys, b.Hotkeys) && equalCharacterTOMLMap(a.Stats, b.Stats) && equalCharacterTOMLMap(a.ResourceInitial, b.ResourceInitial) && equalCharacterTOMLMap(a.ResourceCurrent, b.ResourceCurrent)
 }
 

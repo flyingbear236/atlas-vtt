@@ -50,7 +50,7 @@ func (ss *Session) stageCombatBoundary(c Command, scene string, edits []stateCha
 	if !all && len(geometry)+len(characters)+len(tokens)+len(floors) == 0 && !areas {
 		return nil
 	}
-	if h.Open != "" {
+	if h.Open != "" && (all || len(edits) != 1 || !characters[c.CharacterID] || !ss.independentSheetCommand(c)) {
 		return errors.New("Завершите ожидающее действие перед изменением связанных данных")
 	}
 	hit := editConflicts(edits)
@@ -104,6 +104,9 @@ func (ss *Session) stageCombatBoundary(c Command, scene string, edits []stateCha
 	}
 	if left == 0 && right == len(h.Order) {
 		return nil
+	}
+	if h.Open != "" {
+		return errors.New("Завершите ожидающее действие перед изменением связанных данных")
 	}
 	if c.CombatBoundary == nil || c.CombatBoundary.Epoch != h.Epoch || c.CombatBoundary.Version != h.Version {
 		return fmt.Errorf("Граница истории боя изменится. Останется шагов отмены — %d, повтора — %d. Подтвердить правку?", h.Cursor-left, right-h.Cursor)

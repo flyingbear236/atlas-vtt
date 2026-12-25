@@ -472,12 +472,20 @@ func (c *reactionFilterContext) matches(owner, target Token, r *reactionRule) bo
 	}
 	for _, dep := range r.TargetFilter.Dependencies {
 		root, key, found := strings.Cut(dep, ".appearance.")
+		game := !found
+		if game {
+			root, key, found = strings.Cut(dep, ".tags.")
+		}
 		if !found {
 			continue
 		}
 		characterID := owner.CharacterInstanceID
 		if root == "target" {
 			characterID = target.CharacterInstanceID
+		}
+		if game {
+			bindings[dep] = c.ss.CharacterInstances[characterID].Generation.tag(key)
+			continue
 		}
 		if record := c.ss.CharacterInstances[characterID].Appearance; record != nil {
 			bindings[dep] = record.Tag(key)
@@ -913,7 +921,7 @@ func (m *combatManeuver) reactionFrameValid(ss *Session, scene *Scene, f reactio
 		return false
 	}
 	if f.Progress != nil {
-		return time.Now().Before(f.Progress.Deadline)
+		return ss.gameNow(scene.ID, time.Now()).Before(f.Progress.Deadline)
 	}
 	if f.PreparationID == "" {
 		return true

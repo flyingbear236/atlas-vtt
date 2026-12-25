@@ -81,7 +81,9 @@ func TestTimedEffectModesAndDuplicateTokens(t *testing.T) {
 	scene.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "a", Score: 10}, {TokenID: "copy", Score: 5}, {TokenID: "t", Score: 0}}
 	now := time.Now()
 	stageTimeAction(t, ss, m, "drink", "flask-1", nil, now)
-	// An off-roster character has a finite effect during this fight.
+	// A placed off-roster character has a finite effect during this fight.
+	scene.Tokens["bystander"] = Token{ID: "bystander", CharacterInstanceID: "other"}
+	rebuildCharacterReferences(ss)
 	other := ss.CharacterInstances["other"]
 	other.TimedEffects = []TimedEffect{{ID: "blind", EffectID: "blind", Source: ActionInstanceRef{CharacterID: "hero"}, Recipient: "other", RemainingMS: 12000}}
 	ss.CharacterInstances["other"] = other

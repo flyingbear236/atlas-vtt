@@ -13,7 +13,7 @@ import (
 	defs "planar/internal/definition"
 )
 
-var V04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset", "scene_object", "obstacle"}
+var V04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset", "scene_object", "obstacle", "generation"}
 
 func EqualRulesetFields(a, b *defs.RulesetFields) bool {
 	if a == nil || b == nil {
@@ -116,7 +116,8 @@ var ReservedFields = map[string][]string{
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
 	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview", "color", "line_width", "vision_side", "hide_tokens", "movement_side", "action_side", "effect_side", "movement_effect_side", "crossing_effects"},
 	"character":    {"name", "appearance", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
-	"preset":       {"name", "appearance", "kind", "folder", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
+	"generation":   {"name", "description", "trait", "when", "domains", "actions", "effects", "caps", "items", "traits", "chance", "pools"},
+	"preset":       {"tags", "generate", "name", "appearance", "kind", "folder", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
 }
 
 // Reserved subtables can imply a containing entity when the author uses only
@@ -147,7 +148,7 @@ func implicitRulesetField(kind, key string, table map[string]any) bool {
 		return len(table) > 0
 	case "obstacle.actions", "obstacle.areas":
 		return true
-	case "character.appearance", "preset.appearance":
+	case "preset.tags", "preset.generate", "generation.domains", "generation.when", "character.appearance", "preset.appearance":
 		return true
 	case "character.stat", "preset.stat":
 		return hasSavedStatFields(table)

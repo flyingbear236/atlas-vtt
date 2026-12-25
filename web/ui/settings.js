@@ -170,7 +170,11 @@ export class SettingsCenter {
   const rule=turn.turnCost,policy=turn.movementPolicy||{},range=this.sources.find(s=>s.active);
   const glow=(state||this.campaign())?.objectGlow,config=state?.npcAdmin?.config;
   const f=this.fov,r=this.recorder;
+  const simulation=this.campaign()?.simulation,options=simulation?.settings;
   return {
+   activity:options?.activity||'gm',scope:options?.scope||'visited',
+   campaignDelay:options?.campaignDelay||0,sceneDelay:options?.sceneDelay||0,
+   currentScene:!!state?.scene,background:!!simulation?.scenes?.[state?.scene?.id]?.background,
    ...map,standardToken:map.defaultTokenSize,gridDefault:!map.gridHidden,
    isDefault:c.metersPerUnit===.01&&c.cellSize===100&&!c.origin?.x&&!c.origin?.y&&map.defaultTokenSize===75,
    ignoreObstacles:this.tools.ignoreObstacleMovement,...state?.obstacleSettings,
@@ -249,7 +253,11 @@ export class SettingsCenter {
   this.saving=true;
   this.status('Сохранение…');
   try{
-   if(key==='unit')updateMap({unit:value});
+   if(['activity','scope','campaignDelay','sceneDelay'].includes(key)){
+    const {activity,scope,campaignDelay,sceneDelay}=S;
+    this.send('simulationSet',{simulation:{activity,scope,campaignDelay,sceneDelay,[key]:key.endsWith('Delay')?Number(value):value}});
+   }else if(key==='background'&&state?.scene&&S.scope!=='all')this.send('sceneUpdate',{sceneId:state.scene.id,background:value});
+   else if(key==='unit')updateMap({unit:value});
    else if(key==='gridDefault'){updateMap({gridHidden:!value});this.tools.resetGridPreference();}
    else if(key==='drawAllowed'||key==='laserAllowed')updateMap({[key==='drawAllowed'?'blockDrawing':'blockLaser']:!value});
    else if(key==='ignoreObstacles')this.tools.ignoreObstacleMovement=value;

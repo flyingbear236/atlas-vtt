@@ -235,7 +235,7 @@ export function coverEditor({item, campaign, scene = false, submit, extra = '', 
     </div></div>
     <label class="upload">${icon('upload',24)}<span><b>Загрузить свою обложку</b><span class="small">PNG, JPEG, WebP, GIF, AVIF или BMP до 16 МБ</span></span><input type="file" name="coverFile" accept=".png,.jpg,.jpeg,.webp,.gif,.avif,.bmp,image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp"></label>
     <div class="screenArt" data-cover-preview hidden></div>
-    ${scene ? `<label class="check"><input type="checkbox" name="published"${item?.published ? ' checked' : ''}>Опубликовать для игроков</label>` : extra}`, {
+    ${scene ? `<label class="check"><input type="checkbox" name="published"${item?.published ? ' checked' : ''}>Опубликовать для игроков</label>` : ''}${extra}`, {
     submit: item ? 'Сохранить' : 'Создать',
     async onSubmit(form) {
       const name = form.elements.title.value.trim();

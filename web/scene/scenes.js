@@ -11,6 +11,18 @@ export function cameraFromCenter({cx,cy,scale},{w,h}){
   return {x:cx-w/(2*scale),y:cy-h/(2*scale),scale};
 }
 
+export function simulationStatus(simulation,id){
+  const sc=simulation?.scenes?.[id];
+  if(!sc)return null;
+  const reasons=[];
+  if(simulation.paused)reasons.push(simulation.settings.activity==='members'?'Нет участников в кампании':'Нет ведущего');
+  if(sc.empty)reasons.push('На сцене нет участников');
+  if(sc.combat)reasons.push('Пошаговый режим');
+  if(sc.background&&simulation.settings.scope!=='all')reasons.push('Разрешена фоновая симуляция');
+  return {symbol:!sc.active?'Ⅱ':sc.combat?'⚔':sc.background&&simulation.settings.scope!=='all'?'◷':'▶',
+   title:[sc.active?'Симуляция активна':'Симуляция приостановлена',...reasons].join(' · ')};
+}
+
 export class ScenesRuntime {
   constructor(elements,{open,home,queue,edit,access,changed}) {
     this.elements=elements;this.open=open;this.home=home;this.queue=queue;this.edit=edit;this.changed=changed;this.campaign=null;this.pending=0;this.connected=false;this.slow=false;
@@ -21,6 +33,7 @@ export class ScenesRuntime {
       coverOptions:scene=>({session:access()?.session,scene:scene.id,key:access()?.key}),
       emptyText:gm=>['Сцен пока нет',gm?'Создайте первую сцену для кампании.':'Ведущий пока не опубликовал сцены.'],
       extra:(root, filtered)=>{
+        this.refreshSimulation();
         if(filtered)return;
         for(const history of this.campaign?.editorCatalog||[]){
           if(root.firstElementChild?.classList.contains('empty'))root.firstElementChild.remove();
@@ -59,6 +72,21 @@ export class ScenesRuntime {
     document.querySelectorAll('.player-only').forEach(element=>element.hidden=!!(campaign.you.gm||campaign.you.role==='gm'));
   }
 
+  refreshSimulation(){
+    const {cards,sceneMenuList}=this.elements;
+    for(const node of [...cards.querySelectorAll('[data-scene-id]'),...sceneMenuList.querySelectorAll('[data-scene-id]')]){
+      const view=simulationStatus(this.campaign?.simulation,node.dataset.sceneId);
+      const old=node.querySelector('.simulation-icon');
+      if(!view){old?.remove();continue;}
+      const icon=old||document.createElement('span');
+      icon.className='simulation-icon';
+      icon.textContent=view.symbol;
+      icon.title=view.title;
+      icon.setAttribute('aria-label',view.title);
+      if(!old)(node.querySelector('.meta')||node).append(icon);
+    }
+  }
+
   isGM(){
     return !!(this.campaign?.you.gm||this.campaign?.you.role==='gm');
   }
@@ -78,7 +106,7 @@ export class ScenesRuntime {
     const preview=['eye','Предпросмотр сцены',()=>this.preview(scene,access())];
     if(!this.isGM())return [preview];
     return [preview,
-      ['edit','Название и обложка',()=>this.edit(scene)],
+      ['edit','Настройки сцены',()=>this.edit(scene)],
       [scene.published?'lock':'eye',scene.published?'Скрыть от игроков':'Опубликовать',()=>this.queue('sceneUpdate',{sceneId:scene.id,published:!scene.published})],
       ['trash','Удалить сцену',()=>openDialog('Удалить сцену?',`<p>Сцена «${escapeHTML(scene.name)}» будет удалена.</p>`,{
         submit:'Удалить',danger:true,onSubmit:()=>this.queue('sceneDelete',{sceneId:scene.id}),
@@ -115,10 +143,10 @@ export class ScenesRuntime {
     }else if(sceneMenuList.contains(focused))sceneMenu.querySelector('summary').focus();
     const choices=document.createDocumentFragment();
     for(const item of alternatives){
-      const button=document.createElement('button');button.type='button';button.textContent=item.name;
+      const button=document.createElement('button');button.type='button';button.textContent=item.name;button.dataset.sceneId=item.id;
       button.onclick=()=>this.open(item.id);
       choices.append(button);
     }
-    sceneMenuList.replaceChildren(choices);
+    sceneMenuList.replaceChildren(choices);this.refreshSimulation();
   }
 }

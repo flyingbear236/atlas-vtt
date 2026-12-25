@@ -273,7 +273,10 @@ func (m *characterMutation) configurePreset(cmd Command, r EffectiveRegistry) er
 		f.Hidden[p.ID] = true
 		return nil
 	}
-	c := r.newCharacterInstance(nextCharacterID(m.session), &p)
+	c, err := r.newCharacterInstance(nextCharacterID(m.session), &p)
+	if err != nil {
+		return err
+	}
 	c.Persistent, c.CollectionRoot, c.PlacementMode = true, true, "copy"
 	if err := m.configureCollection(&c, cmd, r, false); err != nil {
 		return err
@@ -294,17 +297,12 @@ func (m *characterMutation) configureCollection(c *CharacterInstance, cmd Comman
 			return errors.New("Источник недоступен")
 		}
 		key := c.ID
-		*c = cloneCharacterInstance(src)
-		record, err := copyAppearance(src, r)
-		if err != nil {
-			return err
-		}
-		c.Appearance = record
+		*c = r.duplicateCharacter(src, key, m.session.Ruleset)
 		c.ID, c.CollectionRoot, c.CopySource, c.LocalBlocks = key, false, "", 0
 		c.PlacementMode = ""
 		c.TimedEffects = nil
 	}
-	if creating && (edit.Source != "" || cmd.PresetID != "") {
+	if creating && edit.Source == "" && cmd.PresetID != "" {
 		var preset *CharacterPresetDefinition
 		if p, ok := r.Presets[c.PresetID]; ok {
 			preset = &p

@@ -67,6 +67,8 @@ type campaignActor struct {
 	decisionAfter     time.Time
 	paths             list.List
 	timerIDs          []string
+	schedulerWakes    uint64
+	effectWakes       uint64
 	hub               *campaignHub
 	id                string
 	slot              *campaignSlot
@@ -121,13 +123,73 @@ func (a *campaignActor) publishCatalog() {
 	a.hub.fogRevision.Add(1)
 }
 
+// Cold campaigns need an actor only if they can actually run unattended.
+// A live actor also observes its grace deadlines and pending technical work.
 func needsSimulation(ss *Session) bool {
-	if len(ss.timedRecipients) != 0 || len(ss.PendingActions) != 0 || ss.CombatSceneID != "" {
-		return true
-	}
-	for _, sc := range ss.Scenes {
-		if len(sc.Areas) != 0 || len(sc.NPCOrders) != 0 || sc.NPCBehavior != nil || sc.Maneuver != nil || len(sc.motions) != 0 {
+	if ss.sim != nil {
+		if ss.sim.pending != nil || !ss.sim.next.IsZero() || ss.hasClockWork() {
 			return true
+		}
+		for _, p := range ss.PendingActions {
+			if ss.sceneMode(p.SceneID) != frozenTime {
+				return true
+			}
+		}
+		if sc := ss.sim.active[ss.CombatSceneID]; sc != nil && sc.Maneuver != nil {
+			return true
+		}
+		return false
+	}
+	if ss.Simulation.Activity != "always" {
+		return false
+	}
+	for id, sc := range ss.Scenes {
+		if ss.Simulation.Scope != "all" && !sc.Background {
+			continue
+		}
+		if sc.Maneuver != nil {
+			return true
+		}
+		for _, p := range ss.PendingActions {
+			if p.SceneID == id {
+				return true
+			}
+		}
+		if id == ss.CombatSceneID {
+			continue
+		}
+		if sc.npcPause(ss) == "" {
+			if len(sc.NPCOrders) != 0 {
+				return true
+			}
+			if b := sc.NPCBehavior; b != nil {
+				for _, a := range b.Actors {
+					if a.Enabled && (!a.Manual || a.ResumeAt > 0) {
+						return true
+					}
+				}
+			}
+		}
+		if ss.EffectTimeDisabled {
+			continue
+		}
+		if ss.areaNeedsClock(sc) {
+			return true
+		}
+	}
+	if ss.EffectTimeDisabled {
+		return false
+	}
+	battle := ss.combatants()
+	for cid := range ss.timedRecipients {
+		if battle[cid] || !ss.hasPersonalClock(cid) {
+			continue
+		}
+		for ref := range ss.characterReferences[cid] {
+			sc := ss.Scenes[ref.SceneID]
+			if sc != nil && sc.ID != ss.CombatSceneID && (ss.Simulation.Scope == "all" || sc.Background) {
+				return true
+			}
 		}
 	}
 	return false
@@ -322,7 +384,7 @@ func (a *campaignActor) load(ss *Session) error {
 	} else {
 		s.sessions[a.id] = ss
 	}
-	s.restoreNPCOrders(time.Now())
+	s.startSimulation(s.sessions[a.id], time.Now())
 	return nil
 }
 
@@ -345,8 +407,10 @@ func (a *campaignActor) loop(ss *Session) {
 	if a.loadErr != nil {
 		return
 	}
-	ss = nil
-	effects := time.NewTimer(250 * time.Millisecond)
+	ss = s.sessions[a.id]
+	effects := time.NewTimer(time.Hour)
+	effects.Stop()
+	var effectDue <-chan time.Time
 	flush := time.NewTicker(s.flushInterval)
 	sweep := time.NewTicker(30 * time.Second)
 	npc := time.NewTimer(time.Hour)
@@ -376,6 +440,22 @@ func (a *campaignActor) loop(ss *Session) {
 		var due <-chan time.Time
 		s.mu.Lock()
 		if !s.stopping {
+			s.simulationDeadlines(ss, time.Now())
+		}
+		if !s.stopping && ss.sim.pending == nil {
+			if ss.hasClockWork() || ss.npcRecording != nil {
+				if effectDue == nil {
+					delay := 250 * time.Millisecond
+					if len(a.timerIDs) != 0 {
+						delay = 5 * time.Millisecond
+					}
+					effects.Reset(delay)
+					effectDue = effects.C
+				}
+			} else if effectDue != nil {
+				effects.Stop()
+				effectDue = nil
+			}
 			if a.paths.Len() != 0 {
 				a.rebuildPaths()
 			}
@@ -391,6 +471,9 @@ func (a *campaignActor) loop(ss *Session) {
 			if len(s.npcAdminDirty)+len(s.npcPlansDirty)+len(s.npcSightDirty) > 0 && (!scheduled || projectionAt.Before(next)) {
 				next, scheduled = projectionAt, true
 			}
+			if deadline := ss.sim.next; !deadline.IsZero() && (!scheduled || deadline.Before(next)) {
+				next, scheduled = deadline, true
+			}
 			if scheduled {
 				npc.Reset(max(0, time.Until(next)))
 				due = npc.C
@@ -399,6 +482,11 @@ func (a *campaignActor) loop(ss *Session) {
 		s.mu.Unlock()
 		select {
 		case c := <-a.inbox:
+			if !s.stopping && !ss.sim.next.IsZero() {
+				s.mu.Lock()
+				s.simulationDeadlines(ss, time.Now())
+				s.mu.Unlock()
+			}
 			if c.command != nil && len(s.npcEvents) != 0 && !s.stopping {
 				c.command.at = time.Now()
 				pending = &c
@@ -408,8 +496,10 @@ func (a *campaignActor) loop(ss *Session) {
 		case <-s.npcWake:
 		case <-due:
 			s.mu.Lock()
+			a.schedulerWakes++
 			if !s.stopping {
 				now := time.Now()
+				s.simulationDeadlines(ss, now)
 				if err := s.advanceNPCEvents(now); err == nil {
 					// Leave time for the inbox after each optional route search.
 					// Start at this wake, so an overdue decision cannot replay a
@@ -425,20 +515,18 @@ func (a *campaignActor) loop(ss *Session) {
 				}
 			}
 			s.mu.Unlock()
-		case <-effects.C:
+		case <-effectDue:
+			effectDue = nil
 			s.mu.Lock()
+			a.effectWakes++
 			now := time.Now()
 			if !s.stopping {
-				if s.settleNPCEvents(now) == nil {
+				s.simulationDeadlines(ss, now)
+				if ss.hasClockWork() && s.settleNPCEvents(now) == nil {
 					_ = s.processEffectClocks(now, false)
 				}
-				if session := s.sessions[a.id]; session != nil && session.npcRecording != nil {
-					s.tickNPCRecording(session, time.Now())
-				}
-				if len(a.timerIDs) != 0 {
-					effects.Reset(5 * time.Millisecond)
-				} else {
-					effects.Reset(250 * time.Millisecond)
+				if ss.npcRecording != nil {
+					s.tickNPCRecording(ss, now)
 				}
 			}
 			s.mu.Unlock()
@@ -451,8 +539,11 @@ func (a *campaignActor) loop(ss *Session) {
 		case <-sweep.C:
 			s.mu.Lock()
 			if !s.stopping {
-				s.expirePendingActions(time.Now())
-				s.expireMotions(time.Now())
+				s.simulationDeadlines(ss, time.Now())
+				if ss.sim.pending == nil {
+					s.expirePendingActions(time.Now())
+					s.expireMotions(time.Now())
+				}
 			}
 			sleep := a.trySleep(time.Now())
 			s.mu.Unlock()
@@ -473,7 +564,7 @@ func (a *campaignActor) trySleep(now time.Time) bool {
 	h.mu.Lock()
 	idle := eligible()
 	h.mu.Unlock()
-	if !idle || s.stopping || len(s.peers) != 0 || len(s.rotationJobs) != 0 || len(s.fog.pending) != 0 || a.paths.Len() != 0 || len(s.npcEvents) != 0 || len(s.npcDecisions) != 0 || s.sessions[a.id].areaModifiersDirty || needsSimulation(s.sessions[a.id]) {
+	if !idle || s.stopping || len(s.peers) != 0 || len(s.rotationJobs) != 0 || len(s.fog.pending) != 0 || a.paths.Len() != 0 || len(s.npcEvents) != 0 || len(s.npcDecisions) != 0 || needsSimulation(s.sessions[a.id]) {
 		return false
 	}
 	if err := s.flushLocked(); err != nil {

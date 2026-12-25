@@ -47,6 +47,20 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		session.Receipts = map[string]Receipt{}
 	}
 	previousReceipt := session.Receipts[stream]
+	brush := command.Type == "npcSpawn" && command.NPCSpawn != nil && command.NPCSpawn.PreviewID != ""
+	var generation *generationResult
+	ack := func(receipt Receipt) {
+		msg := map[string]any{"type": "ack", "client": command.Client, "seq": command.Seq, "error": receipt.Error, "revision": sceneRevision(session, sceneID), "sceneId": sceneID}
+		if brush {
+			if generationGM(session, peer, command) {
+				msg["generation"] = receipt.Generation
+			} else {
+				msg["error"] = "Доступно ведущему"
+				msg["generation"] = &generationResult{Problem: problem("forbidden", "npcSpawn", "Доступно ведущему")}
+			}
+		}
+		s.send(peer, msg)
+	}
 	digest := ""
 	if command.Seq > 0 {
 		encoded, _ := json.Marshal(command)
@@ -61,7 +75,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				s.send(peer, map[string]string{"type": "fatal", "message": "Номер команды уже занят другой командой. Откройте стол в новой вкладке"})
 				return
 			}
-			s.send(peer, map[string]any{"type": "ack", "client": command.Client, "seq": command.Seq, "error": previousReceipt.Error, "revision": sceneRevision(session, sceneID), "sceneId": sceneID})
+			ack(previousReceipt)
 			return
 		}
 		if command.Seq < previousReceipt.Seq || (command.Seq != previousReceipt.Seq+1 && !receiptGapAllowed(command)) {
@@ -70,6 +84,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 
+	if why := session.playerTimeIssue(peer, command); why != "" {
+		s.rejectEdit(session, peer, command, stream, digest, previousReceipt, errors.New(why))
+		return
+	}
 	if command.Type == "combatUndo" || command.Type == "combatRedo" {
 		s.traverseCombat(session, peer, command, stream, digest, previousReceipt)
 		return
@@ -147,7 +165,22 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			var err error
+			if brush {
+				req := *command.NPCSpawn
+				command.NPCSpawn = &req
+				batch, e := session.prepareBrush(peer, command)
+				if e != nil {
+					issue = e.Error()
+					generation = &generationResult{Problem: generationIssue(e, "npcSpawn")}
+					break
+				}
+				result := batch.result
+				generation = &result
+			}
 			restore, err = scene.spawnTokenBatch(session, command, &clock, &editorBase)
+			if brush && err != nil {
+				generation = &generationResult{Problem: generationIssue(err, "npcSpawn")}
+			}
 			if err != nil {
 				issue = err.Error()
 				break
@@ -1174,7 +1207,13 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 	if command.Seq > 0 {
-		session.Receipts[stream] = Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix()}
+		if brush && generation == nil {
+			generation = &generationResult{Problem: problem("forbidden", "npcSpawn", issue)}
+		}
+		if generation != nil && issue == "" {
+			generation.Revision = session.CharacterRevision
+		}
+		session.Receipts[stream] = Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix(), Generation: generation}
 		if persistence == persistenceImmediate || issue != "" || changed {
 			s.dirty = true
 		}
@@ -1186,6 +1225,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			changes.full = changes.transition || changes.operation != "next"
 			before := newActionChangeBefore()
 			before.includeClock(&clock)
+			if c := clock.joined; c != nil {
+				before.characters[c.ID] = *c
+			}
 			before.record(changes, session)
 		}
 		if changes != nil && !game && issue == "" && changed {
@@ -1197,7 +1239,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 		}
 		var editErr error
-		if !game && issue == "" && changed && !draftOnly && command.Seq > 0 && !playerTurn && !peer.playerPreview && !(command.Type == "npcSpawn" && session.CombatSceneID == sceneID) {
+		if !game && issue == "" && changed && !draftOnly && command.Seq > 0 && !playerTurn && !peer.playerPreview && !(command.Type == "npcSpawn" && !brush && session.CombatSceneID == sceneID) {
 			b := changes
 			if b == nil {
 				b = session.editBuilder(scene, peer.member.ID, command, stream, digest, oldRevision)
@@ -1395,7 +1437,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 		}
 	}
 	if command.Seq > 0 {
-		s.send(peer, map[string]any{"type": "ack", "client": command.Client, "seq": command.Seq, "error": issue, "revision": sceneRevision(session, sceneID), "sceneId": sceneID})
+		if brush && issue == "" {
+			delete(session.generationDrafts, command.NPCSpawn.PreviewID)
+		}
+		ack(session.Receipts[stream])
 	}
 }
 

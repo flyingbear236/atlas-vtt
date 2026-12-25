@@ -22,6 +22,12 @@ const (
 // Scene owns mutable play state. Assets themselves remain campaign-owned and
 // are referenced by ID, so sharing an image never duplicates its storage.
 type Scene struct {
+	Background         bool  `json:"background,omitempty"`
+	GameMS             int64 `json:"gameMs,omitempty"`
+	gameAnchor         time.Time
+	nextAreaClock      time.Time
+	SavedFears         map[string]npcFearSave     `json:"savedFears,omitempty"`
+	SavedDecisions     map[string]npcDecisionSave `json:"savedDecisions,omitempty"`
 	wallEditors        int
 	npcFloors          map[string]*npcFloorGeometry
 	npcGeometryVersion uint64
@@ -527,6 +533,7 @@ func (s *Server) snapshotCampaign(ss *Session, member *Member) any {
 	registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 	snapshot := map[string]any{
 		"type":                 "campaignSnapshot",
+		"simulation":           s.simulationView(ss, member),
 		"id":                   ss.ID,
 		"name":                 ss.Name,
 		"campaignRevision":     ss.CampaignRevision,

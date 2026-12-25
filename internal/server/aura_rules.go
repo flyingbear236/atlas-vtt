@@ -349,9 +349,9 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, event auraEvent, acti
 	return nil
 }
 
-func (a AreaEffect) auraTime(now time.Time, ss *Session) int64 {
+func (a AreaEffect) auraTime(now time.Time, ss *Session, scene *Scene) int64 {
 	elapsed := a.Aura.ElapsedMS
-	if !ss.EffectTimeDisabled && ss.CombatSceneID == "" && !a.anchor.IsZero() {
+	if !ss.EffectTimeDisabled && ss.sceneMode(scene.ID) == realTime && !a.anchor.IsZero() {
 		debit := max(int64(0), now.Sub(a.anchor).Milliseconds())
 		if a.RemainingMS >= 0 {
 			debit = min(debit, a.RemainingMS)

@@ -36,6 +36,7 @@ type objectMechanics struct {
 }
 
 type rulesetMechanics struct {
+	generation   *generationPlan
 	effects      map[string]*compiledEffect
 	objects      map[string]objectMechanics
 	actionLeaves map[string][]string
@@ -68,9 +69,12 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 		if !exists {
 			return CharacterInstance{}, fmt.Errorf("unknown preset %q", cmd.PresetID)
 		}
-		return registry.newCharacterInstance(nextCharacterID(session), &preset), nil
+		return registry.newCharacterInstance(nextCharacterID(session), &preset)
 	}
-	instance := registry.newCharacterInstance(nextCharacterID(session), nil)
+	instance, err := registry.newCharacterInstance(nextCharacterID(session), nil)
+	if err != nil {
+		return CharacterInstance{}, err
+	}
 	if name := strings.TrimSpace(cmd.CharacterName); name != "" {
 		instance.Name = name
 	}
@@ -194,8 +198,14 @@ func (r EffectiveRegistry) characterGrants(instance CharacterInstance, directAct
 	}
 	if !effectsOnly {
 		addActions(directActions, "")
+		if instance.Generation != nil {
+			for _, src := range instance.Generation.Sources {
+				addActions(src.Actions, "")
+			}
+		}
 	}
 	grants := make([]EffectGrant, 0, len(instance.EffectIDs))
+	grants = instance.Generation.appendEffects(grants)
 	for _, id := range instance.EffectIDs {
 		grants = append(grants, EffectGrant{id, instance.ID, false})
 	}
@@ -216,7 +226,7 @@ func (r EffectiveRegistry) characterGrants(instance CharacterInstance, directAct
 	}
 	var timedItems map[string]string
 	for _, effect := range instance.TimedEffects {
-		if def := r.mechanics.effects[effect.EffectID]; def != nil && def.periodic == nil {
+		if def := r.mechanics.effects[effect.EffectID]; !effect.dormant && def != nil && def.periodic == nil {
 			provider := "timed:" + effect.ID
 			grants = append(grants, EffectGrant{effect.EffectID, provider, false})
 			if def.sourceScope && effect.Source.CharacterID == instance.ID && effect.Source.ItemID != "" {
@@ -271,6 +281,7 @@ func characterInstanceBindings(instance CharacterInstance) map[string]any {
 	if instance.V04 != nil {
 		maps.Copy(fields, instance.V04.Values())
 	}
+	fields["tags"] = instance.Generation.bindings()
 	fields["id"], fields["name"] = instance.ID, instance.Name
 	if instance.Appearance != nil {
 		fields["appearance"] = appearanceBindings(instance.Appearance)
@@ -443,7 +454,7 @@ func (s RulesetSnapshot) sheetVisibility(entries map[string]sheet.Entry, effecti
 
 // Compiled addresses are shared by projections of the same ruleset.
 type statPlan struct {
-	usesAppearance           bool
+	usesActorTags            bool
 	steps                    []statStep
 	constants                map[string]any
 	types                    map[string]defs.StatType
@@ -536,7 +547,7 @@ func projectCharacterStatsInternal(instance CharacterInstance, preset *Character
 		}
 		state.activeEffects = effects
 	}
-	if actorFields == nil && instance.Appearance != nil && registry.statPlan != nil && registry.statPlan.usesAppearance {
+	if actorFields == nil && registry.statPlan != nil && registry.statPlan.usesActorTags {
 		actorFields = characterInstanceBindings(instance)
 	}
 	if actorFields == nil && instance.V04 != nil {
@@ -654,6 +665,12 @@ func (p *statPass) compute(address string) (any, error) {
 			return nil, fmt.Errorf("current requires %s", typ)
 		}
 		resource := p.state.Resources[step.id]
+		if p.instance.Generation != nil {
+			current, err = tomlStatValue(p.instance.Generation.limit(step.id, current.Interface()), typ)
+			if err != nil {
+				return nil, err
+			}
+		}
 		resource.Current = current
 		p.state.Resources[step.id] = resource
 		return current.Interface(), nil
@@ -661,6 +678,10 @@ func (p *statPass) compute(address string) (any, error) {
 	raw, err := p.modify(address, base, typ != defs.StatTypeNumber)
 	if err != nil {
 		return nil, err
+	}
+	raw = p.instance.Generation.limit(step.id, raw)
+	if trace := p.trace[address]; trace != nil {
+		trace.Result = raw
 	}
 	value, err := tomlStatValue(raw, typ)
 	if err != nil {

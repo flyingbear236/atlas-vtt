@@ -11,8 +11,8 @@ import (
 	geom "planar/internal/geometry"
 )
 
-// Only settings and committed intentions survive a restart. Automatic places,
-// decision deadlines and navigation graphs belong to this process.
+// Intentions and remaining decision delays survive a restart. Automatic
+// places and navigation graphs belong to this process.
 type npcBehavior struct {
 	Groups        []string              `json:"groups,omitempty"`
 	Temporary     *npcTemporarySettings `json:"temporary,omitempty"`
@@ -107,6 +107,9 @@ func (scene *Scene) npcActor(id string) npcActor {
 	return scene.NPCBehavior.Actors[id]
 }
 func (scene *Scene) npcPause(ss *Session) string {
+	if ss.sceneMode(scene.ID) == frozenTime {
+		return "Симуляция сцены приостановлена"
+	}
 	if scene.wallEditors > 0 {
 		return wallEditPause
 	}
@@ -456,15 +459,20 @@ func (s *Server) cancelNPCDecision(scene *Scene, id string) {
 	if pending := scene.npcPending[id]; pending != nil {
 		s.unscheduleNPC(pending)
 		delete(scene.npcPending, id)
+		s.deferNPCWait(pending.ss, scene, id)
 	}
 }
 func (s *Server) enqueueNPCDecision(ss *Session, scene *Scene, id string, when time.Time, reason string) {
+	if ss.sceneMode(scene.ID) != realTime {
+		return
+	}
 	s.cancelNPCDecision(scene, id)
 	if scene.npcPending == nil {
 		scene.npcPending = map[string]*npcRoute{}
 	}
 	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1, decision: true, reason: reason, step: npcRouteStep{end: when}}
 	scene.npcPending[id] = r
+	s.deferNPCWait(ss, scene, id)
 	heap.Push(&s.npcDecisions, r)
 	s.wakeNPCScheduler()
 	// A pending threat leaves the visible route unchanged until reaction.
@@ -485,7 +493,11 @@ func (s *Server) scheduleNPCDecision(ss *Session, scene *Scene, id string, when 
 		return
 	}
 	if a.Manual {
-		when = maxTime(when, time.UnixMilli(a.ResumeAt))
+		deadline := time.UnixMilli(a.ResumeAt)
+		if ss.sim != nil {
+			deadline = when.Add(deadline.Sub(ss.gameNow(scene.ID, when)))
+		}
+		when = maxTime(when, deadline)
 	}
 	s.enqueueNPCDecision(ss, scene, id, when, reason)
 }
@@ -496,6 +508,9 @@ func (s *Server) retryNPC(r *npcRoute, at time.Time, reason string) {
 func (s *Server) decideNPC(r *npcRoute, at time.Time) {
 	scene, ss, id := r.scene, r.ss, r.tokenID
 	s.cancelNPCDecision(scene, id)
+	if scene.npcPause(ss) != "" {
+		return
+	}
 	if id == "" {
 		s.updateNPCPlaces(ss, scene, at, true)
 		return
@@ -512,7 +527,7 @@ func (s *Server) decideNPC(r *npcRoute, at time.Time) {
 		if a.ResumeAt == 0 {
 			return
 		}
-		if at.UnixMilli() < a.ResumeAt {
+		if ss.gameNow(scene.ID, at).UnixMilli() < a.ResumeAt {
 			s.scheduleNPCDecision(ss, scene, id, at, "")
 			return
 		}

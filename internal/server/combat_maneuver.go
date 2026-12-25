@@ -304,7 +304,7 @@ func (b *effectClockBatch) maneuverStaticPrefix(scene *Scene, from, to Token, st
 
 func (b *effectClockBatch) applyMovementGrants(scene *Scene, from Token, added []crossingHit, start, end float64) error {
 	cid := from.CharacterInstanceID
-	if len(added) == 0 {
+	if len(added) == 0 || !b.ss.acceptsSpatial(scene, cid) {
 		return nil
 	}
 	reg, err := b.areaRegistry()

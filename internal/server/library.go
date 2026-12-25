@@ -506,6 +506,9 @@ func deleteLibraryFile(ss *Session, p string) error {
 		for _, id := range manifest.SceneObjects {
 			delete(ss.Ruleset.SceneObjects, id)
 		}
+		for _, id := range manifest.Generation {
+			delete(ss.Ruleset.Generation, id)
+		}
 		for _, id := range manifest.Obstacles {
 			delete(ss.Ruleset.ObstaclePresets, id)
 		}

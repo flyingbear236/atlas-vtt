@@ -386,6 +386,7 @@ func (f *capturedFields) UnmarshalJSON(data []byte) error {
 }
 
 type TimedEffect struct {
+	dormant      bool              // derived from spatial ownership, never a physical exit
 	ID           string            `json:"id" toml:"id"`
 	OriginAreaID string            `json:"originAreaId,omitempty" toml:"origin_area_id,omitempty"`
 	TickAt       string            `json:"tickAt,omitempty" toml:"tick_at,omitempty"`
@@ -679,7 +680,7 @@ func tokenEffectNamesForCharacter(registry EffectiveRegistry, instance Character
 	for _, permanent := range []bool{false, true} {
 		for _, effect := range instance.TimedEffects {
 			def := mechanics.effects[effect.EffectID]
-			if def == nil || effect.Permanent != permanent {
+			if effect.dormant || def == nil || effect.Permanent != permanent {
 				continue
 			}
 			if def.unique && !def.sourceScope && def.periodic == nil {
@@ -711,13 +712,13 @@ func tokenEffectNamesForCharacter(registry EffectiveRegistry, instance Character
 }
 
 func characterSheetEffectGrants(registry EffectiveRegistry, instance CharacterInstance) []EffectGrant {
-	grants := make([]EffectGrant, 0, len(instance.EffectIDs))
+	grants := instance.Generation.appendEffects(make([]EffectGrant, 0, len(instance.EffectIDs)))
 	for _, id := range instance.EffectIDs {
 		grants = append(grants, EffectGrant{EffectID: id, SourceID: instance.ID})
 	}
 	if registry.mechanics != nil {
 		for _, effect := range instance.TimedEffects {
-			if def := registry.mechanics.effects[effect.EffectID]; def != nil && def.periodic == nil {
+			if def := registry.mechanics.effects[effect.EffectID]; !effect.dormant && def != nil && def.periodic == nil {
 				grants = append(grants, EffectGrant{EffectID: effect.EffectID, SourceID: "timed:" + effect.ID})
 			}
 		}
@@ -728,7 +729,7 @@ func characterSheetEffectGrants(registry EffectiveRegistry, instance CharacterIn
 func tokenEffectsForHover(session *Session, member *Member, registry EffectiveRegistry, instance CharacterInstance, mode string) []timedEffectView {
 	instance = effectiveCharacterConfig(instance, registry)
 	_, active, _ := registry.characterGrants(instance, nil, true)
-	realtime := session.CombatSceneID == "" && !session.EffectTimeDisabled
+	realtime := session.characterMode(instance.ID) == realTime && !session.EffectTimeDisabled
 	var effects []timedEffectView
 	for _, view := range timedEffectsForSheet(session, member, instance, registry, realtime, active) {
 		if view.State == "inactive" || mode == "temporary" && view.Permanent {

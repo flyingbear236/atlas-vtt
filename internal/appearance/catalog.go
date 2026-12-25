@@ -141,6 +141,7 @@ type Catalog struct {
 
 	defaults       constraints
 	packages       []Package
+	packageLabels  map[string]string
 	dependencies   map[string][]Package
 	owners         map[string]string
 	species        map[string]species
@@ -505,6 +506,7 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 		c.dependencies[p.ID] = p.Dependencies
 		return nil
 	}
+	c.packageLabels = make(map[string]string, len(sortedIDs))
 	sortedRaw := make([]json.RawMessage, 0, len(sortedIDs))
 	for _, id := range sortedIDs {
 		p := byID[id]
@@ -515,6 +517,7 @@ func build(raw []json.RawMessage) (*Catalog, error) {
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
 		c.packages = append(c.packages, p.Package)
+		c.packageLabels[p.ID] = p.Label
 		sortedRaw = append(sortedRaw, rawByID[id])
 	}
 	if err := c.validate(); err != nil {

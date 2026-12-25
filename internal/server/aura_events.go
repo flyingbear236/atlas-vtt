@@ -33,7 +33,7 @@ func (b *effectClockBatch) mutableAura(scene *Scene, i int) *auraBinding {
 	// An unlimited edge-triggered aura can have an old clock anchor after
 	// long idle periods. Save the game time at the first new contact.
 	if a.RemainingMS < 0 && r.IntervalMS > 0 && !r.periodicInside() && !b.clockTime.IsZero() {
-		r.ElapsedMS = a.auraTime(b.clockTime, b.ss)
+		r.ElapsedMS = a.auraTime(b.clockTime, b.ss, scene)
 		next[i].anchor = b.clockTime
 	}
 	_, changed := b.areaBefore[scene]
@@ -79,6 +79,19 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		b.clockTime = time.Now()
 	}
 	r := b.mutableAura(scene, i)
+	// Unlimited inside auras with the effect's own interval can sleep
+	// while empty. Advance only their phase, never bill an arriving target
+	// for intervals when there was nobody inside.
+	if !phase && event.Enter && len(r.Contacts) == 0 && a.RemainingMS < 0 && r.hasTrigger("inside") && !r.periodicInside() &&
+		!b.ss.EffectTimeDisabled && b.ss.sceneMode(scene.ID) == realTime {
+		if d := b.ss.Ruleset.Registry.mechanics.effects[a.EffectID]; d != nil && d.periodic != nil && !a.immediate(d) {
+			if !a.anchor.IsZero() {
+				elapsed := max(int64(0), b.clockTime.Sub(a.anchor).Milliseconds())
+				scene.Areas[i].ProgressMS = (a.ProgressMS + elapsed) % d.interval(b.ss.realInterval())
+			}
+			scene.Areas[i].anchor = b.clockTime
+		}
+	}
 	if phase {
 		h.Phase = scene.Initiative.TurnID + event.Reason
 	} else {
@@ -93,13 +106,13 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		} else {
 			// A movement sample can arrive just before the clock wake. Settle
 			// intervals already completed before removing the confirmed contact.
-			if event.Reason == "move" && b.ss.CombatSceneID == "" && !b.ss.EffectTimeDisabled && c.NextMS > 0 && c.NextMS <= now {
+			if event.Reason == "move" && b.ss.sceneMode(scene.ID) == realTime && !b.ss.EffectTimeDisabled && c.NextMS > 0 && c.NextMS <= now {
 				ticks := (now-c.NextMS)/r.IntervalMS + 1
 				if ticks > 32 {
 					return false, fmt.Errorf("Обрабатываются пропущенные интервалы ауры, повторите перемещение")
 				}
 				for j := int64(0); j < ticks; j++ {
-					if err := b.areaTickRecipients(a, []string{cid}); err != nil {
+					if err := b.areaTickRecipients(scene, a, []string{cid}); err != nil {
 						return false, err
 					}
 					applied = true
@@ -108,12 +121,13 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 			c.NextMS = 0
 		}
 	}
-	fire := b.auraEligible(scene, a, event, c, now)
+	allowed := b.ss.acceptsSpatial(scene, cid)
+	fire := allowed && b.auraEligible(scene, a, event, c, now)
 	if inside && !r.periodicInside() && applyLinked && !phase {
-		if err := b.updateAuraGrant(a, cid, event.Enter); err != nil {
+		if err := b.updateAuraGrant(scene, a, cid, event.Enter); err != nil {
 			return false, err
 		}
-		applied = event.Enter
+		applied = allowed && event.Enter
 	}
 	if fire && event.Target.ID != "" {
 		if b.auraWrites[r] >= maxAreaRecipients {
@@ -128,9 +142,10 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 			b.maneuver.waitFor(b.ss, scene, a, event)
 		case b.ss.CombatSceneID != scene.ID && a.Aura.Outside == "start_combat":
 			if !b.sweeping || event.Reason != "move" || b.ss.CombatSceneID != "" {
-				return false, nil
+				fire = false
+			} else {
+				b.realtimeCheck = &event
 			}
-			b.realtimeCheck = &event
 		default:
 			if err := b.auraConsequence(scene, a, event); err != nil {
 				return false, err
@@ -163,7 +178,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 	if r.periodicInside() && len(r.Contacts) > maxAreaRecipients {
 		return false, fmt.Errorf("Превышен лимит получателей ауры")
 	}
-	if !phase && event.Reason == "move" && b.ss.CombatSceneID == "" && scene.NPCBehavior != nil {
+	if !phase && event.Reason == "move" && b.ss.sceneMode(scene.ID) == realTime && scene.NPCBehavior != nil {
 		scene.npcWork.AuraContacts++
 	}
 	return true, nil
@@ -173,7 +188,7 @@ func (b *effectClockBatch) auraClock(scene *Scene, a AreaEffect) int64 {
 	if b.ss.CombatSceneID == scene.ID {
 		return a.Aura.ElapsedMS
 	}
-	return a.auraTime(b.clockTime, b.ss)
+	return a.auraTime(b.clockTime, b.ss, scene)
 }
 
 func (b *effectClockBatch) auraEligible(scene *Scene, a AreaEffect, event auraEvent, c auraContact, now int64) bool {
@@ -207,7 +222,7 @@ func (b *effectClockBatch) auraConsequence(scene *Scene, a AreaEffect, event aur
 		return fmt.Errorf("Эффект ауры недоступен")
 	}
 	if d.periodic != nil {
-		return b.areaTickRecipients(a, []string{cid})
+		return b.areaTickRecipients(scene, a, []string{cid})
 	}
 	before := b.ss.CharacterInstances[cid]
 	if len(before.TimedEffects) >= maxTimedEffects {
@@ -231,7 +246,7 @@ func (b *effectClockBatch) auraConsequence(scene *Scene, a AreaEffect, event aur
 
 // A moving source may cross many characters in one sample. Apply the same
 // linked grants as the full reconciliation, touching just one recipient.
-func (b *effectClockBatch) updateAuraGrant(a AreaEffect, cid string, enter bool) error {
+func (b *effectClockBatch) updateAuraGrant(scene *Scene, a AreaEffect, cid string, enter bool) error {
 	old := b.ss.CharacterInstances[cid]
 	index := slices.IndexFunc(old.TimedEffects, func(e TimedEffect) bool { return e.AreaID == a.ID })
 	if enter == (index >= 0) {
@@ -246,8 +261,9 @@ func (b *effectClockBatch) updateAuraGrant(a AreaEffect, cid string, enter bool)
 	if enter {
 		e := a.timed(cid, -1)
 		e.AreaID = a.ID
+		e.dormant = !b.ss.acceptsSpatial(scene, cid)
 		c.TimedEffects = append(c.TimedEffects, e)
-		if d := reg.mechanics.effects[a.EffectID]; d != nil && d.periodic != nil && (a.immediate(d) || b.ss.EffectTimeDisabled) {
+		if d := reg.mechanics.effects[a.EffectID]; !e.dormant && d != nil && d.periodic != nil && (a.immediate(d) || b.ss.EffectTimeDisabled) {
 			ticks = append(ticks, e)
 		}
 	} else {
@@ -257,16 +273,7 @@ func (b *effectClockBatch) updateAuraGrant(a AreaEffect, cid string, enter bool)
 }
 
 func (b *effectClockBatch) validateAuraMove() error {
-	total := 0
-	for cid := range b.ss.timedRecipients {
-		total += len(b.ss.CharacterInstances[cid].TimedEffects)
-	}
-	for cid := range b.changed {
-		if _, ok := b.ss.timedRecipients[cid]; !ok {
-			total += len(b.ss.CharacterInstances[cid].TimedEffects)
-		}
-	}
-	if total > maxCampaignTimedEffects {
+	if b.ss.effectTotal(b.changed) > maxCampaignTimedEffects {
 		return fmt.Errorf("Превышен лимит эффектов кампании")
 	}
 	for a := range b.auraWrites {

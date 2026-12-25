@@ -517,12 +517,10 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 				continue
 			}
 			visible := false
-			for ref := range ss.characterReferences[cid] {
-				if ref.SceneID == p.sceneID {
-					if tok := a.scene.tokenAt(ref.TokenID, a.at); tok.ID != "" && tokenLoadedForPeer(ss, p, a.scene, tok) {
-						visible = true
-						break
-					}
+			for _, id := range ss.sceneTokensForCharacter(cid, p.sceneID, make([]string, 0, 1)) {
+				if tok := a.scene.tokenAt(id, a.at); tok.ID != "" && tokenLoadedForPeer(ss, p, a.scene, tok) {
+					visible = true
+					break
 				}
 			}
 			if !visible {

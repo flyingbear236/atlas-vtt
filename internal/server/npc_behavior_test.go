@@ -385,6 +385,7 @@ func TestNPCGMReceiptAndDelayedRelease(t *testing.T) {
 
 func TestNPCBehaviorAuraStartsCombatAtRealContact(t *testing.T) {
 	ss, scene, player := maneuverFixture(t, false)
+	ss.battle = newCombatHistory("") // previous encounter already ended
 	scene.Areas[0].Aura.Outside = "start_combat"
 	s := testServer(t, t.TempDir())
 	s.sessions[ss.ID] = ss
@@ -405,6 +406,16 @@ func TestNPCBehaviorAuraStartsCombatAtRealContact(t *testing.T) {
 	m := scene.Maneuver
 	if m == nil || ss.CombatSceneID != scene.ID || math.Abs(scene.Tokens[source.ID].X-10) > 1e-6 || len(s.npcEvents)+len(s.npcDecisions) != 0 {
 		t.Fatal("aura did not stop autonomous movement at contact")
+	}
+	file, err := s.campaignStore().Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, current := range []*Session{ss, file.Sessions[ss.ID]} {
+		h := current.battle
+		if h == nil || h.Scene != scene.ID || !h.Entrance || h.Open != m.ID || h.Deadline.IsZero() {
+			t.Fatalf("contact and encounter history were not committed together: %+v", h)
+		}
 	}
 	viewer := &peer{member: player, session: ss.ID, sceneID: scene.ID, activeTokenID: "a", floorID: source.FloorID, out: make(chan any, 32)}
 	answer := Command{Type: "maneuverAnswer", Client: "life", Seq: 1, SceneID: scene.ID, ManeuverAnswer: &maneuverAnswer{ID: m.ID, Version: m.Version, Step: "roll"}}

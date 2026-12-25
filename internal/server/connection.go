@@ -416,6 +416,11 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		p.npcPlanDelta = hello.NPCPlanDelta == "v1"
 		s.peerWG.Add(1)
 		s.peers[p] = true
+		if ss.sim == nil {
+			s.startSimulation(ss, time.Now())
+		} else {
+			s.refreshSimulation(ss, time.Now())
+		}
 		s.diagnostic(slog.LevelInfo, "websocket.connected", "campaign", p.session)
 		s.send(p, s.snapshotCampaign(ss, p.member))
 		if s.storageDegraded {
@@ -433,6 +438,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	defer s.owned(func() {
 		delete(s.previewPeers, p.previewAssetKey)
 		delete(s.peers, p)
+		if !s.stopping && s.sessions[ss.ID] == ss {
+			s.refreshSimulation(ss, time.Now())
+		}
 		if p.npcRecording != nil {
 			s.finishNPCRecording(ss, p, "disconnect")
 		}
@@ -705,6 +713,7 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 				s.diagnostic(slog.LevelInfo, "scene.closed", "campaign", p.session, "scene", diagnostics.ID(p.sceneID))
 			}
 			p.sceneID = ""
+			s.refreshSimulation(ss, time.Now())
 			p.npcPlans = nil
 			p.floorID = ""
 			p.activeTokenID = ""
@@ -731,6 +740,7 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 				p.playerDetails = msg.PlayerDetails
 			}
 			p.sceneID = msg.SceneID
+			s.refreshSimulation(ss, time.Now())
 			s.diagnostic(slog.LevelInfo, "scene.opened", "campaign", p.session, "scene", diagnostics.ID(p.sceneID), "preview", p.playerPreview)
 			p.activeTokenID = msg.ActiveTokenID
 			if tok, ok := activeTokenForPeer(p, scene, p.activeTokenID); ok && memberIsGM(m) && !p.playerPreview && msg.ViewFloorID == "" {

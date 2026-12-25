@@ -121,6 +121,9 @@ func resolvePresetArtwork(preset *CharacterPresetDefinition, snapshot RulesetSna
 }
 
 func resolveCharacterArtwork(session *Session, instance CharacterInstance, preset *CharacterPresetDefinition, snapshot RulesetSnapshot) ArtworkResolution {
+	if instance.UseAppearance {
+		return ArtworkResolution{Source: "placeholder", Status: "placeholder"}
+	}
 	if instance.ArtworkPath != "" {
 		result := ArtworkResolution{Source: "character", Status: "missing", Path: instance.ArtworkPath}
 		if assetID, ok := snapshot.Media[instance.ArtworkPath]; ok && raster.IsCharacterArtworkAsset(session.Assets[assetID]) {

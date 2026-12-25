@@ -155,6 +155,7 @@ func (s *Server) alertNPCs(ss *Session, scene *Scene, shot *npcShot, at time.Tim
 		if pending := scene.npcPending[id]; pending != nil && pending.threat != nil {
 			// A burst updates the danger without postponing the first reaction.
 			pending.threat = shot
+			s.deferNPCWait(ss, scene, id)
 			continue
 		}
 		s.queueNPCPanic(ss, scene, id, actor, shot, at)
@@ -212,7 +213,7 @@ func (events *npcEffectThreats) area(ss *Session, scene *Scene, area AreaEffect,
 		return
 	}
 	refs := ss.characterReferences[cid]
-	for ref := range refs {
+	for ref := range ss.npcReferences(cid) {
 		if _, staged := (*events)[ref]; ref.SceneID != scene.ID || staged {
 			continue
 		}
@@ -241,7 +242,7 @@ func (events *npcEffectThreats) area(ss *Session, scene *Scene, area AreaEffect,
 // A personal timer belongs to the character. For a grant made on a map,
 // restrict the fallback to that scene when the request omitted a token.
 func (events *npcEffectThreats) personal(ss *Session, scope *Scene, cid string, at time.Time) {
-	for ref := range ss.characterReferences[cid] {
+	for ref := range ss.npcReferences(cid) {
 		if scope != nil && ref.SceneID != scope.ID {
 			continue
 		}
@@ -367,6 +368,7 @@ func (s *Server) startNPCEscape(ss *Session, scene *Scene, t Token, at time.Time
 	}
 	a.fear = &f
 	scene.NPCBehavior.Actors[id] = a
+	s.deferNPCWait(ss, scene, id)
 	if scene.NPCOrders == nil {
 		scene.NPCOrders = map[string]npcOrder{}
 	}

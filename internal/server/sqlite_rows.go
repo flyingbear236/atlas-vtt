@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"planar/internal/board"
 	"planar/internal/dice"
@@ -28,6 +29,7 @@ const (
 // Complete scans are used for structural edits, imports and migrations.
 // A point update visits just its keys. Both produce the same row format.
 type rowBatch struct {
+	at      time.Time
 	scenes  map[string]bool
 	old     rowIndex
 	seen    map[rowKey]bool
@@ -104,6 +106,7 @@ func (b *rowBatch) header(ss *Session) {
 	h.Members, h.Keys, h.PlayerInvitations = nil, nil, nil
 	h.MemberMedia, h.ItemArtwork, h.EffectArtwork, h.UnknownTOML = nil, nil, nil, nil
 	h.Bestiary = bestiaryFolders{}
+	h.Brushes = nil
 	h.MediaLibrary = CampaignMedia{}
 	h.LobbyAppearance = nil
 	h.LibraryDirectories = nil
@@ -111,8 +114,45 @@ func (b *rowBatch) header(ss *Session) {
 	b.put(rowKey{kind: campaignRow}, &h)
 }
 
+func (b *rowBatch) instant() time.Time {
+	if b.at.IsZero() {
+		b.at = time.Now()
+	}
+	return b.at
+}
+
+// Live waits are stored independently from the frequently updated scene
+// header. Frozen scenes and portable snapshots have a complete header copy.
+type npcWaitRow struct {
+	GameMS   int64
+	Decision *npcDecisionSave
+	Fear     *npcFearSave
+}
+
+func (b *rowBatch) npcWait(sc *Scene, id string) {
+	k := rowKey{kind: "npcWait", scene: sc.ID, id: id}
+	at := b.instant()
+	w := npcWaitRow{GameMS: sc.gameMS(at)}
+	if !sc.gameAnchor.IsZero() {
+		if r := sc.npcPending[id]; r != nil {
+			d := r.savedDecision(at)
+			w.Decision = &d
+		}
+		if f := sc.npcActor(id).fear; f != nil && at.Sub(f.start) < f.duration {
+			v := f.savedFear(at)
+			w.Fear = &v
+		}
+	}
+	if w.Decision == nil && w.Fear == nil {
+		b.remove(k)
+		return
+	}
+	b.put(k, w)
+}
+
 func (b *rowBatch) sceneHeader(sc *Scene) {
 	h := *sc
+	h.GameMS = sc.gameMS(b.instant())
 	h.Tokens, h.Elements, h.Floors, h.Layers, h.Transitions, h.NPCOrders = nil, nil, nil, nil, nil, nil
 	h.NPCBehavior, h.Areas, h.Preparations, h.Maneuver = nil, nil, nil, nil
 	h.Initiative = maptools.InitiativeState{}
@@ -165,6 +205,7 @@ func (b *rowBatch) campaign(ss *Session) {
 	putRows(b, "effectArtwork", "", "", ss.EffectArtwork)
 	putRows(b, "toml", "", "", ss.UnknownTOML)
 	putRows(b, "appearancePack", "", "", ss.AppearancePacks)
+	putRows(b, "brush", "", "", ss.Brushes)
 	putRows(b, "receipt", "", "", ss.Receipts)
 	putRows(b, "stream", "", "", ss.ActionStreams)
 	putRows(b, "progress", "", "", ss.PendingActions)
@@ -179,6 +220,9 @@ func (b *rowBatch) campaign(ss *Session) {
 	for _, sc := range ss.Scenes {
 		b.sceneHeader(sc)
 		b.simulation(sc)
+		for id := range sc.npcPending {
+			b.npcWait(sc, id)
+		}
 		var behavior *npcBehavior
 		if src := sc.NPCBehavior; src != nil {
 			header := *src
@@ -190,6 +234,11 @@ func (b *rowBatch) campaign(ss *Session) {
 			}
 			behavior = &header
 			putRows(b, "npcActor", sc.ID, "", src.Actors)
+			for id, actor := range src.Actors {
+				if actor.fear != nil && sc.npcPending[id] == nil {
+					b.npcWait(sc, id)
+				}
+			}
 			putRows(b, "npcZone", sc.ID, "", src.Zones)
 		}
 		b.put(rowKey{kind: "behavior", scene: sc.ID}, behavior)
@@ -288,7 +337,10 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 		if err := json.Unmarshal(data, &h); err != nil {
 			return err
 		}
-		if len(h.Order) > maxChangeGroups || h.Cursor < 0 || h.Cursor > len(h.Order) || h.Epoch == "" || h.Context == "" || h.Scene != ss.CombatSceneID || h.Open != "" && !h.Entrance && (h.Cursor == 0 || h.Cursor != len(h.Order) || h.Order[h.Cursor-1] != h.Open) {
+		// Old autonomous encounters could leave the empty header of a
+		// completed fight. Check the matching contact after loading the scene.
+		empty := h.Scene == "" && len(h.Order) == 0 && h.Bytes == 0 && h.Open == "" && !h.Entrance && h.Deadline.IsZero()
+		if len(h.Order) > maxChangeGroups || h.Cursor < 0 || h.Cursor > len(h.Order) || h.Epoch == "" || h.Context == "" || h.Scene != ss.CombatSceneID && !empty || h.Open != "" && !h.Entrance && (h.Cursor == 0 || h.Cursor != len(h.Order) || h.Order[h.Cursor-1] != h.Open) {
 			return fmt.Errorf("invalid combat history")
 		}
 		h.Steps = map[string]*combatStep{}
@@ -318,6 +370,11 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 		e.size = len(data) + 256
 		ss.edits[k.id] = &e
 		return nil
+	case "brush":
+		if err := readItem(&ss.Brushes, k.id, data); err != nil {
+			return err
+		}
+		return validateBrush(ss, k.id)
 	case "bestiary":
 		if err := json.Unmarshal(data, &ss.Bestiary); err != nil {
 			return err
@@ -423,6 +480,32 @@ func decodeRow(file *campaignFile, cid string, k rowKey, data []byte) error {
 	switch k.kind {
 	case "behavior":
 		return json.Unmarshal(data, &sc.NPCBehavior)
+	case "npcWait":
+		var w npcWaitRow
+		if err := json.Unmarshal(data, &w); err != nil {
+			return err
+		}
+		if w.GameMS < 0 || w.GameMS > sc.GameMS {
+			return fmt.Errorf("invalid NPC wait clock")
+		}
+		elapsed := sc.GameMS - w.GameMS
+		if _, saved := sc.SavedDecisions[k.id]; !saved && w.Decision != nil {
+			if sc.SavedDecisions == nil {
+				sc.SavedDecisions = map[string]npcDecisionSave{}
+			}
+			d := *w.Decision
+			d.RemainingMS = max(0, d.RemainingMS-elapsed)
+			sc.SavedDecisions[k.id] = d
+		}
+		if _, saved := sc.SavedFears[k.id]; !saved && w.Fear != nil && w.Fear.ElapsedMS+elapsed < w.Fear.DurationMS {
+			if sc.SavedFears == nil {
+				sc.SavedFears = map[string]npcFearSave{}
+			}
+			f := *w.Fear
+			f.ElapsedMS += elapsed
+			sc.SavedFears[k.id] = f
+		}
+		return nil
 	case "npcActor", "npcZone":
 		if sc.NPCBehavior == nil {
 			return fmt.Errorf("missing NPC configuration")

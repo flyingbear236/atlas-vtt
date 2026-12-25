@@ -66,7 +66,12 @@ func (s *Server) npcDiagnostics(ss *Session, p *peer, sc *Scene, now time.Time, 
 	if p.queuedBytes != nil {
 		queued = p.queuedBytes.Load()
 	}
+	var schedulerWakes, effectWakes uint64
+	if a := s.actor; a != nil {
+		schedulerWakes, effectWakes = a.schedulerWakes, a.effectWakes
+	}
 	return map[string]any{
+		"campaignSchedulerWakes": schedulerWakes, "campaignEffectWakes": effectWakes,
 		"sceneId": sc.ID, "floorId": floor, "at": now.UnixMilli(),
 		"work": sc.npcWork, "nav": sc.npcWork.npcMeasurements, "nodes": nodes, "edges": edges, "segments": segments, "paused": sc.npcPause(ss) != "",
 		"fov": sc.ObstacleSettings.FieldOfView, "fog": sc.ObstacleSettings.FogOfWar,

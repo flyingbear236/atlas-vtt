@@ -301,6 +301,9 @@ func (s *Server) startNPCOrder(ss *Session, scene *Scene, id string, at time.Tim
 	delete(scene.motions, id)
 	r := &npcRoute{ss: ss, scene: scene, tokenID: id, index: -1, manualBase: scene.Revision}
 	scene.npcRoutes[id] = r
+	if ss.sim != nil && !scene.npcActor(id).Enabled {
+		delete(ss.sim.npcRefs, scene.Tokens[id].CharacterInstanceID)
+	}
 	s.dirty = true
 	s.markTokenPose(ss, scene, id)
 	if path != nil {
@@ -336,6 +339,9 @@ func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
 
 func (s *Server) closeNPC(r *npcRoute) {
 	s.unscheduleNPC(r)
+	if r.ss.sim != nil && !r.scene.npcActor(r.tokenID).Enabled {
+		delete(r.ss.sim.npcRefs, r.scene.Tokens[r.tokenID].CharacterInstanceID)
+	}
 	delete(r.scene.npcRoutes, r.tokenID)
 	delete(r.scene.NPCOrders, r.tokenID)
 	s.changeNPCPlan(r)

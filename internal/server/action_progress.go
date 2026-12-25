@@ -24,7 +24,7 @@ func isPublicProgressError(message string) bool {
 }
 
 func actionProgressInvalid(session *Session, current *actionProgress, now time.Time) string {
-	if !now.Before(current.Deadline) {
+	if !session.gameNow(current.SceneID, now).Before(current.Deadline) {
 		return "Истекло время ожидания"
 	}
 	if current.Definition != session.RegistryRevision {
@@ -183,6 +183,7 @@ func (s *Server) interruptActionProgress(session *Session, current *actionProgre
 func (s *Server) expirePendingActions(now time.Time) {
 	for _, session := range s.sessions {
 		s.expireCombatManeuver(session, now)
+		session.expireGenerationDrafts(now)
 		if len(session.PendingActions) != 0 {
 			s.expireSessionActions(session, now)
 		}
@@ -193,6 +194,9 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	var changes *changeBuilder
 	var commits []*actionCommit
 	for _, current := range session.PendingActions {
+		if session.Scenes[current.SceneID] != nil && session.sceneMode(current.SceneID) == frozenTime {
+			continue
+		}
 		if reason := compoundContextInvalid(session, current, now); reason != "" {
 			commit := s.interruptActionProgress(session, current, nil, 0, "", "", reason, "interrupted")
 			if h := session.battle; h != nil && h.Open == current.ID {

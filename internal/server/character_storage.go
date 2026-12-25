@@ -120,6 +120,7 @@ type RulesetFileManifest struct {
 	Effects      []string `json:"effects,omitempty"`
 	Objects      []string `json:"objects,omitempty"`
 	SceneObjects []string `json:"sceneObjects,omitempty"`
+	Generation   []string `json:"generation,omitempty"`
 	Obstacles    []string `json:"obstacles,omitempty"`
 	Characters   []string `json:"characters,omitempty"`
 }
@@ -132,6 +133,7 @@ type RulesetSnapshot struct {
 	// Source-owned v0.4 declarations live apart from the live CharacterInstances.
 	Characters      map[string]*defs.RulesetFields `json:"characters,omitempty"`
 	SceneObjects    map[string]*defs.RulesetFields `json:"sceneObjects,omitempty"`
+	Generation      map[string]*defs.RulesetFields `json:"generation,omitempty"`
 	ObstaclePresets map[string]*defs.RulesetFields `json:"obstaclePresets,omitempty"`
 	obstaclePlan    *board.CompiledObstaclePresets
 	vision          rulesetVision
@@ -189,6 +191,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.Registry.Effects = maps.Clone(snapshot.Registry.Effects)
 	result.Registry.Objects = maps.Clone(snapshot.Registry.Objects)
 	result.SceneObjects = maps.Clone(snapshot.SceneObjects)
+	result.Generation = maps.Clone(snapshot.Generation)
 	result.ObstaclePresets = maps.Clone(snapshot.ObstaclePresets)
 	result.obstaclePlan = snapshot.obstaclePlan
 	result.vision = snapshot.vision
@@ -210,6 +213,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 			manifest.Effects = slices.Clone(manifest.Effects)
 			manifest.Objects = slices.Clone(manifest.Objects)
 			manifest.SceneObjects = slices.Clone(manifest.SceneObjects)
+			manifest.Generation = slices.Clone(manifest.Generation)
 			manifest.Obstacles = slices.Clone(manifest.Obstacles)
 			manifest.Characters = slices.Clone(manifest.Characters)
 			result.Files[name] = manifest
@@ -226,7 +230,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 
 func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	if snapshot.Files == nil {
-		if snapshot.SheetSource != nil || len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects)+len(snapshot.ObstaclePresets) != 0 {
+		if snapshot.SheetSource != nil || len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects)+len(snapshot.Generation)+len(snapshot.ObstaclePresets) != 0 {
 			return errors.New("v0.4 definitions require TOML source owners")
 		}
 		for _, preset := range snapshot.Registry.Presets {
@@ -252,6 +256,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	statOwners, actionOwners, presetOwners := map[string]string{}, map[string]string{}, map[string]string{}
 	effectOwners, objectOwners, characterOwners := map[string]string{}, map[string]string{}, map[string]string{}
 	sceneObjectOwners := map[string]string{}
+	generationOwners := map[string]string{}
 	obstacleOwners := map[string]string{}
 	v04 := snapshot.usesV04()
 	sheetOwners := 0
@@ -295,7 +300,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			return fmt.Errorf("ruleset file %q mixes legacy and v0.4 sources", name)
 		}
 		if v04 && (manifest.Source == "" || manifest.HasMetadata) ||
-			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects)+len(manifest.Obstacles) != 0 {
+			!v04 && len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects)+len(manifest.Generation)+len(manifest.Obstacles) != 0 {
 			return fmt.Errorf("ruleset file %q has an invalid manifest for its format", name)
 		}
 		hasStat := func(id string) bool {
@@ -324,6 +329,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			{"effect", manifest.Effects, snapshot.Registry.Effects, effectOwners},
 			{"object", manifest.Objects, snapshot.Registry.Objects, objectOwners},
 			{"scene_object", manifest.SceneObjects, snapshot.SceneObjects, sceneObjectOwners},
+			{"generation", manifest.Generation, snapshot.Generation, generationOwners},
 			{"obstacle", manifest.Obstacles, snapshot.ObstaclePresets, obstacleOwners},
 			{"character", manifest.Characters, snapshot.Characters, characterOwners},
 		} {
@@ -336,7 +342,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 		return errors.New("ruleset file manifest must own sheet exactly once")
 	}
 	if len(statOwners) != len(snapshot.Registry.Stats) || len(actionOwners) != len(snapshot.Registry.Actions) || len(presetOwners) != len(snapshot.Registry.Presets) ||
-		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) || len(sceneObjectOwners) != len(snapshot.SceneObjects) || len(obstacleOwners) != len(snapshot.ObstaclePresets) {
+		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) || len(sceneObjectOwners) != len(snapshot.SceneObjects) || len(generationOwners) != len(snapshot.Generation) || len(obstacleOwners) != len(snapshot.ObstaclePresets) {
 		return errors.New("ruleset file manifest does not own every definition")
 	}
 	return nil
@@ -366,7 +372,10 @@ func (s *RulesetSnapshot) prepareRulesetExpressionsWithCatalog(checkCatalog bool
 	if err != nil {
 		return err
 	}
-	return s.compileExpressions()
+	if err := s.compileExpressions(); err != nil {
+		return err
+	}
+	return s.compileGeneration(checkCatalog)
 }
 
 func validateRulesetStructure(snapshot RulesetSnapshot, checkCatalog bool) error {
@@ -502,7 +511,7 @@ func validateSessionCharacterState(session *Session) error {
 	if session == nil {
 		return errors.New("session is nil")
 	}
-	if session.RealIntervalMS != 0 && (session.RealIntervalMS < 1000 || session.RealIntervalMS > 86400000) || session.CombatSceneID != "" && session.Scenes[session.CombatSceneID] == nil {
+	if !session.Simulation.valid() || session.RealIntervalMS != 0 && (session.RealIntervalMS < 1000 || session.RealIntervalMS > 86400000) || session.CombatSceneID != "" && session.Scenes[session.CombatSceneID] == nil {
 		return errors.New("invalid campaign effect clock")
 	}
 	if err := validateAreas(session); err != nil {
@@ -563,7 +572,7 @@ func validateSessionCharacterState(session *Session) error {
 			if registry.mechanics != nil {
 				def = registry.mechanics.effects[effect.EffectID]
 			}
-			if !effect.Paused && def != nil && (def.tickIntervalMS > 0 && effect.ProgressMS >= def.tickIntervalMS || def.tickIntervalMS == 0 && (session.CombatSceneID != "" && effect.ProgressMS != 0 || session.CombatSceneID == "" && effect.ProgressMS >= session.realInterval())) {
+			if !effect.Paused && def != nil && (def.tickIntervalMS > 0 && effect.ProgressMS >= def.tickIntervalMS || def.tickIntervalMS == 0 && effect.ProgressMS >= session.realInterval()) {
 				return fmt.Errorf("invalid timed effect phase for %q", id)
 			}
 		}
@@ -619,6 +628,39 @@ func rebuildCharacterReferences(session *Session) {
 		}
 	}
 	session.characterReferences = references
+	if session.sim != nil {
+		session.sim.npcRefs = nil
+		session.sim.sceneRefs = nil
+		for id := range session.timedRecipients {
+			session.placementChanged(id)
+		}
+	}
+}
+
+// Region, ownership and vision are checked at delivery time. Only placement
+// identities are stable between reference edits.
+func (ss *Session) sceneTokensForCharacter(cid, scene string, ids []string) []string {
+	refs := ss.characterReferences[cid]
+	if sim := ss.sim; sim != nil && len(refs) > 1 {
+		if sim.sceneRefs == nil {
+			sim.sceneRefs = make(map[string]map[string][]string)
+		}
+		group := sim.sceneRefs[cid]
+		if group == nil {
+			group = make(map[string][]string)
+			for ref := range refs {
+				group[ref.SceneID] = append(group[ref.SceneID], ref.TokenID)
+			}
+			sim.sceneRefs[cid] = group
+		}
+		return group[scene]
+	}
+	for ref := range refs {
+		if ref.SceneID == scene {
+			ids = append(ids, ref.TokenID)
+		}
+	}
+	return ids
 }
 
 // Ownership of a placed character comes from its tokens. Keep the last
@@ -643,6 +685,8 @@ func updateCharacterReference(session *Session, sceneID string, old Token, oldEx
 	if oldExists && nextExists && old.CharacterInstanceID == next.CharacterInstanceID {
 		return
 	}
+	session.placementChanged(old.CharacterInstanceID)
+	session.placementChanged(next.CharacterInstanceID)
 	if oldExists && old.CharacterInstanceID != "" {
 		references := session.characterReferences[old.CharacterInstanceID]
 		delete(references, CharacterTokenReference{SceneID: sceneID, TokenID: old.ID})

@@ -717,21 +717,18 @@ func (s *Server) publishCharacterDisplayChangedWithIDs(session *Session, changed
 			if deleted {
 				continue
 			}
-			inspect := len(registry.Effects) > 0 && canInspectTokenEffects(session, peer.member, peer.playerPreview, characterID)
-			if !shared && !inspect {
-				continue
-			}
 			visible := false
-			for reference := range session.characterReferences[characterID] {
-				if reference.SceneID != peer.sceneID {
-					continue
-				}
-				if token, exists := scene.Tokens[reference.TokenID]; exists && tokenLoadedForPeer(session, peer, scene, token) {
+			for _, id := range session.sceneTokensForCharacter(characterID, peer.sceneID, make([]string, 0, 1)) {
+				if token, exists := scene.Tokens[id]; exists && tokenLoadedForPeer(session, peer, scene, token) {
 					visible = true
 					break
 				}
 			}
 			if !visible {
+				continue
+			}
+			inspect := len(registry.Effects) > 0 && canInspectTokenEffects(session, peer.member, peer.playerPreview, characterID)
+			if !shared && !inspect {
 				continue
 			}
 			display, exists := displays[characterID]

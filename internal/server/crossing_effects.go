@@ -190,11 +190,11 @@ func applyCrossingGrants(ss *Session, registry EffectiveRegistry, c CharacterIns
 	if !changed {
 		return c, nil
 	}
-	total := len(c.TimedEffects)
-	for cid := range ss.timedRecipients {
-		if cid != c.ID {
-			total += len(ss.CharacterInstances[cid].TimedEffects)
-		}
+	total := ss.effectTotal(nil) + len(c.TimedEffects)
+	if ss.sim != nil {
+		total -= ss.sim.counts[c.ID]
+	} else if ss.timedRecipients[c.ID] {
+		total -= len(ss.CharacterInstances[c.ID].TimedEffects)
 	}
 	if total > maxCampaignTimedEffects {
 		return original, fmt.Errorf("Превышен лимит эффектов кампании")

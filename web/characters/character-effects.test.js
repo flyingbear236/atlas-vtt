@@ -146,3 +146,11 @@ test('the shared inspector follows a timed instance, preserves artwork, and clos
   assert.match(simple.card.textContent,/Из рулсета/);assert.doesNotMatch(simple.card.textContent,/value - 5|effect.burning|fire-1/);
  }finally{globalThis.document=oldDocument;globalThis.window=oldWindow;}
 });
+
+test('a frozen clock has neither a real time nor a turn countdown',()=>{
+ const v={sourceKind:'timed',periodic:true,frozen:true,tickIntervalMs:1000,remainingMs:12500};
+ assert.match(effectDuration(v),/13 с · пауза/);
+ assert.match(effectTickLabel(v),/приостановлен/);
+ assert.doesNotMatch(tokenEffectInspectionLines(v).join(' '),/каждые|хода/);
+ assert.equal(effectTickLabel({...v,frozen:false,realtime:true}),'За срабатывание');
+});

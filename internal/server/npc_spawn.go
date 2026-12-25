@@ -11,6 +11,9 @@ import (
 )
 
 type npcSpawnRequest struct {
+	PreviewID  string `json:"previewId,omitempty"`
+	prepared   *brushBatch
+	limits     *tokenMovementLimits
 	Placements []collectionPlacement `json:"placements,omitempty"`
 	Center     geom.ScenePoint       `json:"center,omitempty"`
 	Groups     []string              `json:"groups,omitempty"`
@@ -36,7 +39,7 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 	ny := int(min(float64(budget), math.Floor(height/size)))
 	cols := min(nx, max(1, int(math.Round(math.Sqrt(float64(budget)*width/height)))))
 	rows := min(ny, max(1, budget/cols))
-	if cols*rows < req.Count {
+	if cols*rows < req.Count && req.PreviewID == "" {
 		return nil, fmt.Errorf("Слишком мало места для %d токенов", req.Count)
 	}
 	dx, dy := width/float64(cols), height/float64(rows)
@@ -55,19 +58,25 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 		}
 	}
 	points := make([]geom.ScenePoint, 0, req.Count)
-	for _, i := range rand.Perm(len(occupied)) {
+	var order []int
+	if req.PreviewID != "" {
+		order = channelRNG(req.PreviewID, "mask").Perm(len(occupied))
+	} else {
+		order = rand.Perm(len(occupied))
+	}
+	for _, i := range order {
 		if occupied[i] {
 			continue
 		}
 		p := geom.ScenePoint{X: b.Left + (float64(i%cols)+.5)*dx, Y: b.Top + (float64(i/cols)+.5)*dy}
-		if req.Mask.fits(b, p, size/2) && CanOccupyTokenPoint(scene, floor, p) {
+		if req.Mask.fits(b, p, size/2) && req.fitsFloor(scene, floor, p, size) {
 			points = append(points, p)
 			if len(points) == req.Count {
 				return points, nil
 			}
 		}
 	}
-	return nil, fmt.Errorf("Нашлось только %d свободных мест из %d. Увеличьте область", len(points), req.Count)
+	return points, fmt.Errorf("Нашлось только %d свободных мест из %d. Увеличьте область", len(points), req.Count)
 }
 
 func (scene *Scene) spawnNPCs(ss *Session, c Command, clock *effectClockBatch) (func(), error) {
@@ -99,7 +108,9 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 	size := maptools.NormalizedMapTools(scene.MapTools).DefaultTokenSize
 	var points []geom.ScenePoint
 	var err error
-	if len(req.Placements) > 0 {
+	if req.prepared != nil {
+		points = req.prepared.points
+	} else if len(req.Placements) > 0 {
 		points, err = scene.collectionPoints(c.FloorID, req, size, c.at)
 	} else {
 		points, err = scene.npcSpawnPoints(c.FloorID, *req, size, c.at)
@@ -113,7 +124,9 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 	}
 	var batch []collectionToken
 	var catalog *appearanceCatalog
-	if len(req.Placements) > 0 {
+	if req.prepared != nil {
+		batch = req.prepared.batch
+	} else if len(req.Placements) > 0 {
 		batch, err = ss.collectionTokens(req, registry)
 		if err != nil {
 			return nil, err
@@ -173,41 +186,25 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 			rollback()
 			return nil, err
 		}
-		t := Token{ID: id(), CharacterInstanceID: ch.ID, FloorID: c.FloorID, LayerID: layer, X: p.X, Y: p.Y, Size: size, Color: c.Token.Color, Opacity: 1, OwnerIDs: owners}
+		t := Token{CharacterInstanceID: ch.ID, FloorID: c.FloorID, LayerID: layer, X: p.X, Y: p.Y, Size: size, Color: c.Token.Color, Opacity: 1, OwnerIDs: owners}
+		if req.prepared != nil {
+			t.ID = req.prepared.result.Placed[i].TokenID
+		} else {
+			t.ID = id()
+		}
 		ss.CharacterInstances[ch.ID] = ch
 		scene.Tokens[t.ID] = t
 		updateCharacterReference(ss, scene.ID, Token{}, false, t, true)
 		ids = append(ids, t.ID)
 	}
 	scene.runtime = nil
-	if configured {
-		op := "enable"
-		if !req.Enable {
-			op = "disable"
-		}
-		next, _, err := scene.editNPCs(ss, &npcEdit{Operation: op, IDs: ids})
+	if req.prepared != nil {
+		scene.NPCBehavior = req.prepared.behavior
+	} else if configured {
+		next, err := scene.spawnBehavior(ss, req, ids)
 		if err != nil {
 			rollback()
 			return nil, err
-		}
-		if len(req.Groups) > 0 {
-			for i, id := range ids {
-				if g := req.Groups[i%len(req.Groups)]; g != "" {
-					a := next.Actors[id]
-					a.Settings.Groups = []string{g}
-					next.Actors[id] = a
-				}
-			}
-			for _, g := range req.Groups {
-				if g != "" {
-					next.Groups = append(next.Groups, g)
-				}
-			}
-			next.Groups = next.groupNames()
-			if err := next.validate(); err != nil {
-				rollback()
-				return nil, err
-			}
 		}
 		scene.NPCBehavior = next
 	}
@@ -220,4 +217,34 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 	}
 	ss.CharacterRevision++
 	return rollback, nil
+}
+
+func (scene *Scene) spawnBehavior(ss *Session, req *npcSpawnRequest, ids []string) (*npcBehavior, error) {
+	op := "enable"
+	if !req.Enable {
+		op = "disable"
+	}
+	next, _, err := scene.editNPCs(ss, &npcEdit{Operation: op, IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	if len(req.Groups) > 0 {
+		for i, id := range ids {
+			if g := req.Groups[i%len(req.Groups)]; g != "" {
+				a := next.Actors[id]
+				a.Settings.Groups = []string{g}
+				next.Actors[id] = a
+			}
+		}
+		for _, g := range req.Groups {
+			if g != "" {
+				next.Groups = append(next.Groups, g)
+			}
+		}
+		next.Groups = next.groupNames()
+		if err := next.validate(); err != nil {
+			return nil, err
+		}
+	}
+	return next, nil
 }

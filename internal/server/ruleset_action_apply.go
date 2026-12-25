@@ -112,6 +112,8 @@ func (r *actionExecution) savedField(draft *CharacterInstance, ref ActionInstanc
 		return defs.StatValue{}, nil, fmt.Errorf("unknown item field")
 	}
 	switch path[0] {
+	case "tags":
+		return defs.StatValue{}, nil, fmt.Errorf("game tags are read-only")
 	case "appearance":
 		return r.registry.savedAppearance(draft, path)
 	case "stat":
@@ -243,6 +245,9 @@ func customSavedField(fields **defs.RulesetFields, path []string) (defs.StatValu
 
 func (r *actionExecution) validatePlan() error {
 	for _, id := range defs.SortedIDs(r.plan.replacements) {
+		if r.plan.SceneID != r.session.CombatSceneID && r.session.inBattle(id) {
+			return fmt.Errorf("Персонаж участвует в пошаговом бою")
+		}
 		draft := r.plan.replacements[id]
 		if err := ValidateCharacterInstance(draft, r.registry); err != nil {
 			return fmt.Errorf("character %q: %w", id, err)
@@ -254,14 +259,14 @@ func (r *actionExecution) validatePlan() error {
 		r.plan.replacements[id] = draft
 	}
 	if len(r.plan.Operations) > 0 {
-		total := 0
-		for id := range r.session.timedRecipients {
-			if _, staged := r.plan.replacements[id]; !staged {
-				total += len(r.session.CharacterInstances[id].TimedEffects)
-			}
-		}
-		for _, draft := range r.plan.replacements {
+		total := r.session.effectTotal(nil)
+		for id, draft := range r.plan.replacements {
 			total += len(draft.TimedEffects)
+			if sim := r.session.sim; sim != nil {
+				total -= sim.counts[id]
+			} else if r.session.timedRecipients[id] {
+				total -= len(r.session.CharacterInstances[id].TimedEffects)
+			}
 		}
 		if total > maxCampaignTimedEffects {
 			return fmt.Errorf("campaign timed effect limit reached")

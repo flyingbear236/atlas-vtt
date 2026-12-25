@@ -8,7 +8,7 @@ import (
 // Filter inside SQLite so that a template never reads large histories or
 // character bodies. The lists are constants, never interpolated user input.
 func (m SnapshotMode) rowKinds() (string, error) {
-	const common = "'" + campaignRow + "','" + sceneRow + "','" + floorRow + "','rules','toml','directories','media','lobbyAppearance','bestiary','asset','itemArtwork','effectArtwork','element','layer','transition','segment','node'"
+	const common = "'" + campaignRow + "','" + sceneRow + "','" + floorRow + "','rules','toml','directories','media','lobbyAppearance','bestiary','brush','appearancePack','asset','itemArtwork','effectArtwork','element','layer','transition','segment','node'"
 	const state = common + ",'member','memberMedia','character','source','token','progress','initiative','preparations','maneuver','areas','behavior','npcActor','npcZone','order','battle'"
 	switch m {
 	case SnapshotTemplate:
@@ -71,14 +71,14 @@ func (s CampaignSnapshot) project(k rowKey, body []byte) ([]byte, error) {
 	switch k.kind {
 	case campaignRow:
 		f = f.keep("id", "name", "cover", "campaignRevision", "libraryRevision", "registryRevision", "characterRevision", "rollRevision", "actionRevision",
-			"visionVisual", "objectGlow", "resourceOverlays", "combatSettings", "movementPolicy", "effectTimeDisabled", "realIntervalMs", "combatSceneId")
+			"visionVisual", "objectGlow", "resourceOverlays", "combatSettings", "movementPolicy", "simulation", "effectTimeDisabled", "realIntervalMs", "combatSceneId")
 		if s.Mode == SnapshotTemplate {
 			f.omit("combatSceneId", "actionRevision", "rollRevision", "characterRevision", "campaignRevision", "libraryRevision", "registryRevision")
 		}
 	case sceneRow:
 		f.omit("tokens", "floors", "layers", "elements", "transitions", "initiative", "realtimeMoveEpoch")
 		if s.Mode == SnapshotTemplate {
-			f.omit("fog", "revision")
+			f.omit("fog", "revision", "gameMs", "savedDecisions", "savedFears")
 		}
 	case floorRow:
 		f.omit("editorDrafts", "areaDrafts", "obstacleDraft")

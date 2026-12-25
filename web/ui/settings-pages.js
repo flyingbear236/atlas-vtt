@@ -19,7 +19,7 @@ const glyphs={
 function icon(k){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+(glyphs[k]||glyphs.settings)+'"/></svg>';}
 export const tabs=[
  ['map','map','Карта и масштаб'],['vision','eye','Поле зрения'],['combat','combat','Бой и время'],['tokens','token','Индикаторы токенов'],['objects','target','Интерактивные объекты'],
- ['npc','npc','Симуляция NPC'],['access','users','Игроки и доступ'],['rules','file','Рулсет и файлы'],['ui','theme','Визуальные темы'],['diag','diag','Диагностика']
+ ['simulation','diag','Фоновая симуляция'],['npc','npc','Симуляция NPC'],['access','users','Игроки и доступ'],['rules','file','Рулсет и файлы'],['ui','theme','Визуальные темы'],['diag','diag','Диагностика']
 ];
 const scopeNames={scene:'Текущая сцена',campaign:'Вся кампания',rules:'Рулсет',local:'Только у вас',floor:'Текущий этаж'};
 export function navigation(activePage){
@@ -80,6 +80,27 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
  function numberOptions(a){return a.map(n=>[n,String(n)]);}
   switch(p){
 
+  case 'simulation':{
+   const choice=(key,value,label,hint)=>{
+    const id='s-'+key+'-'+value;
+    return '<div class="setting-row"><label class="setting-label" for="'+id+'"><strong>'+label+'</strong><span class="help">'+hint+'</span></label>'+
+     '<input type="radio" name="'+key+'" id="'+id+'" data-key="'+key+'" value="'+value+'" '+(S[key]===value?'checked':'')+'></div>';
+   };
+   const delays=[[0,'Сразу'],[15,'15 секунд'],[30,'30 секунд'],[60,'1 минута'],[300,'5 минут']];
+   return sec('Когда активна кампания','campaign',
+    choice('activity','gm','При наличии ведущего','Время идёт, пока к кампании подключён хотя бы один ведущий.'),
+    choice('activity','members','При наличии участников','Достаточно одного подключённого игрока или ведущего.'),
+    choice('activity','always','Постоянно','Сервер продолжает симуляцию, даже когда все вышли.'),
+    note('Постоянный режим увеличивает нагрузку на сервер. NPC могут перемещаться, а эффекты могут изменить состояние персонажей в ваше отсутствие.',true))+
+    sec('Какие сцены работают','campaign',
+     choice('scope','visited','Только посещаемые сцены','Работают открытые участниками сцены и сцены с индивидуальным разрешением.'),
+     choice('scope','all','Все сцены кампании','Пока кампания активна, время идёт и на пустых сценах.'))+
+    sec('Задержка до приостановки','campaign',
+     select('campaignDelay','Для кампании',delays),select('sceneDelay','Для отдельной сцены',delays),
+     note('Во время задержки игра продолжается. Если действуют обе задержки, сработает та, которая закончится первой.'))+
+    (S.currentScene?sec('Исключение','scene',toggle('background','Симулировать в отсутствие участников',
+     S.scope==='all'?'Уже включена симуляция всех сцен. Выбор для этой сцены сохранится.':'Разрешение действует только при активной кампании.',S.scope==='all')):'');
+  }
   case 'map':return sec('Физический масштаб','scene',
   '<div class="statusline"><span class="status-dot" style="background:'+(calibrated()?'var(--ok)':'var(--warning)')+'"></span>'+(calibrated()?(S.isDefault?'Масштаб по умолчанию':'Масштаб задан')+' · 1 ед. карты = '+fmt(S.calibration.metersPerUnit*100)+' см':'Масштаб не задан')+'</div>',
   '<p class="note">Масштаб необходим для расчёта дистанции перемещения, стрельбы, поля зрения и радиусов эффектов. На новой сцене одна единица карты равна 1 см, диаметр стандартного токена — 0,75 м, а сторона клетки — 1 м (10 м = 1000 единиц карты). Перед началом игры проверьте масштаб загруженной карты и при необходимости откалибруйте его.</p>',

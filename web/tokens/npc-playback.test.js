@@ -212,3 +212,16 @@ test('prefetch never becomes a selectable representation, and a delayed flash st
  assert.deepEqual(memory.marks.get('npc'),last);
  assert.equal(sample(playback,2200),undefined);
 });
+
+test('automatic pause holds the last pose and accepts the authoritative stop delta',()=>{
+ const p=new NPCPlayback();
+ p.apply(update(0,1,step(0,5000,pose(0),pose(100))),0);
+ const x=sample(p,1000).x;
+ p.pause();
+ p.frame(8000);
+ assert.equal(p.activeCount,0);
+ assert.equal(p.plans.get('npc').pose.x,x);
+ const final=p.apply({serverTime:1100,plans:{npc:{version:2,baseVersion:1,finalPose:pose(22)}}},8000);
+ assert.equal(final[0].x,22);
+ assert.equal(p.plans.size,0);
+});

@@ -144,11 +144,8 @@ func (a actionAudience) seesCharacter(characterID string, control bool) bool {
 	if !sceneVisible(a.scene, a.peer.member) || a.peer.playerPreview && !a.scene.Published {
 		return false
 	}
-	for ref := range a.session.characterReferences[characterID] {
-		if ref.SceneID != a.scene.ID {
-			continue
-		}
-		t := a.scene.tokenAt(ref.TokenID, a.at)
+	for _, id := range a.session.sceneTokensForCharacter(characterID, a.scene.ID, make([]string, 0, 1)) {
+		t := a.scene.tokenAt(id, a.at)
 		if t.ID == "" || t.CharacterInstanceID != characterID || !tokenVisibleToPeer(a.peer, t) {
 			continue
 		}
@@ -566,6 +563,7 @@ func (m *actionCommit) apply(session *Session) {
 			session.areaModifiersDirty = true
 			scene := session.Scenes[m.plan.SceneID]
 			m.previousAreas = scene.Areas
+			scene.nextAreaClock = time.Time{}
 			scene.Areas = append(slices.Clone(scene.Areas), m.plan.areas...)
 			for i := range scene.Areas {
 				if scene.Areas[i].anchor.IsZero() {

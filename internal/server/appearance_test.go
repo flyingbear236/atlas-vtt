@@ -193,8 +193,13 @@ func TestCampaignWardrobeSelection(t *testing.T) {
 	if err != nil || original.Outfit != "" {
 		t.Fatal(original, err)
 	}
+	catalog := withAppearancePacks(t, "soldier").Registry.appearance
+	dressed, err := catalog.Change(original, "outfit", "test.soldier:coat")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ss := &Session{AppearancePacks: map[string]string{"bandit.json": bandit},
-		CharacterInstances: map[string]CharacterInstance{"npc": {ID: "npc", Appearance: original}}}
+		CharacterInstances: map[string]CharacterInstance{"npc": {ID: "npc", Appearance: dressed}, "bare": {ID: "bare", Appearance: original}}}
 	apply := func(off []string, want string) {
 		t.Helper()
 		data, err := json.Marshal(appearanceStudioConfig{Extra: []json.RawMessage{soldier}, Off: off})
@@ -207,6 +212,9 @@ func TestCampaignWardrobeSelection(t *testing.T) {
 		}
 		if _, err := ss.refreshAppearances(); err != nil {
 			t.Fatal(err)
+		}
+		if ss.CharacterInstances["bare"].Appearance != original {
+			t.Fatal("installing a pack changed a saved portrait")
 		}
 		r := ss.CharacterInstances["npc"].Appearance
 		if r.Tag("profession") != want || (r.Outfit == "") != (want == "") || r.BodyHash != original.BodyHash || r.Seed != original.Seed {
@@ -267,7 +275,14 @@ outfit = "test.pilot:coat"
 	if !reflect.DeepEqual(registry.previewAppearance(&p), registry.previewAppearance(&p)) {
 		t.Fatal("unstable preview")
 	}
-	a, b := registry.newCharacterInstance("first", &p), registry.newCharacterInstance("second", &p)
+	a, err := registry.newCharacterInstance("first", &p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := registry.newCharacterInstance("second", &p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if a.Appearance == nil || b.Appearance == nil || a.Appearance.Seed == b.Appearance.Seed {
 		t.Fatal("missing individual seeds")
 	}
@@ -367,9 +382,9 @@ age = ["teen","adult"]
 		t.Fatal(err)
 	}
 	hero := session.CharacterInstances["hero"]
-	copy, err := copyAppearance(hero, registry)
-	if err != nil || copy.Outfit != "" || copy.Tag("age") != "child" || copy.Seed == hero.Appearance.Seed {
-		t.Fatal(copy, err)
+	copy := registry.duplicateCharacter(hero, "copy", session.Ruleset).Appearance
+	if copy == nil || copy.Outfit != "" || copy.Tag("age") != "child" || !reflect.DeepEqual(copy, hero.Appearance) {
+		t.Fatal(copy)
 	}
 	result, err := ExecuteRulesetAction(session, "arena", member, ActionExecutionRequest{CharacterID: "hero", ActionID: "recover"}, nil)
 	if err != nil || result.Plan == nil {

@@ -396,10 +396,13 @@ function queueConfigured(type,payload,mask){
  });
 }
 function queueCommand(type,payload,sceneID=state?.scene?.id){
+ if(campaign?.simulation?.paused&&!isGM(campaign.you)&&type!=='characterHotkeySet'){
+  toast('Игра приостановлена до возвращения ведущего');return false;
+ }
  if(state?.battleContext&&(type.startsWith('character')||['combatMove','maneuverAnswer','actionExecute','prepareReaction','cancelReaction','initiativeUpdate','areaCreate','areaDelete','areaGeometrySet','visionDirection'].includes(type)))payload={...payload,battleContext:state.battleContext};
  if((type==='patchObstacles'||type==='editorElements')&&new TextEncoder().encode(JSON.stringify(payload)).length>maxGestureBytes-1024){toast('Группа слишком велика для одной операции');return false;}
  if(presetSheetState&&(payload?.characterId===presetSheetState.data.sheet.characterId||payload?.action?.characterId===presetSheetState.data.sheet.characterId)){toast('Игровые команды недоступны для шаблона');return false;}if(stopped||!outbox){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':'outbox_unavailable'});return false;}if(CONTENT_COMMANDS.has(type)){if(!sceneID){diag('warn','command.not_queued',{operation:type,reason:'scene_unavailable'});return false;}payload={...payload,sceneId:sceneID};}if(state&&(type==='roll'||type==='initiativeUpdate'||type==='npcRouteSet'||type==='npcRouteStop'))payload={...payload,previewRevision:state.previewRevision||0};try{outbox.enqueue(type,payload);return true;}catch(e){fatal('Не удалось сохранить команду в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
-function queueTransform(type,payload){if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id,battleContext:state.battleContext});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
+function queueTransform(type,payload){if(campaign?.simulation?.paused)return false;if(stopped||!positionOutbox||!state?.scene?.id){diag('warn','command.not_queued',{operation:type,reason:stopped?'recovery_stopped':!positionOutbox?'outbox_unavailable':'scene_unavailable'});return false;}try{positionOutbox.enqueue(type,{...payload,sceneId:state.scene.id,battleContext:state.battleContext});return true;}catch(e){fatal('Не удалось сохранить положение в браузере. Изменение не отправлено','outbox.write_failed',e);return false;}}
 function queuePosition(payload){return queueTransform('final',{...payload,previewRevision:state?.previewRevision||0});}
 let campaignSnapshotTimer;
 let credentials, state, campaign, desiredSceneID='', socket, reconnectTimer, selected, selectedElement, selectedTransition='', transitionDraft=null, transitionCursor=null, walkableTool='', renderBoundsTool='', currentFloorID='', pendingActiveFocus='', confirmedActiveTokenID='', confirmedFloorID='', pendingActiveSwitch=null, drag, outbox, positionOutbox, commandTimer, positionCommandTimer, saveRetry, positionSaveRetry, outboxNeedsResume=true, preferredPlayerPreview=false, previewSwitchPending=null, previewSwitchTimer=null,showCharacterIDs=false; const drafts=new Drafts();
@@ -1299,13 +1302,28 @@ $('invite').onclick=()=>{
  if(!canLeaveScreen(()=>$('invite').click()))return;
  $('campaignMenu').open=false;lobby.showSceneAccess('inv');
 };
+function updateSimulation(){
+ const paused=!!campaign?.simulation?.paused;
+ $('simulationPause').hidden=!paused;
+ if(paused){
+  resetTokenControls();
+  if(drag?.type==='token'||drag?.type==='vision')drag=null;
+  discardMovement(()=>true);
+  npcPlayback.pause();visuals.clear();movingTokens.clear();dirty=true;
+ }
+ scenes.refreshSimulation();
+ settingsCenter?.refresh('simulation');
+}
 function editSceneCard(scene){
  const current=credentials;
  if(!current)return;
- coverEditor({item:scene,campaign:current,scene:true,async submit({name,cover,file,published}){
+ const all=campaign?.simulation?.settings?.scope==='all',background=campaign?.simulation?.scenes?.[scene?.id]?.background;
+ const extra=`<label class="check"><input type="checkbox" name="background" ${background?'checked':''} ${all?'disabled':''}>Симулировать в отсутствие участников</label>
+  <p class="muted">${all?'Выбрана симуляция всех сцен. Индивидуальный выбор сохранится.':'Разрешение действует, пока кампания активна.'}</p>`;
+ coverEditor({item:scene,campaign:current,scene:true,extra,async submit({name,cover,file,published},form){
   if(file)({cover}=await uploadCover(diagnosticFetch,current,file));
   if(current!==credentials||!isGM(campaign?.you))throw new Error('Доступ к кампании изменился');
-  if(!queueCommand(scene?'sceneUpdate':'sceneCreate',{...(scene&&{sceneId:scene.id}),sceneName:name,sceneCover:cover,published})){
+  if(!queueCommand(scene?'sceneUpdate':'sceneCreate',{...(scene&&{sceneId:scene.id}),sceneName:name,sceneCover:cover,published,...(!all&&{background:form.elements.background.checked})})){
    throw new Error('Не удалось отправить изменение сцены');
   }
  }});
@@ -1667,13 +1685,19 @@ function connect(){
    if(isEditorView()&&state.scene.id===msg.sceneId){state.editorHistory=msg.history;refreshEditorHistory();}
    return;
   }
+  if(msg.type==='simulation'){
+   if(!campaign)return;
+   campaign.simulation=msg.simulation;
+   updateSimulation();
+   return;
+  }
   if(msg.type==='campaignSnapshot'){
    const resumeScene=firstCampaignSnapshot;
    firstCampaignSnapshot=false;
    npcPlayback.clock.ping(performance.now(),send);
    journal.setContext({campaign:msg.id,role:isGM(msg.you)?'gm':'player',campaign_revision:msg.campaignRevision,registry_revision:msg.registryRevision});
    clearTimeout(campaignSnapshotTimer);
-   diag('info','campaign.snapshot.received',{campaign:msg.id,revision:msg.campaignRevision,scenes:msg.scenes?.length});campaign=msg;acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);campaign.visionVisual=visionVisual;scenes.update(campaign);bestiary.changed();
+   diag('info','campaign.snapshot.received',{campaign:msg.id,revision:msg.campaignRevision,scenes:msg.scenes?.length});campaign=msg;acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);campaign.visionVisual=visionVisual;scenes.update(campaign);updateSimulation();bestiary.changed();
    retry=0;$('connection').textContent='В сети';$('connection').className='status connected';$('sessionTitle').textContent=msg.name;renderInteractionMode();
    definitionsEditor.setAuthorized(isGM(msg.you));if(isGM(msg.you)&&characterCatalogSession!==credentials.session){characterCatalogSession=credentials.session;refreshCharacterCatalog();}else if(!isGM(msg.you)){characterCatalogSession='';characterCatalog.clear();}
    if(outboxNeedsResume){outboxNeedsResume=false;outbox.reconnect();positionOutbox.reconnect();}
@@ -2140,7 +2164,7 @@ function applyVisionPatch(msg,received){
 }
 function refreshVisionControls(){visionControls?.refresh(state,isEditorView(),selected,currentFloorID);workspaceMenus?.syncActor();}
 function sendVisionMode(mode){if(state?.vision&&!previewSwitchPending)send({type:'visionMode',sceneId:state.scene.id,visionMode:mode});}
-function canMove(t){return !!state&&!previewSwitchPending&&(isEditorView()||!t.hidden&&(state.playerPreview?t.id===state.activeTokenId&&!pendingActiveSwitch:t.ownerIds?.includes(state.you.id)));}
+function canMove(t){return !!state&&!campaign?.simulation?.paused&&!previewSwitchPending&&(isEditorView()||!t.hidden&&(state.playerPreview?t.id===state.activeTokenId&&!pendingActiveSwitch:t.ownerIds?.includes(state.you.id)));}
 function navigationToken(id){const token=state?.tokens?.[id]||state?.tokenCatalog?.[id]||state?.ownedTokens?.[id];return token&&id===confirmedActiveTokenID&&id===state?.activeTokenId&&state?.activeCharacterId&&!token.characterInstanceId?{...token,characterInstanceId:state.activeCharacterId}:token;}
 function actorCommandPending(command){return ['actionExecute','combatMove','maneuverAnswer','prepareReaction','cancelReaction','initiativeUpdate','roll','visionDirection'].includes(command.type);}
 let pendingSheetToken='';

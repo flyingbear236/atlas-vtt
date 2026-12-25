@@ -69,6 +69,8 @@ func definitionFileOwner(snapshot RulesetSnapshot, kind, id string) (string, err
 			ids = manifest.Objects
 		case "scene_object":
 			ids = manifest.SceneObjects
+		case "generation":
+			ids = manifest.Generation
 		case "obstacle":
 			ids = manifest.Obstacles
 		case "character":

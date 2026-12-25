@@ -48,6 +48,10 @@ func memberIsGM(member *Member) bool {
 }
 
 type Session struct {
+	Simulation           simulationSettings `json:"simulation"`
+	sim                  *simulationState
+	Brushes              map[string]campaignBrush `json:"brushes,omitempty"`
+	generationDrafts     map[string]*generationDraft
 	battle               *combatHistory
 	previousBattle       *combatHistory
 	battleDirty          bool

@@ -273,6 +273,9 @@ func (scene *Scene) editNPCs(ss *Session, e *npcEdit) (*npcBehavior, map[string]
 }
 
 func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[string]bool, at time.Time) {
+	if ss.sim != nil {
+		ss.sim.npcRefs = nil
+	}
 	if e.Operation == "traffic" {
 		// A routing preference applies at the next decision. Keep live orders,
 		// speed checkpoints and temporary destinations intact.
@@ -301,6 +304,7 @@ func (s *Server) commitNPCEdit(ss *Session, scene *Scene, e *npcEdit, reset map[
 		scene.prepareNPCNavigation(ss)
 	}
 	for id := range reset {
+		s.deferNPCWait(ss, scene, id)
 		s.cancelNPCDecision(scene, id)
 		if r := scene.npcRoutes[id]; r != nil {
 			s.closeNPC(r)
@@ -346,6 +350,9 @@ func (s *Server) deferNPCPath(r *npcRoute) {
 }
 
 func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
+	if ss.sceneMode(scene.ID) == frozenTime && ss.Scenes[scene.ID] == scene {
+		return
+	}
 	b := scene.NPCBehavior
 	if b == nil {
 		return
@@ -361,6 +368,10 @@ func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
 		a, t := b.Actors[id], scene.Tokens[id]
 		if t.ID == "" || a.Character != t.CharacterInstanceID || !ss.auraNPC(t) {
 			delete(b.Actors, id)
+			if ss.sim != nil {
+				delete(ss.sim.npcRefs, a.Character)
+			}
+			s.deferNPCWait(ss, scene, id)
 			s.cancelNPCDecision(scene, id)
 			if r := scene.npcRoutes[id]; r != nil {
 				s.closeNPC(r)
@@ -381,6 +392,7 @@ func (s *Server) syncNPCBehavior(ss *Session, scene *Scene, at time.Time) {
 			a.Settings.Places = slices.DeleteFunc(slices.Clone(a.Settings.Places), foreign)
 			a.Manual, a.ResumeAt, a.fear = a.Enabled, 0, nil
 			b.Actors[id] = a
+			s.deferNPCWait(ss, scene, id)
 			s.cancelNPCDecision(scene, id)
 			if r := scene.npcRoutes[id]; r != nil {
 				s.closeNPC(r)
@@ -427,7 +439,11 @@ func (scene *Scene) stageNPCManual(id string, at time.Time, delayed bool) func()
 	delete(scene.NPCOrders, id)
 	a.Manual, a.ResumeAt, a.fear = true, 0, nil
 	if delayed && a.Settings.Resume > 0 && (!old.Manual || old.ResumeAt > 0) {
-		a.ResumeAt = at.Add(time.Duration(a.Settings.Resume) * time.Second).UnixMilli()
+		base := at.UnixMilli()
+		if !scene.gameAnchor.IsZero() {
+			base = scene.gameMS(at)
+		}
+		a.ResumeAt = base + int64(a.Settings.Resume)*1000
 	}
 	scene.NPCBehavior.Actors[id] = a
 	return func() {
@@ -444,6 +460,7 @@ func (s *Server) manualNPC(ss *Session, scene *Scene, id string, at time.Time) {
 		s.closeNPC(route)
 	}
 	if a := scene.npcActor(id); a.Enabled {
+		s.deferNPCWait(ss, scene, id)
 		s.markNPCAdmin(scene, id)
 		s.scheduleNPCDecision(ss, scene, id, at, "")
 	}

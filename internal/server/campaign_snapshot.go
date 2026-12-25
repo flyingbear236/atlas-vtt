@@ -206,10 +206,12 @@ func (a *campaignActor) capture(ctx context.Context, snapshot *CampaignSnapshot)
 		return err
 	}
 	now := time.Now()
+	s.simulationDeadlines(s.sessions[a.id], now)
 	if err := s.settleNPCEvents(now); err != nil {
 		return err
 	}
 	s.checkpointAllNPCs(now)
+	defer s.checkpointWaiting(now)()
 	if err := s.checkpointClocks(now); err != nil {
 		return err
 	}
@@ -222,7 +224,7 @@ func (a *campaignActor) capture(ctx context.Context, snapshot *CampaignSnapshot)
 			return errors.New("unsettled action at snapshot boundary")
 		}
 	}
-	if b := ss.battle; b != nil && b.Open != "" && !now.Before(b.Deadline) {
+	if b := ss.battle; b != nil && b.Open != "" && !ss.gameNow(b.Scene, now).Before(b.Deadline) {
 		return errors.New("unsettled combat step at snapshot boundary")
 	}
 	if err := s.persistLocked(campaignWrite{}); err != nil {

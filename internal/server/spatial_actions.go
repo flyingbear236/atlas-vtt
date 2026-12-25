@@ -455,6 +455,9 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 		return fmt.Errorf("too many recipients in area")
 	}
 	for _, cid := range recipients {
+		if !r.session.acceptsSpatial(scene, cid) {
+			continue
+		}
 		c := r.draft(cid)
 		if c.ID == "" {
 			continue
@@ -702,6 +705,11 @@ func validateAreas(ss *Session) error {
 			if a.TickAt != "" && !validEffectPhase(a.TickAt) || defs.ValidateID(a.ID) != nil || seen[a.ID] || scene.Floors[a.FloorID].ID == "" || !maptools.ValidMapPoint(a.Center) || !maptools.RegionNumber(a.RadiusMeters) || a.RadiusMeters <= 0 || !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) || (!a.Manual && defs.ValidateID(a.Source.CharacterID) != nil || a.Manual && (a.Source.CharacterID != "" || a.Source.ItemID != "")) || a.Source.ElementID != "" || (a.Source.ItemID != "" && defs.ValidateID(a.Source.ItemID) != nil) || !validAreaColor(a.Color) || a.RemainingMS == 0 || a.RemainingMS < -1 || a.RemainingMS > maxTimedMS || a.ProgressMS < 0 || a.ProgressMS >= 86400000 || (a.Aura == nil || a.Aura.Action == "") && ss.Ruleset.Registry.Effects[a.EffectID] == nil || len(a.SourceFields) > defs.MaxExpressionSteps {
 				return fmt.Errorf("invalid area %s", a.ID)
 			}
+			if ss.Ruleset.Registry.mechanics != nil {
+				if d := ss.Ruleset.Registry.mechanics.effects[a.EffectID]; d != nil && !a.Paused && a.ProgressMS >= d.interval(ss.realInterval()) {
+					return fmt.Errorf("invalid area phase %s", a.ID)
+				}
+			}
 			seen[a.ID] = true
 			for k, v := range a.SourceFields {
 				if !strings.HasPrefix(k, "source.") {
@@ -867,11 +875,13 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 		} else if v.Name == "Область" {
 			v.Name = "Аура"
 		}
+		// Disabling countdowns still permits immediate entry and crossing
+		// effects. Paused areas are excluded entirely from client traces.
+		v.Paused = v.Paused || a.Paused || ss.sceneMode(scene.ID) == frozenTime
 		if !player {
 			v.GeometryRevision = a.GeometryRevision
 			v.Spatial = &a.AreaSpatial
 			v.EffectID = a.EffectID
-			v.Paused = v.Paused || a.Paused
 			v.ActionID = a.ActionID
 			v.Inspection = inspectArea(ss, a)
 		}

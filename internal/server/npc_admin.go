@@ -30,6 +30,9 @@ func (scene *Scene) npcStatus(ss *Session, id string) npcStatus {
 		return status
 	}
 	var stops []string
+	if ss.sceneMode(scene.ID) == frozenTime {
+		stops = append(stops, "Симуляция сцены приостановлена")
+	}
 	if scene.wallEditors > 0 {
 		stops = append(stops, wallEditPause)
 	}

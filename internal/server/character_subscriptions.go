@@ -271,7 +271,24 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 			}
 		}
 	}
+	sources := map[string]string{instance.ID: "У персонажа"}
+	grants := instance.Generation.appendEffects(nil)
+	if instance.Generation != nil {
+		for _, src := range instance.Generation.Sources {
+			sources[src.Key] = src.Name
+		}
+	}
 	for _, id := range instance.EffectIDs {
+		grants = append(grants, EffectGrant{id, instance.ID, false})
+	}
+	for _, grant := range grants {
+		key := "effect." + grant.EffectID
+		if firstOtherSource[key] == "" || grant.SourceID < firstOtherSource[key] {
+			firstOtherSource[key] = grant.SourceID
+		}
+	}
+	for _, grant := range grants {
+		id := grant.EffectID
 		effect := registry.mechanics.effects[id]
 		if effect == nil {
 			continue
@@ -286,7 +303,7 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 			ID: "effect." + id, Name: name,
 			Targets: append([]string(nil), effect.targets...),
 			Formula: effect.formulaSource, Status: "Активен", State: "active",
-			SourceID: instance.ID, SourceName: "У персонажа", SourceKind: "character",
+			SourceID: grant.SourceID, SourceName: sources[grant.SourceID], SourceKind: "character",
 		}
 		if definition := registry.Effects[id]; definition != nil {
 			entry.PrimaryTag = primaryTag(definition)
@@ -305,7 +322,7 @@ func directCharacterEffectsForSheet(registry EffectiveRegistry, instance Charact
 		}
 		// ActiveEffects selects the lowest source ID for stack=unique,
 		// regardless of whether the grant came from an item or directly.
-		if effect.unique && !effect.sourceScope && firstOtherSource[entry.ID] != "" && firstOtherSource[entry.ID] < instance.ID {
+		if effect.unique && !effect.sourceScope && firstOtherSource[entry.ID] != "" && firstOtherSource[entry.ID] < grant.SourceID {
 			entry.Status, entry.State = "Не складывается (unique)", "inactive"
 		}
 		if entry.State == "active" && (entry.Condition != "" || effect.needsSource || effect.needsTarget || effect.sourceScope) {
@@ -322,6 +339,7 @@ type characterPermissions struct {
 }
 
 type timedEffectView struct {
+	Frozen bool `json:"frozen,omitempty"`
 	inventorySheetEffect
 	DefinitionID         string         `json:"definitionId"`
 	Mechanic             string         `json:"mechanic,omitempty"`
@@ -379,11 +397,13 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 	// Zone grants have no personal expiry. Resolve their clock from the
 	// authoritative areas on the character's referenced scenes, once per sheet.
 	var areas map[string]AreaEffect
+	var areaModes map[string]timeMode
 	for _, e := range instance.TimedEffects {
 		if e.AreaID == "" {
 			continue
 		}
 		areas = make(map[string]AreaEffect)
+		areaModes = map[string]timeMode{}
 		seen := make(map[string]bool)
 		for ref := range session.characterReferences[instance.ID] {
 			if seen[ref.SceneID] {
@@ -393,12 +413,14 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 			if scene := session.Scenes[ref.SceneID]; scene != nil {
 				for _, area := range scene.Areas {
 					areas[area.ID] = area
+					areaModes[area.ID] = session.sceneMode(scene.ID)
 				}
 			}
 		}
 		break
 	}
 	var out []timedEffectView
+	personalMode := session.characterMode(instance.ID)
 	for _, e := range instance.TimedEffects {
 		fields := registry.Effects[e.EffectID]
 		if fields == nil {
@@ -409,8 +431,14 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 		if name == "" {
 			name = e.EffectID
 		}
+		mode := personalMode
+		running := realtime
+		if e.AreaID != "" {
+			mode = areaModes[e.AreaID]
+			running = mode == realTime && !e.dormant && !session.EffectTimeDisabled
+		}
 		remaining := e.RemainingMS
-		if realtime && remaining > 0 && !e.Paused && !e.anchor.IsZero() {
+		if running && remaining > 0 && !e.Paused && !e.anchor.IsZero() {
 			remaining = max(int64(0), remaining-max(int64(0), now.Sub(e.anchor).Milliseconds()))
 		}
 		view := timedEffectView{
@@ -423,11 +451,11 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 		}
 		if area, ok := areas[e.AreaID]; ok {
 			remaining := area.RemainingMS
-			if realtime && remaining > 0 && !area.Paused && !area.anchor.IsZero() {
+			if running && remaining > 0 && !area.Paused && !area.anchor.IsZero() {
 				remaining = max(int64(0), remaining-max(int64(0), now.Sub(area.anchor).Milliseconds()))
 			}
 			view.AreaRemainingMS = &remaining
-			view.AreaTimePaused = area.Paused || session.EffectTimeDisabled
+			view.AreaTimePaused = area.Paused || session.EffectTimeDisabled || mode == frozenTime || e.dormant
 			view.RetainOnExit = area.RetainOnExit
 		}
 		if e.Permanent {
@@ -438,11 +466,11 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 		}
 		if registry.mechanics != nil {
 			if def := registry.mechanics.effects[e.EffectID]; def != nil && def.periodic != nil {
-				view.Periodic, view.Realtime, view.TickAtStart = true, realtime, e.atStart(def)
+				view.Periodic, view.Realtime, view.TickAtStart = true, running, e.atStart(def)
 				view.Immediate, view.TimeDisabled = e.immediate(def), session.EffectTimeDisabled
 				if !e.immediate(def) {
 					view.TickIntervalMS = def.interval(session.realInterval())
-					if combat != nil && combat.Initiative.RoundSpanMS > 0 {
+					if mode == turnTime && combat != nil && combat.Initiative.RoundSpanMS > 0 {
 						view.CombatTickIntervalMS = def.interval(combat.Initiative.RoundSpanMS)
 					}
 				}
@@ -453,7 +481,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 						view.Mechanic = fmt.Sprintf("%s: %s", timedEffectTargetName(registry, path), formula)
 					}
 				}
-				if !e.Paused && !view.AreaTimePaused && !e.immediate(def) && !session.EffectTimeDisabled && !def.periodic.formula.UsesRandom {
+				if mode != frozenTime && !e.Paused && !view.AreaTimePaused && !e.immediate(def) && !session.EffectTimeDisabled && !def.periodic.formula.UsesRandom {
 					if _, changes, err := periodicWriteChanges(session, registry, instance, e, def.periodic); err == nil {
 						ref := ActionInstanceRef{CharacterID: instance.ID}
 						view.NextTick = actionImpacts(&ActionChangePlan{Changes: changes}, &ref, registry.Stats)
@@ -488,6 +516,10 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				}
 			}
 		}
+		view.Frozen = (mode == frozenTime || e.dormant || session.EffectTimeDisabled) && !e.Permanent
+		if e.dormant {
+			view.Status, view.State = "Воздействие области приостановлено", "inactive"
+		}
 		out = append(out, view)
 	}
 	return out
@@ -521,9 +553,14 @@ func timedEffectTargetName(registry EffectiveRegistry, raw string) string {
 }
 
 func sameTimedGrants(a, b []timedEffectView) bool {
-	return slices.EqualFunc(a, b, func(x, y timedEffectView) bool { return x.ID == y.ID })
+	return slices.EqualFunc(a, b, func(x, y timedEffectView) bool { return x.ID == y.ID && x.State == y.State })
 }
 
+type traitOption struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
 type characterSnapshot struct {
 	DefaultHotkeys         characterHotkeys                 `json:"defaultHotkeys,omitempty"`
 	HotkeyNames            map[string]string                `json:"hotkeyNames,omitempty"`
@@ -589,7 +626,8 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		preset = &copy
 	}
 	var traces map[string]*statCalculationTrace
-	traceAvailable := !presetMode && memberIsGM(member) && (len(playerPreview) == 0 || !playerPreview[0]) && registry.statPlan != nil
+	manageTraits := !presetMode && memberIsGM(member) && (len(playerPreview) == 0 || !playerPreview[0])
+	traceAvailable := manageTraits && registry.statPlan != nil
 	if legacy && traceAvailable {
 		traces = map[string]*statCalculationTrace{}
 	}
@@ -603,11 +641,20 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	effective.HasAvatar = effective.Artwork.AssetID != ""
 	var timed []timedEffectView
 	if !presetMode {
-		timed = timedEffectsForSheet(session, member, instance, registry, session.CombatSceneID == "" && !session.EffectTimeDisabled, effective.activeEffects)
+		timed = timedEffectsForSheet(session, member, instance, registry, session.characterMode(instance.ID) == realTime && !session.EffectTimeDisabled, effective.activeEffects)
 	}
 	instance = effectiveCharacterConfig(instance, registry)
 	wireInstance := instance
 	wireInstance.UnplacedOwnerIDs = nil
+	if !manageTraits {
+		wireInstance.Generation = nil
+		wireInstance.OriginalAppearance = nil
+		wireInstance.AutoAppearance = nil
+		if instance.UseAppearance {
+			wireInstance.AvatarAssetID = nil
+			wireInstance.ArtworkPath = ""
+		}
+	}
 	wireInstance.TimedEffects = nil // hide source bindings, including when delta transport is enabled
 	// Definitions and inventory presentation are independent of numeric values.
 	// Reuse the immutable previous projection only when all structural inputs agree.
@@ -616,6 +663,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		sameTimedGrants(previous.TimedEffects, timed) && previous.Instance.PresetID == instance.PresetID &&
 		reflect.DeepEqual(previous.Instance.Inventory, instance.Inventory) &&
 		slices.Equal(previous.Instance.EffectIDs, instance.EffectIDs) &&
+		reflect.DeepEqual(previous.Instance.Generation, instance.Generation) && previous.TraceAvailable == traceAvailable &&
 		sameSheetKeys(previous.Effective.Stats, effective.Stats) &&
 		sameSheetKeys(previous.Effective.Resources, effective.Resources) &&
 		slices.Equal(previous.Effective.ActionIDs, effective.ActionIDs) &&

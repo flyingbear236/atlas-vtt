@@ -85,6 +85,8 @@ export class NPCPlayback {
   this.plans=new Map();this.active=new Map();this.versions=new Map();this.drawn=new Set();
   this.assets={};this.assetRefs=new Map();this.nextFrameAt=Infinity;this.awaitingReset=false;
  }
+ // Retain versions and presentation until the server's final pose delta.
+ pause(){this.active.clear();this.nextFrameAt=Infinity;}
  get activeCount(){return this.active.size;}
  updateAsset(previous,next){
   if(previous===next)return;

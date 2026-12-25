@@ -34,6 +34,7 @@ type expressionCompiler struct {
 	visiting        map[string]bool
 	level           int
 	reactionActions map[string]bool
+	visualActions   map[string]bool
 }
 
 func (c *expressionCompiler) addFields(kind, owner string, path []string, raw any) {
@@ -93,8 +94,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		return nil
 	}
 	c := expressionCompiler{
-		stats: statPlan{constants: map[string]any{}, types: map[string]defs.StatType{}},
-		sites: map[string]expressionSite{}, scalars: map[string]exprType{}, aliases: map[string]string{},
+		visualActions: map[string]bool{},
+		stats:         statPlan{constants: map[string]any{}, types: map[string]defs.StatType{}},
+		sites:         map[string]expressionSite{}, scalars: map[string]exprType{}, aliases: map[string]string{},
 		instanceTypes: map[string]map[string]exprType{"object": {}, "character": {}},
 		programs:      map[string]*Expression{}, visiting: map[string]bool{},
 	}
@@ -275,7 +277,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				if err != nil {
 					return fmt.Errorf("%s: %w", owner, err)
 				}
+				c.visualActions[owner] = onlyVisualConsequences(fields.Values())
 				for i, spec := range specs {
+					c.visualActions[owner] = c.visualActions[owner] && onlyVisualConsequences(tables[i])
 					prefix := atomicOutcomePath(i)
 					if spec.condition != "" {
 						add(prefix+"when", spec.condition, exprBool)
@@ -568,10 +572,21 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
-	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance")) {
-		return "", fmt.Errorf("reaction.target_when may only read actor and target stats or appearance: %q", address)
+	if (site.kind == "stat" || site.kind == "effect") && len(p) > 2 && p[0] == "actor" && (p[1] == "tags" || p[1] == "appearance") {
+		c.stats.usesActorTags = true
 	}
-	if (site.kind == "actionMode" || site.kind == "reactionPrice") && p[0] != "reaction" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance")) {
+	// Visual queries are useful for dressing and presentation, but cannot
+	// supply stat, modifier or roll bonuses.
+	if len(p) >= 3 && (p[0] == "actor" || p[0] == "target") && p[1] == "appearance" || len(p) >= 4 && p[0] == "action" && p[1] == "target" && p[2] == "appearance" {
+		visualWrite := strings.HasPrefix(site.writePath, "actor.appearance.") || strings.HasPrefix(site.writePath, "target.appearance.")
+		if !visualWrite && !c.visualActions[site.owner] || site.expected == exprNumber || site.workflowRoll {
+			return "", fmt.Errorf("use game tags instead of visual field %q for mechanical bonuses", address)
+		}
+	}
+	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance" || p[1] == "tags")) {
+		return "", fmt.Errorf("reaction.target_when may only read actor and target stats, tags or appearance: %q", address)
+	}
+	if (site.kind == "actionMode" || site.kind == "reactionPrice") && p[0] != "reaction" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance" || p[1] == "tags")) {
 		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
 	}
 	switch p[0] {
@@ -674,8 +689,13 @@ func (c *expressionCompiler) instanceField(kind string, path []string) (exprType
 	if len(path) == 0 {
 		return "", fmt.Errorf("expected a scalar instance field")
 	}
+	if path[0] == "tags" && kind != "object" {
+		if len(path) != 2 || !isGameTag(path[1]) {
+			return "", fmt.Errorf("unknown game tag %q", rulesource.Path(path))
+		}
+		return exprText, nil
+	}
 	if path[0] == "appearance" && kind != "object" {
-		c.stats.usesAppearance = true
 		if len(path) != 2 || !appearance.IsTag(path[1]) {
 			return "", fmt.Errorf("unknown appearance tag %q", rulesource.Path(path))
 		}
@@ -738,4 +758,27 @@ func (s RulesetSnapshot) actionFrameWithEffects(id string, bindings map[string]a
 		}
 	}
 	return frame
+}
+
+// A visual condition (including an intermediate variable) must not select
+// gameplay consequences indirectly through an outcome or reaction.
+func onlyVisualConsequences(body map[string]any) bool {
+	for _, key := range []string{"roll", "grant", "area", "consume", "door", "steps", "cost", "success", "on"} {
+		if body[key] != nil {
+			return false
+		}
+	}
+	if raw, ok := body["apply"]; ok {
+		tables, err := actionApplyTables(raw)
+		if err != nil {
+			return false
+		}
+		for _, t := range tables {
+			path, _ := t["path"].(string)
+			if !strings.HasPrefix(path, "actor.appearance.") && !strings.HasPrefix(path, "target.appearance.") {
+				return false
+			}
+		}
+	}
+	return true
 }

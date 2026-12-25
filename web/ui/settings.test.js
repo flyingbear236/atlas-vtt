@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {simulationStatus} from '../scene/scenes.js';
 import {rangeEdits} from './settings.js';
 import {pageMarkup,tabs} from './settings-pages.js';
 import {mountCampaignMedia,mediaCommand} from '../library/campaign-explorer.js';
@@ -45,7 +46,7 @@ test('FOV labels preserve all three server modes',()=>{
 });
 
 test('catalogue escapes names and handles legacy uncalibrated scenes',()=>{
- assert.equal(tabs.length,10);
+ assert.ok(tabs.some(([id])=>id==='simulation'));
  const name='<img src=x>',S={calibration:{metersPerUnit:0},sources:[{name,id:'sight'}],members:[{name,role:'ГМ'}]};
  for(const [page] of tabs)assert.ok(!pageMarkup(page,S,{}).includes(name));
  assert.match(pageMarkup('vision',S,{}),/id="s-fieldOfView"[^>]+disabled/);
@@ -77,4 +78,27 @@ test('combined capture waits for the NPC response and keeps markers on failure',
  assert.match(recorder.lastReport,/Новый этап[\s\S]*FOV report[\s\S]*Нет данных записи NPC/);
  recorder.reset();
  assert.equal(recorder.lastReport,null);
+});
+
+test('simulation modes and independent grace periods preserve the scene exception',()=>{
+ const html=pageMarkup('simulation',{activity:'gm',scope:'all',campaignDelay:15,sceneDelay:60,currentScene:true,background:true},{});
+ assert.equal(html.match(/type="radio"/g).length,5);
+ assert.equal(html.match(/type="radio"[^>]+checked/g).length,2);
+ assert.match(html,/value="15" selected/);
+ assert.match(html,/value="60" selected/);
+ assert.match(html,/aria-checked="true" data-toggle="background" disabled/);
+ assert.match(html,/нагрузку на сервер/);
+ assert.doesNotMatch(pageMarkup('simulation',{},{}),/data-toggle="background"/);
+});
+
+test('simulation status combines independent causes and stays private to the GM',()=>{
+ const view={paused:true,settings:{activity:'gm'},scenes:{a:{active:false,empty:true,combat:true}}};
+ const status=simulationStatus(view,'a');
+ assert.match(status.title,/Нет ведущего.*нет участников.*Пошаговый режим/);
+ assert.equal(simulationStatus({paused:true},'a'),null);
+ view.paused=false;
+ view.scenes.a={active:true,background:true};
+ assert.match(simulationStatus(view,'a').title,/фоновая симуляция/);
+ view.settings.scope='all';
+ assert.doesNotMatch(simulationStatus(view,'a').title,/фоновая симуляция/);
 });

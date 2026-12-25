@@ -95,6 +95,12 @@ func editorLabel(kind string) string {
 		return "Правка слоя"
 	case "floorCreate", "floorDelete", "floorUpdate":
 		return "Правка этажа"
+	case "characterTraitAdd", "characterTraitRemove":
+		return "Черты персонажа"
+	case "characterCreateSaved":
+		return "Создание персонажа"
+	case "wardrobeApply":
+		return "Внешность персонажей"
 	case bestiaryEdit:
 		return "Папки бестиария"
 	case "mediaLibrary":
@@ -116,6 +122,18 @@ func editorLabel(kind string) string {
 	}
 }
 
+func (ss *Session) sceneRemovalIssue(id string) string {
+	if sc := ss.Scenes[id]; sc != nil && len(sc.Areas) > 0 {
+		return "Сначала удалите области воздействия"
+	}
+	for _, action := range ss.PendingActions {
+		if action.SceneID == id {
+			return "Сначала завершите или отмените ожидающие действия на сцене"
+		}
+	}
+	return ""
+}
+
 func (ss *Session) editIssue(e *editorEntry) string {
 	if e.Version != changeSetVersion || e.CampaignID != ss.ID {
 		return "Формат истории устарел"
@@ -127,8 +145,8 @@ func (ss *Session) editIssue(e *editorEntry) string {
 		return "Связанные данные изменились"
 	}
 	if e.Kind == "sceneDelete" && e.Redo || e.Kind == "sceneCreate" && !e.Redo {
-		if sc := ss.Scenes[e.SceneID]; sc != nil && len(sc.Areas) > 0 {
-			return "Сначала удалите области воздействия"
+		if why := ss.sceneRemovalIssue(e.SceneID); why != "" {
+			return why
 		}
 	}
 	if e.Before.Rules != ss.RegistryRevision {
@@ -480,6 +498,7 @@ func captureEditor(sc *Scene, c Command) (v editorBefore) {
 	case "npcBehavior":
 		v.behavior = sc.NPCBehavior
 	case "npcSpawn":
+		v.behavior = sc.NPCBehavior
 		v.tokens = maps.Clone(sc.Tokens)
 	}
 	return
@@ -496,6 +515,17 @@ func (v editorBefore) record(ss *Session, b *changeBuilder, sc *Scene, c Command
 		b.editorClock(ss, clock)
 	case c.Type == "npcSpawn":
 		b.editorClock(ss, clock)
+		if c.NPCSpawn != nil && c.NPCSpawn.prepared != nil && sc.NPCBehavior != nil {
+			var old []string
+			if v.behavior != nil {
+				old = v.behavior.groupNames()
+			}
+			for _, g := range sc.NPCBehavior.Groups {
+				if !slices.Contains(old, g) {
+					b.record(changeKey{SceneID: sc.ID, Entity: "editorNPCGroup", ID: g}, nil, false, true, true)
+				}
+			}
+		}
 		for id, t := range sc.Tokens {
 			if _, ok := v.tokens[id]; ok {
 				continue
@@ -609,9 +639,10 @@ func (v editorBefore) record(ss *Session, b *changeBuilder, sc *Scene, c Command
 }
 
 type editorSceneInfo struct {
-	Name      string `json:"name"`
-	Published bool   `json:"published"`
-	Cover     string `json:"cover,omitempty"`
+	Name       string `json:"name"`
+	Published  bool   `json:"published"`
+	Cover      string `json:"cover,omitempty"`
+	Background bool   `json:"background,omitempty"`
 }
 
 func (b *changeBuilder) editorClock(ss *Session, clock *effectClockBatch) {
@@ -627,6 +658,11 @@ func (b *changeBuilder) editorClock(ss *Session, clock *effectClockBatch) {
 			b.record(changeKey{SceneID: sc.ID, Entity: "editorAreas", ID: sc.ID}, areas, true, sc.Areas, true)
 		}
 	}
+}
+
+func (b *changeBuilder) recordUnplacedOwners(before, after CharacterInstance) {
+	k := changeKey{SceneID: b.set.SceneID, Entity: "editorCharacter", ID: before.ID, Component: "unplacedOwnerIds"}
+	b.record(k, before.UnplacedOwnerIDs, len(before.UnplacedOwnerIDs) > 0, after.UnplacedOwnerIDs, len(after.UnplacedOwnerIDs) > 0)
 }
 
 func (ss *Session) recordTokenEdit(b *changeBuilder, sc *Scene, old, next Token, created string, original CharacterInstance, source CharacterTOMLSource, clock *effectClockBatch) error {
@@ -646,7 +682,14 @@ func (ss *Session) recordTokenEdit(b *changeBuilder, sc *Scene, old, next Token,
 	}
 	if original.ID != "" {
 		current, exists := ss.CharacterInstances[original.ID]
-		b.record(changeKey{SceneID: sc.ID, Entity: "editorCharacter", ID: original.ID}, original, true, current, exists)
+		if !is && exists {
+			// A contact change below already records the complete character.
+			if clock == nil || clock.before[original.ID].ID == "" {
+				b.recordUnplacedOwners(original, current)
+			}
+		} else {
+			b.record(changeKey{SceneID: sc.ID, Entity: "editorCharacter", ID: original.ID}, original, true, current, exists)
+		}
 		if !exists && source.FileName != "" {
 			b.record(changeKey{SceneID: sc.ID, Entity: "editorSource", ID: original.ID}, source, true, nil, false)
 		}
@@ -679,7 +722,7 @@ func (ss *Session) recordSceneEdit(b *changeBuilder, previous *Scene, info edito
 	k := changeKey{SceneID: b.set.SceneID, Entity: "editorScene", ID: b.set.SceneID}
 	if b.set.Kind == "sceneUpdate" {
 		k.Entity = "sceneInfo"
-		b.recordObjectFields(k, info, editorSceneInfo{sc.Name, sc.Published, sc.Cover})
+		b.recordObjectFields(k, info, editorSceneInfo{sc.Name, sc.Published, sc.Cover, sc.Background})
 	} else {
 		b.record(k, previous, previous != nil, sc, sc != nil)
 	}
@@ -701,15 +744,17 @@ func (ss *Session) recordSceneEdit(b *changeBuilder, previous *Scene, info edito
 	}
 	for id, old := range chars {
 		next, ok := ss.CharacterInstances[id]
-		b.record(changeKey{SceneID: k.SceneID, Entity: "editorCharacter", ID: id}, old, true, next, ok)
-		if !ok {
-			files = append(files, characterPortraitAsset(ss, old))
-			if old.AvatarAssetID != nil {
-				files = append(files, *old.AvatarAssetID)
-			}
-			if src, found := sources[id]; found {
-				b.record(changeKey{SceneID: k.SceneID, Entity: "editorSource", ID: id}, src, true, nil, false)
-			}
+		if ok {
+			b.recordUnplacedOwners(old, next)
+			continue
+		}
+		b.record(changeKey{SceneID: k.SceneID, Entity: "editorCharacter", ID: id}, old, true, next, false)
+		files = append(files, characterPortraitAsset(ss, old))
+		if old.AvatarAssetID != nil {
+			files = append(files, *old.AvatarAssetID)
+		}
+		if src, found := sources[id]; found {
+			b.record(changeKey{SceneID: k.SceneID, Entity: "editorSource", ID: id}, src, true, nil, false)
 		}
 	}
 	return ss.recordEdit(b, "", files...)

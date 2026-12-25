@@ -205,7 +205,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		}
 		progress = &actionProgress{
 			ID: id(), CampaignID: r.session.ID, SceneID: r.plan.SceneID, OwnerID: owner, Request: req,
-			Definition: r.session.RegistryRevision, Version: 1, Deadline: time.Now().Add(actionStepLifetime),
+			Definition: r.session.RegistryRevision, Version: 1, Deadline: r.session.gameNow(r.plan.SceneID, time.Now()).Add(actionStepLifetime),
 			ActionName: r.registry.Actions[req.ActionID].Name, ModeName: r.result.ModeName, Payment: r.result.Payment,
 			SpatialEffects: &r.spatialEffects,
 			InCombat:       r.session.CombatSceneID == r.plan.SceneID,

@@ -52,7 +52,7 @@ func newDiceCommandFixture(t *testing.T) diceCommandFixture {
 	addToken(sceneA, "token-a")
 	addToken(sceneB, "token-b")
 	session := &Session{
-		ID: "dice-campaign", Name: "Dice", Invite: "invite", Members: map[string]*Member{
+		Simulation: simulationSettings{Activity: "members"}, ID: "dice-campaign", Name: "Dice", Invite: "invite", Members: map[string]*Member{
 			gmMember.ID: gmMember, aliceMember.ID: aliceMember, bobMember.ID: bobMember,
 		}, Assets: map[string]raster.Asset{}, Keys: map[string]string{
 			gmMember.Secret: gmMember.ID, aliceMember.Secret: aliceMember.ID, bobMember.Secret: bobMember.ID,

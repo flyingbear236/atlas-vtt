@@ -281,8 +281,31 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 	}
 	ss := b.ss
 	active := ss.CombatSceneID == scene.ID
+	if ss.sceneMode(scene.ID) == frozenTime && cmd.Operation != "end" {
+		return old, fmt.Errorf("симуляция сцены приостановлена")
+	}
+	// Evaluate first-turn costs and refills with the new roster, even
+	// before the transaction commits the initiative and its clock indexes.
+	if ss.sim != nil && (cmd.Operation == "start" || active && (cmd.Operation == "add" || cmd.Operation == "set")) {
+		before := ss.sim.battle
+		defer func() { ss.sim.battle = before }()
+	}
 	switch cmd.Operation {
 	case "add", "set":
+		if cid := scene.Tokens[cmd.TokenID].CharacterInstanceID; active && cid != "" && !ss.inBattle(cid) {
+			if err := b.enterBattle(scene, now, cid); err != nil {
+				return old, err
+			}
+			if ss.sim != nil {
+				ss.sim.battle = ss.combatants()
+				ss.sim.battle[cid] = true
+				if len(ss.sim.links[cid]) > 0 {
+					if err := b.reconcileAreaScope(true, map[string]bool{cid: true}); err != nil {
+						return old, err
+					}
+				}
+			}
+		}
 		// An empty battle already stops realtime movement, but has no turn yet.
 		if active && len(old.Entries) == 0 {
 			next.Active = next.Entries[0].TokenID
@@ -295,11 +318,14 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if !maptools.ValidClockSeconds(next.RoundSeconds, false) {
 			return old, fmt.Errorf("укажите длительность раунда с точностью до миллисекунды")
 		}
-		if err := b.advanceReal(now, true, true); err != nil {
+		if err := b.enterBattle(scene, now, ""); err != nil {
 			return old, err
 		}
 		ss.CombatSceneID = scene.ID
-		if scene.hasAuras() {
+		if ss.sim != nil {
+			ss.sim.battle = ss.combatants()
+		}
+		if scene.hasAuras() || ss.sim != nil && len(ss.sim.links) > 0 {
 			if err := b.reconcileAreaModifiers(true); err != nil {
 				return old, err
 			}
@@ -309,20 +335,23 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if !active {
 			return old, fmt.Errorf("бой не начат")
 		}
-		for id := range ss.timedRecipients {
-			c := cloneCharacterInstance(ss.CharacterInstances[id])
-			if len(c.TimedEffects) == 0 {
-				continue
-			}
-			for i := range c.TimedEffects {
-				c.TimedEffects[i].anchor = now
-				if d := ss.Ruleset.Registry.mechanics.effects[c.TimedEffects[i].EffectID]; d == nil || d.tickIntervalMS == 0 {
-					c.TimedEffects[i].ProgressMS = 0
+		// A live actor will rebase only newly real timers on publication.
+		if ss.sim == nil {
+			for id := range ss.timedRecipients {
+				for ref := range ss.characterReferences[id] {
+					if ref.SceneID != scene.ID {
+						continue
+					}
+					c := cloneCharacterInstance(ss.CharacterInstances[id])
+					for i := range c.TimedEffects {
+						c.TimedEffects[i].anchor = now
+					}
+					b.stage(c)
+					break
 				}
 			}
-			b.stage(c)
 		}
-		b.resetAreaAnchors(now)
+		b.resetAreaAnchors(now, scene)
 		ss.CombatSceneID = ""
 		if scene.hasAuras() {
 			if err := b.reconcileAreaModifiers(true); err != nil {
@@ -383,16 +412,13 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 				}
 				b.stage(c)
 			}
-			b.resetAreaAnchors(now)
+			b.resetAreaAnchors(now, nil)
 			ss.EffectTimeDisabled = *cmd.EffectTimeDisabled
 		}
 	case "interval":
-		if ss.CombatSceneID == "" {
-			if err := b.advanceReal(now, true, true); err != nil {
-				return old, err
-			}
+		if err := b.changeInterval(int64(math.Round(cmd.RoundSeconds*1000)), now); err != nil {
+			return old, err
 		}
-		ss.RealIntervalMS = int64(math.Round(cmd.RoundSeconds * 1000))
 	case "next", "remove":
 		if cmd.Operation == "remove" && (!active || old.Active == next.Active) {
 			break
@@ -431,7 +457,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if err := b.areaCombatRound(scene, old.RoundSpanMS); err != nil {
 			return old, err
 		}
-		if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
+		if err := b.reconcileExpiry(); err != nil {
 			return old, err
 		}
 		if !ss.EffectTimeDisabled {

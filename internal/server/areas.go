@@ -27,6 +27,7 @@ func (b *effectClockBatch) areaStage(scene *Scene, areas []AreaEffect) {
 		b.areaBefore[scene] = scene.Areas
 	}
 	delete(b.contactsOnly, scene)
+	scene.nextAreaClock = time.Time{}
 	scene.Areas = areas
 }
 
@@ -80,7 +81,13 @@ func (b *effectClockBatch) areaRecipients(a AreaEffect, scene *Scene, only strin
 }
 
 func (b *effectClockBatch) tickArea(scene *Scene, a AreaEffect, recipients []string) error {
-	if err := b.areaTickRecipients(a, recipients); err != nil {
+	if b.ss.sceneMode(scene.ID) == frozenTime {
+		return nil
+	}
+	if scene.ID != b.ss.CombatSceneID && b.ss.CombatSceneID != "" {
+		recipients = slices.DeleteFunc(recipients, b.ss.inBattle)
+	}
+	if err := b.areaTickRecipients(scene, a, recipients); err != nil {
 		return err
 	}
 	if scene.NPCBehavior != nil && scene.npcPause(b.ss) == "" && len(recipients) > 0 && b.registry.mechanics.effects[a.EffectID].threat {
@@ -91,7 +98,7 @@ func (b *effectClockBatch) tickArea(scene *Scene, a AreaEffect, recipients []str
 	return nil
 }
 
-func (b *effectClockBatch) areaTickRecipients(a AreaEffect, recipients []string) error {
+func (b *effectClockBatch) areaTickRecipients(scene *Scene, a AreaEffect, recipients []string) error {
 	if len(recipients) == 0 {
 		return nil
 	}
@@ -110,6 +117,9 @@ func (b *effectClockBatch) areaTickRecipients(a AreaEffect, recipients []string)
 	priorLosses := len(b.npcLosses)
 	next := make([]CharacterInstance, 0, len(recipients))
 	for _, cid := range recipients {
+		if !b.ss.acceptsSpatial(scene, cid) {
+			continue
+		}
 		c, ok := b.ss.CharacterInstances[cid]
 		if !ok {
 			continue
@@ -138,8 +148,11 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 		return nil
 	}
 	var activeScenes []string
-	for sid, scene := range b.ss.Scenes {
-		if len(scene.Areas) > 0 {
+	for sid, scene := range b.ss.realScenes() {
+		if !force && !reset && now.Before(scene.nextAreaClock) {
+			continue
+		}
+		if b.ss.sceneMode(sid) == realTime && (b.onlyScenes == nil || b.onlyScenes[sid]) && len(scene.Areas) > 0 {
 			activeScenes = append(activeScenes, sid)
 		}
 	}
@@ -147,6 +160,9 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 	for _, sid := range activeScenes {
 		scene := b.ss.Scenes[sid]
 		var next []AreaEffect
+		// Cache a conservative lower bound only for an unchanged area set.
+		// Edits, contacts, rollback and clock rebasing invalidate it.
+		checkAt := now.Add(6 * time.Second)
 		changed := false
 		for _, original := range scene.Areas {
 			a := original
@@ -166,8 +182,19 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 			}
 			interval := def.interval(b.ss.realInterval())
 			periodic := def.periodic != nil && !a.immediate(def) && (a.Aura == nil || a.Aura.hasTrigger("inside") && !a.Aura.periodicInside())
+			// A sleeping aura has no historical recipients. Its first
+			// contact rebases the phase, including after a long idle period.
+			empty := periodic && a.Aura != nil && a.RemainingMS < 0 && len(a.Aura.Contacts) == 0
+			if empty && !force && !reset {
+				next = append(next, a)
+				continue
+			}
 			insideTicks := a.Aura != nil && a.Aura.periodicInside() && a.Aura.active(false)
 			elapsed := max(int64(0), now.Sub(a.anchor).Milliseconds())
+			if force && !reset && elapsed == 0 && !original.anchor.IsZero() {
+				next = append(next, a)
+				continue
+			}
 			due := a.RemainingMS
 			if periodic && (due < 0 || interval-a.ProgressMS < due) {
 				due = interval - a.ProgressMS
@@ -190,13 +217,21 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 			}
 			cooldowns := a.Aura != nil && !a.Aura.periodicInside() && a.Aura.IntervalMS > 0 && len(a.Aura.Contacts) > 0
 			if !reset && !force && (due < 0 || elapsed < due) && (a.RemainingMS < 0 && !periodic && !cooldowns || elapsed < 6000) {
+				if a.RemainingMS >= 0 || periodic || cooldowns {
+					if due < 0 || due > 6000 {
+						due = 6000
+					}
+				}
+				if deadline := a.anchor.Add(time.Duration(due) * time.Millisecond); due >= 0 && deadline.Before(checkAt) {
+					checkAt = deadline
+				}
 				if a.anchor != original.anchor {
 					changed = true
 				}
 				next = append(next, a)
 				continue
 			}
-			if periodic && elapsed > 32*interval && (a.RemainingMS < 0 || a.RemainingMS > 32*interval) {
+			if periodic && !empty && elapsed > 32*interval && (a.RemainingMS < 0 || a.RemainingMS > 32*interval) {
 				if reset {
 					return fmt.Errorf("обрабатываются пропущенные интервалы областей")
 				}
@@ -268,6 +303,8 @@ func (b *effectClockBatch) advanceAreasReal(now time.Time, reset, force bool) er
 		}
 		if changed {
 			b.areaStage(scene, next)
+		} else if b.ss.sim != nil {
+			scene.nextAreaClock = checkAt
 		}
 	}
 	return nil
@@ -278,7 +315,7 @@ func (b *effectClockBatch) areaCombatTurn(scene *Scene, cid string, span int64) 
 }
 
 func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span int64, start bool) error {
-	if b.ss.EffectTimeDisabled || span <= 0 {
+	if b.ss.sim != nil && b.ss.sceneMode(scene.ID) != turnTime || b.ss.EffectTimeDisabled || span <= 0 {
 		return nil
 	}
 	var next []AreaEffect
@@ -305,7 +342,7 @@ func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span in
 				return err
 			}
 			for tick := int64(0); tick < ticks; tick++ {
-				if err := b.areaTickRecipients(a, recipients); err != nil {
+				if err := b.areaTickRecipients(scene, a, recipients); err != nil {
 					if next == nil {
 						next = slices.Clone(scene.Areas)
 					}
@@ -323,7 +360,7 @@ func (b *effectClockBatch) areaCombatTurnPhase(scene *Scene, cid string, span in
 }
 
 func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) error {
-	if b.ss.EffectTimeDisabled || len(scene.Areas) == 0 || span <= 0 {
+	if b.ss.sim != nil && b.ss.sceneMode(scene.ID) != turnTime || b.ss.EffectTimeDisabled || len(scene.Areas) == 0 || span <= 0 {
 		return nil
 	}
 	next := make([]AreaEffect, 0, len(scene.Areas))
@@ -375,8 +412,11 @@ func (b *effectClockBatch) areaCombatRound(scene *Scene, span int64) error {
 	return nil
 }
 
-func (b *effectClockBatch) resetAreaAnchors(now time.Time) {
+func (b *effectClockBatch) resetAreaAnchors(now time.Time, only *Scene) {
 	for _, scene := range b.ss.Scenes {
+		if only != nil && scene != only {
+			continue
+		}
 		if len(scene.Areas) == 0 {
 			continue
 		}
@@ -438,6 +478,7 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 	desired := map[string]map[string]AreaEffect{}
 	var threatScenes map[string]*Scene
 	live := map[string]AreaEffect{}
+	sources := map[string]*Scene{}
 	// Count personal grants first. Pause a zone as a unit if membership would
 	// exceed the limits, rather than blocking all campaign clocks indefinitely.
 	personal := map[string]int{}
@@ -458,21 +499,66 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			}
 		}
 	}
-	for cid := range ss.timedRecipients {
-		countExisting(cid)
-	}
-	for cid := range b.changed {
-		if _, tracked := ss.timedRecipients[cid]; !tracked {
+	scenes := ss.Scenes
+	if scope != nil && ss.sim != nil {
+		total = ss.effectTotal(b.changed)
+		// During a sweep the token stays on its scene. Only scenes with
+		// another representation of the same instance can affect ownership.
+		if b.sweeping {
+			scenes = map[string]*Scene{}
+		}
+		for cid := range scope {
+			candidates[cid] = true
+			total -= len(ss.CharacterInstances[cid].TimedEffects)
+			if b.sweeping {
+				for ref := range ss.characterReferences[cid] {
+					if sc := ss.Scenes[ref.SceneID]; sc != nil {
+						scenes[ref.SceneID] = sc
+					}
+				}
+			}
+		}
+		for _, sc := range scenes {
+			for _, a := range sc.Areas {
+				fixed[a.ID] = len(ss.sim.holders[a.ID])
+			}
+		}
+		for cid := range scope {
+			for _, id := range ss.sim.links[cid] {
+				fixed[id]--
+			}
+		}
+		for cid := range b.changed {
+			if scope[cid] {
+				continue
+			}
+			for _, id := range ss.sim.links[cid] {
+				fixed[id]--
+			}
+			for _, e := range ss.CharacterInstances[cid].TimedEffects {
+				if e.AreaID != "" {
+					fixed[e.AreaID]++
+				}
+			}
+		}
+	} else {
+		for cid := range ss.timedRecipients {
 			countExisting(cid)
 		}
+		for cid := range b.changed {
+			if !ss.timedRecipients[cid] {
+				countExisting(cid)
+			}
+		}
+		for cid := range scope {
+			candidates[cid] = true
+		}
 	}
-	for cid := range scope {
-		candidates[cid] = true
-	}
-	for _, scene := range ss.Scenes {
+	for _, scene := range scenes {
 		for _, a := range scene.Areas {
 			if !a.Paused {
 				live[a.ID] = a
+				sources[a.ID] = scene
 			}
 		}
 	}
@@ -482,7 +568,7 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 	}
 	detach := func(e TimedEffect) (TimedEffect, bool) {
 		a, ok := live[e.AreaID]
-		if !ok || !a.RetainOnExit {
+		if !ok || !a.RetainOnExit || e.dormant || !ss.acceptsSpatial(sources[a.ID], e.Recipient) {
 			return e, false
 		}
 		d := ss.Ruleset.Registry.mechanics.effects[e.EffectID]
@@ -490,12 +576,13 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			return e, false
 		}
 		remaining := a.RemainingMS
-		if ss.CombatSceneID == "" && !ss.EffectTimeDisabled && remaining >= 0 && !a.anchor.IsZero() {
+		if ss.sceneMode(sources[a.ID].ID) == realTime && !ss.EffectTimeDisabled && remaining >= 0 && !a.anchor.IsZero() {
 			remaining = max(int64(0), remaining-max(int64(0), now.Sub(a.anchor).Milliseconds()))
 		}
 		if remaining == 0 {
 			return e, false
 		}
+		e.dormant = false
 		e.OriginAreaID = e.AreaID
 		e.AreaID = ""
 		e.RemainingMS = remaining
@@ -525,8 +612,8 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			}
 		}
 	}
-	for _, sid := range defs.SortedIDs(ss.Scenes) {
-		scene := ss.Scenes[sid]
+	for _, sid := range defs.SortedIDs(scenes) {
+		scene := scenes[sid]
 		var next []AreaEffect
 		for i, a := range scene.Areas {
 			def := ss.Ruleset.Registry.mechanics.effects[a.EffectID]
@@ -626,8 +713,18 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			if e.AreaID == "" {
 				// Re-entry restores zone ownership rather than stacking a second grant.
 				if a, ok := want[e.OriginAreaID]; ok {
+					if !ss.acceptsSpatial(sources[a.ID], cid) {
+						// Contact through a suppressed alias cannot consume or
+						// reset the existing personal effect.
+						delete(want, a.ID)
+						if kept != nil {
+							kept = append(kept, e)
+						}
+						continue
+					}
 					copyPrefix(i)
 					e.AreaID = a.ID
+					e.dormant = !ss.acceptsSpatial(sources[a.ID], cid)
 					e.OriginAreaID = ""
 					e.RemainingMS = -1
 					e.ProgressMS = 0
@@ -636,6 +733,11 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 					delete(want, a.ID)
 				}
 			} else if _, ok := want[e.AreaID]; ok {
+				off := !ss.acceptsSpatial(sources[e.AreaID], cid)
+				if off != e.dormant {
+					copyPrefix(i)
+					e.dormant = off
+				}
 				delete(want, e.AreaID)
 			} else {
 				copyPrefix(i)
@@ -660,7 +762,8 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			boundary, entering = a, true
 			e := a.timed(cid, -1)
 			e.AreaID = a.ID
-			if d := r.mechanics.effects[a.EffectID]; d != nil && d.periodic != nil && (a.immediate(d) || ss.EffectTimeDisabled) {
+			e.dormant = !ss.acceptsSpatial(sources[a.ID], cid)
+			if d := r.mechanics.effects[a.EffectID]; !e.dormant && d != nil && d.periodic != nil && (a.immediate(d) || ss.EffectTimeDisabled) {
 				entryTicks = append(entryTicks, e)
 			}
 			kept = append(kept, e)
@@ -671,7 +774,7 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			return err
 		}
 		for _, aid := range added {
-			if scene := threatScenes[aid]; scene != nil {
+			if scene := threatScenes[aid]; scene != nil && ss.acceptsSpatial(scene, cid) {
 				b.npcThreats.area(ss, scene, want[aid], cid, b.clockTime)
 			}
 		}
@@ -754,10 +857,10 @@ func (ss *Session) realtimeAreaEntries(scene *Scene, old, next Token) (bool, []A
 func (b *effectClockBatch) reconcileRealtimeMove(scene *Scene, old, next Token, boundary bool, transit []AreaEffect) error {
 	for _, a := range transit {
 		cid := old.CharacterInstanceID
-		if len(b.areaRecipients(a, scene, cid)) != 0 {
+		if !b.ss.acceptsSpatial(scene, cid) || len(b.areaRecipients(a, scene, cid)) != 0 {
 			continue
 		}
-		if err := b.areaTickRecipients(a, []string{cid}); err != nil {
+		if err := b.areaTickRecipients(scene, a, []string{cid}); err != nil {
 			return err
 		}
 		if b.registry.mechanics.effects[a.EffectID].threat {
@@ -806,8 +909,8 @@ func (ss *Session) hasAreaWork() bool {
 	if ss.areaModifiersDirty {
 		return true
 	}
-	for _, sc := range ss.Scenes {
-		if len(sc.Areas) > 0 {
+	for _, sc := range ss.realScenes() {
+		if ss.sceneMode(sc.ID) == realTime && ss.areaNeedsClock(sc) {
 			return true
 		}
 	}
@@ -1058,7 +1161,9 @@ func (ss *Session) realInterval() int64 {
 
 func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 	c := ss.CharacterInstances[id]
+	ss.indexEffects(id)
 	if len(c.TimedEffects) == 0 {
+		ss.indexTimer(id, now)
 		delete(ss.timedRecipients, id)
 		return
 	}
@@ -1071,14 +1176,26 @@ func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 			c.TimedEffects[i].anchor = now
 		}
 	}
+	ss.indexTimer(id, now)
 }
 
 func (ss *Session) rebuildTimedRecipients(now time.Time) {
 	ss.timedRecipients = nil
+	if ss.sim != nil {
+		for cid := range ss.sim.timers {
+			if !ss.hasPersonalClock(cid) || ss.characterMode(cid) != realTime {
+				ss.sim.stopTimer(cid)
+			}
+		}
+		ss.resetEffectIndex()
+	}
 	ss.areaModifiersDirty = true
 	for _, scene := range ss.Scenes {
+		scene.nextAreaClock = time.Time{}
 		for i := range scene.Areas {
-			scene.Areas[i].anchor = now
+			if ss.sim == nil || scene.Areas[i].anchor.IsZero() {
+				scene.Areas[i].anchor = now
+			}
 		}
 	}
 	for id := range ss.CharacterInstances {
@@ -1089,6 +1206,9 @@ func (ss *Session) rebuildTimedRecipients(now time.Time) {
 // One transaction per wakeup. The same draft is used by the initiative command,
 // so turn order, personal clocks and the command receipt share the disk commit.
 type effectClockBatch struct {
+	// Reversible initiative edits start after the final real-time debit.
+	joined                *CharacterInstance
+	onlyScenes            map[string]bool
 	npcThreats            npcEffectThreats
 	npcLosses             []npcResourceLoss
 	sight                 *maneuverSight
@@ -1141,6 +1261,7 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 func (b *effectClockBatch) rollback() {
 	b.npcThreats = nil
 	for scene, areas := range b.areaBefore {
+		scene.nextAreaClock = time.Time{}
 		scene.Areas = areas
 	}
 	if b.areaReconciled {
@@ -1298,6 +1419,13 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 }
 
 func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64, combat, reset, force, start bool) error {
+	if combat {
+		if b.ss.sim != nil && b.ss.characterMode(id) != turnTime {
+			return nil
+		}
+	} else if b.ss.sim != nil && !b.ss.sim.timers[id] || b.ss.inBattle(id) {
+		return nil
+	}
 	if b.ss.EffectTimeDisabled || interval <= 0 {
 		return nil
 	}
@@ -1316,7 +1444,7 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 		def := mechanics.effects[e.EffectID]
 		return def == nil || !e.immediate(def) && (!combat || e.atStart(def) == start)
 	}
-	ready := force || combat
+	ready := reset || combat
 	hasPersonal := false
 	limit := end
 	for _, e := range original.TimedEffects {
@@ -1332,6 +1460,9 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 			continue
 		}
 		elapsed := end.Sub(e.anchor).Milliseconds()
+		if force && elapsed > 0 {
+			ready = true
+		}
 		tickInterval := def.interval(interval)
 		due := nextEventMS(e, def, interval)
 		if due >= 0 && elapsed >= due || (e.RemainingMS > 0 || def.periodic != nil) && elapsed >= 6000 {
@@ -1459,6 +1590,58 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 	return nil
 }
 
+// An expired or failed area can only remove its own linked grants.
+// Avoid recomputing contacts for all other scenes during a clock wake.
+func (b *effectClockBatch) reconcileExpiry() error {
+	if !b.areaMembershipChanged {
+		return nil
+	}
+	if b.ss.sim == nil || b.ss.areaModifiersDirty {
+		return b.reconcileAreaModifiers(true)
+	}
+	scope := map[string]bool{}
+	expired := map[string]bool{}
+	for sc, before := range b.areaBefore {
+		live := map[string]bool{}
+		for _, a := range sc.Areas {
+			live[a.ID] = !a.Paused
+		}
+		for _, a := range before {
+			if !a.Paused && !live[a.ID] {
+				expired[a.ID] = true
+				maps.Copy(scope, b.ss.sim.holders[a.ID])
+			}
+		}
+	}
+	// No movement took place. Expiration can only revoke grants from
+	// these sources, including grants staged since the last publication.
+	for cid := range b.changed {
+		for _, e := range b.ss.CharacterInstances[cid].TimedEffects {
+			if expired[e.AreaID] {
+				scope[cid] = true
+				break
+			}
+		}
+	}
+	for _, cid := range defs.SortedIDs(scope) {
+		old := b.ss.CharacterInstances[cid]
+		if !slices.ContainsFunc(old.TimedEffects, func(e TimedEffect) bool { return expired[e.AreaID] }) {
+			continue
+		}
+		reg, err := b.areaRegistry()
+		if err != nil {
+			return err
+		}
+		next := cloneCharacterInstance(old)
+		next.TimedEffects = slices.DeleteFunc(next.TimedEffects, func(e TimedEffect) bool { return expired[e.AreaID] })
+		if err := b.stageAreaGrants(old, next, reg, nil, nil); err != nil {
+			return err
+		}
+	}
+	b.areaMembershipChanged = false
+	return nil
+}
+
 func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
 	b.clockTime = now
 	if err := b.reconcileAreaModifiers(false); err != nil {
@@ -1470,12 +1653,17 @@ func (b *effectClockBatch) advanceReal(now time.Time, reset, force bool) error {
 	if err := b.advanceAreasReal(now, reset, force); err != nil {
 		return err
 	}
-	if err := b.reconcileAreaModifiers(b.areaMembershipChanged); err != nil {
+	if err := b.reconcileExpiry(); err != nil {
 		return err
 	}
-	for id := range b.ss.timedRecipients {
+	if sim := b.ss.sim; sim != nil && !force && !reset {
+		return sim.deadlines.visitDue(now, 0, func(id string) error {
+			return b.advance(id, now, b.ss.realInterval(), false, false, false)
+		})
+	}
+	for id := range b.ss.realRecipients() {
 		if len(b.ss.CharacterInstances[id].TimedEffects) == 0 {
-			delete(b.ss.timedRecipients, id)
+			b.ss.trackTimedCharacter(id, now)
 			continue
 		}
 		if err := b.advance(id, now, b.ss.realInterval(), false, reset, force); err != nil {
@@ -1491,14 +1679,23 @@ func (a *campaignActor) advancePersonalClocks(b *effectClockBatch, now time.Time
 	ss := b.ss
 	b.clockTime = now
 	if len(a.timerIDs) == 0 {
-		a.timerIDs = defs.SortedIDs(ss.timedRecipients)
+		if ss.sim == nil {
+			a.timerIDs = defs.SortedIDs(ss.realRecipients())
+		} else {
+			// Capture due owners before publication reorders the heap.
+			_ = ss.sim.deadlines.visitDue(now, 0, func(id string) error {
+				a.timerIDs = append(a.timerIDs, id)
+				return nil
+			})
+			slices.Sort(a.timerIDs)
+		}
 	}
 	started := time.Now()
 	for n := 0; n < 128 && len(a.timerIDs) > 0; n++ {
 		id := a.timerIDs[0]
 		a.timerIDs = a.timerIDs[1:]
 		if len(ss.CharacterInstances[id].TimedEffects) == 0 {
-			delete(ss.timedRecipients, id)
+			ss.trackTimedCharacter(id, now)
 		} else if err := b.advance(id, now, ss.realInterval(), false, false, false); err != nil {
 			return err
 		}
@@ -1528,18 +1725,25 @@ func (s *Server) checkpointClocks(now time.Time) error {
 func (s *Server) processEffectClocks(now time.Time, force bool) error {
 	batches := []*effectClockBatch{}
 	for _, ss := range s.sessions {
+		if err := ss.boundaryError(); err != nil {
+			return err
+		}
 		areaWork := ss.hasAreaWork()
-		if a := s.actor; a != nil && (force || ss.EffectTimeDisabled || ss.CombatSceneID != "" || areaWork || len(ss.timedRecipients) == 0) {
+		if a := s.actor; a != nil && (force || ss.EffectTimeDisabled || areaWork || len(ss.realRecipients()) == 0) {
 			a.timerIDs = nil
 		}
-		if ss.EffectTimeDisabled && !ss.areaModifiersDirty || len(ss.timedRecipients) == 0 && !areaWork {
+		if ss.EffectTimeDisabled && !ss.areaModifiersDirty || len(ss.realRecipients()) == 0 && !areaWork {
+			continue
+		}
+		if sim := ss.sim; sim != nil && !force && !areaWork && len(sim.deadlines) > 0 && now.Before(sim.deadlines[0].at) {
+			if s.actor != nil {
+				s.actor.timerIDs = nil
+			}
 			continue
 		}
 		b := &effectClockBatch{ss: ss}
 		var err error
-		if ss.CombatSceneID != "" {
-			err = b.reconcileAreaModifiers(false)
-		} else if a := s.actor; a != nil && !force && !areaWork && (len(a.timerIDs) != 0 || len(ss.timedRecipients) > 128) {
+		if a := s.actor; a != nil && !force && !areaWork && (len(a.timerIDs) != 0 || len(ss.realRecipients()) > 128) {
 			err = a.advancePersonalClocks(b, now)
 		} else {
 			err = b.advanceReal(now, false, force)
@@ -1575,10 +1779,12 @@ func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) 
 	if len(batches) == 0 {
 		return nil
 	}
-	for _, b := range batches {
+	routes := make([]map[*npcRoute]bool, len(batches))
+	for i, b := range batches {
 		b.ss.CharacterRevision++
 		b.ss.retainUnchangedBlockStates(b.ss.CharacterRevision-1, b.changed)
-		for r, changedArea := range s.npcClockChanges(b) {
+		routes[i] = s.npcClockChanges(b)
+		for r, changedArea := range routes[i] {
 			t := r.scene.Tokens[r.tokenID]
 			if r.index >= 0 && (changedArea || npcTimingChanged(r, t) || b.ss.tokenMovementError(r.scene, t) != nil) {
 				s.checkpointNPC(r, now, false)
@@ -1596,9 +1802,9 @@ func (s *Server) commitClockBatches(now time.Time, batches []*effectClockBatch) 
 		s.dirty = oldDirty
 		return err
 	}
-	for _, b := range batches {
+	for i, b := range batches {
 		b.publish(s, now)
-		s.refreshNPCsAfterClock(b, now)
+		s.refreshClockRoutes(b, now, routes[i])
 	}
 	return nil
 }

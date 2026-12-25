@@ -60,7 +60,18 @@ func (ss *Session) refreshAppearances() (bool, error) {
 	}
 	changed := false
 	for id, ch := range ss.CharacterInstances {
-		if next := catalog.Refresh(ch.Appearance); next != ch.Appearance {
+		saved := ch.OriginalAppearance
+		if saved == nil {
+			saved = ch.Appearance
+		}
+		// A temporary replacement must not erase the pinned outfit. Reinstalling
+		// the asset restores the original record, including palette and accessories.
+		next := catalog.RefreshSaved(saved)
+		if next != ch.Appearance {
+			ch.OriginalAppearance = nil
+			if saved != nil && saved.Outfit != "" && next != saved {
+				ch.OriginalAppearance = saved
+			}
 			ch.Appearance = next
 			ss.CharacterInstances[id] = ch
 			changed = true
@@ -156,28 +167,23 @@ func (r EffectiveRegistry) presetAppearance(p *CharacterPresetDefinition, seed s
 	return record
 }
 
-// A detached collection copy has no preset to draw from. Keep its concrete
-// tags, including any explicit change of clothes, and give it a fresh seed.
-func copyAppearance(source CharacterInstance, registry EffectiveRegistry) (*appearanceRecord, error) {
-	if source.PresetID == "" && source.Appearance != nil {
-		fields := appearanceBindings(source.Appearance)
-		if source.Appearance.Outfit == "" && !source.Appearance.NoOutfit {
-			delete(fields, "outfit")
-		}
-		return registry.generateAppearance(fields, id())
-	}
-	p := registry.Presets[source.PresetID]
-	return registry.presetAppearance(&p, id()), nil
-}
-
 func (r EffectiveRegistry) previewAppearance(p *CharacterPresetDefinition) *appearanceRecord {
+	if plan := r.generationPlan(); plan != nil {
+		if t, ok := plan.presets[p.ID]; ok {
+			catalog, err := activeAppearance(r.appearance)
+			if err == nil {
+				_, record, _, err := catalog.ResolveGameTags(p.Source.Values()["appearance"], t.tags, plan.domains, "preset:"+p.ID, false)
+				if err == nil {
+					return record
+				}
+			}
+		}
+	}
 	return r.presetAppearance(p, "preset:"+p.ID)
 }
 
-func (r EffectiveRegistry) previewInstance(p *CharacterPresetDefinition) CharacterInstance {
-	instance := characterBase(" preset:"+p.ID, p)
-	instance.Appearance = r.previewAppearance(p)
-	return instance
+func (r EffectiveRegistry) previewInstance(p *CharacterPresetDefinition) (CharacterInstance, error) {
+	return r.generateCharacter(" preset:"+p.ID, p, GenerationOverrides{}, "preset:"+p.ID)
 }
 
 func displayedAppearance(c CharacterInstance, asset string) *appearanceRecord {
@@ -231,6 +237,10 @@ func (r EffectiveRegistry) savedAppearance(draft *CharacterInstance, path []stri
 		record, err := catalog.Change(draft.Appearance, key, v.String())
 		if err == nil {
 			draft.Appearance = record
+			draft.OriginalAppearance = nil
+			if key != "outfit" && key != "profession" && key != "era" {
+				draft.AutoAppearance = nil
+			}
 		}
 		return err
 	}, nil

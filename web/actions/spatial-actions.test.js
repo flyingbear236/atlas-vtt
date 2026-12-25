@@ -1,8 +1,19 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spatialTargetStatus,drawSceneAreas,AreaBursts,areasAtPoint,areaInspectionLines} from './spatial-actions.js';
+import {spatialTargetStatus,drawSceneAreas,AreaBursts,areasAtPoint,areaInspectionLines,traceMovementGuide} from './spatial-actions.js';
 
 const settings={unit:'m',calibration:{metersPerUnit:.1}};
+test('disabling effect time keeps entry previews until the area itself pauses',()=>{
+ const area={id:'a',floorId:'f',name:'Fire',center:{x:30,y:0},radiusMeters:1,remainingMs:-1,paused:false,
+  move:[{name:'Fire',membership:true}],inspection:{kind:'periodic',timeDisabled:true,phase:'immediate'}};
+ const state={mapTools:settings,areas:[area]};
+ const hits=()=>traceMovementGuide(state,'f',{x:0,y:0},area.center,{ignoreObstacles:true}).hits;
+ assert.equal(areaInspectionLines(area,true).at(-1),'Учёт времени отключён');
+ assert.equal(hits().length,1);
+ area.paused=true;
+ assert.equal(areaInspectionLines(area,true).at(-1),'Область приостановлена');
+ assert.equal(hits().length,0);
+});
 test('aura inspection follows the visible pose, stops on floor change and respects concealment',()=>{
  const token={id:'s',x:50,y:0,floorId:'f'},area={id:'a',anchorTokenId:'s',center:{x:0,y:0},visible:true,radiusMeters:1};
  const state={mapTools:settings,tokens:{s:token},areas:[area]},visuals=new Map([['s',{x:25,y:0,floorId:'f'}]]);

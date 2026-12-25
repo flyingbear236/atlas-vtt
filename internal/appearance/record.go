@@ -267,6 +267,10 @@ func (f constraints) requiresOutfit() bool {
 }
 
 func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
+	return c.matchingDomains(raw, nil)
+}
+
+func (c *Catalog) matchingDomains(raw constraints, implicit map[string]bool) ([]*outfit, constraints, error) {
 	f := constraints{"age": {"adult"}}
 	for k, list := range raw {
 		for _, id := range list {
@@ -306,7 +310,7 @@ func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
 		return nil, nil, fmt.Errorf("no compatible biological profile for appearance %v", raw)
 	}
 	for k, ids := range raw {
-		if len(ids) < 2 {
+		if len(ids) < 2 || implicit[k] {
 			continue
 		}
 		old := f[k]
@@ -373,6 +377,11 @@ func (c *Catalog) materialize(f constraints, seed string, previous *Record) (*Re
 	if err != nil {
 		return nil, err
 	}
+	return c.materializeMatched(remaining, candidates, seed, previous)
+}
+
+func (c *Catalog) materializeMatched(remaining constraints, candidates []*outfit, seed string, previous *Record) (*Record, error) {
+	var err error
 	tags := make(map[string]string, len(semanticTags))
 	candidates, err = c.selectTags(biologyTags, remaining, candidates, tags, seed)
 	if err != nil {
@@ -400,9 +409,9 @@ func (c *Catalog) materialize(f constraints, seed string, previous *Record) (*Re
 			return nil, err
 		}
 	}
-	r, err := c.makeRecord(tags, selected, seed, previous, len(f["hair"]) != 0)
+	r, err := c.makeRecord(tags, selected, seed, previous, len(remaining["hair"]) != 0)
 	if err == nil {
-		r.NoOutfit = slices.Contains(f["outfit"], "none")
+		r.NoOutfit = slices.Contains(remaining["outfit"], "none")
 	}
 	return r, err
 }
@@ -669,6 +678,15 @@ func (c *Catalog) ValidateStored(r *Record) error {
 		return nil
 	}
 	return c.Validate(r)
+}
+
+// RefreshSaved keeps an existing character's decision to have no outfit.
+// Studio samples can still opt into new clothing via Refresh.
+func (c *Catalog) RefreshSaved(old *Record) *Record {
+	if old != nil && old.SchemaVersion == recordVersion && old.Outfit == "" {
+		return old
+	}
+	return c.Refresh(old)
 }
 
 // Refresh runs on catalog changes and save import, never per token or frame.

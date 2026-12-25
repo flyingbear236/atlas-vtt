@@ -281,7 +281,7 @@ func TestAreaSpatialPropagationAndTicks(t *testing.T) {
 	if err := batch.reconcileAreaModifiers(true); err != nil {
 		t.Fatal(err)
 	}
-	if err := batch.areaTickRecipients(sc.Areas[0], batch.areaRecipients(sc.Areas[0], sc, "")); err != nil {
+	if err := batch.areaTickRecipients(sc, sc.Areas[0], batch.areaRecipients(sc.Areas[0], sc, "")); err != nil {
 		t.Fatal(err)
 	}
 	if len(ss.CharacterInstances["other"].TimedEffects) != 1 || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != beforeHP-3 {

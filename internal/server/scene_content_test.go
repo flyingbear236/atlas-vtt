@@ -744,6 +744,8 @@ func TestPlayerActiveTokenControlsFloorAndNavigation(t *testing.T) {
 
 	server.mu.Lock()
 	session := server.sessions[gm["session"]]
+	// Only the two players connect during this navigation test.
+	session.Simulation.Activity = "members"
 	member := session.Members[session.Keys[player["key"]]]
 	secondMember := session.Members[session.Keys[secondPlayer["key"]]]
 	scene := firstScene(session)

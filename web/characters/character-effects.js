@@ -68,9 +68,9 @@ const node=(tag,cls='',value)=>{const el=document.createElement(tag);if(cls)el.c
 const effectValue=effect=>effect.value===undefined||effect.value===null?'ƒ':`${Number(effect.value)>0?'+':''}${effect.value}`;
 const isTimed=effect=>effect.sourceKind==='timed'||effect.sourceKind==='permanent';
 export const effectDefinitionId=effect=>effect.definitionId||effect.id;
-export const effectDuration=effect=>effect.area?'Пока в области':effect.permanent?'Постоянный':effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(Math.max(0,effect.remainingMs||0)/1000)} с`;
+export const effectDuration=effect=>effect.area?'Пока в области':effect.permanent?'Постоянный':effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(Math.max(0,effect.remainingMs||0)/1000)} с${effect.frozen?' · пауза':''}`;
 export const areaDuration=effect=>!effect.area||!Number.isFinite(effect.areaRemainingMs)?'':effect.areaRemainingMs<0?'Бессрочно':`Осталось ${Math.ceil(Math.max(0,effect.areaRemainingMs)/1000)} с${effect.areaTimePaused?' · пауза':''}`;
-export const effectTickLabel=effect=>effect.periodic?(effect.immediate?(effect.area?'При входе в область':'Однократно'):effect.timeDisabled?(effect.area?'При входе в область':'Учёт времени отключён'):effect.realtime?'За срабатывание':effect.tickAtStart?'В начале хода':'В конце хода'):'';
+export const effectTickLabel=effect=>effect.periodic?(effect.immediate?(effect.area?'При входе в область':'Однократно'):effect.timeDisabled?(effect.area?'При входе в область':'Учёт времени отключён'):effect.frozen?'Таймер приостановлен':effect.realtime?'За срабатывание':effect.tickAtStart?'В начале хода':'В конце хода'):'';
 const impactValue=change=>`${change.negative?'−':'+'}${String(change.delta).replace(/^[-+]/,'')}`;
 const effectStatusLabel=(effect,detailed)=>effect.paused?'Ошибка расчёта, таймер приостановлен':detailed?(effect.status||'Активен'):simpleEffectStatus(effect);
 
@@ -89,9 +89,9 @@ export function tokenEffectInspectionLines(effect){
   if(effect.realtime&&effect.tickIntervalMs&&!effect.paused&&!effect.areaTimePaused)lines.push(`Срабатывает каждые ${effect.tickIntervalMs/1000} с`);
   else if(effectTickLabel(effect))lines.push(effectTickLabel(effect));
   if(effect.combatTickIntervalMs&&!effect.timeDisabled)lines.push(`Интервал в бою · ${effect.combatTickIntervalMs/1000} с`);
-  if(effect.periodic&&!effect.realtime&&!effect.timeDisabled&&effect.tickIntervalMs)lines.push(`Вне боя · каждые ${effect.tickIntervalMs/1000} с`);
+  if(effect.periodic&&!effect.frozen&&!effect.realtime&&!effect.timeDisabled&&effect.tickIntervalMs)lines.push(`Вне боя · каждые ${effect.tickIntervalMs/1000} с`);
   if(effect.nextTick?.length)lines.push(`Следующее срабатывание: ${effect.nextTick.map(change=>`${impactValue(change)} ${change.name}`).join(', ')}`);
-  else if(effect.periodic&&!effect.immediate&&!effect.timeDisabled&&!effect.paused&&!effect.areaTimePaused)lines.push('Величина изменения определяется при срабатывании');
+  else if(effect.periodic&&!effect.frozen&&!effect.immediate&&!effect.timeDisabled&&!effect.paused&&!effect.areaTimePaused)lines.push('Величина изменения определяется при срабатывании');
   if(effect.retainedOnExit)lines.push('Сохранился после выхода из области');
   else if(effect.area)lines.push(effect.retainOnExit?'Сохраняется после выхода':effect.periodic?'После выхода новые тики прекращаются':'Снимается при выходе');
  }
@@ -141,7 +141,7 @@ export function renderEffectRow(effect,onInspect,snapshot,thumbnail,detailed=tru
  }
  if(effect.tickIntervalMs)text.append(node('span','character-effect-origin',`Интервал: ${effect.tickIntervalMs/1000} с`));
  const tick=effectTickLabel(effect);if(tick)text.append(node('span','character-effect-origin',effect.nextTick?.length===1&&!effect.paused?`${tick} · прогноз`:tick));
- if(effect.periodic&&!effect.paused&&effect.nextTick?.length>1)text.append(node('span','character-effect-origin',`Прогноз: ${effect.nextTick.map(change=>`${impactValue(change)} ${change.name}`).join(', ')}`));
+ if(effect.periodic&&!effect.frozen&&!effect.paused&&effect.nextTick?.length>1)text.append(node('span','character-effect-origin',`Прогноз: ${effect.nextTick.map(change=>`${impactValue(change)} ${change.name}`).join(', ')}`));
  const end=node('span','character-effect-row-right');end.append(effectValueNode(effect));
  if(isTimed(effect))end.append(node('span','character-effect-status',effectDuration(effect)));
  if(areaDuration(effect))end.append(node('span','character-effect-status',areaDuration(effect)));
@@ -198,7 +198,7 @@ export class EffectReferencePanel extends ActionReferencePanel{
    value.append(node('span','',name),node('code','',target));
    row.append(node('span','','Цель'),value);targets.append(row);
   }
-  if(effect.periodic&&!effect.paused&&!effect.immediate&&!effect.timeDisabled){
+  if(effect.periodic&&!effect.frozen&&!effect.paused&&!effect.immediate&&!effect.timeDisabled){
    const forecast=block('Прогноз следующего срабатывания');
    if(effect.nextTick?.length){for(const change of effect.nextTick)line(forecast,change.name,impactValue(change));}
    else forecast.append(node('p','character-effect-reference-note','Значение определяется при срабатывании; изменения может не быть.'));

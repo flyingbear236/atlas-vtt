@@ -19,7 +19,7 @@ func rulesetV04Manifest(source string, doc rulesource.V04Document) RulesetFileMa
 		Stats: defs.SortedIDs(doc["stat"]), Actions: defs.SortedIDs(doc["action"]),
 		Effects: defs.SortedIDs(doc["effect"]), Objects: defs.SortedIDs(doc["object"]),
 		Characters: defs.SortedIDs(doc["character"]), Presets: defs.SortedIDs(doc["preset"]), SceneObjects: defs.SortedIDs(doc["scene_object"]),
-		Obstacles: defs.SortedIDs(doc["obstacle"]),
+		Generation: defs.SortedIDs(doc["generation"]), Obstacles: defs.SortedIDs(doc["obstacle"]),
 	}
 }
 
@@ -42,7 +42,7 @@ func encodeRulesetV04(doc rulesource.V04Document) []byte {
 func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesource.V04Document {
 	doc := rulesource.V04Document{
 		"stat": {}, "action": {}, "effect": s.Registry.Effects,
-		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects, "obstacle": s.ObstaclePresets,
+		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects, "obstacle": s.ObstaclePresets, "generation": s.Generation,
 	}
 	for id, stat := range s.Registry.Stats {
 		if stat.V04 != nil {
@@ -67,7 +67,7 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesource.V
 	}
 	for kind, ids := range map[string][]string{
 		"stat": manifest.Stats, "action": manifest.Actions, "effect": manifest.Effects,
-		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects, "obstacle": manifest.Obstacles,
+		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects, "obstacle": manifest.Obstacles, "generation": manifest.Generation,
 	} {
 		owned := make(map[string]*defs.RulesetFields, len(ids))
 		for _, id := range ids {
@@ -494,6 +494,9 @@ func (s RulesetSnapshot) validateV04Apply(raw any, selector string) error {
 	if (selector == "select(point)" || selector == "select(door)") && parts[0] == "target" {
 		return fmt.Errorf("point is not a writable instance")
 	}
+	if parts[1] == "tags" && !objectWritePath(parts, selector) {
+		return fmt.Errorf("game tags are read-only")
+	}
 	if parts[1] != "stat" || objectWritePath(parts, selector) {
 		// The concrete instance and its custom fields are resolved at execution.
 		return nil
@@ -869,7 +872,7 @@ func visitRulesetV04Problems(s RulesetSnapshot, checkCatalog bool, visit func(er
 			if err == nil && kind == "effect" {
 				err = defs.ValidateEffectPreview(fields.Values())
 			}
-			if err == nil && checkCatalog && (kind == "character" || kind == "preset") {
+			if err == nil && checkCatalog && (kind == "character" || kind == "preset" && fields.Values()["tags"] == nil) {
 				if raw, ok := fields.Values()["appearance"]; ok {
 					err = s.Registry.checkAppearance(raw)
 				}
@@ -1023,6 +1026,7 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 	snapshot.Registry.Objects = merged["object"]
 	snapshot.Characters = merged["character"]
 	snapshot.SceneObjects = merged["scene_object"]
+	snapshot.Generation = merged["generation"]
 	snapshot.ObstaclePresets = merged["obstacle"]
 	for _, id := range defs.SortedIDs(merged["preset"]) {
 		preset, err := snapshot.decodeV04Preset(id, merged["preset"][id])

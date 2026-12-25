@@ -67,6 +67,44 @@ func (h *combatHistory) top(redo bool) *combatStep {
 	return h.Steps[h.Order[i]]
 }
 
+// A sheet can be opened from another map. Keep characters referenced by
+// the encounter or one of its pending action frames locked.
+func (ss *Session) independentSheetCommand(c Command) bool {
+	switch c.Type {
+	case "characterResourceCurrentSet", "characterResourceCurrentReset", "characterItemEquip",
+		"characterItemRemove", "characterItemAdd", "characterTraitAdd", "characterTraitRemove",
+		"characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove":
+	default:
+		return false
+	}
+	cid := c.CharacterID
+	if cid == "" || c.SceneID == "" || ss.Scenes[c.SceneID] == nil || ss.sceneMode(c.SceneID) != realTime || ss.inBattle(cid) {
+		return false
+	}
+	local := false
+	for ref := range ss.characterReferences[cid] {
+		if ref.SceneID == ss.CombatSceneID {
+			return false
+		}
+		local = local || ref.SceneID == c.SceneID
+	}
+	for _, pending := range ss.PendingActions {
+		if pending.SceneID != ss.CombatSceneID {
+			continue
+		}
+		for frame := pending; frame != nil; frame = frame.Call.Child {
+			req := frame.Request
+			if req.CharacterID == cid || req.Target != nil && req.Target.CharacterID == cid {
+				return false
+			}
+			if frame.Call == nil {
+				break
+			}
+		}
+	}
+	return local
+}
+
 func (ss *Session) combatIssue(c Command) string {
 	h := ss.battle
 	stale := c.BattleContext != "" && c.BattleContext != ss.combatContext()
@@ -84,6 +122,17 @@ func (ss *Session) combatIssue(c Command) string {
 	if h == nil || h.Open == "" {
 		return ""
 	}
+	// A prompt locks its encounter. Commands with their own validated
+	// scene can continue on a different real-time map.
+	if c.SceneID != "" && c.SceneID != h.Scene && ss.Scenes[c.SceneID] != nil && !ss.inBattle(c.CharacterID) {
+		switch c.Type {
+		case "move", "final", "visionDirection", "visionDirectionPreview", "visionDirectionFinal", "actionExecute", "areaCreate", "areaDelete", "areaGeometrySet":
+			return ""
+		}
+		if ss.independentSheetCommand(c) {
+			return ""
+		}
+	}
 	if c.Type == "cancelledPosition" {
 		return ""
 	}
@@ -91,7 +140,7 @@ func (ss *Session) combatIssue(c Command) string {
 		return ""
 	}
 	if sc := ss.Scenes[h.Scene]; sc != nil && sc.Maneuver != nil && (c.SceneID == h.Scene || c.SceneID == "") && c.Type == "maneuverAnswer" {
-		if !c.at.IsZero() && !c.at.Before(h.Deadline) {
+		if !c.at.IsZero() && !ss.gameNow(h.Scene, c.at).Before(h.Deadline) {
 			return "Истекло время ожидания реакции"
 		}
 		return ""
@@ -132,20 +181,29 @@ func (h *combatHistory) drop(ids []string) {
 	}
 }
 
+// Both player commands and autonomous contacts must persist the same encounter
+// header in the transaction that changes CombatSceneID.
+func (ss *Session) transitionHistory(at time.Time) *combatHistory {
+	h := newCombatHistory(ss.CombatSceneID)
+	if ss.battle != nil {
+		h.Corrections = ss.battle.Corrections
+	}
+	if sc := ss.Scenes[h.Scene]; sc != nil && sc.Maneuver != nil {
+		h.Entrance = true
+		h.Open = sc.Maneuver.ID
+		h.Deadline = ss.gameNow(h.Scene, at).Add(actionStepLifetime)
+	}
+	return h
+}
+
 func (ss *Session) stageCombat(b *changeBuilder) error {
 	c := &b.set
 	if !b.game {
 		return nil
 	}
 	if b.transition {
-		h := newCombatHistory(ss.CombatSceneID)
-		if ss.battle != nil {
-			h.Corrections = ss.battle.Corrections
-		}
-		if sc := ss.Scenes[h.Scene]; sc != nil && sc.Maneuver != nil {
-			h.Entrance = true
-			h.Open = sc.Maneuver.ID
-			h.Deadline = time.Now().Add(actionStepLifetime)
+		h := ss.transitionHistory(time.Now())
+		if h.Entrance {
 			c.RootActionID, c.Progress = h.Open, "waiting"
 		}
 		ss.battle = h
@@ -271,7 +329,7 @@ func (ss *Session) stageCombat(b *changeBuilder) error {
 	}
 	if waiting {
 		h.Open = root
-		h.Deadline = time.Now().Add(actionStepLifetime)
+		h.Deadline = ss.gameNow(h.Scene, time.Now()).Add(actionStepLifetime)
 		if p := ss.PendingActions[root]; p != nil {
 			h.Deadline = p.Deadline
 		}
@@ -409,7 +467,10 @@ func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
 		return
 	}
 	m := sc.Maneuver
-	if m != nil && now.Before(h.Deadline) && m.RegistryRevision == ss.RegistryRevision {
+	if ss.sceneMode(h.Scene) == frozenTime {
+		return
+	}
+	if m != nil && ss.gameNow(h.Scene, now).Before(h.Deadline) && m.RegistryRevision == ss.RegistryRevision {
 		owner := m.Author
 		token := m.Path.From.ID
 		if m.Wait != nil {

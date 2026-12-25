@@ -56,6 +56,10 @@ type CharacterMechanicalState struct {
 }
 
 type CharacterInstance struct {
+	AutoAppearance     *appearanceRecord         `json:"autoAppearance,omitempty"`
+	UseAppearance      bool                      `json:"useAppearance,omitempty"`
+	Generation         *GenerationRecord         `json:"generation,omitempty"`
+	OriginalAppearance *appearanceRecord         `json:"originalAppearance,omitempty"`
 	Appearance         *appearanceRecord         `json:"appearance,omitempty"`
 	CopySource         string                    `json:"copySource,omitempty"`
 	LocalBlocks        uint8                     `json:"localBlocks,omitempty"`
@@ -140,13 +144,13 @@ type EffectiveCharacter struct {
 }
 
 func NewCharacterInstance(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
-	return (EffectiveRegistry{}).newCharacterInstance(instanceID, preset)
+	instance := characterBase(instanceID, preset)
+	instance.Appearance = (EffectiveRegistry{}).presetAppearance(preset, id())
+	return instance
 }
 
-func (r EffectiveRegistry) newCharacterInstance(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
-	instance := characterBase(instanceID, preset)
-	instance.Appearance = r.presetAppearance(preset, id())
-	return instance
+func (r EffectiveRegistry) newCharacterInstance(instanceID string, preset *CharacterPresetDefinition) (CharacterInstance, error) {
+	return r.generateCharacter(instanceID, preset, GenerationOverrides{}, id())
 }
 
 func characterBase(instanceID string, preset *CharacterPresetDefinition) CharacterInstance {
@@ -396,6 +400,7 @@ func WithActionRemoved(instance CharacterInstance, id string) CharacterInstance 
 
 func ResetAvatarOverride(instance CharacterInstance) CharacterInstance {
 	result := cloneCharacterInstance(instance)
+	result.UseAppearance = false
 	result.AvatarAssetID = nil
 	result.ArtworkPath = ""
 	return result
@@ -403,6 +408,7 @@ func ResetAvatarOverride(instance CharacterInstance) CharacterInstance {
 
 func WithAvatarOverride(instance CharacterInstance, assetID string) CharacterInstance {
 	result := cloneCharacterInstance(instance)
+	result.UseAppearance = false
 	result.AvatarAssetID = new(string)
 	*result.AvatarAssetID = assetID
 	result.ArtworkPath = ""
@@ -448,6 +454,9 @@ func ValidateEffectiveRegistry(registry EffectiveRegistry) error {
 }
 
 func ValidateCharacterInstance(instance CharacterInstance, registry EffectiveRegistry) error {
+	if err := instance.Generation.validate(registry); err != nil {
+		return err
+	}
 	if err := instance.Hotkeys.validate(); err != nil {
 		return err
 	}
@@ -717,7 +726,7 @@ func cloneCharacterInstance(instance CharacterInstance) CharacterInstance {
 		snapshot := *instance.Materialized
 		snapshot.Stats = defs.CloneStatValues(snapshot.Stats)
 		snapshot.ResourceInitial = defs.CloneStatValues(snapshot.ResourceInitial)
-		snapshot.ActionIDs = append([]string(nil), snapshot.ActionIDs...)
+		snapshot.ActionIDs = slices.Clone(snapshot.ActionIDs)
 		instance.Materialized = &snapshot
 	}
 	instance.ResourceCurrent = defs.CloneStatValues(instance.ResourceCurrent)

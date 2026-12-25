@@ -63,7 +63,8 @@ func TestCollectionPlacementLifecycle(t *testing.T) {
 	for _, entry := range entries {
 		modes[entry.ID] = entry.Mode
 	}
-	if modes[id] != "copy" || modes["runner"] != "link" {
+	// Both default to copies. The explicit link mode is exercised below.
+	if modes[id] != "copy" || modes["runner"] != "copy" {
 		t.Fatalf("unexpected placement modes: %v", modes)
 	}
 	folder, persistent := "Герои", true

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -28,11 +30,22 @@ func (sc *Scene) discardCombatHeadings() {
 
 // Apply to detached state before publishing any change. Logical turn IDs are
 // part of aura contacts and preparations. Transport freshness uses Context.
+func restoreEffectAnchor(e *TimedEffect, previous []TimedEffect, now time.Time) {
+	e.anchor = now
+	for _, old := range previous {
+		if old.ID == e.ID && old.AreaID == e.AreaID && old.ProgressMS == e.ProgressMS && old.RemainingMS == e.RemainingMS {
+			e.anchor = old.anchor
+			return
+		}
+	}
+}
+
 func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func(), error) {
 	old := *sc
 	next := old
 	characters := ss.CharacterInstances
 	changed := map[string]bool{}
+	decoded := map[string]bool{}
 	floors := map[string]bool{}
 	tokens := len(old.combatHeadings) > 0
 	if tokens {
@@ -66,6 +79,7 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 				characters[k.ID] = ch
 			} else {
 				err = editApply(characters, x)
+				decoded[k.ID] = true
 			}
 			changed[k.ID] = true
 		case "token":
@@ -92,6 +106,7 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 			x.Key = editObject(k)
 			switch k.Component {
 			case "areas":
+				next.nextAreaClock = time.Time{}
 				next.Areas, _, err = editValue(next.Areas, next.Areas != nil, x)
 				for i := range next.Areas {
 					if err == nil {
@@ -134,6 +149,36 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 		}
 		if err != nil {
 			return nil, err
+		}
+	}
+	// Field replay decodes the whole character. Restore runtime-only fields
+	// before validation and projection, without replaying contact events.
+	if len(decoded) > 0 {
+		sources := map[string]*Scene{}
+		for _, scene := range ss.Scenes {
+			if scene == sc {
+				scene = &next
+			}
+			for _, a := range scene.Areas {
+				if !a.Paused {
+					sources[a.ID] = scene
+				}
+			}
+		}
+		battle := map[string]bool{}
+		for _, entry := range next.Initiative.Entries {
+			battle[next.Tokens[entry.TokenID].CharacterInstanceID] = true
+		}
+		for cid := range decoded {
+			effects := characters[cid].TimedEffects
+			for i := range effects {
+				e := &effects[i]
+				if e.AreaID != "" {
+					source := sources[e.AreaID]
+					e.dormant = source == nil || ss.sceneMode(source.ID) == frozenTime || source.ID != sc.ID && battle[cid]
+				}
+				restoreEffectAnchor(e, ss.CharacterInstances[cid].TimedEffects, now)
+			}
 		}
 	}
 	if len(changed) > 0 {
@@ -183,6 +228,59 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 	return restore, nil
 }
 
+func reverseCombatChanges(changes []stateChange) {
+	slices.Reverse(changes)
+	for i := range changes {
+		x := &changes[i]
+		x.Before, x.After = x.After, x.Before
+	}
+}
+
+// A redo of an addition (or undo of a removal) may follow another spell
+// of real time. Rebase only a pure change of phase. Mechanical changes still
+// have to match the recorded values in applyCombat.
+func (clock *effectClockBatch) replayRoster(sc *Scene, b *changeBuilder) error {
+	ss := clock.ss
+	if ss.sim == nil || ss.EffectTimeDisabled {
+		return nil
+	}
+	var target maptools.InitiativeState
+	for _, x := range b.set.Changes {
+		if x.Key.Entity == "scene" && x.Key.Component == "initiative" {
+			if json.Unmarshal(x.After, &target) != nil {
+				return errEditConflict
+			}
+			break
+		}
+	}
+	for _, entry := range target.Entries {
+		cid := sc.Tokens[entry.TokenID].CharacterInstanceID
+		if !ss.sim.timers[cid] || ss.inBattle(cid) {
+			continue
+		}
+		if err := clock.enterBattle(sc, clock.clockTime, cid); err != nil {
+			return err
+		}
+		after := ss.CharacterInstances[cid].TimedEffects
+		ss.CharacterInstances[cid] = *clock.joined
+		key := changeKey{Entity: "character", ID: cid, Component: "timedEffects"}
+		for i, x := range b.set.Changes {
+			if x.Key != key {
+				continue
+			}
+			var old []TimedEffect
+			if json.Unmarshal(x.Before, &old) != nil || !bytes.Equal(b.encode(ss.turnEffects(old), true), x.After) {
+				return nil
+			}
+			b.set.Changes = slices.Delete(b.set.Changes, i, i+1)
+			break
+		}
+		b.record(key, clock.joined.TimedEffects, len(clock.joined.TimedEffects) > 0, after, len(after) > 0)
+		return b.err // One token per initiative edit.
+	}
+	return nil
+}
+
 func (s *Server) traverseCombat(ss *Session, p *peer, c Command, stream, digest string, prev Receipt) {
 	reject := func(err error) { s.rejectEdit(ss, p, c, stream, digest, prev, err) }
 	sc, h := ss.Scenes[c.SceneID], ss.battle
@@ -209,19 +307,47 @@ func (s *Server) traverseCombat(ss *Session, p *peer, c Command, stream, digest 
 	b.set.RootActionID = step.RootActionID
 	b.set.Changes = slices.Clone(step.Changes)
 	if !redo {
-		slices.Reverse(b.set.Changes)
-		for i := range b.set.Changes {
-			x := &b.set.Changes[i]
-			x.Before, x.After = x.After, x.Before
+		reverseCombatChanges(b.set.Changes)
+	}
+	now := c.at
+	clock := &effectClockBatch{ss: ss, clockTime: now}
+	next := *h
+	write := campaignWrite{ChangeSet: &b.set}
+	if step.Kind == "initiativeUpdate" && !step.TurnAdvance {
+		if err := clock.replayRoster(sc, b); err != nil {
+			clock.rollback()
+			reject(err)
+			return
+		}
+		if clock.joined != nil {
+			revised := *step
+			revised.Changes = slices.Clone(b.set.Changes)
+			if !redo {
+				reverseCombatChanges(revised.Changes)
+			}
+			raw, err := json.Marshal(revised)
+			revised.Size = len(raw) + 16
+			next.Bytes += revised.Size - step.Size
+			if err != nil || next.Bytes > maxChangeBytes {
+				clock.rollback()
+				reject(errCombatCapacity)
+				return
+			}
+			next.Steps = maps.Clone(h.Steps)
+			next.Steps[step.RootActionID] = &revised
+			step = &revised
+			write.Clocks = []*effectClockBatch{clock}
 		}
 	}
-	now := time.Now()
 	restore, err := ss.applyCombat(sc, b, now)
 	if err != nil {
+		clock.rollback()
 		reject(err)
 		return
 	}
-	next := *h
+	if clock.hasChanges() && ss.CharacterRevision == b.set.Before.Character {
+		ss.CharacterRevision++
+	}
 	if redo {
 		next.Cursor++
 	} else {
@@ -234,11 +360,12 @@ func (s *Server) traverseCombat(ss *Session, p *peer, c Command, stream, digest 
 	ss.Receipts[stream] = Receipt{Seq: c.Seq, Digest: digest, Updated: now.Unix()}
 	b.set.After = currentChangeRevisions(ss, sc.ID)
 	ss.blockDoorEdits(&b.set)
-	err = s.persistLocked(campaignWrite{ChangeSet: &b.set})
+	err = s.persistLocked(write)
 	ss.finishEdit(err == nil)
 	ss.finishBattle(err == nil)
 	if err != nil {
 		restore()
+		clock.rollback()
 		if prev.Seq == 0 {
 			delete(ss.Receipts, stream)
 		} else {
@@ -248,6 +375,9 @@ func (s *Server) traverseCombat(ss *Session, p *peer, c Command, stream, digest 
 		return
 	}
 	s.pruneStoredReceipts(ss, stream)
+	if clock.hasChanges() {
+		clock.publish(s, now)
+	}
 	affected := map[string]bool{}
 	for _, x := range step.Changes {
 		if x.Key.Entity == "character" {

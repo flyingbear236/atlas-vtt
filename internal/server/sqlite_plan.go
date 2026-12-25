@@ -11,7 +11,25 @@ type pendingWrites struct {
 	global   bool
 }
 type receiptKey struct{ campaign, stream string }
-type contentKey struct{ campaign, scene, element, floor string }
+type contentKey struct {
+	campaign, scene, element, floor string
+	wait                            bool
+}
+
+// Coalesce repeated changes to the same decision. A pose-only write should
+// never serialize the queue of an entire scene.
+func (s *Server) deferNPCWait(ss *Session, sc *Scene, id string) {
+	if ss == nil || ss.sim == nil || ss.Scenes[sc.ID] != sc {
+		return
+	}
+	s.dirty = true
+	if len(s.pending.content) >= 16384 {
+		s.deferCampaign(ss)
+		return
+	}
+	s.deferSceneClock(ss, sc)
+	s.deferContentKey(contentKey{campaign: ss.ID, scene: sc.ID, wait: true, element: id})
+}
 
 func (s *Server) deferContent(ss *Session, scene *Scene, cmd Command) {
 	if len(s.pending.content) >= 16384 {
@@ -28,6 +46,14 @@ func (s *Server) deferContent(ss *Session, scene *Scene, cmd Command) {
 		s.deferCampaign(ss)
 		return
 	}
+	s.deferContentKey(k)
+}
+
+func (s *Server) deferSceneClock(ss *Session, sc *Scene) {
+	s.deferContentKey(contentKey{campaign: ss.ID, scene: sc.ID})
+}
+
+func (s *Server) deferContentKey(k contentKey) {
 	if s.pending.content == nil {
 		s.pending.content = map[contentKey]bool{}
 	}
@@ -120,9 +146,13 @@ func (st *sqliteStore) plan(w campaignWrite) (map[string]*rowBatch, error) {
 			continue
 		}
 		b := batch(ss.ID)
-		if k.element != "" {
+		if k.wait {
+			b.npcWait(sc, k.element)
+		} else if k.element != "" {
 			b.sceneHeader(sc)
 			putItem(b, rowKey{kind: "element", scene: sc.ID, id: k.element}, sc.Elements)
+		} else if k.floor == "" {
+			b.sceneHeader(sc)
 		} else if floor, ok := sc.Floors[k.floor]; ok {
 			b.floorHeader(sc.ID, floor)
 		}
@@ -150,6 +180,23 @@ func (st *sqliteStore) plan(w campaignWrite) (map[string]*rowBatch, error) {
 		}
 	}
 	for cid, b := range batches {
+		if ss := w.Snapshot.Sessions[cid]; ss != nil && ss.sim != nil && w.Full[cid] == nil {
+			// A commit can advance the scene clock independently of the
+			// waiting NPC. Persist that elapsed time without rewriting each wait.
+			for _, sc := range ss.sim.real {
+				if len(sc.npcPending) > 0 && !b.seenScene(sc.ID) {
+					b.sceneHeader(sc)
+				}
+			}
+			for _, p := range ss.PendingActions {
+				if sc := ss.sim.active[p.SceneID]; sc != nil && !b.seenScene(sc.ID) {
+					b.sceneHeader(sc)
+				}
+			}
+			if sc := ss.sim.active[ss.CombatSceneID]; sc != nil && sc.Maneuver != nil && !b.seenScene(sc.ID) {
+				b.sceneHeader(sc)
+			}
+		}
 		if b.err != nil {
 			return nil, b.err
 		}

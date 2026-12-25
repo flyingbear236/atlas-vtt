@@ -130,10 +130,17 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 		b.set.Changes = nil
 		b.obstaclePatch(ss.Scenes[e.SceneID], oldFloor, next, patch)
 	}
-	err = s.persistLocked(write)
+	departures := effectClockBatch{ss: ss, clockTime: c.at}
+	if write.Full != nil {
+		err = s.stageDepartures(&departures, e.Kind == "sceneUpdate", "")
+	}
+	if err == nil {
+		err = s.persistLocked(write)
+	}
 	ss.finishEdit(err == nil)
 	s.finishCombatBoundary(ss, err == nil)
 	if err != nil {
+		departures.rollback()
 		restore()
 		if prev.Seq == 0 {
 			delete(ss.Receipts, stream)
@@ -143,8 +150,24 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 		s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось сохранить изменение истории"})
 		return
 	}
+	if departures.hasChanges() {
+		departures.publish(s, c.at)
+		s.refreshNPCsAfterClock(&departures, c.at)
+	}
 	s.pruneStoredReceipts(ss, stream)
 	ack := map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "sceneId": e.SceneID, "revision": sceneRevision(ss, e.SceneID)}
+	if e.Kind == "wardrobeApply" {
+		ids := map[string]bool{}
+		for _, x := range actual {
+			ids[x.Key.ID] = false
+		}
+		s.publishCharacterTokens(ss, ids)
+		s.refreshCharacterWatches(ss, ids, false)
+		s.publishBestiaryChanged(ss)
+		s.publishEdits(ss, e.SceneID)
+		s.send(p, ack)
+		return
+	}
 	if e.Kind == bestiaryEdit {
 		s.publishBestiaryChanged(ss)
 		s.publishEdits(ss, e.SceneID)
@@ -211,6 +234,9 @@ func (s *Server) traverseEditor(ss *Session, p *peer, c Command, stream, digest 
 // clock event runs while switching between the two recorded results.
 func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Time) (func(), error) {
 	sc := ss.Scenes[e.SceneID]
+	if e.Kind == "wardrobeApply" {
+		return ss.restoreWardrobe(actual)
+	}
 	if e.Kind == bestiaryEdit {
 		return ss.applyBestiaryEdit(e.SceneID, actual)
 	}
@@ -278,9 +304,9 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 			}
 		case "sceneInfo":
 			structure = true
-			info := editorSceneInfo{next.Name, next.Published, next.Cover}
+			info := editorSceneInfo{next.Name, next.Published, next.Cover, next.Background}
 			info, _, err = editValue(info, true, x)
-			next.Name, next.Published, next.Cover = info.Name, info.Published, info.Cover
+			next.Name, next.Published, next.Cover, next.Background = info.Name, info.Published, info.Cover, info.Background
 		case "editorSource":
 			if first {
 				sources = maps.Clone(sources)
@@ -305,9 +331,23 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 				}
 				actual[i] = x
 			}
-			err = editApply(characters, x)
+			if k.Component == "unplacedOwnerIds" {
+				current, ok := characters[k.ID]
+				if !ok {
+					return nil, errEditConflict
+				}
+				x.Key = editObject(k)
+				current.UnplacedOwnerIDs, _, err = editValue(current.UnplacedOwnerIDs, len(current.UnplacedOwnerIDs) > 0, x)
+				characters[k.ID] = current
+			} else {
+				err = editApply(characters, x)
+				for i := range characters[k.ID].TimedEffects {
+					restoreEffectAnchor(&characters[k.ID].TimedEffects[i], ss.CharacterInstances[k.ID].TimedEffects, now)
+				}
+			}
 			changedChars[k.ID] = true
 		case "editorAreas":
+			next.nextAreaClock = time.Time{}
 			next.Areas, _, err = editValue(next.Areas, true, x)
 			for i := range next.Areas {
 				next.Areas[i].anchor = now
@@ -332,7 +372,7 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 				}
 			}
 			err = editApply(next.NPCOrders, x)
-		case "editorZone", "zonePlaces", "editorActor":
+		case "editorZone", "zonePlaces", "editorActor", "editorNPCGroup":
 			if !copied["behavior"] {
 				if next.NPCBehavior == nil {
 					next.NPCBehavior = &npcBehavior{}
@@ -354,6 +394,14 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 				err = editApply(next.NPCBehavior.Zones, x)
 			case "editorActor":
 				err = editApply(next.NPCBehavior.Actors, x)
+			case "editorNPCGroup":
+				groups := slices.Clone(next.NPCBehavior.Groups)
+				if x.After == nil {
+					groups = slices.DeleteFunc(groups, func(g string) bool { return g == k.ID })
+				} else if !slices.Contains(groups, k.ID) {
+					groups = append(groups, k.ID)
+				}
+				next.NPCBehavior.Groups = groups
 			case "zonePlaces":
 				a, ok := next.NPCBehavior.Actors[k.ID]
 				if !ok {
@@ -433,6 +481,9 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 			return nil, errEditConflict
 		}
 		if next.NPCBehavior != nil {
+			if copied["editorNPCGroup"] {
+				next.NPCBehavior.Groups = next.NPCBehavior.groupNames()
+			}
 			if next.NPCBehavior.validate() != nil {
 				return nil, errEditConflict
 			}

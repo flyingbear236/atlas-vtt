@@ -27,6 +27,7 @@ import (
 // One outstanding reliable command per browser stream. Business receipts are
 // persisted before ACK; coalesced transform receipts persist on the next flush.
 type Receipt struct {
+	Generation        *generationResult   `json:"generation,omitempty"`
 	Seq               uint64              `json:"seq"`
 	Error             string              `json:"error,omitempty"`
 	RequirementFailed bool                `json:"requirementFailed,omitempty"`
@@ -163,14 +164,17 @@ type FloorProperties struct {
 }
 
 type Command struct {
-	CombatBoundary    *combatRequest `json:"combatBoundary,omitempty"`
-	Combat            *combatRequest `json:"combat,omitempty"`
-	BattleContext     string         `json:"battleContext,omitempty"`
-	Editor            *editorRequest `json:"editor,omitempty"`
-	Cooperative       bool           `json:"cooperative,omitempty"`
-	FinishChain       bool           `json:"finishChain,omitempty"`
-	EditorChunk       *editorChunk   `json:"editorChunk,omitempty"`
-	EditorElements    []elementEdit  `json:"editorElements,omitempty"`
+	Simulation        *simulationSettings `json:"simulation,omitempty"`
+	Background        *bool               `json:"background,omitempty"`
+	Generation        json.RawMessage     `json:"generation,omitempty"`
+	CombatBoundary    *combatRequest      `json:"combatBoundary,omitempty"`
+	Combat            *combatRequest      `json:"combat,omitempty"`
+	BattleContext     string              `json:"battleContext,omitempty"`
+	Editor            *editorRequest      `json:"editor,omitempty"`
+	Cooperative       bool                `json:"cooperative,omitempty"`
+	FinishChain       bool                `json:"finishChain,omitempty"`
+	EditorChunk       *editorChunk        `json:"editorChunk,omitempty"`
+	EditorElements    []elementEdit       `json:"editorElements,omitempty"`
 	assembled         bool
 	NPCTraffic        bool               `json:"npcTraffic,omitempty"`
 	NPCSpawn          *npcSpawnRequest   `json:"npcSpawn,omitempty"`
@@ -272,6 +276,7 @@ type Command struct {
 	CharacterWatch           uint64                      `json:"characterWatch,omitempty"`
 	CharacterName            string                      `json:"characterName,omitempty"`
 	CharacterDescription     *string                     `json:"characterDescription,omitempty"`
+	TraitID                  string                      `json:"traitId,omitempty"`
 	EffectID                 string                      `json:"effectId,omitempty"`
 	TimedEffectID            string                      `json:"timedEffectId,omitempty"`
 	ItemID                   string                      `json:"itemId,omitempty"`
@@ -353,10 +358,20 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		c.at = time.Now()
 	}
 	defer func() { s.flushNPCProjections(time.Now()) }()
+	s.simulationDeadlines(ss, c.at)
+	if ss.boundaryError() != nil {
+		s.send(p, map[string]any{"type": "storageError", "message": storageDegradedMessage})
+		return
+	}
+	defer s.afterSimulationCommand(ss, c, ss.CombatSceneID)
 	if c.Seq > 0 && s.diag.Enabled(slog.LevelInfo) {
 		if operation := s.beginDiagnosticOperation(ss, p, c); operation != nil {
 			defer s.finishDiagnosticOperation(ss, p, c, operation)
 		}
+	}
+	if c.Type == "generationQuery" {
+		s.generationQuery(ss, p, c)
+		return
 	}
 	if c.Type == "movementPreview" {
 		s.sendMovementPreview(ss, p, c)
@@ -400,7 +415,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		s.definitionCommand(ss, p, c)
 		return
 	}
-	if c.Type == "sceneCreate" || c.Type == "sceneUpdate" || c.Type == "sceneDelete" || c.Type == "memberUpdate" {
+	if c.Type == "simulationSet" || c.Type == "sceneCreate" || c.Type == "sceneUpdate" || c.Type == "sceneDelete" || c.Type == "memberUpdate" {
 		s.sceneCommand(ss, p, c)
 		return
 	}
@@ -469,6 +484,12 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	// During combat a drag is one authoritative final, including free movement.
 	if ss.CombatSceneID == sceneID && sceneID != "" && c.Type == "move" {
+		return
+	}
+	if why := ss.playerTimeIssue(p, c); why != "" {
+		if c.Seq != 0 {
+			s.rejectEdit(ss, p, c, stream, digest, receipt, errors.New(why))
+		}
 		return
 	}
 	if why := ss.combatIssue(c); why != "" {
@@ -872,7 +893,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 					preset = &definition
 				}
 				createdCharacterID = nextCharacterID(ss)
-				instance := registry.newCharacterInstance(createdCharacterID, preset)
+				instance, genErr := registry.newCharacterInstance(createdCharacterID, preset)
+				if genErr != nil {
+					issue = genErr.Error()
+					break
+				}
 				if preset == nil {
 					if name := strings.TrimSpace(c.CharacterName); name != "" {
 						instance.Name = name
@@ -1063,9 +1088,28 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 	}
 	poseChanged := (!maneuverChanged || c.Type == "properties") && !realtimeMove && (!exists || kind == "delete" || old.X != t.X || old.Y != t.Y || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs))
-	if issue == "" && poseChanged && scene.hasAuras() {
+	// Finish the old personal clock before capturing reversible contact
+	// changes. Undo may restore the token, but cannot undo elapsed time.
+	var departures *effectClockBatch
+	if issue == "" && kind == "delete" && ss.sim != nil && ss.sim.timers[old.CharacterInstanceID] {
+		cid := old.CharacterInstanceID
+		last := true
+		for ref := range ss.characterReferences[cid] {
+			if (ref.SceneID != scene.ID || ref.TokenID != old.ID) && ss.sim.real[ref.SceneID] != nil {
+				last = false
+				break
+			}
+		}
+		if last {
+			departures = &effectClockBatch{ss: ss, clockTime: c.at}
+			if err := departures.advance(cid, c.at, ss.realInterval(), false, false, true); err != nil {
+				issue = err.Error()
+			}
+		}
+	}
+	if issue == "" && poseChanged && ss.sceneHasAreaModifiers(scene) {
 		if moveEffects == nil {
-			moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
+			moveEffects = &effectClockBatch{ss: ss, clockTime: c.at}
 		}
 		if err := moveEffects.reconcileTokenPose(scene, t, kind != "delete"); err != nil {
 			issue = err.Error()
@@ -1142,6 +1186,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	if issue != "" {
 		if moveEffects != nil {
 			moveEffects.rollback()
+		}
+		if departures != nil {
+			departures.rollback()
 		}
 		scene.Initiative, ss.CombatSceneID, scene.Maneuver, scene.RealtimeMoveEpoch = oldInitiative, oldCombat, oldManeuver, oldEpoch
 		scene.Preparations = oldPreparations
@@ -1302,6 +1349,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if moveEffects != nil {
 				moveEffects.rollback()
 			}
+			if departures != nil {
+				departures.rollback()
+			}
 			if issue == "" && changed {
 				if c.Type == "create" {
 					delete(scene.Tokens, t.ID)
@@ -1343,6 +1393,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось записать изменения на диск. Команда не подтверждена; будет повторена"})
 			s.send(p, s.snapshotSceneForPeer(ss, p))
 			return
+		}
+		if issue == "" && departures != nil && departures.hasChanges() {
+			departures.publish(s, c.at)
 		}
 		if edited {
 			if restoreNPC != nil {
@@ -1490,7 +1543,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	var info editorSceneInfo
 	var sources map[string]CharacterTOMLSource
 	if previousScene != nil {
-		info = editorSceneInfo{previousScene.Name, previousScene.Published, previousScene.Cover}
+		info = editorSceneInfo{previousScene.Name, previousScene.Published, previousScene.Cover, previousScene.Background}
 	}
 	var issue, changedSceneID, changedMemberID string
 	characterAccessChanged := false
@@ -1500,6 +1553,14 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	var restore func()
 	switch {
 	case issue != "":
+	case c.Type == "simulationSet":
+		if c.Seq == 0 || c.Simulation == nil || !c.Simulation.valid() {
+			issue = "Некорректные настройки фоновой симуляции"
+			break
+		}
+		old := ss.Simulation
+		ss.Simulation = *c.Simulation
+		restore = func() { ss.Simulation = old }
 	case c.Type == "memberUpdate":
 		member := ss.Members[c.MemberID]
 		if member == nil || member.Revoked || c.GM == nil {
@@ -1540,6 +1601,9 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		}
 		changedSceneID = id()
 		scene := newScene(changedSceneID, name)
+		if c.Background != nil && ss.Simulation.Scope != "all" {
+			scene.Background = *c.Background
+		}
 		if c.SceneCover != nil {
 			scene.Cover = *c.SceneCover
 		}
@@ -1564,8 +1628,13 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Обложка не найдена в медиа кампании"
 			break
 		}
-		oldName, oldPublished, oldCover := scene.Name, scene.Published, scene.Cover
-		restore = func() { scene.Name, scene.Published, scene.Cover = oldName, oldPublished, oldCover }
+		oldName, oldPublished, oldCover, oldBackground := scene.Name, scene.Published, scene.Cover, scene.Background
+		restore = func() {
+			scene.Name, scene.Published, scene.Cover, scene.Background = oldName, oldPublished, oldCover, oldBackground
+		}
+		if c.Background != nil && ss.Simulation.Scope != "all" {
+			scene.Background = *c.Background
+		}
 		if c.SceneCover != nil {
 			scene.Cover = *c.SceneCover
 		}
@@ -1587,8 +1656,7 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 			issue = "Завершите бой перед удалением сцены"
 			break
 		}
-		if len(scene.Areas) > 0 {
-			issue = "Сначала удалите области воздействия"
+		if issue = ss.sceneRemovalIssue(scene.ID); issue != "" {
 			break
 		}
 		sources = map[string]CharacterTOMLSource{}
@@ -1660,11 +1728,23 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		}
 	}
 	saveErr := editErr
+	departures := effectClockBatch{ss: ss, clockTime: c.at}
+	if saveErr == nil && issue == "" {
+		disconnect := ""
+		if s.actor != nil && changedMemberID != "" && !memberIsGM(ss.Members[changedMemberID]) {
+			disconnect = changedMemberID
+		}
+		saveErr = s.stageDepartures(&departures, c.Type != "sceneCreate" && c.Type != "sceneDelete", disconnect)
+		if departures.hasChanges() {
+			ss.CharacterRevision++
+		}
+	}
 	if saveErr == nil {
 		saveErr = s.saveCampaignLocked(ss)
 	}
 	ss.finishEdit(saveErr == nil)
 	if saveErr != nil {
+		departures.rollback()
 		if restore != nil {
 			restore()
 		}
@@ -1683,6 +1763,10 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		}
 		s.send(p, map[string]any{"type": "saveError", "client": c.Client, "seq": c.Seq, "message": "Не удалось сохранить сцену. Команда не подтверждена; будет повторена"})
 		return
+	}
+	if departures.hasChanges() {
+		departures.publish(s, c.at)
+		s.refreshNPCsAfterClock(&departures, c.at)
 	}
 	if c.Seq > 0 && s.pruneStoredReceipts(ss, stream) {
 		s.dirty = true
@@ -1990,6 +2074,16 @@ func (s *Server) flushLocked() error {
 	// Never interpolate past a due effect or contact that the scheduler
 	// has not yet processed. It will catch up on its next wake.
 	now := time.Now()
+	if s.actor != nil {
+		s.simulationDeadlines(s.sessions[s.actor.id], now)
+	}
+	if s.storageDegraded {
+		for _, ss := range s.sessions {
+			if err := s.retryBoundary(ss, now); err != nil {
+				return err
+			}
+		}
+	}
 	if next := s.npcEvents.first(); next != nil && next.deadline().After(now) {
 		for _, route := range s.npcEvents {
 			s.checkpointNPC(route, now, true)
@@ -2044,10 +2138,17 @@ func (s *Server) stop() error {
 }
 func (s *Server) finishSimulation() error {
 	now := time.Now()
+	for _, ss := range s.sessions {
+		s.simulationDeadlines(ss, now)
+		if err := s.retryBoundary(ss, now); err != nil {
+			return err
+		}
+	}
 	if err := s.settleNPCEvents(now); err != nil {
 		return err
 	}
 	s.checkpointAllNPCs(now)
+	defer s.checkpointWaiting(now)()
 	if err := s.checkpointClocks(now); err != nil {
 		return err
 	}

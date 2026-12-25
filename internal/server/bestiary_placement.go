@@ -41,6 +41,7 @@ func (ss *Session) collectionTokens(req *npcSpawnRequest, r EffectiveRegistry) (
 		var src CharacterInstance
 		var owners []string
 		fresh := false
+		generate := false
 		switch op.Key[:2] {
 		case "p:":
 			if roots == nil {
@@ -50,15 +51,22 @@ func (ss *Session) collectionTokens(req *npcSpawnRequest, r EffectiveRegistry) (
 			if !ok || (ss.Bestiary.Hidden[key] && roots[key] == "") {
 				return nil, bad
 			}
+			if plan := r.generationPlan(); plan != nil {
+				_, generate = plan.presets[key]
+			}
 			src = ss.CharacterInstances[roots[key]]
 			if src.ID == "" {
 				src = pending[key]
 			}
 			if src.ID == "" {
+				generate = true
 				src = characterBase("", &p)
 				if !op.Copy {
-					src.ID = nextCharacterID(ss)
-					src.Appearance = r.presetAppearance(&p, id())
+					var err error
+					src, err = r.newCharacterInstance(nextCharacterID(ss), &p)
+					if err != nil {
+						return nil, err
+					}
 					src.Persistent, src.CollectionRoot, src.PlacementMode = true, true, "copy"
 					pending[key] = src
 					fresh = true
@@ -80,14 +88,23 @@ func (ss *Session) collectionTokens(req *npcSpawnRequest, r EffectiveRegistry) (
 		}
 		for i := range op.Count {
 			ch := src
-			if op.Copy {
-				ch = cloneCharacterInstance(src)
-				ch.ID = nextCharacterID(ss)
-				record, err := copyAppearance(src, r)
+			if op.Copy && generate {
+				var err error
+				ch, err = r.GenerateCharacter(nextCharacterID(ss), key, GenerationOverrides{}, id())
+				if src.ID != "" {
+					ch.CopySource = src.ID
+					ch.LocalBlocks = mechanicsBlock | inventoryBlock | effectsBlock | fieldsBlock
+				}
 				if err != nil {
 					return nil, err
 				}
-				ch.Appearance = record
+			} else if op.Copy {
+				ch = r.duplicateCharacter(src, nextCharacterID(ss), ss.Ruleset)
+				if op.Key[:2] == "p:" {
+					p := r.Presets[key]
+					ch.Appearance = r.presetAppearance(&p, id())
+					ch.OriginalAppearance = nil
+				}
 				ch.Persistent, ch.CollectionRoot, ch.PlacementMode = false, false, ""
 				ch.CopySource, ch.LocalBlocks = src.ID, 0
 				ch.UnplacedOwnerIDs = nil
@@ -154,7 +171,7 @@ func (sc *Scene) collectionPoints(floor string, req *npcSpawnRequest, size float
 					continue
 				}
 				p := geom.ScenePoint{X: center.X + float64(i)*size, Y: center.Y + float64(j)*size}
-				if geom.ValidNumber(p.X) && geom.ValidNumber(p.Y) && CanOccupyTokenPoint(sc, floor, p) {
+				if geom.ValidNumber(p.X) && geom.ValidNumber(p.Y) && req.fitsFloor(sc, floor, p, size) {
 					points = append(points, p)
 				}
 				if len(points) == req.Count {
@@ -163,5 +180,5 @@ func (sc *Scene) collectionPoints(floor string, req *npcSpawnRequest, size float
 			}
 		}
 	}
-	return nil, errors.New("Недостаточно свободного места для размещения")
+	return points, errors.New("Недостаточно свободного места для размещения")
 }

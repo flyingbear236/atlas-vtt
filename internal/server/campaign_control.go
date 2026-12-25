@@ -188,6 +188,7 @@ func (h *campaignHub) withReservations(ids map[string]bool, w http.ResponseWrite
 			hold := held[i]
 			a := hold.actor
 			if s.sessions[a.id] != nil {
+				a.local.refreshSimulation(a.local.sessions[a.id], time.Now())
 				a.publishCatalog()
 				s.sessions[a.id] = a.slot.head.Load()
 			} else {

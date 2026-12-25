@@ -254,11 +254,19 @@ func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 		}
 		// Older saves contain gameplay journals without reversible values.
 		// An existing encounter starts at the loaded state, including any prompt.
+		if h := ss.battle; h != nil && h.Scene != ss.CombatSceneID {
+			sc := ss.Scenes[ss.CombatSceneID]
+			if h.Scene != "" || sc == nil || sc.Maneuver == nil || sc.Maneuver.Phase != "contact" || len(h.Order) != 0 || h.Open != "" {
+				return false, fmt.Errorf("invalid combat history in session %s", sessionID)
+			}
+			ss.battle = ss.transitionHistory(time.UnixMilli(sc.GameMS))
+			migrated = true
+		}
 		if sc := ss.Scenes[ss.CombatSceneID]; sc != nil && ss.battle == nil {
 			h := newCombatHistory(sc.ID)
 			h.Boundary = "Состояние при обновлении сервера"
 			if sc.Maneuver != nil {
-				h.Open, h.Entrance, h.Deadline = sc.Maneuver.ID, true, time.Now().Add(actionStepLifetime)
+				h.Open, h.Entrance, h.Deadline = sc.Maneuver.ID, true, time.UnixMilli(sc.GameMS).Add(actionStepLifetime)
 			}
 			for _, pending := range ss.PendingActions {
 				if pending != nil && pending.SceneID == sc.ID && h.Open == "" {
@@ -288,6 +296,12 @@ func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 			return false, err
 		}
 		for characterID, instance := range ss.CharacterInstances {
+			if err := catalog.ValidateStored(instance.AutoAppearance); err != nil {
+				return false, fmt.Errorf("session %s character %q: %w", sessionID, characterID, err)
+			}
+			if err := catalog.ValidateStored(instance.OriginalAppearance); err != nil {
+				return false, fmt.Errorf("session %s character %q: %w", sessionID, characterID, err)
+			}
 			if err := catalog.ValidateStored(instance.Appearance); err != nil {
 				return false, fmt.Errorf("session %s character %q: %w", sessionID, characterID, err)
 			}
@@ -302,6 +316,14 @@ func (s *Server) initializeWithFog(fogIDs map[string]bool) (bool, error) {
 		}
 		if err := validateSessionDiceState(ss); err != nil {
 			return false, fmt.Errorf("invalid dice state in session %s: %w", sessionID, err)
+		}
+		// Legacy scene deletion left unanswerable prompts. Keep the journal
+		// and all committed costs, release only the obsolete wait.
+		for id, p := range ss.PendingActions {
+			if ss.Scenes[p.SceneID] == nil {
+				delete(ss.PendingActions, id)
+				migrated = true
+			}
 		}
 		ss.rebuildTimedRecipients(time.Now())
 		rebuildCharacterReferences(ss)
@@ -456,6 +478,10 @@ func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
 		for id := range ss.timedRecipients {
 			if len(ss.CharacterInstances[id].TimedEffects) == 0 {
 				delete(ss.timedRecipients, id)
+				if ss.sim != nil {
+					ss.sim.stopTimer(id)
+					ss.indexEffects(id)
+				}
 			}
 		}
 	}

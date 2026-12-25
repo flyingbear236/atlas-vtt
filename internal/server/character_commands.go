@@ -15,11 +15,11 @@ import (
 
 func characterCommandType(commandType string) bool {
 	switch commandType {
-	case "characterResetInheritance", "characterCreateSaved", "characterCreate", "characterLink", "characterSetPersistent", "characterNameSet",
+	case "wardrobeApply", "brushSave", "brushDelete", "characterResetInheritance", "characterCreateSaved", "characterCreate", "characterLink", "characterSetPersistent", "characterNameSet",
 		"characterStatSet", "characterStatReset", "characterResourceCurrentSet", "characterResourceCurrentReset",
 		"characterResourceInitialSet", "characterResourceAdd", "characterParameterAdd", "characterParameterRemove", "characterAvatarSet", "characterAvatarReset",
 		"characterActionAdd", "characterActionRemove", "characterEdit", "characterHotkeySet", "characterItemEquip", "characterItemAdd", "characterItemCreate",
-		"characterItemUpdate", "characterItemCopy", "characterItemRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove", "characterTraceEdit":
+		"characterItemUpdate", "characterItemCopy", "characterItemRemove", "characterTraitAdd", "characterTraitRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove", "characterTraceEdit":
 		return true
 	default:
 		return false
@@ -42,6 +42,7 @@ type characterTokenMutation struct {
 }
 
 type characterMutation struct {
+	oldBrushes           *map[string]campaignBrush
 	oldBestiary          *bestiaryFolders
 	session              *Session
 	oldRuleset           RulesetSnapshot
@@ -50,12 +51,16 @@ type characterMutation struct {
 	campaignTouched      bool
 	instances            map[string]characterInstanceBackup
 	token                *characterTokenMutation
+	tokenClock           *effectClockBatch
+	oldAreaDirty         bool
 	oldAssets            map[string]raster.Asset
 	oldItemArtwork       map[string]string
 	itemArtworkChanged   bool
 	changedCharacters    map[string]bool
 	registryChanged      bool
 	resultCharacterID    string
+	previewID            string
+	generation           *generationResult
 }
 
 func newCharacterMutation(session *Session) *characterMutation {
@@ -64,6 +69,7 @@ func newCharacterMutation(session *Session) *characterMutation {
 		oldRuleset:           cloneRulesetSnapshot(session.Ruleset),
 		oldRegistryRevision:  session.RegistryRevision,
 		oldCharacterRevision: session.CharacterRevision,
+		oldAreaDirty:         session.areaModifiersDirty,
 		instances:            map[string]characterInstanceBackup{},
 		changedCharacters:    map[string]bool{},
 	}
@@ -148,7 +154,51 @@ func (mutation *characterMutation) setToken(sceneID string, scene *Scene, old To
 	}
 }
 
+// A binding change, the final debit of the previous clock and the new
+// contacts must be one durable edit. The live indexes still own the old
+// timers until the command commits.
+func (mutation *characterMutation) stageTokenClock(at time.Time) error {
+	t := mutation.token
+	if t == nil || t.old.CharacterInstanceID == t.next.CharacterInstanceID {
+		return nil
+	}
+	ss := mutation.session
+	b := &effectClockBatch{ss: ss, clockTime: at}
+	mutation.tokenClock = b
+	if sim := ss.sim; sim != nil {
+		previous := sim.battle
+		next := previous
+		if t.sceneID == ss.CombatSceneID && initiativeContains(t.scene, t.next.ID) {
+			next = ss.combatants()
+		}
+		for _, cid := range []string{t.old.CharacterInstanceID, t.next.CharacterInstanceID} {
+			if !sim.timers[cid] || ss.CharacterInstances[cid].ID == "" || !next[cid] && ss.characterMode(cid) == realTime {
+				continue
+			}
+			if err := b.advance(cid, at, ss.realInterval(), false, next[cid], true); err != nil {
+				return err
+			}
+			if b.backlog {
+				return errClockBacklog
+			}
+		}
+		sim.battle = next
+		defer func() { sim.battle = previous }()
+		if next[t.next.CharacterInstanceID] != previous[t.next.CharacterInstanceID] || next[t.old.CharacterInstanceID] != previous[t.old.CharacterInstanceID] {
+			ss.areaModifiersDirty = true
+		}
+	}
+	return b.reconcileAreaModifiers(false)
+}
+
 func (mutation *characterMutation) rollback() {
+	if mutation.tokenClock != nil {
+		mutation.tokenClock.rollback()
+	}
+	mutation.session.areaModifiersDirty = mutation.oldAreaDirty
+	if mutation.oldBrushes != nil {
+		mutation.session.Brushes = *mutation.oldBrushes
+	}
 	if mutation.oldBestiary != nil {
 		mutation.session.Bestiary = *mutation.oldBestiary
 	}
@@ -233,13 +283,13 @@ func nextCharacterID(session *Session) string {
 }
 
 func applyCharacterCommand(session *Session, member *Member, sceneID string, command Command, mutation *characterMutation) error {
-	admin := command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterCreate" || command.Type == "characterLink" ||
+	admin := command.Type == "wardrobeApply" || command.Type == "brushSave" || command.Type == "brushDelete" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterCreate" || command.Type == "characterLink" ||
 		command.Type == "characterSetPersistent" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" ||
 		command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" ||
 		command.Type == "characterStatSet" || command.Type == "characterStatReset" ||
 		command.Type == "characterActionAdd" || command.Type == "characterActionRemove" || command.Type == "characterTraceEdit" ||
 		command.Type == "characterTimedEffectRemove" || command.Type == "characterItemAdd" || command.Type == "characterItemCreate" ||
-		command.Type == "characterItemUpdate" || command.Type == "characterItemCopy" || command.Type == "characterItemRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove"
+		command.Type == "characterItemUpdate" || command.Type == "characterItemCopy" || command.Type == "characterItemRemove" || command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove"
 	if admin && !memberIsGM(member) {
 		return errors.New("action is available to the GM")
 	}
@@ -249,6 +299,10 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		return err
 	}
 	switch command.Type {
+	case "wardrobeApply":
+		return mutation.applyWardrobe(member, sceneID, command, registry)
+	case "brushSave", "brushDelete":
+		return mutation.editBrush(command, registry)
 	case "characterHotkeySet":
 		return applyCharacterHotkey(session, member, command, registry, mutation)
 	case "characterItemUpdate", "characterItemCopy":
@@ -292,7 +346,12 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		if command.CharacterDefinitionID != "" {
 			return errors.New("use TOML import for character definitions")
 		}
-		instance, err := createCharacterInstance(session, command, registry)
+		var instance CharacterInstance
+		if command.Generation != nil {
+			instance, mutation.previewID, err = session.confirmedCharacter(member.ID, command)
+		} else {
+			instance, err = createCharacterInstance(session, command, registry)
+		}
 		if err != nil {
 			return err
 		}
@@ -348,6 +407,31 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		c.Inventory = slices.Delete(c.Inventory, index, index+1)
 		mutation.setInstance(c)
 		mutation.resultCharacterID = c.ID
+	case "characterTraitAdd", "characterTraitRemove":
+		if command.ExpectedRegistryRevision == nil || *command.ExpectedRegistryRevision != session.RegistryRevision {
+			return problem("revision_conflict", "expectedRegistryRevision", "Правила изменились, откройте лист повторно")
+		}
+		c, ok := session.CharacterInstances[command.CharacterID]
+		if !ok {
+			return errors.New("Персонаж не найден")
+		}
+		next, err := registry.setTrait(c, command.TraitID, command.Type == "characterTraitAdd")
+		if err != nil {
+			return err
+		}
+		if next.Generation != c.Generation {
+			mutation.setInstance(next)
+			mutation.generation = &generationResult{Rewards: map[string][]string{}}
+			for k, ids := range next.Generation.Rewards {
+				if c.Generation != nil {
+					if _, ok := c.Generation.Rewards[k]; ok {
+						continue
+					}
+				}
+				mutation.generation.Rewards[k] = ids
+			}
+		}
+		mutation.resultCharacterID = c.ID
 	case "characterEffectAdd", "characterEffectRemove":
 		c, ok := session.CharacterInstances[command.CharacterID]
 		if !ok {
@@ -385,8 +469,8 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		mutation.setInstance(c)
 		mutation.resultCharacterID = c.ID
 	case "characterItemEquip":
-		if !memberIsGM(member) && session.CombatSceneID != "" {
-			if err := session.characterCombatError(session.Scenes[session.CombatSceneID], member, command.CharacterID); err != nil && characterHasControllableToken(session, session.Scenes[session.CombatSceneID], member, command.CharacterID) {
+		if !memberIsGM(member) && session.inBattle(command.CharacterID) {
+			if err := session.characterCombatError(session.Scenes[session.CombatSceneID], member, command.CharacterID); err != nil {
 				return err
 			}
 		}
@@ -530,7 +614,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		mutation.resultCharacterID = command.CharacterID
 	case "characterResourceCurrentSet":
-		if session.CombatSceneID != "" && (registry.Stats[command.StatID].Budget || registry.Stats[command.StatID].Movement && movementBudgetRequired(session, session.Scenes[session.CombatSceneID])) && !memberIsGM(member) {
+		if session.inBattle(command.CharacterID) && (registry.Stats[command.StatID].Budget || registry.Stats[command.StatID].Movement && movementBudgetRequired(session, session.Scenes[session.CombatSceneID])) && !memberIsGM(member) {
 			return errors.New("боевой ресурс изменяется игровыми действиями")
 		}
 		if command.StatValue == nil {
@@ -565,7 +649,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		mutation.resultCharacterID = command.CharacterID
 	case "characterResourceCurrentReset":
-		if session.CombatSceneID != "" && (registry.Stats[command.StatID].Budget || registry.Stats[command.StatID].Movement && movementBudgetRequired(session, session.Scenes[session.CombatSceneID])) && !memberIsGM(member) {
+		if session.inBattle(command.CharacterID) && (registry.Stats[command.StatID].Budget || registry.Stats[command.StatID].Movement && movementBudgetRequired(session, session.Scenes[session.CombatSceneID])) && !memberIsGM(member) {
 			return errors.New("боевой ресурс изменяется игровыми действиями")
 		}
 		if err := defs.ValidateID(command.StatID); err != nil {
@@ -832,7 +916,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 	}
 	switch command.Type {
-	case "characterResetInheritance", "characterCreate", "characterEdit", "characterNameSet", "characterStatSet", "characterStatReset", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterItemRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove", "characterTraceEdit",
+	case "characterResetInheritance", "characterCreate", "characterEdit", "characterNameSet", "characterStatSet", "characterStatReset", "characterItemEquip", "characterItemAdd", "characterItemCreate", "characterItemRemove", "characterTraitAdd", "characterTraitRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove", "characterTraceEdit",
 		"characterResourceInitialSet", "characterResourceCurrentSet", "characterResourceCurrentReset":
 		if registry.statPlan == nil {
 			break
@@ -859,6 +943,9 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 }
 
 func (s *Server) characterCommand(session *Session, peer *peer, command Command) {
+	if command.at.IsZero() {
+		command.at = time.Now()
+	}
 	if session.Receipts == nil {
 		session.Receipts = map[string]Receipt{}
 	}
@@ -867,8 +954,24 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	encoded, _ := json.Marshal(command)
 	sum := sha256.Sum256(encoded)
 	digest := hex.EncodeToString(sum[:])
+	wardrobe := command.Type == "wardrobeApply"
+	trait := command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove"
+	brush := command.Type == "brushSave" || command.Type == "brushDelete"
+	confirm := command.Type == "characterCreateSaved" && command.Generation != nil
+	special := wardrobe || brush || confirm || trait
+	authorized := generationGM(session, peer, command)
 	ack := func(receipt Receipt) {
-		s.send(peer, map[string]any{"type": "ack", "client": command.Client, "seq": command.Seq, "error": receipt.Error, "characterId": receipt.CharacterID, "registryRevision": session.RegistryRevision})
+		reply := map[string]any{"type": "ack", "client": command.Client, "seq": command.Seq, "error": receipt.Error, "characterId": receipt.CharacterID, "registryRevision": session.RegistryRevision}
+		if special {
+			if authorized {
+				reply["generation"] = receipt.Generation
+			} else {
+				reply["error"] = "Доступно ведущему"
+				delete(reply, "characterId")
+				reply["generation"] = &generationResult{Problem: problem("forbidden", "generation", "Доступно ведущему")}
+			}
+		}
+		s.send(peer, reply)
 	}
 	if command.Seq == 0 || command.Client == "" || len(command.Client) > 80 {
 		s.send(peer, map[string]string{"type": "fatal", "message": "Некорректный поток команд"})
@@ -895,7 +998,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	}
 	var changes *changeBuilder
 	switch command.Type {
-	case "characterResourceCurrentSet", "characterResourceCurrentReset", "characterItemEquip", "characterItemRemove", "characterItemAdd", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove":
+	case "characterResourceCurrentSet", "characterResourceCurrentReset", "characterItemEquip", "characterItemRemove", "characterItemAdd", "characterTraitAdd", "characterTraitRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove":
 		// The same sheet may be open on another scene. Scope gameplay by
 		// the affected character, never by a client-supplied scene override.
 		if session.CombatSceneID != "" {
@@ -911,24 +1014,59 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	}
 	// Slot assignments are independent of any pending action and its battle revision.
 	var issue string
-	if command.Type != "characterHotkeySet" {
+	if why := session.playerTimeIssue(peer, command); why != "" {
+		issue = why
+	} else if special && !authorized {
+		issue = "Доступно ведущему"
+	} else if wardrobe && (sceneID != peer.sceneID || session.Scenes[sceneID] == nil) {
+		issue = "Сцена недоступна"
+	} else if command.Type != "characterHotkeySet" && !wardrobe && !brush {
+		if changes != nil && session.CombatSceneID != "" {
+			command.SceneID = sceneID
+		}
 		issue = session.combatIssue(command)
 	}
 	if issue == "" && command.Collection != nil && (!memberIsGM(peer.member) || peer.playerPreview) {
 		issue = "Действие доступно ведущему"
 	}
-	if issue == "" && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove" || command.Type == "characterHotkeySet") && peer.playerPreview {
+	if issue == "" && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove" || command.Type == "characterHotkeySet") && peer.playerPreview {
 		issue = "Действие доступно ведущему"
 	} else if issue == "" {
-		if err := applyCharacterCommand(session, peer.member, sceneID, command, mutation); err != nil {
+		err := applyCharacterCommand(session, peer.member, sceneID, command, mutation)
+		if err == nil {
+			err = mutation.stageTokenClock(command.at)
+		}
+		if err != nil {
 			issue = err.Error()
+			if special {
+				mutation.generation = &generationResult{Problem: generationIssue(err, "characterId")}
+			}
 			mutation.rollback()
 		}
 	}
 	if mutation.oldBestiary != nil || mutation.registryChanged || mutation.itemArtworkChanged || mutation.token != nil || mutation.oldAssets != nil {
 		changes = nil
 	}
-	if issue == "" && session.CombatSceneID != "" && (changes == nil || sceneID != session.CombatSceneID) {
+	editorHistory := wardrobe || (trait || confirm) && session.CombatSceneID == "" && session.Scenes[peer.sceneID] != nil
+	if issue == "" && editorHistory && len(mutation.instances) > 0 {
+		sc := session.Scenes[peer.sceneID]
+		b := session.editBuilder(sc, peer.member.ID, command, stream, digest, sc.Revision)
+		for _, key := range defs.SortedIDs(mutation.instances) {
+			prev, after := mutation.instances[key], session.CharacterInstances[key]
+			if wardrobe {
+				b.record(changeKey{SceneID: sc.ID, Entity: "wardrobe", ID: key}, lookOf(prev.instance), true, lookOf(after), true)
+			} else {
+				b.record(changeKey{SceneID: sc.ID, Entity: "editorCharacter", ID: key}, prev.instance, prev.existed, after, true)
+			}
+		}
+		if err := session.recordEdit(b, ""); err != nil {
+			session.finishEdit(false)
+			mutation.rollback()
+			issue = err.Error()
+			mutation.generation = &generationResult{Problem: generationIssue(err, "ids")}
+		}
+	}
+	if issue == "" && !wardrobe && mutation.oldBrushes == nil && session.CombatSceneID != "" && (changes == nil || sceneID != session.CombatSceneID) {
 		var edits []stateChange
 		if mutation.token != nil {
 			edits = append(edits, stateChange{Key: changeKey{Entity: "editorToken", ID: mutation.token.old.ID}})
@@ -954,6 +1092,23 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		resultCharacterID = ""
 	}
 	receipt := Receipt{Seq: command.Seq, Error: issue, Digest: digest, Updated: time.Now().Unix(), CharacterID: resultCharacterID}
+	if special {
+		if mutation.generation == nil {
+			mutation.generation = &generationResult{}
+		}
+		result := mutation.generation
+		if issue != "" && result.Problem == nil {
+			result.Problem = problem("invalid_request", "generation", issue)
+		}
+		if issue == "" {
+			result.Revision = session.CharacterRevision
+			for key := range mutation.changedCharacters {
+				result.Changed = append(result.Changed, key)
+			}
+			slices.Sort(result.Changed)
+		}
+		receipt.Generation = result
+	}
 	session.Receipts[stream] = receipt
 	s.dirty = true
 	if changes != nil && issue == "" {
@@ -963,6 +1118,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		}
 	}
 	if err := changes.save(s, session); err != nil {
+		if editorHistory {
+			session.finishEdit(false)
+		}
 		s.finishCombatBoundary(session, false)
 		if issue == "" {
 			mutation.rollback()
@@ -985,6 +1143,23 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	}
 	s.finishCombatBoundary(session, true)
 	if issue == "" {
+		delete(session.generationDrafts, mutation.previewID)
+		if b := mutation.tokenClock; b != nil {
+			if session.sim != nil {
+				s.syncBattleClocks(session, command.at)
+				for cid := range b.changed {
+					if session.characterMode(cid) != realTime {
+						session.sim.stopTimer(cid)
+					}
+				}
+			}
+			b.publish(s, command.at)
+			s.refreshNPCsAfterClock(b, command.at)
+		}
+		if editorHistory && session.editing != nil {
+			session.finishEdit(true)
+			s.publishEdits(session, peer.sceneID)
+		}
 		if command.Type == "characterTimedEffectRemove" {
 			session.trackTimedCharacter(command.CharacterID, time.Now())
 		}
@@ -1000,18 +1175,18 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 				s.publishMapState(session, sc)
 			}
 		}
-		if command.Type == "characterResetInheritance" || command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
+		if wardrobe || command.Type == "characterResetInheritance" || command.Type == "characterAvatarSet" || command.Type == "characterAvatarReset" || command.Type == "characterEdit" {
 			s.publishCharacterTokens(session, mutation.changedCharacters)
 		}
 		derivedResourcesChanged := session.Ruleset.Registry.statPlan != nil &&
 			(command.Type == "characterResetInheritance" || command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterNameSet" ||
 				command.Type == "characterItemEquip" || command.Type == "characterTimedEffectRemove" || command.Type == "characterItemAdd" ||
-				command.Type == "characterItemCreate" || command.Type == "characterItemCopy" || command.Type == "characterItemRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterTraceEdit")
+				command.Type == "characterItemCreate" || command.Type == "characterItemCopy" || command.Type == "characterItemRemove" || command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterTraceEdit")
 		if derivedResourcesChanged || command.Type == "characterResourceCurrentSet" || command.Type == "characterResourceCurrentReset" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" || command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" {
 			s.publishCharacterDisplayChanged(session, mutation.changedCharacters)
 		}
 		// Committed equipment and explicit stat changes share the same feedback.
-		if !mutation.registryChanged && len(mutation.instances) > 0 && command.Type != "characterHotkeySet" {
+		if !wardrobe && !mutation.registryChanged && len(mutation.instances) > 0 && command.Type != "characterHotkeySet" {
 			if registry, err := rollRegistry(session); err == nil {
 				changes := map[string][]actionImpact{}
 				for cid, before := range mutation.instances {
@@ -1025,7 +1200,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			}
 		}
 		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
-		if mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {
+		if wardrobe && characterChanged || mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {
 			s.publishBestiaryChanged(session)
 		}
 	}

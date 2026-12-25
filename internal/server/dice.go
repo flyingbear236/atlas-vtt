@@ -439,7 +439,8 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	}
 	var actionRequest *ActionExecutionRequest
 	var selectedTarget string
-	if command.Type == "actionExecute" && session.combatIssue(command) == "" && command.invalidActionDigest == "" && (command.Action == nil) != (command.ActionStep == nil) &&
+	timeIssue := session.playerTimeIssue(peer, command)
+	if timeIssue == "" && command.Type == "actionExecute" && session.combatIssue(command) == "" && command.invalidActionDigest == "" && (command.Action == nil) != (command.ActionStep == nil) &&
 		previewContextMatches(peer, command) && command.SceneID == peer.sceneID {
 		actionRequest = command.Action
 		if step := command.ActionStep; step != nil && !step.Cancel {
@@ -466,7 +467,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	}
 	// Resolve deadlines on the actor and target before reading their stats.
 	// Replays above return the stored receipt without re-entering this path.
-	if actionRequest != nil && session.CombatSceneID == "" && len(session.timedRecipients) > 0 {
+	if actionRequest != nil && len(session.realRecipients()) > 0 {
 		now := command.at
 		b := effectClockBatch{ss: session}
 		req := actionRequest
@@ -478,7 +479,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 			ids = append(ids, selectedTarget)
 		}
 		for _, id := range ids {
-			if session.timedRecipients[id] {
+			if session.realRecipients()[id] {
 				if err := b.advance(id, now, session.realInterval(), false, false, false); err != nil {
 					b.rollback()
 					s.send(peer, map[string]any{"type": "saveError", "client": command.Client, "seq": command.Seq, "message": "Не удалось обработать время персонажа"})
@@ -502,7 +503,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 	issue := ""
 	var requirement *unmetRequirement
 	sceneID := peer.sceneID
-	if sceneID == "" || command.SceneID != "" && command.SceneID != sceneID {
+	if timeIssue != "" {
+		issue = timeIssue
+	} else if sceneID == "" || command.SceneID != "" && command.SceneID != sceneID {
 		issue = "Бросок требует подписки на указанную сцену"
 	} else if why := session.combatIssue(command); command.Type == "actionExecute" && why != "" {
 		issue = why
