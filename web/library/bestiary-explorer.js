@@ -154,9 +154,9 @@ export class BestiaryExplorer {
   for(let f=path;f;f=libraryParent(f)){this.expanded.add(f);this.collapsed.delete(f);}
   this.collapsed.delete('');
  }
- changeFolder(path,travel=false){
+ changeFolder(path,travel=false,activateFloor=true){
   if(!this.tree.nodes.has(path))return;
-  if(this.panel.tab==='scene'&&this.panel.byFloor&&path)this.panel.o.setFloor(decodeURIComponent(path.split('/')[0]));
+  if(activateFloor&&this.panel.tab==='scene'&&this.panel.byFloor&&path)this.panel.o.setFloor(decodeURIComponent(path.split('/')[0]));
   this.visitFolder(path,travel);
   this.clearSelection();this.panel.query='';
   this.panel.search.value='';this.render();this.panel.filter();
@@ -177,7 +177,7 @@ export class BestiaryExplorer {
     (collection&&n.path?btn('folderMenu',icon('more'),'icon small',attrs+' aria-label="Действия с папкой"'):'')+'</div>'+
     (open?n.children.map(c=>branch(c,depth+1)).join(''):'')+
     (open&&n.kind==='floor'?this.panel.o.imageLayers(decodeURIComponent(n.path)).map(l=>
-     '<div class="tree-row" style="--depth:2">'+btn('images','↗ '+icon('image')+'<span>'+esc(l.name)+'</span>','tree-open',
+     '<div class="tree-row" style="--depth:2">'+btn('images',icon('image')+'<span>'+esc(l.name)+'</span>','tree-open',
       attrs+' data-layer="'+esc(l.id)+'" data-tip="Открыть в сцене · '+esc(l.name)+'"')+'</div>').join(''):'');
   };
   // In build mode the real layer tree moves between the two panels. Only
@@ -213,9 +213,7 @@ export class BestiaryExplorer {
   const p=this.panel;
   if(!p.loaded){p.treeTarget={floor,token};return;}
   const path=p.byFloor&&!p.flat?encodeURIComponent(floor)+'/tokens':'';
-  if(!path)p.o.setFloor(floor);
-  if(token)p.showKeys('scene',path,['t:'+token]);
-  else this.changeFolder(path);
+  p.showKeys('scene',path,['t:'+token]);
  }
  address(){
   this.navigation.render(this.panel.tab==='scene'?'На сцене':this.tree.root.name,path=>this.tree.labels.get(path));

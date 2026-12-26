@@ -24,22 +24,24 @@ const glyphs={
   brush:'<path d="M9 13 18 3a2.1 2.1 0 0 1 3 3L11 16M11 16c0 3-3 5-9 5 3-2 1-5 4-7a3 3 0 0 1 5 2Z"/>',
   polygon:'<path d="m4 10 7-7 9 6-3 12H7Z"/>',
   target:'<circle cx="12" cy="12" r="8"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/>',
-  layers:'<path d="m12 3 10 5-10 5L2 8Zm-10 10 10 5 10-5M2 18l10 5 10-5"/>',
-  link:'<path d="M6 18 18 6M7 6h11v11"/>'
+  layers:'<path d="m12 3 10 5-10 5L2 8Zm-10 10 10 5 10-5M2 18l10 5 10-5"/>'
 };
 const icon=name=>`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyphs[name]}</svg>`;
-function action(name,title,onClick){const b=document.createElement('button');b.type='button';b.className='tree-action';b.innerHTML=icon(name);if(/^(Скрыть|Заблокировать|Действия)/.test(title))b.dataset.hover='true';b.title=title;b.setAttribute('aria-label',title);b.onclick=e=>{e.stopPropagation();onClick();};return b;}
-function lockButton(locked,subject,change){
-  const button=action(locked?'lock':'unlock',(locked?'Разблокировать ':'Заблокировать ')+subject,()=>change(!locked));
-  button.classList.add('tree-lock');
-  button.setAttribute('aria-pressed',String(locked));
-  return button;
+function action(name,title,onClick){const b=document.createElement('button');b.type='button';b.className='tree-action';b.innerHTML=icon(name);b.title=title;b.setAttribute('aria-label',title);b.onclick=e=>{e.stopPropagation();onClick();};return b;}
+function appendImageControls(row,subject,visible,locked,change){
+  const eye=action(visible?'eye':'eye-off',(visible?'Скрыть ':'Показать ')+subject,()=>change({visible:!visible}));
+  const lock=action(locked?'lock':'unlock',(locked?'Разблокировать ':'Заблокировать ')+subject,()=>change({locked:!locked}));
+  lock.classList.add('tree-lock');
+  if(visible)eye.dataset.hover='true';
+  else eye.dataset.invisible='';
+  if(!locked)lock.dataset.hover='true';
+  row.append(eye,lock);
 }
 const text=(tag,className,value)=>{const el=document.createElement(tag);el.className=className;el.textContent=value;if(className==='tree-item-name')el.title=value;return el;};
 
 export class SceneTreeRuntime{
-  constructor(elements,{queue,selectElement,selectTransition,openTokens,openImages,pickLayer,setFloor,getFloor,focusElement,updateTransition,setWalkableTool,getWalkableTool,setRenderBoundsTool,getRenderBoundsTool,openObjectEditor,objectActionMenuItems}){
-    Object.assign(this,{elements,queue,selectElement,selectTransition,openTokens,openImages,pickLayer,setFloor,getFloor,focusElement,updateTransition:updateTransition||(()=>false)});
+  constructor(elements,{queue,selectElement,selectTransition,openTokens,pickLayer,setFloor,getFloor,focusElement,updateTransition,setWalkableTool,getWalkableTool,setRenderBoundsTool,getRenderBoundsTool,openObjectEditor,objectActionMenuItems}){
+    Object.assign(this,{elements,queue,selectElement,selectTransition,openTokens,pickLayer,setFloor,getFloor,focusElement,updateTransition:updateTransition||(()=>false)});
     this.setWalkableTool=setWalkableTool||(()=>{});this.getWalkableTool=getWalkableTool||(()=> '');this.setRenderBoundsTool=setRenderBoundsTool||(()=>{});this.getRenderBoundsTool=getRenderBoundsTool||(()=> '');
     this.openObjectEditor=openObjectEditor||(()=>{});this.objectActionMenuItems=objectActionMenuItems||(()=>[]);this.state=null;this.structureKey='';this.rebuilds=0;this.elementRows=new Map();this.floorSections=new Map();this.selectedElement='';this.selectedTransition='';this.currentFloor='';
     this.section='layers';this.expandedFloors=new Set();this.collapsedLayers=new Set();this.expandedAreas=new Set();this.initializedScene='';this.drag=null;this.dragTarget=null;this.hoverTimer=null;this.scrollFrame=0;this.contextMenu=null;
@@ -314,15 +316,9 @@ export class SceneTreeRuntime{
     const rename=this.branchHeader(head,'layer',layer.id,displayName,expanded,()=>this.toggleLayer(layer),
       label=>this.rename(label,displayName,name=>this.renameLayer(layer,name)));
     if(layer.kind==='visual'){
-      const visibility=action(layer.visible?'eye':'eye-off',layer.visible?'Скрыть слой':'Показать слой',()=>this.queue('layerUpdate',{layer:{id:layer.id},layerProperties:{visible:!layer.visible}}));
-      if(!layer.visible)visibility.dataset.invisible='';
-      head.append(visibility);
-      head.append(lockButton(!!layer.locked,'слой',locked=>this.queue('layerUpdate',{layer:{id:layer.id},layerProperties:{locked}})));
-      const jump=action('link','Перейти к слою на карте',()=>this.openImages(layer));
-      jump.classList.add('tree-image-link');head.append(jump);
+      appendImageControls(head,'слой',layer.visible,layer.locked,layerProperties=>this.queue('layerUpdate',{layer:{id:layer.id},layerProperties}));
     }else{
-      const jump=action('link','Перейти к персонажам этажа',()=>this.openTokens(layer.floorId));
-      jump.classList.add('tree-token-link');head.append(text('small','tree-token-count',''),jump);
+      head.append(text('small','tree-token-count',''));
     }
     const menus=[['Переименовать',rename],['На самый верх',()=>this.moveLayerZ(layer,true)],['В самый низ',()=>this.moveLayerZ(layer,false)]];
     if(layer.kind==='visual')menus.unshift(['Показать / скрыть',()=>this.queue('layerUpdate',{layer:{id:layer.id},layerProperties:{visible:!layer.visible}})],[layer.locked?'Разблокировать слой':'Заблокировать слой',()=>this.queue('layerUpdate',{layer:{id:layer.id},layerProperties:{locked:!layer.locked}})]);
@@ -339,10 +335,7 @@ export class SceneTreeRuntime{
     const interactive=isSceneObject(el);
     row.append(iconNode(interactive?'object':'image'));if(interactive)row.classList.add('tree-interactive-object');
     const name=text('span','tree-item-name',el.name||'Изображение');row.append(name);row.onclick=()=>{if(assetLocked(this.state,el))return;this.setFloor(el.floorId,true);this.selectElement(el.id);};row.onpointerdown=e=>{if(e.button===0&&!e.target.closest('button')){e.preventDefault();this.startDrag(e,'image',el.id);}};
-    const visibility=action(el.visible?'eye':'eye-off',el.visible?'Скрыть изображение':'Показать изображение',()=>this.elementChange(el.id,{visible:!el.visible}));
-    if(!el.visible)visibility.dataset.invisible='';
-    row.append(visibility);
-    row.append(lockButton(assetLocked(this.state,el),'изображение',locked=>this.elementChange(el.id,{locked})));
+    appendImageControls(row,'изображение',el.visible,assetLocked(this.state,el),properties=>this.elementChange(el.id,properties));
     this.rowContext(row,()=>this.imageMenuItems(this.state.elements[el.id]||el),{kind:'image',id:el.id});return row;
   }
   imageMenuItems(el){

@@ -20,9 +20,15 @@ function phaseIcon(status){
  return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 }
 
-export function actionStepIntent(progress, choiceId='', cancel=false, sourceId=''){
+export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='',requestId=''){
  if(!progress?.id||!progress.stepId||!Number.isSafeInteger(progress.version)||progress.version<1)return null;
  const intent={executionId:progress.id,version:progress.version,stepId:progress.stepId};
+ if(progress.check){
+  if(cancel||!requestId||!progress.canContinue||!progress.check.sides.some(s=>s.requestId===requestId))return null;
+  if(progress.stepKind==='check'&&!choiceId)return {...intent,requestId};
+  if(progress.stepKind==='reroll'&&['reroll','keep'].includes(choiceId))return {...intent,requestId,choiceId};
+  return null;
+ }
  if(cancel)return {...intent,cancel:true};
  if(!progress.canContinue)return null;
  if(progress.stepKind==='roll'&&!choiceId)return intent;
@@ -68,7 +74,8 @@ export function maneuverProgressView(view){
 }
 
 export class ActionProgressPanel {
- constructor(parent,{inlineRoots=()=>[],submit,pickTarget,isPending,isStarting,notify,cancelPreparation}){
+ constructor(parent,{inlineRoots=()=>[],submit,pickTarget,isPending,isStarting,notify,cancelPreparation,rollHUD}){
+  this.rollHUD=rollHUD;
   Object.assign(this,{inlineRoots,submit,pickTarget,commandPending:isPending,isStarting,notify,cancelPreparation});
   this.sceneId='';this.maneuver=null;this.preparations=[];this.rows=new Map();this.presentations=new Map();this.inline=new WeakMap();
   this.firstRolls=new WeakMap();this.firstRollsAfterPresentation=new Map();this.lastResults=new Map();
@@ -85,6 +92,7 @@ export class ActionProgressPanel {
  setScene(sceneId,visible=true){
   const next=visible?sceneId:'';
   if(this.sceneId===next)return;
+  this.rollHUD?.reset();
   this.sceneId=next;this.maneuver=null;this.preparations=[];this.maneuverKey='';
   this.rows.clear();this.presentations.clear();this.firstRolls=new WeakMap();this.firstRollsAfterPresentation.clear();this.lastResults.clear();
   this.render();
@@ -165,6 +173,11 @@ export class ActionProgressPanel {
   this.render();
  }
  render(){
+  this.rollHUD?.render(this.rows,id=>this.isPending(id),(progress,choice,request,cancel)=>{
+   if(this.rows.get(progress.id)!==progress||this.isPending(progress.id))return;
+   const intent=actionStepIntent(progress,choice,cancel,'',request);
+   if(intent&&this.submit(this.sceneId,intent,progress))this.render();
+  });
   const focused=document.activeElement?.closest?.('.action-progress-panel,[data-action-phases]')?document.activeElement.dataset.stepControl:'';
   const inlineRows=new Set();
   const slots=this.inlineRoots().flatMap(root=>[...root.querySelectorAll('[data-action-phases]')]);
@@ -186,7 +199,8 @@ export class ActionProgressPanel {
    const phases=action.phases.filter(phase=>phase.kind!=='target');
    const single=phases.length<=1;
    const currentPhase=phases.find(phase=>phase.id===progress?.phaseId);
-   const canRoll=progress?.stepKind==='roll'&&progress.canContinue&&!action.disabled;
+   const inHUD=this.rollHUD?.accepts(progress);
+   const canRoll=!inHUD&&progress?.stepKind==='roll'&&progress.canContinue&&!action.disabled;
    // A single visible roll uses the action header itself, even if an earlier
    // automatic step meant that the initial click could not submit that roll.
    const headerRoll=single&&!!currentPhase&&canRoll&&!!action.setHeaderRoll;
@@ -206,7 +220,7 @@ export class ActionProgressPanel {
      const first=!progress&&index===0;
      const completed=!current&&progress?.phaseResults?.[phase.id];
      const roll=current&&progress.stepKind==='roll';
-     const buttonNeeded=action.manual||!!progress;
+     const buttonNeeded=!inHUD&&(action.manual||!!progress);
      const row=element(buttonNeeded?'button':'div');row.className='action-phase-row'+(buttonNeeded?' action-phase-button':'');
      const status=completed?'done':current?'current':first?'ready':'locked';
      row.dataset.phaseState=status;
@@ -231,7 +245,8 @@ export class ActionProgressPanel {
      row.append(icon,name,formula);strip.append(row);
     }
    }
-   if(progress&&visible)slot.append(this.progressCard(progress,activeRoll,true,action.disabled,matchedCurrent));
+   if(inHUD&&visible)slot.append(element('small',progress.stepName+(progress.canContinue?' · Ответ в HUD':' · Ожидание')));
+   else if(progress&&visible)slot.append(this.progressCard(progress,activeRoll,true,action.disabled,matchedCurrent));
    else if(last&&visible){
     const summary=element('small',`Последний результат: ${last.rolls.map(roll=>`${roll.name} ${roll.total}`).join(' · ')}`);
     summary.className='action-phase-last-result';slot.append(summary);
@@ -239,7 +254,7 @@ export class ActionProgressPanel {
   }
   this.root.replaceChildren();
   for(const progress of this.rows.values()){
-   if(!inlineRows.has(progress.id))this.root.append(this.progressCard(progress,false,false,false));
+   if(!inlineRows.has(progress.id)&&!this.rollHUD?.accepts(progress))this.root.append(this.progressCard(progress,false,false,false));
   }
   if(this.maneuver)this.root.append(this.maneuverCard(this.maneuver));
   const preparedHost=this.preparedHost||this.root;if(this.preparedHost)preparedHost.replaceChildren();

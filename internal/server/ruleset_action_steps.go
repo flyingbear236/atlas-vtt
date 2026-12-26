@@ -368,6 +368,7 @@ type actionStep struct {
 	edges                       []actionStepEdge
 	outcomes                    []actionOutcomeCase
 	program                     *Expression
+	check                       *rollRule
 	consequences                actionConsequences
 	call                        *actionCall
 }
@@ -510,6 +511,14 @@ func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
 		if step.result != "" {
 			out = maps.Clone(out)
 			out[step.id] = step.result
+			if step.check != nil && step.check.success != "" {
+				key := step.check.success
+				_, declared := indices[key]
+				if declared || out[key] != "" {
+					return nil, fmt.Errorf("steps.%d.check.success: duplicate result %q", i, key)
+				}
+				out[key] = exprBool
+			}
 		}
 		// Intersect the phases taken on every route to a join or finish.
 		path := paths[i] | 1<<i
@@ -576,8 +585,14 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 			return step, fmt.Errorf("target must be the first step of an action with a selected target")
 		}
 	case "roll":
-		allowed += " formula"
+		allowed += " formula check"
 		step.result, step.input = exprNumber, exprNumber
+		if raw, ok := table["check"]; ok {
+			step.check, err = parseRollRule(raw, selector)
+			if err != nil {
+				return step, fmt.Errorf("check: %w", err)
+			}
+		}
 	case "calculate":
 		allowed += " formula type"
 		step.result = stepScalarType(table["type"])

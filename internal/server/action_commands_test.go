@@ -86,6 +86,8 @@ func TestActionCommandConcurrentDamageReplayAndRestart(t *testing.T) {
 	sendCommand(t, gm, Command{Type: "characterWatch", CharacterID: "goblin", CharacterWatch: 1})
 	read(t, gm, "characterSnapshot")
 	one, two := damageCommand(f, "hero", 1), damageCommand(f, "bob-hero", 1)
+	one.Action.ActorTokenID, two.Action.ActorTokenID = "token-a", "token-bob-hero"
+	one.Action.TargetTokenID, two.Action.TargetTokenID = "token-goblin", "token-goblin"
 	// Both commands are in flight before either client waits for its ACK.
 	sendCommand(t, alice, one)
 	sendCommand(t, bob, two)
@@ -160,6 +162,7 @@ func TestActionCommandFailureIsAtomic(t *testing.T) {
 	// One hit modifies both the attacker and the target.
 	c := damageCommand(f, "hero", 1)
 	c.Action.ActionID = "weapon.hit"
+	c.Action.ActorTokenID, c.Action.TargetTokenID = "token-a", "token-goblin"
 	f.rng.values = []int{19}
 	sendCommand(t, alice, c)
 	read(t, alice, "saveError")

@@ -598,6 +598,7 @@ export class ObstacleEditor{
  selectAt(point,additive){
   const id=this.nearestSegment(point,this.geometry(),10/this.getCamera().scale);
   if(id||!additive)this.selectEdge(id,additive);
+  return id;
  }
  selectEdge(id,additive){
   if(!additive)this.multi.clear();

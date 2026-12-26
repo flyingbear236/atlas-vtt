@@ -6,7 +6,7 @@ import {ThumbnailPool} from '../characters/thumbnail-pool.js';
 import {BestiaryExplorer,BESTIARY_TABS,entryKey,rowKey,placementOps,searchCatalogue,modeFor,canPlaceSaved,saveBeforeRepeating} from './bestiary-explorer.js';
 import {btn,ib,esc,icon,labelForMode,clamp} from './bestiary-layout.js';
 import {folderArt} from './media-layout.js';
-import {sceneExplorer,viewSize,tileView,galleryWindow,returnWindowMs} from './scene-explorer.js';
+import {sceneExplorer,viewSize,defaultView,tileView,galleryWindow,returnWindowMs} from './scene-explorer.js';
 import {BestiaryActions} from './bestiary-actions.js';
 export {BESTIARY_TABS,entryKey};
 export function bestiaryWindow(count,width,height,scroll,size=108){
@@ -94,8 +94,8 @@ export class Bestiary {
   this.identity=key;let prefs={};
   try{prefs=JSON.parse(localStorage.getItem('atlas-bestiary-v1/'+key))||{};}catch{}
   this.tab=BESTIARY_TABS.some(([k])=>k===prefs.tab)?prefs.tab:'scene';
-  this.view=prefs.view==='rows'||Object.hasOwn(viewSize,prefs.view)?prefs.view:'small';
-  this.tile=clamp(Number(prefs.tile)||viewSize[prefs.view]||76,64,164);
+  this.view=prefs.view==='rows'||Object.hasOwn(viewSize,prefs.view)?prefs.view:defaultView;
+  this.tile=clamp(Number(prefs.tile)||viewSize[this.view]||viewSize[defaultView],64,164);
   this.sort='name';this.savedScroll=this.savedTreeScroll=0;
   this.flat=!!prefs.flat;this.byFloor=prefs.byFloor!==false;
   this.grouping=prefs.grouping==='collection'?'collection':'preset';
@@ -236,7 +236,8 @@ export class Bestiary {
   const keep=mode!=='replace'&&tab===this.tab?[...x.selection]:[];
   const switched=this.tab!==tab;
   if(switched){this.tab=tab;this.rebuild();}
-  if(switched||folder!==x.folder||this.query)x.changeFolder(x.tree.nodes.has(folder)?folder:'');
+  // The map or the shared tree already requested the target floor.
+  if(switched||folder!==x.folder||this.query)x.changeFolder(x.tree.nodes.has(folder)?folder:'',false,false);
   // A map gesture addresses placements. A second token may share the same sheet.
   x.tokenSelection=tab==='scene';
   x.selection=new Set(keep.filter(k=>this.visible.has(k)));

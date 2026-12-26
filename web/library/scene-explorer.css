@@ -159,7 +159,8 @@
 /* The layer nodes move with #sceneTree. Do not style the boundary editor or picker. */
 #dockBody .scene-explorer {
  --indent:13px;
- .scene-tree{font:inherit}
+ .scene-tree{font:inherit;font-size:13px}
+ .scene-tree .tree-row small{font-size:12px}
  .tree-row{height:30px;min-height:30px;display:flex;align-items:center;gap:1px;flex-wrap:nowrap;
   border-radius:4px;padding:0 0 0 calc(2px + var(--depth,0)*var(--indent));color:var(--explorer-branch,var(--text));background:transparent}
  .tree-row:hover{background:var(--hover)}
@@ -183,10 +184,9 @@
  .tree-row .tree-open small,.tree-row .tree-token-count{margin-left:auto;margin-right:4px;font-variant-numeric:tabular-nums}
  .tree-row svg,.tree-row svg.i{width:14px;height:14px}
  .tree-row .tree-symbol{margin-left:4px;width:14px;color:var(--explorer-icon,var(--muted))}
- .tree-row .tree-lock[aria-pressed=false]{opacity:1;pointer-events:auto}
+ .scene-tree .tree-row .tree-lock{color:var(--text)}
  .tree-row button:hover{background:var(--hover);color:var(--text)}
  .tree-row .tree-action[aria-pressed=true],.tree-row:is(.active,.selected,.media-selected-layer) :is(.tree-symbol,small,.tree-open svg){color:var(--explorer-hot,var(--highlight))}
- .tree-row :is(.tree-image-link,.tree-token-link){color:var(--accent)}
  .tree-floor,.tree-floor.active{box-shadow:none;background:transparent;margin:0}
  .tree-floor-row{font-weight:650;color:var(--explorer-floor,var(--text))}
  .tree-floor-row .tree-create-layer span,.tree-floor-row .tree-create-layer svg:nth-child(2),.tree-add-floor{display:none}

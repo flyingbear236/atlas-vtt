@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {tokenMovementError} from '../combat/combat-ui.js';
+import {assetLocked,compositeFloors,elementsAtPoint,orderedLayers,transitionHit,transformTransitionEndpoint} from '../scene/scene-content.js';
+import {ObstacleEditor} from './obstacle-editor.js';
 import {SettingsCenter} from '../ui/settings.js';
 import {pageMarkup} from '../ui/settings-pages.js';
 import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
@@ -446,6 +448,142 @@ test('cursor drags allowed tokens, hand and temporary pan take priority over tok
  context.state.initiative.inCombat=false;context.state.characterDisplays={hero:{combatStatus:{block:true,label:'Нельзя перемещаться'}}};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
 });
 
+async function editorMapFixture(){
+ const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
+ const floors={},layers={},elements={},calls=[];
+ for(const [order,id] of ['lower','upper'].entries()){
+  floors[id]={id,order,opacity:1,opacityWhenViewedFromBelow:.6};
+  layers[id]={id,floorId:id,kind:'visual',visible:true,opacity:1,order:0};
+  layers[id+'-people']={id:id+'-people',floorId:id,kind:'tokens',order:1};
+  elements[id]={id,floorId:id,layerId:id,visible:true,opacity:1,zOrder:1,transform:{x:0,y:0,width:20,height:20,rotation:0}};
+ }
+ const token={id:'cat',characterInstanceId:'character',floorId:'upper',x:50,y:50,size:10};
+ const endpoint=x=>({floorId:'lower',position:{x,y:x},radius:12});
+ const transitions={stairs:{id:'stairs',endpointA:endpoint(90),endpointB:endpoint(130)}};
+ const geometry={nodes:{a:{x:140,y:170},b:{x:200,y:170}},segments:{wall:{a:'a',b:'b'}}};
+ const canvas={focus(){},hasPointerCapture:()=>false,classList:{add(){},remove(){}}};
+ const c={canvas,state:{scene:{id:'scene'},floors,layers,elements,transitions},currentFloorID:'lower',camera:{scale:1,x:0,y:0},
+  previewSwitchPending:false,transitionFollow:null,transitionDraft:null,drag:null,spacePressed:false,dirty:false,
+  sceneUI:{role:'build',current:'media',show:panel},sceneTree:{closeFloorVisibility(){}},sceneRenderIndex:null,
+  objectPresentation:{hideHover(){},pointer(){}},npcManager:{up:()=>false},areaEditor:{down:()=>false,move:()=>false,up:()=>false},
+  obstacleEditor:Object.assign(Object.create(ObstacleEditor.prototype),{mode:{value:'select'},multi:new Set(),allowed:()=>true,
+   geometry:()=>geometry,getCamera:()=>c.camera,context:()=>({}),renderSelection(){},changed(){},chooseTool(key){this.mode.value=key;}}),
+  mapTools:{combatTracker:{},pointerDown:()=>false,pointerMove:()=>false,pointerUp:()=>false,restorePointer(){}},actionTargetPicker:{},pendingGeometry:null,assetAreaTool:false,
+  positionOutbox:null,selectedElement:null,selectedTransition:'',selectedTransitionKey:'',selectedAssets:new Set(),selectedAssetElements:()=>[],
+  elementPreviewTransforms:()=>null,previewElement:()=>null,elementAlphaAt:()=>255,transitionHit,transformTransitionEndpoint,
+  assetLocked,compositeFloors,elementsAtPoint,orderedLayers,visuals:new Map(),visualCandidates:()=>[token],hiddenByVision:()=>false,
+  socket:{readyState:1},WebSocket:{OPEN:1},isEditorView:()=>true,canMove:()=>false,confirmLeaveEdit:()=>true,
+  point:e=>({x:e.clientX,y:e.clientY}),setControlCursor(){},flushIdleAim(){},hideAreaInspection(){},hoveredObject:null,
+  planPan:null,objectPointer:null,targetHover:null,pauseRpgCamera(){},scheduleViewportSave(){},renderDiagnostics:{count(){}},
+  journal:{enabled:()=>false},fillElementProperties(){},fillTransitionProperties(){},
+  selectElement(id){c.selectedElement=id;if(id){panel('media');calls.push(['image',id]);}},
+  selectTransition(id,key){c.selectedTransition=id;c.selectedTransitionKey=key;calls.push(['transition',id,key]);},
+  updateTransition(id,patch){calls.push(['update',id,patch]);},setTransitionsOpen(){panel('transitions');},
+  sidebarSections:{},geometryMode:'movement',activateGeometry(mode){assert.equal(mode,'walls');assert.equal(c.obstacleEditor.mode.value,'select');return true;},
+  setFloor(id,keep){calls.push(['floor',id,keep]);},select(id,keep){c.selected=id;calls.push(['sheet',id,keep]);},
+  bestiary:{explorer:{openTokens:(floor,id)=>calls.push(['people',floor,id]),selection:new Set()}},
+  showBestiary(_,floor){panel('bestiary');c.setFloor(floor);}
+ };
+ function panel(name){c.sceneUI.current=name;c.bestiary.opened=name==='bestiary';c.obstacleEditor.active=name==='obstacles';}
+ runInNewContext([
+  block('function showSidebarSection(','for(const [name,section] of Object.entries(sidebarSections))'),
+  block('function npcMapPoint(','function acceptNPCPlans('),block('function captureMapPointer(','function resetMapPan('),
+  block('function cloneTransitionEndpoint(','function transitionPosition('),block('function visualHit(','function actionGuideSource('),
+  block('function beginTokenDrag(','function discardMovement('),block('canvas.onpointermove=e=>','canvas.onpointerleave='),
+  block('canvas.onpointerup=e=>','canvas.onauxclick=e=>')
+ ].join('\n'),c);
+ const fire=(type,x,y=x,options={})=>canvas['onpointer'+type]({button:0,buttons:1,pointerId:1,clientX:x,clientY:y,preventDefault(){},...options});
+ const click=x=>{fire('down',x);fire('up',x);};
+ const double=()=>canvas.ondblclick({preventDefault(){}});
+ return {c,calls,floors,elements,token,fire,click,double,panel};
+}
+
+test('GM picks visible images and tokens across floors without dragging them before the floor changes',async()=>{
+ const {c,calls,floors,elements,click,double,panel}=await editorMapFixture();
+ click(10);
+ assert.deepEqual(calls.splice(0),[['image','upper'],['floor','upper',true]]);assert.equal(c.drag,null);
+ c.currentFloorID='upper';elements.upper.locked=true;
+ click(10);assert.deepEqual(calls.splice(0),[['image','lower'],['floor','lower',true]]);
+ elements.lower.locked=true;click(10);assert.deepEqual(calls,[]);
+ c.currentFloorID='lower';elements.upper.locked=false;
+ floors.upper.opacityWhenViewedFromBelow=0;click(10);assert.deepEqual(calls,[]);
+ floors.upper.opacityWhenViewedFromBelow=.6;
+ click(50);assert.deepEqual(calls,[]);click(50);double();
+ assert.deepEqual(calls.splice(0),[['floor','upper',undefined],['people','upper','cat']]);
+ click(50);assert.deepEqual(calls.splice(0),[['floor','upper',undefined],['people','upper','cat']]);
+ click(10);assert.deepEqual(calls,[]);click(10);double();
+ assert.deepEqual(calls.splice(0),[['image','upper'],['floor','upper',true]]);
+ c.mapTools.hand=true;click(50);assert.deepEqual(calls,[]);click(50);double();
+ assert.deepEqual(calls.splice(0),[['floor','upper',undefined],['people','upper','cat']]);
+ panel('');c.mapTools.hand=false;c.sceneUI.role='game';
+ click(50);assert.deepEqual(calls.splice(0),[['sheet','cat',false],['floor','upper',true]]);
+ assert.equal(c.drag,null);
+});
+
+test('editor map switches panels only on a double click, with the cursor or the hand',async()=>{
+ const {c,calls,click,double,panel}=await editorMapFixture();
+ c.obstacleEditor.showWalls=true;
+ for(const hand of [false,true]){
+  c.mapTools.hand=hand;
+  for(const from of ['media','bestiary','obstacles','transitions','presets','npc','sheet','']){
+   for(const [to,x] of [['media',10],['bestiary',50],['transitions',90],['obstacles',170]]){
+    if(from===to||from==='sheet'&&to==='bestiary')continue;
+    panel(from);calls.length=0;
+    click(x);assert.equal(c.sceneUI.current,from);assert.deepEqual(calls,[]);
+    click(x);double();assert.equal(c.sceneUI.current,to,from+' → '+to);
+    if(to==='transitions')assert.deepEqual(calls,[['transition','stairs','endpointA']]);
+    if(to==='obstacles')assert.deepEqual([...c.obstacleEditor.multi],['wall']);
+    assert.equal(c.drag,null);
+   }
+  }
+ }
+});
+
+test('editor map pans over foreign assets, ignores mismatched clicks and keeps wall tools local',async()=>{
+ const {c,calls,fire,click,double,panel}=await editorMapFixture();
+ c.currentFloorID='upper';c.selectedElement='upper';
+ for(const from of ['transitions','presets','npc','obstacles','bestiary']){
+  panel(from);click(10);
+  fire('down',10);assert.equal(c.drag.type,'pan');
+  fire('move',17);fire('up',17);double();
+  assert.equal(c.sceneUI.current,from);assert.equal(c.camera.x,-7);assert.deepEqual(calls,[]);
+  c.camera.x=c.camera.y=0;
+ }
+ c.currentFloorID='lower';panel('npc');
+ click(90);click(130);double();assert.deepEqual(calls,[]);
+ click(10);fire('down',10);fire('cancel',10);double();assert.deepEqual(calls,[]);
+ panel('obstacles');click(170);click(170);double();
+ assert.deepEqual([...c.obstacleEditor.multi],['wall']);assert.equal(c.sceneUI.current,'obstacles');
+ c.obstacleEditor.mode.value='chain';c.mapTools.hand=true;
+ click(50);click(50);double();assert.deepEqual(calls,[]);assert.equal(c.sceneUI.current,'obstacles');
+ c.mapTools.hand=false;c.obstacleEditor.mode.value='rectangle';
+ click(10);click(10);double();assert.deepEqual(calls,[]);
+ assert.equal(c.obstacleEditor.mode.value,'rectangle');assert.equal(c.sceneUI.current,'obstacles');
+ panel('media');c.obstacleEditor.showWalls=true;click(170);click(170);double();
+ assert.equal(c.sceneUI.current,'obstacles');assert.equal(c.obstacleEditor.mode.value,'select');
+ panel('media');c.currentFloorID='upper';
+ fire('down',10);assert.equal(c.drag.type,'element');fire('up',10);
+});
+
+test('an installed transition moves on the first press, including the other endpoint and a token overlap',async()=>{
+ const {c,calls,fire,click,panel,token}=await editorMapFixture();
+ panel('transitions');token.x=token.y=90;
+ fire('down',94,90);assert.equal(c.drag.type,'transitionTransform');assert.equal(c.drag.key,'endpointA');
+ fire('move',100,95);assert.equal(c.drag.preview.position.x,96);
+ fire('up',104,97);
+ assert.deepEqual(calls[0],['transition','stairs','endpointA']);
+ const {position}=calls[1][2].endpointA;assert.deepEqual([position.x,position.y],[100,97]);
+ calls.length=0;
+ fire('down',130);assert.equal(c.drag.key,'endpointB');fire('up',142,135);
+ assert.equal(calls[1][2].endpointB.position.x,142);
+ calls.length=0;click(90);
+ assert.deepEqual(calls,[['transition','stairs','endpointA']]);
+ fire('down',102,90);assert.equal(c.drag.part,'radius');fire('up',108,90);
+ assert.equal(calls[1][2].endpointA.radius,18);
+});
+
 test('bestiary hand pans the background, picks a token, frames and drags the group on one floor',async()=>{
  const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
@@ -470,6 +608,7 @@ test('bestiary hand pans the background, picks a token, frames and drags the gro
   hideAreaInspection(){},setControlCursor(){},flushIdleAim(){},objectPresentation:{pointer(){},hideHover(){}},
   pauseRpgCamera(){},scheduleViewportSave(){},renderDiagnostics:{count(){}},isEditorView:()=>true,canMove:()=>true,navigationToken:id=>tokens[id],
   point:e=>({x:e.clientX,y:e.clientY}),targetedTokenAt:(x,y)=>Object.values(tokens).find(t=>t.x===x&&t.y===y),
+  compositeFloors,elementPreviewTransforms:()=>null,transitionHit,selectedTransition:'',selectedTransitionKey:'',
   performance:{now:()=>1},queuedPose:()=>null,lookTokenPose:t=>t,steeringState:()=>({}),pendingLookAngle:()=>0,probeLookAngle(){},
   toast:m=>calls.push(m),select(id,keep){assert.equal(keep,true);c.selected=id;},selected:null,rpgContext:''};
  runInNewContext([

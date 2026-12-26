@@ -233,7 +233,7 @@ func TestCombatResumeManualRollAndReplayOutcome(t *testing.T) {
 	gm := &peer{session: ss.ID, member: ss.Members["gm"], sceneID: sc.ID, out: make(chan any, 64)}
 	s.command(ss, gm, Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "turn", Seq: 1, InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
 	p := &peer{session: ss.ID, member: ss.Members["alice"], sceneID: sc.ID, out: make(chan any, 64)}
-	cmd := Command{Type: "actionExecute", SceneID: sc.ID, Client: "manual", Seq: 1, ActionGeneration: ss.ActionGeneration, BattleContext: ss.combatContext(), Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
+	cmd := Command{Type: "actionExecute", SceneID: sc.ID, Client: "manual", Seq: 1, ActionGeneration: ss.ActionGeneration, BattleContext: ss.combatContext(), Action: &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
 	s.command(ss, p, cmd)
 	if ss.battle == nil || ss.battle.Open == "" {
 		t.Fatal(ss.Receipts["alice:manual"])

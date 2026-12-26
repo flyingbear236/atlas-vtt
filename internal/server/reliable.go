@@ -1477,6 +1477,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if c.Type == "create" || c.Type == "delete" || old.CharacterInstanceID != t.CharacterInstanceID || !slices.Equal(old.OwnerIDs, t.OwnerIDs) || c.Type == "properties" && updatedCharacterID != "" {
 			s.publishBestiaryChanged(ss)
 		}
+		if characterWatchChanged && len(ss.PendingActions) > 0 {
+			s.syncSceneChecks(ss, sceneID)
+		}
 		if (c.Type == "combatMove" && ss.MovementPolicy.SingleSegment) || (ss.CombatSceneID == scene.ID && characterWatchChanged && initiativeContains(scene, t.ID)) {
 			s.publishMapState(ss, scene)
 		}

@@ -235,6 +235,15 @@ func (s *RulesetSnapshot) compileExpressions() error {
 							site.field, site.source, site.expected = prefix+"formula", step.fields["formula"].(string), step.input
 							site.workflowRoll = step.kind == "roll"
 							c.sites[owner+"."+site.field] = site
+							if rule := step.check; rule != nil {
+								if rr := rule.retry; rr != nil && rr.resource != "" && !s.Registry.Stats[rr.resource].IsResource() {
+									return fmt.Errorf("%s.%scheck.reroll.resource: expected a resource", owner, prefix)
+								}
+								if rule.compare != "" {
+									site.field, site.source, site.workflowRoll = prefix+"check."+rule.compare, rule.expression, rule.compare == "versus"
+									c.sites[owner+"."+site.field] = site
+								}
+							}
 						}
 						switch step.kind {
 						case "branch":

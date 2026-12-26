@@ -258,7 +258,7 @@ func TestChangeSetKeepsRootAcrossManualRolls(t *testing.T) {
 	s.store = store
 	p := &peer{session: ss.ID, sceneID: f.sceneA.ID, member: ss.Members["alice"], out: make(chan any, 16)}
 	cmd := Command{Type: "actionExecute", SceneID: p.sceneID, Client: "manual", Seq: 1, ActionGeneration: ss.ActionGeneration,
-		Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
+		Action: &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
 	s.command(ss, p, cmd)
 	changes := recordedChanges(t, store.changes, cmd.Type)
 	root, firstID := store.changes.RootActionID, store.changes.ID

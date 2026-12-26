@@ -1,0 +1,84 @@
+# Поставьте Рена и стража на сцену. В ручном режиме бросают их владельцы.
+# В check числовой result.<id> и логический result.<success> доступны после решения.
+[stat.hp]
+name = "Здоровье"
+default = 22
+resource = true
+
+[stat.effort]
+name = "Действие"
+default = 1
+resource = true
+cost_scope = "always"
+
+[stat.luck]
+name = "Удача"
+default = 1
+resource = true
+
+[stat.attack]
+name = "Атака"
+default = 4
+
+[stat.parry]
+name = "Парирование"
+default = 3
+
+[stat.armor]
+name = "Броня"
+default = 2
+
+[action.duel]
+name = "Удар копьём"
+target = "select(character)"
+cost = { effort = 1 }
+steps = [
+  { id = "target", kind = "target", next = "attack" },
+  { id = "attack", kind = "roll", name = "Атака", formula = "1d20 + stat.attack", check = { role = "actor", versus = "1d20 + target.stat.parry", opponent = "Парирование", tie = "target", reveal = "together", success = "hit", timeout = 60, reroll = { role = "target", when = "loss", mode = "best", resource = "luck", amount = 1 } }, next = "compare" },
+  { id = "compare", kind = "branch", cases = [{ id = "strike", name = "Попадание", when = "result.hit", next = "damage" }], otherwise = { id = "parried", name = "Удар отражён", next = "done" } },
+  { id = "damage", kind = "roll", name = "Урон", formula = "1d8 + 2", next = "apply" },
+  { id = "apply", kind = "apply", apply = { path = "target.stat.hp.current", formula = "max(0, value - result.damage)" }, next = "done" },
+  { id = "done", kind = "finish" }
+]
+
+[action.chain]
+name = "Удар мечом"
+target = "select(character)"
+steps = [
+  { id = "target", kind = "target", next = "attack" },
+  { id = "attack", kind = "roll", name = "Попадание", description = "Нужно 15. При промахе бросок урона пропускается.", formula = "1d20 + stat.attack", next = "compare" },
+  { id = "compare", kind = "branch", cases = [{ id = "strike", name = "Попадание", when = "result.attack >= 15", next = "damage" }], otherwise = { id = "miss", name = "Промах", next = "done" } },
+  { id = "damage", kind = "roll", name = "Урон", formula = "1d8 + 2", next = "apply" },
+  { id = "apply", kind = "apply", apply = { path = "target.stat.hp.current", formula = "max(0, value - max(0, result.damage - target.stat.armor))" }, next = "done" },
+  { id = "done", kind = "finish" }
+]
+
+[action.voice]
+name = "Голос Сирена"
+target = "select(character)"
+steps = [
+  { id = "target", kind = "target", next = "save" },
+  { id = "save", kind = "roll", name = "Сопротивление", formula = "1d20 + target.stat.parry", check = { role = "target", threshold = "13", success = "saved" }, next = "compare" },
+  { id = "compare", kind = "branch", cases = [{ id = "resist", name = "Сопротивление удалось", when = "result.saved", next = "done" }], otherwise = { id = "failed", name = "Проверка провалена", next = "done" } },
+  { id = "done", kind = "finish" }
+]
+
+[action.lucky]
+name = "Выстрел"
+target = "select(character)"
+steps = [
+  { id = "target", kind = "target", next = "aim" },
+  { id = "aim", kind = "roll", name = "Попадание", formula = "1d20 + stat.attack", check = { role = "actor", threshold = "15", success = "hit", reroll = { role = "actor", when = "always", mode = "best", resource = "luck", amount = 1 } }, next = "compare" },
+  { id = "compare", kind = "branch", cases = [{ id = "strike", name = "Попадание", when = "result.hit", next = "damage" }], otherwise = { id = "miss", name = "Промах", next = "done" } },
+  { id = "damage", kind = "roll", name = "Урон", formula = "1d8 + 2", next = "apply" },
+  { id = "apply", kind = "apply", apply = { path = "target.stat.hp.current", formula = "max(0, value - result.damage)" }, next = "done" },
+  { id = "done", kind = "finish" }
+]
+
+[character.hero]
+name = "Рен"
+actions = ["action.duel", "action.chain", "action.voice", "action.lucky"]
+
+[character.goblin]
+name = "Страж"
+actions = ["action.chain"]

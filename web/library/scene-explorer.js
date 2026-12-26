@@ -5,6 +5,7 @@ const defaults={side:42,stack:36,visible:true};
 // Keep only the most recent view during a quick round trip between dock tabs.
 export const returnWindowMs=15000;
 export const viewSize={small:64,medium:96,large:132};
+export const defaultView='large';
 export const tileView=tile=>tile<86?'small':tile<116?'medium':'large';
 
 // Square art plus a two-line caption. Keep the row pitch identical to the
@@ -24,8 +25,13 @@ function preferences(identity,view,tile){
  if(current&&current.identity===identity)return current;
  let saved;
  try{saved=JSON.parse(localStorage.getItem('atlas-explorer-v1/'+identity));}catch{}
- if(saved?.view==='list'||Object.hasOwn(viewSize,saved?.view))view=saved.view;
- current={identity,view,tile:clamp(Number(saved?.tile)||tile||viewSize[view]||76,64,164),visible:saved?.visible!==false,
+ if(saved?.view==='list'||Object.hasOwn(viewSize,saved?.view)){
+  view=saved.view;tile=viewSize[view]??tile;
+ }else if(view==='small'&&tile===76){
+  // Both panels wrote the old initial size on close, even without a view change.
+  view=defaultView;tile=viewSize[view];
+ }
+ current={identity,view,tile:clamp(Number(saved?.tile)||tile||viewSize[defaultView],64,164),visible:saved?.visible!==false,
   side:clamp(Number(saved?.side)||defaults.side,36,60),
   stack:clamp(Number(saved?.stack)||defaults.stack,16,72)};
  return current;
@@ -72,7 +78,7 @@ export class ExplorerSplit {
    e.preventDefault();e.stopPropagation();set(key,this.prefs[key]+delta);this.save();
   };
  }
- open(identity,view='small',tile=76){
+ open(identity,view=defaultView,tile=viewSize[view]){
   this.prefs=preferences(identity,view,tile);
   const {body}=this.ui;
   for(const key of ['side','stack'])body.style.setProperty('--'+key,this.prefs[key]+'%');
@@ -120,7 +126,7 @@ export function sceneExplorer(mount,{tabs,search,tools,context='',tree='',galler
    <details class="view-menu" data-ui="viewMenu"><summary title="Вид и размер миниатюр" aria-label="Вид и размер миниатюр"><span data-ui="viewIcon">${icon('grid')}</span></summary>
     <div class="menu-pop">
      <div class="caption">Вид миниатюр</div>
-     <label>Размер миниатюр<input data-ui="tileSize" type="range" min="64" max="164" value="76"></label>
+     <label>Размер миниатюр<input data-ui="tileSize" type="range" min="64" max="164" value="${viewSize[defaultView]}"></label>
      ${[['small','Мелкие'],['medium','Средние'],['large','Крупные'],['list','Список']].map(([id,name])=>
        `<button type="button" data-view="${id}">${icon('check')}${name}</button>`).join('')}
     </div>

@@ -50,10 +50,17 @@ test('both panels share the split, visibility and view for the same identity onl
  assert.equal(saved.stack,40);assert.ok(people.ui.treePane.hidden&&people.ui.splitResize.hidden);
  people.close();
  const other=media.open('test/two');
- assert.equal(other.tile,76);assert.equal(other.stack,36);assert.ok(!ui.treePane.hidden);
+ assert.equal(other.view,'large');assert.equal(other.tile,132);
+ assert.equal(other.stack,36);assert.ok(!ui.treePane.hidden);
  media.close();
  assert.equal(people.open('test/one').tile,128);
  people.close();
+ assert.equal(media.open('test/auto','small',76).tile,132);
+ media.rememberView('small',76);media.close();
+ assert.equal(people.open('test/custom','medium',101).tile,101);
+ people.close();
+ assert.equal(media.open('test/auto').tile,76);
+ media.close();
 });
 
 test('media tabs keep separate selection, history, search and scroll when a folder disappears',()=>{
@@ -139,6 +146,28 @@ test('the scene and map share expanded branches, nested folders and scroll acros
  assert.doesNotMatch(a.innerHTML,/data-group=/);assert.match(a.innerHTML,/data-token="one"/);
  assert.doesNotMatch(b.innerHTML,/data-token="one"/);
 });
+test('a tree click keeps the exact placement when the server confirms the new floor later',()=>{
+ let floor='a';
+ const panel=Object.assign(Object.create(Bestiary.prototype),{
+  tab:'scene',loaded:true,byFloor:true,grouping:'preset',search:{},data:{},query:'',
+  entries:[{id:'cat',name:'Кот',tokens:[{id:'one',floor:'a'},{id:'two',floor:'b'}]}],
+  o:{context:()=>'scene',floors:()=>({a:{},b:{}}),floor:()=>floor,setFloor:()=>assert.fail('duplicate floor request')},
+  syncSelection(){},save(){},updateLayerContext(){},
+  filter(){
+   this.rows=searchCatalogue(x.tree,x.folder,'',String,true).items;
+   this.visible=new Map(this.rows.map(e=>[e.rowKey,e]));
+  }
+ });
+ const x=panel.explorer=Object.assign(Object.create(BestiaryExplorer.prototype),{
+  panel,states:new Map(),render(){}
+ });
+ x.navigation=Object.assign(Object.create(FolderNavigation.prototype),{owner:x});
+ x.setData();panel.filter();x.openTokens('b','two');
+ assert.equal(x.folder,'b/tokens');assert.deepEqual([...x.selection],['t:two']);
+ floor='b';panel.floorChanged();
+ assert.deepEqual([...x.selection],['t:two']);
+});
+
 test('characters reappear synchronously and a cancelled refresh cannot overwrite the next one',async t=>{
  const requests=[],renders=[],node={style:{},replaceChildren(){}};
  let scene='one';

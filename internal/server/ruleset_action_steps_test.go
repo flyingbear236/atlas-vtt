@@ -346,7 +346,7 @@ func TestActionStepCommandReplayCancelAndTurn(t *testing.T) {
 	stranger := actionConnection(t, f, f.bob)
 	defer stranger.Close()
 	begin := actionCommandWire{Type: "actionExecute", Client: "staged", Seq: 1, SceneID: f.sceneA.ID,
-		Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "sequence", Target: &ActionInstanceRef{CharacterID: "goblin"}, ModeID: "standard"}}
+		Action: &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "sequence", Target: &ActionInstanceRef{CharacterID: "goblin"}, ModeID: "standard"}}
 	sendCommand(t, owner, begin)
 	start := actionACK(t, owner, false)
 	if start.WorkflowState != "waiting" || start.WorkflowID == "" {
@@ -402,7 +402,7 @@ func TestActionStepFailureAfterPaymentEndsExecution(t *testing.T) {
 	f.session.CombatSettings.ActionRollMode = "manual"
 	f.rng.failAt = 0
 	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
-	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "sequence", Target: &ActionInstanceRef{CharacterID: "goblin"}, ModeID: "standard"}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "sequence", Target: &ActionInstanceRef{CharacterID: "goblin"}, ModeID: "standard"}
 	cmd := Command{SceneID: p.sceneID, Action: &req, Seq: 1}
 	begin, err := f.server.prepareAction(f.session, p, cmd, "alice:steps", strings.Repeat("a", 64))
 	if err != nil {

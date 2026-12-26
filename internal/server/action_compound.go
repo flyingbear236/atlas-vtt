@@ -127,7 +127,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			step := r.audience.session.Ruleset.actionPlans[req.ActionID].steps[previous.Step]
 			switch step.kind {
 			case "roll":
-				if input.ChoiceID != "" || !previous.ManualRolls {
+				if previous.Check == nil && (input.ChoiceID != "" || !previous.ManualRolls) {
 					return out, errActionStepChoice
 				}
 			case "choice":
@@ -212,7 +212,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		if step.call.commit == "sum" && child.Plan != nil {
 			return out, fmt.Errorf("a computational subaction produced writes")
 		}
-		if !waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 {
+		if !waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 || child.progress != nil && len(child.progress.Rolls) > childRolls {
 			if err := r.checkpoint(childReq, child, childFrame, childRolls); err != nil {
 				return out, err
 			}
@@ -472,6 +472,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 	}
 	presentation.previous, presentation.changed, presentation.plan = changeBefore, changed, plan
 	presentation.publishAreas, presentation.progress = otherAreas, commit.progress
+	presentation.previousProgress = commit.previousProgress
 	return batch
 }
 
@@ -581,8 +582,8 @@ func validateActionCallState(root, frame *actionProgress, depth int) error {
 		frame.OwnerID != root.OwnerID || frame.Request.CharacterID != root.Request.CharacterID ||
 		frame.Definition != root.Definition || frame.InCombat != root.InCombat || frame.TurnID != root.TurnID ||
 		frame.ID == "" || frame.Status != "waiting" || frame.Step < 0 || frame.Step >= maxActionSteps ||
-		frame.StepID == "" || frame.Version == 0 || frame.Version > maxCompoundOps+maxActionCalls+2 ||
-		len(frame.Results) > maxActionSteps || len(frame.Rolls) > maxActionSteps || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
+		frame.StepID == "" || frame.Version == 0 || frame.Version > maxProgressVersion ||
+		len(frame.Results) > 2*maxActionSteps || len(frame.Rolls) > maxActionSteps || !validPendingCheck(frame) || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
 		return fmt.Errorf("invalid saved subaction")
 	}
 	for _, result := range frame.Results {

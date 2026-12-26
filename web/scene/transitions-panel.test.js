@@ -14,6 +14,8 @@ test('rotated rectangle uses the actual contour and the same handles as an image
  const rotated=transformTransitionEndpoint(a,'rotate',{x:138,y:100},{x:100,y:138});assert.equal(rotated.rotation,180);
  const moved=transformTransitionEndpoint(a,'center',{x:100,y:100},{x:130,y:125});assert.deepEqual(moved.position,{x:130,y:125});assert.equal(moved.width,60);assert.equal(moved.rotation,90);
  const square=transitionShape(b,'rect');assert.equal(square.width,40);assert.equal(square.height,40);assert.equal(transitionShape(square,'circle').radius,20);
+ const resized=transformTransitionEndpoint(square,'se',{x:220,y:220},{x:240,y:210});
+ assert.deepEqual([resized.width,resized.height,resized.position.x,resized.position.y],[60,30,210,195]);
 });
 
 test('only the faded dot of the selected pair navigates between floors, in either direction',()=>{
@@ -117,24 +119,78 @@ test('application commits every transformed geometry field, preserving the endpo
  const saved=calls[0][1].endpointA;assert.equal(saved.width,90);assert.equal(saved.height,35);assert.equal(saved.rotation,45);assert.equal(saved.position.x,120);assert.equal(saved.position.y,140);assert.equal(saved.name,'Вход');assert.equal(context.drag,null);
 });
 
-test('placing a square transition uses squares on both floors and resolves the matching server result',async()=>{
+async function placementFixture(shape){
  const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8'),state=makeState(),calls=[];
  const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
- const context={state,transitionShape,currentFloorID:'upper',transitionDraft:{phase:'placingA',shape:'rect'},transitionCursor:null,
+ const context={state,transitionShape,transformTransitionEndpoint,currentFloorID:'upper',transitionDraft:{phase:'placingA',shape},transitionCursor:null,
+  canvas:{},drag:null,camera:{x:10,y:15,scale:2},point:e=>({x:e.clientX,y:e.clientY}),isEditorView:()=>true,
+  sceneUI:{role:'build'},sceneTree:{closeFloorVisibility(){}},objectPresentation:{hideHover(){}},mapTools:{combatTracker:{},pointerDown:()=>false},
+  areaEditor:{down:()=>false},obstacleEditor:{pointerDown:()=>false},bestiary:{},npcManager:{},actionTargetPicker:{},
+  spacePressed:false,assetAreaTool:false,previewSwitchPending:null,transitionFollow:null,pendingGeometry:null,
+  hideAreaInspection(){},setControlCursor(){},flushIdleAim(){},captureMapPointer(){},
   fillTransitionProperties(){},toast(){},dirty:false,queueCommand:(...args)=>{calls.push(args);return true;}};
- runInNewContext(block('function cloneTransitionEndpoint(','function updateTransition(')+block('const TRANSITION_DEFAULT_RADIUS=','canvas.onwheel='),context);
- context.placeTransitionPoint(20,30);
+ runInNewContext([
+  block('function cloneTransitionEndpoint(','function updateTransition('),block('const TRANSITION_DEFAULT_RADIUS=','canvas.onwheel='),
+  block('function npcMapPoint(','function acceptNPCPlans('),block('let mapFrame=','function startAssetFrame('),
+  block('canvas.onpointerdown=e=>','function discardMovement('),block('canvas.onpointermove=e=>','function endDrag('),
+  block('canvas.onpointerup=e=>','canvas.onauxclick=e=>')
+ ].join('\n'),context);
+ const fire=(type,x,y,options={})=>context.canvas['onpointer'+type]({pointerId:1,button:0,buttons:1,clientX:(x-10)*2,clientY:(y-15)*2,...options});
+ return {context,state,calls,fire};
+}
+
+test('placing a square transition uses squares on both floors and resolves the matching server result',async()=>{
+ const {context,state,calls,fire}=await placementFixture('rect');
+ fire('down',20,30);fire('up',21,30);
  context.currentFloorID='lower';
- context.placeTransitionPoint(40,50);
+ fire('down',40,50);fire('up',40,50);
  const [command,{transition}]=calls[0];
  assert.equal(command,'transitionCreate');
  for(const [index,endpoint] of [transition.endpointA,transition.endpointB].entries()){
   assert.equal(endpoint.floorId,index?'lower':'upper');
+  assert.deepEqual([endpoint.position.x,endpoint.position.y],index?[40,50]:[20,30]);
   assert.equal(endpoint.shape,'rect');assert.equal(endpoint.width,96);assert.equal(endpoint.height,96);
  }
  state.transitions.other={id:'other',endpointA:{...transition.endpointA,width:24},endpointB:transition.endpointB};
  state.transitions.created={id:'created',endpointA:{...transition.endpointA,rotation:undefined},endpointB:transition.endpointB};
  context.resolveCreatedTransition();
  assert.equal(context.selectedTransition,'created');assert.equal(context.transitionDraft,null);
+});
+
+test('dragging a transition corner sizes both axes independently in every direction with or without Shift',async()=>{
+ const {context,calls,fire}=await placementFixture('rect');
+ const box=p=>[p.position.x,p.position.y,p.width,p.height];
+ fire('down',50,60);
+ fire('move',80,70);assert.deepEqual(box(context.drag.preview),[65,65,30,10]);
+ fire('move',30,100);assert.deepEqual(box(context.drag.preview),[40,80,20,40]);
+ fire('move',80,20);assert.deepEqual(box(context.drag.preview),[65,40,30,40]);
+ assert.equal(context.transitionDraft.phase,'placingA');
+ fire('up',40,40);
+ assert.deepEqual(box(context.transitionDraft.endpointA),[45,50,10,20]);
+ context.currentFloorID='lower';
+ fire('down',100,100);fire('move',130,80,{shiftKey:true});
+ assert.equal(calls.length,0);
+ fire('up',160,70,{shiftKey:true});
+ assert.equal(calls.length,1);
+ const {endpointA,endpointB}=calls[0][1].transition;
+ assert.deepEqual(box(endpointA),[45,50,10,20]);
+ assert.deepEqual(box(endpointB),[130,85,60,30]);
+ assert.equal(endpointB.floorId,'lower');
+});
+
+test('circular placement keeps the centre, handles lost capture and sizes each end on release',async()=>{
+ const {context,calls,fire}=await placementFixture('circle');
+ fire('down',20,30);fire('move',50,70);
+ assert.equal(context.drag.preview.radius,50);
+ fire('up',100,100,{pointerId:2});
+ assert.equal(context.transitionDraft.phase,'placingA');
+ fire('up',20,110);
+ fire('down',80,90);fire('move',120,90);fire('cancel',120,90);
+ assert.equal(context.drag,null);assert.equal(context.transitionDraft.phase,'placingB');assert.equal(calls.length,0);
+ fire('down',80,90);fire('up',68,74);
+ assert.equal(calls.length,1);
+ const {endpointA,endpointB}=calls[0][1].transition;
+ assert.deepEqual([endpointA.position.x,endpointA.position.y,endpointA.radius],[20,30,80]);
+ assert.deepEqual([endpointB.position.x,endpointB.position.y,endpointB.radius],[80,90,20]);
 });

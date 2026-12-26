@@ -128,3 +128,65 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .character-source-roll.reaction-only-card .reaction-left .character-source-roll-name{display:block;flex:none;min-width:0;padding-right:19px;font-size:12px;line-height:1.25;overflow-wrap:anywhere}
 .character-source-roll.reaction-only-card>.action-reference-info{left:calc(57% - 22px);right:auto;top:3px;width:22px;height:24px}
 .reaction-title{font-size:12px;line-height:1.25;overflow-wrap:anywhere}
+
+/* The decision stack follows the same turn toggle as the dice results. */
+.roll-hud{
+ --result-top:calc(var(--scene-header-height,52px) + 8px);
+ position:fixed;left:50%;translate:-50% 0;top:var(--result-top);z-index:35;
+ width:min(339px,calc(100vw - 24px));max-height:calc(100dvh - var(--result-top) - 12px);
+ overflow:auto;overscroll-behavior:contain;border-radius:8px;box-shadow:0 6px 26px #0005;
+ anchor-name:--roll-decision;
+}
+#app:has(.combat-hud:not([hidden],.collapsed)) ~ .roll-hud{
+ --result-top:126px;top:calc(anchor(--turn-toggle bottom) + 8px);
+}
+#app:has(#workspace:not([hidden])) ~ .roll-hud:not([hidden]) ~ .dice-total-overlay:not([hidden]){
+ top:calc(anchor(--roll-decision bottom) + 8px);
+}
+.roll-hud .rollbox{
+ color:var(--text);background:var(--panel);border-radius:8px;overflow:hidden;border:1px solid var(--border);
+ font-size:13px;line-height:1.4;overflow-wrap:anywhere;
+}
+.rollbox+.rollbox{margin-top:8px}
+.rollbox header{display:flex;align-items:center;background:var(--raised);gap:8px;min-height:0;height:40px;padding:7px 10px;letter-spacing:normal}
+.rollbox header b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rollbox header small{display:block;margin-left:auto;color:var(--accent);letter-spacing:0;font-weight:500;font-size:11px;flex-shrink:0;max-width:51%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rollbox header button{border:0;background:transparent;margin:0;font-size:15px;min-height:24px;padding:0 5px;height:24px;flex:0 0 24px}
+.rollbox section{display:block;padding:13px}
+.rollbox section h2{font-size:16px;line-height:1.3;margin:0 0 11px;font-weight:630;letter-spacing:-.25px}
+.rollbox section p{color:var(--muted);font-size:13px;line-height:1.42;margin:10px 0}
+.rollbox .versus{display:grid;grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr);align-items:center;text-align:center;gap:2px}
+.rollbox .versus>span{font-size:12px;color:var(--muted)}
+.rollbox .duelist{background:var(--raised);padding:7px 3px;border:1px solid var(--border);border-radius:7px;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:2px}
+.rollbox .duelist.active{background:var(--selected);border-color:var(--accent-border)}
+.rollbox .duelist.won{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--raised))}
+.rollbox .duelist.won b{color:var(--ok)}
+.rollbox .duelist strong{font-size:14px;line-height:1.3}
+.rollbox .miniFace{border-radius:50%;height:36px;width:36px;margin-bottom:3px;object-fit:cover}
+.rollbox span.miniFace{display:grid;place-items:center;background:var(--panel);font-weight:600}
+.rollbox .duelist b{font-size:24px;font-weight:620;letter-spacing:-.5px;line-height:1.2;font-variant-numeric:tabular-nums;margin:2px 0}
+.rollbox .duelist s{color:var(--muted);font-size:13px;font-weight:400;margin-right:5px}
+.rollbox .duelist.active b{color:var(--accent)}
+.rollbox small{font-size:12px;line-height:1.3;margin:0;color:var(--muted)}
+.rollbox .choices{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.rollbox section button{min-height:37px;text-align:center;flex:1 1 auto;padding:7px 10px;font-size:13px;line-height:1.3;margin:0;border-radius:6px;white-space:normal;overflow-wrap:anywhere}
+.rollbox .choices button.primary{font-weight:640}
+.rollbox .choices button.quiet{color:var(--muted)}
+.rollbox button:focus-visible{outline:2px solid var(--accent)}
+.rollbox .phase{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
+.rollbox .phase b{font-size:14px;font-variant-numeric:tabular-nums}
+.rollbox .phase.passed b{color:var(--accent)}
+.rollbox .phase.later{margin-top:11px;color:var(--muted)}
+.rollbox .phase.later b{font-size:11px;font-weight:500}
+.rollbox .dicepair{display:flex;align-items:center;justify-content:space-between;color:var(--muted);padding:10px 0 16px}
+.rollbox .dicepair b,.rollbox .dicepair s{background:var(--raised);font-size:21px;padding:7px 9px;border-radius:6px;min-width:50px;text-align:center}
+.rollbox .dicepair b{color:var(--accent)}
+.rollbox .compare{text-align:center;color:var(--muted);font-size:12px;padding:6px 0}
+@media(max-height:760px){
+ .rollbox .miniFace{height:29px;width:29px}
+ .rollbox section{padding:10px 12px}
+ .rollbox section h2{font-size:15px;margin-bottom:8px}
+ .rollbox .duelist{padding:5px 3px}
+ .rollbox .duelist b{margin:0;font-size:22px}
+ .rollbox section p{margin:6px 0}
+}

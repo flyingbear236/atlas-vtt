@@ -222,6 +222,12 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				step := def.actionStep
 				prefix := actionStepPrefix(i)
 				step.program = c.programs[owner+"."+prefix+"formula"]
+				if rule := step.check; rule != nil {
+					rule.other = c.programs[owner+"."+prefix+"check."+rule.compare]
+					if err := rule.validate(step.program); err != nil {
+						return nil, fmt.Errorf("%s.%scheck: %w", owner, prefix, err)
+					}
+				}
 				plan.compound = plan.compound || step.call != nil
 				if len(def.outcomeSpecs) != 0 {
 					results := maps.Clone(def.available)

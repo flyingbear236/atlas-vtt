@@ -105,11 +105,9 @@
 @media(max-width:760px){.sidebar{--scene-sidebar-padding-x:12px;--scene-sidebar-padding-bottom:12px}}
 
 .scene-tree .tree-lock svg{width:18px;height:18px}
-.scene-tree .tree-lock[aria-pressed=true]{color:var(--text)}
-.scene-tree .tree-row:not(:hover)>.tree-lock[aria-pressed=false]:not(:focus-visible){opacity:0;pointer-events:none}
-@media (hover:none){
-  .scene-tree .tree-row:not(:hover)>.tree-lock[aria-pressed=false]:not(:focus-visible){pointer-events:auto}
-}
+.scene-tree .tree-lock{color:var(--text)}
+/* Keep both controls in their columns when only one icon is visible. */
+.scene-tree .tree-row:not(:hover)>.tree-action[data-hover]:not(:focus-visible){opacity:0;pointer-events:none}
 
 .inspector.transitions-open > :not(#transitionsPanel){display:none!important}
 #dockBody .inspector.transitions-open{padding:9px 10px}

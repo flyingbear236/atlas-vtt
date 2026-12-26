@@ -125,6 +125,11 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 // costs and roll steps. Calls/choices and map-writing actions are not supported
 // in an interrupted frame (they can still run normally outside it).
 func reactionFrameSupported(a compiledAction) bool {
+	for _, step := range a.steps {
+		if step.check != nil {
+			return false
+		}
+	}
 	if a.callOnly || a.compound || a.hasChoice || a.selector != "self" && a.selector != "select(character)" && a.selector != "" {
 		return false
 	}

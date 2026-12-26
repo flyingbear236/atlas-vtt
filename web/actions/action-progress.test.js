@@ -2,8 +2,63 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ActionProgressPanel,actionStepIntent,stopCallIntent,phaseFormula,actionTargetProgressChanged,maneuverProgressView} from './action-progress.js';
 import {ActionVisualGate} from './action-visual-gate.js';
+import {RollHUD,checkHistory} from './roll-hud.js';
 
 const progress={id:'execution',version:2,stepId:'check',stepKind:'roll',canContinue:true};
+const duel={...progress,stepKind:'check',name:'Удар',canCancel:false,check:{tie:'target',sides:[
+ {name:'Рен',label:'Атака',role:'actor',requestId:'own',parts:[{label:'1d20'},{value:'4'}]},
+ {name:'Страж',label:'Парирование',role:'target',ready:true},
+]}};
+test('only an offered request can send a roll or an explicit retry choice',()=>{
+ const answer=(p,choice='',id='own',cancel=false)=>actionStepIntent(p,choice,cancel,'',id);
+ assert.deepEqual(answer(duel),{executionId:'execution',stepId:'check',version:2,requestId:'own'});
+ assert.equal(answer(duel,'','other'),null);
+ assert.equal(answer(duel,'','own',true),null);
+ assert.equal(answer(duel,'reroll'),null);
+ const retry={...duel,stepKind:'reroll'};
+ for(const choice of ['reroll','keep'])assert.equal(answer(retry,choice).choiceId,choice);
+ for(const choice of ['','17','cancel'])assert.equal(answer(retry,choice),null);
+ assert.equal(answer({...retry,canContinue:false},'keep'),null);
+});
+test('the scene HUD survives sheet rendering, folding and sync without duplicate input',t=>{
+ const node=tag=>({tag,children:[],dataset:{},setAttribute(){},append(...nodes){this.children.push(...nodes);},
+  get childElementCount(){return this.children.length;},replaceChildren(...nodes){this.children=nodes;},
+  remove(){},querySelector(){return null;},insertBefore(child){this.append(child);},closest(){return null;}});
+ const previous=globalThis.document;
+ globalThis.document={createElement:node};t.after(()=>{globalThis.document=previous;});
+ const slot=node(),submissions=[],hud=new RollHUD(node());
+ const panel=new ActionProgressPanel(node(),{rollHUD:hud,inlineRoots:()=>[{querySelectorAll:()=>[slot]}],
+   submit:(_,value)=>submissions.push(value),isPending:()=>!!submissions.length});
+ panel.attach(slot,{phases:[{id:'check'},{id:'damage'}],manual:true,setStartingDisabled(){}});
+ panel.setScene('arena');
+ const sync=p=>panel.receive({type:'rollHistory',sceneId:'arena',pendingActions:[p]});
+ sync(duel);panel.render();
+ const buttons=n=>[...(n.tag==='button'?[n]:[]),...n.children.flatMap(buttons)];
+ assert.equal(buttons(slot).length,0);assert.equal(panel.root.hidden,true);
+ const card=hud.cards.get(duel.id);
+ assert.deepEqual(card.labels.map(mark=>mark.text),['Бросок принят']);
+ const stale=buttons(card.node)[1];assert.equal(stale.textContent,'Атака · 1d20 + 4');
+ assert.equal(hud.fold(),true);
+ sync({...duel,version:3});
+ assert.equal(card.folded,true);assert.equal(buttons(card.node).length,1);
+ stale.onclick();assert.equal(submissions.length,0);
+ card.folded=false;hud.draw(card);
+ const send=buttons(card.node)[1];send.onclick();send.onclick();
+ assert.deepEqual(submissions,[{executionId:'execution',version:3,stepId:'check',requestId:'own'}]);
+ const sides=duel.check.sides.map((s,i)=>({...s,requestId:undefined,ready:true,result:{total:i?15:17,selected:i?12:13,modifier:i?3:4}}));
+ sync({...duel,stepKind:'reroll',version:4,canContinue:false,check:{sides,winner:'actor',retryRole:'target'}});
+ assert.equal(buttons(card.node).length,1);
+ assert.deepEqual(card.labels.map(mark=>mark.text),['Атака · 17','Парирование · 15']);
+ panel.setScene('other');assert.equal(hud.root.hidden,true);
+});
+test('journal relates attempts to one price, selected die and winner',()=>{
+ const lines=checkHistory({tie:'target',winner:'target',sides:[
+  {name:'Рен',label:'Атака',role:'actor',sides:20,selected:13,modifier:4,total:17},
+  {name:'Страж',label:'Парирование',role:'target',sides:20,first:12,second:16,mode:'best',paid:{amount:'1',name:'Удача'},selected:16,modifier:3,total:19}
+ ]}).join('\n');
+ assert.match(lines,/16 \+ 3 = 19/);assert.match(lines,/12 → 16 · Берём лучший · Принято 16 · 1 Удача/);
+ assert.match(lines,/Победа · Страж/);
+});
 test('a continuation sends only execution identity, version and step identity',()=>{
  assert.deepEqual(actionStepIntent(progress),{executionId:'execution',version:2,stepId:'check'});
  assert.equal(actionStepIntent(progress,'999'),null);

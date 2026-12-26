@@ -1,0 +1,175 @@
+package server
+
+import (
+	"fmt"
+	"time"
+
+	defs "planar/internal/definition"
+	"planar/internal/rulesource"
+)
+
+// A check extends a roll. The step still exports its numeric total. A contest
+// or a DC also exports a separately named boolean for normal branch expressions.
+type rollRule struct {
+	role, compare, expression, opponent, tie, success string
+	other                                             *Expression
+	timeout                                           time.Duration
+	retry                                             *rerollRule
+}
+
+type rerollRule struct {
+	role, mode, when, resource string
+	amount                     int64
+	auto                       bool
+}
+
+func parseRollRule(raw any, selector string) (*rollRule, error) {
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("expected a table")
+	}
+	if err := defs.CheckStepFields(fields, "role versus opponent threshold tie success reveal timeout reroll"); err != nil {
+		return nil, err
+	}
+	rule := &rollRule{timeout: time.Minute}
+	var err error
+	for _, f := range []struct {
+		name string
+		dest *string
+	}{{"role", &rule.role}, {"opponent", &rule.opponent}, {"tie", &rule.tie}, {"success", &rule.success}} {
+		*f.dest, err = rulesource.String(fields, f.name, f.name == "role")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if rule.role != "actor" && (rule.role != "target" || selector != "select(character)") {
+		return nil, fmt.Errorf("role: unavailable participant")
+	}
+	if v, ok := fields["timeout"]; ok {
+		seconds, ok := v.(int64)
+		if !ok || seconds < 1 || seconds > 600 {
+			return nil, fmt.Errorf("timeout: expected 1–600 seconds")
+		}
+		rule.timeout = time.Duration(seconds) * time.Second
+	}
+	for _, key := range []string{"versus", "threshold"} {
+		if _, ok := fields[key]; ok {
+			if rule.compare != "" {
+				return nil, fmt.Errorf("versus and threshold are mutually exclusive")
+			}
+			rule.compare = key
+			rule.expression, err = rulesource.String(fields, key, true)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if rule.compare == "versus" {
+		if rule.role != "actor" || selector != "select(character)" {
+			return nil, fmt.Errorf("versus requires actor and a selected character")
+		}
+		if err := defs.ValidateText("opponent", rule.opponent, defs.MaxDefinitionNameRunes, false); err != nil {
+			return nil, err
+		}
+		if rule.tie != "actor" && rule.tie != "target" {
+			return nil, fmt.Errorf("tie: choose actor or target")
+		}
+		if fields["reveal"] != "together" {
+			return nil, fmt.Errorf("reveal: expected together")
+		}
+	} else if rule.tie != "" || rule.opponent != "" || fields["reveal"] != nil {
+		return nil, fmt.Errorf("opponent, tie and reveal require versus")
+	}
+	if rule.compare != "" {
+		if err := defs.ValidateID(rule.success); err != nil {
+			return nil, fmt.Errorf("success: %w", err)
+		}
+	} else if rule.success != "" {
+		return nil, fmt.Errorf("success requires a comparison")
+	}
+	if raw, ok := fields["reroll"]; ok {
+		values, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("reroll: expected a table")
+		}
+		if err := defs.CheckStepFields(values, "role mode when resource amount automatic"); err != nil {
+			return nil, fmt.Errorf("reroll: %w", err)
+		}
+		rr := &rerollRule{}
+		for _, f := range []struct {
+			name string
+			dest *string
+		}{{"role", &rr.role}, {"mode", &rr.mode}, {"when", &rr.when}, {"resource", &rr.resource}} {
+			*f.dest, err = rulesource.String(values, f.name, f.name != "resource")
+			if err != nil {
+				return nil, fmt.Errorf("reroll: %w", err)
+			}
+		}
+		if rr.role != rule.role && !(rr.role == "target" && rule.compare == "versus") {
+			return nil, fmt.Errorf("reroll.role: unavailable participant")
+		}
+		switch rr.mode {
+		case "best", "worst", "replace", "original":
+		default:
+			return nil, fmt.Errorf("reroll.mode: expected best, worst, replace or original")
+		}
+		if rr.when != "always" && !(rr.when == "loss" && rule.compare != "") {
+			return nil, fmt.Errorf("reroll.when: expected always or loss with comparison")
+		}
+		if value, exists := values["automatic"]; exists {
+			rr.auto, ok = value.(bool)
+			if !ok {
+				return nil, fmt.Errorf("reroll.automatic: expected boolean")
+			}
+		}
+		if rr.resource != "" || values["amount"] != nil {
+			rr.amount, ok = values["amount"].(int64)
+			if !ok || rr.amount <= 0 || rr.resource == "" || rr.auto || rr.mode == "original" {
+				return nil, fmt.Errorf("reroll.amount: expected a positive voluntary resource cost")
+			}
+		}
+		rule.retry = rr
+	}
+	return rule, nil
+}
+
+// Replacing one die while retaining exactly the original modifier is defined
+// only for a single additive die. Reject ambiguous expressions at import.
+func additiveDie(n *exprNode, sign int) int {
+	if n == nil {
+		return 0
+	}
+	if n.op == "dice" {
+		return 2
+	}
+	if n.op == "throw" {
+		if sign != 1 || n.literal.(exprDice).count != 1 {
+			return 2
+		}
+		return 1
+	}
+	if n.op == "+" {
+		return additiveDie(n.left, sign) + additiveDie(n.right, sign)
+	}
+	if n.op == "-" {
+		return additiveDie(n.left, sign) + additiveDie(n.right, -sign)
+	}
+	count := additiveDie(n.left, 0) + additiveDie(n.right, 0)
+	for _, arg := range n.args {
+		count += additiveDie(arg, 0)
+	}
+	return count
+}
+
+func (rule *rollRule) validate(primary *Expression) error {
+	if primary == nil || additiveDie(primary.root, 1) != 1 {
+		return fmt.Errorf("formula requires one additive die")
+	}
+	if rule.compare != "" && rule.other == nil {
+		return fmt.Errorf("missing comparison")
+	}
+	if rule.compare == "versus" && additiveDie(rule.other.root, 1) != 1 {
+		return fmt.Errorf("versus requires one additive die")
+	}
+	return nil
+}

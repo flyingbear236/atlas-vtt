@@ -32,19 +32,22 @@ type actionCommandWire struct {
 // subscriber both on live delivery and on replay after permissions change.
 type actionJournalEntry struct {
 	ActionEvent
-	Details        json.RawMessage       `json:"details"`
-	Stream         string                `json:"stream"`
-	Seq            uint64                `json:"seq"`
-	Digest         string                `json:"digest"`
-	Target         *ActionInstanceRef    `json:"target,omitempty"`
-	SpatialArea    bool                  `json:"spatialArea,omitempty"`
-	GMOnly         bool                  `json:"gmOnly,omitempty"`
-	MessageAccess  []actionMessageAccess `json:"messageAccess,omitempty"`
-	ObjectResponse *ObjectMessage        `json:"objectResponse,omitempty"`
-	Checkpoint     bool                  `json:"checkpoint,omitempty"`
+	CheckActorToken  string                `json:"checkActorToken,omitempty"`
+	CheckTargetToken string                `json:"checkTargetToken,omitempty"`
+	Details          json.RawMessage       `json:"details"`
+	Stream           string                `json:"stream"`
+	Seq              uint64                `json:"seq"`
+	Digest           string                `json:"digest"`
+	Target           *ActionInstanceRef    `json:"target,omitempty"`
+	SpatialArea      bool                  `json:"spatialArea,omitempty"`
+	GMOnly           bool                  `json:"gmOnly,omitempty"`
+	MessageAccess    []actionMessageAccess `json:"messageAccess,omitempty"`
+	ObjectResponse   *ObjectMessage        `json:"objectResponse,omitempty"`
+	Checkpoint       bool                  `json:"checkpoint,omitempty"`
 }
 
 type ActionEvent struct {
+	Portraits     map[string]string    `json:"portraits,omitempty"`
 	UserID        string               `json:"userId"`
 	AuthorName    string               `json:"authorName"`
 	CharacterName string               `json:"characterName"`
@@ -73,7 +76,7 @@ type ActionEvent struct {
 }
 
 func (e ActionEvent) hasAnnouncement() bool {
-	return len(e.Messages) > 0 || len(e.Outcomes) > 0
+	return len(e.Messages) > 0 || len(e.Outcomes) > 0 || slices.ContainsFunc(e.NamedRolls, func(r actionNamedRoll) bool { return r.Check != nil })
 }
 
 type actionMessageAccess struct {
@@ -169,6 +172,15 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 		return ActionEvent{}, false
 	}
 	out := e.ActionEvent
+	if e.CheckActorToken != "" || e.CheckTargetToken != "" {
+		out.Portraits = make(map[string]string, 2)
+		if t := a.scene.Tokens[e.CheckActorToken]; t.ID != "" && t.CharacterInstanceID == e.CharacterID && a.seesTargetToken(t) {
+			out.Portraits["actor"] = t.ID
+		}
+		if t := a.scene.Tokens[e.CheckTargetToken]; t.ID != "" && e.Target != nil && t.CharacterInstanceID == e.Target.CharacterID && a.seesTargetToken(t) {
+			out.Portraits["target"] = t.ID
+		}
+	}
 	if !peerCanReadTrace(a.peer) {
 		out.Trace = nil
 	}
@@ -493,6 +505,9 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			from = len(previous.Rolls)
 		}
 		entry.NamedRolls = progress.Rolls[from:]
+		if slices.ContainsFunc(entry.NamedRolls, func(r actionNamedRoll) bool { return r.Check != nil }) {
+			entry.CheckActorToken, entry.CheckTargetToken = req.ActorTokenID, req.TargetTokenID
+		}
 	}
 	entry.SpatialArea = session.Ruleset.actionPlans[req.ActionID].selector == "select(point)"
 	player := &Member{}
@@ -543,6 +558,19 @@ func (m *actionCommit) apply(session *Session) {
 		return
 	}
 	if m.progress != nil {
+		if check := activeActionProgress(m.progress).Check; check != nil && check.Generation == 0 {
+			check.Generation = m.progress.Version
+			// A new request may open near the end of its parent's lifetime.
+			// Leave room for the timeout to run on the next campaign sweep.
+			for frame := m.progress; frame != nil; frame = frame.Call.Child {
+				if limit := check.Deadline.Add(time.Minute); frame.Deadline.Before(limit) {
+					frame.Deadline = limit
+				}
+				if frame.Call == nil {
+					break
+				}
+			}
+		}
 		m.previousProgress = session.PendingActions[m.progress.ID]
 		if m.progress.Status == "waiting" {
 			if session.PendingActions == nil {
@@ -860,7 +888,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
 	}
 	if m.progress != nil {
-		s.publishActionProgress(session, m.progress, &m.entry)
+		s.publishActionProgress(session, m.progress, &m.entry, m.previousProgress)
 	}
 	// Let clients present a confirmed roll only after its visual projections
 	// have arrived. This marker carries no additional private action data.

@@ -49,6 +49,7 @@ test('floor and visual layer names toggle like their arrows, independently of re
  layer.name='Фон';
  const head=()=>runtime.layerNode(layer,null,0).children[0];
  const row=head();
+ assert.ok(!row.children.some(n=>n.title?.includes('Перейти')));
  title(row).onclick(click);
  assert.deepEqual([...runtime.collapsedLayers],['pictures']);
  head().children[0].onclick(click);
@@ -64,7 +65,7 @@ test('floor and visual layer names toggle like their arrows, independently of re
  assert.equal(runtime.collapsedLayers.size,0);
 });
 
-test('each character layer toggles independently, and only its jump button opens the bestiary',t=>{
+test('each character layer toggles independently without a navigation arrow',t=>{
  setupTreeDocument(t);
  const {runtime}=fixture(),opened=[];
  Object.assign(runtime,{expandedTokens:new Map(),openTokens:floor=>opened.push(floor),rebuild(){}});
@@ -85,8 +86,7 @@ test('each character layer toggles independently, and only its jump button opens
  title('upperTokens').onclick(click);
  assert.equal(runtime.expandedTokens.get('upperTokens').size,0);
  assert.deepEqual(opened,[]);
- node('upperTokens').children[0].children.find(b=>b.title==='Перейти к персонажам этажа').onclick(click);
- assert.deepEqual(opened,['upper']);
+ assert.ok(!node('upperTokens').children[0].children.some(b=>b.title?.includes('Перейти')));
 });
 test('revealing a visual layer expands only its floor and the requested layer',()=>{
  const {runtime}=fixture();
@@ -101,6 +101,36 @@ test('revealing a visual layer expands only its floor and the requested layer',(
  assert.equal(rebuilt,1);assert.equal(scrolled,'upperPictures');
 });
 
+test('eye and lock keep independent hover states and fixed columns on images and visual layers',t=>{
+ setupTreeDocument(t);
+ const {runtime,commands}=fixture();
+ Object.assign(runtime,{collapsedLayers:new Set(),elementRows:new Map()});
+ const layer=runtime.state.layers.pictures;
+ const image={id:'img',floorId:layer.floorId,layerId:layer.id,name:'Фон'};
+ runtime.state.elements={img:image};
+ for(const visible of [true,false])for(const locked of [true,false]){
+  Object.assign(layer,{visible,locked});
+  Object.assign(image,{visible,locked});
+  for(const [row,subject,field] of [
+   [runtime.layerNode(layer,null,0).children[0],'слой','layerProperties'],
+   [runtime.elementNode(image,null),'изображение','elementProperties']
+  ]){
+   const [eye,lock,menu]=row.children.slice(-3);
+   assert.equal(eye.title,(visible?'Скрыть ':'Показать ')+subject);
+   assert.equal(lock.title,(locked?'Разблокировать ':'Заблокировать ')+subject);
+   assert.equal(menu.title,'Действия');
+   assert.equal(eye.dataset.hover==='true',visible);
+   assert.equal(lock.dataset.hover==='true',!locked);
+   assert.equal(menu.dataset.hover,undefined);
+   let stopped=0;
+   const click={stopPropagation(){stopped++;}};
+   eye.onclick(click);assert.deepEqual(commands.pop()[1][field],{visible:!visible});
+   lock.onclick(click);assert.deepEqual(commands.pop()[1][field],{locked:!locked});
+   assert.equal(stopped,2);
+  }
+ }
+});
+
 test('a locked row allows context actions and reordering but cannot select the asset',t=>{
  const {runtime,commands}=fixture();
  const documentBefore=globalThis.document;
@@ -108,12 +138,12 @@ test('a locked row allows context actions and reordering but cannot select the a
  globalThis.document={createElement(){return {classList:{add(){}},dataset:{},children:[],
   setAttribute(key,value){this[key]=value;},append(...nodes){this.children.push(...nodes);}};}};
  const el={id:'img',floorId:'lower',layerId:'pictures',name:'Map',visible:true,locked:true};
- let selection,menu;
- Object.assign(runtime,{elementRows:new Map(),selectElement:id=>selection=id,setFloor(){},menu:items=>menu=items()});
+ let selection,menu,floor;
+ Object.assign(runtime,{elementRows:new Map(),selectElement:id=>selection=id,setFloor:id=>floor=id,menu:items=>menu=items()});
  runtime.state.elements={img:el};
  runtime.state.layers.pictures.locked=true;
  const locked=runtime.elementNode(el,null);
- locked.onclick();assert.equal(selection,undefined);
+ locked.onclick();assert.equal(selection,undefined);assert.equal(floor,undefined);
  locked.oncontextmenu({preventDefault(){}});
  assert.equal(menu[0][0],'Разблокировать');
  assert.equal(menu[1][0],'Свойства изображения');
@@ -122,18 +152,18 @@ test('a locked row allows context actions and reordering but cannot select the a
  assert.equal(commands.at(-1)[1].elementProperties.locked,false);
  locked.onpointerdown({button:0,target:{closest:()=>false},preventDefault(){},clientX:5,clientY:8});
  assert.equal(runtime.drag.id,el.id);
- const closed=locked.children.find(b=>b['aria-pressed']==='true');
- assert.ok(closed);
+ const closed=locked.children.find(b=>b.title==='Разблокировать изображение');
+ closed.onclick({stopPropagation(){}});
+ assert.equal(commands.at(-1)[1].elementProperties.locked,false);
  el.locked=false;
  const unlocked=runtime.elementNode(el,null);
- unlocked.onclick();assert.equal(selection,'img');
+ unlocked.onclick();assert.equal(selection,'img');assert.equal(floor,'lower');
  unlocked.oncontextmenu({preventDefault(){}});
  assert.equal(menu[0][0],'Заблокировать');
  assert.equal(menu[1][2],false);
  assert.ok(!menu.some(row=>/Трансформация|Переименовать/.test(row?.[0])));
- const open=unlocked.children.find(b=>b['aria-pressed']==='false');
- assert.notEqual(open.innerHTML,closed.innerHTML);
- open.onclick({stopPropagation(){}});
+ assert.equal(unlocked.children.find(b=>b.title==='Заблокировать изображение').dataset.hover,'true');
+ menu[0][1]();
  assert.equal(commands.at(-1)[1].elementProperties.locked,true);
 });
 

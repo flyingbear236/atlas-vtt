@@ -179,6 +179,51 @@ test('map and layers shares the saved width, limits and reset with other panels'
  assert.equal(nodes.sceneDock.style['--dock-width'],'360px');
 });
 
+test('one NPC pause covers every geometry tool and floor, including reopening directly in either area editor',async t=>{
+ const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
+ const ui=tabFixture(t).create(),$=document.getElementById,calls=[];
+ $('sceneDock').contains=()=>false;
+ $('sidebarMap').prepend=()=>{};
+ let choose;
+ const c={sceneUI:ui,$,document,isEditorView:()=>true,previewSwitchPending:null,drag:null,actionTargetPicker:{},
+  state:{scene:{id:'s'},wallEditorSession:'session',previewRevision:3,floors:{a:{},b:{}}},socket:{readyState:1},WebSocket:{OPEN:1},
+  currentFloorID:'a',orderedFloors:()=>[],setFloor:()=>true,sceneTree:{update(){}},canvas:{focus(){}},
+  transitionDraft:null,assetAreaTool:false,walkableTool:'',renderBoundsTool:'',selectedElement:null,
+  select(){},selectElement(){},mapTools:{deactivate(){},restorePointer(){}},areaEditor:{setTool(){}},
+  objectPresentation:{hideHover(){}},hideAreaInspection(){},toast(){},
+  GeometryFloorGrid:class {constructor(fn){choose=fn;}update(){}},
+  ObstacleEditor:class {
+   constructor(options){Object.assign(this,options);this.mode={value:'select'};}
+   open(){this.active=this.allowed()&&this.activate();return this.active;}
+   deactivate(){this.active=false;this.onDeactivate();}
+  },
+  queueCommand(type,{sceneId,npcEdit,previewRevision}){
+   assert.deepEqual([type,sceneId,npcEdit.operation,npcEdit.editorSession,previewRevision],['npcBehavior','s','wallEditor','session',3]);
+   calls.push(npcEdit.value);return true;
+  }};
+ runInNewContext([
+  block('let geometryMode=','const inspector='),block('function setAreaTool(','function syncCharacterWatch('),
+  block('const obstacleEditor=new ObstacleEditor(','refreshCombatHistory=installCombatHistory('),
+  block('function leaveWorkspacePanel(','function changeWorkspaceTools(')
+ ].join('\n'),c);
+ ui.leave=c.leaveWorkspacePanel;
+ const open=()=>$('obstaclesTab').onclick();
+ open();choose('a','movement');choose('b','render');
+ assert.equal(c.walkableTool,'brush');
+ c.currentFloorID='b';c.refreshGeometry();
+ assert.equal(c.renderBoundsTool,'brush');assert.deepEqual(calls,[true]);
+ ui.show('members');assert.deepEqual(calls,[true,false]);
+ open();assert.equal(c.renderBoundsTool,'brush');
+ choose('b','movement');ui.close();
+ open();assert.equal(c.walkableTool,'brush');
+ choose('b','walls');ui.close();
+ assert.deepEqual(calls,[true,false,true,false,true,false]);
+ c.socket.readyState=3;open();
+ assert.equal(ui.current,'');assert.equal(calls.length,6);
+});
+
 test('repeated sheet selections preserve the previous panel, including after collapse',()=>{
  const h=new PanelHistory('build');
  h.show('media');h.show('properties');h.show('sheet');h.show('sheet');h.close();

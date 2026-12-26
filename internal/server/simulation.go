@@ -628,6 +628,18 @@ func (s *Server) applyBoundary(ss *Session, transition simulationBoundary) {
 		}
 	}
 	if !initial {
+		if len(ss.PendingActions) > 0 {
+			for id := range oldActive {
+				if active[id] == nil {
+					s.syncSceneChecks(ss, id)
+				}
+			}
+			for id := range active {
+				if oldActive[id] == nil {
+					s.syncSceneChecks(ss, id)
+				}
+			}
+		}
 		// Send final poses before the pause notification. They can be
 		// deltas against plans still held by the client.
 		if len(stopped) > 0 {

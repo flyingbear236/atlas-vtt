@@ -56,6 +56,10 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 				phase.Name = "Выбрать цель"
 			}
 		case "roll":
+			if step.check != nil && step.check.role == "target" {
+				phases = append(phases, phase)
+				continue
+			}
 			frame := ExpressionFrame{Bindings: bindings}
 			roll := step.program
 			formula := roll

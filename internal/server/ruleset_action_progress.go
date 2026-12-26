@@ -13,9 +13,14 @@ import (
 const (
 	maxPendingActions  = 32
 	actionStepLifetime = 15 * time.Minute
+	// One declared roll can pause for two participants and a single retry.
+	maxProgressVersion = 3*maxCompoundOps + maxActionCalls + 2
 )
 
 type actionStepRequest struct {
+	RequestID     string `json:"requestId,omitempty"`
+	expired       bool
+	answeredBy    string
 	ExecutionID   string             `json:"executionId"`
 	Version       uint64             `json:"version"`
 	StepID        string             `json:"stepId"`
@@ -35,8 +40,10 @@ type actionStepValue struct {
 }
 
 type actionNamedRoll struct {
-	Name  string `json:"name"`
-	Total string `json:"total"`
+	Name  string       `json:"name"`
+	Total string       `json:"total"`
+	Math  string       `json:"math,omitempty"`
+	Check *checkResult `json:"check,omitempty"`
 }
 
 // This frame contains server-produced scalar results and references only.
@@ -67,6 +74,8 @@ type actionProgress struct {
 	PaymentCommit  string                     `json:"paymentCommit,omitempty"`
 	Call           *actionCallState           `json:"call,omitempty"`
 	Compound       *actionCompoundState       `json:"compound,omitempty"`
+	Check          *pendingCheck              `json:"check,omitempty"`
+	RollParts      []ActionPreviewPart        `json:"rollParts,omitempty"`
 }
 
 type actionCallState struct {
@@ -157,6 +166,11 @@ func (w actionProgress) copyForTransition() *actionProgress {
 	}
 	w.Rolls = slices.Clone(w.Rolls)
 	w.Outcomes = slices.Clone(w.Outcomes)
+	if w.Check != nil {
+		check := *w.Check
+		check.Sides = slices.Clone(check.Sides)
+		w.Check = &check
+	}
 	if w.Call != nil {
 		call := *w.Call
 		w.Call = &call
@@ -231,7 +245,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 	r.result.progress = progress
 	for progress.Step >= 0 && progress.Step < len(action.steps) {
 		step := action.steps[progress.Step]
-		if r.callContext != nil {
+		if r.callContext != nil && progress.Check == nil {
 			r.callContext.limits.Ops++
 			if r.callContext.limits.Ops > maxCompoundOps {
 				return step.id, fmt.Errorf("compound operation limit exceeded")
@@ -251,12 +265,26 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				return step.id, err
 			}
 		case "roll", "calculate":
-			var roll *ActionExecutionRoll
-			if step.kind == "roll" {
-				if progress.ManualRolls && input == nil {
+			if step.check != nil {
+				done, err := r.runCheck(progress, step, input)
+				if err != nil {
+					return step.id, err
+				}
+				if !done {
 					progress.Status = "waiting"
 					return "", nil
 				}
+				input = nil
+				break
+			}
+			var roll *ActionExecutionRoll
+			if step.kind == "roll" {
+				if progress.ManualRolls && input == nil {
+					progress.RollParts = r.rollPreview(step.program, "actor")
+					progress.Status = "waiting"
+					return "", nil
+				}
+				progress.RollParts = nil
 				input = nil
 				roll = &ActionExecutionRoll{}
 				r.frame.diceTrace = &roll.Dice
@@ -279,7 +307,12 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				roll.Total = value.num.Num().Int64()
 				roll.Base = roll.Total
 				r.result.Roll = roll
-				progress.Rolls = append(progress.Rolls, actionNamedRoll{Name: step.name, Total: frozen.Text})
+				named := actionNamedRoll{Name: step.name, Total: frozen.Text}
+				if len(roll.Dice) == 1 && len(roll.Dice[0].Results) == 1 && value.num.IsInt() && additiveDie(step.program.root, 1) == 1 {
+					n := roll.Dice[0].Results[0]
+					named.Math = fmt.Sprintf("%d %+d", n, roll.Total-int64(n))
+				}
+				progress.Rolls = append(progress.Rolls, named)
 			}
 		case "choice":
 			if input == nil {

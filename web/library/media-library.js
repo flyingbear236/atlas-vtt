@@ -4,7 +4,7 @@ import {libraryParent,libraryBasename,ViewportPreviews} from './library-explorer
 
 import {FolderNavigation} from './folder-navigation.js';
 import {mediaLayout,folderArt,pickerFolderArt} from './media-layout.js';
-import {viewSize,tileView,galleryWindow,returnWindowMs} from './scene-explorer.js';
+import {viewSize,defaultView,tileView,galleryWindow,returnWindowMs} from './scene-explorer.js';
 import {icon as glyph} from './bestiary-layout.js';
 const special=new Set(['@all','@fav']);
 const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
@@ -47,7 +47,7 @@ export class CampaignMediaLibrary {
  constructor({mount,workspace,canvas,toggle,request,identity,allowed,place,toast,tree,context,openTree,treeMenu,mapKey}){
   Object.assign(this,{mount,workspace,canvas,toggle,request,identity,allowed,place,toast,tree,context,openTree,mapKey});
   this.catalog={revision:0,files:[],directories:[]};this.files=new Map();this.dirs=new Set();
-  this.selection=new Set();this.clipboard=[];this.anchor='';this.folder='';this.query='';this.sort='name';this.tile=68;
+  this.selection=new Set();this.clipboard=[];this.anchor='';this.folder='';this.query='';this.sort='name';this.tile=viewSize[defaultView];
   this.cards=new Map();this.visible=[];this.visiblePaths=[];this.opened=false;this.busy=false;this.generation=0;this.prefs={favorites:[]};
   this.lastIdentity='';this.dragPaths=[];this.latestRevision=0;this.history=[''];this.index=0;
   this.dockParent=mount.parentElement;
@@ -166,7 +166,8 @@ export class CampaignMediaLibrary {
   this.history=[this.folder];this.index=0;
   this.tabViews=new Map();
   this.savedScroll=this.treeScroll=0;
-  this.setView(['small','medium','large','list'].includes(p?.view)?p.view:'small',p?.view&&p.tile>=64&&p.tile<=164?Number(p.tile):76,false);
+  const view=p?.view==='list'||Object.hasOwn(viewSize,p?.view)?p.view:defaultView;
+  this.setView(view,p?.view&&p.tile>=64&&p.tile<=164?Number(p.tile):viewSize[view]??viewSize[defaultView],false);
  }
  savePrefs(){
   if(!this.lastIdentity||this.picker)return;

@@ -2,6 +2,7 @@ import {diag} from '../diagnostics/diagnostic-journal.js';
 import {popupClose} from '../ui/popup-close.js';
 import {ROLL_ANIMATION_TIMEOUT_MS} from './dice-renderer.js';
 import {outcomeLines} from '../actions/action-outcomes.js';
+import {checkHistory} from '../actions/roll-hud.js';
 export {ROLL_ANIMATION_TIMEOUT_MS};
 export const DICE_SIDES=[4,6,8,10,12,20];
 export const MAX_DICE_COUNT=100;
@@ -476,7 +477,7 @@ export class DiceRuntime {
     // An action may emit messages without ever rolling. Show its first
     // announcement once; subsequent streamed messages update the same notice.
     const hasMessages=(event.messages||[]).some(Boolean);
-    const hasOutcomes=!!event.outcomes?.length;
+    const hasOutcomes=!!event.outcomes?.length||event.namedRolls?.some(r=>r.check);
     const ordinaryNotice=message?.type==='actionMessage'&&hasMessages||!hasMessages&&changes?.length>0;
     const notice=!event.roll&&(hasOutcomes?!replayed:ordinaryNotice);
     if(notice&&!this.liveActionNotices.has(event.id)){
@@ -498,10 +499,15 @@ export class DiceRuntime {
     const append=(text,element='span')=>{const node=document.createElement(element);node.textContent=text;lines.push(node);};
     append(event.actionName||event.actionId,'strong');
     const named=event.namedRolls||[];
-    for(const roll of event.roll?named.slice(0,-1):named)append(`${roll.name} · ${roll.total}`);
+    const animated=event.roll?named.findLast(roll=>!roll.check):null;
+    for(const roll of named){
+      if(roll===animated)continue;
+      if(roll.check)for(const line of checkHistory(roll.check))append(line);
+      else append(`${roll.name} · ${roll.total}`);
+    }
     if(event.roll){
       const dice=event.groups.map(group=>`${group.count}d${group.sides} [${group.results.join(', ')}]`).join(' · ');
-      append(`${named.at(-1)?.name||'Результат'} ${event.rollTotalText??event.roll.total}${dice?` · ${dice}`:''}`);
+      append(`${animated?.name||'Результат'} ${event.rollTotalText??event.roll.total}${dice?` · ${dice}`:''}`);
     }
     if(event.outcomes?.length)for(const outcome of event.outcomes)lines.push(...outcomeLines(outcome));
     if(event.workflowId){
@@ -638,6 +644,7 @@ export class DiceRuntime {
     const finish=allowed=>{
       if(allowed===false||generation!==this.presentationGeneration||!this.sceneId||event.sceneId!==this.sceneId)return;
       if(this.#shouldAnimate(event)||event.userId===this.userId)show();
+      else if(event.namedRolls?.some(r=>r.check))this.presentCheck?.(event);
       if(notify)this.onActionPresented(event.id);
     };
     if(!notify)return finish(true);
@@ -693,6 +700,10 @@ export class DiceRuntime {
     return this.#afterVisuals(event,notify,()=>this.#renderNotice(notify?this.events.find(row=>row.id===event.id)||event:event));
   }
   #renderNotice(event,keepPrevious){
+    if(this.presentCheck&&event.namedRolls?.some(r=>r.check)){
+      this.presentCheck(event);
+      return;
+    }
     const card=this.#openOverlay(event.id,keepPrevious);
     this.overlay.classList.remove('dice-total-animate');
     this.overlay.classList.add('dice-message-only');
@@ -727,6 +738,7 @@ export class DiceRuntime {
     const formula=document.createElement('small');formula.className='dice-overlay-formula';formula.textContent=numericRollFormula(current,preview);
     let duration=animated?1900:1300;
     if(current.actionExecution){
+      if(current.namedRolls?.some(r=>r.check))this.presentCheck?.(current);
       const content=this.#createOverlayContent(card);
       const message=actionOverlayText(current);
       const result=document.createElement('div');result.className='dice-overlay-result';result.append(total,formula);

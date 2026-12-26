@@ -446,8 +446,8 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 		previewContextMatches(peer, command) && command.SceneID == peer.sceneID {
 		actionRequest = command.Action
 		if step := command.ActionStep; step != nil && !step.Cancel {
-			if progress := session.PendingActions[step.ExecutionID]; progress != nil && progress.OwnerID == peer.member.ID &&
-				progress.SceneID == peer.sceneID && progress.Version == step.Version && activeActionProgress(progress).StepID == step.StepID {
+			if progress := session.PendingActions[step.ExecutionID]; progress != nil && progress.SceneID == peer.sceneID &&
+				(progress.OwnerID == peer.member.ID && progress.Version == step.Version && activeActionProgress(progress).StepID == step.StepID || audienceForActionAt(session, peer, command.at).validCheckAnswer(progress, step)) {
 				actionRequest = &activeActionProgress(progress).Request
 				if step.Target != nil && audienceForActionAt(session, peer, command.at).seesActionTarget(*step.Target) {
 					selectedTarget = step.Target.CharacterID

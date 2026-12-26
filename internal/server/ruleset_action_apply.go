@@ -428,7 +428,7 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 		parent := plans[id]
 		height := 1
 		for _, step := range parent.steps {
-			parent.hasChoice = parent.hasChoice || step.kind == "choice"
+			parent.hasChoice = parent.hasChoice || step.kind == "choice" || step.check != nil && step.check.retry != nil && !step.check.retry.auto
 			parent.hasStagedRoll = parent.hasStagedRoll || step.kind == "roll"
 			if step.call == nil {
 				continue
@@ -516,7 +516,7 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 			return fmt.Errorf("sum requires a costless internal action with steps")
 		}
 		for _, step := range child.steps {
-			if step.kind == "apply" || step.kind == "call" || step.kind == "finish" && step.program == nil {
+			if step.kind == "apply" || step.kind == "call" || step.kind == "finish" && step.program == nil || step.check != nil && step.check.retry != nil && step.check.retry.amount > 0 {
 				return fmt.Errorf("sum requires a numeric output on every finish of a computation without writes")
 			}
 		}

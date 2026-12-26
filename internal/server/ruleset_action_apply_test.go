@@ -109,7 +109,7 @@ func TestCompoundBudgetKeepsCompletedChild(t *testing.T) {
 	before := f.session.CharacterInstances["hero"].ResourceCurrent
 	f.rng.values = []int{4}
 	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
-	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
 	cmd := Command{SceneID: p.sceneID, Action: &req, Seq: 1}
 	commit, err := f.server.prepareAction(f.session, p, cmd, "alice:burst", strings.Repeat("a", 64))
 	if err != nil || len(commit.earlier) != 2 || commit.entry.WorkflowState != "interrupted" || commit.entry.WorkflowNote != errBudgetInsufficient.Error() {
@@ -142,7 +142,7 @@ func TestCompoundManualNestedOutputSurvivesBetweenRequests(t *testing.T) {
 	f.session.CombatSettings.ActionRollMode = "manual"
 	f.rng.values = []int{7, 6}
 	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
-	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}
 	cmd := Command{SceneID: p.sceneID, Action: &req, Seq: 1}
 	commit, err := f.server.prepareAction(f.session, p, cmd, "alice:manual", strings.Repeat("a", 64))
 	if err != nil {
@@ -198,7 +198,7 @@ func TestCompoundCanSumBeforeOneWrite(t *testing.T) {
 	installCompoundRules(t, f.session)
 	f.rng.values = []int{7, 6}
 	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
-	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}
 	commit, err := f.server.prepareAction(f.session, p, Command{SceneID: p.sceneID, Action: &req, Seq: 1}, "alice:sum", strings.Repeat("a", 64))
 	if err != nil || commit.entry.WorkflowState != "completed" {
 		t.Fatalf("combined damage: %+v %v", commit, err)
@@ -243,7 +243,7 @@ func TestCompoundSelectTargetsRejectForgedSourceAndReplay(t *testing.T) {
 	}
 	step := actionCommandWire{Type: "actionExecute", Client: "route", Seq: 2, SceneID: f.sceneA.ID,
 		ActionStep: &actionStepRequest{ExecutionID: event.WorkflowID, StepID: "shots", Version: 1, ChoiceID: "loose",
-			SourceID: "blade", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
+			ActorTokenID: "token-a", TargetTokenID: "token-goblin", SourceID: "blade", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
 	sendCommand(t, owner, step)
 	if ack := read(t, owner, "ack"); string(ack["error"]) == "\"\"" {
 		t.Fatal("accepted an unlisted candidate")
@@ -272,6 +272,7 @@ func TestCompoundSelectTargetsRejectForgedSourceAndReplay(t *testing.T) {
 	step.Seq++
 	step.ActionStep.Version = current.Version
 	step.ActionStep.Target = &ActionInstanceRef{CharacterID: "hero"}
+	step.ActionStep.TargetTokenID = "token-a"
 	sendCommand(t, owner, step)
 	actionACK(t, owner, false)
 	f.server.mu.Lock()

@@ -418,11 +418,17 @@ export function transitionContains(endpoint,x,y){
   if(endpoint.shape==='rect'){const t=transitionTransform(endpoint),p=inversePoint(t,x,y);return p.x>=-1e-7&&p.y>=-1e-7&&p.x<=t.width+1e-7&&p.y<=t.height+1e-7;}
   return Math.hypot(x-endpoint.position.x,y-endpoint.position.y)<=endpoint.radius;
 }
-export function transformTransitionEndpoint(start,part,origin,point,freeAspect=false){
+export function transformTransitionEndpoint(start,part,origin,point){
   const dx=point.x-origin.x,dy=point.y-origin.y;
   if(part==='center')return {...start,position:{x:start.position.x+dx,y:start.position.y+dy}};
   if(part==='radius')return {...start,radius:Math.max(8,Math.min(1e6,Math.hypot(point.x-start.position.x,point.y-start.position.y)))};
-  const t=transformedFromDrag({...transitionTransform(start),pointerX:origin.x,pointerY:origin.y},part,dx,dy,freeAspect);
+  if(part==='diagonal'){
+    // At placement the press anchors one corner. Crossing either axis flips the opposite corner.
+    const width=Math.min(1e6,Math.max(8,Math.abs(dx))),height=Math.min(1e6,Math.max(8,Math.abs(dy)));
+    const position={x:origin.x+(dx<0?-width:width)/2,y:origin.y+(dy<0?-height:height)/2};
+    return {...start,position,width,height};
+  }
+  const t=transformedFromDrag({...transitionTransform(start),pointerX:origin.x,pointerY:origin.y},part,dx,dy,true);
   return {...start,position:{x:t.x+t.width/2,y:t.y+t.height/2},width:Math.min(1e6,t.width),height:Math.min(1e6,t.height),rotation:t.rotation};
 }
 
@@ -469,8 +475,14 @@ export function drawTransitionOverlay(ctx,state,currentFloorId,camera,{selectedI
     if(b.floorId===currentFloorId)drawTransitionEndpoint(ctx,b,b.name||'B',camera,selected&&(!selectedKey||selectedKey==='endpointB'),false,name);else if(selected)drawTransitionEndpoint(ctx,b,b.name||'B',camera,false,true,name);
   }
   if(draft){
-    const a=draft.endpointA,b=draft.endpointB;
-    if(a){if(a.floorId===currentFloorId)drawTransitionEndpoint(ctx,a,'A',camera,true);if(draft.phase==='placingB'&&cursor){ctx.save();ctx.strokeStyle=paint.text;ctx.lineWidth=1.5/camera.scale;ctx.setLineDash([7/camera.scale,6/camera.scale]);ctx.beginPath();ctx.moveTo(a.position.x,a.position.y);ctx.lineTo((b||cursor).position?.x??cursor.x,(b||cursor).position?.y??cursor.y);ctx.stroke();ctx.restore();}}
+    const placing=drag?.type==='transitionPlace'?drag.preview:null;
+    const a=draft.phase==='placingA'?placing:draft.endpointA,b=draft.phase==='placingB'?placing:draft.endpointB;
+    if(a&&a.floorId===currentFloorId)drawTransitionEndpoint(ctx,a,'A',camera,true);
+    const target=b?.position||cursor;
+    if(a&&draft.phase==='placingB'&&target){
+      ctx.save();ctx.strokeStyle=paint.text;ctx.lineWidth=1.5/camera.scale;ctx.setLineDash([7/camera.scale,6/camera.scale]);
+      ctx.beginPath();ctx.moveTo(a.position.x,a.position.y);ctx.lineTo(target.x,target.y);ctx.stroke();ctx.restore();
+    }
     if(b&&b.floorId===currentFloorId)drawTransitionEndpoint(ctx,b,'B',camera,true);
   }
   ctx.restore();
