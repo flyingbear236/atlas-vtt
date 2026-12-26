@@ -160,6 +160,7 @@ func executorSession(t *testing.T) (*Session, *Member) {
 	}
 	member := &Member{ID: "player"}
 	scene := newScene("arena", "Arena")
+	scene.ObstacleSettings.SpatialActions = false // This fixture executes actions by character ID alone.
 	scene.Published, scene.Revision = true, 7
 	scene.Tokens = map[string]Token{
 		"a": {ID: "a", CharacterInstanceID: "hero", OwnerIDs: []string{member.ID}},

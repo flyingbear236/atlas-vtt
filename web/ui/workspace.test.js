@@ -28,11 +28,33 @@ test('workspace separates building, playing and player navigation',()=>{
  assert.deepEqual(sections.player,['actors','combat']);
 });
 
-test('combined media dock fits two panes or stacks on phones',()=>{
- assert.deepEqual(dockSize(620,1440,true),{width:620,min:478,max:806,collapse:false});
- assert.equal(dockSize(620,390,true).width,370);
- assert.equal(dockSize(430,1050,true).collapse,true);
- assert.equal(dockSize(360,1440).width,360);
+test('map and layers shares the saved width, limits and reset with other panels',t=>{
+ const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ const prefs=new Map([['atlas-workspace-mode-v1','build'],['atlas-inspector-width-v1','320'],['atlas-explorer-width-v1','620']]);
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,String(v))}});
+ let width;
+ const nodes={sceneDock:{dataset:{},style:{setProperty(_,value){width=value;}}},modeSwitch:{querySelectorAll:()=>[],querySelector:()=>({})}};
+ globalThis.document={getElementById:id=>nodes[id]??={setAttribute(){}}};
+ globalThis.window={addEventListener(){}};
+ globalThis.innerWidth=1440;
+ t.after(()=>{
+  if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;
+  delete globalThis.window;delete globalThis.document;delete globalThis.innerWidth;
+ });
+ const ui=new SceneWorkspace({buttons:{},frames:{},leave(){},switchTools(){}});
+ const press=key=>ui.handle.onkeydown({key,preventDefault(){}});
+ ui.show('media');
+ assert.equal(width,'320px');
+ press('Home');
+ assert.equal(width,'238px');
+ assert.equal(prefs.get('atlas-inspector-width-v1'),'238');
+ ui.show('obstacles');
+ assert.equal(width,'238px');
+ press('End');
+ ui.show('media');
+ assert.equal(width,'900px');
+ ui.handle.ondblclick();
+ assert.equal(width,'360px');
 });
 
 test('repeated sheet selections preserve the previous panel, including after collapse',()=>{

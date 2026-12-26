@@ -201,10 +201,17 @@ type portableObstacleFloor struct {
 	Geometry *board.ObstacleGeometry `json:"geometry,omitempty"`
 }
 
+// An untouched scene must not add an empty map to a portable package or
+// prevent importing obstacle settings into that scene.
+func hasCustomObstacleSettings(scene *Scene) bool {
+	return scene.ObstacleSettings != (board.ObstacleSettings{}) &&
+		(scene.ObstacleSettingsRevision != 0 || scene.ObstacleSettings != defaultObstacleSettings())
+}
+
 func snapshotPortableObstacles(ss *Session) portableObstacleGeometry {
 	result := portableObstacleGeometry{Version: 1, Scenes: map[string]portableObstacleScene{}}
 	for id, scene := range ss.Scenes {
-		hasObstacles := scene.ObstacleSettings != (board.ObstacleSettings{})
+		hasObstacles := hasCustomObstacleSettings(scene)
 		for _, floor := range scene.Floors {
 			hasObstacles = hasObstacles || floor.Obstacles != nil
 		}
@@ -304,7 +311,7 @@ func planPortableObstacles(ss *Session, archive portableObstacleGeometry, rules 
 		} else {
 			change.floors = maps.Clone(existing.Floors)
 			if existing.ObstacleSettings != settings && settings != (board.ObstacleSettings{}) {
-				if existing.ObstacleSettings != (board.ObstacleSettings{}) {
+				if hasCustomObstacleSettings(existing) {
 					return nil, fmt.Errorf("Настройки препятствий сцены %q уже заданы", existing.Name)
 				}
 				change.changed = true
@@ -317,7 +324,7 @@ func planPortableObstacles(ss *Session, archive portableObstacleGeometry, rules 
 			floor, exists := change.floors[floorID]
 			if !exists {
 				floor = board.Floor{ID: floorID, Name: incoming.Name, Order: incoming.Order, Opacity: 1,
-					WalkableMode: board.WalkableModeUnrestricted, WalkableComponents: []geom.WalkableComponent{}}
+					WalkableMode: board.WalkableModeExclude, WalkableComponents: []geom.WalkableComponent{}}
 				change.newFloors = append(change.newFloors, floorID)
 				change.changed = true
 			}

@@ -15,7 +15,7 @@ import (
 )
 
 func TestAreaGeometryIslandsHolesAndDraft(t *testing.T) {
-	floor := board.Floor{WalkableMode: board.WalkableModeUnrestricted, WalkableComponents: []geom.WalkableComponent{}}
+	floor := board.Floor{WalkableMode: board.WalkableModeRestricted, WalkableComponents: []geom.WalkableComponent{}}
 	n := 0
 	nextID := func() string { n++; return fmt.Sprintf("id-%03d", n) }
 	rect := func(x, y, w, h float64) *geom.Polygon {
@@ -58,6 +58,51 @@ func TestAreaGeometryIslandsHolesAndDraft(t *testing.T) {
 	edit("render", "clear", nil)
 	if floor.RenderBounds != nil || !renderAllowsPoint(floor, geom.ScenePoint{X: 550, Y: 500}) {
 		t.Fatal("clear did not restore unrestricted render")
+	}
+}
+
+func TestMovementBrushStartsOpenAndCutsOnlyTheStroke(t *testing.T) {
+	scene := newScene("scene", "Test")
+	floor := scene.Floors[firstFloorID(scene)]
+	start, end := geom.ScenePoint{X: -60}, geom.ScenePoint{X: 60}
+	center := geom.ScenePoint{}
+	cross := func() bool { return CanMoveTokenSegment(scene, floor.ID, start, end) }
+	if floor.WalkableMode != board.WalkableModeExclude || len(floor.WalkableComponents) != 0 || !cross() {
+		t.Fatal("new floor should be open without a background polygon")
+	}
+	edit := func(op string, radius float64) {
+		t.Helper()
+		cmd := Command{AreaKind: "movement", AreaOperation: op}
+		if radius > 0 {
+			cmd.AreaStroke = &areaStroke{Points: []geom.ScenePoint{center}, Radius: radius}
+		}
+		next, changed, err := editAreaGeometry(floor, cmd, id)
+		if err != nil || !changed || !validFloorGeometry(next) {
+			t.Fatalf("%s: changed=%v err=%v", op, changed, err)
+		}
+		next.GeometryRevision++
+		floor = next
+		scene.Floors[floor.ID] = floor
+	}
+	edit("subtract", 20)
+	if cross() || CanOccupyTokenPoint(scene, floor.ID, center) || !CanOccupyTokenPoint(scene, floor.ID, start) {
+		t.Fatal("first erase must block the stroke and crossings, leaving distant points open")
+	}
+	if !CanMoveTokenSegment(scene, floor.ID, geom.ScenePoint{X: -60, Y: 30}, geom.ScenePoint{X: 60, Y: 30}) {
+		t.Fatal("stroke blocked movement outside its footprint")
+	}
+	edit("add", 10)
+	if !CanOccupyTokenPoint(scene, floor.ID, center) || cross() {
+		t.Fatal("restored island must still be surrounded by the blocked ring")
+	}
+	edit("add", 25)
+	if !cross() || len(floor.WalkableComponents) != 0 {
+		t.Fatal("painting back the final zone should open the whole floor")
+	}
+	edit("subtract", 20)
+	edit("clear", 0)
+	if !cross() || floor.WalkableMode != board.WalkableModeExclude {
+		t.Fatal("clear should restore the open, enabled default")
 	}
 }
 

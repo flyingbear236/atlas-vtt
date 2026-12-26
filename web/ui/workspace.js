@@ -10,16 +10,11 @@ export const sections={
  player:['actors','combat']
 };
 const labels={media:'Карта и слои',obstacles:'Стены',transitions:'Переходы',bestiary:'Бестиарий',presets:'Объекты',npc:'Симуляция NPC',combat:'Бой',members:'Участники',actors:'Персонажи',sheet:'Чарлист',properties:'Свойства объекта',areas:'Области воздействия'};
-const mediaWidthKey='atlas-explorer-width-v1';
+const defaultDockWidth=360;
 const widthKey='atlas-inspector-width-v1',modeKey='atlas-workspace-mode-v1';
 function load(key){try{return localStorage.getItem(key);}catch{return null;}}
 function save(key,value){try{localStorage.setItem(key,value);}catch{}}
-export function dockSize(width,viewport,media=false){
- if(media){
-  const max=Math.max(0,viewport<=850?viewport-20:Math.min(Math.floor(viewport*.56),viewport-260));
-  const min=Math.min(478,max);
-  return {width:Math.max(min,Math.min(max,Math.round(width))),min,max,collapse:width<=min-48};
- }
+export function dockSize(width,viewport){
  const max=Math.max(0,viewport<=800?Math.min(592,viewport-20):Math.min(900,Math.floor(viewport*.7),viewport-260));
  const min=Math.min(238,max);
  return {width:Math.max(min,Math.min(max,Math.round(width))),min,max,collapse:width<=min-48};
@@ -40,7 +35,7 @@ export function combatFocusTarget(state,id,token,gm,floor){
  if(!gm&&!activate&&position.floorId!==floor)return null;
  return {position,activate,openSheet:sheetAvailable(token,gm,state.you?.id,state.playerPreview,state.activeTokenId)};
 }
-const geometryModes=[['walls','Стены'],['movement','Проходимость'],['render','Границы']];
+const geometryModes=[['walls','Стены'],['movement','Непроходимые зоны'],['render','Границы отрисовки']];
 export class GeometryFloorGrid{
  constructor(select){
   this.root=document.createElement('div');
@@ -67,9 +62,8 @@ export class GeometryFloorGrid{
      cell.type='button';
      cell.dataset.geometryFloor=f.id;
      cell.dataset.geometryMode=kind;
-     if(kind==='movement')cell.append('Проходи',document.createElement('wbr'),'мость');
-     else cell.textContent=label;
-     cell.title=f.name+' · '+(kind==='render'?'Границы отрисовки':label);
+     cell.textContent=label;
+     cell.title=f.name+' · '+label;
      cell.setAttribute('aria-label',cell.title);
      cell.setAttribute('aria-pressed','false');
      row.append(cell);
@@ -116,8 +110,7 @@ export class SceneWorkspace {
   this.savedViews=new Map();
   this.panelSelections=new Map();
   this.dock=$('sceneDock');this.edge=$('panelEdge');this.handle=$('sidebarResize');
-  this.width=Number(load(widthKey))||360;
-  this.mediaWidth=Number(load(mediaWidthKey))||620;
+  this.width=Number(load(widthKey))||defaultDockWidth;
   this.tabs=$('sceneTabs');
   this.back=$('dockBack');
   this.back.onclick=()=>{
@@ -263,10 +256,9 @@ export class SceneWorkspace {
    b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));
    if(id==='combat')b.setAttribute('aria-expanded',String(on));
   }
-  this.resize(this.panelWidth);
+  this.resize(this.width);
  }
- get panelWidth(){return this.current==='media'?this.mediaWidth:this.width;}
- bounds(value){return dockSize(value,innerWidth,this.current==='media');}
+ bounds(value){return dockSize(value,innerWidth);}
  resize(value){
   const {min,max,width}=this.bounds(value);
   this.dock.style.setProperty('--dock-width',width+'px');
@@ -277,8 +269,7 @@ export class SceneWorkspace {
   let drag=null;
   const commit=value=>{
    const {width}=this.bounds(value);
-   if(this.current==='media'){this.mediaWidth=width;save(mediaWidthKey,width);}
-   else{this.width=width;save(widthKey,width);}
+   this.width=width;save(widthKey,width);
    this.resize(width);
   };
   h.onpointerdown=e=>{
@@ -295,19 +286,19 @@ export class SceneWorkspace {
    if(drag?.id!==e.pointerId)return;
    const value=drag.width+drag.x-e.clientX;
    drag=null;document.body.classList.remove('inspector-resizing');this.dock.classList.remove('will-close');
-   if(e.type!=='pointerup')this.resize(this.panelWidth);
+   if(e.type!=='pointerup')this.resize(this.width);
    else if(this.bounds(value).collapse)this.close();
    else commit(value);
   };
   h.onkeydown=e=>{
    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
    e.preventDefault();
-   const {min,max,width}=this.bounds(this.panelWidth);
+   const {min,max,width}=this.bounds(this.width);
    if(e.key==='ArrowRight'&&width===min){this.close();this.edge.focus();}
    else commit(e.key==='Home'?min:e.key==='End'?max:width+(e.key==='ArrowLeft'?16:-16));
   };
-  h.ondblclick=()=>commit(this.current==='media'?620:360);
-  window.addEventListener('resize',()=>this.resize(this.panelWidth));
+  h.ondblclick=()=>commit(defaultDockWidth);
+  window.addEventListener('resize',()=>this.resize(this.width));
  }
 }
 

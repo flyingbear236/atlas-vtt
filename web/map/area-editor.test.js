@@ -1,11 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {AreaEditor,areaHit,rectangleArea} from './area-editor.js';
-import {pointInRenderBounds,renderBoundsAABB} from '../scene/scene-content.js';
+import {pointInPlayableArea,pointInRenderBounds,renderBoundsAABB} from '../scene/scene-content.js';
+import {canMoveTokenSegment,constrainTokenMovement} from './movement-geometry.js';
+import {paint} from '../themes/theme.js';
 import {elementPreviewTransforms,previewElement} from '../scene/element-preview.js';
 const p=(x,y)=>({x,y});
 function fixture(){const floor={id:'f',geometryRevision:4,walkableComponents:[]},state={scene:{id:'s'},floors:{f:floor}},commands=[];const editor=new AreaEditor({getState:()=>state,getFloor:()=>floor.id,getCamera:()=>({scale:1}),queue:(type,body)=>{commands.push({type,sceneId:'s',...structuredClone(body)});return true;},changed(){},toast(){}});editor.setTool('render','polygon');return {editor,floor,state,commands};}
 const click=(editor,point,shiftKey=false)=>{editor.down({button:0,shiftKey},point);editor.up(true);};
+test('open floor starts green, left brush blocks and right eraser restores movement',()=>{
+ const {editor,commands,floor}=fixture();
+ floor.walkableMode='exclude';
+ editor.setTool('movement','brush');
+ assert.equal(editor.operation,'subtract');
+ const fills=[],rects=[];
+ const ctx={canvas:{width:1200,height:800},save(){},restore(){},beginPath(){},stroke(){},resetTransform(){},
+  rect(...args){rects.push(args);},fill(){fills.push(this.fillStyle);}};
+ editor.draw(ctx);
+ assert.deepEqual(rects,[[0,0,1200,800]]);
+ assert.equal(fills.at(-1),paint.ok+'24');
+ click(editor,p(-20,10));
+ assert.equal(commands.length,1);
+ assert.equal(commands[0].areaOperation,'subtract');
+ assert.equal(commands[0].areaKind,'movement');
+ editor.receipt(commands[0]);
+ editor.down({button:2},p(-20,10));editor.up();
+ assert.equal(commands[1].areaOperation,'add');
+ editor.setTool('movement','polygon');
+ assert.equal(editor.operation,'subtract');
+ editor.setTool('render','polygon');
+ assert.equal(editor.operation,'add');
+});
+test('exclusions block crossings, allow contour sliding and keep restored islands open',()=>{
+ const {floor,state}=fixture();
+ floor.walkableMode='exclude';
+ const from=p(-40,0),to=p(40,0);
+ const move=(a,b)=>canMoveTokenSegment(state,'f',a,b);
+ assert.equal(move(from,to),true);
+ const polygon=rectangleArea(p(-20,-20),p(20,20));
+ polygon.holes=[rectangleArea(p(-10,-10),p(10,10)).outer];
+ floor.walkableComponents=[{polygon}];floor.geometryRevision++;
+ assert.equal(pointInPlayableArea(state,'f',-15,0),false);
+ assert.equal(pointInPlayableArea(state,'f',0,0),true);
+ assert.equal(move(from,to),false);
+ assert.equal(move(from,p(0,0)),false);
+ assert.equal(move(p(-5,0),p(5,0)),true);
+ assert.equal(move(p(-40,20),p(40,20)),true);
+ const stopped=constrainTokenMovement(state,'f',from,to);
+ assert.ok(stopped.x< -20&&stopped.x> -20.01&&move(from,stopped));
+ floor.walkableMode='unrestricted';
+ assert.equal(move(from,to),true);
+ floor.walkableMode='exclude';
+ assert.equal(move(from,to),false);
+ floor.walkableComponents=[];floor.geometryRevision++;
+ assert.equal(move(from,to),true);
+});
 test('right click discards only the current open polygon, including saved draft and redo',()=>{
  const {editor,commands,floor}=fixture();
  for(const kind of ['render','movement']){
@@ -28,6 +77,31 @@ test('right click discards only the current open polygon, including saved draft 
  }
  assert.ok(commands.every(c=>c.type==='saveAreaDraft'));
 });
+test('wheel resizes the current boundary brush or eraser without leaving a dot',()=>{
+ for(const kind of ['movement','render']){
+  const {editor,commands}=fixture();
+  editor.getCamera=()=>({scale:2});
+  assert.equal(editor.resizeBrush({deltaY:-100}),false);
+  editor.setTool(kind,'brush');
+  editor.resizeBrush({deltaY:-100});
+  assert.ok(editor.brushSize>48);
+  assert.equal(editor.eraserSize,32);
+  editor.down({button:2},p(0,0));
+  editor.resizeBrush({deltaY:100,buttons:2});
+  assert.ok(editor.eraserSize<32);
+  assert.equal(editor.gesture.radius,editor.eraserSize/4);
+  editor.up();
+  assert.equal(commands.length,0);
+  editor.down({button:2},p(0,0));
+  editor.resizeBrush({deltaY:100,buttons:0});
+  editor.move({},p(20,0));editor.up();
+  assert.equal(commands[0].areaStroke.radius,editor.eraserSize/4);
+  assert.equal(commands[0].areaOperation,kind==='movement'?'add':'subtract');
+  editor.receipt(commands[0]);click(editor,p(0,0));
+  assert.equal(commands[1].areaStroke.radius,editor.brushSize/4);
+  assert.equal(commands[1].areaOperation,kind==='movement'?'subtract':'add');
+ }
+});
 test('one bounded stroke per release, including a long path and a right-click eraser',()=>{
  const {editor,commands}=fixture();
  editor.getCamera=()=>({scale:.5});
@@ -41,12 +115,12 @@ test('one bounded stroke per release, including a long path and a right-click er
  editor.up();
  assert.equal(commands.length,1);
  const cmd=commands[0],{points,radius}=cmd.areaStroke;
- assert.equal(cmd.areaKind,'movement');assert.equal(cmd.areaOperation,'add');
+ assert.equal(cmd.areaKind,'movement');assert.equal(cmd.areaOperation,'subtract');
  assert.equal(radius,40);assert.ok(points.length<=64);
  assert.deepEqual(points[0],p(0,0));assert.deepEqual(points.at(-1),p(30000,0));
  editor.receipt(cmd);
  editor.down({button:2},p(10,20));editor.up();
- assert.equal(commands[1].areaOperation,'subtract');
+ assert.equal(commands[1].areaOperation,'add');
  assert.deepEqual(commands[1].areaStroke,{radius:16,points:[p(10,20)]});
 });
 test('a cancelled brush stroke preserves the polygon draft',()=>{

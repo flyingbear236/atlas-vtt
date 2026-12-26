@@ -375,6 +375,7 @@ name = "Атака"
 target = "select(character)"
 spatial_category = "projectile"
 message = "Атака"
+outcomes = [{ id = "evaded", name = "Уклонение", animation = "miss" }]
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -440,6 +441,7 @@ message = "Атака"
 	}
 	commit.deferredBatch.publish(s, time.Now())
 	exchanges := 0
+	var shots, misses int
 	for len(gmView.out) > 0 {
 		msg, ok := (<-gmView.out).(map[string]any)
 		if !ok {
@@ -448,6 +450,16 @@ message = "Атака"
 		switch msg["type"] {
 		case "actionRoll", "actionMessage":
 			t.Fatalf("exchange sent a standalone presentation: %+v", msg)
+		case "actionImpactBatch":
+			if path, ok := msg["projectile"].(*impactProjectile); ok {
+				shots++
+				if path.Miss {
+					misses++
+					if path.ActorTokenID != attacker.ID || path.TargetTokenID != moved.ID {
+						t.Fatalf("wrong participant missed: %+v", path)
+					}
+				}
+			}
 		case "actionExchange":
 			exchanges++
 			events := msg["events"].([2]ActionEvent)
@@ -458,6 +470,9 @@ message = "Атака"
 	}
 	if exchanges != 1 {
 		t.Fatalf("expected one exchange presentation, got %d", exchanges)
+	}
+	if shots != 2 || misses != 1 {
+		t.Fatalf("expected a miss and a counter hit, got %d shots and %d misses", shots, misses)
 	}
 	b := newChangeBuilder(ss, scene.ID, gm.ID, Command{Type: "actionExecute"}, "", "", currentChangeRevisions(ss, scene.ID))
 	b.game = true

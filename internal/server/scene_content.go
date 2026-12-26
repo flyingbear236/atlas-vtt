@@ -392,18 +392,23 @@ func addFloorLayers(scene *Scene, floorID string) {
 	}
 }
 
+func defaultObstacleSettings() board.ObstacleSettings {
+	return board.ObstacleSettings{Collisions: true, SpatialActions: true}
+}
+
 func newScene(sceneID, name string) *Scene {
 	floorID := id()
 	baseID, objectsID := id(), id()
 	scene := &Scene{
-		ID:           sceneID,
-		Name:         name,
-		ModelVersion: geom.SceneModelVersion,
-		MapTools:     maptools.MapToolSettings{Unit: "m", DefaultTokenSize: 75, DefaultTokenMeters: .75, Calibration: maptools.MapCalibration{MetersPerUnit: .01, CellSize: 100}},
-		Bounds:       SceneBounds{Width: geom.DefaultSceneWidth, Height: geom.DefaultSceneHeight},
+		ID:               sceneID,
+		Name:             name,
+		ModelVersion:     geom.SceneModelVersion,
+		ObstacleSettings: defaultObstacleSettings(),
+		MapTools:         maptools.MapToolSettings{Unit: "m", DefaultTokenSize: 75, DefaultTokenMeters: .75, Calibration: maptools.MapCalibration{MetersPerUnit: .01, CellSize: 100}},
+		Bounds:           SceneBounds{Width: geom.DefaultSceneWidth, Height: geom.DefaultSceneHeight},
 		Floors: map[string]board.Floor{floorID: {
 			ID: floorID, Name: "Этаж 1", Order: 0, Opacity: 1,
-			WalkableMode: board.WalkableModeUnrestricted, WalkableComponents: []geom.WalkableComponent{},
+			WalkableMode: board.WalkableModeExclude, WalkableComponents: []geom.WalkableComponent{},
 		}},
 		Layers:      map[string]Layer{},
 		Elements:    map[string]SceneElement{},
@@ -470,7 +475,7 @@ func ensureSceneStructure(scene *Scene) bool {
 	}
 	if len(scene.Floors) == 0 {
 		floorID := id()
-		scene.Floors[floorID] = board.Floor{ID: floorID, Name: "Этаж 1", Order: 0, Opacity: 1, WalkableMode: board.WalkableModeUnrestricted, WalkableComponents: []geom.WalkableComponent{}}
+		scene.Floors[floorID] = board.Floor{ID: floorID, Name: "Этаж 1", Order: 0, Opacity: 1, WalkableMode: board.WalkableModeExclude, WalkableComponents: []geom.WalkableComponent{}}
 		changed = true
 	}
 	floorID := firstFloorID(scene)
@@ -580,7 +585,7 @@ func validFloorGeometry(floor board.Floor) bool {
 	if board.ValidateObstacleGeometry(floor.Obstacles) != nil {
 		return false
 	}
-	if (floor.WalkableMode != board.WalkableModeUnrestricted && floor.WalkableMode != board.WalkableModeRestricted) || floor.WalkableComponents == nil || !board.WalkableGeometryWithinLimits(floor.WalkableComponents) {
+	if !board.ValidWalkableMode(floor.WalkableMode) || floor.WalkableComponents == nil || !board.WalkableGeometryWithinLimits(floor.WalkableComponents) {
 		return false
 	}
 	ids := make(map[string]bool, len(floor.WalkableComponents))

@@ -86,20 +86,17 @@ func areaComponents(floor board.Floor, kind string) []geom.WalkableComponent {
 	return result
 }
 
-func setAreaComponents(floor board.Floor, kind string, components []geom.WalkableComponent, unrestricted bool) board.Floor {
+func setAreaComponents(floor board.Floor, kind string, components []geom.WalkableComponent, clear bool) board.Floor {
 	if kind == "movement" {
-		wasEmpty := len(floor.WalkableComponents) == 0
 		floor.WalkableComponents = append([]geom.WalkableComponent{}, components...)
-		if unrestricted {
-			floor.WalkableMode = board.WalkableModeUnrestricted
-		} else if wasEmpty && len(components) > 0 {
-			floor.WalkableMode = board.WalkableModeRestricted
+		if clear {
+			floor.WalkableMode = board.WalkableModeExclude
 		}
 		return floor
 	}
 	floor.RenderBoundsExtra = nil
 	floor.RenderBounds = nil
-	if !unrestricted {
+	if !clear {
 		empty := geom.Polygon{Outer: []geom.ScenePoint{}}
 		floor.RenderBounds = &empty
 		if len(components) > 0 {
@@ -164,12 +161,22 @@ func editAreaGeometry(floor board.Floor, command Command, generateID board.Compo
 		return floor, false, geom.ErrInvalidGeometry
 	}
 	old := areaComponents(floor, kind)
+	// Commands paint walkability. Subtracting it adds to the blocked set,
+	// including the very first stroke on an otherwise open floor.
+	if kind == "movement" && floor.WalkableMode != board.WalkableModeRestricted {
+		switch op {
+		case "subtract":
+			op = "add"
+		case "add":
+			op = "subtract"
+		}
+	}
 	var next []geom.WalkableComponent
 	var err error
 	var changed bool
 	switch op {
 	case "clear":
-		return setAreaComponents(floor, kind, nil, true), len(old) > 0 || kind == "render" && floor.RenderBounds != nil || kind == "movement" && floor.WalkableMode != board.WalkableModeUnrestricted, nil
+		return setAreaComponents(floor, kind, nil, true), len(old) > 0 || kind == "render" && floor.RenderBounds != nil || kind == "movement" && floor.WalkableMode != board.WalkableModeExclude, nil
 	case "moveVertex", "insertVertex", "deleteVertex":
 		index := command.AreaComponentIndex
 		if index < 0 || index >= len(old) {

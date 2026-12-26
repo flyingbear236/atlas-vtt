@@ -77,6 +77,18 @@ func walkableAllowsSegment(scene *Scene, floor board.Floor, from, to geom.SceneP
 	if floor.WalkableMode == board.WalkableModeUnrestricted {
 		return true
 	}
+	if floor.WalkableMode == board.WalkableModeExclude {
+		if len(floor.WalkableComponents) == 0 {
+			return true
+		}
+		bounds := segmentBounds(from, to)
+		for _, component := range scene.preparedWalkableComponents(floor) {
+			if component.Bounds.Intersects(bounds) && board.SegmentEntersExclusion(from, to, component.Polygon) {
+				return false
+			}
+		}
+		return true
+	}
 	if floor.WalkableMode != board.WalkableModeRestricted || len(floor.WalkableComponents) == 0 {
 		return false
 	}

@@ -254,7 +254,7 @@ var.damage = "max(0, 1d6 + stat.strength.modifier)"
 message = "{actor.name}: бросок атаки {roll}."
 outcomes = [
   { id = "passed", name = "Успех", when = "roll >= target.stat.guard", apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)" }, message = "Попадание по {target.name}: {var.damage} урона." },
-  { id = "failed", name = "Неудача", message = "Промах." },
+  { id = "failed", name = "Неудача", animation = "miss", message = "Промах." },
 ]
 ```
 
@@ -328,9 +328,9 @@ outcomes = [
 
 ### 4.3. Именованные исходы: выбирай семантику, а не цвет ради цвета
 
-**Единая модель исходов:** обычное действие использует `outcomes`, многоэтапное — именованный `branch`. У обеих форм стабильные ID, русские имена, необязательный цвет и текст. Имена `success` и `fail` допустимы только как произвольные ID исходов, без специальной семантики. Не объявляй булевое поле `success`, `on.*` или скалярный branch. Если действие не требует пауз, используй обычную форму даже при большом числе исходов.
+**Единая модель исходов:** обычное действие использует `outcomes`, многоэтапное — именованный `branch`. У обеих форм стабильные ID, русские имена, необязательные цвет, текст и анимация. Имена `success` и `fail` допустимы только как произвольные ID исходов, без специальной семантики. Не объявляй булевое поле `success`, `on.*` или скалярный branch. Если действие не требует пауз, используй обычную форму даже при большом числе исходов.
 
-Для workflow `cases` — непустой упорядоченный массив 1–63 таблиц; `otherwise` обязателен, вместе максимум 64 исхода. В каждом case обязательны `id`, `when` (булева детерминированная формула), `name`, `next`; необязательны `color`, `message`. В `otherwise` те же поля, кроме `when`, которое запрещено. ID исходов уникальны внутри branch. Условия проверяются сервером в порядке объявления, выбирается **первое** истинное. Это приоритет, а не набор одновременно срабатывающих эффектов. Обязательно располагай частные/критические случаи до общих; если диапазоны пересекаются намеренно, поясни это в описании. Последний запасной исход должен иметь осмысленное имя и путь. Не бросай кубики в условиях, не сравнивай случайную формулу повторно. Для независимых проверок/осложнений нужны отдельные `branch`, `calculate` или поддействия, а не пересекающиеся cases, от которых ждёшь всех последствий сразу.
+Для workflow `cases` — непустой упорядоченный массив 1–63 таблиц; `otherwise` обязателен, вместе максимум 64 исхода. В каждом case обязательны `id`, `when` (булева детерминированная формула), `name`, `next`; необязательны `color`, `message`, `animation`. В `otherwise` те же поля, кроме `when`, которое запрещено. ID исходов уникальны внутри branch. Условия проверяются сервером в порядке объявления, выбирается **первое** истинное. Это приоритет, а не набор одновременно срабатывающих эффектов. Обязательно располагай частные/критические случаи до общих; если диапазоны пересекаются намеренно, поясни это в описании. Последний запасной исход должен иметь осмысленное имя и путь. Не бросай кубики в условиях, не сравнивай случайную формулу повторно. Для независимых проверок/осложнений нужны отдельные `branch`, `calculate` или поддействия, а не пересекающиеся cases, от которых ждёшь всех последствий сразу.
 
 Выбранный ID сохраняется как `result.<id шага>` и доступен последующим шагам, а также подстановке `message` самого исхода. После паузы ветвь не выбирается заново. `name` — короткая русская подпись исхода; `color` — строго `#RRGGBB`, например `#BB8844`; цвет не влияет на формулы, не должен быть единственным способом отличить исход. Если цвет не нужен, опусти поле. Не используй цветовые строки без `#`, прозрачность, CSS или разметку. `message` — необязательное сообщение с обычными подстановками `{result.check}`, `{target.name}`, `{actor.name}` и другими доступными скалярами. Оно публикуется вместе с исходом; не раскрывай приватный порог или скрытые признаки только потому, что их можно прочитать формулой. До 2048 байт на сообщение, до 8192 байт суммарных данных исходов на frame. Не используй эти лимиты как целевую длину. Исходы отображаются в карточке продолжения, журнале и оверлее, включая дочерние исполнения; подпись должна быть понятна сама по себе.
 
@@ -353,7 +353,7 @@ steps = [
 
 ### 4.3.1. Исходы обычного атомарного действия
 
-`outcomes` — необязательный упорядоченный массив от 0 до 64 таблиц. У каждого элемента обязательны `id`, `name`; необязательны `when` (булева формула), `color`, `message`, `apply`, `grant`, `area`, `consume`, `door`. `next` запрещён. Условия проверяются последовательно до первого истинного. Безусловный элемент допустим только последним; его наличие необязательно. Если ничего не совпало, никакой исход не публикуется, но основной блок и цена попытки сохраняются. В отличие от workflow обычные исходы используют `roll` и `var.*`, не `result.*`. При отсутствии необходимости в ветвлении просто опусти `outcomes`. Стабильный идентификатор этапа обычного действия для реакций объекта — `action`; ID исхода произвольный.
+`outcomes` — необязательный упорядоченный массив от 0 до 64 таблиц. У каждого элемента обязательны `id`, `name`; необязательны `when` (булева формула), `color`, `message`, `animation`, `apply`, `grant`, `area`, `consume`, `door`. `next` запрещён. Условия проверяются последовательно до первого истинного. Безусловный элемент допустим только последним; его наличие необязательно. Если ничего не совпало, никакой исход не публикуется, но основной блок и цена попытки сохраняются. В отличие от workflow обычные исходы используют `roll` и `var.*`, не `result.*`. При отсутствии необходимости в ветвлении просто опусти `outcomes`. Стабильный идентификатор этапа обычного действия для реакций объекта — `action`; ID исхода произвольный.
 
 ```toml
 [action.negotiate]
@@ -368,6 +368,44 @@ outcomes = [
 ```
 
 Это условные пороги, не правило конкретной игры. Для условного расхода/урона помещай соответствующие `apply` в элемент массива. Максимум 16 записей `apply` на блок (основной и каждый исход отдельно). Не дублируй цену и не объявляй ложный исход для обычного действия без игрового ветвления. Для объекта сцены с индивидуальной сложностью используй шаблон §9.5: условия по умолчанию могут быть `false`, тогда вне настроенной реакции проверка остаётся ручной. Подставляй скрытые пороги только в условия, не в публичные сообщения.
+
+### 4.3.2. Как показать промах на карте
+
+Автор рулсета определяет, какие исходы означают провал атаки. Поставь `animation = "miss"` в каждом таком исходе внутри `outcomes`, `branch.cases` или `branch.otherwise`. Это единственное допустимое значение поля. ID, подпись, цвет и величина урона не определяют промах. Например, попадание, урон которого целиком поглотила броня, остаётся попаданием.
+
+| Исход | Что указать | Что увидят участники |
+|---|---|---|
+| Выстрел мимо токена | У действия `spatial_category = "projectile"`, у исхода `animation = "miss"` | Стрелок слегка вздрагивает. Снаряд проходит чуть левее или правее цели и гаснет за ней. |
+| Попадание снаряда | У действия `spatial_category = "projectile"`, поле `animation` опусти | Стрелок вздрагивает, снаряд летит прямо к выбранному токену. |
+| Промах ударом, парирование или другая сорванная атака | Для любой другой категории, включая категорию по умолчанию, у исхода `animation = "miss"` | Нападающий вздрагивает, от него расходится красная волна. |
+| Остальные исходы, включая неудачный поиск или переговоры | Поле `animation` опусти | Сохраняются обычные эффекты действия и индикация изменений характеристик. |
+
+Например, у выстрела два разных исхода могут означать промах. В таком случае пометь оба.
+
+```toml
+[action.aimed_shot]
+name = "Прицельный выстрел"
+target = "select(character)"
+spatial_category = "projectile"
+roll = "1d20"
+outcomes = [
+  { id = "wide", name = "Мимо", when = "roll <= 4", animation = "miss" },
+  { id = "dodged", name = "Цель уклонилась", when = "roll <= 9", animation = "miss" },
+  { id = "strike", name = "Попадание" }
+]
+```
+
+В поэтапной атаке можно пометить запасной исход `branch`, который ведёт к завершающему шагу `done`.
+
+```toml
+otherwise = { id = "parried", name = "Удар отражён", animation = "miss", next = "done" }
+```
+
+Игра показывает анимацию один раз при завершении действия, если хотя бы один выбранный исход помечен. Оставляй промежуточные проверки без пометки. Если очередь считается одним действием, отмечай только полный промах. Для отдельных выстрелов через `call` задай категорию и исходы у самого поддействия.
+
+Для обычных и подготовленных атак правило одинаковое. Траекторию видят те, кому видны стрелок и цель на одном этаже. При стрельбе по точке, объекту или двери снаряд отклоняется от точки прицеливания. Если на сцене несколько токенов нападающего, для показа отдачи или волны выбери конкретный токен.
+
+Пометка отвечает только за показ на карте. Условия попадания, расход, урон, проверку препятствий и сигнал угрозы для NPC настраивай отдельно.
 
 ### 4.4. Жизненный цикл, цена и актуальность поэтапного исполнения
 
@@ -465,13 +503,14 @@ name = "Выстрел"
 description = "Тратит заряд и при попадании наносит урон. Внутренняя механика."
 call_only = true
 target = "select(character)"
+spatial_category = "projectile"
 range = { formula = "source.range_m", unit = "m" }
 cost = { loads = 1 }
 steps = [
   { id = "target", kind = "target", next = "die" },
   { id = "die", kind = "roll", name = "Кубик попадания", formula = "1d20", next = "total" },
   { id = "total", kind = "calculate", type = "number", formula = "result.die + stat.aim", next = "outcome" },
-  { id = "outcome", kind = "branch", cases = [{ id = "critical", when = "result.die == 20", name = "Критическое попадание", color = "#DDAA44", next = "damage" }, { id = "hit", when = "result.die != 1 AND result.total >= target.stat.defense", name = "Попадание", color = "#44AA77", next = "damage" }], otherwise = { id = "miss", name = "Промах", color = "#BB6666", message = "Проверка {result.total}; попадания нет.", next = "done" } },
+  { id = "outcome", kind = "branch", cases = [{ id = "critical", when = "result.die == 20", name = "Критическое попадание", color = "#DDAA44", next = "damage" }, { id = "hit", when = "result.die != 1 AND result.total >= target.stat.defense", name = "Попадание", color = "#44AA77", next = "damage" }], otherwise = { id = "miss", name = "Промах", animation = "miss", color = "#BB6666", message = "Проверка {result.total}; попадания нет.", next = "done" } },
   { id = "damage", kind = "roll", name = "Урон", formula = "dice(source.damage) + if(result.outcome == 'critical', dice(source.damage), 0)", next = "loss" },
   { id = "loss", kind = "calculate", type = "number", formula = "min(max(0, target.stat.hp.current), max(0, result.damage))", next = "apply" },
   { id = "apply", kind = "apply", apply = { path = "target.stat.hp.current", formula = "value - result.loss" }, message = "{actor.name}: {target.name} теряет {result.loss} здоровья (проверка {result.total}).", next = "done" },
@@ -617,12 +656,13 @@ refill = "never"
 [action.shoot]
 name = "Выстрел"
 target = "select(character)"
+spatial_category = "projectile"
 cost = { time = 2, ammo = 1 }
 roll = "1d20"
 message = "Выстрел: {roll}"
 outcomes = [
   { id = "passed", name = "Успех", when = "roll >= 10" },
-  { id = "failed", name = "Неудача" },
+  { id = "failed", name = "Неудача", animation = "miss" },
 ]
 ```
 
@@ -1861,7 +1901,7 @@ range = { formula = "source.range_m", unit = "m" }
 roll = "1d20"
 var.damage = "max(0, floor(dice(source.damage) * stat.damage_factor))"
 ui.preview = { "Урон" = "var.damage" }
-outcomes = [{ id = "hit", name = "Попадание", when = "roll >= 10", apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)" }, message = "Расчётный урон: {var.damage}." }, { id = "miss", name = "Промах" }]
+outcomes = [{ id = "hit", name = "Попадание", when = "roll >= 10", apply = { path = "target.stat.hp.current", formula = "max(0, value - var.damage)" }, message = "Расчётный урон: {var.damage}." }, { id = "miss", name = "Промах", animation = "miss" }]
 
 [object.rifle]
 name = "Винтовка"
@@ -2284,7 +2324,7 @@ roll = "1d20"
 apply = { path = "source.stock.loaded", formula = "value - 1" }
 outcomes = [
   { id = "hit", name = "Попадание", when = "roll >= 11", apply = { path = "target.stat.hp.current", formula = "max(0, value - source.damage)" }, message = "{actor.name}: попадание по {target.name}." },
-  { id = "miss", name = "Промах", message = "{actor.name}: промах; заряд потрачен." },
+  { id = "miss", name = "Промах", animation = "miss", message = "{actor.name}: промах; заряд потрачен." },
 ]
 
 [object.launcher]
@@ -2555,7 +2595,7 @@ var.damage = "min(max(0, target.stat.hp.current), max(0, var.raw_damage))"
 ui.preview = { "Попадание" = "roll", "Урон" = "var.raw_damage" }
 outcomes = [
   { id = "passed", name = "Успех", when = "roll >= target.stat.guard", apply = { path = "target.stat.hp.current", formula = "value - var.damage" }, message = "{actor.name}: попадание по {target.name} ({roll}), {var.damage} урона." },
-  { id = "failed", name = "Неудача", message = "{actor.name}: промах по {target.name} ({roll})." },
+  { id = "failed", name = "Неудача", animation = "miss", message = "{actor.name}: промах по {target.name} ({roll})." },
 ]
 ```
 
@@ -2783,7 +2823,7 @@ ui.order = 100
 ui.preview = { "Попадание" = "roll", "Урон" = "var.raw_damage" }
 outcomes = [
   { id = "passed", name = "Успех", when = "roll >= target.stat.guard", apply = { path = "target.stat.hp.current", formula = "value - var.damage" }, message = "{actor.name}: удар по {target.name} ({roll} против {target.stat.guard}); {var.damage} урона." },
-  { id = "failed", name = "Неудача", message = "{actor.name}: промах по {target.name} ({roll} против {target.stat.guard})." },
+  { id = "failed", name = "Неудача", animation = "miss", message = "{actor.name}: промах по {target.name} ({roll} против {target.stat.guard})." },
 ]
 
 [action.weapon]
@@ -2807,7 +2847,7 @@ ui.order = 10
 ui.preview = { "Попадание" = "roll", "Урон" = "var.raw_damage" }
 outcomes = [
   { id = "passed", name = "Успех", when = "roll >= target.stat.guard", apply = { path = "target.stat.hp.current", formula = "value - var.damage" }, message = "{actor.name}: попадание по {target.name} ({roll} против {target.stat.guard}); {var.damage} урона." },
-  { id = "failed", name = "Неудача", message = "{actor.name}: промах по {target.name} ({roll} против {target.stat.guard})." },
+  { id = "failed", name = "Неудача", animation = "miss", message = "{actor.name}: промах по {target.name} ({roll} против {target.stat.guard})." },
 ]
 
 [action.weapon.suppress]
@@ -2822,7 +2862,7 @@ roll = "1d20 + stat.dexterity.модификатор"
 ui.order = 20
 outcomes = [
   { id = "passed", name = "Успех", when = "roll >= target.stat.guard", grant = { effect = "effect.suppression", duration = 6 }, message = "{actor.name}: {target.name} подавлен на 6 с ({roll} против {target.stat.guard})." },
-  { id = "failed", name = "Неудача", message = "{actor.name}: подавить {target.name} не удалось ({roll} против {target.stat.guard})." },
+  { id = "failed", name = "Неудача", animation = "miss", message = "{actor.name}: подавить {target.name} не удалось ({roll} против {target.stat.guard})." },
 ]
 
 [object.launcher]
@@ -3035,7 +3075,7 @@ var.damage = "min(max(0, target.stat.hp.current), floor(source.damage * stat.imp
 ui.preview = { "Шанс" = "var.chance" }
 var.chance = "clamp(stat.aim, 0, 100)"
 apply = { path = "source.stock.loaded", formula = "value - 1" }
-outcomes = [{ id = "hit", name = "Попадание", when = "roll <= var.chance", apply = { path = "target.stat.hp.current", formula = "value - var.damage" }, message = "{target.name}: потеря {var.damage} здоровья." }, { id = "miss", name = "Промах", message = "Выстрел не достиг цели." }]
+outcomes = [{ id = "hit", name = "Попадание", when = "roll <= var.chance", apply = { path = "target.stat.hp.current", formula = "value - var.damage" }, message = "{target.name}: потеря {var.damage} здоровья." }, { id = "miss", name = "Промах", animation = "miss", message = "Выстрел не достиг цели." }]
 
 [object.launcher]
 name = "Метатель"

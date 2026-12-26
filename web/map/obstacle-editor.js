@@ -1,4 +1,5 @@
 import {paint} from '../themes/theme.js';
+import {bindBrushSize,stepBrushSize} from './brush-size.js';
 import {wallMarkerRows,markerGlyphSVG,drawWallMarkers,buildMarkerChains,markerAlpha,visitVisibleMarkers} from './obstacle-markers.js';
 const KINDS={wall:'Стена',window:'Окно',door:'Дверь',custom:'Препятствие'};
 const TOOLS={chain:'Рисование',select:'Редактирование',erase:'Ластик'};
@@ -21,7 +22,7 @@ const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
 const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
 const DIRECTION_KEYS=['movementSide','actionSide','effectSide','movementEffectSide'];
 const VISION_ARROW_HELP='Белый штрих или значок — пропуск, чёрный штрих или серый значок — блокировка, жёлтая точка — эффект. Клин указывает сторону назначения. Наведите на стену, чтобы увидеть все значки. R — развернуть, J — асимметрия / все значки.';
-const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — прямоугольник. Ведите ПКМ, чтобы стереть. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла или перетащите с Ctrl. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам.'};
+const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — прямоугольник. Ведите ПКМ, чтобы стереть. Ctrl + ПКМ + колесо меняет размер ластика. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла или перетащите с Ctrl. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам. Ctrl + колесо меняет размер ластика.'};
 const MAX_PATCH_ENTRIES=128;
 const MAX_PATCH_BYTES=11*1024;
 const CHECKPOINT_EDGES=5;
@@ -313,8 +314,8 @@ function presetSignature(kind,properties,visual,factor=1){
 }
 const standardSignatures=new Map(entries(STANDARD_PRESETS).map(([id,p])=>[presetSignature(p.kind,p.properties,p),id]));
 export class ObstacleEditor{
- constructor({mount,getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending}){
-  Object.assign(this,{getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,ignoreMovement,obstacleSettingsPending});
+ constructor({mount,getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,obstacleSettingsPending}){
+  Object.assign(this,{getState,getFloor,getCamera,allowed,activate,queue,savePreset,changed,toast,focus,onDeactivate,obstacleSettingsPending});
   this.mount=mount;mount.classList.add('obstacle-tools');mount.closest('.sidebar')?.addEventListener('scroll',()=>this.hidePresetHint(),{passive:true});this.panel=el('div');this.panel.className='obstacle-panel';mount.append(this.panel);
   this.tools=el('div');this.tools.className='obstacle-panel';this.panel.append(this.tools);
   this.mode={value:'select'};this.toolButtons={};const tools=el('div');tools.className='obstacle-tool-grid';this.tools.append(tools);
@@ -365,8 +366,9 @@ export class ObstacleEditor{
   }else if(mode==='erase'){
    const label=el('label','Ластик'),input=el('input'),value=el('output');
    label.className='tree-boundary-size';
-   input.type='range';input.min='4';input.max='160';input.value=value.value=String(this.eraserWidth);
-   input.oninput=()=>{value.value=input.value;this.eraserWidth=input.valueAsNumber;this.changed();};
+   input.type='range';input.min='4';input.max='160';
+   bindBrushSize(this,'eraserWidth',input,value);
+   input.title='Ctrl + колесо — размер ластика';
    label.append(input,value,el('span','ЛКМ'));this.toolOptions.append(label);
   }
  }
@@ -607,6 +609,15 @@ export class ObstacleEditor{
  openingFits(end,shift){const o=this.opening,g=this.geometry(),e=g.segments[o.id],factor=this.getState()?.mapTools?.calibration?.metersPerUnit;if(shift||!(factor>0))return true;return Math.abs(end-o.start)*distance(g.nodes[e.a],g.nodes[e.b])*factor+1e-8>=this[this.mode.value+'Width'];}
  openingPoint(point,shift){const o=this.opening,g=this.geometry(),e=g.segments[o.id],a=g.nodes[e.a],b=g.nodes[e.b],factor=this.getState()?.mapTools?.calibration?.metersPerUnit;return openingEnd(a,b,o.start,point,this[this.mode.value+'Width']/factor,shift||!(factor>0));}
  nodeAxis(id,g){const adjacent=[];for(const [,s] of this.geometryEntries(g).segments){if(s.a===id)adjacent.push(g.nodes[s.b]);else if(s.b===id)adjacent.push(g.nodes[s.a]);}if(adjacent.length!==2)return null;const p=g.nodes[id],a=adjacent[0],b=adjacent[1];return distance(p,project(p,a,b))<=MIN_SPAN?adjacent:null;}
+ resizeBrush(e){
+  if(!this.editing()||this.mode.value!=='erase'&&!this.eraseDrag&&!(e.buttons&2))return false;
+  stepBrushSize(this,'eraserWidth',e.deltaY);
+  if(this.eraseDrag&&!this.eraseDrag.started){
+   this.eraseDrag.resized=true;
+   this.hover=this.eraseDrag.point;
+  }
+  this.changed();return true;
+ }
  eraseAt(point){
   const d=this.eraseDrag,g=this.chainGeometry(),radius=this.eraserWidth/2/this.getCamera().scale;
   if(!d.started&&distance(d.origin,point)*this.getCamera().scale<3)return;
@@ -626,6 +637,7 @@ export class ObstacleEditor{
  }
  finishErase(d){
   if(!d.started){
+   if(d.resized)return;
    if(this.chain&&!this.chain.origin)this.finishChain();else this.cancelDraft();
    return;
   }
@@ -1218,7 +1230,7 @@ export class ObstacleEditor{
    }
   }
   if(this.opening){const o=this.opening,e=geometry.segments[o.id];if(e){const a=geometry.nodes[e.a],b=geometry.nodes[e.b],end=this.openingPoint(o.point,o.free),p=at(a,b,o.start),q=at(a,b,end);ctx.strokeStyle=!this.openingFits(end,o.free)?paint.bad:this.mode.value==='window'?'#83d9ec':'#e7b579';ctx.lineWidth=5*r;line(p,q);const stroke=ctx.strokeStyle;for(const v of [p,q]){ctx.beginPath();ctx.arc(v.x,v.y,5*r,0,Math.PI*2);ctx.fillStyle=paint.panel;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=1.5*r;ctx.stroke();}const factor=this.getState()?.mapTools?.calibration?.metersPerUnit;if(factor>0){ctx.font=`${12*r}px system-ui`;ctx.fillStyle=paint.text;ctx.fillText(`${(distance(p,q)*factor).toFixed(2)} м`,(p.x+q.x)/2,(p.y+q.y)/2-12*r);}}}
-  else if(this.hover&&(this.mode.value==='erase'||this.eraseDrag?.started)){ctx.strokeStyle=paint.bad;ctx.lineWidth=r;ctx.beginPath();ctx.arc(this.hover.x,this.hover.y,this.eraserWidth*r/2,0,Math.PI*2);ctx.stroke();}
+  else if(this.hover&&(this.mode.value==='erase'||this.eraseDrag?.started||this.eraseDrag?.resized)){ctx.strokeStyle=paint.bad;ctx.lineWidth=r;ctx.beginPath();ctx.arc(this.hover.x,this.hover.y,this.eraserWidth*r/2,0,Math.PI*2);ctx.stroke();}
   else if(this.hover?.id&&['chain','door','window'].includes(this.mode.value)){const p=this.hover.point;ctx.fillStyle=paint.warning;ctx.beginPath();ctx.arc(p.x,p.y,4*r,0,Math.PI*2);ctx.fill();}
   ctx.restore();
  }

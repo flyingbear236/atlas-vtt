@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"planar/internal/board"
 	defs "planar/internal/definition"
@@ -328,47 +329,96 @@ type batchImpactEvent struct {
 	changes           map[string][]actionImpact
 	displays          map[string]CharacterDisplay
 	fraction          *float64
-	projectile        *batchProjectile
+	attack            *batchAttack
 }
 
 type impactProjectile struct {
-	FloorID string          `json:"floorId"`
-	From    geom.ScenePoint `json:"from"`
-	To      geom.ScenePoint `json:"to"`
+	FloorID       string          `json:"floorId"`
+	ActorTokenID  string          `json:"actorTokenId"`
+	TargetTokenID string          `json:"targetTokenId,omitempty"`
+	From          geom.ScenePoint `json:"from"`
+	To            geom.ScenePoint `json:"to"`
+	Miss          bool            `json:"miss,omitempty"`
+	TargetRadius  float64         `json:"targetRadius,omitempty"`
 }
 
-type batchProjectile struct {
-	path  impactProjectile
-	peers map[*peer]bool
+type impactFailure struct {
+	FloorID      string `json:"floorId"`
+	ActorTokenID string `json:"actorTokenId"`
 }
 
-// The maneuver can move the target out of sight before the committed batch is
-// published. Capture just the trajectory for peers who saw both ends here.
-func (s *Server) captureProjectile(ss *Session, scene *Scene, req ActionExecutionRequest) *batchProjectile {
-	if ss.Ruleset.actionPlans[req.ActionID].spatialPolicy.category != "projectile" {
+type batchAttack struct {
+	projectile *impactProjectile
+	failure    *impactFailure
+	peers      map[*peer]bool
+}
+
+// Capture the firing pose and eligible viewers before a maneuver can move
+// the target out of sight. Outcome IDs and stat changes carry no hit semantics.
+func (s *Server) captureAttack(ss *Session, scene *Scene, req ActionExecutionRequest, aim *ActionMapPoint, outcomes []ActionOutcome, at time.Time) *batchAttack {
+	miss := slices.ContainsFunc(outcomes, func(o ActionOutcome) bool { return o.Animation == outcomeAnimationMiss })
+	if aim == nil && !miss {
 		return nil
 	}
-	from, to := scene.Tokens[req.ActorTokenID], scene.Tokens[req.TargetTokenID]
+	// Non-spatial actions may be initiated from a character sheet without
+	// selecting a token. Only infer the actor when the placement is unique.
+	if req.ActorTokenID == "" {
+		ids := ss.sceneTokensForCharacter(req.CharacterID, scene.ID, nil)
+		if len(ids) != 1 {
+			return nil
+		}
+		req.ActorTokenID = ids[0]
+	}
+	from, to := scene.tokenAt(req.ActorTokenID, at), scene.tokenAt(req.TargetTokenID, at)
 	floor := tokenFloorID(scene, from)
-	if from.ID == "" || to.ID == "" || from.ID == to.ID || floor != tokenFloorID(scene, to) {
+	if from.ID == "" || req.TargetTokenID != "" && to.ID == "" {
 		return nil
 	}
-	shot := &batchProjectile{path: impactProjectile{FloorID: floor, From: auraPoint(from), To: auraPoint(to)}}
+	attack := &batchAttack{}
+	if aim != nil {
+		if floor != aim.FloorID || from.ID == to.ID {
+			return nil
+		}
+		path := &impactProjectile{FloorID: floor, ActorTokenID: from.ID, From: auraPoint(from), To: aim.ScenePoint, Miss: miss}
+		if to.ID != "" {
+			path.TargetTokenID, path.To = to.ID, auraPoint(to)
+		}
+		if miss {
+			path.TargetRadius = to.Size / 2
+			if to.ID == "" {
+				path.TargetRadius = from.Size / 2
+			}
+		}
+		attack.projectile = path
+	} else {
+		attack.failure = &impactFailure{FloorID: floor, ActorTokenID: from.ID}
+	}
 	for p := range s.peers {
 		if p.session != ss.ID || p.sceneID != scene.ID || p.region == nil || p.playerPreview && !scene.Published ||
-			!tokenIntersectsRegion(from, *p.region) || !tokenIntersectsRegion(to, *p.region) {
+			!tokenIntersectsRegion(from, *p.region) || to.ID != "" && !tokenIntersectsRegion(to, *p.region) {
 			continue
 		}
-		a := audienceForAction(ss, p)
-		if !a.seesTargetToken(from) || !a.seesTargetToken(to) {
+		a := audienceForActionAt(ss, p, at)
+		if !a.seesTargetToken(from) || to.ID != "" && !a.seesTargetToken(to) {
 			continue
 		}
-		if shot.peers == nil {
-			shot.peers = map[*peer]bool{}
+		if to.ID == "" && req.Target != nil && peerUsesPlayerProjection(p) && !a.seesHistoricalTarget(*req.Target) {
+			continue
 		}
-		shot.peers[p] = true
+		if to.ID == "" && aim != nil {
+			r := p.region
+			if aim.X < r.Left || aim.X > r.Right || aim.Y < r.Top || aim.Y > r.Bottom ||
+				peerUsesPlayerProjection(p) && !renderAllowsPoint(scene.Floors[floor], aim.ScenePoint) ||
+				req.Point != nil && !a.vision.seesPoint(floor, aim.ScenePoint) {
+				continue
+			}
+		}
+		if attack.peers == nil {
+			attack.peers = map[*peer]bool{}
+		}
+		attack.peers[p] = true
 	}
-	return shot
+	return attack
 }
 
 // Capture after the authoritative write, not while planning geometry. Keep
@@ -384,7 +434,7 @@ func (b *effectClockBatch) captureActionImpact(event batchImpactEvent, ids []str
 	if len(ids) > 0 {
 		b.captureImpactChanges(&event, ids)
 	}
-	if len(event.changes) > 0 || event.projectile != nil && len(event.projectile.peers) > 0 {
+	if len(event.changes) > 0 || event.attack != nil && len(event.attack.peers) > 0 {
 		if event.id == "" {
 			event.id = id()
 		}
@@ -453,7 +503,7 @@ func (b *effectClockBatch) publishBatchImpacts(s *Server) map[string]string {
 				timing = &maneuverImpactTiming{SceneID: scene.ID, TokenID: m.Path.From.ID, FloorID: m.Path.From.FloorID, Progress: max(0, min(1, (*event.fraction-b.movementStart)/(m.Fraction-b.movementStart)))}
 			}
 		}
-		s.publishEffectiveImpacts(b.ss, event.changes, event.id, event.actor, event.target, entry, &batchImpactProjection{timing: timing, displays: event.displays, projectile: event.projectile})
+		s.publishEffectiveImpacts(b.ss, event.changes, event.id, event.actor, event.target, entry, &batchImpactProjection{timing: timing, displays: event.displays, attack: event.attack})
 		for cid := range event.changes {
 			last[cid] = event.id
 		}
@@ -462,9 +512,9 @@ func (b *effectClockBatch) publishBatchImpacts(s *Server) map[string]string {
 }
 
 type batchImpactProjection struct {
-	timing     *maneuverImpactTiming
-	displays   map[string]CharacterDisplay
-	projectile *batchProjectile
+	timing   *maneuverImpactTiming
+	displays map[string]CharacterDisplay
+	attack   *batchAttack
 }
 
 type effectiveImpactTarget struct {
@@ -475,14 +525,14 @@ type effectiveImpactTarget struct {
 
 func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actionImpact, executionID, actorID, selectedTarget string, action *actionJournalEntry, projections ...*batchImpactProjection) {
 	var projection *batchImpactProjection
-	var projectile *batchProjectile
+	var attack *batchAttack
 	if len(projections) > 0 {
 		projection = projections[0]
 		if projection != nil {
-			projectile = projection.projectile
+			attack = projection.attack
 		}
 	}
-	if len(changed) == 0 && projectile == nil {
+	if len(changed) == 0 && attack == nil {
 		return
 	}
 	ids := defs.SortedIDs(changed)
@@ -490,11 +540,8 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 		if p.session != ss.ID || p.sceneID == "" || p.region == nil || action != nil && action.GMOnly && peerUsesPlayerProjection(p) {
 			continue
 		}
-		var shot *impactProjectile
-		if projectile != nil && projectile.peers[p] {
-			shot = &projectile.path
-		}
-		if len(changed) == 0 && shot == nil {
+		showAttack := attack != nil && attack.peers[p]
+		if len(changed) == 0 && !showAttack {
 			continue
 		}
 		a := audienceForAction(ss, p)
@@ -505,7 +552,7 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 		if action != nil && p.sceneID == action.SceneID {
 			if event, ok := a.project(action); ok {
 				hasRoll, hasMessage = event.Roll != nil, event.hasAnnouncement()
-				if projectile == nil && actorID != "" && a.seesCharacter(actorID, false) {
+				if attack == nil && actorID != "" && a.seesCharacter(actorID, false) {
 					source = actorID
 				}
 			}
@@ -536,10 +583,14 @@ func (s *Server) publishEffectiveImpacts(ss *Session, changed map[string][]actio
 				break
 			}
 		}
-		if len(targets) > 0 || shot != nil {
+		if len(targets) > 0 || showAttack {
 			message := map[string]any{"type": "actionImpactBatch", "executionId": executionID, "sceneId": p.sceneID, "targets": targets, "hasRoll": hasRoll, "hasMessage": hasMessage}
-			if shot != nil {
-				message["projectile"] = shot
+			if showAttack {
+				if attack.projectile != nil {
+					message["projectile"] = attack.projectile
+				} else {
+					message["failedAttack"] = attack.failure
+				}
 			}
 			if projection != nil && projection.timing != nil {
 				timing := projection.timing

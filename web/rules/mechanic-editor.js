@@ -188,7 +188,7 @@ export class MechanicEditor {
  }
  actionFields(draft){const box=this.body;
   this.field(box,draft,'target','Цель',{options:targets});this.field(box,draft,'roll','Формула броска',{placeholder:'1d20 + stat.attack'});
-  this.field(box,draft,'outcomes','Именованные исходы (TOML, первый подходящий)',{type:'raw',placeholder:'[{ id = "hit", name = "Попадание", when = "roll >= target.stat.ac", message = "Попадание" }, { id = "miss", name = "Промах" }]'});
+  this.field(box,draft,'outcomes','Именованные исходы (TOML, первый подходящий)',{type:'raw',placeholder:'[{ id = "hit", name = "Попадание", when = "roll >= target.stat.ac", message = "Попадание" }, { id = "miss", name = "Промах", animation = "miss" }]'});
   this.field(box,draft,'cost','Стоимость действия (TOML)',{type:'raw',placeholder:'{ ap = 1, mana = 2 }'});
   this.field(box,draft,'reaction','Подготовленная реакция (TOML)',{type:'raw',placeholder:'{ trigger = "appearance", radius = 12, min_radius = 3, angle = 90, targets = "all", target_when = "target.stat.team != stat.team", only = true, visibility = true, uses = 1, reserve_cost = true, prepare_cost = { ap = 1 } }'});
   this.field(box,draft,'modes','Способы выполнения (TOML)',{type:'raw',placeholder:'{ normal = { name = "Обычный", cost = { time = 1 } }, quick = { name = "Быстрый", when = "stat.trained", cost = { stamina = 2 } } }'});

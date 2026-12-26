@@ -30,6 +30,22 @@ test('NPC selection requires Ctrl and the left button while brush gestures work 
  }
 });
 
+test('NPC zone and spawn erasers can be resized without modifying the mask',()=>{
+ for(const mode of ['zone','spawn']){
+  const strokes=[],point={x:10,y:15},right={button:2,pointerId:1};
+  const m=Object.assign(Object.create(NPCManagement.prototype),{mode,brushSize:48,eraserSize:32,allowed:()=>true,
+   camera:()=>({scale:2}),changed(){},ids:new Set(),brush:{stroke(...args){strokes.push(args);}}});
+  m.resizeBrush({deltaY:-100});
+  assert.ok(m.brushSize>48);assert.equal(m.eraserSize,32);
+  m.down(right,point);m.resizeBrush({deltaY:100,buttons:2});m.up(right,point);
+  assert.ok(m.eraserSize<32);assert.equal(strokes.length,0);
+  m.down(right,point);m.up(right,point);
+  assert.deepEqual(strokes[0],[point,point,m.eraserSize/4,true]);
+  m.down(right,point);m.resizeBrush({deltaY:-100,buttons:2});m.move(right,{x:20,y:15});
+  assert.deepEqual(strokes[1],[point,{x:20,y:15},m.eraserSize/4,true]);
+ }
+});
+
 test('group settings distinguish an empty assignment, different values and identical defaults',()=>{
  const data=snapshot(),mixed=mixedSettings(data,['a','b']);
  assert.equal(mixed.group,'Дозор');

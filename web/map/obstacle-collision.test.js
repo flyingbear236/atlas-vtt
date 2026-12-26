@@ -528,6 +528,22 @@ test('a draft endpoint and a freshly split wall can be welded to another node',(
  assert.deepEqual(Object.values(split.patches[0].segments).map(e=>[e.a,e.b]),[['a','c'],['c','b']]);
 });
 
+test('Ctrl wheel adjusts the dedicated and temporary eraser without finishing a wall chain',()=>{
+ const {editor,event,click,patches}=drawingEditor();
+ editor.eraserWidth=24;
+ assert.equal(editor.resizeBrush({deltaY:-100}),false);
+ click(point(50,60));click(point(110,90));
+ const chain=editor.chain,right={...event,button:2},at=point(120,0);
+ editor.pointerDown(right,at);
+ assert.equal(editor.resizeBrush({deltaY:-100,buttons:2}),true);
+ assert.ok(editor.eraserWidth>24);
+ editor.pointerUp(right,true,at);
+ assert.equal(editor.chain,chain);assert.equal(patches.length,0);
+ editor.mode.value='erase';
+ for(let i=0;i<80;i++)editor.resizeBrush({deltaY:100});
+ assert.equal(editor.eraserWidth,4);
+});
+
 test('right drag sweeps across walls, click completes the chain, cancellation leaves it alone',()=>{
  const {editor,event,click,patches}=drawingEditor();
  editor.eraserWidth=12;

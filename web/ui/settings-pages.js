@@ -119,7 +119,7 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
     noScale(),
     actions(openButton('vision','Настройки FOV')))
   +sec('Движение ведущего','local',
-    toggle('ignoreObstacles','Игнорировать препятствия при движении ГМа'))
+    toggle('adminMoving','Административное перемещение','Перемещать токены без расхода движения и проверки препятствий. Тот же режим включает кнопка с двумя стрелками внизу слева.'))
   +sec('Стандартный токен','scene',calibrated()?'<div class="setting-row"><div class="setting-label"><strong>Стандартный диаметр</strong><span class="help">Изменение пропорционально изменяет размеры всех токенов сцены.</span></div><div>'+fmt(physical(S.standardToken))+' '+unitShort[S.unit]+'</div></div>':note('Требуется масштаб сцены.'),
     actions(action('standardToken','Изменить размер всех токенов','',!calibrated())));
 

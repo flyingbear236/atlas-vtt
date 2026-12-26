@@ -297,6 +297,7 @@ func TestItemResourcesInitializationProjectionAndSpend(t *testing.T) {
 	}
 	member := &Member{ID: "player"}
 	scene := newScene("arena", "Arena")
+	scene.ObstacleSettings.SpatialActions = false
 	scene.Published = true
 	scene.Tokens = map[string]Token{"a": {ID: "a", CharacterInstanceID: "hero", OwnerIDs: []string{member.ID}}, "t": {ID: "t", CharacterInstanceID: "target"}}
 	session := &Session{ID: "session", Members: map[string]*Member{member.ID: member}, CharacterInstances: instances, Ruleset: ruleset, Scenes: map[string]*Scene{scene.ID: scene}}

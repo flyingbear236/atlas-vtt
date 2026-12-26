@@ -111,7 +111,75 @@ test('movement impact is synchronized to the confirmed prefix, not its endpoint'
  assert.equal(effects.add({...hit,hitAt},tokens,550),false);
 });
 
-test('a prepared miss plays once above opaque fog from its confirmed positions',t=>{
+test('a miss clears either side of the token and gives the shooter a short recoil',()=>{
+ const projectile={floorId:'f',actorTokenId:'a',from:{x:10,y:15},to:{x:90,y:75},targetRadius:12,miss:true};
+ const sides=new Set();
+ for(const id of ['shot1','shot2']){
+  const effects=new ActionImpacts(),other=new ActionImpacts();
+  assert.ok(effects.addProjectile(id,projectile,0));
+  assert.ok(other.addProjectile(id,projectile,120));
+  const {to}=effects.entries[0].projectile;
+  assert.deepEqual(to,other.entries[0].projectile.to);
+  const dx=to.x-10,dy=to.y-15,offset=(80*dy-60*dx)/Math.hypot(dx,dy);
+  sides.add(Math.sign(offset));
+  assert.ok(Math.abs(offset)>12&&Math.abs(offset)<18);
+  assert.ok((80*dx+60*dy)/100>112);
+  effects.update(16);
+  assert.ok(effects.offsets.get('a').x<0);
+  assert.equal(effects.offsets.has('b'),false);
+  effects.update(200);
+  assert.equal(effects.offsets.size,0);
+  assert.ok(effects.active);
+  effects.update(360);
+  assert.equal(effects.active,false);
+ }
+ assert.equal(sides.size,2);
+ assert.deepEqual(projectile.to,{x:90,y:75});
+});
+
+test('a long-range miss stays bright at the target, then fades beyond it',()=>{
+ const effects=new ActionImpacts(),points=[];
+ effects.addProjectile('long',{floorId:'f',from:{x:0,y:0},to:{x:1000,y:0},targetRadius:12,miss:true},0);
+ const ctx={save(){},restore(){},setTransform(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},
+  createRadialGradient(){return {addColorStop(){}};},arc(x,y){points.push({x,y,alpha:this.globalAlpha});}};
+ const options={ctx,camera:{x:0,y:0,scale:1},dpr:1,floorId:'f'};
+ for(const now of [347,354])effects.draw({...options,now});
+ assert.ok(Math.abs(points[0].x-1000)<2&&Math.abs(points[0].y)>12);
+ assert.equal(points[0].alpha,1);
+ assert.ok(points[1].x>1000&&points[1].alpha>0&&points[1].alpha<1);
+ effects.draw({...options,now:355,resourceVisible:x=>x<=1000});
+ assert.equal(points.length,2);
+});
+
+test('an announced failed attack with no stat changes shows one wave at the attacker',t=>{
+ const actionImpacts=new ActionImpacts(),impactGate=new ActionVisualGate(),rings=[];
+ t.after(()=>impactGate.clear());
+ const msg={type:'actionImpactBatch',sceneId:'s',executionId:'parried',hasMessage:true,failedAttack:{floorId:'f',actorTokenId:'a'},targets:[]};
+ const context={state:{scene:{id:'s'},tokens},dirty:false,performance:{now:()=>100},actionImpacts,impactGate,actionPresentation:{generation:0},msg};
+ for(let i=0;i<2;i++)runInNewContext('(()=>{'+impactHandler+'})()',context);
+ assert.equal(actionImpacts.active,false);
+ impactGate.presentNow('parried');
+ assert.equal(actionImpacts.entries.length,1);
+ assert.equal(actionImpacts.timeUntilHit('parried',100),0);
+ assert.equal(actionImpacts.remaining('parried',100),420);
+ const pose={x:22,y:35};
+ const options={ctx:{save(){},restore(){},setTransform(){},beginPath(){},stroke(){},arc(x,y,r){rings.push({x,y,r,alpha:this.globalAlpha});}},
+  camera:{x:0,y:0,scale:1},dpr:1,tokens:{a:{...tokens.a,size:20}},visuals:new Map([['a',pose]]),floorId:'f'};
+ actionImpacts.update(116);
+ assert.ok(actionImpacts.offsets.get('a').x>0);
+ actionImpacts.draw({...options,now:116,visible:()=>false});
+ assert.equal(rings.length,0);
+ actionImpacts.draw({...options,now:116});
+ actionImpacts.update(320);
+ actionImpacts.draw({...options,now:320});
+ assert.deepEqual(rings.map(({x,y})=>({x,y})),[pose,pose]);
+ assert.ok(rings[1].r>rings[0].r&&rings[1].alpha<rings[0].alpha);
+ assert.equal(actionImpacts.offsets.size,0);
+ actionImpacts.update(520);
+ assert.equal(actionImpacts.active,false);
+});
+
+test('a prepared shot plays once above opaque fog from its confirmed positions',t=>{
  const effects=new ActionImpacts(),projectile={floorId:'f',from:{x:10,y:15},to:{x:70,y:15}};
  const now=100;
  assert.equal(effects.addProjectile('miss',projectile,now,now),true);
@@ -148,7 +216,7 @@ test('an announced reaction at a movement stop waits for its roll and then for t
   areaBursts:{remaining:()=>0},movementImpactTime,confirmedCombatMoves:new Map([['b',{start:100,duration:500}]]),
   actionPresentation:{generation:0,wait:async()=>true,delay:ms=>new Promise(resolve=>delays.push({ms,resolve}))},
   msg:{type:'actionImpactBatch',sceneId:'scene',executionId:'counter',hasRoll:true,movement:{tokenId:'b',floorId:'f',progress:.5},
-   projectile:{floorId:'f',from:{x:0,y:0},to:{x:60,y:0}},targets:[{...hit,actorId:undefined}]}
+   projectile:{floorId:'f',actorTokenId:'a',targetTokenId:'b',from:{x:0,y:0},to:{x:60,y:0}},targets:[{...hit,actorId:undefined}]}
  };
  runInNewContext(`(msg=>{${impactHandler}})(msg)`,context);
  assert.equal(actionImpacts.active,false);
@@ -158,10 +226,14 @@ test('an announced reaction at a movement stop waits for its roll and then for t
  const complete=beforeMessage('counter').then(ready=>{mayShow=ready;});
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(actionImpacts.timeUntilHit('counter',now),260);
+ actionImpacts.update(now+16);
+ assert.deepEqual([...actionImpacts.offsets.keys()],['a']);
  assert.equal(mayShow,false);
  const flight=delays.shift();
  assert.equal(flight.ms,260);
  now+=flight.ms;flight.resolve(true);
+ actionImpacts.update(now+16);
+ assert.deepEqual([...actionImpacts.offsets.keys()],['b']);
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(mayShow,false);
  const impact=delays.shift();

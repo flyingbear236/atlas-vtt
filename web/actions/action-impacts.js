@@ -1,8 +1,21 @@
 import {paint} from '../themes/theme.js';
 // Ephemeral, server-confirmed action feedback. No map state is mutated.
-const FLIGHT=260,HIT=1350,MAX_ACTIVE=32,MAX_TARGETS=8;
+const FLIGHT=260,MISS_FLIGHT=360,FAILURE=420,SHAKE=190,HIT=1350,MAX_ACTIVE=32,MAX_TARGETS=8;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const progress=(value,duration)=>clamp(value/duration,0,1);
+const duration=e=>e.flight+(e.projectile?0:e.failure?FAILURE:HIT);
+
+// Choose a stable side for every viewer. Rotate the ray so that its closest
+// approach clears the target, then continue beyond it before fading out.
+function missEndpoint({from,to,targetRadius},executionId){
+ let seed=0;
+ for(let i=0;i<executionId.length;i++)seed=(Math.imul(seed,31)+executionId.charCodeAt(i))>>>0;
+ const dx=to.x-from.x,dy=to.y-from.y,d=Math.hypot(dx,dy);
+ const ux=d?dx/d:1,uy=d?dy/d:0,r=Number.isFinite(targetRadius)&&targetRadius>0?targetRadius:12;
+ const sin=(seed&1?1:-1)*Math.min(.98,r*(1.15+.3*((seed>>>1)%101)/100)/(d||1));
+ const cos=Math.sqrt(1-sin*sin),length=d+clamp(.22*d,1.6*r,3*r);
+ return {x:from.x+length*(ux*cos-uy*sin),y:from.y+length*(uy*cos+ux*sin)};
+}
 export function impactLabel(change){
  const delta=String(change.delta);
  return `${change.negative?'−':'+'}${delta.replace(/^[-+]/,'')} ${change.name}`;
@@ -24,12 +37,13 @@ function drawFlight(ctx,source,target,ratio,color,visible){
  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();
 }
 export class ActionImpacts{
- constructor(){this.entries=[];this.seen=new Set();}
+ constructor(){this.entries=[];this.seen=new Set();this.offsets=new Map();}
  get active(){return this.entries.length>0;}
  removeToken(id){
+  this.offsets.delete(id);
   if(this.entries.length)this.entries=this.entries.filter(e=>e.targetId!==id&&e.sourceId!==id);
  }
- clear(){this.entries.length=0;this.seen.clear();this.clearForeground();}
+ clear(){this.entries.length=0;this.seen.clear();this.offsets.clear();this.clearForeground();}
  clearForeground(){if(this.foreground){this.foreground.remove();this.foreground=null;}}
  remember(key){
   if(this.seen.has(key))return false;
@@ -40,8 +54,20 @@ export class ActionImpacts{
   const from=projectile?.from,to=projectile?.to;
   if(!executionId||!projectile?.floorId||!Number.isFinite(from?.x)||!Number.isFinite(from?.y)||
    !Number.isFinite(to?.x)||!Number.isFinite(to?.y)||!this.remember(executionId))return false;
-  const start=Number.isFinite(hitAt)?Math.max(now,hitAt-FLIGHT):now;
-  this.entries.push({executionId,floorId:projectile.floorId,start,flight:FLIGHT,projectile});
+  const flight=projectile.miss?MISS_FLIGHT:FLIGHT;
+  const start=Number.isFinite(hitAt)?Math.max(now,hitAt-flight):now;
+  if(projectile.miss)projectile={...projectile,to:missEndpoint(projectile,executionId)};
+  const dx=from.x-projectile.to.x,dy=from.y-projectile.to.y,d=Math.hypot(dx,dy);
+  // Keep the projectile bright until it has passed the target, even at long range.
+  const fade=projectile.miss&&d?clamp(flight*(1-Math.hypot(from.x-to.x,from.y-to.y)/d),1,65):0;
+  this.entries.push({executionId,floorId:projectile.floorId,start,flight,projectile,fade,shakeId:projectile.actorTokenId,ux:d?dx/d:1,uy:d?dy/d:0});
+  if(this.entries.length>MAX_ACTIVE)this.entries.shift();
+  return true;
+ }
+ addFailure(executionId,failure,now,hitAt){
+  if(!executionId||!failure?.actorTokenId||!failure.floorId||!this.remember(executionId))return false;
+  const start=Number.isFinite(hitAt)?Math.max(now,hitAt):now;
+  this.entries.push({executionId,floorId:failure.floorId,sourceId:failure.actorTokenId,shakeId:failure.actorTokenId,start,flight:0,failure:true});
   if(this.entries.length>MAX_ACTIVE)this.entries.shift();
   return true;
  }
@@ -57,6 +83,7 @@ export class ActionImpacts{
   const changes=event.changes.filter(c=>typeof c.name==='string'&&typeof c.delta==='string'&&Number.isFinite(Number(c.delta))&&Number(c.delta)!==0).map(c=>({...c,label:impactLabel(c).slice(0,160)}));
   if(!changes.length)return false;
   const actors=byCharacter?.get(event.actorId)||[],targets=byCharacter?.get(event.targetId)||[];
+  const negative=changes.some(c=>c.negative),positive=changes.some(c=>!c.negative);
   if(!byCharacter)for(const token of Object.values(tokens||{})){
    if(token.characterInstanceId===event.actorId)actors.push(token);
    if(token.characterInstanceId===event.targetId)targets.push(token);
@@ -70,7 +97,9 @@ export class ActionImpacts{
    let start=now+(target.id===this.entries.at(-1)?.targetId?70:0);
    if(Number.isFinite(event.hitAt)){flight=Math.min(flight,Math.max(0,event.hitAt-now));start=Math.max(now,event.hitAt-flight);}
    const contact=event.contact?.tokenId===target.id?event.contact:null;
-   this.entries.push({executionId:event.executionId,targetId:target.id,sourceId:source?.id,floorId:target.floorId,start,flight,contact,changes,negative:changes.some(c=>c.negative),positive:changes.some(c=>!c.negative)});
+   const struck=target.id===event.hitTokenId||source&&source.id!==target.id;
+   const shakeId=negative&&struck?target.id:null;
+   this.entries.push({executionId:event.executionId,targetId:target.id,sourceId:source?.id,floorId:target.floorId,start,flight,contact,changes,negative,positive,shakeId});
   }
   if(this.entries.length>MAX_ACTIVE)this.entries.splice(0,this.entries.length-MAX_ACTIVE);
   return targets.length>0;
@@ -80,12 +109,22 @@ export class ActionImpacts{
   return ms;
  }
  remaining(executionId,now){
-  let ms=0;for(const entry of this.entries)if(entry.executionId===executionId)ms=Math.max(ms,entry.start+entry.flight+(entry.projectile?0:HIT)-now);
+  let ms=0;for(const entry of this.entries)if(entry.executionId===executionId)ms=Math.max(ms,entry.start+duration(entry)-now);
   return ms;
  }
  update(now){
+  if(this.offsets.size)this.offsets.clear();
   if(!this.entries.length)return;
-  this.entries=this.entries.filter(e=>now-e.start-e.flight<(e.projectile?0:HIT));
+  this.entries=this.entries.filter(e=>now-e.start<duration(e));
+  for(const e of this.entries){
+   const id=e.shakeId;
+   const ms=now-e.start-(e.projectile?0:e.flight);
+   if(!id||ms<0||ms>=SHAKE)continue;
+   const amplitude=(e.projectile||e.failure?4:5)*(1-ms/SHAKE)**2;
+   const along=amplitude*Math.sin(ms*.098),across=amplitude*.38*Math.sin(ms*.15);
+   const ux=e.ux??1,uy=e.uy??0;
+   this.offsets.set(id,{floorId:e.floorId,x:ux*along-uy*across,y:uy*along+ux*across});
+  }
  }
  // Use an ephemeral overlay only when the opaque FOV is itself on a
  // separate DOM canvas. No map raster is copied. Ordinary transparent fog
@@ -101,7 +140,10 @@ export class ActionImpacts{
  draw({ctx,camera,viewport,dpr,tokens,visuals,floorId,alpha=1,resourceVisible,visible,now}){
   if(!this.entries.length)return;
   const screen=p=>({x:(p.x-camera.x)*camera.scale,y:(p.y-camera.y)*camera.scale});
-  const flightVisible=visible&&((x,y)=>visible({x:camera.x+x/camera.scale,y:camera.y+y/camera.scale}));
+  const flightVisible=(visible||resourceVisible)&&((x,y)=>{
+   const at={x:camera.x+x/camera.scale,y:camera.y+y/camera.scale};
+   return (!visible||visible(at))&&(!resourceVisible||resourceVisible(at.x,at.y,0));
+  });
   const position=id=>{const t=tokens[id];if(!t||t.floorId!==floorId)return null;const p=visuals.get(id)||t;
    if(resourceVisible&&!resourceVisible(p.x,p.y,t.size/2)||visible&&!visible(p,t))return null;
    return {...screen(p),r:t.size*camera.scale/2,alpha:(t.hidden?.45:1)*(t.opacity??1)};};
@@ -110,7 +152,18 @@ export class ActionImpacts{
    if(e.floorId!==floorId||now<e.start)continue;
    const elapsed=now-e.start,hit=elapsed-e.flight;
    if(e.projectile){
-    if(hit<0){ctx.globalAlpha=alpha;drawFlight(ctx,screen(e.projectile.from),screen(e.projectile.to),progress(elapsed,e.flight),paint.bad,flightVisible);}
+    if(hit<0){
+     ctx.globalAlpha=alpha*(e.fade?clamp(-hit/e.fade,0,1):1);
+     drawFlight(ctx,screen(e.projectile.from),screen(e.projectile.to),progress(elapsed,e.flight),paint.bad,flightVisible);
+    }
+    continue;
+   }
+   if(e.failure){
+    const source=position(e.sourceId);if(!source||source.alpha<=0)continue;
+    const p=progress(elapsed,FAILURE);
+    ctx.globalAlpha=alpha*source.alpha*(1-p)**2;
+    ctx.strokeStyle=paint.bad;ctx.lineWidth=1+3*(1-p);
+    ctx.beginPath();ctx.arc(source.x,source.y,source.r+3+36*(1-(1-p)**2),0,2*Math.PI);ctx.stroke();
     continue;
    }
    const target=position(e.targetId);if(!target||target.alpha<=0)continue;

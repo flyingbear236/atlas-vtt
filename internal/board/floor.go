@@ -7,6 +7,8 @@ import (
 const (
 	WalkableModeUnrestricted = "unrestricted"
 	WalkableModeRestricted   = "restricted"
+	// In exclude mode only impassable areas are stored. An empty floor is open.
+	WalkableModeExclude = "exclude"
 )
 
 type WalkableBounds struct {

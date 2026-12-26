@@ -16,25 +16,28 @@ func (g *npcFloorGeometry) npcAreaEdges() *obstacleIndex {
 		return g.areaEdges
 	}
 	ix := &obstacleIndex{}
-	addRing := func(ring []geom.ScenePoint) {
+	addRing := func(ring []geom.ScenePoint, reverse bool) {
 		for i, a := range ring {
 			b := ring[(i+1)%len(ring)]
+			if reverse {
+				a, b = b, a
+			}
 			ix.edges = append(ix.edges, obstacleEdge{a.X, a.Y, b.X, b.Y})
 		}
 	}
-	add := func(p geom.Polygon) {
-		addRing(p.Outer)
+	add := func(p geom.Polygon, reverse bool) {
+		addRing(p.Outer, reverse)
 		for _, hole := range p.Holes {
-			addRing(hole)
+			addRing(hole, reverse)
 		}
 	}
-	if g.floor.WalkableMode == board.WalkableModeRestricted {
+	if g.floor.WalkableMode != board.WalkableModeUnrestricted {
 		for _, c := range g.floor.WalkableComponents {
-			add(c.Polygon)
+			add(c.Polygon, g.floor.WalkableMode == board.WalkableModeExclude)
 		}
 	}
 	for _, p := range renderPolygons(g.floor) {
-		add(p)
+		add(p, false)
 	}
 	ix.buildTree()
 	g.areaEdges = ix

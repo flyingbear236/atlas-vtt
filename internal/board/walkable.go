@@ -287,8 +287,12 @@ func DeleteWalkableComponent(components []geom.WalkableComponent, componentID st
 	return result, true, nil
 }
 
+func ValidWalkableMode(mode string) bool {
+	return mode == WalkableModeUnrestricted || mode == WalkableModeRestricted || mode == WalkableModeExclude
+}
+
 func SetWalkableMode(floor Floor, mode string) (Floor, bool, error) {
-	if mode != WalkableModeUnrestricted && mode != WalkableModeRestricted {
+	if !ValidWalkableMode(mode) {
 		return floor, false, geom.ErrInvalidGeometry
 	}
 	if floor.WalkableMode == mode {

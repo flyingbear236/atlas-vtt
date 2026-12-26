@@ -1,4 +1,5 @@
 import {isSceneObject} from './scene-objects.js';
+import {bindBrushSize} from '../map/brush-size.js';
 import {assetLocked,orderedFloors,orderedLayers,transitionShape} from './scene-content.js';
 
 const isGM=member=>!!(member?.gm||member?.role==='gm');
@@ -179,7 +180,8 @@ export class SceneTreeRuntime{
     const button=text('button','tree-boundary-help','?');
     button.type='button';button.title='Подсказка по инструменту';button.setAttribute('aria-label',button.title);
     const help=text('div','obstacle-tool-hud',tool==='brush'?
-      'ЛКМ — добавить область кистью, ПКМ — стереть ластиком.':
+      (this.boundaryKind==='movement'?'ЛКМ — нарисовать непроходимую зону, ПКМ — восстановить проход.':'ЛКМ — добавить область кистью, ПКМ — стереть ластиком.')+
+      ' Ctrl + колесо меняет размер кисти. Удерживайте ПКМ, чтобы менять размер ластика.':
       'Щёлкайте по карте, чтобы добавить вершины. Нажмите на первую вершину или Enter, чтобы замкнуть контур. ПКМ сбрасывает незамкнутый контур. Ctrl + перетаскивание ЛКМ рисует прямоугольник. Вершины можно перемещать и удалять клавишей Delete.');
     help.id='boundaryHelp';button.setAttribute('aria-controls',help.id);
     const close=text('button','obstacle-help-close','×');
@@ -191,7 +193,7 @@ export class SceneTreeRuntime{
     button.onclick=()=>show(help.hidden);
     close.onclick=()=>{show(false);button.focus({preventScroll:true});};
     help.append(close);tools.append(button);section.append(help);
-    const key='atlas-boundary-help-seen-'+tool;
+    const key='atlas-boundary-help-seen-'+this.boundaryKind+'-'+tool;
     if(this.lastBoundaryHelp===key)show(this.boundaryHelpOpen);
     else{
       this.lastBoundaryHelp=key;
@@ -218,9 +220,16 @@ export class SceneTreeRuntime{
     return preview?.floorId===floor.id&&preview.slider.isConnected?preview.slider.valueAsNumber:floor.renderFeather??0;
   }
   areasNode(floor){const panel=text('div','tree-boundaries','');
-    const sign=text('div','tree-boundary-sign','');for(const [op,title] of [['add','+ Добавить'],['subtract','− Вычесть']]){const b=text('button',this.areaEditor?.operation===op?'active':'',title);b.type='button';b.setAttribute('aria-pressed',String(this.areaEditor?.operation===op));b.onclick=()=>{this.areaEditor?.setOperation(op);this.rebuild();};sign.append(b);}panel.append(sign);
+    const sign=text('div','tree-boundary-sign','');
+    for(const [erase,title] of [[false,'+ Добавить'],[true,'− Вычесть']]){
+      const op=this.areaEditor.paintOperation(erase),active=this.areaEditor.operation===op;
+      const b=text('button',active?'active':'',title);
+      b.type='button';b.setAttribute('aria-pressed',String(active));
+      b.onclick=()=>{this.areaEditor.setOperation(op);this.rebuild();};sign.append(b);
+    }
+    panel.append(sign);
     const brushing=this.areaEditor?.tool==='brush';
-    sign.hidden=brushing;
+    sign.hidden=this.areaEditor.tool!=='polygon';
     const kind=this.boundaryKind;
     const tool=kind==='movement'?this.getWalkableTool():this.getRenderBoundsTool();
     const setTool=kind==='movement'?this.setWalkableTool:this.setRenderBoundsTool;
@@ -230,24 +239,36 @@ export class SceneTreeRuntime{
       const b=action(name,tip,()=>setTool(key));
       b.classList.toggle('active',tool===key);b.setAttribute('aria-pressed',String(tool===key));tools.append(b);
     }
-    const clear=action('trash','Удалить все границы',()=>{
-      if(confirm('Удалить все границы этого типа на этаже «'+floor.name+'»?'))this.areaEditor?.clear(kind);
+    const clearTitle=kind==='movement'?'Сделать весь этаж проходимым':'Удалить все границы отрисовки';
+    const clear=action('trash',clearTitle,()=>{
+      if(confirm(kind==='movement'?'Сделать весь этаж «'+floor.name+'» проходимым?':'Удалить все границы отрисовки этажа «'+floor.name+'»?'))this.areaEditor?.clear(kind);
     });
     section.append(tools);
     if(tool)this.boundaryHelp(tool,tools,section);
     clear.classList.add('tree-boundary-clear');tools.append(clear);
     if(kind==='render')section.append(this.featherControl(floor));
-    if(kind==='movement')section.append(
-      this.check('Включить границы движения',floor.walkableMode==='restricted',()=>this.editWalkable(floor)),
-      this.check('Показывать границы движения игрокам',!!floor.showWalkableToPlayers,()=>this.togglePlayerWalkable(floor))
-    );
+    if(kind==='movement'){
+      const enabled=floor.walkableMode!=='unrestricted';
+      const status=text('div','tree-walkable-status','Проходимо всё');
+      if(!enabled){
+        status.textContent='Ограничения отключены';status.classList.add('disabled');
+      }else if(floor.walkableMode==='restricted'){
+        status.textContent='Зелёным отмечены проходимые участки';
+      }else if(floor.walkableComponents?.length){
+        status.textContent='Красным отмечены непроходимые зоны';status.classList.add('blocked');
+      }
+      section.append(
+        status,
+        this.check('Учитывать непроходимые зоны',enabled,()=>this.editWalkable(floor)),
+        this.check('Показывать зоны игрокам',!!floor.showWalkableToPlayers,()=>this.togglePlayerWalkable(floor))
+      );
+    }
     panel.append(section);
     if(brushing){
       for(const [field,title,key] of [['brushSize','Кисть','ЛКМ'],['eraserSize','Ластик','ПКМ']]){
         const label=text('label','tree-boundary-size',title),slider=document.createElement('input'),value=document.createElement('output');
         slider.type='range';slider.min='4';slider.max='160';slider.setAttribute('aria-label','Размер · '+title);
-        slider.value=value.value=String(this.areaEditor[field]);
-        slider.oninput=()=>{this.areaEditor[field]=slider.valueAsNumber;value.value=slider.value;this.areaEditor.changed();};
+        bindBrushSize(this.areaEditor,field,slider,value);
         label.append(slider,value,text('span','',key));panel.append(label);
       }
     }
@@ -255,7 +276,7 @@ export class SceneTreeRuntime{
   }
   check(title,checked,fn){const label=document.createElement('label');label.className='tree-check';const input=document.createElement('input');input.type='checkbox';input.checked=checked;input.onchange=fn;label.append(input,document.createTextNode(title));return label;}
   clearRenderBounds(floor){if(floor.renderBounds&&confirm('Удалить границы отрисовки этого этажа?'))this.queue('clearRenderBounds',{floorId:floor.id,expectedGeometryRevision:floor.geometryRevision});}
-  editWalkable(floor){this.queue('setWalkableMode',{floorId:floor.id,expectedGeometryRevision:floor.geometryRevision,walkableMode:floor.walkableMode==='restricted'?'unrestricted':'restricted'});}
+  editWalkable(floor){this.queue('setWalkableMode',{floorId:floor.id,expectedGeometryRevision:floor.geometryRevision,walkableMode:floor.walkableMode==='unrestricted'?'exclude':'unrestricted'});}
   togglePlayerWalkable(floor){this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{showWalkableToPlayers:!floor.showWalkableToPlayers}});}
   layerNode(layer,selected,index){const section=text('div',`tree-layer tree-layer-${layer.kind}`,'');section.dataset.layerId=layer.id;
     const head=text('div','tree-row tree-layer-row','');head.dataset.dropKind='layer';head.dataset.layerId=layer.id;head.dataset.floorId=layer.floorId;head.dataset.layerIndex=String(index);head.onpointerdown=e=>{if(e.button===0&&!e.target.closest('button,input,summary,details')){e.preventDefault();this.startDrag(e,'layer',layer.id);}};

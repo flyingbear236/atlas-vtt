@@ -4,7 +4,7 @@
 #obstaclesMount .obstacle-panel:empty{display:none}
 .obstacle-tool-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) 26px;gap:4px}
 .obstacle-tool-grid button{min-width:0;min-height:36px;padding:4px 2px;font-size:12px;overflow-wrap:anywhere}
-.obstacle-tool-grid button.active{background:var(--accent);border-color:var(--accent);color:var(--on)}
+.obstacle-tools .obstacle-tool-grid button.active{background:var(--accent);border-color:var(--accent);color:var(--on)}
 .obstacle-tool-grid .obstacle-icon-button{display:grid;place-items:center;min-height:40px;padding:3px}
 .obstacle-icon-button svg{width:22px;height:22px;pointer-events:none}
 .obstacle-preset-row{position:relative;min-width:0}
@@ -64,6 +64,12 @@
 .scene-tree .tree-boundaries .tree-areas-tools .tree-boundary-clear:hover{color:var(--bad);border-color:currentColor}
 .scene-tree .tree-boundaries .tree-boundary-clear svg{width:18px;height:18px}
 .scene-tree .tree-boundary-sign[hidden]{display:none}
+#sidebarObstacles .tree-check{min-height:28px;font-size:13px;line-height:1.35;cursor:pointer}
+#sidebarObstacles .tree-check input{flex:none;width:16px;height:16px;cursor:pointer}
+#sidebarObstacles .tree-walkable-status{margin:8px 0;font-size:12px;line-height:1.4;color:var(--muted)}
+.tree-walkable-status::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--ok)}
+.tree-walkable-status.blocked::before{background:var(--bad)}
+.tree-walkable-status.disabled::before{background:var(--muted)}
 #sidebarObstacles .tree-boundary-size{display:grid;grid-template-columns:46px minmax(0,1fr) 24px 28px;align-items:center;gap:5px;font-size:12px;margin:6px 0}
 #sidebarObstacles .tree-feather{display:grid;grid-template-columns:auto minmax(0,1fr) 24px 29px;align-items:center;gap:4px;margin:9px 0;font-size:12px}
 #sidebarObstacles :is(.tree-boundary-size,.tree-feather) input{min-width:0;width:100%;margin:0;padding:0;accent-color:var(--accent)}

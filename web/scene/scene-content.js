@@ -235,8 +235,15 @@ function drawSelection(ctx,element,camera,showRotation){
 function pointOnSegment(a,b,x,y){const cross=(b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);if(Math.abs(cross)>1e-7)return false;return x>=Math.min(a.x,b.x)-1e-7&&x<=Math.max(a.x,b.x)+1e-7&&y>=Math.min(a.y,b.y)-1e-7&&y<=Math.max(a.y,b.y)+1e-7;}
 function ringContains(ring,x,y){let inside=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const a=ring[j],b=ring[i];if(pointOnSegment(a,b,x,y))return 2;if((a.y>y)!==(b.y>y)&&x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x)inside=!inside;}return inside?1:0;}
 export function pointInRenderBounds(state,floorId,x,y){const floor=state?.floors?.[floorId];return !floor?.renderBounds||floorRenderPolygons(floor).some(p=>pointInWalkablePolygon(p,x,y));}
-export function pointInWalkablePolygon(polygon,x,y){const outer=ringContains(polygon?.outer||[],x,y);if(!outer)return false;if(outer===2)return true;for(const hole of polygon.holes||[]){const hit=ringContains(hole,x,y);if(hit===1)return false;if(hit===2)return true;}return true;}
-export function pointInPlayableArea(state,floorId,x,y){const floor=state?.floors?.[floorId];if(!floor||!pointInRenderBounds(state,floorId,x,y))return false;if(floor.walkableMode!=='restricted')return true;for(const component of floor.walkableComponents||[])if(pointInWalkablePolygon(component.polygon,x,y))return true;return false;}
+export function pointInWalkablePolygon(polygon,x,y,includeBoundary=true){const outer=ringContains(polygon?.outer||[],x,y);if(!outer)return false;if(outer===2)return includeBoundary;for(const hole of polygon.holes||[]){const hit=ringContains(hole,x,y);if(hit===1)return false;if(hit===2)return includeBoundary;}return true;}
+export function pointInPlayableArea(state,floorId,x,y){
+  const floor=state?.floors?.[floorId];
+  if(!floor||!pointInRenderBounds(state,floorId,x,y))return false;
+  const exclude=floor.walkableMode==='exclude';
+  if(!exclude&&floor.walkableMode!=='restricted')return true;
+  for(const component of floor.walkableComponents||[])if(pointInWalkablePolygon(component.polygon,x,y,!exclude))return !exclude;
+  return exclude;
+}
 export function walkableComponentAt(state,floorId,x,y){const components=[...(state?.floors?.[floorId]?.walkableComponents||[])].sort((a,b)=>a.id.localeCompare(b.id));for(let i=components.length-1;i>=0;i--)if(pointInWalkablePolygon(components[i].polygon,x,y))return components[i];return null;}
 
 function renderBoundsSegmentsIntersect(a,b,c,d){
@@ -347,13 +354,26 @@ export class FloorWalkableOverlayPathCache{
   constructor(){this.sceneId='';this.entries=new Map();this.builds=0;}
   clear(){this.sceneId='';this.entries.clear();}
   path(state,floor){
-    const sceneId=state?.scene?.id||'';if(sceneId!==this.sceneId){this.clear();this.sceneId=sceneId;}if(!floor?.renderBounds){this.entries.delete(floor?.id);return null;}const cached=this.entries.get(floor.id);if(cached?.revision===floor.geometryRevision)return cached;
-    const path=new Path2D(),bounds=new Path2D();for(const polygon of floorRenderPolygons(floor)){traceWalkablePolygon(path,polygon);traceWalkablePolygon(bounds,polygon);}for(const component of floor.walkableComponents||[])traceWalkablePolygon(path,component.polygon);const entry={revision:floor.geometryRevision,path,bounds};this.entries.set(floor.id,entry);this.builds++;return entry;
+    const sceneId=state?.scene?.id||'';if(sceneId!==this.sceneId){this.clear();this.sceneId=sceneId;}
+    const exclude=floor?.walkableMode==='exclude';
+    if(exclude?!floor.walkableComponents?.length:!floor?.renderBounds){this.entries.delete(floor?.id);return null;}
+    const cached=this.entries.get(floor.id);if(cached?.revision===floor.geometryRevision)return cached;
+    const path=new Path2D(),bounds=floor.renderBounds?new Path2D():null;
+    for(const polygon of floorRenderPolygons(floor)){
+      if(!exclude)traceWalkablePolygon(path,polygon);
+      traceWalkablePolygon(bounds,polygon);
+    }
+    for(const component of floor.walkableComponents||[])traceWalkablePolygon(path,component.polygon);
+    const entry={revision:floor.geometryRevision,path,bounds};this.entries.set(floor.id,entry);this.builds++;return entry;
   }
 }
 const defaultWalkableOverlayPaths=new FloorWalkableOverlayPathCache();
 export function drawPlayerWalkableOverlay(ctx,state,floorId,camera,paths=defaultWalkableOverlayPaths){
-  const floor=state?.floors?.[floorId];if(!floor?.showWalkableToPlayers||floor.walkableMode!=='restricted'||!floor.renderBounds)return false;const entry=paths.path(state,floor);if(!entry)return false;ctx.save();ctx.clip(entry.bounds,'evenodd');ctx.fillStyle=paint.bad+'18';ctx.strokeStyle=paint.bad+'88';ctx.lineWidth=1.5/camera.scale;ctx.fill(entry.path,'evenodd');ctx.stroke(entry.path);ctx.restore();return true;
+  const floor=state?.floors?.[floorId];
+  if(!floor?.showWalkableToPlayers||floor.walkableMode==='unrestricted')return false;
+  const entry=paths.path(state,floor);if(!entry)return false;
+  ctx.save();if(entry.bounds)ctx.clip(entry.bounds,'evenodd');
+  ctx.fillStyle=paint.bad+'18';ctx.strokeStyle=paint.bad+'88';ctx.lineWidth=1.5/camera.scale;ctx.fill(entry.path,'evenodd');ctx.stroke(entry.path);ctx.restore();return true;
 }
 
 function traceRenderBounds(ctx,points,close=true){if(!points?.length)return;ctx.moveTo(points[0].x,points[0].y);for(let i=1;i<points.length;i++)ctx.lineTo(points[i].x,points[i].y);if(close)ctx.closePath();}

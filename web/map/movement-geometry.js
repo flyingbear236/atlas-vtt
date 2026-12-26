@@ -29,11 +29,11 @@ function ringLocation(ring,point){
   }
   return inside?1:0;
 }
-function pointInPolygon(entry,point){
+function pointInPolygon(entry,point,includeBoundary=true){
   const target=gridPoint(point),outer=ringLocation(entry.gridRings[0],target);
   if(outer===0)return false;
-  if(outer===2)return true;
-  for(let i=1;i<entry.gridRings.length;i++){const location=ringLocation(entry.gridRings[i],target);if(location===1)return false;if(location===2)return true;}
+  if(outer===2)return includeBoundary;
+  for(let i=1;i<entry.gridRings.length;i++){const location=ringLocation(entry.gridRings[i],target);if(location===1)return false;if(location===2)return includeBoundary;}
   return true;
 }
 function polygonBounds(polygon){
@@ -80,9 +80,13 @@ function componentsConnect(left,right,connections){
   const connected=polygonsShareBoundarySegment(left,right);connections?.set(key,connected);return connected;
 }
 function ownerSetsConnect(previous,next,polygons,connections){for(const left of previous)for(const right of next)if(componentsConnect(polygons[left],polygons[right],connections))return true;return false;}
-function segmentLimitInPolygonUnion(from,to,polygons,connections){
-  if(!polygons.length||!ownersAt(polygons,from).length)return {allowed:false,parameter:0};
-  if(samePoint(from,to))return {allowed:!!ownersAt(polygons,to).length,parameter:0};
+function segmentLimitInPolygonUnion(from,to,polygons,connections,exclude=false){
+  const allowedAt=point=>{
+    for(const entry of polygons)if(pointInPolygon(entry,point,!exclude))return !exclude;
+    return exclude;
+  };
+  if(!allowedAt(from))return {allowed:false,parameter:0};
+  if(samePoint(from,to))return {allowed:allowedAt(to),parameter:0};
   const parameters=[0,1];
   for(const entry of polygons)for(const ring of entry.rings)appendRingParameters(parameters,from,to,ring);
   parameters.sort((a,b)=>a-b);let write=0;
@@ -90,11 +94,17 @@ function segmentLimitInPolygonUnion(from,to,polygons,connections){
   parameters.length=write;let previous=[],lastValid=0;
   for(let i=0;i+1<parameters.length;i++){
     if(parameters[i+1]-parameters[i]<=SEGMENT_EPSILON)continue;
-    const parameter=(parameters[i]+parameters[i+1])/2,point={x:from.x+(to.x-from.x)*parameter,y:from.y+(to.y-from.y)*parameter},owners=ownersAt(polygons,point);
-    if(!owners.length||previous.length&&!ownerSetsConnect(previous,owners,polygons,connections))return {allowed:false,parameter:parameters[i]};
-    previous=owners;lastValid=parameters[i+1];
+    const parameter=(parameters[i]+parameters[i+1])/2,point={x:from.x+(to.x-from.x)*parameter,y:from.y+(to.y-from.y)*parameter};
+    if(exclude){
+      if(!allowedAt(point))return {allowed:false,parameter:parameters[i]};
+    }else{
+      const owners=ownersAt(polygons,point);
+      if(!owners.length||previous.length&&!ownerSetsConnect(previous,owners,polygons,connections))return {allowed:false,parameter:parameters[i]};
+      previous=owners;
+    }
+    lastValid=parameters[i+1];
   }
-  return ownersAt(polygons,to).length?{allowed:true,parameter:1}:{allowed:false,parameter:lastValid};
+  return allowedAt(to)?{allowed:true,parameter:1}:{allowed:false,parameter:lastValid};
 }
 
 function movementLimit(state,floorId,from,to,{ignoreObstacles=false,ignoreAreas=false}={}){
@@ -102,16 +112,19 @@ function movementLimit(state,floorId,from,to,{ignoreObstacles=false,ignoreAreas=
   const floor=state?.floors?.[floorId];if(!floor)return {allowed:false,parameter:0,polygons:[]};
   const prepared=prepareFloor(floor);
   const constraints=[];let endpointJunction=false;
-  if(!ignoreAreas&&floor.walkableMode==='restricted'){
+  const exclude=floor.walkableMode==='exclude';
+  if(!ignoreAreas&&(floor.walkableMode==='restricted'||exclude&&prepared.components.length)){
     const segmentBounds={minX:Math.min(from.x,to.x),minY:Math.min(from.y,to.y),maxX:Math.max(from.x,to.x),maxY:Math.max(from.y,to.y)},candidates=prepared.components.filter(component=>boundsIntersect(component.bounds,segmentBounds));
-    constraints.push({polygons:candidates,connections:prepared.connections});
-    const endpointOwners=ownersAt(candidates,to);
-    for(let i=0;i<endpointOwners.length&&!endpointJunction;i++)for(let j=i+1;j<endpointOwners.length;j++)if(!componentsConnect(candidates[endpointOwners[i]],candidates[endpointOwners[j]],prepared.connections)){endpointJunction=true;break;}
-  }else if(!ignoreAreas&&floor.walkableMode!=='unrestricted')return {allowed:false,parameter:0,polygons:[]};
+    if(!exclude||candidates.length)constraints.push({polygons:candidates,connections:prepared.connections,exclude});
+    if(!exclude){
+      const endpointOwners=ownersAt(candidates,to);
+      for(let i=0;i<endpointOwners.length&&!endpointJunction;i++)for(let j=i+1;j<endpointOwners.length;j++)if(!componentsConnect(candidates[endpointOwners[i]],candidates[endpointOwners[j]],prepared.connections)){endpointJunction=true;break;}
+    }
+  }else if(!ignoreAreas&&!exclude&&floor.walkableMode!=='unrestricted')return {allowed:false,parameter:0,polygons:[]};
   if(!ignoreAreas&&prepared.renderBounds)constraints.push({polygons:prepared.renderBounds,connections:null});
   let allowed=true,parameter=1,polygons=[];
   for(const constraint of constraints){
-    const result=segmentLimitInPolygonUnion(from,to,constraint.polygons,constraint.connections);
+    const result=segmentLimitInPolygonUnion(from,to,constraint.polygons,constraint.connections,constraint.exclude);
     if(result.allowed)continue;
     allowed=false;
     if(result.parameter<parameter-SEGMENT_EPSILON){parameter=result.parameter;polygons=constraint.polygons;}

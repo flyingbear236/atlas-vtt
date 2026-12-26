@@ -224,12 +224,15 @@
 #sceneDock[data-panel=obstacles] #sidebarToggle{grid-row:1}
 #sceneDock[data-panel=obstacles] #dockOptions{grid-row:2}
 .geometry-floor-grid{grid-area:1/1/3/2;position:relative;container:geometry / inline-size;display:flex;flex-direction:column;--row-h:36px;--row-gap:4px;gap:var(--row-gap);max-height:calc(4 * var(--row-h) + 3 * var(--row-gap));overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin}
-.geometry-floor-row{flex:none;display:grid;grid-template-columns:minmax(0,.68fr) minmax(0,1.22fr) repeat(2,minmax(0,1fr));height:var(--row-h);gap:3px}
+.geometry-floor-row{flex:none;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,.72fr) minmax(0,1.55fr) minmax(0,1.2fr);height:var(--row-h);gap:3px}
 .geometry-floor-row span{align-self:center;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;font-size:11px;line-height:1.14;font-weight:600;color:var(--muted)}
 .geometry-floor-row button{min-width:0;min-height:0;padding:2px 1px;line-height:1.13;font-size:11px;border-radius:5px;white-space:normal;overflow-wrap:anywhere}
 .geometry-floor-row button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:650}
-@container geometry (max-width:309px){.geometry-floor-row button{font-size:10px}}
-@container geometry (max-width:235px){.geometry-floor-row{grid-template-columns:minmax(0,.6fr) minmax(0,1.16fr) repeat(2,minmax(0,1fr));gap:2px}.geometry-floor-row span{font-size:10px}}
+@container geometry (max-width:279px){
+ .geometry-floor-row{grid-template-columns:minmax(0,.65fr) minmax(0,1.45fr) minmax(0,1fr);grid-template-rows:16px var(--row-h);height:auto;gap:2px}
+ .geometry-floor-row span{grid-column:1/-1;display:block;white-space:nowrap;text-overflow:ellipsis}
+}
+@container geometry (max-width:230px){.geometry-floor-row button{font-size:10px}}
 #dockBody #sidebarObstacles{padding:10px 11px}
 #profileMenu #characterIDToggle.active{color:var(--accent)}
 #profileMenu #characterIDToggle.active:after{content:"✓";margin-left:auto}
@@ -301,6 +304,8 @@
 #stage .map-tools-strip>.quick-d20 svg{width:29px;height:29px}
 #stage :is(.action-shortcuts,.map-tools-strip,.canvas-tools)>button:hover:not(:disabled),#stage .map-menu>summary:hover{background:var(--hover)}
 #stage .map-tools-strip button.active,#stage .map-menu>summary.active,#stage .map-menu[open]>summary,#stage .map-menu button.active{background:var(--selected);color:var(--accent)}
+#stage .map-tools-strip>button.admin-movement[aria-pressed=true]{background:var(--accent);color:var(--on);box-shadow:0 0 0 1px var(--accent),0 0 12px color-mix(in srgb,var(--accent) 65%,transparent)}
+#stage .map-tools-strip>button.admin-movement[aria-pressed=true]:hover{background:var(--accent-hover)}
 #stage .map-menu{position:relative;flex:none;padding:0;margin:0;border:0}
 #stage .map-menu summary::-webkit-details-marker{display:none}
 #stage .map-menu>div{

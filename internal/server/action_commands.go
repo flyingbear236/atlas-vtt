@@ -233,6 +233,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	attack                                                                                         *batchAttack
 	npcThreats                                                                                     npcEffectThreats
 	shot                                                                                           *npcShot
 	reactionNotices                                                                                []reactionNotice
@@ -496,18 +497,18 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	entry.SpatialArea = session.Ruleset.actionPlans[req.ActionID].selector == "select(point)"
 	player := &Member{}
 	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && result.Target.DoorID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
-	if result.Target != nil && result.Target.ElementID != "" && (result.progress == nil || result.progress.Status == "completed") {
-		e := a.scene.Elements[result.Target.ElementID]
+	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress, npcThreats: npcThreats}
+	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
 		outcomes := result.Outcomes
 		if result.progress != nil {
 			outcomes = result.progress.Outcomes
 		}
-		response := objectReaction(e, req.ActionID, outcomes)
-		entry.ObjectResponse = &response
-	}
-	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress, npcThreats: npcThreats}
-	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
+		if result.Target != nil && result.Target.ElementID != "" {
+			response := objectReaction(a.scene.Elements[result.Target.ElementID], req.ActionID, outcomes)
+			commit.entry.ObjectResponse = &response
+		}
 		commit.shot = npcShotForAction(session, a.scene, req, c.at)
+		commit.attack = s.captureAttack(session, a.scene, req, result.projectileAim, outcomes, a.at)
 	}
 	return commit, nil
 }
@@ -803,7 +804,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 				}
 				s.send(p, message)
 			}
-			if event.WorkflowID != "" && event.Roll == nil && len(messages) == 0 {
+			if (event.WorkflowID != "" || len(event.Outcomes) > 0) && event.Roll == nil && len(messages) == 0 {
 				s.send(p, map[string]any{"type": "actionStageEvent", "event": event, "afterRollId": afterRoll})
 			}
 			for i, text := range messages {
@@ -815,15 +816,16 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 			s.send(p, map[string]any{"type": "actionTrace", "event": event})
 		}
 	}
+	var changes map[string][]actionImpact
+	target := ""
 	if len(m.changed) > 0 {
 		if registry, err := rollRegistry(session); err == nil {
-			changes := map[string][]actionImpact{}
+			changes = map[string][]actionImpact{}
 			for cid, before := range m.previous {
 				if v := effectiveStatImpacts(before, session.CharacterInstances[cid], registry); len(v) > 0 {
 					changes[cid] = v
 				}
 			}
-			target := ""
 			if m.entry.Target != nil {
 				target = m.entry.Target.CharacterID
 			}
@@ -834,10 +836,16 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 						custom.Changes = append(custom.Changes, change)
 					}
 				}
-				changes[target] = append(changes[target], actionImpacts(custom, m.entry.Target, registry.Stats)...)
+				if extra := actionImpacts(custom, m.entry.Target, registry.Stats); len(extra) > 0 {
+					changes[target] = append(changes[target], extra...)
+				}
 			}
-			s.publishEffectiveImpacts(session, changes, m.entry.ExecutionID, m.entry.CharacterID, target, &m.entry)
 		}
+	}
+	if len(changes) > 0 || m.attack != nil {
+		s.publishEffectiveImpacts(session, changes, m.entry.ExecutionID, m.entry.CharacterID, target, &m.entry, &batchImpactProjection{attack: m.attack})
+	}
+	if len(m.changed) > 0 {
 		renamed := map[string]bool{}
 		for _, change := range m.plan.Changes {
 			if change.Instance.ItemID == "" && (change.Field == "name" || strings.HasPrefix(change.Field, "appearance.")) {

@@ -177,7 +177,7 @@ export class SettingsCenter {
    currentScene:!!state?.scene,background:!!simulation?.scenes?.[state?.scene?.id]?.background,
    ...map,standardToken:map.defaultTokenSize,gridDefault:!map.gridHidden,
    isDefault:c.metersPerUnit===.01&&c.cellSize===100&&!c.origin?.x&&!c.origin?.y&&map.defaultTokenSize===75,
-   ignoreObstacles:this.tools.ignoreObstacleMovement,...state?.obstacleSettings,
+   adminMoving:this.tools.administrativeMovement(),...state?.obstacleSettings,
    ...v,shape:v.shapeMode,near:v.nearRadius,offset:v.shapeOffset,memory:!v.memoryDisabled,
    sources:this.sources,visionSource:range?.id||'',visionUnit:range?.unit||'m',
    visionDefault:range?.default?.value??'',integerRange:range?.type==='integer',
@@ -260,7 +260,7 @@ export class SettingsCenter {
    else if(key==='unit')updateMap({unit:value});
    else if(key==='gridDefault'){updateMap({gridHidden:!value});this.tools.resetGridPreference();}
    else if(key==='drawAllowed'||key==='laserAllowed')updateMap({[key==='drawAllowed'?'blockDrawing':'blockLaser']:!value});
-   else if(key==='ignoreObstacles')this.tools.ignoreObstacleMovement=value;
+   else if(key==='adminMoving')this.tools.setAdministrativeMovement(value);
    else if(obstacleKeys.includes(key)||key==='fogMode'){
     const patch=key==='fogMode'?{fogOfWar:value==='fog',hideOutsideVision:value==='hide'}:{[key]:value};
     this.send('setObstacleSettings',{obstacleSettings:{...state.obstacleSettings,...patch},expectedObstacleSettingsRevision:state.obstacleSettingsRevision||0});

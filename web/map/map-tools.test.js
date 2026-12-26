@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {tokenMovementError} from '../combat/combat-ui.js';
+import {SettingsCenter} from '../ui/settings.js';
+import {pageMarkup} from '../ui/settings-pages.js';
 import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
 function mockMapTools(t){
@@ -24,7 +26,7 @@ test('map tools initialize before a scene loads and mount the optional token eff
  assert.equal(withoutControl.tracker.children[0],withoutControl.combatTracker.navigation);
 });
 
-test('GM administrative movement is available on the lower toolbar with and without combat',t=>{
+test('GM administrative movement defaults on and shares one switch across the toolbar and settings',async t=>{
  const state={scene:{id:'s'},initiative:{inCombat:false}};
  let gm=true;
  const r=mockMapTools(t).createRuntime(),button=r.adminMovement;
@@ -33,21 +35,31 @@ test('GM administrative movement is available on the lower toolbar with and with
  r.getState=()=>state;r.isGM=()=>gm;
  r.refreshMovementControls();
  assert.equal(button.hidden,false);
- button.onclick();
  assert.equal(r.administrativeMovement(),true);
  assert.equal(button['aria-pressed'],'true');
+ button.onclick();
+ assert.equal(r.administrativeMovement(),false);
+ assert.equal(button['aria-pressed'],'false');
  state.initiative.inCombat=true;r.refreshMovementControls();
  assert.equal(button.hidden,false);
  assert.equal(r.administrativeMovement(),false);
- button.onclick();
+ const settings={tools:r,allowed:()=>true,values:()=>({adminMoving:r.administrativeMovement(),calibration:{metersPerUnit:.01}}),
+  state:()=>state,dialog:{open:false},status(message,error){if(error)assert.fail(message);}};
+ assert.match(pageMarkup('map',settings.values(),{}),/aria-checked="false" data-toggle="adminMoving"/);
+ await SettingsCenter.prototype.change.call(settings,'adminMoving',true);
  assert.equal(r.administrativeMovement(),true);
+ assert.equal(button['aria-pressed'],'true');
  state.initiative.inCombat=false;r.refreshMovementControls();
- assert.equal(r.administrativeMovement(),false);
+ assert.equal(r.administrativeMovement(),true);
  button.onclick();state.scene.id='other';r.refreshMovementControls();
  assert.equal(r.administrativeMovement(),false);
  button.onclick();gm=false;r.refreshMovementControls();
  assert.equal(button.hidden,true);
  assert.equal(button['aria-pressed'],'false');
+ assert.equal(r.administrativeMovement(),false);
+ r.setAdministrativeMovement(false);
+ gm=true;r.refreshMovementControls();
+ assert.equal(button['aria-pressed'],'true');
 });
 
 test('calibration stores scene units; zoom and display-unit switches preserve the physical distance',()=>{
@@ -83,7 +95,7 @@ test('ink bounds include brush radius, even for dots and erasers',()=>{
 });
 function surface(){return {hidden:true,width:1,height:1};}
 function recordingContext(){const calls=[];return new Proxy({calls,measureText:()=>({width:10})},{get(o,k){if(k in o)return o[k];return (...args)=>calls.push([k,...args]);},set(o,k,v){o[k]=v;calls.push([k,v]);return true;}});}
-function runtime(){const r=Object.create(MapToolsRuntime.prototype),camera={x:0,y:0,scale:1},state={id:'c',scene:{id:'s'},you:{id:'player'},mapTools:settingsOf(null)};let floor='f';Object.assign(r,{getState:()=>state,getFloor:()=>floor,getCamera:()=>camera,context:{key:'c/s/f',sceneId:'s',floorId:'f'},inkWarning:new SceneLoadWarning({hidden:true}),elementWarning:new SceneLoadWarning({hidden:true}),ready:true,inkDirty:true,transientDirty:true,board:{width:200,height:200,clientWidth:100,clientHeight:100},inkCanvas:surface(),transientCanvas:surface(),inkCtx:recordingContext(),transientCtx:recordingContext(),batches:[],pending:new Map(),remote:new Map(),refreshUI(){},toast(){}});return {r,camera,setFloor:f=>floor=f};}
+function runtime(){const r=Object.create(MapToolsRuntime.prototype),camera={x:0,y:0,scale:1},state={id:'c',scene:{id:'s'},you:{id:'player'},mapTools:{...settingsOf(null)}};let floor='f';Object.assign(r,{getState:()=>state,getFloor:()=>floor,getCamera:()=>camera,context:{key:'c/s/f',sceneId:'s',floorId:'f'},inkWarning:new SceneLoadWarning({hidden:true}),elementWarning:new SceneLoadWarning({hidden:true}),ready:true,inkDirty:true,transientDirty:true,board:{width:200,height:200,clientWidth:100,clientHeight:100},inkCanvas:surface(),transientCanvas:surface(),inkCtx:recordingContext(),transientCtx:recordingContext(),batches:[],pending:new Map(),remote:new Map(),refreshUI(){},toast(){}});return {r,camera,setFloor:f=>floor=f};}
 const event=(ink,id='p')=>({type:'mapEvent',sceneId:'s',floorId:'f',memberId:'player',event:{kind:'ink',ink,id}});
 test('idle overlay allocates no surface; committed batches draw incrementally; eraser affects only ink',()=>{
  const {r,camera}=runtime();r.tick(100);assert.equal(r.inkCanvas.width,1);assert.equal(r.transientCanvas.width,1);
@@ -109,12 +121,45 @@ test('brush maps left and right drags to independent paint and eraser strokes',(
   assert.equal(r.pointerUp(mouse(button,40),true),true);
   assert.equal(r.mode,'pen');
  }
- assert.deepEqual(sent.map(e=>[e.ink.erase,e.ink.width]),[[true,15],[true,15],[false,4],[false,4]]);
- assert.equal(sent[0].stroke,sent[1].stroke);
- assert.notEqual(sent[1].stroke,sent[2].stroke);
+ assert.deepEqual(sent.map(e=>[e.ink.erase,e.ink.width]),[[true,15],[false,4],[false,4]]);
+ assert.equal(sent[1].stroke,sent[2].stroke);
+ assert.notEqual(sent[0].stroke,sent[1].stroke);
  r.getState().mapTools.blockDrawing=true;
  assert.equal(r.pointerDown(mouse(2)),false);
  r.mode='ruler';assert.equal(r.pointerDown(mouse(2)),false);
+});
+
+test('Ctrl wheel reaches the active brush before zoom and keeps the ink sliders in sync',async t=>{
+ const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const r=mockMapTools(t).createRuntime(),sent=[];
+ const camera={x:0,y:0,scale:2};
+ Object.assign(r,{mode:'pen',getState:()=>({mapTools:settingsOf(null)}),getFloor:()=>'f',getCamera:()=>camera,changed(){},
+  context:{sceneId:'s',floorId:'f'},ready:true,send:msg=>{sent.push(msg.mapEvent);return true;}});
+ Object.assign(r.board,{focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
+ const inactive={resizeBrush:()=>false};
+ let zooms=0;
+ const c={canvas:{},drag:null,mapTools:r,npcManager:inactive,obstacleEditor:inactive,areaEditor:inactive,zoom(){zooms++;},point:()=>({x:0,y:0})};
+ runInNewContext(source.slice(source.indexOf('canvas.onwheel=e=>'),source.indexOf('function lookTokenPose(')),c);
+ const wheel=(deltaY,buttons=0,ctrlKey=true)=>c.canvas.onwheel({deltaY,buttons,ctrlKey,preventDefault(){}});
+ wheel(-100);assert.ok(r.width>6);assert.equal(r.eraserWidth,24);
+ const mouse={button:2,pointerId:1,clientX:10,clientY:20,preventDefault(){}};
+ r.pointerDown(mouse);r.flush(500);
+ wheel(100,2);
+ assert.ok(r.eraserWidth<24);
+ assert.equal(r.gesture.width,r.eraserWidth/2);
+ r.pointerUp(mouse,true);assert.equal(sent.length,0);
+ for(const field of ['width','eraserWidth']){
+  const {slider,output}=r.sizeControls[field];
+  assert.equal(slider.value,String(r[field]));assert.equal(output.value,slider.value);
+ }
+ r.pointerDown(mouse);r.pointerUp(mouse,true);
+ assert.equal(sent.length,1);assert.equal(sent[0].ink.width,r.eraserWidth/2);
+ for(let i=0;i<80;i++){wheel(-100);wheel(100,2);}
+ assert.equal(r.width,60);assert.equal(r.eraserWidth,2);
+ assert.equal(zooms,0);
+ wheel(-100,0,false);r.mode='ruler';wheel(-100);
+ assert.equal(zooms,2);
 });
 
 test('one pointer gesture has a stable stroke id but each streamed batch gets its own acknowledgement',()=>{
@@ -132,7 +177,7 @@ test('one pointer gesture has a stable stroke id but each streamed batch gets it
  assert.notEqual(sent[0].id,sent[1].id);
  for(const batch of sent)r.handle(event(batch.ink,batch.id));
  assert.equal(r.drawing,false);
- start('erase');r.flush(240);
+ start('erase');r.flush(240,true);
  assert.notEqual(sent[2].stroke,sent[0].stroke);
  assert.ok(sent[2].ink.erase);
 });

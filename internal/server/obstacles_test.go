@@ -275,13 +275,28 @@ func TestObstacleNormalAndCombatCommands(t *testing.T) {
 	}
 }
 
+func TestNewSceneObstacleDefaults(t *testing.T) {
+	scene := newScene("scene", "Scene")
+	if !scene.ObstacleSettings.Collisions || !scene.ObstacleSettings.SpatialActions || scene.ObstacleSettings.FieldOfView {
+		t.Fatalf("unexpected defaults: %+v", scene.ObstacleSettings)
+	}
+	ss := &Session{Scenes: map[string]*Scene{scene.ID: scene}}
+	if len(snapshotPortableObstacles(ss).Scenes) != 0 {
+		t.Fatal("untouched defaults exported an empty map")
+	}
+	scene.ObstacleSettings = board.ObstacleSettings{}
+	ensureSceneStructure(scene)
+	if scene.ObstacleSettings.Collisions || scene.ObstacleSettings.SpatialActions {
+		t.Fatal("disabled scene settings were overwritten")
+	}
+}
+
 func TestPortableObstacleArchiveRoundTrip(t *testing.T) {
 	scene := newScene("source", "Source")
 	floorID := firstFloorID(scene)
 	floor := scene.Floors[floorID]
 	floor.Obstacles = sampleObstacles()
 	scene.Floors[floorID] = floor
-	scene.ObstacleSettings = board.ObstacleSettings{Collisions: true, SpatialActions: true}
 	ss := &Session{Scenes: map[string]*Scene{scene.ID: scene}}
 	snapshot := snapshotPortableExport(ss)
 	snapshot.Obstacles = snapshotPortableObstacles(ss)

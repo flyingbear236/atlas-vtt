@@ -14,17 +14,19 @@ const (
 	maxBranchOutcomes      = 64
 	maxOutcomeMessageBytes = 2 << 10
 	maxActionOutcomeBytes  = 8 << 10
+	outcomeAnimationMiss   = "miss"
 )
 
 var actionOutcomeColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 // ActionOutcome is the authored presentation of one resolved branch.
 type ActionOutcome struct {
-	StepID  string `json:"stepId"`
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Color   string `json:"color,omitempty"`
-	Message string `json:"message,omitempty"`
+	StepID    string `json:"stepId"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Color     string `json:"color,omitempty"`
+	Animation string `json:"animation,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 type actionOutcomeCase struct {
@@ -85,7 +87,7 @@ func parseNamedBranch(table map[string]any, indices map[string]int, index int) (
 
 func parseOutcomeSpec(fields map[string]any, indices map[string]int, index int, requiredWhen bool) (actionOutcomeSpec, error) {
 	var spec actionOutcomeSpec
-	allowed := "id name color message next"
+	allowed := "id name color message animation next"
 	if requiredWhen {
 		allowed += " when"
 	}
@@ -118,6 +120,12 @@ func parseOutcomeSpec(fields map[string]any, indices map[string]int, index int, 
 	if _, exists := fields["color"]; exists && !actionOutcomeColorPattern.MatchString(o.Color) {
 		return spec, fmt.Errorf("color must use #RRGGBB")
 	}
+	if v, exists := fields["animation"]; exists {
+		if v != outcomeAnimationMiss {
+			return spec, fmt.Errorf("animation must be %q", outcomeAnimationMiss)
+		}
+		o.Animation = outcomeAnimationMiss
+	}
 	spec.message, err = rulesource.String(fields, "message", false)
 	if err != nil {
 		return spec, err
@@ -134,7 +142,7 @@ func parseOutcomeSpec(fields map[string]any, indices map[string]int, index int, 
 func actionOutcomeSize(outcomes []ActionOutcome) int {
 	size := 0
 	for _, o := range outcomes {
-		size += len(o.StepID) + len(o.ID) + len(o.Name) + len(o.Color) + len(o.Message)
+		size += len(o.StepID) + len(o.ID) + len(o.Name) + len(o.Color) + len(o.Animation) + len(o.Message)
 	}
 	return size
 }
@@ -146,7 +154,8 @@ func validActionOutcomes(outcomes []ActionOutcome) bool {
 	for _, o := range outcomes {
 		if defs.ValidateID(o.StepID) != nil || defs.ValidateID(o.ID) != nil || len(o.ID) > maxStepValueSize ||
 			defs.ValidateText("name", o.Name, defs.MaxDefinitionNameRunes, false) != nil ||
-			o.Color != "" && !actionOutcomeColorPattern.MatchString(o.Color) || len(o.Message) > maxOutcomeMessageBytes {
+			o.Color != "" && !actionOutcomeColorPattern.MatchString(o.Color) ||
+			o.Animation != "" && o.Animation != outcomeAnimationMiss || len(o.Message) > maxOutcomeMessageBytes {
 			return false
 		}
 	}
@@ -208,11 +217,11 @@ func parseAtomicOutcomes(raw any) ([]actionOutcomeSpec, []map[string]any, error)
 	specs := make([]actionOutcomeSpec, 0, len(tables))
 	seen := map[string]bool{}
 	for i, fields := range tables {
-		if err := defs.CheckStepFields(fields, "id name color when message apply grant consume area door"); err != nil {
+		if err := defs.CheckStepFields(fields, "id name color when message animation apply grant consume area door"); err != nil {
 			return nil, nil, err
 		}
 		meta := map[string]any{}
-		for _, key := range []string{"id", "name", "color", "when"} {
+		for _, key := range []string{"id", "name", "color", "when", "animation"} {
 			if v, ok := fields[key]; ok {
 				meta[key] = v
 			}

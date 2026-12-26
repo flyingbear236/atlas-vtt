@@ -573,7 +573,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				issue = "Некорректное имя этажа"
 				break
 			}
-			floor := board.Floor{ID: id(), Name: name, Order: command.Floor.Order, Opacity: 1, WalkableMode: board.WalkableModeUnrestricted, WalkableComponents: []geom.WalkableComponent{}}
+			floor := board.Floor{ID: id(), Name: name, Order: command.Floor.Order, Opacity: 1, WalkableMode: board.WalkableModeExclude, WalkableComponents: []geom.WalkableComponent{}}
 			scene.Floors[floor.ID] = floor
 			addFloorLayers(scene, floor.ID)
 			changed, structural = true, true

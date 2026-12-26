@@ -56,7 +56,6 @@ func TestPreparedProjectileKeepsVisibleFiringPoseWithoutStatChanges(t *testing.T
 	// beyond the default 24 m view but inside the subscribed region.
 	scene.MapTools.Calibration.MetersPerUnit = 1
 	scene.ObstacleSettings.FieldOfView = true
-	ss.Ruleset.actionPlans["shot"] = compiledAction{spatialPolicy: actionSpatialPolicy{category: "projectile"}}
 	region := &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}
 	visible := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: &Member{GM: true}, region: region, out: make(chan any, 1)}
 	hidden := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: member, activeTokenID: actor.ID, region: region, out: make(chan any, 1)}
@@ -70,8 +69,10 @@ func TestPreparedProjectileKeepsVisibleFiringPoseWithoutStatChanges(t *testing.T
 	defer delete(s.peers, hidden)
 
 	req := ActionExecutionRequest{ActionID: "shot", ActorTokenID: actor.ID, TargetTokenID: target.ID}
+	aim := &ActionMapPoint{FloorID: target.FloorID, ScenePoint: auraPoint(target)}
+	outcomes := []ActionOutcome{{ID: "wide", Animation: "miss"}}
 	b := effectClockBatch{ss: ss}
-	b.captureActionImpact(batchImpactEvent{id: "miss", projectile: s.captureProjectile(ss, scene, req)}, nil)
+	b.captureActionImpact(batchImpactEvent{id: "miss", attack: s.captureAttack(ss, scene, req, aim, outcomes, time.Now())}, nil)
 	target.X = 300
 	scene.Tokens[target.ID] = target
 	b.publishBatchImpacts(s)
@@ -80,7 +81,8 @@ func TestPreparedProjectileKeepsVisibleFiringPoseWithoutStatChanges(t *testing.T
 	case raw := <-visible.out:
 		msg := raw.(map[string]any)
 		path, ok := msg["projectile"].(*impactProjectile)
-		if msg["type"] != "actionImpactBatch" || msg["executionId"] != "miss" || !ok || path.To.X != 30 {
+		if msg["type"] != "actionImpactBatch" || msg["executionId"] != "miss" || !ok || path.To.X != 30 ||
+			!path.Miss || path.ActorTokenID != actor.ID || path.TargetTokenID != target.ID || path.TargetRadius != target.Size/2 {
 			t.Fatalf("expected the projectile at the firing position, got %+v", msg)
 		}
 	default:
@@ -88,5 +90,44 @@ func TestPreparedProjectileKeepsVisibleFiringPoseWithoutStatChanges(t *testing.T
 	}
 	if len(hidden.out) != 0 {
 		t.Fatal("projectile disclosed a firing position outside the viewer's FOV")
+	}
+	req.TargetTokenID, req.Point = "", aim
+	shot := s.captureAttack(ss, scene, req, aim, nil, time.Now())
+	if shot == nil || !shot.peers[visible] || shot.peers[hidden] || shot.projectile.Miss || shot.projectile.To.X != 30 {
+		t.Fatal("shot at a map point ignored the selected location or its visibility")
+	}
+}
+
+func TestAttackFailureOnlyUsesOutcomeAnimation(t *testing.T) {
+	ss, scene, _ := movementFixture(t)
+	actor := scene.Tokens["a"]
+	s := testServer(t, t.TempDir())
+	viewer := &peer{session: ss.ID, sceneID: scene.ID, floorID: actor.FloorID, member: &Member{GM: true},
+		region: &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}, out: make(chan any, 4)}
+	s.peers[viewer] = true
+	defer delete(s.peers, viewer)
+	req := ActionExecutionRequest{ActionID: "swing", CharacterID: actor.CharacterInstanceID}
+	if attack := s.captureAttack(ss, scene, req, nil, []ActionOutcome{{ID: "miss", Name: "Промах"}}, time.Now()); attack != nil {
+		t.Fatal("an arbitrary outcome ID triggered the animation")
+	}
+	outcomes := []ActionOutcome{{ID: "parried", Animation: "miss"}}
+	entry := actionJournalEntry{ActionEvent: ActionEvent{ExecutionID: "swing", SceneID: scene.ID, Outcomes: outcomes}}
+	s.publishAction(ss, &actionCommit{entry: entry, attack: s.captureAttack(ss, scene, req, nil, outcomes, time.Now())})
+	for _, kind := range []string{"actionStageEvent", "actionImpactBatch", "actionPresentationReady"} {
+		select {
+		case raw := <-viewer.out:
+			msg := raw.(map[string]any)
+			if msg["type"] != kind {
+				t.Fatalf("want %s, got %+v", kind, msg)
+			}
+			if kind == "actionImpactBatch" {
+				failure, ok := msg["failedAttack"].(*impactFailure)
+				if !ok || failure.ActorTokenID != actor.ID || failure.FloorID != actor.FloorID || msg["projectile"] != nil || msg["hasMessage"] != true {
+					t.Fatalf("wrong failure without stat changes: %+v", msg)
+				}
+			}
+		default:
+			t.Fatalf("missing %s", kind)
+		}
 	}
 }

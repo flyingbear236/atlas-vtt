@@ -36,6 +36,7 @@ type ActionExecutionResult struct {
 	messageTemplates []*actionMessage
 	progress         *actionProgress
 	output           *actionStepValue
+	projectileAim    *ActionMapPoint
 	ActionID         string                 `json:"actionId"`
 	ModeID           string                 `json:"modeId,omitempty"`
 	ModeName         string                 `json:"modeName,omitempty"`
@@ -350,6 +351,10 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	r.result.diagnosticStage = "spatial"
 	if err := r.resolveSpatial(session, scene, member, plan, req); err != nil {
 		return err
+	}
+	if plan.spatialPolicy.category == "projectile" && r.spatial.hasPoint {
+		aim := r.spatial.point
+		r.result.projectileAim = &aim
 	}
 	r.result.diagnosticStage = "actor_stats"
 	r.statTraces = make(map[string]*statCalculationTrace)

@@ -19,7 +19,7 @@ steps = [
   {id = "target", kind = "target", next = "check"},
   {id = "check", kind = "roll", name = "Проверка", formula = "1d20", next = "outcome"},
   {id = "outcome", kind = "branch", cases = [
-    {id = "slip", when = "result.check <= 2", name = "Поскользнуться", color = "#AA66CC", message = "Выпало {result.check}, выбран исход {result.outcome}", next = "effect"},
+    {id = "slip", when = "result.check <= 2", name = "Поскользнуться", color = "#AA66CC", animation = "miss", message = "Выпало {result.check}, выбран исход {result.outcome}", next = "effect"},
     {id = "waver", when = "result.check < target.stat.ac", name = "Пошатнуться", color = "#BBAA44", next = "effect"}
   ], otherwise = {id = "steady", name = "Устоять", color = "#44AA77", next = "effect"}},
   {id = "effect", kind = "roll", name = "Последствия", formula = "1d4 + if(result.outcome == 'slip', 2, 0)", next = "apply"},
@@ -49,7 +49,7 @@ func TestNamedOutcomeChoosesFirstMatchAndSurvivesContinuation(t *testing.T) {
 		t.Fatalf("unexpected start: %+v %v", start, err)
 	}
 	chosen, err := executeActionTransition(ss, "arena", member, req, rng, start.progress, &actionStepRequest{StepID: "check"})
-	want := ActionOutcome{StepID: "outcome", ID: "slip", Name: "Поскользнуться", Color: "#AA66CC", Message: "Выпало 1, выбран исход slip"}
+	want := ActionOutcome{StepID: "outcome", ID: "slip", Name: "Поскользнуться", Color: "#AA66CC", Animation: "miss", Message: "Выпало 1, выбран исход slip"}
 	if err != nil || chosen.progress.StepID != "effect" || len(chosen.Outcomes) != 1 || chosen.Outcomes[0] != want ||
 		chosen.progress.Results["outcome"].Text != "slip" || rng.next != 1 {
 		t.Fatalf("first matching outcome: %+v %v", chosen, err)
@@ -88,6 +88,8 @@ func TestNamedOutcomeUsesFallbackAutomatically(t *testing.T) {
 func TestNamedOutcomeCompilerAcceptsManyAndRejectsInvalidCases(t *testing.T) {
 	for _, edit := range []struct{ old, bad string }{
 		{`color = "#AA66CC"`, `color = "aaaaddvcv"`},
+		{`animation = "miss"`, `animation = "unknown"`},
+		{`animation = "miss"`, `animation = true`},
 		{`id = "steady"`, `id = "slip"`},
 		{`otherwise = {id = "steady"`, `otherwise = {when = "true", id = "steady"`},
 		{`when = "result.check <= 2"`, `when = "result.outcome == 'slip'"`},
@@ -135,7 +137,7 @@ func TestAtomicOutcomeOptionalAndUnconditional(t *testing.T) {
 [action.no_outcome]
 message = "Done"
 [action.single_outcome]
-outcomes = [{id="done", name="Done"}]
+outcomes = [{id="done", name="Done", animation="miss"}]
 [action.optional_outcome]
 outcomes = [{id="rare", name="Rare", when="false"}]
 `))
@@ -153,7 +155,7 @@ outcomes = [{id="rare", name="Rare", when="false"}]
 			if len(r.Outcomes) != 0 {
 				t.Fatal(r.Outcomes)
 			}
-		} else if len(r.Outcomes) != 1 || r.Outcomes[0].ID != tc.want {
+		} else if len(r.Outcomes) != 1 || r.Outcomes[0].ID != tc.want || r.Outcomes[0].Animation != "miss" {
 			t.Fatal(r.Outcomes)
 		}
 	}

@@ -1,4 +1,5 @@
 import {CombatTracker} from '../combat/combat-tracker.js';
+import {bindBrushSize,stepBrushSize} from './brush-size.js';
 import {areaColor,areaColorSelect} from '../rules/tag-icons.js';
 import {crossingEffectInputs} from './obstacle-editor.js';
 import {paint} from '../themes/theme.js';
@@ -121,7 +122,7 @@ export class MapToolsRuntime{
    ['hand','Ладонь','Ладонь — токены и перемещение камеры (H)'],
    ['ruler','Линейка','Линейка — измерить расстояние'],
    ['laser','Указатель','Лазерный указатель'],
-   ['pen','Кисть','ЛКМ — рисовать, ПКМ — стирать'],
+   ['pen','Кисть','ЛКМ — рисовать, ПКМ — стирать. Ctrl + колесо меняет размер кисти, с зажатой ПКМ — ластика.'],
   ]){
    const tool=toolButton(mode,label,title,()=>this.activate(mode));
    this.buttons[mode]=tool;
@@ -153,22 +154,18 @@ export class MapToolsRuntime{
   for(const [field,title,key] of [['width','Кисть','ЛКМ'],['eraserWidth','Ластик','ПКМ']]){
    const label=el('label',{},title),slider=el('input',{type:'range',min:'2',max:'60',step:'1','aria-label':'Размер · '+title});
    const output=el('output');
-   slider.value=output.value=String(this[field]);
-   slider.oninput=()=>{this[field]=Number(slider.value);output.value=slider.value;};
+   bindBrushSize(this,field,slider,output);
    label.append(slider,output,el('span',{},key));this.brush.append(label);
   }
   this.buildWizard();
   this.rulerHelp=el('div',{class:'map-tool-panel map-ruler-help'});this.rulerHelp.hidden=true;this.rulerHelpText=el('div');this.rulerHelpAction=button('Задать масштаб','Открыть мастер настройки масштаба',()=>this.startWizard());this.rulerHelp.append(this.rulerHelpText,this.rulerHelpAction);this.panels.append(this.rulerHelp);
-  this.ignoreObstacleMovement=false;
+  this.adminMoving=true;
   this.openBattle=combatNavigation.openBattle;
   this.combatTracker=new CombatTracker(this,tokenEffectControl,combatNavigation);
   this.tracker=this.combatTracker.root;
   this.panels.append(this.tracker);
-  this.adminMovement=toolButton('movement','Административное перемещение','Включить административное перемещение',()=>{
-   if(!this.isGM())return;
-   this.adminMoving=!this.adminMoving;
-   this.refreshMovementControls();
-  });
+  this.adminMovement=toolButton('movement','Административное перемещение','Перемещение без расхода и проверки препятствий',()=>this.setAdministrativeMovement(!this.adminMoving));
+  this.adminMovement.className='admin-movement';
   strip.append(this.adminMovement);
   this.physicalLabel=el('label',{},'Диаметр выбранного токена');this.physicalInput=el('input',{type:'number',step:'any',min:'0','aria-label':'Диаметр выбранного токена'});this.physicalInput.disabled=true;this.physicalLabel.append(this.physicalInput);document.getElementById('tokenSize').closest('label').after(this.physicalLabel);this.physicalLabel.hidden=true;
   this.physicalInput.onchange=()=>{const t=this.getSelected(),settings=settingsOf(this.getState()),size=worldSize(Number(this.physicalInput.value),settings);if(!t||!this.isGM()||!this.physicalInput.value||!validTokenSize(size)){this.toast('Недопустимый размер токена');this.refreshToken(true);return;}const control=document.getElementById('tokenSize');control.value=String(size);control.dispatchEvent(new Event('input',{bubbles:true}));control.dispatchEvent(new Event('change',{bubbles:true}));this.changed();};
@@ -442,6 +439,11 @@ export class MapToolsRuntime{
  patch(patch){return this.isGM()&&this.queue('mapToolsSet',{mapToolPatch:patch});}
  scaleOpen(){return !!this.wizard;}
  administrativeMovement(){return this.isGM()&&!!this.adminMoving;}
+ setAdministrativeMovement(enabled){
+  if(!this.isGM())return;
+  this.adminMoving=enabled;
+  this.refreshMovementControls();
+ }
  standardSize(){
   const settings=settingsOf(this.getState());
   if(!this.isGM()||!settings.calibration?.metersPerUnit)return;
@@ -458,13 +460,11 @@ export class MapToolsRuntime{
   const state=this.getState(),v=state?.initiative||{},gm=this.isGM();
   this.startBattleButton.hidden=!gm||!!v.inCombat;
   this.startBattleButton.disabled=!!v.otherCombat||!!this.pendingStart;
-  if(!gm||this.adminScene!==state?.scene?.id||this.adminCombat!==!!v.inCombat)this.adminMoving=false;
-  this.adminScene=state?.scene?.id;
-  this.adminCombat=!!v.inCombat;
+  const active=this.administrativeMovement();
   this.adminMovement.hidden=!gm;
-  this.adminMovement.title=this.adminMoving?'Выключить административное перемещение':'Включить административное перемещение без расхода и проверки препятствий';
-  this.adminMovement.classList.toggle('active',!!this.adminMoving);
-  this.adminMovement.setAttribute('aria-pressed',String(!!this.adminMoving));
+  this.adminMovement.title=active?'Административное перемещение включено. Нажмите, чтобы вернуть обычные правила движения.':'Включить административное перемещение без расхода и проверки препятствий';
+  this.adminMovement.classList.toggle('active',active);
+  this.adminMovement.setAttribute('aria-pressed',String(active));
  }
  setCombatOption(key,value){
   if(this.pendingCombatOptions[key]||!this.initiative({operation:'combatOptions',[key]:value}))return false;
@@ -519,7 +519,7 @@ export class MapToolsRuntime{
   this.board.focus();this.refreshUI();
  }
  deactivate(){this.combatTracker?.pick(false);if(!this.mode&&!this.gesture&&!this.wizard)return false;this.cancelGesture();const wasWizard=!!this.wizard;this.wizard=null;if(wasWizard){this.wizardPanel.hidden=true;this.onWizardClosed=null;this.changed();}this.mode='';this.manualAreaDraft=null;this.areaGeometryDraft=null;this.board.style.removeProperty('--map-tool-cursor');this.transientDirty=true;for(const b of Object.values(this.buttons))b.classList.remove('active');this.rulerHelp.hidden=true;this.refreshBrush();return true;}
- reset(){this.pendingStart=false;this.pendingCombatOptions={};this.ignoreObstacleMovement=false;this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatHUD.scene=undefined;this.combatSettingsContent.hidden=true;this.combatSettingsUnavailable.hidden=false;this.adminMoving=false;this.deactivate();this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.combatTracker.key='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
+ reset(){this.pendingStart=false;this.pendingCombatOptions={};this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatHUD.scene=undefined;this.combatSettingsContent.hidden=true;this.combatSettingsUnavailable.hidden=false;this.adminMoving=true;this.deactivate();this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.combatTracker.key='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
  syncContext(){const state=this.getState(),floor=this.getFloor();if(!state||!floor)return;const key=`${state.id}/${state.scene.id}/${floor}`;if(this.context?.key!==key){this.deactivate();this.context={key,sceneId:state.scene.id,floorId:floor};this.inkWarning.update(key,false);this.batches=[];this.pending.clear();this.remote.clear();this.ready=false;this.inkDirty=this.transientDirty=true;this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);this.lastSync=0;this.requestInk();}this.refreshUI();this.changed();}
  requestInk(){if(!this.context)return;this.lastSync=stamp();this.send({type:'mapSync',sceneId:this.context.sceneId,floorId:this.context.floorId});}
  event(event){if(!this.context||this.getFloor()!==this.context.floorId)return false;return this.send({type:'mapEvent',sceneId:this.context.sceneId,floorId:this.context.floorId,mapEvent:event});}
@@ -548,6 +548,17 @@ export class MapToolsRuntime{
   return true;
  }
  world(e){const rect=this.board.getBoundingClientRect(),c=this.getCamera();return{x:c.x+(e.clientX-rect.left)/c.scale,y:c.y+(e.clientY-rect.top)/c.scale};}
+ resizeBrush(e){
+  if(this.mode!=='pen')return false;
+  const g=this.gesture,erase=!!(e.buttons&2)||g?.mode==='erase';
+  const size=stepBrushSize(this,erase?'eraserWidth':'width',e.deltaY,2,60);
+  if(g?.mode===(erase?'erase':'pen')){
+   g.width=Math.max(.01,Math.min(4096,size/this.getCamera().scale));
+   if(erase&&!g.stroke&&g.points.length===1)g.resized=true;
+   this.transientDirty=true;
+  }
+  return true;
+ }
  pointerDown(e){
   const erase=this.mode==='pen'&&e.button===2;
   if(this.gesture||!this.mode||this.mode==='hand'||(e.button!==0&&!erase)||!this.allowed(this.mode)||e.altKey||this.getFloor()!==this.context?.floorId)return false;
@@ -556,8 +567,10 @@ export class MapToolsRuntime{
   e.preventDefault();const {areaId,...geometry}=this.areaGeometryDraft;
   if(this.queue('areaGeometrySet',{areaId,areaGeometry:{...geometry,center:p}})){this.deactivate();this.refreshUI();this.changed();}
   return true;
- }if(mode==='area'){e.preventDefault();if(this.manualAreaDraft&&this.queue('areaCreate',{manualArea:{...this.manualAreaDraft,center:p,floorId:this.getFloor()}})){this.deactivate();this.refreshUI();this.changed();}return true;}if(this.wizard&&this.wizard.step!==1){if(this.wizard.step===3&&validOrigin(p)){this.wizard.origin=p;this.changed();}e.preventDefault();return true;}this.gesture={id:e.pointerId,mode,a:p,b:p,points:[p],lastSent:0,width:Math.max(.01,Math.min(4096,(mode==='erase'?this.eraserWidth:this.width)/this.getCamera().scale)),color:this.color,dirty:true};this.board.focus();try{this.board.setPointerCapture(e.pointerId);}catch{}e.preventDefault();this.transientDirty=true;if(mode==='pen'||mode==='erase'||mode==='laser'||mode==='ruler')this.flush(stamp(),true);return true;}
- pointerMove(e){const g=this.gesture;if(!g||e.pointerId!==g.id)return false;const p=this.world(e);g.b=g.mode==='calibrate'?orthogonalEnd(g.a,p):p;g.dirty=true;if(g.mode==='pen'||g.mode==='erase'){const last=g.points.at(-1),min=1/this.getCamera().scale;if(distance(last,p)>=min){if(g.points.length<MAX_POINTS)g.points.push(p);else g.points[g.points.length-1]=p;}}this.transientDirty=true;return true;}
+ }if(mode==='area'){e.preventDefault();if(this.manualAreaDraft&&this.queue('areaCreate',{manualArea:{...this.manualAreaDraft,center:p,floorId:this.getFloor()}})){this.deactivate();this.refreshUI();this.changed();}return true;}if(this.wizard&&this.wizard.step!==1){if(this.wizard.step===3&&validOrigin(p)){this.wizard.origin=p;this.changed();}e.preventDefault();return true;}this.gesture={id:e.pointerId,mode,a:p,b:p,points:[p],lastSent:0,width:Math.max(.01,Math.min(4096,(mode==='erase'?this.eraserWidth:this.width)/this.getCamera().scale)),color:this.color,dirty:true};this.board.focus();try{this.board.setPointerCapture(e.pointerId);}catch{}e.preventDefault();this.transientDirty=true;if(mode==='pen'||mode==='laser'||mode==='ruler')this.flush(stamp(),true);return true;}
+ pointerMove(e){const g=this.gesture;if(!g||e.pointerId!==g.id)return false;const p=this.world(e);
+  if(g.mode==='erase'&&!g.stroke&&g.points.length===1&&distance(g.a,p)*this.getCamera().scale<3)return true;
+  g.b=g.mode==='calibrate'?orthogonalEnd(g.a,p):p;g.dirty=true;if(g.mode==='pen'||g.mode==='erase'){const last=g.points.at(-1),min=1/this.getCamera().scale;if(distance(last,p)>=min){if(g.points.length<MAX_POINTS)g.points.push(p);else g.points[g.points.length-1]=p;}}this.transientDirty=true;return true;}
  pointerUp(e,commit){const g=this.gesture;if(!g||e&&e.pointerId!==g.id)return false;if(commit&&e)this.pointerMove(e);if(commit&&(g.mode==='pen'||g.mode==='erase')){if(!samePoint(g.points.at(-1),g.b)){if(g.points.length<MAX_POINTS)g.points.push(g.b);else g.points[g.points.length-1]=g.b;}this.flush(stamp(),true);}else if(commit&&g.mode==='ruler')this.flush(stamp(),true);else if(g.mode==='laser'||g.mode==='ruler')this.event({kind:'end'});this.gesture=null;this.transientDirty=true;
   if(commit&&g.mode==='calibrate'&&this.wizard?.step===1){if(distance(g.a,g.b)*this.getCamera().scale>=4){const w=this.wizard;w.reference={a:g.a,b:g.b};w.origin={...g.a};w.step=2;this.renderWizard();}else this.toast('Проведите более длинный отрезок');}
   return true;
@@ -565,6 +578,8 @@ export class MapToolsRuntime{
  get drawing(){return this.pending.size>0||this.gesture?.mode==='pen'||this.gesture?.mode==='erase';}
  cancelGesture(){if(this.gesture)this.pointerUp(null,false);}
  flush(now,force=false){const g=this.gesture;if(!g||!force&&now-g.lastSent<SEND_MS)return;if(g.mode==='calibrate')return;
+  // Keep a stationary right press reversible until we know whether it was a size adjustment.
+  if(g.mode==='erase'&&!g.stroke&&g.points.length===1&&(!force||g.resized))return;
   if(g.mode==='pen'||g.mode==='erase'){if(!g.dirty||g.points.length===1&&g.lastSent!==0)return;if(this.pending.size>=MAX_PENDING){this.cancelGesture();this.toast('Соединение слишком медленное для рисования');return;}const ink={points:g.points.slice(),width:g.width,color:g.color,erase:g.mode==='erase'},id=`${this.nonce}-${++this.sequence}`;g.stroke??=id;if(this.event({kind:'ink',id,stroke:g.stroke,ink})){this.pending.set(id,{ink,at:now});g.points=[g.points.at(-1)];g.dirty=false;g.lastSent=now;this.transientDirty=true;}else this.cancelGesture();return;}
   if(!g.dirty&&now-g.lastSent<500&&!force)return;this.event({kind:g.mode,a:g.a,b:g.b,id:this.nonce});g.lastSent=now;g.dirty=false;
  }

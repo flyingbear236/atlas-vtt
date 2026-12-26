@@ -5,6 +5,7 @@ import {updateAssetArea} from '../scene/asset-selection.js';
 import {NPCDiagnostics} from './npc-diagnostics.js';
 import {groupsOf,groupNames,esc,icon,iconBtn,openNPCEditor} from './npc-editor.js';
 import {NPCBrush,unpackMask} from './npc-brush.js';
+import {bindBrushSize,stepBrushSize} from './brush-size.js';
 import {paint} from '../themes/theme.js';
 
 export function mergeNPCAdmin(previous,patch){
@@ -120,7 +121,9 @@ export class NPCManagement{
   this.tool=k=>this.tools.querySelector('[data-'+k+']');
   this.tool('cancelDrawing').onclick=()=>this.escape();
   for(const name of ['brush','eraser']){
-   const slider=this.tool(name+'Size');slider.oninput=()=>{this.tool(name+'Value').value=slider.value;};
+   const field=name+'Size',slider=this.tool(field);
+   this[field]=Number(slider.value);
+   bindBrushSize(this,field,slider,this.tool(name+'Value'));
   }
   this.tools.querySelector('[data-action=clearBrush]').onclick=()=>{if(this.pendingSpawn)return;this.brush=new NPCBrush();this.changed();};
   this.tool('finishBrush').onclick=()=>this.finishBrush();
@@ -472,6 +475,14 @@ export class NPCManagement{
   else this.close();
   return true;
  }
+ resizeBrush(e){
+  if(!this.mode||this.pendingSpawn)return false;
+  const g=this.gesture,erase=!!(e.buttons&2)||!!g?.erase;
+  stepBrushSize(this,erase?'eraserSize':'brushSize',e.deltaY);
+  if(g?.erase&&g.current===g.start)g.resized=true;
+  if(this.cursor)this.cursor.erase=erase;
+  this.changed();return true;
+ }
  down(e,point){
   if(this.pendingSpawn)return true;
   if(this.gesture||!this.allowed()||!(this.mode||this.canFrame))return false;
@@ -481,20 +492,28 @@ export class NPCManagement{
   if(this.mode)this.move(e,point);
   return true;
  }
- move(e,point){
+ move(e,point,release=false){
   const g=this.gesture;
   if(g&&g.pointerId!==e.pointerId)return false;
   if(this.mode){
-   const erase=g?.erase??!!(e.buttons&2),radius=Number(this.tool(erase?'eraserSize':'brushSize').value)/2/this.camera().scale;
-   if(g){this.brush.stroke(g.current,point,radius,erase);g.current=point;}
-   this.cursor={...point,erase,radius};
+   const erase=g?.erase??!!(e.buttons&2);
+   this.cursor={...point,erase};
+   if(g){
+    const scale=this.camera().scale;
+    const waiting=erase&&g.current===g.start&&Math.hypot(point.x-g.start.x,point.y-g.start.y)*scale<3;
+    if(!waiting||release&&!g.resized){
+     this.brush.stroke(g.current,point,(erase?this.eraserSize:this.brushSize)/(2*scale),erase);
+     g.current=point;
+    }
+   }
   }else if(g)updateAssetArea(g,point,this.camera().scale);
   else return false;
   this.changed();return !!g;
  }
  up(e,point){
   const g=this.gesture;if(!g||g.pointerId!==e.pointerId)return false;
-  if(point)this.move(e,point);
+  if(point)this.move(e,point,true);
+  if(this.cursor)this.cursor.erase=false;
   this.gesture=null;this.changed();
   if(!point||this.mode||!this.allowed()||this.context!==this.key())return true;
   const state=this.getState(),pose=t=>this.pose(state.tokens?.[t.id]||state.tokenCatalog?.[t.id]||t);
@@ -528,7 +547,7 @@ export class NPCManagement{
   }
   if(this.brush?.bounds)box(this.brush.bounds,paint.accent,'',this.brush.canvas);
   if(this.mode&&this.cursor){
-   const {x,y,radius,erase}=this.cursor;
+   const {x,y,erase}=this.cursor,radius=(erase?this.eraserSize:this.brushSize)/(2*scale);
    ctx.strokeStyle=erase?'#ff9e9e':paint.accent;ctx.setLineDash([]);ctx.beginPath();ctx.arc(x,y,radius,0,Math.PI*2);ctx.stroke();
   }else if(this.gesture?.moved){
    const b=npcRectangle(this.gesture.start,this.gesture.current);

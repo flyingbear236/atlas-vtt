@@ -322,6 +322,7 @@ func TestRulesetSpecIndependentExamples(t *testing.T) {
 	}
 	member := &Member{ID: "gm", GM: true}
 	scene := newScene("room", "Room")
+	scene.ObstacleSettings.SpatialActions = false
 	addTestSceneObject(scene, "stone", "verbatim user data")
 	for id := range characters {
 		scene.Tokens[id] = Token{ID: id, CharacterInstanceID: id}

@@ -13,11 +13,53 @@ func WalkableAllowsPoint(floor Floor, point geom.ScenePoint) bool {
 	if floor.WalkableMode == WalkableModeUnrestricted {
 		return true
 	}
+	if floor.WalkableMode == WalkableModeExclude {
+		for _, component := range floor.WalkableComponents {
+			if insideExclusion(component.Polygon, point) {
+				return false
+			}
+		}
+		return true
+	}
 	if floor.WalkableMode != WalkableModeRestricted || len(floor.WalkableComponents) == 0 {
 		return false
 	}
 	for _, component := range floor.WalkableComponents {
 		if geom.PointInPolygon(component.Polygon, point) {
+			return true
+		}
+	}
+	return false
+}
+
+// Contour edges remain usable for sliding and as navigation waypoints.
+func insideExclusion(polygon geom.Polygon, point geom.ScenePoint) bool {
+	if geom.RingLocation(polygon.Outer, point) != geom.PointInside {
+		return false
+	}
+	for _, hole := range polygon.Holes {
+		if geom.RingLocation(hole, point) != geom.PointOutside {
+			return false
+		}
+	}
+	return true
+}
+
+func SegmentEntersExclusion(from, to geom.ScenePoint, polygon geom.Polygon) bool {
+	if insideExclusion(polygon, from) || insideExclusion(polygon, to) {
+		return true
+	}
+	if geom.SamePoint(from, to) {
+		return false
+	}
+	parameters := appendRingIntersectionParameters([]float64{0, 1}, from, to, polygon.Outer)
+	for _, hole := range polygon.Holes {
+		parameters = appendRingIntersectionParameters(parameters, from, to, hole)
+	}
+	sort.Float64s(parameters)
+	parameters = UniqueParameters(parameters)
+	for i, t := range parameters[1:] {
+		if insideExclusion(polygon, InterpolatePoint(from, to, (parameters[i]+t)/2)) {
 			return true
 		}
 	}

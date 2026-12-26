@@ -1,4 +1,5 @@
 import {paint} from '../themes/theme.js';
+import {stepBrushSize} from './brush-size.js';
 import {floorRenderPolygons,validRenderBounds,renderBoundsHit} from '../scene/scene-content.js';
 
 const kinds=['render','movement'];
@@ -41,7 +42,7 @@ function brushPath(points,tolerance){
  return points.filter((_,i)=>keep.has(i));
 }
 export class AreaEditor{
- constructor({getState,getFloor,getCamera,queue,changed,toast}){Object.assign(this,{getState,getFloor,getCamera,queue,changed,toast});this.kind='';this.tool='';this.operation='add';this.operations={movement:'add',render:'add'};this.brushSize=48;this.eraserSize=32;this.drafts=new Map();this.pending=new Set();this.scene='';this.selected=null;this.gesture=null;this.cursor=null;this.timer=null;}
+ constructor({getState,getFloor,getCamera,queue,changed,toast}){Object.assign(this,{getState,getFloor,getCamera,queue,changed,toast});this.kind='';this.tool='';this.operation='add';this.operations={movement:'subtract',render:'add'};this.brushSize=48;this.eraserSize=32;this.drafts=new Map();this.pending=new Set();this.scene='';this.selected=null;this.gesture=null;this.cursor=null;this.timer=null;}
  sync(){
   const state=this.getState(),scene=state?.scene?.id||'',scope=state?.id+'/'+state?.you?.id+'/'+scene;
   if(scope!==this.scope){
@@ -90,6 +91,21 @@ export class AreaEditor{
  submit(op,extra={},kind=this.kind){const f=this.floor();if(!f||this.pending.has(f.id))return false;this.flush();if(!this.queue('editAreaGeometry',{floorId:f.id,expectedGeometryRevision:f.geometryRevision,cooperative:true,areaKind:kind,areaOperation:op,...extra}))return false;this.pending.add(f.id);this.changed();return true;}
  receipt(cmd,error){if(cmd.sceneId!==this.scene||cmd.type!=='editAreaGeometry')return;this.pending.delete(cmd.floorId);if(!error&&(cmd.areaFinishDraft||cmd.areaOperation==='clear')){this.vertexRedo=[];this.drafts.set(this.key(cmd.floorId,cmd.areaKind),null);}this.selected=null;this.changed();}
  clear(kind){return this.submit('clear',{},kind);}
+ // Painting a blocked area subtracts walkability. Erasing it restores walkability.
+ paintOperation(erase){
+  if(this.kind==='movement')return erase?'add':'subtract';
+  return erase?'subtract':'add';
+ }
+ resizeBrush(e){
+  if(this.tool!=='brush')return false;
+  const g=this.gesture,erase=!!(e.buttons&2)||!!g?.erase;
+  const size=stepBrushSize(this,erase?'eraserSize':'brushSize',e.deltaY);
+  if(g?.type==='brush'&&g.erase===erase){
+   g.radius=size/(2*this.getCamera().scale);
+   if(g.points.length===1)g.resized=true;
+  }
+  this.changed();return true;
+ }
  down(e,point){if(!this.tool||e.button!==0&&e.button!==2||e.altKey)return false;const f=this.floor();if(!f||this.pending.has(f.id))return true;const p=rounded(point),scale=this.getCamera().scale;this.sync();
   if(e.button===2&&this.tool==='polygon'){
    this.gesture=null;this.selected=null;this.cursor=null;this.vertexRedo=[];
@@ -102,7 +118,7 @@ export class AreaEditor{
   if(this.tool==='brush'){
    const erase=e.button===2,radius=(erase?this.eraserSize:this.brushSize)/(2*scale);
    this.selected=null;this.cursor=p;
-   this.gesture={type:'brush',points:[p],radius,operation:erase?'subtract':'add',revision:f.geometryRevision};
+   this.gesture={type:'brush',points:[p],radius,erase,operation:this.paintOperation(erase),revision:f.geometryRevision};
    this.changed();return true;
   }
   if(e.ctrlKey||e.metaKey){this.gesture={type:'rect',start:p,current:p,operation:this.operation,revision:f.geometryRevision};this.changed();return true;}
@@ -116,12 +132,14 @@ export class AreaEditor{
  move(e,point){if(!this.tool)return false;this.cursor=point;const g=this.gesture,p=rounded(point);if(g){
   if(g.type==='brush'){
    const last=g.points.at(-1),distance=Math.hypot(p.x-last.x,p.y-last.y);
+   if((g.erase||g.resized)&&g.points.length===1&&distance*this.getCamera().scale<3)return true;
    if(distance>0&&(e.type==='pointerup'||distance>=g.radius*.1)){
     if(g.points.length>=1024)g.points=brushPath(g.points,g.radius*.025);
     g.points.push(p);
    }
   }else if(g.type==='rect')g.current=p;else if(g.type==='draftVertex'){g.current=p;g.moved=Math.hypot(p.x-g.start.x,p.y-g.start.y)>.001;}else{g.current=p;ringAt(g.preview,g.ring)[g.index]=p;g.moved=g.moved||Math.hypot(p.x-g.start.x,p.y-g.start.y)>.001;}}this.changed();return true;}
  up(commit=true){const g=this.gesture;if(!g)return false;this.gesture=null;const f=this.floor();if(g.type==='draftVertex'){if(commit&&g.moved){this.vertexRedo=[];this.draft().points[g.index]=g.current;this.draftChanged(true);}else if(commit&&g.closeOnClick)this.finish();}else if(commit&&f?.geometryRevision===g.revision){if(g.type==='brush'){
+   if(g.resized&&g.points.length===1){this.changed();return true;}
    const points=brushPath(g.points,g.radius*.06);
    this.submit(g.operation,{areaStroke:{points,radius:g.radius},expectedGeometryRevision:g.baseRevision??g.revision});
   }else if(g.type==='rect'){const polygon=rectangleArea(g.start,g.current);if(validRenderBounds(polygon))this.submit(g.operation,{areaPolygon:polygon,expectedGeometryRevision:g.baseRevision??g.revision});}else if(g.moved){this.submit(g.part==='edge'?'insertVertex':'moveVertex',{expectedGeometryRevision:g.baseRevision??g.revision,areaComponentIndex:g.component,areaRingIndex:g.ring,areaVertexIndex:g.index,areaPoint:g.current});}}else if(commit&&g.type==='brush'){this.toast('Граница изменилась. Повторите мазок.');}else if(commit&&g.moved){this.gesture=g;this.toast("Граница изменилась. Проверьте вершину или нажмите Escape.");}this.changed();return true;}
@@ -131,10 +149,28 @@ export class AreaEditor{
   const trace=(r,close)=>{if(!r.length)return;ctx.moveTo(r[0].x,r[0].y);for(let i=1;i<r.length;i++)ctx.lineTo(r[i].x,r[i].y);if(close)ctx.closePath();};
   const vertices=(r,selected=-1)=>{for(const [i,p]of r.entries()){ctx.fillStyle=i===selected?paint.text:color;ctx.beginPath();ctx.arc(p.x,p.y,(i===selected?5.5:3.5)/scale,0,Math.PI*2);ctx.fill();}};
   const drawPolygon=(p,i,preview=false,op='add')=>{ctx.beginPath();for(const r of [p.outer,...(p.holes||[])])trace(r,true);ctx.fillStyle=op==='subtract'?paint.bad+'30':color+'24';ctx.strokeStyle=op==='subtract'?paint.bad:color;ctx.setLineDash(preview?[6/scale,4/scale]:[]);if(preview||this.kind!=='render')ctx.fill('evenodd');ctx.stroke();ctx.setLineDash([]);for(const [j,r]of [p.outer,...(p.holes||[])].entries())vertices(r,this.selected?.component===i&&this.selected.ring===j?this.selected.index:-1);};
-  for(const [i,p]of areaPolygons(f,this.kind).entries())drawPolygon(g?.type==='vertex'&&g.component===i?g.preview:p,i,g?.type==='vertex'&&g.component===i);
+  const polygons=areaPolygons(f,this.kind);
+  if(this.kind==='movement'&&f.walkableMode!=='restricted'){
+   // Paint the viewport minus the exclusions without a map-sized bitmap.
+   ctx.beginPath();
+   for(const [i,p] of polygons.entries()){
+    const polygon=g?.type==='vertex'&&g.component===i?g.preview:p;
+    trace(polygon.outer,true);
+    for(const hole of polygon.holes||[])trace(hole,true);
+   }
+   ctx.fillStyle=paint.bad+'30';ctx.strokeStyle=paint.bad;ctx.fill('evenodd');ctx.stroke();
+   if(f.walkableMode==='exclude'){
+    ctx.save();ctx.resetTransform();ctx.rect(0,0,ctx.canvas.width,ctx.canvas.height);ctx.restore();
+    ctx.fillStyle=color+'24';ctx.fill('evenodd');
+   }
+   if(this.tool==='polygon')for(const [i,p] of polygons.entries()){
+    const polygon=g?.type==='vertex'&&g.component===i?g.preview:p;
+    for(const [j,r] of [polygon.outer,...(polygon.holes||[])].entries())vertices(r,this.selected?.component===i&&this.selected.ring===j?this.selected.index:-1);
+   }
+  }else for(const [i,p]of polygons.entries())drawPolygon(g?.type==='vertex'&&g.component===i?g.preview:p,i,g?.type==='vertex'&&g.component===i);
   if(g?.type==='rect')drawPolygon(rectangleArea(g.start,g.current),-1,true,g.operation);
   if(this.tool==='brush'&&this.cursor){
-   const radius=g?.radius??this.brushSize/(2*scale),ink=g?.operation==='subtract'?paint.bad:color;
+   const radius=g?.radius??this.brushSize/(2*scale),ink=(g?.operation??this.paintOperation(false))==='subtract'?paint.bad:color;
    if(g){
     ctx.beginPath();trace(g.points,false);ctx.lineCap=ctx.lineJoin='round';
     ctx.lineWidth=radius*2;ctx.strokeStyle=ink+'66';ctx.stroke();

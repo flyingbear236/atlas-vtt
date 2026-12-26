@@ -27,6 +27,20 @@ test('selection rings follow visible placements, without selecting independent c
  assert.deepEqual(rings({}),[]);
 });
 
+test('recoil offsets only the selected sprite, keeping map and motion coordinates intact',()=>{
+ const a={id:'a',name:'Стрелок',characterInstanceId:'hero',x:30,y:20,floorId:'f',size:20};
+ const b={...a,id:'b',x:90};
+ const visuals=new Map(),painted=[],stack=[];
+ let dx=0,dy=0;
+ drawTokens({
+  ctx:{save(){stack.push([dx,dy]);},restore(){[dx,dy]=stack.pop();},setTransform(){},translate(x,y){dx+=x;dy+=y;},drawImage(){painted.push([dx,dy]);}},
+  camera:{x:0,y:0,scale:1},viewport:{w:150,h:100},dpr:1,tokens:{a,b},index:{query:()=>[a,b]},visuals,moving:new Set(),
+  queue:[],artwork:{begin(){},get:()=>({})},delta:16,floorId:'f',headingWedges:[],impactOffsets:new Map([['a',{floorId:'f',x:-3,y:1}]])
+ });
+ assert.deepEqual(painted,[[-3,1],[0,0]]);
+ assert.deepEqual([a.x,a.y,visuals.get('a').x,visuals.get('a').y],[30,20,30,20]);
+});
+
 test('confirmed combat animation uses the exact server segment and configured duration',()=>{
  const move=startConfirmedCombatMove({x:10,y:20},{x:70,y:50},1000,600);
  assert.deepEqual(confirmedCombatPose(move,900),{x:10,y:20,done:false});

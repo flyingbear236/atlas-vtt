@@ -871,10 +871,6 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	if result.Plan != nil && (len(result.Plan.areas) > 0 || len(result.Plan.areaBursts) > 0 || len(result.Plan.doors) > 0) {
 		return nil, fmt.Errorf("Реакция не поддерживает изменение карты")
 	}
-	var shot *batchProjectile
-	if len(b.impactEvents) < maxManeuverBoundaries && (result.progress == nil || result.progress.Status == "completed") {
-		shot = s.captureProjectile(b.ss, scene, f.Request)
-	}
 	var impacted []string
 	if result.Plan != nil {
 		for _, c := range result.Plan.replacements {
@@ -903,7 +899,7 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	if result.Target != nil {
 		target = result.Target.CharacterID
 	}
-	b.captureActionImpact(batchImpactEvent{id: entry.ExecutionID, actor: result.Actor.CharacterID, target: target, fraction: fraction, projectile: shot}, impacted)
+	b.captureActionImpact(batchImpactEvent{id: entry.ExecutionID, actor: result.Actor.CharacterID, target: target, fraction: fraction, attack: commit.attack}, impacted)
 	if result.progress != nil && result.progress.Status == "waiting" {
 		return result.progress, nil
 	}
