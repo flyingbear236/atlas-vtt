@@ -366,7 +366,7 @@ test('Escape leaves the obstacle panel open before the first checkpoint and from
  editor.keydown(escape);assert.equal(editor.mode.value,'');
 });
 
-test('selection frame catches crossing edges, Shift adds a frame and Control toggles an edge',()=>{
+test('plain wall drags pan, Ctrl frames crossing edges, Shift adds and Ctrl clicks toggle',()=>{
  const {editor,g,event}=drawingEditor();
  editor.mode.value='select';
  editor.renderSelection=()=>{};
@@ -374,8 +374,15 @@ test('selection frame catches crossing edges, Shift adds a frame and Control tog
  addEdge('middle',point(0,45),point(300,45));
  addEdge('upper',point(0,90),point(300,90));
  addEdge('diagonal',point(10,80),point(80,10));
+ assert.equal(editor.pointerDown(event,point(30,15)),false);
+ assert.equal(editor.pointerDown(event,point(150,45)),false);
+ assert.ok(!editor.selectionDrag);
+ editor.selectAt(point(150,45),false);
+ assert.deepEqual([...editor.multi],['middle']);
+ editor.selectAt(point(30,15),false);
+ assert.equal(editor.multi.size,0);
  const drag=(start,end,shiftKey=false,commit=true)=>{
-  const pointer={...event,shiftKey};
+  const pointer={...event,shiftKey,ctrlKey:true};
   editor.pointerDown(pointer,start);
   editor.pointerMove(pointer,end);
   editor.pointerUp(pointer,commit,end);
@@ -561,7 +568,7 @@ test('right drag sweeps across walls, click completes the chain, cancellation le
  assert.equal(patches[1].remove,undefined);
 });
 
-test('Ctrl drag in selection mode selects crossing edges without drawing a rectangle',()=>{
+test('Ctrl drag selects crossing edges without replacing the current opening or selection tool',()=>{
  for(const mode of ['select','door','window','erase']){
   const {editor,event,patches}=drawingEditor(' standard:wall');
   Object.assign(editor,{renderSelection(){},markPreset(){},focus(){}});editor.mode.value=mode;
@@ -569,7 +576,7 @@ test('Ctrl drag in selection mode selects crossing edges without drawing a recta
   editor.pointerDown(ctrl,point(150,-30));editor.pointerUp(event,false);
   assert.equal(patches.length,0);assert.equal(editor.multi.size,0);
   editor.pointerDown(ctrl,point(150,-30));editor.pointerMove(event,point(20,25));editor.pointerUp(event,true,point(20,25));
-  assert.deepEqual([...editor.multi],['wall']);assert.equal(patches.length,0);assert.equal(editor.mode.value,'select');
+  assert.deepEqual([...editor.multi],['wall']);assert.equal(patches.length,0);assert.equal(editor.mode.value,mode);
  }
 });
 

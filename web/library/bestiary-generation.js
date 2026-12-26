@@ -58,11 +58,13 @@ export class GenerationClient {
 }
 
 export class WorkPanel {
- constructor(panel){
+ constructor(panel,background=false){
   this.p=panel;this.o=panel.o;this.api=panel.api;
+  this.background=background;
+  panel.work?.close();panel.work=this;
+  if(background)return;
   this.root=document.createElement('div');this.root.className='bc-work';
-  panel.cancel();panel.work?.close();panel.work=this;
-  panel.mount.append(this.root);panel.mount.classList.add('working');
+  panel.cancel();panel.mount.append(this.root);panel.mount.classList.add('working');
   this.pool=new ThumbnailPool(this.o.thumb);
   this.root.onclick=e=>{
    e.stopPropagation();
@@ -90,28 +92,37 @@ export class WorkPanel {
  close(){
   if(!this.active)return;
   if(!this.submitted)this.api.cancel(this.previewId);
-  this.pool.destroy();this.root.remove();this.p.work=null;
+  this.p.work=null;
+  if(this.background)return;
+  this.pool.destroy();this.root.remove();
   this.p.mount.classList.remove('working');
   this.p.cancel();this.p.range=null;this.p.schedule();this.o.repaint();
  }
  error(e){if(this.active)this.o.toast(e.message);}
  async submit(type,body){
-  this.saving=true;this.submitted=true;this.root.inert=true;
+  this.saving=true;this.submitted=true;if(this.root)this.root.inert=true;
   try{return await this.api.write(type,body);}
-  finally{this.saving=false;this.submitted=false;this.root.inert=false;}
+  finally{this.saving=false;this.submitted=false;if(this.root)this.root.inert=false;}
  }
 }
 
 export const sum=values=>values.reduce((n,v)=>n+v,0);
-export const maximum=recipe=>recipe.mode==='count'?sum(recipe.entries.map(e=>e.count)):recipe.total||0;
+export const maximum=recipe=>recipe.total||0;
+
+// Old brushes stored the mix as absolute counts. Preserve their proportions
+// without turning the sum into an implicit maximum.
+export function weightedRecipe(recipe){
+ if(recipe.mode!=='count')return recipe;
+ return {...recipe,mode:'weight',entries:recipe.entries.map(({count,...entry})=>({...entry,weight:count}))};
+}
 
 // Tenths of a percent. Keep nonzero choices reachable even for very small weights.
-export function shares(values,total=1000,keepSmall=true,includeZero=false){
+export function shares(values,total=1000,keepSmall=true){
  if(!values.length)return [];
  const s=sum(values),raw=values.map(v=>(s?v/s:1/values.length)*total),out=raw.map(Math.floor);
  const order=raw.map((v,i)=>i).sort((a,b)=>(raw[b]-out[b])-(raw[a]-out[a]));
  for(let i=0,left=total-sum(out);i<left;i++)out[order[i]]++;
- if(keepSmall&&values.length<=total)for(let i=0;i<out.length;i++)if(!out[i]&&(includeZero||values[i]>0)){
+ if(keepSmall&&values.length<=total)for(let i=0;i<out.length;i++)if(!out[i]&&values[i]>0){
   const largest=out.indexOf(Math.max(...out));out[largest]--;out[i]=1;
  }
  return out;

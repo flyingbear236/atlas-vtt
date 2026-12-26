@@ -21,14 +21,80 @@ func TestBrushOptionalMaximumAndFixedMembers(t *testing.T) {
 	if b.overridesFor(1).Tags != nil || b.overridesFor(0).Tags["age"] != "adult" {
 		t.Fatal("fixed template inherited an unrelated distribution")
 	}
-	n := 6
+	n := 0
 	b.Total = &n
+	if rows, err = b.portions(11); err != nil || rows[0].Count != 8 || rows[1].Count != 3 {
+		t.Fatal("explicit zero should match a missing maximum", rows, err)
+	}
+	n = -1
+	if _, err = b.portions(1); err == nil {
+		t.Fatal("negative maximum accepted")
+	}
+	n = 6
 	if _, err = b.portions(7); err == nil {
 		t.Fatal("brush exceeded its maximum")
 	}
 	rows, err = b.portions(3)
 	if err != nil || rows[0].Count != 2 || rows[1].Count != 1 {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestBrushLegacyCountsDoNotLimitPainting(t *testing.T) {
+	first, second := 3, 1
+	b := brushRecipe{Mode: "count", Entries: []brushEntry{{PresetID: "guard", Count: &first}, {PresetID: "base", Count: &second}}}
+	rows, err := b.portions(12)
+	if err != nil || b.maximum() != 0 || rows[0].Count != 9 || rows[1].Count != 3 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestBrushMissingWardrobeKeepsGameRules(t *testing.T) {
+	src := generationExample(t) + `
+[preset.operator]
+name = "Оператор"
+appearance = { era = "missing_era" }
+tags = { species = "cat" }
+[preset.assistant]
+name = "Помощник"
+appearance = { profession = "missing_profession", outfit = "missing:coat" }
+`
+	snapshot, err := compileRulesetFiles(map[string]string{"brush.toml": src}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: snapshot.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := &Session{Ruleset: snapshot}
+	w := 1.0
+	b := brushRecipe{Mode: "weight", Entries: []brushEntry{
+		{PresetID: "operator", Weight: &w}, {PresetID: "assistant", Weight: &w}, {PresetID: "skeleton", Weight: &w},
+	}}
+	if _, err := ss.calculateBrush(r, b, true); err != nil {
+		t.Fatal(err)
+	}
+	q := generationRequest{Op: "samples", Amount: 3, brushIntent: brushIntent{Recipe: &b}}
+	result, err := ss.readBrush(nil, Command{}, q, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]CharacterInstance{}
+	for _, member := range result.(genJSON)["members"].([]any) {
+		ch := member.(genJSON)["instance"].(CharacterInstance)
+		got[ch.PresetID] = ch
+	}
+	op := got["operator"]
+	if len(got) != 3 || op.Appearance != nil || got["assistant"].Appearance != nil || got["skeleton"].Appearance == nil || op.Generation.tag("species") != "cat" {
+		t.Fatal(got)
+	}
+	if _, err := ss.describeGeneration(r, "operator", GenerationOverrides{}, false); err == nil {
+		t.Fatal("brush changed the shared catalog")
+	}
+	b.Overrides.Exclude = []string{"coward"}
+	if _, err := ss.calculateBrush(r, b, false); err == nil {
+		t.Fatal("missing wardrobe bypassed required traits")
 	}
 }
 

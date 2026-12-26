@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Атлас · Макет обмена и добычи</title>
+  <link rel="stylesheet" href="exchange/exchange.css">
+  <script defer src="exchange/exchange.js"></script>
+</head>
+<body>
+  <header class="row">
+    <div class="brand row"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 16 16 30 2 16Z M16 9 23 16 16 23 9 16Z"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg><b>АТЛАС</b></div>
+    <button id="target" aria-haspopup="dialog" title="Выбрать персонажа или объект"></button>
+    <nav class="row" aria-label="Доступ к инвентарю выбранной цели в макете">
+      <button data-mode="loot" data-icon="bag" title="Можно лутать">Добыча</button>
+      <button data-mode="trade" data-icon="swap" title="Хочет торговать">Торговля</button>
+      <button data-mode="closed" data-icon="lock" title="Инвентарь закрыт">Закрыто</button>
+    </nav>
+    <div class="tools row">
+      <button id="pending" aria-label="Запросы на торговлю" aria-controls="requests" aria-expanded="false" hidden></button>
+      <button id="rules" data-icon="sliders" aria-label="Правила макета" title="Правила макета" aria-haspopup="dialog"><span>Правила</span></button>
+      <button id="reset" data-icon="reset" class="square" title="Сбросить макет" aria-label="Сбросить макет"></button>
+    </div>
+  </header>
+  <main>
+    <div id="lobby" hidden>
+      <section id="contacts" class="surface" aria-label="Взаимодействие с целью"></section>
+    </div>
+    <section id="window" class="surface" aria-labelledby="title">
+      <div class="titlebar row">
+        <h1 class="row" id="title"></h1>
+        <span id="policy" class="row" title="Можно брать только предметы и ресурсы, отмеченные владельцем" data-icon="bookmark">Только отмеченные</span>
+        <span class="grip" aria-hidden="true"></span>
+        <div class="row filters" role="group" aria-label="Показывать в обоих инвентарях">
+          <button data-filter="all" aria-pressed="true">Все</button>
+          <button data-filter="item">Предметы</button>
+          <button data-filter="resource">Ресурсы</button>
+        </div>
+        <button id="find" data-icon="search" class="square" aria-expanded="false" aria-controls="search" title="Поиск по обоим инвентарям" aria-label="Поиск"></button>
+        <button id="close" class="square" data-icon="close" aria-label="Закрыть окно" title="Закрыть окно"></button>
+      </div>
+      <input type="search" id="search" placeholder="Найти в обоих инвентарях" aria-label="Найти в обоих инвентарях" hidden>
+      <div id="bags">
+        <section class="bag" data-side="0" aria-label="Ваш инвентарь">
+          <div class="owner"></div>
+          <div class="list"></div>
+        </section>
+        <span class="bridge" data-icon="swap" aria-hidden="true"></span>
+        <section class="bag" data-side="1" aria-label="Чужой инвентарь">
+          <div class="owner"></div>
+          <div class="list"></div>
+        </section>
+      </div>
+      <footer class="row"></footer>
+    </section>
+    <aside id="requests" aria-label="Запросы на торговлю" aria-live="polite"></aside>
+    <div id="notice" role="status"></div>
+  </main>
+  <dialog id="popup" class="surface" aria-labelledby="heading">
+    <div class="row popup-head">
+      <h2 id="heading"></h2>
+      <button class="square" data-icon="close" aria-label="Закрыть"></button>
+    </div>
+    <div id="content"></div>
+  </dialog>
+  <template id="options">
+    <form>
+      <fieldset>
+        <legend></legend>
+        <label>Доступ по умолчанию
+          <select name="mode">
+            <option value="trade">Хочет торговать</option>
+            <option value="loot">Можно лутать</option>
+            <option value="closed">Инвентарь закрыт</option>
+          </select>
+        </label>
+        <label>Состояние
+          <select name="state">
+            <option value="normal">Обычное</option>
+            <option value="loot">Без сознания → добыча</option>
+            <option value="closed">Под защитой → закрыто</option>
+          </select>
+        </label>
+        <label><input type="checkbox" name="marked">Можно брать только отмеченное</label>
+        <details>
+          <summary>Отметки владельца</summary>
+          <div id="marks"></div>
+        </details>
+      </fieldset>
+      <fieldset>
+        <legend>Добыча за один раз</legend>
+        <div class="limit-row">Базовый лимит
+          <span class="row">
+            <input name="limit" type="number" required min="0" max="9999" aria-label="Величина лимита">
+            <select name="unit" aria-label="Что ограничивать">
+              <option value="weight">Вес, кг</option>
+              <option value="slots">Ячейки</option>
+              <option value="count">Количество</option>
+            </select>
+          </span>
+        </div>
+        <label><input type="checkbox" name="bonus">Лира · Ловкие руки <b id="boost"></b></label>
+      </fieldset>
+      <fieldset>
+        <legend>Правила сцены</legend>
+        <label><input type="checkbox" name="runes">Учитывать вместимость по рунам</label>
+        <details>
+          <summary>Вместимость инвентарей</summary>
+          <div id="capacity"></div>
+          <small>Минимум определяется содержимым до переноса.</small>
+        </details>
+        <label>Срок запроса, сек.
+          <input type="number" name="seconds" min="1" max="3600" required>
+        </label>
+      </fieldset>
+      <p class="hint">Смена доступа отменит текущий перенос. Новый срок действует для следующих запросов.</p>
+      <div class="actions row"><button type="button" data-action="dismiss">Отмена</button><button class="primary">Применить</button></div>
+    </form>
+  </template>
+</body>
+</html>

@@ -37,6 +37,7 @@
 <link rel="stylesheet" href="/map/map-tools.css">
 <link rel="stylesheet" href="/themes/settings.css">
 <link rel="stylesheet" href="/ui/workspace.css">
+<link rel="stylesheet" href="/library/scene-explorer.css">
 <link rel="stylesheet" href="/map/npc-management.css">
 <link rel="stylesheet" href="/ui/settings.css">
 <link rel="stylesheet" href="/session/lobby.css">
@@ -161,7 +162,7 @@
   <section class="tip" id="atlasSceneTip"></section>
 </main></section>
 <div id="workspace" class="workspace" hidden>
-  <main id="stage"><canvas id="board" tabindex="0" aria-label="Игровая карта. Перетаскивание фона левой или средней кнопкой перемещает камеру, колесо меняет масштаб."></canvas><div class="scene-label"><div class="scene-label-heading"><span class="live-dot"></span><span id="sceneLabel">Сцена 01</span></div><div id="floorButtons" class="floor-buttons" hidden></div><div id="editorHistory" role="group" aria-label="История правок" hidden><button type="button" data-direction="undo">↶</button><button type="button" data-direction="redo">↷</button><button type="button" id="recoverDraft" hidden>Черновик</button></div><div id="combatHistory" role="group" aria-label="Общая история боя" hidden><button type="button" data-direction="undo">↶</button><button type="button" data-direction="redo">↷</button><details><summary>Бой</summary><section><small></small><ol></ol></section></details></div></div><div id="emptyMap" class="empty-map"><span>◇</span><h2>Здесь начинается приключение</h2><p>Ведущий может загрузить карту.<br>Токены можно размещать уже сейчас.</p></div><div class="canvas-tools"><button id="fit" title="Показать всю карту">⛶</button><span></span><button id="minus" title="Уменьшить">−</button><output id="zoom">100%</output><button id="plus" title="Увеличить">+</button><span></span><button id="grid" class="active" title="Сетка">▦</button><button id="showGMObstacles" class="gm" type="button" title="Стены (G)" aria-label="Показать стены" aria-pressed="false" hidden>Стены</button><button id="showGMObstacleDirections" class="gm" type="button" title="Направления препятствий (J)" aria-label="Показать направления препятствий" aria-pressed="false" hidden>Пропуск</button><button id="assetAreaTool" class="gm" type="button" title="Выделить ассеты рамкой" aria-label="Выделить ассеты рамкой" aria-pressed="false" hidden>▧</button></div></main>
+  <main id="stage"><canvas id="board" tabindex="0" aria-label="Игровая карта. Перетаскивание фона левой или средней кнопкой перемещает камеру, колесо меняет масштаб."></canvas><div class="scene-label"><div class="scene-label-heading"><span class="live-dot"></span><span id="sceneLabel">Сцена 01</span></div><div id="floorButtons" class="floor-buttons" hidden></div><div id="editorHistory" role="group" aria-label="История правок" hidden><button type="button" data-direction="undo">↶</button><button type="button" data-direction="redo">↷</button><button type="button" id="recoverDraft" hidden>Черновик</button></div><div id="combatHistory" role="group" aria-label="Общая история боя" hidden><button type="button" data-direction="undo">↶</button><button type="button" data-direction="redo">↷</button><details><summary>Бой</summary><section><small></small><ol></ol></section></details></div></div><div id="emptyMap" class="empty-map"><span>◇</span><h2>Здесь начинается приключение</h2><p>Ведущий может загрузить карту.<br>Токены можно размещать уже сейчас.</p></div><div class="canvas-tools"><button id="fit" title="Показать всю карту">⛶</button><span></span><button id="minus" title="Уменьшить">−</button><output id="zoom">100%</output><button id="plus" title="Увеличить">+</button><span></span><button id="grid" class="active" title="Сетка">▦</button><button id="showGMObstacles" class="gm" type="button" title="Стены (G)" aria-label="Показать стены" aria-pressed="false" hidden>Стены</button><button id="showGMObstacleDirections" class="gm" type="button" title="Направления препятствий (J)" aria-label="Показать направления препятствий" aria-pressed="false" hidden>Пропуск</button><button id="assetAreaTool" class="gm" type="button" title="Выделить ассеты рамкой · Ctrl + ЛКМ" aria-label="Выделить ассеты рамкой с Ctrl" aria-pressed="false" hidden>▧</button></div></main>
 <button type="button" id="panelEdge" aria-label="Вернуть правую панель" aria-controls="sceneDock" hidden><span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg></span></button>
   <div id="sceneDock" hidden>
     <div id="sidebarResize" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Ширина правой панели"></div>
@@ -184,15 +185,16 @@
   <button id="helpClose" class="popup-close popup-close-corner subtle" type="button" aria-label="Закрыть справку">×</button>
   <h2 id="helpTitle">Справка и управление</h2>
   <dl>
-    <dt>Переместить карту</dt><dd>Перетащите фон левой или средней кнопкой мыши. Когда карта в фокусе, удерживайте пробел, чтобы перетаскивать её левой кнопкой и поверх объектов.</dd>
-    <dt>Выбрать инструмент карты</dt><dd>Когда карта в фокусе, H включает «Ладонь», V — «Курсор».</dd>
+    <dt>Переместить карту</dt><dd>Зажмите среднюю кнопку мыши или удерживайте пробел и тяните левой кнопкой. После отпускания можно продолжить работу инструментом.</dd>
+    <dt>Ладонь и курсор</dt><dd>V переключает между ладонью и текущим инструментом. H включает ладонь. Ctrl и перетаскивание левой кнопкой рисуют рамку на любой вкладке.</dd>
     <dt>Перемещение токена</dt><dd>Перетащите ЛКМ или используйте WASD для выбранного токена. В бою WASD оставляет проекцию: Enter или ЛКМ подтверждают, Escape отменяет.</dd>
     <dt>Shift — взгляд</dt><dd>Переключает автоповорот при свободном движении и взгляд по курсору, где поворот разрешён. В бою колесо поворачивает проекцию на 5° при перетаскивании, а при WASD — когда автоматический взгляд выключен. Платный поворот на месте: Shift + ЛКМ, отпустите ЛКМ для подтверждения.</dd>
     <dt>C — камера</dt><dd>Начните движение с WASD вне боя и нажмите C, чтобы включить или выключить сопровождение. Ведите курсор к краю игровой области, чтобы заглянуть вперёд даже на месте. Над панелями смещение и взгляд сохраняются. После ручного сдвига карты нажмите WASD или C, чтобы возобновить сопровождение. Параметры камеры и взгляда доступны в профиле в «Настройках интерфейса». Escape завершает RPG-управление.</dd>
     <dt>Изменить масштаб</dt><dd>Колесо мыши или кнопки «−» и «+».</dd>
     <dt>Показать всю карту</dt><dd>Клавиша F, когда карта в фокусе.</dd>
     <dt>Открыть артворк</dt><dd>Alt + щелчок по токену или объекту с артворком.</dd>
-    <dt>Выделить несколько ассетов</dt><dd>Ctrl + щелчок по ассету или выделение рамкой в режиме ведущего.</dd>
+    <dt>Выделить несколько ассетов</dt><dd>Ctrl + щелчок по ассету или Ctrl + перетаскивание рамки в режиме ведущего.</dd>
+    <dt>Вкладка «Персонажи»</dt><dd>Щелчок по токену выбирает его в списке «На сцене». Ctrl + ЛКМ выделяет группу рамкой. Потяните за любой выбранный токен, чтобы перенести группу. Delete убирает её со сцены, Ctrl + C и Ctrl + V создают независимые копии.</dd>
     <dt>Закрыть окно</dt><dd>Escape или крестик в окне.</dd>
   </dl>
 </dialog>

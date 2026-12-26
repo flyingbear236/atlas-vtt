@@ -487,7 +487,7 @@ export class NPCManagement{
   if(this.pendingSpawn)return true;
   if(this.gesture||!this.allowed()||!(this.mode||this.canFrame))return false;
   if(e.button!==0&&!(this.mode&&e.button===2))return false;
-  if(!this.mode&&!e.ctrlKey)return false;
+  if(!this.mode&&!e.ctrlKey&&!e.metaKey)return false;
   this.gesture={pointerId:e.pointerId,start:point,current:point,erase:e.button===2,base:e.shiftKey?[...this.ids]:[]};
   if(this.mode)this.move(e,point);
   return true;

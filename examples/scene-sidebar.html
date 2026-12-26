@@ -1,0 +1,1187 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Атлас · Макет панели сцены</title>
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#17191b; --panel:#222529; --raised:#2b2f33; --inset:#1b1e21; --line:#393e43;
+  --text:#f0eee9; --muted:#abb1b8; --accent:#f6aa5c; --selected:#423429; --danger:#f29c91;
+  --width:360px; --header:50px;
+  font:13px/1.35 "Segoe UI",system-ui,sans-serif;
+  color:var(--text); background:var(--bg);
+}
+* {box-sizing:border-box; scrollbar-width:thin; scrollbar-color:#50575d transparent}
+[hidden] {display:none!important}
+body {margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column; overflow:hidden}
+button,input,select {font:inherit; color:inherit; min-width:0}
+button,select {cursor:pointer}
+button {border:0; border-radius:5px; background:none; display:inline-flex; align-items:center;
+  justify-content:center; gap:6px; white-space:nowrap; padding:0 8px; height:30px}
+button:enabled:hover {background:#ffffff0e; color:var(--text)}
+button:disabled {opacity:.35; cursor:default}
+button:focus-visible,select:focus-visible,[tabindex]:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
+button[aria-pressed=true] {color:var(--accent); background:var(--selected)}
+.icon {display:block; width:16px; height:16px; flex:none; fill:none; stroke:currentColor;
+  stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round}
+.ib {flex:none; width:29px; padding:0; color:var(--muted)}
+.row {display:flex; align-items:center; min-width:0}
+.flex {flex:1; min-width:0}
+.clip {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+small {font-size:11px; color:var(--muted)}
+.danger {color:var(--danger)}
+.primary {font-weight:650; background:var(--accent); color:#27190b}
+.primary:enabled:hover {background:#ffc385; color:#27190b}
+header {height:var(--header); flex:none; padding:0 12px; background:var(--panel); gap:15px;
+  border-bottom:1px solid var(--line); z-index:4}
+.brand {gap:8px; font-size:14px; font-weight:650; white-space:nowrap}
+.brand svg {color:var(--accent); width:25px; height:25px}
+.mode {color:var(--muted); gap:6px; border-left:1px solid var(--line); padding-left:16px}
+#sections {align-self:stretch; gap:2px}
+#sections button {border-radius:0; height:100%; padding:0 16px; font-weight:550; color:#c7cbd0}
+#sections [aria-pressed=true] {background:linear-gradient(transparent,#f4a44b12); color:var(--accent); box-shadow:inset 0 -2px var(--accent)}
+.demo {margin-left:auto; gap:8px}
+.demo label {color:var(--muted); font-size:12px; gap:8px}
+.demo select {border:1px solid #494e53; background:var(--inset); border-radius:5px; padding:5px; font-variant-numeric:tabular-nums}
+main {display:flex; flex:1; min-height:0; position:relative}
+#stage {position:relative; flex:1; overflow:hidden; background:#242b2d; user-select:none}
+#map {position:absolute; inset:0; width:100%; height:100%; cursor:grab; touch-action:none}
+#map:active {cursor:grabbing}
+#map [data-token] {cursor:pointer}
+#map .marked {stroke:var(--accent); stroke-width:4}
+#stage:after {content:""; position:absolute; inset:0; pointer-events:none; box-shadow:inset 0 0 110px #11191c7d}
+.float {position:absolute; z-index:1; border-radius:8px; padding:4px; background:#202428f5;
+  border:1px solid #494e51; box-shadow:0 4px 12px #10121444; gap:3px}
+.pin {top:15px; left:15px; padding:9px 13px; font-weight:600; gap:9px}
+.pin:before {content:""; width:7px; height:7px; border-radius:100%; background:#a5c9a0}
+.pin small {border-left:1px solid #464a4d; padding-left:9px; font-weight:400}
+.zoom {right:15px; bottom:15px}
+.zoom output {width:44px; font:12px "Segoe UI",sans-serif; text-align:center}
+#restore {top:50%; right:6px; height:44px}
+#notice {position:fixed; bottom:20px; left:16px; max-width:min(370px,95vw); padding:10px 14px;
+  z-index:8; box-shadow:0 6px 24px #0006; border:1px solid #5d6467; background:var(--panel); border-radius:6px}
+#notice:empty {display:none}
+
+/* One dock. Its dimensions depend on the available width, never on the active tab. */
+#dock {position:relative; flex:none; display:flex; flex-direction:column; width:var(--width);
+  container:dock / inline-size; border-left:1px solid #474c50; background:var(--panel);
+  font-size:12px; box-shadow:-5px 0 18px #13171a38; z-index:2}
+#resize,#split {touch-action:none; position:relative; display:grid; place-items:center;
+  flex:none; cursor:ew-resize; z-index:3}
+#resize {position:absolute; inset:0 auto 0 -5px; width:10px}
+#resize:after,#split:after {content:""; border-radius:3px; background:#666e74; width:3px; height:40px}
+#resize:hover:after,#split:hover:after,[role=separator].moving:after {background:var(--accent)}
+#head {height:44px; gap:6px; padding:0 7px 0 9px; flex:none; border-bottom:1px solid var(--line)}
+#tabs {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; padding:2px;
+  background:var(--inset); border-radius:6px; flex:1}
+#tabs button {height:28px; padding:0 2px; font-weight:550; color:var(--muted); gap:5px}
+#tabs button[aria-pressed=true] {color:#ffd2a2; background:#46382c; box-shadow:inset 0 0 0 1px #be8b524d}
+#tabs .icon {width:14px; height:14px}
+#nav,#tools {padding:0 8px; height:41px; gap:5px; flex:none}
+#nav {padding-top:4px}
+#nav .ib {width:25px}
+#crumbs,.search,#order {height:31px; border:1px solid #40454a; background:var(--inset);
+  border-radius:5px; color:var(--muted)}
+#crumbs {overflow:auto hidden; scrollbar-width:none; padding:0 2px}
+#crumbs button {flex:none; max-width:100%; padding-inline:5px; height:25px}
+#crumbs button:last-child {color:var(--text); font-weight:550}
+#crumbs svg {width:12px}
+#tools {padding-bottom:5px; border-bottom:1px solid var(--line)}
+.search {gap:6px; padding:0 8px}
+.search:focus-within {border-color:var(--accent)}
+.search input {background:none; outline:0; border:none; width:100%; padding:0; color:var(--text)}
+.search input::placeholder {color:#999fa6}
+#order {padding:0 4px; color:#d5d8da; width:108px; font-size:12px}
+#tools .ib {width:30px; border:1px solid #43484e}
+#context {height:34px; padding:0 8px; gap:5px; flex:none; border-bottom:1px solid var(--line); background:#202327}
+#context strong {font-weight:600}
+#context .ib {height:26px; width:25px}
+#context #where {font-size:11px; color:#e4b580; text-align:right}
+#context .accent {color:var(--accent)}
+#body {flex:1; min-height:0; display:flex; flex-direction:column; --tree:36%; --side:42%; overflow:hidden}
+#tree,#gallery {overflow:auto; overscroll-behavior:contain; min-height:0; min-width:0}
+#tree {background:var(--inset); padding:5px 6px; flex:0 1 auto; max-height:var(--tree)}
+#split {height:7px; background:#2b3034; cursor:ns-resize; border-block:1px solid #3c4246}
+#split:after {width:34px; height:2px}
+#split:before {content:""; position:absolute; inset:-3px 0}
+.branch {height:30px; border-radius:4px; padding-left:calc(2px + var(--level,0)*13px);
+  display:flex; align-items:center; color:#c5cace; gap:1px}
+.branch .ib {width:24px; height:25px}
+.branch .icon {width:14px; height:14px}
+.branch .toggle {width:19px; flex:none}
+.branch .name {padding:0 4px; flex:1; justify-content:start; text-align:left; height:27px}
+.branch .name svg {color:#a7afb5}
+.branch small {margin-inline:4px; font-variant-numeric:tabular-nums}
+.branch:hover {background:#ffffff07}
+.branch.active {background:#483829; color:#ffca91; box-shadow:inset 2px 0 var(--accent)}
+.branch.active .name svg,.branch.active small,.branch .locked {color:#edb579}
+.branch.floor {font-weight:650; color:#eaeef0}
+.branch.dim .name {opacity:.58}
+.branch .jump {color:var(--accent)}
+#gallery {flex:1; padding:8px; outline-offset:-2px; container:gallery / inline-size}
+#cards {display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--tile,76px)),1fr)); gap:8px 6px}
+.card {position:relative; min-width:0; border-radius:6px; padding:3px; cursor:grab; user-select:none;
+  border:1px solid transparent; overflow:hidden; color:#e5e8e9}
+.card:hover {background:#30353a; border-color:#4b5055}
+.card[aria-selected=true] {background:var(--selected); border-color:#cc9153}
+.art {position:relative; aspect-ratio:1; overflow:hidden; border-radius:4px; background:#303639;
+  border:1px solid #ffffff0f; margin-bottom:4px}
+.art>svg,.preview-art>svg {display:block; width:100%; height:100%}
+.card .info {display:grid; gap:2px; padding:0 1px}
+.info b {font-weight:500; font-size:12px}
+.info small {font-size:10.5px}
+.card .ib {width:21px; height:21px; border-radius:5px; color:#ebedef; background:#15191dde}
+.card .ib:hover {background:#11181c; color:var(--accent)}
+.card .icon {width:14px; height:14px}
+.card .badge {position:absolute; bottom:3px; left:3px; color:#a5dabb}
+.card .badge.time,.card .starred {color:#ffcb79}
+.card .starred svg {fill:currentColor}
+.card .badge[aria-pressed=false] {color:#e1e4e6}
+.card .badge.template {color:#c7b5ff}
+.card .badge.brush {color:#91dfe4}
+.card .pick {position:absolute; top:3px; right:3px; opacity:0}
+.card[aria-selected=true] .pick {opacity:1; color:#21160c; background:var(--accent)}
+.card .extra {display:flex; position:absolute; bottom:3px; right:3px; gap:2px; opacity:0}
+.card:is(:hover,:focus-within) :is(.extra,.pick) {opacity:1}
+#cards.list {display:flex; flex-direction:column; gap:2px}
+.list .card {display:flex; align-items:center; gap:8px}
+.list .art {width:42px; margin:0; flex:none}
+.list .badge {left:0; bottom:0; width:17px; height:17px}
+.list .card .extra,.list .card .pick {position:static; opacity:1; background:transparent}
+.list .card[aria-selected=false] .pick {opacity:.22}
+.list .info {flex:1; min-width:0}
+.empty {grid-column:1/-1; display:grid; justify-items:center; color:var(--muted); padding:12px; gap:6px}
+.empty button {color:var(--accent)}
+footer {border-top:1px solid #484e53; flex:none; padding:5px 9px 9px; background:#25292d}
+#status {height:31px; gap:5px; color:var(--muted)}
+#status strong {color:var(--text); font-weight:600}
+#status button {height:26px; font-size:11px; padding-inline:4px}
+#status .ib {width:23px}
+#actions {height:33px; gap:5px}
+#actions button {height:100%; border:1px solid #454c52; background:var(--raised); padding:0 7px}
+#actions button:hover {border-color:#767d84}
+#actions button.primary {background:var(--accent); color:#27190b; border-color:transparent}
+#actions button.primary:hover {background:#ffbf7c}
+#actions button:not(.ib) {flex:1}
+#actions .ib {width:31px; color:inherit}
+#actions .danger {color:var(--danger)}
+#actions svg {width:15px}
+/* Container queries use the content box, excluding the dock's 1px left border. */
+@container dock (min-width:479px) {
+  #body {flex-direction:row}
+  #tree {flex:0 0 var(--side); max-height:none}
+  #split {width:7px; height:auto; cursor:ew-resize; border:0; border-inline:1px solid #3c4246}
+  #split:before {inset:0 -3px}
+  #split:after {height:34px; width:2px}
+  #nav .ib {width:30px}
+  #tools,#nav {gap:7px}
+}
+@container dock (max-width:344px) {
+  #tabs svg {display:none}
+  #order {width:104px}
+  #actions button {gap:4px}
+}
+@container dock (max-width:315px) {
+  #head,#nav,#tools,#context,footer {padding-inline:5px; gap:3px}
+  #nav .ib {width:22px}
+  #tabs button,#order,#actions button {font-size:11px}
+  #order {width:80px}
+  #tools .ib {width:26px}
+  #actions {gap:3px}
+  #actions button {padding:0 4px}
+  #actions button:not(.ib) svg,#context strong#treeTitle {display:none}
+  #context #where {text-align:left}
+  #actions .ib {width:26px}
+  #status small {display:none}
+  .branch {padding-left:calc(var(--level,0)*7px)}
+  .branch .ib {width:21px}
+}
+@container gallery (max-width:220px) {
+  .list .card {gap:4px}
+  .list .card .art {width:34px}
+}
+@media (hover:none) {
+  .card .extra {opacity:1}
+}
+@media (max-width:800px) {
+  #dock {position:absolute; right:0; inset-block:0}
+  header {gap:6px; padding:0 6px}
+  .mode,.demo label span,.brand span {display:none}
+  #sections button {padding-inline:10px}
+}
+@media (max-width:535px) {
+  #sections .icon,.brand,.demo>.ib {display:none}
+  #sections button {font-size:12px; padding-inline:6px}
+  .demo select {max-width:76px; font-size:11px}
+}
+@media (max-height:520px) {
+  :root {--header:38px}
+  #head,#nav,#tools {height:34px; padding-block:0}
+  #context {height:28px}
+  footer {padding-block:2px}
+  #body {min-height:110px}
+  #dock {overflow-y:auto}
+}
+#menu,dialog {border:1px solid #50565b; background:#292d31; color:var(--text); border-radius:8px;
+  box-shadow:0 10px 32px #0007; font-size:13px; padding:5px}
+#menu {position:fixed; z-index:9; width:min(248px,95vw); max-height:80dvh; overflow:auto}
+#menu button {height:32px; width:100%; justify-content:flex-start; text-align:left}
+#menu .caption {padding:6px 9px; font-weight:600; overflow-wrap:anywhere}
+#menu hr {height:1px; border:0; background:#45494f; margin:4px}
+#menu label {padding:6px 8px; display:grid; gap:3px}
+input[type=range] {width:100%; accent-color:var(--accent)}
+dialog {width:min(360px,92vw); max-height:90dvh; padding:16px}
+dialog::backdrop {background:#0d101477}
+dialog h2 {margin:0; font-size:15px}
+dialog p {color:#c2c8ce; line-height:1.55}
+dialog .preview-art {width:150px; margin:14px auto; border-radius:10px; overflow:hidden; background:#343b40}
+dialog input[type=text] {width:100%; background:var(--inset); border:1px solid #586066; padding:7px; margin:12px 0; border-radius:4px}
+</style>
+</head>
+<body>
+<header class="row">
+  <div class="brand row"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+    <path d="M16 2 30 16 16 30 2 16Z M16 9 23 16 16 23 9 16Z"/><circle cx="16" cy="16" r="2" fill="currentColor"/>
+  </svg><span>КС2</span></div>
+  <div class="mode row" data-icon="edit">Конструктор</div>
+  <nav class="row" id="sections" aria-label="Раздел сцены">
+    <button data-go="map" data-icon="layers" aria-controls="dock">Карта и слои</button>
+    <button data-go="people" data-icon="people" aria-controls="dock">Персонажи</button>
+  </nav>
+  <div class="demo row">
+    <label class="row"><span>Макет · ширина панели</span>
+      <select id="size" aria-label="Ширина панели">
+        <option>238 px</option><option selected>360 px</option><option>480 px</option>
+        <option>600 px</option><option>800 px</option><option id="custom" hidden></option>
+      </select>
+    </label>
+    <button class="ib" data-go="help" data-icon="info" title="О макете" aria-label="О макете"></button>
+  </div>
+</header>
+<main>
+  <div id="stage">
+    <svg id="map" viewBox="0 0 1100 900" preserveAspectRatio="xMidYMid slice" aria-label="Демонстрационная сцена">
+      <defs>
+        <pattern id="grid" patternUnits="userSpaceOnUse" width="50" height="50">
+          <path d="M0 50V0H50" stroke="#f1ebc5" opacity=".23" stroke-width="1.2" fill="none"/>
+        </pattern>
+        <pattern id="stone" patternUnits="userSpaceOnUse" width="160" height="106">
+          <rect width="160" height="106" fill="#6b6559"/>
+          <path fill="#716b5e" d="M1 1h78v51H1zM41 54h78v51H41z"/>
+          <path d="M0 0H160M0 53H160M80 0V53M40 53V106M120 53V106M0 0V53" stroke="#4e4c44" stroke-width="2" opacity=".5"/>
+          <path d="M4 3H76M85 3H156M44 56H118M2 56H36" stroke="#c3b294" stroke-width="2" opacity=".22"/>
+        </pattern>
+        <pattern id="roof" patternUnits="userSpaceOnUse" width="25" height="40">
+          <rect width="25" height="40" fill="#373e40"/>
+          <path d="M0 39H25M2 0V40" stroke="#292f30" stroke-width="2"/>
+          <path d="M5 0V37" stroke="#505654" stroke-width="3"/>
+        </pattern>
+        <filter id="dust"><feTurbulence type="fractalNoise" baseFrequency=".38" numOctaves="3" stitchTiles="stitch"/></filter>
+        <filter id="shadow" x="-35%" y="-35%" width="180%" height="180%">
+          <feDropShadow dx="7" dy="10" stdDeviation="3" flood-opacity=".48"/>
+        </filter>
+        <g id="crate">
+          <rect x="7" y="7" width="86" height="86" rx="3" fill="#895d3a" stroke="#3a3026" stroke-width="4"/>
+          <path d="M33 8V93M50 8V93M67 8V93" stroke="#563c29" stroke-width="2"/>
+          <path d="M14 14 86 86M86 14 14 86 M13 13H87V87H13Z" stroke="#563721" stroke-width="12" fill="none"/>
+          <path d="M14 14 86 86M86 14 14 86 M13 13H87V87H13Z" stroke="#c2965d" stroke-width="8" fill="none"/>
+          <path d="M14 14h1M86 14h1M14 86h1M86 86h1" stroke="#4f3927" stroke-width="5" stroke-linecap="round"/>
+        </g>
+        <g id="barrel">
+          <circle cx="50" cy="50" r="42" stroke="#1b3037" stroke-width="4" fill="#517682"/>
+          <circle cx="50" cy="50" r="35" stroke="#85a6a8" stroke-width="4" fill="#355864"/>
+          <circle cx="60" cy="36" r="6" fill="#27373a" stroke="#abb8ad" stroke-width="2"/>
+          <path d="M28 66Q50 84 73 66" fill="none" stroke="#537581" stroke-width="6"/>
+        </g>
+        <g id="awning">
+          <rect x="5" y="13" width="90" height="74" fill="#a34932" stroke="#413028" stroke-width="4"/>
+          <path d="M21 15v70M40 15v70M60 15v70M79 15v70" stroke="#ddba89" stroke-width="10"/>
+          <path d="M5 24H95V40H5z" fill="#432718" opacity=".33"/>
+          <path d="M6 22H94M6 80H94" stroke="#63402f" stroke-width="4"/>
+        </g>
+        <g id="bags" stroke="#4b4639" stroke-width="3">
+          <rect x="7" y="33" width="47" height="30" rx="10" fill="#ab986c" transform="rotate(-12 33 47)"/>
+          <rect x="54" y="38" width="41" height="30" rx="10" fill="#bba77d" transform="rotate(14 74 53)"/>
+          <rect x="25" y="55" width="48" height="30" rx="11" fill="#98835f"/>
+          <rect x="32" y="16" width="44" height="30" rx="10" fill="#c6ad7a" transform="rotate(9 52 31)"/>
+          <path d="M37 23 70 28M30 64H68M12 47 28 44" stroke="#ecd7a0" opacity=".55"/>
+        </g>
+        <g id="palm">
+          <g id="frond">
+            <path d="M50 51Q32 26 54 3Q67 17 64 28L57 25L62 32L52 50Z" fill="#62805b" stroke="#304839" stroke-width="1.5"/>
+            <path d="M50 50Q50 21 54 7" fill="none" stroke="#a9b377" stroke-width="2"/>
+          </g>
+          <use href="#frond" transform="rotate(118 50 50)"/><use href="#frond" transform="rotate(245 50 50)"/>
+          <use href="#frond" transform="rotate(56 50 50)"/><use href="#frond" transform="rotate(184 50 50)"/>
+          <use href="#frond" transform="rotate(300 50 50)"/>
+          <circle cx="50" cy="50" r="7" fill="#a3a967"/>
+        </g>
+        <g id="grate">
+          <rect x="4" y="13" width="92" height="74" rx="4" fill="#1e2526" stroke="#6b7371" stroke-width="5"/>
+          <path d="M17 16v68M30 16v68M43 16v68M56 16v68M69 16v68M82 16v68" stroke="#586868" stroke-width="6"/>
+          <path d="M6 50h88" stroke="#8b8b7b" stroke-width="6"/>
+        </g>
+      </defs>
+      <g id="world">
+        <rect x="-1100" y="-900" width="3300" height="2700" fill="#343a3b"/>
+        <g id="ground">
+          <rect x="-60" y="-60" width="1220" height="1020" fill="url(#stone)"/>
+          <path d="M-50 600Q500 660 570 425T1200 200M240 -100Q100 480 380 520T690 1000" stroke="#b49c73" stroke-width="170" fill="none" opacity=".26"/>
+          <path id="blocks" d="M-80 -80H145V250H25V390H-80Z M330 -80H680V175H585V251H433V123H330Z
+            M875 -80H1200V92H1040V215H865Z M-80 790H153V706H328V960H-80Z
+            M-80 445H277V323H387V506H-80Z M455 979V782H540V691H720V790H870V979Z
+            M1240 944H1030V734H886V616H1210Z M699 479V366H811V290H954V409H1140V483Z"
+            stroke="#2d2e2a" stroke-width="34" fill="url(#roof)" filter="url(#shadow)"/>
+          <path d="M-80 -80H145V250H25V390M330 -80H680V175H585V251H433V123H330V-80
+            M1200 92H1040V215H865V-80M-80 790H153V706H328V960M-80 445H277V323H387V506H-80
+            M455 979V782H540V691H720V790H870V979M1030 960V734H886V616H1210
+            M1140 483H699V366H811V290H954V409H1140" stroke="#b5a381" stroke-width="23" fill="none"/>
+          <path d="M145 -30V250H25V390M330 123H433V251H585V175H680V-30M-20 445H277V323H387V506H-20
+            M-50 790H153V706H328V960M455 979V782H540V691H720V790H870V979M1030 960V734H886V616H1210
+            M1140 483H699V366H811V290H954V409H1140" stroke="#736653" stroke-dasharray="2 34" stroke-width="23" fill="none"/>
+          <g fill="#e1d3ac" font-size="54" font-weight="800" text-anchor="middle" opacity=".55">
+            <text x="488" y="433">A</text><text x="794" y="156">B</text>
+            <path d="M414 470V350H565V470Z M735 65H850V185H735Z" fill="none" stroke="#e1d3ac" stroke-width="5" stroke-dasharray="19 7"/>
+          </g>
+          <rect x="-60" y="-60" width="1220" height="1020" filter="url(#dust)" opacity=".15" pointer-events="none"/>
+        </g>
+        <g id="scenery" filter="url(#shadow)"></g>
+        <rect id="lines" x="-1100" y="-900" width="3300" height="2700" fill="url(#grid)" pointer-events="none"/>
+        <g id="tokens"></g>
+      </g>
+    </svg>
+    <div class="float pin row">Дуст Дустович <small id="floorName">Этаж 1</small></div>
+    <div class="float zoom row" id="zoomTools"></div>
+    <button id="restore" class="float" data-go="restore" data-icon="back" aria-label="Вернуть панель" hidden></button>
+  </div>
+  <aside id="dock" aria-label="Панель сцены">
+    <div id="resize" role="separator" aria-label="Ширина панели" aria-orientation="vertical" tabindex="0"></div>
+    <div id="head" class="row">
+      <div id="tabs" role="group" aria-label="Разделы панели"></div>
+      <button class="ib" data-go="close" data-icon="close" title="Закрыть панель" aria-label="Закрыть панель"></button>
+    </div>
+    <div class="row" id="nav">
+      <div class="row" id="history"></div>
+      <nav class="row flex" id="crumbs" aria-label="Текущая папка"></nav>
+      <div id="viewTools" class="row"></div>
+    </div>
+    <div class="row" id="tools">
+      <label class="row flex search" data-icon="search"><input id="query" type="search" autocomplete="off"></label>
+      <select id="order"></select>
+      <div class="row" id="quick"></div>
+    </div>
+    <div id="context" class="row">
+      <button class="ib" data-go="tree" data-icon="tree" aria-expanded="true" aria-controls="tree" id="toggle"></button>
+      <strong id="treeTitle"></strong>
+      <span class="clip flex" id="where"></span>
+      <div id="treeActions" class="row"></div>
+      <button class="ib" data-go="help" data-icon="info" title="Подсказки" aria-label="Подсказки"></button>
+    </div>
+    <div id="body">
+      <div id="tree" aria-label="Дерево" tabindex="0"></div>
+      <div id="split" role="separator" aria-label="Размер дерева" tabindex="0"></div>
+      <div id="gallery" tabindex="0"><div id="cards" role="listbox" aria-label="Карточки" aria-multiselectable="true"></div></div>
+    </div>
+    <footer><div class="row" id="status" aria-live="polite"></div><div class="row" id="actions"></div></footer>
+  </aside>
+</main>
+<div id="menu" hidden></div>
+<div id="notice" role="status"></div>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const icons = {
+  brush:'<path d="M11 13 19 3a1.6 1.6 0 0 1 2 2L13 16M11 13c-6-2-4 6-9 7 9 3 14-4 9-7Z"/>',
+  template:'<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5M7 12v.5M7 16v.5M17 14v.5"/>',
+  dress:'<path d="m8 3-6 4 3 5 3-2v11h8V10l3 2 3-5-6-4a4 4 0 0 1-8 0Z"/>',
+  roll:'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7 7h.5M16 7h.5M12 12h.5M7 17h.5M16 17h.5" stroke-width="2.8"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v.5"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18"/>',
+  back:'<path d="m12 5-7 7 7 7M5 12h15"/>',
+  forward:'<path d="m12 5 7 7-7 7M19 12H4"/>',
+  up:'<path d="m5 12 7-7 7 7M12 5v15"/>',
+  down:'<path d="m6 9 6 6 6-6"/>',
+  right:'<path d="m9 6 6 6-6 6"/>',
+  search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  folder:'<path d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11H3Z"/>',
+  folderAdd:'<path d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11H3Z M12 10v6m-3-3h6"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  large:'<rect x="3" y="3" width="18" height="18" rx="2"/>',
+  list:'<path d="M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1"/>',
+  tree:'<path d="M4 4h5v5H4zm11 11h6v5h-6zM7 9v9h8M15 4h6v5h-6zM9 6.5h6"/>',
+  plus:'<path d="M12 4v16M4 12h16"/>',
+  minus:'<path d="M4 12h16"/>',
+  upload:'<path d="M12 17V3m-6 6 6-6 6 6M4 17v4h16v-4"/>',
+  gear:'<path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/>',
+  float:'<rect x="3" y="7" width="14" height="14" rx="1"/><path d="M8 3h13v13M21 3l-9 9"/>',
+  center:'<circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="1"/>',
+  trash:'<path d="M3 6h18M8 6V3h8v3M5 6l1 15h12l1-15"/>',
+  edit:'<path d="m4 20 4-1L20 7l-4-4L4 15Z"/>',
+  check:'<path d="m5 12 4 4 10-10"/>',
+  person:'<circle cx="12" cy="7" r="3.5"/><path d="M5 21v-3a7 7 0 0 1 14 0v3"/>',
+  people:'<circle cx="9" cy="7" r="3.5"/><path d="M2 21v-3a7 7 0 0 1 14 0v3M17 5a4 4 0 0 1 0 8m1 3a5 5 0 0 1 4 5"/>',
+  layers:'<path d="m12 3 10 5-10 5L2 8Zm-10 10 10 5 10-5M2 18l10 5 10-5"/>',
+  more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 4-5 4 5"/>',
+  reset:'<path d="M4 11a8 8 0 1 1 3 7M4 5v6h6"/>',
+  book:'<path d="M3 4h7a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3H3zM13 7a3 3 0 0 1 3-3h5v14h-5a3 3 0 0 0-3 3"/>',
+  pin:'<path d="m12 22 5-6 2-4a7 7 0 1 0-14 0l2 4 5 6Z"/><circle cx="12" cy="10" r="2"/>',
+  fit:'<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+  eye:'<path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  hidden:'<path d="m3 3 18 18M6 7Q4 8 2 12Q8 21 16 18M10 5Q17 4 22 12L19 16"/>',
+  lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/>',
+  unlock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0M12 14v3"/>',
+  star:'<path d="m12 2 3 6.4 7 1-5 5 1.2 7L12 18l-6.2 3.4 1.2-7-5-5 7-1Z"/>',
+  diagonal:'<path d="M6 18 18 6M7 6h11v11"/>',
+  copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>',
+  opacity:'<circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/>',
+  folderUp:'<path d="M3 19V5h6l3 3h9v11h-5M8 19H3M12 21V11m-4 4 4-4 4 4"/>'
+};
+const icon = name => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${icons[name]}</svg>`;
+const btn = (go, glyph, title, caption='', attrs='') =>
+  `<button data-go="${esc(go)}" title="${esc(title)}" aria-label="${esc(title)}" ${attrs}>${glyph?icon(glyph):''}${caption}</button>`;
+const ib = (go,glyph,title,cls='',attrs='') => btn(go,glyph,title,'',`class="ib ${cls}" ${attrs}`);
+const action = (go,glyph,title,primary=false) =>
+  btn(go,glyph,title,`<span class="clip">${esc(title)}</span>`,primary?'class="primary"':'');
+const clamp = (n,min,max) => Math.min(max,Math.max(min,n));
+
+// Sample entries are local to the page. Both views keep the same DOM for the dock.
+const groups = {
+  people:[['scene','На сцене','people'],['collection','Коллекция','folder'],['players','Игроки','person']],
+  map:[['library','Медиатека','folder'],['all','Все файлы','image'],['favorites','Избранное','star']]
+};
+const modes = Object.values(groups).flat();
+const rootLabel = key => modes.find(([id])=>id===key)[1];
+const team = ['Защита','Атака'];
+const owners = ['Алиса','Марк','Егор','Даша','Роман','Антон'];
+const roles = ['Снайпер','Штурмовик','Разведчик','Сапёр'];
+const names = ['Рысь','Фантом','Вега','Беркут','Сокол','Кедр','Дым','Тень','Гроза','Филин','Барс','Стриж','Искра','Туман','Риф','Север'];
+const points = [[513,513],[655,311],[290,600],[380,208],[165,360],[493,353],[780,179],[575,640],
+  [798,564],[981,329],[249,217],[373,691],[752,261],[902,544],[181,554],[612,420]];
+const people = names.map((name,i)=>({id:'c'+i,name,kind:i%3===1?'clock':'person',art:i,role:roles[i%4],
+  folder:team[i%2],owner:owners[i%6],hp:[84,100,65,91,100,52,96,72][i%8],point:points[i]}));
+const presets = [...roles,...roles].map((name,i)=>({id:'p'+i,kind:'template',art:i+1,name,folder:team[i>>2]}));
+const brushes = ['Дозор','Патруль','Отряд'].map((name,i)=>({id:'b'+i,kind:'brush',art:i+2,name,folder:'Кисти'}));
+const objects = ['crate','barrel','palm','bags','awning','grate'];
+const props = ['Ящик','Бочка','Пальма','Мешки','Навес','Решётка','Боеприпасы','Топливо','Куст','Баррикада','Тент','Люк',
+  'Контейнер','Цистерна','Заросли','Укрытие','Маркиза','Вентиляция'];
+const media = props.map((name,i)=>({id:'m'+i,name,kind:'image',art:objects[i%6],folder:i<12?'Реквизит':'Постройки',
+  size:[512,256,1024,512,1024][i%5],favorite:i%4===0||i===1,date:i}));
+const nodes = [
+  {id:'floor',name:'Этаж 1',kind:'floor'},
+  {id:'actors',name:'Персонажи',kind:'actors',parent:'floor'},
+  {id:'props',name:'Реквизит',kind:'layer',parent:'floor'},
+  {id:'box',name:'Ящики',kind:'object',parent:'props',art:'crate',point:[551,380],count:3},
+  {id:'tent',name:'Навес у ворот',kind:'image',parent:'props',art:'awning',point:[318,302]},
+  {id:'drum',name:'Бочки',kind:'image',parent:'props',art:'barrel',point:[754,526],count:2},
+  {id:'wall',name:'Мешки',kind:'image',parent:'props',art:'bags',point:[462,630],count:2},
+  {id:'trees',name:'Озеленение',kind:'layer',parent:'floor'},
+  ...[[72,420],[739,91],[856,546],[205,673],[408,730],[971,240]].map((point,i)=>
+    ({id:'palm'+i,name:'Пальма '+(i+1),kind:'image',parent:'trees',art:'palm',point})),
+  {id:'base',name:'Подложка',kind:'layer',parent:'floor',locked:true},
+  {id:'paving',name:'Площадь',kind:'image',parent:'base',locked:true}
+];
+const node = id => nodes.find(n=>n.id===id);
+const allEntries = () => [...people,...presets,...brushes,...media];
+const get = id => allEntries().find(e=>e.id===id);
+const palettes = ['#57818e','#a26948','#738168','#865552','#637396','#8d7447','#617c71','#906249'];
+function portrait(n) {
+  const bg=palettes[n%8], skin=['#d2986d','#a66b4b','#f2b68a','#c5865f','#df9f78'][n%5];
+  const jacket=['#364954','#473832','#474f3e','#3b3e4d'][n%4], visor=n%3===1;
+  return `<rect width="100" height="100" fill="${bg}"/>
+    <path d="M0 75 78 0h22v100H0Z" fill="#141b25" opacity=".19"/>
+    <path fill="${jacket}" stroke="#212932" stroke-width="2" d="M5 100 9 85Q16 74 40 71H60Q87 76 91 85L96 100Z"/>
+    <path d="M24 79 31 100M75 79 68 100" stroke="#1b252c" stroke-width="9"/>
+    <path d="M35 67 50 85 65 67" stroke="#191d23" stroke-width="10" fill="${skin}"/>
+    <path d="M25 35Q26 10 50 10T75 35L72 58Q69 69 55 76H45Q29 68 28 58Z" fill="${skin}" stroke="#322c2e" stroke-width="2"/>
+    <path d="M49 32H72L70 57 57 73H50L49 66 58 57 51 54Z" fill="#582c24" opacity=".2"/>
+    <path d="M29 42 43 45M57 45 71 42" stroke="#322c2b" stroke-width="4"/>
+    <path d="M36 49h4m19 0h4M46 63h8" stroke="#392c2a" stroke-width="3" stroke-linecap="round"/>
+    ${n%4===2?'<path d="M25 64Q6 10 47 10Q85 4 77 69L64 32 41 39 59 25 29 40Z" fill="#392f30"/>':
+      `<path d="M21 39Q19 9 48 7Q79 5 80 38L58 34H39Z" fill="${jacket}" stroke="#222830" stroke-width="3"/>
+       <path d="M25 29Q47 21 76 29" stroke="${bg}" stroke-width="8" fill="none"/>
+       <rect x="43" y="19" width="14" height="12" rx="2" fill="#263138" stroke="#97a5a1"/>`}
+    ${visor?'<path d="m23 41 27 2 27-2-5 14-14 2-8-7-7 7-15-2Z" fill="#202c39"/><path stroke="#dbac65" stroke-width="4" d="M31 46h13m12 0h13"/>':''}
+    ${n%3!==0?`<path d="M26 52 50 48 74 52 67 73 50 81 33 73Z" fill="${jacket}"/><path d="M37 59 50 63 63 59M40 66 50 70 60 66" stroke="#1d252b" stroke-width="3" fill="none"/>`:
+      '<path d="M27 51 39 63 42 69H58L62 62 73 51 68 69 55 79H45L31 68Z" fill="#443532"/>'}
+    <path d="M24 40v15M76 40v15" stroke="#222a2e" stroke-width="9" stroke-linecap="round"/>`;
+}
+function art(e) {
+  const shape=e.kind==='image'?`<g transform="translate(9 9) scale(.82) rotate(${e.date<6?0:e.date<12?17:-14} 50 50)"><use href="#${e.art}"/></g>`:portrait(e.art);
+  return `<svg viewBox="0 0 100 100" aria-hidden="true">${shape}</svg>`;
+}
+
+let section='people',expanded=true,layer='props',floor='floor',element='',zoom=1,pan=[0,0];
+let serial=0, noticeTimer, dragging=null, clip=[], pending=null;
+const active={people:'scene',map:'library'};
+const tabs=Object.fromEntries(modes.map(([id])=>[id,{
+  query:'',order:id==='scene'?'role':'name',history:[''],index:0,selected:new Set(),scroll:0,treeScroll:0,anchor:null
+}]));
+tabs.scene.selected.add('c0');
+tabs.library.selected.add('m0');
+tabs.library.history.push('Реквизит');
+tabs.library.index=1;
+const folders={collection:['Кисти',...team],library:['Реквизит','Постройки']};
+const closed=new Set(['actors','trees','base']);
+const kindName={clock:'Временный',person:'Сохранённый',brush:'Кисть',template:'Шаблон',image:'Изображение'};
+const key=()=>active[section];
+const state=()=>tabs[key()];
+const path=()=>state().history[state().index];
+const isMap=()=>section==='map';
+const selected=()=>[...state().selected].map(get).filter(Boolean);
+const chosen=()=>selected()[0];
+const orderOptions=()=>key()==='scene'?[['role','По шаблону'],['folder','Коллекция'],['flat','Без папок']]:
+  isMap()?[['name','По имени'],['date','По дате'],['size','По размеру']]:[['name','По имени'],['kind','По типу']];
+function sceneGroups() {
+  const prop=tabs.scene.order;
+  return prop==='flat'?[]:[...new Set(people.map(e=>e[prop]))];
+}
+function results() {
+  const {order,query}=state(), folder=path();
+  const source=isMap()?media:key()==='collection'?[...brushes,...presets,...people.filter(e=>e.kind==='person')]:people;
+  const items=source.filter(e=>{
+    if(key()==='favorites'&&!e.favorite)return false;
+    if(key()==='players'&&(!e.owner||folder&&e.owner!==folder))return false;
+    if(key()==='scene'&&folder&&e[order]!==folder)return false;
+    if(['collection','library'].includes(key())&&folder&&folder!==e.folder)return false;
+    return [e.name,e.role,e.folder,e.owner,kindName[e.kind]].join(' ').toLowerCase().includes(query.trim().toLowerCase());
+  });
+  if(key()==='scene')return items;
+  return items.sort((a,b)=>(order==='size'?b.size-a.size:order==='date'?b.date-a.date:order==='kind'?a.kind.localeCompare(b.kind):0)
+     ||a.name.localeCompare(b.name,'ru'));
+}
+function show(next,tab=active[next]) {
+  const prev=state();
+  if(!$('dock').hidden){
+    prev.scroll=$('gallery').scrollTop;
+    if(expanded)prev.treeScroll=$('tree').scrollTop;
+  }
+  cancelPlacement();
+  section=next; active[section]=tab;
+  $('dock').hidden=false;
+  $('restore').hidden=true;
+  render();
+  $('tree').scrollTop=state().treeScroll;
+  $('gallery').scrollTop=state().scroll;
+}
+function visit(folder,travel=0) {
+  const s=state();
+  if(travel)s.index=clamp(s.index+travel,0,s.history.length-1);
+  else if(folder!==path()){
+    s.history.splice(++s.index,Infinity,folder);
+    if(s.history.length>40){s.history.shift();s.index--;}
+  }
+  s.selected.clear();s.query='';s.anchor=null;
+  render();
+  $('gallery').scrollTop=0;
+}
+function render() {
+  const s=state();
+  for(const button of $('sections').children)button.setAttribute('aria-pressed',String(button.dataset.go===section&&!$('dock').hidden));
+  $('tabs').innerHTML=groups[section].map(([id,label,glyph])=>
+    btn('tab:'+id,glyph,label,label,`aria-pressed="${key()===id}"`)).join('');
+  $('history').innerHTML=ib('back','back','Назад · Alt + ←','',s.index?'':'disabled')+
+    ib('forward','forward','Вперёд · Alt + →','',s.index+1<s.history.length?'':'disabled')+
+    ib('up','up','На уровень выше · Alt + ↑','',path()?'':'disabled');
+  const crumb=name=>btn('root','',name,`<span class="clip">${esc(name)}</span>`);
+  $('crumbs').innerHTML=crumb(rootLabel(key()))+(path()?icon('right')+
+    btn('folderMenu','',path(),`<span class="clip">${esc(path())}</span>`):'');
+  $('crumbs').scrollLeft=$('crumbs').scrollWidth;
+  $('viewTools').innerHTML=ib('view',listMode?'list':'grid','Вид и размер миниатюр')+ib('options','more','Действия и настройки');
+  $('query').value=s.query;
+  $('query').placeholder=isMap()?'Поиск изображений':key()==='players'?'Имя или игрок':key()==='scene'?'Поиск по сцене':'Поиск по коллекции';
+  $('query').setAttribute('aria-label',$('query').placeholder);
+  $('order').innerHTML=orderOptions().map(([id,text])=>`<option value="${id}">${text}</option>`).join('');
+  $('order').value=s.order;
+  $('order').setAttribute('aria-label',key()==='scene'?'Группировать персонажей':'Сортировка');
+  $('quick').innerHTML=isMap()?ib('newFolder','folderAdd','Создать папку')+ib('upload','upload','Загрузить изображения или ZIP'):
+    key()==='collection'?ib('newFolder','folderAdd','Создать папку')+ib('brush','brush','Создать кисть'):
+    ib('add','plus','Создать персонажа')+ib('brush','brush','Создать кисть');
+  renderTree();
+  renderCards();
+}
+function renderTree() {
+  $('tree').hidden=$('split').hidden=!expanded;
+  $('toggle').setAttribute('aria-expanded',String(expanded));
+  $('toggle').title=expanded?'Свернуть дерево':'Развернуть дерево';
+  $('toggle').setAttribute('aria-label',$('toggle').title);
+  const scene=key()==='scene', layers=isMap()||scene;
+  $('treeTitle').textContent=layers?'Слои сцены':key()==='collection'?'Папки':'Игроки';
+  $('where').textContent=isMap()?'На слой · '+node(layer).name:
+    scene?node(floor).name:path()||rootLabel(key());
+  $('where').title=$('where').textContent;
+  $('treeActions').innerHTML=(element&&isMap()?ib('node:'+element,'more','Действия с выбранным изображением'):'')+
+    (layers&&nodes.filter(n=>n.kind==='floor').length<2?ib('newFloor','plus','Создать этаж','accent'):
+     key()==='collection'?ib('add','person','Создать персонажа','accent'):'');
+  if(!expanded)return;
+  function branch(depth,style,content,id='') {
+    return `<div class="branch ${style}" style="--level:${depth}" data-node="${esc(id)}">${content}</div>`;
+  }
+  const nameBtn=(go,glyph,name)=>btn(go,glyph,name,`<span class="clip">${esc(name)}</span>`,'class="name"');
+  function folderRow(name,count,depth=0) {
+    const current=!isMap()&&path()===name;
+    return branch(depth,current?'active':'',nameBtn('folder:'+name,key()==='players'?'person':'folder',name||rootLabel(key()))+
+      `<small>${count}</small>`+(key()==='collection'&&name?ib('dir:'+name,'more','Действия с папкой'):''),'dir:'+name);
+  }
+  if(!layers){
+    const players=key()==='players';
+    const src=players?people.filter(e=>e.owner):[...brushes,...presets,...people.filter(e=>e.kind==='person')];
+    $('tree').innerHTML=folderRow('',src.length)+(players?owners:folders.collection).map(f=>
+      folderRow(f,src.filter(e=>(players?e.owner:e.folder)===f).length,1)).join('');
+    return;
+  }
+  function draw(n,depth) {
+    const {id,kind,name}=n, isFloor=kind==='floor',actors=kind==='actors',visual=kind==='layer';
+    const children=nodes.filter(c=>c.parent===id);
+    const open=!closed.has(id);
+    const jump=actors?isMap():visual&&scene;
+    const activeRow=actors?scene:!isFloor&&isMap()&&(element||layer)===id;
+    const glyph={floor:'layers',actors:'people',layer:'layers',object:'template',image:'image'}[kind];
+    const hasChildren=isFloor||actors&&sceneGroups().length||children.length;
+    const toggle=hasChildren?ib('fold:'+id,open?'down':'right',open?'Свернуть':'Развернуть','toggle',`aria-expanded="${open}"`):
+      '<span class="toggle"></span>';
+    let controls='';
+    if(isFloor)controls=ib('newLayer:'+id,'plus','Создать слой')+ib('opacity:'+id,'opacity','Прозрачность этажа');
+    else if(actors)controls=`<small>${people.length}</small>`;
+    else controls=ib('eye:'+id,n.hidden?'hidden':'eye',n.hidden?'Показать':'Скрыть')+
+      ib('lock:'+id,n.locked?'lock':'unlock',n.locked?'Разблокировать':'Заблокировать',n.locked?'locked':'');
+    if(jump)controls+=ib('open:'+id,'diagonal',actors?'Перейти к персонажам':'Перейти к слою на карте','jump');
+    const style=[isFloor?'floor':'',activeRow?'active':'',n.hidden?'dim':''].join(' ');
+    if(isFloor&&scene&&!groupFloor)return children.map(c=>draw(c,0)).join('');
+    return branch(depth,style,toggle+nameBtn('open:'+id,glyph,name)+controls+ib('node:'+id,'more','Действия · '+name),id)+
+      (open?children.map(c=>draw(c,depth+1)).join(''):'')+
+      (actors&&open?sceneGroups().map(f=>folderRow(f,people.filter(e=>e[tabs.scene.order]===f).length,depth+1)).join(''):'');
+  }
+  $('tree').innerHTML=nodes.filter(n=>n.kind==='floor').map(n=>draw(n,0)).join('');
+}
+let listMode=false,tile=76;
+function renderCards() {
+  const items=results(), s=state();
+  const visible=new Set(items.map(e=>e.id));
+  for(const id of s.selected)if(!visible.has(id))s.selected.delete(id);
+  $('cards').classList.toggle('list',listMode);
+  $('cards').style.setProperty('--tile',tile+'px');
+  let dirs='';
+  if(key()==='library'&&!path()){
+    dirs=folders.library.filter(f=>f.toLowerCase().includes(s.query.toLowerCase())).map(f=>
+      `<div class="card" role="button" tabindex="0" data-go="folder:${esc(f)}" data-dir="${esc(f)}">
+        <div class="art"><svg viewBox="0 0 100 100"><path d="M10 24H40L48 31H90V80H10Z" fill="#987040"/>
+        <path d="M18 37H83V77H18Z" fill="#ffe1b3"/><path d="M8 44H92L88 81H12Z" fill="#daaa68"/></svg></div>
+        <div class="info"><b class="clip">${esc(f)}</b><small>Папка</small></div></div>`).join('');
+  }
+  $('cards').innerHTML=dirs+items.map(e=>{
+    const meta=key()==='scene'?`${e.hp} / 100 HP`:isMap()?`${e.size} × ${e.size}`:key()==='players'?e.owner:kindName[e.kind];
+    const badge=isMap()?ib('star','star',e.favorite?'Убрать из избранного':'В избранное','badge '+(e.favorite?'starred':''),`aria-pressed="${e.favorite}"`):
+      ib('badge',e.kind,kindName[e.kind],'badge '+(e.kind==='clock'?'time':e.kind));
+    const pick=ib('pick','check','Добавить к выбору или снять выделение','pick');
+    const extra=`<div class="extra">${key()==='scene'?ib('locate','center','На карте'):''}${ib('item','more','Действия')}</div>`;
+    return `<div role="option" aria-selected="${s.selected.has(e.id)}" tabindex="0" draggable="true"
+      class="card" data-id="${e.id}" title="${esc(e.name+' · '+meta)}">
+      <div class="art">${art(e)}${badge}${listMode?'':pick+extra}</div>
+      <div class="info"><b class="clip">${esc(e.name)}</b><small class="clip">${esc(meta)}</small></div>
+      ${listMode?extra+pick:''}</div>`;
+  }).join('')||`<div class="empty">${s.query?'Ничего не найдено':'Здесь пока пусто'}
+    ${action('clearFilter','reset',s.query?'Сбросить поиск':'Показать все')}</div>`;
+  sync();
+}
+function sync() {
+  const list=selected(),n=list.length,one=n===1&&list[0],items=results();
+  for(const c of $('cards').querySelectorAll('[data-id]'))c.setAttribute('aria-selected',String(state().selected.has(c.dataset.id)));
+  const title=n===0?'Всего · '+items.length:one?one.name:'Выбрано · '+n;
+  const meta=one?(isMap()?one.size+' px':one.role||kindName[one.kind]):'';
+  $('status').innerHTML=`<strong class="clip" title="${esc(title)}">${esc(title)}</strong>
+    <small class="clip flex">${esc(meta)}</small><span class="flex"></span>`+
+    btn('all','','Выбрать все · Ctrl + A','Выбрать все',items.length?'':'disabled')+
+    (n?ib('clear','close','Снять выбор · Esc'):'');
+  const tool=(id,glyph,title)=>ib(id,glyph,title);
+  const place=action('place','pin','На карту',true);
+  let actions;
+  if(isMap())actions=action('uploadDir','folderUp','Загрузить папку')+
+    (n?tool('copy','copy','Копировать · Ctrl + C')+tool('preview','eye','Просмотр')+place:
+      action('paste','copy','Вставить'));
+  else if(!n)actions=tool('toml','upload','Импорт TOML')+action('brush','brush','Кисть')+action('add','plus','Персонаж',true);
+  else if(one&&one.kind==='brush')actions=action('editBrush','edit','Настроить')+action('draw','brush','Рисовать',true);
+  else if(key()==='scene')actions=(one?tool('locate','center','На карте'):'')+
+    tool('quick','roll','Сменить наряд')+action('wardrobe','dress','Подобрать')+ib('remove','trash','Убрать со сцены','danger')+
+    (one?action('preview',null,'Открыть',true):action('item',null,'Действия',true));
+  else actions=tool('item','more','Действия')+(list.every(e=>['template','brush'].includes(e.kind))?
+    action('brush','brush','Создать кисть'):action('preview','book','Открыть'))+
+    (list.some(e=>e.kind==='brush')?action('editBrush','edit','Настроить',true):place);
+  $('actions').innerHTML=actions;
+  for(const circle of $('tokens').querySelectorAll('.token-ring')){
+    circle.classList.toggle('marked',key()==='scene'&&state().selected.has(circle.parentElement.dataset.token));
+  }
+}
+
+function select(e,event={},toggle=false) {
+  const s=state(), ids=results().map(v=>v.id);
+  if(!toggle&&!event.ctrlKey&&!event.metaKey)s.selected.clear();
+  if(event.shiftKey&&ids.includes(s.anchor)){
+    const a=ids.indexOf(s.anchor),b=ids.indexOf(e.id);
+    for(const id of ids.slice(Math.min(a,b),Math.max(a,b)+1))s.selected.add(id);
+  }else{
+    if(s.selected.has(e.id))s.selected.delete(e.id);else s.selected.add(e.id);
+    s.anchor=e.id;
+  }
+  sync();
+}
+function drawMap() {
+  const base=node('base'), paving=node('paving');
+  $('ground').style.opacity=base&&!base.hidden&&paving&&!paving.hidden?(base.alpha??1)*(paving.alpha??1):0;
+  $('world').style.opacity=node(floor).alpha??1;
+  $('scenery').innerHTML=nodes.filter(n=>n.art&&!n.hidden&&!node(n.parent)?.hidden).map(n=>{
+    const [x,y]=n.point, size=n.art==='palm'?106:n.art==='awning'?92:54;
+    return Array.from({length:n.count||1},(_,i)=>
+      `<g transform="translate(${x+(i%2)*49-size/2} ${y+Math.floor(i/2)*49-size/2}) scale(${size/100})"
+        opacity="${(n.alpha??1)*(node(n.parent)?.alpha??1)}"><use href="#${n.art}"/>
+        ${element===n.id?'<rect width="100" height="100" fill="none" stroke="#f6aa5c" stroke-width="4"/>':''}</g>`).join('');
+  }).join('');
+  $('tokens').innerHTML=people.map(e=>{
+    const marked=key()==='scene'&&state().selected.has(e.id);
+    return `<g data-token="${e.id}" transform="translate(${e.point.join(' ')})">
+      <circle r="30" fill="#14191c" opacity=".42" cy="4"/>
+      <circle r="27" stroke="${e.art%2?'#e98e68':'#80c0d8'}" stroke-width="3" fill="#212427" class="token-ring ${marked?'marked':''}"/>
+      <svg x="-24" y="-24" width="48" height="48" viewBox="0 0 100 100" style="clip-path:circle(50%)">${portrait(e.art)}</svg>
+      <rect x="-32" y="28" width="64" height="20" rx="4" fill="#14181bec"/>
+      <text y="42" text-anchor="middle" fill="#f3f0e9" font-size="12" font-weight="600">${esc(e.name)}</text>
+      <rect x="-24" y="26" width="${.48*e.hp}" height="3" fill="#add292"/>
+      </g>`;
+  }).join('');
+}
+function camera(){
+  $('world').setAttribute('transform',`translate(${550+pan[0]} ${450+pan[1]}) scale(${zoom}) translate(-550 -450)`);
+  $('zoom').textContent=Math.round(zoom*100)+'%';
+}
+function locate(e) {
+  if(!e?.point)return;
+  pan=[(550-e.point[0])*zoom,(450-e.point[1])*zoom]; camera();
+}
+function notify(text){
+  clearTimeout(noticeTimer);
+  $('notice').textContent=text;
+  noticeTimer=setTimeout(()=>$('notice').textContent='',2500);
+}
+function modal(title,html,save) {
+  const d=$('modal');
+  d.innerHTML=`<form><div class="row"><h2 class="flex" id="modalTitle">${esc(title)}</h2>${ib('dismiss','close','Закрыть')}</div>
+    ${html}<div class="row" style="justify-content:end"><button type="submit" class="primary">${save?'Готово':'Закрыть'}</button></div></form>`;
+  d.querySelector('[data-go]').type='button';
+  d.querySelector('form').onsubmit=event=>{
+    event.preventDefault();
+    const value=d.querySelector('input')?.value.trim();
+    if(save&&!value)return;
+    d.close(); if(save)save(value);
+  };
+  d.showModal();
+  d.querySelector('input')?.select();
+}
+function ask(title,value,save) {
+  modal(title,`<input type="text" aria-label="${esc(title)}" maxlength="60" required value="${esc(value)}">`,save);
+}
+function preview(e) {
+  if(!e)return;
+  const desc=e.kind==='image'?`${e.size} × ${e.size} px · ${e.folder}`:
+    [kindName[e.kind],e.role,e.folder,e.hp?e.hp+' / 100 HP':'',e.owner].filter(Boolean).join(' · ');
+  modal(e.name,`<div class="preview-art">${art(e)}</div><p>${esc(desc)}</p><p>Предпросмотр в макете</p>`);
+}
+function help() {
+  modal('Панель сцены',`<p>Переключайтесь между «Персонажами» и «Картой и слоями» в верхней строке. Поиск, выбор и прокрутка сохраняются в каждом разделе.</p>
+    <p>Потяните левый край панели или разделитель дерева. Двойной щелчок вернёт исходный размер. Кнопка дерева сворачивает его в обеих вкладках.</p>
+    <p>Значок на портрете показывает тип записи. Часы обозначают временного персонажа, силуэт — сохранённого. Нажмите значок для смены статуса.</p>
+    <p>Ctrl добавляет карточку к выбору, Shift выделяет диапазон. ПКМ открывает действия. Alt и стрелки перемещают по папкам. Esc снимает выбор.</p>
+    <p>Перетащите карточку на карту. Для перехода между разделами нажмите на слой или на персонажа на карте.</p>
+    <p>Демонстрационные данные хранятся до перезагрузки. Импорт, игровые операции и отдельные редакторы обозначены кнопками и подсказками.</p>`);
+}
+const menu=$('menu');
+let menuHandler;
+function popup(anchor,title,entries,run,extra='') {
+  const r=anchor.getBoundingClientRect();
+  const x=r.right,y=r.bottom;
+  menu.innerHTML=(title?`<div class="caption">${esc(title)}</div>`:'')+extra+entries.map(pair=>{
+    if(!pair)return '<hr>';
+    const [id,text,checked]=pair;
+    return btn('menu:'+id,checked?'check':'',text,esc(text),id==='remove'?'class="danger"':'');
+  }).join('');
+  menuHandler=run;
+  menu.hidden=false;
+  menu.style.left=Math.max(4,Math.min(innerWidth-4,x)-menu.offsetWidth)+'px';
+  menu.style.top=Math.max(4,Math.min(y+3,innerHeight-menu.offsetHeight-5))+'px';
+}
+function slider(label,value,low=0,high=100) {
+  return `<label>${label}<input type="range" min="${low}" max="${high}" value="${value}"></label>`;
+}
+function options(anchor) {
+  const entries=[['tree',expanded?'Скрыть дерево':'Показать дерево']];
+  if(isMap())entries.push(['upload','Загрузить изображения или ZIP'],['uploadDir','Загрузить папку'],['newFolder','Создать папку'],['paste','Вставить']);
+  else{
+    if(key()==='scene')entries.push(['groupFloor','Группировать по этажам',groupFloor],['flat','Без папок',state().order==='flat']);
+    entries.push(['brush','Создать кисть'],['newFolder','Создать папку'],['add','Создать персонажа'],['toml','Импорт TOML']);
+  }
+  popup(anchor,'',entries.concat([null,['help','Подсказки']]),go=>command(go,anchor));
+}
+function view(anchor) {
+  const sizes=[64,96,132];
+  popup(anchor,'Вид миниатюр',[['64','Мелкие',!listMode&&tile<86],['96','Средние',!listMode&&tile>=86&&tile<116],
+    ['132','Крупные',!listMode&&tile>=116],['list','Список',listMode]],go=>{
+    listMode=go==='list';if(sizes.includes(+go))tile=+go;render();
+  },slider('Размер миниатюр',tile,64,164));
+  menu.querySelector('input').oninput=e=>{tile=+e.target.value;listMode=false;renderCards();};
+}
+function itemMenu(anchor,e) {
+  let entries;
+  const scene=key()==='scene';
+  if(isMap())entries=[['preview','Просмотр'],['place','Разместить на карте'],['star',e.favorite?'Убрать из избранного':'В избранное'],null,
+    ['cut','Вырезать'],['copy','Копировать'],['duplicate','Дублировать'],['rename','Переименовать'],['remove','Удалить']];
+  else if(e.kind==='brush')entries=[['editBrush','Изменить'],['draw','Рисовать'],['brush','Создать кисть'],null,
+    ['duplicate','Дублировать'],['rename','Переименовать'],['move','Переместить'],['remove','Удалить']];
+  else {
+    const template=e.kind==='template';
+    entries=[...(template?[['brush','Создать кисть'],['place','Разместить по одному'],['multi','Создать несколько…']]:[]),
+      ['preview',template?'Открыть шаблон':'Открыть чарлист'],['float','Открыть в отдельном окне'],null,
+      ...(!template?[['wardrobe','Подобрать наряд'],['quick','Сменить наряд'],['place','Независимая копия'],['multi','Создать несколько копий…']]:[]),
+      ...(e.kind!=='clock'?[['link','Разместить сохранённого']]:[]),
+      null,scene?['locate','Центрировать на персонаже']:['duplicate','Дублировать в коллекции'],
+      ...(!template?[['save',e.kind==='person'?'Убрать из коллекции':'Сохранить в коллекции']]:[]),
+      ['rename','Переименовать · F2'],...(!scene?[['move','Переместить']]:[]),['remove',scene?'Убрать со сцены':'Удалить']];
+  }
+  popup(anchor,selected().length>1?'Выбрано · '+selected().length:e.name,entries,go=>command(go,anchor,e));
+}
+function demo(label) {notify('В макете доступен только вход в действие «'+label+'»');}
+function nodeMenu(anchor,n,opacity=false) {
+  const isFloor=n.kind==='floor', visual=n.kind==='layer', actors=n.kind==='actors';
+  const actions=isFloor?[['rename','Переименовать'],['up','Поднять этаж'],['down','Опустить этаж'],['new','Добавить визуальный слой'],['remove','Удалить этаж']]:
+    [...(!actors?[['eye',n.hidden?'Показать':'Скрыть'],['lock',n.locked?'Разблокировать':'Заблокировать']]:[]),
+      ['rename','Переименовать'],
+      ...(!visual&&!actors?[['properties','Свойства изображения'],['interactive',n.kind==='object'?'Настроить объект':'Сделать интерактивным объектом'],
+        ...(n.kind==='object'?[['disable','Отключить интерактивность'],['reset','Сбросить интерактивность']]:[]),
+        ['duplicate','Дублировать'],['locate','Центрировать'],['up','На один уровень вперёд'],['down','На один уровень назад']]:[]),
+      ['first','На самый верх'],['last','В самый низ'],...(!actors?[['remove',visual?'Удалить слой':'Удалить']]:[])];
+  const ranges=opacity?slider('Прозрачность сверху',100*(n.alpha??1))+slider('Прозрачность снизу',100*(n.below??1)):
+    isFloor||actors?'':slider('Непрозрачность',100*(n.alpha??1));
+  popup(anchor,n.name,opacity?[]:actions,go=>{
+    if(go==='rename')return ask('Новое название',n.name,name=>{
+      n.name=name;$('floorName').textContent=node(floor).name;render();
+    });
+    if(go==='new')return command('newLayer:'+n.id,anchor);
+    if(go==='eye'||go==='lock')return command(go+':'+n.id,anchor);
+    if(go==='locate')return locate(n);
+    if(['first','last','up','down'].includes(go)){
+      const peers=nodes.filter(v=>v.parent===n.parent),i=peers.indexOf(n);
+      const target=peers[go==='first'?0:go==='last'?peers.length-1:go==='up'?i-1:i+1];
+      if(target){const pos=nodes.indexOf(target);nodes.splice(nodes.indexOf(n),1);nodes.splice(pos,0,n);render();}
+      return;
+    }
+    demo(actions.find(v=>v[0]===go)[1]);
+  },ranges);
+  menu.querySelectorAll('input').forEach((input,i)=>input.oninput=()=>{
+    n[i?'below':'alpha']=input.value/100; drawMap();
+  });
+}
+
+let groupFloor=true;
+const titles={
+  add:'Создать персонажа',brush:'Создать кисть',editBrush:'Настроить кисть',draw:'Рисовать кистью',
+  wardrobe:'Подобрать наряд',toml:'Импорт TOML',upload:'Загрузить изображения или ZIP',uploadDir:'Загрузить папку',
+  float:'Открыть в отдельном окне',multi:'Создать несколько копий',move:'Переместить',
+  duplicate:'Дублировать',remove:'Удалить',link:'Разместить сохранённого'
+};
+function command(go,anchor,e=chosen()){
+  const [cmd,...args]=go.split(':'),arg=args.join(':'),s=state(),n=node(arg);
+  switch(cmd){
+    case 'people':case 'map':return show(cmd);
+    case 'tab':return show(section,arg);
+    case 'close':
+      s.scroll=$('gallery').scrollTop;
+      if(expanded)s.treeScroll=$('tree').scrollTop;
+      $('dock').hidden=true;$('restore').hidden=false;
+      document.querySelector('#sections [aria-pressed=true]')?.setAttribute('aria-pressed','false');
+      return;
+    case 'restore':return show(section);
+    case 'dismiss':return $('modal').close();
+    case 'help':return help();
+    case 'back':if(s.index)visit('',-1);return;
+    case 'forward':if(s.index<s.history.length-1)visit('',1);return;
+    case 'root':case 'up':return visit('');
+    case 'folder':
+      if(isMap()&&anchor.closest('#tree'))show('people','scene');
+      return visit(arg);
+    case 'folderMenu':return visit('');
+    case 'dir':{
+      const items=[['open','Открыть'],['new','Создать папку'],...(isMap()?[['paste','Вставить в папку']]:[]),
+        ['rename','Переименовать'],['remove','Удалить папку']];
+      return popup(anchor,arg,items,id=>{
+        if(id==='open')return visit(arg);
+        if(id==='new')return command('newFolder',anchor);
+        if(id==='paste'){visit(arg);return command('paste',anchor);}
+        demo(items.find(i=>i[0]===id)[1]);
+      });
+    }
+    case 'clearFilter':
+      if(s.query){s.query='';render();return;}
+      if(isMap())show('map','all');
+      visit('');return;
+    case 'tree':
+      if(expanded)s.treeScroll=$('tree').scrollTop;
+      expanded=!expanded; renderTree();
+      if(expanded)$('tree').scrollTop=s.treeScroll;
+      return;
+    case 'fold':
+      if(closed.has(arg))closed.delete(arg);else closed.add(arg);
+      renderTree();return;
+    case 'node':case 'opacity':return nodeMenu(anchor,n,cmd==='opacity');
+    case 'eye':n.hidden=!n.hidden;renderTree();drawMap();return;
+    case 'lock':n.locked=!n.locked;renderTree();return;
+    case 'open':
+      if(n.kind==='floor'){
+        floor=n.id;$('floorName').textContent=n.name;
+        return command('fold:'+n.id,anchor);
+      }
+      if(n.kind==='actors'){
+        if(!isMap())return path()?visit(''):command('fold:'+n.id,anchor);
+        show('people','scene');visit('');
+      }else{
+        const layerNode=n.kind==='layer'?n:node(n.parent);
+        if(layerNode.locked||layerNode.hidden||n.locked)return notify('Сначала покажите и разблокируйте слой и объект');
+        layer=layerNode.id;floor=layerNode.parent;element=n.kind==='layer'?'':arg;
+        $('floorName').textContent=node(floor).name;
+        closed.delete(layer);closed.delete(floor);
+        if(!isMap())show('map');
+        renderTree();drawMap();
+      }
+      $('tree').querySelector('.active')?.scrollIntoView({block:'nearest'});
+      return;
+    case 'newFloor':case 'newLayer':{
+      const addFloor=cmd==='newFloor';
+      const parent=addFloor?undefined:arg;
+      return ask(addFloor?'Новый этаж':'Новый слой',addFloor?'Этаж 2':'Новый слой',name=>{
+        const entry={id:'n'+(++serial),kind:addFloor?'floor':'layer',name,parent};
+        nodes.push(entry);closed.delete(parent);renderTree();
+        $('tree').querySelector(`[data-node="${entry.id}"]`)?.scrollIntoView({block:'nearest'});
+      });
+    }
+    case 'newFolder':{
+      const tab=isMap()?'library':'collection';
+      return ask('Создать папку','Новая папка',name=>{
+        if(!folders[tab].includes(name))folders[tab].push(name);
+        if(key()!==tab)show(section,tab);
+        visit(name);
+      });
+    }
+    case 'view':return view(anchor);
+    case 'options':return options(anchor);
+    case 'groupFloor':groupFloor=!groupFloor;renderTree();return;
+    case 'flat':s.order=s.order==='flat'?'role':'flat';visit('');return;
+    case 'menu':return menuHandler(arg);
+    case 'all':s.selected=new Set(results().map(v=>v.id));sync();return;
+    case 'clear':s.selected.clear();s.anchor=null;sync();return;
+    case 'pick':return select(e,{},true);
+    case 'badge':
+      if(['clock','person'].includes(e.kind))return popup(anchor,e.name,[['save',e.kind==='person'?'Убрать из коллекции':'Сохранить в коллекции']],id=>command(id,anchor,e));
+      return itemMenu(anchor,e);
+    case 'item':if(e)return itemMenu(anchor,e);return;
+    case 'preview':return preview(e);
+    case 'locate':return locate(e);
+    case 'save':e.kind=e.kind==='person'?'clock':'person';return render();
+    case 'star':e.favorite=!e.favorite;return renderCards();
+    case 'rename':if(e)return ask('Переименовать',e.name,name=>{e.name=name;render();drawMap();});return;
+    case 'quick':
+      for(const entry of selected())entry.art=(entry.art+1)%16;
+      renderCards();return drawMap();
+    case 'copy':case 'cut':
+      clip=selected().map(v=>v.id);notify((cmd==='copy'?'Скопировано · ':'Вырезано · ')+clip.length);return;
+    case 'paste':
+      if(!clip.length)return notify('Буфер макета пуст');
+      return demo('Вставить');
+    case 'place':
+      pending=selected();
+      if(!pending.length)return;
+      $('map').style.cursor='crosshair';notify('Укажите место на карте · Esc для отмены');return;
+    case 'minus':case 'plus':case 'fit':
+      if(cmd==='fit'){zoom=1;pan=[0,0];}
+      else zoom=clamp(zoom+(cmd==='plus'?.1:-.1),.6,2);
+      camera();return;
+    case 'grid':
+      $('lines').style.display=$('lines').style.display==='none'?'':'none';
+      anchor.setAttribute('aria-pressed',String(!$('lines').style.display));return;
+    default:demo(titles[cmd]||anchor.title);
+  }
+}
+function cancelPlacement(){pending=null;$('map').style.cursor='';}
+function place(items,event) {
+  cancelPlacement();
+  const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($('world').getScreenCTM().inverse());
+  if(!items.length)return;
+  if(items.some(e=>e.kind==='brush'))return demo('Рисовать кистью');
+  if(items.some(e=>e.kind==='image')&&(node(layer).locked||node(layer).hidden))return notify('Выберите доступный слой');
+  items.forEach((e,i)=>{
+    const point=[p.x+(i%4)*64,p.y+Math.floor(i/4)*76];
+    if(e.kind==='image'){
+      const id='n'+(++serial);
+      nodes.push({id,kind:'image',parent:layer,point,name:e.name,art:e.art});
+      closed.delete(layer);element=id;
+    }else if(key()==='scene')e.point=point;
+    else people.push({...e,id:'cNew'+(++serial),kind:'clock',hp:100,point});
+  });
+  render();drawMap();notify('На карте · '+items.length);
+}
+function rangeLimit(){
+  const max=innerWidth<=800?Math.min(592,innerWidth-20):Math.min(900,Math.floor(innerWidth*.7),innerWidth-260);
+  return [Math.min(238,max),max];
+}
+let desiredWidth=360;
+function setWidth(width=desiredWidth) {
+  desiredWidth=width;
+  const [min,max]=rangeLimit(),value=clamp(Math.round(width),min,max);
+  document.documentElement.style.setProperty('--width',value+'px');
+  $('custom').textContent=value+' px';
+  $('size').value=value+' px';
+  for(const [name,v] of Object.entries({min,max,now:value}))$('resize').setAttribute('aria-value'+name,String(v));
+  $('split').setAttribute('aria-orientation',value>=480?'vertical':'horizontal');
+  $('split').setAttribute('aria-valuenow',String(ratio[value>=480?'side':'tree']));
+}
+const wide=()=>$('dock').offsetWidth>=480;
+const ratio={side:42,tree:36};
+function setSplit(value) {
+  const prop=wide()?'side':'tree';
+  ratio[prop]=clamp(Math.round(value),wide()?36:16,wide()?60:72);
+  $('body').style.setProperty('--'+prop,ratio[prop]+'%');
+  $('split').setAttribute('aria-valuenow',String(ratio[prop]));
+}
+function bindSeparator(handle,width) {
+  let drag;
+  handle.onpointerdown=e=>{
+    if(e.button!==0)return;
+    e.preventDefault();handle.setPointerCapture(e.pointerId);
+    drag={x:e.clientX,y:e.clientY,width:$('dock').offsetWidth,rect:$('body').getBoundingClientRect()};
+    handle.classList.add('moving');
+  };
+  handle.onpointermove=e=>{
+    if(!drag)return;
+    if(width)return setWidth(drag.width+drag.x-e.clientX);
+    const r=drag.rect;
+    setSplit(100*(wide()?(e.clientX-r.left)/r.width:(e.clientY-r.top)/r.height));
+  };
+  handle.onlostpointercapture=()=>{drag=null;handle.classList.remove('moving');};
+  handle.ondblclick=()=>width?setWidth(360):setSplit(wide()?42:36);
+  handle.onkeydown=e=>{
+    const v=width||wide()?{ArrowLeft:-1,ArrowRight:1}:{ArrowUp:-1,ArrowDown:1};
+    if(!v[e.key])return;
+    e.preventDefault();
+    if(width)setWidth($('dock').offsetWidth-v[e.key]*16);
+    else setSplit(ratio[wide()?'side':'tree']+v[e.key]*4);
+  };
+}
+$('size').onchange=e=>setWidth(parseInt(e.target.value));
+window.addEventListener('resize',()=>{setWidth();menu.hidden=true;});
+bindSeparator($('resize'),true);
+bindSeparator($('split'),false);
+$('query').oninput=e=>{state().query=e.target.value;renderCards();$('gallery').scrollTop=0;};
+$('order').onchange=e=>{
+  const s=state();s.order=e.target.value;
+  if(key()==='scene'){s.history=[''];s.index=0;}
+  render();$('gallery').scrollTop=0;
+};
+document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hidden=true;});
+document.addEventListener('click',event=>{
+  const target=event.target;
+  const control=target.closest('[data-go]'),card=target.closest('[data-id]'),entry=card&&get(card.dataset.id);
+  if(control){
+    const go=control.dataset.go;
+    if(['item','badge'].includes(go)&&entry&&!state().selected.has(entry.id))select(entry);
+    if(menu.contains(control))menu.hidden=true;
+    if(go==='pick')return select(entry,event,true);
+    return command(go,control,entry||chosen());
+  }
+  if(entry){
+    if(event.detail===2){
+      if(['template','brush'].includes(entry.kind))return demo('Настройка кисти');
+      return preview(entry);
+    }
+    select(entry,event,entry.kind==='template'&&selected().every(v=>v.kind==='template'));
+  }
+});
+$('dock').oncontextmenu=event=>{
+  const target=event.target;
+  if(target.closest('input,select'))return;
+  event.preventDefault();
+  const anchor={getBoundingClientRect:()=>({right:event.clientX+160,bottom:event.clientY})};
+  const card=target.closest('[data-id]'),branch=target.closest('[data-node]'),dir=target.closest('[data-dir]');
+  if(card){
+    const e=get(card.dataset.id);
+    if(!state().selected.has(e.id))select(e);
+    return command(target.closest('.badge')&&!isMap()?'badge':'item',anchor,e);
+  }
+  if(dir)return command('dir:'+dir.dataset.dir,anchor);
+  if(branch){
+    const id=branch.dataset.node;
+    if(node(id))return nodeMenu(anchor,node(id));
+    if(id.startsWith('dir:')&&key()==='collection'&&id!=='dir:')return command(id,anchor);
+  }
+  options(anchor);
+};
+document.addEventListener('keydown',e=>{
+  if($('modal').open)return;
+  const mod=e.ctrlKey||e.metaKey;
+  if(e.key==='Escape'){
+    if(!menu.hidden)menu.hidden=true;
+    else if(pending)cancelPlacement();
+    else if($('query').value){$('query').value='';state().query='';renderCards();}
+    else command('clear');
+    return;
+  }
+  if(e.target.closest('input,select')||$('dock').hidden)return;
+  if(e.target.matches('.card')&&['Enter',' '].includes(e.key)){
+    e.preventDefault();
+    if(e.key==='Enter'&&e.target.dataset.id)preview(get(e.target.dataset.id));else e.target.click();
+    return;
+  }
+  const go=e.altKey?({ArrowLeft:'back',ArrowRight:'forward',ArrowUp:'up'})[e.key]:
+    mod?({KeyA:'all',KeyC:'copy',KeyX:'cut',KeyV:'paste',KeyD:'duplicate'})[e.code]:
+    ({F2:'rename',Delete:'remove'})[e.key];
+  if(go){e.preventDefault();command(go,$('dock'));}
+});
+$('cards').ondragstart=e=>{
+  const id=e.target.closest('[data-id]')?.dataset.id;
+  if(!id)return;
+  if(!state().selected.has(id))select(get(id));
+  dragging=selected();e.dataTransfer.setData('text/plain',id);
+};
+$('cards').ondragend=()=>dragging=null;
+$('stage').ondragover=e=>{if(dragging)e.preventDefault();};
+$('stage').ondrop=e=>{if(dragging){e.preventDefault();place(dragging,e);dragging=null;}};
+let start;
+$('map').onpointerdown=e=>{
+  if(e.button!==0)return;
+  if(pending){place(pending,e);return;}
+  const token=e.target.closest('[data-token]');
+  if(token){
+    const entry=get(token.dataset.token);
+    show('people','scene');
+    if(!results().includes(entry))visit('');
+    select(entry,e);
+    $('cards').querySelector(`[data-id="${entry.id}"]`)?.scrollIntoView({block:'nearest'});
+    return;
+  }
+  $('map').setPointerCapture(e.pointerId);
+  start={x:e.clientX,y:e.clientY,pan,scale:$('map').getScreenCTM().a};
+};
+$('map').onpointermove=e=>{
+  if(!start)return;
+  pan=[start.pan[0]+(e.clientX-start.x)/start.scale,start.pan[1]+(e.clientY-start.y)/start.scale];
+  camera();
+};
+$('map').onlostpointercapture=()=>start=null;
+for(const el of document.querySelectorAll('[data-icon]'))el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon));
+$('zoomTools').innerHTML=ib('fit','fit','Показать всю карту')+ib('minus','minus','Уменьшить')+
+  '<output id="zoom">100%</output>'+ib('plus','plus','Увеличить')+ib('grid','grid','Сетка','','aria-pressed="true"');
+setWidth();
+drawMap();
+render();
+</script>
+</body>
+</html>

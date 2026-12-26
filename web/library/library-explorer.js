@@ -86,6 +86,11 @@ export class ViewportPreviews {
       this.load(el.dataset.previewAsset,controller.signal).then(blob=>{if(this.closed||controller.signal.aborted||!this.visible.has(el)||!el.isConnected)return;const url=URL.createObjectURL(blob);this.urls.set(el,url);el.src=url;}).catch(()=>{if(!controller.signal.aborted&&el.isConnected)el.alt='Изображение недоступно';}).finally(()=>{this.active.delete(el);this.pump();});
     }}
   unobserve(el){this.observer?.unobserve(el);this.visible.delete(el);this.queued.delete(el);this.pending=this.pending.filter(item=>item!==el);this.release(el);}
+  // A hidden dock would otherwise release every preview on the next intersection update.
+  pause(){
+    this.observer?.disconnect();this.observer?.takeRecords();
+    this.pending.length=0;this.queued.clear();
+  }
   release(el){const controller=this.active.get(el);if(controller)controller.abort();const url=this.urls.get(el);if(url){URL.revokeObjectURL(url);this.urls.delete(el);el.removeAttribute('src');}}
   destroy(){this.closed=true;this.observer?.disconnect();for(const el of this.active.keys())this.active.get(el).abort();for(const el of this.urls.keys())this.release(el);this.pending=[];this.queued.clear();this.active.clear();this.visible.clear();}
 }

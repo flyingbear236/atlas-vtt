@@ -1,6 +1,10 @@
 const esc=v=>String(v??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const icons={
+ folderUp:'<path d="M3 19V5h6l3 3h9v11h-5M8 19H3M12 21V11m-4 4 4-4 4 4"/>',
+ star:'<path d="m12 2 3 6.4 7 1-5 5 1.2 7L12 18l-6.2 3.4 1.2-7-5-5 7-1Z"/>',
+ copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>',
+ eye:'<path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>',
  brush:'<path d="M11 13 19 3a1.6 1.6 0 0 1 2 2L13 16M11 13c-6-2-4 6-9 7 9 3 14-4 9-7Z"/>',
  template:'<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5M7 12v.5M7 16v.5M17 14v.5"/>',
  dress:'<path d="m8 3-6 4 3 5 3-2v11h8V10l3 2 3-5-6-4a4 4 0 0 1-8 0Z"/>',

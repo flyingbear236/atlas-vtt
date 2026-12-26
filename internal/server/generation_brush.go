@@ -51,13 +51,7 @@ func (b brushRecipe) maximum() int {
 	if b.Total != nil {
 		return *b.Total
 	}
-	n := 0
-	for _, e := range b.Entries {
-		if e.Count != nil {
-			n += *e.Count
-		}
-	}
-	return n
+	return 0
 }
 
 func (b brushRecipe) counts() ([]brushRow, error) {
@@ -106,13 +100,15 @@ func (b brushRecipe) portions(amount int) ([]brushRow, error) {
 	}
 	if weighted {
 		total = maxNPCRoutesPerScene
-		if b.Total != nil {
-			total = *b.Total
+		if limit := b.maximum(); limit != 0 {
+			total = limit
 		}
 	} else {
+		// Legacy count recipes retain their old default preview size, but a
+		// painted amount uses the counts as weights, with no implied cap.
 		sum = float64(total)
 	}
-	if total < 1 || total > maxNPCRoutesPerScene || amount < 0 || amount > total {
+	if total < 1 || total > maxNPCRoutesPerScene || amount < 0 || amount > maxNPCRoutesPerScene || weighted && amount > total {
 		return nil, problem("limit", "total", "Допустимо от 1 до 512 участников")
 	}
 	if !weighted && (amount == 0 || amount == total) {
@@ -154,6 +150,11 @@ func (b brushRecipe) portions(amount int) ([]brushRow, error) {
 }
 
 func (ss *Session) calculateBrush(r EffectiveRegistry, b brushRecipe, details bool) ([]brushRow, error) {
+	catalog, err := activeAppearance(r.appearance)
+	if err != nil {
+		return nil, err
+	}
+	r.appearance = catalog.WithOptionalWardrobe()
 	return ss.calculatePortions(r, b, details, 0)
 }
 
@@ -325,6 +326,14 @@ func (m *characterMutation) editBrush(c Command, r EffectiveRegistry) error {
 }
 
 func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r EffectiveRegistry) (any, error) {
+	if q.Op == "space" {
+		return ss.brushSpace(p, c, q.PreviewID)
+	}
+	catalog, err := activeAppearance(r.appearance)
+	if err != nil {
+		return nil, err
+	}
+	r.appearance = catalog.WithOptionalWardrobe()
 	switch q.Op {
 	case "brushes", "brush":
 		ids := defs.SortedIDs(ss.Brushes)
@@ -355,8 +364,6 @@ func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r Effectiv
 			list = append(list, item)
 		}
 		return map[string]any{"total": len(ids), "items": list}, nil
-	case "space":
-		return ss.brushSpace(p, c, q.PreviewID)
 	}
 	recipe, err := ss.brushRecipe(q.brushIntent, q.Overrides)
 	if err != nil {
@@ -411,6 +418,7 @@ func (ss *Session) brushCovers(r EffectiveRegistry, ids []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	cat = cat.WithOptionalWardrobe()
 	covers := map[string][]any{}
 	for _, key := range ids {
 		b := ss.Brushes[key]

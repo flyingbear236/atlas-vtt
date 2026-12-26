@@ -4,7 +4,7 @@ import {BestiaryActions} from './bestiary-actions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Bestiary,bestiaryWindow,entryKey,indexEntries,BESTIARY_TABS} from './bestiary.js';
-import {GenerationClient,maximum,mergeRecipes,shares} from './bestiary-generation.js';
+import {GenerationClient,maximum,mergeRecipes,weightedRecipe,shares} from './bestiary-generation.js';
 import {BrushEditor,inheritedDistribution,resizeShare} from './bestiary-brush.js';
 import {PaintArea} from './bestiary-paint.js';
 import {Wardrobe} from './bestiary-wardrobe.js';
@@ -30,7 +30,7 @@ test('brush rows never enter point placement and retain their own recipe when mi
  const recipe=mergeRecipes([brush,other,entries[0]]);
  assert.equal(maximum(recipe),0);
  assert.equal(maximum({...recipe,total:20}),20);
- assert.equal(maximum(other.recipe),3);
+ assert.equal(maximum(other.recipe),0);
  assert.deepEqual(recipe.entries.map(e=>e.weight),[.75,.25,1,1]);
  assert.equal(recipe.entries[0].overrides.chance.lucky,.25);
  const presets=new Map([['base',{tags:{age:{adult:1,elder:1}}}],['wolf',{}]]);
@@ -48,9 +48,28 @@ test('distribution editing preserves total and redistributes other shares propor
  assert.deepEqual(shares([2,1],0,false),[0,0]);
  assert.deepEqual(shares([2,1],2,false),[1,1]);
  assert.deepEqual(shares(resizeShare([5,0,0],0,600)),[600,200,200]);
- const editor=Object.assign(Object.create(BrushEditor.prototype),{recipe:{mode:'weight',total:3,entries:[{weight:5},{weight:0}]},render(){}});
- editor.units();
- assert.deepEqual(editor.entries,[{count:2},{count:1}]);
+});
+
+test('legacy counts become shares and a zero or blank maximum removes the limit',()=>{
+ const legacy={mode:'count',entries:[{presetId:'base',count:3},{presetId:'wolf',count:1,fixed:true}],overrides:{}};
+ const recipe=weightedRecipe(legacy);
+ assert.equal(recipe.mode,'weight');
+ assert.deepEqual(recipe.entries,[{presetId:'base',weight:3},{presetId:'wolf',weight:1,fixed:true}]);
+ assert.equal(legacy.entries[0].count,3);
+ let html;
+ const input={validity:{valid:true}};
+ const editor=Object.assign(Object.create(BrushEditor.prototype),{
+  recipe,presets:new Map(),root:{querySelector:()=>input},show:body=>html=body,bindHandles(){},examples(){}
+ });
+ editor.render();
+ assert.match(html,/min="0"[^>]+name="maximum"/);
+ assert.doesNotMatch(html,/В штуках|В долях|data-act="units"/);
+ assert.match(html,/75%/);
+ for(const value of [0,NaN]){
+  input.valueAsNumber=14;input.oninput();assert.equal(editor.limit,14);
+  input.valueAsNumber=value;input.oninput();assert.equal(editor.limit,0);
+  assert.ok(!Object.hasOwn(editor.intent.recipe,'total'));
+ }
 });
 
 test('right-click on a status icon, character, brush or mixed selection offers the correct actions',()=>{
@@ -76,6 +95,24 @@ test('right-click on a status icon, character, brush or mixed selection offers t
  context([wolf]);assert.match(html,/Разместить по одному/);
 });
 
+test('Players toggles back to the originating tab, including from the root back button',()=>{
+ for(const tab of ['scene','collection']){
+  const p=Object.assign(Object.create(Bestiary.prototype),{
+   tab,loaded:true,visible:new Map(),search:{},rebuild(){},save(){}
+  });
+  const click=()=>p.click({target:{closest:s=>s==='[data-act]'?{dataset:{act:'players'}}:null}});
+  click();assert.equal(p.tab,'heroes');click();assert.equal(p.tab,tab);
+  click();BestiaryExplorer.prototype.travel.call({panel:p,index:0},-1);assert.equal(p.tab,tab);
+ }
+});
+
+test('help identifies the four card badges and shows shortcuts',()=>{
+ const actions=new BestiaryActions({});actions.dialog=(_,html)=>html;
+ const html=actions.help();
+ for(const icon of ['person','clock','template','brush'])assert.ok(html.includes('card-badge '+icon));
+ assert.match(html,/<kbd>V<\/kbd>/);
+});
+
 test('grouping tokens by preset or collection follows the same floor and supports nested folders',()=>{
  const e={...entries[2],presetName:'Кот/маг',folder:'Город/Коты',brushName:'Базар'};
  const floors={f1:{name:'Первый'},f2:{name:'Второй'}};
@@ -86,6 +123,43 @@ test('grouping tokens by preset or collection follows the same floor and support
  assert.equal(searchCatalogue(tree,'f2/tokens','базар',String,true).items[0].tokenId,'three');
  const other=catalogue([e],[],'scene',{floors,grouping:'collection'});
  assert.equal(other.nodes.get('f2/tokens/Город/Коты').items[0].id,e.id);
+});
+
+test('scene links reopen the requested token folder and image links target individual layers',async()=>{
+ const ui={tree:{querySelector:()=>null}},floor='f/2',path='f%2F2/tokens';
+ const panel={entries:[],data:{},tab:'scene',byFloor:true,grouping:'preset',o:{
+  context:()=>'scene',floor:()=>'f1',floors:()=>({f1:{name:'Первый'},[floor]:{name:'Второй'}}),
+  imageLayers:id=>id===floor?[{id:'map',name:'Основа'},{id:'over',name:'Объекты'}]:[]
+ }};
+ const x=panel.explorer=Object.assign(Object.create(BestiaryExplorer.prototype),{
+  ui,panel,selection:new Set(),states:new Map(),address(){}
+ });
+ x.navigation=Object.assign(Object.create(FolderNavigation.prototype),{owner:x});
+ x.setData();assert.equal(x.folder,'f1/tokens');
+ x.collapsed=new Set(['','f%2F2',path]);x.selection.add('old');
+ // The catalog can arrive before the server confirms the change of floor.
+ let requested,loading;
+ Object.assign(panel.o,{setFloor:id=>requested=id,allowed:()=>true,load:async()=>({entries:[]})});
+ Object.assign(panel,{
+  tab:'collection',treeVisible:false,byFloor:false,flat:true,query:'old',search:{},mount:{},grid:{},generation:0,
+  restore(){},ui:{split:{open:()=>({visible:false,view:'small',tile:76})}},ro:{observe(){}},updateHeader(){},filter(){},rebuild:Bestiary.prototype.rebuild,
+  refresh(){loading=Bestiary.prototype.refresh.call(this);}
+ });
+ Bestiary.prototype.open.call(panel,floor);
+ await loading;
+ assert.equal(requested,floor);assert.equal(panel.tab,'scene');assert.equal(panel.query,'');
+ assert.ok(panel.treeVisible&&panel.byFloor&&!panel.flat);
+ assert.equal(x.folder,path);assert.equal(x.collapsed.size,0);assert.equal(x.selection.size,0);
+ assert.ok(x.expanded.has(path));assert.deepEqual(x.history,['','f1/tokens',path]);
+ assert.match(ui.tree.innerHTML,/data-act="images" data-path="f%2F2" data-layer="map"/);
+ assert.match(ui.tree.innerHTML,/data-act="images" data-path="f%2F2" data-layer="over"/);
+ assert.equal(x.tree.nodes.has('f%2F2/map'),false);
+ let opened;
+ panel.o.images=(...args)=>opened=args;panel.visible=new Map();
+ const link={dataset:{act:'images',path:'f%2F2',layer:'over'}};
+ Bestiary.prototype.click.call(panel,{target:{closest:s=>s==='[data-act]'?link:null}});
+ assert.deepEqual(opened,[floor,'over']);
+ panel.pool.destroy();
 });
 
 test('paint ignores a stale capacity after erase and submits only the measured amount and mask',async()=>{
@@ -110,6 +184,19 @@ test('paint ignores a stale capacity after erase and submits only the measured a
  resolve({found:1});await second;await paint.commit();
  assert.equal(preview.amount,1);
  assert.deepEqual(committed,['npcSpawn',{npcSpawn:{mask:'erased',previewId:'draft'},token:{color:'gold'}}]);
+});
+
+test('quick outfit rolls apply without mounting or switching to the wardrobe panel',async()=>{
+ const item={characterId:'npc',status:'current'},calls=[];
+ const p={changed(){calls.push('changed');},o:{toast(){}},api:{
+  async pages(q,each){each({items:[item]});},
+  async query(q){calls.push(q.op);return {previewId:'fit',items:[{...item,status:'ready',visual:{generated:true}}],total:1};},
+  async write(type){calls.push(type);},cancel(){}
+ }};
+ const work=new Wardrobe(p,[{id:'npc'}],true);
+ assert.equal(work.root,undefined);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls,['try','wardrobeApply','changed']);assert.equal(p.work,null);
 });
 
 test('group fitting preserves manual portraits on refusal and applies only successful previews across pages',async()=>{
@@ -204,6 +291,36 @@ test('scene hover and selection follow the character, not the name or source',()
  x.select(items[1],{ctrlKey:true});assert.equal(x.selection.size,0);
  x.select(items[2],{});x.select(items[1],{shiftKey:true});assert.equal(x.selection.size,3);
  panel.items=[items[1]];x.select(items[1],{});assert.deepEqual([...x.selection],['t:two']);
+});
+
+test('map selection targets exact placements and keyboard operations preserve their count',t=>{
+ const prior=globalThis.document;globalThis.document={querySelector:()=>null};
+ t.after(()=>{if(prior===undefined)delete globalThis.document;else globalThis.document=prior;});
+ const hero={...entries[1],key:'p:root'},items=catalogue([hero,entries[2]],[],'scene').items;
+ const canvas={},calls=[],p=Object.assign(Object.create(Bestiary.prototype),{
+  opened:true,loaded:true,tab:'scene',byFloor:false,rows:items,items,visible:new Map(items.map(e=>[rowKey(e),e])),
+  byKey:indexEntries([hero,entries[2]]),explorer:{folder:'',selection:new Set()},pointer:{target:canvas},
+  syncSelection(){},save(){},actions:{remove:items=>calls.push(items.map(rowKey))},
+  o:{canvas,context:()=>'s',floating:()=>false,toast(){},place:(ops,point)=>calls.push({ops,point})}
+ });
+ p.showKeys('scene','',['t:one']);
+ assert.deepEqual(p.selected().map(rowKey),['t:one']);
+ p.showKeys('scene','',['t:two','t:three'],'add');
+ assert.deepEqual(p.selected().map(rowKey),['t:one','t:two','t:three']);
+ const press=(code,target=canvas)=>{
+  const e={key:code,code,ctrlKey:code!=='Delete',target,preventDefault(){this.prevented=true;},stopImmediatePropagation(){}};
+  p.keyboard(e,true);return !!e.prevented;
+ };
+ assert.equal(press('KeyC'),true);
+ assert.equal(press('KeyV',{closest:()=>true}),false);
+ assert.equal(press('KeyV'),true);
+ assert.deepEqual(calls.pop(),{point:p.pointer,ops:[
+  {key:'c:hero',copy:true,count:1},{key:'c:hero',copy:true,count:1},{key:'c:scar',copy:true,count:1}
+ ]});
+ p.showKeys('scene','',['t:two'],'toggle');
+ assert.equal(press('Delete'),true);
+ assert.deepEqual(calls.pop(),['t:one','t:three']);
+ p.byKey.delete('c:hero');press('KeyV');assert.equal(calls.length,0);
 });
 
 test('Ctrl inverts each mode during drag. Shared tokens produce only one operation',()=>{

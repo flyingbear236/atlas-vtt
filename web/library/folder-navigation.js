@@ -32,20 +32,24 @@ export class FolderNavigation {
   }
   o.folder=path;
  }
- render(root,label=(_,name)=>name,fav=false){
-  const u=this.ui,o=this.owner,segments=o.folder.split('/').filter(Boolean);
+ render(root,label=(_,name)=>name,fav=false,virtualRoot=false){
+  const u=this.ui,o=this.owner,segments=virtualRoot?[]:o.folder.split('/').filter(Boolean);
   u.address.replaceChildren();
   for(const [i,name] of [root,...segments].entries()){
    const p=segments.slice(0,i).join('/'),b=document.createElement('button');
    b.type='button';b.textContent=i?label(p,name):root;b.title=b.textContent;
-   b.onclick=()=>o.changeFolder(p);
-   if(!fav||!p)b.dataset.folderDest=p;
+   b.onclick=()=>o.changeFolder(virtualRoot?o.folder:p);
+   if(!virtualRoot&&(!fav||!p))b.dataset.folderDest=p;
    if(i===segments.length){b.classList.add('current');b.setAttribute('aria-current','location');}
-   const sep=document.createElement('span');sep.className='crumb-sep';sep.textContent='/';
-   u.address.append(sep,b);
+   if(i){
+    const sep=document.createElement('span');sep.className='crumb-sep';sep.textContent='›';
+    u.address.append(sep);
+   }
+   u.address.append(b);
   }
   u.address.scrollLeft=u.address.scrollWidth;
-  u.navBack.disabled=!o.index;u.navForward.disabled=o.index>=o.history.length-1;u.navUp.disabled=!o.folder;
-  u.navUp.dataset.folderDest=libraryParent(o.folder);
+  u.navBack.disabled=!o.index;u.navForward.disabled=o.index>=o.history.length-1;u.navUp.disabled=virtualRoot||!o.folder;
+  if(virtualRoot)delete u.navUp.dataset.folderDest;
+  else u.navUp.dataset.folderDest=libraryParent(o.folder);
  }
 }

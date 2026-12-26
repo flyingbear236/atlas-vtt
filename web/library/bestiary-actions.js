@@ -59,15 +59,47 @@ export class BestiaryActions{
    m.hidden=true;handle(button.dataset.act,button.dataset);
   };
  }
- options(b,act){
-  const {tab,treeVisible,byFloor:sceneByFloor,flat:sceneFlat,view}=this.p;
+ options(b){
+  const {tab,treeVisible,byFloor,flat}=this.p;
   const r=b.getBoundingClientRect();
-  const anchorMenu=(_,html)=>this.menu(html,r.right-215,r.bottom+3,(a,d)=>this.run(a,d));
-  if(act==='view'){anchorMenu(b,[['small','grid','Мелкие значки'],['large','large','Крупные значки'],['rows','list','Список']].map(([k,ic,t])=>menuButton('setView',ic,t+(k===view?'<span class="checkish"> ✓</span>':''),'data-view="'+k+'"')).join(''));}
-  else{let html=menuButton('toggleTree','tree',(treeVisible?'Скрыть':'Показать')+' дерево папок');if(tab==='scene')html+=sep+menuButton('toggleFloors','layers','Группировать по этажам'+(sceneByFloor?' ✓':''))+menuButton('toggleFlat','list','Без папок'+(sceneFlat?' ✓':''));if(tab==='collection')html+=sep+menuButton('newFolder','folderAdd','Создать папку')+menuButton('newCharacter','person','Создать персонажа')+menuButton('import','upload','Импорт TOML');anchorMenu(b,html);}
+  let html=menuButton('toggleTree','tree',(treeVisible?'Скрыть':'Показать')+' дерево');
+  if(tab==='scene')html+=sep+menuButton('toggleFloors','layers','Группировать по этажам'+(byFloor?' ✓':''))+menuButton('toggleFlat','list','Без папок'+(flat?' ✓':''));
+  html+=sep+menuButton('brush','brush','Создать кисть')+menuButton('newFolder','folderAdd','Создать папку')+
+   menuButton('newCharacter','person','Создать персонажа')+menuButton('import','upload','Импорт TOML')+sep+menuButton('help','info','Подсказки');
+  this.menu(html,r.right-215,r.bottom+3,a=>{
+   if(a==='help')this.help();
+   else if(a==='brush')this.p.editBrush([]);
+   else if(a==='newFolder'&&tab!=='collection'){
+    this.p.tab='collection';this.p.rebuild();this.p.save();
+    this.run(a);
+   }
+   else this.run(a,{path:tab==='collection'?this.p.explorer.folder:''});
+  });
  }
  help(){
-  return this.dialog('Бестиарий','<p>Щёлкните по карточке для выбора. Двойной щелчок открывает лист персонажа или настройки кисти. Ctrl добавляет к выбору, Shift выделяет диапазон.</p><p>ПКМ по карточке открывает действия. Нажмите значок часов или персонажа, чтобы сохранить в кампании или сделать временным.</p><p>Выделите кисти и шаблоны с Ctrl и нажмите ПКМ для объединения. Перетащите кисть на карту и закрасьте область. ПКМ стирает. Пустой максимум снимает ограничение кисти.</p><p>В «Персонажах» выделяйте рамкой на карте. Shift и перетаскивание двигают карту.</p>','Готово');
+  const kinds=[
+   ['person','Сохранённый персонаж','Остаётся в коллекции, когда вы убираете его со сцены.'],
+   ['clock','Временный персонаж','Исчезнет вместе с последним токеном. Нажмите ПКМ по значку, чтобы сохранить его.'],
+   ['template','Шаблон','Создаёт персонажей по правилам кампании. Двойной щелчок открывает настройки кисти на основе шаблона.'],
+   ['brush','Кисть','Перетащите на карту и закрасьте область. ПКМ стирает. Пустой максимум или 0 снимает ограничение кисти.']
+  ];
+  const legend=kinds.map(([key,title,description])=>'<div class="bc-help-kind"><strong class="card-badge '+key+'">'+icon(key)+title+'</strong><span>'+description+'</span></div>').join('');
+  const keys=[
+   ['Двойной клик','Открыть чарлист или настроить кисть'],
+   ['ПКМ','Действия с карточкой или её значком'],
+   ['Ctrl + клик','Добавить к выбору или снять выделение'],
+   ['Shift + клик','Выделить диапазон'],
+   ['ЛКМ на карте','Щелчок выбирает токен в разделе «На сцене». Тяните токен или выделенную группу, за фон двигайте карту.'],
+   ['Ctrl + ЛКМ','Протяните рамку вокруг токенов. С Shift добавьте их к выбору.'],
+   ['Ctrl + C / Ctrl + V','Скопировать выбранные токены и вставить независимые копии под курсором'],
+   ['Delete','Убрать выбранные токены со сцены'],
+   ['V','Переключиться между ладонью и инструментом'],
+   ['Пробел / СКМ','Временно двигать карту']
+  ];
+  return this.dialog('Как пользоваться бестиарием',legend+
+   '<div class="bc-help-keys">'+keys.map(([key,action])=>'<kbd>'+key+'</kbd><span>'+action+'</span>').join('')+'</div>'+
+   '<p class="bc-help-note">Чтобы собрать кисть, выделите шаблоны и кисти с Ctrl и нажмите ПКМ. В разделе «Игроки» повторный клик по '+icon('people')+' вернёт вас к списку.</p>',
+   'Готово','',false,form=>form.querySelector('.modal-foot [data-act=closeModal]').remove());
  }
  status(e,x,y){
   const saved=canPlaceSaved(e);
@@ -96,10 +128,10 @@ export class BestiaryActions{
    if(remove)p.changed();else p.revealAfterRefresh('collection',generation.folder,['b:'+result.brushId]);
   }catch(err){this.o.toast(err.message);}
  }
- context(ev){
+ context(ev,selectionEntry){
   const p=this.p,x=p.explorer;if(!p.loaded||ev.target.closest('input'))return;
   ev.preventDefault();
-  const e=p.visible.get(ev.target.closest('[data-card]')?.dataset.card);
+  const e=selectionEntry||p.visible.get(ev.target.closest('[data-card]')?.dataset.card);
   if(!e){
    const path=ev.target.closest('[data-path]')?.dataset.path??x.folder;
    const node=x.tree.nodes.get(path);if(!node)return;
@@ -146,7 +178,7 @@ export class BestiaryActions{
      const f=await this.dialog('Создать несколько копий',field('Количество персонажей (1–'+max+')','<input name="count" type="number" min="1" max="'+max+'" value="'+Math.min(10,max)+'" required autofocus>'),'Разместить на карте',n===1?e.name:'Выбрано: '+n);
      if(f)p.start(entries,'copy',Number(f.get('count')));return;
     }
-    case 'contextRemove':return this.remove(n===1?[e]:selected);
+    case 'contextRemove':return this.remove(selected);
     case 'contextDuplicate':return this.duplicate(entries);
     case 'contextRename':return this.rename(e);
     case 'contextSave':return this.saveEntry(e);
@@ -159,13 +191,14 @@ export class BestiaryActions{
   const f=await this.dialog('Переместить в папку',folders(this.p.data,this.p.explorer.folder,'Папка назначения'),'Переместить',entries.length===1?entries[0].name:'Выбрано · '+entries.length);
   if(f)this.move(entries,f.get('folder'));
  }
- async run(a,{path=this.p.explorer.folder,view}={}){
+ async run(a,{path=this.p.explorer.folder}={}){
   const p=this.p;
   switch(a){
-   case 'toggleTree':p.treeVisible=!p.treeVisible;break;
+   case 'toggleTree':
+    if(p.treeVisible)p.savedTreeScroll=p.explorer.scroller().scrollTop;
+    p.treeVisible=!p.treeVisible;return p.filter(true);
    case 'toggleFloors':p.byFloor=!p.byFloor;p.flat=false;break;
    case 'toggleFlat':p.flat=!p.flat;break;
-   case 'setView':p.view=view;break;
    case 'open':return p.explorer.changeFolder(path);
    case 'import':return this.o.add('presets');
    case 'newCharacter':{

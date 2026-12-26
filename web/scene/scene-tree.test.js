@@ -33,6 +33,74 @@ test('floor order and individual token moves use separate commands',()=>{
  assert.deepEqual(commands,[['floorUpdate',{floor:{id:'lower'},floorProperties:{swapWith:'upper'}}],['properties',{token:{id:'character'},properties:{floorId:'upper'}}]]);
 });
 
+test('floor and visual layer names toggle like their arrows, independently of rename and drag',t=>{
+ setupTreeDocument(t);
+ const {runtime}=fixture(),picked=[];
+ Object.assign(runtime,{expandedFloors:new Set(),collapsedLayers:new Set(),expandedTokens:new Map(),
+  floorSections:new Map(),openFloorVisibility:new Set(),setFloor(){},pickLayer:layer=>picked.push(layer.id),rebuild(){}});
+ const floor=runtime.state.floors.upper;
+ floor.name='Верх';
+ const floorHead=()=>runtime.floorNode(floor,'upper',null).children[0];
+ const title=head=>head.children.find(n=>n.className?.includes('tree-item-name'));
+ const click={detail:1,stopPropagation(){}};
+ title(floorHead()).onclick(click);assert.ok(runtime.expandedFloors.has('upper'));
+ floorHead().children[0].onclick(click);assert.ok(!runtime.expandedFloors.has('upper'));
+ const layer=runtime.state.layers.pictures;
+ layer.name='Фон';
+ const head=()=>runtime.layerNode(layer,null,0).children[0];
+ const row=head();
+ title(row).onclick(click);
+ assert.deepEqual([...runtime.collapsedLayers],['pictures']);
+ head().children[0].onclick(click);
+ assert.equal(runtime.collapsedLayers.size,0);
+ assert.deepEqual(picked,['pictures','pictures']);
+ let renamed;
+ runtime.rename=(_,name)=>renamed=name;
+ title(row).onkeydown({key:'F2',preventDefault(){},stopPropagation(){}});
+ assert.equal(renamed,'Фон');
+ row.onpointerdown({button:0,target:title(row)});
+ runtime.drag.started=true;
+ title(row).onclick(click);
+ assert.equal(runtime.collapsedLayers.size,0);
+});
+
+test('each character layer toggles independently, and only its jump button opens the bestiary',t=>{
+ setupTreeDocument(t);
+ const {runtime}=fixture(),opened=[];
+ Object.assign(runtime,{expandedTokens:new Map(),openTokens:floor=>opened.push(floor),rebuild(){}});
+ const node=id=>runtime.layerNode(runtime.state.layers[id],null,0);
+ const click={detail:1,stopPropagation(){}};
+ const title=id=>node(id).children[0].children.find(n=>n.className==='tree-item-name');
+ assert.equal(node('tokens').children.length,1);
+ title('upperTokens').onclick(click);
+ assert.equal(node('upperTokens').children[1].className,'token-groups');
+ assert.equal(node('tokens').children.length,1);
+ runtime.expandedTokens.get('upperTokens').add('A/B');
+ node('tokens').children[0].children[0].onclick(click);
+ assert.equal(node('tokens').children.length,2);
+ assert.deepEqual([...runtime.expandedTokens.get('upperTokens')],['A/B']);
+ title('upperTokens').onclick(click);
+ assert.equal(node('upperTokens').children.length,1);
+ assert.equal(node('tokens').children.length,2);
+ title('upperTokens').onclick(click);
+ assert.equal(runtime.expandedTokens.get('upperTokens').size,0);
+ assert.deepEqual(opened,[]);
+ node('upperTokens').children[0].children.find(b=>b.title==='Перейти к персонажам этажа').onclick(click);
+ assert.deepEqual(opened,['upper']);
+});
+test('revealing a visual layer expands only its floor and the requested layer',()=>{
+ const {runtime}=fixture();
+ let rebuilt=0,scrolled;
+ Object.assign(runtime,{expandedFloors:new Set(),collapsedLayers:new Set(['pictures','upperPictures']),
+  rebuild(){rebuilt++;},floorSections:new Map([['upper',{querySelectorAll:()=>[
+   {dataset:{layerId:'upperPictures'},scrollIntoView(){scrolled='upperPictures';}}
+  ]}]])});
+ runtime.revealLayer(runtime.state.layers.upperPictures);
+ assert.deepEqual([...runtime.expandedFloors],['upper']);
+ assert.deepEqual([...runtime.collapsedLayers],['pictures']);
+ assert.equal(rebuilt,1);assert.equal(scrolled,'upperPictures');
+});
+
 test('a locked row allows context actions and reordering but cannot select the asset',t=>{
  const {runtime,commands}=fixture();
  const documentBefore=globalThis.document;

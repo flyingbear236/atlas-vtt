@@ -6,12 +6,12 @@ const reasons={manual_confirmation:'Портрет задан вручную',mi
 const pageSize=12;
 export class Wardrobe extends WorkPanel {
  constructor(p,entries,quick=false){
-  super(p);
+  super(p,quick);
   this.people=new Map(entries.map(e=>[e.id,e]));
   this.ids=[...this.people.keys()];this.index=0;this.group=this.ids.length>1;
   this.original=new Map();this.targets=new Map();this.looks=new Map();
   this.offset=0;this.filter='';
-  this.show(this.header('Примерочная')+emptyState('Загрузка…'));
+  if(!quick)this.show(this.header('Примерочная')+emptyState('Загрузка…'));
   this.init(quick).catch(e=>{this.error(e);this.close();});
  }
  get id(){return this.ids[this.index];}
@@ -57,8 +57,14 @@ export class Wardrobe extends WorkPanel {
   const profession=selectOptions([{id:'',name:'Все типажи'},...this.page.professions||[]],this.filter);
   const items=(this.page.outfits||[]).map(o=>btn('wear',portrait(o)+'<span>'+esc(o.name)+'</span>','bc-outfit','data-outfit="'+esc(o.id)+'" aria-pressed="'+(o.id===look?.outfit)+'" '+(!o.compatible?'disabled':'') )).join('');
   const desc=tokenAvatarDetails({appearance:look})?.slice(0,3).map(([,v])=>v).join(' · ');
-  this.show(this.header('Примерочная'+(n>1?' · '+n:''),btn('reset','Вернуть исходное','quiet'))+
-   '<div class="bc-scroll stack">'+strip+'<div class="row"><div class="bc-portrait">'+this.face(this.id)+'</div><div class="spacer stack"><strong>'+esc(p.name)+'</strong><small>'+esc(desc)+'</small><b>'+esc(this.worn?.name)+'</b>'+
+  if(!this.body){
+   this.show(this.header('Примерочная'+(n>1?' · '+n:''),btn('reset','Вернуть исходное','quiet'))+
+    '<div class="bc-scroll stack"></div><div class="bc-foot stack"><small class="muted">Меняется только внешний вид. Игровые признаки и вещи сохранятся.</small><div class="row">'+btn('leave','Отмена','quiet')+btn('apply','Применить','primary spacer')+'</div></div>');
+   this.body=this.root.querySelector('.bc-scroll');
+  }
+  this.root.querySelector('[data-act=apply]').disabled=!this.ready().length;
+  const content=document.createElement('div');
+  content.innerHTML=strip+'<div class="row"><div class="bc-portrait">'+this.face(this.id)+'</div><div class="spacer stack"><strong>'+esc(p.name)+'</strong><small>'+esc(desc)+'</small><b>'+esc(this.worn?.name)+'</b>'+
    btn('outfit',icon('roll')+' Сменить наряд')+btn('accessories',icon('roll')+' Аксессуары','quiet')+'</div></div>'+
    (n>1?'<label class="row"><input type="checkbox" name="group" '+(this.group?'checked':'')+'>Подбирать для всей группы · '+n+'</label>':'')+
    (reasons[t.status]?'<p class="muted">'+reasons[t.status]+'</p>':'')+
@@ -67,8 +73,15 @@ export class Wardrobe extends WorkPanel {
    '<div class="row bc-palette">'+colors+ib('palette','roll','Другая расцветка')+'</div>'+
    '<div class="row bc-more"><b class="spacer">Подобрать вручную</b><select aria-label="Типаж">'+profession+'</select></div>'+
    '<div class="bc-outfits">'+items+'</div>'+
-   (this.page.total>pageSize?'<div class="row">'+ib('earlier','back','Предыдущие наряды',this.offset?'':'disabled')+'<span class="spacer">'+(this.offset+1)+'–'+Math.min(this.offset+pageSize,this.page.total)+' из '+this.page.total+'</span>'+ib('later','forward','Следующие наряды',this.offset+pageSize<this.page.total?'':'disabled')+'</div>':'')+
-   '</div><div class="bc-foot stack"><small class="muted">Меняется только внешний вид. Игровые признаки и вещи сохранятся.</small><div class="row">'+btn('leave','Отмена','quiet')+btn('apply','Применить','primary spacer',this.ready().length?'':'disabled')+'</div></div>');
+   (this.page.total>pageSize?'<div class="row">'+ib('earlier','back','Предыдущие наряды',this.offset?'':'disabled')+'<span class="spacer">'+(this.offset+1)+'–'+Math.min(this.offset+pageSize,this.page.total)+' из '+this.page.total+'</span>'+ib('later','forward','Следующие наряды',this.offset+pageSize<this.page.total?'':'disabled')+'</div>':'');
+  // Keep the loaded thumbnails and scroll position while the new look loads.
+  const prior=new Map([...this.body.querySelectorAll('img[data-asset]')].map(img=>[img.dataset.asset,img]));
+  const top=this.body.scrollTop;
+  for(const img of content.querySelectorAll('img[data-asset]')){
+   const old=prior.get(img.dataset.asset);
+   if(old){img.replaceWith(old);prior.delete(img.dataset.asset);}
+  }
+  this.body.replaceChildren(...content.childNodes);this.body.scrollTop=top;this.sync();
   const all=this.root.querySelector('[name=group]');if(all)all.onchange=()=>this.group=all.checked;
   this.root.querySelector('select').onchange=e=>{this.filter=e.target.value;this.offset=0;this.act('page');};
  }
@@ -101,7 +114,7 @@ export class Wardrobe extends WorkPanel {
    }else{this.looks.delete(id);missed++;}
   }
   if(missed)this.o.toast('Без изменений · '+missed);
-  this.o.repaint();
+  if(!this.background)this.o.repaint();
  }
  async apply(){
   const ids=this.ready();if(!ids.length)return;

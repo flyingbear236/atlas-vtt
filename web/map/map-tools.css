@@ -13,8 +13,8 @@
 #board.is-asset-area{cursor:crosshair}
 #stage .canvas-tools .coordinate-toggle{font-size:13px;font-weight:600}
 #stage .cursor-coordinates{position:absolute;top:0;left:0;z-index:5;pointer-events:none;user-select:none;box-sizing:border-box;width:154px;max-width:100%;height:46px;padding:5px 9px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);box-shadow:0 2px 8px var(--shadow-ink);white-space:pre;font:12px/17px ui-monospace,Consolas,monospace}
-#stage #board.is-space-panning{cursor:grab}
-#stage #board.is-panning{cursor:grabbing}
+#app #stage #board:is(.is-space-panning,.is-map-hand){cursor:grab}
+#app #stage #board.is-panning{cursor:grabbing}
 .map-tools-root{display:contents}
 .map-tools-root[hidden],.map-tools-root [hidden],.map-ink-canvas[hidden],.map-transient-canvas[hidden]{display:none!important}
 .map-tools-panels{display:flex;order:-1;flex-direction:column;align-items:center;gap:6px;min-height:0;max-width:100%;overflow:auto;overscroll-behavior:contain;pointer-events:auto}

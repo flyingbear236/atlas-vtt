@@ -45,6 +45,20 @@ func (ss *Session) appearanceDigests() []string {
 	return slices.Compact(digests)
 }
 
+// Only the checked files count. An unselected TOML in the ZIP doesn't
+// turn a wardrobe update into a ruleset edit.
+func (a portableImportArchive) selectsOnlyAppearancePacks(opts portable.ImportOptions) bool {
+	if opts.Mode != "selected" || len(opts.SelectedFiles) == 0 || len(a.Characters) != 0 || a.Draft != nil {
+		return false
+	}
+	for _, name := range opts.SelectedFiles {
+		if a.AppearancePacks[name] == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // Resolve references only against common files and files already accessible
 // in this campaign. The imported ZIP and saved project contain normal JSON.
 func (a *portableImportArchive) prepareAppearance(base *Session, opts portable.ImportOptions) error {

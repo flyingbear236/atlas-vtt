@@ -46,7 +46,7 @@ export class PaintArea {
   this.button.textContent='Разместить '+text;
   const editor=this.editor;
   editor.root.querySelector('h2').textContent='Персонажи · '+text;
-  const values=editor.entries.map(e=>e[editor.recipe.mode]);
+  const values=editor.entries.map(e=>e.weight);
   const counts=shares(values,n,false);
   editor.root.querySelector('.bc-plan').innerHTML=editor.entries.map((e,i)=>'<div class="row"><span class="spacer">'+esc(editor.label(e))+'</span><b>'+counts[i]+'</b></div>').join('');
  }

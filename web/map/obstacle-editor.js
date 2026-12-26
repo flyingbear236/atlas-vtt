@@ -22,7 +22,7 @@ const isStandard=id=>Object.hasOwn(STANDARD_PRESETS,id);
 const DASH_COLORS={wall:'#ded6be',door:'#e7b579',window:'#83d9ec',custom:'#c6a9ec'};
 const DIRECTION_KEYS=['movementSide','actionSide','effectSide','movementEffectSide'];
 const VISION_ARROW_HELP='Белый штрих или значок — пропуск, чёрный штрих или серый значок — блокировка, жёлтая точка — эффект. Клин указывает сторону назначения. Наведите на стену, чтобы увидеть все значки. R — развернуть, J — асимметрия / все значки.';
-const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — прямоугольник. Ведите ПКМ, чтобы стереть. Ctrl + ПКМ + колесо меняет размер ластика. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро, рамка — выбрать несколько. Ctrl / Shift + щелчок или Shift + рамка — дополнить выбор. Ctrl + ЛКМ с перетаскиванием — выделение. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла или перетащите с Ctrl. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам. Ctrl + колесо меняет размер ластика.'};
+const TOOL_HELP={chain:'Щелчок — рисовать или разделить ребро. Два щелчка вдоль стены — заменить участок. Перетащите вершину к другой, чтобы соединить их. Ctrl + ЛКМ с перетаскиванием — прямоугольник. Ведите ПКМ, чтобы стереть. Ctrl + ПКМ + колесо меняет размер ластика. Enter / щелчок ПКМ — завершить. Escape — вернуться к сохранённым рёбрам. '+VISION_ARROW_HELP,select:'Щелчок — выбрать ребро. Тяните карту ЛКМ. Ctrl + ЛКМ — выделить рамкой, с Shift — дополнить выбор. Ctrl или Shift + щелчок — добавить или убрать ребро. Перетащите вершину к другой для соединения, с Shift — вдоль стены.',rectangle:'Укажите два угла или перетащите с Ctrl. '+VISION_ARROW_HELP,door:'Укажите начало и сторону. Shift — произвольная ширина.',window:'Укажите начало и сторону. Shift — произвольная ширина.',erase:'Зажмите кнопку и проведите по рёбрам. Ctrl + колесо меняет размер ластика.'};
 const MAX_PATCH_ENTRIES=128;
 const MAX_PATCH_BYTES=11*1024;
 const CHECKPOINT_EDGES=5;
@@ -354,7 +354,7 @@ export class ObstacleEditor{
   if(this.active&&key==='chain'&&previousMode!=='chain'&&!this.chain&&!this.pending)this.restoreChain(this.context());
   if((key==='door'||key==='window')&&this.presetValue(this.activePreset)?.kind!==key)this.setActivePreset(STANDARD_BY_KIND[key]);
   else if((key==='chain'||key==='rectangle')&&!this.presetValue(this.activePreset))this.setActivePreset(STANDARD_BY_KIND.wall);
-  this.renderSelection();this.markPreset();this.updateMode();this.focus();return true;
+  this.renderSelection();this.markPreset();this.updateMode();this.focus(key);return true;
  }
  open(){if(this.active)return true;if(!this.allowed()||!this.activate())return false;this.active=true;this.restoreChainOnOpen=true;this.refresh();this.focus();return true;}
  cancelDraft(){clearTimeout(this.checkpointTimer);this.vertexRedo=[];this.chain=null;this.nodeDrag=null;this.opening=null;this.eraseDrag=null;this.rectangleDrag=null;this.selectionDrag=null;this.hover=null;}
@@ -561,10 +561,7 @@ export class ObstacleEditor{
     this.rectangleDrag={pointerId:event.pointerId,origin:point,preview:point,context};
     this.hover=null;this.changed();return true;
    }
-   if(mode!=='select'){
-    if(!this.chooseTool('select')||this.pending){this.toast?.('Дождитесь сохранения нарисованных рёбер и повторите выделение');return true;}
-   }
-   this.selectionDrag={pointerId:event.pointerId,start:point,current:point,additive:!!event.shiftKey,control:true};
+   this.selectionDrag={pointerId:event.pointerId,start:point,current:point,additive:!!event.shiftKey};
    this.hover=null;this.changed();return true;
   }
   if(event.button===2||mode==='erase'){
@@ -583,13 +580,10 @@ export class ObstacleEditor{
    this.drawRectangle(this.chain.origin,point,this.chain.context);return true;
   }
   const id=this.nearestNode(point,geometry,radius,this.chain?.nodes);
+  // The board pans on a plain drag and resolves an edge click on release.
+  if(mode==='select'&&!id)return false;
   const segment=this.nearestSegment(point,geometry,radius,false,this.chain?.nodes);
   const additive=event.shiftKey;
-  if(mode==='select'&&!id){
-   if(segment)this.selectEdge(segment,additive);
-   else{this.selectionDrag={pointerId:event.pointerId,start:point,current:point,additive};this.hover=null;this.changed();}
-   return true;
-  }
   if(mode==='chain'&&this.chain){
    if(id){const start=this.chain.nodes[id]||geometry.nodes[id];this.nodeDrag={id,pointerId:event.pointerId,context:this.context(),start,origin:point,point:start,axis:this.nodeAxis(id,geometry),inChain:true};return true;}
    this.chainTarget(point,geometry,radius,null,segment);return true;
@@ -601,9 +595,13 @@ export class ObstacleEditor{
   }
   return true;
  }
+ selectAt(point,additive){
+  const id=this.nearestSegment(point,this.geometry(),10/this.getCamera().scale);
+  if(id||!additive)this.selectEdge(id,additive);
+ }
  selectEdge(id,additive){
   if(!additive)this.multi.clear();
-  if(this.multi.has(id))this.multi.delete(id);else this.multi.add(id);
+  if(id){if(this.multi.has(id))this.multi.delete(id);else this.multi.add(id);}
   this.renderSelection();this.changed();
  }
  openingFits(end,shift){const o=this.opening,g=this.geometry(),e=g.segments[o.id],factor=this.getState()?.mapTools?.calibration?.metersPerUnit;if(shift||!(factor>0))return true;return Math.abs(end-o.start)*distance(g.nodes[e.a],g.nodes[e.b])*factor+1e-8>=this[this.mode.value+'Width'];}
@@ -702,14 +700,13 @@ export class ObstacleEditor{
    return true;
   }
   if(this.selectionDrag?.pointerId===event.pointerId){
-   const {start,additive,control}=this.selectionDrag;this.selectionDrag=null;
+   const {start,additive}=this.selectionDrag;this.selectionDrag=null;
    if(commit&&point){
     const geometry=this.geometry();
     if(distance(start,point)*this.getCamera().scale>=3){
      if(!additive)this.multi.clear();
      for(const id of edgesInSelection(this.geometryEntries(geometry).segments,geometry.nodes,start,point))this.multi.add(id);
-    }else if(control){const id=this.nearestSegment(point,geometry,10/this.getCamera().scale);if(id){if(this.multi.has(id))this.multi.delete(id);else this.multi.add(id);}else if(!additive)this.multi.clear();}
-    else if(!additive)this.multi.clear();
+    }else{const id=this.nearestSegment(point,geometry,10/this.getCamera().scale);if(id){if(this.multi.has(id))this.multi.delete(id);else this.multi.add(id);}else if(!additive)this.multi.clear();}
     this.renderSelection();
    }
    this.changed();return true;

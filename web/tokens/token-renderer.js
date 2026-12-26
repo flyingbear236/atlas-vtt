@@ -238,7 +238,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,wardrobe,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges,emotes}){
+export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,markedTokens,wardrobe,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges,emotes}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const work=tokenBuffers(artwork),{candidates,items,pinned,finals,headings}=work;
@@ -258,6 +258,8 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
  for(const id of moving)if(tokens[id]?.floorId===floorId)candidates.set(id,tokens[id]);
  for(const [id,r] of npc||[])if(r.plan.token.floorId===floorId&&tokens[id])candidates.set(id,tokens[id]);
  if(drag?.type==='token'&&tokens[drag.id]?.floorId===floorId)candidates.set(drag.id,tokens[drag.id]);
+ const group=drag?.type==='tokenGroup'&&drag.floorId===floorId?drag.members:null;
+ if(group)for(const id of group.keys())if(tokens[id]?.floorId===floorId)candidates.set(id,tokens[id]);
  let animating=false,hoveredId,portraitCount=0;
  const addItem=(t,v,history,checkVisibility=false)=>{
   const diameter=t.size*camera.scale,x=(v.x-camera.x)*camera.scale,y=(v.y-camera.y)*camera.scale;
@@ -271,7 +273,7 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
   const character=t.characterInstanceId;
   const fitting=!history&&wardrobe?.get(character);
   if(fitting)t={...t,appearance:fitting.appearance,asset:fitting.avatarAssetId};
-  const marked=!history&&(t.id===selected||!!character&&(character===selectedCharacterId||markedCharacters?.has(character)));
+  const marked=!history&&(t.id===selected||markedTokens?.has(t.id)||!!character&&(character===selectedCharacterId||markedCharacters?.has(character)));
   const highlighted=!history&&!!character&&character===hoveredCharacterId;
   if(!t.asset&&t.appearance)portraitCount++;
   items.push({t,history,x,y,diameter,outside,name,marked,highlighted,alpha:opacity,heading:v.heading});
@@ -282,7 +284,8 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
   const v=compatible?prior:{x:t.x,y:t.y};
   v.floorId=t.floorId;v.transitionRevision=t.transitionRevision;
   if(initiative?.inCombat&&v.remotePositions)delete v.remotePositions;
-  const autonomous=npc?.get(t.id),local=drag?.id===t.id&&(!autonomous||drag.moved)?drag:null,final=finals.get(t.id),passage=confirmedCombatMoves?.get(t.id);
+  const origin=group?.get(t.id);
+  const autonomous=npc?.get(t.id),local=origin||(drag?.id===t.id&&(!autonomous||drag.moved)?drag:null),final=finals.get(t.id),passage=confirmedCombatMoves?.get(t.id);
   let pose=local||final||autonomous?.pose,heading=local?.angle??(aim?.id===t.id?aim.steering.angle:headings.get(t.id))??autonomous?.pose.heading,movingPosition=false;
   if(!local&&passage){
    pose=confirmedCombatPose(passage,now);
@@ -291,7 +294,7 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
    else movingPosition=true;
   }
   if(pose){
-   v.x=pose.x;v.y=pose.y;v.vx=v.vy=0;
+   v.x=origin?origin.x+drag.dx:pose.x;v.y=origin?origin.y+drag.dy:pose.y;v.vx=v.vy=0;
    v.targetX=v.x;v.targetY=v.y;
    delete v.remotePositions;
   }else movingPosition=followTokenPosition(v,t,now,delta,correct);

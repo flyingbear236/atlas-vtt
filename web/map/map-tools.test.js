@@ -275,6 +275,7 @@ function wizardRuntime(){
  const control=()=>({hidden:false,value:'',checked:false,disabled:false,textContent:'',classList:{remove(){}},focus(){},select(){}});
  Object.assign(r,{isGM:()=>gm,beforeActivate:()=>true,changed(){},queue(type,payload){if(!accept)return false;queued.push({type,payload});return true;},resetGridPreference(){reset++;},buttons:{},root:{hidden:false,contains:()=>true},mode:'',wizard:null,rulerHelp:control(),wizardPanel:control(),wizardProgress:control(),wizardTitle:control(),wizardText:control(),wizardFields:control(),wizardGridOptions:control(),wizardBack:control(),wizardNext:control(),wizardLengthLabel:control(),wizardLength:control(),wizardUnit:control(),wizardVisible:control(),wizardMessage:control(),refreshBrush(){}});
  const style=new Map();
+ r.board.classList={toggle(key,on){this[key]=on;},remove(key){delete this[key];}};
  Object.assign(r.board,{style:{setProperty:(name,value)=>style.set(name,value),removeProperty:name=>style.delete(name),getPropertyValue:name=>style.get(name)||''},focus(){},setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0})});
  return {r,queued,reset:()=>reset,setGM:value=>gm=value,setAccept:value=>accept=value};
 }
@@ -283,18 +284,56 @@ function pickReference(r){
  assert.equal(r.pointerDown(evt(10,20)),true);assert.equal(r.pointerUp(evt(310,21),true),true);assert.equal(r.wizard.step,2);
  r.wizardLength.value='300';r.wizardUnit.value='cm';r.updateWizardInput();assert.equal(r.wizardNext.disabled,false);r.wizardNextStep();assert.equal(r.wizard.step,3);
 }
+test('V toggles pan from the sidebar and Space is temporary during targeting',async()=>{
+ const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const {r}=wizardRuntime(),request={preparation:true},chain={last:'A'};
+ const c={state:{},canvas:r.board,mapTools:r,previewSwitchPending:false,workspaceActive:()=>true,objectPointer:null,
+  textControl:target=>target.editable,document:{querySelector:()=>null},hideAreaInspection(){},objectPresentation:{pointer(){}},
+  dirty:false,actionTargetPicker:{request},obstacleEditor:{chain}};
+ c.canvas.classList.add=key=>c.canvas.classList[key]=true;
+ r.beforeActivate=()=>assert.fail('pan cannot exit the active editor');
+ runInNewContext(source.slice(source.indexOf('let spacePressed='),source.indexOf("document.addEventListener('keydown',e=>{if(handleMapToolShortcut")),c);
+ const press=(code,mods={})=>c.handleMapToolShortcut({code,target:{},preventDefault(){},...mods});
+ assert.equal(press('KeyV'),true);assert.equal(r.hand,true);
+ press('KeyV',{repeat:true});assert.equal(r.hand,true);
+ press('KeyV');assert.equal(r.hand,false);
+ assert.equal(press('KeyV',{ctrlKey:true}),false);
+ assert.equal(press('KeyV',{target:{editable:true}}),false);
+ const button={closest:()=>true};
+ c.canvas.matches=()=>false;
+ assert.equal(press('Space',{target:button}),false);
+ c.canvas.matches=selector=>selector===':hover';
+ assert.equal(press('Space',{target:button}),true);assert.ok(c.canvas.classList['is-space-panning']);
+ c.releaseSpace();assert.ok(!c.canvas.classList['is-space-panning']);
+ assert.equal(r.hand,false);assert.equal(c.actionTargetPicker.request,request);assert.equal(c.obstacleEditor.chain,chain);
+});
+
+test('panel pointer defaults are independent and restore explicit choices after editor cleanup',()=>{
+ const {r}=wizardRuntime();
+ r.restorePointer('obstacles');assert.ok(!r.hand);
+ r.restorePointer('bestiary');assert.equal(r.hand,true);
+ r.activate('cursor');
+ r.restorePointer('obstacles');r.activate('hand');
+ r.deactivate();r.restorePointer('bestiary');assert.equal(r.hand,false);
+ r.restorePointer('obstacles');assert.equal(r.hand,true);
+ r.restorePointer('');assert.equal(r.hand,false);
+ r.restorePointer('obstacles');assert.equal(r.board.classList['is-map-hand'],true);
+});
+
 test('Escape closes map panels without switching Hand to Cursor',()=>{
  const {r}=wizardRuntime();
  Object.assign(r,{areaPanel:{hidden:false},areasButton:{focus(){}},tracker:{hidden:true}});
  r.activate('hand');
- assert.equal(r.mode,'hand');
+ assert.equal(r.hand,true);
  assert.equal(r.escape({target:r.board}),true);
  assert.equal(r.areaPanel.hidden,true);
  assert.equal(r.escape({target:r.board}),false);
  r.activate('hand');
- assert.equal(r.mode,'hand');
- assert.equal(r.board.style.getPropertyValue('--map-tool-cursor'),'grab');
+ assert.equal(r.hand,true);
+ assert.equal(r.board.classList['is-map-hand'],true);
  r.activate('cursor');
+ assert.equal(r.hand,false);
  assert.equal(r.mode,'');
  assert.equal(r.board.style.getPropertyValue('--map-tool-cursor'),'');
 });
@@ -327,6 +366,12 @@ test('manual area is queued only after a calibrated GM picks a point; Escape can
  setGM(false);r.startManualArea();assert.equal(r.mode,'');setGM(true);
  r.startManualArea();assert.equal(r.mode,'area');assert.equal(r.escape({target:r.board}),true);assert.equal(r.manualAreaDraft,null);assert.equal(queued.length,0);
  r.startManualArea();const event={clientX:12,clientY:34,pointerId:1,button:0,preventDefault(){}};
+ const area=r.manualAreaDraft;
+ r.beforeActivate=()=>assert.fail('switching the pointer must preserve the editor');
+ r.activate('hand');
+ assert.equal(r.pointerDown(event),false);assert.equal(queued.length,0);
+ r.activate('cursor');
+ assert.equal(r.mode,'area');assert.equal(r.manualAreaDraft,area);
  assert.equal(r.pointerDown(event),true);assert.equal(r.mode,'');assert.equal(queued.length,1);
  assert.deepEqual(queued[0],{type:'areaCreate',payload:{manualArea:{effectId:'burning',radiusMeters:3,durationMs:-1,color:'#e2a36e',visible:false,tickAt:'turn_start',retainOnExit:true,sourceFields:{'source.damage':15},center:{x:12,y:34},floorId:'f'}}});
  assert.equal(r.pointerDown(event),false);assert.equal(queued.length,1);
@@ -356,23 +401,42 @@ test('inside aura supports a per-recipient interval only for periodic effects',(
 });
 
 // Exercise the actual canvas routing and shared token-drag setup without a browser.
-test('hand tool selects and drags allowed tokens; empty map and forced pan keep panning',async()=>{
+test('cursor drags allowed tokens, hand and temporary pan take priority over tokens and aiming',async()=>{
  const {readFileSync}=await import('node:fs');
  const {runInNewContext}=await import('node:vm');
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const start=source.indexOf('function beginTokenDrag('),end=source.indexOf('function discardMovement(',start);
  assert.ok(start>=0&&end>start);
  const token={id:'a',characterInstanceId:'hero',floorId:'f',x:10,y:15},calls=[];
- const context={performance:{now:()=>100},canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'hand',combatTracker:{picking:false},gesture:null},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
+ const context={performance:{now:()=>100},canvas:{},state:{scene:{id:'s'},initiative:{inCombat:false}},previewSwitchPending:false,transitionFollow:null,drag:null,mapTools:{mode:'',combatTracker:{picking:false},gesture:null,pointerDown:()=>false},spacePressed:false,actionTargetPicker:{request:null},camera:{x:0,y:0,scale:1},currentFloorID:'f',selected:null,dirty:false,
   socket:{readyState:1},WebSocket:{OPEN:1},pendingActiveSwitch:null,confirmedCombatMoves:new Set(),outbox:null,positionOutbox:null,
   sceneTree:{closeFloorVisibility(){}},npcManager:{mode:''},npcPlayback:{plans:new Map()},
   setControlCursor(){},flushIdleAim(){},controlledToken:()=>null,lookTokenPose:t=>t,queuedPose:()=>null,
   pendingLookAngle:()=>0,probeLookAngle(){},steeringState:()=>({}),rpgContext:'',
   hideAreaInspection(){},point:e=>({x:e.x,y:e.y}),targetedTokenAt:()=>token,canMove:()=>true,isEditorView:()=>false,
-  captureMapPointer(){},objectPresentation:{hideHover(){}},obstacleEditor:{},startMapPan(){calls.push('pan');},
+  captureMapPointer(){},objectPresentation:{hideHover(){}},obstacleEditor:{pointerDown:()=>false},startMapPan(){calls.push('pan');},
+  bestiary:{},pendingGeometry:null,selectedElement:null,selectElement(){},selectedTransition:'',fillTransitionProperties(){},
+  previewElement:()=>null,elementPreviewTransforms(){},
   activatePlayerToken(t){context.selected=t.id;calls.push('select');},select(id){context.selected=id;calls.push('select');},tokenMovementError,showMovementNotice:(_,msg)=>calls.push(msg)};
  runInNewContext(source.slice(start,end),context);
- const down=(button=0)=>context.canvas.onpointerdown({button,x:12,y:18,preventDefault(){}});
+ const down=(button=0,ctrlKey=false)=>context.canvas.onpointerdown({button,x:12,y:18,pointerId:1,ctrlKey,preventDefault(){}});
+ context.mapTools.hand=true;context.actionTargetPicker.request={preparation:true};
+ down();assert.deepEqual(calls.splice(0),['pan']);
+ context.npcMapPoint=()=>({x:12,y:18});
+ down(0,true);
+ assert.equal(runInNewContext('mapFrame.id',context),1);
+ runInNewContext('mapFrame=null',context);
+ context.mapTools.hand=false;context.actionTargetPicker.request=null;
+ context.pauseRpgCamera=()=>{};context.scheduleViewportSave=()=>{};
+ runInNewContext('toolPointer={id:1,x:12,y:18}',context);
+ context.camera.scale=2;
+ const move=(x,y,buttons)=>context.panDuringToolDrag({pointerId:1,clientX:x,clientY:y,buttons});
+ assert.equal(move(16,22,5),true);
+ assert.deepEqual(context.camera,{x:-2,y:-2,scale:2});
+ assert.equal(move(18,26,1),false);
+ context.spacePressed=true;assert.equal(move(14,22,1),true);
+ context.spacePressed=false;context.camera.scale=1;
+ assert.deepEqual(context.camera,{x:0,y:0,scale:1});
  down();assert.equal(context.selected,'a');assert.equal(context.drag.type,'token');assert.equal(context.drag.dx,2);assert.equal(context.drag.dy,3);assert.deepEqual(calls,['select']);
  context.drag=null;context.canMove=()=>false;down();assert.equal(calls.at(-1),'pan');
  context.canMove=()=>true;context.spacePressed=true;down();assert.equal(calls.at(-1),'pan');
@@ -380,4 +444,70 @@ test('hand tool selects and drags allowed tokens; empty map and forced pan keep 
  context.targetedTokenAt=()=>null;down();assert.equal(calls.at(-1),'pan');
  context.targetedTokenAt=()=>token;context.state.initiative={inCombat:true,entries:[]};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Персонаж не участвует в бою');
  context.state.initiative.inCombat=false;context.state.characterDisplays={hero:{combatStatus:{block:true,label:'Нельзя перемещаться'}}};down();assert.equal(context.drag,null);assert.equal(calls.at(-1),'Нельзя перемещаться');
+});
+
+test('bestiary hand pans the background, picks a token, frames and drags the group on one floor',async()=>{
+ const {readFileSync}=await import('node:fs'),{runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)+1));
+ const token=(id,x,floorId='f')=>({id,x,y:10,characterInstanceId:'char'+id,floorId});
+ const tokens={a:token('a',10),b:token('b',30),c:token('c',10,'other'),d:token('d',80)};
+ const calls=[],batches=[],canvas={focus(){},hasPointerCapture:()=>false,classList:{add(){},remove(){}}};
+ const selection=new Set(),bestiary={opened:true,loaded:true,tab:'collection',explorer:{selection,clearSelection(){selection.clear();}},syncSelection(){},
+  showKeys(tab,folder,keys,mode='replace'){
+   this.tab=tab;if(mode==='replace')selection.clear();
+   for(const k of keys)if(mode==='toggle'&&selection.has(k))selection.delete(k);else selection.add(k);
+  },
+  selected:()=>Array.from(selection,key=>{const t=tokens[key.slice(2)];return {tokenId:t.id,id:t.characterInstanceId,floorId:t.floorId};})};
+ const c={canvas,bestiary,state:{scene:{id:'s'},tokens,tokenCatalog:tokens,initiative:{realtimeMoveEpoch:4}},
+  camera:{scale:2,x:0,y:0},currentFloorID:'f',visuals:new Map(),sceneUI:{role:'build',current:'bestiary'},
+  mapTools:{hand:true,mode:'',combatTracker:{},administrativeMovement:()=>true,pointerMove:()=>false},
+  obstacleEditor:{editing:()=>false,pointerMove:()=>false},areaEditor:{move:()=>false},npcManager:{up:()=>false},
+  positionOutbox:{data:{queue:[]},enqueueMany:commands=>batches.push(commands)},outbox:null,stopped:false,
+  socket:{readyState:1},WebSocket:{OPEN:1},pendingActiveSwitch:null,confirmedCombatMoves:new Set(),npcPlayback:{plans:new Map()},
+  transitionFollow:null,transitionDraft:null,actionTargetPicker:{request:null},assetAreaTool:false,previewSwitchPending:null,drag:null,
+  planPan:null,spacePressed:false,dirty:false,objectPointer:null,targetHover:null,sceneTree:{closeFloorVisibility(){}},
+  hideAreaInspection(){},setControlCursor(){},flushIdleAim(){},objectPresentation:{pointer(){},hideHover(){}},
+  pauseRpgCamera(){},scheduleViewportSave(){},renderDiagnostics:{count(){}},isEditorView:()=>true,canMove:()=>true,navigationToken:id=>tokens[id],
+  point:e=>({x:e.clientX,y:e.clientY}),targetedTokenAt:(x,y)=>Object.values(tokens).find(t=>t.x===x&&t.y===y),
+  performance:{now:()=>1},queuedPose:()=>null,lookTokenPose:t=>t,steeringState:()=>({}),pendingLookAngle:()=>0,probeLookAngle(){},
+  toast:m=>calls.push(m),select(id,keep){assert.equal(keep,true);c.selected=id;},selected:null,rpgContext:''};
+ runInNewContext([
+  block('function npcMapPoint(','function acceptNPCPlans('),
+  block('function captureMapPointer(','function resetMapPan('),
+  block('function beginTokenDrag(','function discardMovement('),
+  block('canvas.onpointermove=e=>','function endDrag('),
+  block('canvas.onpointerup=e=>','canvas.onauxclick=e=>')
+ ].join('\n'),c);
+ const fire=(type,x,y,options={})=>canvas['onpointer'+type]({pointerId:1,button:0,buttons:1,clientX:x*2,clientY:y*2,preventDefault(){},...options});
+ fire('down',0,0);assert.equal(c.drag.type,'pan');fire('up',0,0);
+ fire('down',10,10,{shiftKey:true});assert.equal(c.drag.type,'pan');fire('up',10,10);
+ fire('down',10,10);fire('up',10,10);
+ assert.equal(bestiary.tab,'scene');assert.deepEqual([...selection],['t:a']);assert.equal(c.selected,null);
+ fire('down',0,0);fire('move',12,4);fire('up',12,4);
+ assert.deepEqual([...selection],['t:a']);assert.equal(c.camera.x,-12);
+ c.camera.x=c.camera.y=0;
+ fire('down',0,0);fire('up',0,0);assert.equal(selection.size,0);
+ fire('down',40,20,{ctrlKey:true});fire('move',0,0);fire('up',0,0);
+ assert.deepEqual([...selection],['t:a','t:b']);
+ fire('down',30,10);fire('move',42,17);
+ assert.equal(c.drag.type,'tokenGroup');assert.equal(c.drag.dx,12);assert.equal(c.drag.dy,7);
+ assert.equal(c.camera.x,0);assert.equal(batches.length,0);
+ fire('up',45,20);
+ assert.deepEqual(batches.flat().map(cmd=>[cmd.type,cmd.token.id,cmd.token.x,cmd.token.y,cmd.realtimeMoveEpoch]),[
+  ['final','a',25,20,4],['final','b',45,20,4]]);
+ fire('down',10,10);fire('move',50,50);fire('cancel',50,50);
+ assert.equal(c.drag,null);assert.equal(batches.length,1);
+ fire('down',10,10);fire('move',50,50);tokens.b.transitionRevision=1;fire('up',60,50);
+ assert.equal(batches.length,1);assert.match(calls.pop(),/Состав группы/);
+ c.mapTools.administrativeMovement=()=>false;
+ c.tokenMovementError=tokenMovementError;c.canMoveTokenSegment=(_state,_floor,from)=>from.x<20;
+ fire('down',10,10);fire('move',18,12);fire('up',18,12);
+ assert.equal(batches.length,1);assert.match(calls.pop(),/не может пройти/);
+ c.mapTools.administrativeMovement=()=>true;
+ fire('down',10,10);fire('up',10,10);
+ assert.deepEqual([...selection],['t:a']);
+ fire('down',10,10);fire('move',17,12);
+ assert.equal(c.drag.type,'token');assert.equal(c.drag.pointerX,17);assert.equal(c.drag.pointerY,12);
+ assert.equal(c.selected,'a');assert.ok(bestiary.opened);
 });

@@ -3,7 +3,9 @@ import {popupClose} from '../ui/popup-close.js';
 import {libraryParent,libraryBasename,ViewportPreviews} from './library-explorer.js';
 
 import {FolderNavigation} from './folder-navigation.js';
-import {mediaLayout,icon,folderArt} from './media-layout.js';
+import {mediaLayout,folderArt,pickerFolderArt} from './media-layout.js';
+import {viewSize,tileView,galleryWindow,returnWindowMs} from './scene-explorer.js';
+import {icon as glyph} from './bestiary-layout.js';
 const special=new Set(['@all','@fav']);
 const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
 const el=(tag,cls='',text='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;};
@@ -57,24 +59,49 @@ export class CampaignMediaLibrary {
   this.pickerConfirm.className='primary media-picker-confirm';this.pickerConfirm.hidden=true;
   this.dropzone=this.buildDropzone();
   u.mediaPane.prepend(this.title);
-  u.mediaPane.querySelector('.media-foot').append(this.dropzone,this.status);
-  u.mediaClose.onclick=()=>this.close();
+  u.actions.prepend(this.dropzone);
+  u.uploadSlot.append(this.dropzone.firstElementChild);
+  u.footer.prepend(this.status);
+  u.close.onclick=u.pickerClose.onclick=()=>this.close();
   u.treeOptions.onclick=()=>treeMenu(u.treeOptions.getBoundingClientRect());
+  u.newFloor.onclick=()=>tree.createFloor();
+  u.toggleTree.onclick=()=>{
+   const tree=u.treePane.querySelector('.scene-tree');
+   if(!u.treePane.hidden)this.treeScroll=tree.scrollTop;
+   u.split.visible(u.treePane.hidden);
+   if(!u.treePane.hidden)tree.scrollTop=this.treeScroll;
+  };
+  u.library.onclick=()=>this.switchTab('');
+  u.allFiles.onclick=()=>this.switchTab('@all');
+  u.favTab.onclick=()=>this.switchTab('@fav');
+  u.clearSelection.onclick=()=>{this.selection.clear();this.anchor='';this.syncSelection();};
+  u.preview.onclick=()=>this.showPreview(this.chosenFiles()[0]);
+  u.more.onclick=()=>{
+   const r=u.more.getBoundingClientRect();
+   this.tree.menu([[u.treePane.hidden?'Показать дерево':'Скрыть дерево',u.toggleTree.onclick],
+    ['Загрузить изображения или ZIP',()=>u.uploadSlot.firstElementChild.click()],
+    ['Загрузить папку',()=>this.dropzone.firstElementChild.click()],
+    ['Создать папку',()=>u.newFolder.click(),u.newFolder.disabled],
+    ['Вставить',()=>this.pasteFolder(),!this.clipboard.length||this.folder==='@fav'],
+    null,['Подсказки',u.help.onclick]],r.right,r.bottom);
+  };
+  u.help.onclick=()=>this.toast('Двойной щелчок открывает папку или изображение. Перетащите изображение на карту или слой. Ctrl и Shift расширяют выбор, ПКМ открывает действия.');
   this.search.oninput=()=>{this.selection.clear();this.anchor='';this.query=this.search.value;this.resetScroll();this.renderResults();};
   u.sort.onchange=()=>{this.sort=u.sort.value;this.resetScroll();this.renderResults();};
   u.newFolder.onclick=()=>this.newFolder();
   u.selectAll.onclick=()=>{this.selection=new Set(this.visiblePaths);this.syncSelection();};
   u.copySelected.onclick=()=>this.copy();
+  u.paste.onclick=()=>this.pasteFolder();
   u.placeSelected.onclick=()=>this.placePaths(this.chosenFiles());
   u.favorites.onclick=()=>this.changeFolder(this.folder==='@fav'?'':'@fav');
   this.navigation=new FolderNavigation(u,this);
   for(const b of u.viewMenu.querySelectorAll('[data-view]'))b.onclick=()=>{this.setView(b.dataset.view);u.viewMenu.open=false;};
-  u.tileSize.oninput=()=>this.setView('medium',u.tileSize.valueAsNumber);
-  this.bindSplit();
+  u.tileSize.oninput=()=>this.setView(tileView(u.tileSize.valueAsNumber),u.tileSize.valueAsNumber,false);
+  u.tileSize.onchange=()=>this.saveView();
   this.scroll.oncontextmenu=e=>{
    if(this.picker||e.target.closest('.asset'))return;
    e.preventDefault();
-   this.tree.menu([['Создать папку',()=>this.newFolder(),this.folder==='@fav'],['Вставить',()=>this.pasteFolder(),!this.clipboard.length||this.folder==='@fav'],['Выбрать всё',()=>u.selectAll.click()]],e.clientX,e.clientY);
+   this.tree.menu([['Создать папку',()=>this.newFolder(),u.newFolder.disabled],['Вставить',()=>this.pasteFolder(),!this.clipboard.length||this.folder==='@fav'],['Выбрать всё',()=>u.selectAll.click()]],e.clientX,e.clientY);
   };
   this.onScroll=()=>{if(!this.opened||this.frame)return;this.frame=requestAnimationFrame(()=>{this.frame=0;this.drawWindow();});};
   this.scroll.addEventListener('scroll',this.onScroll,{passive:true});this.ro=new ResizeObserver(this.onScroll);
@@ -91,33 +118,41 @@ export class CampaignMediaLibrary {
   this.bindDrag();
   this.pickerUpload=el('button','media-picker-upload subtle','Перетащите изображение или загрузите файл');this.pickerUpload.type='button';this.pickerUpload.hidden=true;
   this.pickerInput=input('file');this.pickerInput.accept='image/*';this.pickerInput.hidden=true;this.pickerUpload.onclick=()=>this.pickerInput.click();this.pickerInput.onchange=()=>{const file=this.pickerInput.files?.[0];this.pickerInput.value='';if(file)this.uploadForPicker(file);};this.pickerUpload.ondragover=e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();};this.pickerUpload.ondrop=e=>{e.preventDefault();const file=e.dataTransfer?.files?.[0];if(file)this.uploadForPicker(file);};
-  u.mediaPane.querySelector('.media-foot').append(this.pickerUpload,this.pickerInput,this.pickerConfirm);
+  u.footer.append(this.pickerUpload,this.pickerInput,this.pickerConfirm);
  }
- bindSplit(){
-  const {splitResize:h,treePane}=this.ui;
-  let drag;
-  const size=width=>{
-   this.treeWidth=Math.max(222,Math.min(this.mount.clientWidth-210,width));
-   this.mount.style.setProperty('--tree-width',this.treeWidth+'px');
-  };
-  h.onpointerdown=e=>{
-   if(e.button!==0)return;
-   drag={x:e.clientX,w:treePane.offsetWidth,id:e.pointerId};
-   h.setPointerCapture(e.pointerId);e.preventDefault();
-  };
-  h.onpointermove=e=>{if(drag?.id===e.pointerId)size(drag.w+e.clientX-drag.x);};
-  h.onpointerup=h.onpointercancel=h.onlostpointercapture=()=>{if(drag)this.savePrefs();drag=null;};
-  h.onkeydown=e=>{
-   if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();size(treePane.offsetWidth+(e.key==='ArrowRight'?16:-16));this.savePrefs();}
-  };
+ switchTab(tab){
+  const current=special.has(this.folder)?this.folder:'';
+  if(current===tab)return;
+  // At most three sets of paths. Never hold thumbnails or references to a previous catalog.
+  const tree=this.ui.treePane.querySelector('.scene-tree');
+  this.tabViews.set(current,{folder:this.folder,history:this.history,index:this.index,query:this.query,sort:this.sort,
+   selection:this.selection,anchor:this.anchor,scroll:this.scroll.scrollTop,treeScroll:this.ui.treePane.hidden?this.treeScroll:tree.scrollTop});
+  const previous=this.tabViews.get(tab);
+  this.tabViews.delete(tab);
+  let folder=previous?.folder||tab;
+  while(folder&&!special.has(folder)&&!this.dirs.has(folder))folder=libraryParent(folder);
+  this.folder=folder;this.history=previous?.history||[folder];this.index=previous?.index||0;
+  this.history[this.index]=folder;
+  this.query=this.search.value=previous?.query||'';
+  this.sort=this.sortControl.value=previous?.sort||'name';
+  this.selection=previous?.selection||new Set();
+  this.anchor=previous?.anchor||'';
+  this.savedScroll=previous?.scroll||0;
+  this.renderAddress();this.renderResults();this.savePrefs();
+  tree.scrollTop=this.treeScroll=previous?.treeScroll||0;
+  this.keyArea='library';
  }
- setView(view,tile){
-  this.view=view;this.tile=tile??({small:68,medium:108,large:150,list:108})[view];
-  this.ui.viewIcon.innerHTML=icon(view==='list'?'list':'tiles');
-  this.ui.tileSize.value=this.tile;this.grid.dataset.view=view;
-  this.grid.style.setProperty('--tile',this.tile+'px');
-  for(const b of this.ui.viewMenu.querySelectorAll('[data-view]'))b.classList.toggle('active',b.dataset.view===view);
-  this.drawWindow();this.savePrefs();
+ setView(view,tile,save=true){
+  this.view=view;this.tile=tile??viewSize[view]??this.tile;
+  this.grid.dataset.view=view;
+  this.ui.showView(view,this.tile);
+  this.onScroll();
+  if(save)this.saveView();
+ }
+ saveView(){
+  if(this.picker)return;
+  this.ui.split.rememberView(this.view,this.tile);
+  this.savePrefs();
  }
  restorePrefs(){
   const key=this.identity();if(key===this.lastIdentity)return;
@@ -127,31 +162,74 @@ export class CampaignMediaLibrary {
   let p;
   try{p=JSON.parse(localStorage.getItem('atlas-media-v1/'+key));}catch{}
   this.prefs={favorites:Array.isArray(p?.favorites)?p.favorites.slice(0,10000):[]};
-  this.folder=typeof p?.folder==='string'&&!['@all','@recent'].includes(p.folder)?p.folder:'';
+  this.folder=typeof p?.folder==='string'&&p.folder!=='@recent'?p.folder:'';
   this.history=[this.folder];this.index=0;
-  this.treeWidth=Number(p?.treeWidth)||274;
-  this.mount.style.setProperty('--tree-width',this.treeWidth+'px');
-  this.setView(['small','medium','large','list'].includes(p?.view)?p.view:'small',p?.view&&p.tile>=64&&p.tile<=164?Number(p.tile):undefined);
+  this.tabViews=new Map();
+  this.savedScroll=this.treeScroll=0;
+  this.setView(['small','medium','large','list'].includes(p?.view)?p.view:'small',p?.view&&p.tile>=64&&p.tile<=164?Number(p.tile):76,false);
  }
  savePrefs(){
   if(!this.lastIdentity||this.picker)return;
-  try{localStorage.setItem('atlas-media-v1/'+this.lastIdentity,JSON.stringify({...this.prefs,folder:this.folder,view:this.view,tile:this.tile,treeWidth:this.treeWidth}));}catch{}
+  try{localStorage.setItem('atlas-media-v1/'+this.lastIdentity,JSON.stringify({...this.prefs,folder:this.folder,view:this.view,tile:this.tile}));}catch{}
  }
  async open(){
   if(this.opened||!this.allowed()&&!this.picker?.restricted)return;
+  if(this.returnTimer){
+   clearTimeout(this.returnTimer);this.returnTimer=null;
+   if(this.picker||this.identity()!==this.lastIdentity||this.latestRevision>this.catalog.revision)this.discardWindow();
+  }
   this.restorePrefs();this.opened=true;this.mount.hidden=false;
-  if(!this.picker){this.openTree(this.ui.treePane);this.toggle.classList.add('active');this.toggle.setAttribute('aria-pressed','true');}
+  if(!this.picker){
+   const prefs=this.ui.split.open(this.lastIdentity,this.view,this.tile);
+   this.setView(prefs.view,prefs.tile,false);
+   this.openTree(this.ui.treePane);
+   this.ui.treePane.querySelector('.scene-tree').scrollTop=this.treeScroll=this.tree.layerScroll??this.treeScroll;
+   this.toggle.classList.add('active');this.toggle.setAttribute('aria-pressed','true');
+  }
+  this.renderAddress();
   this.keyArea='library';this.ro.observe(this.scroll);
-  this.previewLoader=new ViewportPreviews((path,signal)=>this.image(path,'thumb',signal));
+  if(this.previewLoader){
+   for(const [path,card] of this.cards)if(card.img)this.previewLoader.observe(card.img,path);
+   this.drawWindow(this.savedScroll);
+   this.scroll.scrollTop=this.savedScroll;this.savedScroll=undefined;
+   this.syncSelection();
+  }else{
+   this.previewLoader=new ViewportPreviews((path,signal)=>this.image(path,'thumb',signal));
+   if(!this.picker){
+    const u=this.ui;
+    u.mediaCount.textContent=u.mediaCount.title=u.mediaMeta.textContent='';
+    u.selectAll.disabled=u.paste.disabled=true;u.paste.hidden=false;
+    u.copySelected.hidden=u.preview.hidden=u.placeSelected.hidden=u.clearSelection.hidden=true;
+   }
+  }
   this.mount.focus({preventScroll:true});await this.refresh();
  }
  closePanel(){
   if(!this.opened)return;
+  if(!this.picker){
+   this.savedScroll=this.scroll.scrollTop;
+   const tree=this.ui.treePane.querySelector('.scene-tree');
+   if(tree){
+    if(!this.ui.treePane.hidden)this.treeScroll=tree.scrollTop;
+    this.tree.layerScroll=this.treeScroll;
+   }
+   this.ui.split.close();
+  }
   this.opened=false;this.generation++;this.refreshController?.abort();this.operationController?.abort();this.closePreview();this.issuesModal?.close();
   this.pendingReveal=null;this.finishDrag();this.tree.closeMenu();this.ui.viewMenu.open=false;
-  this.ro.disconnect();cancelAnimationFrame(this.frame);this.frame=0;this.previewLoader?.destroy();this.previewLoader=null;
-  this.cards.clear();this.grid.replaceChildren();this.mount.hidden=true;
+  this.ro.disconnect();cancelAnimationFrame(this.frame);this.frame=0;
+  if(!this.picker&&this.ready&&!this.busy&&this.allowed()&&this.identity()===this.lastIdentity&&this.latestRevision<=this.catalog.revision){
+   this.previewLoader.pause();
+   this.returnTimer=setTimeout(()=>this.discardWindow(),returnWindowMs);
+  }else this.discardWindow();
+  this.mount.hidden=true;
   this.toggle.classList.remove('active');this.toggle.setAttribute('aria-pressed','false');this.savePrefs();
+ }
+ discardWindow(){
+  clearTimeout(this.returnTimer);this.returnTimer=null;
+  this.previewLoader?.destroy();this.previewLoader=null;
+  this.cards.clear();this.grid.replaceChildren();this.grid.style.top=this.spacer.style.height='';
+  this.visible=[];this.visiblePaths=[];this.ready=false;this.ui.emptyGallery.hidden=true;
  }
  async openPicker({title='Выбрать изображение',variant='artwork.png',restricted=false,list,image,onLocalFile}={}){
   if(this.picker||this.busy||(!restricted&&!this.allowed()))return null;
@@ -174,16 +252,42 @@ export class CampaignMediaLibrary {
  }
  async importRaw(files,dest,signal){const form=new FormData();for(const f of files){form.append((/\.zip$/i.test(f.name)?'zip:':'file:')+(f.webkitRelativePath||f.name),f,f.name);}return this.request('/import?'+new URLSearchParams({folder:dest}),form,signal);}
  close(){if(this.picker){this.finishPicker(null);return;}this.closePanel();}
- closeAll(){if(this.picker){this.picker.previous.open=false;this.finishPicker(null);}this.closePanel();}
- updateContext(){if(this.picker){if(this.identity()!==this.lastIdentity||(!this.picker.restricted&&!this.allowed()))this.closeAll();return;}if(!this.allowed())this.close();}
- changed(revision){this.latestRevision=Math.max(this.latestRevision,Number(revision)||0);if(this.opened&&!this.picker?.restricted&&!this.busy&&this.latestRevision>this.catalog.revision)this.refresh();}
- async refresh(){if(!this.opened)return;if(this.busy){this.refreshPending=true;return;}this.refreshController?.abort();const controller=new AbortController();this.refreshController=controller;const g=this.generation;this.status.textContent='Загрузка каталога…';try{const data=this.picker?.restricted?await this.picker.list(controller.signal):await this.request('',undefined,controller.signal);if(this.opened&&g===this.generation&&!controller.signal.aborted)this.accept(data);}catch(e){if(!controller.signal.aborted&&this.opened)this.report(e);}finally{if(this.refreshController===controller){this.refreshController=null;if(this.status.textContent==='Загрузка каталога…')this.status.textContent='';}}}
+ closeAll(){if(this.picker){this.picker.previous.open=false;this.finishPicker(null);}this.closePanel();if(this.returnTimer)this.discardWindow();}
+ updateContext(){if(this.picker){if(this.identity()!==this.lastIdentity||(!this.picker.restricted&&!this.allowed()))this.closeAll();return;}if(!this.allowed())this.closeAll();}
+ changed(revision){
+  this.latestRevision=Math.max(this.latestRevision,Number(revision)||0);
+  if(this.latestRevision<=this.catalog.revision)return;
+  if(this.returnTimer)this.discardWindow();
+  if(this.opened&&!this.picker?.restricted&&!this.busy)this.refresh();
+ }
+ async refresh(){
+  if(!this.opened)return;
+  if(this.busy){this.refreshPending=true;return;}
+  this.refreshController?.abort();
+  const controller=this.refreshController=new AbortController(),g=this.generation;
+  this.status.textContent=this.picker?'Загрузка каталога…':'';
+  const progress=this.ready||this.picker?null:setTimeout(()=>{
+   if(!controller.signal.aborted)this.status.textContent='Загрузка каталога…';
+  },150);
+  try{
+   const data=this.picker?.restricted?await this.picker.list(controller.signal):await this.request('',undefined,controller.signal);
+   if(this.opened&&g===this.generation&&!controller.signal.aborted)this.accept(data);
+  }catch(e){if(!controller.signal.aborted&&this.opened)this.report(e);}
+  finally{
+   clearTimeout(progress);
+   if(this.refreshController===controller){
+    this.refreshController=null;
+    if(this.status.textContent==='Загрузка каталога…')this.status.textContent='';
+   }
+  }
+ }
  report(e,failed=false){diag('warn','media.operation_failed',failureMetadata(e));this.status.textContent=String(e?.message||e);this.toast(this.status.textContent,failed);}
  async run(fn){if(!this.allowed()||this.busy)return false;this.busy=true;this.refreshController?.abort();const g=this.generation;const c=new AbortController();this.operationController=c;this.mount.classList.add('busy');this.status.textContent='';try{await fn(c.signal,g);return !c.signal.aborted&&g===this.generation;}catch(e){if(!c.signal.aborted&&g===this.generation){this.report(e);this.refreshPending=true;}return false;}finally{this.busy=false;this.operationController=null;this.mount.classList.remove('busy');if(this.opened&&(this.refreshPending||this.latestRevision>this.catalog.revision)){this.refreshPending=false;this.refresh();}}}
  image(path,variant,signal){if(this.picker?.restricted)return this.picker.image(this.files.get(path),variant,signal);return this.request('/image?'+new URLSearchParams({path,variant}),undefined,signal,true);}
  resetScroll(){this.scroll.scrollTop=0;}
  accept(data){
   if(!data||Number(data.revision)<this.catalog.revision)return;
+  this.ready=true;
   this.catalog={revision:Number(data.revision)||0,files:data.files||[],directories:data.directories||[]};
   this.files=new Map(this.catalog.files.map(f=>[f.path,f]));
   this.dirs=new Set(this.catalog.directories);
@@ -205,6 +309,10 @@ export class CampaignMediaLibrary {
      return p;
     };
     this.history=this.history.map(remap);this.folder=remap(this.folder);this.clipboard=this.clipboard.map(remap);
+    for(const tab of this.tabViews.values()){
+     tab.history=tab.history.map(remap);tab.folder=remap(tab.folder);
+     tab.selection=new Set([...tab.selection].map(remap));tab.anchor=remap(tab.anchor);
+    }
    }
    this.selection=new Set(targets?Object.values(targets).filter(Boolean):type==='folderCreate'?[extra.target]:[]);
    this.anchor=[...this.selection].at(-1)||'';
@@ -212,16 +320,22 @@ export class CampaignMediaLibrary {
    if(type==='relocate'||type==='duplicate')this.toast((type==='duplicate'?'Скопировано: ':'Перемещено: ')+Object.keys(targets).length+' · '+(extra.target||'Медиатека'));
   });
  }
- travel(delta){this.navigation.travel(delta,p=>p==='@fav'||this.dirs.has(p));}
+ travel(delta){this.navigation.travel(delta,p=>special.has(p)||this.dirs.has(p));}
  changeFolder(path,travel=false){
+  if(!this.picker&&special.has(this.folder)&&!special.has(path))this.switchTab('');
   this.navigation.visit(path,travel);
   this.query='';this.search.value='';this.anchor='';this.selection.clear();this.resetScroll();
   this.renderAddress();this.renderResults();this.savePrefs();this.mount.focus({preventScroll:true});this.keyArea='library';
  }
  renderAddress(){
-  const u=this.ui,fav=this.folder==='@fav';
-  this.navigation.render('Медиатека',(_,name)=>fav?'Избранное':name,fav);
-  u.favorites.setAttribute('aria-pressed',String(fav));u.favorites.textContent=fav?'★':'☆';u.newFolder.disabled=fav;
+  const u=this.ui,fav=this.folder==='@fav',all=this.folder==='@all';
+  if(!this.picker&&(fav||all))this.navigation.render(fav?'Избранное':'Все файлы',undefined,true,true);
+  else this.navigation.render('Медиатека',(_,name)=>fav?'Избранное':all?'Все файлы':name,fav||all);
+  u.favorites.setAttribute('aria-pressed',String(fav));u.favorites.textContent=fav?'★':'☆';
+  u.library.setAttribute('aria-pressed',String(!fav&&!all));
+  u.allFiles.setAttribute('aria-pressed',String(all));
+  u.favTab.setAttribute('aria-pressed',String(fav));
+  u.newFolder.disabled=fav||all;
  }
  renderResults(){
   const smart=special.has(this.folder);
@@ -231,14 +345,22 @@ export class CampaignMediaLibrary {
   this.visible=dirs.map(path=>({path,isFolder:true})).concat(mediaFilter(files,{folder:smart?this.folder:'@all',query:this.query,sort:this.sort,favorites:this.prefs.favorites}));
   this.visiblePaths=this.visible.map(f=>f.path);
   this.selection=new Set(this.visiblePaths.filter(p=>this.selection.has(p)));
-  this.count=[dirs.length?'Папок: '+dirs.length:'',this.visible.length>dirs.length?'Файлов: '+(this.visible.length-dirs.length):''].filter(Boolean).join(' · ')||'0 элементов';
   this.ui.emptyGallery.hidden=!!this.visible.length;
-  this.ui.emptyGallery.textContent=this.query?'Ничего не найдено':'Папка пуста';
-  this.drawWindow();this.syncSelection();
+  const empty=this.ui.emptyGallery;
+  empty.textContent=this.query?'Ничего не найдено':'Папка пуста';
+  if(!this.visible.length&&!this.picker){
+   if(this.query)empty.append(btn('Сбросить поиск',()=>{this.search.value='';this.search.oninput();}));
+   else if(this.folder!=='@all')empty.append(btn('Показать все',()=>this.switchTab('@all')));
+  }
+  const scroll=this.picker?undefined:this.savedScroll;
+  this.drawWindow(scroll);this.syncSelection();
+  if(scroll!=null){this.scroll.scrollTop=scroll;this.savedScroll=undefined;}
  }
- drawWindow(){
+ drawWindow(scroll=this.scroll.scrollTop){
   if(!this.opened||!this.previewLoader)return;
-  const w=mediaGridWindow(this.visible.length,this.spacer.clientWidth,this.scroll.clientHeight,this.scroll.scrollTop,this.tile,this.view);
+  const width=this.spacer.clientWidth,height=this.scroll.clientHeight;
+  const w=this.picker?mediaGridWindow(this.visible.length,width,height,scroll,this.tile,this.view):
+   galleryWindow(this.visible.length,width,height,scroll,this.tile,this.view==='list');
   const wanted=new Set(this.visible.slice(w.start,w.end).map(f=>f.path));
   for(const [path,c] of this.cards)if(!wanted.has(path)||c.assetId!==this.files.get(path)?.assetId){
    if(c.img)this.previewLoader.unobserve(c.img);
@@ -246,7 +368,7 @@ export class CampaignMediaLibrary {
   }
   this.spacer.style.height=w.total+'px';this.grid.style.top=w.offset+'px';
   this.grid.style.gridTemplateColumns='repeat('+w.cols+',minmax(0,1fr))';
-  this.grid.style.gridAutoRows=(w.rowH-(this.view==='list'?1:7))+'px';
+  this.grid.style.gridAutoRows=(w.rowH-(w.gap??(this.view==='list'?1:7)))+'px';
   const favorites=new Set(this.prefs.favorites);
   for(let i=w.start;i<w.end;i++){
    const f=this.visible[i];let card=this.cards.get(f.path);
@@ -257,7 +379,13 @@ export class CampaignMediaLibrary {
    const at=this.grid.children[i-w.start];
    if(at!==card.node)this.grid.insertBefore(card.node,at||null);
    if(card.star){
-    const on=favorites.has(f.assetId);card.star.textContent=on?'★':'☆';card.star.setAttribute('aria-pressed',String(on));
+    const on=favorites.has(f.assetId);
+    if(this.picker)card.star.textContent=on?'★':'☆';
+    else{
+     card.star.title=on?'Убрать из избранного':'В избранное';
+     card.star.setAttribute('aria-label',card.star.title);
+    }
+    card.star.setAttribute('aria-pressed',String(on));
    }
    this.markCard(f.path,card);
   }
@@ -266,8 +394,8 @@ export class CampaignMediaLibrary {
   const n=el('article','asset media-card'+(f.isFolder?' folder':'')),thumb=el('div','thumb');
   n.dataset.path=f.path;n.setAttribute('role','option');n.tabIndex=0;n.title=f.path;
   n.append(thumb,el('span','name',libraryBasename(f.path)),el('span','meta',f.isFolder?'Папка':f.width+' × '+f.height));
-  let img,star;
-  if(f.isFolder){thumb.innerHTML=folderArt;n.dataset.folderDest=f.path;}
+  let img,star,check;
+  if(f.isFolder){thumb.innerHTML=this.picker?pickerFolderArt:folderArt;n.dataset.folderDest=f.path;}
   else{
    img=el('img');img.alt='';img.draggable=false;thumb.append(img);
    if(!this.picker?.restricted){
@@ -278,18 +406,34 @@ export class CampaignMediaLibrary {
   n.onclick=e=>{if(!e.target.closest('button'))this.choose(f.path,e);};
   n.ondblclick=e=>{if(!e.target.closest('button'))open();};
   n.onkeydown=e=>{if(e.target!==n)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();e.key==='Enter'?open():this.choose(f.path,e);}};
-  n.oncontextmenu=e=>{
-   if(this.picker)return;
-   e.preventDefault();e.stopPropagation();if(!this.selection.has(f.path))this.choose(f.path,{});
+  const menu=(x,y)=>{
+   if(!this.selection.has(f.path))this.choose(f.path,{});
    this.tree.menu([[f.isFolder?'Открыть':'Просмотр',open],
     ...(f.isFolder?[['Вставить в папку',()=>this.pasteFolder(f.path),!this.clipboard.length]]:[
      ['Разместить на карте',()=>this.placePaths(this.chosenFiles())],
      [this.prefs.favorites.includes(f.assetId)?'Убрать из избранного':'В избранное',()=>this.toggleFavorite(f.assetId)]]),
     null,['Вырезать',()=>this.copy(true)],['Копировать',()=>this.copy()],
-    ['Дублировать',()=>this.transfer([...this.selection],this.folder,true),this.folder==='@fav'],
-    ['Переименовать',()=>this.rename(f.path)],['Удалить',()=>this.deleteSelected()]],e.clientX,e.clientY);
+    ['Дублировать',()=>this.transfer([...this.selection],mediaPasteFolder(this.folder),true),this.folder==='@fav'],
+    ['Переименовать',()=>this.rename(f.path)],['Удалить',()=>this.deleteSelected()]],x,y);
   };
-  return {node:n,img,star,assetId:f.assetId};
+  if(!this.picker){
+   n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();menu(e.clientX,e.clientY);};
+   const info=el('div','media-info');
+   info.append(n.querySelector('.name'),n.querySelector('.meta'));
+   n.append(info);
+   if(star){
+    star.innerHTML=glyph('star');star.className='star card-badge icon';thumb.append(star);
+   }
+   check=btn('',e=>this.choose(f.path,{ctrlKey:true,shiftKey:e.shiftKey}),'Добавить к выбору или снять выделение');
+   check.className='card-check icon';check.innerHTML=glyph('check');
+   const more=btn('',e=>{
+    const r=e.currentTarget.getBoundingClientRect();
+    menu(r.right,r.bottom);
+   },'Действия');
+   more.className='icon';more.innerHTML=glyph('more');
+   const tools=el('div','card-bottom-tools');tools.append(more);n.append(tools,check);
+  }
+  return {node:n,img,star,check,assetId:f.assetId};
  }
  chosenFiles(){return [...this.selection].filter(p=>this.files.has(p));}
  markCard(p,card){
@@ -297,12 +441,21 @@ export class CampaignMediaLibrary {
   card.node.classList.toggle('selected',on);
   card.node.classList.toggle('cut',this.cut&&this.cutPaths?.has(p));
   card.node.setAttribute('aria-selected',String(on));
+  card.check?.setAttribute('aria-pressed',String(on));
  }
  syncSelection(){
   for(const [p,c] of this.cards)this.markCard(p,c);
   const u=this.ui,n=this.selection.size;
-  u.mediaCount.textContent=n?'Выбрано: '+n:this.count;u.mediaCount.title=u.mediaCount.textContent;
-  u.copySelected.disabled=!n;u.placeSelected.disabled=this.pickerConfirm.disabled=!this.chosenFiles().length;
+  const path=n===1?this.selection.values().next().value:null,file=this.files.get(path);
+  u.mediaCount.textContent=path?libraryBasename(path):n?'Выбрано · '+n:'Всего · '+this.visible.length;
+  u.mediaCount.title=u.mediaCount.textContent;u.clearSelection.hidden=!n;
+  u.mediaMeta.textContent=file?file.width+' × '+file.height+' px':path?'Папка':'';
+  u.selectAll.disabled=!this.visible.length;
+  u.paste.hidden=!!n;u.paste.disabled=!this.clipboard.length||this.folder==='@fav';
+  u.copySelected.hidden=u.preview.hidden=u.placeSelected.hidden=!n;
+  const files=this.chosenFiles();
+  u.preview.disabled=n!==1||files.length!==1;
+  u.copySelected.disabled=!n;u.placeSelected.disabled=this.pickerConfirm.disabled=!files.length;
  }
  copy(cut=false){
   if(!this.selection.size)return;
@@ -319,7 +472,7 @@ export class CampaignMediaLibrary {
   return this.mutate(copy?'duplicate':'relocate',{paths,target});
  }
  newFolder(){
-  if(this.folder==='@fav')return;
+  if(special.has(this.folder))return;
   const name=prompt('Название новой папки')?.trim();if(!name)return;
   if(/[/\\]/.test(name))return this.toast('Недопустимое имя папки');
   return this.mutate('folderCreate',{target:join(this.folder,name)});
@@ -358,9 +511,10 @@ export class CampaignMediaLibrary {
   const inLibrary=this.opened&&this.keyArea==='library',key=mediaShortcut(e);
   let action;
   if(inLibrary){
-   if(e.altKey&&!e.ctrlKey&&!e.metaKey)action=({ArrowLeft:()=>this.travel(-1),ArrowRight:()=>this.travel(1),ArrowUp:()=>this.ui.navUp.click()})[e.code];
+   if(e.key==='Escape'&&this.selection.size&&!this.tree.contextMenu)action=this.ui.clearSelection.onclick;
+   else if(e.altKey&&!e.ctrlKey&&!e.metaKey)action=({ArrowLeft:()=>this.travel(-1),ArrowRight:()=>this.travel(1),ArrowUp:()=>this.ui.navUp.click()})[e.code];
    else if(e.key==='Delete')action=()=>this.deleteSelected();
-   else action=({c:()=>this.copy(),x:()=>this.copy(true),a:()=>this.ui.selectAll.click(),v:this.clipboard.length?()=>this.pasteFolder():null,d:()=>this.transfer([...this.selection],this.folder,true)})[key];
+   else action=({c:()=>this.copy(),x:()=>this.copy(true),a:()=>this.ui.selectAll.click(),v:this.clipboard.length?()=>this.pasteFolder():null,d:this.folder==='@fav'?null:()=>this.transfer([...this.selection],mediaPasteFolder(this.folder),true)})[key];
   }else if(this.keyArea==='map'&&this.clipboard.length&&key==='v')action=()=>this.placePaths(this.clipboard.filter(p=>this.files.has(p)));
   if(action){e.preventDefault();e.stopImmediatePropagation();action();}
   else if(this.opened&&this.keyArea==='map'&&(this.mount.contains(e.target)||e.target===document.body)){
@@ -462,9 +616,9 @@ export class CampaignMediaLibrary {
    picker.onchange=()=>{submit(picker.files);picker.value='';};
   }
   const upload=btn('',()=>files.click(),'Загрузить изображения или ZIP');
-  upload.innerHTML=icon('upload')+'<span>Загрузить изображения</span>';
+  upload.innerHTML=glyph('upload');
   const folder=btn('',()=>directory.click(),'Загрузить папку с изображениями');
-  folder.innerHTML=icon('folder')+'<span>Папка</span>';
+  folder.innerHTML=glyph('folderUp')+'<span>Загрузить папку</span>';
   zone.append(upload,folder,files,directory);
   zone.ondragover=e=>{
    if(!e.dataTransfer?.types.includes('Files'))return;

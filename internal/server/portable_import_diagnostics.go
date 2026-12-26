@@ -35,8 +35,9 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 		return appendImportIssue(issues, "", err.Error()), true
 	}
 	incomplete := len(issues) > 0
+	packsOnly := archive.selectsOnlyAppearancePacks(opts)
 	files := map[string]string{}
-	if opts.Mode == "selected" {
+	if opts.Mode == "selected" && !packsOnly {
 		original, err := RulesetSnapshotWithSources(base.Ruleset)
 		if err != nil {
 			return appendImportIssue(issues, "", err.Error()), true
@@ -68,6 +69,10 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 	}
 	if opts.Mode != "replace" && opts.Mode != "selected" {
 		return appendImportIssue(issues, "", "Недопустимый режим импорта"), true
+	}
+	if packsOnly {
+		// prepareAppearance already validated the selected packs together.
+		return compactImportIssues(issues), len(issues) != 0
 	}
 
 	names := make([]string, 0, len(files))
@@ -256,6 +261,41 @@ func compactImportIssues(issues []portableImportIssue) []portableImportIssue {
 		return result[i].Message < result[j].Message
 	})
 	return result
+}
+
+func appendAppearanceWarnings(warnings []portableImportIssue, ruleset RulesetSnapshot) []portableImportIssue {
+	catalog, err := activeAppearance(ruleset.Registry.appearance)
+	if err != nil {
+		return appendImportIssue(warnings, "", err.Error())
+	}
+	var plan generationPlan
+	if m := ruleset.Registry.mechanics; m != nil && m.generation != nil {
+		plan = *m.generation
+	}
+	for _, name := range defs.SortedIDs(ruleset.Files) {
+		file := ruleset.Files[name]
+		if !file.V04 {
+			continue
+		}
+		for _, id := range file.Presets {
+			raw := ruleset.Registry.Presets[id].Source.Values()["appearance"]
+			tags := plan.presets[id].tags
+			if raw == nil && len(tags) == 0 {
+				continue
+			}
+			if err := catalog.CheckGameTags(raw, tags, plan.domains, false); err != nil {
+				warnings = appendImportIssue(warnings, name, fmt.Sprintf("preset.%s — внешность пока недоступна (%v). Настройки шаблона сохранятся.", id, err))
+			}
+		}
+		for _, id := range file.Characters {
+			if raw := ruleset.Characters[id].Values()["appearance"]; raw != nil {
+				if err := catalog.Check(raw); err != nil {
+					warnings = appendImportIssue(warnings, name, fmt.Sprintf("character.%s — внешность пока недоступна (%v). Настройки сохранятся.", id, err))
+				}
+			}
+		}
+	}
+	return warnings
 }
 
 func portableImportWarnings(a portableImportArchive, missing []string) []portableImportIssue {

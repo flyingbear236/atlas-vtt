@@ -115,13 +115,13 @@ export class AreaEditor{
    }else this.changed();
    return true;
   }
+  if(e.button===0&&(e.ctrlKey||e.metaKey)){this.gesture={type:'rect',start:p,current:p,operation:this.operation,revision:f.geometryRevision};this.changed();return true;}
   if(this.tool==='brush'){
    const erase=e.button===2,radius=(erase?this.eraserSize:this.brushSize)/(2*scale);
    this.selected=null;this.cursor=p;
    this.gesture={type:'brush',points:[p],radius,erase,operation:this.paintOperation(erase),revision:f.geometryRevision};
    this.changed();return true;
   }
-  if(e.ctrlKey||e.metaKey){this.gesture={type:'rect',start:p,current:p,operation:this.operation,revision:f.geometryRevision};this.changed();return true;}
   const d=this.draft();if(d){const index=d.points.findIndex(v=>Math.hypot(v.x-p.x,v.y-p.y)<=8/scale);if(index>=0){this.selected={draft:true,index,revision:f.geometryRevision};this.gesture={type:'draftVertex',index,start:p,original:d.points[index],closeOnClick:index===0&&d.points.length>=3&&!e.shiftKey,moved:false};this.changed();return true;}}
   if(!d){const polygons=areaPolygons(f,this.kind),hit=areaHit(polygons,p,scale);if(hit){this.selected={...hit,revision:f.geometryRevision};const original=polygons[hit.component],preview=copy(original),ring=ringAt(preview,hit.ring),index=hit.part==='edge'?hit.index+1:hit.index;if(hit.part==='edge')ring.splice(index,0,p);this.gesture={type:'vertex',...hit,index,original,preview,start:p,current:p,revision:f.geometryRevision,moved:hit.part==='edge'};this.changed();return true;}}
   if(d&&(d.points.length>=512||JSON.stringify(d.points).length+JSON.stringify(p).length>10500)){this.toast('Достигнут лимит вершин. Замкните цепочку.');return true;}

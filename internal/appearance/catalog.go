@@ -139,6 +139,8 @@ type Catalog struct {
 	JSON     []byte
 	RawJSON  []byte
 
+	optionalWardrobe bool
+
 	defaults       constraints
 	packages       []Package
 	packageLabels  map[string]string

@@ -1,14 +1,13 @@
 import {btn,esc,ib,icon,clamp,menuButton} from './bestiary-layout.js';
 import {folders} from './bestiary-actions.js';
 import {ThumbnailPool} from '../characters/thumbnail-pool.js';
-import {WorkPanel,syncPortraits,portrait,maximum,mergeRecipes,shares,sum,emptyState,selectOptions} from './bestiary-generation.js';
+import {WorkPanel,syncPortraits,portrait,maximum,mergeRecipes,weightedRecipe,shares,sum,emptyState,selectOptions} from './bestiary-generation.js';
 import {PaintArea} from './bestiary-paint.js';
 
 const axes=['profession','species','gender','age','era','variation'];
 const colors=['#87babe','#dab071','#b39ad7','#85b68d','#d48676','#91a3dd','#d090aa','#9cbe66','#cb9772','#77b6da','#b4ac86','#cc937f'];
 const percent=n=>String(n/10).replace('.',',')+'%';
 const field=(label,content)=>'<label class="form-field"><span>'+label+'</span>'+content+'</label>';
-const num=(name,v,max,min=1,step=1)=>'<input type="number" name="'+name+'" value="'+v+'" min="'+min+'" max="'+max+'" step="'+step+'" required autofocus>';
 const weightMap=(value,options)=>{
  if(value==='any')return Object.fromEntries(options.map(v=>[v.id,1]));
  if(typeof value==='string')return {[value]:1};
@@ -20,7 +19,7 @@ export function inheritedDistribution(recipe,presets,key,options){
  for(const entry of recipe.entries){
   const tags={...presets.get(entry.presetId)?.tags,...entry.overrides?.tags};
   const weights=weightMap(tags[key],options),total=sum(Object.values(weights));
-  for(const [id,v] of Object.entries(weights))if(v>0&&entry[recipe.mode]>0)result.set(id,(result.get(id)||0)+v/total*entry[recipe.mode]);
+  for(const [id,v] of Object.entries(weights))if(v>0&&entry.weight>0)result.set(id,(result.get(id)||0)+v/total*entry.weight);
  }
  return Object.fromEntries(result);
 }
@@ -73,17 +72,13 @@ export class BrushEditor extends WorkPanel {
     parts.push(this.presets.get(f.get('preset')));
    }
   }
-  this.recipe=this.source?parts[0].recipe:mergeRecipes(parts);
-  if(mode==='multiple'){
-   this.recipe.mode='count';
-   for(const entry of this.recipe.entries){delete entry.weight;entry.count=parts.length===1?3:1;}
-  }
+  this.recipe=this.source?weightedRecipe(parts[0].recipe):mergeRecipes(parts);
   this.recipe.overrides||={};this.recipe.simulation||={enabled:false};
   this.initial=structuredClone(this.recipe);
   if(mode==='draw')this.startPaint(event);
   if(!this.paint)this.render();
+  if(mode==='multiple')this.root.querySelector('[name=maximum]')?.focus();
  }
- get exact(){return this.recipe.mode==='count';}
  get entries(){return this.recipe.entries;}
  get overrides(){return this.recipe.overrides;}
  get dirty(){return JSON.stringify(this.recipe)!==JSON.stringify(this.initial);}
@@ -97,47 +92,46 @@ export class BrushEditor extends WorkPanel {
  label(entry){return entry.part||this.presets.get(entry.presetId)?.name||entry.presetId;}
  options(axis){return axis==='mix'?[...this.presets.values()]:this.fields[axis].values;}
  distribution(axis){
-  if(axis==='mix')return this.entries.map((e,i)=>({id:i,name:this.label(e),weight:e[this.recipe.mode],color:colors[i%colors.length]}));
+  if(axis==='mix')return this.entries.map((e,i)=>({id:i,name:this.label(e),weight:e.weight,color:colors[i%colors.length]}));
   const options=this.options(axis),tags=this.overrides.tags||{};
   const weights=Object.hasOwn(tags,axis)?weightMap(tags[axis],options):inheritedDistribution(this.recipe,this.presets,axis,options);
   const values=options.map((v,i)=>({...v,weight:weights[v.id],color:colors[i%colors.length]})).filter(v=>v.weight>0);
   return values;
  }
  assign(axis,parts,weights){
-  if(axis==='mix')this.entries.forEach((v,i)=>v[this.recipe.mode]=weights[i]);
+  if(axis==='mix')this.entries.forEach((v,i)=>v.weight=weights[i]);
   else (this.overrides.tags??={})[axis]=Object.fromEntries(parts.map((v,i)=>[v.id,weights[i]]));
  }
  line(axis){
-  const mix=axis==='mix',exact=mix&&this.exact,parts=this.distribution(axis),s=shares(parts.map(v=>v.weight));
+  const mix=axis==='mix',parts=this.distribution(axis),s=shares(parts.map(v=>v.weight));
   const restore=Object.hasOwn(this.overrides.tags||{},axis)?ib('restoreAxis','reset','Вернуть распределение из шаблонов'):'';
-  const actions=mix?btn('units',exact?'В штуках':'В долях','quiet','title="Переключить доли и количество"'):restore;
   const title=mix?'Состав':this.fields[axis].name;
   let pos=0;
   const bar=parts.map(({name,color},i)=>{
    const left=pos;pos+=s[i];
    const tip=esc(name+' · '+percent(s[i]));
-   const grip=i===parts.length-1||exact?'':'<span role="slider" tabindex="0" aria-label="'+esc(name+' и '+parts[i+1].name)+'" aria-valuenow="'+s[i]/10+'" aria-valuemin="0.1" aria-valuemax="'+(s[i]+s[i+1]-1)/10+'" class="bc-grip" data-gap="'+i+'" style="left:'+pos/10+'%"></span>';
+   const grip=i===parts.length-1?'':'<span role="slider" tabindex="0" aria-label="'+esc(name+' и '+parts[i+1].name)+'" aria-valuenow="'+s[i]/10+'" aria-valuemin="0.1" aria-valuemax="'+(s[i]+s[i+1]-1)/10+'" class="bc-grip" data-gap="'+i+'" style="left:'+pos/10+'%"></span>';
    return '<button class="bc-slice" data-act="portion" data-i="'+i+'" title="'+tip+'" aria-label="'+tip+'" style="background:'+color+';left:'+left/10+'%;width:'+s[i]/10+'%"></button>'+grip;
   }).join('');
-  const legend=parts.map(({name,weight,color},i)=>btn('portion','<i style="background:'+color+'"></i>'+esc(name)+' <b>'+(exact?weight+' шт.':percent(s[i]))+'</b>','bc-key','data-i="'+i+'"')).join('');
-  return '<div class="bc-dist" data-axis="'+axis+'"><div class="row"><strong class="spacer">'+title+'</strong>'+actions+ib('addPart','plus','Добавить · '+title)+'</div>'+
+  const legend=parts.map(({name,color},i)=>btn('portion','<i style="background:'+color+'"></i>'+esc(name)+' <b>'+percent(s[i])+'</b>','bc-key','data-i="'+i+'"')).join('');
+  return '<div class="bc-dist" data-axis="'+axis+'"><div class="row"><strong class="spacer">'+title+'</strong>'+restore+ib('addPart','plus','Добавить · '+title)+'</div>'+
    (bar?'<div class="bc-track">'+bar+'</div><div class="bc-legend">'+legend+'</div>':'<small class="muted">Не задано</small>')+'</div>';
  }
  render(){
-  const o=this.overrides,tagged=this.tagged,mix=this.entries.length>1||this.exact||!this.presets.get(this.entries[0].presetId)?.brushOnly;
+  const o=this.overrides,tagged=this.tagged,mix=this.entries.length>1||!this.presets.get(this.entries[0].presetId)?.brushOnly;
   const count=(o.include?.length||0)+(o.exclude?.length||0)+Object.keys(o.chance||{}).length;
   const scope=tagged.length&&tagged.length!==this.entries.length;
   const visibleAxes=axes.filter((a,i)=>i<4||o.tags?.[a]||this.entries.some(e=>this.presets.get(e.presetId)?.tags?.[a]));
   this.show(this.header(this.name+(this.dirty?' ·':''),btn('save','Сохранить','quiet')+ib('brushMenu','more','Действия с кистью'))+
-   '<div class="bc-scroll"><div class="row bc-faces"><div class="bc-preview spacer"></div>'+ib('rerun','roll','Обновить примеры')+'</div><div class="error" role="status"></div>'+
+   '<div class="bc-scroll"><div class="row bc-faces"><div class="bc-preview spacer">'+this.sampleButtons()+'</div>'+ib('rerun','roll','Обновить примеры')+'</div>'+
    (mix?this.line('mix'):'')+(scope?'<p class="subtle">Распределения для '+esc(tagged.map(e=>this.label(e)).join(', '))+'</p>':'')+
    (tagged.length||o.tags&&Object.keys(o.tags).length?visibleAxes.map(a=>this.line(a)).join(''):'')+
-   '<div class="bc-more">'+btn('extras',icon('gear')+' Дополнительно','quiet')+(count?' · Черты '+count:'')+'</div></div>'+
-   '<div class="bc-foot row"><label class="row spacer">Максимум '+(this.exact?'<b>'+this.limit+'</b>':'<input aria-label="Максимум" type="number" min="1" max="512" name="maximum" placeholder="∞" value="'+(this.limit||'')+'">')+'</label>'+btn('paint',icon('brush')+' Рисовать','primary')+'</div>');
+   '<div class="bc-more">'+btn('extras',icon('gear')+' Дополнительно','quiet')+(count?' · Черты '+count:'')+'</div><div class="error" role="status"></div></div>'+
+   '<div class="bc-foot row"><label class="row spacer">Максимум <input aria-label="Максимум" type="number" min="0" max="512" name="maximum" placeholder="∞" value="'+(this.limit||'')+'"></label>'+btn('paint',icon('brush')+' Рисовать','primary')+'</div>');
   const max=this.root.querySelector('[name=maximum]');
-  if(max)max.oninput=()=>{
+  max.oninput=()=>{
    if(!max.validity.valid)return;
-   if(max.value)this.recipe.total=Number(max.value);else delete this.recipe.total;
+   if(max.valueAsNumber>0)this.recipe.total=max.valueAsNumber;else delete this.recipe.total;
    this.examples();
   };
   this.bindHandles();this.examples();
@@ -173,9 +167,12 @@ export class BrushEditor extends WorkPanel {
     e.preventDefault();e.stopPropagation();
     const parts=this.distribution(axis),idx=+e.target.dataset.gap;
     shift(e.target,parts,shares(parts.map(p=>p.weight)),(e.key==='ArrowRight'?1:-1)*(e.shiftKey?1:10));
-    this.render();this.root.querySelectorAll('[data-axis="'+axis+'"] .bc-grip')[idx]?.focus();
+    this.render();this.root.querySelectorAll('[data-axis="'+axis+'"] .bc-grip')[idx]?.focus({preventScroll:true});
    };
   }
+ }
+ sampleButtons(){
+  return (this.samples||[]).map(({instance,effective},i)=>btn('sample',portrait({...instance,avatarAssetId:effective.avatarAssetId}),'bc-face','data-i="'+i+'" title="'+esc(instance.name)+'"')).join('');
  }
  examples(){
   clearTimeout(this.timer);
@@ -187,9 +184,12 @@ export class BrushEditor extends WorkPanel {
     const data=await this.api.query({op:'samples',...this.intent,amount:Math.min(6,this.limit||6)});
     if(!this.active||rev!==this.rev||!el.isConnected)return;
     this.samples=data.members;
-    el.innerHTML=this.samples.map(({instance,effective},i)=>btn('sample',portrait({...instance,avatarAssetId:effective.avatarAssetId}),'bc-face','data-i="'+i+'" title="'+esc(instance.name)+'"')).join('');
+    el.innerHTML=this.sampleButtons();
     err.textContent=data.warnings?.[0]||'';this.sync();
-   }catch(e){if(rev===this.rev)err.textContent=e.message;}
+   }catch(e){
+    if(rev!==this.rev||!el.isConnected)return;
+    this.samples=[];el.replaceChildren();err.textContent=e.message;this.sync();
+   }
   },180);
  }
  async sample(i){
@@ -203,40 +203,31 @@ export class BrushEditor extends WorkPanel {
   pool.destroy();
  }
  async add(axis){
-  if(axis==='mix'&&(this.entries.length>=512||this.exact&&this.limit>=512))return this.o.toast('Достигнут предел состава');
+  if(axis==='mix'&&this.entries.length>=512)return this.o.toast('Достигнут предел состава');
   const parts=this.distribution(axis),mix=axis==='mix';
   const choices=this.options(axis).filter(v=>mix?!this.entries.some(x=>x.presetId===v.id&&!x.part):!parts.some(x=>x.id===v.id));
   if(!choices.length)return this.o.toast('Все варианты уже добавлены');
   const f=await this.p.actions.dialog(mix?'Добавить шаблон':this.fields[axis].name,'<select name="option">'+selectOptions(choices)+'</select>','Добавить');
   if(!f||!this.active)return;
   const id=f.get('option'),values=parts.map(v=>v.weight);
-  if(mix)this.entries.push({presetId:id,[this.recipe.mode]:1});
-  if(!mix||!this.exact)this.assign(axis,[...parts,{id}],[...values,values.length?sum(values)/values.length:1]);
+  if(mix)this.entries.push({presetId:id,weight:1});
+  this.assign(axis,[...parts,{id}],[...values,values.length?sum(values)/values.length:1]);
   this.render();
  }
  async edit(axis,i){
-  const mix=axis==='mix',parts=this.distribution(axis),exact=mix&&this.exact,n=parts.length;
-  const values=parts.map(v=>v.weight),v=values[i];
-  const body=exact?field('Количество',num('value',v,512-this.limit+v)):n>1?field('Доля, %',num('value',shares(values)[i]/10,99.9,.1,.1)):'<p>Единственное значение занимает всю полосу.</p>';
+  const mix=axis==='mix',parts=this.distribution(axis),n=parts.length;
+  const values=parts.map(v=>v.weight);
+  const body=n>1?field('Доля, %','<input type="number" name="value" value="'+shares(values)[i]/10+'" min="0.1" max="99.9" step="0.1" required autofocus>'):'<p>Единственное значение занимает всю полосу.</p>';
   const f=await this.p.actions.dialog(parts[i].name,body+(n>1?btn('restore','Убрать','danger'):''),'Готово');
   if(!f||!this.active)return;
   if(f.get('action')==='restore'){
    if(mix){
     this.entries.splice(i,1);
-    if(!this.exact&&this.entries.every(e=>!e.weight))for(const e of this.entries)e.weight=1;
+    if(this.entries.every(e=>!e.weight))for(const e of this.entries)e.weight=1;
    }
    else{parts.splice(i,1);values.splice(i,1);this.assign(axis,parts,values);}
-  }else if(exact)this.entries[i].count=+f.get('value');
-  else if(n>1)this.assign(axis,parts,resizeShare(values,i,Math.round(+f.get('value')*10)));
+  }else if(n>1)this.assign(axis,parts,resizeShare(values,i,Math.round(+f.get('value')*10)));
   this.render();
- }
- units(){
-  const exact=this.exact,mode=exact?'weight':'count';
-  const values=this.entries.map(e=>e[this.recipe.mode]);
-  const weights=exact?values:shares(values,Math.max(values.length,this.limit),true,true);
-  if(exact)this.recipe.total=this.limit;else delete this.recipe.total;
-  this.entries.forEach((e,i)=>{delete e[this.recipe.mode];e[mode]=weights[i];});
-  this.recipe.mode=mode;this.render();
  }
  async extras(){
   const sim=this.recipe.simulation,o=this.overrides;
@@ -287,7 +278,6 @@ export class BrushEditor extends WorkPanel {
     case 'restoreAxis':delete this.overrides.tags[axis];return this.render();
     case 'rerun':return this.examples();
     case 'sample':return await this.sample(i);
-    case 'units':return this.units();
     case 'portion':return await this.edit(axis,i);
     case 'addPart':return await this.add(axis);
     case 'extras':return await this.extras();

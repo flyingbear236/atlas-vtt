@@ -23,6 +23,7 @@ test('selection rings follow visible placements, without selecting independent c
  assert.deepEqual(rings({selected:'t0'}),[20,70]);
  assert.deepEqual(rings({hoveredCharacterId:'hero'}),[20,70]);
  assert.deepEqual(rings({markedCharacters:new Set(['hero'])}),[20,70]);
+ assert.deepEqual(rings({markedTokens:new Set(['t1','t3'])}),[70,170]);
  assert.deepEqual(rings({selected:'t3'}),[170]);
  assert.deepEqual(rings({}),[]);
 });
@@ -166,6 +167,20 @@ test('remote heading takes the short arc and the marker turns opaque under the c
  drawHeadingWedge(ctx,50,50,20,0,true);
  assert.deepEqual(points,[[31,0],[31,0]]);
  assert.deepEqual(alphas,[.48,1]);
+});
+
+test('group preview keeps formation outside the original viewport and leaves authoritative coordinates intact',()=>{
+ const entries=[{id:'a',x:300},{id:'b',x:340}].map(t=>({...t,y:200,size:20,floorId:'f',name:t.id}));
+ const members=new Map(entries.map(t=>[t.id,{x:t.x,y:t.y}]));
+ const visuals=new Map();
+ drawTokens({
+  ctx:{save(){},restore(){},setTransform(){},drawImage(){}},
+  camera:{x:0,y:0,scale:1},viewport:{w:100,h:100},dpr:1,tokens:Object.fromEntries(entries.map(t=>[t.id,t])),
+  index:{query:()=>[]},visuals,moving:new Set(),queue:[],artwork:{begin(){},get:()=>({})},
+  delta:16,floorId:'f',drag:{type:'tokenGroup',floorId:'f',members,dx:-280,dy:-170}
+ });
+ assert.deepEqual([...visuals.values()].map(v=>[v.x,v.y]),[[20,30],[60,30]]);
+ assert.deepEqual(entries.map(t=>t.x),[300,340]);
 });
 
 test('visible token layers collect heading markers regardless of ownership',()=>{

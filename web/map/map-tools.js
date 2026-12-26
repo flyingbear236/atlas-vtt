@@ -119,8 +119,8 @@ export class MapToolsRuntime{
   this.combatHUD=new CombatHUD({getState:this.getState,isGM:this.isGM,focusActor:combatNavigation.focusActor,complete:()=>this.finishTurn(),endCombat:()=>this.endBattle()});
   this.buttons={};
   for(const [mode,label,title] of [
-   ['cursor','Курсор','Курсор — выделение (V)'],
-   ['hand','Ладонь','Ладонь — токены и перемещение камеры (H)'],
+   ['cursor','Курсор','Вернуться к текущему инструменту (V)'],
+   ['hand','Ладонь','Двигать карту (V или H) · Временно — удерживайте пробел'],
    ['ruler','Линейка','Линейка — измерить расстояние'],
    ['laser','Указатель','Лазерный указатель'],
    ['pen','Кисть','ЛКМ — рисовать, ПКМ — стирать. Ctrl + колесо меняет размер кисти, с зажатой ПКМ — ластика.'],
@@ -434,7 +434,7 @@ export class MapToolsRuntime{
  toggleGridPreview(){if(!this.wizard)return false;if(this.wizard.step===3){this.wizardVisible.checked=!this.wizardVisible.checked;this.updateWizardInput();}return true;}
  escape(event){
   if(this.wizard)return this.cancelWizard();
-  if(this.mode&&this.mode!=='hand'){this.deactivate();this.refreshUI();this.board.focus();return true;}
+  if(this.mode){this.deactivate();this.refreshUI();this.board.focus();return true;}
   if(this.root.hidden||event.target!==this.board&&!this.root.contains(event.target))return false;
   if(!this.areaPanel.hidden){this.areaPanel.hidden=true;this.areasButton.focus();return true;}
   if(!this.tracker.hidden){this.tracker.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.initiativeButton.focus();return true;}return false;
@@ -528,26 +528,60 @@ export class MapToolsRuntime{
  refreshBrush(){this.brush.hidden=this.mode!=='pen';for(const b of this.swatches.children)b.classList.toggle('active',b.dataset.color===this.color);}
  allowed(mode){const settings=settingsOf(this.getState());if(!this.getState()||!this.context||mode==='erase')return false;if(mode==='calibrate')return this.isGM();if(mode==='area'||mode==='areaGeometry')return this.isGM()&&settings.calibration?.metersPerUnit>0;if(mode==='pen')return this.ready&&(this.isGM()||!settings.blockDrawing);if(mode==='laser')return this.isGM()||!settings.blockLaser;return true;}
  refreshUI(){const state=this.getState(),settings=settingsOf(state),gm=this.isGM();this.root.hidden=!state;this.refreshCombatHUD();this.refreshCombatSettings();if(!state)return;const rulerKey=`${settings.calibration?.metersPerUnit}/${settings.unit}/${gm}`;if(this.rulerKey!==rulerKey){this.rulerKey=rulerKey;this.transientDirty=true;}this.areasButton.hidden=!gm;if(!gm)this.areaPanel.hidden=true;const areaKey=JSON.stringify([state.areas||[],gm]);if(areaKey!==this.areaKey){this.areaKey=areaKey;this.areaList.replaceChildren();if(gm){if(!state.areas?.length)this.areaList.append(el('p',{class:'muted'},'Нет активных областей'));for(const a of state.areas||[]){const row=el('div',{class:'map-initiative-row'});const label=el('span',{},`${a.anchorTokenId?'Аура · '+(state.tokens?.[a.anchorTokenId]?.name||'персонаж')+' · ':''}${a.inspection?.name||a.effectId||a.aura?.action||'Область'} · ${state.floors?.[a.floorId]?.name||'Этаж'} · ${a.radiusMeters} м · ${a.remainingMs<0?'∞':a.remainingMs/1000+' с'}${a.visible?'':' · скрыта'}${a.paused?' · приостановлена':''}`);row.append(label);if(a.actionId)row.append(button('Действие','Редактировать действие в рулсете',()=>this.editAreaAction(a.actionId)));if(a.effectId)row.append(button('Эффект','Редактировать эффект в рулсете',()=>this.editAreaDefinition(a.effectId)));row.append(button('Геометрия','Изменить форму и положение области',()=>this.editAreaGeometry(a)));row.append(button('×','Удалить область',()=>{if(confirm('Удалить область воздействия?'))this.queue('areaDelete',{areaId:a.id});}));this.areaList.append(row);}}}if(gm)this.refreshManualOptions(state.manualAreaOptions);this.rulerHelp.hidden=this.mode!=='ruler'||!!settings.calibration?.metersPerUnit;this.rulerHelpText.textContent=gm?'Масштаб не задан. Откройте «Карта и масштаб» и задайте его по известному расстоянию.':'Масштаб сцены ещё не задан ведущим.';this.rulerHelpAction.hidden=!gm;
-  if(this.mode&&!this.allowed(this.mode))this.deactivate();for(const [mode,b] of Object.entries(this.buttons)){b.disabled=!this.allowed(mode);b.classList.toggle('active',(this.mode||'cursor')===mode);b.setAttribute('aria-pressed',String((this.mode||'cursor')===mode));}this.refreshBrush();this.refreshToken();
+  if(this.mode&&!this.allowed(this.mode))this.deactivate();
+  for(const [mode,b] of Object.entries(this.buttons))b.disabled=!this.allowed(mode);
+  this.refreshPointer();this.refreshBrush();this.refreshToken();
   this.refreshMovementControls();this.combatTracker.refresh();this.syncBattleStart();
  }
+ refreshPointer(){
+  const active=this.hand?'hand':this.mode||'cursor';
+  for(const [mode,button] of Object.entries(this.buttons)){
+   button.classList.toggle('active',active===mode);
+   button.setAttribute('aria-pressed',String(active===mode));
+  }
+ }
+ setHand(active){
+  this.hand=active;
+  this.board.classList.toggle('is-map-hand',active);
+  this.refreshPointer();this.changed();
+ }
+ restorePointer(panel=this.pointerPanel){
+  this.pointerPanel=panel;
+  const hand=this.panelHands?.get(panel)??(panel==='bestiary');
+  if(hand!==!!this.hand)this.setHand(hand);
+ }
  activate(mode){
+  // The hand only changes where pointer input goes. The tool still owns its draft.
+  if(mode==='hand'||mode==='cursor'){
+   if(!this.allowed(mode))return;
+   const hand=mode==='hand';
+   (this.panelHands??=new Map()).set(this.pointerPanel,hand);
+   this.setHand(hand);
+   this.board.focus({preventScroll:true});return;
+  }
   if(mode==='calibrate')return this.startWizard();
+  if(this.hand&&this.mode===mode)return this.activate('cursor');
   if(this.mode===mode){
-   if(mode==='hand'){this.board.focus();return;}
    this.deactivate();this.refreshUI();return;
   }
   if(!this.allowed(mode)||!this.beforeActivate())return;
   this.deactivate();
-  if(mode!=='cursor'){
-   this.mode=mode;
-   this.board.style.setProperty('--map-tool-cursor',mode==='hand'?'grab':'crosshair');
-  }
+  this.mode=mode;
+  this.board.style.setProperty('--map-tool-cursor','crosshair');
   this.board.focus();this.refreshUI();
  }
- deactivate(){this.combatTracker?.pick(false);if(!this.mode&&!this.gesture&&!this.wizard)return false;this.cancelGesture();const wasWizard=!!this.wizard;this.wizard=null;if(wasWizard){this.wizardPanel.hidden=true;this.onWizardClosed=null;this.changed();}this.mode='';this.manualAreaDraft=null;this.areaGeometryDraft=null;this.board.style.removeProperty('--map-tool-cursor');this.transientDirty=true;for(const b of Object.values(this.buttons))b.classList.remove('active');this.rulerHelp.hidden=true;this.refreshBrush();return true;}
+ deactivate(){
+  this.combatTracker?.pick(false);
+  if(!this.hand&&!this.mode&&!this.gesture&&!this.wizard)return false;
+  if(this.hand){this.hand=false;this.board.classList.remove('is-map-hand');}
+  this.cancelGesture();
+  if(this.wizard){this.wizard=null;this.wizardPanel.hidden=true;this.onWizardClosed=null;this.changed();}
+  this.mode='';this.manualAreaDraft=null;this.areaGeometryDraft=null;
+  this.board.style.removeProperty('--map-tool-cursor');this.transientDirty=true;
+  this.rulerHelp.hidden=true;this.refreshPointer();this.refreshBrush();return true;
+ }
  reset(){this.pendingStart=false;this.pendingCombatOptions={};this.inkWarning.update('',false);this.elementWarning.update('',false);this.pendingTurn='';this.combatHUD.hide();this.combatHUD.scene=undefined;this.combatSettingsContent.hidden=true;this.combatSettingsUnavailable.hidden=false;this.adminMoving=true;this.deactivate();this.tracker.hidden=true;this.areaPanel.hidden=true;this.initiativeButton.setAttribute('aria-expanded','false');this.context=null;this.ready=false;this.batches=[];this.pending.clear();this.remote.clear();this.lastView=null;this.inkDirty=this.transientDirty=true;this.root.hidden=true;this.combatTracker.key='';this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);}
- syncContext(){const state=this.getState(),floor=this.getFloor();if(!state||!floor)return;const key=`${state.id}/${state.scene.id}/${floor}`;if(this.context?.key!==key){this.deactivate();this.context={key,sceneId:state.scene.id,floorId:floor};this.inkWarning.update(key,false);this.batches=[];this.pending.clear();this.remote.clear();this.ready=false;this.inkDirty=this.transientDirty=true;this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);this.lastSync=0;this.requestInk();}this.refreshUI();this.changed();}
+ syncContext(){const state=this.getState(),floor=this.getFloor();if(!state||!floor)return;const key=`${state.id}/${state.scene.id}/${floor}`;if(this.context?.key!==key){this.deactivate();this.restorePointer();this.context={key,sceneId:state.scene.id,floorId:floor};this.inkWarning.update(key,false);this.batches=[];this.pending.clear();this.remote.clear();this.ready=false;this.inkDirty=this.transientDirty=true;this.releaseSurface(this.inkCanvas);this.releaseSurface(this.transientCanvas);this.lastSync=0;this.requestInk();}this.refreshUI();this.changed();}
  requestInk(){if(!this.context)return;this.lastSync=stamp();this.send({type:'mapSync',sceneId:this.context.sceneId,floorId:this.context.floorId});}
  event(event){if(!this.context||this.getFloor()!==this.context.floorId)return false;return this.send({type:'mapEvent',sceneId:this.context.sceneId,floorId:this.context.floorId,mapEvent:event});}
  handle(msg){if(!['mapEvent','mapInkSnapshot','mapError'].includes(msg.type))return false;if(!this.context||msg.sceneId!==this.context.sceneId||msg.floorId!==this.context.floorId)return true;
@@ -588,7 +622,7 @@ export class MapToolsRuntime{
  }
  pointerDown(e){
   const erase=this.mode==='pen'&&e.button===2;
-  if(this.gesture||!this.mode||this.mode==='hand'||(e.button!==0&&!erase)||!this.allowed(this.mode)||e.altKey||this.getFloor()!==this.context?.floorId)return false;
+  if(this.gesture||!this.mode||this.hand||(e.button!==0&&!erase)||!this.allowed(this.mode)||e.altKey||this.getFloor()!==this.context?.floorId)return false;
   const p=this.world(e),mode=erase?'erase':this.mode;
   if(mode==='areaGeometry'){
   e.preventDefault();const {areaId,...geometry}=this.areaGeometryDraft;

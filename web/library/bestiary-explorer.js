@@ -1,6 +1,7 @@
 import {FolderNavigation} from './folder-navigation.js';
 import {libraryParent,libraryBasename} from './library-explorer.js';
 import {btn,esc,icon} from './bestiary-layout.js';
+import {SceneCharacters} from './scene-characters.js';
 
 export const entryKey=e=>e.key||(e.brush?'b:':e.preset?'p:':'c:')+e.id;
 export const rowKey=e=>e.rowKey||entryKey(e);
@@ -72,33 +73,37 @@ export function catalogue(entries,dirs,tab,{floors={},byFloor=true,flat=false,gr
   node.children.sort((a,b)=>a.name.localeCompare(b.name,'ru',{numeric:true}));
   node.items.sort(compare);
  }
- if(tab==='scene'){
-  const count=node=>node.count=node.children.reduce((n,child)=>n+count(child),node.items.length);
-  count(root);
- }
+ const count=node=>node.count=node.children.reduce((n,child)=>n+count(child),node.items.length);
+ count(root);
+ if(tab==='heroes')root.count=items.length;
  return {nodes,root,items,labels};
 }
-export function searchCatalogue(tree,folder,query,ownerName,recursive=false){
+export function searchCatalogue(tree,folder,query,ownerName,recursive=false,order=compare){
  const needle=query.trim().toLocaleLowerCase('ru'),node=tree.nodes.get(folder)||tree.root;
- if(!needle&&!recursive)return {folders:node.children,items:node.items};
- if(!needle&&!node.children.length)return {folders:[],items:node.items};
+ if(!needle&&(!recursive||!node.children.length)){
+  return {folders:recursive?[]:node.children,items:order===compare?node.items:[...node.items].sort(order)};
+ }
  const scope=[];
  function visit(n){for(const e of n.items)scope.push(e);for(const child of n.children)visit(child);}
- if(recursive)visit(node);
- const items=(recursive?scope:tree.items).filter(e=>!needle||[e.name,e.description,e.folder,e.floorName,e.presetName,e.brushName,...e.templates||[],...Object.values(e.tags||{}),...(e.ownerIds||[]).map(ownerName)]
+ // The root index contains each player character only once, even with multiple owners.
+ const nested=recursive&&node!==tree.root;
+ if(nested)visit(node);
+ const items=(nested?scope:tree.items).filter(e=>!needle||[e.name,e.description,e.folder,e.floorName,e.presetName,e.brushName,...e.templates||[],...Object.values(e.tags||{}),...(e.ownerIds||[]).map(ownerName)]
   .join(' ').toLocaleLowerCase('ru').includes(needle));
- return {folders:[],items:items.sort(compare)};
+ return {folders:[],items:items.sort(order)};
 }
 export class BestiaryExplorer {
  constructor(panel,ui){
   this.panel=panel;this.ui=ui;this.selection=new Set();this.states=new Map();
+  this.characters=new SceneCharacters(panel);
   this.navigation=new FolderNavigation(ui,this);
  }
- clearSelection(){this.selection.clear();this.anchor=null;}
+ clearSelection(){this.selection.clear();this.anchor=null;this.tokenSelection=false;}
+ scroller(){return this.layers?.elements.tree||this.ui.tree;}
  select(e,event){
   const key=rowKey(e),add=event.ctrlKey||event.metaKey;
   const items=this.panel.items;
-  if(!add)this.selection.clear();
+  if(!add){this.selection.clear();this.tokenSelection=false;}
   const i=event.shiftKey?items.findIndex(item=>rowKey(item)===this.anchor):-1;
   const j=i<0?-1:items.findIndex(item=>rowKey(item)===key);
   const range=i>=0&&j>=0;
@@ -113,53 +118,109 @@ export class BestiaryExplorer {
   if(!range)this.anchor=key;
   this.panel.syncSelection();
  }
- setData(){
-  const p=this.panel,key=p.tab==='scene'?'scene:'+p.o.context()+':'+p.grouping:p.tab;
+ setData(tokenFloor){
+  const p=this.panel,key=p.tab==='scene'?['scene',p.o.context(),p.grouping,!!p.byFloor,!!p.flat].join(':'):p.tab;
   if(this.stateKey!==key){
-   if(this.stateKey)this.states.set(this.stateKey,{folder:this.folder,history:this.history,index:this.index,expanded:this.expanded,collapsed:this.collapsed});
+   if(this.stateKey)this.states.set(this.stateKey,{
+    folder:this.folder,history:this.history,index:this.index,expanded:this.expanded,collapsed:this.collapsed,
+    selection:this.selection,anchor:this.anchor,tokenSelection:this.tokenSelection,query:p.query,sort:p.sort,
+    scroll:p.savedScroll??p.scroll?.scrollTop,treeScroll:p.savedTreeScroll??this.scroller().scrollTop
+   });
+   const saved=this.states.get(key);
+   this.states.delete(key);
    if(this.states.size>32)this.states.delete(this.states.keys().next().value);
-   Object.assign(this,this.states.get(key)||{history:[''],folder:'',index:0,expanded:new Set(),collapsed:new Set()});
-   this.stateKey=key;this.clearSelection();
+   this.folder=saved?.folder||'';this.history=saved?.history||[''];this.index=saved?.index||0;
+   this.expanded=saved?.expanded||new Set();this.collapsed=saved?.collapsed||new Set();
+   this.selection=saved?.selection||new Set();this.anchor=saved?.anchor;this.tokenSelection=!!saved?.tokenSelection;
+   p.query=saved?.query||'';p.sort=saved?.sort||'name';
+   if(p.search)p.search.value=p.query;
+   p.savedScroll=saved?.scroll||0;
+   if(!this.layers||p.tab!=='scene')p.savedTreeScroll=saved?.treeScroll||0;
+   this.stateKey=key;
   }
   this.tree=catalogue(p.entries,p.data.directories||[],p.tab,{floors:p.o.floors(),byFloor:p.byFloor,flat:p.flat,grouping:p.grouping,ownerName:p.o.ownerName,owners:p.tab==='heroes'?p.o.owners():[]});
-  if(p.tab==='scene'&&!this.folder&&this.history.length===1){
-   const floor=encodeURIComponent(p.o.floor());
-   if(this.tree.nodes.has(floor+'/tokens')){
-    this.expanded.add(floor);this.expanded.add(floor+'/tokens');this.navigation.visit(floor+'/tokens');
+  if(p.tab==='scene'&&(tokenFloor||!this.folder&&this.history.length===1)){
+   const path=tokenFloor&&(!p.byFloor||p.flat)?'':encodeURIComponent(tokenFloor||p.o.floor())+'/tokens';
+   if(this.tree.nodes.has(path)){
+    if(tokenFloor){this.clearSelection();p.query=p.search.value='';p.savedScroll=0;if(!this.layers)p.savedTreeScroll=0;}
+    this.visitFolder(path);
    }
   }
   while(this.folder&&!this.tree.nodes.has(this.folder))this.folder=libraryParent(this.folder);
   this.render();
  }
- changeFolder(path,travel=false){
-  if(!this.tree.nodes.has(path))return;
-  if(this.panel.tab==='scene'&&this.panel.byFloor&&path)this.panel.o.setFloor(decodeURIComponent(path.split('/')[0]));
+ visitFolder(path,travel=false){
   this.navigation.visit(path,travel);
   for(let f=path;f;f=libraryParent(f)){this.expanded.add(f);this.collapsed.delete(f);}
   this.collapsed.delete('');
+ }
+ changeFolder(path,travel=false){
+  if(!this.tree.nodes.has(path))return;
+  if(this.panel.tab==='scene'&&this.panel.byFloor&&path)this.panel.o.setFloor(decodeURIComponent(path.split('/')[0]));
+  this.visitFolder(path,travel);
   this.clearSelection();this.panel.query='';
   this.panel.search.value='';this.render();this.panel.filter();
  }
- travel(delta){this.navigation.travel(delta,path=>this.tree.nodes.has(path));}
+ travel(delta){
+  if(this.panel.tab==='heroes'&&delta<0&&!this.index)return this.panel.leavePlayers();
+  this.navigation.travel(delta,path=>this.tree.nodes.has(path));
+ }
  render(){
-  const collection=this.panel.tab==='collection';
+  const p=this.panel,collection=p.tab==='collection';
   const branch=(n,depth)=>{
    const open=!this.collapsed.has(n.path)&&(!depth||this.expanded.has(n.path));
    const attrs='data-path="'+esc(n.path)+'"';
    const drop=collection||this.panel.tab==='heroes'?' data-drop-tab="'+this.panel.tab+'" data-dest="'+esc(n.path)+'"':'';
    return '<div class="tree-row '+(n.path===this.folder?'active':'')+'" style="--depth:'+Math.min(depth,5)+'" '+attrs+drop+'>'+
     (n.children.length?btn('expand',icon(open?'down':'right'),'tree-caret',attrs+' aria-expanded="'+open+'" data-tip="'+(open?'Свернуть':'Развернуть')+'"'):'<span style="width:16px;flex:none"></span>')+
-    btn('folder',icon(n.kind==='floor'?'layers':n.kind==='tokens'?'people':n.kind==='owner'?'person':'folder')+'<span>'+esc(n.name)+'</span>'+(n.count!=null&&depth>1?'<small>'+n.count+'</small>':''),'tree-open',attrs+' data-tip="'+esc(n.name)+'"')+'</div>'+
-    (open&&n.kind==='floor'&&this.panel.o.hasLayers()?btn('images',icon('image')+' Изображения ↗','quiet bc-images',attrs):'')+
-    (open?n.children.map(c=>branch(c,depth+1)).join(''):'');
+    btn('folder',icon(n.kind==='floor'?'layers':n.kind==='tokens'?'people':n.kind==='owner'||p.tab==='heroes'?'person':'folder')+'<span>'+esc(n.name)+'</span><small>'+n.count+'</small>','tree-open',attrs+' data-tip="'+esc(n.name)+'"')+
+    (collection&&n.path?btn('folderMenu',icon('more'),'icon small',attrs+' aria-label="Действия с папкой"'):'')+'</div>'+
+    (open?n.children.map(c=>branch(c,depth+1)).join(''):'')+
+    (open&&n.kind==='floor'?this.panel.o.imageLayers(decodeURIComponent(n.path)).map(l=>
+     '<div class="tree-row" style="--depth:2">'+btn('images','↗ '+icon('image')+'<span>'+esc(l.name)+'</span>','tree-open',
+      attrs+' data-layer="'+esc(l.id)+'" data-tip="Открыть в сцене · '+esc(l.name)+'"')+'</div>').join(''):'');
   };
-  this.ui.tree.innerHTML=branch(this.tree.root,0)+(collection?btn('newFolder',icon('plus')+' Папка','quiet'):'');
+  // In build mode the real layer tree moves between the two panels. Only
+  // the character branch comes from the catalogue. Keep game mode separate.
+  this.attachLayers();
+  if(!this.layers){
+   this.ui.tree.innerHTML=branch(this.tree.root,0);
+  }
   this.address();
  }
+ attachLayers(){
+  const layers=this.panel.tab==='scene'&&this.panel.o.layerTree?.();
+  if(!layers)this.releaseLayers();
+  this.ui.tree.hidden=!!layers;
+  if(!layers)return;
+  if(this.layers!==layers)this.panel.savedTreeScroll=layers.layerScroll;
+  this.layers=layers;
+  this.panel.o.attachLayers(this.ui.treePane);
+  this.characters.render();
+ }
+ releaseLayers(){
+  if(!this.layers)return;
+  const tree=this.layers.elements.tree;
+  this.layers.closeMenu();this.layers.cancelDrag();
+  if(tree.parentElement===this.ui.treePane){
+   if(!this.ui.treePane.hidden)this.layers.layerScroll=tree.scrollTop;
+   else if(this.panel.tab==='scene'&&this.panel.savedTreeScroll!=null)this.layers.layerScroll=this.panel.savedTreeScroll;
+   this.panel.o.detachLayers(tree);
+  }
+  this.layers=null;
+ }
+ openTokens(floor,token){
+  const p=this.panel;
+  if(!p.loaded){p.treeTarget={floor,token};return;}
+  const path=p.byFloor&&!p.flat?encodeURIComponent(floor)+'/tokens':'';
+  if(!path)p.o.setFloor(floor);
+  if(token)p.showKeys('scene',path,['t:'+token]);
+  else this.changeFolder(path);
+ }
  address(){
-  this.navigation.render(this.tree.root.name,path=>this.tree.labels.get(path));
-  const el=this.ui.address;el.querySelector('.crumb-sep')?.remove();
-  el.querySelectorAll('.crumb-sep').forEach(n=>n.textContent='›');
+  this.navigation.render(this.panel.tab==='scene'?'На сцене':this.tree.root.name,path=>this.tree.labels.get(path));
+  if(this.panel.tab==='heroes')this.ui.navBack.disabled=false;
+  const el=this.ui.address;
   for(const b of el.querySelectorAll('button')){
    b.dataset.tip=b.title;b.removeAttribute('title');
    if(this.panel.tab==='collection'||this.panel.tab==='heroes'){

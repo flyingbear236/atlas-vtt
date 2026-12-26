@@ -378,8 +378,9 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	if err := a.prepareAppearance(base, opts); err != nil {
 		return candidate, err
 	}
+	packsOnly := a.selectsOnlyAppearancePacks(opts)
 	files := map[string]string{}
-	if opts.Mode == "selected" {
+	if opts.Mode == "selected" && !packsOnly {
 		withSources, e := RulesetSnapshotWithSources(base.Ruleset)
 		if e != nil {
 			return candidate, e
@@ -437,17 +438,25 @@ func buildPortableImportCandidate(ctx context.Context, base *Session, a portable
 	slices.Sort(info.AddedFiles)
 	slices.Sort(info.ReplacedFiles)
 	slices.Sort(info.RemovedFiles)
-	sourceRuleset := RulesetSnapshot{Registry: RulesetRegistry{appearance: a.appearance}}
-	ruleset, e := sourceRuleset.compileFiles(files, a.checksAppearanceCatalog())
-	if e != nil {
-		return candidate, e
-	}
-	// Recompilation is needed to validate the selected set, but must not
-	// replace original manifests of untouched files with rendered snapshots.
-	if opts.Mode == "selected" {
-		for name, manifest := range base.Ruleset.Files {
-			if !selected[name] {
-				ruleset.Files[name] = manifest
+	var ruleset RulesetSnapshot
+	var e error
+	if packsOnly {
+		// A campaign may refer to other packs that haven't been installed yet.
+		// Keep its compiled rules and original sources when adding packs in stages.
+		ruleset = cloneRulesetSnapshot(base.Ruleset)
+		ruleset.Registry.appearance = a.appearance
+	} else {
+		sourceRuleset := RulesetSnapshot{Registry: RulesetRegistry{appearance: a.appearance}}
+		ruleset, e = sourceRuleset.compileFiles(files, a.checksAppearanceCatalog())
+		if e != nil {
+			return candidate, e
+		}
+		// Keep original manifests of untouched files after recompiling the selected set.
+		if opts.Mode == "selected" {
+			for name, manifest := range base.Ruleset.Files {
+				if !selected[name] {
+					ruleset.Files[name] = manifest
+				}
 			}
 		}
 	}
@@ -863,6 +872,9 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		snapshot.Preview.DraftChanges = archive.Draft.changes
 	}
 	snapshot.Preview.Warnings = portableImportWarnings(archive, snapshot.Preview.MissingMedia)
+	if !apply && archive.selectsOnlyAppearancePacks(opts) {
+		snapshot.Preview.Warnings = appendAppearanceWarnings(snapshot.Preview.Warnings, snapshot.Ruleset)
+	}
 	if diagnostic := snapshot.Ruleset.executionDiagnostic(); diagnostic != "" {
 		snapshot.Preview.Warnings = append(snapshot.Preview.Warnings, portableImportIssue{Message: diagnostic})
 	}

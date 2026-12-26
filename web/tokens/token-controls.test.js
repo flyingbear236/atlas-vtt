@@ -329,6 +329,7 @@ function transitionClient(editor=false){
   transitionView,currentTokenPosition,steeringState,tokenMovementError,controlFrame:0,controlCursor:null,resetMapPan(){},positionOutbox:{data:{queue:[]}},saves:0,scheduleViewportSave(){c.saves++;},
   views:[],send(message){c.views.push(message);return true;},hybridPlayerVision:()=>false,boundedRegion:v=>v,
   areaEditor:{floorChanged(){}},obstacleEditor:{},objectPointer:null,hideAreaInspection(){},objectPresentation:{pointer(){}},
+  bestiary:{explorer:{characters:{placementsChanged(){}}}},
   renderTokenList(){},fillProperties(){},refreshVisionControls(){},updateTokenRow(){},$:()=>({})};
  runInNewContext([
   block('function regionContains(', 'function hybridPlayerVision('),block('function regionTooLarge(', 'function pruneAssetMetadata('),
@@ -521,7 +522,7 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
   areaEditor:{kind:'render',tool:'polygon'},setAreaTool(){c.areaEditor.tool='';calls.push('drawing');},
   transitionDraft:null,drag:null,assetAreaTool:false,sceneUI:{current:'',tabDrag:true,
    cancelTabDrag(){if(!this.tabDrag)return false;this.tabDrag=false;calls.push('tab drag');return true;}},
-  mapTools:{combatTracker:{picking:false},escape(){return false;}},
+  bestiary:{},mapFrame:null,framedTokens:null,mapTools:{combatTracker:{picking:false},escape(){return false;}},
   actionTargetPicker:{request:{},close(){this.request=null;calls.push('aim');}},handleTokenControlKey(){return false;},
   transitionsOpen:true,setTransitionsOpen(){c.transitionsOpen=false;calls.push('tabs');},
   selected:'hero',select(value){c.selected=value;calls.push('selection');},
@@ -539,6 +540,12 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
  assert.deepEqual(calls,['tab drag']);
  assert.equal(c.sheetEdit,true);
  c.sheetEdit=false;
+ c.mapTools.hand=true;
+ c.drag={type:'tokenGroup'};
+ escape();assert.equal(c.drag,null);assert.equal(c.mapTools.hand,true);
+ c.mapFrame={id:1};
+ escape();assert.equal(c.mapFrame,null);assert.equal(c.mapTools.hand,true);
+ c.mapTools.hand=false;
  for(let i=0;i<5;i++){escape();assert.equal(c.selected,'hero');}
  escape();
  assert.deepEqual(calls,['tab drag','token menu','image menu','drawing','aim','tabs','selection']);

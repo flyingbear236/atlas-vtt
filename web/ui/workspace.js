@@ -118,8 +118,8 @@ export class PanelHistory {
 }
 
 export class SceneWorkspace {
- constructor({buttons,frames,leave,canSwitch,switchTools,getSelection,restore,setup}){
-  Object.assign(this,{buttons,frames,leave,canSwitch,switchTools,getSelection,restore,setup});
+ constructor({buttons,frames,leave,canSwitch,switchTools,getSelection,restore,setup,onPanel}){
+  Object.assign(this,{buttons,frames,leave,canSwitch,switchTools,getSelection,restore,setup,onPanel});
   this.mode=load(modeKey)==='build'?'build':'game';
   this.history=new PanelHistory(this.mode);
   this.savedViews=new Map();
@@ -261,6 +261,7 @@ export class SceneWorkspace {
  }
  render(){
   const name=this.current,frame=this.frames[name];
+  this.onPanel?.(name);
   for(const node of new Set(Object.values(this.frames)))if(node.parentElement===$('dockBody')&&node.hidden!==(node!==frame))node.hidden=node!==frame;
   this.dock.hidden=!name;this.dock.dataset.panel=name;
   this.edge.hidden=!!name;
@@ -292,6 +293,23 @@ export class SceneWorkspace {
  }
  bindTabDrag(){
   const tabs=this.tabs;
+  const edges=()=>{
+   tabs.classList.toggle('more-left',tabs.scrollLeft>1);
+   tabs.classList.toggle('more-right',tabs.scrollWidth-tabs.clientWidth-tabs.scrollLeft>1);
+  };
+  tabs.addEventListener('scroll',edges,{passive:true});
+  tabs.addEventListener('wheel',e=>{
+   if(e.ctrlKey||e.metaKey||this.tabDrag?.nodes||tabs.scrollWidth<=tabs.clientWidth)return;
+   const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;
+   if(!delta)return;
+   e.preventDefault();
+   tabs.scrollLeft+=delta*(e.deltaMode===1?16:e.deltaMode===2?tabs.clientWidth:1);
+  },{passive:false});
+  if(typeof ResizeObserver!=='undefined'){
+   const observer=new ResizeObserver(edges);
+   observer.observe(tabs);
+   for(const button of Object.values(this.buttons))observer.observe(button);
+  }
   // Capture before the individual tab handlers, including the active panel toggle.
   tabs.addEventListener('click',e=>{
    if(this.skipTabClick&&e.detail!==0){e.preventDefault();e.stopImmediatePropagation();}
@@ -320,7 +338,7 @@ export class SceneWorkspace {
     // A quick horizontal swipe scrolls a narrow tab strip without picking up a tab.
     clearTimeout(drag.timer);
     drag.swipe=true;
-    if(e.pointerType==='touch')tabs.scrollLeft=drag.scroll+drag.x-e.clientX;
+    tabs.scrollLeft=drag.scroll+drag.x-e.clientX;
     return;
    }
    this.moveTab(drag,e.clientX,e.clientY);

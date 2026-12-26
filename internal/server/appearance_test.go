@@ -84,6 +84,63 @@ appearance = { outfit = "test.campaign:coat" }
 	}
 }
 
+func TestAppearancePacksCanBeInstalledInStages(t *testing.T) {
+	const source = `[preset.aura_lab_operator]
+name = "Оператор"
+appearance = { species = "human", profession = "scientist" }
+`
+	rules, err := compileRulesetFiles(map[string]string{"lab.toml": source}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &Session{RegistryRevision: 1, CharacterRevision: 1, Ruleset: rules}
+	archive, err := plainArchive(t, map[string][]byte{
+		"bandit.json": []byte(wardrobeFixture("bandit")),
+		"other.toml":  []byte("[preset.other]\nname = \"Other\"\nappearance = { profession = \"missing\" }\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := portable.ImportOptions{Mode: "selected", SelectedFiles: []string{"bandit.json"}}
+	if issues, incomplete := diagnosePortableImport(base, archive, opts); len(issues) != 0 || incomplete {
+		t.Fatal(issues)
+	}
+	root := t.TempDir()
+	for _, strict := range []bool{false, true} {
+		next, err := buildPortableImportCandidate(context.Background(), base, archive, opts, root, nil, nil, strict)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next.AppearancePacks["bandit.json"] == "" || !reflect.DeepEqual(next.Ruleset.Files, rules.Files) || base.Ruleset.Registry.appearance != nil {
+			t.Fatal("pack missing, sources changed or live catalog mutated")
+		}
+		warnings := appendAppearanceWarnings(nil, next.Ruleset)
+		if len(warnings) != 1 || warnings[0].File != "lab.toml" || !strings.Contains(warnings[0].Message, "preset.aura_lab_operator") || !strings.Contains(warnings[0].Message, "scientist") {
+			t.Fatal(warnings)
+		}
+		if strict {
+			base.Ruleset, base.AppearancePacks = next.Ruleset, next.AppearancePacks
+		}
+	}
+	second := portableImportArchive{AppearancePacks: map[string]string{"scientist.json": wardrobeFixture("scientist")}}
+	opts.SelectedFiles = []string{"scientist.json"}
+	next, err := buildPortableImportCandidate(context.Background(), base, second, opts, root, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnings := appendAppearanceWarnings(nil, next.Ruleset); len(warnings) != 0 || len(next.AppearancePacks) != 2 || next.Ruleset.Files["lab.toml"].Source != source {
+		t.Fatal("profession did not resolve with the second pack", warnings)
+	}
+	base.Ruleset, base.AppearancePacks = next.Ruleset, next.AppearancePacks
+	opts.SelectedFiles = []string{"bandit.json", "other.toml"}
+	if issues, _ := diagnosePortableImport(base, archive, opts); len(issues) == 0 || !strings.Contains(issues[0].Message, "preset.other") {
+		t.Fatal("new TOML bypassed catalog checks", issues)
+	}
+	if _, err := buildPortableImportCandidate(context.Background(), base, archive, opts, root, nil, nil, true); err == nil {
+		t.Fatal("applied invalid TOML alongside a pack")
+	}
+}
+
 func TestSavedRulesetCanBeReadWithoutAppearancePack(t *testing.T) {
 	const source = `
 [preset.guard]

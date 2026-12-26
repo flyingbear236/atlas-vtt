@@ -14,6 +14,7 @@
 #characterPanel .character-head .art-hit{position:absolute;inset:0;z-index:-1;width:100%;height:100%;border:0;border-radius:9px;padding:0;min-height:0;background:transparent;transition:box-shadow .12s}
 #characterPanel .art-hit:is(:hover,:focus-visible,.dragover){box-shadow:inset 0 0 0 1px var(--accent),inset 0 0 34px color-mix(in srgb,var(--accent) 5%,transparent)}
 .art-label{position:absolute;bottom:9px;right:9px;display:flex;align-items:center;gap:6px;background:color-mix(in srgb,var(--inset) 81%,transparent);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 8px;opacity:0;transition:opacity .15s;pointer-events:none}
+.art-hit .art-label{letter-spacing:normal}
 .art-hit.empty .art-label{color:var(--muted)}
 .art-hit:is(:hover,:focus-visible,.empty,.dragover) .art-label{opacity:1}
 .art-hit:is(:hover,:focus-visible) .art-label{color:var(--accent)}

@@ -270,8 +270,20 @@ func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
 	return c.matchingDomains(raw, nil)
 }
 
+// WithOptionalWardrobe shares the immutable catalog data. Brushes can roll
+// game tags without inventing a portrait for an uninstalled wardrobe pack.
+func (c *Catalog) WithOptionalWardrobe() *Catalog {
+	if c.optionalWardrobe {
+		return c
+	}
+	view := *c
+	view.optionalWardrobe = true
+	return &view
+}
+
 func (c *Catalog) matchingDomains(raw constraints, implicit map[string]bool) ([]*outfit, constraints, error) {
 	f := constraints{"age": {"adult"}}
+	missingWardrobe := false
 	for k, list := range raw {
 		for _, id := range list {
 			var known bool
@@ -286,6 +298,10 @@ func (c *Catalog) matchingDomains(raw constraints, implicit map[string]bool) ([]
 				_, known = slices.BinarySearch(c.domains[k], id)
 			}
 			if !known {
+				if c.optionalWardrobe && (k == "era" || k == "profession" || k == "outfit") {
+					missingWardrobe = true
+					continue
+				}
 				return nil, nil, fmt.Errorf("unknown appearance %s/%s", k, id)
 			}
 		}
@@ -297,7 +313,7 @@ func (c *Catalog) matchingDomains(raw constraints, implicit map[string]bool) ([]
 		return nil, nil, fmt.Errorf("appearance.outfit = none excludes era and profession")
 	}
 	var candidates []*outfit
-	if !disabled && f.requiresOutfit() {
+	if !missingWardrobe && !disabled && f.requiresOutfit() {
 		for _, o := range c.candidateOutfits(f) {
 			if c.compatible(o, f) {
 				candidates = append(candidates, o)
@@ -381,6 +397,9 @@ func (c *Catalog) materialize(f constraints, seed string, previous *Record) (*Re
 }
 
 func (c *Catalog) materializeMatched(remaining constraints, candidates []*outfit, seed string, previous *Record) (*Record, error) {
+	if c.optionalWardrobe && len(candidates) == 0 && remaining.requiresOutfit() && !slices.Contains(remaining["outfit"], "none") {
+		return nil, nil
+	}
 	var err error
 	tags := make(map[string]string, len(semanticTags))
 	candidates, err = c.selectTags(biologyTags, remaining, candidates, tags, seed)

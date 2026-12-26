@@ -126,6 +126,24 @@ test('swiping, cancelling, leaving the strip or switching modes never commits a 
  ui.switchTo('build');assert.deepEqual(order(),sections.build);
 });
 
+test('mouse swipes and wheel scroll overflowing tabs, with a fade only at hidden edges',t=>{
+ const {create,tabs,pointer,order,suppressed}=tabFixture(t);
+ tabs.clientWidth=300;create();
+ const edges=()=>{tabs.scroll();return [tabs.classList.has('more-left'),tabs.classList.has('more-right')];};
+ assert.deepEqual(edges(),[false,true]);
+ pointer('down',220);pointer('move',120);pointer('up',120);
+ assert.equal(tabs.scrollLeft,100);assert.ok(suppressed(1));
+ assert.deepEqual(edges(),[true,true]);assert.deepEqual(order(),sections.build);
+ let prevented=0;
+ const wheel={deltaX:0,deltaY:300,deltaMode:0,preventDefault(){prevented++;}};
+ tabs.wheel(wheel);assert.equal(tabs.scrollLeft,400);assert.equal(prevented,1);
+ assert.deepEqual(edges(),[true,false]);
+ tabs.wheel({...wheel,deltaX:-100,deltaY:1});assert.equal(tabs.scrollLeft,300);
+ tabs.wheel({...wheel,ctrlKey:true});assert.equal(tabs.scrollLeft,300);
+ tabs.clientWidth=700;tabs.scrollLeft=0;tabs.wheel(wheel);
+ assert.equal(prevented,2);assert.deepEqual(edges(),[false,false]);
+});
+
 test('dragging to the edge of a narrow strip reveals hidden tabs and stops scrolling on release',t=>{
  const {create,tabs,pointer,order}=tabFixture(t);
  const original={requestAnimationFrame:globalThis.requestAnimationFrame,cancelAnimationFrame:globalThis.cancelAnimationFrame};
