@@ -11,9 +11,12 @@ import (
 )
 
 type brushEntry struct {
-	PresetID string   `json:"presetId"`
-	Count    *int     `json:"count,omitempty"`
-	Weight   *float64 `json:"weight,omitempty"`
+	Fixed     bool                 `json:"fixed,omitempty"`
+	Part      string               `json:"part,omitempty"`
+	Overrides *GenerationOverrides `json:"overrides,omitempty"`
+	PresetID  string               `json:"presetId"`
+	Count     *int                 `json:"count,omitempty"`
+	Weight    *float64             `json:"weight,omitempty"`
 }
 type brushSimulation struct {
 	Enabled bool     `json:"enabled"`
@@ -43,10 +46,28 @@ type brushRow struct {
 	Parameters map[string]any `json:"parameters,omitempty"`
 }
 
+// Zero means the author did not specify a ceiling.
+func (b brushRecipe) maximum() int {
+	if b.Total != nil {
+		return *b.Total
+	}
+	n := 0
+	for _, e := range b.Entries {
+		if e.Count != nil {
+			n += *e.Count
+		}
+	}
+	return n
+}
+
 func (b brushRecipe) counts() ([]brushRow, error) {
+	return b.portions(0)
+}
+
+func (b brushRecipe) portions(amount int) ([]brushRow, error) {
 	weighted := b.Mode == "weight"
-	if len(b.Entries) == 0 || len(b.Entries) > 512 || !weighted && b.Mode != "count" || weighted != (b.Total != nil) {
-		return nil, problem("invalid_request", "recipe", "Укажите строки и только один режим count или weight с total")
+	if len(b.Entries) == 0 || len(b.Entries) > 512 || !weighted && (b.Mode != "count" || b.Total != nil) {
+		return nil, problem("invalid_request", "recipe", "Укажите строки и режим count или weight")
 	}
 	if len(b.Simulation.Groups) > 32 {
 		return nil, problem("limit", "simulation.groups", "Допустимо до 32 групп")
@@ -64,10 +85,11 @@ func (b brushRecipe) counts() ([]brushRow, error) {
 	total := 0
 	for i, e := range b.Entries {
 		path := fmt.Sprintf("entries[%d]", i)
-		if seen[e.PresetID] || defs.ValidateID(e.PresetID) != nil {
+		key := e.PresetID + "\x00" + e.Part
+		if seen[key] || defs.ValidateID(e.PresetID) != nil || len(e.Part) > 280 {
 			return nil, problem("invalid_request", path, "Проверьте ID и повторы шаблонов")
 		}
-		seen[e.PresetID] = true
+		seen[key] = true
 		rows[i].PresetID = e.PresetID
 		if weighted {
 			if e.Count != nil || e.Weight == nil || *e.Weight < 0 || math.IsNaN(*e.Weight) {
@@ -83,13 +105,21 @@ func (b brushRecipe) counts() ([]brushRow, error) {
 		}
 	}
 	if weighted {
-		total = *b.Total
+		total = maxNPCRoutesPerScene
+		if b.Total != nil {
+			total = *b.Total
+		}
+	} else {
+		sum = float64(total)
 	}
-	if total < 1 || total > maxNPCRoutesPerScene {
+	if total < 1 || total > maxNPCRoutesPerScene || amount < 0 || amount > total {
 		return nil, problem("limit", "total", "Допустимо от 1 до 512 участников")
 	}
-	if !weighted {
+	if !weighted && (amount == 0 || amount == total) {
 		return rows, nil
+	}
+	if amount > 0 {
+		total = amount
 	}
 	if sum <= 0 || math.IsInf(sum, 0) {
 		return nil, problem("invalid_weight", "entries", "Нужна конечная положительная сумма весов")
@@ -98,7 +128,11 @@ func (b brushRecipe) counts() ([]brushRow, error) {
 	remainder := make([]float64, len(rows))
 	left := total
 	for i, e := range b.Entries {
-		exact := *e.Weight / sum * float64(total)
+		weight := float64(rows[i].Count)
+		if weighted {
+			weight = *e.Weight
+		}
+		exact := weight / sum * float64(total)
 		rows[i].Count = int(exact)
 		left -= rows[i].Count
 		remainder[i] = exact - float64(rows[i].Count)
@@ -120,13 +154,17 @@ func (b brushRecipe) counts() ([]brushRow, error) {
 }
 
 func (ss *Session) calculateBrush(r EffectiveRegistry, b brushRecipe, details bool) ([]brushRow, error) {
-	rows, err := b.counts()
+	return ss.calculatePortions(r, b, details, 0)
+}
+
+func (ss *Session) calculatePortions(r EffectiveRegistry, b brushRecipe, details bool, amount int) ([]brushRow, error) {
+	rows, err := b.portions(amount)
 	if err != nil {
 		return nil, err
 	}
 	for i, row := range rows {
 		key := row.PresetID
-		info, err := ss.describeGeneration(r, key, b.Overrides, details)
+		info, err := ss.describeGeneration(r, key, b.overridesFor(i), details)
 		if err != nil {
 			issue := *generationIssue(err, "presetId")
 			issue.Path = "entries." + key + "." + issue.Path
@@ -156,25 +194,74 @@ func (ss *Session) brushRecipe(intent brushIntent, local GenerationOverrides) (b
 	if intent.Recipe != nil {
 		recipe = *intent.Recipe
 	}
+	recipe.Overrides = overlayGeneration(recipe.Overrides, local)
+	return recipe, nil
+}
+
+func (b brushRecipe) overridesFor(i int) GenerationOverrides {
+	common := b.Overrides
+	if b.Entries[i].Fixed {
+		common.Tags = nil
+	}
+	if part := b.Entries[i].Overrides; part != nil {
+		combined := overlayGeneration(*part, common)
+		if len(common.Chance)+len(common.Include)+len(common.Exclude) == 0 {
+			return combined
+		}
+		// Treat each trait independently, including a change from excluded to
+		// probabilistic. Leave the other traits of a merged source intact.
+		combined.Chance = map[string]float64{}
+		maps.Copy(combined.Chance, common.Chance)
+		combined.Include = slices.Clone(common.Include)
+		combined.Exclude = slices.Clone(common.Exclude)
+		inherits := func(key string) bool {
+			_, ok := common.Chance[key]
+			return !ok && !slices.Contains(common.Include, key) && !slices.Contains(common.Exclude, key)
+		}
+		for key, v := range part.Chance {
+			if inherits(key) {
+				combined.Chance[key] = v
+			}
+		}
+		for _, key := range part.Include {
+			if inherits(key) {
+				combined.Include = append(combined.Include, key)
+			}
+		}
+		for _, key := range part.Exclude {
+			if inherits(key) {
+				combined.Exclude = append(combined.Exclude, key)
+			}
+		}
+		return combined
+	}
+	return common
+}
+
+func overlayGeneration(base, local GenerationOverrides) GenerationOverrides {
 	if len(local.Tags) > 0 {
 		tags := map[string]any{}
-		maps.Copy(tags, recipe.Overrides.Tags)
+		maps.Copy(tags, base.Tags)
 		maps.Copy(tags, local.Tags)
-		recipe.Overrides.Tags = tags
+		base.Tags = tags
 	}
 	if local.Include != nil {
-		recipe.Overrides.Include = local.Include
+		base.Include = local.Include
 	}
 	if local.Exclude != nil {
-		recipe.Overrides.Exclude = local.Exclude
+		base.Exclude = local.Exclude
 	}
-	return recipe, nil
+	if local.Chance != nil {
+		base.Chance = local.Chance
+	}
+	return base
 }
 
 func (m *characterMutation) editBrush(c Command, r EffectiveRegistry) error {
 	var q struct {
 		brushIntent
 		Name      string              `json:"name"`
+		Folder    *string             `json:"folder"`
 		Copy      bool                `json:"copy"`
 		Overrides GenerationOverrides `json:"overrides"`
 	}
@@ -204,6 +291,11 @@ func (m *characterMutation) editBrush(c Command, r EffectiveRegistry) error {
 		if b.Name == "" || len(b.Name) > 256 || q.Copy && strings.TrimSpace(q.Name) == "" {
 			return problem("invalid_request", "name", "Укажите имя кисти до 256 байт")
 		}
+		for id, other := range ss.Brushes {
+			if id != b.ID && other.Name == b.Name {
+				return problem("invalid_request", "name", "Кисть с таким названием уже есть")
+			}
+		}
 		if _, err = ss.calculateBrush(r, recipe, false); err != nil {
 			return err
 		}
@@ -214,7 +306,15 @@ func (m *characterMutation) editBrush(c Command, r EffectiveRegistry) error {
 	maps.Copy(next, ss.Brushes)
 	if c.Type == "brushDelete" {
 		delete(next, b.ID)
+		delete(m.folders().Items, "b:"+b.ID)
 	} else {
+		if q.Folder != nil {
+			f := m.folders()
+			f.Items["b:"+b.ID] = bestiaryPlacement{*q.Folder}
+			if err := f.validate(); err != nil {
+				return err
+			}
+		}
 		next[b.ID] = b
 	}
 	old := ss.Brushes
@@ -228,6 +328,12 @@ func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r Effectiv
 	switch q.Op {
 	case "brushes", "brush":
 		ids := defs.SortedIDs(ss.Brushes)
+		if q.Op == "brushes" && len(q.IDs) > 0 {
+			if len(q.IDs) > 64 {
+				return nil, problem("limit", "ids", "До 64 кистей за запрос")
+			}
+			ids = q.IDs
+		}
 		if q.Op == "brush" {
 			if _, ok := ss.Brushes[q.BrushID]; !ok {
 				return nil, problem("missing_definition", "brushId", "Кисть не найдена")
@@ -238,6 +344,9 @@ func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r Effectiv
 		list := make([]any, 0, b-a)
 		for _, key := range ids[a:b] {
 			brush := ss.Brushes[key]
+			if brush.ID == "" {
+				return nil, problem("missing_definition", "ids", "Кисть не найдена")
+			}
 			_, err := ss.calculateBrush(r, brush.Recipe, false)
 			item := map[string]any{"brush": brush, "available": err == nil}
 			if err != nil {
@@ -253,7 +362,7 @@ func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r Effectiv
 	if err != nil {
 		return nil, err
 	}
-	rows, err := ss.calculateBrush(r, recipe, q.Op == "calculate")
+	rows, err := ss.calculatePortions(r, recipe, q.Op == "calculate", q.Amount)
 	if err != nil {
 		return nil, err
 	}
@@ -262,9 +371,14 @@ func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r Effectiv
 	}
 	d := &generationDraft{kind: "brush", rows: rows, simulation: recipe.Simulation, brushID: q.BrushID, brushRevision: q.Revision}
 	seed := id()
-	for _, row := range rows {
+	for i, row := range rows {
+		overrides := recipe.overridesFor(i)
 		for range row.Count {
-			ch, err := r.GenerateCharacter(nextCharacterID(ss), row.PresetID, recipe.Overrides, fmt.Sprintf("%s:%d", seed, len(d.members)))
+			ch, err := r.GenerateCharacter(nextCharacterID(ss), row.PresetID, overrides, fmt.Sprintf("%s:%d", seed, len(d.members)))
+			ch.BrushName = ss.Brushes[q.BrushID].Name
+			if ch.BrushName == "" {
+				ch.BrushName = "Разовая кисть"
+			}
 			if err == nil {
 				err = d.addMember(ch, r)
 			}
@@ -274,11 +388,58 @@ func (ss *Session) readBrush(p *peer, c Command, q generationRequest, r Effectiv
 		}
 	}
 	channelRNG(seed, "placement").Shuffle(len(d.members), func(i, j int) { d.members[i], d.members[j] = d.members[j], d.members[i] })
+	if q.Op == "samples" {
+		return d.page("", r, q)
+	}
 	key, err := ss.keepDraft(p.member.ID, d, c.at)
 	if err != nil {
 		return nil, err
 	}
 	return d.page(key, r, q)
+}
+
+// Only resolve visible covers. No inventory, mechanics or retained drafts.
+func (ss *Session) brushCovers(r EffectiveRegistry, ids []string) (any, error) {
+	if len(ids) > 16 {
+		return nil, problem("limit", "ids", "До 16 обложек")
+	}
+	plan := r.generationPlan()
+	if plan == nil {
+		plan = &generationPlan{}
+	}
+	cat, err := activeAppearance(r.appearance)
+	if err != nil {
+		return nil, err
+	}
+	covers := map[string][]any{}
+	for _, key := range ids {
+		b := ss.Brushes[key]
+		if b.ID == "" || len(b.Recipe.Entries) == 0 {
+			continue
+		}
+		for i := range 3 {
+			j := i % len(b.Recipe.Entries)
+			preset := r.Presets[b.Recipe.Entries[j].PresetID]
+			if preset.ID == "" {
+				continue
+			}
+			asset := resolvePresetArtwork(&preset, ss.Ruleset, ss.Assets).AssetID
+			var raw any
+			if preset.Source != nil {
+				raw = preset.Source.Values()["appearance"]
+			}
+			o := b.Recipe.overridesFor(j)
+			domains, err := plan.presets[preset.ID].overrideTags(o, plan)
+			if err != nil {
+				continue
+			}
+			_, record, _, err := cat.ResolveGameTags(raw, domains, plan.domains, fmt.Sprintf("cover:%s:%d", key, i), o.Tags["profession"] != nil)
+			if err == nil {
+				covers[key] = append(covers[key], map[string]any{"appearance": record, "avatarAssetId": asset})
+			}
+		}
+	}
+	return covers, nil
 }
 
 func validateBrush(ss *Session, key string) error {

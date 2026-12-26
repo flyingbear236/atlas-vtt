@@ -8,6 +8,69 @@ import (
 
 type genJSON = map[string]any
 
+func TestBrushOptionalMaximumAndFixedMembers(t *testing.T) {
+	first, second := 7.0, 3.0
+	b := brushRecipe{Mode: "weight", Entries: []brushEntry{
+		{PresetID: "base", Weight: &first},
+		{PresetID: "guard", Weight: &second, Fixed: true},
+	}, Overrides: GenerationOverrides{Tags: map[string]any{"age": "adult"}}}
+	rows, err := b.portions(11)
+	if err != nil || b.maximum() != 0 || rows[0].Count != 8 || rows[1].Count != 3 {
+		t.Fatal(rows, err)
+	}
+	if b.overridesFor(1).Tags != nil || b.overridesFor(0).Tags["age"] != "adult" {
+		t.Fatal("fixed template inherited an unrelated distribution")
+	}
+	n := 6
+	b.Total = &n
+	if _, err = b.portions(7); err == nil {
+		t.Fatal("brush exceeded its maximum")
+	}
+	rows, err = b.portions(3)
+	if err != nil || rows[0].Count != 2 || rows[1].Count != 1 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestBrushOnlyPresetAndTraitChance(t *testing.T) {
+	src := generationExample(t) + "\n[preset.crowd]\nname = \"Толпа\"\nbrush_only = "
+	if _, err := ParseRulesetTOML([]byte(src + "\"true\"")); err == nil {
+		t.Fatal("brush_only accepted a string")
+	}
+	snapshot, err := ParseRulesetTOML([]byte(src + "true\n[preset.crowd.tags]\nspecies = \"cat\""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: snapshot.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := &Session{Ruleset: snapshot}
+	for _, e := range bestiaryEntries(ss, "", r) {
+		if e.ID == "crowd" {
+			t.Fatal("hidden preset in collection")
+		}
+	}
+	o := GenerationOverrides{Chance: map[string]float64{"tall": 0, "rich": 1, "coward": 0}}
+	for i := range 10 {
+		c, err := r.GenerateCharacter("npc", "crowd", o, string(rune('a'+i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, source := range c.Generation.Sources {
+			got[source.Trait] = true
+		}
+		if got["tall"] || !got["rich"] || !got["coward"] {
+			t.Fatal(got)
+		}
+	}
+	o.Chance["tall"] = 1.01
+	if _, err = r.GenerateCharacter("npc", "crowd", o, "invalid"); err == nil {
+		t.Fatal("invalid chance accepted")
+	}
+}
+
 func TestBrushTransport(t *testing.T) {
 	f := generationFixture(t)
 	gm := actionConnection(t, f, f.gm)
@@ -70,6 +133,29 @@ func TestBrushTransport(t *testing.T) {
 	}
 	key := preview(genJSON{"brushId": copy.BrushID, "revision": 1}, 3)
 	mask := bytes.Repeat([]byte{255}, 2048)
+	for _, limit := range []int{0, 2} {
+		area := genJSON{"mask": mask, "bounds": SceneRegion{Left: 2000, Top: 2000, Right: 2640, Bottom: 2640}}
+		msg := send(genJSON{"type": "generationQuery", "sceneId": f.sceneA.ID, "floorId": floor, "npcSpawn": area, "generation": genJSON{"op": "capacity", "amount": limit}}, "generationResult")
+		var capacity struct{ Found int }
+		if err := json.Unmarshal(msg["result"], &capacity); err != nil || limit > 0 && capacity.Found != limit || limit == 0 && capacity.Found <= 2 {
+			t.Fatal(err, msg)
+		}
+	}
+	dab := make(npcMask, len(mask))
+	for y := range npcMaskSize {
+		for x := range npcMaskSize {
+			dx, dy := 2*x+1-npcMaskSize, 2*y+1-npcMaskSize
+			if dx*dx+dy*dy <= npcMaskSize*npcMaskSize {
+				i := y*npcMaskSize + x
+				dab[i/8] |= 1 << (i % 8)
+			}
+		}
+	}
+	area := genJSON{"mask": dab, "bounds": SceneRegion{Left: 2000, Top: 2000, Right: 2160, Bottom: 2160}}
+	single := send(genJSON{"type": "generationQuery", "sceneId": f.sceneA.ID, "floorId": floor, "npcSpawn": area, "generation": genJSON{"op": "capacity"}}, "generationResult")
+	if !bytes.Contains(single["result"], []byte(`"found":1`)) {
+		t.Fatal(single)
+	}
 	req := genJSON{"previewId": key, "bounds": SceneRegion{Left: 0, Top: 0, Right: 160, Bottom: 80}, "mask": mask}
 	cmd := genJSON{"type": "npcSpawn", "client": "place", "seq": 1, "floorId": floor, "npcSpawn": req}
 	space := send(genJSON{"type": "generationQuery", "generation": genJSON{"op": "space", "previewId": key}, "npcSpawn": req, "floorId": floor}, "generationResult")
@@ -107,7 +193,7 @@ func TestBrushTransport(t *testing.T) {
 	f.server.mu.Unlock()
 	key = preview(genJSON{"brushId": copy.BrushID, "revision": 1}, 3)
 	cmd["seq"], cmd["npcSpawn"] = 4, genJSON{"previewId": key, "center": genJSON{"x": 900, "y": 500}}
-	if msg = send(cmd, "ack"); len(msg["error"]) > 2 {
+	if msg = send(cmd, "ack"); !bytes.Contains(msg["generation"], []byte("invalid_request")) {
 		t.Fatalf("%s", msg)
 	}
 	key = preview(genJSON{"recipe": genJSON{"mode": "count", "entries": []genJSON{{"presetId": "skeleton", "count": 512}}}}, 512)
@@ -142,7 +228,7 @@ func TestBrushTransport(t *testing.T) {
 	f.host.Close()
 	restarted := testServer(t, f.root)
 	ss := restarted.sessions[f.session.ID]
-	if ss == nil || len(ss.Brushes) != 1 || ss.Brushes[copy.BrushID].Name != "Ковен" || len(ss.CharacterInstances) != 516 || len(ss.Receipts["gm:place"].Generation.Placed) != 512 {
+	if ss == nil || len(ss.Brushes) != 1 || ss.Brushes[copy.BrushID].Name != "Ковен" || len(ss.CharacterInstances) != 513 || len(ss.Receipts["gm:place"].Generation.Placed) != 512 {
 		t.Fatal("restart")
 	}
 }

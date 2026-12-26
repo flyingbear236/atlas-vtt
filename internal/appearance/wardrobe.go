@@ -291,7 +291,12 @@ func (c *Catalog) Wardrobe(records []*Record, filter WardrobeFilter, offset, lim
 				}
 			}
 		}
-		entries = append(entries, map[string]any{"id": o.ID, "name": o.Label, "pack": pack, "tags": o.allowed, "compatible": compatible, "reasons": reasons, "palettes": c.paletteOptions(o.Palette), "slots": o.Slots, "accessories": options, "maxSlotChanges": o.MaxSlotChanges})
+		item := map[string]any{"id": o.ID, "name": o.Label, "pack": pack, "tags": o.allowed, "compatible": compatible, "reasons": reasons, "palettes": c.paletteOptions(o.Palette), "slots": o.Slots, "accessories": options, "maxSlotChanges": o.MaxSlotChanges}
+		if len(records) == 1 && compatible == 1 {
+			preview, _ := c.Dress(records[0], Dressing{Mode: "manual", Outfit: o.ID}, "fitting:"+o.ID)
+			item["appearance"] = preview
+		}
+		entries = append(entries, item)
 	}
 	return map[string]any{"packages": c.packages, "packageLabels": c.packageLabels, "eras": c.GameValues("era", nil), "professions": c.GameValues("profession", nil), "total": total, "outfits": entries}
 }

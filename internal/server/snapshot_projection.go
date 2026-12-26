@@ -50,7 +50,7 @@ func (s CampaignSnapshot) project(k rowKey, body []byte) ([]byte, error) {
 			return nil, err
 		}
 		for key := range folders.Items {
-			if len(key) < 2 || key[:2] != "p:" {
+			if len(key) < 2 || key[:2] != "p:" && key[:2] != "b:" {
 				delete(folders.Items, key)
 			}
 		}

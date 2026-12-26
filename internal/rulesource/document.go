@@ -117,7 +117,7 @@ var ReservedFields = map[string][]string{
 	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview", "color", "line_width", "vision_side", "hide_tokens", "movement_side", "action_side", "effect_side", "movement_effect_side", "crossing_effects"},
 	"character":    {"name", "appearance", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
 	"generation":   {"name", "description", "trait", "when", "domains", "actions", "effects", "caps", "items", "traits", "chance", "pools"},
-	"preset":       {"tags", "generate", "name", "appearance", "kind", "folder", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
+	"preset":       {"tags", "generate", "name", "appearance", "kind", "folder", "brush_only", "avatar", "artwork", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
 }
 
 // Reserved subtables can imply a containing entity when the author uses only

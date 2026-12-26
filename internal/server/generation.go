@@ -17,9 +17,10 @@ import (
 // GenerationOverrides replaces each specified distribution in full. An
 // omitted key inherits, null clears it. Include and Exclude use trait IDs.
 type GenerationOverrides struct {
-	Tags    map[string]any `json:"tags,omitempty"`
-	Include []string       `json:"include,omitempty"`
-	Exclude []string       `json:"exclude,omitempty"`
+	Tags    map[string]any     `json:"tags,omitempty"`
+	Include []string           `json:"include,omitempty"`
+	Exclude []string           `json:"exclude,omitempty"`
+	Chance  map[string]float64 `json:"chance,omitempty"`
 }
 
 // Immutable once published. Sources are active grants, Rewards is the
@@ -178,7 +179,7 @@ func (r EffectiveRegistry) generateCharacter(instanceID string, p *CharacterPres
 	if plan != nil {
 		t, configured = plan.presets[c.PresetID]
 	}
-	if !configured && len(o.Tags)+len(o.Include)+len(o.Exclude) == 0 {
+	if !configured && len(o.Tags)+len(o.Include)+len(o.Exclude)+len(o.Chance) == 0 {
 		c.Appearance = r.presetAppearance(p, seed)
 		return c, nil
 	}
@@ -238,6 +239,11 @@ func (t generationTemplate) overrideTags(o GenerationOverrides, plan *generation
 	for _, key := range o.Include {
 		if slices.Contains(o.Exclude, key) {
 			return nil, fmt.Errorf("обязательная черта %s исключена", key)
+		}
+	}
+	for key, chance := range o.Chance {
+		if _, ok := plan.traits[key]; !ok || !(chance >= 0 && chance <= 1) || slices.Contains(o.Include, key) || slices.Contains(o.Exclude, key) {
+			return nil, fmt.Errorf("проверьте вероятность и повторы черты %q", key)
 		}
 	}
 	return domains, nil
@@ -319,9 +325,23 @@ func (r EffectiveRegistry) rollGenerated(c CharacterInstance, p *CharacterPreset
 		}
 	}
 	required := maps.Clone(selected)
+	// A brush probability replaces optional draws for that trait. Required
+	// grants above always win, and a failed roll cannot retry in a pool.
+	excluded := o.Exclude
+	if len(o.Chance) != 0 {
+		keys := defs.SortedIDs(o.Chance)
+		excluded = append(slices.Clone(o.Exclude), keys...)
+		for _, key := range keys {
+			if channelRNG(seed, "brush:chance:"+key).Float64() < o.Chance[key] {
+				if err := addTrait(key, "Кисть"); err != nil {
+					return c, err
+				}
+			}
+		}
+	}
 	for _, rule := range rules {
 		for _, key := range defs.SortedIDs(rule.chance) {
-			if !slices.Contains(o.Exclude, key) && channelRNG(seed, "chance:"+rule.source.Key+":"+key).Float64() < rule.chance[key] {
+			if !slices.Contains(excluded, key) && channelRNG(seed, "chance:"+rule.source.Key+":"+key).Float64() < rule.chance[key] {
 				if err := addTrait(key, rule.source.Name); err != nil {
 					return c, err
 				}
@@ -354,7 +374,7 @@ func (r EffectiveRegistry) rollGenerated(c CharacterInstance, p *CharacterPreset
 		}
 		slices.SortFunc(pools, func(a, b traitPool) int { return a.order - b.order })
 		for _, pool := range pools {
-			choices, err := pool.draw(seed, bindings, selected, required, o.Exclude)
+			choices, err := pool.draw(seed, bindings, selected, required, excluded)
 			if err != nil {
 				return c, fmt.Errorf("%s: %w", pool.key, err)
 			}

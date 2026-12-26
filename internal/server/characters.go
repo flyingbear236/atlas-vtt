@@ -58,6 +58,7 @@ type CharacterMechanicalState struct {
 }
 
 type CharacterInstance struct {
+	BrushName          string                    `json:"brushName,omitempty"`
 	AutoAppearance     *appearanceRecord         `json:"autoAppearance,omitempty"`
 	UseAppearance      bool                      `json:"useAppearance,omitempty"`
 	Generation         *GenerationRecord         `json:"generation,omitempty"`

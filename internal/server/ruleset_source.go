@@ -13,6 +13,10 @@ import (
 	"planar/internal/tomledit"
 )
 
+func (p CharacterPresetDefinition) brushOnly() bool {
+	return p.Source != nil && p.Source.Values()["brush_only"] == true
+}
+
 // Native preset declarations have the same stat, inventory and grant syntax
 // as character declarations, but no current resource or live identity.
 func (s RulesetSnapshot) decodeV04Preset(id string, fields *defs.RulesetFields) (CharacterPresetDefinition, error) {
@@ -24,6 +28,11 @@ func (s RulesetSnapshot) decodeV04Preset(id string, fields *defs.RulesetFields) 
 	}
 	if folder, err := rulesource.String(f, "folder", false); err != nil || !validBestiaryPath(folder) {
 		return p, fmt.Errorf("invalid preset folder")
+	}
+	if v, exists := f["brush_only"]; exists {
+		if _, ok := v.(bool); !ok {
+			return p, fmt.Errorf("preset brush_only must be boolean")
+		}
 	}
 	if p.Kind, err = rulesource.String(f, "kind", false); err != nil {
 		return p, err

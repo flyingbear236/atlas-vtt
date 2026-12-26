@@ -238,7 +238,7 @@ export class TokenHeadingOverlay{
  }
 }
 
-export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges,emotes}){
+export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,camera,viewport,dpr,tokens,index,visuals,moving,confirmedCombatMoves,correct,now=performance.now(),drag,selected,selectedCharacterId=tokens[selected]?.characterInstanceId,markedCharacters,wardrobe,hoveredCharacterId,queue,requestImage,artwork,delta,floorId,alpha=1,revealAlpha,outOfBounds,resourceVisible,characterDisplays={},resourceOverlays=[],resourceOverlayDefinitions={},movementSettings,initiative,combatPicks,showCharacterIDs=false,effectMode='off',effectBadges,foregroundTokenId,deferForeground,aim,hover,headingWedges,emotes}){
  const participants=initiative?.inCombat?new Set(initiative.entries?.map(e=>e.tokenId)||[]):null;
  const margin=20/camera.scale;
  const work=tokenBuffers(artwork),{candidates,items,pinned,finals,headings}=work;
@@ -269,6 +269,8 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
   const outside=!!outOfBounds?.(v.x,v.y),name=tokenDisplayName(t,showCharacterIDs);
   // Only the clicked token controls movement, vision and actions. Share the visual selection.
   const character=t.characterInstanceId;
+  const fitting=!history&&wardrobe?.get(character);
+  if(fitting)t={...t,appearance:fitting.appearance,asset:fitting.avatarAssetId};
   const marked=!history&&(t.id===selected||!!character&&(character===selectedCharacterId||markedCharacters?.has(character)));
   const highlighted=!history&&!!character&&character===hoveredCharacterId;
   if(!t.asset&&t.appearance)portraitCount++;

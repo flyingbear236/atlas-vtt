@@ -1200,7 +1200,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			}
 		}
 		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
-		if wardrobe && characterChanged || mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {
+		if wardrobe && characterChanged || mutation.oldBrushes != nil || mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {
 			s.publishBestiaryChanged(session)
 		}
 	}

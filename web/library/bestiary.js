@@ -1,4 +1,7 @@
-import {avatarKey} from '../characters/appearance.js';
+import {avatarKey,tokenAvatarDetails} from '../characters/appearance.js';
+import {GenerationClient,portrait,syncPortraits} from './bestiary-generation.js';
+import {BrushEditor} from './bestiary-brush.js';
+import {Wardrobe} from './bestiary-wardrobe.js';
 import {ThumbnailPool} from '../characters/thumbnail-pool.js';
 import {BestiaryExplorer,BESTIARY_TABS,entryKey,rowKey,placementOps,searchCatalogue,modeFor,canPlaceSaved,saveBeforeRepeating} from './bestiary-explorer.js';
 import {btn,ib,esc,icon,labelForMode,clamp} from './bestiary-layout.js';
@@ -18,6 +21,7 @@ const viewGlyph={large:'large',rows:'list',small:'grid'};
 export class Bestiary {
  constructor(mount,o){
   this.mount=mount;this.o=o;this.entries=[];this.items=[];this.byKey=new Map();this.generation=0;
+  this.api=new GenerationClient(o);this.covers=new Map();
   mount.classList.add('bestiary-panel');mount.hidden=true;
   const find=s=>mount.querySelector(s),action=a=>find('[data-act="'+a+'"]');
   mount.innerHTML='<div class="dock-head"><div class="tabs">'+BESTIARY_TABS.map(([k,t])=>{
@@ -27,7 +31,8 @@ export class Bestiary {
    '<div class="explorer-head"><div class="nav-buttons">'+ib('back','back','Назад · Alt + ←')+ib('forward','forward','Вперёд · Alt + →')+ib('up','up','На уровень выше · Alt + ↑')+'</div>'+
    '<div class="address-frame"><div class="address" tabindex="0"></div></div><div class="head-actions">'+ib('view','grid','Вид миниатюр')+ib('more','more','Дополнительные настройки')+'</div></div>'+
    '<div class="explorer-tools"><label class="search-box">'+icon('search')+'<input type="search" autocomplete="off"></label>'+
-   ib('newFolder','folderAdd','Создать папку')+btn('newCharacter','+ Персонаж','tools-action')+ib('import','upload','Импорт TOML')+ib('toggleTree','tree','Показать или скрыть дерево папок')+'</div>'+
+   '<select aria-label="Группировать персонажей"><option value="preset">По шаблону</option><option value="collection">Коллекция</option></select>'+
+   btn('brush',icon('plus')+' Кисть','tools-action')+ib('players','people','Игроки','data-drop-tab="heroes"')+ib('help','info','Подсказки')+'</div>'+
    '<div class="explorer-body"><div class="tree-pane"><div class="tree-top"><strong>Папки</strong>'+ib('toggleTree','tree','Свернуть дерево','','small')+'</div><div class="tree-scroll"></div></div>'+
    '<div class="splitter" role="separator" aria-label="Ширина дерева"></div><div class="gallery-pane"><div class="gallery-scroll" tabindex="0"><div class="gallery" role="listbox" aria-multiselectable="true"></div></div></div></div><div class="footer"></div>';
   this.explorer=new BestiaryExplorer(this,{navBack:action('back'),navForward:action('forward'),navUp:action('up'),address:find('.address'),tree:find('.tree-scroll')});
@@ -37,6 +42,8 @@ export class Bestiary {
   document.body.append(this.layer);
   [this.menu,this.tip,this.preview,this.ghost,this.ring,this.banner]=this.layer.children;
   this.actions=new BestiaryActions(this);
+  this.group=find('select');this.group.onchange=()=>{this.grouping=this.group.value;this.flat=false;this.save();if(this.loaded)this.rebuild();};
+  this.scroll.addEventListener('scroll',()=>{this.menu.hidden=true;this.hideTip();});
   this.search.oninput=()=>{this.query=this.search.value;if(this.loaded)this.filter();};
   this.ro=new ResizeObserver(()=>this.schedule());this.scroll.onscroll=()=>this.schedule();
   mount.onclick=e=>this.click(e);mount.oncontextmenu=e=>this.actions.context(e);
@@ -73,13 +80,14 @@ export class Bestiary {
   this.view=Object.hasOwn(viewGlyph,prefs.view)?prefs.view:'small';
   this.treeVisible=prefs.tree!==false;this.treeWidth=clamp(Number(prefs.treeWidth)||128,96,414);
   this.flat=!!prefs.flat;this.byFloor=prefs.byFloor!==false;
+  this.grouping=prefs.grouping==='collection'?'collection':'preset';
   this.query=this.search.value='';this.clipboard=[];
   this.explorer.states.clear();this.explorer.stateKey=null;this.explorer.clearSelection();
  }
  save(){
   if(!this.identity)return;
-  const {tab,view,treeWidth,byFloor,flat}=this;
-  try{localStorage.setItem('atlas-bestiary-v1/'+this.identity,JSON.stringify({tab,view,treeWidth,byFloor,flat,tree:this.treeVisible}));}catch{}
+  const {tab,view,treeWidth,byFloor,flat,grouping}=this;
+  try{localStorage.setItem('atlas-bestiary-v1/'+this.identity,JSON.stringify({tab,view,treeWidth,byFloor,flat,grouping,tree:this.treeVisible}));}catch{}
  }
  open(){
   if(this.opened)return;
@@ -88,6 +96,7 @@ export class Bestiary {
  }
  close(){
   if(!this.opened)return;
+  this.work?.close();this.frameSelection=null;this.reveal=null;this.covers.clear();
   this.save();this.cancel();this.savedScroll=this.scroll.scrollTop;
   this.o.markSelection(null);
   this.opened=this.loaded=false;this.mount.hidden=true;this.generation++;
@@ -104,25 +113,63 @@ export class Bestiary {
   try{
    const data=await this.o.load(controller.signal);
    if(gen!==this.generation||!this.opened||context!==this.o.context())return;
-   this.data=data;this.entries=data.entries;this.byKey=indexEntries(this.entries);
+   this.data=data;data.brushes??=[];
+   for(const e of data.brushes)data.entries.push({...e,brush:true,key:'b:'+e.id});
+   this.entries=data.entries;this.byKey=indexEntries(this.entries);
    this.loaded=true;this.rebuild(true);
+   if(this.reveal&&gen>=this.reveal.generation){
+    const {tab,folder,keys}=this.reveal;this.reveal=null;
+    this.showKeys(tab,folder,keys);
+   }
   }catch(e){if(!controller.signal.aborted)this.o.toast(e.message);}
   finally{this.controller=null;if(this.again&&this.opened){this.again=false;this.refresh();}}
+ }
+ revealAfterRefresh(tab,folder,keys){
+  this.reveal={tab,folder,keys,generation:this.generation+1};this.refresh();
+ }
+ floorChanged(){
+  this.frameSelection=null;if(this.work?.paint)this.work.back();
+  if(!this.loaded||this.tab!=='scene'||!this.byFloor||this.flat)return;
+  const path=encodeURIComponent(this.o.floor())+'/tokens';
+  if(!this.explorer.folder.startsWith(path))this.explorer.changeFolder(path);
+ }
+ showKeys(tab,folder,keys,add=false){
+  if(!this.loaded)return;
+  const x=this.explorer;
+  if(tab==='scene'&&this.byFloor&&!this.flat)folder=encodeURIComponent(this.o.floor())+'/tokens';
+  const keep=add&&tab===this.tab?[...x.selection]:[];
+  const switched=this.tab!==tab;
+  if(switched){this.tab=tab;x.setData();}
+  if(switched||folder!==x.folder||this.query)x.changeFolder(x.tree.nodes.has(folder)?folder:'');
+  const ids=new Set(keys.map(k=>this.visible.get(k)).filter(Boolean).map(entryKey));
+  x.selection=new Set(keep.filter(k=>this.visible.has(k)));
+  for(const item of this.items)if(ids.has(entryKey(item))){
+   const key=rowKey(item);
+   if(add&&x.selection.has(key))x.selection.delete(key);else x.selection.add(key);
+  }
+  this.syncSelection();this.save();
+  const i=this.rows.findIndex(v=>x.selection.has(rowKey(v)));
+  if(i>=0&&this.layout){
+   this.scroll.scrollTop=Math.max(0,Math.floor(i/this.layout.cols)*this.layout.step-this.scroll.clientHeight/3);
+   this.schedule();
+  }
  }
  rebuild(keep=false){this.explorer.setData();this.filter(keep);}
  filter(keep=false){
   const scroll=keep?(this.savedScroll??this.scroll.scrollTop):0;
   this.savedScroll=null;
   const {mount,explorer:x}=this;
-  for(const b of mount.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===this.tab);
-  for(const b of mount.querySelectorAll('.explorer-tools>button'))b.hidden=(b.dataset.act==='toggleTree')===(this.tab==='collection');
-  mount.querySelector('.explorer-tools [data-act=toggleTree]').setAttribute('aria-pressed',String(this.treeVisible));
+  for(const b of mount.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===(this.tab==='heroes'?'scene':this.tab));
+  mount.querySelector('[data-act=brush]').hidden=this.tab!=='collection';
+  mount.querySelector('[data-act=players]').classList.toggle('active',this.tab==='heroes');
+  mount.querySelector('.tree-top strong').textContent=this.tab==='scene'?'Слои сцены':this.tab==='heroes'?'Игроки':'Папки';
+  this.group.hidden=this.tab!=='scene';this.group.value=this.grouping;
   for(const n of mount.querySelectorAll('.tree-pane,.splitter'))n.hidden=!this.treeVisible;
   mount.style.setProperty('--tree-w',this.treeWidth+'px');
   mount.querySelector('[data-act=view]').innerHTML=icon(viewGlyph[this.view]);
   this.search.placeholder={collection:'Поиск по коллекции',scene:'Поиск по сцене',heroes:'Имя персонажа или игрока'}[this.tab];
   x.address();
-  const {folders,items}=searchCatalogue(x.tree,x.folder,this.query,this.o.ownerName);
+  const {folders,items}=searchCatalogue(x.tree,x.folder,this.query,this.o.ownerName,this.tab==='scene'||this.treeVisible&&this.tab==='collection');
   this.items=items;this.rows=[...folders,...items];this.visible=new Map(items.map(e=>[rowKey(e),e]));
   for(const k of x.selection)if(!this.visible.has(k))x.selection.delete(k);
   if(this.tab==='scene'&&x.selection.size){
@@ -145,6 +192,7 @@ export class Bestiary {
   const gap=parseFloat(css.rowGap)||0,meta=this.tab==='scene'||this.query.trim();
   const cell=(width-(cols-1)*(parseFloat(css.columnGap)||0))/cols;
   const step=this.view==='rows'?49+gap:cell+2+(this.mount.clientWidth<=425?28.6:29.9)+(meta?14:0)+gap;
+  this.layout={step,cols};
   const n=Math.ceil(rows.length/cols),first=clamp(Math.floor(scroll/step)-2,0,Math.max(0,n-1));
   const end=Math.min(n,Math.ceil((scroll+this.scroll.clientHeight)/step)+2);
   const range=[width,first,end].join('/');
@@ -152,13 +200,31 @@ export class Bestiary {
   this.setHover(null);
   this.range=range;
   grid.style.paddingTop=first*step+'px';grid.style.paddingBottom=(n-end)*step+'px';
-  const images=new Map();
   grid.innerHTML=rows.slice(first*cols,end*cols).map(e=>this.card(e)).join('')||
    '<div class="empty" style="grid-column:1/-1">'+(this.query.trim()?'Ничего не найдено':'Папка пуста')+'</div>';
-  for(const img of grid.querySelectorAll('[data-asset]')){
-   const id=img.dataset.asset;if(!images.has(id))images.set(id,[]);images.get(id).push(img);
-  }
-  this.pool.sync(images);
+  syncPortraits(this.pool,grid);
+  if(this.tab==='collection')this.loadCovers();
+ }
+ async loadCovers(){
+  if(this.coverBusy===this.pool)return;
+  const cards=[...this.grid.querySelectorAll('[data-cover]')];
+  const missing=cards.filter(n=>!this.covers.has(n.dataset.cover)).slice(0,16);
+  if(!missing.length)return;
+  const ids=missing.map(n=>this.visible.get(n.closest('[data-card]').dataset.card).id);
+  const pool=this.coverBusy=this.pool;
+  try{
+   const data=await this.api.query({op:'covers',ids});
+   if(!this.opened||this.pool!==pool)return;
+   for(let i=0;i<ids.length;i++){
+    const html=(data[ids[i]]||[]).map(portrait).join('')||icon('brush');
+    this.covers.set(missing[i].dataset.cover,html);
+    if(this.covers.size>128)this.covers.delete(this.covers.keys().next().value);
+   }
+   for(const n of this.grid.querySelectorAll('[data-cover]'))if(this.covers.has(n.dataset.cover)){n.innerHTML=this.covers.get(n.dataset.cover);n.removeAttribute('data-cover');}
+   syncPortraits(this.pool,this.grid);
+  }catch{return;}
+  finally{if(this.coverBusy===pool)this.coverBusy=null;}
+  if(this.opened&&this.tab==='collection')this.loadCovers();
  }
  card(e){
   const list=this.view==='rows',scene=this.tab==='scene';
@@ -168,27 +234,36 @@ export class Bestiary {
    return '<div class="card folder" data-path="'+esc(e.path)+'" tabindex="0" role="button" '+drop+'><div class="art">'+folderArt.replace('<svg ','<svg class="folder-art" ')+'</div>'+info(e.name,list?'Папка':'')+'</div>';
   }
   const selected=this.explorer.selection.has(rowKey(e));
-  const temporary=!canPlaceSaved(e);
-  const inverse=temporary?saveBeforeRepeating:labelForMode(modeFor(e,true));
-  const tip=labelForMode(modeFor(e))+' при перетаскивании\nCtrl — '+inverse;
-  const badge='<span class="card-badge '+(temporary?'temporary':'same')+'" data-tip="'+
-   esc(scene?(temporary?'Временный персонаж':'Сохранён в коллекции')+'\n'+tip:tip)+'"></span>';
-  const center=scene?'<div class="card-bottom-tools">'+ib('center','search','Центрировать на персонаже','','small')+'</div>':'';
+  const temporary=!canPlaceSaved(e),kind=e.brush?'brush':e.preset?'template':temporary?'clock':'person';
+  const tip=e.brush?'Кисть · Двойной клик открывает настройки. Перетащите на карту для рисования.':e.preset?'Шаблон · Выберите несколько и нажмите ПКМ для создания кисти.':
+   (temporary?'Временный персонаж':'Сохранён в коллекции')+' · ПКМ по значку меняет статус\n'+labelForMode(modeFor(e))+' при перетаскивании\nCtrl — '+(temporary?saveBeforeRepeating:labelForMode(modeFor(e,true)));
+  const badge=ib('badge',kind,tip,'','card-badge '+kind);
+  const center='<div class="card-bottom-tools">'+(scene&&list?ib('center','center','На карте','','small'):'')+ib('context','more','Действия','','small')+'</div>';
   const check=ib('toggleSelection','check','Выделить · Shift для диапазона','role="checkbox" aria-checked="'+selected+'"','card-check');
-  const avatar=avatarKey(e.avatarAssetId,e.appearance);
-  const image=avatar?'<img alt="" draggable="false" data-asset="'+esc(avatar)+'">':'<span>'+esc(e.name.slice(0,1))+'</span>';
+  const key=e.id+'/'+e.revision+'/'+this.data.registry;
+  const image=e.brush?'<div class="bc-pile" data-cover="'+esc(key)+'">'+(this.covers.get(key)||icon('brush'))+'</div>'+(e.maximum?'<b class="bc-count">'+e.maximum+'</b>':''):portrait(e);
   const meta=scene?[this.o.health(e),e.floorId!==this.o.floor()?e.floorName:''].filter(Boolean).join(' · '):(this.query.trim()?e.folder:'');
   return '<div class="card '+(selected?'selected':'')+'" data-card="'+esc(rowKey(e))+'" role="option" aria-selected="'+selected+'" tabindex="0" aria-label="'+esc(e.name)+'"><div class="art">'+image+badge+check+(list?'':center)+'</div>'+info(e.name,meta)+(list?center:'')+'</div>';
  }
  syncSelection(){
-  const selected=this.explorer.selection,n=selected.size,count=this.items.length;
-  this.o.markSelection(this.tab==='scene'&&n?new Set(this.selected().map(e=>e.id)):null);
+  const selected=this.explorer.selection,n=selected.size,count=this.items.length,entries=this.selected();
+  this.o.markSelection(this.tab==='scene'&&n?new Set(entries.map(e=>e.id)):null);
   for(const node of this.grid.querySelectorAll('[data-card]')){
    const on=selected.has(node.dataset.card);node.classList.toggle('selected',on);node.setAttribute('aria-selected',String(on));
    node.querySelector('.card-check').setAttribute('aria-checked',String(on));
   }
-  this.footer.innerHTML='<div class="footer-status"><span>Персонажей: '+count+(n?' · Выбрано: '+n:'')+'</span>'+btn('selectAll',count&&n===count?'Снять все':'Выбрать все','quiet',count?'':'disabled')+'</div><div class="footer-actions">'+
-   (this.tab==='scene'?btn('remove','Убрать со сцены','danger',n?'':'disabled'):btn('place',icon('pin')+' На карту','primary',n?'':'disabled'))+'</div>';
+  const one=n===1&&entries[0],brush=entries.some(e=>e.brush),templates=n&&entries.every(e=>e.preset||e.brush);
+  const title=one?one.name+(one.brush&&one.maximum?' · '+one.maximum:''):n?'Выбрано · '+n:'';
+  const legend=this.tab==='collection'?icon('template')+' Шаблон　'+icon('brush')+' Кисть':icon('person')+' Сохранённый　'+icon('clock')+' Временный';
+  const controls=n?ib('clearSelection','close','Снять выбор'):btn('selectAll','Выбрать все','quiet',count?'':'disabled');
+  const status='<div class="footer-status"><span>'+(title?'<strong>'+esc(title)+'</strong>':legend)+'</span>'+controls+'</div>';
+  if(!n){this.footer.innerHTML=status;return;}
+  const bio=one?.brush?one.templates?.join(', '):one&&!templates?[...(tokenAvatarDetails(one)||[]).slice(0,3).map(([,v])=>v),one.presetName,one.brushName].filter(Boolean).join(' · '):'';
+  const actions=one?.brush?btn('editBrush',icon('edit')+' Настроить')+btn('drawBrush',icon('brush')+' Рисовать','primary'):
+   (templates?btn('compose',icon('brush')+' Создать кисть'):'')+
+   (!brush&&this.tab!=='scene'?btn('place',icon('pin')+' На карту','primary'):'')+
+   (this.tab==='scene'?(one?ib('locate','pin','На карте')+btn('sheet','Открыть','primary'):'')+btn('quick','Сменить наряд')+btn('wardrobe','Подобрать')+ib('remove','trash','Убрать со сцены'):'');
+  this.footer.innerHTML=status+(bio?'<small class="muted">'+esc(bio)+'</small>':'')+'<div class="footer-actions">'+actions+'</div>';
  }
  selected(){return [...this.explorer.selection].map(k=>this.visible.get(k)).filter(Boolean);}
 
@@ -197,9 +272,18 @@ export class Bestiary {
   if(this.suppress||!this.loaded)return;
   const target=ev.target,b=target.closest('[data-act]'),act=b?.dataset.act,x=this.explorer;
   const item=this.visible.get(target.closest('[data-card]')?.dataset.card);
-  if(act==='tab'){
-   this.tab=b.dataset.tab;this.query=this.search.value='';this.rebuild();
-  }else if(act==='folder'||target.closest('.card.folder'))x.changeFolder((b||target.closest('.card.folder')).dataset.path);
+  if(act==='tab'||act==='players'){
+   this.tab=act==='tab'?b.dataset.tab:'heroes';this.query=this.search.value='';this.rebuild();
+  }else if(act==='images')return this.o.images(decodeURIComponent(b.dataset.path));
+  else if(act==='context'||act==='badge')return this.actions.context(ev);
+  else if(act==='help')return this.actions.help();
+  else if(act==='brush')return this.editBrush([]);
+  else if(act==='editBrush'||act==='compose'||act==='drawBrush')return this.editBrush(this.selected(),act==='drawBrush'?'draw':'edit');
+  else if(act==='clearSelection'){x.clearSelection();this.syncSelection();}
+  else if(act==='sheet')return this.openSheet(this.selected()[0],false);
+  else if(act==='locate')return this.o.center(this.selected()[0]);
+  else if(act==='quick'||act==='wardrobe')return this.fit(this.selected(),act==='quick');
+  else if(act==='folder'||target.closest('.card.folder'))x.changeFolder((b||target.closest('.card.folder')).dataset.path);
   else if(act==='expand')x.toggle(b.dataset.path);
   else if(act==='center')this.o.center(item);
   else if(act==='toggleSelection')x.select(item,{ctrlKey:true,shiftKey:ev.shiftKey});
@@ -209,16 +293,31 @@ export class Bestiary {
   else if(['view','more'].includes(act))this.actions.options(b,act);
   else if(act)this.actions.run(act);
   else if(item){
-   x.select(item,ev);
-   if(!mod(ev)&&!ev.shiftKey)this.openSheet(item,false);
+   if(ev.detail===2&&!mod(ev)&&!ev.shiftKey)return this.activate(item);
+   if(item.preset&&!ev.shiftKey&&this.selected().every(e=>e.preset))x.select(item,{ctrlKey:true});
+   else x.select(item,ev);
   }
   this.save();
  }
+ activate(item){if(item.brush||item.preset)return this.editBrush([item]);this.openSheet(item,false);}
+ editBrush(items,mode,event){
+  if(items.some(e=>!e.preset&&!e.brush))return this.o.toast('Выберите только шаблоны и кисти');
+  if(items.length>512)return this.o.toast('Выберите до 512 шаблонов и кистей');
+  new BrushEditor(this,items,mode,event);
+ }
+ fit(entries,quick){new Wardrobe(this,entries,quick);}
  openSheet(e,float){
   this.o.openEntry(e,float,{id:e.id,folder:e.folder,tab:this.tab,session:this.o.identity(),scene:this.o.context()});
  }
  keyboard(e,down){
   if(!this.opened||!this.loaded||document.querySelector('dialog[open]'))return;
+  if(this.work){
+   if(down&&e.key==='Escape'){
+    if(!this.menu.hidden)this.menu.hidden=true;else this.work.back();
+    e.preventDefault();e.stopImmediatePropagation();
+   }
+   return;
+  }
   if(e.key==='Alt'){this.alt=down;this.hideTip();if(down)this.showPreview();else this.hidePreview();}
   if((e.key==='Control'||e.key==='Meta')&&this.drag?.active){this.drag.ctrl=mod(e);this.dragAt(this.drag);return;}
   if(!down)return;
@@ -239,6 +338,7 @@ export class Bestiary {
    if(entries.every(e=>entryKey(e)===entryKey(entries[0])))this.actions.rename(entries[0]);
   }
   else if(key==='Delete'&&x.selection.size)this.actions.remove(this.selected());
+  else if(key==='Enter'&&e.target.matches?.('[data-card]'))this.activate(this.visible.get(e.target.dataset.card));
   else if(['Enter',' '].includes(key)&&e.target.closest?.('.card')&&!e.target.closest('button'))e.target.click();
   else return;
   e.preventDefault();e.stopImmediatePropagation();
@@ -266,7 +366,8 @@ export class Bestiary {
   if(e.target.closest('button'))return;
   const card=e.target.closest('[data-card]'),item=this.visible.get(card?.dataset.card);if(!item)return;
   const items=this.explorer.selection.has(rowKey(item))?this.selected():[item];
-  this.drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,items,normal:placementOps(items),inverse:placementOps(items,true),img:card.querySelector('img')?.src};
+  const brush=items.some(e=>e.brush),paintable=brush&&items.every(e=>e.brush||e.preset);
+  this.drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,items,brush,paintable,normal:placementOps(items),inverse:placementOps(items,true),img:card.querySelector('img')?.src};
  }
  move(e){
   if(!this.opened)return;
@@ -294,7 +395,8 @@ export class Bestiary {
  dragAt(d){
   const node=document.elementFromPoint(d.x,d.y),folder=node?.closest('[data-dest],[data-drop-tab]'),ops=d.ctrl?d.inverse:d.normal;
   this.highlightDrop(folder);
-  this.dropRing(node===this.o.canvas&&!!ops,d.x,d.y);
+  const {brush,paintable}=d;
+  this.dropRing(node===this.o.canvas&&(!!ops||paintable),d.x,d.y);
   const key=JSON.stringify([d.ctrl,folder?.dataset.dropTab,folder?.dataset.dest]);
   if(key!==d.caption){
    d.caption=key;
@@ -310,7 +412,8 @@ export class Bestiary {
      name=d.ctrl?(section==='heroes'?'Назначить игроку':'Сохранить персонажа'):'Сохранить копию';
      hint=section==='heroes'?(folder.dataset.dest?this.o.ownerName(decodeURIComponent(folder.dataset.dest)):'Игроки'):(folder.dataset.dest||'Коллекция');
     }
-   }else if(!ops)hint=saveBeforeRepeating;
+   }else if(brush){name=d.items.length===1?'Кисть':'Смешанная кисть';hint=paintable?'Рисовать':'Выберите только шаблоны и кисти';}
+   else if(!ops)hint=saveBeforeRepeating;
    else{
     if(copy&&same)name='Копии '+copy+' · Сохранённые '+same;
     else if(copy>1)name='Независимые копии · '+copy;
@@ -320,7 +423,7 @@ export class Bestiary {
    }
    this.ghost.classList.toggle('same',!folder&&!copy);
    this.ghost.classList.toggle('temporary',!folder&&!!copy);
-   const glyph=folder?'folder':copy?'clock':'person';
+   const glyph=folder?'folder':brush?'brush':copy?'clock':'person';
    this.ghost.innerHTML=(d.img?'<img alt="" src="'+esc(d.img)+'">':'')+'<div><strong>'+icon(glyph)+' '+esc(name)+'</strong><small>'+esc(hint)+'</small></div>';
    this.ghost.hidden=false;d.box=this.ghost.getBoundingClientRect();
   }
@@ -334,10 +437,12 @@ export class Bestiary {
   this.cancel();this.suppress=true;setTimeout(()=>this.suppress=false,80);
   if(dest){
    const section=dest.dataset.dropTab||'collection',path=dest.dataset.dest||'';
+   if(section==='heroes'&&d.brush)return this.o.toast('Кисть нельзя назначить игроку');
    if(section==='heroes')void this.actions.dropToPlayer(d.items,path?decodeURIComponent(path):'',mod(e));
    else this.actions.dropToCollection(d.items,path,mod(e));
   }
   else if(node===this.o.canvas){
+   if(d.brush)return this.editBrush(d.items,'draw',e);
    const ops=mod(e)?d.inverse:d.normal;
    if(ops)this.o.place(ops,e);
    else this.o.toast(saveBeforeRepeating);
@@ -391,6 +496,6 @@ export class Bestiary {
 }
 export function indexEntries(entries){
  const map=new Map();
- for(const e of entries){map.set(entryKey(e),e);if(!e.preset)map.set('c:'+e.id,e);}
+ for(const e of entries){map.set(entryKey(e),e);if(!e.preset&&!e.brush)map.set('c:'+e.id,e);}
  return map;
 }

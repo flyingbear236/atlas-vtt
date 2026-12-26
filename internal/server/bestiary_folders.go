@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-// Folder keys have the same namespace as catalogue entries (p: or c:).
+// Card keys use the catalogue namespaces p:, c: and b:.
 // An explicit empty path overrides an author's default with the root.
 type bestiaryPlacement struct {
 	Path string `json:"path"`
@@ -60,7 +60,7 @@ func (f bestiaryFolders) validate() error {
 		}
 	}
 	for k, v := range f.Items {
-		if !valid(k) || len(k) > 1026 || !validBestiaryPath(v.Path) {
+		if !(valid(k) || len(k) > 2 && strings.HasPrefix(k, "b:")) || len(k) > 1026 || !validBestiaryPath(v.Path) {
 			return errors.New("Некорректное размещение в разделе «Персонажи»")
 		}
 	}
@@ -133,7 +133,7 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 		for _, id := range req.IDs {
 			key := prefix + id
 			if unified {
-				if len(id) <= 2 || (id[:2] != "p:" && id[:2] != "c:") {
+				if len(id) <= 2 || (id[:2] != "p:" && id[:2] != "c:" && id[:2] != "b:") {
 					return fail("Некорректный персонаж")
 				}
 				key, id = id, id[2:]
@@ -141,6 +141,10 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 			if strings.HasPrefix(key, "p:") {
 				if _, ok := registry.Presets[id]; !ok {
 					return fail("Шаблон недоступен")
+				}
+			} else if strings.HasPrefix(key, "b:") {
+				if ss.Brushes[id].ID == "" {
+					return fail("Кисть недоступна")
 				}
 			} else if !ss.CharacterInstances[id].Persistent {
 				return fail("Персонаж не сохранён в кампании")

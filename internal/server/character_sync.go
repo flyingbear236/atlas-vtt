@@ -288,8 +288,10 @@ func (s *Server) readCharacterCatalog(w http.ResponseWriter, request *http.Reque
 			response.NextCursor = next
 		case "presets":
 			ids := make([]string, 0, len(registry.Presets))
-			for presetID := range registry.Presets {
-				ids = append(ids, presetID)
+			for presetID, preset := range registry.Presets {
+				if !preset.brushOnly() {
+					ids = append(ids, presetID)
+				}
 			}
 			page, next := catalogPage(ids, cursor, limit)
 			response.Presets = make([]presetSummary, 0, len(page))

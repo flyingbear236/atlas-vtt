@@ -1,6 +1,12 @@
 const esc=v=>String(v??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const icons={
+ brush:'<path d="M11 13 19 3a1.6 1.6 0 0 1 2 2L13 16M11 13c-6-2-4 6-9 7 9 3 14-4 9-7Z"/>',
+ template:'<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5M7 12v.5M7 16v.5M17 14v.5"/>',
+ dress:'<path d="m8 3-6 4 3 5 3-2v11h8V10l3 2 3-5-6-4a4 4 0 0 1-8 0Z"/>',
+ roll:'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7 7h.5M16 7h.5M12 12h.5M7 17h.5M16 17h.5" stroke-width="2.8"/>',
+ eraser:'<path d="M4 17a2 2 0 0 1 0-3L15 3l7 7-11 11H8ZM9 9l7 7M10 21h11"/>',
+ info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v.5"/>',
  close:'<path d="m6 6 12 12M18 6 6 18"/>',
  back:'<path d="m12 5-7 7 7 7M5 12h15"/>',
  forward:'<path d="m12 5 7 7-7 7M19 12H4"/>',

@@ -35,6 +35,10 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 	}
 	const limit = 2048
 	budget := min(limit, 64+req.Count*4)
+	if req.PreviewID != "" {
+		// Reducing the request to the measured capacity must not change the lattice.
+		budget = limit
+	}
 	nx := int(min(float64(budget), math.Floor(width/size)))
 	ny := int(min(float64(budget), math.Floor(height/size)))
 	cols := min(nx, max(1, int(math.Round(math.Sqrt(float64(budget)*width/height)))))
@@ -44,11 +48,16 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 	}
 	dx, dy := width/float64(cols), height/float64(rows)
 	occupied := make([]bool, cols*rows)
+	center := geom.ScenePoint{X: b.Left + width/2, Y: b.Top + height/2}
+	centerFree := req.PreviewID != "" && (cols%2 == 0 || rows%2 == 0)
 	for _, t := range scene.ensureRuntime().queryAt(b, at) {
 		if t.FloorID != floor {
 			continue
 		}
 		half := (size + t.Size) / 2
+		if centerFree && math.Abs(t.X-center.X) < half && math.Abs(t.Y-center.Y) < half {
+			centerFree = false
+		}
 		x0, x1 := (t.X-half-b.Left)/dx-.5, (t.X+half-b.Left)/dx-.5
 		y0, y1 := (t.Y-half-b.Top)/dy-.5, (t.Y+half-b.Top)/dy-.5
 		for y := max(0, int(math.Floor(y0))+1); y < min(rows, int(math.Ceil(y1))); y++ {
@@ -74,6 +83,14 @@ func (scene *Scene) npcSpawnPoints(floor string, req npcSpawnRequest, size float
 			if len(points) == req.Count {
 				return points, nil
 			}
+		}
+	}
+	// A round dab can fit a token even when every cell of a 2×2 grid
+	// clips the rim. Only use the centre when the grid yielded nothing.
+	if len(points) == 0 && centerFree && req.Mask.fits(b, center, size/2) && req.fitsFloor(scene, floor, center, size) {
+		points = append(points, center)
+		if req.Count == 1 {
+			return points, nil
 		}
 	}
 	return points, fmt.Errorf("Нашлось только %d свободных мест из %d. Увеличьте область", len(points), req.Count)

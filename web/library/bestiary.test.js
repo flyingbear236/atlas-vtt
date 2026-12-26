@@ -4,6 +4,10 @@ import {BestiaryActions} from './bestiary-actions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Bestiary,bestiaryWindow,entryKey,indexEntries,BESTIARY_TABS} from './bestiary.js';
+import {GenerationClient,maximum,mergeRecipes,shares} from './bestiary-generation.js';
+import {BrushEditor,inheritedDistribution,resizeShare} from './bestiary-brush.js';
+import {PaintArea} from './bestiary-paint.js';
+import {Wardrobe} from './bestiary-wardrobe.js';
 
 const entries=[
  {id:'wolf',name:'Волк',preset:true,mode:'copy',folder:'Лес'},
@@ -12,8 +16,137 @@ const entries=[
  {id:'base',key:'p:boar',name:'Кабан',persistent:true,mode:'copy'}
 ];
 
+test('brush rows never enter point placement and retain their own recipe when mixed',()=>{
+ const brush={id:'a',name:'Патруль',brush:true,folder:'Мир/Город',recipe:{
+  mode:'weight',entries:[{presetId:'base',weight:3},{presetId:'wolf',weight:1,fixed:true}],overrides:{tags:{gender:'female'},chance:{lucky:.25}}
+ }};
+ const other={...brush,id:'b',name:'Рынок',recipe:{mode:'count',entries:[{presetId:'base',count:3}],overrides:{tags:{age:'adult'}}}};
+ assert.equal(placementOps([brush]),null);
+ assert.equal(placementOps([entries[0],brush],true,'copy'),null);
+ assert.equal(entryKey(brush),'b:a');
+ const tree=catalogue([...entries,brush],[],'collection');
+ assert.deepEqual(searchCatalogue(tree,'Мир','патруль',String,true).items,[brush]);
+ assert.equal(indexEntries([brush]).has('c:a'),false);
+ const recipe=mergeRecipes([brush,other,entries[0]]);
+ assert.equal(maximum(recipe),0);
+ assert.equal(maximum({...recipe,total:20}),20);
+ assert.equal(maximum(other.recipe),3);
+ assert.deepEqual(recipe.entries.map(e=>e.weight),[.75,.25,1,1]);
+ assert.equal(recipe.entries[0].overrides.chance.lucky,.25);
+ const presets=new Map([['base',{tags:{age:{adult:1,elder:1}}}],['wolf',{}]]);
+ assert.deepEqual(inheritedDistribution(recipe,presets,'age',[]),{adult:1.375,elder:.375});
+ const editor=Object.assign(Object.create(BrushEditor.prototype),{recipe,presets});
+ assert.deepEqual(editor.intent.recipe.entries.map(e=>e.fixed),[false,true,false,true]);
+});
+
+test('distribution editing preserves total and redistributes other shares proportionally',()=>{
+ assert.deepEqual(shares([]),[]);
+ assert.deepEqual(shares([1,1,1]),[334,333,333]);
+ assert.deepEqual(shares([1,999999]),[1,999]);
+ assert.deepEqual(shares([1,999999],2,false),[0,2]);
+ assert.deepEqual(shares(resizeShare([5,2,1],0,700)),[700,200,100]);
+ assert.deepEqual(shares([2,1],0,false),[0,0]);
+ assert.deepEqual(shares([2,1],2,false),[1,1]);
+ assert.deepEqual(shares(resizeShare([5,0,0],0,600)),[600,200,200]);
+ const editor=Object.assign(Object.create(BrushEditor.prototype),{recipe:{mode:'weight',total:3,entries:[{weight:5},{weight:0}]},render(){}});
+ editor.units();
+ assert.deepEqual(editor.entries,[{count:2},{count:1}]);
+});
+
+test('right-click on a status icon, character, brush or mixed selection offers the correct actions',()=>{
+ const brush={id:'market',brush:true,name:'Рынок'},hero=entries[1],wolf=entries[0];
+ let html,run,selected,saved,drawn;
+ const p={loaded:true,visible:new Map([brush,hero,wolf].map(e=>[rowKey(e),e])),selected:()=>selected,
+  explorer:{selection:new Set()},editBrush:(items,mode)=>drawn={items,mode}};
+ const actions=new BestiaryActions(p);
+ actions.menu=(body,x,y,handle)=>{html=body;run=handle;};
+ actions.unsave=items=>saved=items;
+ function context(items,badge=false){
+  selected=items;p.explorer.selection=new Set(items.map(rowKey));
+  const card={dataset:{card:rowKey(items[0])}};
+  actions.context({preventDefault(){},target:{closest:s=>s==='[data-card]'?card:s==='[data-act=badge]'&&badge}});
+ }
+ context([hero],true);assert.match(html,/Сделать временным/);assert.doesNotMatch(html,/чарлист/);
+ run('status');assert.deepEqual(saved,[hero]);
+ context([hero]);assert.match(html,/Открыть чарлист/);assert.match(html,/Подобрать наряд/);
+ context([brush]);assert.match(html,/Рисовать/);assert.doesNotMatch(html,/Разместить|в точке|contextPlace/);
+ run('draw');assert.deepEqual(drawn,{items:[brush],mode:'draw'});
+ context([wolf,brush]);assert.match(html,/Создать кисть/);assert.doesNotMatch(html,/contextPlace/);
+ run('compose');assert.deepEqual(drawn,{items:[wolf,brush],mode:'compose'});
+ context([wolf]);assert.match(html,/Разместить по одному/);
+});
+
+test('grouping tokens by preset or collection follows the same floor and supports nested folders',()=>{
+ const e={...entries[2],presetName:'Кот/маг',folder:'Город/Коты',brushName:'Базар'};
+ const floors={f1:{name:'Первый'},f2:{name:'Второй'}};
+ const tree=catalogue([e],[],'scene',{floors,grouping:'preset'});
+ assert.equal(tree.nodes.get('f1/tokens').count,0);
+ assert.equal(tree.nodes.get('f2/tokens').count,1);
+ assert.equal(tree.nodes.get('f2/tokens/'+encodeURIComponent('Кот/маг')).name,'Кот/маг');
+ assert.equal(searchCatalogue(tree,'f2/tokens','базар',String,true).items[0].tokenId,'three');
+ const other=catalogue([e],[],'scene',{floors,grouping:'collection'});
+ assert.equal(other.nodes.get('f2/tokens/Город/Коты').items[0].id,e.id);
+});
+
+test('paint ignores a stale capacity after erase and submits only the measured amount and mask',async()=>{
+ let resolve,probe,committed,preview;
+ const area={bounds:{left:1},record:()=>({mask:'painted'})};
+ const editor={active:true,recipe:{simulation:{}},intent:{recipe:{mode:'weight'}},p:{revealAfterRefresh(){}},close(){},async submit(type,body){
+  committed=[type,body];return {placed:[{tokenId:'one'}]};
+ }};
+ const paint=editor.paint=Object.assign(Object.create(PaintArea.prototype),{
+  editor,version:1,max:0,scene:'s',floor:'f',area,tools:{querySelector:()=>button},
+  o:{context:()=>'s',floor:()=>'f',location:()=>({}),color:()=>'gold',toast(){}},
+  api:{query:q=>{if(q.op==='capacity'){probe=q;return new Promise(done=>resolve=done);}preview=q;return {previewId:'draft'};},cancel(){}},
+  update(n){this.count=n;button.disabled=!n;}
+ });
+ const button={disabled:true};
+ const first=paint.probe();assert.equal(probe.amount,0);
+ paint.version++;area.record=()=>({mask:'erased'});resolve({found:11});await first;
+ assert.equal(button.disabled,true);
+ await paint.commit();assert.equal(committed,undefined);
+ paint.max=4;
+ const second=paint.probe();assert.equal(probe.amount,4);
+ resolve({found:1});await second;await paint.commit();
+ assert.equal(preview.amount,1);
+ assert.deepEqual(committed,['npcSpawn',{npcSpawn:{mask:'erased',previewId:'draft'},token:{color:'gold'}}]);
+});
+
+test('group fitting preserves manual portraits on refusal and applies only successful previews across pages',async()=>{
+ const ids=Array.from({length:67},(_,i)=>'person-'+i);
+ const items=ids.slice(1).map((characterId,i)=>({characterId,status:i===64?'incompatible':'ready',visual:{appearance:{outfit:'tunic'}}}));
+ const fitting=Object.create(Wardrobe.prototype);
+ let tried,applied;
+ Object.assign(fitting,{ids,group:true,looks:new Map(),targets:new Map(ids.map((id,i)=>[id,{status:i?'current':'manual_confirmation'}])),
+  p:{work:fitting,actions:{dialog:async()=>null},changed(){}},o:{repaint(){},toast(){}},close(){},
+  api:{async query(q){
+   if(q.op==='try'){tried=q;return {previewId:'fit',items:items.slice(0,64),total:items.length};}
+   assert.deepEqual(q,{op:'page',previewId:'fit',offset:64,limit:64});
+   return {items:items.slice(64)};
+  }},
+  async submit(type,body){applied={type,...body};}
+ });
+ await fitting.change({mode:'outfit'});
+ assert.deepEqual(tried.ids,ids.slice(1));assert.equal(tried.replaceManual,false);
+ assert.equal(fitting.looks.has(ids[0]),false);assert.equal(fitting.looks.has(ids[65]),false);
+ assert.equal(fitting.looks.get(ids[66]).appearance.outfit,'tunic');
+ await fitting.apply();
+ assert.deepEqual(applied,{type:'wardrobeApply',generation:{ids:ids.filter((_,i)=>i&&i!==65),previewId:'fit'}});
+});
+
+test('generation queries and mutation receipts stay correlated and reject stale scenes',async()=>{
+ let scene='s',packet,mutation;
+ const client=new GenerationClient({identity:()=>1,context:()=>scene,allowed:()=>true,location:()=>({}),send:p=>packet=p,queue:(type,p)=>mutation=p});
+ const read=client.query({op:'catalog'}),write=client.write('brushSave',{generation:{name:'Рынок'}});
+ client.receipt(mutation,'',{generation:{brushId:'new'}});
+ assert.deepEqual(await write,{brushId:'new'});
+ scene='other';client.result({client:packet.client,result:{}});
+ await assert.rejects(read,/Сцена изменилась/);
+ assert.equal(client.pending.size,0);
+});
+
 test('one collection, individual tokens by floor and shared characters by owner',()=>{
- assert.deepEqual(BESTIARY_TABS.map(([,title])=>title),['На сцене','Коллекция','Игроки']);
+ assert.deepEqual(BESTIARY_TABS.map(([,title])=>title),['Персонажи','Коллекция']);
  const tree=catalogue(entries,['p:Лес','c:Лес','c:Пусто'],'collection');
  assert.equal(tree.nodes.size,4);
  assert.deepEqual(tree.items.map(entryKey),['p:wolf','c:hero','p:boar']);
@@ -101,13 +234,20 @@ test('virtual grid keeps bounded visible card count for 20,000 characters',()=>{
  const n=20001;const first=bestiaryWindow(n,360,600,0);assert.equal(first.start,0);assert.ok(first.end<40);const mid=bestiaryWindow(n,360,600,first.height/2);assert.ok(mid.start>1000&&mid.end-mid.start<40);const last=bestiaryWindow(n,360,600,first.height-600);assert.equal(last.end,n);assert.ok(last.start>n-40);assert.ok(bestiaryWindow(1,100,100,0).end===1);
 });
 
-test('512 distinct placements travel as bounded frames of a single reliable command',async()=>{
+test('large generation queries and edits travel as bounded frames without changing their identity',async()=>{
  const {sendEdit}=await import('../map/editor-history.js');
  const placements=placementOps(Array.from({length:512},(_,i)=>({id:String(i).padStart(32,'0'),persistent:true,mode:'copy'})));
- const command={type:'npcSpawn',sceneId:'forest',client:'browser',seq:7,npcSpawn:{placements,count:512,center:{x:800,y:800}}};
- const frames=[];
- assert.equal(sendEdit(command,packet=>{frames.push(packet);return true;}),true);
- assert.ok(frames.length>1);
- assert.ok(frames.every(f=>Buffer.byteLength(JSON.stringify(f))<16*1024));
- assert.deepEqual(JSON.parse(Buffer.concat(frames.map(f=>Buffer.from(f.editorChunk.data,'base64'))).toString()),command);
+ const ids=placements.map(p=>p.key.slice(2)),recipe={mode:'weight',entries:ids.map(presetId=>({presetId,weight:1}))};
+ for(const cmd of [
+  {type:'npcSpawn',seq:7,npcSpawn:{placements,count:512,center:{x:800,y:800}}},
+  {type:'generationQuery',generation:{op:'samples',amount:6,recipe}},
+  {type:'brushSave',seq:8,generation:{name:'Рынок',recipe}},
+  {type:'wardrobeApply',seq:9,generation:{previewId:'draft',ids}},
+ ]){
+  const command={...cmd,sceneId:'forest',client:'browser'},frames=[];
+  assert.equal(sendEdit(command,packet=>{frames.push(packet);return true;}),true);
+  assert.ok(frames.length>1);
+  assert.ok(frames.every(f=>Buffer.byteLength(JSON.stringify(f))<16*1024));
+  assert.deepEqual(JSON.parse(Buffer.concat(frames.map(f=>Buffer.from(f.editorChunk.data,'base64'))).toString()),command);
+ }
 });

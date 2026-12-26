@@ -47,8 +47,12 @@ func (a *editorAssembly) accept(c *Command, now time.Time) (bool, error) {
 	raw := a.data
 	*a = editorAssembly{}
 	var final Command
-	if err := json.Unmarshal(raw, &final); err != nil || final.Seq == 0 || final.EditorChunk != nil ||
-		(final.Type != "patchObstacles" && final.Type != "editorElements" &&
+	if err := json.Unmarshal(raw, &final); err != nil || final.EditorChunk != nil {
+		return false, errEditConflict
+	}
+	generation := (final.Type == "generationQuery" || final.Type == "brushSave" || final.Type == "wardrobeApply") && len(raw) <= 128<<10
+	if (final.Seq == 0) != (final.Type == "generationQuery") ||
+		(!generation && final.Type != "patchObstacles" && final.Type != "editorElements" &&
 			!(final.Type == "npcSpawn" && final.NPCSpawn != nil && len(final.NPCSpawn.Placements) > 0 && len(final.NPCSpawn.Placements) <= maxNPCRoutesPerScene)) {
 		return false, errEditConflict
 	}

@@ -6,7 +6,7 @@ const unique=entries=>[...new Map(entries.map(e=>[entryKey(e),e])).values()];
 const field=(label,inner)=>'<label class="form-field"><span>'+label+'</span>'+inner+'</label>';
 const nameField=(label,value='')=>field(label,'<input name="name" maxlength="80" placeholder="'+label+'" value="'+esc(value)+'" required autofocus>');
 const option=(id,label,chosen)=>'<option value="'+esc(id)+'" '+(chosen===id?'selected':'')+'>'+esc(label)+'</option>';
-function folders(data,chosen='',label='Папка'){
+export function folders(data,chosen='',label='Папка'){
  const tree=catalogue(data.entries,data.directories||[],'collection');
  return field(label,'<select name="folder">'+[...tree.nodes.keys()].sort((a,b)=>a.localeCompare(b,'ru')).map(k=>option(k,k||'Коллекция (корень)',chosen)).join('')+'</select>');
 }
@@ -20,7 +20,7 @@ export class BestiaryActions{
    if(this.o.allowed()&&this.o.context()===scene&&this.o.identity()===identity)return data;
   }catch(e){this.o.toast(e.message);}
  }
- dialog(title,body,primary='Сохранить',sub='',danger=false){
+ dialog(title,body,primary='Сохранить',sub='',danger=false,setup){
   const scene=this.o.context(),identity=this.o.identity(),el=document.createElement('dialog');
   this.p.menu.hidden=true;this.p.hideTip();this.p.hidePreview();
   el.className='bc-layer';el.setAttribute('aria-label',title);
@@ -45,6 +45,7 @@ export class BestiaryActions{
    };
    const input=form.querySelector('input[autofocus]');
    if(!input)form.querySelector('button[type=submit]').autofocus=true;
+   setup?.(form,el);
    el.showModal();input?.select();
   });
  }
@@ -65,6 +66,36 @@ export class BestiaryActions{
   if(act==='view'){anchorMenu(b,[['small','grid','Мелкие значки'],['large','large','Крупные значки'],['rows','list','Список']].map(([k,ic,t])=>menuButton('setView',ic,t+(k===view?'<span class="checkish"> ✓</span>':''),'data-view="'+k+'"')).join(''));}
   else{let html=menuButton('toggleTree','tree',(treeVisible?'Скрыть':'Показать')+' дерево папок');if(tab==='scene')html+=sep+menuButton('toggleFloors','layers','Группировать по этажам'+(sceneByFloor?' ✓':''))+menuButton('toggleFlat','list','Без папок'+(sceneFlat?' ✓':''));if(tab==='collection')html+=sep+menuButton('newFolder','folderAdd','Создать папку')+menuButton('newCharacter','person','Создать персонажа')+menuButton('import','upload','Импорт TOML');anchorMenu(b,html);}
  }
+ help(){
+  return this.dialog('Бестиарий','<p>Щёлкните по карточке для выбора. Двойной щелчок открывает лист персонажа или настройки кисти. Ctrl добавляет к выбору, Shift выделяет диапазон.</p><p>ПКМ по карточке открывает действия. Нажмите значок часов или персонажа, чтобы сохранить в кампании или сделать временным.</p><p>Выделите кисти и шаблоны с Ctrl и нажмите ПКМ для объединения. Перетащите кисть на карту и закрасьте область. ПКМ стирает. Пустой максимум снимает ограничение кисти.</p><p>В «Персонажах» выделяйте рамкой на карте. Shift и перетаскивание двигают карту.</p>','Готово');
+ }
+ status(e,x,y){
+  const saved=canPlaceSaved(e);
+  this.menu('<div class="menu-title">'+(saved?'Сохранённый персонаж':'Временный персонаж')+'</div>'+
+   menuButton('status',saved?'clock':'person',saved?'Сделать временным':'Сохранить в кампании')+
+   '<p class="bc-hint">'+(saved?'Исчезнет после удаления последнего токена.':'Сохранится после снятия со сцены.')+'</p>',x,y,()=>saved?this.unsave([e]):this.saveEntry(e));
+ }
+ async brushCommand(e,act,folder){
+  const p=this.p,remove=act==='delete',copy=act==='duplicate';
+  try{
+   const generation={brushId:e.id,revision:e.revision};
+   if(remove){
+    if(!await this.dialog('Удалить кисть?','<p>«'+esc(e.name)+'» исчезнет из коллекции. Уже созданные персонажи сохранятся.</p>','Удалить','',true))return;
+   }else{
+    const base=e.name+' · копия';
+    let name=base,i=2;
+    if(copy)while(p.data.brushes.some(x=>x.name===name))name=base+' '+i++;
+    else{
+     const f=await this.dialog('Переименовать кисть',nameField('Название',e.name));if(!f)return;
+     name=f.get('name').trim();
+    }
+    Object.assign(generation,{copy,name,folder:folder??e.folder});
+   }
+   const result=await p.api.write(remove?'brushDelete':'brushSave',{generation});
+   if(!p.opened)return;
+   if(remove)p.changed();else p.revealAfterRefresh('collection',generation.folder,['b:'+result.brushId]);
+  }catch(err){this.o.toast(err.message);}
+ }
  context(ev){
   const p=this.p,x=p.explorer;if(!p.loaded||ev.target.closest('input'))return;
   ev.preventDefault();
@@ -76,17 +107,36 @@ export class BestiaryActions{
    if(p.tab==='collection')html+=menuButton('newFolder','folderAdd','Создать папку')+(path?sep+menuButton('renameFolder','edit','Переименовать')+menuButton('deleteFolder','trash','Удалить папку','','danger'):'');
    return this.menu(html,ev.clientX,ev.clientY,a=>this.run(a,{path}));
   }
-  if(!x.selection.has(rowKey(e))){x.select(e,ev);p.syncSelection();}
+  if(ev.target.closest('[data-act=badge]')&&!e.preset&&!e.brush)return this.status(e,ev.clientX,ev.clientY);
+  if(!x.selection.has(rowKey(e)))x.select(e,ev);
   const selected=p.selected(),entries=unique(selected),n=entries.length,c={...e,saved:canPlaceSaved(e)},isScene=p.tab==='scene';
  const header='<div class="menu-title">'+esc(n>1?'Выбрано: '+n:c.name)+'</div>';
- let html=header+menuButton('contextSheet','book','Открыть чарлист')+menuButton('contextFloat','float','Открыть в отдельном окне')+sep+
- menuButton('contextPlace','clock',labelForMode('copy'),'data-mode="copy"',modeFor(c)==='copy'?'menu-preferred':'')+
+ const move=menuButton('contextMove','folder','Переместить');
+ if(entries.some(v=>v.brush)){
+  const body=n===1?menuButton('edit','edit','Изменить')+menuButton('draw','brush','Рисовать')+sep+
+   menuButton('duplicate','people','Дублировать')+menuButton('rename','edit','Переименовать')+move+menuButton('delete','trash','Удалить','','danger'):
+   (entries.every(v=>v.brush||v.preset)?menuButton('compose','brush','Создать кисть'):'')+move+menuButton('clear','close','Снять выбор');
+  return this.menu(header+body,ev.clientX,ev.clientY,a=>{
+   if(a==='clear'){x.clearSelection();return p.syncSelection();}
+   if(a==='contextMove')return this.moveDialog(entries);
+   if(['draw','edit','compose'].includes(a))return p.editBrush(entries,a);
+   return this.brushCommand(e,a);
+  });
+ }
+ const templates=entries.every(v=>v.preset);
+ let html=header+(templates?menuButton('compose','brush','Создать кисть')+menuButton('point','pin','Разместить по одному')+menuButton('multiple','people','Создать несколько…')+sep:'')+
+ menuButton('contextSheet','book',e.preset?'Открыть шаблон':'Открыть чарлист')+menuButton('contextFloat','float','Открыть в отдельном окне')+sep+
+ (entries.every(v=>!v.preset)?menuButton('wardrobe','dress','Подобрать наряд')+menuButton('quick','roll','Сменить наряд')+sep:'')+
+ (templates?'':menuButton('contextPlace','clock',labelForMode('copy'),'data-mode="copy"',modeFor(c)==='copy'?'menu-preferred':''))+
  (entries.every(canPlaceSaved)?menuButton('contextPlace','person',labelForMode('link'),'data-mode="link"',modeFor(c)==='link'?'menu-preferred':''):'')+
- menuButton('contextMultiple','people','Создать несколько копий…')+sep;
+ (templates?'':menuButton('contextMultiple','people','Создать несколько копий…'))+sep;
  if(isScene){html+=menuButton('contextCenter','search','Центрировать на персонаже')+(c.saved?menuButton('contextUnsave','person','Убрать из коллекции'):menuButton('contextSave','person','Сохранить в коллекции'))+menuButton('contextRename','edit','Переименовать','','','F2')+sep+menuButton('contextRemove','trash','Убрать со сцены','','danger','Del');}
  else{html+=menuButton('contextDuplicate','people','Дублировать в коллекции')+menuButton('contextRename','edit','Переименовать','','','F2')+(c.saved?menuButton('contextMove','folder','Переместить'):menuButton('contextSave','person','Сохранить в коллекции'))+sep+(c.saved?menuButton('contextUnsave','trash','Удалить','','danger','Del'):'');}
   this.menu(html,ev.clientX,ev.clientY,async(a,d)=>{
    switch(a){
+    case 'compose':case 'multiple':return p.editBrush(entries,a);
+    case 'point':return p.start(entries,'copy');
+    case 'wardrobe':case 'quick':return p.fit(entries,a==='quick');
     case 'contextSheet':case 'contextFloat':return p.openSheet(e,a==='contextFloat');
     case 'contextCenter':return this.o.center(e);
     case 'contextPlace':return p.start(entries,d.mode);
@@ -101,12 +151,13 @@ export class BestiaryActions{
     case 'contextRename':return this.rename(e);
     case 'contextSave':return this.saveEntry(e);
     case 'contextUnsave':return this.unsave(entries);
-    case 'contextMove':{
-     const f=await this.dialog('Переместить в папку',folders(p.data,x.folder,'Папка назначения'),'Переместить',n===1?e.name:'Выбрано: '+n);
-     if(f)this.move(entries,f.get('folder'));return;
-    }
+    case 'contextMove':return this.moveDialog(entries);
    }
   });
+ }
+ async moveDialog(entries){
+  const f=await this.dialog('Переместить в папку',folders(this.p.data,this.p.explorer.folder,'Папка назначения'),'Переместить',entries.length===1?entries[0].name:'Выбрано · '+entries.length);
+  if(f)this.move(entries,f.get('folder'));
  }
  async run(a,{path=this.p.explorer.folder,view}={}){
   const p=this.p;
@@ -147,11 +198,13 @@ export class BestiaryActions{
   return this.o.queue('characterSetPersistent',{[e.preset?'presetId':'characterId']:e.id,persistent,collection,characterName});
  }
  async rename(e){
+  if(e.brush)return this.brushCommand(e,'rename');
   const f=await this.dialog('Переименовать персонажа',nameField('Название',e.name));
   if(f)this.update(e,canPlaceSaved(e),{},f.get('name').trim());
  }
  duplicate(entries,folder,ownerIds=[]){
   for(const e of unique(entries)){
+   if(e.brush){this.brushCommand(e,'duplicate',folder);continue;}
    const source=e.preset?{presetId:e.id}:{};
    if(!this.o.queue('characterCreateSaved',{...source,token:{ownerIds},characterName:(e.name.slice(0,72)+' — копия'),collection:{source:e.preset?'':e.id,folder:folder??e.folder??''}}))break;
   }
@@ -200,6 +253,10 @@ export class BestiaryActions{
   if(await this.dialog('Убрать из коллекции','<p>'+esc(msg)+'</p>','Убрать','',true))for(const e of list)if(!this.update(e,false))break;
  }
  async remove(entries){
+  if(entries.some(e=>e.brush)){
+   if(entries.length!==1)return this.o.toast('Удаляйте кисти по одной');
+   return this.brushCommand(entries[0],'delete');
+  }
   if(this.p.tab!=='scene')return this.unsave(entries);
   if(await this.dialog('Убрать со сцены','<p>Убрать токены со сцены ('+entries.length+')? Несохранённые персонажи исчезнут вместе с последним токеном.</p>','Убрать','',true))this.o.remove(entries);
  }

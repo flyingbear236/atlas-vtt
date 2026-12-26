@@ -15,6 +15,9 @@ type bestiaryToken struct {
 	Floor string `json:"floor"`
 }
 type bestiaryEntry struct {
+	PresetName     string            `json:"presetName,omitempty"`
+	BrushName      string            `json:"brushName,omitempty"`
+	Tags           map[string]string `json:"tags,omitempty"`
 	Appearance     *appearanceRecord `json:"appearance,omitempty"`
 	Tokens         []bestiaryToken   `json:"tokens,omitempty"`
 	References     int               `json:"references,omitempty"`
@@ -39,7 +42,7 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 	entries := make([]bestiaryEntry, 0, len(registry.Presets)+len(session.CharacterInstances))
 	roots := session.collectionRoots()
 	for _, preset := range registry.Presets {
-		if roots[preset.ID] != "" || session.Bestiary.Hidden[preset.ID] {
+		if roots[preset.ID] != "" || session.Bestiary.Hidden[preset.ID] || preset.brushOnly() {
 			continue
 		}
 		asset := resolvePresetArtwork(&preset, session.Ruleset, session.Assets).AssetID
@@ -116,6 +119,13 @@ func bestiaryEntries(session *Session, sceneID string, registry EffectiveRegistr
 			}
 		}
 		entry.Folder = folderFor(c)
+		if preset := registry.Presets[c.PresetID]; !preset.brushOnly() {
+			entry.PresetName = preset.Name
+		}
+		entry.BrushName = c.BrushName
+		if c.Generation != nil {
+			entry.Tags = c.Generation.Tags
+		}
 		entry.Description = characterDescription(effectiveCharacterConfig(c, registry))
 		entry.AvatarAssetID = effectiveCharacterAvatar(session, c, registry)
 		entry.Appearance = displayedAppearance(c, entry.AvatarAssetID)
@@ -195,7 +205,23 @@ func (s *Server) readBestiary(w http.ResponseWriter, session *Session, request *
 		fail(w, http.StatusInternalServerError, "Registry повреждён")
 		return
 	}
-	reply(w, map[string]any{"entries": bestiaryEntries(session, sceneID, registry), "directories": session.Bestiary.directories(), "revision": session.Bestiary.Revision, "registry": session.RegistryRevision})
+	brushes := make([]any, 0, len(session.Brushes))
+	for id, b := range session.Brushes {
+		names := make([]string, 0, len(b.Recipe.Entries))
+		seen := map[string]bool{}
+		for _, row := range b.Recipe.Entries {
+			name := row.Part
+			if p := registry.Presets[row.PresetID]; name == "" && !p.brushOnly() {
+				name = p.Name
+			}
+			if name != "" && !seen[name] {
+				names = append(names, name)
+				seen[name] = true
+			}
+		}
+		brushes = append(brushes, map[string]any{"id": id, "name": b.Name, "revision": b.Revision, "maximum": b.Recipe.maximum(), "templates": names, "folder": session.Bestiary.Items["b:"+id].Path})
+	}
+	reply(w, map[string]any{"entries": bestiaryEntries(session, sceneID, registry), "brushes": brushes, "directories": session.Bestiary.directories(), "revision": session.Bestiary.Revision, "registry": session.RegistryRevision})
 }
 
 // Invalidate only on catalogue metadata changes; resource ticks and movement

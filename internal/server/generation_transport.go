@@ -121,6 +121,7 @@ func (ss *Session) draft(owner, key, kind string, now time.Time) (*generationDra
 type generationRequest struct {
 	wardrobeIntent
 	brushIntent
+	Amount    int                 `json:"amount"`
 	Op        string              `json:"op"`
 	PresetID  string              `json:"presetId"`
 	Overrides GenerationOverrides `json:"overrides"`
@@ -177,6 +178,9 @@ func (ss *Session) readGeneration(p *peer, c Command, q generationRequest) (any,
 		}
 		return true, nil
 	}
+	if q.Op == "capacity" {
+		return ss.brushCapacity(p, c, q.Amount)
+	}
 	r, err := MergeDefinitionRegistries(sessionRegistries(ss))
 	if err != nil {
 		return nil, err
@@ -192,15 +196,27 @@ func (ss *Session) readGeneration(p *peer, c Command, q generationRequest) (any,
 	switch q.Op {
 	case "wardrobe", "outfits", "try":
 		return ss.readWardrobe(p, c, q, r, cat)
+	case "covers":
+		return ss.brushCovers(r, q.IDs)
+	case "samples":
+		if q.Amount < 1 || q.Amount > 6 {
+			return nil, problem("limit", "amount", "До шести примеров")
+		}
+		return ss.readBrush(p, c, q, r)
 	case "brush", "brushes", "calculate", "brushPreview", "space":
 		return ss.readBrush(p, c, q, r)
 	case "catalog":
-		var presets []traitOption
+		var presets []any
 		var traits []any
 		keys := defs.SortedIDs(r.Presets)
 		a, b := q.bounds(len(keys))
 		for _, k := range keys[a:b] {
-			presets = append(presets, traitOption{ID: k, Name: r.Presets[k].Name})
+			preset := r.Presets[k]
+			var tags any
+			if preset.Source != nil {
+				tags = preset.Source.Values()["tags"]
+			}
+			presets = append(presets, map[string]any{"id": k, "name": preset.Name, "brushOnly": preset.brushOnly(), "tags": tags})
 		}
 		ids := defs.SortedIDs(plan.traits)
 		a, b = q.bounds(len(ids))
@@ -282,7 +298,22 @@ func (d *generationDraft) page(key string, r EffectiveRegistry, q generationRequ
 		if err != nil {
 			return nil, err
 		}
-		members = append(members, map[string]any{"key": ch.ID, "instance": ch, "effective": state})
+		member := map[string]any{"key": ch.ID, "instance": ch, "effective": state}
+		if q.Op == "samples" {
+			names := map[string]string{}
+			for id := range state.Stats {
+				names[id] = r.Stats[id].Name
+			}
+			for id := range state.Resources {
+				names[id] = r.Stats[id].Name
+			}
+			items := map[string]int{}
+			for _, item := range effectiveCharacterConfig(ch, r).Inventory {
+				items[inventoryItemName(r.Objects, item)]++
+			}
+			member["statNames"], member["items"] = names, items
+		}
+		members = append(members, member)
 	}
 	return map[string]any{"previewId": key, "rows": d.rows, "simulation": d.simulation, "expires": d.expires, "total": len(d.members), "warnings": d.warnings, "members": members}, nil
 }

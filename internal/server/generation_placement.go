@@ -18,6 +18,33 @@ type brushBatch struct {
 	result   generationResult
 }
 
+// Probe the same lattice as the commit without generating a party on each stroke.
+func (ss *Session) brushCapacity(p *peer, c Command, maximum int) (any, error) {
+	scene := ss.Scenes[p.sceneID]
+	if scene == nil || scene.ID != c.SceneID || currentFloorForPeer(p, scene) != c.FloorID || scene.Floors[c.FloorID].ID == "" || layerIDByKind(scene, c.FloorID, layerKindTokens) == "" {
+		return nil, problem("forbidden", "floorId", "Этаж недоступен")
+	}
+	if c.NPCSpawn == nil || len(c.NPCSpawn.Mask) == 0 || !c.NPCSpawn.Mask.valid() || !c.NPCSpawn.Bounds.valid() || maximum < 0 || maximum > maxNPCRoutesPerScene {
+		return nil, problem("invalid_request", "npcSpawn", "Проверьте область и максимум")
+	}
+	if maximum == 0 {
+		maximum = maxNPCRoutesPerScene
+	}
+	req := *c.NPCSpawn
+	req.Count = min(maximum, maxSceneTokens-len(scene.Tokens))
+	if req.Enable && scene.NPCBehavior != nil {
+		req.Count = min(req.Count, maxNPCRoutesPerScene-len(scene.NPCBehavior.Actors))
+	}
+	if req.Count <= 0 {
+		return nil, problem("limit", "sceneId", "Достигнут лимит токенов или NPC сцены")
+	}
+	req.PreviewID = "capacity"
+	req.limits = &tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
+	size := maptools.NormalizedMapTools(scene.MapTools).DefaultTokenSize
+	points, _ := scene.npcSpawnPoints(c.FloorID, req, size, c.at)
+	return map[string]int{"found": len(points)}, nil
+}
+
 func (req *npcSpawnRequest) fitsFloor(scene *Scene, floor string, p geom.ScenePoint, size float64) bool {
 	if !CanOccupyTokenPoint(scene, floor, p) {
 		return false
@@ -72,18 +99,10 @@ func (ss *Session) prepareBrush(p *peer, c Command) (*brushBatch, error) {
 	}
 	size := maptools.NormalizedMapTools(scene.MapTools).DefaultTokenSize
 	req.limits = &tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
-	var points []geom.ScenePoint
-	if req.Bounds != (SceneRegion{}) || len(req.Mask) > 0 {
-		if !req.Bounds.valid() || !req.Mask.valid() || req.Center != (geom.ScenePoint{}) {
-			return nil, problem("invalid_request", "npcSpawn.bounds", "Проверьте границы и маску")
-		}
-		points, err = scene.npcSpawnPoints(c.FloorID, *req, size, c.at)
-	} else {
-		if !geom.ValidNumber(req.Center.X) || !geom.ValidNumber(req.Center.Y) {
-			return nil, problem("invalid_request", "npcSpawn.center", "Точка вне карты")
-		}
-		points, err = scene.collectionPoints(c.FloorID, req, size, c.at)
+	if !req.Bounds.valid() || len(req.Mask) == 0 || !req.Mask.valid() || req.Center != (geom.ScenePoint{}) {
+		return nil, problem("invalid_request", "npcSpawn.bounds", "Закрасьте область для кисти")
 	}
+	points, err := scene.npcSpawnPoints(c.FloorID, *req, size, c.at)
 	if err != nil {
 		found := len(points)
 		return nil, &generationProblem{Code: "insufficient_space", Path: "npcSpawn", Message: fmt.Sprintf("Свободно %d из %d мест", len(points), req.Count), Found: &found, Required: req.Count}
