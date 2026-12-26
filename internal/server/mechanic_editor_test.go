@@ -1,12 +1,57 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
 	defs "planar/internal/definition"
 	"planar/internal/rulesource"
 )
+
+func TestActionShortcutMetadataFromEditorToCharacterSheet(t *testing.T) {
+	session, member := executorSession(t)
+	edit := func(shortName string) (RulesetSnapshot, error) {
+		name, tags, primary := `"Осмотреть местность"`, `["action.use", "action.inspect"]`, `"action.inspect"`
+		return compileMechanicEdits(session.Ruleset, []mechanicDefinitionEdit{{
+			Kind: "action", ID: "simple", Fields: []mechanicFieldEdit{
+				{Path: []string{"name"}, Value: &name},
+				{Path: []string{"short_name"}, Value: &shortName},
+				{Path: []string{"tags"}, Value: &tags},
+				{Path: []string{"primary_tag"}, Value: &primary},
+			},
+		}})
+	}
+	if _, err := edit("123"); err == nil {
+		t.Fatal("accepted a non-string short_name")
+	}
+	var previous *characterSnapshot
+	for _, tc := range []struct{ raw, want string }{{`" Осмотр "`, "Осмотр"}, {`"  "`, ""}, {`""`, ""}} {
+		next, err := edit(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Ruleset = next
+		session.RegistryRevision++
+		snapshot, err := buildCharacterSnapshot(session, member, "hero", 1, false, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(snapshot.Actions["simple"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		short, present := wire["shortName"].(string)
+		if short != tc.want || present != (tc.want != "") || wire["name"] != "Осмотреть местность" || wire["primaryTag"] != "action.inspect" {
+			t.Fatalf("unexpected action metadata: %s", data)
+		}
+		previous = &snapshot
+	}
+}
 
 func TestMechanicEditsPreserveDefinitionsAndCompileLinkedChanges(t *testing.T) {
 	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")

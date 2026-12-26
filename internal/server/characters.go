@@ -23,9 +23,11 @@ type RollSpec struct {
 type ActionDefinition struct {
 	ID          string              `json:"id"`
 	Name        string              `json:"name"`
+	ShortName   string              `json:"shortName,omitempty"`
 	Description string              `json:"description,omitempty"`
 	Group       string              `json:"group,omitempty"`
 	Tags        []string            `json:"tags,omitempty"`
+	PrimaryTag  string              `json:"primaryTag,omitempty"` // Resolved for the character sheet.
 	Rolls       []RollSpec          `json:"rolls,omitempty"`
 	V04         *defs.RulesetFields `json:"v04,omitempty"`
 }
@@ -609,6 +611,9 @@ func validateActionDefinition(definition ActionDefinition, stats map[string]defs
 		return fmt.Errorf("action id: %w", err)
 	}
 	if err := defs.ValidateText("action name", definition.Name, defs.MaxDefinitionNameRunes, false); err != nil {
+		return err
+	}
+	if err := defs.ValidateText("action short_name", definition.ShortName, defs.MaxDefinitionNameRunes, true); err != nil {
 		return err
 	}
 	if err := defs.ValidateText("action description", definition.Description, defs.MaxDefinitionDescriptionRunes, true); err != nil {

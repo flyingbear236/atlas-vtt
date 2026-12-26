@@ -141,6 +141,8 @@ func areaIntersectsAction(a AreaEffect, scene *Scene, presets *board.CompiledObs
 	return false
 }
 
+const targetOutsideVision = "Цель вне поля зрения персонажа"
+
 func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) error {
 	if !plan.spatialIn(scene) || req.Target == nil && req.Point == nil {
 		return nil
@@ -164,7 +166,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 		}
 		target, ok := scene.Tokens[req.TargetTokenID]
 		if !ok || target.CharacterInstanceID != req.Target.CharacterID || target.Opacity <= 0 || target.Hidden && !memberIsGM(member) {
-			return fmt.Errorf("Цель недоступна")
+			return fmt.Errorf("Токен цели недоступен. Выберите цель заново")
 		}
 		point = ActionMapPoint{tokenFloorID(scene, target), geom.ScenePoint{X: target.X, Y: target.Y}}
 	case "select(door)":
@@ -182,7 +184,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 		}
 		e, ok := scene.Elements[req.Target.ElementID]
 		if !ok || !activeObject(e) || !scene.ensureRuntime().elementPublic(e) {
-			return fmt.Errorf("Цель недоступна")
+			return fmt.Errorf("Выбранный объект недоступен")
 		}
 		point = ActionMapPoint{e.FloorID, geom.ScenePoint{X: e.Transform.X + e.Transform.Width/2, Y: e.Transform.Y + e.Transform.Height/2}}
 	default:
@@ -193,7 +195,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 	}
 	eventTarget := plan.selector == "select(character)" && r.callContext != nil && req.TargetTokenID == r.callContext.eventTargetTokenID && req.TargetTokenID != ""
 	if scene.ObstacleSettings.FieldOfView && !eventTarget && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {
-		return fmt.Errorf("Цель недоступна")
+		return fmt.Errorf(targetOutsideVision)
 	}
 	r.spatial = actionSpatialContext{scene, actor, point, true}
 	if !scene.ObstacleSettings.SpatialActions || plan.spatialPolicy.ignore || plan.spatialPolicy.disabled {

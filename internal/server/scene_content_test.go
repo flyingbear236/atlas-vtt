@@ -33,6 +33,35 @@ func TestRenderBoundsReplaceLegacySceneRectangleSemantics(t *testing.T) {
 	}
 }
 
+func TestUntouchedFloorsEnableBlockedZonesAndKeepManualOptOut(t *testing.T) {
+	for _, withMap := range []bool{false, true} {
+		scene := newScene("scene", "Zones")
+		id := firstFloorID(scene)
+		floor := scene.Floors[id]
+		floor.WalkableMode = board.WalkableModeUnrestricted
+		scene.Floors[id] = floor
+		if withMap && !initializeFloorRenderBounds(scene, id, 100, 100) {
+			t.Fatal("could not initialize map bounds")
+		}
+		if !ensureSceneStructure(scene) || scene.Floors[id].WalkableMode != board.WalkableModeExclude {
+			t.Fatalf("untouched floor did not enable blocked zones (map=%v)", withMap)
+		}
+		if ensureSceneStructure(scene) {
+			t.Fatal("repeated load changed the default again")
+		}
+		floor, changed, err := board.SetWalkableMode(scene.Floors[id], board.WalkableModeUnrestricted)
+		if err != nil || !changed {
+			t.Fatalf("could not disable blocked zones: %v", err)
+		}
+		floor.GeometryRevision++
+		scene.Floors[id] = floor
+		ensureSceneStructure(scene)
+		if scene.Floors[id].WalkableMode != board.WalkableModeUnrestricted {
+			t.Fatalf("manual opt-out lost on reload (map=%v)", withMap)
+		}
+	}
+}
+
 func TestRemoveLegacyWalkableLayerBeforeValidation(t *testing.T) {
 	scene := newScene("scene", "Legacy cleanup")
 	floorID := firstFloorID(scene)

@@ -535,6 +535,7 @@ func decodeDefinitionsTOML(data []byte) (CampaignRegistry, *RulesetMetadata, err
 		definition := ActionDefinition{
 			ID:          id,
 			Name:        raw.Name,
+			ShortName:   strings.TrimSpace(raw.ShortName),
 			Description: raw.Description, Group: raw.Group,
 			Tags:  append([]string(nil), raw.Tags...),
 			Rolls: make([]RollSpec, len(raw.Rolls)),
@@ -595,7 +596,7 @@ func encodeDefinitionsDocumentTOML(registry CampaignRegistry, metadata *RulesetM
 	}
 	for id, definition := range registry.Actions {
 		raw := rulesource.ActionTOMLDefinition{
-			Name: definition.Name, Description: definition.Description, Group: definition.Group,
+			Name: definition.Name, ShortName: definition.ShortName, Description: definition.Description, Group: definition.Group,
 			Tags: append([]string(nil), definition.Tags...), Rolls: make([]rulesource.RollTOMLSpec, len(definition.Rolls)),
 		}
 		for index, roll := range definition.Rolls {
@@ -678,7 +679,7 @@ func equalStatDefinition(left, right defs.StatDefinition) bool {
 }
 
 func equalActionDefinition(left, right ActionDefinition) bool {
-	return left.ID == right.ID && left.Name == right.Name && left.Description == right.Description && left.Group == right.Group &&
+	return left.ID == right.ID && left.Name == right.Name && left.ShortName == right.ShortName && left.Description == right.Description && left.Group == right.Group &&
 		slices.Equal(left.Tags, right.Tags) && slices.Equal(left.Rolls, right.Rolls) && rulesource.EqualRulesetFields(left.V04, right.V04)
 }
 

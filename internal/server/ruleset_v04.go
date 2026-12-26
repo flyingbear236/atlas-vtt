@@ -227,12 +227,20 @@ func decodeRulesetV04Action(id string, fields *defs.RulesetFields) (ActionDefini
 	if err != nil {
 		return ActionDefinition{}, err
 	}
+	shortName, err := rulesource.String(fields.Values(), "short_name", false)
+	if err != nil {
+		return ActionDefinition{}, err
+	}
+	shortName = strings.TrimSpace(shortName)
+	if err := defs.ValidateText("short_name", shortName, defs.MaxDefinitionNameRunes, true); err != nil {
+		return ActionDefinition{}, err
+	}
 	description, err := rulesource.String(fields.Values(), "description", false)
 	if err != nil {
 		return ActionDefinition{}, err
 	}
 	tags, err := definitionTags(fields.Values())
-	return ActionDefinition{ID: id, Name: name, Description: description, Tags: tags, V04: fields}, err
+	return ActionDefinition{ID: id, Name: name, ShortName: shortName, Description: description, Tags: tags, V04: fields}, err
 }
 
 func (s RulesetSnapshot) hasV04Reference(kind, id string) bool {

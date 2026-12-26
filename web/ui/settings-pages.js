@@ -18,8 +18,8 @@ const glyphs={
 };
 function icon(k){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+(glyphs[k]||glyphs.settings)+'"/></svg>';}
 export const tabs=[
- ['map','map','Карта и масштаб'],['vision','eye','Поле зрения'],['combat','combat','Бой и время'],['tokens','token','Индикаторы токенов'],['objects','target','Интерактивные объекты'],
- ['simulation','diag','Фоновая симуляция'],['npc','npc','Симуляция NPC'],['access','users','Игроки и доступ'],['rules','file','Рулсет и файлы'],['ui','theme','Визуальные темы'],['diag','diag','Диагностика']
+ ['map','map','Карта и масштаб'],['rules','file','Рулсет и файлы'],['vision','eye','Поле зрения'],['combat','combat','Бой и время'],['tokens','token','Индикаторы токенов'],['objects','target','Интерактивные объекты'],
+ ['simulation','diag','Фоновая симуляция'],['npc','npc','Симуляция NPC'],['access','users','Игроки и доступ'],['ui','theme','Визуальные темы'],['diag','diag','Диагностика']
 ];
 const scopeNames={scene:'Текущая сцена',campaign:'Вся кампания',rules:'Рулсет',local:'Только у вас',floor:'Текущий этаж'};
 export function navigation(activePage){
@@ -129,6 +129,10 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
     +toggle('strictVisionPrediction','Строгая предикция FOV','Новая территория остаётся скрытой до серверного подтверждения.',!S.fieldOfView||!calibrated())
     +toggle('hideWallLines','Скрывать линии препятствий от игроков')
     +actions(action('resetFog','Сбросить Fog of War для всех игроков','danger',!S.fogOfWar||!S.fieldOfView))+'</section>'
+  +sec('Конусы зрения','local',
+    toggle('showCones','Показывать конусы зрения','У выбранного токена и персонажей игроков. Тот же режим включает кнопка внизу слева.',!S.fieldOfView))
+  +sec('Доступ игроков','campaign',
+    toggle('allowPlayerCones','Разрешить игрокам видеть конусы зрения','Игрок может включить конусы других игроков, чьи персонажи ему видны.'))
   +sec('Геометрия поля зрения','campaign','<div class="split-section"><div>'
     +select('shape','Форма FOV',[[1,'Обычный конус'],[3,'Конус + круг 360°'],[4,'Круг + конус с прямыми плечами'],[5,'Конус с плавными плечами'],[6,'Смещённая форма'],[7,'Скруглённые прямые плечи']])+([3,4,5,7].includes(S.shape)?num('near','Ближняя зона, R',0,4,'В радиусах токена, включая сам токен.',false,.1):'')+([4,6].includes(S.shape)?num('offset','Смещение формы, R',0,1,'Для формы 06 — назад, для формы 04 — вперёд.',false,.05):'')
     +num('angleOverride','Угол зрения, °',0,360,'0 — по рулсету. Иначе общий угол.',false,1)+'</div><div class="preview-side"><div class="fov-preview"><canvas id="fovCanvas" width="220" height="220"></canvas></div><p class="preview-caption">Предпросмотр геометрии · угол рулсета в примере 120°</p></div></div>')
@@ -197,7 +201,7 @@ export function pageMarkup(p,S,{record,lastReport,showReport,elapsed,showDiagExp
     note('Действия с участниками доступны также из меню кампании.'));
 
   case 'rules':return '<div id="rulesNativeSlot"></div>'+sec('Кампания и сцены','campaign',
-    actions(action('scene-list','Все сцены'),action('exportCampaign','Выгрузка кампании')));
+    actions(action('scene-list','Все сцены')));
 
   case 'ui':return sec('Внешний вид','local',
     select('theme','Тема',themes.map(t=>[t.id,t.name])),

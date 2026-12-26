@@ -348,6 +348,8 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 			}
 			if receipt.Error != "" && !receipt.RequirementFailed && peerUsesPlayerProjection(peer) {
 				switch receipt.Error {
+				case "context: " + targetOutsideVision:
+					response["error"] = targetOutsideVision
 				case previewContextChangedIssue, "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
 					response["error"] = receipt.Error
 				default:

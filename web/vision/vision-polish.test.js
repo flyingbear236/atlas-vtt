@@ -35,7 +35,7 @@ function alphaDOM(t){
 }
 const r=(x=0,w=4)=>({x,y:0,w,h:1,padX:0,padY:0,scale:1,density:1,floorId:'f',opaque:true,mode:'cached'});
 const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,`${actual} != ${expected}`);
-const options={smoothReveal:true,softEdges:false,context:'actor',color:'#121c1d'};
+const options={smoothReveal:true,revealMs:100,softEdges:false,context:'actor',color:'#121c1d'};
 
 test('new pixels reveal over 100ms, retained pixels stay lit and newly hidden pixels darken immediately',t=>{
  const {target}=alphaDOM(t),fx=new VisionPolish(),first=r(),next=r(),a=target([0,0,1,1]),b=target([1,0,0,1]);

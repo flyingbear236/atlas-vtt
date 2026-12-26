@@ -38,6 +38,25 @@ function indexEdges(edges){
  }
  return branch(items);
 }
+// Share the immutable floor index between the local prediction and overlays.
+// The cache expires with the projection that authorized the geometry.
+const geometryIndexes=new WeakMap();
+export function visionGeometryIndex(source){
+ if(geometryIndexes.has(source))return geometryIndexes.get(source);
+ let edges=[];
+ if(Array.isArray(source)){
+  if(source.length>MAX_EDGES)return undefined;
+  ringEdges(source,edges);
+ }else{
+  const smoke=source.smoke||[];
+  edges=[...(source.edges||[]),...(source.directed||[])];
+  if(edges.length+smoke.reduce((n,p)=>n+(p?.length||0),0)>MAX_EDGES)return undefined;
+  for(const poly of smoke)if(poly?.length)ringEdges(poly,edges);
+ }
+ const index=indexEdges(edges);
+ geometryIndexes.set(source,index);
+ return index;
+}
 function diskEdges(node,p,r,out){
  if(!node||node.b[0]>p.x+r||node.b[2]<p.x-r||node.b[1]>p.y+r||node.b[3]<p.y-r)return;
  if(node.items){for(const {e,b} of node.items)if(b[0]<=p.x+r&&b[2]>=p.x-r&&b[1]<=p.y+r&&b[3]>=p.y-r)out.push(e);}
@@ -72,7 +91,7 @@ function edgeInDisk(e,p,r){
  const half=Math.sqrt(remaining/d),lo=Math.max(0,c-half),hi=Math.min(1,c+half);
  return lo<=hi?[e[0]+lo*dx,e[1]+lo*dy,e[0]+hi*dx,e[1]+hi*dy]:null;
 }
-function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=1,nearRadius=0,shapeOffset=0){
+export function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=1,nearRadius=0,shapeOffset=0){
  if(!finitePoint(p)||!(r>0&&angle>0)||!Number.isFinite(heading))return [];
  const shape=visionShape(Math.min(360,angle),shapeMode,nearRadius,shapeOffset),span=shape.span,start=heading*Math.PI/180-span/2,near=[],events=[];
  diskEdges(index,p,r,near);
@@ -166,14 +185,9 @@ export class VisionPredictor{
   const started=this.now();
   if(changedSource){
    this.geometry=source;this.index=null;this.indexValid=false;
-   const edges=[];
-   if(restricted){if(base.length<=MAX_RESTRICTED_EDGES)ringEdges(base,edges);else{this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}}
-   else{
-    const walls=[...(source.edges||[]),...(source.directed||[])],smoke=source.smoke||[];
-    if(walls.length+smoke.reduce((n,p)=>n+(p?.length||0),0)>MAX_EDGES){this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}
-    edges.push(...walls);for(const poly of smoke)if(poly?.length)ringEdges(poly,edges);
-   }
-   this.index=indexEdges(edges);this.indexValid=true;
+   const index=restricted&&base.length>MAX_RESTRICTED_EDGES?undefined:visionGeometryIndex(source);
+   if(index===undefined){this.cache=null;this.display=null;diagnostics?.count('prediction_geometry_limit');return vision;}
+   this.index=index;this.indexValid=true;
   }
   if(!this.indexValid)return vision;
   // Outside the old envelope we cannot know the intervening geometry. Use

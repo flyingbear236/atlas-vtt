@@ -1,4 +1,5 @@
 import {itemStacks,stackHotkey} from '../characters/item-stacks.js';
+import {tagIcon,tagIconInfo} from '../rules/tag-icons.js';
 
 const slotCount=6;
 const dragType='application/x-atlas-action-shortcut';
@@ -24,7 +25,11 @@ export class ActionShortcuts {
   Object.assign(this,{context,assign,activate});
   this.root=document.createElement('div');this.root.className='action-shortcut-slots';
   this.execution=document.createElement('div');this.execution.className='action-shortcut-execution';this.execution.hidden=true;
-  this.root.append(this.execution);
+  this.hint=document.createElement('div');this.hint.className='action-shortcut-hint';this.hint.hidden=true;
+  this.hint.setAttribute('aria-hidden','true'); // The button already has the full accessible name.
+  this.hint.innerHTML='<kbd></kbd><span class="shortcut-art"></span><span><strong></strong><small></small></span><em>Недоступно</em>';
+  this.root.append(this.execution,this.hint);
+  new ResizeObserver(()=>this.positionHint()).observe(this.root);
   this.dialog=document.createElement('dialog');this.dialog.className='workspace-popup action-shortcut-picker';
   this.dialog.setAttribute('aria-labelledby','actionShortcutPickerTitle');
   this.dialog.innerHTML='<div class="popup-heading"><h2 id="actionShortcutPickerTitle"></h2><button class="popup-close subtle" type="button" aria-label="Закрыть">×</button></div><input type="search" aria-label="Поиск действия" placeholder="Поиск действия"><div class="setup-links"></div>';
@@ -36,9 +41,15 @@ export class ActionShortcuts {
    const slot=index+1,button=document.createElement('button');
    button.type='button';button.className='action-shortcut-slot';
    button.setAttribute('aria-keyshortcuts',String(slot));
-   const key=document.createElement('kbd'),title=document.createElement('strong'),source=document.createElement('small');
+   const key=document.createElement('kbd'),title=document.createElement('strong'),line=document.createElement('small');
+   const art=document.createElement('span'),source=document.createElement('span');
    key.textContent=slot;key.setAttribute('aria-hidden','true');
-   button.append(key,title,source);button.label=title;button.source=source;
+   art.className='shortcut-art';line.append(art,source);
+   button.append(key,line,title);button.label=title;button.source=source;button.art=art;
+   button.onpointerenter=event=>{if(event.pointerType!=='touch'){this.hovered=button;this.showHint();}};
+   button.onpointerleave=button.onpointercancel=()=>{if(this.hovered===button){this.hovered=null;this.showHint();}};
+   button.onfocus=()=>{this.hovered=null;this.focused=button;this.showHint();};
+   button.onblur=()=>{this.focused=null;this.showHint();};
    button.onclick=()=>this.press(slot,true);
    button.oncontextmenu=event=>{event.preventDefault();this.pickAction(slot);};
    button.ondragover=event=>{
@@ -66,12 +77,34 @@ export class ActionShortcuts {
    this.closeExecution();button?.focus();event.preventDefault();event.stopImmediatePropagation();
   },true);
  }
+ showHint(){
+  const button=this.hovered||this.focused,detail=button?.detail;
+  if(!detail||this.drag||!this.execution.hidden){this.hint.hidden=true;return;}
+  const hint=this.hint;
+  hint.querySelector('kbd').textContent=button.getAttribute('aria-keyshortcuts');
+  hint.querySelector('.shortcut-art').replaceChildren(...(detail.icon?[button.art.firstChild.cloneNode(true)]:[]));
+  hint.querySelector('strong').textContent=detail.name;
+  hint.querySelector('small').textContent=detail.source||'Нажмите для назначения';
+  hint.querySelector('em').hidden=!detail.unavailable;
+  hint.hidden=false;
+  this.positionHint();
+ }
+ positionHint(){
+  if(this.hint.hidden)return;
+  const button=this.hovered||this.focused,parent=this.hint.offsetParent;
+  if(!button||!parent)return;
+  const center=button.offsetLeft+button.offsetWidth/2;
+  const left=Math.max(0,Math.min(parent.clientWidth-this.hint.offsetWidth,center-this.hint.offsetWidth/2));
+  this.hint.style.left=left+'px';
+  this.hint.style.setProperty('--arrow-x',center-left+'px');
+ }
  closeExecution(){
   if(this.execution.hidden&&!this.execution.childElementCount)return;
   this.execution.hidden=true;this.execution.replaceChildren();this.returnFocus=null;
  }
  reset(){
   this.dialog.close();this.closeExecution();this.finishDrag();
+  this.hovered=this.focused=null;this.hint.hidden=true;
   this.current=this.index=this.available=this.inactive=null;
  }
  sync(context=this.context()){
@@ -89,24 +122,36 @@ export class ActionShortcuts {
   const slots=resolveActionShortcuts(context.defaults,context.overrides).map(choice=>stackHotkey(snapshot,choice));
   this.current={...context,slots};
   for(const [index,button] of this.buttons.entries()){
-   const choice=slots[index],label=this.describe(choice,snapshot);
-   const title=choice?label.name:'Свободный слот',source=label?.source||'';
+   const choice=slots[index],detail=this.describe(choice,snapshot)||{name:'Свободный слот',source:''};
    const unavailable=!!choice&&(choice.objectId?!snapshot||!itemStacks(snapshot).byObject.has(choice.objectId):this.index.get(actionKey(choice))!==true);
-   const description=[index+1,title,source,unavailable?'Недоступно':''].filter(Boolean).join(' · ');
-   if(button.title!==description){
-    button.title=description;button.setAttribute('aria-label',description);
-    button.label.textContent=title;button.source.textContent=source;button.source.hidden=!source;
+   const previous=button.detail;
+   if(previous?.name===detail.name&&previous.source===detail.source&&previous.shortName===detail.shortName&&
+      previous.icon===detail.icon&&previous.unavailable===unavailable)continue;
+   button.detail={...detail,unavailable};
+   button.setAttribute('aria-label',[index+1,detail.name,detail.source,unavailable?'Недоступно':''].filter(Boolean).join(' · '));
+   button.label.textContent=choice?detail.shortName:'+';
+   button.source.textContent=detail.source;
+   if(previous?.icon!==detail.icon){
+    button.art.replaceChildren(...(detail.icon?[tagIcon(null,detail.icon.tag)]:[]));
    }
    button.classList.toggle('empty',!choice);button.classList.toggle('unavailable',unavailable);
+   if((this.hovered||this.focused)===button)this.showHint();
   }
  }
  describe(choice,snapshot){
   if(!choice)return null;
-  const source=choice.sourceId;
+  const action=snapshot?.actions?.[choice.actionId],names=snapshot?.hotkeyNames;
+  const name=action?.name||names?.['action.'+choice.actionId]||choice.actionId;
+  const shortName=(action?action.shortName:names?.['shortAction.'+choice.actionId])?.trim()||name;
+  if(!choice.sourceId&&!choice.objectId){
+   const icon=tagIconInfo(action||{primaryTag:names?.['actionTag.'+choice.actionId]},'effect.unknown');
+   return {name,shortName,source:'Врождённое',icon};
+  }
   const stack=choice.objectId&&snapshot&&itemStacks(snapshot).byObject.get(choice.objectId);
-  const itemName=choice.objectId&&(snapshot?.itemNames?.[stack?.item.id]||snapshot?.hotkeyNames?.['object.'+choice.objectId]||choice.objectId);
-  return {name:snapshot?.actions?.[choice.actionId]?.name||snapshot?.hotkeyNames?.['action.'+choice.actionId]||choice.actionId,
-   source:itemName?(stack?itemName+' · '+stack.items.length:itemName):source?snapshot?.itemNames?.[source]||source:'врожденное'};
+  const id=stack?.item.id||choice.sourceId;
+  const itemName=(id&&snapshot?.itemNames?.[id])||(choice.objectId&&names?.['object.'+choice.objectId])||choice.objectId||id;
+  const item=(id&&snapshot?.itemDetails?.[id])||{primaryTag:names?.['objectTag.'+choice.objectId]};
+  return {name,shortName,source:stack?itemName+' · '+stack.items.length:itemName,icon:tagIconInfo(item,'item.gear')};
  }
  canAssign(key){const current=this.context();return current?.key===key&&current.canAssign;}
  save(key,slot,choice,inherit=false){
@@ -120,6 +165,7 @@ export class ActionShortcuts {
    if(!this.canAssign(key)){event.preventDefault();return;}
    event.stopPropagation();
    this.drag={context:key,choice:identity};
+   this.hint.hidden=true;
    event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData(dragType,'action');
   };
   const endDrag=event=>{event.stopPropagation();this.finishDrag();};
@@ -136,6 +182,7 @@ export class ActionShortcuts {
   for(const button of this.buttons)button.classList.remove('action-shortcut-drop');
  }
  openPicker(title,search,render){
+  this.hint.hidden=true;
   this.title.textContent=title;this.search.hidden=!search;this.search.value='';
   this.search.oninput=render;render();
   if(!this.dialog.open)this.dialog.showModal();
@@ -191,6 +238,7 @@ export class ActionShortcuts {
   const current=this.current,choice=current?.slots[slot-1];
   if(!choice){if(openEmpty)this.pickAction(slot);return;}
   this.closeExecution();
+  this.hint.hidden=true;
   this.returnFocus=this.buttons[slot-1];
   this.activate(current,choice,this.execution,()=>this.closeExecution());
  }

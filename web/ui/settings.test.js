@@ -1,10 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {simulationStatus} from '../scene/scenes.js';
-import {rangeEdits} from './settings.js';
+import {rangeEdits,SettingsCenter} from './settings.js';
 import {pageMarkup,tabs} from './settings-pages.js';
 import {mountCampaignMedia,mediaCommand} from '../library/campaign-explorer.js';
 import {SettingsRecording} from '../diagnostics/settings-recording.js';
+
+test('cancelling the file picker leaves settings open until the dialog itself is cancelled',t=>{
+ const previous=globalThis.document,nodes={};
+ t.after(()=>{globalThis.document=previous;});
+ const element=()=>({append(){}});
+ globalThis.document={createElement:element,getElementById:id=>nodes[id]??=element()};
+ const settings=new SettingsCenter({});
+ let closes=0;
+ settings.close=()=>closes++;
+ settings.dialog.oncancel({target:{type:'file'}});
+ assert.equal(closes,0);
+ settings.dialog.oncancel({target:settings.dialog,preventDefault(){}});
+ assert.equal(closes,1);
+});
 
 test('range source changes remove the old role and unit in the same revision',()=>{
  const sources=[{id:'old',active:true},{id:'sight'}];

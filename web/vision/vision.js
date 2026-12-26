@@ -1,7 +1,7 @@
 import {avatarKey} from '../characters/appearance.js';
 import {paint,mapBackground as MAP_BACKGROUND} from '../themes/theme.js';
 import {fogRasterBudget} from './fog.js';
-import {VisionPolish,MAX_POLISH_PIXELS,MIN_REVEAL_MS,revealEnabled,singleEyePaths} from './vision-polish.js';
+import {VisionPolish,MAX_POLISH_PIXELS,MIN_REVEAL_MS,REVEAL_MS,revealEnabled,singleEyePaths} from './vision-polish.js';
 
 function node(tag,text=''){
  const n=document.createElement(tag);
@@ -20,11 +20,13 @@ function polygonContainsPoint(polygon,x,y){
 }
 export function visionContains(vision,floor,x,y){
  if(!vision||vision.mode==='full')return true;
- if(vision.floorId!==floor)return false;
+ return vision.floorId===floor&&visionMaskIndex(vision,x,y)>=0;
+}
+export function visionMaskIndex(vision,x,y){
  for(let i=0;i<(vision.masks?.length||0);i++){
-  if(polygonContainsPoint(vision.masks[i],x,y)&&(!vision.predictionClips||!(i in vision.predictionClips)||polygonContainsPoint(vision.predictionClips[i],x,y)))return true;
+  if(polygonContainsPoint(vision.masks[i],x,y)&&(!vision.predictionClips||!(i in vision.predictionClips)||polygonContainsPoint(vision.predictionClips[i],x,y)))return i;
  }
- return false;
+ return -1;
 }
 // Only terrain and server-provided wall markings may follow a public
 // prediction ahead of confirmation. Live objects still use visionContains.
@@ -202,7 +204,7 @@ export class VisionMask{
   this.cache=null;this.masks=null;this.lastView=null;this.lastPanAt=-Infinity;this.lastGeometryAt=-Infinity;this.lastZoomAt=-Infinity;this.zoomPending=false;this.fogQualityPending=false;
  }
  needsFrame(now){return this.polish.active||this.zoomPending&&now-this.lastZoomAt>=ZOOM_SETTLE_MS||this.fogQualityPending&&now-this.lastGeometryAt>=GEOMETRY_SETTLE_MS;}
- draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=100,frameMs=MIN_REVEAL_MS,effectContext='',fog=null,lowMemory=false}={}){
+ draw(ctx,vision,camera,width,height,dpr,{quality=1,mode='cached',floorId=vision?.floorId,now=performance.now(),softEdges=false,smoothReveal=false,revealMs=REVEAL_MS,frameMs=MIN_REVEAL_MS,effectContext='',fog=null,lowMemory=false}={}){
   if(!vision||vision.mode==='full'||mode==='off'){this.clear();return {status:mode==='off'?'disabled':'inactive',pixels:0};}
   const opaque=!!vision.hideOutsideVision,masks=vision.floorId===floorId?vision.masks:null,clips=vision.floorId===floorId?terrainClips(vision,fog):null;
   const old=this.cache,previousView=this.lastView;

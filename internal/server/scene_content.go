@@ -492,7 +492,15 @@ func ensureSceneStructure(scene *Scene) bool {
 			changed = true
 		}
 	}
-	for floorKey := range scene.Floors {
+	for floorKey, floor := range scene.Floors {
+		// Older floors started unrestricted. The first map image may have
+		// initialized render bounds, but a manual toggle costs its own revision.
+		untouched := floor.GeometryRevision == 0 || floor.GeometryRevision == 1 && floor.RenderBounds != nil
+		if untouched && floor.WalkableMode == board.WalkableModeUnrestricted && len(floor.WalkableComponents) == 0 {
+			floor.WalkableMode = board.WalkableModeExclude
+			scene.Floors[floorKey] = floor
+			changed = true
+		}
 		before := len(scene.Layers)
 		addFloorLayers(scene, floorKey)
 		if len(scene.Layers) != before {

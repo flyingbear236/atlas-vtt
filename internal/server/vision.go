@@ -536,15 +536,16 @@ func visionVisualSettings(ss *Session) vision.VisionVisualSettings {
 
 func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		MemoryDisabled *bool    `json:"memoryDisabled"`
-		SoftEdges      *bool    `json:"softEdges"`
-		RevealMS       *int     `json:"revealMs"`
-		AngleOverride  *int     `json:"angleOverride"`
-		CombatMoveMS   *int     `json:"combatMoveMs"`
-		EntityFade     *bool    `json:"entityFade"`
-		ShapeMode      *int     `json:"shapeMode"`
-		NearRadius     *float64 `json:"nearRadius"`
-		ShapeOffset    *float64 `json:"shapeOffset"`
+		PlayerConesDisabled *bool    `json:"playerConesDisabled"`
+		MemoryDisabled      *bool    `json:"memoryDisabled"`
+		SoftEdges           *bool    `json:"softEdges"`
+		RevealMS            *int     `json:"revealMs"`
+		AngleOverride       *int     `json:"angleOverride"`
+		CombatMoveMS        *int     `json:"combatMoveMs"`
+		EntityFade          *bool    `json:"entityFade"`
+		ShapeMode           *int     `json:"shapeMode"`
+		NearRadius          *float64 `json:"nearRadius"`
+		ShapeOffset         *float64 `json:"shapeOffset"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
@@ -560,6 +561,10 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		previous := visionVisualSettings(ss)
+		next.PlayerConesDisabled = previous.PlayerConesDisabled
+		if req.PlayerConesDisabled != nil {
+			next.PlayerConesDisabled = *req.PlayerConesDisabled
+		}
 		next.MemoryDisabled = previous.MemoryDisabled
 		if req.MemoryDisabled != nil {
 			next.MemoryDisabled = *req.MemoryDisabled
@@ -595,6 +600,9 @@ func (s *Server) setVisionVisual(w http.ResponseWriter, r *http.Request) {
 			if p.session == ss.ID {
 				if previous.MemoryDisabled != next.MemoryDisabled {
 					p.memorySent = nil
+				}
+				if next.PlayerConesDisabled && peerUsesPlayerProjection(p) {
+					p.cones = nil
 				}
 				s.send(p, map[string]any{"type": "visionVisualChanged", "visionVisual": next, "campaignRevision": ss.CampaignRevision})
 			}

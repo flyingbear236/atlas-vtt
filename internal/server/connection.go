@@ -52,6 +52,7 @@ type peer struct {
 	previewChoicesSent           bool
 	vision                       *peerVision
 	visionSent                   *peerVision
+	cones                        *coneSubscription
 	fog                          *fogSubscription
 	memorySent                   map[string]memoryMark
 	predictionGeometrySent       *visionPredictionGeometry
@@ -66,7 +67,6 @@ type peer struct {
 	characterBaseline            *characterSnapshot
 	movementPreviewAt            time.Time
 	mapEventAt                   time.Time
-	mapEmoteAt                   time.Time
 	mapSyncAt                    time.Time
 	mapEventBudget               float64
 	mapSender                    string
@@ -246,7 +246,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Assets: map[string]raster.Asset{}, CampaignRevision: 1, RegistryRevision: 1, CharacterRevision: 1, LibraryRevision: 1, DefinitionOperations: map[string]DefinitionOperationReceipt{}, Scenes: map[string]*Scene{sceneID: scene},
 		Ruleset:            cloneRulesetSnapshot(s.defaultRuleset),
 		CombatSettings:     maptools.CombatSettings{ActionRollMode: "manual", TurnIndicator: "arrow"},
-		VisionVisual:       &vision.VisionVisualSettings{SoftEdges: true, EntityFade: true, ShapeMode: 3, NearRadius: 1.4, ShapeOffset: .3, RevealMS: 100, CombatMoveMS: 180},
+		VisionVisual:       &vision.VisionVisualSettings{SoftEdges: true, EntityFade: true, ShapeMode: 3, NearRadius: 1.4, ShapeOffset: .3, RevealMS: 0, CombatMoveMS: 180},
 		CharacterInstances: map[string]CharacterInstance{}, characterReferences: map[string]map[CharacterTokenReference]struct{}{},
 	}
 	if len(ss.Ruleset.Characters) != 0 {
@@ -639,6 +639,15 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 		s.setVisionMode(ss, p, msg)
 	} else if msg.Type == "visionAngle" {
 		s.sendVisionAngle(ss, p, msg)
+	} else if msg.Type == "visionCones" {
+		if scene := ss.Scenes[p.sceneID]; msg.SceneID == p.sceneID && sceneVisible(scene, m) && msg.PreviewEnabled != nil {
+			if !*msg.PreviewEnabled || !conesAllowed(ss, p) {
+				p.cones = nil
+			} else if p.cones == nil && scene.ObstacleSettings.FieldOfView {
+				p.cones = &coneSubscription{}
+				s.sendConeUpdate(ss, scene, p, true)
+			}
+		}
 	} else if msg.Type == "playerPreview" {
 		if !memberIsGM(m) || msg.PreviewEnabled == nil {
 			s.send(p, map[string]string{"type": "error", "operation": "playerPreview", "message": "Player View доступен только ведущему"})
@@ -721,6 +730,7 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 			p.delivery = 0
 			p.visionMode, p.previewChoicesSent, p.previewFogDisabled = "", false, false
 			p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+			p.cones = nil
 			p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 			s.send(p, s.snapshotCampaign(ss, m))
 		} else if msg.PreviewEnabled != nil && *msg.PreviewEnabled && !memberIsGM(m) {
@@ -731,6 +741,7 @@ func (s *Server) handleMessage(ss *Session, p *peer, msg Command, receivedAt tim
 			if p.sceneID != msg.SceneID {
 				p.visionMode, p.previewChoicesSent, p.previewFogDisabled = "", false, false
 				p.vision, p.visionSent, p.visionTokens, p.visionElements = nil, nil, nil, nil
+				p.cones = nil
 				p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 			}
 			if msg.PreviewEnabled != nil {

@@ -30,6 +30,7 @@ type StatTOMLDefinition struct {
 
 type ActionTOMLDefinition struct {
 	Name        string         `toml:"name"`
+	ShortName   string         `toml:"short_name,omitempty"`
 	Description string         `toml:"description,omitempty"`
 	Group       string         `toml:"group,omitempty"`
 	Tags        []string       `toml:"tags,omitempty"`

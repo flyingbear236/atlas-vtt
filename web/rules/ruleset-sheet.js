@@ -82,7 +82,18 @@ export function activeActionCostOptions(snapshot,fields,initiative){
 // GM projections include the operation and sometimes the internal stat ID.
 const insufficientBudget='Недостаточно ресурсов для действия';
 export function actionFeedback(message){
-  if(typeof message!=='string')return message;
+  if(typeof message!=='string'||!message)return message;
+  if(/^context:/i.test(message)){
+    message=message.replace(/^(?:context:\s*)+/i,'');
+    if(/^(Цель недоступна|target token is unavailable|selected character is unavailable|selected object is unavailable)$/i.test(message))return 'Выбранная цель недоступна. Выберите цель заново.';
+    if(/^actor (token )?is unavailable/.test(message))return 'Выберите персонажа на текущей сцене.';
+    if(message==='scene is unavailable')return 'Сцена недоступна.';
+    if(message==='action requires an item source')return 'Выберите предмет для этого действия.';
+    if(message==='point target requires map coordinates')return 'Выберите точку на карте.';
+    if(message==='selected target has the wrong instance type')return 'Для этого действия нужна цель другого типа.';
+    if(!message||(/^[a-z]/i.test(message)&&!/^cost:/i.test(message)))return 'Не удалось выполнить действие. Проверьте персонажа и выбранную цель.';
+  }
+  if(message==='action rejected')return 'Действие недоступно. Проверьте условия и выбранную цель.';
   const reason=message.replace(/^cost:\s*/i,'');
   if(/^недостаточно ресурсов для действия$/i.test(reason))return 'Действие недоступно. Не хватает ресурса для выполнения.';
   if(/^ресурс действия недоступен(?:\s*:.*)?$/i.test(reason))return 'У персонажа нет нужного ресурса для этого действия.';

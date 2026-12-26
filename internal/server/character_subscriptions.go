@@ -673,7 +673,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		result.CharacterWatch, result.Revision = watch, session.CharacterRevision
 		result.TimedEffects = timed
 		result.Instance, result.Preset, result.PresetArtwork = wireInstance, preset, presetArtwork
-		result.HotkeyNames = hotkeyNames(registry, result.DefaultHotkeys, instance.Hotkeys)
+		result.HotkeyNames = hotkeyNames(registry, result.Actions, result.DefaultHotkeys, instance.Hotkeys)
 		result.PortraitAssetID = characterPortraitAsset(session, instance)
 		result.Effective, result.StatTraces, result.TraceAvailable = effective, traces, traceAvailable
 		result.Permissions = characterPermissions{Edit: true, Manage: memberIsGM(member)}
@@ -742,7 +742,11 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	}
 	selectors := map[string]string{}
 	groups := map[string]string{}
-	for id := range actions {
+	for id, definition := range actions {
+		if tag := primaryTag(definition.V04); tag != "" {
+			definition.PrimaryTag = tag
+			actions[id] = definition
+		}
 		if action, ok := session.Ruleset.actionPlans[id]; ok {
 			selectors[id] = action.selector
 			parts, _ := rulesource.ParsePath(id)
@@ -790,7 +794,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	defaults := defaultCharacterHotkeys(session.Ruleset, characterID, preset)
 	return characterSnapshot{
 		DefaultHotkeys: defaults,
-		HotkeyNames:    hotkeyNames(registry, defaults, instance.Hotkeys),
+		HotkeyNames:    hotkeyNames(registry, actions, defaults, instance.Hotkeys),
 		SheetLayout:    sheetLayout, SheetEntries: sheetEntries, SheetVisible: session.Ruleset.sheetVisibility(sheetEntries, effective),
 		artworkRevision: session.sheetArtworkRevision,
 		PortraitAssetID: characterPortraitAsset(session, instance),

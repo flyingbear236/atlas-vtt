@@ -62,6 +62,35 @@ test('GM administrative movement defaults on and shares one switch across the to
  assert.equal(button['aria-pressed'],'true');
 });
 
+test('vision cones share one local switch and respect the campaign permission',async t=>{
+ const state={scene:{id:'s'},vision:{},visionVisual:{}},sent=[];
+ const r=mockMapTools(t).createRuntime(),button=r.coneButton;
+ r.getState=()=>state;r.isGM=()=>true;r.changed=()=>{};r.send=msg=>sent.push(msg);
+ r.syncVisionCones();
+ assert.equal(button['aria-pressed'],'false');
+ button.onclick();
+ assert.deepEqual(sent.pop(),{type:'visionCones',sceneId:'s',enabled:true});
+ assert.equal(button['aria-pressed'],'true');
+ const settings={tools:r,allowed:()=>true,values:()=>({showCones:r.showCones,allowPlayerCones:true,fieldOfView:true,sources:[],calibration:{metersPerUnit:.01}}),
+  state:()=>state,visual:()=>state.visionVisual,saveVisual:v=>{state.visionVisual=v;},dialog:{open:false},status(message,error){if(error)assert.fail(message);}};
+ const html=pageMarkup('vision',settings.values(),{});
+ assert.match(html,/aria-checked="true" data-toggle="showCones"/);
+ assert.match(html,/aria-checked="true" data-toggle="allowPlayerCones"/);
+ await SettingsCenter.prototype.change.call(settings,'showCones',false);
+ assert.equal(sent.pop().enabled,false);
+ assert.equal(button['aria-pressed'],'false');
+ r.isGM=()=>false;r.syncVisionCones();
+ assert.equal(button.hidden,false);
+ button.onclick();state.visionCones={};
+ await SettingsCenter.prototype.change.call(settings,'allowPlayerCones',false);
+ r.syncVisionCones();
+ assert.equal(button.hidden,true);
+ assert.equal(state.visionCones,undefined);
+ assert.equal(r.showCones,false);
+ r.isGM=()=>true;r.refreshMovementControls();
+ assert.equal(button.hidden,false);
+});
+
 test('calibration stores scene units; zoom and display-unit switches preserve the physical distance',()=>{
  const a={x:100,y:-50},b=orthogonalEnd(a,{x:300,y:-49});
  assert.deepEqual(b,{x:300,y:-50});

@@ -279,7 +279,7 @@ test('opaque zoom requires a guarded raster and maintains exact overlay transfor
 test('visual mask uses bounded compositing buffers, preserves opaque overlay and does not rerasterize geometry for reveal frames',t=>{
  const {ctx,mount,operations}=mockMaskDOM(t),mask=new VisionMask(mount),camera={x:0,y:0,scale:1};
  const a={mode:'selected',floorId:'f',hideOutsideVision:true,masks:[rectangle(0,0,10,10)]},b={...a,masks:[rectangle(5,0,15,10)]};
- const draw=(v,now,opts={})=>mask.draw(ctx,v,camera,200,100,1,{now,softEdges:true,smoothReveal:true,effectContext:'same',...opts});
+ const draw=(v,now,opts={})=>mask.draw(ctx,v,camera,200,100,1,{now,softEdges:true,smoothReveal:true,revealMs:100,effectContext:'same',...opts});
  let result=draw(a,0);assert.equal(result.polishActive,false);assert.ok(result.polishPixels<200*100*1.3);assert.ok(result.auxPixels<200*100/3);assert.equal(mask.presented.parentNode,mask.overlay);assert.notEqual(mask.presented,mask.canvas);
  result=draw(b,16);assert.equal(result.reason,'geometry');assert.equal(result.polishActive,true);assert.ok(mask.needsFrame(32));
  const cuts=operations.filter(x=>x[0]==='cut').length;

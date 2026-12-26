@@ -69,12 +69,36 @@ test('a locked row allows context actions and reordering but cannot select the a
  assert.equal(commands.at(-1)[1].elementProperties.locked,true);
 });
 
-test('floor visibility expands below the header and stays open when the floor row is rebuilt',t=>{
- const {runtime,commands}=fixture();
+function setupTreeDocument(t){
  const documentBefore=globalThis.document;
  t.after(()=>{if(documentBefore)globalThis.document=documentBefore;else delete globalThis.document;});
- globalThis.document={createElement(tag){return {tag,classList:{add(){},toggle(){}},dataset:{},children:[],
+ globalThis.document={createTextNode:textContent=>({textContent}),createElement(tag){return {tag,classList:{add(){},toggle(){}},dataset:{},children:[],
   setAttribute(key,value){this[key]=value;},insertAdjacentHTML(){},append(...nodes){this.children.push(...nodes);},scrollIntoView(){this.scrolled=true;}};}};
+}
+
+test('blocked zones start enabled on a fully open floor and can be switched off and back on',t=>{
+ setupTreeDocument(t);
+ const {runtime,commands}=fixture();
+ Object.assign(runtime,{boundaryKind:'movement',getWalkableTool:()=>'brush',boundaryHelp(){},
+  areaEditor:{tool:'brush',paintOperation:erase=>erase?'add':'subtract'}});
+ const floor={id:'lower',walkableMode:'exclude',walkableComponents:[],geometryRevision:0};
+ const controls=()=>runtime.areasNode(floor).children.find(node=>node.dataset.area==='movement').children;
+ const checkbox=rows=>rows.find(row=>row.children[1]?.textContent==='Учитывать непроходимые зоны').children[0];
+ const rows=controls();
+ assert.equal(rows.find(row=>row.className==='tree-walkable-status').textContent,'Проходимо всё');
+ assert.equal(checkbox(rows).checked,true);
+ checkbox(rows).onchange();
+ assert.deepEqual(commands.pop(),['setWalkableMode',{floorId:'lower',expectedGeometryRevision:0,walkableMode:'unrestricted'}]);
+ floor.walkableMode='unrestricted';floor.geometryRevision++;
+ const off=checkbox(controls());
+ assert.equal(off.checked,false);
+ off.onchange();
+ assert.deepEqual(commands.pop(),['setWalkableMode',{floorId:'lower',expectedGeometryRevision:1,walkableMode:'exclude'}]);
+});
+
+test('floor visibility expands below the header and stays open when the floor row is rebuilt',t=>{
+ const {runtime,commands}=fixture();
+ setupTreeDocument(t);
  Object.assign(runtime,{floorSections:new Map(),expandedFloors:new Set(),openFloorVisibility:new Set()});
  const floor=runtime.state.floors.upper;
  const render=()=>runtime.floorNode(floor,'upper',null);

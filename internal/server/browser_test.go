@@ -286,7 +286,7 @@ window.testActionCard=(snapshot,active)=>{
  save.click();await wait(()=>save.getAttribute('aria-pressed')==='true');
  let message='';window.confirm=text=>{message=text;return false};save.click();
  if(!message.includes('удалится сразу'))throw Error('missing unsave warning');
- one('#characterBestiaryLink').click();await wait(()=>card()?.querySelector('.bestiary-meta.saved'));
+ one('#bestiaryToggle').click();await wait(()=>card()?.querySelector('.bestiary-meta.saved'));
  window.confirm=text=>text.includes('останется в кампании');
  card().querySelector('.bestiary-card-delete').click();await wait(()=>!card());
  one('.bestiary-tabs [data-tab=away]').click();
@@ -297,7 +297,7 @@ window.testActionCard=(snapshot,active)=>{
  await wait(()=>card()?.dataset.entry===key&&card().querySelector('.bestiary-meta.saved'));
  card().click();await wait(()=>save.offsetWidth&&save.getAttribute('aria-pressed')==='true');
  if('c:'+one('#characterPanel').dataset.characterId!==key)throw Error('character replaced');
- one('#characterBestiaryLink').click();await wait(()=>card());
+ one('#bestiaryToggle').click();await wait(()=>card());
  one('.bestiary-tabs [data-tab=away]').click();
  one('.bestiary-card[data-entry="c:owned"]').click();
  const hint=one('.character-inheritance');
@@ -322,7 +322,7 @@ window.testActionCard=(snapshot,active)=>{
  };
  await wait(()=>one('#resumeList button'));one('#resumeList button').click();
  await wait(()=>one('.scene-card .primary'));one('.scene-card .primary').click();
- await wait(()=>one('#sceneExit').offsetWidth);one('[data-mode=game]').click();one('.npc-toggle').click();
+ await wait(()=>one('#sceneExit').offsetWidth);one('[data-mode=build]').click();one('.npc-toggle').click();
  const pane=one('.npc-manager'),action=k=>pane.querySelector('[data-action="'+k+'"]'),click=k=>action(k).click(),
   input=(el,v)=>{el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}))},
   group=(name,old)=>{if(old)one('.group-title[data-name="'+old+'"]').click();else click('new');
@@ -582,7 +582,7 @@ folder="Pack/Archers"`})
  one('.art-footer button').click();await wait(()=>!dlg.open);
  one('#characterMechanicsToggle').click();await wait(()=>one('#characterEditHeader').hidden&&!one('#characterPanel').inert);
  if(!hit.hidden||!avatar.disabled||head.querySelector('.character-artwork-image').style.opacity!=='0.73')throw Error('images not independent');
- one('#characterBestiaryLink').click();await wait(()=>one('.bestiary-card[aria-label="Scout"]'));
+ one('#bestiaryToggle').click();await wait(()=>one('.bestiary-card[aria-label="Scout"]'));
  const card=one('.bestiary-card[aria-label="Scout"]');card.querySelector('.bestiary-card-control').click();card.click();
  await wait(()=>one('#characterAvatar').naturalWidth&&head.querySelector('.character-artwork-image').naturalWidth);
  const board=one('#board'),b=board.getBoundingClientRect();
@@ -744,10 +744,21 @@ folder="Pack/Archers"`})
     by('snapshotCancel').click();
     by('homeRulesetOpen').click();
     await wait(()=>one('#rulesNativeSlot .lb-top')?.offsetWidth&&one('#rulesNativeSlot .lb-folder-name'),'rulesets');
+    one('#rulesNativeSlot [data-lb-files]').dispatchEvent(new Event('cancel',{bubbles:true}));
+    if(!by('workspaceDialog').open)throw Error('file cancellation closed settings');
+    const actions=[...document.querySelectorAll('#rulesNativeSlot .lb-actions button:not([data-lb-add])')];
+    if(actions.map(b=>b.textContent).join('|')!=='Импорт рулсета|Заменить рулсет|Удалить рулсет|Импорт файлов|Экспорт кампании')throw Error('ruleset actions');
+    actions.at(-1).click();
+    if(!by('snapshotDialog').open||!by('workspaceDialog').open)throw Error('export from settings');
+    by('snapshotCancel').click();
     by('settingsClose').click();
     await wait(()=>!by('workspaceDialog').open,'close rulesets');
     one('.scene-card .primary').click();await wait(()=>!by('workspace').hidden,'workspace');
-    one('[data-mode=build]').click();by('mediaLibraryToggle').click();await panel('media');
+    one('[data-mode=build]').click();
+    by('recentCharacter').click();await panel('sheet');
+    if(!one('.empty-sheet')?.offsetWidth||!one('#sceneDock .dock-caption').offsetHeight||
+       by('recentCharacter').getAttribute('aria-pressed')!=='true')throw Error('empty character sheet');
+    by('mediaLibraryToggle').click();await panel('media');
     await wait(()=>one('[data-ui=emptyGallery]:not([hidden])'),'empty library');
     const zone=one('.media-dropzone');
     if(!zone.offsetWidth||!one('.media-toolbar input[type=search]')||!one('.media-dropzone [webkitdirectory]')||!one('.gallery[data-view=small]')||!one('.tree-pane .tree-add-floor')?.offsetWidth)throw Error('library controls');
@@ -891,7 +902,15 @@ folder="Pack/Archers"`})
     const found=[...by('commandResults').querySelectorAll('button')].find(b=>b.textContent.includes('Дозорный'));
     if(!found)throw Error(by('commandResults').textContent);found.click();
     await panel('sheet');await wait(()=>by('characterPanel').dataset.characterId,'character');
-    const back=by('characterBestiaryLink');
+    one('#stage .token-emotes summary').click();
+    await wait(()=>document.querySelectorAll('#stage .emote-reactions button canvas').length===6,'emote previews');
+    const reactions=[...document.querySelectorAll('#stage .emote-reactions button')];
+    if(reactions.some(b=>b.textContent.trim()||!b.getAttribute('aria-label')))throw Error('emote buttons');
+    reactions[0].click();
+    if(!one('#stage .token-emotes').open)throw Error('emote picker closed before switching');
+    reactions[5].click();
+    one('#stage .token-emotes summary').click();
+    const back=by('dockBack');
     if(!back.offsetWidth||!back.textContent.includes('Стены'))throw Error('back '+back.textContent);
     back.click();await panel('obstacles');
     by('bestiaryToggle').click();await panel('bestiary');
@@ -901,17 +920,18 @@ folder="Pack/Archers"`})
     const context=one('.bestiary-context[open]');
     if(!context||!context.textContent.includes('Открыть чарлист'))throw Error('character context menu');
     context.close();card.click();await panel('sheet');
-    if(!back.textContent.includes('Бестиарий'))throw Error('bestiary return');
+    if(!back.textContent.includes('Персонажи'))throw Error('bestiary return');
     const dock=by('sceneDock'),originalWidth=dock.style.getPropertyValue('--dock-width');
     for(const width of [310,480]){
      dock.style.setProperty('--dock-width',width+'px');
-     const avatar=one('#characterPanel .character-avatar').getBoundingClientRect(),caption=one('#sceneDock .dock-caption').getBoundingClientRect();
+     const avatar=one('#characterPanel .character-avatar').getBoundingClientRect(),caption=by('dockNavigation').getBoundingClientRect();
+     if(one('.empty-sheet').offsetWidth||one('#sceneDock .dock-caption').offsetHeight)throw Error('empty state over character');
      const art=one('#characterPanel .character-artwork-layer'),hidden=art.hidden;
      art.hidden=false;
      const top=art.getBoundingClientRect().top;
      art.hidden=hidden;
      if(avatar.width<77||avatar.top<caption.bottom-1||avatar.top>caption.bottom+16||Math.abs(top-caption.bottom)>2||
-        Math.abs(caption.height-42)>1||by('characterMechanicsToggle').offsetHeight!==30||
+        Math.abs(caption.height-36)>1||by('characterMechanicsToggle').offsetHeight!==29||
         by('characterPanel').scrollWidth>by('characterPanel').clientWidth+1)
       throw Error('sheet header '+JSON.stringify({width,avatar,caption,top,settings:by('characterMechanicsToggle').offsetHeight}));
     }
@@ -925,9 +945,6 @@ folder="Pack/Archers"`})
     by('bestiaryToggle').click();await panel('bestiary');
     one('[data-mode=game]').click();
     one('[data-initiative-toggle]').click();await panel('combat');
-    one('.actor-shortcuts button[title^="Эмоуты"]').click();
-    if(!by('placeholderDialog').open||!by('placeholderDialog').textContent.includes('Заглушка'))throw Error('placeholder');
-    by('placeholderDialog').close();
     await sleep(100);
    })()`)
 		dragTo(".combat-split", 1250, 60)
@@ -1110,7 +1127,7 @@ folder="Pack/Archers"`})
 			}
 		}
 		setPublished(false)
-		eval(`(async()=>{one('[data-panel=npc]').click();await panel('npc');await sleep(200);
+		eval(`(async()=>{one('[data-mode=build]').click();one('[data-panel=npc]').click();await panel('npc');await sleep(200);
     if(one('.vision-menu').offsetWidth||by('previewFog').offsetWidth)throw Error('unexpected GM vision menu');
     by('playerView').click();await wait(()=>by('app').dataset.workspace==='player'&&!by('gmView').disabled,'preview');
     if(one('.map-tools-strip button[aria-label="Начать бой"]').offsetWidth)throw Error('GM shortcut in player preview');
@@ -1638,7 +1655,7 @@ folder="Pack/Archers"`})
 		mouse("mouseReleased", 720, 525, 0)
 		eval(`(async()=>{
     await wait(()=>by('sceneDock').dataset.panel==='sheet'&&by('characterName').textContent.includes('Дозорный'),'own sheet');
-    by('characterBestiaryLink').click();
+    by('objectsTab').click();
     await wait(()=>by('sceneDock').dataset.panel==='actors','player roster');
     by('sidebarToggle').click();
     const {FogOfWar}=await import('/vision/fog.js');
@@ -1758,7 +1775,7 @@ folder="Pack/Archers"`})
  const profile=document.getElementById('profileMenu'),rail=document.getElementById('sceneTabs');
  if(!document.querySelector('.table-header').contains(document.getElementById('viewMode'))||!document.getElementById('campaignHome').contains(document.getElementById('campaignExport'))||!rail.contains(document.getElementById('mediaLibraryToggle'))||!profile.contains(document.getElementById('characterIDToggle')))throw Error('contextual navigation misplaced');
  if(dock.dataset.panel!=='sheet')throw Error('sheet did not open on token selection');
- const back=document.getElementById('characterBestiaryLink');
+ const back=document.getElementById('dockBack');
  if(!back.textContent.includes('Стены'))throw Error('missing panel name on back control');
  back.click();if(dock.dataset.panel!=='obstacles')throw Error('did not return to boundaries');
  chooseActor();await wait(()=>!document.getElementById('characterPanel').hidden&&document.getElementById('characterPanel').dataset.characterId);

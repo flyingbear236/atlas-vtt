@@ -1,13 +1,16 @@
 const formats = {
   savegame: ['Сохранение', 'Сцены, правила, медиатека и текущее состояние игры. Выберите для переноса или продолжения партии.'],
   template: ['Шаблон', 'Сцены, правила и материалы для новой партии. Без расставленных токенов, хода боя и истории игроков.'],
-  archive: ['Архив с историей', 'Сохранение вместе с доступными журналами действий, бросков и изменений.']
+  archive: ['Архив с историей', 'Сохранение вместе с доступными журналами действий, бросков и изменений.'],
+  library: ['Библиотека', 'Рулсет, персонажи и файлы для переноса в существующую кампанию через «Импорт файлов».']
 };
 
 export function bindCampaignSnapshots({fetch, enter, download}) {
   const get = id => document.getElementById(id);
   const dialog = get('snapshotDialog');
   const mode = get('snapshotMode');
+  const media = get('snapshotMedia');
+  const obstacles = get('snapshotObstacles');
   const input = get('snapshotFile');
   const name = get('snapshotName');
   const submit = get('snapshotSubmit');
@@ -27,10 +30,13 @@ export function bindCampaignSnapshots({fetch, enter, download}) {
   function open(isImport) {
     importing = isImport;
     get('campaignMenu').open = false;
-    get('snapshotTitle').textContent = importing ? 'Создать кампанию из ZIP' : 'Скачать кампанию';
+    get('snapshotTitle').textContent = importing ? 'Создать кампанию из ZIP' : 'Экспорт кампании';
     get('snapshotExport').hidden = importing;
     get('snapshotImport').hidden = !importing;
     mode.value = 'savegame';
+    media.checked = true;
+    obstacles.checked = false;
+    media.onchange();
     mode.onchange();
     input.value = '';
     reset();
@@ -38,18 +44,28 @@ export function bindCampaignSnapshots({fetch, enter, download}) {
   }
   get('campaignExport').onclick = () => open(false);
   get('campaignImport').onclick = () => open(true);
-  mode.onchange = () => {get('snapshotDescription').textContent = formats[mode.value][1];};
+  mode.onchange = () => {
+    get('snapshotDescription').textContent = formats[mode.value][1];
+    get('snapshotLibrary').hidden = mode.value !== 'library';
+  };
+  media.onchange = () => {get('snapshotMediaHint').hidden = !media.checked;};
   input.onchange = reset;
   dialog.oncancel = event => {if (busy) event.preventDefault();};
   submit.onclick = async () => {
     if (busy || submit.disabled) return;
     const file = input.files[0];
     if (importing && (!file || checked && checked.file !== file)) return reset();
-    busy = submit.disabled = cancel.disabled = input.disabled = mode.disabled = name.disabled = true;
+    busy = submit.disabled = cancel.disabled = input.disabled = mode.disabled = name.disabled = media.disabled = obstacles.disabled = true;
     status.textContent = importing ? checked ? 'Создаём кампанию…' : 'Проверяем ZIP…' : 'Собираем ZIP…';
     try {
       if (!importing) {
-        await download('/api/campaign/export', 'atlas-' + mode.value + '.zip', {mode: mode.value, profile: 'private'});
+        if (mode.value === 'library') {
+          await download('/api/definitions/package/export', 'atlas-export.zip', {
+            includeMedia: String(media.checked), includeObstacles: String(obstacles.checked)
+          });
+        } else {
+          await download('/api/campaign/export', 'atlas-' + mode.value + '.zip', {mode: mode.value, profile: 'private'});
+        }
         dialog.close();
         return;
       }
@@ -76,7 +92,7 @@ export function bindCampaignSnapshots({fetch, enter, download}) {
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      busy = submit.disabled = cancel.disabled = input.disabled = mode.disabled = name.disabled = false;
+      busy = submit.disabled = cancel.disabled = input.disabled = mode.disabled = name.disabled = media.disabled = obstacles.disabled = false;
     }
   };
 }

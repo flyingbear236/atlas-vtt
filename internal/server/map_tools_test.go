@@ -189,6 +189,50 @@ func TestMapToolsInitiativeRoundsAndHiddenTokens(t *testing.T) {
 	}
 }
 
+func TestMapEmotesReplaceImmediatelyForVisiblePeers(t *testing.T) {
+	scene := &Scene{ID: "s", Published: true, Floors: map[string]board.Floor{"f": {ID: "f"}},
+		Tokens: map[string]Token{"hero": {ID: "hero", FloorID: "f", OwnerIDs: []string{"a"}, Size: 40, Opacity: 1}}}
+	ss := &Session{ID: "c", Scenes: map[string]*Scene{scene.ID: scene}}
+	s := &Server{peers: map[*peer]bool{}}
+	add := func(id string, gm bool) *peer {
+		p := &peer{member: &Member{ID: id, GM: gm}, session: ss.ID, sceneID: scene.ID, floorID: "f",
+			region: &SceneRegion{Left: -100, Top: -100, Right: 100, Bottom: 100}, out: make(chan any, 12)}
+		s.peers[p] = true
+		return p
+	}
+	owner, player, gm, outside := add("a", false), add("b", false), add("gm", true), add("far", false)
+	outside.region.Left = 80
+	send := func(p *peer, id int) {
+		s.mapEventCommand(ss, p, Command{Type: "mapEvent", SceneID: scene.ID, FloorID: "f",
+			MapEvent: &maptools.MapEvent{Kind: "emote", ID: "hero", Emote: id}})
+	}
+	send(player, 1)
+	send(owner, 7)
+	send(owner, 2)
+	send(owner, 6)
+	if len(owner.out) != 0 || len(outside.out) != 0 {
+		t.Fatal("echoed local animation or sent it outside the scene region")
+	}
+	for _, viewer := range []*peer{player, gm} {
+		if len(viewer.out) != 2 {
+			t.Fatalf("expected both reactions for %s", viewer.member.ID)
+		}
+		for _, want := range []int{2, 6} {
+			msg := (<-viewer.out).(map[string]any)
+			if event := msg["event"].(*maptools.MapEvent); event.ID != "hero" || event.Emote != want {
+				t.Fatalf("wrong reaction: %+v", event)
+			}
+		}
+	}
+	token := scene.Tokens["hero"]
+	token.Hidden = true
+	scene.Tokens["hero"] = token
+	send(gm, 4)
+	if len(player.out) != 0 || len(owner.out) != 0 {
+		t.Fatal("reaction revealed a hidden token")
+	}
+}
+
 func TestMapToolsSharedInkPermissionsAndFloorIsolation(t *testing.T) {
 	scene := &Scene{ID: "s", Published: true, Floors: map[string]board.Floor{"f": {ID: "f"}, "other": {ID: "other"}}}
 	ss := &Session{ID: "c", Scenes: map[string]*Scene{"s": scene}}

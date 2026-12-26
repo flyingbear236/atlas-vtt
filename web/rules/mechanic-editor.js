@@ -244,7 +244,9 @@ export class MechanicEditor {
   this.title.textContent=draft.kind==='action'?'Редактировать действие':'Редактировать эффект';this.tabs.replaceChildren();this.body.replaceChildren();this.listIndex=0;
   for(const [k,d] of this.drafts){const tab=button(d.text('name')||d.id,()=>{this.active=k;this.render();});tab.dataset.definition=k;tab.setAttribute('aria-pressed',String(k===this.active));this.tabs.append(tab);}this.updateTabMarks();
   this.body.append(node('p',`${draft.kind}.${draft.id} · ${draft.owner}`,'muted'),node('p','Изменения применятся ко всем экземплярам определения. Уже размещённые области сохраняют свои параметры; механические изменения активного эффекта требуют снять его экземпляры.','muted'));
-  this.field(this.body,draft,'name','Название');this.field(this.body,draft,'description','Описание',{type:'textarea'});
+  this.field(this.body,draft,'name','Название');
+  if(draft.kind==='action')this.field(this.body,draft,'short_name','Короткое название для быстрых действий',{placeholder:'По умолчанию используется полное название'});
+  this.field(this.body,draft,'description','Описание',{type:'textarea'});
   this.field(this.body,draft,'tags','Теги (TOML)',{type:'raw'});
   this.field(this.body,draft,'primary_tag','Основной тег');
   if(draft.kind==='action')this.actionFields(draft);

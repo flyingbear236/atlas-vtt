@@ -312,7 +312,10 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
   const portrait=!t.asset&&tokenPortrait(t,edge,portraitCount);
   item.spec=portrait||artworkSpec(t,t.asset?requestImage(`${t.asset}/token.png`,edge):null,edge);
   if(!portrait)pinned.push(item.spec.key);
-  if(diameter>=24||item.marked){
+  if(!item.history&&item.alpha>0&&emotes?.has(t.id)){
+   item.reaction=emotes.get(t.id);
+   animating=true;
+  }else if(diameter>=24||item.marked){
    item.label=tokenLabel(t,item.name);
    pinned.push(item.label.key);
   }
@@ -356,6 +359,8 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
    }else drawHeadingWedge(ctx,x,y,radius,item.heading,hovered,item.alpha);
    layout.nameTop+=10;layout.bottomBar+=10;layout.topBar-=9;
   }
+  // Keep the space around the moving portrait clear for the expression.
+  if(reaction)return;
   if(showName){
    const {width,key}=item.label;
    const label=artwork.get(key,width,NAME_HEIGHT,labelsCreated>=24?null:g=>{
@@ -375,7 +380,6 @@ export function drawTokens({ctx,impactOffsets,sight,npc,npcVisible,npcDrawn,came
   if(effectBadges&&item.alpha>0&&showsTokenEffects(display,effectMode))drawTokenEffectBadge(ctx,item,effectTop,display.effectNames,effectMode,effectBadges,viewport);
  };
  for(const item of items){
-  if(!item.history&&item.alpha>0&&emotes?.has(item.t.id)){item.reaction=emotes.get(item.t.id);animating=true;}
   // The chosen observer is painted once, above the mask, with the same
   // sprite and annotations as ordinary tokens. Never switch artwork based
   // on a point-in-polygon test at the apex of a narrow cone.

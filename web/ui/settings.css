@@ -106,7 +106,8 @@
 #workspaceDialog .turn-example .token-active.arrow,#workspaceDialog .turn-example .token-active.none{border-color:#dce1dc}
 #workspaceDialog .turn-example .token-active.arrow:before{content:"";position:absolute;top:-9px;left:6px;border-left:5px solid transparent;border-right:5px solid transparent;border-top:8px solid #6fdbff}
 #workspaceDialog .lb-top{margin:0 0 10px}
-#workspaceDialog .lb-actions{gap:6px}
+#workspaceDialog .lb-actions{width:100%;gap:6px}
+#workspaceDialog .lb-actions button:not([data-lb-add]){flex:1 0 120px}
 #workspaceDialog .lb-actions button{font-size:12px;min-height:32px;padding:5px 9px}
 #workspaceDialog .lb-media-hint{margin-bottom:13px;font-size:12px;color:var(--muted);line-height:1.5}
 #workspaceDialog .lb-columns{gap:9px;grid-template-columns:minmax(210px,.95fr) minmax(235px,1.05fr);min-height:340px}

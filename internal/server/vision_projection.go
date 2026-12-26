@@ -28,7 +28,9 @@ func elementInVision(v *peerVision, e SceneElement) bool {
 func (s *Server) publishVisionChanges(ss *Session, scene *Scene) {
 	for p := range s.peers {
 		if p.session == ss.ID && p.sceneID == scene.ID && sceneVisible(scene, p.member) {
-			s.refreshVisionProjection(ss, scene, p, "")
+			if !s.refreshVisionProjection(ss, scene, p, "") && p.cones != nil && !peerUsesPlayerProjection(p) {
+				s.sendConeUpdate(ss, scene, p, false)
+			}
 		}
 	}
 }
@@ -63,6 +65,13 @@ func (s *Server) publishVisionCharacters(ss *Session, changed map[string]bool) {
 		}
 		if affected {
 			s.refreshVisionProjection(ss, scene, p, "", true)
+		} else if p.cones != nil {
+			for _, lens := range p.cones.lenses {
+				if _, ok := changed[lens.characterID]; ok {
+					s.sendConeUpdate(ss, scene, p, false)
+					break
+				}
+			}
 		}
 	}
 }
@@ -257,6 +266,9 @@ func (s *Server) refreshObservedProjectionAt(ss *Session, scene *Scene, p *peer,
 	}
 	if regionChange || v != was {
 		s.markNPCSight(ss, scene)
+	}
+	if cones := p.coneUpdate(ss, scene, false); cones != nil {
+		message["visionCones"] = cones
 	}
 	s.send(p, message)
 	return true

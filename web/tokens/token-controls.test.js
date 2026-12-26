@@ -257,6 +257,38 @@ test('an immobilized realtime token starts neither drag nor WASD and a short tap
  assert.equal(ctx.beginTokenDrag(token,10,15,false),false);
 });
 
+test('GM administrative movement turns during WASD and drag, sends the heading with the position and respects Shift',()=>{
+ const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+ const controls=source.slice(source.indexOf('function processTokenDrag('),source.indexOf('function handleTokenControlKey('))+
+  source.slice(source.indexOf('function endDrag(commit='),source.indexOf('canvas.onpointerleave='));
+ for(const [input,followLook] of [['keys',true],['move',true],['keys',false],['move',false]]){
+  const token={id:'a',floorId:'f',x:0,y:0,lookAngle:0},sent=[],finals=[];
+  const g={type:'token',id:token.id,floorId:'f',sceneId:'s',previewRevision:0,input,administrativeMove:true,
+   x:0,y:0,networkX:0,networkY:0,networkAngle:0,angle:0,startAngle:0,steering:steeringState(token,0),
+   pointerDirty:true,pointerX:input==='keys'?10:0,pointerY:input==='move'?10:0};
+  const c={drag:g,state:{tokens:{a:token},scene:{id:'s'}},currentFloorID:'f',isEditorView:()=>true,canMove:()=>true,
+   canTurnLook:()=>true,followLook,followCamera:false,rpgView:{},rpgSettings:{lookRadius:5},camera:{scale:1},
+   cursorWorld:()=>({x:10,y:100}),movementHeading,rpgHeading,smoothHeading,headingDistance,normalizeHeading,motionInput,
+   npcPlayback:{plans:new Map()},constrainTokenMovement:(_s,_f,_from,to)=>to,movementNotice:null,
+   controlContext:()=>'a',aimSession:null,performance:{now:()=>170},lastMove:0,socket:{bufferedAmount:0},
+   positionOutbox:null,moveKeys:new Set(),send:msg=>{sent.push(msg);return true;},queuePosition:msg=>finals.push(msg)};
+  runInNewContext(controls,c);
+  c.processTokenDrag(100,.04);
+  assert.equal(g.angle,followLook?36:0);
+  assert.equal(sent[0].lookAngle,followLook?g.angle:undefined);
+  g.pointerDirty=true;g.pointerX*=2;g.pointerY*=2;
+  c.processTokenDrag(160,.04);
+  assert.equal(sent.length,2);
+  if(followLook)assert.ok(sent[1].lookAngle>sent[0].lookAngle);
+  c.endDrag();
+  for(const sample of [sent[1],finals[0]]){
+   assert.equal(sample.administrativeMove,true);
+   assert.deepEqual([sample.token.x,sample.token.y],[g.x,g.y]);
+   assert.equal(sample.lookAngle,followLook?g.angle:undefined);
+  }
+ }
+});
+
 test('GM drag keeps the painted grip offset when an NPC plan advances before the first pointer move',()=>{
  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const npcPlayback=new NPCPlayback(),sent=[];
@@ -487,7 +519,9 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
   sceneTree:{contextMenu:{},closeMenu(){this.contextMenu=null;calls.push('image menu');}},
   mediaLibrary:{ui:{viewMenu:{open:false}}},obstacleEditor:{keydown(){return false;}},
   areaEditor:{kind:'render',tool:'polygon'},setAreaTool(){c.areaEditor.tool='';calls.push('drawing');},
-  transitionDraft:null,drag:null,assetAreaTool:false,sceneUI:{current:''},mapTools:{combatTracker:{picking:false},escape(){return false;}},
+  transitionDraft:null,drag:null,assetAreaTool:false,sceneUI:{current:'',tabDrag:true,
+   cancelTabDrag(){if(!this.tabDrag)return false;this.tabDrag=false;calls.push('tab drag');return true;}},
+  mapTools:{combatTracker:{picking:false},escape(){return false;}},
   actionTargetPicker:{request:{},close(){this.request=null;calls.push('aim');}},handleTokenControlKey(){return false;},
   transitionsOpen:true,setTransitionsOpen(){c.transitionsOpen=false;calls.push('tabs');},
   selected:'hero',select(value){c.selected=value;calls.push('selection');},
@@ -500,9 +534,14 @@ test('Escape dismisses the menu, drawing tool, aiming and panels before token se
   const event={key:'Escape',target:{},preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;}};
   for(const listener of listeners){listener(event);if(event.stopped)break;}
  }
+ c.sheetEdit=true;
+ escape();
+ assert.deepEqual(calls,['tab drag']);
+ assert.equal(c.sheetEdit,true);
+ c.sheetEdit=false;
  for(let i=0;i<5;i++){escape();assert.equal(c.selected,'hero');}
  escape();
- assert.deepEqual(calls,['token menu','image menu','drawing','aim','tabs','selection']);
+ assert.deepEqual(calls,['tab drag','token menu','image menu','drawing','aim','tabs','selection']);
  c.selected='hero';c.sheetEdit=true;
  escape();
  assert.equal(c.sheetEdit,false);assert.equal(c.selected,'hero');assert.equal(calls.at(-1),'edit');

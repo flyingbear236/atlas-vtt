@@ -3,6 +3,16 @@ import assert from 'node:assert/strict';
 import {MechanicDraft,MechanicEditor,manualAreaEdits} from './mechanic-editor.js';
 
 const row=(path,raw,text=raw)=>({path:path.split('.'),raw,text});
+test('short_name is an optional string independent of the full action name',()=>{
+ const draft=new MechanicDraft({kind:'action',id:'aim',fields:[row('name','"Прицелиться"','Прицелиться'),row('short_name','"Цель"','Цель')]});
+ assert.equal(draft.text('short_name'),'Цель');
+ draft.setText('short_name','Прицел');
+ assert.deepEqual(draft.payload().fields,[{path:['short_name'],value:'"Прицел"'}]);
+ draft.setText('short_name','');
+ assert.deepEqual(draft.payload().fields,[{path:['short_name'],value:null}]);
+ assert.equal(draft.text('name'),'Прицелиться');
+});
+
 test('action panic policy writes TOML booleans and removes the field for automatic detection',()=>{
  const draft=new MechanicDraft({kind:'action',id:'alarm',fields:[row('threat','true')]});
  let config;

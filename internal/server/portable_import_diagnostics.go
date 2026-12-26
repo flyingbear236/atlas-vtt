@@ -143,7 +143,7 @@ func diagnosePortableImport(base *Session, archive portableImportArchive, opts p
 		for _, entry := range docs {
 			for _, id := range defs.SortedIDs(entry.doc.Actions) {
 				raw := entry.doc.Actions[id]
-				def := ActionDefinition{ID: id, Name: raw.Name, Description: raw.Description, Group: raw.Group, Tags: raw.Tags}
+				def := ActionDefinition{ID: id, Name: raw.Name, ShortName: raw.ShortName, Description: raw.Description, Group: raw.Group, Tags: raw.Tags}
 				for _, roll := range raw.Rolls {
 					def.Rolls = append(def.Rolls, RollSpec{ID: roll.ID, Name: roll.Name, Count: roll.Count, Sides: roll.Sides, ModifierStat: roll.ModifierStat, ModifierFixed: roll.ModifierFixed})
 				}

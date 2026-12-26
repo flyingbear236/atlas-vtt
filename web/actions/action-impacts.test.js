@@ -131,6 +131,8 @@ test('a miss clears either side of the token and gives the shooter a short recoi
   assert.equal(effects.offsets.size,0);
   assert.ok(effects.active);
   effects.update(360);
+  assert.equal(effects.remaining(id,360),1350);
+  effects.update(1710);
   assert.equal(effects.active,false);
  }
  assert.equal(sides.size,2);
@@ -151,8 +153,47 @@ test('a long-range miss stays bright at the target, then fades beyond it',()=>{
  assert.equal(points.length,2);
 });
 
+test('miss and failure labels follow the same position, style and fading as damage',()=>{
+ const labels=[],effects=new ActionImpacts();
+ const ctx={save(){},restore(){},setTransform(){},beginPath(){},arc(){},stroke(){},strokeText(){},
+  fillText(label,x,y){labels.push([label,x,y,this.fillStyle,this.font,this.globalAlpha]);}};
+ const options={ctx,camera:{x:0,y:0,scale:1},viewport:{w:600,h:400},dpr:1,
+  tokens:{b:{...tokens.b,size:24}},visuals:new Map([['b',{x:220,y:155}]]),floorId:'f'};
+ const shot={floorId:'f',actorTokenId:'a',from:{x:10,y:15},to:{x:200,y:150},miss:true};
+ effects.addProjectile('wide',{...shot,targetTokenId:'b'},0);
+ effects.addFailure('parry',{floorId:'f',actorTokenId:'b'},360);
+ effects.add(hit,options.tokens,360);
+ effects.draw({...options,now:460,visible:()=>false});
+ assert.equal(labels.length,0);
+ for(const now of [460,1460]){
+  labels.length=0;
+  effects.draw({...options,now});
+  assert.deepEqual(labels.map(([name])=>name),['промах','провал','−2 Здоровье']);
+  assert.deepEqual(labels[0].slice(1),labels[2].slice(1));
+  assert.deepEqual(labels[1].slice(1),labels[2].slice(1));
+  assert.equal(labels[0][1],232.8);
+  assert.ok(labels[0][2]<155);
+ }
+ effects.clear();labels.length=0;
+ effects.addProjectile('point',shot,0);
+ effects.draw({...options,now:360,resourceVisible:()=>false});
+ assert.equal(labels.length,0);
+ effects.draw({...options,now:360});
+ assert.deepEqual(labels[0].slice(0,3),['промах',208,132]);
+});
+
+test('a resource spent on failure has its own row above the outcome',()=>{
+ const labels=[],effects=new ActionImpacts();
+ effects.addFailure('parry',{floorId:'f',actorTokenId:'a'},0);
+ effects.add({...hit,executionId:'parry',targetId:'attacker',changes:[{name:'Энергия',delta:'-1',negative:true}]},tokens,0);
+ const ctx={save(){},restore(){},setTransform(){},beginPath(){},arc(){},stroke(){},strokeText(){},fillText(label,x,y){labels.push([label,y]);}};
+ effects.draw({ctx,camera:{x:0,y:0,scale:1},viewport:{w:400,h:200},dpr:1,
+  tokens:{a:{...tokens.a,size:20,y:150}},visuals:new Map(),floorId:'f',now:0});
+ assert.deepEqual(labels,[['провал',122],['−1 Энергия',99]]);
+});
+
 test('an announced failed attack with no stat changes shows one wave at the attacker',t=>{
- const actionImpacts=new ActionImpacts(),impactGate=new ActionVisualGate(),rings=[];
+ const actionImpacts=new ActionImpacts(),impactGate=new ActionVisualGate(),rings=[],labels=[];
  t.after(()=>impactGate.clear());
  const msg={type:'actionImpactBatch',sceneId:'s',executionId:'parried',hasMessage:true,failedAttack:{floorId:'f',actorTokenId:'a'},targets:[]};
  const context={state:{scene:{id:'s'},tokens},dirty:false,performance:{now:()=>100},actionImpacts,impactGate,actionPresentation:{generation:0},msg};
@@ -161,9 +202,9 @@ test('an announced failed attack with no stat changes shows one wave at the atta
  impactGate.presentNow('parried');
  assert.equal(actionImpacts.entries.length,1);
  assert.equal(actionImpacts.timeUntilHit('parried',100),0);
- assert.equal(actionImpacts.remaining('parried',100),420);
+ assert.equal(actionImpacts.remaining('parried',100),1350);
  const pose={x:22,y:35};
- const options={ctx:{save(){},restore(){},setTransform(){},beginPath(){},stroke(){},arc(x,y,r){rings.push({x,y,r,alpha:this.globalAlpha});}},
+ const options={viewport:{w:400,h:200},ctx:{save(){},restore(){},setTransform(){},beginPath(){},stroke(){},strokeText(){},fillText(label){labels.push(label);},arc(x,y,r){rings.push({x,y,r,alpha:this.globalAlpha});}},
   camera:{x:0,y:0,scale:1},dpr:1,tokens:{a:{...tokens.a,size:20}},visuals:new Map([['a',pose]]),floorId:'f'};
  actionImpacts.update(116);
  assert.ok(actionImpacts.offsets.get('a').x>0);
@@ -176,6 +217,10 @@ test('an announced failed attack with no stat changes shows one wave at the atta
  assert.ok(rings[1].r>rings[0].r&&rings[1].alpha<rings[0].alpha);
  assert.equal(actionImpacts.offsets.size,0);
  actionImpacts.update(520);
+ actionImpacts.draw({...options,now:520});
+ assert.equal(rings.length,2);
+ assert.deepEqual(labels,['провал','провал','провал']);
+ actionImpacts.update(1450);
  assert.equal(actionImpacts.active,false);
 });
 

@@ -56,6 +56,7 @@ const TOOL_ICONS={
  battle:'M3 3l4 1 11 11-3 3L4 7z M13 19l6-6m-2 4 4 4M14 7l3-3 4-1-1 4-3 3M5 13l6 6m-4-2-4 4m4-6 2-2m0 4 2-2',
  areas:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-5 0a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
  movement:'M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4',
+ cones:'M5 18 2 6a17 17 0 0 1 20 9L9 20M9 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM8 10a9 9 0 0 1 6 5',
 };
 function toolButton(icon,label,title,onClick){
  const tool=button('',title,onClick);
@@ -166,7 +167,9 @@ export class MapToolsRuntime{
   this.panels.append(this.tracker);
   this.adminMovement=toolButton('movement','Административное перемещение','Перемещение без расхода и проверки препятствий',()=>this.setAdministrativeMovement(!this.adminMoving));
   this.adminMovement.className='admin-movement';
-  strip.append(this.adminMovement);
+  this.showCones=false;
+  this.coneButton=toolButton('cones','Конусы зрения','Показать конусы зрения',()=>this.setVisionCones(!this.showCones));
+  strip.append(this.adminMovement,this.coneButton);
   this.physicalLabel=el('label',{},'Диаметр выбранного токена');this.physicalInput=el('input',{type:'number',step:'any',min:'0','aria-label':'Диаметр выбранного токена'});this.physicalInput.disabled=true;this.physicalLabel.append(this.physicalInput);document.getElementById('tokenSize').closest('label').after(this.physicalLabel);this.physicalLabel.hidden=true;
   this.physicalInput.onchange=()=>{const t=this.getSelected(),settings=settingsOf(this.getState()),size=worldSize(Number(this.physicalInput.value),settings);if(!t||!this.isGM()||!this.physicalInput.value||!validTokenSize(size)){this.toast('Недопустимый размер токена');this.refreshToken(true);return;}const control=document.getElementById('tokenSize');control.value=String(size);control.dispatchEvent(new Event('input',{bubbles:true}));control.dispatchEvent(new Event('change',{bubbles:true}));this.changed();};
   document.getElementById('tokenSize').addEventListener('input',()=>this.refreshToken());
@@ -439,6 +442,23 @@ export class MapToolsRuntime{
  patch(patch){return this.isGM()&&this.queue('mapToolsSet',{mapToolPatch:patch});}
  scaleOpen(){return !!this.wizard;}
  administrativeMovement(){return this.isGM()&&!!this.adminMoving;}
+ conesAllowed(){return this.isGM()||!this.getState()?.visionVisual?.playerConesDisabled;}
+ setVisionCones(enabled){
+  if(enabled&&(!this.conesAllowed()||!this.getState()?.vision))return;
+  this.showCones=enabled;
+  this.syncVisionCones(true);
+  this.changed();
+ }
+ syncVisionCones(force=false){
+  const state=this.getState();
+  if(!this.conesAllowed())this.showCones=false;
+  const enabled=this.showCones&&!!state?.vision;
+  if(state?.scene&&(force||enabled!==!!state.visionCones)){
+   this.send({type:'visionCones',sceneId:state.scene.id,enabled});
+   if(!enabled)delete state.visionCones;
+  }
+  this.refreshMovementControls();
+ }
  setAdministrativeMovement(enabled){
   if(!this.isGM())return;
   this.adminMoving=enabled;
@@ -465,6 +485,13 @@ export class MapToolsRuntime{
   this.adminMovement.title=active?'Административное перемещение включено. Нажмите, чтобы вернуть обычные правила движения.':'Включить административное перемещение без расхода и проверки препятствий';
   this.adminMovement.classList.toggle('active',active);
   this.adminMovement.setAttribute('aria-pressed',String(active));
+  const enabled=!!state?.vision&&this.showCones&&this.conesAllowed();
+  this.coneButton.hidden=!this.conesAllowed();
+  this.coneButton.disabled=!state?.vision;
+  this.coneButton.title=!state?.vision?'На сцене выключено поле зрения':enabled?'Скрыть конусы зрения':
+   gm?'Показать конусы зрения выбранного токена и персонажей игроков':'Показать конусы зрения видимых персонажей других игроков';
+  this.coneButton.classList.toggle('active',enabled);
+  this.coneButton.setAttribute('aria-pressed',String(enabled));
  }
  setCombatOption(key,value){
   if(this.pendingCombatOptions[key]||!this.initiative({operation:'combatOptions',[key]:value}))return false;

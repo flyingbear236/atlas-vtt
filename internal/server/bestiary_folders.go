@@ -51,17 +51,17 @@ func validBestiaryPath(p string) bool {
 }
 func (f bestiaryFolders) validate() error {
 	if len(f.Dirs) > 4096 || len(f.Items) > 40000 {
-		return errors.New("Превышен лимит папок или карточек бестиария")
+		return errors.New("Превышен лимит папок или карточек в разделе «Персонажи»")
 	}
 	valid := func(k string) bool { return len(k) > 2 && (strings.HasPrefix(k, "p:") || strings.HasPrefix(k, "c:")) }
 	for k, v := range f.Dirs {
 		if !v || !valid(k) || !validBestiaryPath(k[2:]) {
-			return errors.New("Некорректная папка бестиария")
+			return errors.New("Некорректная папка в разделе «Персонажи»")
 		}
 	}
 	for k, v := range f.Items {
 		if !valid(k) || len(k) > 1026 || !validBestiaryPath(v.Path) {
-			return errors.New("Некорректное размещение в бестиарии")
+			return errors.New("Некорректное размещение в разделе «Персонажи»")
 		}
 	}
 	return nil
@@ -202,7 +202,7 @@ func (ss *Session) changeBestiary(req bestiaryOperation, registry EffectiveRegis
 			next.Items[k] = bestiaryPlacement{destination(p)}
 		}
 	default:
-		return fail("Неизвестная операция бестиария")
+		return fail("Неизвестная операция в разделе «Персонажи»")
 	}
 	return next, next.validate()
 }
@@ -221,7 +221,7 @@ func (s *Server) editBestiaryFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		sc := ss.Scenes[req.SceneID]
 		if sc == nil || s.stopping || ss.Bestiary.Revision != req.Revision || ss.RegistryRevision != req.Registry {
-			fail(w, 409, "Бестиарий изменился. Повторите операцию")
+			fail(w, 409, "Список персонажей изменился. Повторите операцию")
 			return
 		}
 		registry, err := MergeDefinitionRegistries(sessionRegistries(ss))

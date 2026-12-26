@@ -6,7 +6,7 @@ import {defaultGlowColor} from '../scene/defaults.js';
 import {setTokenSilhouette,tokenSilhouette} from '../characters/appearance.js';
 
 const $=id=>document.getElementById(id);
-const visionKeys={shape:'shapeMode',near:'nearRadius',offset:'shapeOffset',angleOverride:'angleOverride',
+const visionKeys={shape:'shapeMode',near:'nearRadius',offset:'shapeOffset',angleOverride:'angleOverride',allowPlayerCones:'playerConesDisabled',
  memory:'memoryDisabled',softEdges:'softEdges',revealMs:'revealMs',entityFade:'entityFade',combatMoveMs:'combatMoveMs'};
 const movementKeys={movementLimit:'disabled',allowOutside:'allowOutsideTurn',singleSegmentLabel:'singleSegment'};
 const networkKeys=['incomingDelay','incomingJitter','outgoingDelay','outgoingJitter','incomingBatch','outgoingBatch'];
@@ -62,7 +62,11 @@ export class SettingsCenter {
    const output=input.nextElementSibling;
    output.value=output.dataset.prefix+input.value+'%';
   };
-  this.dialog.oncancel=e=>{e.preventDefault();this.close();};
+  this.dialog.oncancel=e=>{
+   // Отмена системного выбора файла тоже всплывает до диалога.
+   if(e.target!==this.dialog)return;
+   e.preventDefault();this.close();
+  };
   this.dialog.onclose=()=>{if(!this.dialog.open)this.cleanup();};
   this.dialog.onclick=e=>{
    if(e.target!==this.dialog)return;
@@ -178,6 +182,7 @@ export class SettingsCenter {
    ...map,standardToken:map.defaultTokenSize,gridDefault:!map.gridHidden,
    isDefault:c.metersPerUnit===.01&&c.cellSize===100&&!c.origin?.x&&!c.origin?.y&&map.defaultTokenSize===75,
    adminMoving:this.tools.administrativeMovement(),...state?.obstacleSettings,
+   showCones:this.tools.showCones&&!!state?.vision,allowPlayerCones:!v.playerConesDisabled,
    ...v,shape:v.shapeMode,near:v.nearRadius,offset:v.shapeOffset,memory:!v.memoryDisabled,
    sources:this.sources,visionSource:range?.id||'',visionUnit:range?.unit||'m',
    visionDefault:range?.default?.value??'',integerRange:range?.type==='integer',
@@ -261,11 +266,12 @@ export class SettingsCenter {
    else if(key==='gridDefault'){updateMap({gridHidden:!value});this.tools.resetGridPreference();}
    else if(key==='drawAllowed'||key==='laserAllowed')updateMap({[key==='drawAllowed'?'blockDrawing':'blockLaser']:!value});
    else if(key==='adminMoving')this.tools.setAdministrativeMovement(value);
+   else if(key==='showCones')this.tools.setVisionCones(value);
    else if(obstacleKeys.includes(key)||key==='fogMode'){
     const patch=key==='fogMode'?{fogOfWar:value==='fog',hideOutsideVision:value==='hide'}:{[key]:value};
     this.send('setObstacleSettings',{obstacleSettings:{...state.obstacleSettings,...patch},expectedObstacleSettingsRevision:state.obstacleSettingsRevision||0});
    }else if(Object.hasOwn(visionKeys,key)){
-    await this.saveVisual({...this.visual(),[visionKeys[key]]:key==='memory'?!value:value});
+    await this.saveVisual({...this.visual(),[visionKeys[key]]:key==='memory'||key==='allowPlayerCones'?!value:value});
    }else if(['visionSource','visionUnit','visionDefault'].includes(key)){
     await updateRule(rangeEdits(this.sources,key,value),this.sourceRevision);
     await this.loadSources();
@@ -378,7 +384,6 @@ export class SettingsCenter {
     case 'testTokens':if(confirm('Добавить 100 тестовых токенов на текущую сцену?'))$('stress').click();return;
     case 'npcPanel':if(this.close())this.openNPC();return;
     case 'scene-list':if(this.close())this.home();return;
-    case 'exportCampaign':$('campaignExport').click();return;
     default:{
      const id={help:'railHelp',members:'campaignMembers',invite:'invite',reconnect:'reconnect'}[key];
      if(id&&this.close())$(id).click();

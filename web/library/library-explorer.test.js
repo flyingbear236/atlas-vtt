@@ -11,23 +11,38 @@ const tree={directories:['rules','rules/monsters','art','art/monsters','empty'],
   {path:'art/orc.png',type:'image',assetId:'b'},
   {path:'character.toml',type:'character',characterId:'c'},
 ]};
-test('ruleset replacement has one primary action and only applies a successful check of the selected file',async t=>{
+function importDialog(t,api){
   const {document,confirm}=globalThis;
   t.after(()=>Object.assign(globalThis,{document,confirm}));
-  globalThis.document={createElement:tag=>({
-    tag,children:[],isConnected:true,setAttribute(){},querySelectorAll(){return [];},
+  globalThis.document={createTextNode:text=>({textContent:text}),createElement:tag=>({
+    tag,children:[],isConnected:true,setAttribute(){},
+    querySelectorAll(selector){
+      const inputs=this.children.flatMap(label=>label.children||[]).filter(node=>node.tag==='input');
+      return selector==='input:checked'?inputs.filter(node=>node.checked):inputs;
+    },
+    querySelector(selector){return this.querySelectorAll(selector)[0];},
     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}
   })};
   globalThis.confirm=()=>true;
-  const checks=[],applied=[];
-  let result={errors:[{message:'invalid'}]},body;
+  let body;
   const browser=Object.assign(Object.create(LibraryBrowser.prototype),{
     dialog:{open:true,close(){}},showDialog:(_,el)=>{body=el;},refresh(){},message(){},
-    api:{previewImport(file){checks.push(file);return result;},applyImport(file){applied.push(file);},reloadRegistry(){}}
+    api:{reloadRegistry(){},...api}
   });
-  browser.openImport(null,null,{rulesetAction:'replace'});
-  const input=body.children.find(el=>el.type==='file'),row=body.children.at(-1),button=row.children[0];
-  assert.equal(row.children.length,1);
+  return rulesetAction=>{
+    browser.openImport(null,null,{rulesetAction});
+    const row=body.children.at(-1);
+    assert.equal(row.children.length,1);
+    return {input:body.children.find(el=>el.type==='file'),button:row.children[0],
+      listing:body.children.find(el=>el.className==='lb-import-files')};
+  };
+}
+test('ruleset replacement has one primary action and only applies a successful check of the selected file',async t=>{
+  const checks=[],applied=[];
+  let result={errors:[{message:'invalid'}]};
+  const {input,button}=importDialog(t,{
+    previewImport(file){checks.push(file);return result;},applyImport(file){applied.push(file);}
+  })('replace');
   const select=name=>{input.files=[new File(['test'],name)];input.onchange();};
   select('a.zip');
   assert.equal(checks.length,0);
@@ -39,14 +54,44 @@ test('ruleset replacement has one primary action and only applies a successful c
   assert.equal(button.textContent,'Проверить');
   result={};
   await button.onclick();
-  assert.equal(button.textContent,'Готово');
+  assert.equal(button.textContent,'Применить');
   select('b.zip');
   assert.equal(button.textContent,'Проверить');
   assert.equal(applied.length,0);
   await button.onclick();
-  assert.equal(button.textContent,'Готово');
+  assert.equal(button.textContent,'Применить');
   await button.onclick();
   assert.deepEqual(applied,[input.files[0]]);
+});
+test('ruleset and file imports add selected files and require a new check after changing selection',async t=>{
+  const availableFiles=['rules.toml','other.toml'],checks=[],applied=[];
+  const open=importDialog(t,{
+    inventoryImport:()=>({availableFiles}),
+    previewImport(file,options,draft){checks.push({file,options,draft});return {availableFiles};},
+    applyImport(file,options){applied.push({file,options});}
+  });
+  for(const action of ['import','']){
+    const {input,button,listing}=open(action);
+    input.files=action?availableFiles.map(name=>new File(['test'],name)):[new File(['test'],'a.zip')];
+    input.onchange();
+    assert.equal(button.textContent,'Проверить');
+    await button.onclick();
+    assert.equal(button.textContent,'Применить');
+    assert.equal(checks.at(-1).options.mode,'selected');
+    assert.equal(checks.at(-1).options.skipObstacles,!!action);
+    assert.equal(checks.at(-1).draft,null);
+    assert.deepEqual(checks.at(-1).options.selectedFiles,availableFiles);
+    const checkbox=listing.querySelectorAll('input')[1];
+    checkbox.checked=false;checkbox.onchange();
+    assert.equal(button.textContent,'Проверить');
+    await button.onclick();
+    assert.equal(button.textContent,'Применить');
+    await button.onclick();
+    assert.deepEqual(applied.at(-1).options.selectedFiles,['rules.toml']);
+    assert.deepEqual(applied.at(-1).options,checks.at(-1).options);
+    assert.equal(applied.at(-1).file,checks.at(-1).file);
+  }
+  assert.equal(applied.length,2);
 });
 test('Explorer derives directories and keeps folders ahead of files',()=>{
  const root=libraryHierarchy(tree);assert.deepEqual(root.children.map(x=>x.path),['art','empty','rules']);

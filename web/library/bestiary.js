@@ -23,7 +23,7 @@ export class Bestiary {
   mount.innerHTML='<div class="dock-head"><div class="tabs">'+BESTIARY_TABS.map(([k,t])=>{
    const folder=k==='collection'||k==='heroes';
    return btn('tab',folder?icon('folder')+' '+t:t,folder?'bestiary-root-folder':'','data-tab="'+k+'"'+(folder?' data-drop-tab="'+k+'"':''));
-  }).join('')+'</div>'+ib('close','close','Закрыть бестиарий')+'</div>'+
+  }).join('')+'</div>'+ib('close','close','Закрыть список персонажей')+'</div>'+
    '<div class="explorer-head"><div class="nav-buttons">'+ib('back','back','Назад · Alt + ←')+ib('forward','forward','Вперёд · Alt + →')+ib('up','up','На уровень выше · Alt + ↑')+'</div>'+
    '<div class="address-frame"><div class="address" tabindex="0"></div></div><div class="head-actions">'+ib('view','grid','Вид миниатюр')+ib('more','more','Дополнительные настройки')+'</div></div>'+
    '<div class="explorer-tools"><label class="search-box">'+icon('search')+'<input type="search" autocomplete="off"></label>'+

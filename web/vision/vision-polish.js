@@ -1,7 +1,7 @@
 // Presentation only: never changes visionContains, targeting or the received
 // entity projection. All surfaces are screen/overscan rasters, not world maps.
 export const DEFAULT_VISION_VISUAL=Object.freeze({softEdges:true,angleOverride:0,revealMs:0,combatMoveMs:500,entityFade:true,shapeMode:1,nearRadius:1.6,shapeOffset:1,memoryDisabled:false});
-export const REVEAL_MS=100,ENTITY_REVEAL_MS=100;
+export const REVEAL_MS=DEFAULT_VISION_VISUAL.revealMs,ENTITY_REVEAL_MS=100;
 export const MAX_POLISH_PIXELS=4*1024*1024;
 export const MIN_REVEAL_MS=1000/60;
 const MAX_POLISH_EDGE=4096,MAX_REVEALS=1024,MAX_AUX_PIXELS=256*1024,MAX_AUX_EDGE=1024;

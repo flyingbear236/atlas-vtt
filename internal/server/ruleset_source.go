@@ -152,7 +152,7 @@ func sameSourceDefinitionTable(baseline, target rulesource.DefinitionsTOMLDocume
 		if len(parts) == 2 {
 			a.Rolls = nil
 			b.Rolls = nil
-			return a.Name == b.Name && a.Description == b.Description && a.Group == b.Group && slices.Equal(a.Tags, b.Tags)
+			return a.Name == b.Name && a.ShortName == b.ShortName && a.Description == b.Description && a.Group == b.Group && slices.Equal(a.Tags, b.Tags)
 		}
 		if len(parts) == 4 && parts[2] == "rolls" {
 			var old, new *rulesource.RollTOMLSpec

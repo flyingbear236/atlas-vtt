@@ -683,15 +683,14 @@ func (s *Server) mapEventCommand(ss *Session, p *peer, c Command) {
 	case "emote":
 		token, ok := scene.Tokens[e.ID]
 		if !ok || e.Emote < 1 || e.Emote > 6 || !previewContextMatches(p, c) ||
-			tokenFloorID(scene, token) != c.FloorID || !peerCanControlToken(p, token) ||
-			now.Sub(p.mapEmoteAt) < 500*time.Millisecond {
+			tokenFloorID(scene, token) != c.FloorID || !peerCanControlToken(p, token) {
 			return
 		}
-		p.mapEmoteAt = now
+		// The sender starts immediately. Echoing would restart the two-second animation.
 		event := &maptools.MapEvent{Kind: "emote", ID: token.ID, Emote: e.Emote}
 		msg := map[string]any{"type": "mapEvent", "sceneId": scene.ID, "floorId": c.FloorID, "event": event}
 		for other := range s.peers {
-			if other.session == ss.ID && other.sceneID == scene.ID && other.floorID == c.FloorID &&
+			if other != p && other.session == ss.ID && other.sceneID == scene.ID && other.floorID == c.FloorID &&
 				!other.invalidated && sceneVisible(scene, other.member) && other.region != nil &&
 				tokenIntersectsRegion(token, *other.region) && viewerCanSeeToken(ss, scene, other, token, true) {
 				other.enqueue(msg)

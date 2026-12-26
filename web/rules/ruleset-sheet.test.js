@@ -49,6 +49,12 @@ test('resource notices hide internal operation names and distinguish other failu
  assert.equal(actionFeedback('cost: cost is below resource precision'),'Не удалось рассчитать стоимость действия.');
  assert.equal(actionFeedback('cost: платное действие доступно только в свой ход'),'Платное действие доступно только в свой ход');
  assert.equal(actionFeedback('Цель недоступна'),'Цель недоступна');
+ assert.equal(actionFeedback('context: Цель вне поля зрения персонажа'),'Цель вне поля зрения персонажа');
+ assert.equal(actionFeedback('context: Цель недоступна'),'Выбранная цель недоступна. Выберите цель заново.');
+ assert.equal(actionFeedback('context: target token is unavailable'),actionFeedback('context: Цель недоступна'));
+ assert.equal(actionFeedback('context: actor token is unavailable'),'Выберите персонажа на текущей сцене.');
+ assert.equal(actionFeedback('context: cost: недостаточно ресурсов для действия'),text);
+ assert.match(actionFeedback('context: '),/^Не удалось выполнить действие/);
 });
 
 test('card reasons follow turn, rule requirements, scoped prices and refills',()=>{

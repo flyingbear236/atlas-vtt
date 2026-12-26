@@ -910,6 +910,11 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 	}
 	if p != nil {
 		s.observeFog(scene, p, vision, true)
+		if cones := p.coneUpdate(ss, scene, true); cones != nil {
+			snapshot["visionCones"] = cones
+		} else {
+			p.cones = nil
+		}
 	}
 	if !playerProjection {
 		snapshot["obstacleSettings"] = scene.ObstacleSettings

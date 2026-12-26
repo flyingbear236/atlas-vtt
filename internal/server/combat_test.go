@@ -598,6 +598,30 @@ func TestPaidRotationAtomicManoeuvre(t *testing.T) {
 	if ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 7498 {
 		t.Fatal("duplicate receipt charged twice")
 	}
+	// Only the GM's administrative move can carry the heading without
+	// spending the runner's movement on another combat manoeuvre.
+	reposition := Command{Type: "final", Client: "reposition", Seq: 1, SceneID: scene.ID, RealtimeMoveEpoch: scene.RealtimeMoveEpoch,
+		AdministrativeMove: true, Token: Token{ID: "a", FloorID: p.floorID, X: 10}, LookAngle: &from}
+	s.command(ss, p, reposition)
+	if scene.Tokens["a"].X != 0 || scene.Tokens["a"].LookAngle != to {
+		t.Fatal("player used administrative movement to bypass a paid turn")
+	}
+	member.GM = true
+	reposition.Client = "gm-standing"
+	reposition.Token.X = 0
+	s.command(ss, p, reposition)
+	if scene.Tokens["a"].LookAngle != to {
+		t.Fatal("administrative flag bypassed a paid turn in place")
+	}
+	reposition.Client = "gm-reposition"
+	reposition.Token.X = 10
+	s.command(ss, p, reposition)
+	if issue := ss.Receipts[member.ID+":gm-reposition"].Error; issue != "" {
+		t.Fatal(issue)
+	}
+	if scene.Tokens["a"].X != 10 || scene.Tokens["a"].LookAngle != from || ss.CharacterInstances["runner"].ResourceCurrent["movement"].Integer() != 7498 {
+		t.Fatal("GM position and heading must commit together without a resource charge")
+	}
 }
 
 func TestMovementPreviewReturnsReusableSpatialCost(t *testing.T) {

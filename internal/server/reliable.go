@@ -694,7 +694,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				break
 			}
 		}
-		if c.LookAngle != nil && (!validLookAngle(c.LookAngle) || !scene.ObstacleSettings.FieldOfView || resolveVisionLens(ss, old.CharacterInstanceID).angle >= 360 || c.Type != "combatMove" && paidTurns(ss, scene)) {
+		// Only a GM actually repositioning the token can include a free turn.
+		// A paid turn in place still requires a combat manoeuvre.
+		adminReposition := c.AdministrativeMove && (old.X != c.Token.X || old.Y != c.Token.Y)
+		if c.LookAngle != nil && (!validLookAngle(c.LookAngle) || !scene.ObstacleSettings.FieldOfView || resolveVisionLens(ss, old.CharacterInstanceID).angle >= 360 || c.Type != "combatMove" && !adminReposition && paidTurns(ss, scene)) {
 			issue = "Направление взгляда недоступно"
 			break
 		}
@@ -943,7 +946,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if c.Type == "properties" {
 			v := c.Properties
 			if v.OwnerIDs != nil && c.CharacterID != "" && t.CharacterInstanceID != c.CharacterID {
-				issue = "Персонаж токена изменился. Обновите бестиарий."
+				issue = "Персонаж токена изменился. Обновите список персонажей."
 				break
 			}
 			if v.Name != nil {
@@ -2055,6 +2058,12 @@ func (s *Server) publishObservedAt(ss *Session, registry EffectiveRegistry, scen
 		}
 		p.delivery++
 		v["delivery"] = p.delivery
+		if p.cones != nil && (kind != "move" || oldLoaded != newLoaded) &&
+			(t.ID == p.activeTokenID || len(t.OwnerIDs) != 0 || p.cones.lenses[t.ID].characterID != "") {
+			if cones := p.coneUpdate(ss, scene, false); cones != nil {
+				v["visionCones"] = cones
+			}
+		}
 		s.send(p, v)
 		if peerUsesPlayerProjection(p) && (oldLoaded != newLoaded || (old.Opacity == 0) != (t.Opacity == 0) || old.Hidden != t.Hidden) &&
 			slices.ContainsFunc(scene.Areas, func(a AreaEffect) bool { return a.Aura != nil && a.Aura.TokenID == t.ID }) {

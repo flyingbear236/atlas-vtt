@@ -22,6 +22,18 @@ test('campaign dialog downloads a private savegame and only applies the checked 
   get('campaignExport').onclick();
   await button.onclick();
   assert.deepEqual(downloads,[['/api/campaign/export','atlas-savegame.zip',{mode:'savegame',profile:'private'}]]);
+  get('campaignExport').onclick();
+  const mode=get('snapshotMode');
+  assert.equal(get('snapshotLibrary').hidden,true);
+  mode.value='library';mode.onchange();
+  assert.equal(get('snapshotLibrary').hidden,false);
+  assert.equal(get('snapshotMedia').checked,true);
+  assert.equal(get('snapshotObstacles').checked,false);
+  get('snapshotMedia').checked=false;get('snapshotMedia').onchange();
+  assert.equal(get('snapshotMediaHint').hidden,true);
+  get('snapshotObstacles').checked=true;
+  await button.onclick();
+  assert.deepEqual(downloads[1],['/api/definitions/package/export','atlas-export.zip',{includeMedia:'false',includeObstacles:'true'}]);
   get('campaignImport').onclick();
   assert.equal(button.disabled,true);
   for (const name of ['first','second']) {

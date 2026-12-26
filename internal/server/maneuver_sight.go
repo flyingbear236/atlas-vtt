@@ -57,6 +57,7 @@ type sightReport struct {
 	Floor      string                  `json:"floorId"`
 	Events     []sightEvent            `json:"events"`
 	Faces      []sightFace             `json:"faces"`
+	Cones      map[string]coneLens     `json:"cones,omitempty"`
 	Assets     map[string]raster.Asset `json:"assets,omitempty"`
 	Masks      []sightMask             `json:"masks,omitempty"`
 	Live       map[string]bool         `json:"live,omitempty"`
@@ -230,6 +231,16 @@ func (m *maneuverSight) record(ss *Session, scene *Scene, path auraPath, start, 
 		tokens := make(map[string]Token, len(faces))
 		for i := firstFace; i < len(report.Faces); i++ {
 			t := presentToken(ss, *m.registry, report.Faces[i].Token)
+			// A player crossing the field of view can be absent at both endpoints.
+			// Preserve the lens only for the already authorized playback interval.
+			if peer.cones != nil && len(t.OwnerIDs) != 0 && !visionOwnToken(peer, t) && ss.effectiveTokenKind(t) == "character" && conesAllowed(ss, peer) {
+				if report.Cones == nil {
+					report.Cones = map[string]coneLens{}
+				}
+				if _, exists := report.Cones[t.ID]; !exists && len(report.Cones) < maxSightFaces && scene.MapTools.Calibration.MetersPerUnit > 0 {
+					report.Cones[t.ID] = coneKey(ss, scene).lens(ss, t)
+				}
+			}
 			t.OwnerIDs = nil
 			report.Faces[i].Token = t
 			tokens[t.ID] = t

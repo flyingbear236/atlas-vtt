@@ -5,15 +5,20 @@ import {ActionShortcuts} from '../actions/action-shortcuts.js';
 // The workspace changes navigation only. Permissions and combat state come from the server.
 const $=id=>document.getElementById(id);
 export const sections={
- build:['media','obstacles','transitions','bestiary','presets'],
- game:['combat','bestiary','presets','npc'],
- player:['actors','combat']
+ build:['media','bestiary','obstacles','transitions','presets','npc','sheet'],
+ game:['combat','bestiary','sheet'],
+ player:['actors','combat','sheet']
 };
-const labels={media:'Карта и слои',obstacles:'Стены',transitions:'Переходы',bestiary:'Бестиарий',presets:'Объекты',npc:'Симуляция NPC',combat:'Бой',members:'Участники',actors:'Персонажи',sheet:'Чарлист',properties:'Свойства объекта',areas:'Области воздействия'};
+const labels={media:'Карта и слои',obstacles:'Стены',transitions:'Переходы',bestiary:'Персонажи',presets:'Объекты',npc:'Симуляция NPC',combat:'Бой',members:'Участники',actors:'Персонажи',sheet:'Чарлист',properties:'Свойства объекта',areas:'Области воздействия'};
 const defaultDockWidth=360;
 const widthKey='atlas-inspector-width-v1',modeKey='atlas-workspace-mode-v1';
 function load(key){try{return localStorage.getItem(key);}catch{return null;}}
 function save(key,value){try{localStorage.setItem(key,value);}catch{}}
+const tabOrderKey=role=>'atlas-workspace-tabs-v1-'+role;
+function tabOrder(role){
+ const order=load(tabOrderKey(role))?.split(','),allowed=sections[role];
+ return order?.length===allowed.length&&allowed.every(name=>order.includes(name))?order:[...allowed];
+}
 export function dockSize(width,viewport){
  const max=Math.max(0,viewport<=800?Math.min(592,viewport-20):Math.min(900,Math.floor(viewport*.7),viewport-260));
  const min=Math.min(238,max);
@@ -85,14 +90,24 @@ export class GeometryFloorGrid{
 
 export class PanelHistory {
  constructor(role){this.reset(role);}
- reset(role){
-  this.role=role;this.current='';this.previous=role==='player'?'actors':role==='build'?'media':'bestiary';
-  this.last=this.previous;
-  this.back=this.lastOpen='';
+ reset(role,saved){
+  this.useView(role,saved);
+  this.back=saved?.back??null;
+  this.lastOpen=saved?.lastOpen??null;
  }
- show(name){
-  if(this.lastOpen&&name!==this.lastOpen)this.back=this.lastOpen;
-  this.lastOpen=name;
+ // The edge and selection fallback are local to a mode. Back follows visits across GM modes.
+ useView(role,saved){
+  this.role=role;this.current='';
+  this.previous=saved?.previous??(role==='player'?'actors':role==='build'?'media':'bestiary');
+  this.last=saved?.last??this.previous;
+ }
+ get backTarget(){
+  if(!this.current&&this.lastOpen&&this.lastOpen.role!==this.role)return this.lastOpen;
+  return this.back;
+ }
+ show(name,selection){
+  if(this.lastOpen&&name!==this.lastOpen.name)this.back=this.lastOpen;
+  this.lastOpen={role:this.role,name,selection};
   if(name!=='sheet'&&name!=='properties')this.previous=name;
   this.current=this.last=name;
  }
@@ -108,14 +123,18 @@ export class SceneWorkspace {
   this.mode=load(modeKey)==='build'?'build':'game';
   this.history=new PanelHistory(this.mode);
   this.savedViews=new Map();
-  this.panelSelections=new Map();
   this.dock=$('sceneDock');this.edge=$('panelEdge');this.handle=$('sidebarResize');
   this.width=Number(load(widthKey))||defaultDockWidth;
   this.tabs=$('sceneTabs');
+  this.tabOrders=Object.fromEntries(Object.keys(sections).map(role=>[role,tabOrder(role)]));
+  this.bindTabDrag();
   this.back=$('dockBack');
   this.back.onclick=()=>{
-   const name=this.history.back,go=()=>this.restore(name,this.panelSelections.get(name));
-   if(name&&this.canSwitch(go))go();
+   const target=this.history.backTarget;
+   if(!target)return;
+   if(target.role!==this.role){this.switchTo(target.role,target);return;}
+   const go=()=>this.restore(target.name,target.selection);
+   if(this.canSwitch(go))go();
   };
   for(const [name,b] of Object.entries(buttons)){
    b.dataset.panel=name;
@@ -154,16 +173,13 @@ export class SceneWorkspace {
  restoreView(){
   const saved=this.savedViews.get(this.role);
   if(!saved)return;
-  this.history.previous=saved.previous;
-  this.history.last=saved.last;
-  this.history.back=saved.back;
-  this.history.lastOpen=saved.lastOpen;
+  this.history.reset(this.role,saved);
   this.render();
   if(saved.current)this.restore(saved.current,saved.selection);
  }
- sync({gm,preview,scene,combat,paused,pending}){
+ sync({gm,preview,scene,combat,pending}){
   const role=gm?this.mode:'player';
-  if(this.scene!==scene){this.savedViews.clear();this.panelSelections.clear();}
+  if(this.scene!==scene){this.cancelTabDrag();this.savedViews.clear();}
   if(this.scene!==scene||this.role!==role){
    this.close();this.scene=scene;this.history.reset(role);this.render();
   }
@@ -171,7 +187,7 @@ export class SceneWorkspace {
   $('workspaceSettings').hidden=!gm||!scene;
   $('gmView').hidden=!preview;$('playerView').hidden=preview;
   $('gmView').querySelector('span').textContent=this.mode==='game'?'Вернуться в игру':'Вернуться в конструктор';
-  this.updateIndicators(combat,paused);
+  this.updateIndicators(combat);
   this.navigation();
   if(this.resuming&&!pending){
    this.resuming=false;
@@ -181,12 +197,11 @@ export class SceneWorkspace {
    });
   }
  }
- updateIndicators(combat,paused){
+ updateIndicators(combat){
   this.buttons.combat.classList.toggle('has-battle',!!combat);
-  this.buttons.npc.classList.toggle('has-pause',!!paused);
  }
  navigation(){
-  const role=this.role,order=sections[role];
+  const role=this.role,order=this.tabOrders[role];
   $('app').dataset.workspace=role;
   for(const b of this.modeButtons)b.setAttribute('aria-pressed',String(b.dataset.mode===role));
   for(const [name,b] of Object.entries(this.buttons)){
@@ -194,35 +209,42 @@ export class SceneWorkspace {
    b.hidden=!order.includes(name);
   }
   if(this.tabs.dataset.mode!==role){
+   this.cancelTabDrag();
    this.tabs.dataset.mode=role;
    for(const name of order)this.tabs.append(this.buttons[name]);
-   this.tabs.append($('recentCharacter'));
+   this.tabs.scrollLeft=0;
   }
  }
- switchTo(mode){
-  if(this.role==='player'||this.mode===mode||!this.canSwitch(()=>this.switchTo(mode)))return;
+ switchTo(mode,target){
+  if(this.role==='player'||this.mode===mode||!this.canSwitch(()=>this.switchTo(mode,target)))return;
   this.saveView();
-  const shared=!this.savedViews.has(mode)&&sections[mode].includes(this.current);
+  const saved=this.savedViews.get(mode);
+  const shared=!target&&!saved&&sections[mode].includes(this.current)?this.history.lastOpen:null;
   if(!shared)this.close();
   this.switchTools();
   this.mode=mode;save(modeKey,mode);
-  if(shared)this.history.role=mode;
-  else this.history.reset(mode);
+  this.history.useView(mode,saved);
+  if(shared)this.history.show(shared.name,shared.selection);
   this.navigation();
-  if(this.savedViews.has(mode))this.restoreView();
-  else this.render();
+  this.render();
+  if(target)this.restore(target.name,target.selection);
+  else if(saved?.current)this.restore(saved.current,saved.selection);
  }
  show(name){
-  if(name==='sheet'||name==='properties')this.panelSelections.set(name,this.getSelection());
-  if(this.current===name)return;
+  const selection=name==='sheet'||name==='properties'?this.getSelection():undefined;
+  if(this.current===name){
+   if(selection)this.history.show(name,selection);
+   return;
+  }
   if(this.role!=='player'&&!sections[this.role].includes(name)){
    const mode=sections.game.includes(name)?'game':sections.build.includes(name)?'build':'';
    if(mode){this.saveView();this.switchTools();this.mode=mode;save(modeKey,mode);this.history.role=mode;this.navigation();}
   }
   const old=this.current;
-  this.history.show(name);
+  this.history.show(name,selection);
   if(old)this.leave(old,name);
   this.render();
+  if(sections[this.role].includes(name))this.buttons[name]?.scrollIntoView?.({block:'nearest',inline:'nearest'});
  }
  close(){
   const old=this.current;
@@ -230,7 +252,8 @@ export class SceneWorkspace {
   this.history.close();this.leave(old,'');this.render();
  }
  reset(){
-  this.savedViews.clear();this.panelSelections.clear();this.resuming=false;this.close();this.scene=null;this.history.reset(this.role);this.render();
+  this.cancelTabDrag();
+  this.savedViews.clear();this.resuming=false;this.close();this.scene=null;this.history.reset(this.role);this.render();
  }
  selectionGone(){
   this.history.forgetSelection();
@@ -246,10 +269,13 @@ export class SceneWorkspace {
   $('sidebarToggle').setAttribute('aria-expanded',String(!!name));
   $('dockTitle').textContent=labels[name]||'';
   $('dockOptions').hidden=this.role==='player'||!['combat','obstacles'].includes(name);
-  this.back.hidden=!this.history.back||this.history.back===name;
-  if(!this.back.hidden){
-   this.back.textContent='‹ '+labels[this.history.back];
-   this.back.setAttribute('aria-label','Назад · '+labels[this.history.back]);
+  const target=this.history.backTarget;
+  this.back.hidden=!target;
+  if(target){
+   const label=labels[target.name];
+   this.back.querySelector('span').textContent=label;
+   this.back.title='Назад: '+label;
+   this.back.setAttribute('aria-label',this.back.title);
   }
   for(const [id,b] of Object.entries(this.buttons)){
    const on=id===name;
@@ -263,6 +289,106 @@ export class SceneWorkspace {
   const {min,max,width}=this.bounds(value);
   this.dock.style.setProperty('--dock-width',width+'px');
   for(const [key,n] of Object.entries({min,max,now:width}))this.handle.setAttribute('aria-value'+key,String(n));
+ }
+ bindTabDrag(){
+  const tabs=this.tabs;
+  // Capture before the individual tab handlers, including the active panel toggle.
+  tabs.addEventListener('click',e=>{
+   if(this.skipTabClick&&e.detail!==0){e.preventDefault();e.stopImmediatePropagation();}
+  },true);
+  tabs.onpointerdown=e=>{
+   if(e.button!==0||!e.isPrimary||this.tabDrag)return;
+   this.skipTabClick=false;
+   const button=e.target.closest('button[data-panel]'),role=this.role;
+   if(!button||button.hidden||button.disabled||!this.tabOrders[role].includes(button.dataset.panel))return;
+   button.setPointerCapture(e.pointerId);
+   const drag=this.tabDrag={id:e.pointerId,button,role,x:e.clientX,y:e.clientY,scroll:tabs.scrollLeft};
+   drag.timer=setTimeout(()=>{
+    if(tabs.hidden||button.hidden||this.role!==role){this.cancelTabDrag();return;}
+    const nodes=this.tabOrders[role].map(name=>this.buttons[name]);
+    const rects=nodes.map(node=>node.getBoundingClientRect()),from=nodes.indexOf(button);
+    Object.assign(drag,{nodes,rects,from,to:from,bounds:tabs.getBoundingClientRect(),scroll:tabs.scrollLeft});
+    tabs.classList.add('reordering');
+    button.classList.add('tab-dragging');
+   },350);
+  };
+  tabs.onpointermove=e=>{
+   const drag=this.tabDrag;
+   if(!drag||drag.id!==e.pointerId)return;
+   if(!drag.nodes){
+    if(!drag.swipe&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<7)return;
+    // A quick horizontal swipe scrolls a narrow tab strip without picking up a tab.
+    clearTimeout(drag.timer);
+    drag.swipe=true;
+    if(e.pointerType==='touch')tabs.scrollLeft=drag.scroll+drag.x-e.clientX;
+    return;
+   }
+   this.moveTab(drag,e.clientX,e.clientY);
+  };
+  tabs.onpointerup=e=>{
+   const drag=this.tabDrag;
+   if(!drag||drag.id!==e.pointerId)return;
+   if(drag.nodes)this.moveTab(drag,e.clientX,e.clientY);
+   const {nodes,role,from,to,button}=drag;
+   this.cancelTabDrag();
+   this.skipTabClick=!!(nodes||drag.swipe);
+   if(!nodes||to===from||role!==this.role)return;
+   const order=this.tabOrders[role];
+   const [name]=order.splice(from,1);
+   order.splice(to,0,name);
+   const focused=document.activeElement===button;
+   if(to<from)nodes[to].before(button);else nodes[to].after(button);
+   if(focused)button.focus({preventScroll:true});
+   save(tabOrderKey(role),order.join(','));
+  };
+  tabs.onlostpointercapture=tabs.onpointercancel=e=>{
+   if(this.tabDrag?.id===e.pointerId)this.cancelTabDrag();
+  };
+  tabs.oncontextmenu=e=>{if(this.tabDrag)e.preventDefault();};
+  window.addEventListener('blur',()=>this.cancelTabDrag());
+ }
+ moveTab(drag,x,y){
+  const {bounds,rects,from,nodes,button}=drag,tabs=this.tabs;
+  if(drag.frame)cancelAnimationFrame(drag.frame);
+  drag.frame=0;
+  const inside=x>=bounds.left&&x<=bounds.right&&y>=bounds.top&&y<=bounds.bottom;
+  if(inside){
+   const step=x<bounds.left+24?-6:x>bounds.right-24?6:0;
+   if((step<0&&tabs.scrollLeft>0)||(step>0&&tabs.scrollLeft+tabs.clientWidth<tabs.scrollWidth)){
+    drag.frame=requestAnimationFrame(()=>{
+     drag.frame=0;
+     const before=tabs.scrollLeft;
+     tabs.scrollLeft=before+step;
+     if(tabs.scrollLeft!==before)this.moveTab(drag,x,y);
+    });
+   }
+  }
+  // Use the original slot centres so shifted neighbours never change the hit test.
+  const pointer=x+tabs.scrollLeft-drag.scroll,source=rects[from];
+  const dx=Math.max(rects[0].left-source.left,Math.min(rects.at(-1).right-source.right,pointer-drag.x));
+  button.style.translate=inside?dx+'px':'';
+  const to=inside?rects.reduce((n,r,i)=>n+(i!==from&&pointer>(r.left+r.right)/2?1:0),0):from;
+  if(drag.to===to)return;
+  drag.to=to;
+  const stride=source.width+rects[1].left-rects[0].right;
+  nodes.forEach((node,i)=>{
+   if(i!==from)node.style.translate=i>=to&&i<from?stride+'px':i>from&&i<=to?-stride+'px':'';
+  });
+ }
+ cancelTabDrag(){
+  const drag=this.tabDrag;
+  if(!drag)return false;
+  this.skipTabClick=true;
+  this.tabDrag=null;
+  clearTimeout(drag.timer);
+  if(drag.frame)cancelAnimationFrame(drag.frame);
+  if(drag.nodes){
+   this.tabs.classList.remove('reordering');
+   drag.button.classList.remove('tab-dragging');
+   for(const node of drag.nodes)node.style.translate='';
+  }
+  if(drag.button.hasPointerCapture(drag.id))drag.button.releasePointerCapture(drag.id);
+  return true;
  }
  bindResize(){
   const h=this.handle;
@@ -298,7 +424,7 @@ export class SceneWorkspace {
    else commit(e.key==='Home'?min:e.key==='End'?max:width+(e.key==='ArrowLeft'?16:-16));
   };
   h.ondblclick=()=>commit(defaultDockWidth);
-  window.addEventListener('resize',()=>this.resize(this.width));
+  window.addEventListener('resize',()=>{this.cancelTabDrag();this.resize(this.width);});
  }
 }
 
@@ -431,10 +557,8 @@ export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getSta
  for(const [index,label] of reactionNames.entries()){
   const button=document.createElement('button');
   button.type='button';button.title=label;button.setAttribute('aria-label',label);
-  button.onclick=()=>{
-   if(!sendEmote(index+1))return;
-   emotes.open=false;emotes.firstChild.focus();
-  };
+  // Keep the other five choices in reach while this reaction is playing.
+  button.onclick=()=>sendEmote(index+1);
   reactions.append(button);
  }
  picker.append(pickerHeader,reactions);
@@ -450,15 +574,7 @@ export function installWorkspaceMenus({ui,tools,visionMount,settings,isGM,getSta
  const shortcuts=new ActionShortcuts(hotkeys),separator=document.createElement('span');
  separator.className='action-shortcut-separator';separator.setAttribute('aria-hidden','true');
  quick.append(emotes,separator,shortcuts.root);
- const mapDock=document.querySelector('#stage .quick-dice-dock'),sheetDock=$('sceneDock');
- const overlaySheet=matchMedia('(max-width: 940px)');
- const mountShortcuts=()=>{
-  const parent=overlaySheet.matches&&sheetDock.dataset.panel==='sheet'?sheetDock:mapDock;
-  if(quick.parentElement!==parent)parent.append(quick);
- };
- mountShortcuts();
- overlaySheet.addEventListener('change',mountShortcuts);
- new MutationObserver(mountShortcuts).observe(sheetDock,{attributes:true,attributeFilter:['data-panel']});
+ document.querySelector('#stage .quick-dice-dock').append(quick);
  document.addEventListener('keydown',event=>{
   if(event.code!=='KeyE'||event.defaultPrevented||event.repeat||event.isComposing||
      event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest?.('input,textarea,select,[contenteditable]')||

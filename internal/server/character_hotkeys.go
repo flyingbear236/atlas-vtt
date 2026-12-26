@@ -161,7 +161,7 @@ func retainStackHotkeys(instance *CharacterInstance, item InventoryItem, ruleset
 	}
 }
 
-func hotkeyNames(registry EffectiveRegistry, defaults, overrides characterHotkeys) map[string]string {
+func hotkeyNames(registry EffectiveRegistry, actions map[string]ActionDefinition, defaults, overrides characterHotkeys) map[string]string {
 	var names map[string]string
 	for _, slots := range []characterHotkeys{defaults, overrides} {
 		for _, choice := range slots {
@@ -173,9 +173,21 @@ func hotkeyNames(registry EffectiveRegistry, defaults, overrides characterHotkey
 			}
 			if action, ok := registry.Actions[choice.ActionID]; ok {
 				names["action."+choice.ActionID] = action.Name
+				// Bindings survive removal of the last granting item from the sheet.
+				if _, present := actions[choice.ActionID]; !present {
+					if action.ShortName != "" {
+						names["shortAction."+choice.ActionID] = action.ShortName
+					}
+					if tag := primaryTag(action.V04); choice.SourceID == "" && choice.ObjectID == "" && tag != "" {
+						names["actionTag."+choice.ActionID] = tag
+					}
+				}
 			}
 			if choice.ObjectID != "" {
 				names["object."+choice.ObjectID] = inventoryItemName(registry.Objects, InventoryItem{ObjectID: choice.ObjectID})
+				if tag := primaryTag(registry.Objects[choice.ObjectID]); tag != "" {
+					names["objectTag."+choice.ObjectID] = tag
+				}
 			}
 		}
 	}

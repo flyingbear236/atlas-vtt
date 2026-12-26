@@ -358,6 +358,96 @@ func BenchmarkVisionFourObservers512Walls(b *testing.B) {
 	})
 }
 
+func TestVisionConesAreLimitedToPlayerTokensAndGMSelection(t *testing.T) {
+	ss, player, scene := spatialFixture(t)
+	floor := firstFloorID(scene)
+	scene.ObstacleSettings.FieldOfView = true
+	installVisionBarriers(scene, false)
+	gm := &Member{ID: "gm", GM: true}
+	ss.Members[gm.ID] = gm
+	ss.Members["ally"] = &Member{ID: "ally"}
+	ally := scene.Tokens["alias"]
+	ally.OwnerIDs = []string{"ally"}
+	ally.X = 5
+	scene.Tokens[ally.ID] = ally
+	for i := range 500 {
+		npc := scene.Tokens["t"]
+		npc.ID = fmt.Sprintf("npc-%d", i)
+		scene.Tokens[npc.ID] = npc
+	}
+	scene.rebuildRuntime()
+	p := &peer{member: gm, activeTokenID: "t", floorID: floor, visionTokens: scene.Tokens}
+	p.visionSent = visionForPeer(ss, scene, p, floor)
+	if p.coneUpdate(ss, scene, true) != nil {
+		t.Fatal("overlay must be opt-in")
+	}
+	p.cones = &coneSubscription{}
+	view := p.coneUpdate(ss, scene, true)
+	if len(p.cones.lenses) != 3 || p.cones.lenses["t"].Radius <= 0 || p.cones.lenses["a"].Radius <= 0 || p.cones.lenses["alias"].Radius <= 0 || view["geometry"] == nil {
+		t.Fatal("expected only the selected NPC and both players")
+	}
+	if len(p.visionSent.eyes) != 0 || p.coneUpdate(ss, scene, false) != nil {
+		t.Fatal("cones must not add observers or retransmit stationary data")
+	}
+	ss.VisionVisual = &vision.VisionVisualSettings{AngleOverride: 75}
+	p.visionSent = visionForPeer(ss, scene, p, floor)
+	if p.coneUpdate(ss, scene, false) == nil || p.cones.lenses["t"].Angle != 75 {
+		t.Fatal("cached cone ignored a change to the vision settings")
+	}
+	p.activeTokenID = ""
+	if view = p.coneUpdate(ss, scene, false); len(p.cones.lenses) != 2 || view["reuseGeometry"] != true {
+		t.Fatal("deselection should drop the NPC and retain the obstacle index")
+	}
+	p.member, p.activeTokenID = player, "a"
+	scene.ObstacleSettings.StrictVisionPrediction = true
+	p.visionSent = visionForPeer(ss, scene, p, floor)
+	p.visionTokens = map[string]Token{"a": scene.Tokens["a"], "alias": ally}
+	view = p.coneUpdate(ss, scene, true)
+	if len(p.cones.lenses) != 1 || p.cones.lenses["alias"].Radius <= 0 || view["geometry"] != nil || view["reuseGeometry"] != nil {
+		t.Fatal("player received an unauthorized cone or map geometry")
+	}
+	delete(p.visionTokens, "alias")
+	if p.coneUpdate(ss, scene, false) == nil || len(p.cones.lenses) != 0 {
+		t.Fatal("an unseen player retained a cone")
+	}
+	ss.VisionVisual = &vision.VisionVisualSettings{PlayerConesDisabled: true}
+	if p.coneUpdate(ss, scene, true) != nil {
+		t.Fatal("disabled player received cones")
+	}
+}
+
+func TestPlayerConeDuringBriefCombatSight(t *testing.T) {
+	ss, scene, m, eyes, path := slitFixture(t)
+	ss.Members["ally"] = &Member{ID: "ally"}
+	path.From.OwnerIDs, path.To.OwnerIDs = []string{"ally"}, []string{"ally"}
+	p := &peer{session: ss.ID, member: m, sceneID: scene.ID, floorID: eyes.From.FloorID, activeTokenID: eyes.From.ID,
+		region: &SceneRegion{Left: -20, Top: -20, Right: 20, Bottom: 20}, cones: &coneSubscription{}}
+	p.visionSent = visionForPeer(ss, scene, p, p.floorID)
+	s := &Server{peers: map[*peer]bool{p: true}}
+	sight := s.newManeuverSight(ss, scene, path.From)
+	sight.record(ss, scene, path, 0, 1)
+	report := sight.projection(p)
+	if report == nil || report.Cones[path.From.ID].Radius <= 0 || len(report.Faces) == 0 || len(report.Faces[0].Token.OwnerIDs) != 0 {
+		t.Fatal("a briefly visible player needs a lens without disclosing ownership")
+	}
+}
+
+func TestActionOutsideVisionExplainsRejection(t *testing.T) {
+	ss, m, scene := spatialFixture(t)
+	scene.ObstacleSettings.FieldOfView = true
+	installVisionBarriers(scene, false)
+	req := ActionExecutionRequest{ActorTokenID: "a", CharacterID: "hero", TargetTokenID: "t", Target: &ActionInstanceRef{CharacterID: "other"}}
+	plan := compiledAction{selector: "select(character)"}
+	var run actionExecution
+	if err := run.resolveSpatial(ss, scene, m, plan, req); err == nil || err.Error() != targetOutsideVision {
+		t.Fatalf("unexpected visibility error: %v", err)
+	}
+	req.TargetTokenID = "missing"
+	if err := run.resolveSpatial(ss, scene, m, plan, req); err == nil || err.Error() == targetOutsideVision {
+		t.Fatalf("missing token was mistaken for a visibility failure: %v", err)
+	}
+}
+
 func TestVisionPredictionGeometryPolicyAndReuse(t *testing.T) {
 	ss, m, scene := spatialFixture(t)
 	m.GM, m.Role = true, "gm"
@@ -610,14 +700,14 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 			t.Fatalf("status %d, want %d", resp.StatusCode, want)
 		}
 	}
-	const disabled = `{"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false,"shapeMode":4,"nearRadius":2.1,"shapeOffset":0.5}`
+	const disabled = `{"playerConesDisabled":true,"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false,"shapeMode":4,"nearRadius":2.1,"shapeOffset":0.5}`
 	set(player["key"], disabled, 403)
 	set(gm["key"], `{"softEdges":false}`, 400)
 	s.mu.Lock()
 	ss := s.sessions[gm["session"]]
 	defaults := visionVisualSettings(ss)
 	s.mu.Unlock()
-	if defaults != (vision.VisionVisualSettings{SoftEdges: true, RevealMS: 100, CombatMoveMS: 180, EntityFade: true, ShapeMode: 3, NearRadius: 1.4, ShapeOffset: .3}) {
+	if defaults != (vision.VisionVisualSettings{SoftEdges: true, RevealMS: 0, CombatMoveMS: 180, EntityFade: true, ShapeMode: 3, NearRadius: 1.4, ShapeOffset: .3}) {
 		t.Fatal("wrong defaults")
 	}
 	set(gm["key"], `{"softEdges":false,"revealMs":0,"angleOverride":0,"combatMoveMs":0,"entityFade":false,"shapeMode":2,"nearRadius":2.1,"shapeOffset":0.5}`, 400)
@@ -627,7 +717,7 @@ func TestVisionVisualCampaignPersistence(t *testing.T) {
 	rev := ss.CampaignRevision
 	snap := s.snapshotCampaign(ss, ss.Members[ss.Keys[player["key"]]]).(map[string]any)
 	s.mu.Unlock()
-	if got != (vision.VisionVisualSettings{ShapeMode: 4, NearRadius: 2.1, ShapeOffset: .5}) || snap["visionVisual"] != got || snap["visionVisualRevision"] != rev {
+	if got != (vision.VisionVisualSettings{PlayerConesDisabled: true, ShapeMode: 4, NearRadius: 2.1, ShapeOffset: .5}) || snap["visionVisual"] != got || snap["visionVisualRevision"] != rev {
 		t.Fatal("settings not delivered to player")
 	}
 	data, e := readTestSnapshot(root)

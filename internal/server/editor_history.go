@@ -102,7 +102,7 @@ func editorLabel(kind string) string {
 	case "wardrobeApply":
 		return "Внешность персонажей"
 	case bestiaryEdit:
-		return "Папки бестиария"
+		return "Папки персонажей"
 	case "mediaLibrary":
 		return "Медиатека"
 	case "transitionVisibility":
