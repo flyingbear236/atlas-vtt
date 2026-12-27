@@ -25,7 +25,7 @@ func (a actionAudience) canAnswerSide(p *actionProgress, side checkSide) bool {
 	if side.RequestID == "" || a.peer.member.Revoked {
 		return false
 	}
-	if p.Check.Retry && side.Die.Info != nil && side.Die.Info.Pool != nil {
+	if p.Check.Bonus || p.Check.Retry && side.Die.Info != nil && side.Die.Info.Pool != nil {
 		return a.controlsPoolDecision(p, side)
 	}
 	if p.OffMap {
@@ -86,7 +86,11 @@ func (a actionAudience) validCheckAnswer(root *actionProgress, in *actionStepReq
 		return false
 	}
 	if c.Retry {
-		if in.ChoiceID != "keep" && in.ChoiceID != "reroll" {
+		answer := "reroll"
+		if c.Bonus {
+			answer = "bonus"
+		}
+		if in.ChoiceID != "keep" && in.ChoiceID != answer {
 			return false
 		}
 	} else if in.ChoiceID != "" {
@@ -162,16 +166,22 @@ type checkView struct {
 	Deadline   int64               `json:"deadline"`
 	OnTimeout  string              `json:"onTimeout"`
 	Frozen     bool                `json:"frozen,omitempty"`
+	BonusSides int                 `json:"bonusSides,omitempty"`
 }
 
 func (a actionAudience) projectCheck(active *actionProgress, step actionStep, view *actionProgressView) {
 	c := active.Check
 	rule := step.check
 	cv := &checkView{Tie: rule.tie, Threshold: c.Threshold, ServerTime: a.session.gameNow(active.SceneID, a.at).UnixMilli(), Deadline: c.Deadline.UnixMilli(), OnTimeout: "roll", Frozen: a.session.sceneMode(active.SceneID) == frozenTime}
+	if rule.hideThreshold {
+		cv.Threshold = nil
+	}
 	view.StepKind, view.CanContinue, view.Check = "check", false, cv
 	if c.Retry {
 		view.StepKind = "reroll"
-		if rule.retry != nil {
+		if c.Bonus {
+			cv.RetryRole, cv.BonusSides = rule.role, rule.bonus.sides
+		} else if rule.retry != nil {
 			cv.RetryRole = rule.retry.role
 		}
 		cv.Winner, cv.OnTimeout = c.winner(rule), "keep"
@@ -198,7 +208,11 @@ func (a actionAudience) projectCheck(active *actionProgress, step actionStep, vi
 			if !c.Retry {
 				v.Parts = side.Parts
 			}
-			if c.Retry && rule.poolChoice() {
+			if c.Bonus {
+				cost := rule.bonus.cost
+				stat := a.session.Ruleset.Registry.Stats[cost.resource]
+				cv.Cost = &actionProgressCost{Name: stat.Name, Amount: strconv.FormatInt(cost.amount, 10)}
+			} else if c.Retry && rule.poolChoice() {
 				pool := rule.pools[i]
 				v.Limit = d.Info.Pool.limit(pool)
 				rr := pool.retry

@@ -19,7 +19,7 @@ func checkExample(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(raw)
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
 }
 
 func checkFixture(t *testing.T, src string, manual bool, values ...int) diceCommandFixture {

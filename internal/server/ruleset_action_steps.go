@@ -590,6 +590,7 @@ func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) 
 					typ        exprType
 				}{
 					{"success", step.check.success, exprBool}, {"opponent_result", step.check.opponentResult, exprNumber},
+					{"face_result", step.check.faceResult, exprNumber},
 				} {
 					if field.key == "" {
 						continue

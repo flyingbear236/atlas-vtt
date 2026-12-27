@@ -220,6 +220,152 @@ const browserWorkingDNDWeapon = `async () => {
  return true;
 }`
 
+func TestBrowserWorkingDNDBardDie(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	rs := loadWorkingDND(t, f)
+	r1Install(t, f, rs, "mira", "iska")
+	target := f.sceneA.Tokens["victim"]
+	target.OwnerIDs = []string{"bob"}
+	target.Name = f.session.CharacterInstances["iska"].Name
+	f.sceneA.Tokens[target.ID] = target
+	bard := f.sceneA.Tokens["token-a"]
+	bard.ID, bard.CharacterInstanceID, bard.X = "bard", "linn", 55
+	f.sceneA.Tokens[bard.ID] = bard
+	f.sceneA.rebuildRuntime()
+	rebuildCharacterReferences(f.session)
+	f.session.CombatSettings.ActionRollMode = "automatic"
+	f.rng.values = []int{0, 3, 5}
+	f.server.mu.Unlock()
+
+	client := actionConnection(t, f, f.alice)
+	defer client.Close()
+	inspire := &ActionExecutionRequest{ActionID: "inspire", CharacterID: "linn", ActorTokenID: "bard", ModeID: "use",
+		Target: &ActionInstanceRef{CharacterID: "iska"}, TargetTokenID: "victim"}
+	sendCommand(t, client, actionCommandWire{Type: "actionExecute", SceneID: f.sceneA.ID, Client: "bard", Seq: 1, Action: inspire})
+	actionACK(t, client, false)
+	flame := workingWeaponRequest(weaponCase{actor: "mira", target: "iska", action: "flame"})
+	flame.SourceID = ""
+	sendCommand(t, client, actionCommandWire{Type: "actionExecute", SceneID: f.sceneA.ID, Client: "bard", Seq: 2, Action: flame})
+	if event := actionACK(t, client, false); event.WorkflowState != "waiting" {
+		t.Fatal("expected personal reroll")
+	}
+
+	for _, viewer := range []map[string]string{f.alice, f.gm} {
+		runRulesetBrowser(t, chrome, f.host.URL, viewer, `async () => {
+ const query=s=>document.querySelector(s);
+ const wait=async(fn,label)=>{
+  for(let i=0;i<140;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,50));}
+  throw Error(label+' '+(query('.rollbox')?.innerText||document.body.innerText).slice(-600));
+ };
+ (await wait(()=>query('#resumeList button'),'campaign')).click();
+ (await wait(()=>query('.scene-card .primary'),'scene')).click();
+ const box=await wait(()=>query('.rollbox'),'awaiting target');
+ if(!box.innerText.includes('Ждём решения')||box.querySelector('.choices button'))throw Error(box.innerText);
+ return true;
+}`)
+	}
+	page, _, closeBrowser := openRulesetBrowser(t, chrome, f.host.URL, f.bob)
+	defer closeBrowser()
+	run := func(script string) {
+		t.Helper()
+		if result := page.eval("(async()=>{" + script + ";return true})()"); string(result) != "true" || len(page.Errors) > 0 {
+			t.Fatal(string(result), page.Errors)
+		}
+	}
+	size := func(w, h int) {
+		page.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": w, "height": h, "deviceScaleFactor": 1, "mobile": false})
+	}
+	capture := func(name string) {
+		if dir := os.Getenv("ATLAS_BARD_SCREENSHOTS"); dir != "" {
+			var shot struct{ Data string }
+			if err := json.Unmarshal(page.call("Page.captureScreenshot", map[string]any{"format": "png"}), &shot); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeScreenshot(filepath.Join(dir, name+".png"), shot.Data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	run(`
+ const query=s=>document.querySelector(s);
+ const wait=async(fn,label)=>{
+  for(let i=0;i<140;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,50));}
+  throw Error(label+' '+(query('.rollbox')?.innerText||document.body.innerText).slice(-600));
+ };
+ const click=async selector=>(await wait(()=>query(selector),selector)).click();
+ await click('#resumeList button');
+ await click('.scene-card .primary');
+ const primary=()=>query('.rollbox .choices .primary:not(:disabled)');
+ const reroll=await wait(()=>primary()?.innerText.includes('Перебросить')&&primary(),'personal reroll');
+ if(query('#characterClose')?.offsetWidth)throw Error('character sheet opened');
+ const seconds=Number(query('.rollbox section > .compare:last-child')?.textContent.match(/(\d+) с/)?.[1]);
+ if(!(seconds>0&&seconds<=60))throw Error('invalid deadline '+seconds);
+ window.q=query;window.wait=wait;window.click=click;window.primary=primary;
+ `)
+	capture("atlas-reroll")
+	run(`
+ primary().click();
+ const bonus=await wait(()=>primary()?.innerText.includes('Добавить')&&primary(),'bard die');
+ const before=q('.rollbox').innerText;
+ if(!before.includes('Кость барда к6')||!before.includes('Оставить текущий итог через')||!before.includes('Оставить'))throw Error(before);
+ `)
+	capture("atlas-bonus")
+	size(800, 650)
+	run(`
+ await new Promise(r=>setTimeout(r,150));
+ const box=q('.rollbox');
+ if(box.scrollWidth>box.clientWidth||q('.roll-hud').scrollWidth>q('.roll-hud').clientWidth)throw Error('overflow');
+ `)
+	capture("atlas-bonus-narrow")
+	run(`
+ await click('.rollbox header button');
+ if(q('.rollbox .choices button'))throw Error('fold left controls');
+ await click('.rollbox header button');
+ (await wait(primary,'restored bard die')).click();
+ await wait(()=>q('.rollbox')?.innerText.includes('Добавлена к6')&&!q('.rollbox .choices .primary'),'resolved HUD');
+ `)
+	capture("atlas-bonus-final")
+	run(`
+ await click('.rollbox .choices .quiet');
+ await wait(()=>q('#diceJournal')?.textContent.includes('Добавлена к6')&&q('#diceJournal')?.textContent.includes('урона нет'),'accepted save');
+ `)
+	capture("atlas-bonus-journal")
+	if mock := os.Getenv("ATLAS_BARD_MOCK"); mock != "" {
+		size(1440, 1000)
+		page.call("Page.navigate", map[string]any{"url": mock})
+		run(`
+ let example;
+ for(let i=0;i<120;i++){
+  example=document.querySelector('#example option[value=luck]')?.parentElement;
+  if(example)break;
+  await new Promise(r=>setTimeout(r,50));
+ }
+ if(!example)throw Error('reference scenario unavailable');
+ example.value='luck'; example.dispatchEvent(new Event('change'));
+ document.querySelector('#characterClose').click();
+ document.querySelector('#lab [data-ui=hide]').click();
+ const box=document.querySelector('.rollbox');
+ if(!box?.innerText.includes('Изменить бросок?')||box.querySelectorAll('.choices button').length!==2)throw Error(box?.innerText);
+ `)
+		capture("reference-reroll")
+		size(800, 650)
+		run(`await new Promise(r=>setTimeout(r,150));`)
+		capture("reference-reroll-narrow")
+	}
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	iska := f.session.CharacterInstances["iska"]
+	if len(f.session.PendingActions) != 0 || f.rng.next != 3 || iska.Materialized.Stats["inspired"].Integer() != 0 ||
+		iska.ResourceCurrent["heroic"].Integer() != 0 {
+		t.Fatal("expected one reroll and one bard die", f.rng.next)
+	}
+}
+
 func TestBrowserEmpyreanDecision(t *testing.T) {
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {
@@ -338,8 +484,19 @@ func TestBrowserEmpyreanDecision(t *testing.T) {
 
 func runRulesetBrowser(t *testing.T, chrome, url string, credentials map[string]string, script string) {
 	t.Helper()
+	page, seed, closeBrowser := openRulesetBrowser(t, chrome, url, credentials)
+	defer closeBrowser()
+	if result := page.eval("(" + script + ")(" + string(seed) + ")"); string(result) != "true" {
+		t.Fatalf("Ruleset browser scenario: %s; exceptions: %v", result, page.Errors)
+	}
+	if len(page.Errors) > 0 {
+		t.Fatalf("Browser exceptions: %v", page.Errors)
+	}
+}
+
+func openRulesetBrowser(t *testing.T, chrome, url string, credentials map[string]string) (*profileCDP, []byte, func()) {
+	t.Helper()
 	browser := startTestChrome(t, chrome, "", "", 10*time.Second, "--no-sandbox", "--disable-background-networking")
-	defer browser.close()
 	page := profileDial(t, browser.pageURL(""))
 	page.call("Runtime.enable", map[string]any{})
 	page.call("Page.enable", map[string]any{})
@@ -350,10 +507,5 @@ func runRulesetBrowser(t *testing.T, chrome, url string, credentials map[string]
 	}
 	page.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": "localStorage.setItem('atlas-sessions',JSON.stringify([" + string(seed) + "]));localStorage.setItem('atlas-dice-animation','off');"})
 	navigateBrowser(t, page.call, url, false, func() []string { return page.Errors })
-	if result := page.eval("(" + script + ")(" + string(seed) + ")"); string(result) != "true" {
-		t.Fatalf("Ruleset browser scenario: %s; exceptions: %v", result, page.Errors)
-	}
-	if len(page.Errors) > 0 {
-		t.Fatalf("Browser exceptions: %v", page.Errors)
-	}
+	return page, seed, browser.close
 }

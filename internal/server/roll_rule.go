@@ -17,6 +17,16 @@ type rollRule struct {
 	other                                                             *Expression
 	timeout                                                           time.Duration
 	retry                                                             *rerollRule
+	bonus                                                             *rollBonusRule
+	faceResult                                                        string
+	winFace, loseFace                                                 int
+	hideThreshold                                                     bool
+	ownerRoll                                                         bool
+}
+
+type rollBonusRule struct {
+	cost  rerollRule
+	sides int
 }
 
 type rerollRule struct {
@@ -30,7 +40,7 @@ func parseRollRule(raw any, selector string) (*rollRule, error) {
 	if !ok {
 		return nil, fmt.Errorf("expected a table")
 	}
-	if err := defs.CheckStepFields(fields, "role versus opponent threshold tie success opponent_result reveal timeout reroll opponent_pool"); err != nil {
+	if err := defs.CheckStepFields(fields, "role versus opponent threshold tie success opponent_result reveal timeout reroll opponent_pool face_result win_face lose_face hide_threshold bonus owner_roll"); err != nil {
 		return nil, err
 	}
 	rule := &rollRule{timeout: time.Minute}
@@ -94,6 +104,64 @@ func parseRollRule(raw any, selector string) (*rollRule, error) {
 		}
 	} else if rule.success != "" {
 		return nil, fmt.Errorf("success requires a comparison")
+	}
+	if raw, ok := fields["face_result"]; ok {
+		name, ok := raw.(string)
+		if !ok || defs.ValidateID(name) != nil {
+			return nil, fmt.Errorf("face_result: expected a valid result name")
+		}
+		rule.faceResult = name
+	}
+	for _, field := range []struct {
+		name string
+		dest *int
+	}{{"win_face", &rule.winFace}, {"lose_face", &rule.loseFace}} {
+		if raw, exists := fields[field.name]; exists {
+			face, ok := raw.(int64)
+			if rule.compare != "threshold" || !ok || face < 1 || face > defs.MaxExpressionSides {
+				return nil, fmt.Errorf("%s: expected a legal natural face and a threshold comparison", field.name)
+			}
+			*field.dest = int(face)
+		}
+	}
+	if rule.winFace != 0 && rule.winFace == rule.loseFace {
+		return nil, fmt.Errorf("win_face and lose_face must differ")
+	}
+	if v, exists := fields["hide_threshold"]; exists {
+		hide, ok := v.(bool)
+		if !ok || rule.compare != "threshold" {
+			return nil, fmt.Errorf("hide_threshold requires a boolean and a threshold comparison")
+		}
+		rule.hideThreshold = hide
+	}
+	if v, exists := fields["owner_roll"]; exists {
+		ownerRoll, ok := v.(bool)
+		if !ok || rule.role != "actor" || rule.compare == "versus" {
+			return nil, fmt.Errorf("owner_roll requires a boolean and a single actor")
+		}
+		rule.ownerRoll = ownerRoll
+	}
+	if raw, exists := fields["bonus"]; exists {
+		values, ok := raw.(map[string]any)
+		if !ok || rule.compare != "threshold" {
+			return nil, fmt.Errorf("bonus requires a table and a threshold comparison")
+		}
+		if err := defs.CheckStepFields(values, "stat sides amount"); err != nil {
+			return nil, fmt.Errorf("bonus: %w", err)
+		}
+		stat, statOK := values["stat"].(string)
+		sides, sidesOK := values["sides"].(int64)
+		if !statOK || defs.ValidateID(stat) != nil || !sidesOK || sides < 2 || sides > defs.MaxExpressionSides {
+			return nil, fmt.Errorf("bonus requires a stat id and a valid die size")
+		}
+		amount := int64(1)
+		if raw, exists := values["amount"]; exists {
+			amount, ok = raw.(int64)
+			if !ok || amount < 1 || amount > defs.MaxSafeInteger {
+				return nil, fmt.Errorf("bonus.amount: expected a positive integer")
+			}
+		}
+		rule.bonus = &rollBonusRule{cost: rerollRule{role: rule.role, resource: stat, amount: amount}, sides: int(sides)}
 	}
 	if raw, ok := fields["opponent_pool"]; ok {
 		if rule.compare != "versus" || rule.opponentResult == "" {
@@ -179,6 +247,13 @@ func additiveDie(n *exprNode, sign int) int {
 }
 
 func (rule *rollRule) validate(primary *Expression, info *actionRollInfo) error {
+	if (rule.ownerRoll || rule.faceResult != "" || rule.winFace != 0 || rule.loseFace != 0 || rule.bonus != nil) &&
+		(rule.pools[0] != nil || info == nil || info.pairs == nil) {
+		return fmt.Errorf("owner_roll, face_result, natural outcomes and bonus require an addressable scalar roll")
+	}
+	if info != nil && max(rule.winFace, rule.loseFace) > info.minSides {
+		return fmt.Errorf("win_face or lose_face exceeds the natural die size")
+	}
 	if rule.retry != nil {
 		i := 0
 		if rule.retry.role != rule.role {

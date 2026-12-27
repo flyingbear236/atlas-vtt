@@ -11,27 +11,33 @@ import (
 
 // A roll can be classified without requiring a replaceable die.
 type actionRollInfo struct {
-	kind  string
-	tags  []string
-	pairs map[*exprNode]string
+	kind     string
+	tags     []string
+	pairs    map[*exprNode]string
+	minSides int
 }
 
 type acceptedActionDie struct {
-	Pool     *acceptedPool `json:"pool,omitempty"`
-	Kind     string        `json:"kind"`
-	Tags     []string      `json:"tags,omitempty"`
-	Role     string        `json:"role"`
-	Sides    int           `json:"sides,omitempty"`
-	Faces    []int         `json:"faces,omitempty"`
-	Index    int           `json:"index,omitempty"`
-	Natural  int           `json:"natural,omitempty"`
-	Modifier int64         `json:"modifier,omitempty"`
-	By       string        `json:"by,omitempty"`
+	Pool          *acceptedPool    `json:"pool,omitempty"`
+	Kind          string           `json:"kind"`
+	Tags          []string         `json:"tags,omitempty"`
+	Role          string           `json:"role"`
+	Sides         int              `json:"sides,omitempty"`
+	Faces         []int            `json:"faces,omitempty"`
+	Index         int              `json:"index,omitempty"`
+	Natural       int              `json:"natural,omitempty"`
+	Modifier      int64            `json:"modifier,omitempty"`
+	By            string           `json:"by,omitempty"`
+	Order         string           `json:"order,omitempty"`
+	Before        int              `json:"before,omitempty"`
+	ReplacedIndex int              `json:"replacedIndex,omitempty"`
+	Extra         []dice.DiceGroup `json:"extra,omitempty"`
 }
 
 type actionFaceCapture struct {
-	info  *actionRollInfo
-	order string
+	info         *actionRollInfo
+	order        string
+	first, count int
 }
 
 func parseActionRollInfo(raw any, program *Expression) (*actionRollInfo, error) {
@@ -64,33 +70,76 @@ func parseActionRollInfo(raw any, program *Expression) (*actionRollInfo, error) 
 		}
 		if need {
 			info.pairs = map[*exprNode]string{}
-			if !markRollFace(program.root, info.pairs) {
-				return nil, fmt.Errorf("roll_info.face needs one additive die or explicit min/max of two identical single dice")
+			if keepDieCount(program.root) == 1 {
+				info.minSides = additiveKeepDieSides(program.root)
+			} else {
+				info.minSides = markRollFace(program.root, info.pairs)
+			}
+			if info.minSides == 0 {
+				return nil, fmt.Errorf("roll_info.face needs one additive die, keep_die, or explicit min/max of two identical single dice")
 			}
 		}
 	}
 	return info, nil
 }
 
-func markRollFace(n *exprNode, pairs map[*exprNode]string) bool {
+func keepDieCount(n *exprNode) int {
+	if n == nil {
+		return 0
+	}
+	if n.op == "keep_die" {
+		return 1
+	}
+	count := keepDieCount(n.left) + keepDieCount(n.right)
+	for _, arg := range n.args {
+		count += keepDieCount(arg)
+	}
+	return count
+}
+
+func additiveKeepDieSides(n *exprNode) int {
+	switch n.op {
+	case "keep_die":
+		return n.args[0].literal.(exprDice).sides
+	case "+":
+		return max(additiveKeepDieSides(n.left), additiveKeepDieSides(n.right))
+	case "-":
+		return additiveKeepDieSides(n.left)
+	default:
+		return 0
+	}
+}
+
+func markRollFace(n *exprNode, pairs map[*exprNode]string) int {
 	switch n.op {
 	case "throw":
-		return n.literal.(exprDice).count == 1
+		d := n.literal.(exprDice)
+		if d.count == 1 {
+			return d.sides
+		}
 	case "+":
-		return additiveDie(n.left, 1) == 0 && markRollFace(n.right, pairs) ||
-			additiveDie(n.right, 1) == 0 && markRollFace(n.left, pairs)
+		if additiveDie(n.left, 1) == 0 {
+			return markRollFace(n.right, pairs)
+		}
+		if additiveDie(n.right, 1) == 0 {
+			return markRollFace(n.left, pairs)
+		}
 	case "-":
-		return additiveDie(n.right, 1) == 0 && markRollFace(n.left, pairs)
+		if additiveDie(n.right, 1) == 0 {
+			return markRollFace(n.left, pairs)
+		}
 	case "if":
-		return additiveDie(n.args[0], 1) == 0 && markRollFace(n.args[1], pairs) && markRollFace(n.args[2], pairs)
+		if additiveDie(n.args[0], 1) == 0 {
+			return min(markRollFace(n.args[1], pairs), markRollFace(n.args[2], pairs))
+		}
 	case "min", "max":
 		if len(n.args) == 2 && n.args[0].op == "throw" && n.args[1].op == "throw" &&
 			n.args[0].literal == n.args[1].literal && n.args[0].literal.(exprDice).count == 1 {
 			pairs[n] = n.op
-			return true
+			return n.args[0].literal.(exprDice).sides
 		}
 	}
-	return false
+	return 0
 }
 
 func (c actionFaceCapture) result(groups []dice.DiceGroup, total int64, role, author string) (*acceptedActionDie, error) {
@@ -100,6 +149,12 @@ func (c actionFaceCapture) result(groups []dice.DiceGroup, total int64, role, au
 	d := &acceptedActionDie{Kind: c.info.kind, Tags: c.info.tags, Role: role, By: author}
 	if c.info.pairs == nil {
 		return d, nil
+	}
+	if c.count > 0 {
+		end := c.first + c.count
+		d.Extra = append(d.Extra, groups[:c.first]...)
+		d.Extra = append(d.Extra, groups[end:]...)
+		groups = groups[c.first:end]
 	}
 	if len(groups) < 1 || len(groups) > 2 || len(groups) == 2 && c.order == "" {
 		return nil, fmt.Errorf("ambiguous accepted die")
@@ -111,12 +166,25 @@ func (c actionFaceCapture) result(groups []dice.DiceGroup, total int64, role, au
 		}
 		d.Faces = append(d.Faces, group.Results[0])
 	}
-	d.Index, d.Natural = 1, d.Faces[0]
-	if len(d.Faces) == 2 && (c.order == "max" && d.Faces[1] > d.Natural || c.order == "min" && d.Faces[1] < d.Natural) {
-		d.Index, d.Natural = 2, d.Faces[1]
-	}
+	d.Order = c.order
+	d.selectFace()
 	d.Modifier = total - int64(d.Natural)
 	return d, nil
+}
+
+func (d *acceptedActionDie) selectFace() {
+	index := 0
+	if len(d.Faces) == 2 {
+		index = selectedDieIndex(d.Faces[0], d.Faces[1], d.Order)
+	}
+	d.Index, d.Natural = index+1, d.Faces[index]
+}
+
+func selectedDieIndex(first, second int, order string) int {
+	if order == "max" && second > first || order == "min" && second < first {
+		return 1
+	}
+	return 0
 }
 
 func (d *checkDie) acceptReplacement(face int, mode string) error {
@@ -126,6 +194,15 @@ func (d *checkDie) acceptReplacement(face int, mode string) error {
 	d.Second = face
 	if mode == "replace" || mode == "best" && face > d.First || mode == "worst" && face < d.First {
 		d.Selected = face
+	}
+	if info := d.Info; info != nil && info.Index > 0 && (mode == "replace" || d.Selected != d.First) {
+		accepted := *info
+		accepted.Faces = slices.Clone(info.Faces)
+		accepted.Before = info.Faces[info.Index-1]
+		accepted.ReplacedIndex = info.Index
+		accepted.Faces[info.Index-1] = face
+		accepted.selectFace()
+		d.Info, d.Selected = &accepted, accepted.Natural
 	}
 	d.Total = int64(d.Selected) + d.Modifier
 	if d.Total > defs.MaxSafeInteger || d.Total < -defs.MaxSafeInteger {

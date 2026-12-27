@@ -25,7 +25,7 @@ func r1Read(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }
 
 func r1Install(t *testing.T, f diceCommandFixture, rs RulesetSnapshot, actor, target string) EffectiveRegistry {
@@ -716,7 +716,7 @@ func TestWorkingDNDExtension(t *testing.T) {
 	// Change the shared accuracy term exactly once. Every public entry must
 	// use it, including previously missing attacks and both dagger ranges.
 	changed := loadWorkingDND(t, f, func(source string) string {
-		return strings.Replace(source, "result.die + stat.pb + local.ability", "result.die + 100 + stat.pb + local.ability", 1)
+		return strings.Replace(source, " + stat.pb + local.ability", " + 100 + stat.pb + local.ability", 1)
 	})
 	for _, c := range weaponCases[:13] {
 		c.dice = []int{14, 14, 1, 1, 1, 1}

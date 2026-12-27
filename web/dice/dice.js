@@ -503,7 +503,8 @@ export class DiceRuntime {
     const append=(text,element='span')=>{const node=document.createElement(element);node.textContent=text;lines.push(node);};
     append(event.actionName||event.actionId,'strong');
     const named=event.namedRolls||[];
-    const animated=event.roll?named.findLast(roll=>!roll.check):null;
+    const checked=event.roll?.checkStep&&named.some(roll=>roll.check?.step===event.roll.checkStep);
+    const animated=event.roll&&!checked?named.findLast(roll=>!roll.check):null;
     for(const roll of named){
       if(roll===animated)continue;
       if(roll.check)for(const line of checkHistory(roll.check))append(line);
@@ -512,7 +513,7 @@ export class DiceRuntime {
     if(event.roll?.info?.pool){
       append('Итог · '+event.roll.total);
       for(const line of poolHistory(event.roll.info))append(line);
-    }else if(event.roll){
+    }else if(event.roll&&!checked){
       const dice=event.groups.map(group=>`${group.count}d${group.sides} [${group.results.join(', ')}]`).join(' · ');
       append(`${animated?.name||'Результат'} ${event.rollTotalText??event.roll.total}${dice?` · ${dice}`:''}`);
     }

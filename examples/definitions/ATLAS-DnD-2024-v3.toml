@@ -284,6 +284,7 @@ token_states = [
 ]
 ui = {tab="actions", section="Бросок к20", order=1, view="list", visibility="conditional", visible_when="stat.edge != 0", derived="hidden"}
 penalty.formula = "value < 0 OR stat.hindered OR stat.prone"
+stealth.formula = "if(stat.mail, if(value > 0, 0, -1), value)"
 
 [stat.initiative]
 name = "Инициатива"
@@ -492,7 +493,7 @@ description = "Сила. Бонус владения или компетентн
 tags = ["action.inspect"]
 ui = {section="Сила", order=40}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_athletics.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_athletics.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Атлетика — {roll}."
 
@@ -509,7 +510,7 @@ description = "Ловкость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Ловкость", order=41}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_acrobatics.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_acrobatics.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Акробатика — {roll}."
 
@@ -526,7 +527,7 @@ description = "Ловкость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Ловкость", order=42}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_sleight.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_sleight.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Ловкость рук — {roll}."
 
@@ -543,7 +544,7 @@ description = "Ловкость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Ловкость", order=43}
 roll_info = {kind="skill", face=true}
-roll = "if(if(stat.mail, if(stat.edge > 0, 0, -1), stat.edge) > 0, max(1d20, 1d20), if(if(stat.mail, if(stat.edge > 0, 0, -1), stat.edge) < 0, min(1d20, 1d20), 1d20)) + stat.rank_stealth.bonus"
+roll = "keep_die(1d20, stat.edge.stealth) + stat.rank_stealth.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Скрытность — {roll}."
 
@@ -560,7 +561,7 @@ description = "Интеллект. Бонус владения или компе
 tags = ["action.inspect"]
 ui = {section="Интеллект", order=44}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_arcana.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_arcana.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Тайная магия — {roll}."
 
@@ -577,7 +578,7 @@ description = "Интеллект. Бонус владения или компе
 tags = ["action.inspect"]
 ui = {section="Интеллект", order=45}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_history.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_history.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · История — {roll}."
 
@@ -594,7 +595,7 @@ description = "Интеллект. Бонус владения или компе
 tags = ["action.inspect"]
 ui = {section="Интеллект", order=46}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_investigation.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_investigation.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Расследование — {roll}."
 
@@ -611,7 +612,7 @@ description = "Интеллект. Бонус владения или компе
 tags = ["action.inspect"]
 ui = {section="Интеллект", order=47}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_nature.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_nature.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Природа — {roll}."
 
@@ -628,7 +629,7 @@ description = "Интеллект. Бонус владения или компе
 tags = ["action.inspect"]
 ui = {section="Интеллект", order=48}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_religion.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_religion.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Религия — {roll}."
 
@@ -645,7 +646,7 @@ description = "Мудрость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Мудрость", order=49}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_animals.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_animals.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Уход за животными — {roll}."
 
@@ -662,7 +663,7 @@ description = "Мудрость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Мудрость", order=50}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_insight.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_insight.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Проницательность — {roll}."
 
@@ -679,7 +680,7 @@ description = "Мудрость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Мудрость", order=51}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_medicine.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_medicine.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Медицина — {roll}."
 
@@ -696,7 +697,7 @@ description = "Мудрость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Мудрость", order=52}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_perception.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_perception.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Восприятие — {roll}."
 
@@ -713,7 +714,7 @@ description = "Мудрость. Бонус владения или компет
 tags = ["action.inspect"]
 ui = {section="Мудрость", order=53}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_survival.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_survival.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Выживание — {roll}."
 
@@ -730,7 +731,7 @@ description = "Харизма. Бонус владения или компете
 tags = ["action.inspect"]
 ui = {section="Харизма", order=54}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_performance.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_performance.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Выступление — {roll}."
 
@@ -747,7 +748,7 @@ description = "Харизма. Бонус владения или компете
 tags = ["action.inspect"]
 ui = {section="Харизма", order=55}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_intimidation.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_intimidation.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Запугивание — {roll}."
 
@@ -764,7 +765,7 @@ description = "Харизма. Бонус владения или компете
 tags = ["action.inspect"]
 ui = {section="Харизма", order=56}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_deception.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_deception.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Обман — {roll}."
 
@@ -781,7 +782,7 @@ description = "Харизма. Бонус владения или компете
 tags = ["action.inspect"]
 ui = {section="Харизма", order=57}
 roll_info = {kind="skill", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_persuasion.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_persuasion.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Убеждение — {roll}."
 
@@ -802,7 +803,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=20}
 roll_info = {kind="save", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_str.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_str.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Сила · спасбросок — {roll}."
 
@@ -819,7 +820,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=21}
 roll_info = {kind="save", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_dex.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_dex.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Ловкость · спасбросок — {roll}."
 
@@ -836,7 +837,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=22}
 roll_info = {kind="save", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_con.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_con.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Телосложение · спасбросок — {roll}."
 
@@ -853,7 +854,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=23}
 roll_info = {kind="save", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_int.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_int.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Интеллект · спасбросок — {roll}."
 
@@ -870,7 +871,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=24}
 roll_info = {kind="save", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_wis.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_wis.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Мудрость · спасбросок — {roll}."
 
@@ -887,7 +888,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=25}
 roll_info = {kind="save", face=true}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_cha.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_cha.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Харизма · спасбросок — {roll}."
 
@@ -900,7 +901,7 @@ name = "Сила"
 description = "Проверка характеристики без владения. ГМ может добавить бонус за подходящий навык или инструмент."
 tags = ["action.inspect"]
 ui = {order=90}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.str.modifier"
+roll = "keep_die(1d20, stat.edge) + stat.str.modifier"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Сила — {roll}."
 
@@ -909,7 +910,7 @@ name = "Ловкость"
 description = "Проверка характеристики без владения. ГМ может добавить бонус за подходящий навык или инструмент."
 tags = ["action.inspect"]
 ui = {order=91}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.dex.modifier"
+roll = "keep_die(1d20, stat.edge) + stat.dex.modifier"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Ловкость — {roll}."
 
@@ -918,7 +919,7 @@ name = "Телосложение"
 description = "Проверка характеристики без владения. ГМ может добавить бонус за подходящий навык или инструмент."
 tags = ["action.inspect"]
 ui = {order=92}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.con.modifier"
+roll = "keep_die(1d20, stat.edge) + stat.con.modifier"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Телосложение — {roll}."
 
@@ -927,7 +928,7 @@ name = "Интеллект"
 description = "Проверка характеристики без владения. ГМ может добавить бонус за подходящий навык или инструмент."
 tags = ["action.inspect"]
 ui = {order=93}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.int.modifier"
+roll = "keep_die(1d20, stat.edge) + stat.int.modifier"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Интеллект — {roll}."
 
@@ -936,7 +937,7 @@ name = "Мудрость"
 description = "Проверка характеристики без владения. ГМ может добавить бонус за подходящий навык или инструмент."
 tags = ["action.inspect"]
 ui = {order=94}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.wis.modifier"
+roll = "keep_die(1d20, stat.edge) + stat.wis.modifier"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Мудрость — {roll}."
 
@@ -945,7 +946,7 @@ name = "Харизма"
 description = "Проверка характеристики без владения. ГМ может добавить бонус за подходящий навык или инструмент."
 tags = ["action.inspect"]
 ui = {order=95}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.cha.modifier"
+roll = "keep_die(1d20, stat.edge) + stat.cha.modifier"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Харизма — {roll}."
 
@@ -1018,7 +1019,7 @@ name = "Инициатива"
 description = "Перед боем. Внесите результат в порядок хода. Черта «Бдительный» уже учтена."
 tags = ["action.inspect"]
 ui = {tab="checks", section="Начало боя", order=9, view="grid", preview={"Бросок"="roll"}}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.initiative"
+roll = "keep_die(1d20, stat.edge) + stat.initiative"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Инициатива — {roll}."
 
@@ -1157,7 +1158,7 @@ name = "Повторить спасбросок"
 description = "Мудрость против 11 в конце хода, перед опасностью или при получении урона от других существ."
 tags = ["action.defend"]
 ui = {tab="actions", section="Песня гарпии", order=18, view="list", visibility="conditional", visible_when="stat.song", preview={"Бросок"="roll"}}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_wis.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_wis.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 outcomes = [
   {id="ok", name="Свободен", when="roll >= 11", apply={path="actor.stat.song.base", formula="false"}, message="{actor.name} · Мудрость {roll}. Свобода и иммунитет к этой гарпии на сутки."},
@@ -1184,7 +1185,7 @@ description = "В начале своего хода при нуле хитов.
 tags = ["action.defend"]
 ui = {tab="actions", section="При нуле хитов", order=12, visibility="conditional", visible_when="stat.hp.dying", preview={"Бросок"="roll"}}
 modes.use = {name="Бросить", cost={death_save=1}, requirements=[{when="stat.hp.dying", message="Проверка сейчас не требуется."}]}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20))"
+roll = "keep_die(1d20, stat.edge)"
 apply = [{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.prone.base", formula="true"}]
 # Ход начался при 0 хитов, поэтому стартовый запас перемещения был нулевым.
 outcomes = [
@@ -1203,8 +1204,8 @@ tags = ["action.support"]
 ui = {tab="actions", section="Тактика", order=70}
 steps = [
   {id="target", kind="target", next="die"},
-  {id="die", kind="roll", next="verdict", name="Медицина против 10", roll_info={kind="skill",tags=["medicine"],face=true}, formula="if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_medicine.bonus"},
-  {id="verdict", kind="branch", cases=[{id="pass", name="Успех", when="result.die >= 10", next="stabilize"}], otherwise={id="fail", name="Провал", next="failed"}},
+  {id="die", kind="roll", next="verdict", name="Медицина против 10", roll_info={kind="skill",tags=["medicine"],face=true}, formula="keep_die(1d20, stat.edge) + stat.rank_medicine.bonus", check={role="actor", owner_roll=true, threshold="10", success="passed", bonus={stat="inspired", sides=6}}},
+  {id="verdict", kind="branch", cases=[{id="pass", name="Успех", when="result.passed", next="stabilize"}], otherwise={id="fail", name="Провал", next="failed"}},
   {id="failed", kind="apply", next="done", message="{actor.name} · Медицина {result.die}. Стабилизировать не удалось.", apply={path="actor.stat.edge.base", formula="0"}},
   {id="stabilize", kind="apply", next="done", message="{target.name} стабилен при 0 хитов. Чтобы вернуть героя в сознание, восстановите ему хотя бы 1 хит. Следующий урон нарушит стабильность.", apply=[{path="target.stat.good.base", formula="3"}, {path="target.stat.bad.base", formula="0"}, {path="actor.stat.edge.base", formula="0"}]},
   {id="done", kind="finish"}
@@ -1233,7 +1234,7 @@ description = "Нужно укрытие или сильная заслонён�
 tags = ["action.inspect"]
 ui = {tab="actions", section="Тактика", order=68, preview={"Бросок"="roll"}}
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}, {when="stat.hide_dc < 15", message="Персонаж уже скрывается."}]}
-roll = "if(if(stat.mail, if(stat.edge > 0, 0, -1), stat.edge) > 0, max(1d20, 1d20), if(if(stat.mail, if(stat.edge > 0, 0, -1), stat.edge) < 0, min(1d20, 1d20), 1d20)) + stat.rank_stealth.bonus"
+roll = "keep_die(1d20, stat.edge.stealth) + stat.rank_stealth.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 outcomes = [
   {id="hidden", name="Спрятался", when="roll >= 15", apply={path="actor.stat.hide_dc.base", formula="roll"}, message="{actor.name} скрывается. СЛ обнаружения — {roll}."},
@@ -1337,7 +1338,7 @@ description = "Проворное бегство гоблина. Согласу�
 tags = ["action.inspect"]
 ui = {preview={"Бросок"="roll"}}
 modes.use = {name="Выполнить", cost={bonus=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}, {when="stat.hide_dc < 15", message="Персонаж уже скрывается."}]}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.rank_stealth.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.rank_stealth.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 outcomes = [
   {id="hidden", name="Спрятался", when="roll >= 15", apply={path="actor.stat.hide_dc.base", formula="roll"}, message="{actor.name} скрывается. СЛ обнаружения — {roll}."},
@@ -1368,7 +1369,7 @@ spatial_category = "sound"
 modes.use = {name="Слушатель", cost={}, requirements=[{when="stat.singing", message="Сначала начните петь."}]}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="saved", name="Иммунитет на сутки", when="result.saved", next="done", message="{target.name} сопротивляется, результат {result.test}. Запомните иммунитет к этой гарпии на сутки."}], otherwise={id="charm", name="Очарование", next="charmed"}},
   {id="charmed", kind="apply", next="done", message="{target.name} под песней. Идите к певице кратчайшим путём. Повторите проверку в конце хода, перед опасностью и при уроне от других.", apply={path="target.stat.song.base", formula="true"}},
   {id="done", kind="finish"}
@@ -1379,7 +1380,7 @@ name = "Концентрация на песне"
 description = "После урона бросьте Телосложение. Сложность равна половине урона с округлением вниз, минимум 10 и максимум 30. При провале прекратите песню."
 tags = ["action.defend"]
 ui = {order=43, visibility="conditional", visible_when="stat.singing", preview={"Бросок"="roll"}}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.trained_con.bonus"
+roll = "keep_die(1d20, stat.edge) + stat.trained_con.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · концентрация {roll}. Сравните с половиной урона, минимум 10 и максимум 30. При провале прекратите песню."
 
@@ -1441,18 +1442,17 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="if(result.position.adv == result.position.dis, 1d20, if(result.position.adv, max(1d20, 1d20), min(1d20, 1d20)))"},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="total"},
-  {id="total", kind="calculate", next="outcome", type="number", formula="result.die + stat.pb + stat.str.modifier"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.die == 20 OR (result.position.close_crit AND result.die != 1 AND result.total >= target.stat.ac)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.die != 1 AND result.total >= target.stat.ac", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Промах, на кости {result.die}, итог {result.total}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
+  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
+  {id="miss", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", next="raw", name="Урон", formula="1d6 + if(result.outcome == 'critical', 1d6, 0) + stat.str.modifier"},
   {id="raw", kind="calculate", next="resolve", type="number", formula="max(0, result.damage)"},
   {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.raw >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
-  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
   {id="stand", kind="apply", next="done", message="{target.name} выдерживает удар на {result.raw} и остаётся с 1 хитом. Спасбросок {result.save}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Атака {result.total}, колющий урон {result.raw}. Цель не крупнее Среднего размера сбита с ног.", apply=[{path="target.stat.prone.base", formula="value OR target.stat.size <= 2 OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="apply", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Атака {result.die}, колющий урон {result.raw}. Цель не крупнее Среднего размера сбита с ног.", apply=[{path="target.stat.prone.base", formula="value OR target.stat.size <= 2 OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1469,18 +1469,17 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="if(result.position.adv == result.position.dis, 1d20, if(result.position.adv, max(1d20, 1d20), min(1d20, 1d20)))"},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="total"},
-  {id="total", kind="calculate", next="outcome", type="number", formula="result.die + stat.pb + stat.str.modifier"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.die == 20 OR (result.position.close_crit AND result.die != 1 AND result.total >= target.stat.ac)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.die != 1 AND result.total >= target.stat.ac", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Промах, на кости {result.die}, итог {result.total}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
+  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
+  {id="miss", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", next="raw", name="Урон", formula="1d8 + if(result.outcome == 'critical', 1d8, 0) + stat.str.modifier"},
   {id="raw", kind="calculate", next="resolve", type="number", formula="max(0, result.damage) * if(target.stat.blunt_weak, 2, 1)"},
   {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.raw >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
-  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
   {id="stand", kind="apply", next="done", message="{target.name} выдерживает удар на {result.raw} и остаётся с 1 хитом. Спасбросок {result.save}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Атака {result.total}, дробящий урон {result.raw}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="apply", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Атака {result.die}, дробящий урон {result.raw}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1497,18 +1496,17 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="if(result.position.adv == result.position.dis, 1d20, if(result.position.adv, max(1d20, 1d20), min(1d20, 1d20)))"},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="total"},
-  {id="total", kind="calculate", next="outcome", type="number", formula="result.die + stat.pb + stat.str.modifier"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.die == 20 OR (result.position.close_crit AND result.die != 1 AND result.total >= target.stat.ac)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.die != 1 AND result.total >= target.stat.ac", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Промах, на кости {result.die}, итог {result.total}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
+  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
+  {id="miss", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", next="raw", name="Урон", formula="2d4 + if(result.outcome == 'critical', 2d4, 0) + stat.str.modifier"},
   {id="raw", kind="calculate", next="resolve", type="number", formula="max(0, result.damage)"},
   {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.raw >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
-  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
   {id="stand", kind="apply", next="done", message="{target.name} выдерживает удар на {result.raw} и остаётся с 1 хитом. Спасбросок {result.save}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Атака {result.total}, рубящий урон {result.raw}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="apply", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Атака {result.die}, рубящий урон {result.raw}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1522,7 +1520,7 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заговоры", order=10, view="list"}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resist", name="Спасбросок · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="test", kind="roll", next="resist", name="Спасбросок · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="safe", name="Успех", when="result.saved", next="done", message="{target.name} · спасбросок {result.test}, урона нет."}], otherwise={id="failed", name="Провал", next="damage"}},
   {id="damage", kind="roll", next="apply", name="Урон", formula="1d8"},
   {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, лучистый урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
@@ -1571,14 +1569,13 @@ modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{wh
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=false, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="if(result.position.adv == result.position.dis, 1d20, if(result.position.adv, max(1d20, 1d20), min(1d20, 1d20)))"},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="total"},
-  {id="total", kind="calculate", next="outcome", type="number", formula="result.die + stat.pb + stat.spellmod"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.die == 20 OR (result.position.close_crit AND result.die != 1 AND result.total >= target.stat.ac)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.die != 1 AND result.total >= target.stat.ac", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Промах, на кости {result.die}, итог {result.total}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.spellmod", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
+  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
+  {id="miss", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", next="raw", name="Урон", formula="4d6 + if(result.outcome == 'critical', 4d6, 0)"},
   {id="raw", kind="calculate", next="apply", type="number", formula="max(0, result.damage)"},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Атака {result.total}, лучистый урон {result.raw}. Следующая атака по этой цели получает преимущество.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="true"}]},
+  {id="apply", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Атака {result.die}, лучистый урон {result.raw}. Следующая атака по этой цели получает преимущество.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="true"}]},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1590,12 +1587,12 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=33, view="list"}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resultcheck", name="Спасбросок · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="test", kind="roll", next="resultcheck", name="Спасбросок · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resultcheck", kind="branch", cases=[{id="savedhalf", name="Успех, половина урона", when="result.saved", next="amount"}], otherwise={id="full", name="Провал, полный урон", next="amount"}},
   {id="amount", kind="roll", next="damage", name="Урон", formula="2d10"},
   {id="damage", kind="calculate", next="zombie", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
   {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
-  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="stand", kind="branch", cases=[{id="ok", name="Выдержал", when="result.survive", next="one"}], otherwise={id="fail", name="Провал", next="apply"}},
   {id="one", kind="apply", next="done", message="{target.name} выдерживает удар на {result.damage} и остаётся с 1 хитом.", apply={path="target.stat.hp.current", formula="1"}},
   {id="apply", kind="apply", next="done", message="{actor.name} · Нанесение ран. Цель {target.name} · спасбросок {result.test}, некротический урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
@@ -1669,11 +1666,11 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заговоры", order=10, view="list"}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resist", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="test", kind="roll", next="resist", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="safe", name="Успех", when="result.saved", next="done", message="{target.name} · спасбросок {result.test}, урона нет."}], otherwise={id="failed", name="Провал", next="damage"}},
   {id="damage", kind="roll", next="zombie", name="Урон", formula="1d6"},
   {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
-  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="stand", kind="branch", cases=[{id="ok", name="Выдержал", when="result.survive", next="one"}], otherwise={id="fail", name="Провал", next="apply"}},
   {id="one", kind="apply", next="done", message="{target.name} выдерживает насмешку с 1 хитом. Следующая атака с помехой.", apply=[{path="target.stat.hp.current", formula="1"}, {path="target.stat.hindered.base", formula="true"}]},
   {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, психический урон {result.damage}. Помеха на следующую атаку.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}, {path="target.stat.hindered.base", formula="true"}]},
@@ -1700,12 +1697,12 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=33, view="list"}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resultcheck", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="test", kind="roll", next="resultcheck", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resultcheck", kind="branch", cases=[{id="savedhalf", name="Успех, половина урона", when="result.saved", next="amount"}], otherwise={id="full", name="Провал, полный урон", next="amount", message="При провале цель, если может, немедленно тратит реакцию и идёт прочь самым безопасным путём. Переместите жетон вручную."}},
   {id="amount", kind="roll", next="damage", name="Урон", formula="3d6"},
   {id="damage", kind="calculate", next="zombie", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
   {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
-  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}},
+  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="stand", kind="branch", cases=[{id="ok", name="Выдержал", when="result.survive", next="one"}], otherwise={id="fail", name="Провал", next="apply"}},
   {id="one", kind="apply", next="done", message="{target.name} выдерживает удар на {result.damage} и остаётся с 1 хитом.", apply={path="target.stat.hp.current", formula="1"}},
   {id="apply", kind="apply", next="done", message="{actor.name} · Диссонирующий шёпот. Цель {target.name} · спасбросок {result.test}, психический урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
@@ -2001,7 +1998,7 @@ name = "Воровские инструменты"
 description = "Для замка или ловушки по решению ГМ. При одновременном владении подходящим навыком можно получить преимущество."
 tags = ["action.inspect"]
 ui = {tab="checks", section="Инструменты", order=72, view="grid", preview={"Бросок"="roll"}}
-roll = "if(stat.edge > 0, max(1d20, 1d20), if(stat.edge < 0, min(1d20, 1d20), 1d20)) + stat.dex.modifier + stat.pb"
+roll = "keep_die(1d20, stat.edge) + stat.dex.modifier + stat.pb"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Воровские инструменты — {roll}."
 
@@ -2070,7 +2067,8 @@ locals = {choose_sneak={type="boolean", formula="stat.sneak_choice"}}
 kind = "roll"
 roll_info = {kind="attack", face=true}
 name = "Попадание"
-formula = "if(result.position.adv == result.position.dis, 1d20, if(result.position.adv, max(1d20, 1d20), min(1d20, 1d20)))"
+formula = "keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + local.ability"
+check = {role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}
 next = "reveal"
 
 [[action.weapon.steps]]
@@ -2082,13 +2080,6 @@ target = "none"
 commit = "each"
 count = "if(stat.hide_dc >= 15 OR local.choose_sneak, 1, 0)"
 candidates = [{id="run", action="action.attack_reveal"}]
-next = "total"
-
-[[action.weapon.steps]]
-id = "total"
-kind = "calculate"
-type = "number"
-formula = "result.die + stat.pb + local.ability"
 next = "outcome"
 
 [[action.weapon.steps]]
@@ -2096,8 +2087,8 @@ id = "outcome"
 locals = {roll_reason={type="text", formula="if(result.position.adv, if(result.position.dis, if(stat.prone, 'Атакующий лежит и получает помеху. Преимущество её погасило. Брошен один к20.', 'Преимущество и помеха погасили друг друга. Брошен один к20.'), 'При преимуществе принята большая из двух костей к20.'), if(result.position.dis, if(stat.prone, 'Атакующий лежит и получает помеху. Принята меньшая из двух костей к20.', if(param.far, 'Дальняя дистанция даёт помеху. Принята меньшая из двух костей к20.', 'При помехе принята меньшая из двух костей к20.')), ''))"}}
 kind = "branch"
 cases = [
-  {id="critical", name="Критическое попадание", when="result.die == 20 OR (result.position.close_crit AND result.die != 1 AND result.total >= target.stat.ac)", next="extra", color="#DFA54D", message="{local.roll_reason}"},
-  {id="hit", name="Попадание", when="result.die != 1 AND result.total >= target.stat.ac", next="extra", color="#49AE82", message="{local.roll_reason}"}
+  {id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="extra", color="#DFA54D", message="{local.roll_reason}"},
+  {id="hit", name="Попадание", when="result.hit_roll", next="extra", color="#49AE82", message="{local.roll_reason}"}
 ]
 otherwise = {id="miss", name="Промах", next="miss", animation="miss", color="#A49998", message="{local.roll_reason}"}
 
@@ -2105,7 +2096,7 @@ otherwise = {id="miss", name="Промах", next="miss", animation="miss", colo
 id = "miss"
 kind = "apply"
 next = "done"
-message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Промах, на кости {result.die}, итог {result.total}."
+message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}."
 apply = [
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
@@ -2151,7 +2142,7 @@ name = "Стойкость нежити · Телосложение"
 description = "Сложность равна 5 + урон. При успехе цель остаётся с 1 хитом."
 formula = "1d20 + target.stat.trained_con.bonus"
 roll_info = {kind="save", face=true}
-check = {role="target", threshold="5 + local.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}}
+check = {role="target", threshold="5 + local.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}
 
 [[action.weapon.steps]]
 id = "resist"
@@ -2187,7 +2178,7 @@ id = "apply"
 locals = {note={type="text", formula="if(result.extra.add, ' со скрытой атакой', '')"}}
 kind = "apply"
 next = "done"
-message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.total}, {source.damage_kind} урон {local.raw}."
+message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.raw}."
 apply = [
   {path="actor.stat.sneak_turn.base", formula="if(local.sneak AND combat.turn != '', combat.turn, value)"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.raw >= target.stat.hp.current)"},
@@ -2203,7 +2194,7 @@ apply = [
 id = "sap_hit"
 kind = "apply"
 next = "done"
-message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.total}, {source.damage_kind} урон {local.raw}."
+message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.raw}."
 apply = [
   {path="actor.stat.sneak_turn.base", formula="if(local.sneak AND combat.turn != '', combat.turn, value)"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.raw >= target.stat.hp.current)"},

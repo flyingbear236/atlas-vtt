@@ -588,6 +588,23 @@ func appendPreviewExpression(preview *ActionPreview, node *exprNode, frame *Expr
 		preview.Notes = appendPreviewNote(preview.Notes, "Слишком много слагаемых для предварительного просмотра")
 		return
 	}
+	if node.op == "keep_die" {
+		d := node.args[0].literal.(exprDice)
+		p := ActionPreviewPart{Label: fmt.Sprintf("1d%d", d.sides), Sign: "+"}
+		if sign < 0 {
+			p.Sign = "-"
+		}
+		mode, err := previewEvalNode(frame, node.args[1])
+		if err != nil || mode.typ != exprNumber {
+			preview.Notes = appendPreviewNote(preview.Notes, "Выбор кости зависит от условий броска")
+		} else if mode.num.Sign() > 0 {
+			p.Label = fmt.Sprintf("2d%dkh1", d.sides)
+		} else if mode.num.Sign() < 0 {
+			p.Label = fmt.Sprintf("2d%dkl1", d.sides)
+		}
+		preview.Parts = append(preview.Parts, p)
+		return
+	}
 	if node.op == "if" {
 		v, err := previewEvalNode(frame, node.args[0])
 		if err == nil && v.typ == exprBool {

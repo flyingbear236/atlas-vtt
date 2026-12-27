@@ -58,7 +58,7 @@ export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='
   }
   if(diceIds.length)return null;
   if(progress.stepKind==='check'&&!choiceId)return {...intent,requestId};
-  if(progress.stepKind==='reroll'&&['reroll','keep'].includes(choiceId))return {...intent,requestId,choiceId};
+  if(progress.stepKind==='reroll'&&[progress.check.bonusSides?'bonus':'reroll','keep'].includes(choiceId))return {...intent,requestId,choiceId};
   return null;
  }
  if(cancel)return {...intent,cancel:true};

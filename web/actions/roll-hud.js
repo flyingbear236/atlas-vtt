@@ -15,9 +15,13 @@ const formula=side=>{
  return known.text.replace(/^d/,'1d').replace(/\b2d(\d+)k([hl])1\b/g,(_,sides,choice)=>
   `2d${sides}, берём ${choice==='h'?'большую':'меньшую'} кость`);
 };
-const math=d=>d.info?.pool?(d.info.faces?.length||0)+'d'+d.sides:d.selected+(d.modifier<0?' − '+Math.abs(d.modifier):' + '+d.modifier);
+const math=d=>d.info?.pool?(d.info.faces?.length||0)+'d'+d.sides:d.selected+(d.modifier<0?' − '+Math.abs(d.modifier):' + '+d.modifier)+(d.bonus?' + '+d.bonus:'');
 const cost=c=>c?`${c.amount} ${c.name}`:'';
 const author=name=>name==='server'?'Сервер':name;
+const natural=info=>info?.faces?.length===2?info.faces.map((face,i)=>i+1===info.index?'['+face+']':String(face)).join(' / '):'';
+const extraDice=info=>info?.extra?.map(d=>`к${d.sides} · ${d.results.join(', ')}`).join(' / ');
+const bonusResult=d=>d.bonus?`Добавлена к${d.bonusSides} · ${d.bonus} · оплачено ${cost(d.bonusPaid)}`:
+ d.bonusAnswer==='timeout'?'Время истекло · оставлен текущий итог':d.bonusAnswer==='keep'?'Оставлен текущий итог':'';
 
 function poolGroups(info){
  let index=0;
@@ -42,7 +46,12 @@ export function checkHistory(check){
    continue;
   }
   lines.push(`${d.name} · ${d.label} · d${d.sides} · ${math(d)} = ${d.total}`+(d.by?' · '+author(d.by):''));
-  if(d.mode)lines.push([reasons[d.reason],d.second?`${d.first} → ${d.second}`:'',selection[d.mode],d.second?'Принято '+d.selected:'',cost(d.paid),author(d.retryBy)].filter(Boolean).join(' · '));
+  if(natural(d.info))lines.push('Грани · '+natural(d.info));
+  if(extraDice(d.info))lines.push('Кости в поправке · '+extraDice(d.info));
+  if(d.mode)lines.push([reasons[d.reason],d.second?`${d.first} → ${d.second}`:'',
+   d.info?.order&&d.info.replacedIndex?'Заменена кость №'+d.info.replacedIndex:selection[d.mode],
+   d.second?'Принято '+d.selected:'',cost(d.paid),author(d.retryBy)].filter(Boolean).join(' · '));
+  if(bonusResult(d))lines.push([bonusResult(d),author(d.bonusBy)].filter(Boolean).join(' · '));
  }
  if(check.threshold!=null)lines.push('Сложность '+check.threshold);
  if(check.tie)lines.push('При равенстве выигрывает '+check.sides.find(s=>s.role===check.tie).name);
@@ -58,7 +67,7 @@ function phase(name,how,total,tone=''){
 function dicePair(d){
  const pair=el('div',null,'dicepair');
  const keep=d.selected===d.first&&d.mode!=='replace';
- pair.append(el(keep?'b':'s',d.first),el('span',selection[d.mode]),el(keep?'s':'b',d.second));
+ pair.append(el(keep?'b':'s',d.first),el('span',d.info?.order&&d.info.replacedIndex?'Заменена кость №'+d.info.replacedIndex:selection[d.mode]),el(keep?'s':'b',d.second));
  return pair;
 }
 function comparison(check,section,portrait){
@@ -66,7 +75,11 @@ function comparison(check,section,portrait){
   const side=check.sides[0],d=side.result;
   if(check.threshold!=null)section.append(phase('Сложность','Нужно не меньше',check.threshold));
   if(d?.second)section.append(dicePair(d));
-  if(d)section.append(phase(d.name+' · '+d.label,math(d),d.total,'passed'));
+  if(d){
+   section.append(phase(d.name+' · '+d.label,[natural(d.info),math(d)].filter(Boolean).join(' · '),d.total,'passed'));
+   if(extraDice(d.info))section.append(el('div','Кости в поправке · '+extraDice(d.info),'compare'));
+   if(bonusResult(d))section.append(el('div',bonusResult(d),'compare'));
+  }
   else if(!side.requestId)section.append(phase(side.name,'',side.ready?'✓':'Ожидание'));
   return;
  }
@@ -76,7 +89,7 @@ function comparison(check,section,portrait){
   const card=el('div',null,'duelist'+(won?' won':!side.ready&&side.requestId?' active':''));
   const score=el('b',d?d.total:side.ready?'✓':preview.match(/d\d+/)?.[0]||'…');
   if(d?.second&&d.selected!==d.first)score.prepend(el('s',d.first+d.modifier));
-  const detail=d?math(d):side.ready?'Бросок принят':preview||'Ждём броска';
+  const detail=d?[natural(d.info),math(d),extraDice(d.info)].filter(Boolean).join(' · '):side.ready?'Бросок принят':preview||'Ждём броска';
   card.append(portrait(side),el('strong',side.name),el('small',side.label),score,el('small',detail));
   if(vs.childElementCount)vs.append(el('span','vs'));
   vs.append(card);
@@ -149,7 +162,7 @@ function poolRows(section,side,add,card){
 function content(p,section,add,portrait,card){
  const check=p.check,requests=check?.sides.filter(s=>s.requestId)||[];
  const duel=check?.sides.length===2,retry=p.stepKind==='reroll';
- const title=p.resolved?p.stepName:retry?'Изменить бросок?':duel?'Встречная проверка':p.stepName;
+ const title=p.resolved?p.stepName:check?.bonusSides?'Добавить кость к итогу?':retry?'Изменить бросок?':duel?'Встречная проверка':p.stepName;
  section.append(el('h2',title));
  if(!check&&p.targetName)section.append(el('p','Цель · '+p.targetName));
  for(const roll of p.rolls||[]){
@@ -163,8 +176,8 @@ function content(p,section,add,portrait,card){
    for(const d of sides)if(d.second)section.append(el('div',[selection[d.mode],cost(d.paid)].filter(Boolean).join(' · '),'compare'));
   }else{
    const calculation=roll.math?.replace(' +',' + ').replace(' -',' − ');
-   const natural=roll.info?.faces?.length===2?roll.info.faces.map((face,i)=>i+1===roll.info.index?'['+face+']':String(face)).join(' / '):'';
-   section.append(phase(roll.name,[natural,calculation].filter(Boolean).join(' · '),roll.total,'passed'));
+   section.append(phase(roll.name,[natural(roll.info),calculation].filter(Boolean).join(' · '),roll.total,'passed'));
+   if(extraDice(roll.info))section.append(el('div','Кости в поправке · '+extraDice(roll.info),'compare'));
   }
  }
  if(check)comparison(check,section,portrait);
@@ -188,7 +201,14 @@ function content(p,section,add,portrait,card){
   if(duel&&side.result?.info?.pool)section.append(el('b',side.name));
   poolRows(section,side,add,card);
  }
- if(retry){
+ if(check?.bonusSides){
+  if(requests.length){
+   const s=requests[0],d=s.result;
+   section.append(el('p',`Бросок не удался. Дополнительная кость повысит итог. Цена · ${cost(check.cost)}.`));
+   add(choices,'Добавить · 1d'+check.bonusSides,'bonus',s.requestId);
+   add(choices,'Оставить '+d.total,'keep',s.requestId,true);
+  }else section.append(el('p','Ждём решения о добавочной кости. Итог пока не определён.'));
+ }else if(retry){
   if(requests.length&&!requests[0].limit){
    const s=requests[0],d=s.result;
    const other=check.sides.find(side=>side!==s)?.result;
@@ -431,7 +451,8 @@ export class RollHUD{
    const start=card.receivedAt;
    const tick=()=>{
     const seconds=Math.max(0,Math.ceil((c.deadline-c.serverTime-(performance.now()-start))/1000));
-    const outcome=p.decision?(c.fallback||'Исход по умолчанию'):c.onTimeout==='keep'?'Оставить исходный результат':'Автоматический бросок';
+    const outcome=p.decision?(c.fallback||'Исход по умолчанию'):
+     c.onTimeout==='keep'?(c.bonusSides?'Оставить текущий итог':'Оставить исходный результат'):'Автоматический бросок';
     clock.textContent=c.frozen?'Время остановлено':outcome+' через '+seconds+' с';
     if(!seconds||c.frozen)clearInterval(timer);
    };

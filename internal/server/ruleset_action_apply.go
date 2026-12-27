@@ -21,11 +21,12 @@ type ActionChangePlan struct {
 
 	// Keep the validated copies for the atomic server commit. The
 	// public change list describes the declared writes in execution order.
-	replacements map[string]CharacterInstance
-	areas        []AreaEffect
-	areaBursts   []AreaEffect
-	areaWrites   map[int]bool
-	doors        map[ActionInstanceRef]bool
+	replacements       map[string]CharacterInstance
+	areas              []AreaEffect
+	areaBursts         []AreaEffect
+	areaWrites         map[int]bool
+	rollDecisionWrites map[int]bool
+	doors              map[ActionInstanceRef]bool
 }
 
 type ActionChange struct {
@@ -440,7 +441,8 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 		parent := plans[id]
 		height := 1
 		for _, step := range parent.steps {
-			parent.hasChoice = parent.hasChoice || step.kind == "choice" || step.check != nil && step.check.retry != nil && !step.check.retry.auto || step.check.poolChoice()
+			parent.hasChoice = parent.hasChoice || step.kind == "choice" ||
+				step.check != nil && (step.check.bonus != nil || step.check.retry != nil && !step.check.retry.auto) || step.check.poolChoice()
 			parent.hasStagedRoll = parent.hasStagedRoll || step.kind == "roll"
 			if step.call == nil {
 				continue
@@ -590,6 +592,9 @@ func actionBudget(plan compiledAction, children map[string]callBudget) (callBudg
 				if step.check.opponentResult != "" {
 					b.results++
 				}
+			}
+			if step.check != nil && step.check.faceResult != "" {
+				b.results++
 			}
 		case "finish":
 			b.results += len(step.outputs)

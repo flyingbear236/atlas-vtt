@@ -288,6 +288,14 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		case "roll", "calculate":
 			if step.check != nil {
+				if step.check.ownerRoll && progress.Check == nil {
+					if progress.ManualRolls && input == nil {
+						progress.RollParts = r.rollPreview(step.program, "actor")
+						progress.Status = "waiting"
+						return "", nil
+					}
+					progress.RollParts = nil
+				}
 				done, err := r.runCheck(progress, step, input)
 				if err != nil {
 					return step.id, err

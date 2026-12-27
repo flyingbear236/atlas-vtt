@@ -8,27 +8,33 @@ import (
 	"time"
 
 	defs "planar/internal/definition"
+	"planar/internal/dice"
 	"planar/internal/rulesource"
 )
 
 // Only the immutable public result enters the journal. Request IDs, token
 // bindings and unrevealed dice live exclusively in the pending frame.
 type checkDie struct {
-	Info     *acceptedActionDie  `json:"info,omitempty"`
-	Role     string              `json:"role"`
-	Name     string              `json:"name"`
-	Label    string              `json:"label"`
-	Sides    int                 `json:"sides"`
-	First    int                 `json:"first"`
-	Second   int                 `json:"second,omitempty"`
-	Selected int                 `json:"selected"`
-	Modifier int64               `json:"modifier"`
-	Total    int64               `json:"total"`
-	Mode     string              `json:"mode,omitempty"`
-	Reason   string              `json:"reason,omitempty"`
-	Paid     *actionProgressCost `json:"paid,omitempty"`
-	By       string              `json:"by,omitempty"`
-	RetryBy  string              `json:"retryBy,omitempty"`
+	Info        *acceptedActionDie  `json:"info,omitempty"`
+	Role        string              `json:"role"`
+	Name        string              `json:"name"`
+	Label       string              `json:"label"`
+	Sides       int                 `json:"sides"`
+	First       int                 `json:"first"`
+	Second      int                 `json:"second,omitempty"`
+	Selected    int                 `json:"selected"`
+	Modifier    int64               `json:"modifier"`
+	Total       int64               `json:"total"`
+	Mode        string              `json:"mode,omitempty"`
+	Reason      string              `json:"reason,omitempty"`
+	Paid        *actionProgressCost `json:"paid,omitempty"`
+	By          string              `json:"by,omitempty"`
+	RetryBy     string              `json:"retryBy,omitempty"`
+	Bonus       int                 `json:"bonus,omitempty"`
+	BonusSides  int                 `json:"bonusSides,omitempty"`
+	BonusPaid   *actionProgressCost `json:"bonusPaid,omitempty"`
+	BonusBy     string              `json:"bonusBy,omitempty"`
+	BonusAnswer string              `json:"bonusAnswer,omitempty"`
 }
 type checkResult struct {
 	Step      string     `json:"step"`
@@ -50,9 +56,12 @@ type pendingCheck struct {
 	Sides      []checkSide `json:"sides"`
 	Threshold  *int64      `json:"threshold,omitempty"`
 	Retry      bool        `json:"retry,omitempty"`
+	Bonus      bool        `json:"bonus,omitempty"`
 	Generation uint64      `json:"generation"`
 	Deadline   time.Time   `json:"deadline"`
 }
+
+var errBonusPrice = fmt.Errorf("Для добавочной кости больше не хватает ресурса. Можно оставить текущий итог.")
 
 func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 	c := p.Check
@@ -66,17 +75,29 @@ func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 		return false
 	}
 	rule := plan.steps[p.Step].check
-	if (len(c.Sides) == 2) != (rule.compare == "versus") || c.Sides[0].Die.Role != rule.role {
+	if (len(c.Sides) == 2) != (rule.compare == "versus") || c.Sides[0].Die.Role != rule.role ||
+		(c.Threshold != nil) != (rule.compare == "threshold") ||
+		c.Bonus && (!c.Retry || rule.bonus == nil) {
 		return false
 	}
 	open := 0
 	for i, s := range c.Sides {
 		d := s.Die
-		if !p.OffMap && s.TokenID == "" || d.Role != "actor" && d.Role != "target" || i > 0 && d.Role == c.Sides[0].Die.Role || d.First < 0 || d.First > d.Sides || d.Sides > defs.MaxExpressionSides || d.Second != 0 || d.Selected != d.First {
+		if !p.OffMap && s.TokenID == "" || d.Role != "actor" && d.Role != "target" || i > 0 && d.Role == c.Sides[0].Die.Role || d.First < 0 || d.First > d.Sides || d.Sides > defs.MaxExpressionSides || d.Bonus != 0 {
 			return false
 		}
+		if !c.Bonus && (d.Second != 0 || d.Selected != d.First) ||
+			c.Bonus && (d.Second < 0 || d.Second > d.Sides || d.Selected < 1 || d.Selected > d.Sides || d.Total != int64(d.Selected)+d.Modifier) {
+			return false
+		}
+		if info := d.Info; info != nil && info.Pool == nil && info.Natural != 0 {
+			if len(info.Faces) > 2 || info.Index < 1 || info.Index > len(info.Faces) ||
+				info.Natural != d.Selected || info.Sides != d.Sides || info.Faces[info.Index-1] != info.Natural {
+				return false
+			}
+		}
 		if s.RequestID != "" {
-			if c.Retry && rule.pools[i] == nil && (rule.retry == nil || rule.retry.role != d.Role || rule.retry.auto) {
+			if c.Retry && !c.Bonus && rule.pools[i] == nil && (rule.retry == nil || rule.retry.role != d.Role || rule.retry.auto) {
 				return false
 			}
 			open++
@@ -170,7 +191,7 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 			name = r.session.CharacterInstances[token.CharacterInstanceID].Name
 		}
 		side := checkSide{TokenID: token.ID, Die: checkDie{Role: role, Label: label, Name: name}}
-		manual := p.ManualRolls
+		manual := p.ManualRolls && !rule.ownerRoll
 		if pool := rule.pools[i]; pool != nil {
 			layout, n, err := pool.layout(r.frame.Bindings)
 			if err != nil {
@@ -261,7 +282,8 @@ func (r *actionExecution) rollSide(d *checkDie, program *Expression, author stri
 func (c *pendingCheck) winner(rule *rollRule) string {
 	first := c.Sides[0].Die
 	if c.Threshold != nil {
-		if first.Total >= *c.Threshold {
+		if (rule.loseFace == 0 || first.Selected != rule.loseFace) &&
+			(first.Total >= *c.Threshold || rule.winFace != 0 && first.Selected == rule.winFace) {
 			return first.Role
 		}
 		return "threshold"
@@ -280,12 +302,27 @@ func (c *pendingCheck) winner(rule *rollRule) string {
 }
 
 func (r *actionExecution) retryPrice(rule *rerollRule, spend bool) (*actionProgressCost, bool, error) {
+	return r.rollDecisionPrice(rule, true, spend)
+}
+
+func (r *actionExecution) rollDecisionPrice(rule *rerollRule, resourceOnly, spend bool) (*actionProgressCost, bool, error) {
 	if rule.amount == 0 {
 		return nil, true, nil
 	}
 	ref := r.refs[rule.role]
-	draft := r.draft(ref.CharacterID)
-	field := "stat." + rule.resource + ".current"
+	draft, exists := r.plan.replacements[ref.CharacterID]
+	if !exists {
+		draft = r.session.CharacterInstances[ref.CharacterID]
+	}
+	if spend {
+		draft = r.draft(ref.CharacterID)
+	}
+	stat := r.registry.Stats[rule.resource]
+	suffix := ".current"
+	if !resourceOnly && !stat.IsResource() {
+		suffix = ".base"
+	}
+	field := "stat." + rule.resource + suffix
 	path, err := rulesource.ParsePath(field)
 	if err != nil {
 		return nil, false, err
@@ -294,16 +331,21 @@ func (r *actionExecution) retryPrice(rule *rerollRule, spend bool) (*actionProgr
 	if err != nil {
 		return nil, false, err
 	}
-	held := reservedReactionCosts(r.session, r.session.Scenes[r.plan.SceneID], ref.CharacterID, "")
 	value, err := exprScalar(before)
 	if err != nil || value.typ != exprNumber {
 		return nil, false, fmt.Errorf("invalid reroll resource")
 	}
 	remaining := new(big.Rat).Sub(value.num, big.NewRat(rule.amount, 1))
-	if remaining.Cmp(big.NewRat(held[rule.resource], 1)) < 0 {
+	if remaining.Sign() < 0 {
 		return nil, false, nil
 	}
-	price := &actionProgressCost{Name: r.registry.Stats[rule.resource].Name, Amount: strconv.FormatInt(rule.amount, 10)}
+	if stat.IsResource() {
+		held := reservedReactionCosts(r.session, r.session.Scenes[r.plan.SceneID], ref.CharacterID, "")
+		if remaining.Cmp(big.NewRat(held[rule.resource], 1)) < 0 {
+			return nil, false, nil
+		}
+	}
+	price := &actionProgressCost{Name: stat.Name, Amount: strconv.FormatInt(rule.amount, 10)}
 	if spend {
 		after, err := tomlStatValue(exprValue{typ: exprNumber, num: remaining}.scalar(), before.Type())
 		if err != nil {
@@ -313,6 +355,12 @@ func (r *actionExecution) retryPrice(rule *rerollRule, spend bool) (*actionProgr
 			return nil, false, err
 		}
 		r.plan.replacements[ref.CharacterID] = draft
+		if !resourceOnly && rule.role == "target" && !stat.IsResource() {
+			if r.plan.rollDecisionWrites == nil {
+				r.plan.rollDecisionWrites = map[int]bool{}
+			}
+			r.plan.rollDecisionWrites[len(r.plan.Changes)] = true
+		}
 		r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: field, Before: before, After: after})
 		r.frame.Bindings[rule.role+"."+field] = after.Interface()
 		if rule.role == "actor" {
@@ -320,6 +368,65 @@ func (r *actionExecution) retryPrice(rule *rerollRule, spend bool) (*actionProgr
 		}
 	}
 	return price, true, nil
+}
+
+// This is the last personal decision before the check becomes a step result.
+func (r *actionExecution) bonusCheck(p *actionProgress, rule *rollRule, input *actionStepRequest) (bool, error) {
+	c, bonus := p.Check, rule.bonus
+	if bonus == nil {
+		return true, nil
+	}
+	side := &c.Sides[0]
+	d := &side.Die
+	if !c.Bonus {
+		if c.winner(rule) == d.Role || rule.loseFace != 0 && d.Selected == rule.loseFace ||
+			automaticSide(r.session.Scenes[p.SceneID], *side) {
+			return true, nil
+		}
+		_, available, err := r.rollDecisionPrice(&bonus.cost, false, false)
+		if err != nil {
+			return false, err
+		}
+		if !available {
+			return true, nil
+		}
+		side.RequestID = id()
+		c.Retry, c.Bonus, c.Generation = true, true, 0
+		c.Deadline = r.session.gameNow(p.SceneID, time.Now()).Add(rule.timeout)
+		return false, nil
+	}
+	if input == nil || !input.expired && side.RequestID != input.RequestID {
+		return false, nil
+	}
+	if input.expired || input.ChoiceID == "keep" {
+		d.BonusAnswer, d.BonusBy = "keep", input.answeredBy
+		if input.expired {
+			d.BonusAnswer = "timeout"
+		}
+		return true, nil
+	}
+	if input.ChoiceID != "bonus" {
+		return false, errActionStepChoice
+	}
+	price, ok, err := r.rollDecisionPrice(&bonus.cost, false, true)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, errBonusPrice
+	}
+	frame := ExpressionFrame{RNG: r.frame.RNG}
+	value, err := frame.throw(exprDice{count: 1, sides: bonus.sides})
+	if err != nil {
+		return false, err
+	}
+	d.Bonus, d.BonusSides = int(value.num.Num().Int64()), bonus.sides
+	d.BonusBy, d.BonusPaid = input.answeredBy, price
+	d.Total += int64(d.Bonus)
+	if d.Total > defs.MaxSafeInteger {
+		return false, fmt.Errorf("bonus total out of range")
+	}
+	return true, nil
 }
 
 func (r *actionExecution) retryCheck(p *actionProgress, step actionStep, input *actionStepRequest) (bool, error) {
@@ -442,6 +549,9 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 			continue
 		}
 		author := "server"
+		if rule.ownerRoll && p.ManualRolls {
+			author = r.session.Members[p.OwnerID].Name
+		}
 		if side.RequestID != "" {
 			if input == nil || !input.expired && side.RequestID != input.RequestID {
 				waiting = true
@@ -471,15 +581,20 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 	if waiting {
 		return false, nil
 	}
-	done, err := r.retryCheck(p, step, input)
-	if err != nil {
-		return false, err
-	}
-	if !done {
-		if c.Generation == 0 && (rule.pools[0] != nil || rule.pools[1] != nil) {
-			return false, r.poolOutcomes(p, step, false)
+	if !c.Bonus {
+		done, err := r.retryCheck(p, step, input)
+		if err != nil {
+			return false, err
 		}
-		return false, nil
+		if !done {
+			if c.Generation == 0 && (rule.pools[0] != nil || rule.pools[1] != nil) {
+				return false, r.poolOutcomes(p, step, false)
+			}
+			return false, nil
+		}
+	}
+	if done, err := r.bonusCheck(p, rule, input); err != nil || !done {
+		return done, err
 	}
 	if rule.pools[0] != nil || rule.pools[1] != nil {
 		if err := r.poolOutcomes(p, step, true); err != nil {
@@ -487,16 +602,44 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 		}
 	}
 	result := &checkResult{Step: step.id, Threshold: c.Threshold, Tie: rule.tie, Winner: c.winner(rule)}
+	if rule.hideThreshold {
+		result.Threshold = nil
+	}
 	for _, side := range c.Sides {
 		result.Sides = append(result.Sides, side.Die)
 	}
 	primary := result.Sides[0]
+	if rule.ownerRoll && primary.Info != nil && primary.Info.Index > 0 {
+		info := primary.Info
+		roll := &ActionExecutionRoll{Base: primary.Total, Total: primary.Total, Info: info, CheckStep: step.id}
+		for _, face := range info.Faces {
+			roll.Dice = append(roll.Dice, dice.DiceGroup{Count: 1, Sides: info.Sides, Results: []int{face}})
+		}
+		roll.Dice = append(roll.Dice, info.Extra...)
+		if primary.Bonus != 0 {
+			roll.Dice = append(roll.Dice, dice.DiceGroup{Count: 1, Sides: primary.BonusSides, Results: []int{primary.Bonus}})
+		}
+		r.result.Roll = roll
+		if r.frame.observeStep != nil {
+			r.frame.observeStep(ActionTraceStep{
+				Kind: "calculation", Name: step.name, Formula: step.program.traceFormula,
+				Dice: roll.Dice, Result: strconv.FormatInt(roll.Total, 10),
+			})
+		}
+	}
 	if err := r.callContext.recordResult(); err != nil {
 		return false, err
 	}
 	total := strconv.FormatInt(primary.Total, 10)
 	p.Results[step.id] = actionStepValue{Type: exprNumber, Text: total}
 	r.frame.Bindings[rulesource.Path([]string{"result", step.id})] = primary.Total
+	if rule.faceResult != "" {
+		if err := r.callContext.recordResult(); err != nil {
+			return false, err
+		}
+		p.Results[rule.faceResult] = actionStepValue{Type: exprNumber, Text: strconv.Itoa(primary.Selected)}
+		r.frame.Bindings[rulesource.Path([]string{"result", rule.faceResult})] = int64(primary.Selected)
+	}
 	if rule.success != "" {
 		if err := r.callContext.recordResult(); err != nil {
 			return false, err

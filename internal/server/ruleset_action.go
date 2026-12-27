@@ -59,10 +59,11 @@ type ActionExecutionResult struct {
 }
 
 type ActionExecutionRoll struct {
-	Info  *acceptedActionDie `json:"info,omitempty"`
-	Base  int64              `json:"base"`
-	Total int64              `json:"total"`
-	Dice  []dice.DiceGroup   `json:"dice,omitempty"`
+	Info      *acceptedActionDie `json:"info,omitempty"`
+	Base      int64              `json:"base"`
+	Total     int64              `json:"total"`
+	Dice      []dice.DiceGroup   `json:"dice,omitempty"`
+	CheckStep string             `json:"checkStep,omitempty"`
 }
 
 type ActionExecutionIssue struct {

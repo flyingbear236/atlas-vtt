@@ -75,6 +75,9 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 	if len(run.commits) == 0 && errors.Is(err, errPoolPrice) {
 		return nil, errPoolPrice
 	}
+	if len(run.commits) == 0 && errors.Is(err, errBonusPrice) {
+		return nil, errBonusPrice
+	}
 	if len(run.commits) == 0 && (previous == nil || errors.Is(err, errCallSelection) || errors.Is(err, errActionStepChoice)) {
 		if public := publicBudgetError(err); public != nil {
 			return nil, public

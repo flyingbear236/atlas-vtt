@@ -59,7 +59,7 @@ func exprFunctionArity(name string) int {
 	switch name {
 	case "floor", "ceil", "round", "abs", "sqrt", "dice":
 		return 1
-	case "min", "max", "pow", "mod":
+	case "min", "max", "pow", "mod", "keep_die":
 		return 2
 	case "clamp", "if":
 		return 3
@@ -383,6 +383,11 @@ func checkExpression(root *exprNode, resolve exprResolver, random bool) (*Expres
 					n.args = nil
 					return exprNumber, nil
 				}
+			}
+		case "keep_die":
+			die := n.args[0]
+			if die.op != "throw" || die.literal.(exprDice).count != 1 || additiveDie(n.args[1], 1) != 0 {
+				return "", fmt.Errorf("byte %d: keep_die requires one literal die and a deterministic selection", n.offset)
 			}
 		}
 		if len(n.args) != 0 {
@@ -829,6 +834,42 @@ func (f *ExpressionFrame) throw(d exprDice) (exprValue, error) {
 // Function arguments are evaluated once, left to right, except the unused
 // branch of if. Each visited argument consumes the normal expression budget.
 func (f *ExpressionFrame) evalFunction(n *exprNode) (exprValue, error) {
+	if n.op == "keep_die" {
+		mode, err := f.eval(n.args[1])
+		if err != nil {
+			return exprValue{}, err
+		}
+		if mode.typ != exprNumber {
+			return exprValue{}, fmt.Errorf("keep_die: expected a numeric selection")
+		}
+		die := n.args[0].literal.(exprDice)
+		start := 0
+		if f.diceTrace != nil {
+			start = len(*f.diceTrace)
+		}
+		first, err := f.throw(die)
+		if err != nil || mode.num.Sign() == 0 {
+			if f.faceCapture != nil && err == nil {
+				f.faceCapture.first, f.faceCapture.count = start, 1
+			}
+			return first, err
+		}
+		second, err := f.throw(die)
+		if err != nil {
+			return exprValue{}, err
+		}
+		order := "max"
+		if mode.num.Sign() < 0 {
+			order = "min"
+		}
+		if f.faceCapture != nil {
+			f.faceCapture.order, f.faceCapture.first, f.faceCapture.count = order, start, 2
+		}
+		if selectedDieIndex(int(first.num.Num().Int64()), int(second.num.Num().Int64()), order) == 1 {
+			return second, nil
+		}
+		return first, nil
+	}
 	if n.op == "if" {
 		condition, err := f.eval(n.args[0])
 		if err != nil {

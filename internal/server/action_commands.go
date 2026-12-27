@@ -487,9 +487,11 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			(offMap && a.seesCharacter(result.Target.CharacterID, false) || !offMap && a.seesActionTarget(*result.Target))
 		npcTarget := len(npcStats) != 0 && peerUsesPlayerProjection(p) && a.canWriteNPCTarget(result.Target)
 		for i, change := range plan.Changes {
-			if plan.areaWrites[i] {
+			// A check response can authorize its own payment. The other
+			// writes still have the permissions of the action initiator.
+			if plan.areaWrites[i] || plan.rollDecisionWrites[i] {
 				continue
-			} // authorized via areaApply above
+			}
 			if (npcTarget && npcStats[change.Field] || visibleTarget && permissions.targetStats[change.Field]) && change.Instance == *result.Target {
 				continue
 			}

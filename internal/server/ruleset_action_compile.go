@@ -301,6 +301,14 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 					return nil, fmt.Errorf("%s.step %s: %w", owner, step.id, err)
 				}
 				if rule := step.check; rule != nil {
+					if rule.bonus != nil {
+						stat := rule.bonus.cost.resource
+						definition := stats[stat]
+						if definition.V04 == nil || c.stats.types[stat] != defs.StatTypeInteger ||
+							!definition.IsResource() && definition.Default == nil {
+							return nil, fmt.Errorf("%s.%scheck.bonus.stat: %s must have a writable integer value", owner, prefix, stat)
+						}
+					}
 					rule.other = c.programs[owner+"."+prefix+"check."+rule.compare]
 					if rule.compare == "versus" && step.rollInfo != nil {
 						rule.opponentInfo, err = parseActionRollInfo(def.fields["roll_info"], rule.other)

@@ -20,7 +20,8 @@ var (
 
 func isPublicProgressError(message string) bool {
 	return message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
-		message == errPoolPrice.Error() || message == errActionStepStale.Error() || message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
+		message == errPoolPrice.Error() || message == errBonusPrice.Error() || message == errActionStepStale.Error() ||
+		message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
 }
 
 func actionProgressInvalid(session *Session, current *actionProgress, now time.Time) string {
@@ -88,7 +89,8 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	}
 	if c := current.Check; c != nil {
 		rule := steps[current.Step].check
-		if rule == nil || c.Retry && rule.retry == nil && !rule.poolChoice() || (len(c.Sides) == 2) != (rule.compare == "versus") {
+		if rule == nil || c.Bonus && rule.bonus == nil ||
+			c.Retry && !c.Bonus && rule.retry == nil && !rule.poolChoice() || (len(c.Sides) == 2) != (rule.compare == "versus") {
 			return "Рулсет изменился"
 		}
 		for _, side := range c.Sides {
@@ -209,6 +211,9 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	}
 	if errors.Is(err, errPoolPrice) {
 		return nil, errPoolPrice
+	}
+	if errors.Is(err, errBonusPrice) {
+		return nil, errBonusPrice
 	}
 	s.diagnosticActionResult(c, result, err, 0)
 	reason := "Ошибка при выполнении этапа"
