@@ -404,7 +404,13 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err != nil {
 		return err
 	}
-	if err := validateActionCallGraph(actions, s.Registry); err != nil {
+	// Admission needs the same periodic write paths as the final commit.
+	s.actionPlans = actions
+	s.expressions = c.programs
+	if err := s.compileMechanics(); err != nil {
+		return err
+	}
+	if err := s.validateActionCallGraph(); err != nil {
 		return err
 	}
 	grants, err := compileInheritedSources(actions, s.Registry.Objects)
@@ -414,7 +420,6 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err := c.checkCallSources(actions, s.Registry.Objects, grants); err != nil {
 		return err
 	}
-	s.actionPlans = actions
 	s.helpRadius = nil
 	for _, a := range actions {
 		if r := a.reaction; r != nil && r.Help != nil {
@@ -424,14 +429,10 @@ func (s *RulesetSnapshot) compileExpressions() error {
 			s.helpRadius[r.Help.Kind] = max(s.helpRadius[r.Help.Kind], r.Radius)
 		}
 	}
-	s.expressions = c.programs
 	for _, id := range defs.SortedIDs(s.SceneObjects) {
 		if _, err := s.decodeSceneObjectPreset(id, s.SceneObjects[id]); err != nil {
 			return fmt.Errorf("scene_object.%s: %w", id, err)
 		}
-	}
-	if err := s.compileMechanics(); err != nil {
-		return err
 	}
 	if err := s.validateAuraCalls(); err != nil {
 		return err

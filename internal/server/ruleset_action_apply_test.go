@@ -266,6 +266,78 @@ func TestCompoundTargetWriteBeforePayment(t *testing.T) {
 	}
 }
 
+func TestCompoundMandatoryWriteBeforeManualRoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation string
+	}{
+		{"periodic", `grant={effect="effect.stain", duration=6}`},
+		{"actor resource base", `apply={path="actor.stat.hp.base", formula="value + 1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActionFixture(t)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			ss := f.session
+			installCompoundRules(t, ss)
+			const original = `apply = {path = "target.stat.hp.current", formula = "value - max(0, result.raw - 5)"}`
+			src := strings.Replace(compoundRules, original, tc.operation, 1)
+			src = strings.Replace(src, "[action.combined_body]", "[action.combined_body]\ntarget_stats=[\"stat.strength\"]", 1)
+			ss.Ruleset = r1Import(t, executorRules+src+`
+[effect.stain]
+application = ["action"]
+kind = "periodic"
+apply = {path="target.stat.strength.base", formula="value - 1"}
+`)
+			req := &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "combined", TargetTokenID: "token-goblin", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+			ss.CombatSettings.ActionRollMode = "manual"
+			f.rng.values = []int{7, 6}
+			m, err := r1Prepare(f, "alice", req, nil)
+			if m != nil || !errors.Is(err, errActionTargetRejected) || len(ss.ActionHistory) != 0 || len(ss.PendingActions) != 0 ||
+				f.rng.next != 0 || ss.CharacterInstances["hero"].ResourceCurrent["beats"].Type() != "" {
+				t.Fatal("forbidden consequence reached the paid pause", err)
+			}
+			ss.CombatSettings.ActionRollMode = "automatic"
+			done := checkCommand(t, f, "gm", req, nil)
+			if done.Status != "completed" || f.rng.next != 2 || ss.CharacterInstances["hero"].ResourceCurrent["beats"].Integer() != 0 ||
+				(tc.name == "periodic") != (len(ss.CharacterInstances["goblin"].TimedEffects) == 1) {
+				t.Fatal("GM could not complete the same action")
+			}
+		})
+	}
+}
+
+func TestCompoundSelfResourceBeforeManualRoll(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	ss := f.session
+	ss.CharacterInstances["hero"] = WithActionAdded(ss.CharacterInstances["hero"], "combined")
+	const self = `
+[stat.beats]
+default = 1
+resource = true
+[action.combined]
+target = "self"
+cost = {beats = 1}
+steps = [
+  {id = "die", kind = "roll", name = "Проверка", formula = "1d8", next = "write"},
+  {id = "write", kind = "apply", apply = {path = "actor.stat.hp.base", formula = "value - 1"}, next = "end"},
+  {id = "end", kind = "finish"},
+]
+`
+	ss.Ruleset = r1Import(t, executorRules+self)
+	req := &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "combined"}
+	ss.CombatSettings.ActionRollMode = "manual"
+	m, err := r1Prepare(f, "alice", req, nil)
+	if m != nil || !errors.Is(err, errActionGMOnly) || f.rng.next != 0 || ss.CharacterInstances["hero"].ResourceCurrent["beats"].Type() != "" {
+		t.Fatal("an actor's initial resource requires GM rights before payment", err)
+	}
+	ss.Ruleset = r1Import(t, executorRules+strings.Replace(self, "hp.base", "hp.current", 1))
+	if m, err = r1Prepare(f, "alice", req, nil); err != nil || m == nil || m.progress == nil || f.rng.next != 0 {
+		t.Fatal("an actor's current resource must still allow the manual roll", err)
+	}
+}
+
 func TestCompoundCanSumBeforeOneWrite(t *testing.T) {
 	f := newActionFixture(t)
 	f.server.mu.Lock()

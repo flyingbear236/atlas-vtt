@@ -318,10 +318,16 @@ func TestWorkingDNDSheets(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	sheets := r1Sheets(t, f, loadWorkingDND(t, f))
+	if findActionPreview(t, sheets["mira"].ActionPreviews, "bolt").TargetAdmission {
+		t.Fatal("a spell allowed on visible characters should not query the target list")
+	}
 	for _, c := range weaponCases {
 		found := false
 		for _, p := range sheets[c.actor].ActionPreviews {
 			if p.ActionID == workingWeaponCase(c).action && p.SourceID == c.item+"_one" {
+				if !p.TargetAdmission {
+					t.Fatal("the map must check the nested weapon's NPC restriction", p.ActionID)
+				}
 				found = true
 				break
 			}

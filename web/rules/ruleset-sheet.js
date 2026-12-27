@@ -345,8 +345,7 @@ export function preparationQuoteText(quote,modeID,statDefinitions={},executionOv
  return parts.join(' · ');
 }
 
-// Target selection is purely local; only confirming a target enqueues the
-// authoritative action. No preliminary target request or network timer.
+// Only restricted choices need a server list. Selection never reserves a cost.
 export class ActionTargetPicker {
   constructor(execute,onError=()=>{}){
     this.execute=execute;this.onError=onError;this.request=null;this.onChange=null;this.onPreparationChange=null;
@@ -380,10 +379,19 @@ export class ActionTargetPicker {
 
   updateAdmissions(message){
     if(!this.request?.admission||message.sceneId!==this.request.sceneId||message.seq!==this.request.admission)return false;
+    if(message.error){
+      this.close('rejected');
+      this.onError(actionFeedback(message.error));
+      return true;
+    }
     this.request.allowed=new Set((message.targets||[]).map(target=>target.tokenId||target.characterId));
-    this.status.textContent=this.request.allowed.size?'Выберите доступную цель. Esc — отмена.':'Доступных целей нет. Esc — отмена.';
+    this.admissionHint(this.request.allowed.size?'Выберите доступную цель.':'Доступных целей нет.');
     this.onChange?.();
     return true;
+  }
+
+  admissionHint(message){
+    this.status.textContent=message+(this.required?'':' Пустое место — без цели.')+' Esc — отмена.';
   }
 
   acceptsTarget(targetId,tokenId=''){
@@ -406,7 +414,7 @@ export class ActionTargetPicker {
       return this.submit({...this.request.action});
     }
     if(!this.acceptsTarget(targetId,tokenId)){
-      this.status.textContent=this.request.allowed?'Выберите доступную цель.':'Проверяем допустимые цели.';
+      this.admissionHint(!this.request.allowed?'Проверяем допустимые цели.':this.request.allowed.size?'Цель недоступна. Выберите другую.':'Доступных целей нет.');
       return true;
     }
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};

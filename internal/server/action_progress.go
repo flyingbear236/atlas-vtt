@@ -16,10 +16,11 @@ var (
 	errActionStepStale     = errors.New("этап действия изменился")
 	errActionStepChoice    = errors.New("выберите один из предложенных вариантов")
 	errActionTargetNeeded  = errors.New("выберите цель действия")
+	errActionGMOnly        = errors.New("Для этого действия нужны права ГМа")
 )
 
 func isPublicProgressError(message string) bool {
-	return message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
+	return message == errActionGMOnly.Error() || message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
 		message == errPoolPrice.Error() || message == errBonusPrice.Error() || message == errActionStepStale.Error() ||
 		message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
 }

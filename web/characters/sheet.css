@@ -135,6 +135,10 @@
 @container (max-width: 285px){.character-source-equipped{font-size:9px;padding:3px 4px}}
 /* The target prompt is placed over the scene; the canvas remains clickable. */
 #stage .character-action-target-prompt{position:absolute;z-index:19;top:14px;left:50%;transform:translateX(-50%);width:min(440px,calc(100% - 24px));padding:10px 16px;background:var(--panel);border:1px solid var(--accent-border);border-radius:12px;box-shadow:0 10px 35px var(--shadow-ink);text-align:center;pointer-events:none}
+#app:has(.combat-hud:not([hidden],.collapsed)) #stage .character-action-target-prompt{
+ top:80px;
+ top:max(14px,calc(anchor(--turn-toggle bottom,72px) + 8px));
+}
 #stage .character-action-target-prompt strong{display:block;color:var(--text);font-size:18px;font-weight:750}
 #stage .character-action-target-prompt small{display:block;margin-top:4px;color:var(--muted);font-size:12px;line-height:1.4}
 #stage:has(.character-action-target-prompt:not([hidden])) canvas{cursor:crosshair}

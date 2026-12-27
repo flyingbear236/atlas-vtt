@@ -57,27 +57,46 @@ const (
 	targetGM
 )
 
-func (a *compiledAction) requiredAccess(block actionConsequences, stats map[string]defs.StatDefinition) targetWriteAccess {
-	var required targetWriteAccess
-	for _, write := range block.apply {
-		if write.path[0] != "target" {
-			continue
+func (a *compiledAction) requiredAccess(block actionConsequences, s *RulesetSnapshot) targetWriteAccess {
+	access := func(write *actionApply, direct bool) targetWriteAccess {
+		if objectWritePath(write.path, a.selector) {
+			return targetVisible
 		}
 		path := write.path[1:]
-		if len(path) >= 3 && path[0] == "stat" && stats[rulesource.Path(path[1:len(path)-1])].IsResource() {
+		if len(path) >= 3 && path[0] == "stat" && s.Registry.Stats[rulesource.Path(path[1:len(path)-1])].IsResource() {
 			if path[len(path)-1] == "base" {
 				return targetGM
 			}
-			continue
+			return targetVisible
 		}
-		field := rulesource.Path(path)
-		if a.targetStats[field] {
-			continue
+		if write.path[0] == "actor" || a.selector != "select(character)" {
+			return targetVisible
 		}
-		if a.npcTargetStats[field] {
-			required = max(required, targetNPCOrOwned)
-		} else {
-			required = targetOwned
+		// The action's allowlist only authorizes its own direct writes.
+		// A grant is checked independently by canApplyActionChange.
+		if direct {
+			field := rulesource.Path(path)
+			if a.targetStats[field] {
+				return targetVisible
+			}
+			if a.npcTargetStats[field] {
+				return targetNPCOrOwned
+			}
+		}
+		return targetOwned
+	}
+	var required targetWriteAccess
+	for _, write := range block.apply {
+		required = max(required, access(write, true))
+	}
+	if g := block.grant; g != nil {
+		if tick := s.Registry.mechanics.effects[g.effectID].periodic; tick != nil {
+			required = max(required, access(tick, false))
+		}
+	}
+	if area := block.area; area != nil && area.effectID != "" {
+		if tick := s.Registry.mechanics.effects[area.effectID].periodic; tick != nil && !s.areaPlayerWriteAllowed(tick) {
+			return targetGM
 		}
 	}
 	return required

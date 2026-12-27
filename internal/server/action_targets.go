@@ -48,6 +48,10 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["error"] = "Действие или источник недоступны"
 		return
 	}
+	if plan.targetAccess == targetGM && peerUsesPlayerProjection(p) && (len(plan.steps) > 0 || plan.spatialIn(a.scene)) {
+		response["error"] = errActionGMOnly.Error()
+		return
+	}
 	check := run.checkActionCombat
 	if !plan.spatialIn(a.scene) {
 		check = func() error { return run.chargeActionCosts(plan, request.ModeID) }
@@ -59,7 +63,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			response["error"] = err.Error()
 		} else {
 			s.diagnosticProjectionFailure("action.targets_cost_failed", session, request.CharacterID, err)
-			response["error"] = "action unavailable or calculation failed"
+			response["error"] = "Не удалось проверить стоимость действия"
 		}
 		return
 	}

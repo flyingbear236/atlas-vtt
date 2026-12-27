@@ -421,7 +421,8 @@ func (c actionCall) asks() bool {
 	return c.optional || len(c.candidates) > 1 || c.source == "choose" || c.target == "choose"
 }
 
-func validateActionCallGraph(plans map[string]compiledAction, registry RulesetRegistry) error {
+func (s *RulesetSnapshot) validateActionCallGraph() error {
+	plans := s.actionPlans
 	depths := make(map[string]int, len(plans))
 	budgets := make(map[string]callBudget, len(plans))
 	visiting := map[string]bool{}
@@ -453,7 +454,7 @@ func validateActionCallGraph(plans map[string]compiledAction, registry RulesetRe
 				if !ok {
 					return 0, fmt.Errorf("action.%s step %s: unknown executable action.%s", id, step.id, candidate.actionID)
 				}
-				if err := validateActionCallCandidate(parent, child, step.call, candidate, registry.Objects); err != nil {
+				if err := validateActionCallCandidate(parent, child, step.call, candidate, s.Registry.Objects); err != nil {
 					return 0, fmt.Errorf("action.%s step %s: %w", id, step.id, err)
 				}
 				next, err := visit(candidate.actionID, depth+1)
@@ -470,7 +471,7 @@ func validateActionCallGraph(plans map[string]compiledAction, registry RulesetRe
 		if height > maxActionCallDepth {
 			return 0, fmt.Errorf("action.%s exceeds call depth %d", id, maxActionCallDepth)
 		}
-		budget, err := actionBudget(parent, budgets, registry.Stats)
+		budget, err := s.actionBudget(parent, budgets)
 		if err != nil {
 			return 0, fmt.Errorf("action.%s: %w", id, err)
 		}
@@ -562,14 +563,14 @@ func (b *callBudget) include(other callBudget) {
 	b.results = max(b.results, other.results)
 }
 
-func actionBudget(plan compiledAction, children map[string]callBudget, stats map[string]defs.StatDefinition) (callBudget, error) {
+func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]callBudget) (callBudget, error) {
 	if len(plan.steps) == 0 {
-		required := plan.requiredAccess(plan.direct, stats)
+		required := plan.requiredAccess(plan.direct, s)
 		// Without a fallback the action can finish without any outcome.
 		if n := len(plan.outcomes); n > 0 && plan.outcomes[n-1].when == nil {
 			common := targetGM
 			for _, outcome := range plan.outcomes {
-				common = min(common, plan.requiredAccess(outcome.consequences, stats))
+				common = min(common, plan.requiredAccess(outcome.consequences, s))
 			}
 			required = max(required, common)
 		}
@@ -598,7 +599,7 @@ func actionBudget(plan compiledAction, children map[string]callBudget, stats map
 		b.results += len(step.locals)
 		switch step.kind {
 		case "apply":
-			b.access = max(b.access, plan.requiredAccess(step.consequences, stats))
+			b.access = max(b.access, plan.requiredAccess(step.consequences, s))
 		case "branch", "calculate", "choice", "roll":
 			b.results++
 			if step.check != nil {
@@ -636,7 +637,7 @@ func actionBudget(plan compiledAction, children map[string]callBudget, stats map
 				child.include(children[candidate.actionID])
 				child.access = min(child.access, children[candidate.actionID].access)
 			}
-			if step.call.target == "same" && !step.call.optional && len(step.program.Dependencies) == 0 && count > 0 {
+			if (step.call.target == "same" || child.access == targetGM) && !step.call.optional && len(step.program.Dependencies) == 0 && count > 0 {
 				b.access = max(b.access, child.access)
 			}
 			b.calls += count * (1 + child.calls)

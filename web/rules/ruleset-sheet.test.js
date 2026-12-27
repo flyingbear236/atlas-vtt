@@ -53,8 +53,32 @@ test('a filtered action waits for the current admissions and checks the chosen t
  assert.equal(picker.updateAdmissions({sceneId:'scene',seq:4,targets}),true);
  picker.choose('victim','wrong');
  assert.deepEqual(executions,[]);
+ assert.match(picker.status.textContent,/Цель недоступна/);
  picker.choose('victim','right');
  assert.deepEqual(executions,[['scene',{...action,target:{characterId:'victim'},targetTokenId:'right'}]]);
+});
+
+test('an optional action still accepts empty space when no character is eligible',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('scene',action,'select(character)',{admission:5});
+ picker.updateAdmissions({sceneId:'scene',seq:5,targets:[]});
+ picker.choose('victim');
+ assert.match(picker.status.textContent,/Пустое место/);
+ picker.choose();
+ assert.deepEqual(executions,[['scene',action]]);
+});
+
+test('only a current admission rejection ends selection and explains the refusal',t=>{
+ const {picker,executions}=fixture(t),errors=[];
+ picker.onError=reason=>errors.push(reason);
+ picker.open('scene',action,'select(character)',{spatial:true,admission:5});
+ const error='Для этого действия нужны права ГМа';
+ picker.updateAdmissions({sceneId:'scene',seq:4,error});
+ assert.ok(picker.request);
+ picker.updateAdmissions({sceneId:'scene',seq:5,error});
+ assert.equal(picker.request,null);
+ assert.deepEqual(errors,[error]);
+ assert.deepEqual(executions,[]);
 });
 
 test('resource notices hide internal operation names and distinguish other failures',()=>{

@@ -213,6 +213,7 @@ const browserWorkingDNDWeapon = `async () => {
  card('weapon_shoot','bow_backup').querySelector('.character-source-roll-content').click();
  await wait(()=>query('.character-action-target-prompt:not([hidden])'),'target prompt');
  const target=await wait(()=>received.flatMap(m=>Object.values(m.tokens||m.state?.tokens||{})).find(t=>t.name==='Скелет'),'visible skeleton');
+ await wait(()=>received.some(m=>m.type==='actionTargets'&&m.targets?.some(t=>t.tokenId===target.id)),'eligible skeleton');
  const view=await wait(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('atlas-viewport-v1/')))||'null'),'saved map center');
  const board=query('#board'),rect=board.getBoundingClientRect();
  const x=rect.left+query('#workspace').getBoundingClientRect().width/2+(target.x-view.cx)*view.scale;

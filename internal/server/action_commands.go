@@ -441,6 +441,11 @@ func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) er
 	if offMap {
 		a.offMapActor, a.offMapTarget = req.CharacterID, req.Target.CharacterID
 	}
+	// Self and point actions have no explicit character target. An atomic
+	// action with an omitted optional character skips its target writes.
+	if req.Target == nil && plan.selector != "select(character)" && plan.targetAccess == targetGM && peerUsesPlayerProjection(a.peer) {
+		return errActionGMOnly
+	}
 	if req.Target != nil && !a.allowsTargetWrites(plan.targetAccess, req.Target) {
 		return errActionTargetRejected
 	}
