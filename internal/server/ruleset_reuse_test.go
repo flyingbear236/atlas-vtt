@@ -19,7 +19,7 @@ import (
 const dndBeforeR1 = "testdata/dnd2024/before-r1.toml"
 const dndAfterR1 = "testdata/dnd2024/after-r1.toml"
 
-func r1Read(t *testing.T, name string) string {
+func r1Read(t testing.TB, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(name)
 	if err != nil {
@@ -28,7 +28,7 @@ func r1Read(t *testing.T, name string) string {
 	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }
 
-func r1Install(t *testing.T, f diceCommandFixture, rs RulesetSnapshot, actor, target string) EffectiveRegistry {
+func r1Install(t testing.TB, f diceCommandFixture, rs RulesetSnapshot, actor, target string) EffectiveRegistry {
 	t.Helper()
 	reg, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: rs.Registry})
 	if err != nil {
@@ -132,6 +132,11 @@ func observeWeapon(t *testing.T, f diceCommandFixture, rs RulesetSnapshot, c wea
 		r1Resource(f, c.target, "hp", 2)
 	}
 	f.rng.values = c.dice
+	return playWeapon(t, f, c)
+}
+
+func playWeapon(t testing.TB, f diceCommandFixture, c weaponCase) weaponObservation {
+	t.Helper()
 	var o weaponObservation
 	p := checkCommand(t, f, "alice", r1Request(c), nil)
 	for p.Status == "waiting" {

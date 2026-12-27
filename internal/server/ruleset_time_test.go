@@ -13,7 +13,7 @@ import (
 
 func installTimeExample(t *testing.T, ss *Session) {
 	t.Helper()
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-effects.toml")
+	data, err := os.ReadFile("testdata/diagnostics/effects.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestTimedEffectUnlimitedAndGMRemoval(t *testing.T) {
 func TestExplicitTickIntervalAndFinalPartialTurn(t *testing.T) {
 	ss, m := executorSession(t)
 	installTimeExample(t, ss)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-effects.toml")
+	data, err := os.ReadFile("testdata/diagnostics/effects.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

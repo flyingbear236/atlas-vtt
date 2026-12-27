@@ -20,7 +20,7 @@ import (
 
 const workingDNDPath = "examples/definitions/ATLAS-DnD-2024-v3.toml"
 
-func workingDNDEntries(t *testing.T) map[string][]byte {
+func workingDNDEntries(t testing.TB) map[string][]byte {
 	t.Helper()
 	files := map[string][]byte{filepath.Base(workingDNDPath): []byte(r1Read(t, workingDNDPath))}
 	for _, name := range []string{
@@ -35,7 +35,7 @@ func workingDNDEntries(t *testing.T) map[string][]byte {
 	return files
 }
 
-func importWorkingDND(t *testing.T, f diceCommandFixture, files map[string][]byte) (RulesetSnapshot, error) {
+func importWorkingDND(t testing.TB, f diceCommandFixture, files map[string][]byte) (RulesetSnapshot, error) {
 	t.Helper()
 	a, err := plainArchive(t, files)
 	if err != nil {
@@ -51,7 +51,7 @@ func importWorkingDND(t *testing.T, f diceCommandFixture, files map[string][]byt
 }
 
 // Each r1Install call seeds fresh heroes and creates independent presets.
-func loadWorkingDND(t *testing.T, f diceCommandFixture, edit ...func(string) string) RulesetSnapshot {
+func loadWorkingDND(t testing.TB, f diceCommandFixture, edit ...func(string) string) RulesetSnapshot {
 	t.Helper()
 	files := workingDNDEntries(t)
 	name := filepath.Base(workingDNDPath)
@@ -88,7 +88,7 @@ func dndStartCombat(t *testing.T, f diceCommandFixture) {
 	}
 }
 
-func dndIskaAction(t *testing.T, f diceCommandFixture, action string) {
+func dndIskaAction(t testing.TB, f diceCommandFixture, action string) {
 	t.Helper()
 	req := &ActionExecutionRequest{CharacterID: "iska", ActorTokenID: "token-a", ActionID: action, ModeID: "use"}
 	commit, err := r1Prepare(f, "alice", req, nil)

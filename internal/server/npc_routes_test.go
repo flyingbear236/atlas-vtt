@@ -101,7 +101,7 @@ func TestNPCBacklogDefersTheSameCommandWithoutCommittingIt(t *testing.T) {
 
 func TestNPCScheduleStaticSurfaceAndPureRead(t *testing.T) {
 	s, ss, scene, npc := npcTestScene(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

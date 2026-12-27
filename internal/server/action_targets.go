@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 
 	defs "planar/internal/definition"
@@ -139,9 +140,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 				// Each token can have its own geometry and modifiers.
 				delete(seen, id)
 			}
-			var probe actionExecution
-			if probe.prepare(session, p.sceneID, p.member, candidate, nil) != nil ||
-				probe.checkSpatial(plan, candidate) != nil || probe.checkTargetAdmission(plan) != nil {
+			if !run.admitsCandidate(a.scene, p.member, plan, candidate) {
 				return
 			}
 		}
@@ -164,4 +163,41 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.CharacterID, b.CharacterID), cmp.Compare(a.ItemID, b.ItemID), cmp.Compare(a.TokenID, b.TokenID))
 	})
 	response["targets"] = options
+}
+
+// The picker has already authenticated the actor, checked the grant and
+// prepared the source without a target. Resolve the individual path before
+// deciding whether that actor projection still applies.
+func (r *actionExecution) admitsCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) bool {
+	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap}
+	probe.plan.SceneID = scene.ID
+	probe.result.ActionID = req.ActionID
+	if probe.resolveSpatial(r.session, scene, member, plan, req) != nil {
+		return false
+	}
+	state := r.actorState
+	var bindings map[string]any
+	if len(probe.spatialEffects.Actor) == 0 {
+		bindings = maps.Clone(r.frame.Bindings)
+	} else {
+		actor := r.session.CharacterInstances[req.CharacterID]
+		var err error
+		preset := r.registry.Presets[actor.PresetID]
+		state, err = projectSpatialCharacterStats(actor, &preset, r.registry, probe.spatialEffects.Actor, nil)
+		if err != nil {
+			return false
+		}
+		bindings, _, err = bindCharacterActionSource(actor, state, r.registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID}, plan.callOnly)
+		if err != nil {
+			return false
+		}
+		bindReactionParameters(bindings, plan.reaction, nil)
+	}
+	probe.refs = map[string]ActionInstanceRef{}
+	if probe.bindTarget(scene, member, plan.selector, req.Target, bindings, state) != nil {
+		return false
+	}
+	probe.frame = r.session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, nil, state.activeEffects)
+	probe.frame.effectOverrides = r.frame.effectOverrides
+	return probe.checkSpatial(plan, req) == nil && probe.checkTargetAdmission(plan) == nil
 }

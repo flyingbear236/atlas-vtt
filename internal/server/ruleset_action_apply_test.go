@@ -100,6 +100,44 @@ func installCompoundRules(t *testing.T, ss *Session) {
 	ss.CharacterInstances["hero"] = hero
 }
 
+func TestAtlasPreparationReuse(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	installCompoundRules(t, f.session)
+	var shared actionPreparation
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "combined", TargetTokenID: "token-goblin", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	prepare := func() *actionExecution {
+		t.Helper()
+		run := &actionExecution{callContext: &actionCallContext{preparation: &shared}}
+		if err := run.prepare(f.session, f.sceneA.ID, f.session.Members["alice"], req, f.rng); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	first := prepare()
+	first.frame.Bindings["local.marker"] = true
+	second := prepare()
+	same := func(a, b map[string]*statCalculationTrace) bool {
+		return a != nil && reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+	}
+	if !same(first.statTraces, second.statTraces) || !same(first.targetStatTraces, second.targetStatTraces) || second.frame.Bindings["local.marker"] != nil {
+		t.Fatal("unchanged projections should be reused with fresh bindings")
+	}
+	req.Target, req.TargetTokenID = &ActionInstanceRef{CharacterID: "bob-hero"}, "token-bob-hero"
+	other := prepare()
+	if !same(first.statTraces, other.statTraces) || same(first.targetStatTraces, other.targetStatTraces) || other.refs["target"].CharacterID != "bob-hero" {
+		t.Fatal("changed target must have its own projection and address")
+	}
+	actor := f.sceneA.Tokens[req.ActorTokenID]
+	actor.OwnerIDs = []string{"bob"}
+	f.sceneA.Tokens[actor.ID] = actor
+	run := &actionExecution{callContext: &actionCallContext{preparation: &shared}}
+	if err := run.prepare(f.session, f.sceneA.ID, f.session.Members["alice"], req, f.rng); err == nil || f.rng.next != 0 {
+		t.Fatalf("cached projection bypassed ownership or rolled dice: %v", err)
+	}
+}
+
 func TestCompoundBudgetKeepsCompletedChild(t *testing.T) {
 	f := newActionFixture(t)
 	f.server.mu.Lock()
@@ -350,9 +388,9 @@ func TestCompoundValidationAndRepeatLimit(t *testing.T) {
 	installCompoundRules(t, f.session)
 	f.session.CharacterInstances["hero"] = WithStatOverride(f.session.CharacterInstances["hero"], "repetitions", defs.IntegerStatValue(9))
 	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members["alice"]}
-	req := ActionExecutionRequest{CharacterID: "hero", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
-	if _, err := f.server.prepareAction(f.session, p, Command{SceneID: p.sceneID, Action: &req}, "alice:limit", strings.Repeat("a", 64)); err == nil {
-		t.Fatal("accepted too many repeats")
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	if _, err := f.server.prepareAction(f.session, p, Command{SceneID: p.sceneID, Action: &req}, "alice:limit", strings.Repeat("a", 64)); err == nil || !strings.Contains(err.Error(), "call count") {
+		t.Fatal("expected repeat limit before payment", err)
 	}
 	if len(f.session.ActionHistory) != 0 || f.rng.next != 0 || f.session.CharacterInstances["hero"].ResourceCurrent["beats"].Type() != "" {
 		t.Fatal("an invalid count charged or rolled")
@@ -360,5 +398,34 @@ func TestCompoundValidationAndRepeatLimit(t *testing.T) {
 	req.ActionID = "loose"
 	if _, err := ExecuteRulesetAction(f.session, p.sceneID, p.member, req, f.rng); err == nil || errors.Is(err, errBudgetInsufficient) {
 		t.Fatalf("internal action is independently executable: %v", err)
+	}
+}
+
+// Two bounded groups use the same child. A miss still consumes one charge.
+func TestCompoundNineOutcomes(t *testing.T) {
+	f := newActionFixture(t)
+	ss := f.session
+	installCompoundRules(t, ss)
+	src := strings.Replace(compoundRules, "default = 3", "default = 9", 1)
+	src = strings.Replace(src, `count = "stat.repetitions"`, `count = "8"`, 1)
+	src = strings.Replace(src, `action = "action.loose"}], next = "done"}`, `action = "action.loose"}], next = "last"},
+ {id="last", kind="call", name="Last", count="1", commit="each", source="none", target="same", candidates=[{id="shot", action="action.loose"}], next="done"}`, 1)
+	rs, err := ParseRulesetTOML([]byte(executorRules + src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	f.rng.values = []int{2, 0, 2, 0, 2, 0, 2, 0, 2}
+	req := ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	done := checkCommand(t, f, "alice", &req, nil)
+	hero := ss.CharacterInstances["hero"]
+	if done.Status != "completed" || done.Compound == nil || done.Compound.Calls != 9 || len(done.Compound.History) != 9 ||
+		f.rng.next != 9 || hero.ResourceCurrent["loads"].Integer() != 0 || hero.ResourceCurrent["beats"].Integer() != 0 || ss.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 12 {
+		t.Fatal("incorrect 8+1 shots", done.Status, done.Compound, f.rng.next, hero.ResourceCurrent, ss.CharacterInstances["goblin"].ResourceCurrent)
+	}
+	for i, child := range done.Compound.History {
+		if child.Outcome == nil || child.Outcome.ID != []string{"success", "fail"}[i%2] {
+			t.Fatalf("shot %d: %+v", i+1, child.Outcome)
+		}
 	}
 }

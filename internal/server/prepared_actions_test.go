@@ -86,7 +86,7 @@ type preparedEntryOptions struct {
 func testPreparedEntry(t *testing.T, options preparedEntryOptions) {
 	t.Helper()
 	ss, sc, member := movementFixture(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestPreparedSightKeepsOcclusionAndPaidHeading(t *testing.T) {
 	if !reactionSees(ss, scene, owner, target) {
 		t.Fatal("an open door should restore sight")
 	}
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,39 @@
+[stat.athletics]
+name = "Атлетика"
+default = 3
+
+[effect.ring]
+application = ["equipment"]
+target = "stat.athletics"
+formula = "target + 1"
+stack = "repeat"
+
+[effect.training]
+name = "Мастерство"
+application = ["character"]
+target = "action.lab.skill.roll"
+when = "actor.training.ready"
+formula = "target + 3"
+
+[effect.aim]
+application = ["character"]
+target = "action.weapon.strike.hit.roll"
+when = "action.target.stat.athletics > 0"
+formula = "target + 1"
+
+[object.ring]
+effects = ["effect.ring"]
+
+[action.lab.skill]
+roll = "1d20 + stat.athletics"
+
+[action.weapon.strike.hit]
+target = "select(character)"
+roll = "1d20"
+
+[character.tester]
+name = "Tester"
+training.ready = true
+actions = ["action.lab.skill", "action.weapon.strike.hit"]
+effects = ["effect.training", "effect.aim"]
+inventory = [{id="ring-a", object="object.ring", equipped=true}, {id="ring-b", object="object.ring", equipped=true}]

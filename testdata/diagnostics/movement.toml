@@ -1,0 +1,12 @@
+[stat.speed]
+default = 30
+
+[stat.movement]
+type = "integer"
+resource = true
+movement = true
+default.formula = "floor(stat.speed * 3048 / 10)"
+
+[character.runner]
+name = "Runner"
+stat.speed.base = 30

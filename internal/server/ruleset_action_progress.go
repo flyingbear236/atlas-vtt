@@ -109,6 +109,7 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
+	preparation        *actionPreparation
 	unpublished        *ActionExecutionResult
 	args               []callExpression
 	parent             *actionProgress
@@ -206,6 +207,13 @@ func (r *actionExecution) bindPaidActor() error {
 	}
 	draft := r.plan.replacements[r.refs["actor"].CharacterID]
 	preset := r.registry.Presets[draft.PresetID]
+	// Do not write post-payment trace entries into a shared pre-payment projection.
+	if r.callContext != nil && r.callContext.preparation != nil {
+		r.statTraces = make(map[string]*statCalculationTrace)
+		if r.result.Target != nil && *r.result.Target == r.refs["actor"] && len(r.spatialEffects.Actor) == 0 && len(r.spatialEffects.Target) == 0 {
+			r.targetStatTraces = r.statTraces
+		}
+	}
 	state, err := projectSpatialCharacterStats(draft, &preset, r.registry, r.spatialEffects.Actor, r.statTraces)
 	if err != nil {
 		return err

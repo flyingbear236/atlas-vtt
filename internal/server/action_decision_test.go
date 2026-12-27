@@ -465,39 +465,49 @@ func TestWorkingDNDTargetAdmission(t *testing.T) {
 	actor := f.sceneA.Tokens["token-a"]
 	foe.X, foe.Y = actor.X+1, actor.Y
 	f.sceneA.Tokens[foe.ID] = foe
+	other := foe
+	other.ID, other.CharacterInstanceID, other.X = "other", "radan", actor.X+2
+	f.sceneA.Tokens[other.ID] = other
 	f.sceneA.rebuildRuntime()
+	rebuildCharacterReferences(f.session)
 	dndStartCombat(t, f)
 	f.rng.values = []int{14, 2, 4}
 	ss := f.session
 	peer := dndPeer(ss, f.sceneA, "alice", "token-a")
 	req := &ActionExecutionRequest{ActionID: "heroes.aid", CharacterID: "mira", ActorTokenID: "token-a", ModeID: "use"}
-	offered := func() bool {
+	checkTargets := func(want string) {
+		t.Helper()
 		f.server.sendActionTargets(ss, peer, Command{SceneID: f.sceneA.ID, Action: req})
 		message := (<-peer.out).(map[string]any)
 		options, ok := message["targets"].([]actionTargetOption)
-		if !ok {
-			t.Fatalf("no preview: %v", message)
+		if !ok || want == "" && len(options) != 0 || want != "" && (len(options) != 1 || options[0].TokenID != want) {
+			t.Fatalf("expected only %q, got %v", want, message)
 		}
-		for _, option := range options {
-			if option.TokenID == "victim" {
-				return true
-			}
-		}
-		return false
 	}
-	if offered() {
-		t.Fatal("healthy character was offered for stabilization")
-	}
+	checkTargets("")
+	r1Resource(f, "radan", "hp", 0)
+	checkTargets("other")
+	r1Resource(f, "radan", "hp", 1)
 	r1Resource(f, "iska", "hp", 0)
-	if !offered() {
-		t.Fatal("dying character missing from target preview")
-	}
+	checkTargets("victim")
 	aid := *req
 	aid.Target, aid.TargetTokenID = &ActionInstanceRef{CharacterID: "iska"}, "victim"
+	// A preview cannot reserve the actor's action or the target's eligibility.
+	r1Resource(f, "mira", "act", 0)
+	if _, err := r1Prepare(f, "alice", &aid, nil); err == nil || f.rng.next != 0 || ss.CharacterInstances["mira"].ResourceCurrent["act"].Integer() != 0 {
+		t.Fatal("stale price", err)
+	}
+	r1Resource(f, "mira", "act", 1)
+	r1Resource(f, "iska", "hp", 1)
+	if _, err := r1Prepare(f, "alice", &aid, nil); err == nil || f.rng.next != 0 || ss.CharacterInstances["mira"].ResourceCurrent["act"].Integer() != 1 {
+		t.Fatal("stale eligibility", err)
+	}
+	r1Resource(f, "iska", "hp", 0)
 	if p := checkCommand(t, f, "alice", &aid, nil); p.Status != "completed" || f.rng.next != 1 ||
-		ss.CharacterInstances["iska"].ResourceCurrent["hp"].Integer() != 0 || offered() {
+		ss.CharacterInstances["iska"].ResourceCurrent["hp"].Integer() != 0 {
 		t.Fatal("stabilization did not leave the target stable at zero hit points", p.Status)
 	}
+	checkTargets("")
 	status := func() *CombatStatus {
 		c := ss.CharacterInstances["iska"]
 		preset := reg.Presets[c.PresetID]

@@ -27,7 +27,7 @@ func findActionPreview(t *testing.T, list []ActionPreview, actionID string) Acti
 }
 
 func TestActionPreviewUpdatesAfterEquipmentAndCondition(t *testing.T) {
-	source, err := os.ReadFile("examples/definitions/ruleset-v04-playground.toml")
+	source, err := os.ReadFile("testdata/diagnostics/preview.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestActionPreviewUpdatesAfterEquipmentAndCondition(t *testing.T) {
 }
 
 func TestActionPreviewDoesNotAssumeSelectedTarget(t *testing.T) {
-	source, err := os.ReadFile("examples/definitions/ruleset-v04-playground.toml")
+	source, err := os.ReadFile("testdata/diagnostics/preview.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

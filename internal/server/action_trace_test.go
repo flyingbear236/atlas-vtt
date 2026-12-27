@@ -12,14 +12,13 @@ import (
 	geom "planar/internal/geometry"
 )
 
-func traceFixture(t *testing.T) (*Session, *Member, *Scene) {
+func traceRules(t *testing.T) string {
 	t.Helper()
-	ss, m, sc := spatialFixture(t)
-	raw, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	raw, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Replace(string(raw), `actions = ["action.darkness"]`, `actions = ["action.darkness", "action.trace_test", "action.trace_steps", "action.open_door"]`, 1) + `
+	return strings.Replace(string(raw), `actions = ["action.darkness"]`, `actions = ["action.darkness", "action.trace_test", "action.trace_steps", "action.open_door"]`, 1) + `
 [effect.trace_penalty]
 application = ['action']
 kind = 'modifier'
@@ -45,7 +44,12 @@ range = {formula='3',unit='m'}
 spatial_category = 'touch'
 door = 'open'
 `
-	rs, err := ParseRulesetTOML([]byte(text))
+}
+
+func traceFixture(t *testing.T) (*Session, *Member, *Scene) {
+	t.Helper()
+	ss, m, sc := spatialFixture(t)
+	rs, err := ParseRulesetTOML([]byte(traceRules(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,5 +305,40 @@ func TestDirectionalActionAndEffects(t *testing.T) {
 	sc.Floors[ref.FloorID] = floor
 	if _, err := traceSpatialAction(ss, sc, ref.FloorID, a, b, policy); err == nil {
 		t.Fatal("canonicalization changed blocking direction")
+	}
+}
+
+func TestTargetCandidatePathEffects(t *testing.T) {
+	ss, m, sc := traceFixture(t)
+	// Two tokens of one character on opposite sides of a barrier, plus
+	// a hidden alias. Neither candidate order nor character ID decides admission.
+	for id, x := range map[string]float64{"alias": 10, "hidden": 8} {
+		tok := sc.Tokens["t"]
+		tok.ID, tok.X, tok.Hidden = id, x, id == "hidden"
+		sc.Tokens[id] = tok
+	}
+	sc.rebuildRuntime()
+	rebuildCharacterReferences(ss)
+	server := testServer(t, t.TempDir())
+	p := dndPeer(ss, sc, m.ID, "a")
+	req := &ActionExecutionRequest{ActionID: "trace_test", ActorTokenID: "a", CharacterID: "hero"}
+	for _, field := range []string{"stat.strength", "target.stat.strength"} {
+		const section = "[action.trace_test]"
+		condition := section + `
+target_when = "target.id != actor.id AND ` + field + ` == 10"`
+		ss.Ruleset = r1Import(t, strings.Replace(traceRules(t), section, condition, 1))
+		props := board.ObstacleProperties{}
+		if field == "stat.strength" {
+			props.ActorEffects = &[]string{"trace_penalty"}
+		} else {
+			props.TargetEffects = &[]string{"trace_penalty"}
+		}
+		traceBarrier(sc, props, "window")
+		server.sendActionTargets(ss, p, Command{SceneID: sc.ID, Action: req})
+		msg := (<-p.out).(map[string]any)
+		options, _ := msg["targets"].([]actionTargetOption)
+		if len(options) != 1 || options[0].TokenID != "alias" {
+			t.Fatal(field, msg)
+		}
 	}
 }

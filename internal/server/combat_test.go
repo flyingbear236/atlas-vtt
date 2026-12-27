@@ -352,7 +352,7 @@ func TestInvalidCostScopeAndNonNumericCost(t *testing.T) {
 
 func movementFixture(t *testing.T) (*Session, *Scene, *Member) {
 	t.Helper()
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestMovementRulesetMarkerAndCost(t *testing.T) {
 	if err != nil || max != 9144 {
 		t.Fatalf("30 ft: %d %v", max, err)
 	}
-	data, _ := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, _ := os.ReadFile("testdata/diagnostics/movement.toml")
 	for _, invalid := range []string{string(data) + "\n[stat.other]\nname = \"Other\"\nresource = true\nmovement = true\ndefault = 1\n", strings.Replace(string(data), "resource = true", "resource = false", 1), strings.Replace(string(data), "type = \"integer\"", "type = \"boolean\"", 1), strings.Replace(string(data), "movement = true", "movement = 1", 1)} {
 		if _, err := ParseRulesetTOML([]byte(invalid)); err == nil {
 			t.Fatal("invalid movement marker accepted")
@@ -525,7 +525,7 @@ func TestPaidRotationRuleAndSourceEdit(t *testing.T) {
 	if rulesetTurnCost(ss) != nil {
 		t.Fatal("turn must be free by default")
 	}
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestPaidRotationRuleAndSourceEdit(t *testing.T) {
 
 func TestPaidRotationAtomicManoeuvre(t *testing.T) {
 	ss, scene, member := movementFixture(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

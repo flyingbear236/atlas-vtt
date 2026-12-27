@@ -54,7 +54,7 @@ func TestActionShortcutMetadataFromEditorToCharacterSheet(t *testing.T) {
 }
 
 func TestMechanicEditsPreserveDefinitionsAndCompileLinkedChanges(t *testing.T) {
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	data, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestMechanicEditOrderedAppliesAndCostScope(t *testing.T) {
 }
 
 func TestVisionSourceEdits(t *testing.T) {
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	data, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

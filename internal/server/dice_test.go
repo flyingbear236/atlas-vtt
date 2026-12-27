@@ -29,7 +29,7 @@ type diceCommandFixture struct {
 	characterID    string
 }
 
-func newDiceCommandFixture(t *testing.T) diceCommandFixture {
+func newDiceCommandFixture(t testing.TB) diceCommandFixture {
 	t.Helper()
 	root := t.TempDir()
 	server := testServer(t, root)

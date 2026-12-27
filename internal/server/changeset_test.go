@@ -171,7 +171,7 @@ func TestCampaignStoreChangeSetCommands(t *testing.T) {
 	}
 	before := loadSnapshot()
 	action := Command{Type: "actionExecute", SceneID: scene.ID, Client: "compound", Seq: 1, ActionGeneration: ss.ActionGeneration,
-		Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
+		Action: &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}}
 	store.fail, f.rng.values = true, []int{4, 5}
 	s.command(ss, player, action)
 	if len(ss.ActionHistory) != 0 || ss.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 27 ||

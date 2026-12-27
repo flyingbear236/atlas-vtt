@@ -15,7 +15,7 @@ import (
 func maneuverFixture(t *testing.T, block bool) (*Session, *Scene, *Member) {
 	t.Helper()
 	ss, sc, member := movementFixture(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestRealtimeAuraStartsCombatAtContact(t *testing.T) {
 
 func TestManeuverRepricesAfterCrossingAnAura(t *testing.T) {
 	ss, sc, member := maneuverFixture(t, false)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-movement.toml")
+	data, err := os.ReadFile("testdata/diagnostics/movement.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

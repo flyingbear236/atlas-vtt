@@ -1,0 +1,47 @@
+[stat.hp]
+default = 100
+resource = true
+[stat.defense]
+name = "Защита"
+default = 10
+[stat.sight]
+default = true
+
+[effect.regeneration]
+application = ["action"]
+kind = "periodic"
+apply = {path="target.stat.hp.current", formula="value + source.heal"}
+[effect.blind]
+application = ["action"]
+target = "stat.sight"
+formula = "false"
+[effect.guard]
+application = ["action"]
+target = "stat.defense"
+formula = "target + 2"
+[effect.shield]
+application = ["action"]
+target = "stat.defense"
+formula = "target + 5"
+
+[action.drink]
+target = "self"
+consume = "source"
+grant = {effect="effect.regeneration", duration="source.seconds"}
+[action.guard]
+target = "self"
+grant = {effect="effect.guard", duration=6}
+[action.shield]
+target = "self"
+grant = {effect="effect.shield", duration=12}
+[object.flask]
+actions = ["action.drink"]
+heal = 3
+seconds = 18
+[character.hero]
+name = "Hero"
+stat.hp.current = 10
+actions = ["action.guard", "action.shield"]
+inventory = [{id="flask-1", object="object.flask", equipped=true}, {id="flask-2", object="object.flask", equipped=true}]
+[character.other]
+name = "Other"

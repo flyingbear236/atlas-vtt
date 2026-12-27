@@ -364,6 +364,35 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 	return "", nil
 }
 
+// Only compoundExecution owns this snapshot. No frame, target address,
+// authorization decision or roll is retained across calls or commands.
+type actionPreparation struct {
+	registry      EffectiveRegistry
+	actor, target preparedCharacter
+}
+
+type preparedCharacter struct {
+	state  EffectiveCharacter
+	traces map[string]*statCalculationTrace
+}
+
+// Path effects belong to a particular token pair. Never store their projections.
+func (saved *preparedCharacter) project(instance CharacterInstance, registry EffectiveRegistry, grants []EffectGrant, trace bool) (EffectiveCharacter, map[string]*statCalculationTrace, error) {
+	if saved != nil && len(grants) == 0 && saved.state.ID == instance.ID && instance.ID != "" {
+		return saved.state, saved.traces, nil
+	}
+	var traces map[string]*statCalculationTrace
+	if trace {
+		traces = make(map[string]*statCalculationTrace)
+	}
+	preset := registry.Presets[instance.PresetID]
+	state, err := projectSpatialCharacterStats(instance, &preset, registry, grants, traces)
+	if err == nil && saved != nil && len(grants) == 0 {
+		*saved = preparedCharacter{state, traces}
+	}
+	return state, traces, err
+}
+
 func (r *actionExecution) prepare(session *Session, sceneID string, member *Member, req ActionExecutionRequest, rng dice.DiceRNG) error {
 	r.result.diagnosticStage = "authentication"
 	if session == nil || member == nil {
@@ -416,9 +445,22 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		}
 	}
 	r.result.diagnosticStage = "registry"
-	registry, err := rollRegistry(session)
-	if err != nil {
-		return err
+	var shared *actionPreparation
+	if r.callContext != nil {
+		shared = r.callContext.preparation
+	}
+	var registry EffectiveRegistry
+	if shared != nil && shared.registry.Actions != nil {
+		registry = shared.registry
+	} else {
+		var err error
+		registry, err = rollRegistry(session)
+		if err != nil {
+			return err
+		}
+		if shared != nil {
+			shared.registry = registry
+		}
 	}
 	r.result.diagnosticStage = "spatial"
 	if err := r.resolveSpatial(session, scene, member, plan, req); err != nil {
@@ -429,13 +471,17 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		r.result.projectileAim = &aim
 	}
 	r.result.diagnosticStage = "actor_stats"
-	r.statTraces = make(map[string]*statCalculationTrace)
-	preset := registry.Presets[actor.PresetID]
-	state, err := projectSpatialCharacterStats(actor, &preset, registry, r.spatialEffects.Actor, r.statTraces)
+	var saved *preparedCharacter
+	if shared != nil {
+		saved = &shared.actor
+	}
+	state, traces, err := saved.project(actor, registry, r.spatialEffects.Actor, true)
+	r.statTraces = traces
 	if err != nil {
 		return err
 	}
 	if len(r.spatialEffects.Actor) > 0 {
+		preset := registry.Presets[actor.PresetID]
 		baseline, err := projectCharacterStats(actor, &preset, registry, nil, nil, false)
 		if err != nil {
 			return err
@@ -595,9 +641,11 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		r.targetStatTraces = r.statTraces
 		if ref.CharacterID != actor.ID || len(r.spatialEffects.Target) != 0 || len(r.spatialEffects.Actor) != 0 {
 			var err error
-			r.targetStatTraces = make(map[string]*statCalculationTrace)
-			preset := r.registry.Presets[instance.PresetID]
-			state, err = projectSpatialCharacterStats(instance, &preset, r.registry, r.spatialEffects.Target, r.targetStatTraces)
+			var saved *preparedCharacter
+			if r.callContext != nil && r.callContext.preparation != nil {
+				saved = &r.callContext.preparation.target
+			}
+			state, r.targetStatTraces, err = saved.project(instance, r.registry, r.spatialEffects.Target, r.statTraces != nil)
 			if err != nil {
 				return fmt.Errorf("target: %w", err)
 			}

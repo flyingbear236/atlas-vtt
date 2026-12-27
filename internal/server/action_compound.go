@@ -49,6 +49,8 @@ type compoundExecution struct {
 	commits   []*actionCommit
 	completed int // prefix through the last independently completed "each" child
 	published map[string]int
+
+	preparation actionPreparation
 }
 
 func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionExecutionRequest, previous *actionProgress, stream, digest string) (*actionCommit, error) {
@@ -115,7 +117,7 @@ func (r *compoundExecution) execute(req ActionExecutionRequest, previous *action
 	if err := r.audience.validateSpatialRequest(req); err != nil {
 		return ActionExecutionResult{}, err
 	}
-	context := &actionCallContext{limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
+	context := &actionCallContext{preparation: &r.preparation, limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
 	out, err := executeActionFrame(r.audience.session, r.audience.scene.ID, r.audience.peer.member, req, r.server.rollService.rng, previous, input, context)
 	if previous == nil && out.progress != nil {
 		out.progress.ID = frame.id
@@ -383,6 +385,11 @@ func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result Action
 	}
 	oldRolls := r.audience.session.RollRevision
 	commit.apply(r.audience.session)
+	if commit.plan != nil {
+		// A committed draft can also change equipment, area grants or other
+		// characters. Only the definitions remain invariant across a write.
+		r.preparation.actor, r.preparation.target = preparedCharacter{}, preparedCharacter{}
+	}
 	if err := commit.reconcileAreas(r.audience.session); err != nil {
 		commit.rollback(r.audience.session)
 		r.audience.session.RollRevision = oldRolls

@@ -240,7 +240,7 @@ func TestCampaignSnapshotOpenCombatAndPermissions(t *testing.T) {
 		return &peer{session: ss.ID, member: ss.Members[mid], sceneID: sc.ID, out: make(chan any, 64)}
 	}
 	s.command(ss, peerFor("gm"), Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "turn", Seq: 1, InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
-	s.command(ss, peerFor("alice"), Command{Type: "actionExecute", SceneID: sc.ID, Client: "private-manual", Seq: 1, ActionGeneration: ss.ActionGeneration, BattleContext: ss.combatContext(), Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}})
+	s.command(ss, peerFor("alice"), Command{Type: "actionExecute", SceneID: sc.ID, Client: "private-manual", Seq: 1, ActionGeneration: ss.ActionGeneration, BattleContext: ss.combatContext(), Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", ActorTokenID: "token-a", TargetTokenID: "token-goblin", Target: &ActionInstanceRef{CharacterID: "goblin"}}})
 	if ss.battle == nil || ss.battle.Open == "" {
 		t.Fatal(ss.Receipts["alice:private-manual"])
 	}

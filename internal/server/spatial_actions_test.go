@@ -15,7 +15,7 @@ import (
 func spatialFixture(t *testing.T) (*Session, *Member, *Scene) {
 	t.Helper()
 	ss, m := executorSession(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	data, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestSpatialModifierMembershipAndPrivacy(t *testing.T) {
 }
 
 func TestSpatialRejectsRandomRange(t *testing.T) {
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	data, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestSpatialInstantAndCombatTicks(t *testing.T) {
 
 func TestSpatialImmediateWriteConsumesOnceWithoutTimedGrant(t *testing.T) {
 	ss, m, sc := spatialFixture(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	data, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestRealtimeAreaEntryBetweenMovementSamples(t *testing.T) {
 
 func TestRealtimeWallAndAreaKeepBothImpactsAtNetZero(t *testing.T) {
 	ss, _, scene := spatialFixture(t)
-	data, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	data, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func TestStartPhaseOnInitiativeTransition(t *testing.T) {
 func TestImmediatePersistentAreaEntryAndRetention(t *testing.T) {
 	for _, immediate := range []bool{false, true} {
 		ss, m, sc := spatialFixture(t)
-		raw, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+		raw, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 		if err != nil {
 			t.Fatal(err)
 		}

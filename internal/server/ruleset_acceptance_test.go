@@ -135,6 +135,14 @@ func TestRulesetSpecExamplesThroughCommandsAndZIP(t *testing.T) {
 	subscribeDiceScene(t, ws, scene)
 	linkSpecCharacter(t, ws, scene, "hero", 1)
 	linkSpecCharacter(t, ws, scene, "trained", 2)
+	tokens := map[string]string{}
+	fixture.server.mu.Lock()
+	sc := fixture.server.sessions[gm["session"]].Scenes[scene]
+	settings := sc.ObstacleSettings
+	for id, token := range sc.Tokens {
+		tokens[token.CharacterInstanceID] = id
+	}
+	fixture.server.mu.Unlock()
 	sendCommand(t, ws, Command{Type: "characterWatch", CharacterID: "hero", CharacterWatch: 1})
 	msg := read(t, ws, "characterSnapshot")
 	var sheet characterSnapshot
@@ -175,9 +183,14 @@ func TestRulesetSpecExamplesThroughCommandsAndZIP(t *testing.T) {
 	for i, row := range rows {
 		t.Run(row.id+"/"+row.source+"/"+strconv.Itoa(i), func(t *testing.T) {
 			fixture.server.mu.Lock()
+			// Only the untargeted attacks need a scene with optional targeting.
+			sc.ObstacleSettings = settings
+			if row.target == "" && row.source != "" {
+				sc.ObstacleSettings.FieldOfView, sc.ObstacleSettings.SpatialActions = false, false
+			}
 			fixture.rng.values, fixture.rng.next = row.values, 0
 			fixture.server.mu.Unlock()
-			request := &ActionExecutionRequest{CharacterID: row.actor, ActionID: row.id, SourceID: row.source}
+			request := &ActionExecutionRequest{CharacterID: row.actor, ActorTokenID: tokens[row.actor], TargetTokenID: tokens[row.target], ActionID: row.id, SourceID: row.source}
 			if row.target != "" {
 				request.Target = &ActionInstanceRef{CharacterID: row.target}
 			}
@@ -195,10 +208,14 @@ func TestRulesetSpecExamplesThroughCommandsAndZIP(t *testing.T) {
 		t.Fatalf("replay %+v", replay)
 	}
 
-	stone := addUploadedTestObject(t, fixture, gm, scene, "Камень", 125, 125)
+	const stone = "stone"
+	fixture.server.mu.Lock()
+	sc.ObstacleSettings = settings
+	addTestSceneObject(sc, stone, "Камень")
+	fixture.server.mu.Unlock()
 	sendCommand(t, ws, Command{Type: "view", SceneID: scene, Region: &SceneRegion{Left: 0, Top: 0, Right: 1000, Bottom: 1000}})
 	read(t, ws, "snapshot")
-	request := &ActionExecutionRequest{CharacterID: "trained", ActionID: "inspect"}
+	request := &ActionExecutionRequest{CharacterID: "trained", ActorTokenID: tokens["trained"], ActionID: "inspect"}
 	sendCommand(t, ws, Command{Type: "actionTargets", SceneID: scene, Seq: 1, Action: request})
 	targets := read(t, ws, "actionTargets")
 	var choices []actionTargetOption

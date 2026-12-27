@@ -124,6 +124,7 @@ func TestObstacleMovementProjectionAndRestart(t *testing.T) {
 	s.mu.Lock()
 	ss := s.sessions[credentials["session"]]
 	scene := firstScene(ss)
+	scene.MapTools.Calibration = maptools.MapCalibration{} // exercise the unscaled rejection explicitly
 	floorID := firstFloorID(scene)
 	registryRevision := ss.RegistryRevision
 	s.mu.Unlock()

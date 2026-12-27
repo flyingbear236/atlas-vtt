@@ -14,7 +14,7 @@ import (
 	"planar/internal/raster"
 )
 
-func plainZIP(t *testing.T, entries map[string][]byte) []byte {
+func plainZIP(t testing.TB, entries map[string][]byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -33,7 +33,7 @@ func plainZIP(t *testing.T, entries map[string][]byte) []byte {
 	return buf.Bytes()
 }
 
-func plainArchive(t *testing.T, entries map[string][]byte) (portableImportArchive, error) {
+func plainArchive(t testing.TB, entries map[string][]byte) (portableImportArchive, error) {
 	t.Helper()
 	raw := plainZIP(t, entries)
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))

@@ -93,7 +93,7 @@ func npcDenseGeometry() *board.ObstacleGeometry {
 
 func npcMixedFixture(t *testing.T, s *Server, dense bool) (*Session, *Scene, *Member, map[string]geom.ScenePoint) {
 	t.Helper()
-	raw, err := os.ReadFile("examples/definitions/ruleset-v05-spatial.toml")
+	raw, err := os.ReadFile("testdata/diagnostics/spatial.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

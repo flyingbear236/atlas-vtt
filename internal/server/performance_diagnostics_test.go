@@ -70,7 +70,7 @@ func diagnosticFixture(t testing.TB, p diagnosticScale) (*Server, *Session, *Mem
 			}
 			ss.CharacterInstances[cid] = ch
 			floor := firstFloorID(scene)
-			token := Token{ID: cid, Name: cid, CharacterInstanceID: cid, FloorID: floor, LayerID: layerIDByKind(scene, floor, layerKindTokens), X: 100 + float64(j)*80, Y: 100, Size: 64, OwnerIDs: []string{player.ID}}
+			token := Token{ID: cid, Name: cid, CharacterInstanceID: cid, FloorID: floor, LayerID: layerIDByKind(scene, floor, layerKindTokens), X: 100 + float64(j)*80, Y: 100, Size: 64, Opacity: 1, OwnerIDs: []string{player.ID}}
 			scene.Tokens[token.ID] = token
 		}
 		scene.rebuildRuntime()
@@ -203,8 +203,17 @@ func TestAtlasPerformanceDiagnostics(t *testing.T) {
 				}
 			}
 			scene.rebuildRuntime()
-			peer := &peer{member: gm, sceneID: scene.ID, floorID: floorID, region: &objectRegion, out: make(chan any, 1)}
-			cmd := Command{SceneID: "scene", Action: &ActionExecutionRequest{CharacterID: cid, ActionID: "inspect"}}
+			peer := &peer{session: ss.ID, member: gm, sceneID: scene.ID, floorID: floorID, region: &objectRegion, out: make(chan any, 1)}
+			actor := scene.Tokens[cid]
+			if actor.CharacterInstanceID != cid || !memberCanControlToken(player, actor) || !tokenVisibleToPeer(peer, actor) {
+				t.Fatal("invalid diagnostic actor")
+			}
+			cmd := Command{SceneID: scene.ID, Action: &ActionExecutionRequest{CharacterID: cid, ActionID: "inspect", ActorTokenID: "character-0001"}}
+			s.sendActionTargets(ss, peer, cmd)
+			if denied := (<-peer.out).(map[string]any); denied["error"] != "Токен исполнителя недоступен" || denied["targets"] != nil {
+				t.Fatalf("mismatched actor accepted: %v", denied["error"])
+			}
+			cmd.Action.ActorTokenID = actor.ID
 			var targets map[string]any
 			diagnosticSamples(t, "object_targets", samples, func(_ int) {
 				s.sendActionTargets(ss, peer, cmd)

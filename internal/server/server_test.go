@@ -20,7 +20,7 @@ import (
 	"planar/internal/raster"
 )
 
-func testServer(t *testing.T, root string) *Server {
+func testServer(t testing.TB, root string) *Server {
 	t.Helper()
 	s, e := openTestServer(t, root)
 	if e != nil {

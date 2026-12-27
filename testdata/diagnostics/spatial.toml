@@ -1,0 +1,86 @@
+[stat.strength]
+default = 10
+
+[stat.hp]
+resource = true
+default = 30
+
+[stat.sight]
+name = "Зрение"
+default = true
+
+[effect.burning]
+name = "Горение"
+tags = ["effect.burning"]
+application = ["area", "action"]
+kind = "periodic"
+apply = { path = "target.stat.hp.current", formula = "value - source.damage" }
+
+[effect.blind]
+name = "Слепота"
+stack = "unique"
+tags = ["effect.blind"]
+application = ["character", "area", "action"]
+kind = "modifier"
+target = "stat.sight"
+formula = "false"
+
+[action.attack]
+tags = ["action.shoot"]
+target = "select(character)"
+range = { formula = "source.max_range", unit = "m" }
+roll = "1d20 + stat.strength"
+apply = { path = "target.stat.hp.current", formula = "value - 1" }
+
+[action.molotov]
+target = "select(point)"
+consume = "source"
+range = { formula = "20", unit = "m" }
+area.shape = "circle"
+area.radius = { formula = "source.blast_radius", unit = "m" }
+area.duration = 18
+area.effect = "effect.burning"
+area.color = "#e2a36e"
+
+[action.flashbang]
+target = "select(point)"
+consume = "source"
+area.shape = "circle"
+area.radius = { formula = "3", unit = "m" }
+area.mode = "instant"
+area.grant.duration = 12
+area.grant.effect = "effect.blind"
+
+[action.darkness]
+target = "select(point)"
+area.shape = "circle"
+area.radius = { formula = "3", unit = "m" }
+area.duration = 18
+area.effect = "effect.blind"
+area.visible = false
+
+[object.weapon]
+max_range = 30
+actions = ["action.attack"]
+
+[object.fire]
+damage = 2
+blast_radius = 3
+actions = ["action.molotov"]
+
+[object.flash]
+actions = ["action.flashbang"]
+
+[character.hero]
+name = "Hero"
+stat.hp.current = 30
+actions = ["action.darkness"]
+inventory = [
+ {id="weapon-1", object="object.weapon", equipped=true},
+ {id="fire-1", object="object.fire", equipped=true},
+ {id="flash-1", object="object.flash", equipped=true},
+]
+
+[character.other]
+name = "Other"
+stat.hp.current = 30

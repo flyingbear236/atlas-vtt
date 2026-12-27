@@ -63,7 +63,7 @@ func checkRequest(action string) *ActionExecutionRequest {
 	return &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: action, Target: &ActionInstanceRef{CharacterID: "goblin"}, TargetTokenID: "guard"}
 }
 
-func checkCommand(t *testing.T, f diceCommandFixture, who string, req *ActionExecutionRequest, in *actionStepRequest) *actionProgress {
+func checkCommand(t testing.TB, f diceCommandFixture, who string, req *ActionExecutionRequest, in *actionStepRequest) *actionProgress {
 	t.Helper()
 	p := &peer{sceneID: f.sceneA.ID, member: f.session.Members[who]}
 	c := Command{Type: "actionExecute", SceneID: p.sceneID, Action: req, ActionStep: in, Seq: 1, at: time.Now()}
@@ -80,7 +80,7 @@ func checkCommand(t *testing.T, f diceCommandFixture, who string, req *ActionExe
 func checkViewFor(f diceCommandFixture, p *actionProgress, who string) *actionProgressView {
 	return projectActionProgress(f.session, audienceForAction(f.session, &peer{sceneID: f.sceneA.ID, member: f.session.Members[who]}), p)
 }
-func checkReply(t *testing.T, v *actionProgressView, role, choice string) *actionStepRequest {
+func checkReply(t testing.TB, v *actionProgressView, role, choice string) *actionStepRequest {
 	t.Helper()
 	if v == nil || !v.CanContinue {
 		t.Fatalf("cannot answer %s: %+v", role, v)
