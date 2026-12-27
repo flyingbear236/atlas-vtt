@@ -175,6 +175,99 @@ func TestActionAcceptedFaceReplacement(t *testing.T) {
 	}
 }
 
+func TestWorkingDNDForeignAttack(t *testing.T) {
+	base := newDiceCommandFixture(t)
+	rs := loadWorkingDND(t, base)
+	for _, tc := range []struct {
+		actor, action string
+		dice          []int
+		hp            int64
+		npc, miss     bool
+	}{
+		{"mira", "bolt", []int{9, 3, 3, 4, 4}, 20, false, false},
+		{"mira", "bolt", []int{9, 3, 3, 4, 4}, 20, true, false},
+		{"mira", "bolt", []int{0}, 38, false, true},
+		{"wolf", "bite", []int{14, 2}, 33, false, false},
+		{"zombie", "slam", []int{14, 2}, 34, false, false},
+		{"harpy", "claw", []int{14, 2, 2}, 31, false, false},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			f := newDiceCommandFixture(t)
+			s, ss, sc := f.server, f.session, f.sceneA
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			ss.AppearancePacks = base.session.AppearancePacks
+			reg := r1Install(t, f, rs, tc.actor, "harpy")
+			preset := reg.Presets["harpy"]
+			foe, err := reg.newCharacterInstance("foe", &preset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ss.CharacterInstances["foe"] = foe
+			token := sc.Tokens["victim"]
+			token.CharacterInstanceID, token.OwnerIDs = "foe", []string{"bob"}
+			if tc.npc {
+				token.OwnerIDs = nil
+			}
+			token.X = sc.Tokens["token-a"].X + 5
+			sc.Tokens[token.ID] = token
+			sc.rebuildRuntime()
+			rebuildCharacterReferences(ss)
+			dndStartCombat(t, f)
+			f.rng.values = tc.dice
+			req := &ActionExecutionRequest{ActionID: tc.action, ModeID: "use", CharacterID: tc.actor, ActorTokenID: "token-a", TargetTokenID: "victim", Target: &ActionInstanceRef{CharacterID: "foe"}}
+			actor := dndPeer(ss, sc, "alice", "token-a")
+			if tc.action == "bolt" && !tc.miss {
+				for _, forge := range []func(*ActionExecutionRequest){
+					func(r *ActionExecutionRequest) { r.ActorTokenID = "victim" },
+					func(r *ActionExecutionRequest) { r.TargetTokenID = "token-a" },
+					func(r *ActionExecutionRequest) { r.Target = &ActionInstanceRef{CharacterID: "harpy"} },
+					func(r *ActionExecutionRequest) { r.SourceID = "mace_one" },
+				} {
+					bad := *req
+					forge(&bad)
+					if m, err := r1Prepare(f, "alice", &bad, nil); m != nil || err == nil || f.rng.next != 0 || len(ss.ActionHistory) != 0 {
+						t.Fatalf("forged request reached a roll or payment: %+v", bad)
+					}
+				}
+			}
+			cmd := dndActionCommand(ss, sc, "foreign", 1, req)
+			s.command(ss, actor, cmd)
+			s.command(ss, actor, cmd)
+			check := func(live *Session) {
+				t.Helper()
+				if len(live.ActionHistory) == 0 {
+					t.Fatal(live.Receipts)
+				}
+				last := live.ActionHistory[len(live.ActionHistory)-1]
+				paid := live.CharacterInstances[tc.actor].ResourceCurrent
+				victim := live.CharacterInstances["foe"]
+				state := mustEffectiveCharacter(t, victim, &preset, reg)
+				guiding := state.Stats["guiding"].Boolean()
+				if len(live.ActionHistory) != 2 || last.WorkflowState != "completed" || f.rng.next != len(tc.dice) || paid["act"].Integer() != 0 || len(live.PendingActions) != 0 ||
+					guiding != (tc.action == "bolt" && !tc.miss) || state.Stats["prone"].Boolean() != (tc.action == "bite") || len(victim.TimedEffects) != 0 ||
+					state.Resources["hp"].Current.Integer() != tc.hp || live.CharacterInstances["harpy"].ResourceCurrent["hp"].Type() != "" {
+					t.Errorf("unexpected attack result: %v %v", last.WorkflowNote, last.Messages)
+				}
+				if tc.action == "bolt" {
+					first := live.ActionHistory[0]
+					var payment actionDetails
+					if json.Unmarshal(first.Details, &payment) != nil || first.WorkflowState != "checkpoint" || first.WorkflowID != last.WorkflowID ||
+						len(payment.Changes) != 2 || payment.Changes[0].Field != "stat.act.current" || payment.Changes[0].Before.Integer() != 1 ||
+						payment.Changes[1].Field != "stat.slots.current" || payment.Changes[1].Before.Integer() != 2 ||
+						paid["slots"].Integer() != 1 || !tc.miss && !strings.Contains(strings.Join(last.Messages, " "), "Атака 15, лучистый урон 18") {
+						t.Error("wrong spell cost or damage", last.Messages)
+					}
+				}
+			}
+			check(ss)
+			if tc.action == "bolt" && !tc.miss {
+				check(testServer(t, f.root).sessions[ss.ID])
+			}
+		})
+	}
+}
+
 func TestWorkingDNDEmpyreanDecision(t *testing.T) {
 	for _, choice := range []string{"shocked", "extra", "timeout", "transfer", "nested", "manual_range", "stable_target", "stable_close"} {
 		t.Run(choice, func(t *testing.T) {

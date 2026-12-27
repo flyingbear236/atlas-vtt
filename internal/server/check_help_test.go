@@ -385,7 +385,7 @@ func TestHelpTimeoutAndOrder(t *testing.T) {
 	checkCommand(t, f, "bob", nil, helpReply(t, checkViewFor(f, p, "bob"), "skip"))
 	p = checkCommand(t, f, "alice", checkRequest("lucky"), nil)
 	late := helpReply(t, checkViewFor(f, p, "bob"), "accept")
-	deadline := p.Check.Deadline.Add(time.Millisecond)
+	deadline := p.Check.Deadline
 	if _, err := f.server.prepareActionStep(ss, dndPeer(ss, f.sceneA, "bob", "seer"), Command{ActionStep: late, at: deadline}, "", ""); err == nil {
 		t.Fatal("late answer")
 	}
@@ -411,6 +411,144 @@ func TestHelpTimeoutAndOrder(t *testing.T) {
 	p = checkCommand(t, f, "gm", nil, helpReply(t, next, "accept"))
 	if p.Results["aim"].Text != "15" || f.rng.next != 6 {
 		t.Fatal(p.Results)
+	}
+	count = len(ss.ActionHistory)
+	f.server.expireSessionActions(ss, p.Deadline.Add(time.Second))
+	if len(ss.ActionHistory) != count || f.rng.next != 6 {
+		t.Fatal("timeout repeated an accepted answer")
+	}
+}
+
+func TestHelpUsefulAfterReservation(t *testing.T) {
+	src := helpExample(t) + "\n[character.second]\nname=\"Другой\"\nactions=[\"action.assist\"]\n"
+	f := checkFixture(t, src, true, 2, 1)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	startHelpCombat(t, f, "helper", "guard")
+	second := f.sceneA.Tokens["seer"]
+	second.ID, second.CharacterInstanceID, second.OwnerIDs = "two", "second", nil
+	f.sceneA.Tokens[second.ID] = second
+	f.sceneA.Initiative.Entries = append(f.sceneA.Initiative.Entries, maptools.InitiativeEntry{TokenID: "two", Score: 2})
+	f.sceneA.rebuildRuntime()
+	rebuildCharacterReferences(f.session)
+	p := checkCommand(t, f, "alice", checkRequest("lucky"), nil)
+	shot := checkReply(t, checkViewFor(f, p, "alice"), "actor", "")
+	checkCommand(t, f, "bob", nil, helpReply(t, checkViewFor(f, p, "bob"), "join"))
+	p = checkCommand(t, f, "alice", nil, shot)
+	v := checkViewFor(f, p, "gm")
+	if v == nil || len(v.Help) != 1 || v.Help[0].Total != 11 {
+		t.Fatal("7 plus a reserved 4 should qualify for another 4")
+	}
+	p = checkCommand(t, f, "gm", nil, helpReply(t, v, "accept"))
+	if p.Results["aim"].Text != "15" || len(p.Rolls[0].Check.Sides[0].Assistance) != 2 || f.rng.next != 1 {
+		t.Fatal("wrong assistance after reservation", p.Results)
+	}
+}
+
+func TestHelpUsefulBeforeLimit(t *testing.T) {
+	for _, n := range []int{31, 32, 40, 100} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			// Different actions on the same carrier are alternatives, not extra turns.
+			var actions, grants strings.Builder
+			for i := range n {
+				fmt.Fprintf(&grants, `"action.weak%d",`, i)
+				fmt.Fprintf(&actions, `
+[action.weak%d]
+name="Слабая помощь"
+target="self"
+cost={response=1}
+reaction={trigger="check",only=true,targets="all",kind="attack",priority=1,effect="bonus",bonus=1,early=true,radius=6,policies=["manual","ask","auto"],policy="ask",timeout=8}
+`, i)
+			}
+			src := strings.Replace(helpExample(t), `"action.assist"`, grants.String()+`"action.assist"`, 1) + actions.String()
+			manual := n == 40
+			f := checkFixture(t, src, manual, 6, 2)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			startHelpCombat(t, f, "helper", "guard")
+			p := checkCommand(t, f, "alice", checkRequest("lucky"), nil)
+			if manual {
+				if p.Help == nil || len(p.Help.Options) != maxCheckHelpers || p.Help.Options[0].ActionID != "weak0" || p.Help.Options[31].ActionID != "weak31" {
+					t.Fatal("unstable or unbounded early offers")
+				}
+				p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "actor", ""))
+			}
+			if p.Help == nil || !p.Help.Waiting || len(p.Help.Options) > maxCheckHelpers {
+				t.Fatal("useful invitation lost", p.Status)
+			}
+			v := checkViewFor(f, p, "bob")
+			if v == nil || len(v.Help) != 1 || v.Help[0].Bonus != 4 || v.Help[0].Total != 11 {
+				t.Fatal("wrong alternatives", v)
+			}
+			p = checkCommand(t, f, "bob", nil, helpReply(t, v, "accept"))
+			if manual {
+				p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
+			}
+			_, spent := f.session.CharacterInstances["helper"].ResourceCurrent["response"]
+			if !spent || p.Status != "completed" || p.Results["aim"].Text != "15" || f.rng.next != 2 {
+				t.Fatal("wrong result", p.Status, p.Results)
+			}
+		})
+	}
+}
+
+func TestHelpCampaignDeadline(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real eight-second response window")
+	}
+	f := checkFixture(t, helpExample(t), false, 6, 2)
+	startHelpCombat(t, f, "helper", "guard")
+	f.session.Simulation = simulationSettings{Activity: "always", Scope: "all"}
+	f.server.dirty = true
+	if err := f.server.save(); err != nil {
+		t.Fatal(err)
+	}
+	h := startTestActors(t, f.server)
+	a, err := h.acquire(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.release()
+	s := a.local
+	ss := s.sessions[f.session.ID]
+	scene := ss.Scenes[f.sceneA.ID]
+	var deadline time.Time
+	resumed := make(chan time.Time, 1)
+	if err := a.call(1, func() {
+		s.rollService = NewRollService(f.rng)
+		cmd := dndActionCommand(ss, scene, "shot", 1, checkRequest("lucky"))
+		s.command(ss, dndPeer(ss, scene, "alice", "token-a"), cmd)
+		for _, p := range ss.PendingActions {
+			if p.Help != nil && p.Help.Waiting {
+				deadline = scene.gameAnchor.Add(p.Check.Deadline.Sub(time.UnixMilli(scene.GameMS)))
+			}
+		}
+		// Observe the next journal entry without sending another command.
+		s.rollService.now = func() time.Time {
+			now := time.Now()
+			select {
+			case resumed <- now:
+			default:
+			}
+			return now
+		}
+	}); err != nil || deadline.IsZero() {
+		t.Fatal("no invitation", err, ss.Receipts)
+	}
+	select {
+	case at := <-resumed:
+		delay := at.Sub(deadline)
+		t.Logf("server continuation after deadline: %v", delay)
+		if delay < 0 || delay > time.Second {
+			t.Errorf("late or premature continuation: %v", delay)
+		}
+	case <-time.After(11 * time.Second):
+		t.Fatal("campaign did not wake up")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ss.PendingActions) != 0 || len(ss.ActionHistory) != 2 || ss.ActionHistory[1].WorkflowState != "completed" || f.rng.next != 1 {
+		t.Fatal("expected exactly one continuation", len(ss.ActionHistory), f.rng.next)
 	}
 }
 
@@ -593,6 +731,7 @@ func TestCheckPreparationCS2(t *testing.T) {
 			sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a", Score: 20}, {TokenID: "victim", Score: 10}}
 			actor, enemy := sc.Tokens["token-a"], sc.Tokens["victim"]
 			actor.LookAngle = 0
+			enemy.OwnerIDs = []string{"bob"}
 			enemy.X, enemy.Y = actor.X+45, actor.Y
 			sc.Tokens[actor.ID], sc.Tokens[enemy.ID] = actor, enemy
 			sc.rebuildRuntime()
@@ -1029,7 +1168,7 @@ func TestHelpStackedDecisions(t *testing.T) {
 	p := checkCommand(t, f, "alice", checkRequest("lucky"), nil)
 	for _, choice := range []string{"reroll", "bonus"} {
 		v := checkViewFor(f, p, "alice")
-		if len(v.Help) > 0 || p.Help.Waiting {
+		if len(v.Help) > 0 || p.Help != nil && p.Help.Waiting {
 			t.Fatal("crossed personal phase")
 		}
 		p = checkCommand(t, f, "alice", nil, checkReply(t, v, "actor", choice))

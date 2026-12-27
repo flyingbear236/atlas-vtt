@@ -30,6 +30,40 @@ func startTestActors(t *testing.T, s *Server) *campaignHub {
 	return s.hub
 }
 
+func TestCampaignActionDeadlines(t *testing.T) {
+	now := time.Now()
+	sc := &Scene{ID: "scene", GameMS: 5000, gameAnchor: now}
+	ss := &Session{Scenes: map[string]*Scene{sc.ID: sc}, PendingActions: map[string]*actionProgress{}}
+	ss.sim = &simulationState{active: map[string]*Scene{sc.ID: sc}}
+	clock := ss.gameNow(sc.ID, now)
+	check := func(want time.Time) {
+		t.Helper()
+		if got := ss.nextActionDeadline(); !got.Equal(want) {
+			t.Fatalf("wake %v, want %v", got, want)
+		}
+	}
+	check(time.Time{})
+	ss.PendingActions["choice"] = &actionProgress{SceneID: sc.ID, Deadline: clock.Add(time.Minute),
+		Decision: &pendingActionChoice{Deadline: clock.Add(20 * time.Second)}}
+	check(now.Add(20 * time.Second))
+	child := &actionProgress{SceneID: sc.ID, Deadline: clock.Add(time.Minute), Check: &pendingCheck{Deadline: clock.Add(8 * time.Second)}}
+	ss.PendingActions["roll"] = &actionProgress{SceneID: sc.ID, Deadline: clock.Add(time.Minute), Call: &actionCallState{Child: child}}
+	check(now.Add(8 * time.Second))
+	delete(ss.sim.active, sc.ID)
+	sc.GameMS, sc.gameAnchor = sc.gameMS(now.Add(3*time.Second)), time.Time{}
+	check(time.Time{})
+	ss.sim.active[sc.ID], sc.gameAnchor = sc, now.Add(time.Hour)
+	check(sc.gameAnchor.Add(5 * time.Second))
+	delete(ss.PendingActions, "roll")
+	check(sc.gameAnchor.Add(17 * time.Second))
+	delete(ss.PendingActions, "choice")
+	ss.battle = &combatHistory{Scene: sc.ID, Open: "move", Deadline: clock.Add(time.Minute)}
+	sc.Maneuver = &combatManeuver{Wait: &maneuverWait{Reaction: &reactionFrame{Deadline: clock.Add(10 * time.Second)}}}
+	check(sc.gameAnchor.Add(7 * time.Second))
+	ss.battle.Open = ""
+	check(time.Time{})
+}
+
 func TestCampaignActorsIsolationAndBackpressure(t *testing.T) {
 	s := testServer(t, t.TempDir())
 	first := createSessionForStorageTest(t, s, "first").ID

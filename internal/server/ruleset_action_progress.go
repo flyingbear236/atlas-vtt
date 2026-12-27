@@ -294,7 +294,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		case "roll", "calculate":
 			if step.check != nil {
-				if entering && len(r.session.Ruleset.helpRadius) != 0 {
+				if entering && progress.ManualRolls && progress.InCombat && len(r.session.Ruleset.helpRadius) != 0 {
 					r.collectHelpers(progress, step)
 				}
 				if step.check.ownerRoll && progress.Check == nil {

@@ -24,6 +24,33 @@ func isPublicProgressError(message string) bool {
 		message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
 }
 
+func (ss *Session) answerOpen(scene string, now, deadline time.Time) bool {
+	return ss.sceneMode(scene) != frozenTime && ss.gameNow(scene, now).Before(deadline)
+}
+
+func (p *actionProgress) answerDeadline() time.Time {
+	if p.Check != nil {
+		return p.Check.Deadline
+	}
+	if p.Decision != nil {
+		return p.Decision.Deadline
+	}
+	return p.Deadline
+}
+
+func actionInterruptionReason(err error, fallback string) string {
+	if reason := publicBudgetError(err); reason != nil {
+		return reason.Error()
+	}
+	if errors.Is(err, errActionTargetRejected) {
+		return errActionTargetRejected.Error()
+	}
+	if errors.Is(err, errActionOutOfRange) {
+		return errActionOutOfRange.Error()
+	}
+	return fallback
+}
+
 func actionProgressInvalid(session *Session, current *actionProgress, now time.Time) string {
 	if !session.gameNow(current.SceneID, now).Before(current.Deadline) {
 		return "Истекло время ожидания"
@@ -43,6 +70,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 		return "Ход или режим боя изменился"
 	}
 	req := current.Request
+	plan := session.Ruleset.actionPlans[req.ActionID]
 	if req.ActorTokenID != "" {
 		token := scene.Tokens[req.ActorTokenID]
 		if token.ID == "" || token.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, token) {
@@ -69,6 +97,15 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 		} else if !current.OffMap && !actionCharacterVisible(session, scene, member, req.Target.CharacterID) {
 			return "Цель недоступна"
 		}
+		if plan.targetAccess != targetVisible && !memberIsGM(member) {
+			owned := characterHasControllableToken(session, scene, member, req.Target.CharacterID)
+			if current.OffMap {
+				owned = controlsUnplacedActionCharacter(session, member, req.Target.CharacterID)
+			}
+			if !plan.targetAccess.permits(session, req.Target, owned) {
+				return errActionTargetRejected.Error()
+			}
+		}
 	}
 	if req.TargetTokenID != "" {
 		token := scene.Tokens[req.TargetTokenID]
@@ -76,7 +113,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 			return "Цель недоступна"
 		}
 	}
-	steps := session.Ruleset.actionPlans[req.ActionID].steps
+	steps := plan.steps
 	if current.Step < 0 || current.Step >= len(steps) || steps[current.Step].id != current.StepID {
 		return "Рулсет изменился"
 	}
@@ -132,7 +169,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 			if !a.validCheckAnswer(progress, input) {
 				return nil, errActionProgressGone
 			}
-			if session.sceneMode(p.sceneID) == frozenTime || !session.gameNow(p.sceneID, a.at).Before(active.Check.Deadline) {
+			if !session.answerOpen(p.sceneID, a.at, active.Check.Deadline) {
 				return nil, errActionStepStale
 			}
 			copy := *input
@@ -183,6 +220,9 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 		return s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, reason, "interrupted"), nil
 	}
 	if err := a.validateActionActorTarget(request); err != nil {
+		if errors.Is(err, errActionTargetRejected) {
+			return s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, err.Error(), "interrupted"), nil
+		}
 		return nil, errActionProgressGone
 	}
 	if err := a.validateSpatialRequest(request); err != nil {
@@ -228,12 +268,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 		return nil, errBonusPrice
 	}
 	s.diagnosticActionResult(c, result, err, 0)
-	reason := "Ошибка при выполнении этапа"
-	if errors.Is(err, errActionOutOfRange) {
-		reason = errActionOutOfRange.Error()
-	} else if public := publicBudgetError(err); public != nil {
-		reason = public.Error()
-	}
+	reason := actionInterruptionReason(err, "Ошибка при выполнении этапа")
 	commit := s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, reason, "interrupted")
 	if result.progress != nil && active.Check == nil {
 		commit.progress.Results = result.progress.Results
@@ -283,7 +318,7 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	for _, current := range session.PendingActions {
 		active := activeActionProgress(current)
 		clock := session.gameNow(current.SceneID, now)
-		due := active.Check != nil && !clock.Before(active.Check.Deadline) || active.Decision != nil && !clock.Before(active.Decision.Deadline)
+		due := (active.Check != nil || active.Decision != nil) && !clock.Before(active.answerDeadline())
 		if !due && active.Help != nil && active.Help.Waiting && s.helpUnavailable(session, active) {
 			due = true
 		}

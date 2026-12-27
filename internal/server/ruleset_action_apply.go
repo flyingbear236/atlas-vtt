@@ -421,7 +421,7 @@ func (c actionCall) asks() bool {
 	return c.optional || len(c.candidates) > 1 || c.source == "choose" || c.target == "choose"
 }
 
-func validateActionCallGraph(plans map[string]compiledAction, objects map[string]*defs.RulesetFields) error {
+func validateActionCallGraph(plans map[string]compiledAction, registry RulesetRegistry) error {
 	depths := make(map[string]int, len(plans))
 	budgets := make(map[string]callBudget, len(plans))
 	visiting := map[string]bool{}
@@ -453,7 +453,7 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 				if !ok {
 					return 0, fmt.Errorf("action.%s step %s: unknown executable action.%s", id, step.id, candidate.actionID)
 				}
-				if err := validateActionCallCandidate(parent, child, step.call, candidate, objects); err != nil {
+				if err := validateActionCallCandidate(parent, child, step.call, candidate, registry.Objects); err != nil {
 					return 0, fmt.Errorf("action.%s step %s: %w", id, step.id, err)
 				}
 				next, err := visit(candidate.actionID, depth+1)
@@ -470,11 +470,12 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 		if height > maxActionCallDepth {
 			return 0, fmt.Errorf("action.%s exceeds call depth %d", id, maxActionCallDepth)
 		}
-		budget, err := actionBudget(parent, budgets)
+		budget, err := actionBudget(parent, budgets, registry.Stats)
 		if err != nil {
 			return 0, fmt.Errorf("action.%s: %w", id, err)
 		}
 		budgets[id] = budget
+		parent.targetAccess = budget.access
 		depths[id] = height
 		plans[id] = parent
 		return height, nil
@@ -550,7 +551,10 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 // Forward-only edges let us bound every path in reverse order. Child plans
 // have already been visited by the depth/cycle check. Exclusive branches and
 // alternative candidates contribute their maximum, not the sum of all arms.
-type callBudget struct{ calls, ops, results int }
+type callBudget struct {
+	calls, ops, results int
+	access              targetWriteAccess
+}
 
 func (b *callBudget) include(other callBudget) {
 	b.calls = max(b.calls, other.calls)
@@ -558,9 +562,18 @@ func (b *callBudget) include(other callBudget) {
 	b.results = max(b.results, other.results)
 }
 
-func actionBudget(plan compiledAction, children map[string]callBudget) (callBudget, error) {
+func actionBudget(plan compiledAction, children map[string]callBudget, stats map[string]defs.StatDefinition) (callBudget, error) {
 	if len(plan.steps) == 0 {
-		return callBudget{}, nil
+		required := plan.requiredAccess(plan.direct, stats)
+		// Without a fallback the action can finish without any outcome.
+		if n := len(plan.outcomes); n > 0 && plan.outcomes[n-1].when == nil {
+			common := targetGM
+			for _, outcome := range plan.outcomes {
+				common = min(common, plan.requiredAccess(outcome.consequences, stats))
+			}
+			required = max(required, common)
+		}
+		return callBudget{access: required}, nil
 	}
 	tails := make([]callBudget, len(plan.steps))
 	for i := len(plan.steps) - 1; i >= 0; i-- {
@@ -568,16 +581,24 @@ func actionBudget(plan compiledAction, children map[string]callBudget) (callBudg
 		b := &tails[i]
 		if step.next >= 0 {
 			b.include(tails[step.next])
+			b.access = tails[step.next].access
+		} else if len(step.edges)+len(step.outcomes) > 0 {
+			// Only reject before the roll if every alternative is denied.
+			b.access = targetGM
 		}
 		for _, edge := range step.edges {
 			b.include(tails[edge.next])
+			b.access = min(b.access, tails[edge.next].access)
 		}
 		for _, branch := range step.outcomes {
 			b.include(tails[branch.next])
+			b.access = min(b.access, tails[branch.next].access)
 		}
 		b.ops += 1 + len(step.locals)
 		b.results += len(step.locals)
 		switch step.kind {
+		case "apply":
+			b.access = max(b.access, plan.requiredAccess(step.consequences, stats))
 		case "branch", "calculate", "choice", "roll":
 			b.results++
 			if step.check != nil {
@@ -610,9 +631,13 @@ func actionBudget(plan compiledAction, children map[string]callBudget) (callBudg
 				}
 				count = int(v.num.Num().Int64())
 			}
-			var child callBudget
+			child := callBudget{access: targetGM}
 			for _, candidate := range step.call.candidates {
 				child.include(children[candidate.actionID])
+				child.access = min(child.access, children[candidate.actionID].access)
+			}
+			if step.call.target == "same" && !step.call.optional && len(step.program.Dependencies) == 0 && count > 0 {
+				b.access = max(b.access, child.access)
 			}
 			b.calls += count * (1 + child.calls)
 			b.ops += count * child.ops

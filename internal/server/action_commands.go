@@ -433,11 +433,31 @@ func (a actionAudience) controlsActionActor(req ActionExecutionRequest) bool {
 }
 
 func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) error {
-	offMap := actionOffMap(a.session, a.scene, a.session.Ruleset.actionPlans[req.ActionID], req)
+	plan := a.session.Ruleset.actionPlans[req.ActionID]
+	offMap := actionOffMap(a.session, a.scene, plan, req)
 	if !a.controlsActionActor(req) || !offMap && req.Target != nil && !a.seesActionTarget(*req.Target) {
 		return errors.New("actor or target unavailable")
 	}
+	if offMap {
+		a.offMapActor, a.offMapTarget = req.CharacterID, req.Target.CharacterID
+	}
+	if req.Target != nil && !a.allowsTargetWrites(plan.targetAccess, req.Target) {
+		return errActionTargetRejected
+	}
 	return nil
+}
+
+func (a actionAudience) allowsTargetWrites(required targetWriteAccess, target *ActionInstanceRef) bool {
+	if required == targetVisible || !peerUsesPlayerProjection(a.peer) {
+		return true
+	}
+	return required.permits(a.session, target, a.seesCharacter(target.CharacterID, true))
+}
+
+// The target's visibility is checked by the caller. Ownership and NPC
+// status can change while waiting, even if the actor stays in control.
+func (required targetWriteAccess) permits(ss *Session, target *ActionInstanceRef, owned bool) bool {
+	return required != targetGM && (owned || required == targetNPCOrOwned && ss.npcActionTarget(target))
 }
 
 func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Command, req ActionExecutionRequest, result ActionExecutionResult, stream, digest string) (*actionCommit, error) {
@@ -505,6 +525,9 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			}
 			if !canApplyActionChange(a, result.Target, change) {
 				s.diagnosticActionRejection(c, "action write denied")
+				if result.Target != nil && change.Instance == *result.Target {
+					return nil, errActionTargetRejected
+				}
 				return nil, errors.New("action write denied")
 			}
 		}
@@ -623,11 +646,15 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 
 // Authored NPC writes are restricted to the visible selected character.
 func (a actionAudience) canWriteNPCTarget(target *ActionInstanceRef) bool {
-	if target == nil || target.CharacterID == "" || target.ItemID != "" || !a.seesCharacter(target.CharacterID, false) {
+	return a.session.npcActionTarget(target) && a.seesCharacter(target.CharacterID, false)
+}
+
+func (ss *Session) npcActionTarget(target *ActionInstanceRef) bool {
+	if target == nil || target.CharacterID == "" || target.ItemID != "" {
 		return false
 	}
-	for ref := range a.session.characterReferences[target.CharacterID] {
-		if scene := a.session.Scenes[ref.SceneID]; scene != nil && a.session.effectiveTokenKind(scene.Tokens[ref.TokenID]) == "character" {
+	for ref := range ss.characterReferences[target.CharacterID] {
+		if scene := ss.Scenes[ref.SceneID]; scene != nil && ss.effectiveTokenKind(scene.Tokens[ref.TokenID]) == "character" {
 			return false
 		}
 	}
@@ -675,7 +702,7 @@ func (m *actionCommit) apply(session *Session) {
 		}
 		if !deadline.IsZero() {
 			// A new request may open near the end of its parent's lifetime.
-			// Leave room for the timeout to run on the next campaign sweep.
+			// Leave room for the timeout to finish before the frame expires.
 			for frame := m.progress; frame != nil; frame = frame.Call.Child {
 				if limit := deadline.Add(time.Minute); frame.Deadline.Before(limit) {
 					frame.Deadline = limit

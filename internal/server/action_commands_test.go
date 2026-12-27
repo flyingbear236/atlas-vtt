@@ -272,6 +272,7 @@ func TestActionCommandReplayAfterStreamEviction(t *testing.T) {
 	f := newActionFixture(t)
 	conn := actionConnection(t, f, f.alice)
 	c := damageCommand(f, "hero", 1)
+	c.Action.ActorTokenID, c.Action.TargetTokenID = "token-a", "token-goblin"
 	sendCommand(t, conn, c)
 	original := actionACK(t, conn, false)
 	f.server.mu.Lock()

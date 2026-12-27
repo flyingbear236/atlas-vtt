@@ -388,6 +388,42 @@ func (a *campaignActor) load(ss *Session) error {
 	return nil
 }
 
+// Convert only live scene clocks to wall time. The actor recomputes this
+// bounded minimum after each command, including cancellations and clock changes.
+func (ss *Session) nextActionDeadline() time.Time {
+	var next time.Time
+	include := func(sceneID string, deadline time.Time) {
+		sc := ss.Scenes[sceneID]
+		if deadline.IsZero() || sc == nil || sc.gameAnchor.IsZero() || ss.sceneMode(sceneID) == frozenTime {
+			return
+		}
+		at := sc.gameAnchor.Add(deadline.Sub(time.UnixMilli(sc.GameMS)))
+		if next.IsZero() || at.Before(next) {
+			next = at
+		}
+	}
+	for _, root := range ss.PendingActions {
+		for p := root; p != nil; p = p.Call.Child {
+			include(p.SceneID, p.Deadline)
+			if p.Call == nil {
+				if p.Check != nil || p.Decision != nil {
+					include(p.SceneID, p.answerDeadline())
+				}
+				break
+			}
+		}
+	}
+	if h := ss.battle; h != nil && h.Open != "" && ss.PendingActions[h.Open] == nil {
+		include(h.Scene, h.Deadline)
+		if sc := ss.Scenes[h.Scene]; sc != nil && sc.Maneuver != nil {
+			if w := sc.Maneuver.Wait; w != nil && w.Reaction != nil {
+				include(h.Scene, w.Reaction.Deadline)
+			}
+		}
+	}
+	return next
+}
+
 func (a *campaignActor) loop(ss *Session) {
 	h, s := a.hub, a.local
 	defer h.workers.Done()
@@ -418,7 +454,7 @@ func (a *campaignActor) loop(ss *Session) {
 	defer flush.Stop()
 	defer sweep.Stop()
 	defer npc.Stop()
-	var projectionAt time.Time
+	var projectionAt, retryActions time.Time
 	var pending *actorCall
 	for {
 		// Preserve the mailbox head and its original cutoff between scheduler
@@ -438,6 +474,7 @@ func (a *campaignActor) loop(ss *Session) {
 			continue
 		}
 		var due <-chan time.Time
+		var actionDue time.Time
 		s.mu.Lock()
 		if !s.stopping {
 			s.simulationDeadlines(ss, time.Now())
@@ -474,6 +511,15 @@ func (a *campaignActor) loop(ss *Session) {
 			if deadline := ss.sim.next; !deadline.IsZero() && (!scheduled || deadline.Before(next)) {
 				next, scheduled = deadline, true
 			}
+			if actionDue = ss.nextActionDeadline(); !actionDue.IsZero() {
+				// An unsuccessful save can leave the same request overdue.
+				if actionDue.Before(now) && now.Before(retryActions) {
+					actionDue = retryActions
+				}
+				if !scheduled || actionDue.Before(next) {
+					next, scheduled = actionDue, true
+				}
+			}
 			if scheduled {
 				npc.Reset(max(0, time.Until(next)))
 				due = npc.C
@@ -500,6 +546,14 @@ func (a *campaignActor) loop(ss *Session) {
 			if !s.stopping {
 				now := time.Now()
 				s.simulationDeadlines(ss, now)
+				if ss.sim.pending == nil && !actionDue.IsZero() && !now.Before(actionDue) {
+					s.expireCombatManeuver(ss, now)
+					s.expireSessionActions(ss, now)
+					retryActions = time.Time{}
+					if overdue := ss.nextActionDeadline(); !overdue.IsZero() && !overdue.After(now) {
+						retryActions = now.Add(time.Second)
+					}
+				}
 				if err := s.advanceNPCEvents(now); err == nil {
 					// Leave time for the inbox after each optional route search.
 					// Start at this wake, so an overdue decision cannot replay a

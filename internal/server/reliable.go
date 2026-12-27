@@ -1479,6 +1479,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.publishBestiaryChanged(ss)
 		}
 		if characterWatchChanged && len(ss.PendingActions) > 0 {
+			// Finish invalidated requests before replacing the owners' HUD.
+			s.expireSessionActions(ss, time.Now())
 			s.syncSceneChecks(ss, sceneID)
 		}
 		if (c.Type == "combatMove" && ss.MovementPolicy.SingleSegment) || (ss.CombatSceneID == scene.ID && characterWatchChanged && initiativeContains(scene, t.ID)) {

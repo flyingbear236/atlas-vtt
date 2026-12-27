@@ -156,8 +156,34 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 	scene := ss.Scenes[p.SceneID]
 	radius := ss.Ruleset.helpRadius
 	canWait := p.InCombat && !automaticSide(scene, checkSide{TokenID: p.Request.ActorTokenID})
+	beforeRoll := p.Check == nil
+	if beforeRoll && !canWait {
+		return
+	}
+	// Honor the original reservations first. A paid bonus or a face
+	// choice may change which optional contributions are useful.
+	if p.Help != nil {
+		p.Help.Options = slices.DeleteFunc(p.Help.Options, func(o helpOption) bool { return !o.Joined })
+		if len(p.Help.Options) != 0 {
+			return
+		}
+	}
+	capacity := maxCheckHelpers
+	var contributed []string
+	if !beforeRoll {
+		for _, checked := range p.Check.Sides {
+			for _, paid := range checked.Die.Assistance {
+				contributed = append(contributed, scene.Tokens[paid.TokenID].CharacterInstanceID)
+				capacity--
+			}
+		}
+		if capacity <= 0 {
+			p.Help = nil
+			return
+		}
+	}
 	var options []helpOption
-	priority := func(o helpOption) int { return int(ss.Ruleset.actionPlans[o.ActionID].reaction.Priority) }
+	priority := func(o helpOption) int64 { return ss.Ruleset.actionPlans[o.ActionID].reaction.Priority }
 	for side, info := range []*actionRollInfo{step.rollInfo, step.check.opponentInfo} {
 		if side == 1 && step.check.compare != "versus" {
 			break
@@ -186,7 +212,7 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 		slices.SortFunc(tokens, func(a, b Token) int { return cmp.Compare(a.ID, b.ID) })
 		for _, t := range tokens {
 			inst := ss.CharacterInstances[t.CharacterInstanceID]
-			if inst.ID == "" || t.Hidden || t.FloorID != target.FloorID {
+			if inst.ID == "" || t.Hidden || t.FloorID != target.FloorID || slices.Contains(contributed, inst.ID) {
 				continue
 			}
 			add := func(ids []string, source string) {
@@ -197,38 +223,45 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 							continue
 						}
 						h := rule.Help
-						if h.Kind != "" && h.Kind != kind || h.Tag != "" && (info == nil || !slices.Contains(info.tags, h.Tag)) {
+						if beforeRoll && !h.Early || h.Kind != "" && h.Kind != kind || h.Tag != "" && (info == nil || !slices.Contains(info.tags, h.Tag)) {
+							continue
+						}
+						// Later ties cannot displace an eligible option.
+						if len(options) == capacity && priority(options[capacity-1]) >= rule.Priority {
 							continue
 						}
 						src := ActionSource{ActionID: action, SourceID: source}
 						mode, _ := rule.policy(ss, t, src, r.registry)
-						early := h.Early && canWait && p.ManualRolls
-						if mode != "auto" && (!canWait || mode == "manual" && !early || automaticSide(scene, checkSide{TokenID: t.ID})) {
+						if mode != "auto" && (!canWait || mode == "manual" && !beforeRoll || automaticSide(scene, checkSide{TokenID: t.ID})) {
 							continue
 						}
-						if step.check.hideThreshold && h.Effect != "choose_die" && mode != "auto" && !early {
+						o := helpOption{ActionSource: src, Character: inst.ID, Token: t.ID, Policy: mode, Side: side}
+						// A fixed bonus doesn't need an inventory or sight check
+						// to tell that it cannot change the outcome.
+						if !beforeRoll && h.Effect != "best_total" && !o.useful(p.Check, step.check, h, 0) {
 							continue
 						}
 						if slices.ContainsFunc(options, func(v helpOption) bool { return v.Character == inst.ID && v.ActionSource == src && v.Side == side }) {
 							continue
 						}
-						o := helpOption{ActionSource: src, ID: id(), Character: inst.ID, Token: t.ID, Owners: strings.Join(t.OwnerIDs, "\x00"), Object: preferenceContext(ss, t, src, r.registry).Object, Policy: mode, Side: side}
-						if rule, _ := o.eligible(ss, p, r.registry); rule == nil {
+						o.Owners = strings.Join(t.OwnerIDs, "\x00")
+						o.Object = preferenceContext(ss, t, src, r.registry).Object
+						eligible, mod := o.eligible(ss, p, r.registry)
+						if eligible == nil || !beforeRoll && h.Effect == "best_total" && !o.useful(p.Check, step.check, h, mod) {
 							continue
 						}
-						if _, ok, err := r.helpPrice(o, rule, false); !ok || err != nil {
+						if _, ok, err := r.helpPrice(o, rule, false); !ok || err != nil || !beforeRoll && mode == "ask" && !o.canReceive(ss, p) {
 							continue
 						}
 						// Retain the highest priorities in stable order on crowded maps.
+						o.ID = id()
 						pos := len(options)
-						for pos > 0 && priority(options[pos-1]) < priority(o) {
+						for pos > 0 && priority(options[pos-1]) < rule.Priority {
 							pos--
 						}
-						if pos < maxCheckHelpers {
-							options = slices.Insert(options, pos, o)
-							if len(options) > maxCheckHelpers {
-								options = options[:maxCheckHelpers]
-							}
+						options = slices.Insert(options, pos, o)
+						if len(options) > capacity {
+							options = options[:capacity]
 						}
 					}
 				}
@@ -252,9 +285,13 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 		}
 	}
 	if len(options) == 0 {
+		p.Help = nil
 		return
 	}
-	p.Help = &helpPhase{Options: options}
+	if p.Help == nil {
+		p.Help = &helpPhase{}
+	}
+	p.Help.Options = options
 }
 
 func (o helpOption) useful(c *pendingCheck, check *rollRule, h *helpRule, mod int64) bool {
@@ -339,16 +376,6 @@ func (r *actionExecution) resolveHelp(p *actionProgress, step actionStep, input 
 		}
 	}
 	if !phase.Waiting {
-		// Honor accepted reservations before optional assistance.
-		slices.SortStableFunc(phase.Options, func(a, b helpOption) int {
-			if a.Joined == b.Joined {
-				return 0
-			}
-			if a.Joined {
-				return -1
-			}
-			return 1
-		})
 		for i := range c.Sides {
 			c.Sides[i].RequestID = ""
 		}
@@ -384,6 +411,9 @@ func (r *actionExecution) resolveHelp(p *actionProgress, step actionStep, input 
 		}
 		input = nil
 		phase.Options = phase.Options[1:]
+		if o.Joined && len(phase.Options) == 0 {
+			r.collectHelpers(p, step)
+		}
 	}
 	return true, nil
 }

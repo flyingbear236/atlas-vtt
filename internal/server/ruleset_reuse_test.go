@@ -452,9 +452,23 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 		f.sceneA.rebuildRuntime()
 		f.session.CombatSettings.ActionRollMode = "automatic"
 		f.rng.values = attack.dice
-		commit, err := r1Prepare(f, "alice", workingWeaponRequest(attack), nil)
+		req := workingWeaponRequest(attack)
+		query := *req
+		query.Target, query.TargetTokenID = nil, ""
+		viewer := dndPeer(f.session, f.sceneA, "alice", "token-a")
+		f.server.sendActionTargets(f.session, viewer, Command{SceneID: f.sceneA.ID, Action: &query})
+		reply := (<-viewer.out).(map[string]any)
+		options, ok := reply["targets"].([]actionTargetOption)
+		offered := false
+		for _, option := range options {
+			offered = offered || option.TokenID == target.ID
+		}
+		if !ok || offered == owned {
+			t.Fatal("target preview disagrees with weapon access", owned, reply)
+		}
+		commit, err := r1Prepare(f, "alice", req, nil)
 		if owned {
-			if err == nil || !strings.Contains(err.Error(), "action write denied") ||
+			if err != errActionTargetRejected || commit != nil || f.rng.next != 0 ||
 				f.session.CharacterInstances[attack.target].ResourceCurrent["hp"].Type() != "" {
 				t.Fatal("the NPC rule wrote to another player's character", err)
 			}
@@ -481,7 +495,7 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f)
-	for _, test := range []string{"empty", "wrong", "cancel", "unequip", "replace", "move", "foreign"} {
+	for _, test := range []string{"empty", "wrong", "cancel", "unequip", "replace", "move", "foreign", "gone", "owner"} {
 		c := weaponCases[0]
 		r1Install(t, f, rs, c.actor, c.target)
 		f.session.CombatSettings.ActionRollMode = "manual"
@@ -501,8 +515,9 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 			f.rng.values = []int{0}
 		}
 		commit, err := r1Prepare(f, "alice", req, nil)
-		if test == "empty" || test == "wrong" {
-			if err == nil || f.rng.next != 0 || len(f.session.ActionHistory) != 0 {
+		if test == "empty" || test == "wrong" || test == "foreign" {
+			if err == nil || commit != nil || f.rng.next != 0 || len(f.session.ActionHistory) != 0 ||
+				test == "foreign" && (err != errActionTargetRejected || f.session.CharacterInstances[c.actor].ResourceCurrent["ammo"].Type() != "") {
 				t.Fatal(test, "unexpected cost or roll")
 			}
 			continue
@@ -512,11 +527,8 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 		}
 		commit.apply(f.session)
 		p := commit.progress
-		if test == "foreign" {
-			if p.Status != "interrupted" || f.session.CharacterInstances[c.target].ResourceCurrent["hp"].Type() != "" {
-				t.Fatal("unauthorized write")
-			}
-			continue
+		if p.PaymentCommit == "" || p.PaymentCommit != f.session.ActionHistory[0].ExecutionID || f.rng.next != 0 {
+			t.Fatal("manual attack did not record the payment before the roll")
 		}
 		in := checkReply(t, checkViewFor(f, p, "alice"), "", "")
 		if _, err := r1Prepare(f, "bob", nil, in); err == nil {
@@ -542,15 +554,53 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 			token.X += 100000
 			f.sceneA.Tokens[token.ID] = token
 			f.sceneA.rebuildRuntime()
+		case "gone":
+			delete(f.sceneA.Tokens, "victim")
+			f.sceneA.rebuildRuntime()
+			rebuildCharacterReferences(f.session)
+		case "owner":
+			token := f.sceneA.Tokens["victim"]
+			token.OwnerIDs = []string{"bob"}
+			f.sceneA.Tokens[token.ID] = token
+			f.sceneA.rebuildRuntime()
 		}
 		commit, err = r1Prepare(f, "alice", nil, in)
 		if err != nil {
 			t.Fatal(test, err)
 		}
 		commit.apply(f.session)
+		if (test == "gone" || test == "owner") && (commit.progress.Status != "interrupted" ||
+			commit.entry.WorkflowNote != errActionTargetRejected.Error() || f.session.CharacterInstances[c.target].ResourceCurrent["hp"].Type() != "") {
+			t.Fatal(test, "unsafe interruption", commit.entry.WorkflowNote)
+		}
 		if len(f.session.PendingActions) != 0 || f.rng.next != 0 || f.session.CharacterInstances[c.actor].ResourceCurrent["ammo"].Integer() != 19 {
 			t.Fatal(test, "expected one paid attempt without a roll", commit.progress.Status)
 		}
+	}
+}
+
+func TestWorkingDNDPauseOwnershipChange(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	attack := weaponCases[0]
+	r1Install(t, f, loadWorkingDND(t, f), attack.actor, attack.target)
+	foe := sc.Tokens["victim"]
+	foe.OwnerIDs = nil
+	sc.Tokens[foe.ID] = foe
+	sc.rebuildRuntime()
+	ss.CombatSettings.ActionRollMode = "manual"
+	s.command(ss, dndPeer(ss, sc, "alice", "token-a"), dndActionCommand(ss, sc, "bow", 1, workingWeaponRequest(attack)))
+	if len(ss.PendingActions) != 1 || f.rng.next != 0 {
+		t.Fatal("expected a paid pause", ss.Receipts)
+	}
+	owners := []string{"bob"}
+	s.command(ss, dndPeer(ss, sc, "gm", "token-a"), Command{Type: "properties", Client: "transfer", Seq: 1, SceneID: sc.ID, Token: Token{ID: foe.ID}, Properties: Properties{OwnerIDs: &owners}})
+	last := ss.ActionHistory[len(ss.ActionHistory)-1]
+	if len(ss.PendingActions) != 0 || last.WorkflowState != "interrupted" || last.WorkflowNote != errActionTargetRejected.Error() ||
+		f.rng.next != 0 || ss.CharacterInstances[attack.actor].ResourceCurrent["ammo"].Integer() != 19 {
+		t.Fatal("lost access left a hidden prompt or repeated the payment", last.WorkflowState, last.WorkflowNote, ss.Receipts)
 	}
 }
 

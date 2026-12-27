@@ -47,6 +47,7 @@ type compoundExecution struct {
 	manual    bool
 	limits    actionCompoundState
 	commits   []*actionCommit
+	completed int // prefix through the last independently completed "each" child
 	published map[string]int
 }
 
@@ -72,6 +73,17 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 		}
 		err = failure
 	}
+	// A checkpoint before a call makes the paid draft visible to the child.
+	// It is still provisional until that step succeeds or actually pauses.
+	// Never undo a completed child or a payment from an earlier command.
+	for len(run.commits) > run.completed {
+		last := run.commits[len(run.commits)-1]
+		last.rollback(a.session)
+		if last.entry.Roll != nil {
+			a.session.RollRevision--
+		}
+		run.commits = run.commits[:len(run.commits)-1]
+	}
 	if len(run.commits) == 0 && errors.Is(err, errPoolPrice) {
 		return nil, errPoolPrice
 	}
@@ -87,12 +99,7 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 		}
 		return nil, err
 	}
-	reason := "Не удалось выполнить поддействие"
-	if public := publicBudgetError(err); public != nil {
-		reason = public.Error()
-	} else if errors.Is(err, errActionOutOfRange) {
-		reason = errActionOutOfRange.Error()
-	}
+	reason := actionInterruptionReason(err, "Не удалось выполнить поддействие")
 	current := *run.root
 	current.Compound = &run.limits
 	commit := s.interruptActionProgress(a.session, &current, a.peer.member, c.Seq, stream, digest, reason, "interrupted")
@@ -269,6 +276,9 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		if publish {
 			if err := r.checkpoint(childReq, child, childFrame, childRolls); err != nil {
 				return out, err
+			}
+			if !waiting && step.call.commit == "each" {
+				r.completed = len(r.commits)
 			}
 		}
 		if waiting {

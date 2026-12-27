@@ -127,7 +127,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			return
 		}
 		instance, ok := session.CharacterInstances[id]
-		if !ok {
+		if !ok || !a.allowsTargetWrites(plan.targetAccess, &ActionInstanceRef{CharacterID: id}) {
 			return
 		}
 		seen[id] = true

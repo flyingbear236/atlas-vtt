@@ -27,6 +27,7 @@ type compiledAction struct {
 	costScope                   string
 	selector                    string
 	npcTargetStats, targetStats map[string]bool
+	targetAccess                targetWriteAccess
 	rangeLimit                  *distancePlan
 	targetWhen                  *Expression
 	rollInfo                    *actionRollInfo
@@ -43,6 +44,43 @@ type actionConsequences struct {
 	grant   *effectGrantPlan
 	message *actionMessage
 	apply   []*actionApply
+}
+
+// Ordered from least to most restrictive. This is a lower bound for
+// admission only. A selected branch still has to authorize every write.
+type targetWriteAccess uint8
+
+const (
+	targetVisible targetWriteAccess = iota
+	targetNPCOrOwned
+	targetOwned
+	targetGM
+)
+
+func (a *compiledAction) requiredAccess(block actionConsequences, stats map[string]defs.StatDefinition) targetWriteAccess {
+	var required targetWriteAccess
+	for _, write := range block.apply {
+		if write.path[0] != "target" {
+			continue
+		}
+		path := write.path[1:]
+		if len(path) >= 3 && path[0] == "stat" && stats[rulesource.Path(path[1:len(path)-1])].IsResource() {
+			if path[len(path)-1] == "base" {
+				return targetGM
+			}
+			continue
+		}
+		field := rulesource.Path(path)
+		if a.targetStats[field] {
+			continue
+		}
+		if a.npcTargetStats[field] {
+			required = max(required, targetNPCOrOwned)
+		} else {
+			required = targetOwned
+		}
+	}
+	return required
 }
 
 func (b actionConsequences) hasOperations() bool {

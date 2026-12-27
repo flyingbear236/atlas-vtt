@@ -108,10 +108,7 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 		name = root.ActionName
 	}
 	view := &actionProgressView{ID: root.ID, Version: root.Version, Name: name, StepID: p.StepID, StepName: step.name, PhaseID: p.StepID, StepKind: "help", BlocksTurn: p.InCombat, CanCancel: new(bool)}
-	deadline := p.Deadline
-	if p.Check != nil {
-		deadline = p.Check.Deadline
-	}
+	deadline := p.answerDeadline()
 	if h.Waiting {
 		view.Check = &checkView{ServerTime: now.UnixMilli(), Deadline: deadline.UnixMilli(), Frozen: frozen, OnTimeout: "skip", Sides: []checkSideView{}}
 		if h.NewFace != 0 {
@@ -212,7 +209,8 @@ func (s *Server) declareHelp(a actionAudience, root *actionProgress, c Command, 
 	in := c.ActionStep
 	p := activeActionProgress(root)
 	ss := a.session
-	if !p.beforeCheck() || in.Cancel || hasCallSelection(in) || len(in.DiceIDs) != 0 || in.StepID != p.StepID || root.Version != in.Version || ss.sceneMode(p.SceneID) == frozenTime || compoundContextInvalid(ss, root, a.at) != "" || p.Check != nil && !ss.gameNow(p.SceneID, a.at).Before(p.Check.Deadline) {
+	if !p.beforeCheck() || in.Cancel || hasCallSelection(in) || len(in.DiceIDs) != 0 || in.StepID != p.StepID || root.Version != in.Version ||
+		!ss.answerOpen(p.SceneID, a.at, p.answerDeadline()) || compoundContextInvalid(ss, root, a.at) != "" {
 		return nil, errActionStepStale
 	}
 	for i, o := range p.Help.Options {

@@ -1360,6 +1360,7 @@ apply = {path="actor.stat.singing.base", formula="true"}
 message = "{actor.name} начинает петь. ГМ выбирает слушателей по очереди. При получении урона проверьте концентрацию."
 
 [action.siren.listener]
+target_stats = ["stat.song"]
 name = "Проверить слушателя"
 description = "Только при начале песни. Один раз для каждого подходящего существа без иммунитета. Мудрость против 11."
 tags = ["action.cast"]
@@ -1437,6 +1438,7 @@ steps = [
 ]
 
 [action.bite]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Укус"
 description = "5 футов, 1к6 + 2. Если деятельный союзник волка рядом с целью в 5 футах, выберите преимущество. При попадании цель до Среднего размера падает."
 tags = ["action.melee"]
@@ -1464,6 +1466,7 @@ steps = [
 threat = true
 
 [action.slam]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Крушащий удар"
 description = "5 футов, 1к8 + 1 дробящего урона."
 tags = ["action.melee"]
@@ -1491,6 +1494,7 @@ steps = [
 threat = true
 
 [action.claw]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Лапа"
 description = "5 футов, 2к4 + 1 рубящего урона."
 tags = ["action.melee"]
@@ -1520,6 +1524,7 @@ threat = true
 # 06. Заклинания и поддержка. При ответном спасброске можно потратить Героическое вдохновение на переброс.
 
 [action.flame]
+target_stats = ["stat.prone", "stat.good", "stat.bad"]
 name = "Священное пламя"
 description = "Заговор, до 60 футов. Ловкость без бонуса от укрытия. Излучение исключает стойкость зомби."
 tags = ["action.cast"]
@@ -1564,6 +1569,7 @@ spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать при 0 хитов или под песней гарпии."}]}
 
 [action.bolt]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Направляющий снаряд"
 description = "Действие и ячейка, до 120 футов. 4к6 излучением. Преимущество на следующую атаку по цели до конца следующего хода жреца."
 tags = ["action.cast"]
@@ -1587,6 +1593,7 @@ steps = [
 threat = true
 
 [action.wounds]
+target_stats = ["stat.prone", "stat.good", "stat.bad"]
 name = "Нанесение ран"
 description = "Действие и ячейка. 5 футов. Телосложение, 2к10, при успехе половина. "
 tags = ["action.cast"]
@@ -1666,6 +1673,7 @@ steps = [
 ]
 
 [action.mock]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.hindered"]
 name = "Злая насмешка"
 description = "Заговор, до 60 футов. Мудрость. Следующая атака до конца следующего хода цели идёт с помехой."
 tags = ["action.cast"]
@@ -1697,6 +1705,7 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 message = "{actor.name} · Волшебная рука. Рука может перемещать предметы весом до 10 фунтов. Для управления потратьте действие."
 
 [action.whispers]
+target_stats = ["stat.prone", "stat.good", "stat.bad"]
 name = "Диссонирующий шёпот"
 description = "Действие и ячейка. 60 футов. Мудрость, 3к6, при успехе половина. При провале цель, если может, немедленно тратит реакцию и идёт прочь самым безопасным путём. Переместите жетон вручную."
 tags = ["action.cast"]

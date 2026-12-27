@@ -191,6 +191,43 @@ func TestCompoundManualNestedOutputSurvivesBetweenRequests(t *testing.T) {
 	t.Fatal("compound result did not publish damage")
 }
 
+func TestCompoundTargetWriteBeforePayment(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, formula string
+		draws                int
+	}{
+		{"unlisted", "strength.base", "1", 0},
+		{"resource base", "hp.base", "1", 0},
+		{"second write fails", "hp.current", "value / (result.raw - 15)", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActionFixture(t)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			ss := f.session
+			installCompoundRules(t, ss)
+			// A parent's permission must never authorize the inner writer.
+			src := strings.Replace(compoundRules, "[action.combined]", "[action.combined]\ntarget_stats=[\"stat.strength\"]", 1)
+			const first = `{path = "target.stat.hp.current", formula = "value - max(0, result.raw - 5)"}`
+			src = strings.Replace(src, first, "["+first+`,{path="target.stat.`+tc.field+`",formula="`+tc.formula+`"}]`, 1)
+			var err error
+			ss.Ruleset, err = ParseRulesetTOML([]byte(executorRules + src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.rng.values = []int{7, 6}
+			req := &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "combined", TargetTokenID: "token-goblin", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+			before := currentChangeRevisions(ss, f.sceneA.ID)
+			m, err := r1Prepare(f, "alice", req, nil)
+			if err == nil || m != nil || tc.draws == 0 && !errors.Is(err, errActionTargetRejected) || f.rng.next != tc.draws ||
+				len(ss.ActionHistory) != 0 || len(ss.PendingActions) != 0 || ss.CharacterInstances["hero"].ResourceCurrent["beats"].Type() != "" ||
+				ss.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 27 || !reflect.DeepEqual(before, currentChangeRevisions(ss, f.sceneA.ID)) {
+				t.Fatal("partial payment, roll or write", err, f.rng.next, ss.ActionHistory)
+			}
+		})
+	}
+}
+
 func TestCompoundCanSumBeforeOneWrite(t *testing.T) {
 	f := newActionFixture(t)
 	f.server.mu.Lock()

@@ -622,6 +622,9 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 			return done, err
 		}
 		input = nil
+		if len(r.session.Ruleset.helpRadius) != 0 {
+			r.collectHelpers(p, step)
+		}
 	}
 	if p.Help != nil {
 		if done, err := r.resolveHelp(p, step, input); err != nil || !done {

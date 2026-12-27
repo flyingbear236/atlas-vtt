@@ -165,8 +165,7 @@ func (a actionAudience) canAnswerChoice(p *actionProgress, rule *actionChoiceRul
 
 func (a actionAudience) validChoiceAnswer(root, active *actionProgress, input *actionStepRequest) bool {
 	if active.Decision == nil || input.Cancel || input.RequestID != "" || input.Version != root.Version ||
-		input.StepID != active.StepID || hasCallSelection(input) || input.Stop || a.session.sceneMode(root.SceneID) == frozenTime ||
-		!a.session.gameNow(root.SceneID, a.at).Before(active.Decision.Deadline) {
+		input.StepID != active.StepID || hasCallSelection(input) || !a.session.answerOpen(root.SceneID, a.at, active.Decision.Deadline) {
 		return false
 	}
 	step := a.session.Ruleset.actionPlans[active.Request.ActionID].steps[active.Step]

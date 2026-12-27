@@ -404,7 +404,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err != nil {
 		return err
 	}
-	if err := validateActionCallGraph(actions, s.Registry.Objects); err != nil {
+	if err := validateActionCallGraph(actions, s.Registry); err != nil {
 		return err
 	}
 	grants, err := compileInheritedSources(actions, s.Registry.Objects)

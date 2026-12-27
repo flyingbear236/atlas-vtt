@@ -513,7 +513,7 @@ func TestSimulationFrozenPromptPreventsSceneDeletion(t *testing.T) {
 	gm.sceneID = sc.ID
 	p := &peer{session: ss.ID, member: ss.Members["alice"], sceneID: sc.ID, out: make(chan any, 64)}
 	s.command(ss, p, Command{Type: "actionExecute", SceneID: sc.ID, Client: "manual", Seq: 1, at: at, ActionGeneration: ss.ActionGeneration,
-		Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "combined", Target: &ActionInstanceRef{CharacterID: "goblin"}}})
+		Action: &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "combined", TargetTokenID: "token-goblin", Target: &ActionInstanceRef{CharacterID: "goblin"}}})
 	if len(ss.PendingActions) != 1 {
 		t.Fatal("missing manual roll", ss.Receipts["alice:manual"])
 	}
