@@ -15,6 +15,7 @@ import (
 // Only the immutable public result enters the journal. Request IDs, token
 // bindings and unrevealed dice live exclusively in the pending frame.
 type checkDie struct {
+	Assistance  []helpResult        `json:"assistance,omitempty"`
 	Info        *acceptedActionDie  `json:"info,omitempty"`
 	Role        string              `json:"role"`
 	Name        string              `json:"name"`
@@ -65,6 +66,9 @@ var errBonusPrice = fmt.Errorf("Для добавочной кости боль�
 
 func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 	c := p.Check
+	if !validHelpPhase(p, plan) {
+		return false
+	}
 	if c == nil {
 		return true
 	}
@@ -81,10 +85,17 @@ func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 		return false
 	}
 	open := 0
+	assisting := p.Help != nil && p.Help.Waiting
 	for i, s := range c.Sides {
 		d := s.Die
-		if !p.OffMap && s.TokenID == "" || d.Role != "actor" && d.Role != "target" || i > 0 && d.Role == c.Sides[0].Die.Role || d.First < 0 || d.First > d.Sides || d.Sides > defs.MaxExpressionSides || d.Bonus != 0 {
+		if !p.OffMap && s.TokenID == "" || d.Role != "actor" && d.Role != "target" || i > 0 && d.Role == c.Sides[0].Die.Role || d.First < 0 || d.First > d.Sides || d.Sides > defs.MaxExpressionSides || !assisting && d.Bonus != 0 {
 			return false
+		}
+		if assisting {
+			if !d.rolled() || s.RequestID != "" || len(d.Assistance) > maxCheckHelpers {
+				return false
+			}
+			continue
 		}
 		if !c.Bonus && (d.Second != 0 || d.Selected != d.First) ||
 			c.Bonus && (d.Second < 0 || d.Second > d.Sides || d.Selected < 1 || d.Selected > d.Sides || d.Total != int64(d.Selected)+d.Modifier) {
@@ -106,7 +117,7 @@ func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 			return false
 		}
 	}
-	return open > 0
+	return open > 0 || assisting
 }
 
 func (p *actionProgress) checkCharacter(role string) string {
@@ -340,7 +351,11 @@ func (r *actionExecution) rollDecisionPrice(rule *rerollRule, resourceOnly, spen
 		return nil, false, nil
 	}
 	if stat.IsResource() {
-		held := reservedReactionCosts(r.session, r.session.Scenes[r.plan.SceneID], ref.CharacterID, "")
+		except := ""
+		if rule.role == "helper" {
+			except = r.helpReservation
+		}
+		held := reservedReactionCosts(r.session, r.session.Scenes[r.plan.SceneID], ref.CharacterID, except)
 		if remaining.Cmp(big.NewRat(held[rule.resource], 1)) < 0 {
 			return nil, false, nil
 		}
@@ -355,7 +370,7 @@ func (r *actionExecution) rollDecisionPrice(rule *rerollRule, resourceOnly, spen
 			return nil, false, err
 		}
 		r.plan.replacements[ref.CharacterID] = draft
-		if !resourceOnly && rule.role == "target" && !stat.IsResource() {
+		if rule.role == "helper" || !resourceOnly && rule.role == "target" && !stat.IsResource() {
 			if r.plan.rollDecisionWrites == nil {
 				r.plan.rollDecisionWrites = map[int]bool{}
 			}
@@ -363,6 +378,15 @@ func (r *actionExecution) rollDecisionPrice(rule *rerollRule, resourceOnly, spen
 		}
 		r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: field, Before: before, After: after})
 		r.frame.Bindings[rule.role+"."+field] = after.Interface()
+		if rule.role == "helper" {
+			if ref == r.refs["actor"] {
+				r.frame.Bindings[field] = after.Interface()
+				r.frame.Bindings["actor."+field] = after.Interface()
+			}
+			if ref == r.refs["target"] {
+				r.frame.Bindings["target."+field] = after.Interface()
+			}
+		}
 		if rule.role == "actor" {
 			r.frame.Bindings[field] = after.Interface()
 		}
@@ -581,20 +605,29 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 	if waiting {
 		return false, nil
 	}
-	if !c.Bonus {
-		done, err := r.retryCheck(p, step, input)
-		if err != nil {
-			return false, err
-		}
-		if !done {
-			if c.Generation == 0 && (rule.pools[0] != nil || rule.pools[1] != nil) {
-				return false, r.poolOutcomes(p, step, false)
+	if p.Help == nil || !p.Help.Waiting {
+		if !c.Bonus {
+			done, err := r.retryCheck(p, step, input)
+			if err != nil {
+				return false, err
 			}
-			return false, nil
+			if !done {
+				if c.Generation == 0 && (rule.pools[0] != nil || rule.pools[1] != nil) {
+					return false, r.poolOutcomes(p, step, false)
+				}
+				return false, nil
+			}
 		}
+		if done, err := r.bonusCheck(p, rule, input); err != nil || !done {
+			return done, err
+		}
+		input = nil
 	}
-	if done, err := r.bonusCheck(p, rule, input); err != nil || !done {
-		return done, err
+	if p.Help != nil {
+		if done, err := r.resolveHelp(p, step, input); err != nil || !done {
+			return done, err
+		}
+		p.Help = nil
 	}
 	if rule.pools[0] != nil || rule.pools[1] != nil {
 		if err := r.poolOutcomes(p, step, true); err != nil {

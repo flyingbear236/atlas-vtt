@@ -58,6 +58,9 @@ type CharacterMechanicalState struct {
 }
 
 type CharacterInstance struct {
+	// Per-source owner preferences are independent of preset mechanics.
+	ReactionPolicies map[string]reactionPreference `json:"reactionPolicies,omitempty"`
+
 	BrushName          string                    `json:"brushName,omitempty"`
 	AutoAppearance     *appearanceRecord         `json:"autoAppearance,omitempty"`
 	UseAppearance      bool                      `json:"useAppearance,omitempty"`
@@ -726,6 +729,7 @@ func cloneCharacterInstance(instance CharacterInstance) CharacterInstance {
 	instance.TimedEffects = slices.Clone(instance.TimedEffects)
 	instance.Inventory = slices.Clone(instance.Inventory)
 	instance.Hotkeys = maps.Clone(instance.Hotkeys)
+	instance.ReactionPolicies = maps.Clone(instance.ReactionPolicies)
 	instance.EffectIDs = slices.Clone(instance.EffectIDs)
 	instance.UnplacedOwnerIDs = slices.Clone(instance.UnplacedOwnerIDs)
 	if instance.Materialized != nil {

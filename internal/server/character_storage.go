@@ -126,6 +126,8 @@ type RulesetFileManifest struct {
 }
 
 type RulesetSnapshot struct {
+	helpRadius map[string]float64
+
 	Metadata RulesetMetadata                `json:"metadata"`
 	Registry RulesetRegistry                `json:"registry"`
 	Files    map[string]RulesetFileManifest `json:"files,omitempty"`
@@ -185,6 +187,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.SheetSource, result.sheetPlan = snapshot.SheetSource, snapshot.sheetPlan
 	result.expressions = snapshot.expressions // immutable after compilation
 	result.actionPlans = snapshot.actionPlans
+	result.helpRadius = snapshot.helpRadius
 	result.Registry.mechanics = snapshot.Registry.mechanics
 	result.Registry.statPlan = snapshot.Registry.statPlan
 	result.Registry.appearance = snapshot.Registry.appearance

@@ -892,7 +892,7 @@ func (s *Server) syncBattleClocks(ss *Session, at time.Time) {
 const missingGM = "Игра приостановлена до возвращения ведущего"
 
 func (ss *Session) playerTimeIssue(p *peer, c Command) string {
-	if ss.sim == nil || memberIsGM(p.member) && !p.playerPreview || c.Type == "characterHotkeySet" {
+	if ss.sim == nil || memberIsGM(p.member) && !p.playerPreview || c.Type == "characterHotkeySet" || c.Type == "characterReactionSet" {
 		return ""
 	}
 	if !ss.sim.campaign.active {

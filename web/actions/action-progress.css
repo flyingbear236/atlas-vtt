@@ -205,3 +205,6 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
  .rollbox .duelist b{margin:0;font-size:22px}
  .rollbox section p{margin:6px 0}
 }
+.reaction-policy{grid-column:1/-1;min-width:0;padding:4px 10px 8px;color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.reaction-policy summary{cursor:pointer;color:var(--accent)}
+.reaction-policy select{display:block;width:100%;margin:6px 0}

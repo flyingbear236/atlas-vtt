@@ -135,6 +135,17 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		plan.reaction = reaction
 		if reaction != nil {
 			reaction.TargetFilter = c.programs[owner+".reaction.target_when"]
+			if h := reaction.Help; h != nil {
+				h.Program = c.programs[owner+".reaction.modifier"]
+				if h.Program != nil && h.Program.UsesRandom || reaction.TargetFilter != nil && reaction.TargetFilter.UsesRandom {
+					return nil, fmt.Errorf("%s.reaction: deterministic filter and modifier required", owner)
+				}
+				for _, key := range []string{"steps", "apply", "modes", "roll", "message", "grant", "area", "door", "consume", "outcomes", "target_when", "call_only", "range", "var"} {
+					if body[key] != nil {
+						return nil, fmt.Errorf("%s.reaction: check intervention cannot execute %s", owner, key)
+					}
+				}
+			}
 			for i, option := range reaction.PrepareCosts {
 				for j := range option {
 					entry := &option[j]
@@ -208,6 +219,17 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				}
 			}
 			plan.costs = options
+		}
+		if reaction != nil && reaction.Help != nil {
+			if len(plan.costs) != 1 || len(plan.costs[0]) != 1 {
+				return nil, fmt.Errorf("%s.cost: check intervention needs one resource", owner)
+			}
+			entry := plan.costs[0][0]
+			amount, ok := entry.raw.(int64)
+			if !ok || amount <= 0 || !stats[entry.stat].IsResource() {
+				return nil, fmt.Errorf("%s.cost: expected positive integer resource price", owner)
+			}
+			reaction.Help.Price = rerollRule{role: "helper", resource: entry.stat, amount: amount}
 		}
 		if raw, ok := body["modes"]; ok {
 			modes, err := parseActionModes(raw, nil)

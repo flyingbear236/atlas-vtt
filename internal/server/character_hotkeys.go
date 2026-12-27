@@ -194,7 +194,7 @@ func hotkeyNames(registry EffectiveRegistry, actions map[string]ActionDefinition
 	return names
 }
 
-func restoreWithCurrentHotkeys(change stateChange, hotkeys characterHotkeys) (stateChange, error) {
+func restoreWithCurrentHotkeys(change stateChange, current CharacterInstance) (stateChange, error) {
 	for _, raw := range []*json.RawMessage{&change.Before, &change.After} {
 		if *raw == nil {
 			continue
@@ -203,10 +203,11 @@ func restoreWithCurrentHotkeys(change stateChange, hotkeys characterHotkeys) (st
 		if err := json.Unmarshal(*raw, &instance); err != nil {
 			return change, err
 		}
-		if maps.Equal(instance.Hotkeys, hotkeys) {
+		if maps.Equal(instance.Hotkeys, current.Hotkeys) && maps.Equal(instance.ReactionPolicies, current.ReactionPolicies) {
 			continue
 		}
-		instance.Hotkeys = hotkeys
+		instance.Hotkeys = current.Hotkeys
+		instance.ReactionPolicies = current.ReactionPolicies
 		encoded, err := json.Marshal(instance)
 		if err != nil {
 			return change, err

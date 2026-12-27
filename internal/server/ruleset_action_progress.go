@@ -13,8 +13,8 @@ import (
 const (
 	maxPendingActions  = 32
 	actionStepLifetime = 15 * time.Minute
-	// One declared roll can pause for two participants and a single retry.
-	maxProgressVersion = 3*maxCompoundOps + maxActionCalls + 2
+	// Two sides, personal decisions and at most two replies per helper.
+	maxProgressVersion = (4+maxCheckHelpers*2)*maxCompoundOps + maxActionCalls + 2
 )
 
 type actionStepRequest struct {
@@ -51,6 +51,7 @@ type actionNamedRoll struct {
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
+	Help           *helpPhase                 `json:"help,omitempty"`
 	OffMap         bool                       `json:"offMap,omitempty"`
 	Params         map[string]actionStepValue `json:"params,omitempty"`
 	SourceObject   string                     `json:"sourceObject,omitempty"`
@@ -179,6 +180,11 @@ func (w actionProgress) copyForTransition() *actionProgress {
 	}
 	w.Rolls = slices.Clone(w.Rolls)
 	w.Outcomes = slices.Clone(w.Outcomes)
+	if w.Help != nil {
+		h := *w.Help
+		h.Options = slices.Clone(h.Options)
+		w.Help = &h
+	}
 	if w.Check != nil {
 		check := *w.Check
 		check.Sides = slices.Clone(check.Sides)
@@ -288,6 +294,9 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		case "roll", "calculate":
 			if step.check != nil {
+				if entering && len(r.session.Ruleset.helpRadius) != 0 {
+					r.collectHelpers(progress, step)
+				}
 				if step.check.ownerRoll && progress.Check == nil {
 					if progress.ManualRolls && input == nil {
 						progress.RollParts = r.rollPreview(step.program, "actor")

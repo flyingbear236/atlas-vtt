@@ -85,6 +85,9 @@ func (a actionAudience) validCheckAnswer(root *actionProgress, in *actionStepReq
 	if c == nil || in.RequestID == "" || in.StepID != active.StepID || in.Version < c.Generation || in.Version > root.Version || in.Cancel || hasCallSelection(in) {
 		return false
 	}
+	if active.Help != nil && active.Help.Waiting {
+		return a.validHelpAnswer(root, in)
+	}
 	if c.Retry {
 		answer := "reroll"
 		if c.Bonus {
@@ -234,6 +237,9 @@ func (a actionAudience) projectCheck(active *actionProgress, step actionStep, vi
 func (s *Server) expireCheck(ss *Session, p *actionProgress, now time.Time) {
 	active := activeActionProgress(p)
 	input := &actionStepRequest{ExecutionID: p.ID, Version: p.Version, StepID: active.StepID, expired: true, answeredBy: "server"}
+	if active.Help != nil && active.Help.Waiting && ss.gameNow(p.SceneID, now).Before(active.Check.Deadline) {
+		input.ChoiceID = "unavailable"
+	}
 	if active.Check != nil && active.Check.Retry {
 		input.ChoiceID = "keep"
 	}

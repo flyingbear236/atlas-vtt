@@ -402,7 +402,7 @@ func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c maptools.CombatSe
 	}
 	for action, cost := range c.Costs {
 		plan, ok := ruleset.actionPlans[action]
-		if !ok || len(cost) > maxCostResources {
+		if !ok || plan.reaction != nil && plan.reaction.Help != nil || len(cost) > maxCostResources {
 			return fmt.Errorf("некорректная стоимость %s", action)
 		}
 		if plan.callOnly {
@@ -498,7 +498,7 @@ func combatSettingsView(ss *Session) map[string]any {
 		}
 	}
 	for id, d := range reg.Actions {
-		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && d.V04 != nil {
+		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && (plan.reaction == nil || plan.reaction.Help == nil) && d.V04 != nil {
 			actions[id] = map[string]any{"name": d.Name, "cost": d.V04.Values()["cost"], "costScope": d.V04.Values()["cost_scope"], "hasModes": len(plan.modes) != 0}
 		}
 	}
@@ -554,7 +554,7 @@ func pruneCombatSettings(ss *Session, reg EffectiveRegistry) maptools.CombatSett
 		}
 	}
 	for id, cost := range old.Costs {
-		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || len(plan.modes) != 0 {
+		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || plan.reaction != nil && plan.reaction.Help != nil || len(plan.modes) != 0 {
 			continue
 		}
 		valid := true

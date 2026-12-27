@@ -15,7 +15,17 @@ const formula=side=>{
  return known.text.replace(/^d/,'1d').replace(/\b2d(\d+)k([hl])1\b/g,(_,sides,choice)=>
   `2d${sides}, берём ${choice==='h'?'большую':'меньшую'} кость`);
 };
-const math=d=>d.info?.pool?(d.info.faces?.length||0)+'d'+d.sides:d.selected+(d.modifier<0?' − '+Math.abs(d.modifier):' + '+d.modifier)+(d.bonus?' + '+d.bonus:'');
+const helpLine=h=>{
+ const outcome=h.effect==='choose_die'?'Грани '+h.original+' и '+h.face+' · выбрана '+(h.before===h.accepted?h.original:h.face):h.effect==='best_total'?'Итог помощника '+h.value+(h.value>h.before?' · выше':' · сохранён исходный'):'+'+h.value;
+ return [h.helper||h.name,h.ability,h.early?'Заявлено заранее':h.automatic?'Автоматически':'',outcome,h.before+' → '+h.accepted,'Оплачено · '+cost(h.price)].filter(Boolean).join(' · ');
+};
+const math=d=>{
+ if(d.info?.pool)return (d.info.faces?.length||0)+'d'+d.sides;
+ if(d.assistance?.some(h=>h.effect==='best_total'&&h.value>h.before))return 'Лучший итог';
+ const bonuses=(d.assistance||[]).filter(h=>h.effect==='bonus');
+ if(d.selected+d.modifier+(d.bonus||0)+bonuses.reduce((sum,h)=>sum+h.value,0)!==d.total)return 'Принятый итог';
+ return d.selected+(d.modifier<0?' − '+Math.abs(d.modifier):' + '+d.modifier)+(d.bonus?' + '+d.bonus:'')+bonuses.map(h=>' + '+h.value).join('');
+};
 const cost=c=>c?`${c.amount} ${c.name}`:'';
 const author=name=>name==='server'?'Сервер':name;
 const natural=info=>info?.faces?.length===2?info.faces.map((face,i)=>i+1===info.index?'['+face+']':String(face)).join(' / '):'';
@@ -52,6 +62,7 @@ export function checkHistory(check){
    d.info?.order&&d.info.replacedIndex?'Заменена кость №'+d.info.replacedIndex:selection[d.mode],
    d.second?'Принято '+d.selected:'',cost(d.paid),author(d.retryBy)].filter(Boolean).join(' · '));
   if(bonusResult(d))lines.push([bonusResult(d),author(d.bonusBy)].filter(Boolean).join(' · '));
+  for(const h of d.assistance||[])lines.push(helpLine(h));
  }
  if(check.threshold!=null)lines.push('Сложность '+check.threshold);
  if(check.tie)lines.push('При равенстве выигрывает '+check.sides.find(s=>s.role===check.tie).name);
@@ -99,6 +110,8 @@ function comparison(check,section,portrait){
 function cueFor(p,requests){
  if(p.resolved)return 'Итог';
  if(p.check?.frozen||p.decision?.frozen)return 'Пауза';
+ if(p.stepKind==='help')return p.help?.length?p.help[0].early?'До броска':'Ваше решение':'Ждём ответа';
+ if(p.maneuver)return p.canContinue?'Ваше решение':'Ждём ответа';
  if(p.decision)return p.canContinue?'Ваше решение':p.decision.role==='target'?'Ждём решения цели':'Ждём решения исполнителя';
  if(requests.length||p.canContinue)return p.stepKind==='reroll'?'Ваше решение':'Ваш бросок';
  const actor=p.rolls?.at(-1)?.check?.sides.find(side=>side.role==='actor');
@@ -159,7 +172,42 @@ function poolRows(section,side,add,card){
  section.append(box);
 }
 
+function helpChoices(p,section,add){
+ const offer=p.help?.[0];
+ if(!offer){
+  section.append(el('h2','Ждём решения о помощи'),el('p',p.check.onTimeout==='keep'?'Попытка оплачена. Без ответа останется прежняя кость.':'Без ответа проверка продолжится без помощи.'));
+  return;
+ }
+ for(const h of p.help){
+  const buttons=el('div',null,'choices');
+  const label=h.bonus?'Помочь · +'+h.bonus:'Бросить 1d'+h.sides;
+  const heading=h.alternative?'Какую грань оставить?':h.early?h.joined?'Помощь заявлена':'Можно помочь до броска':h.bonus&&h.threshold!=null?'Не хватает '+(h.threshold-h.total)+' до успеха':h.name;
+  section.append(el('h2',heading));
+  if(!h.early)section.append(phase(h.target,h.threshold!=null?'Порог '+h.threshold:'Грань '+h.face,h.total));
+  if(h.alternative){
+   const next=h.total-h.face+h.alternative;
+   section.append(phase('Новая кость','Грань '+h.alternative,next,'passed'));
+   section.append(el('p',h.helper+' · оплачено '+cost(h.price)+'. Поправки остаются у проверяемого.'));
+   if(h.requestId){
+    if(!h.skipOnly)add(buttons,'Выбрать '+h.alternative+' · итог '+next,'replace',h.requestId);
+    add(buttons,'Оставить '+h.face+' · итог '+h.total,'keep',h.requestId,true);
+   }
+  }else if(h.early){
+   section.append(el('p',h.helper+' · '+h.name+' · '+cost(h.price)+'. '+(h.joined?'Резерв до броска. Оплата при броске.':h.target+' может бросить в любой момент.')));
+   if(h.requestId)add(buttons,h.joined?'Отозвать помощь':label+' · '+h.target,h.joined?'withdraw':'join',h.requestId,h.joined);
+  }else{
+   const benefit=h.bonus?'Добавить '+h.bonus+' к итогу.':h.effect==='best_total'?'Останется лучший из двух итогов.':'После броска выберите исходную или новую грань.';
+   section.append(el('p',h.helper+' · '+h.name+' · '+cost(h.price)+'. '+benefit));
+   if(h.requestId){
+    if(!h.skipOnly)add(buttons,label,'accept',h.requestId);
+    if(h===p.help.at(-1))add(buttons,h.skipOnly?'Завершить без помощи':'Пропустить','skip',h.requestId,true);
+   }
+  }
+  section.append(buttons);
+ }
+}
 function content(p,section,add,portrait,card){
+ if(p.stepKind==='help')return helpChoices(p,section,add);
  const check=p.check,requests=check?.sides.filter(s=>s.requestId)||[];
  const duel=check?.sides.length===2,retry=p.stepKind==='reroll';
  const title=p.resolved?p.stepName:check?.bonusSides?'Добавить кость к итогу?':retry?'Изменить бросок?':duel?'Встречная проверка':p.stepName;
@@ -172,6 +220,7 @@ function content(p,section,add,portrait,card){
    for(const side of sides){
     if(sides.length>1&&side.info?.pool)section.append(el('b',side.name));
     poolRows(section,side,add,card);
+    for(const h of side.assistance||[])section.append(el('div',helpLine(h),'compare'));
    }
    for(const d of sides)if(d.second)section.append(el('div',[selection[d.mode],cost(d.paid)].filter(Boolean).join(' · '),'compare'));
   }else{
@@ -226,6 +275,7 @@ function content(p,section,add,portrait,card){
    const label=requests.length>1?s.name:s.label;
    add(choices,[label,formula(s)].filter(Boolean).join(' · '),'',s.requestId,requests.length>1);
   }
+  if(p.canCancel)add(choices,'Отменить действие','','',true,true);
  }else if(p.decision){
   for(const [index,option] of (p.options||[]).entries()){
    const detail=[option.description,option.cost?.length?'Цена · '+option.cost.map(cost).join(', '):''].filter(Boolean).join(' ');
@@ -238,6 +288,7 @@ function content(p,section,add,portrait,card){
   if(p.canCancel!==false)add(choices,'Прервать','','',true,true);
  }
  if(choices.childElementCount)section.append(choices);
+ if(p.help?.length)helpChoices(p,section,add);
 }
 
 // Map labels use the approved SVG tag proportions. Their only data sources
@@ -335,7 +386,7 @@ export class RollHUD{
   }
   ctx.restore();
  }
- accepts(p){return !!p?.decision||['check','reroll','roll'].includes(p?.stepKind);}
+ accepts(p){return !!p?.decision||['check','reroll','roll','help'].includes(p?.stepKind);}
  reset(){
   for(const card of this.cards.values())this.remove(card);
  }
@@ -452,9 +503,9 @@ export class RollHUD{
    const tick=()=>{
     const seconds=Math.max(0,Math.ceil((c.deadline-c.serverTime-(performance.now()-start))/1000));
     const outcome=p.decision?(c.fallback||'Исход по умолчанию'):
-     c.onTimeout==='keep'?(c.bonusSides?'Оставить текущий итог':'Оставить исходный результат'):'Автоматический бросок';
+     c.onTimeout==='skip'?'Пропуск без оплаты':c.onTimeout==='keep'?(c.bonusSides?'Оставить текущий итог':'Оставить исходный результат'):'Автоматический бросок';
     clock.textContent=c.frozen?'Время остановлено':outcome+' через '+seconds+' с';
-    if(!seconds||c.frozen)clearInterval(timer);
+    if(!seconds||c.frozen){clearInterval(timer);if(p.stepKind==='help'||p.maneuver)for(const button of section.querySelectorAll('button'))button.disabled=true;}
    };
    const timer=setInterval(tick,1000);tick();
    signal.addEventListener('abort',()=>clearInterval(timer),{once:true});

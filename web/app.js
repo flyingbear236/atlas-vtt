@@ -399,7 +399,7 @@ function queueConfigured(type,payload,mask){
  });
 }
 function queueCommand(type,payload,sceneID=state?.scene?.id){
- if(campaign?.simulation?.paused&&!isGM(campaign.you)&&type!=='characterHotkeySet'){
+ if(campaign?.simulation?.paused&&!isGM(campaign.you)&&type!=='characterHotkeySet'&&type!=='characterReactionSet'){
   toast('Игра приостановлена до возвращения ведущего');return false;
  }
  if(state?.battleContext&&(type.startsWith('character')||['combatMove','maneuverAnswer','actionExecute','prepareReaction','cancelReaction','initiativeUpdate','areaCreate','areaDelete','areaGeometrySet','visionDirection'].includes(type)))payload={...payload,battleContext:state.battleContext};
@@ -2574,7 +2574,7 @@ function renderTokenList(){
 }
 function fillCatalogSelect(control,items,emptyText){const selectedValue=control.value;control.replaceChildren();const empty=document.createElement('option');empty.value='';empty.textContent=emptyText;control.append(empty);for(const item of items){const option=document.createElement('option');option.value=item.id;option.textContent=item.name||item.id;control.append(option);}if(items.some(item=>item.id===selectedValue))control.value=selectedValue;}
 function cancelCharacterStatTimers(characterID='',discard=false){for(const [key,timer]of characterStatTimers)if(!characterID||key.startsWith(`${characterID}/`)){clearTimeout(timer);characterStatTimers.delete(key);}if(discard&&characterID)characterDrafts.delete(characterID);}
-function characterEditFields({avatarAssetId,artworkPath,portraitAssetId,portraitPath,portraitText,hotkeys,...fields}){return fields;}
+function characterEditFields({avatarAssetId,artworkPath,portraitAssetId,portraitPath,portraitText,hotkeys,reactionPolicies,...fields}){return fields;}
 function sameCharacterEditInstance(expected,actual){return sameVisibleData(characterEditFields(expected),characterEditFields(actual));}
 function onCharacterWatchChange(snapshot,reason,characterID){
  if(!snapshot&&reason==='accessRevoked'&&!isEditorView())sceneUI?.selectionGone();
@@ -3181,6 +3181,30 @@ function preparationUnavailable(actor){
  if(initiative.preparations?.some(p=>p.tokenId===actor.id))return 'У персонажа уже есть подготовка';
  return '';
 }
+function reactionSettings(snapshot,choice,rule,actor,unequipped){
+ const names={manual:'Вручную',ask:'Спрашивать',auto:'Автоматически'};
+ const modes=rule.policies||['manual','ask'],base=rule.policy||'manual';
+ const saved=snapshot.instance?.reactionPolicies?.[choice.actionId+'|'+(choice.sourceId||'')]?.mode;
+ const editable=modes.length>1&&actor&&!unequipped&&!state?.playerPreview&&snapshot.permissions?.edit;
+ const control=document.createElement(editable?'details':'small');control.className='reaction-policy';
+ const label='Реакция · '+names[saved||base]+(saved?' · личная':' · по правилу');
+ if(!editable){
+  control.textContent=label+(modes.length>1&&!actor?' · выберите токен':'');
+  return control;
+ }
+ const title=document.createElement('summary');title.textContent=label;
+ const select=document.createElement('select');select.setAttribute('aria-label','Режим реакции · '+snapshot.actions[choice.actionId].name);
+ select.append(new Option('По правилу · '+names[base],''));
+ for(const mode of modes)select.append(new Option(names[mode],mode));
+ select.value=saved||'';
+ select.onchange=()=>{
+  const mode=select.value;select.value=saved||'';
+  queueCommand('characterReactionSet',{characterId:snapshot.characterId,sceneId:state.scene.id,reactionPolicy:{actionId:choice.actionId,sourceId:choice.sourceId||'',tokenId:actor.id,mode}});
+ };
+ const hint=document.createElement('small');
+ hint.textContent='Для следующих событий. '+(rule.trigger==='check'?(rule.early?'Заявка до броска доступна в HUD во всех режимах. ':''):'Подготовьте действие отдельно. ')+(modes.includes('ask')?'На ответ '+(rule.timeout||8)+' с. ':'')+(rule.strategy==='higher'?'Автоматически остаётся большая грань.':'');
+ control.append(title,select,hint);return control;
+}
 function startReactionPreparation(snapshot,choice,mode,rule){
  const actor=actionActorToken(snapshot),reason=preparationUnavailable(actor);
  if(reason){toast(reason);return;}
@@ -3209,6 +3233,7 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
  if(!sceneId||actionGeneration===null){diag('warn','action.not_started',{action:choice.actionId,actor:snapshot.characterId,reason:!sceneId?'scene_unavailable':'generation_unavailable'});toast('Дождитесь подключения к сцене');return;}
  const action={characterId:snapshot.characterId,actionId:choice.actionId,...(source?{sourceId:source}:{}),...(mode?{modeId:mode.id}:{})};
  const fields=catalogDefinitionFields(snapshot.actions?.[choice.actionId]);
+ if(fields.reaction?.trigger==='check'){toast('Помощь доступна в карточке подходящей проверки.');return;}
  if(fields.reaction?.only===true){startReactionPreparation(snapshot,choice,mode,fields.reaction);return;}
  const reject=(message,reason)=>{diag('debug','action.not_started',{scene:sceneId,action:choice.actionId,actor:snapshot.characterId,reason});actionTargetPicker.close('local_rejected');toast(message);};
  const actorToken=actionActorToken(snapshot);if(actorToken)action.actorTokenId=actorToken.id;
@@ -3290,6 +3315,18 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
   reference.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg>';
   reference.onclick=()=>openActionReference(sheetSnapshot()||snapshot,id,choice.sourceId||'');
  }
+ if(rule?.trigger==='check'){
+  const info=document.createElement('div');info.className='character-source-roll-content';
+  const note=document.createElement('small');note.className='muted';
+  const price=Object.entries(costFields.cost||{}).map(([id,n])=>n+' '+(snapshot.statDefinitions?.[id]?.name||id)).join(', ');
+  row.blockedStats=Object.keys(costFields.cost||{});
+  const reason=unequipped?'Нужно экипировать предмет':Object.entries(costFields.cost||{}).some(([id,n])=>snapshot.effective?.resources?.[id]?.current?.value<n)?'Недостаточно ресурса':'В бою можно помочь вне своего хода через HUD';
+  note.textContent=price+' · '+reason;note.title=description||'';
+  info.append(heading,note);row.append(info);
+  if(reference)row.append(reference);
+  row.append(reactionSettings(snapshot,choice,rule,actor,unequipped));
+  return row;
+ }
  const summary=knownActionFormula(preview);
  if(onlyReaction){/* The reaction card renders its own projected result. */}
  else if(phases.length===1){const total=document.createElement('strong');total.className='character-source-roll-total';total.textContent=phaseFormula(phases[0]);if(total.textContent)content.append(total);}
@@ -3345,7 +3382,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
   row.refreshReactionCard=()=>{
    const pending=actionTargetPicker.request;
    const selecting=pending?.preparation&&pending.action.characterId===snapshot.characterId&&pending.action.actionId===id&&(pending.action.sourceId||'')===(choice.sourceId||'');
-   renderReactionCard(compact,{heading:onlyReaction?heading:null,rule,quotes:reactionQuotes,preview,modeID:selecting?pending.action.modeId:preparationModes.length===1?preparationModes[0].id:'',radius:selecting?pending.preparation.selectedRadius??null:prepared?.radius??null,statDefinitions:snapshot.statDefinitions,scale,executionOverride:!costFields.modes&&Object.hasOwn(snapshot.combatCostOverrides||{},id)?'По настройкам кампании':undefined});
+   renderReactionCard(compact,{heading:onlyReaction?heading:null,rule:{...rule,policy:snapshot.instance?.reactionPolicies?.[id+'|'+(choice.sourceId||'')]?.mode||rule.policy},quotes:reactionQuotes,preview,modeID:selecting?pending.action.modeId:preparationModes.length===1?preparationModes[0].id:'',radius:selecting?pending.preparation.selectedRadius??null:prepared?.radius??null,statDefinitions:snapshot.statDefinitions,scale,executionOverride:!costFields.modes&&Object.hasOwn(snapshot.combatCostOverrides||{},id)?'По настройкам кампании':undefined});
   };
   row.refreshReactionCard();content.append(compact);
  }
@@ -3476,6 +3513,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
    }});
   row.append(slot);
  }
+ if(rule?.policies||rule?.policy)row.append(reactionSettings(snapshot,choice,rule,actor,unequipped));
  if(fromShortcut){
   row.actionTrigger=execute;row.actionModeChooser=chooser;
  }else shortcuts?.bind(row,snapshot,choice,heading);

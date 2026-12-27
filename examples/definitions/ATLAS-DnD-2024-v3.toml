@@ -2564,3 +2564,29 @@ stat.con.base = 30
 stat.size.base = 4
 stat.speed.base = 50
 actions = ["action.empyrean_strike"]
+
+[action.foresight]
+name = "Предвидение"
+description = "После проверки к20 у себя или видимого союзника в пределах 30 футов потратьте реакцию, бросьте к20 и выберите одну из двух граней. Поправки остаются у проверяемого. Автоматически выбирается большая грань."
+tags = ["action.defend"]
+target = "self"
+cost = {reaction=1}
+reaction = {trigger="check", only=true, targets="allies", self=true, early=true, target_when="stat.hp.can_act", radius=9.144, effect="choose_die", sides=20, policies=["manual","ask","auto"], policy="ask", strategy="higher", timeout=8}
+
+[preset.cyclops_oracle]
+name = "Циклоп-оракул"
+description = "Огромный великан. Игровая адаптация с булавой и Предвидением для проверок к20. В этой версии союзниками считаются существа на той же стороне ПИ или НИП. Прочие способности ведёт ГМ."
+kind = "monster"
+folder = "D&D 2024/Великаны"
+stat.hits.base = 138
+stat.ac_override.base = 14
+stat.str.base = 22
+stat.dex.base = 11
+stat.con.base = 20
+stat.int.base = 10
+stat.wis.base = 15
+stat.cha.base = 10
+stat.size.base = 3
+stat.speed.base = 40
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.foresight"]
+inventory = [{id="mace_one", object="object.mace", equipped=true}]

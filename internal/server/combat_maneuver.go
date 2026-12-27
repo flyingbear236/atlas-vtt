@@ -537,6 +537,9 @@ func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Com
 	from := scene.Tokens[m.Path.From.ID]
 	gm := memberIsGM(p.member) && !p.playerPreview
 	if m.Wait != nil && m.Wait.Reaction != nil {
+		if deadline := m.Wait.Reaction.Deadline; !deadline.IsZero() && (b.ss.sceneMode(scene.ID) == frozenTime || !b.ss.gameNow(scene.ID, c.at).Before(deadline) && answer.Choice != "decline") {
+			return from, errActionStepStale
+		}
 		if s == nil {
 			return from, fmt.Errorf("Reaction executor unavailable")
 		}
@@ -800,20 +803,26 @@ func (b *effectClockBatch) endPreparedTurn(scene *Scene) error {
 }
 
 type maneuverView struct {
-	Costs      []actionModeCost `json:"costs,omitempty"`
-	Reason     string           `json:"reason,omitempty"`
-	TargetName string           `json:"targetName,omitempty"`
-	CanResume  bool             `json:"canResume,omitempty"`
-	Obsolete   bool             `json:"obsolete,omitempty"`
-	ID         string           `json:"id"`
-	Version    uint64           `json:"version"`
-	Step       string           `json:"step"`
-	TokenID    string           `json:"tokenId,omitempty"`
-	Responder  string           `json:"responder,omitempty"`
-	Name       string           `json:"name,omitempty"`
-	CanAnswer  bool             `json:"canAnswer,omitempty"`
-	CanCancel  bool             `json:"canCancel,omitempty"`
-	Paid       int64            `json:"paid,omitempty"`
+	StatNames  map[string]string `json:"statNames,omitempty"`
+	SkipOnly   bool              `json:"skipOnly,omitempty"`
+	Interrupt  bool              `json:"interrupt,omitempty"`
+	ServerTime int64             `json:"serverTime,omitempty"`
+	Deadline   int64             `json:"deadline,omitempty"`
+	Frozen     bool              `json:"frozen,omitempty"`
+	Costs      []actionModeCost  `json:"costs,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	TargetName string            `json:"targetName,omitempty"`
+	CanResume  bool              `json:"canResume,omitempty"`
+	Obsolete   bool              `json:"obsolete,omitempty"`
+	ID         string            `json:"id"`
+	Version    uint64            `json:"version"`
+	Step       string            `json:"step"`
+	TokenID    string            `json:"tokenId,omitempty"`
+	Responder  string            `json:"responder,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	CanAnswer  bool              `json:"canAnswer,omitempty"`
+	CanCancel  bool              `json:"canCancel,omitempty"`
+	Paid       int64             `json:"paid,omitempty"`
 }
 
 func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuverView {
@@ -844,12 +853,21 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 	if responder == "" {
 		out.Responder = "Ведущий"
 	}
-	if !canAnswer && m.Wait != nil && m.Wait.Reaction != nil {
-		return &maneuverView{Step: "waiting", TokenID: out.TokenID, Responder: out.Responder}
+	if m.Wait != nil && m.Wait.Reaction != nil {
+		if until := m.Wait.Reaction.Deadline; !until.IsZero() {
+			out.Deadline, out.ServerTime, out.Frozen = until.UnixMilli(), ss.gameNow(scene.ID, time.Now()).UnixMilli(), ss.sceneMode(scene.ID) == frozenTime
+		}
+		if !canAnswer {
+			if m.Author != p.member.ID {
+				return nil
+			}
+			out.Step, out.Responder = "waiting", ""
+			return out
+		}
 	}
 	if canAnswer {
 		out.ID, out.Version = m.ID, m.Version
-		out.CanAnswer, out.CanCancel = true, gm || m.Choice
+		out.CanAnswer, out.CanCancel = !out.Frozen && (out.Deadline == 0 || out.ServerTime < out.Deadline), gm || m.Choice
 		out.Paid = m.Paid
 		out.CanResume = m.Choice && m.canResume(ss, scene, t)
 		if m.Wait != nil {
@@ -858,11 +876,22 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 				out.CanCancel = gm
 				costs, err := reactionPrice(ss, scene, *f)
 				out.Costs = costs
+				if len(costs) > 0 {
+					out.StatNames = make(map[string]string, len(costs))
+					for _, cost := range costs {
+						out.StatNames[cost.StatID] = ss.Ruleset.Registry.Stats[cost.StatID].Name
+					}
+				}
+				out.SkipOnly = gm && f.Owner != p.member.ID && !f.Deadline.IsZero()
 				out.Obsolete = !m.reactionFrameValid(ss, scene, *f) || err != nil
 				if f.Progress != nil {
 					out.Reason = "Продолжение действия"
 				} else {
 					out.Reason = map[string]string{"appearance": "Цель обнаружена в секторе", "enter": "Цель вошла в зону", "defend": "Объявлено действие против персонажа"}[m.Wait.Event.Reason]
+				}
+				if rule := ss.Ruleset.actionPlans[f.Request.ActionID].reaction; rule != nil && rule.Interrupt != "" && m.Suspended != nil {
+					out.Interrupt = true
+					out.Reason = "Прервать действие до применения. При пропуске оно продолжится"
 				}
 				target := scene.Tokens[f.TargetToken]
 				if gm || target.ID != "" && tokenVisibleToPeer(p, target) && tokenFloorID(scene, target) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, target) {

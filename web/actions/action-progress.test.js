@@ -434,3 +434,24 @@ test('pool choices send only the selected addresses once, and keep costs nothing
  assert.match(history.join(' '),/№2 · 5 → 8.*Красная · 1.*1 Воля/);
  panel.setScene('other');
 });
+
+test('only the current help offer can be joined, skipped or replaced',()=>{
+ const intent=(offer,choice,request='live')=>actionStepIntent({...duel,stepKind:'help',canContinue:false,help:[{requestId:'live',...offer}]},choice,false,'',request);
+ assert.equal(intent({early:true},'join').choiceId,'join');
+ assert.equal(intent({early:true,joined:true},'join'),null);
+ assert.equal(intent({early:true,joined:true},'withdraw').choiceId,'withdraw');
+ assert.equal(intent({},'accept','stale'),null);
+ assert.equal(intent({skipOnly:true},'accept'),null);
+ assert.equal(intent({skipOnly:true},'skip').choiceId,'skip');
+ assert.equal(intent({alternative:14},'accept'),null);
+ assert.equal(intent({alternative:14},'replace').choiceId,'replace');
+ assert.equal(intent({alternative:14,skipOnly:true},'keep').choiceId,'keep');
+ assert.equal(intent({alternative:14,skipOnly:true},'replace'),null);
+});
+test('journal distinguishes replacing a face from comparing totals',()=>{
+ const line=h=>checkHistory({sides:[{name:'Рен',label:'Проверка',sides:20,selected:14,modifier:5,total:19,
+  assistance:[{name:'Союзник',price:{amount:'1',name:'Реакция'},before:13,accepted:19,...h}]}]}).join(' ');
+ assert.match(line({effect:'choose_die',original:8,face:14}),/8 и 14 · выбрана 14 · 13 → 19 · Оплачено · 1 Реакция/);
+ assert.match(line({effect:'best_total',value:19}),/Итог помощника 19 · выше/);
+ assert.match(line({effect:'best_total',value:12,accepted:13}),/сохранён исходный/);
+});

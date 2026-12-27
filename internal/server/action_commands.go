@@ -31,7 +31,8 @@ type actionCommandWire struct {
 // Action journal records and receipts are server-only. Project them for the
 // subscriber both on live delivery and on replay after permissions change.
 type actionJournalEntry struct {
-	OffMap bool `json:"offMap,omitempty"`
+	HelpOwner string `json:"helpOwner,omitempty"`
+	OffMap    bool   `json:"offMap,omitempty"`
 	ActionEvent
 	CheckActorToken  string                `json:"checkActorToken,omitempty"`
 	CheckTargetToken string                `json:"checkTargetToken,omitempty"`
@@ -198,7 +199,14 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 		return ActionEvent{}, false
 	}
 	out := e.ActionEvent
-	if !peerCanReadTrace(a.peer) && e.UserID != a.peer.member.ID {
+	if e.HelpOwner != "" && !peerCanReadTrace(a.peer) {
+		out.UserID, out.AuthorName = e.HelpOwner, ""
+		if owner := a.session.Members[e.HelpOwner]; owner != nil {
+			out.AuthorName = owner.Name
+		}
+	}
+	out.NamedRolls = a.projectedRolls(out.NamedRolls, e.CharacterID, e.Target)
+	if !peerCanReadTrace(a.peer) && out.UserID != a.peer.member.ID {
 		out.SourceID = ""
 	}
 	if e.CheckActorToken != "" || e.CheckTargetToken != "" {
@@ -360,7 +368,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if plan.reaction != nil && plan.reaction.Only {
 		return nil, errReactionOnly
 	}
-	mayPause := plan.hasChoice || plan.hasStagedRoll && session.CombatSettings.ActionRollMode == "manual"
+	mayPause := plan.hasChoice || plan.hasStagedRoll && (session.CombatSettings.ActionRollMode == "manual" || len(session.Ruleset.helpRadius) != 0 && session.CombatSceneID == p.sceneID)
 	if mayPause && len(session.PendingActions) >= maxPendingActions {
 		return nil, errActionProgressLimit
 	}

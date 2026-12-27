@@ -18,7 +18,7 @@ func characterCommandType(commandType string) bool {
 	case "wardrobeApply", "brushSave", "brushDelete", "characterResetInheritance", "characterCreateSaved", "characterCreate", "characterLink", "characterSetPersistent", "characterNameSet",
 		"characterStatSet", "characterStatReset", "characterResourceCurrentSet", "characterResourceCurrentReset",
 		"characterResourceInitialSet", "characterResourceAdd", "characterParameterAdd", "characterParameterRemove", "characterAvatarSet", "characterAvatarReset",
-		"characterActionAdd", "characterActionRemove", "characterEdit", "characterHotkeySet", "characterItemEquip", "characterItemAdd", "characterItemCreate",
+		"characterActionAdd", "characterActionRemove", "characterEdit", "characterHotkeySet", "characterReactionSet", "characterItemEquip", "characterItemAdd", "characterItemCreate",
 		"characterItemUpdate", "characterItemCopy", "characterItemRemove", "characterTraitAdd", "characterTraitRemove", "characterEffectAdd", "characterEffectRemove", "characterTimedEffectRemove", "characterTraceEdit":
 		return true
 	default:
@@ -303,6 +303,8 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		return mutation.applyWardrobe(member, sceneID, command, registry)
 	case "brushSave", "brushDelete":
 		return mutation.editBrush(command, registry)
+	case "characterReactionSet":
+		return applyReactionPolicy(session, member, sceneID, command, registry, mutation)
 	case "characterHotkeySet":
 		return applyCharacterHotkey(session, member, command, registry, mutation)
 	case "characterItemUpdate", "characterItemCopy":
@@ -404,6 +406,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		}
 		c = ownCharacterInventory(c, registry)
 		retainStackHotkeys(&c, c.Inventory[index], session.Ruleset, registry)
+		c.forgetItemReactions(command.ItemID)
 		c.Inventory = slices.Delete(c.Inventory, index, index+1)
 		mutation.setInstance(c)
 		mutation.resultCharacterID = c.ID
@@ -1020,7 +1023,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		issue = "Доступно ведущему"
 	} else if wardrobe && (sceneID != peer.sceneID || session.Scenes[sceneID] == nil) {
 		issue = "Сцена недоступна"
-	} else if command.Type != "characterHotkeySet" && !wardrobe && !brush {
+	} else if command.Type != "characterHotkeySet" && command.Type != "characterReactionSet" && !wardrobe && !brush {
 		if changes != nil && session.CombatSceneID != "" {
 			command.SceneID = sceneID
 		}
@@ -1029,7 +1032,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	if issue == "" && command.Collection != nil && (!memberIsGM(peer.member) || peer.playerPreview) {
 		issue = "Действие доступно ведущему"
 	}
-	if issue == "" && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove" || command.Type == "characterHotkeySet") && peer.playerPreview {
+	if issue == "" && (command.Type == "characterStatSet" || command.Type == "characterStatReset" || command.Type == "characterResetInheritance" || command.Type == "characterCreateSaved" || command.Type == "characterTimedEffectRemove" || command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterItemRemove" || command.Type == "characterHotkeySet" || command.Type == "characterReactionSet") && peer.playerPreview {
 		issue = "Действие доступно ведущему"
 	} else if issue == "" {
 		err := applyCharacterCommand(session, peer.member, sceneID, command, mutation)
@@ -1072,7 +1075,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			edits = append(edits, stateChange{Key: changeKey{Entity: "editorToken", ID: mutation.token.old.ID}})
 		}
 		switch command.Type {
-		case "characterNameSet", "characterAvatarSet", "characterAvatarReset", "characterSetPersistent", "characterHotkeySet":
+		case "characterNameSet", "characterAvatarSet", "characterAvatarReset", "characterSetPersistent", "characterHotkeySet", "characterReactionSet":
 		default:
 			for id := range mutation.instances {
 				edits = append(edits, stateChange{Key: changeKey{Entity: "editorCharacter", ID: id}})
@@ -1186,7 +1189,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			s.publishCharacterDisplayChanged(session, mutation.changedCharacters)
 		}
 		// Committed equipment and explicit stat changes share the same feedback.
-		if !wardrobe && !mutation.registryChanged && len(mutation.instances) > 0 && command.Type != "characterHotkeySet" {
+		if !wardrobe && !mutation.registryChanged && len(mutation.instances) > 0 && command.Type != "characterHotkeySet" && command.Type != "characterReactionSet" {
 			if registry, err := rollRegistry(session); err == nil {
 				changes := map[string][]actionImpact{}
 				for cid, before := range mutation.instances {

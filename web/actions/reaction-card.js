@@ -115,14 +115,16 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
  const spending=spendSummary(applicable);
  const trigger=({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
  const positionRule=rule.trigger==='defend'?'Без сектора':rule.end_turn?'Сразу завершает ход':'Снимается при отходе';
- return {r,minimum:Number(rule.min_radius??rule.radius),maximum:Number(rule.radius),angle:Number(rule.angle??360),variable,spatial:rule.trigger!=='defend',trigger,auto:!!rule.auto,
+ const policy=rule.policy||(rule.auto?'auto':rule.policies?'manual':'ask');
+ const modeLabel={auto:'Авто',manual:'Вручную',ask:'Спрашивать'}[policy];
+ return {r,minimum:Number(rule.min_radius??rule.radius),maximum:Number(rule.radius),angle:Number(rule.angle??360),variable,spatial:rule.trigger!=='defend',trigger,modeLabel,auto:policy==='auto',
   geometry:rule.trigger==='defend'?'Ответ на действие':`${r===null?`${fmt(Number(rule.min_radius))}–${fmt(Number(rule.radius))}`:fmt(r)} м · ${fmt(Number(rule.angle??360))}°`,
   metrics:metrics(active.length?active:!variable&&!quotes.length&&preview?[{result:preview}]:[]),
   preparation:costSummary(active.map(q=>q.preparation),statDefinitions),execution:[execution,spending].filter(Boolean).join(' · '),
   preparationDetail:priceDetails(active,statDefinitions,q=>q.preparation),executionDetail:executionOverride??priceDetails(applicable,statDefinitions,executionQuote),
   preparationShort:active.length>0&&active.every(q=>q.preparation?.available===false),
   unavailable:active.length>0&&active.every(q=>mode(q)?.applicable===false||mode(q)?.requirement||q.preparation?.available===false||(rule.reserve_cost&&(mode(q)?.reserveAvailable??q.reserveAvailable)===false)),
-  positionRule,detail:[trigger,positionRule,rule.auto?'Автоматическое исполнение':'Ручное подтверждение','До следующего своего хода',rule.visibility===false?'Видимость не требуется':'Требуется видимость',rule.reserve_cost?'Стоимость исполнения резервируется':'Стоимость исполнения при срабатывании'].join('\n')};
+  positionRule,detail:[trigger,positionRule,policy==='auto'?'Автоматическое исполнение':modeLabel,'До следующего своего хода',rule.visibility===false?'Видимость не требуется':'Требуется видимость',rule.reserve_cost?'Стоимость исполнения резервируется':'Стоимость исполнения при срабатывании'].join('\n')};
 }
 const NS='http://www.w3.org/2000/svg';
 function svgNode(doc,tag,attributes){const n=doc.createElementNS(NS,tag);for(const [k,v] of Object.entries(attributes))n.setAttribute(k,String(v));return n;}
@@ -159,7 +161,7 @@ export function renderReactionCard(container,options){
  left.append(body,prep);
  const mode=el('span',`reaction-mode ${m.auto?'auto':'manual'}`),icon=svgNode(doc,'svg',{viewBox:'0 0 24 24',class:'reaction-mode-icon','aria-hidden':'true'});
  icon.append(svgNode(doc,'path',{d:m.auto?'m13 2-9 12h7l-1 8 10-12h-7z':'M5 3l6 17 2-7 7-2L5 3z M16 3v3 M21 7l-3 1 M3 15l-2 2'}));
- mode.append(icon,el('span','',m.auto?'Авто':'Вручную'));
+ mode.append(icon,el('span','',m.modeLabel));
  right.append(el('small','reaction-trigger',m.trigger),mode,price('При срабатывании',m.execution,m.executionDetail));
  container.replaceChildren(left,right);
 }

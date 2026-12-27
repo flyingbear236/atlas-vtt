@@ -164,6 +164,7 @@ type FloorProperties struct {
 }
 
 type Command struct {
+	ReactionPolicy    *reactionPolicyEdit `json:"reactionPolicy,omitempty"`
 	Simulation        *simulationSettings `json:"simulation,omitempty"`
 	Background        *bool               `json:"background,omitempty"`
 	Generation        json.RawMessage     `json:"generation,omitempty"`

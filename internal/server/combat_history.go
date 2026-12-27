@@ -456,7 +456,8 @@ func (b *rowBatch) combatRows(ss *Session) {
 }
 
 // The actor sweep also runs when the owner disconnects. Preserve already
-// committed payments and poses. Never resume or reroll a suspended action.
+// committed payments and poses. A timed voluntary decline continues the
+// maneuver. Expiry of the entire maneuver still interrupts it.
 func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
 	h := ss.battle
 	if h == nil || h.Open == "" || ss.PendingActions[h.Open] != nil {
@@ -469,6 +470,22 @@ func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
 	m := sc.Maneuver
 	if ss.sceneMode(h.Scene) == frozenTime {
 		return
+	}
+	if m != nil && m.Wait != nil && m.Wait.Reaction != nil && m.RegistryRevision == ss.RegistryRevision {
+		f := m.Wait.Reaction
+		if !f.Deadline.IsZero() && !ss.gameNow(h.Scene, now).Before(f.Deadline) && ss.gameNow(h.Scene, now).Before(h.Deadline) {
+			// Use the ordinary maneuver transaction, including path continuation,
+			// area updates, history and rollback. One bounded stream per campaign.
+			for _, member := range ss.Members {
+				if member.Revoked || !memberIsGM(member) {
+					continue
+				}
+				const client = "reaction-timeout"
+				p := &peer{session: ss.ID, member: member, sceneID: h.Scene, out: make(chan any, 8)}
+				s.command(ss, p, Command{Type: "maneuverAnswer", Client: client, Seq: ss.Receipts[member.ID+":"+client].Seq + 1, SceneID: h.Scene, at: now, BattleContext: ss.combatContext(), ManeuverAnswer: &maneuverAnswer{ID: m.ID, Version: m.Version, Step: m.step(), Choice: "decline"}})
+				return
+			}
+		}
 	}
 	if m != nil && ss.gameNow(h.Scene, now).Before(h.Deadline) && m.RegistryRevision == ss.RegistryRevision {
 		owner := m.Author

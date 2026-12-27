@@ -72,6 +72,7 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	helpReservation       string
 	offMap                bool
 	objectInteraction     *ObjectInteraction
 	callContext           *actionCallContext

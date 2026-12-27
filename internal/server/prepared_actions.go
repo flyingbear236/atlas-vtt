@@ -23,6 +23,11 @@ var errReactionOnly = fmt.Errorf("Действие доступно только
 // execution. Ordinary action costs are checked and debited at execution.
 // A separate, non-refundable preparation price may be declared.
 type reactionRule struct {
+	Policies         []string
+	Policy           string
+	Timeout          time.Duration
+	Interrupt        string
+	Help             *helpRule
 	Trigger          string
 	Radius, Angle    float64
 	MinRadius        float64
@@ -52,6 +57,8 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 	for key, value := range f {
 		valid := true
 		switch key {
+		case "policies", "policy", "timeout", "interrupt", "effect", "kind", "tag", "bonus", "sides", "modifier", "strategy", "early", "self":
+			continue // Cross-field constraints are checked after parsing the trigger.
 		case "trigger":
 			r.Trigger, valid = value.(string)
 		case "radius", "angle", "min_radius":
@@ -103,6 +110,12 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 		if !valid {
 			return nil, fmt.Errorf("invalid reaction.%s", key)
 		}
+	}
+	if err := r.parsePolicies(f); err != nil {
+		return nil, err
+	}
+	if r.Help != nil {
+		return r, nil
 	}
 	if _, exists := f["min_radius"]; !exists {
 		r.MinRadius = r.Radius
@@ -166,21 +179,22 @@ type preparationCommand struct {
 }
 
 type preparationView struct {
-	ID        string           `json:"id"`
-	TokenID   string           `json:"tokenId"`
-	ActionID  string           `json:"actionId"`
-	SourceID  string           `json:"sourceId,omitempty"`
-	Name      string           `json:"name"`
-	Trigger   string           `json:"trigger"`
-	Radius    float64          `json:"radius"`
-	Angle     float64          `json:"angle"`
-	Remaining int64            `json:"remaining"`
-	X         float64          `json:"x"`
-	Y         float64          `json:"y"`
-	Heading   float64          `json:"heading"`
-	Floor     string           `json:"floorId"`
-	CanCancel bool             `json:"canCancel"`
-	Reserved  map[string]int64 `json:"reserved,omitempty"`
+	ID        string            `json:"id"`
+	TokenID   string            `json:"tokenId"`
+	ActionID  string            `json:"actionId"`
+	SourceID  string            `json:"sourceId,omitempty"`
+	Name      string            `json:"name"`
+	Trigger   string            `json:"trigger"`
+	Radius    float64           `json:"radius"`
+	Angle     float64           `json:"angle"`
+	Remaining int64             `json:"remaining"`
+	X         float64           `json:"x"`
+	Y         float64           `json:"y"`
+	Heading   float64           `json:"heading"`
+	Floor     string            `json:"floorId"`
+	CanCancel bool              `json:"canCancel"`
+	Reserved  map[string]int64  `json:"reserved,omitempty"`
+	StatNames map[string]string `json:"statNames,omitempty"`
 }
 
 func (p preparedAction) leftPosition(t Token) bool {
@@ -197,6 +211,12 @@ func preparationOwner(ss *Session, scene *Scene, p preparedAction) (*Member, Tok
 	if a.reaction.spatialTrigger() && p.leftPosition(t) || ss.tokenCombatError(scene, t) != nil {
 		return nil, t, nil, false
 	}
+	if p.Request.SourceID != "" {
+		reg, err := rollRegistry(ss)
+		if err != nil || !grantedReaction(ss.CharacterInstances[t.CharacterInstanceID], reg, ActionSource{ActionID: p.Request.ActionID, SourceID: p.Request.SourceID}) {
+			return nil, t, nil, false
+		}
+	}
 	return m, t, a.reaction, true
 }
 
@@ -208,6 +228,36 @@ func reservedReactionCosts(ss *Session, scene *Scene, cid, except string) map[st
 		return nil
 	}
 	var held map[string]int64
+	if len(ss.Ruleset.helpRadius) > 0 {
+		for _, root := range ss.PendingActions {
+			if root.SceneID != scene.ID {
+				continue
+			}
+			active := activeActionProgress(root)
+			if active.Help == nil || active.Help.Waiting {
+				continue
+			}
+			for _, option := range active.Help.Options {
+				if !option.Joined || option.Character != cid || option.ID == except {
+					continue
+				}
+				rule := ss.Ruleset.actionPlans[option.ActionID].reaction
+				t := scene.Tokens[option.Token]
+				if rule == nil || rule.Help == nil || active.Definition != ss.RegistryRevision || !option.matches(t) {
+					continue
+				}
+				reg, err := rollRegistry(ss)
+				if err != nil || !grantedReaction(ss.CharacterInstances[cid], reg, option.ActionSource) {
+					continue
+				}
+				if held == nil {
+					held = map[string]int64{}
+				}
+				price := rule.Help.Price
+				held[price.resource] = min(defs.MaxSafeInteger, held[price.resource]+price.amount)
+			}
+		}
+	}
 	for _, p := range scene.Preparations {
 		if p.ID == except || p.Request.CharacterID != cid || len(p.Reserved) == 0 {
 			continue
@@ -232,7 +282,14 @@ func projectPreparations(ss *Session, scene *Scene, p *peer) []preparationView {
 		if !ok || !(memberIsGM(p.member) && !p.playerPreview || owner.ID == p.member.ID && peerCanControlToken(p, t)) {
 			continue
 		}
-		out = append(out, preparationView{prep.ID, t.ID, prep.Request.ActionID, prep.Request.SourceID, ss.Ruleset.Registry.Actions[prep.Request.ActionID].Name, r.Trigger, prep.Radius, r.Angle, prep.Remaining, prep.X, prep.Y, prep.Heading, prep.Floor, scene.Maneuver == nil, prep.Reserved})
+		var names map[string]string
+		if len(prep.Reserved) > 0 {
+			names = make(map[string]string, len(prep.Reserved))
+			for stat := range prep.Reserved {
+				names[stat] = ss.Ruleset.Registry.Stats[stat].Name
+			}
+		}
+		out = append(out, preparationView{prep.ID, t.ID, prep.Request.ActionID, prep.Request.SourceID, ss.Ruleset.Registry.Actions[prep.Request.ActionID].Name, r.Trigger, prep.Radius, r.Angle, prep.Remaining, prep.X, prep.Y, prep.Heading, prep.Floor, scene.Maneuver == nil, prep.Reserved, names})
 	}
 	return out
 }
@@ -312,7 +369,7 @@ func (b *effectClockBatch) prepareReaction(scene *Scene, peer *peer, c Command) 
 	t := scene.Tokens[req.ActorTokenID]
 	a := b.ss.Ruleset.actionPlans[req.ActionID]
 	r := a.reaction
-	if r == nil || t.ID == "" || t.ID != scene.Initiative.Active || req.CharacterID != t.CharacterInstanceID || req.Target != nil || req.TargetTokenID != "" || req.Point != nil || !peerCanControlToken(peer, t) || b.ss.tokenCombatError(scene, t) != nil || !reactionFrameSupported(a) {
+	if r == nil || r.Help != nil || t.ID == "" || t.ID != scene.Initiative.Active || req.CharacterID != t.CharacterInstanceID || req.Target != nil || req.TargetTokenID != "" || req.Point != nil || !peerCanControlToken(peer, t) || b.ss.tokenCombatError(scene, t) != nil || !reactionFrameSupported(a) {
 		return fmt.Errorf("Подготовка доступна только в свой ход для разрешённого действия")
 	}
 	if len(scene.Preparations) >= maxPreparedActions || slices.ContainsFunc(scene.Preparations, func(v preparedAction) bool { return v.Request.CharacterID == t.CharacterInstanceID }) {
@@ -464,9 +521,14 @@ func (c *reactionFilterContext) matches(owner, target Token, r *reactionRule) bo
 	if r.TargetFilter == nil {
 		return r.TargetWhen == ""
 	}
+	value, ok := c.evaluate(owner, target, r.TargetFilter)
+	return ok && value.flag
+}
+
+func (c *reactionFilterContext) evaluate(owner, target Token, program *Expression) (exprValue, bool) {
 	actorStats, targetStats := c.statValues(owner.CharacterInstanceID), c.statValues(target.CharacterInstanceID)
 	if actorStats == nil || targetStats == nil {
-		return false
+		return exprValue{}, false
 	}
 	bindings := make(map[string]any, len(actorStats)+len(targetStats))
 	for address, value := range actorStats {
@@ -475,7 +537,7 @@ func (c *reactionFilterContext) matches(owner, target Token, r *reactionRule) bo
 	for address, value := range targetStats {
 		bindings["target."+address] = value
 	}
-	for _, dep := range r.TargetFilter.Dependencies {
+	for _, dep := range program.Dependencies {
 		root, key, found := strings.Cut(dep, ".appearance.")
 		game := !found
 		if game {
@@ -497,8 +559,8 @@ func (c *reactionFilterContext) matches(owner, target Token, r *reactionRule) bo
 		}
 	}
 	frame := ExpressionFrame{Bindings: bindings}
-	value, err := frame.Evaluate(r.TargetFilter)
-	return err == nil && value.flag
+	value, err := frame.Evaluate(program)
+	return value, err == nil
 }
 
 func reactionTargetMatches(ss *Session, owner, target Token, r *reactionRule) bool {
@@ -692,6 +754,7 @@ func bindReactionParameters(bindings map[string]any, r *reactionRule, p *reactio
 }
 
 type reactionFrame struct {
+	Deadline      time.Time
 	Parameters    reactionParameters
 	PreparationID string
 	Owner         string
@@ -787,17 +850,31 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 }
 
 func (m *combatManeuver) offerReaction(scene *Scene, ss *Session, p preparedAction, target Token) bool {
+	if _, ok := preparedByID(scene, p.ID); !ok {
+		return false
+	}
 	owner, t, r, ok := preparationOwner(ss, scene, p)
 	if !ok || !preparationArmed(scene, p, r) || !reactionTarget(ss, scene, t, target, r) || !reactionTargetMatches(ss, t, target, r) || r.spatialTrigger() && r.Visibility && !reactionSees(ss, scene, t, target) {
 		return false
 	}
-	f := reactionFrame{PreparationID: p.ID, Owner: owner.ID, Request: reactionRequest(ss, p, target), Reaction: true, Auto: r.Auto, TargetToken: target.ID}
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		return false
+	}
+	policy, _ := r.policy(ss, t, ActionSource{ActionID: p.Request.ActionID, SourceID: p.Request.SourceID}, reg)
+	if policy == "manual" || policy == "ask" && automaticSide(scene, checkSide{TokenID: t.ID}) {
+		return false
+	}
+	f := reactionFrame{PreparationID: p.ID, Owner: owner.ID, Request: reactionRequest(ss, p, target), Reaction: true, Auto: policy == "auto", TargetToken: target.ID}
 	f.Parameters = reactionParameters{Radius: p.Radius, MaxRadius: r.Radius, MinRadius: r.MinRadius, Angle: r.Angle, Distance: math.Hypot(target.X-t.X, target.Y-t.Y) * scene.MapTools.Calibration.MetersPerUnit, Active: true}
 	if reactionPreflight(ss, scene, f) != nil {
 		return false
 	}
 	m.Version++
 	m.Wait = &maneuverWait{Reaction: &f, Responder: owner.ID, Action: f.Request.ActionID, Event: auraEvent{Source: target, Target: t, Reason: r.Trigger}}
+	if !f.Auto {
+		m.Wait.Reaction.Deadline = ss.gameNow(scene.ID, time.Now()).Add(r.Timeout)
+	}
 	return true
 }
 
@@ -839,7 +916,7 @@ func defensivePreparation(ss *Session, scene *Scene, f reactionFrame) (preparedA
 	target := scene.Tokens[req.TargetTokenID]
 	for _, p := range scene.Preparations {
 		_, t, r, ok := preparationOwner(ss, scene, p)
-		if ok && preparationArmed(scene, p, r) && r.Trigger == "defend" && t.ID == target.ID && reactionTarget(ss, scene, t, actor, r) && reactionTargetMatches(ss, t, actor, r) {
+		if ok && (r.Interrupt == "" || slices.Contains(ss.Ruleset.Registry.Actions[req.ActionID].Tags, r.Interrupt)) && preparationArmed(scene, p, r) && r.Trigger == "defend" && t.ID == target.ID && reactionTarget(ss, scene, t, actor, r) && reactionTargetMatches(ss, t, actor, r) {
 			return p, true
 		}
 	}
@@ -944,7 +1021,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 	answer := c.ManeuverAnswer
 	gm := memberIsGM(p.member) && !p.playerPreview
 	t := scene.Tokens[f.Request.ActorTokenID]
-	if !gm && (p.member.ID != f.Owner || !peerCanControlToken(p, t)) {
+	if !gm && (p.member.ID != f.Owner || !peerCanControlToken(p, t)) || gm && p.member.ID != f.Owner && answer.Choice == "accept" {
 		return from, fmt.Errorf("Реакция назначена другому участнику")
 	}
 	if f.Progress != nil || w.Event.Reason == "execute" {
@@ -980,8 +1057,17 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 			}
 			if progress != nil {
 				f.Progress = progress
+				f.Deadline = time.Time{}
 				m.waitFrame(scene, f)
 				return from, nil
+			}
+			if rule := b.ss.Ruleset.actionPlans[f.Request.ActionID].reaction; rule != nil && rule.Interrupt != "" && m.Suspended != nil {
+				m.Suspended = nil
+				if len(b.checks) > firstCheck {
+					entry := &b.checks[len(b.checks)-1]
+					entry.Messages = append(entry.Messages, "Действие прервано до применения.")
+					entry.MessageAccess = append(entry.MessageAccess, actionMessageAccess{})
+				}
 			}
 		} else {
 			b.reactionNotice(scene, f.Owner, "Реакция закрыта: цель, видимость, состояние или стоимость изменились")

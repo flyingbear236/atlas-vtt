@@ -103,6 +103,15 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	return ""
 }
 
+// Receipts are bound to the responder's stream. The public action still
+// belongs to its initiator when somebody else answered a help request.
+func (e *actionJournalEntry) setResponder(member *Member, root, active *actionProgress) {
+	e.UserID, e.AuthorName = member.ID, member.Name
+	if active.Help != nil && active.Help.Waiting && member.ID != root.OwnerID {
+		e.HelpOwner = root.OwnerID
+	}
+}
+
 func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream, digest string) (*actionCommit, error) {
 	input := c.ActionStep
 	progress := session.PendingActions[input.ExecutionID]
@@ -115,7 +124,10 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	}
 	request := progress.Request
 	a := audienceForActionAt(session, p, c.at)
-	if active.Check != nil {
+	if input.RequestID != "" && (input.ChoiceID == "join" || input.ChoiceID == "withdraw") {
+		return s.declareHelp(a, progress, c, stream, digest)
+	}
+	if active.Check != nil && !(input.Cancel && active.canCancelBeforeRoll(session) && len(input.DiceIDs) == 0) {
 		if !input.expired {
 			if !a.validCheckAnswer(progress, input) {
 				return nil, errActionProgressGone
@@ -179,7 +191,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	if progress.Compound != nil {
 		commit, err := s.prepareCompoundAction(a, c, request, progress, stream, digest)
 		if commit != nil && (active.Check != nil || active.Decision != nil) {
-			commit.entry.UserID, commit.entry.AuthorName = p.member.ID, p.member.Name
+			commit.entry.setResponder(p.member, progress, active)
 		}
 		return commit, err
 	}
@@ -204,7 +216,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 		commit, err = s.actionCommitFromResult(session, a, c, request, result, stream, digest)
 		if err == nil {
 			if active.Check != nil || active.Decision != nil {
-				commit.entry.UserID, commit.entry.AuthorName = p.member.ID, p.member.Name
+				commit.entry.setResponder(p.member, progress, active)
 			}
 			return commit, nil
 		}
@@ -272,6 +284,9 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 		active := activeActionProgress(current)
 		clock := session.gameNow(current.SceneID, now)
 		due := active.Check != nil && !clock.Before(active.Check.Deadline) || active.Decision != nil && !clock.Before(active.Decision.Deadline)
+		if !due && active.Help != nil && active.Help.Waiting && s.helpUnavailable(session, active) {
+			due = true
+		}
 		if due && session.sceneMode(current.SceneID) != frozenTime && compoundContextInvalid(session, current, now) == "" {
 			s.expireCheck(session, current, now)
 		}
@@ -348,6 +363,7 @@ func projectedPhaseResults(action compiledAction, frame *actionProgress, prefix 
 }
 
 type actionProgressView struct {
+	Help          []helpView                   `json:"help,omitempty"`
 	Decision      *actionDecisionView          `json:"decision,omitempty"`
 	Check         *checkView                   `json:"check,omitempty"`
 	CanCancel     *bool                        `json:"canCancel,omitempty"`
@@ -406,7 +422,7 @@ func fixedRollThreshold(action compiledAction, step actionStep) *int64 {
 
 // Keep the comparison visible while its owner rolls the consequence.
 func (p *actionProgress) sharedRoll() bool {
-	return p.Check != nil || p.Decision != nil || len(p.Rolls) > 0 && p.Rolls[len(p.Rolls)-1].Check != nil
+	return p.Help != nil || p.Check != nil || p.Decision != nil || len(p.Rolls) > 0 && p.Rolls[len(p.Rolls)-1].Check != nil
 }
 
 func (a actionAudience) projectProgressTarget(request ActionExecutionRequest, view *actionProgressView) {
@@ -433,14 +449,29 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	}
 	action := session.Ruleset.actionPlans[active.Request.ActionID]
 	step := action.steps[active.Step]
+	var early []helpView
+	if active.Help != nil {
+		projected := a.projectHelp(current, active, step, ownerView)
+		if active.Help.Waiting {
+			return projected
+		}
+		if projected != nil {
+			if !ownerView && active.Check == nil {
+				return projected
+			}
+			early = projected.Help
+		} else if !ownerView && active.Check == nil {
+			return nil
+		}
+	}
 	if !ownerView {
 		if step.kind == "choice" && active.Decision != nil {
 			if !a.canAnswerChoice(active, step.choice) {
 				return nil
 			}
-			view := &actionProgressView{ID: current.ID, Version: current.Version, Name: current.ActionName,
+			view := &actionProgressView{Help: early, ID: current.ID, Version: current.Version, Name: current.ActionName,
 				StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind,
-				Rolls: active.Rolls, Outcomes: active.Outcomes, BlocksTurn: current.InCombat, CanCancel: new(bool)}
+				Rolls: a.projectedRolls(active.Rolls, active.Request.CharacterID, active.Request.Target), Outcomes: active.Outcomes, BlocksTurn: current.InCombat, CanCancel: new(bool)}
 			a.projectProgressTarget(active.Request, view)
 			appendProgressPayment(view, current, session)
 			a.projectChoice(active, step, view)
@@ -449,7 +480,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		if step.kind != "roll" {
 			return nil
 		}
-		view := &actionProgressView{ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, Description: step.description, BlocksTurn: current.InCombat, CanCancel: new(bool)}
+		view := &actionProgressView{Help: early, ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, Description: step.description, BlocksTurn: current.InCombat, CanCancel: new(bool)}
 		if active.Check != nil {
 			a.projectCheck(active, step, view)
 			for _, side := range active.Check.Sides {
@@ -458,7 +489,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 				}
 			}
 		} else {
-			view.Rolls = active.Rolls[len(active.Rolls)-1:]
+			view.Rolls = a.projectedRolls(active.Rolls[len(active.Rolls)-1:], active.Request.CharacterID, active.Request.Target)
 			view.ActorTokenID = active.Request.ActorTokenID
 			a.projectProgressTarget(active.Request, view)
 		}
@@ -474,14 +505,15 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		prefix = strings.Join(path, "\x00") + "\x00"
 		phaseID = prefix + step.id
 	}
-	view := &actionProgressView{ID: current.ID, Version: current.Version, Name: current.ActionName,
+	view := &actionProgressView{Help: early, ID: current.ID, Version: current.Version, Name: current.ActionName,
 		ActionID: current.Request.ActionID, SourceID: current.Request.SourceID, CharacterID: current.Request.CharacterID,
 		StepID: step.id, PhaseID: phaseID, StepName: step.name, StepKind: step.kind, ModeName: current.ModeName,
-		CanContinue: current.OwnerID == a.peer.member.ID, Rolls: active.Rolls, Outcomes: active.Outcomes, Reason: active.Reason,
+		CanContinue: current.OwnerID == a.peer.member.ID, Rolls: a.projectedRolls(active.Rolls, active.Request.CharacterID, active.Request.Target), Outcomes: active.Outcomes, Reason: active.Reason,
 		PhaseResults: projectedPhaseResults(action, active, prefix)}
 	view.BlocksTurn = current.InCombat
 	if active.Check != nil {
 		view.CanCancel = new(bool)
+		*view.CanCancel = active.canCancelBeforeRoll(session)
 		a.projectCheck(active, step, view)
 	}
 	if step.kind == "roll" {
@@ -588,7 +620,7 @@ func (s *Server) publishActionProgress(session *Session, current *actionProgress
 		a := audienceForAction(session, p)
 		owner = owner && (!p.playerPreview || a.controlsActionActor(current.Request))
 		view := projectActionProgress(session, a, current)
-		if !owner && view == nil && (!wasShared || !a.seesCheck(activeActionProgress(previous))) {
+		if !owner && view == nil && (!wasShared || !a.seesCheck(activeActionProgress(previous)) || activeActionProgress(previous).Help != nil && projectActionProgress(session, a, previous) == nil) {
 			continue
 		}
 		note := ""
@@ -601,7 +633,11 @@ func (s *Server) publishActionProgress(session *Session, current *actionProgress
 		// the journal. Keep it separate from resumable workflow state.
 		if current.Status == "completed" && len(current.Rolls) != 0 && a.validateActionActorTarget(current.Request) == nil {
 			if _, ok := a.project(presentation); ok {
-				message["completed"] = map[string]any{"characterId": current.Request.CharacterID, "actionId": current.Request.ActionID, "sourceId": current.Request.SourceID, "rolls": current.Rolls}
+				source := ""
+				if owner {
+					source = current.Request.SourceID
+				}
+				message["completed"] = map[string]any{"characterId": current.Request.CharacterID, "actionId": current.Request.ActionID, "sourceId": source, "rolls": a.projectedRolls(current.Rolls, current.Request.CharacterID, current.Request.Target)}
 			}
 		}
 		if id := a.presentationID(presentation); id != "" {

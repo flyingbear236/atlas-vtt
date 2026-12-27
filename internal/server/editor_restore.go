@@ -325,7 +325,7 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 			// A full character edit recorded before a shortcut assignment
 			// still applies to the same character. Keep the current shortcuts.
 			if current, exists := characters[k.ID]; exists && k.Component == "" && x.Before != nil {
-				x, err = restoreWithCurrentHotkeys(x, current.Hotkeys)
+				x, err = restoreWithCurrentHotkeys(x, current)
 				if err != nil {
 					return nil, err
 				}

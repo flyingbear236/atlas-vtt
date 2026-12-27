@@ -102,6 +102,7 @@ func applyCharacterEdit(session *Session, command Command, registry EffectiveReg
 		expected.AvatarAssetID, expected.ArtworkPath = existing.AvatarAssetID, existing.ArtworkPath
 	}
 	expected.Hotkeys = existing.Hotkeys
+	expected.ReactionPolicies = existing.ReactionPolicies
 	expectedJSON, err := json.Marshal(expected)
 	if err != nil {
 		return err

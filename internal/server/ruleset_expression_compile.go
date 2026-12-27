@@ -192,6 +192,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 							}
 						}
 					}
+					if h := reaction.Help; h != nil && h.Modifier != "" {
+						c.sites[owner+".reaction.modifier"] = expressionSite{kind: "reactionFilter", owner: owner, field: "reaction.modifier", source: h.Modifier, expected: exprNumber, selector: "select(character)"}
+					}
 					if reaction.TargetWhen != "" {
 						c.sites[owner+".reaction.target_when"] = expressionSite{kind: "reactionFilter", owner: owner, field: "reaction.target_when", source: reaction.TargetWhen, expected: exprBool, selector: "select(character)"}
 					}
@@ -412,6 +415,15 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		return err
 	}
 	s.actionPlans = actions
+	s.helpRadius = nil
+	for _, a := range actions {
+		if r := a.reaction; r != nil && r.Help != nil {
+			if s.helpRadius == nil {
+				s.helpRadius = map[string]float64{}
+			}
+			s.helpRadius[r.Help.Kind] = max(s.helpRadius[r.Help.Kind], r.Radius)
+		}
+	}
 	s.expressions = c.programs
 	for _, id := range defs.SortedIDs(s.SceneObjects) {
 		if _, err := s.decodeSceneObjectPreset(id, s.SceneObjects[id]); err != nil {

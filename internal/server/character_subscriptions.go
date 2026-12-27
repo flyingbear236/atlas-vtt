@@ -651,6 +651,7 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	instance = effectiveCharacterConfig(instance, registry)
 	wireInstance := instance
 	wireInstance.UnplacedOwnerIDs = nil
+	wireInstance.ReactionPolicies = sheetReactionPolicies(session, member, instance, effective, registry)
 	if !manageTraits {
 		wireInstance.Generation = nil
 		wireInstance.OriginalAppearance = nil
@@ -796,9 +797,19 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 	}
 	if !memberIsGM(member) || len(playerPreview) != 0 && playerPreview[0] {
 		for id, definition := range actions {
-			if definition.V04 != nil && definition.V04.Values()["target_when"] != nil {
-				fields := maps.Clone(definition.V04.Values())
+			if definition.V04 == nil {
+				continue
+			}
+			values := definition.V04.Values()
+			reaction, _ := values["reaction"].(map[string]any)
+			if values["target_when"] != nil || reaction["target_when"] != nil {
+				fields := maps.Clone(values)
 				delete(fields, "target_when")
+				if reaction["target_when"] != nil {
+					r := maps.Clone(reaction)
+					delete(r, "target_when")
+					fields["reaction"] = r
+				}
 				definition.V04, _ = defs.NewRulesetFields(fields)
 				actions[id] = definition
 			}

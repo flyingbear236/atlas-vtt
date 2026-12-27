@@ -49,7 +49,14 @@ function phaseIcon(status){
 export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='',requestId='',diceIds=[]){
  if(!progress?.id||!progress.stepId||!Number.isSafeInteger(progress.version)||progress.version<1)return null;
  const intent={executionId:progress.id,version:progress.version,stepId:progress.stepId};
+ const offer=requestId&&progress.help?.find(h=>h.requestId===requestId);
+ if(offer){
+  if(cancel||diceIds.length||sourceId)return null;
+  const options=offer.early?[offer.joined?'withdraw':'join']:offer.alternative?['keep','replace']:['skip','accept'];
+  return options.includes(choiceId)&&(!offer.skipOnly||choiceId===options[0])?{...intent,requestId,choiceId}:null;
+ }
  if(progress.check){
+  if(cancel&&progress.canCancel&&!requestId&&!choiceId)return {...intent,cancel:true};
   const side=progress.check.sides.find(s=>s.requestId===requestId);
   if(cancel||!requestId||!progress.canContinue||!side)return null;
   if(progress.stepKind==='reroll'&&choiceId==='reroll'&&side.limit){
@@ -98,10 +105,10 @@ export function maneuverProgressView(view){
  return {
   name:view.name||'Манёвр приостановлен',
   stepName:view.step==='waiting'?(view.responder?`Ожидаем: ${view.responder}`:'Ожидается ответ участника'):reaction?'Использовать реакцию?':roll?(view.obsolete?'Закрыть проверку':view.canAnswer?'Бросить кубики':'Ожидается проверка'):'Ожидается решение о продолжении',
-  reason:[view.reason,view.targetName&&`Цель: ${view.targetName}`,view.responder&&`Отвечает ${view.responder}`,view.obsolete&&'Условия изменились',view.costs?.length&&`Стоимость: ${view.costs.map(c=>`${c.statId} ${c.amount}`).join(', ')}`].filter(Boolean).join(' · '),
+  reason:[view.reason,view.targetName&&(view.interrupt?'Инициатор · ':'Цель · ')+view.targetName,view.responder&&`Отвечает ${view.responder}`,view.obsolete&&'Условия изменились',view.costs?.length&&`Стоимость · ${view.costs.map(c=>`${c.amount} ${view.statNames?.[c.statId]||c.statId}`).join(', ')}`].filter(Boolean).join(' · '),
   id:view.id,version:view.version,stepId:view.step,stepKind:roll?'roll':'choice',
   canContinue:view.canAnswer,canCancel:!!view.canCancel,maneuver:true,
-  options:reaction?[...(!view.obsolete?[{id:'accept',name:'Использовать'}]:[]),{id:'decline',name:'Отказаться'}]:[...(view.canResume?[{id:'continue',name:'Продолжить путь'}]:[]),{id:'stop',name:'Остановиться'}],
+  options:reaction?[...(!view.obsolete&&!view.skipOnly?[{id:'accept',name:view.interrupt?'Прервать действие':'Использовать'}]:[]),{id:'decline',name:'Пропустить'}]:[...(view.canResume?[{id:'continue',name:'Продолжить путь'}]:[]),{id:'stop',name:'Остановиться'}],
  };
 }
 
@@ -135,7 +142,17 @@ export class ActionProgressPanel {
  setManeuver(view,preparations=[]){
   const next=JSON.stringify([view||null,preparations||[]]);
   if(this.maneuverKey===next)return;
-  this.maneuverKey=next;this.maneuver=view||null;this.preparations=preparations||[];this.render();
+  this.maneuverKey=next;this.maneuver=view||null;this.preparations=preparations||[];
+  this.timedManeuver=null;
+  if(view?.deadline){
+   const progress=maneuverProgressView(view);
+   progress.id||='waiting-maneuver';
+   progress.decision={serverTime:view.serverTime,deadline:view.deadline,frozen:view.frozen,fallback:'Пропуск без оплаты'};
+   progress.canCancel=false;
+   if(!progress.canContinue)progress.options=[];
+   this.timedManeuver=progress;
+  }
+  this.render();
  }
  receive(message,defer){
   if(!this.sceneId||message.sceneId!==this.sceneId)return;
@@ -208,8 +225,11 @@ export class ActionProgressPanel {
   this.render();
  }
  render(){
-  this.rollHUD?.render(this.rows,id=>this.isPending(id),(progress,choice,request,cancel,diceIds)=>{
-   if(this.rows.get(progress.id)!==progress||this.isPending(progress.id))return;
+  const timed=this.maneuver?.deadline&&this.rollHUD;
+  const rows=timed?new Map(this.rows):this.rows;
+  if(timed)rows.set(this.timedManeuver.id,this.timedManeuver);
+  this.rollHUD?.render(rows,id=>this.isPending(id),(progress,choice,request,cancel,diceIds)=>{
+   if(rows.get(progress.id)!==progress||this.isPending(progress.id))return;
    const intent=actionStepIntent(progress,choice,cancel,'',request,diceIds);
    if(intent&&this.submit(this.sceneId,intent,progress))this.render();
   });
@@ -294,12 +314,12 @@ export class ActionProgressPanel {
   for(const progress of this.rows.values()){
    if(!inlineRows.has(progress.id)&&!this.rollHUD?.accepts(progress))this.root.append(this.progressCard(progress,false,false,false));
   }
-  if(this.maneuver)this.root.append(this.maneuverCard(this.maneuver));
+  if(this.maneuver&&!timed)this.root.append(this.maneuverCard(this.maneuver));
   const preparedHost=this.preparedHost||this.root;if(this.preparedHost)preparedHost.replaceChildren();
   for(const p of this.preparations){
    const card=element('article');card.className='action-progress-card';
    card.append(element('small','Подготовлено'),element('strong',p.name),element('small',`${({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[p.trigger]||p.trigger} · до следующего хода · осталось ${p.remaining}`));
-   if(p.reserved&&Object.keys(p.reserved).length)card.append(element('small',`Резерв: ${Object.entries(p.reserved).map(([k,v])=>`${k} ${v}`).join(', ')}`));
+   if(p.reserved&&Object.keys(p.reserved).length)card.append(element('small',`Резерв · ${Object.entries(p.reserved).map(([k,v])=>`${v} ${p.statNames?.[k]||k}`).join(', ')}`));
    if(p.trigger!=='defend')card.append(element('small',`Радиус ${p.radius} м · сектор ${p.angle}° · при отходе отменяется`));
    const button=element('button','Отменить');button.type='button';button.disabled=!p.canCancel||this.isPending(p.id);
    button.onclick=()=>{if(!this.isPending(p.id)&&this.cancelPreparation?.(this.sceneId,p.id))this.render();};card.append(button);preparedHost.append(card);
