@@ -193,18 +193,30 @@ func (d *checkDie) acceptReplacement(face int, mode string) error {
 	}
 	d.Second = face
 	if mode == "replace" || mode == "best" && face > d.First || mode == "worst" && face < d.First {
-		d.Selected = face
+		return d.replaceSelectedFace(face, true)
 	}
-	if info := d.Info; info != nil && info.Index > 0 && (mode == "replace" || d.Selected != d.First) {
+	return nil
+}
+
+// Replace only the addressed die. A later intervention preserves the personal
+// retry history and any bonuses already included in the running total.
+func (d *checkDie) replaceSelectedFace(face int, personal bool) error {
+	if info := d.Info; info != nil && info.Index > 0 {
+		if info.Index > len(info.Faces) {
+			return errActionStepStale
+		}
 		accepted := *info
 		accepted.Faces = slices.Clone(info.Faces)
-		accepted.Before = info.Faces[info.Index-1]
-		accepted.ReplacedIndex = info.Index
+		if personal {
+			accepted.Before = info.Faces[info.Index-1]
+			accepted.ReplacedIndex = info.Index
+		}
 		accepted.Faces[info.Index-1] = face
 		accepted.selectFace()
-		d.Info, d.Selected = &accepted, accepted.Natural
+		d.Info, face = &accepted, accepted.Natural
 	}
-	d.Total = int64(d.Selected) + d.Modifier
+	d.Total += int64(face - d.Selected)
+	d.Selected = face
 	if d.Total > defs.MaxSafeInteger || d.Total < -defs.MaxSafeInteger {
 		return fmt.Errorf("reroll total out of range")
 	}

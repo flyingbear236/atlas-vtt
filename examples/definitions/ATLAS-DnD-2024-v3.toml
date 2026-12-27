@@ -1401,28 +1401,33 @@ apply = [
   {path="actor.stat.sneak_choice.base", formula="false"}
 ]
 
-# Для всех рукопашных атак этого набора предел равен 5 футам.
-# Обычный выстрел допускает обе дистанции. Спрашиваем только при лежащей цели.
+# Удар с досягаемостью больше 5 футов и обычный выстрел допускают
+# обе дистанции. Помеха от врага рядом относится только к стрельбе.
 # Преимущества и помехи объединяются по отдельности и гасят друг друга один раз.
 [action.attack_position]
 name = "Условия попадания"
 call_only = true
-params = {melee="boolean", far="boolean"}
+params = {distance="text"}
 returns = {adv="boolean", dis="boolean", edge="number", close_crit="boolean"}
 target = "select(character)"
 spatial = false
 steps = [
   {id="target", kind="target", next="adv"},
   {id="adv", kind="calculate", type="boolean", formula="stat.hide_dc >= 15 OR stat.edge > 0 OR target.stat.guiding OR target.stat.hp.current <= 0", next="dis"},
-  {id="dis", kind="calculate", type="boolean", formula="stat.edge.penalty OR param.far", next="position"},
+  {id="dis", kind="calculate", type="boolean", formula="stat.edge.penalty OR param.distance == 'far'", next="position"},
   {id="position", kind="branch", cases=[
     {id="standing", name="Цель на ногах", when="target.stat.hp.current > 0 AND NOT target.stat.prone", next="normal"},
-    {id="melee", name="Рукопашная атака по лежащему", when="param.melee", next="close"},
-    {id="far", name="Дальний выстрел по лежащему", when="param.far", next="distant"}
+    {id="melee", name="Рукопашная атака по лежащему", when="param.distance == 'melee'", next="close"},
+    {id="reach", name="Удар с увеличенной досягаемостью", when="param.distance == 'reach'", next="reach_choice"},
+    {id="far", name="Дальний выстрел по лежащему", when="param.distance == 'far'", next="distant"}
   ], otherwise={id="ask", name="Уточнить дистанцию", next="range_choice"}},
+  {id="reach_choice", kind="choice", name="На каком расстоянии лежит цель удара?", options=[
+    {id="beyond", name="Цель дальше 5 футов", next="distant"},
+    {id="clear", name="До 5 футов включительно", next="close"}
+  ]},
   {id="range_choice", kind="choice", name="Стрельба по лежащему. Враг в 5 футах мешает, если видит вас и дееспособен.", options=[
     {id="beyond", name="Цель дальше 5 футов", next="distant"},
-    {id="threatened", name="До 5 футов · враг мешает", next="contested"},
+    {id="threatened", name="До 5 футов · враг мешает стрельбе", next="contested"},
     {id="clear", name="До 5 футов · никто не мешает", next="close"}
   ]},
   {id="normal", kind="finish", output={adv="result.adv", dis="result.dis", edge="if(result.adv, 1, 0) - if(result.dis, 1, 0)", close_crit=false}},
@@ -1442,7 +1447,7 @@ spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
+  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
   {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
@@ -1469,7 +1474,7 @@ spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
+  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
   {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
@@ -1496,7 +1501,7 @@ spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
+  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
   {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
@@ -1569,7 +1574,7 @@ spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=false, far=false}}], next="die"},
+  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'ranged'"}}], next="die"},
   {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.spellmod", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
@@ -2059,7 +2064,7 @@ name = "Условия попадания"
 source = "none"
 target = "same"
 commit = "one"
-candidates = [{id="check", action="action.attack_position", args={melee="param.melee", far="param.far"}}]
+candidates = [{id="check", action="action.attack_position", args={distance="if(param.melee, 'melee', if(param.far, 'far', 'ranged'))"}}]
 next = "die"
 
 [[action.weapon.steps]]
@@ -2535,20 +2540,23 @@ application = ["action"]
 name = "Удар Эмпирейца"
 description = "Удар в пределах 10 футов наносит дробящий урон. При попадании цель принимает Шок или ещё 21 урона."
 target = "select(character)"
-target_stats = ["stat.prone", "stat.good", "stat.bad"]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 range = {formula="10", unit="ft"}
 spatial_category = "melee"
 threat = true
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
 steps = [
-  {id="target", kind="target", next="hit"},
-  {id="hit", kind="roll", name="Попадание", formula="1d20 + 17", roll_info={kind="attack", face=true}, next="compare"},
-  {id="compare", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.hit == 37", next="damage"}, {id="hit", name="Попадание", when="result.hit != 18 AND result.hit >= target.stat.ac", next="damage"}], otherwise={id="miss", name="Промах", animation="miss", next="done"}},
+  {id="target", kind="target", next="position"},
+  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'reach'"}}], next="hit"},
+  {id="hit", kind="roll", name="Попадание", formula="keep_die(1d20, result.position.edge) + 17", roll_info={kind="attack", face=true}, check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}, next="reveal"},
+  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="compare"},
+  {id="compare", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage"}], otherwise={id="miss", name="Промах", animation="miss", next="miss"}},
+  {id="miss", kind="apply", next="done", message="{actor.name} · Промах, на кости {result.natural}, итог {result.hit}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", name="Основной урон", formula="4d10 + 10 + if(result.compare == 'critical', 4d10, 0)", next="shock"},
   {id="shock", kind="choice", name="Последствие удара", description="Основной урон определён. Выберите дополнительное последствие удара.", decision={role="target", timeout=60, fallback="shocked"}, options=[{id="shocked", name="Принять Шок", description="Только основной урон. ГМ снимает отметку в конце следующего хода Эмпирейца.", next="consequence"}, {id="extra", name="Получить ещё 21 урона", description="Шок не применяется.", next="consequence"}]},
   {id="consequence", kind="branch", locals={total={type="number", formula="result.damage + if(result.shock == 'extra', 21, 0)"}, prone={type="boolean", formula="target.stat.prone OR (target.stat.level > 0 AND local.total >= target.stat.hp.current)"}, good={type="number", formula="if(target.stat.good >= 3, 0, target.stat.good)"}, bad={type="number", formula="if(target.stat.level == 0, target.stat.bad, if(local.total >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, target.stat.bad + if(result.compare == 'critical', 2, 1)), target.stat.bad)))"}, stability={type="text", formula="if(target.stat.stable, ' Цель утратила стабильность из-за урона.', '')"}}, cases=[{id="shock", name="Шок", when="result.shock == 'shocked'", next="mark"}], otherwise={id="extra", name="Дополнительный урон", next="more"}},
-  {id="mark", kind="apply", next="done", message="{target.name}: {local.total} дробящего урона и Шок.{local.stability}", apply=[{path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="max(0, value - local.total)"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}], grant={effect="effect.empyrean_shock", duration="86400"}},
-  {id="more", kind="apply", next="done", message="{target.name}: {local.total} дробящего урона без Шока.{local.stability}", apply=[{path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="max(0, value - local.total)"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}]},
+  {id="mark", kind="apply", next="done", message="{target.name}: {local.total} дробящего урона и Шок.{local.stability}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}, {path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="max(0, value - local.total)"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}], grant={effect="effect.empyrean_shock", duration="86400"}},
+  {id="more", kind="apply", next="done", message="{target.name}: {local.total} дробящего урона без Шока.{local.stability}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}, {path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="max(0, value - local.total)"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}]},
   {id="done", kind="finish"}
 ]
 

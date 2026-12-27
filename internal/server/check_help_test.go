@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	defs "planar/internal/definition"
 	"strings"
@@ -212,6 +213,73 @@ func TestHelpValidation(t *testing.T) {
 	src = strings.Replace(helpExample(t), `,policy="ask"`, "", 1)
 	if rs := r1Import(t, src); rs.actionPlans["assist"].reaction.Policy != "manual" {
 		t.Fatal("missing manual default")
+	}
+}
+
+func TestOracleKeptFace(t *testing.T) {
+	for _, tc := range []struct {
+		name, order   string
+		dice          []int
+		before, after int64
+		selected      int
+	}{
+		{"zero", "", []int{7, 5, 1}, 0, -2, 6},
+		{"higher", "1", []int{7, 5, 1}, 12, 10, 6},
+		{"lower", "-1", []int{5, 7, 13}, 10, 12, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := strings.Replace(helpExample(t), `effect="bonus",bonus=4`, `effect="choose_die",sides=20,strategy="higher"`, 1)
+			if tc.order == "" {
+				src = strings.Replace(src, "default = 4", "default = -8", 1)
+			} else {
+				src = strings.ReplaceAll(src, `formula = "1d20 + stat.attack", roll_info=`, `formula = "keep_die(1d20,`+tc.order+`) + stat.attack", roll_info=`)
+			}
+			f := checkFixture(t, src, false, tc.dice...)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			startHelpCombat(t, f, "helper", "guard")
+			p := checkCommand(t, f, "alice", checkRequest("lucky"), nil)
+			p = checkCommand(t, f, "bob", nil, helpReply(t, checkViewFor(f, p, "bob"), "accept"))
+			v := checkViewFor(f, p, "bob")
+			h := v.Help[0]
+			wire, err := json.Marshal(h)
+			if err != nil || !strings.Contains(string(wire), fmt.Sprintf(`"total":%d`, tc.before)) ||
+				h.AlternativeTotal == nil || *h.AlternativeTotal != tc.after || h.AlternativeSelected != tc.selected {
+				t.Fatal("incorrect preview", string(wire), err)
+			}
+			p = checkCommand(t, f, "bob", nil, helpReply(t, v, "replace"))
+			d := p.Rolls[0].Check.Sides[0]
+			if d.Total != tc.after || d.Selected != tc.selected || d.Info.Natural != tc.selected ||
+				tc.order != "" && d.Info.Index != 2 || d.Assistance[0].Before != tc.before || d.Assistance[0].Accepted != tc.after {
+				t.Fatal("preview and actual result differ", d)
+			}
+		})
+	}
+}
+
+func TestOracleEmpyrean(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	r1Install(t, f, loadWorkingDND(t, f), "empyrean", "radan")
+	victim := f.sceneA.Tokens["victim"]
+	victim.X, victim.OwnerIDs = f.sceneA.Tokens["token-a"].X+10, []string{"alice"}
+	f.sceneA.Tokens[victim.ID] = victim
+	startHelpCombat(t, f, "cyclops_oracle", "victim")
+	f.session.CombatSettings.ActionRollMode = "automatic"
+	f.rng.values = []int{0, 14, 4, 4, 4, 5}
+	req := &ActionExecutionRequest{ActionID: "empyrean_strike", CharacterID: "empyrean", ModeID: "use", ActorTokenID: "token-a", Target: &ActionInstanceRef{CharacterID: "radan"}, TargetTokenID: "victim"}
+	p := checkCommand(t, f, "alice", req, nil)
+	for _, choice := range []string{"accept", "replace"} {
+		p = checkCommand(t, f, "bob", nil, helpReply(t, checkViewFor(f, p, "bob"), choice))
+	}
+	if v := checkViewFor(f, p, "bob"); p.Decision == nil || p.Rolls[0].Check.Sides[0].Selected != 15 || p.Rolls[1].Total != "31" || v != nil && v.CanContinue {
+		t.Fatal("wrong strike or addressee", p)
+	}
+	p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", "shocked"))
+	if p.Status != "completed" || f.rng.next != 6 || len(f.session.CharacterInstances["radan"].TimedEffects) != 1 ||
+		f.session.CharacterInstances["cyclops_oracle"].ResourceCurrent["reaction"].Integer() != 0 {
+		t.Fatal("wrong consequence or price", p)
 	}
 }
 

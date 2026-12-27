@@ -8,7 +8,7 @@ import (
 
 // The GM may have started the action or rolled a mandatory check for a
 // player. The voluntary payment still belongs to the character's owner.
-func (a actionAudience) controlsPoolDecision(p *actionProgress, side checkSide) bool {
+func (a actionAudience) controlsPersonalDecision(p *actionProgress, side checkSide) bool {
 	cid := p.checkCharacter(side.Die.Role)
 	if p.OffMap {
 		return controlsUnplacedActionCharacter(a.session, a.peer.member, cid) &&
@@ -25,13 +25,10 @@ func (a actionAudience) canAnswerSide(p *actionProgress, side checkSide) bool {
 	if side.RequestID == "" || a.peer.member.Revoked {
 		return false
 	}
-	if p.Check.Bonus || p.Check.Retry && side.Die.Info != nil && side.Die.Info.Pool != nil {
-		return a.controlsPoolDecision(p, side)
+	if p.Check.Retry {
+		return a.controlsPersonalDecision(p, side)
 	}
 	if p.OffMap {
-		if p.Check.Retry && !slices.Contains(a.session.CharacterInstances[p.checkCharacter(side.Die.Role)].UnplacedOwnerIDs, a.peer.member.ID) {
-			return false
-		}
 		return (side.Die.Role != "actor" || p.OwnerID == a.peer.member.ID || peerCanReadTrace(a.peer)) &&
 			controlsUnplacedActionCharacter(a.session, a.peer.member, p.checkCharacter(side.Die.Role))
 	}
@@ -39,15 +36,7 @@ func (a actionAudience) canAnswerSide(p *actionProgress, side checkSide) bool {
 	if t.ID == "" || t.CharacterInstanceID != p.checkCharacter(side.Die.Role) || !peerCanControlToken(a.peer, t) {
 		return false
 	}
-	if peerCanReadTrace(a.peer) {
-		if !p.Check.Retry {
-			return true
-		}
-		if side.Die.Role == "target" {
-			return len(t.OwnerIDs) == 0 || tokenOwnedBy(t, a.peer.member.ID)
-		}
-	}
-	return side.Die.Role == "target" || a.peer.member.ID == p.OwnerID
+	return peerCanReadTrace(a.peer) || side.Die.Role == "target" || a.peer.member.ID == p.OwnerID
 }
 
 func (a actionAudience) seesCheck(p *actionProgress) bool {
@@ -199,7 +188,7 @@ func (a actionAudience) projectCheck(active *actionProgress, step actionStep, vi
 			if d.Paid != nil && rule.poolChoice() {
 				cv.Winner = ""
 				// Acknowledging a paid choice must not reveal it to the opponent.
-				if peerCanReadTrace(a.peer) || a.controlsPoolDecision(active, side) {
+				if peerCanReadTrace(a.peer) || a.controlsPersonalDecision(active, side) {
 					v.Result = &d
 				}
 			} else {

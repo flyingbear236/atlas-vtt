@@ -11,6 +11,29 @@ import (
 	defs "planar/internal/definition"
 )
 
+func TestRollModifiersOwnerAfterGMCheck(t *testing.T) {
+	f := checkFixture(t, checkExample(t), false, 6, 13, 2)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	p := checkCommand(t, f, "gm", checkRequest("lucky"), nil)
+	reply := checkReply(t, checkViewFor(f, p, "alice"), "actor", "reroll")
+	for _, other := range []string{"gm", "bob"} {
+		if v := checkViewFor(f, p, other); v != nil && v.CanContinue {
+			t.Fatal("offered another player's payment to", other)
+		}
+		if _, err := r1Prepare(f, other, nil, reply); err == nil {
+			t.Fatal("accepted another player's payment from", other)
+		}
+	}
+	p = checkCommand(t, f, "alice", nil, reply)
+	if p.OwnerID != "gm" || p.Rolls[0].Check.Sides[0].Selected != 14 || f.session.CharacterInstances["hero"].ResourceCurrent["luck"].Integer() != 0 {
+		t.Fatal("wrong initiator, result or payment", p)
+	}
+	if _, err := r1Prepare(f, "alice", nil, reply); err == nil {
+		t.Fatal("accepted a stale reply")
+	}
+}
+
 func TestRollModifiersRestart(t *testing.T) {
 	source := strings.Replace(checkExample(t), `formula = "1d20 + target.stat.parry", check = { role = "target", threshold = "13", success = "saved" }`,
 		`formula = "keep_die(1d20, 1) + target.stat.parry + 1d4", roll_info={kind="save", face=true}, check={role="target", threshold="17", success="saved", face_result="natural", reroll={role="target", when="loss", mode="replace", resource="luck", amount=1}, bonus={stat="help", sides=8, amount=2}}`, 1)

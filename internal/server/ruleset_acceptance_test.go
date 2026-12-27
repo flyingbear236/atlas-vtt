@@ -265,20 +265,22 @@ func msgIntoJSON(t *testing.T, value any) []byte {
 
 func TestRulesetSpecTargetChoicesVisibility(t *testing.T) {
 	f := newActionFixture(t)
-	stone := addUploadedTestObject(t, f, f.gm, f.sceneA.ID, "Stone", 125, 125)
+	const stone = "stone"
 	f.server.mu.Lock()
+	addTestSceneObject(f.sceneA, stone, "Stone")
 	target := f.sceneA.Tokens["token-goblin"]
 	target.Hidden = true
 	f.sceneA.Tokens[target.ID] = target
 	f.server.mu.Unlock()
 	alice := actionConnection(t, f, f.alice)
-	sendCommand(t, alice, Command{Type: "actionTargets", SceneID: f.sceneA.ID, Seq: 1, Action: damageCommand(f, "hero", 1).Action})
+	damage := damageCommand(f, "hero", 1)
+	damage.Action.ActorTokenID = "token-a"
+	sendCommand(t, alice, Command{Type: "actionTargets", SceneID: f.sceneA.ID, Seq: 1, Action: damage.Action})
 	// A picker request describes the actor and grant. The selected target
 	// belongs to the separate execution command.
 	if event := read(t, alice, "actionTargets"); event["error"] == nil {
 		t.Fatal("picker accepted a supplied target")
 	}
-	damage := damageCommand(f, "hero", 1)
 	damage.Action.Target = nil
 	sendCommand(t, alice, Command{Type: "actionTargets", SceneID: f.sceneA.ID, Seq: 2, Action: damage.Action})
 	if choices := string(read(t, alice, "actionTargets")["targets"]); !strings.Contains(choices, "bob-hero") || strings.Contains(choices, "goblin") {
@@ -286,7 +288,7 @@ func TestRulesetSpecTargetChoicesVisibility(t *testing.T) {
 	}
 	sendCommand(t, alice, Command{Type: "view", SceneID: f.sceneA.ID, Region: &SceneRegion{Left: 0, Top: 0, Right: 1000, Bottom: 1000}})
 	read(t, alice, "snapshot")
-	sendCommand(t, alice, Command{Type: "actionTargets", SceneID: f.sceneA.ID, Seq: 3, Action: &ActionExecutionRequest{CharacterID: "hero", ActionID: "inspect"}})
+	sendCommand(t, alice, Command{Type: "actionTargets", SceneID: f.sceneA.ID, Seq: 3, Action: &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "inspect"}})
 	if choices := string(read(t, alice, "actionTargets")["targets"]); !strings.Contains(choices, stone) || strings.Contains(choices, "bob-hero") {
 		t.Fatalf("object choices: %s", choices)
 	}

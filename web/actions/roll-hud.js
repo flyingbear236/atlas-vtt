@@ -15,8 +15,14 @@ const formula=side=>{
  return known.text.replace(/^d/,'1d').replace(/\b2d(\d+)k([hl])1\b/g,(_,sides,choice)=>
   `2d${sides}, берём ${choice==='h'?'большую':'меньшую'} кость`);
 };
+const personalFace=d=>d.assistance?.find(h=>h.effect==='choose_die')?.original??d.selected;
 const helpLine=h=>{
- const outcome=h.effect==='choose_die'?'Грани '+h.original+' и '+h.face+' · выбрана '+(h.before===h.accepted?h.original:h.face):h.effect==='best_total'?'Итог помощника '+h.value+(h.value>h.before?' · выше':' · сохранён исходный'):'+'+h.value;
+ let outcome='+'+h.value;
+ if(h.effect==='choose_die'){
+  const selected=h.original+(h.accepted-h.before);
+  outcome=selected===h.original||selected===h.face?'Грани '+h.original+' и '+h.face+' · выбрана '+selected:
+   'Замена '+h.original+' на '+h.face+' · принята вторая кость '+selected;
+ }else if(h.effect==='best_total')outcome='Итог помощника '+h.value+(h.value>h.before?' · выше':' · сохранён исходный');
  return [h.helper||h.name,h.ability,h.early?'Заявлено заранее':h.automatic?'Автоматически':'',outcome,h.before+' → '+h.accepted,'Оплачено · '+cost(h.price)].filter(Boolean).join(' · ');
 };
 const math=d=>{
@@ -60,7 +66,7 @@ export function checkHistory(check){
   if(extraDice(d.info))lines.push('Кости в поправке · '+extraDice(d.info));
   if(d.mode)lines.push([reasons[d.reason],d.second?`${d.first} → ${d.second}`:'',
    d.info?.order&&d.info.replacedIndex?'Заменена кость №'+d.info.replacedIndex:selection[d.mode],
-   d.second?'Принято '+d.selected:'',cost(d.paid),author(d.retryBy)].filter(Boolean).join(' · '));
+   d.second?'Принято '+personalFace(d):'',cost(d.paid),author(d.retryBy)].filter(Boolean).join(' · '));
   if(bonusResult(d))lines.push([bonusResult(d),author(d.bonusBy)].filter(Boolean).join(' · '));
   for(const h of d.assistance||[])lines.push(helpLine(h));
  }
@@ -77,7 +83,7 @@ function phase(name,how,total,tone=''){
 }
 function dicePair(d){
  const pair=el('div',null,'dicepair');
- const keep=d.selected===d.first&&d.mode!=='replace';
+ const keep=personalFace(d)===d.first&&d.mode!=='replace';
  pair.append(el(keep?'b':'s',d.first),el('span',d.info?.order&&d.info.replacedIndex?'Заменена кость №'+d.info.replacedIndex:selection[d.mode]),el(keep?'s':'b',d.second));
  return pair;
 }
@@ -185,8 +191,10 @@ function helpChoices(p,section,add){
   section.append(el('h2',heading));
   if(!h.early)section.append(phase(h.target,h.threshold!=null?'Порог '+h.threshold:'Грань '+h.face,h.total));
   if(h.alternative){
-   const next=h.total-h.face+h.alternative;
-   section.append(phase('Новая кость','Грань '+h.alternative,next));
+   const next=h.alternativeTotal;
+   section.append(phase('Новая кость','Грань '+h.alternative,next??'Недоступно'));
+   if(next!=null&&h.alternativeSelected!==h.alternative)
+    section.append(el('p','После замены по правилу проверки останется вторая кость · '+h.alternativeSelected+'.'));
    section.append(el('p',h.helper+' · оплачено '+cost(h.price)+'. Поправки остаются у проверяемого.'));
    if(h.requestId){
     if(!h.skipOnly)add(buttons,'Выбрать '+h.alternative+' · итог '+next,'replace',h.requestId);

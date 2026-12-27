@@ -90,6 +90,8 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 	reason := "Не удалось выполнить поддействие"
 	if public := publicBudgetError(err); public != nil {
 		reason = public.Error()
+	} else if errors.Is(err, errActionOutOfRange) {
+		reason = errActionOutOfRange.Error()
 	}
 	current := *run.root
 	current.Compound = &run.limits

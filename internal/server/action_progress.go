@@ -484,7 +484,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		if active.Check != nil {
 			a.projectCheck(active, step, view)
 			for _, side := range active.Check.Sides {
-				if side.Die.Role == "actor" && side.Die.Info != nil && side.Die.Info.Pool != nil && a.controlsPoolDecision(active, side) {
+				if side.Die.Role == "actor" && a.controlsPersonalDecision(active, side) {
 					appendProgressPayment(view, current, session)
 				}
 			}
@@ -522,9 +522,9 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		if t := a.scene.Tokens[active.Request.ActorTokenID]; t.ID != "" && a.seesTargetToken(t) {
 			view.ActorTokenID = t.ID
 		}
+		view.Parts = active.RollParts
 	}
 	if step.kind == "roll" && step.check == nil {
-		view.Parts = active.RollParts
 		for _, next := range action.steps[active.Step+1:] {
 			if next.kind == "roll" && next.conditional {
 				view.NextRoll = next.name

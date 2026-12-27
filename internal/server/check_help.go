@@ -452,20 +452,8 @@ func (d *checkDie) chooseHelpFace(face int) error {
 	if face < 1 || face > d.Sides || len(d.Assistance) == 0 {
 		return errActionStepStale
 	}
-	d.Total += int64(face - d.Selected)
-	if d.Total > defs.MaxSafeInteger || d.Total < -defs.MaxSafeInteger {
-		return fmt.Errorf("assisted result out of range")
-	}
-	d.Selected = face
-	if d.Info != nil && d.Info.Index > 0 {
-		if d.Info.Index > len(d.Info.Faces) {
-			return errActionStepStale
-		}
-		info := *d.Info
-		info.Faces = slices.Clone(info.Faces)
-		info.Faces[info.Index-1] = face
-		info.Natural = face
-		d.Info = &info
+	if err := d.replaceSelectedFace(face, false); err != nil {
+		return err
 	}
 	d.Assistance = slices.Clone(d.Assistance)
 	d.Assistance[len(d.Assistance)-1].Accepted = d.Total

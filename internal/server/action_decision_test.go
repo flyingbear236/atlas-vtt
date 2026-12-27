@@ -176,7 +176,7 @@ func TestActionAcceptedFaceReplacement(t *testing.T) {
 }
 
 func TestWorkingDNDEmpyreanDecision(t *testing.T) {
-	for _, choice := range []string{"shocked", "extra", "timeout", "transfer", "nested", "manual_range", "stable_target"} {
+	for _, choice := range []string{"shocked", "extra", "timeout", "transfer", "nested", "manual_range", "stable_target", "stable_close"} {
 		t.Run(choice, func(t *testing.T) {
 			f := newDiceCommandFixture(t)
 			action := "empyrean_strike"
@@ -213,22 +213,37 @@ steps = [
 			target.CharacterInstanceID, target.OwnerIDs = "foe", []string{"bob"}
 			actor := f.sceneA.Tokens["token-a"]
 			target.X, target.Y = actor.X+1, actor.Y
+			stable := choice == "stable_target" || choice == "stable_close"
+			if choice == "stable_target" {
+				target.X = actor.X + 8
+			}
 			f.sceneA.Tokens[target.ID] = target
 			f.sceneA.rebuildRuntime()
 			rebuildCharacterReferences(f.session)
-			if choice == "stable_target" {
+			if stable {
 				foe = WithStatOverride(MaterializeCharacter(foe, &preset, reg), "level", defs.IntegerStatValue(1))
 				f.session.CharacterInstances[foe.ID] = WithStatOverride(foe, "good", defs.IntegerStatValue(3))
 				r1Resource(f, foe.ID, "hp", 0)
 			}
 			dndStartCombat(t, f)
 			f.rng.values = []int{14, 4, 4, 4, 5}
+			if choice == "stable_close" {
+				// Advantage and a close critical hit. Eight damage dice total 21.
+				f.rng.values = []int{0, 14, 0, 0, 0, 0, 3, 3, 3, 4}
+			}
 			req := &ActionExecutionRequest{ActionID: action, CharacterID: "empyrean", ModeID: "use", ActorTokenID: "token-a", Target: &ActionInstanceRef{CharacterID: "foe"}, TargetTokenID: "victim"}
 			if choice == "manual_range" {
 				testDNDEmpyreanManualRange(t, f, req, actor, target)
 				return
 			}
 			p := checkCommand(t, f, "alice", req, nil)
+			if stable {
+				distance := "beyond"
+				if choice == "stable_close" {
+					distance = "clear"
+				}
+				p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", distance))
+			}
 			view := checkViewFor(f, p, "bob")
 			observer := checkViewFor(f, p, "alice")
 			active := activeActionProgress(p)
@@ -265,7 +280,7 @@ steps = [
 				switch selected {
 				case "nested":
 					selected = "shocked"
-				case "stable_target":
+				case "stable_target", "stable_close":
 					selected = "extra"
 				}
 				p = checkCommand(t, f, "bob", nil, checkReply(t, checkViewFor(f, &restored, "bob"), "", selected))
@@ -278,15 +293,19 @@ steps = [
 			if choice == "extra" {
 				want = 261
 			}
-			if choice == "stable_target" {
+			if stable {
 				want = 0
+				failures := int64(1)
+				if choice == "stable_close" {
+					failures = 2
+				}
 				state := mustEffectiveCharacter(t, foe, &preset, reg)
-				if state.Stats["stable"].Boolean() || state.Stats["good"].Integer() != 0 || state.Stats["bad"].Integer() != 1 {
+				if state.Stats["stable"].Boolean() || state.Stats["good"].Integer() != 0 || state.Stats["bad"].Integer() != failures {
 					t.Fatal("damage did not clear stability and add a death-save failure", state.Stats)
 				}
 			}
-			if foe.ResourceCurrent["hp"].Integer() != want || (len(foe.TimedEffects) == 1) != (choice != "extra" && choice != "stable_target") ||
-				f.rng.next != 5 || len(f.session.PendingActions) != 0 {
+			if foe.ResourceCurrent["hp"].Integer() != want || (len(foe.TimedEffects) == 1) != (choice != "extra" && !stable) ||
+				f.rng.next != len(f.rng.values) || len(f.session.PendingActions) != 0 {
 				t.Fatal(choice, foe.ResourceCurrent, foe.TimedEffects, f.rng.next, p.Status)
 			}
 		})

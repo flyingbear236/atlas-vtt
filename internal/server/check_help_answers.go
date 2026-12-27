@@ -8,21 +8,23 @@ import (
 // Deliberately excludes owner IDs, internal item IDs and the eligibility
 // expression. A waiting initiator only receives the phase and its clock.
 type helpView struct {
-	RequestID   string              `json:"requestId,omitempty"`
-	Helper      string              `json:"helper,omitempty"`
-	Name        string              `json:"name,omitempty"`
-	Target      string              `json:"target,omitempty"`
-	Effect      string              `json:"effect,omitempty"`
-	Price       *actionProgressCost `json:"price,omitempty"`
-	Bonus       int64               `json:"bonus,omitempty"`
-	Sides       int64               `json:"sides,omitempty"`
-	Face        int                 `json:"face,omitempty"`
-	Total       int64               `json:"total,omitempty"`
-	Alternative int                 `json:"alternative,omitempty"`
-	Threshold   *int64              `json:"threshold,omitempty"`
-	Early       bool                `json:"early,omitempty"`
-	Joined      bool                `json:"joined,omitempty"`
-	SkipOnly    bool                `json:"skipOnly,omitempty"`
+	RequestID           string              `json:"requestId,omitempty"`
+	Helper              string              `json:"helper,omitempty"`
+	Name                string              `json:"name,omitempty"`
+	Target              string              `json:"target,omitempty"`
+	Effect              string              `json:"effect,omitempty"`
+	Price               *actionProgressCost `json:"price,omitempty"`
+	Bonus               int64               `json:"bonus,omitempty"`
+	Sides               int64               `json:"sides,omitempty"`
+	Face                int                 `json:"face,omitempty"`
+	Total               int64               `json:"total"`
+	Alternative         int                 `json:"alternative,omitempty"`
+	AlternativeTotal    *int64              `json:"alternativeTotal,omitempty"`
+	AlternativeSelected int                 `json:"alternativeSelected,omitempty"`
+	Threshold           *int64              `json:"threshold,omitempty"`
+	Early               bool                `json:"early,omitempty"`
+	Joined              bool                `json:"joined,omitempty"`
+	SkipOnly            bool                `json:"skipOnly,omitempty"`
 }
 
 func (o helpOption) label(ss *Session, reg EffectiveRegistry) string {
@@ -136,6 +138,13 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 				if h.Waiting {
 					d := p.Check.Sides[o.Side].Die
 					v.Target, v.Face, v.Total, v.Alternative = d.Name, d.Selected, d.Total, h.NewFace
+					if h.NewFace != 0 {
+						if err := d.replaceSelectedFace(h.NewFace, false); err != nil {
+							v.SkipOnly = true
+						} else {
+							v.AlternativeTotal, v.AlternativeSelected = &d.Total, d.Selected
+						}
+					}
 					if !step.check.hideThreshold {
 						v.Threshold = p.Check.Threshold
 					}

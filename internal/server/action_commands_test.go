@@ -198,13 +198,19 @@ func TestActionCommandFailureIsAtomic(t *testing.T) {
 
 func TestActionCommandAuthorizationAndPrivateMessages(t *testing.T) {
 	f := newActionFixture(t)
-	addUploadedTestObject(t, f, f.gm, f.sceneA.ID, "Stone", 125, 125)
+	f.server.mu.Lock()
+	addTestSceneObject(f.sceneA, "stone", "Stone")
+	f.server.mu.Unlock()
 	alice := actionConnection(t, f, f.alice)
 	bob := actionConnection(t, f, f.bob)
 	seq := uint64(0)
 	reject := func(actor, source, target string) {
 		seq++
 		c := damageCommand(f, actor, seq)
+		c.Action.ActorTokenID, c.Action.TargetTokenID = "token-a", "token-"+target
+		if actor == "bob-hero" {
+			c.Action.ActorTokenID = "token-bob-hero"
+		}
 		c.Action.SourceID = source
 		c.Action.Target.CharacterID = target
 		sendCommand(t, alice, c)
@@ -232,17 +238,11 @@ func TestActionCommandAuthorizationAndPrivateMessages(t *testing.T) {
 	sendCommand(t, alice, Command{Type: "view", SceneID: f.sceneA.ID, Region: &SceneRegion{Left: 0, Top: 0, Right: 1000, Bottom: 1000}})
 	read(t, alice, "snapshot")
 	f.server.mu.Lock()
-	var stone SceneElement
-	for _, e := range f.sceneA.Elements {
-		if e.Name == "Stone" {
-			stone = e
-			break
-		}
-	}
+	stone := f.sceneA.Elements["stone"]
 	stone.Interaction = &ObjectInteraction{Reactions: map[string]ObjectReaction{"inspect": {Any: ObjectMessage{Text: "Secret clue"}}}}
 	f.sceneA.Elements[stone.ID] = stone
 	f.server.mu.Unlock()
-	cmd.Action = &ActionExecutionRequest{CharacterID: "hero", ActionID: "inspect", Target: &ActionInstanceRef{ElementID: stone.ID}}
+	cmd.Action = &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "inspect", Target: &ActionInstanceRef{ElementID: stone.ID}}
 	sendCommand(t, alice, cmd)
 	msg := read(t, alice, "actionMessage")
 	event := actionACK(t, alice, false)

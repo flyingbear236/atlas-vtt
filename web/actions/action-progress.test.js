@@ -74,6 +74,14 @@ test('roll cards show the current roll, explained outcomes, and the counter for 
  show({...row,call:{done:1,count:3},outcomes:[explanation]});
  assert.ok(texts(card).includes('Выполнено 1 из 3'));
  assert.ok(texts(card).includes(explanation.message));
+ const help={helper:'Оракул',target:'Иска',requestId:'help',price:{amount:'1',name:'Реакция'},face:8,total:12,
+  alternative:2,alternativeSelected:6,alternativeTotal:10};
+ show({...row,stepKind:'help',help:[help]});
+ assert.ok(texts(card).includes('Выбрать 2 · итог 10'));
+ assert.match(texts(card).join(' '),/вторая кость · 6/);
+ show({...row,stepKind:'help',version:3,help:[{...help,total:0,alternativeSelected:2,alternativeTotal:-6}]});
+ assert.ok(texts(card).includes('Оставить 8 · итог 0'));
+ assert.ok(texts(card).includes('Выбрать 2 · итог -6'));
  hud.present({id:'result',actionName:'Короткий лук',namedRolls:[
   {name:'Стойкость нежити · Телосложение',check:{sides:[{name:'Зомби',label:'Телосложение',total:11,selected:8,modifier:3}],threshold:10}}
  ],outcomes:[{name:'Стойкость помогла',message:'У цели остаётся 1 хит.'}]});
@@ -452,6 +460,10 @@ test('journal distinguishes replacing a face from comparing totals',()=>{
  const line=h=>checkHistory({sides:[{name:'Рен',label:'Проверка',sides:20,selected:14,modifier:5,total:19,
   assistance:[{name:'Союзник',price:{amount:'1',name:'Реакция'},before:13,accepted:19,...h}]}]}).join(' ');
  assert.match(line({effect:'choose_die',original:8,face:14}),/8 и 14 · выбрана 14 · 13 → 19 · Оплачено · 1 Реакция/);
+ assert.match(line({effect:'choose_die',original:8,face:2,accepted:11}),/Замена 8 на 2 · принята вторая кость 6/);
  assert.match(line({effect:'best_total',value:19}),/Итог помощника 19 · выше/);
  assert.match(line({effect:'best_total',value:12,accepted:13}),/сохранён исходный/);
+ const stacked=checkHistory({sides:[{name:'Рен',label:'Проверка',sides:20,first:2,second:8,mode:'replace',
+  selected:14,modifier:5,total:19,assistance:[{effect:'choose_die',original:8,face:14,before:13,accepted:19}]}]}).join(' ');
+ assert.match(stacked,/Принято 8.*выбрана 14/);
 });
