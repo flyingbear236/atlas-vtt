@@ -1,0 +1,210 @@
+package server
+
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	defs "planar/internal/definition"
+	"planar/internal/rulesource"
+)
+
+type pendingActionChoice struct {
+	TokenID  string                 `json:"tokenId,omitempty"`
+	Options  []actionProgressOption `json:"options"`
+	Deadline time.Time              `json:"deadline"`
+}
+
+type actionDecisionView struct {
+	Role       string `json:"role"`
+	ServerTime int64  `json:"serverTime"`
+	Deadline   int64  `json:"deadline"`
+	Fallback   string `json:"fallback,omitempty"`
+	Frozen     bool   `json:"frozen,omitempty"`
+}
+
+func choiceConditionKey(prefix string, i int) string {
+	return fmt.Sprintf("%soptions.%d.when", prefix, i)
+}
+
+func parseActionChoiceRule(raw any, selector string, edges []actionStepEdge) (*actionChoiceRule, error) {
+	if raw == nil {
+		for _, edge := range edges {
+			if edge.condition != "" || len(edge.cost) != 0 || edge.description != "" {
+				return nil, fmt.Errorf("conditional, described or paid options require decision")
+			}
+		}
+		return nil, nil
+	}
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("decision must be a table")
+	}
+	if err := defs.CheckStepFields(fields, "role timeout fallback"); err != nil {
+		return nil, err
+	}
+	role, _ := fields["role"].(string)
+	if role != "actor" && (role != "target" || selector != "select(character)") {
+		return nil, fmt.Errorf("decision.role requires actor or a selected target; an intervening participant requires an accepted intervention")
+	}
+	seconds := int64(60)
+	if raw, exists := fields["timeout"]; exists {
+		seconds, ok = raw.(int64)
+		if !ok || seconds < 1 || seconds > 600 {
+			return nil, fmt.Errorf("decision.timeout: expected 1–600 seconds")
+		}
+	}
+	fallback, _ := fields["fallback"].(string)
+	for _, edge := range edges {
+		if edge.id == fallback && edge.condition == "" && len(edge.cost) == 0 {
+			return &actionChoiceRule{role: role, fallback: fallback, timeout: time.Duration(seconds) * time.Second}, nil
+		}
+	}
+	return nil, fmt.Errorf("decision.fallback must name an unconditional free option")
+}
+
+func (r *actionExecution) resolveChoice(p *actionProgress, step actionStep, input *actionStepRequest) (actionStepEdge, bool, error) {
+	if step.choice == nil {
+		if input == nil {
+			return actionStepEdge{}, true, nil
+		}
+		for _, edge := range step.edges {
+			if edge.id == input.ChoiceID {
+				return edge, false, nil
+			}
+		}
+		return actionStepEdge{}, false, errActionStepChoice
+	}
+	rule := step.choice
+	token, err := p.checkToken(r.session, rule.role)
+	if err != nil {
+		return actionStepEdge{}, false, err
+	}
+	selection := ""
+	if input != nil {
+		selection = input.ChoiceID
+		if input.expired {
+			selection = rule.fallback
+		} else if p.Decision == nil || !slices.ContainsFunc(p.Decision.Options, func(option actionProgressOption) bool { return option.ID == selection }) {
+			return actionStepEdge{}, false, errActionStepChoice
+		}
+	}
+	if automaticSide(r.session.Scenes[p.SceneID], checkSide{TokenID: token.ID}) {
+		selection = rule.fallback
+	}
+	decision := &pendingActionChoice{TokenID: token.ID, Deadline: r.session.gameNow(p.SceneID, time.Now()).Add(rule.timeout)}
+	if p.Decision != nil {
+		decision.Deadline = p.Decision.Deadline
+	}
+	for _, edge := range step.edges {
+		if edge.when != nil {
+			frame := ExpressionFrame{Bindings: r.frame.Bindings}
+			value, err := frame.Evaluate(edge.when)
+			if err != nil || value.typ != exprBool || !value.flag {
+				continue
+			}
+		}
+		option := actionProgressOption{ID: edge.id, Name: edge.name, Description: edge.description}
+		ref := r.refs[rule.role]
+		var payment actionPayment
+		if len(edge.cost) != 0 {
+			state := r.actorState
+			if rule.role == "target" {
+				state, err = characterStatsForRegistry(r.draft(ref.CharacterID), r.registry)
+				if err != nil {
+					return actionStepEdge{}, false, err
+				}
+			}
+			scope := r.session.Ruleset.actionPlans[p.Request.ActionID]
+			held := reservedReactionCosts(r.session, r.session.Scenes[p.SceneID], ref.CharacterID, "")
+			payment, err = scope.selectPayment(edge.cost, r.registry, state, r.frame, p.InCombat, edge.id != selection, held)
+			if err != nil {
+				continue
+			}
+			for _, cost := range payment.costs {
+				option.Cost = append(option.Cost, actionProgressCost{Name: r.registry.Stats[cost.StatID].Name, Amount: cost.Amount})
+			}
+		}
+		if edge.id == selection {
+			if len(payment.debits) != 0 {
+				draft := r.draft(ref.CharacterID)
+				for _, debit := range payment.debits {
+					path := []string{"stat", debit.stat, "current"}
+					_, write, err := r.savedStat(&draft, path)
+					if err != nil {
+						return actionStepEdge{}, false, err
+					}
+					if err := write(debit.after); err != nil {
+						return actionStepEdge{}, false, err
+					}
+					r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesource.Path(path), Before: debit.before, After: debit.after})
+				}
+				r.plan.replacements[ref.CharacterID] = draft
+			}
+			p.Decision = nil
+			return edge, false, nil
+		}
+		decision.Options = append(decision.Options, option)
+	}
+	p.Decision = decision
+	return actionStepEdge{}, true, nil
+}
+
+func (a actionAudience) canAnswerChoice(p *actionProgress, rule *actionChoiceRule) bool {
+	if rule == nil || p.Decision == nil || a.scene == nil || a.peer.member.Revoked || !a.seesCheck(p) {
+		return false
+	}
+	if p.OffMap {
+		return controlsUnplacedActionCharacter(a.session, a.peer.member, p.checkCharacter(rule.role)) &&
+			(rule.role != "actor" || p.OwnerID == a.peer.member.ID || peerCanReadTrace(a.peer))
+	}
+	t := a.scene.Tokens[p.Decision.TokenID]
+	return t.ID != "" && t.CharacterInstanceID == p.checkCharacter(rule.role) && peerCanControlToken(a.peer, t) &&
+		(rule.role != "actor" || p.OwnerID == a.peer.member.ID || peerCanReadTrace(a.peer))
+}
+
+func (a actionAudience) validChoiceAnswer(root, active *actionProgress, input *actionStepRequest) bool {
+	if active.Decision == nil || input.Cancel || input.RequestID != "" || input.Version != root.Version ||
+		input.StepID != active.StepID || hasCallSelection(input) || input.Stop || a.session.sceneMode(root.SceneID) == frozenTime ||
+		!a.session.gameNow(root.SceneID, a.at).Before(active.Decision.Deadline) {
+		return false
+	}
+	step := a.session.Ruleset.actionPlans[active.Request.ActionID].steps[active.Step]
+	return a.canAnswerChoice(active, step.choice)
+}
+
+func (a actionAudience) projectChoice(p *actionProgress, step actionStep, view *actionProgressView) {
+	c := p.Decision
+	if c == nil {
+		return
+	}
+	decision := &actionDecisionView{Role: step.choice.role, ServerTime: a.session.gameNow(p.SceneID, a.at).UnixMilli(), Deadline: c.Deadline.UnixMilli(),
+		Frozen: a.session.sceneMode(p.SceneID) == frozenTime}
+	view.Decision, view.Description, view.CanContinue = decision, step.description, false
+	if !decision.Frozen && decision.ServerTime < decision.Deadline && a.canAnswerChoice(p, step.choice) {
+		view.CanContinue = true
+		view.Options = c.Options
+		for _, option := range c.Options {
+			if option.ID == step.choice.fallback {
+				decision.Fallback = option.Name
+			}
+		}
+	}
+}
+
+func validPendingChoice(p *actionProgress) bool {
+	c := p.Decision
+	if c == nil {
+		return true
+	}
+	if p.Check != nil || p.Call != nil || !p.OffMap && c.TokenID == "" || c.Deadline.IsZero() || len(c.Options) < 1 || len(c.Options) > maxStepChoices {
+		return false
+	}
+	for _, option := range c.Options {
+		if defs.ValidateID(option.ID) != nil || defs.ValidateText("name", option.Name, defs.MaxDefinitionNameRunes, false) != nil ||
+			defs.ValidateText("description", option.Description, defs.MaxDefinitionDescriptionRunes, true) != nil || len(option.Cost) > maxCostResources {
+			return false
+		}
+	}
+	return true
+}

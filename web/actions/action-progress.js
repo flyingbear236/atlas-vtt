@@ -1,6 +1,9 @@
 import {setActionBlock} from './action-hint.js';
-import {outcomeText} from './action-outcomes.js';
+import {outcomeText,outcomeLines} from './action-outcomes.js';
 import {knownActionFormula,shortActionFormula} from './action-groups.js';
+import {hasVariableRollMode,visibleActionPhases} from './action-preview-index.js';
+import {formatMovement} from '../combat/combat-movement.js';
+import {METERS_PER_UNIT} from '../map/map-tools.js';
 
 function element(tag,text){
  const node=document.createElement(tag);
@@ -8,8 +11,31 @@ function element(tag,text){
  return node;
 }
 
+// Convert literal lengths in projected decision labels, including already imported rulesets.
+const captionNumber=String.raw`(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?`;
+const captionRange=String.raw`[ \u00a0\u202f]*[–—-][ \u00a0\u202f]*|[ \u00a0\u202f]+до[ \u00a0\u202f]+`;
+const captionDistance=new RegExp(
+ String.raw`(?<![\p{L}\p{N}.,/−–—-])(${captionNumber})(?:(${captionRange})(${captionNumber}))?[ \u00a0\u202f]+`+
+ String.raw`(?:(ft|фт|фут(?:а|ов|ах)?)|(cm|см|сантиметр(?:а|ов|ах)?)|m|м|метр(?:а|ов|ах)?)(?![\p{L}\p{N}]|[ \u00a0\u202f]*[/^])`, 'giu');
+export function formatRuleDistances(text,unit){
+ if(!text||!Object.hasOwn(METERS_PER_UNIT,unit))return text;
+ return text.replace(captionDistance,(original,first,separator,last,feet,centimeters)=>{
+  const source=feet?'ft':centimeters?'cm':'m';
+  if(source===unit)return original;
+  const millimeters=value=>Number(value.replace(/[ \u00a0\u202f]/g,'').replace(',','.'))*METERS_PER_UNIT[source]*1000;
+  const from=millimeters(first),to=last===undefined?from:millimeters(last);
+  if(![from,to].every(value=>Number.isFinite(value)&&value<=Number.MAX_SAFE_INTEGER))return original;
+  const formatted=formatMovement(to,{unit});
+  return last===undefined?formatted:formatMovement(from,{unit})+separator+formatted;
+ });
+}
+
 // Preview only: no expression is executed on the client.
 export function phaseFormula(phase){
+ if(hasVariableRollMode(phase)){
+  const bonus=shortActionFormula({parts:phase.parts?.filter(part=>part.value!=null&&part.value!=='')}).trim();
+  return bonus?`Бонус ${Number(bonus)>0?'+':''}${bonus}`:'Бросок по ситуации';
+ }
  const known=knownActionFormula(phase),short=known?.text||shortActionFormula(phase);
  if(short)return `${known?.partial?'≈ ':''}${short}`;
  return phase.formula|| (phase.kind==='roll'?'При выполнении':'');
@@ -20,11 +46,17 @@ function phaseIcon(status){
  return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 }
 
-export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='',requestId=''){
+export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='',requestId='',diceIds=[]){
  if(!progress?.id||!progress.stepId||!Number.isSafeInteger(progress.version)||progress.version<1)return null;
  const intent={executionId:progress.id,version:progress.version,stepId:progress.stepId};
  if(progress.check){
-  if(cancel||!requestId||!progress.canContinue||!progress.check.sides.some(s=>s.requestId===requestId))return null;
+  const side=progress.check.sides.find(s=>s.requestId===requestId);
+  if(cancel||!requestId||!progress.canContinue||!side)return null;
+  if(progress.stepKind==='reroll'&&choiceId==='reroll'&&side.limit){
+   if(!diceIds.length||diceIds.length>side.limit||new Set(diceIds).size!==diceIds.length)return null;
+   return {...intent,requestId,choiceId,diceIds};
+  }
+  if(diceIds.length)return null;
   if(progress.stepKind==='check'&&!choiceId)return {...intent,requestId};
   if(progress.stepKind==='reroll'&&['reroll','keep'].includes(choiceId))return {...intent,requestId,choiceId};
   return null;
@@ -74,16 +106,19 @@ export function maneuverProgressView(view){
 }
 
 export class ActionProgressPanel {
- constructor(parent,{inlineRoots=()=>[],submit,pickTarget,isPending,isStarting,notify,cancelPreparation,rollHUD}){
+ constructor(parent,{inlineRoots=()=>[],distanceUnit=()=>'m',submit,pickTarget,isPending,isStarting,notify,cancelPreparation,rollHUD}){
   this.rollHUD=rollHUD;
-  Object.assign(this,{inlineRoots,submit,pickTarget,commandPending:isPending,isStarting,notify,cancelPreparation});
+  Object.assign(this,{inlineRoots,distanceUnit,submit,pickTarget,commandPending:isPending,isStarting,notify,cancelPreparation});
   this.sceneId='';this.maneuver=null;this.preparations=[];this.rows=new Map();this.presentations=new Map();this.inline=new WeakMap();
   this.firstRolls=new WeakMap();this.firstRollsAfterPresentation=new Map();this.lastResults=new Map();
   this.root=element('section');this.root.className='action-progress-panel';this.root.hidden=true;
   this.root.setAttribute('aria-label','Ожидающие действия');
   parent.append(this.root);
  }
- attach(slot,action){this.inline.set(slot,action);slot.dataset.actionPhases='';}
+ attach(slot,action){
+  this.inline.set(slot,{...action,phases:visibleActionPhases(action.phases)});
+  slot.dataset.actionPhases='';
+ }
  armFirstRoll(command,phaseId){if(command?.action)this.lastResults.delete(this.actionKey(command.action));if(command&&phaseId)this.firstRolls.set(command,phaseId);}
  isPending(id){
   const progress=this.rows.get(id);
@@ -173,12 +208,13 @@ export class ActionProgressPanel {
   this.render();
  }
  render(){
-  this.rollHUD?.render(this.rows,id=>this.isPending(id),(progress,choice,request,cancel)=>{
+  this.rollHUD?.render(this.rows,id=>this.isPending(id),(progress,choice,request,cancel,diceIds)=>{
    if(this.rows.get(progress.id)!==progress||this.isPending(progress.id))return;
-   const intent=actionStepIntent(progress,choice,cancel,'',request);
+   const intent=actionStepIntent(progress,choice,cancel,'',request,diceIds);
    if(intent&&this.submit(this.sceneId,intent,progress))this.render();
   });
   const focused=document.activeElement?.closest?.('.action-progress-panel,[data-action-phases]')?document.activeElement.dataset.stepControl:'';
+  const distanceUnit=this.distanceUnit();
   const inlineRows=new Set();
   const slots=this.inlineRoots().flatMap(root=>[...root.querySelectorAll('[data-action-phases]')]);
   const activeRows=new Map();
@@ -194,9 +230,10 @@ export class ActionProgressPanel {
    const last=!progress&&!starting?this.lastResults.get(key):undefined;
    if(progress&&visible)inlineRows.add(progress.id);
    const previous=action.rendered;
-   if(previous?.progress===progress&&previous?.starting===starting&&previous?.pending===pending&&previous?.visible===visible&&previous?.last===last)continue;
-   action.rendered={progress,starting,pending,visible,last};
-   const phases=action.phases.filter(phase=>phase.kind!=='target');
+   const decisionUnit=progress?.stepKind==='choice'?distanceUnit:undefined;
+   if(previous?.progress===progress&&previous?.starting===starting&&previous?.pending===pending&&previous?.visible===visible&&previous?.last===last&&previous?.decisionUnit===decisionUnit)continue;
+   action.rendered={progress,starting,pending,visible,last,decisionUnit};
+   const phases=action.phases;
    const single=phases.length<=1;
    const currentPhase=phases.find(phase=>phase.id===progress?.phaseId);
    const inHUD=this.rollHUD?.accepts(progress);
@@ -233,8 +270,9 @@ export class ActionProgressPanel {
      }
      const icon=element('span');icon.className='action-phase-icon';icon.setAttribute('aria-hidden','true');
      icon.innerHTML=phaseIcon(status);
-     const name=element('span',phase.name);name.className='action-phase-name';
-     if(phase.conditional){const hint=element('small','Условно');hint.className='action-phase-condition';name.append(hint);}
+     const name=element('span',current?formatRuleDistances(phase.name,decisionUnit):phase.name);name.className='action-phase-name';
+     const condition=hasVariableRollMode(phase)?'Кости зависят от цели и условий':phase.conditional?(phase.description||'При выполнении условия'):'';
+     if(condition){const hint=element('small',condition);hint.className='action-phase-condition';name.append(hint);}
      const formula=element('span',phaseFormula(phase));formula.className='action-phase-formula';
      const hint=[phase.description,...(phase.notes||[])].filter(Boolean).join('\n');
      if(hint&&!(first&&action.blockReason))row.title=hint;
@@ -291,12 +329,13 @@ export class ActionProgressPanel {
  progressCard(progress,inlineRoll,inline,disabled,matchedCurrent=false){
    const card=element('article');card.className=inline?'action-progress-inline':'action-progress-card';
    if(!inline)card.append(element('strong',[progress.name||'Действие',progress.modeName].filter(Boolean).join(' · ')));
-   if(!inlineRoll&&!matchedCurrent)card.append(element('span',progress.stepName));
+   const decisionUnit=progress.stepKind==='choice'?this.distanceUnit():undefined;
+   if(!inlineRoll&&!matchedCurrent)card.append(element('span',formatRuleDistances(progress.stepName,decisionUnit)));
    if(progress.payment?.length)card.append(element('small',`Оплачено · ${progress.payment.map(entry=>`${entry.name} ${entry.amount}`).join(', ')}`));
    if(!inline||!matchedCurrent)for(const roll of progress.rolls||[])card.append(element('small',`${roll.name} · ${roll.total}`));
-   for(const outcome of progress.outcomes||[])card.append(outcomeText(outcome,outcome.name));
+   for(const outcome of progress.outcomes||[])card.append(...outcomeLines(outcome));
    if(progress.reason)card.append(element('small',progress.reason));
-   if(progress.call)card.append(element('small',`Выполнено ${progress.call.done} из ${progress.call.count}`));
+   if(progress.call?.count>1)card.append(element('small',`Выполнено ${progress.call.done} из ${progress.call.count}`));
    for(const child of progress.history||[]){
     const row=element('small',child.name||'Поддействие');
     if(child.outcome)row.append(outcomeText(child.outcome,` · ${child.outcome.name}`));
@@ -342,7 +381,7 @@ export class ActionProgressPanel {
       skip.onclick=()=>{const intent=stopCallIntent(progress);if(intent&&!this.isPending(progress.id)&&this.submit(this.sceneId,intent))this.render();};
       controls.append(skip);
      }
-    }else for(const option of progress.options||[])add(option.name,option.id);
+    }else for(const option of progress.options||[])add(formatRuleDistances(option.name,decisionUnit),option.id);
    }
    if(progress.canCancel??progress.canContinue)add('Прервать','',true);
    card.append(controls);return card;

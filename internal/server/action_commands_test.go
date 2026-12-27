@@ -359,6 +359,7 @@ func TestActionCommandDeniedBranchDiscardsEarlierWrites(t *testing.T) {
 	gm := actionConnection(t, f, f.gm)
 	c := damageCommand(f, "hero", 1)
 	c.Action.ActionID = "weapon.hit"
+	c.Action.ActorTokenID, c.Action.TargetTokenID = "token-a", "token-goblin"
 	sendCommand(t, alice, c)
 	if ack := read(t, alice, "ack"); string(ack["error"]) == "\"\"" || ack["details"] != nil {
 		t.Fatal("foreign base write allowed")

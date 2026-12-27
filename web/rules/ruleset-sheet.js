@@ -2,6 +2,7 @@ import {renderReactionCard,preparationRequirement} from '../actions/reaction-car
 import {knownActionFormula,shortActionFormula} from '../actions/action-groups.js';
 import {areaColor} from './tag-icons.js';
 import {diag,journal} from '../diagnostics/diagnostic-journal.js';
+import {formatMovement} from '../combat/combat-movement.js';
 // Player View is a playable projection of the confirmed active token.
 // A pending switch must not send commands for the previous actor.
 export function previewActionAllowed(state,actorTokenId,previewSwitchPending=false,pendingActiveSwitch=false){
@@ -226,7 +227,7 @@ export function formatActionCost(value){
  const text=costNumberFormat.format(n);
  return Number(text.replace(',','.'))===n?text:`≈${text}`;
 }
-export function actionCostPresentation({mode,preview,snapshot,initiative,options,declaredCost,showFree=false}){
+export function actionCostPresentation({mode,preview,snapshot,initiative,options,declaredCost,showFree=false,movementSettings}){
  const stock=snapshot?.itemDetails?.[preview?.sourceId]?.resources||[];
  const item=(preview?.itemSpends||[]).map(spend=>{
   const amount=nonnegativeNumber(spend.amount);
@@ -242,7 +243,9 @@ export function actionCostPresentation({mode,preview,snapshot,initiative,options
   const mult=base?nonnegativeNumber(snapshot.effective?.statValues?.['stat.'+id+'.cost_multiplier']??1):1;
   const need=n===null||mult===null?null:n*mult;
   const insufficient=need!==null&&current!==null&&maximum!==null&&need-Math.min(current,maximum)>Number.EPSILON*8*Math.max(need,Math.min(current,maximum));
-  return {text:`${snapshot.statDefinitions?.[id]?.name||id} ${n===null?'по формуле':`−${formatActionCost(amount)}`}${base?' (баз.)':''}`,insufficient};
+  const definition=snapshot.statDefinitions?.[id];
+  const price=n===null?'по формуле':`−${definition?.movement?formatMovement(n,movementSettings):formatActionCost(amount)}`;
+  return {text:`${definition?.name||id} ${price}${base?' (баз.)':''}`,insufficient};
  };
  let groups=[],reason='';
  if(mode){
@@ -362,7 +365,7 @@ export class ActionTargetPicker {
 
   open(sceneId,action,selector="select(character)",targeting={}){
     this.close('replaced');
-    this.selector=selector;this.request={sceneId,action,submit:targeting.submit};
+    this.selector=selector;this.request={sceneId,action,submit:targeting.submit,admission:targeting.admission};
     this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
@@ -373,6 +376,19 @@ export class ActionTargetPicker {
     }
     this.banner.hidden=false;this.onChange?.();
     return true;
+  }
+
+  updateAdmissions(message){
+    if(!this.request?.admission||message.sceneId!==this.request.sceneId||message.seq!==this.request.admission)return false;
+    this.request.allowed=new Set((message.targets||[]).map(target=>target.tokenId||target.characterId));
+    this.status.textContent=this.request.allowed.size?'Выберите доступную цель. Esc — отмена.':'Доступных целей нет. Esc — отмена.';
+    this.onChange?.();
+    return true;
+  }
+
+  acceptsTarget(targetId,tokenId=''){
+    const request=this.request;
+    return !request?.admission||request.allowed?.has(this.spatial?tokenId:targetId)===true;
   }
 
   submit(action){
@@ -388,6 +404,10 @@ export class ActionTargetPicker {
     if(!targetId){
       if(this.required){this.status.textContent='Выберите доступную цель.';return true;}
       return this.submit({...this.request.action});
+    }
+    if(!this.acceptsTarget(targetId,tokenId)){
+      this.status.textContent=this.request.allowed?'Выберите доступную цель.':'Проверяем допустимые цели.';
+      return true;
     }
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};
     if(this.spatial&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;

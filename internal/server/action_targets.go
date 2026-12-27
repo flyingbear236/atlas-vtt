@@ -131,6 +131,20 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			return
 		}
 		seen[id] = true
+		if plan.targetWhen != nil {
+			candidate := *request
+			candidate.Target = &ActionInstanceRef{CharacterID: id}
+			if plan.spatialIn(a.scene) {
+				candidate.TargetTokenID = token.ID
+				// Each token can have its own geometry and modifiers.
+				delete(seen, id)
+			}
+			var probe actionExecution
+			if probe.prepare(session, p.sceneID, p.member, candidate, nil) != nil ||
+				probe.checkSpatial(plan, candidate) != nil || probe.checkTargetAdmission(plan) != nil {
+				return
+			}
+		}
 		option := actionTargetOption{ActionInstanceRef: ActionInstanceRef{CharacterID: id}, Name: instance.Name}
 		if plan.spatialIn(a.scene) {
 			option.TokenID = token.ID

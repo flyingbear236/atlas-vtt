@@ -35,6 +35,7 @@ type compoundFrame struct {
 	iteration      int
 	depth          int
 	child          bool
+	grantedSource  bool
 }
 
 type compoundExecution struct {
@@ -58,7 +59,7 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 			run.limits.History = slices.Clone(run.limits.History)
 		}
 	}
-	result, err := run.advance(req, previous, c.ActionStep, compoundFrame{id: run.rootID, depth: 1})
+	result, err := run.advance(req, previous, c.ActionStep, compoundFrame{id: run.rootID, depth: 1, grantedSource: directlyGrantedSource(a.session, req)})
 	if err == nil {
 		result.progress.Compound = &run.limits
 		commit, failure := s.actionCommitFromResult(a.session, a, c, req, result, stream, digest)
@@ -70,6 +71,9 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 			return commit, nil
 		}
 		err = failure
+	}
+	if len(run.commits) == 0 && errors.Is(err, errPoolPrice) {
+		return nil, errPoolPrice
 	}
 	if len(run.commits) == 0 && (previous == nil || errors.Is(err, errCallSelection) || errors.Is(err, errActionStepChoice)) {
 		if public := publicBudgetError(err); public != nil {
@@ -155,6 +159,10 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		plan := r.audience.session.Ruleset.actionPlans[req.ActionID]
 		step := plan.steps[parent.Step]
 		call := parent.Call
+		if call.Done < call.Count && !frame.grantedSource && !step.call.optional &&
+			!slices.ContainsFunc(step.call.candidates, func(candidate actionCallCandidate) bool { return candidate.inheritedObjects == nil }) {
+			return out, fmt.Errorf("configured source or target unavailable")
+		}
 		if out.Plan != nil || out.Roll != nil || len(out.Messages) != 0 || len(out.Outcomes) != 0 {
 			// A silent calculation must not split an attack and its damage
 			// into two journal entries. Always commit actual writes first.
@@ -221,13 +229,19 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			return out, errActionProgressGone
 		}
 		candidate := step.call.candidates[selected]
-		if call.Child != nil && (candidate.actionID != childReq.ActionID || step.call.source != "none" && !allowedCallItem(r.audience.session, childReq.CharacterID, childReq.SourceID, candidate.objects)) {
+		childFrame.grantedSource = frame.grantedSource && step.call.source == "same" && childReq.SourceID == parent.Request.SourceID
+		if candidate.inheritedObjects != nil && !childFrame.grantedSource {
+			return out, fmt.Errorf("configured source or target unavailable")
+		}
+		if call.Child != nil && (candidate.actionID != childReq.ActionID || step.call.source == "same" && childReq.SourceID != parent.Request.SourceID || step.call.source != "none" && !allowedCallItem(r.audience.session, childReq.CharacterID, childReq.SourceID, candidate)) {
 			return out, errActionProgressGone
 		}
 		childFrame.args = candidate.args
 		childFrame.displayName = r.audience.session.Ruleset.Registry.Actions[childReq.ActionID].Name
 		// A shared internal body can keep the distinct titles of its public entries.
-		if len(candidate.args) > 0 && candidate.name != "" {
+		if candidate.inheritedObjects != nil {
+			childFrame.displayName = parent.ActionName
+		} else if len(candidate.args) > 0 && candidate.name != "" {
 			childFrame.displayName = candidate.name
 		}
 		child, err := r.advance(childReq, call.Child, childInput, childFrame)
@@ -256,6 +270,11 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			call.Child = child.progress
 			parent.Status = "waiting"
 			return out, nil
+		}
+		// The child owns the shot and its outcome. Remember it across any
+		// later pauses so completing the wrapper cannot fire a second time.
+		if child.projectileAim != nil && step.call.commit == "each" && step.call.source == "same" && step.call.target == "same" {
+			parent.DelegatedShot = true
 		}
 		if step.call.commit == "one" {
 			if len(child.outputs) == 0 {
@@ -387,7 +406,7 @@ func (a actionAudience) callRequest(parent *actionProgress, call *actionCall, in
 	if input != nil && call.source != "choose" && input.SourceID != "" {
 		return req, "", errCallSelection
 	}
-	if call.source != "none" && !allowedCallItem(a.session, req.CharacterID, req.SourceID, candidate.objects) {
+	if call.source != "none" && !allowedCallItem(a.session, req.CharacterID, req.SourceID, candidate) {
 		return req, "", errCallSelection
 	}
 	switch call.target {
@@ -430,10 +449,23 @@ func validCallTarget(selector string, req ActionExecutionRequest) bool {
 	return false
 }
 
-func allowedCallItem(session *Session, actorID, itemID string, objects []string) bool {
+func allowedCallItem(session *Session, actorID, itemID string, candidate actionCallCandidate) bool {
 	actor := effectiveCharacterConfig(session.CharacterInstances[actorID], EffectiveRegistry{Presets: session.Ruleset.Registry.Presets})
 	item, ok := findInventoryItem(actor, itemID)
-	return ok && item.Equipped && (len(objects) == 0 || slices.Contains(objects, item.ObjectID))
+	return ok && item.Equipped &&
+		(candidate.inheritedObjects == nil || candidate.inheritedObjects[item.ObjectID]) &&
+		(len(candidate.objects) == 0 || slices.Contains(candidate.objects, item.ObjectID))
+}
+
+func directlyGrantedSource(session *Session, req ActionExecutionRequest) bool {
+	if req.SourceID == "" || !session.Ruleset.actionPlans[req.ActionID].inheritsSource {
+		return false
+	}
+	registry := session.Ruleset.Registry
+	actor := effectiveCharacterConfig(session.CharacterInstances[req.CharacterID], EffectiveRegistry{Presets: registry.Presets})
+	item, ok := findInventoryItem(actor, req.SourceID)
+	return ok && item.Equipped && registry.mechanics != nil &&
+		slices.Contains(registry.mechanics.objects[item.ObjectID].actions, req.ActionID)
 }
 
 func compoundPublication(commit *actionCommit) []*actionCommit {
@@ -544,7 +576,7 @@ type actionCallView struct {
 	Candidates []actionCallCandidateView `json:"candidates,omitempty"`
 }
 
-func projectActionCall(session *Session, current *actionProgress, call *actionCall, canChoose bool) *actionCallView {
+func projectActionCall(session *Session, root, current *actionProgress, call *actionCall, canChoose bool) *actionCallView {
 	view := &actionCallView{Done: current.Call.Done, Count: current.Call.Count, Optional: call.optional}
 	if !canChoose {
 		return view
@@ -563,6 +595,11 @@ func projectActionCall(session *Session, current *actionProgress, call *actionCa
 			return view
 		}
 		granted = state.ActionSources
+	}
+	grantedSource := directlyGrantedSource(session, root.Request)
+	for frame := root; grantedSource && frame != current; frame = frame.Call.Child {
+		parent := session.Ruleset.actionPlans[frame.Request.ActionID]
+		grantedSource = parent.steps[frame.Step].call.source == "same"
 	}
 	for _, candidate := range call.candidates {
 		child := session.Ruleset.actionPlans[candidate.actionID]
@@ -598,7 +635,7 @@ func projectActionCall(session *Session, current *actionProgress, call *actionCa
 				continue
 			}
 		case "same":
-			if !allowed(current.Request.SourceID) || !allowedCallItem(session, actor.ID, current.Request.SourceID, candidate.objects) {
+			if candidate.inheritedObjects != nil && !grantedSource || !allowed(current.Request.SourceID) || !allowedCallItem(session, actor.ID, current.Request.SourceID, candidate) {
 				continue
 			}
 		default:
@@ -630,11 +667,11 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 		frame.Definition != root.Definition || frame.InCombat != root.InCombat || frame.TurnID != root.TurnID ||
 		frame.ID == "" || frame.Status != "waiting" || frame.Step < 0 || frame.Step >= maxActionSteps ||
 		frame.StepID == "" || frame.Version == 0 || frame.Version > maxProgressVersion ||
-		len(frame.Results) > maxCompoundResults || !validCallParams(plans[frame.Request.ActionID].params, frame.Params) || len(frame.Rolls) > maxActionSteps || !validPendingCheck(frame) || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
+		len(frame.Results) > maxCompoundResults || !validCallParams(plans[frame.Request.ActionID].params, frame.Params) || len(frame.Rolls) > maxActionSteps || !validPendingCheck(frame, plans[frame.Request.ActionID]) || !validPendingChoice(frame) || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
 		return fmt.Errorf("invalid saved subaction")
 	}
 	plan := plans[frame.Request.ActionID]
-	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID {
+	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID || !validSavedStepLocals(plan, frame) {
 		return fmt.Errorf("invalid saved call step")
 	}
 	ordinary := 0
@@ -648,6 +685,19 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 			continue
 		}
 		idx := slices.IndexFunc(plan.steps[:frame.Step], func(s actionStep) bool { return s.id == step })
+		if result.Type == exprBool && slices.ContainsFunc(plan.steps[:frame.Step], func(s actionStep) bool {
+			if s.check == nil {
+				return false
+			}
+			for n, pool := range s.check.pools {
+				if pool != nil && (n == 0 && s.id == step || n == 1 && s.check.opponentResult == step) && slices.ContainsFunc(pool.flags, func(f poolFlag) bool { return f.id == field }) {
+					return true
+				}
+			}
+			return false
+		}) {
+			continue
+		}
 		if idx < 0 || plan.steps[idx].call == nil || plan.steps[idx].call.commit != "one" ||
 			plans[plan.steps[idx].call.candidates[0].actionID].returns[field] != result.Type {
 			return fmt.Errorf("invalid saved named result")

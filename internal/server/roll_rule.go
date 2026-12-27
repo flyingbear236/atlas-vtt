@@ -11,10 +11,12 @@ import (
 // A check extends a roll. The step still exports its numeric total. A contest
 // or a DC also exports a separately named boolean for normal branch expressions.
 type rollRule struct {
-	role, compare, expression, opponent, tie, success string
-	other                                             *Expression
-	timeout                                           time.Duration
-	retry                                             *rerollRule
+	pools                                                             [2]*rollPoolRule
+	role, compare, expression, opponent, tie, success, opponentResult string
+	opponentInfo                                                      *actionRollInfo
+	other                                                             *Expression
+	timeout                                                           time.Duration
+	retry                                                             *rerollRule
 }
 
 type rerollRule struct {
@@ -28,7 +30,7 @@ func parseRollRule(raw any, selector string) (*rollRule, error) {
 	if !ok {
 		return nil, fmt.Errorf("expected a table")
 	}
-	if err := defs.CheckStepFields(fields, "role versus opponent threshold tie success reveal timeout reroll"); err != nil {
+	if err := defs.CheckStepFields(fields, "role versus opponent threshold tie success opponent_result reveal timeout reroll opponent_pool"); err != nil {
 		return nil, err
 	}
 	rule := &rollRule{timeout: time.Minute}
@@ -36,7 +38,7 @@ func parseRollRule(raw any, selector string) (*rollRule, error) {
 	for _, f := range []struct {
 		name string
 		dest *string
-	}{{"role", &rule.role}, {"opponent", &rule.opponent}, {"tie", &rule.tie}, {"success", &rule.success}} {
+	}{{"role", &rule.role}, {"opponent", &rule.opponent}, {"tie", &rule.tie}, {"success", &rule.success}, {"opponent_result", &rule.opponentResult}} {
 		*f.dest, err = rulesource.String(fields, f.name, f.name == "role")
 		if err != nil {
 			return nil, err
@@ -64,6 +66,12 @@ func parseRollRule(raw any, selector string) (*rollRule, error) {
 			}
 		}
 	}
+	if rule.opponentResult != "" && (rule.compare != "versus" || defs.ValidateID(rule.opponentResult) != nil) {
+		return nil, fmt.Errorf("opponent_result requires versus and a valid result name")
+	}
+	if _, exists := fields["opponent_result"]; exists && rule.opponentResult == "" {
+		return nil, fmt.Errorf("opponent_result requires a result name")
+	}
 	if rule.compare == "versus" {
 		if rule.role != "actor" || selector != "select(character)" {
 			return nil, fmt.Errorf("versus requires actor and a selected character")
@@ -86,6 +94,15 @@ func parseRollRule(raw any, selector string) (*rollRule, error) {
 		}
 	} else if rule.success != "" {
 		return nil, fmt.Errorf("success requires a comparison")
+	}
+	if raw, ok := fields["opponent_pool"]; ok {
+		if rule.compare != "versus" || rule.opponentResult == "" {
+			return nil, fmt.Errorf("opponent_pool: requires versus and opponent_result")
+		}
+		rule.pools[1], err = parseRollPool(raw, "target", true)
+		if err != nil {
+			return nil, fmt.Errorf("opponent_pool: %w", err)
+		}
 	}
 	if raw, ok := fields["reroll"]; ok {
 		values, ok := raw.(map[string]any)
@@ -161,14 +178,23 @@ func additiveDie(n *exprNode, sign int) int {
 	return count
 }
 
-func (rule *rollRule) validate(primary *Expression) error {
-	if primary == nil || additiveDie(primary.root, 1) != 1 {
+func (rule *rollRule) validate(primary *Expression, info *actionRollInfo) error {
+	if rule.retry != nil {
+		i := 0
+		if rule.retry.role != rule.role {
+			i = 1
+		}
+		if rule.pools[i] != nil || rule.poolChoice() {
+			return fmt.Errorf("reroll: use pool.reroll for a selective retry")
+		}
+	}
+	if primary == nil || rule.pools[0] == nil && additiveDie(primary.root, 1) != 1 && (info == nil || info.pairs == nil) {
 		return fmt.Errorf("formula requires one additive die")
 	}
 	if rule.compare != "" && rule.other == nil {
 		return fmt.Errorf("missing comparison")
 	}
-	if rule.compare == "versus" && additiveDie(rule.other.root, 1) != 1 {
+	if rule.compare == "versus" && rule.pools[1] == nil && additiveDie(rule.other.root, 1) != 1 && (rule.opponentInfo == nil || rule.opponentInfo.pairs == nil) {
 		return fmt.Errorf("versus requires one additive die")
 	}
 	return nil

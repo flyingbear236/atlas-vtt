@@ -15,13 +15,13 @@ function importDialog(t,api){
   const {document,confirm}=globalThis;
   t.after(()=>Object.assign(globalThis,{document,confirm}));
   globalThis.document={createTextNode:text=>({textContent:text}),createElement:tag=>({
-    tag,children:[],isConnected:true,setAttribute(){},
+    tag,children:[],isConnected:true,setAttribute(){},focus(){},
     querySelectorAll(selector){
       const inputs=this.children.flatMap(label=>label.children||[]).filter(node=>node.tag==='input');
       return selector==='input:checked'?inputs.filter(node=>node.checked):inputs;
     },
     querySelector(selector){return this.querySelectorAll(selector)[0];},
-    append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}
+    append(...nodes){this.children.push(...nodes);},prepend(...nodes){this.children.unshift(...nodes);},replaceChildren(...nodes){this.children=nodes;}
   })};
   globalThis.confirm=()=>true;
   let body;
@@ -33,7 +33,7 @@ function importDialog(t,api){
     browser.openImport(null,null,{rulesetAction});
     const row=body.children.at(-1);
     assert.equal(row.children.length,1);
-    return {input:body.children.find(el=>el.type==='file'),button:row.children[0],
+    return {body,input:body.children.find(el=>el.type==='file'),button:row.children[0],
       listing:body.children.find(el=>el.className==='lb-import-files')};
   };
 }
@@ -62,6 +62,40 @@ test('ruleset replacement has one primary action and only applies a successful c
   assert.equal(button.textContent,'Применить');
   await button.onclick();
   assert.deepEqual(applied,[input.files[0]]);
+});
+test('ruleset removal collapses informational details and keeps critical consequences visible',async t=>{
+  let result={errors:[{message:'Операция заблокирована'}],warnings:[{message:'Обычное предупреждение'}],checksIncomplete:true};
+  const {body,input,button}=importDialog(t,{previewImport:()=>result})('remove');
+  input.files=[await libraryFilesZip([])];
+  input.onchange();
+  const details=body.children.find(el=>el.tag==='details');
+  const text=el=>[el.textContent,...(el.children||[]).map(text)].filter(Boolean).join(' ');
+  const outside=()=>body.children.filter(el=>el!==details).map(text).join(' ');
+
+  await button.onclick();
+  assert.equal(button.textContent,'Проверить');
+  assert.equal(details.hidden,false);
+  assert.equal(details.open,false);
+  assert.match(outside(),/Операция заблокирована/);
+  assert.match(outside(),/Проверка зависимостей не завершена/);
+  assert.doesNotMatch(outside(),/Обычное предупреждение/);
+  assert.match(text(details),/Обычное предупреждение/);
+
+  details.open=true;
+  result={removedFiles:['rules.toml'],warnings:result.warnings,replacementImpact:{
+    combatSteps:3,areas:1,overlays:['hp'],characters:[{name:'Дозорный',reason:'Уходит шаблон',scenes:['Двор']}]
+  }};
+  await button.onclick();
+  assert.equal(button.textContent,'Применить');
+  assert.equal(details.open,false);
+  assert.match(outside(),/историю текущего боя/);
+  assert.match(outside(),/Будут удалены персонажи: 1/);
+  assert.match(outside(),/Токены удаляемых персонажей/);
+  assert.match(outside(),/Будут удалены области воздействия: 1/);
+  assert.doesNotMatch(outside(),/rules\.toml|Дозорный|индикаторы ресурсов/);
+  assert.match(text(details),/rules\.toml/);
+  assert.match(text(details),/Дозорный/);
+  assert.match(text(details),/индикаторы ресурсов/);
 });
 test('ruleset and file imports add selected files and require a new check after changing selection',async t=>{
   const availableFiles=['rules.toml','other.toml'],checks=[],applied=[];

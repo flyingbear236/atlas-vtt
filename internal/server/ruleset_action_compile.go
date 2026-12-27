@@ -12,22 +12,28 @@ import (
 )
 
 type compiledAction struct {
-	params, returns map[string]exprType
-	reaction        *reactionRule
-	callOnly        bool
-	compound        bool
-	hasChoice       bool
-	hasStagedRoll   bool
-	costs           [][]actionCostEntry
-	modes           []compiledActionMode
-	steps           []actionStep
-	costScope       string
-	selector        string
-	rangeLimit      *distancePlan
-	spatialPolicy   actionSpatialPolicy
-	threat          bool
-	outcomes        []actionOutcomeCase
-	direct          actionConsequences
+	pool                        *rollPoolRule
+	params, returns             map[string]exprType
+	reaction                    *reactionRule
+	callOnly                    bool
+	compound                    bool
+	inheritsSource              bool
+	hasLocals                   bool
+	hasChoice                   bool
+	hasStagedRoll               bool
+	costs                       [][]actionCostEntry
+	modes                       []compiledActionMode
+	steps                       []actionStep
+	costScope                   string
+	selector                    string
+	npcTargetStats, targetStats map[string]bool
+	rangeLimit                  *distancePlan
+	targetWhen                  *Expression
+	rollInfo                    *actionRollInfo
+	spatialPolicy               actionSpatialPolicy
+	threat                      bool
+	outcomes                    []actionOutcomeCase
+	direct                      actionConsequences
 }
 
 type actionConsequences struct {
@@ -112,7 +118,7 @@ type messagePart struct {
 	ref  *exprNode
 }
 
-func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDefinition) (map[string]compiledAction, error) {
+func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDefinition, stats map[string]defs.StatDefinition) (map[string]compiledAction, error) {
 	plans := map[string]compiledAction{}
 	for _, id := range defs.SortedIDs(definitions) {
 		def := definitions[id]
@@ -142,6 +148,32 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			return nil, fmt.Errorf("%s: %w", owner, err)
 		}
 		plan.selector, _ = body["target"].(string)
+		plan.targetWhen = c.programs[owner+".target_when"]
+		for _, fields := range []struct {
+			key string
+			dst *map[string]bool
+		}{{"npc_target_stats", &plan.npcTargetStats}, {"target_stats", &plan.targetStats}} {
+			raw, exists := body[fields.key]
+			if !exists {
+				continue
+			}
+			if plan.selector != "select(character)" {
+				return nil, fmt.Errorf("%s.%s: requires select(character)", owner, fields.key)
+			}
+			refs, err := rulesource.Strings(raw, fields.key, false)
+			if err != nil || len(refs) == 0 || len(refs) > maxActionApplies {
+				return nil, fmt.Errorf("%s.%s: expected 1–%d stat references", owner, fields.key, maxActionApplies)
+			}
+			allowed := make(map[string]bool, len(refs))
+			for _, ref := range refs {
+				stat, err := callReference(ref, "stat")
+				if err != nil || stats[stat].V04 == nil || stats[stat].IsResource() {
+					return nil, fmt.Errorf("%s.%s: %s must be a non-resource stat", owner, fields.key, ref)
+				}
+				allowed["stat."+stat+".base"] = true
+			}
+			*fields.dst = allowed
+		}
 		plan.spatialPolicy = readActionSpatial(body)
 		// Explicit false silences even a projectile. Keep the old defaults
 		// for existing actions and resolve tags only when compiling.
@@ -217,6 +249,27 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			}
 			plan.rangeLimit = p
 		}
+		atomicRoll := c.programs[owner+".roll"]
+		plan.pool = c.sites[owner+".roll"].pool
+		if plan.pool != nil {
+			if err := c.compilePool(plan.pool, c.sites[owner+".roll"], "actor", stats); err != nil {
+				return nil, fmt.Errorf("%s.pool.%w", owner, err)
+			}
+		}
+		plan.rollInfo, err = parseActionRollInfo(body["roll_info"], atomicRoll)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", owner, err)
+		}
+		if plan.rollInfo != nil && plan.rollInfo.pairs != nil {
+			if plan.pool != nil {
+				return nil, fmt.Errorf("%s.roll_info.face: incompatible with pool", owner)
+			}
+			for _, dep := range atomicRoll.Dependencies {
+				if local := c.programs[owner+"."+dep]; strings.HasPrefix(dep, "var.") && local != nil && local.UsesRandom {
+					return nil, fmt.Errorf("%s.roll_info.face: %s contains another roll", owner, dep)
+				}
+			}
+		}
 		site := expressionSite{kind: "action", owner: owner, selector: plan.selector}
 		if _, ok := body["steps"]; ok {
 			steps, err := parseActionSteps(body, definitions)
@@ -227,14 +280,55 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				step := def.actionStep
 				step.linkCallPrograms(c.programs, owner+"."+actionStepPrefix(i))
 				prefix := actionStepPrefix(i)
+				step.locals, err = orderedStepLocals(step.locals, c.programs, owner+"."+prefix)
+				if err != nil {
+					return nil, err
+				}
 				step.program = c.programs[owner+"."+prefix+"formula"]
+				for j := range step.edges {
+					edge := &step.edges[j]
+					edge.when = c.programs[owner+"."+choiceConditionKey(prefix, j)]
+					for _, option := range edge.cost {
+						for _, entry := range option {
+							if !stats[entry.stat].IsResource() {
+								return nil, fmt.Errorf("%s%soptions.%d.cost: %s is not a resource", owner+".", prefix, j, entry.stat)
+							}
+						}
+					}
+				}
+				step.rollInfo, err = parseActionRollInfo(def.fields["roll_info"], step.program)
+				if err != nil {
+					return nil, fmt.Errorf("%s.step %s: %w", owner, step.id, err)
+				}
 				if rule := step.check; rule != nil {
 					rule.other = c.programs[owner+"."+prefix+"check."+rule.compare]
-					if err := rule.validate(step.program); err != nil {
+					if rule.compare == "versus" && step.rollInfo != nil {
+						rule.opponentInfo, err = parseActionRollInfo(def.fields["roll_info"], rule.other)
+						if err != nil {
+							return nil, fmt.Errorf("%s.step %s opponent: %w", owner, step.id, err)
+						}
+					}
+					for n, pool := range rule.pools {
+						if pool == nil {
+							continue
+						}
+						field, key, role := "pool", "formula", rule.role
+						if n == 1 {
+							field, key, role = "check.opponent_pool", "check.versus", "target"
+						}
+						if step.rollInfo != nil && step.rollInfo.pairs != nil {
+							return nil, fmt.Errorf("%s.%sroll_info.face: incompatible with pool", owner, prefix)
+						}
+						if err := c.compilePool(pool, c.sites[owner+"."+prefix+key], role, stats); err != nil {
+							return nil, fmt.Errorf("%s.%s%s.%w", owner, prefix, field, err)
+						}
+					}
+					if err := rule.validate(step.program, step.rollInfo); err != nil {
 						return nil, fmt.Errorf("%s.%scheck: %w", owner, prefix, err)
 					}
 				}
 				plan.compound = plan.compound || step.call != nil
+				plan.hasLocals = plan.hasLocals || len(step.locals) != 0
 				if len(def.outcomeSpecs) != 0 {
 					results := maps.Clone(def.available)
 					results[step.id] = exprText
@@ -270,7 +364,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 					return nil, fmt.Errorf("%s.returns: remove costs, modes and reactions from a computational action", owner)
 				}
 				for i, s := range plan.steps {
-					if s.kind == "apply" || s.kind == "call" || s.check != nil && s.check.retry != nil && s.check.retry.amount > 0 {
+					if s.kind == "apply" || s.kind == "call" || s.check.paidRetry() {
 						return nil, fmt.Errorf("%s.steps.%d: one forbids writes, calls and paid decisions", owner, i)
 					}
 				}

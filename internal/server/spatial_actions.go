@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -278,9 +279,11 @@ func (p compiledAction) spatialIn(scene *Scene) bool {
 	return p.spatial() || spatialSelector(p.selector) && scene != nil && (scene.ObstacleSettings.FieldOfView || !p.spatialPolicy.disabled && scene.ObstacleSettings.SpatialActions)
 }
 
+var errActionOutOfRange = errors.New("Цель вне дальности действия")
+
 func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionRequest) error {
 	scene := r.session.Scenes[r.plan.SceneID]
-	if !plan.spatialIn(scene) {
+	if r.offMap || !plan.spatialIn(scene) {
 		if req.Point != nil {
 			return fmt.Errorf("action does not select a point")
 		}
@@ -300,7 +303,7 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 				return err
 			}
 			if d > limit+1e-9 {
-				return fmt.Errorf("Цель вне дальности действия")
+				return errActionOutOfRange
 			}
 		}
 	}
@@ -935,6 +938,9 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	plan := a.session.Ruleset.actionPlans[req.ActionID]
 	if a.scene == nil {
 		return fmt.Errorf("Сцена недоступна")
+	}
+	if actionOffMap(a.session, a.scene, plan, req) {
+		return nil
 	}
 	if req.ActorTokenID != "" || plan.spatialIn(a.scene) {
 		t, ok := a.scene.Tokens[req.ActorTokenID]

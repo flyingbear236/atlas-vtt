@@ -31,6 +31,7 @@ type actionCommandWire struct {
 // Action journal records and receipts are server-only. Project them for the
 // subscriber both on live delivery and on replay after permissions change.
 type actionJournalEntry struct {
+	OffMap bool `json:"offMap,omitempty"`
 	ActionEvent
 	CheckActorToken  string                `json:"checkActorToken,omitempty"`
 	CheckTargetToken string                `json:"checkTargetToken,omitempty"`
@@ -47,6 +48,7 @@ type actionJournalEntry struct {
 }
 
 type ActionEvent struct {
+	SourceID      string               `json:"sourceId,omitempty"`
 	Portraits     map[string]string    `json:"portraits,omitempty"`
 	UserID        string               `json:"userId"`
 	AuthorName    string               `json:"authorName"`
@@ -113,13 +115,14 @@ func peerCanReadTrace(p *peer) bool {
 }
 
 type actionAudience struct {
-	session            *Session
-	peer               *peer
-	scene              *Scene
-	floors             map[string]float64
-	vision             *peerVision
-	at                 time.Time
-	eventTargetTokenID string
+	offMapActor, offMapTarget string
+	session                   *Session
+	peer                      *peer
+	scene                     *Scene
+	floors                    map[string]float64
+	vision                    *peerVision
+	at                        time.Time
+	eventTargetTokenID        string
 }
 
 func audienceForAction(session *Session, p *peer) actionAudience {
@@ -144,6 +147,13 @@ func (a actionAudience) seesActionToken(t Token, keepOwned bool) bool {
 }
 
 func (a actionAudience) seesCharacter(characterID string, control bool) bool {
+	if a.offMapActor != "" && (characterID == a.offMapActor || characterID == a.offMapTarget) {
+		if control {
+			return controlsUnplacedActionCharacter(a.session, a.peer.member, characterID)
+		}
+		return controlsUnplacedActionCharacter(a.session, a.peer.member, a.offMapActor) ||
+			controlsUnplacedActionCharacter(a.session, a.peer.member, a.offMapTarget)
+	}
 	if !sceneVisible(a.scene, a.peer.member) || a.peer.playerPreview && !a.scene.Published {
 		return false
 	}
@@ -167,11 +177,30 @@ func (a actionAudience) seesCharacter(characterID string, control bool) bool {
 	return false
 }
 
+func (e ActionEvent) hasPool() bool {
+	if e.Roll != nil && e.Roll.Info != nil && e.Roll.Info.Pool != nil {
+		return true
+	}
+	for _, roll := range e.NamedRolls {
+		if roll.Check != nil {
+			for _, side := range roll.Check.Sides {
+				if side.Info != nil && side.Info.Pool != nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 	if a.scene == nil || e.SceneID != a.scene.ID {
 		return ActionEvent{}, false
 	}
 	out := e.ActionEvent
+	if !peerCanReadTrace(a.peer) && e.UserID != a.peer.member.ID {
+		out.SourceID = ""
+	}
 	if e.CheckActorToken != "" || e.CheckTargetToken != "" {
 		out.Portraits = make(map[string]string, 2)
 		if t := a.scene.Tokens[e.CheckActorToken]; t.ID != "" && t.CharacterInstanceID == e.CharacterID && a.seesTargetToken(t) {
@@ -192,6 +221,18 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 			out.ObjectText = e.ObjectResponse.Text
 		}
 		return out, true
+	}
+	if e.OffMap && e.Target != nil {
+		a.offMapActor, a.offMapTarget = e.CharacterID, e.Target.CharacterID
+		if a.scene.Published && a.seesCharacter(e.CharacterID, false) && unplacedActionCharacter(a.session, e.CharacterID) && unplacedActionCharacter(a.session, e.Target.CharacterID) {
+			return out, true
+		}
+		return ActionEvent{}, false
+	}
+	// A second, visible token for the same character does not authorize
+	// the faces, group sizes or outcomes of a hidden participant.
+	if (e.CheckActorToken != "" && out.Portraits["actor"] == "" || e.CheckTargetToken != "" && out.Portraits["target"] == "") && out.hasPool() {
+		return ActionEvent{}, false
 	}
 	if e.GMOnly || !a.seesCharacter(e.CharacterID, false) || e.Target != nil && !a.seesHistoricalTarget(*e.Target) && !(e.Target.ElementID != "" && e.UserID == a.peer.member.ID) {
 		return ActionEvent{}, false
@@ -328,6 +369,12 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			return nil, errActionProgressLimit
 		}
 	}
+	if plan.targetWhen != nil && len(a.scene.Preparations) != 0 {
+		var probe actionExecution
+		if probe.prepare(session, p.sceneID, p.member, req, nil) != nil || probe.checkTargetAdmission(plan) != nil {
+			return nil, errActionTargetRejected
+		}
+	}
 	if m := deferForDefense(session, a, req); m != nil {
 		return &actionCommit{deferred: m, deferredScene: a.scene}, nil
 	}
@@ -350,6 +397,12 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			if errors.Is(err, errActionTargetNeeded) {
 				return nil, errActionTargetNeeded
 			}
+			if errors.Is(err, errActionTargetRejected) {
+				return nil, errActionTargetRejected
+			}
+			if errors.Is(err, errActionOutOfRange) {
+				return nil, errActionOutOfRange
+			}
 			if result.diagnosticStage == "source_binding" {
 				return nil, errors.New("Действие или источник недоступны")
 			}
@@ -364,12 +417,16 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 }
 
 func (a actionAudience) controlsActionActor(req ActionExecutionRequest) bool {
+	if actionOffMap(a.session, a.scene, a.session.Ruleset.actionPlans[req.ActionID], req) {
+		return !a.peer.playerPreview && controlsUnplacedActionCharacter(a.session, a.peer.member, req.CharacterID)
+	}
 	return (!a.peer.playerPreview || req.ActorTokenID == "" || req.ActorTokenID == a.peer.activeTokenID) &&
 		a.seesCharacter(req.CharacterID, true)
 }
 
 func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) error {
-	if !a.controlsActionActor(req) || req.Target != nil && !a.seesActionTarget(*req.Target) {
+	offMap := actionOffMap(a.session, a.scene, a.session.Ruleset.actionPlans[req.ActionID], req)
+	if !a.controlsActionActor(req) || !offMap && req.Target != nil && !a.seesActionTarget(*req.Target) {
 		return errors.New("actor or target unavailable")
 	}
 	return nil
@@ -377,6 +434,10 @@ func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) er
 
 func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Command, req ActionExecutionRequest, result ActionExecutionResult, stream, digest string) (*actionCommit, error) {
 	p := a.peer
+	offMap := actionOffMap(session, a.scene, session.Ruleset.actionPlans[req.ActionID], req)
+	if offMap {
+		a.offMapActor, a.offMapTarget = req.CharacterID, req.Target.CharacterID
+	}
 	var npcThreats npcEffectThreats
 	if plan := result.Plan; plan != nil {
 		if plan.SessionID != session.ID || plan.SceneID != a.scene.ID || plan.SceneRevision != a.scene.Revision || plan.CampaignRevision != session.CampaignRevision || plan.RegistryRevision != session.RegistryRevision || plan.CharacterRevision != session.CharacterRevision {
@@ -420,10 +481,18 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 				return nil, errors.New("area operation denied")
 			}
 		}
+		permissions := session.Ruleset.actionPlans[req.ActionID]
+		npcStats := permissions.npcTargetStats
+		visibleTarget := len(permissions.targetStats) != 0 && result.Target != nil &&
+			(offMap && a.seesCharacter(result.Target.CharacterID, false) || !offMap && a.seesActionTarget(*result.Target))
+		npcTarget := len(npcStats) != 0 && peerUsesPlayerProjection(p) && a.canWriteNPCTarget(result.Target)
 		for i, change := range plan.Changes {
 			if plan.areaWrites[i] {
 				continue
 			} // authorized via areaApply above
+			if (npcTarget && npcStats[change.Field] || visibleTarget && permissions.targetStats[change.Field]) && change.Instance == *result.Target {
+				continue
+			}
 			if !canApplyActionChange(a, result.Target, change) {
 				s.diagnosticActionRejection(c, "action write denied")
 				return nil, errors.New("action write denied")
@@ -489,12 +558,23 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			}
 		}
 	}
-	entry := actionJournalEntry{ActionEvent: ActionEvent{
+	name := result.actionName
+	if name == "" {
+		name = session.Ruleset.Registry.Actions[req.ActionID].Name
+	}
+	if result.progress != nil {
+		name = result.progress.ActionName
+	}
+	entry := actionJournalEntry{OffMap: offMap, ActionEvent: ActionEvent{
+		SourceID:    req.SourceID,
 		ExecutionID: id(), SceneID: p.sceneID, CharacterID: req.CharacterID, ActionID: req.ActionID, Timestamp: s.rollService.now().UTC(),
 		ModeID: result.ModeID, ModeName: result.ModeName,
-		UserID: p.member.ID, AuthorName: p.member.Name, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: session.Ruleset.Registry.Actions[req.ActionID].Name,
+		UserID: p.member.ID, AuthorName: p.member.Name, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: name,
 		Revision: session.ActionRevision + 1, Roll: result.Roll, Messages: result.Messages, Outcomes: result.Outcomes, Trace: result.Trace,
 	}, Details: encoded, Stream: stream, Seq: c.Seq, Digest: digest, Target: result.Target, MessageAccess: messageAccess(result)}
+	if entry.Roll != nil && entry.Roll.Info != nil && entry.Roll.Info.Pool != nil {
+		entry.CheckActorToken, entry.CheckTargetToken = req.ActorTokenID, req.TargetTokenID
+	}
 	if progress := result.progress; progress != nil {
 		if progress.PaymentCommit == "" && len(progress.Payment) != 0 {
 			progress.PaymentCommit = entry.ExecutionID
@@ -523,9 +603,25 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			commit.entry.ObjectResponse = &response
 		}
 		commit.shot = npcShotForAction(session, a.scene, req, c.at)
-		commit.attack = s.captureAttack(session, a.scene, req, result.projectileAim, outcomes, a.at)
+		// A wrapper with its own roll or outcome can resolve a separate attack.
+		if p := result.progress; p == nil || !p.DelegatedShot || len(p.Rolls) != 0 || len(outcomes) != 0 {
+			commit.attack = s.captureAttack(session, a.scene, req, result.projectileAim, outcomes, a.at)
+		}
 	}
 	return commit, nil
+}
+
+// Authored NPC writes are restricted to the visible selected character.
+func (a actionAudience) canWriteNPCTarget(target *ActionInstanceRef) bool {
+	if target == nil || target.CharacterID == "" || target.ItemID != "" || !a.seesCharacter(target.CharacterID, false) {
+		return false
+	}
+	for ref := range a.session.characterReferences[target.CharacterID] {
+		if scene := a.session.Scenes[ref.SceneID]; scene != nil && a.session.effectiveTokenKind(scene.Tokens[ref.TokenID]) == "character" {
+			return false
+		}
+	}
+	return true
 }
 
 func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change ActionChange) bool {
@@ -558,12 +654,20 @@ func (m *actionCommit) apply(session *Session) {
 		return
 	}
 	if m.progress != nil {
-		if check := activeActionProgress(m.progress).Check; check != nil && check.Generation == 0 {
+		active := activeActionProgress(m.progress)
+		var deadline time.Time
+		if check := active.Check; check != nil && check.Generation == 0 {
 			check.Generation = m.progress.Version
+			deadline = check.Deadline
+		}
+		if active.Decision != nil {
+			deadline = active.Decision.Deadline
+		}
+		if !deadline.IsZero() {
 			// A new request may open near the end of its parent's lifetime.
 			// Leave room for the timeout to run on the next campaign sweep.
 			for frame := m.progress; frame != nil; frame = frame.Call.Child {
-				if limit := check.Deadline.Add(time.Minute); frame.Deadline.Before(limit) {
+				if limit := deadline.Add(time.Minute); frame.Deadline.Before(limit) {
 					frame.Deadline = limit
 				}
 				if frame.Call == nil {

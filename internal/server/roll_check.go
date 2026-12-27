@@ -14,6 +14,7 @@ import (
 // Only the immutable public result enters the journal. Request IDs, token
 // bindings and unrevealed dice live exclusively in the pending frame.
 type checkDie struct {
+	Info     *acceptedActionDie  `json:"info,omitempty"`
 	Role     string              `json:"role"`
 	Name     string              `json:"name"`
 	Label    string              `json:"label"`
@@ -38,6 +39,7 @@ type checkResult struct {
 }
 
 type checkSide struct {
+	Layout    *acceptedPool       `json:"layout,omitempty"`
 	Parts     []ActionPreviewPart `json:"parts,omitempty"`
 	Die       checkDie            `json:"die"`
 	TokenID   string              `json:"tokenId"`
@@ -52,7 +54,7 @@ type pendingCheck struct {
 	Deadline   time.Time   `json:"deadline"`
 }
 
-func validPendingCheck(p *actionProgress) bool {
+func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 	c := p.Check
 	if c == nil {
 		return true
@@ -60,20 +62,30 @@ func validPendingCheck(p *actionProgress) bool {
 	if p.Call != nil || len(c.Sides) < 1 || len(c.Sides) > 2 || c.Deadline.IsZero() || c.Generation == 0 {
 		return false
 	}
+	if p.Step < 0 || p.Step >= len(plan.steps) || plan.steps[p.Step].check == nil {
+		return false
+	}
+	rule := plan.steps[p.Step].check
+	if (len(c.Sides) == 2) != (rule.compare == "versus") || c.Sides[0].Die.Role != rule.role {
+		return false
+	}
 	open := 0
 	for i, s := range c.Sides {
 		d := s.Die
-		if s.TokenID == "" || d.Role != "actor" && d.Role != "target" || i > 0 && d.Role == c.Sides[0].Die.Role || d.First < 0 || d.First > d.Sides || d.Sides > defs.MaxExpressionSides || d.Second != 0 || d.Selected != d.First {
+		if !p.OffMap && s.TokenID == "" || d.Role != "actor" && d.Role != "target" || i > 0 && d.Role == c.Sides[0].Die.Role || d.First < 0 || d.First > d.Sides || d.Sides > defs.MaxExpressionSides || d.Second != 0 || d.Selected != d.First {
 			return false
 		}
 		if s.RequestID != "" {
+			if c.Retry && rule.pools[i] == nil && (rule.retry == nil || rule.retry.role != d.Role || rule.retry.auto) {
+				return false
+			}
 			open++
 		}
-		if c.Retry && d.First == 0 || !c.Retry && (s.RequestID == "") != (d.First > 0) {
+		if !s.validPool(rule.pools[i], c.Retry) || c.Retry && !d.rolled() || !c.Retry && (s.RequestID == "") != d.rolled() {
 			return false
 		}
 	}
-	return open > 0 && (!c.Retry || open == 1)
+	return open > 0
 }
 
 func (p *actionProgress) checkCharacter(role string) string {
@@ -92,6 +104,9 @@ func (p *actionProgress) checkToken(ss *Session, role string) (Token, error) {
 	selected := p.Request.ActorTokenID
 	if role == "target" {
 		selected = p.Request.TargetTokenID
+	}
+	if p.OffMap && unplacedActionCharacter(ss, cid) {
+		return Token{CharacterInstanceID: cid, Name: ss.CharacterInstances[cid].Name}, nil
 	}
 	var chosen Token
 	for _, tid := range ss.sceneTokensForCharacter(cid, p.SceneID, nil) {
@@ -140,6 +155,7 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 	if rule.compare == "versus" {
 		roles = append(roles, "target")
 	}
+	budget := 0
 	for i, role := range roles {
 		token, err := p.checkToken(r.session, role)
 		if err != nil {
@@ -154,13 +170,35 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 			name = r.session.CharacterInstances[token.CharacterInstanceID].Name
 		}
 		side := checkSide{TokenID: token.ID, Die: checkDie{Role: role, Label: label, Name: name}}
-		if p.ManualRolls && !automaticSide(r.session.Scenes[p.SceneID], side) {
+		manual := p.ManualRolls
+		if pool := rule.pools[i]; pool != nil {
+			layout, n, err := pool.layout(r.frame.Bindings)
+			if err != nil {
+				return nil, err
+			}
+			side.Layout = layout
+			manual = manual && n > 0
+			budget += n + layout.limit(pool)
+		} else {
+			budget++
+			if rule.retry != nil && rule.retry.role == role {
+				budget++
+			}
+		}
+		if budget > defs.MaxDicePerRoll {
+			return nil, fmt.Errorf("check: combined dice limit exceeded")
+		}
+		if manual && !automaticSide(r.session.Scenes[p.SceneID], side) {
 			side.RequestID = id()
 			program := step.program
 			if i == 1 {
 				program = rule.other
 			}
-			side.Parts = r.rollPreview(program, role)
+			if pool := rule.pools[i]; pool != nil {
+				side.Parts = side.Layout.preview(pool.sides)
+			} else {
+				side.Parts = r.rollPreview(program, role)
+			}
 		}
 		c.Sides = append(c.Sides, side)
 	}
@@ -185,17 +223,36 @@ func automaticSide(scene *Scene, side checkSide) bool {
 
 // Use the normal expression engine with a private trace. A pending die must
 // never reach the public roll event, GM trace, preview cache or ACK.
-func (r *actionExecution) rollSide(d *checkDie, program *Expression, author string) error {
+func (r *actionExecution) rollSide(d *checkDie, program *Expression, author string, info *actionRollInfo) error {
 	var roll ActionExecutionRoll
 	frame := ExpressionFrame{Bindings: r.frame.Bindings, Locals: r.frame.Locals, RNG: r.frame.RNG, diceTrace: &roll.Dice}
+	capture := actionFaceCapture{info: info}
+	if info != nil {
+		frame.faceCapture = &capture
+	}
 	value, err := frame.Evaluate(program)
 	if err != nil {
 		return err
 	}
-	if len(roll.Dice) != 1 || len(roll.Dice[0].Results) != 1 || !value.num.IsInt() || !value.num.Num().IsInt64() {
-		return fmt.Errorf("invalid check die")
+	if !value.num.IsInt() || !value.num.Num().IsInt64() {
+		return fmt.Errorf("invalid check total")
 	}
-	d.First, d.Sides = roll.Dice[0].Results[0], roll.Dice[0].Sides
+	d.Info, err = capture.result(roll.Dice, value.num.Num().Int64(), d.Role, author)
+	if err != nil {
+		return err
+	}
+	if d.Info != nil && d.Info.Natural != 0 {
+		d.First, d.Sides = d.Info.Natural, d.Info.Sides
+	} else {
+		if len(roll.Dice) != 1 || len(roll.Dice[0].Results) != 1 {
+			return fmt.Errorf("invalid check die")
+		}
+		d.First, d.Sides = roll.Dice[0].Results[0], roll.Dice[0].Sides
+		if d.Info != nil {
+			d.Info.Faces, d.Info.Natural, d.Info.Index, d.Info.Sides = []int{d.First}, d.First, 1, d.Sides
+			d.Info.Modifier = value.num.Num().Int64() - int64(d.First)
+		}
+	}
 	d.Selected, d.Total, d.By = d.First, value.num.Num().Int64(), author
 	d.Modifier = d.Total - int64(d.First)
 	return nil
@@ -265,64 +322,107 @@ func (r *actionExecution) retryPrice(rule *rerollRule, spend bool) (*actionProgr
 	return price, true, nil
 }
 
-func (r *actionExecution) retryCheck(p *actionProgress, rule *rollRule, input *actionStepRequest) (bool, error) {
-	c, rr := p.Check, rule.retry
-	if rr == nil || rr.when == "loss" && c.winner(rule) == rr.role {
+func (r *actionExecution) retryCheck(p *actionProgress, step actionStep, input *actionStepRequest) (bool, error) {
+	c, rule := p.Check, step.check
+	if rule.retry == nil && !rule.poolChoice() {
 		return true, nil
 	}
+	waiting := false
 	for i := range c.Sides {
 		side := &c.Sides[i]
 		d := &side.Die
-		if d.Role != rr.role {
+		rr, pool := rule.retry, rule.pools[i]
+		if pool != nil {
+			rr = pool.retry
+		}
+		if rr == nil || d.Role != rr.role || rr.when == "loss" && c.winner(rule) == rr.role {
 			continue
 		}
+		if c.Retry {
+			if side.RequestID == "" {
+				continue
+			}
+			if input == nil || !input.expired && side.RequestID != input.RequestID {
+				waiting = true
+				continue
+			}
+			side.RequestID = ""
+		}
 		d.Reason = rr.when
+		if pool != nil && d.Info.Pool.limit(pool) == 0 {
+			d.Mode, d.Reason = "original", "protected"
+			continue
+		}
 		auto := automaticSide(r.session.Scenes[p.SceneID], *side)
 		if rr.mode == "original" || !rr.auto && (auto || c.Retry && input.ChoiceID == "keep") {
 			d.Mode = "original"
+			if auto && pool != nil {
+				d.Reason = "automatic"
+			}
 			if c.Retry {
 				d.RetryBy = input.answeredBy
 				if input.expired {
 					d.Reason = "timeout"
 				}
 			}
-			return true, nil
+			continue
+		}
+		var indexes []int
+		if c.Retry && pool != nil {
+			var ok bool
+			indexes, ok = d.Info.Pool.selection(pool, input.DiceIDs)
+			if !ok || input.ChoiceID != "reroll" {
+				return false, errActionStepChoice
+			}
 		}
 		spend := rr.auto || c.Retry
 		price, ok, err := r.retryPrice(rr, spend)
-		if err != nil || !ok {
-			if c.Retry && !ok {
-				d.Mode, d.Reason = "original", "unavailable"
-			}
-			return true, err
-		}
-		if !spend {
-			c.Retry, c.Generation = true, 0
-			c.Deadline = r.session.gameNow(p.SceneID, time.Now()).Add(rule.timeout)
-			side.RequestID = id()
-			return false, nil
-		}
-		frame := ExpressionFrame{RNG: r.frame.RNG}
-		value, err := frame.throw(exprDice{count: 1, sides: d.Sides})
 		if err != nil {
 			return false, err
 		}
-		d.Second = int(value.num.Num().Int64())
+		if !ok {
+			if pool != nil && c.Retry {
+				return false, errPoolPrice
+			}
+			if c.Retry || pool != nil {
+				d.Mode, d.Reason = "original", "unavailable"
+			}
+			continue
+		}
+		if !spend {
+			side.RequestID = id()
+			waiting = true
+			continue
+		}
+		frame := ExpressionFrame{RNG: r.frame.RNG}
+		if pool != nil {
+			program := step.program
+			if i == 1 {
+				program = rule.other
+			}
+			if err := pool.replace(&frame, d, program, indexes); err != nil {
+				return false, err
+			}
+		} else {
+			value, err := frame.throw(exprDice{count: 1, sides: d.Sides})
+			if err != nil {
+				return false, err
+			}
+			if err := d.acceptReplacement(int(value.num.Num().Int64()), rr.mode); err != nil {
+				return false, err
+			}
+		}
 		d.Mode, d.Paid = rr.mode, price
 		d.RetryBy = "server"
 		if !rr.auto {
 			d.RetryBy = input.answeredBy
 		}
-		if rr.mode == "replace" || rr.mode == "best" && d.Second > d.First || rr.mode == "worst" && d.Second < d.First {
-			d.Selected = d.Second
-		}
-		d.Total = int64(d.Selected) + d.Modifier
-		if d.Total > defs.MaxSafeInteger || d.Total < -defs.MaxSafeInteger {
-			return false, fmt.Errorf("reroll total out of range")
-		}
-		return true, nil
 	}
-	return false, errActionStepStale
+	if waiting && !c.Retry {
+		c.Retry, c.Generation = true, 0
+		c.Deadline = r.session.gameNow(p.SceneID, time.Now()).Add(rule.timeout)
+	}
+	return !waiting, nil
 }
 
 func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *actionStepRequest) (bool, error) {
@@ -338,7 +438,7 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 	waiting := false
 	for i := range c.Sides {
 		side := &c.Sides[i]
-		if side.Die.First != 0 {
+		if side.Die.rolled() {
 			continue
 		}
 		author := "server"
@@ -349,11 +449,21 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 			}
 			author = input.answeredBy
 		}
-		program := step.program
+		program, info := step.program, step.rollInfo
 		if i == 1 {
-			program = rule.other
+			program, info = rule.other, rule.opponentInfo
 		}
-		if err := r.rollSide(&side.Die, program, author); err != nil {
+		if pool := rule.pools[i]; pool != nil {
+			d := &side.Die
+			accepted, err := pool.accept(&ExpressionFrame{RNG: r.frame.RNG}, side.Layout, d.Role, author, info)
+			if err != nil {
+				return false, err
+			}
+			d.Info, d.By, d.Sides, side.Layout = accepted, author, pool.sides, nil
+			if err := pool.score(d, program); err != nil {
+				return false, err
+			}
+		} else if err := r.rollSide(&side.Die, program, author, info); err != nil {
 			return false, err
 		}
 		side.RequestID = ""
@@ -361,8 +471,20 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 	if waiting {
 		return false, nil
 	}
-	if done, err := r.retryCheck(p, rule, input); err != nil || !done {
+	done, err := r.retryCheck(p, step, input)
+	if err != nil {
 		return false, err
+	}
+	if !done {
+		if c.Generation == 0 && (rule.pools[0] != nil || rule.pools[1] != nil) {
+			return false, r.poolOutcomes(p, step, false)
+		}
+		return false, nil
+	}
+	if rule.pools[0] != nil || rule.pools[1] != nil {
+		if err := r.poolOutcomes(p, step, true); err != nil {
+			return false, err
+		}
 	}
 	result := &checkResult{Step: step.id, Threshold: c.Threshold, Tie: rule.tie, Winner: c.winner(rule)}
 	for _, side := range c.Sides {
@@ -382,6 +504,14 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 		won := result.Winner == primary.Role
 		p.Results[rule.success] = actionStepValue{Type: exprBool, Text: strconv.FormatBool(won)}
 		r.frame.Bindings[rulesource.Path([]string{"result", rule.success})] = won
+	}
+	if rule.opponentResult != "" {
+		if err := r.callContext.recordResult(); err != nil {
+			return false, err
+		}
+		other := result.Sides[1].Total
+		p.Results[rule.opponentResult] = actionStepValue{Type: exprNumber, Text: strconv.FormatInt(other, 10)}
+		r.frame.Bindings[rulesource.Path([]string{"result", rule.opponentResult})] = other
 	}
 	p.Rolls = append(p.Rolls, actionNamedRoll{Name: step.name, Total: total, Check: result})
 	p.Check = nil

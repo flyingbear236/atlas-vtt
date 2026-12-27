@@ -111,8 +111,8 @@ func ParsePath(path string) ([]string, error) {
 var ReservedFields = map[string][]string{
 	"stat":         {"name", "description", "type", "default", "resource", "movement", "vision", "vision_unit", "budget", "refill", "cost_scope", "token_states", "ui"},
 	"effect":       {"name", "description", "tags", "primary_tag", "preview_text", "preview_vars", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application", "threat"},
-	"action":       {"name", "short_name", "description", "tags", "primary_tag", "target", "roll", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "spatial", "spatial_category", "threat", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "cost", "cost_scope", "modes", "steps", "call_only", "params", "returns", "reaction", "ui"},
-	"object":       {"name", "description", "tags", "primary_tag", "actions", "effects", "resource_fields"},
+	"action":       {"name", "short_name", "description", "tags", "primary_tag", "target", "target_when", "roll", "pool", "roll_info", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "range", "spatial", "spatial_category", "threat", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "cost", "cost_scope", "modes", "steps", "call_only", "params", "returns", "reaction", "npc_target_stats", "target_stats", "ui"},
+	"object":       {"name", "description", "tags", "primary_tag", "actions", "action_ui", "effects", "resource_fields"},
 	"scene_object": {"name", "description", "artwork", "attributes", "hover", "reactions"},
 	"obstacle":     {"name", "kind", "blocks_movement", "blocks_vision", "actions", "areas", "actor_effects", "target_effects", "public_preview", "color", "line_width", "vision_side", "hide_tokens", "movement_side", "action_side", "effect_side", "movement_effect_side", "crossing_effects"},
 	"character":    {"name", "appearance", "actions", "effects", "stat", "inventory", "stat_field_overrides", "hotkeys"},
@@ -124,7 +124,7 @@ var ReservedFields = map[string][]string{
 // a nested header. The field's shape distinguishes it from a namespace segment.
 func implicitRulesetField(kind, key string, table map[string]any) bool {
 	switch kind + "." + key {
-	case "stat.ui", "action.ui", "object.resource_fields":
+	case "stat.ui", "action.ui", "object.action_ui", "object.resource_fields":
 		return len(table) > 0
 	case "stat.default":
 		return table["formula"] != nil

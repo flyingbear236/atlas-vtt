@@ -1,0 +1,66 @@
+[stat.will]
+name = "Сила воли"
+default = 1
+resource = true
+
+[stat.hunger]
+name = "Голод"
+default = 2
+
+[stat.persuasion]
+name = "Убеждение"
+default = 5
+
+[stat.deception]
+name = "Обман"
+default = 4
+
+[action.social]
+name = "Социальная проверка"
+call_only = true
+params = {size="number"}
+steps = [
+  {id="test", kind="roll", name="Успехи", next="outcome",
+   description="Успех от 6. Каждая пара десяток даёт ещё два успеха. Кости Голода нельзя перебрасывать.",
+   pool={zero="empty", sides=10,
+     groups=[{id="normal", name="Обычные", size="param.size"}, {id="hunger", name="Голод", size="stat.hunger"}],
+     counts={hits={min=6, name="Грани от 6"}, tens={face=10, name="Десятки (+2 за пару)"}, red={group="hunger", face=10}, one={group="hunger", face=1}},
+     flags=[{id="crit", name="Обычный критический успех", when="won AND count.tens >= 2 AND count.red == 0"},
+            {id="messy", name="Критический успех с проявлением Зверя", when="won AND count.tens >= 2 AND count.red > 0"},
+            {id="failure", name="Провал с проявлением Зверя", when="NOT won AND count.one > 0"}],
+     reroll={group="normal", limit=3, resource="will", amount=1}},
+   formula="count.hits + 2 * floor(count.tens / 2)",
+   check={role="actor", threshold="3", success="passed"}},
+  {id="outcome", kind="branch", cases=[
+    {id="beast", name="Зверь проявился", when="result.test.messy OR result.test.failure", next="done"},
+    {id="pass", name="Успех", when="result.passed", next="done"}],
+   otherwise={id="fail", name="Провал", next="done"}},
+  {id="done", kind="finish"}
+]
+
+[action.persuade]
+name = "Убеждение"
+steps = [
+  {id="skill", kind="call", name="Убеждение", source="none", target="none", commit="each", candidates=[{id="try", action="action.social", args={size="stat.persuasion"}}], next="done"},
+  {id="done", kind="finish"}
+]
+
+[action.deceive]
+name = "Обман"
+steps = [
+  {id="skill", kind="call", name="Обман", source="none", target="none", commit="each", candidates=[{id="try", action="action.social", args={size="stat.deception"}}], next="done"},
+  {id="done", kind="finish"}
+]
+
+[character.hero]
+name = "Адель"
+actions = ["action.persuade", "action.deceive"]
+
+[character.goblin]
+name = "Виктор"
+actions = ["action.persuade", "action.deceive"]
+
+[character.witness]
+name = "Свидетель"
+stat.hunger.base = 0
+actions = ["action.persuade"]

@@ -2,7 +2,7 @@ import {diag} from '../diagnostics/diagnostic-journal.js';
 import {popupClose} from '../ui/popup-close.js';
 import {ROLL_ANIMATION_TIMEOUT_MS} from './dice-renderer.js';
 import {outcomeLines} from '../actions/action-outcomes.js';
-import {checkHistory} from '../actions/roll-hud.js';
+import {checkHistory,poolHistory} from '../actions/roll-hud.js';
 export {ROLL_ANIMATION_TIMEOUT_MS};
 export const DICE_SIDES=[4,6,8,10,12,20];
 export const MAX_DICE_COUNT=100;
@@ -299,6 +299,10 @@ export function numericRollFormula(event,preview=null){
  // For fixed results there are no dice to prefix: show the known total unless
  // the preview above reconstructs a verified numeric decomposition.
  if(!base)return event.rollTotalText??numberText(event.total);
+ // Multiple dice can be selected or combined by the ruleset. Without a verified
+ // sum, list the observed dice instead of deriving a modifier from that sum.
+ const results=groups.flatMap(group=>group.results);
+ if(results.length>1)return `Выпали ${results.join(', ')}`;
  // The executed total is authoritative, even for context-dependent modifiers.
  return `${base}${Number.isFinite(difference)?modifierText(difference):''}`;
 }
@@ -505,7 +509,10 @@ export class DiceRuntime {
       if(roll.check)for(const line of checkHistory(roll.check))append(line);
       else append(`${roll.name} · ${roll.total}`);
     }
-    if(event.roll){
+    if(event.roll?.info?.pool){
+      append('Итог · '+event.roll.total);
+      for(const line of poolHistory(event.roll.info))append(line);
+    }else if(event.roll){
       const dice=event.groups.map(group=>`${group.count}d${group.sides} [${group.results.join(', ')}]`).join(' · ');
       append(`${animated?.name||'Результат'} ${event.rollTotalText??event.roll.total}${dice?` · ${dice}`:''}`);
     }
@@ -735,7 +742,7 @@ export class DiceRuntime {
     this.overlay.classList.remove('dice-message-only');
     this.overlay.classList.toggle('dice-action-roll',!!current.actionExecution);
     const total=document.createElement('strong');total.textContent=current.rollTotalText??numberText(current.total);
-    const formula=document.createElement('small');formula.className='dice-overlay-formula';formula.textContent=numericRollFormula(current,preview);
+    const formula=document.createElement('small');formula.className='dice-overlay-formula';formula.textContent=current.roll?.info?.pool?poolHistory(current.roll.info).join(' · '):numericRollFormula(current,preview);
     let duration=animated?1900:1300;
     if(current.actionExecution){
       if(current.namedRolls?.some(r=>r.check))this.presentCheck?.(current);

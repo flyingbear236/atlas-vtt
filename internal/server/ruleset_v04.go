@@ -609,7 +609,7 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		if !hasExecutableChild {
 			return fmt.Errorf("requires roll, message, apply or an executable descendant")
 		}
-		for _, field := range []string{"target", "var", "outcomes", "range"} {
+		for _, field := range []string{"target", "target_when", "pool", "roll_info", "var", "outcomes", "range", "npc_target_stats", "target_stats"} {
 			if _, exists := f[field]; exists {
 				return fmt.Errorf("group cannot define %s", field)
 			}

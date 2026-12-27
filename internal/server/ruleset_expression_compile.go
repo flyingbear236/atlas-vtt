@@ -14,7 +14,9 @@ import (
 )
 
 type expressionSite struct {
+	pool               *rollPoolRule
 	callField          bool
+	beforeTarget       bool
 	argument           bool
 	noSource           bool
 	kind, owner, field string
@@ -166,6 +168,13 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.Values()["formula"], exprDynamic, targets...)
 				add("when", fields.Values()["when"], exprBool)
 			case "action":
+				if raw, exists := fields.Values()["target_when"]; exists {
+					formula, ok := raw.(string)
+					if !ok || formula == "" || selector != "select(character)" {
+						return fmt.Errorf("%s.target_when: expected a formula with select(character)", owner)
+					}
+					c.sites[owner+".target_when"] = expressionSite{kind: "targetAdmission", owner: owner, field: "target_when", source: formula, selector: selector, expected: exprBool}
+				}
 				if raw, ok := fields.Values()["reaction"]; ok {
 					reaction, err := parseReaction(raw, s.Registry.Stats)
 					if err != nil {
@@ -243,22 +252,40 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					for i, step := range steps {
 						prefix := actionStepPrefix(i)
 						site := expressionSite{kind: "workflow", owner: owner, selector: selector, results: step.available}
+						for _, local := range step.locals {
+							loc := site
+							loc.callField, loc.beforeTarget = true, step.kind == "target"
+							loc.field, loc.source, loc.expected = prefix+"locals."+local.name, local.source, local.typ
+							c.sites[owner+"."+loc.field] = loc
+						}
 						c.addCallSites(site, prefix, step.actionStep, s.Registry.Actions)
 						if step.input != "" {
 							site.field, site.source, site.expected = prefix+"formula", step.fields["formula"].(string), step.input
 							site.workflowRoll = step.kind == "roll"
+							if step.check != nil {
+								site.pool = step.check.pools[0]
+							}
 							c.sites[owner+"."+site.field] = site
 							if rule := step.check; rule != nil {
 								if rr := rule.retry; rr != nil && rr.resource != "" && !s.Registry.Stats[rr.resource].IsResource() {
 									return fmt.Errorf("%s.%scheck.reroll.resource: expected a resource", owner, prefix)
 								}
 								if rule.compare != "" {
+									site.pool = rule.pools[1]
 									site.field, site.source, site.workflowRoll = prefix+"check."+rule.compare, rule.expression, rule.compare == "versus"
 									c.sites[owner+"."+site.field] = site
 								}
 							}
 						}
 						switch step.kind {
+						case "choice":
+							for j, edge := range step.edges {
+								if edge.condition != "" {
+									condition := site
+									condition.field, condition.source, condition.expected = choiceConditionKey(prefix, j), edge.condition, exprBool
+									c.sites[owner+"."+condition.field] = condition
+								}
+							}
 						case "branch":
 							for j, spec := range step.outcomeSpecs {
 								if spec.condition != "" {
@@ -287,6 +314,18 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					}
 				}
 				add("roll", fields.Values()["roll"], exprNumber)
+				if raw, exists := fields.Values()["pool"]; exists {
+					site, ok := c.sites[owner+".roll"]
+					if !ok {
+						return fmt.Errorf("%s.pool: requires roll", owner)
+					}
+					pool, err := parseRollPool(raw, "", false)
+					if err != nil {
+						return fmt.Errorf("%s.pool: %w", owner, err)
+					}
+					site.pool = pool
+					c.sites[owner+".roll"] = site
+				}
 				vars, _ := fields.Values()["var"].(map[string]any)
 				for name, raw := range vars {
 					add(rulesource.Path([]string{"var", name}), raw, exprDynamic)
@@ -358,17 +397,19 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err := s.compileSheetPlan(&c); err != nil {
 		return err
 	}
-	actions, err := c.compileActionPlans(s.Registry.Actions)
+	actions, err := c.compileActionPlans(s.Registry.Actions, s.Registry.Stats)
 	if err != nil {
 		return err
 	}
 	if err := validateActionCallGraph(actions, s.Registry.Objects); err != nil {
 		return err
 	}
-	if len(c.params) > 0 {
-		if err := c.checkCallSources(actions, s.Registry.Objects); err != nil {
-			return err
-		}
+	grants, err := compileInheritedSources(actions, s.Registry.Objects)
+	if err != nil {
+		return err
+	}
+	if err := c.checkCallSources(actions, s.Registry.Objects, grants); err != nil {
+		return err
 	}
 	s.actionPlans = actions
 	s.expressions = c.programs
@@ -377,7 +418,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 			return fmt.Errorf("scene_object.%s: %w", id, err)
 		}
 	}
-	s.compileMechanics()
+	if err := s.compileMechanics(); err != nil {
+		return err
+	}
 	if err := s.validateAuraCalls(); err != nil {
 		return err
 	}
@@ -514,8 +557,13 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 	}
 	var program *Expression
 	for _, want := range wants {
-		resolve := func(parts []string) (exprType, error) { return c.resolve(site, parts, want) }
-		p, err := checkExpression(root, resolve, random)
+		resolve := func(parts []string) (exprType, error) {
+			if site.pool != nil {
+				return site.pool.countType(parts)
+			}
+			return c.resolve(site, parts, want)
+		}
+		p, err := checkExpression(root, resolve, random && site.pool == nil)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
@@ -580,6 +628,12 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 				p.UsesRandom = p.UsesRandom || local.UsesRandom
 			}
 		}
+		if site.pool != nil {
+			if len(p.Dependencies) == 0 {
+				return nil, fmt.Errorf("%s: pool total requires a counter", key)
+			}
+			p.UsesRandom = true
+		}
 		p.traceName, p.traceFormula = site.field, site.source
 		program = p
 	}
@@ -611,10 +665,13 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
+	if p[0] == "target" && site.beforeTarget {
+		return "", fmt.Errorf("unavailable target %q; move the local definition to a step after target selection", address)
+	}
 	if site.callField && p[0] == "target" && site.selector == "" {
 		return "", fmt.Errorf("unavailable target %q; declare a compatible selector", address)
 	}
-	if site.argument && !(p[0] == "result" || p[0] == "param" || p[0] == "stat" || p[0] == "actor" && len(p) > 2 && p[1] == "stat" || p[0] == "source" && !site.noSource || p[0] == "target" && site.selector != "") {
+	if site.argument && !(p[0] == "local" || p[0] == "result" || p[0] == "param" || p[0] == "stat" || p[0] == "actor" && len(p) > 2 && p[1] == "stat" || p[0] == "source" && !site.noSource || p[0] == "target" && site.selector != "") {
 		return "", fmt.Errorf("unavailable argument reference %q", address)
 	}
 	if (site.kind == "stat" || site.kind == "effect") && len(p) > 2 && p[0] == "actor" && (p[1] == "tags" || p[1] == "appearance") {
@@ -635,6 +692,10 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
 	}
 	switch p[0] {
+	case "combat":
+		if site.kind == "workflow" && address == "combat.turn" {
+			return exprText, nil
+		}
 	case "reaction":
 		if c.reactionActions[site.owner] && len(p) == 2 && (site.kind == "action" || site.kind == "workflow" || site.kind == "actionMode" || site.kind == "reactionPrice") {
 			switch p[1] {
@@ -657,6 +718,13 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 			if typ, ok := c.params[site.owner][p[1]]; ok {
 				return typ, nil
 			}
+		}
+	case "local":
+		if site.kind == "workflow" && len(p) == 2 {
+			if typ := site.results[localKey(p[1])]; typ != "" {
+				return typ, nil
+			}
+			return "", fmt.Errorf("local %q is not defined on every path; move its definition before this step", p[1])
 		}
 	case "result":
 		if site.kind == "workflow" && (len(p) == 2 || len(p) == 3) {
@@ -727,6 +795,9 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 		}
 		return c.instanceField("target", p[1:])
 	case "action":
+		if site.kind == "targetAdmission" && address == "action.id" {
+			return exprText, nil
+		}
 		if site.kind == "effect" && len(p) > 2 && p[1] == "target" {
 			return c.instanceField("target", p[2:])
 		}

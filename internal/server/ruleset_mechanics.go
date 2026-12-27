@@ -30,6 +30,7 @@ type ActionSource struct {
 }
 
 type objectMechanics struct {
+	actionUI         map[string]itemActionPresentation
 	actions, effects []string
 	resources        map[string]itemResourceField
 	stackable        bool
@@ -81,7 +82,7 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 	return instance, nil
 }
 
-func (s *RulesetSnapshot) compileMechanics() {
+func (s *RulesetSnapshot) compileMechanics() error {
 	m := &rulesetMechanics{
 		effects:      s.compileEffects(),
 		objects:      make(map[string]objectMechanics, len(s.Registry.Objects)),
@@ -115,6 +116,10 @@ func (s *RulesetSnapshot) compileMechanics() {
 	for id, definition := range s.Registry.Objects {
 		f := definition.Values()
 		grants := rulesetGrantIDs(f["actions"])
+		presentation, err := parseItemActionPresentation(f["action_ui"], grants, m.actionLeaves)
+		if err != nil {
+			return fmt.Errorf("object.%s.action_ui: %w", id, err)
+		}
 		resources, _ := declaredItemResources(definition) // validated during compilation
 		tags, _ := rulesource.Strings(f["tags"], "tags", false)
 		stackable := f["consumable"] == true || f["throwable"] == true || slices.ContainsFunc(tags, func(tag string) bool {
@@ -133,9 +138,10 @@ func (s *RulesetSnapshot) compileMechanics() {
 				}
 			}
 		}
-		m.objects[id] = objectMechanics{actions: grants, effects: rulesetGrantIDs(f["effects"]), resources: resources, stackable: stackable}
+		m.objects[id] = objectMechanics{actionUI: presentation, actions: grants, effects: rulesetGrantIDs(f["effects"]), resources: resources, stackable: stackable}
 	}
 	s.Registry.mechanics = m
+	return nil
 }
 
 // References have already been validated by the TOML model.
@@ -250,6 +256,7 @@ func (r EffectiveRegistry) itemBindings(item InventoryItem) map[string]any {
 			mergeItemResourceTables(fields, defaults, item.Fields.Values(), r.mechanics.objects[item.ObjectID].resources)
 		}
 	}
+	delete(fields, "action_ui")
 	delete(fields, "resource_fields")
 	delete(fields, "tags")
 	delete(fields, "primary_tag")

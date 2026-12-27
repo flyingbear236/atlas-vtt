@@ -348,9 +348,11 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 			}
 			if receipt.Error != "" && !receipt.RequirementFailed && peerUsesPlayerProjection(peer) {
 				switch receipt.Error {
+				case "target: " + errActionTargetRejected.Error(), errActionTargetRejected.Error():
+					response["error"] = errActionTargetRejected.Error()
 				case "context: " + targetOutsideVision:
 					response["error"] = targetOutsideVision
-				case previewContextChangedIssue, "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
+				case previewContextChangedIssue, errActionOutOfRange.Error(), "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
 					response["error"] = receipt.Error
 				default:
 					if !slices.ContainsFunc(publicBudgetErrors[:], func(reason error) bool { return receipt.Error == reason.Error() }) && !isPublicProgressError(receipt.Error) {
@@ -446,11 +448,18 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 		previewContextMatches(peer, command) && command.SceneID == peer.sceneID {
 		actionRequest = command.Action
 		if step := command.ActionStep; step != nil && !step.Cancel {
-			if progress := session.PendingActions[step.ExecutionID]; progress != nil && progress.SceneID == peer.sceneID &&
-				(progress.OwnerID == peer.member.ID && progress.Version == step.Version && activeActionProgress(progress).StepID == step.StepID || audienceForActionAt(session, peer, command.at).validCheckAnswer(progress, step)) {
-				actionRequest = &activeActionProgress(progress).Request
-				if step.Target != nil && audienceForActionAt(session, peer, command.at).seesActionTarget(*step.Target) {
-					selectedTarget = step.Target.CharacterID
+			if progress := session.PendingActions[step.ExecutionID]; progress != nil && progress.SceneID == peer.sceneID {
+				active := activeActionProgress(progress)
+				valid := active.Decision == nil && progress.OwnerID == peer.member.ID && progress.Version == step.Version && active.StepID == step.StepID
+				if !valid {
+					a := audienceForActionAt(session, peer, command.at)
+					valid = a.validChoiceAnswer(progress, active, step) || a.validCheckAnswer(progress, step)
+				}
+				if valid {
+					actionRequest = &active.Request
+					if step.Target != nil && audienceForActionAt(session, peer, command.at).seesActionTarget(*step.Target) {
+						selectedTarget = step.Target.CharacterID
+					}
 				}
 			}
 		}

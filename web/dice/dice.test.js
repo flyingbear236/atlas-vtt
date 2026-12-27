@@ -200,6 +200,12 @@ test('fixed action results never create an imaginary dice group or NaN formula',
  assert.equal(numericRollFormula({...event,rollTotalText:'15'}),'15');
 });
 
+test('an action with two recorded dice does not invent an additive modifier',()=>{
+ const event={actionExecution:true,groups:[{count:1,sides:20,results:[14]},{count:1,sides:20,results:[4]}],total:4};
+ assert.equal(numericRollFormula(event,{parts:[{label:'1d20'}]}),'Выпали 14, 4');
+ assert.equal(numericRollFormula({...event,total:18},{parts:[{label:'1d20'},{label:'1d20'}]}),'d20 + d20');
+});
+
 test('manual dice events keep their original notation',()=>{
  assert.equal(diceNotation({count:1,sides:20,results:[11]}),'1d20');
  assert.equal(numericRollFormula({count:1,sides:20,results:[11],total:14,modifier:3}),'d20 + 3');

@@ -59,7 +59,6 @@ func r1Example(t *testing.T, name string) string {
 // here. No definition or action graph is copied from the D&D package.
 func TestR1GuideExtension(t *testing.T) {
 	source := r1Example(t, "Тренировка с оружием")
-	source = strings.Replace(source, `objects=["object.blade"]`, `objects=["object.blade", "object.pike"]`, 1)
 	source = strings.Replace(source, "[character.student]", "[character.student]\nactions = [\"action.tracking\"]", 1)
 	source += `
 [action.tracking]
@@ -103,7 +102,7 @@ inventory = [{id="spear", object="object.pike", equipped=true}]
 			t.Fatal("missing attack roll")
 		}
 		p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
-		if p.StepID != "damage" || p.Call != nil || len(p.Results) != 5 {
+		if p.StepID != "damage" || p.Call != nil || len(p.Results) != 5 || p.Locals["bonus"].Text != fmt.Sprint(test.total-10) {
 			t.Fatalf("frame was not released: %+v", p)
 		}
 		for id, want := range map[string]string{"die": "10", "total": fmt.Sprint(test.total), "hit": "true", "critical": "false"} {

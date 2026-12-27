@@ -143,12 +143,18 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 #app:has(#workspace:not([hidden])) ~ .roll-hud:not([hidden]) ~ .dice-total-overlay:not([hidden]){
  top:calc(anchor(--roll-decision bottom) + 8px);
 }
-.roll-hud .rollbox{
+.rollbox{
  color:var(--text);background:var(--panel);border-radius:8px;overflow:hidden;border:1px solid var(--border);
  font-size:13px;line-height:1.4;overflow-wrap:anywhere;
 }
-.rollbox+.rollbox{margin-top:8px}
-.rollbox header{display:flex;align-items:center;background:var(--raised);gap:8px;min-height:0;height:40px;padding:7px 10px;letter-spacing:normal}
+.roll-hud>.rollbox+.rollbox{margin-top:8px}
+.rollbox-floating{
+ position:fixed;left:0;top:0;z-index:36;width:min(339px,calc(100vw - 24px));max-height:calc(100dvh - 16px);
+ overflow:auto;overscroll-behavior:contain;box-shadow:0 6px 26px #0005;
+}
+.rollbox header{display:flex;align-items:center;background:var(--raised);gap:8px;min-height:0;height:40px;padding:7px 10px;letter-spacing:normal;cursor:grab;touch-action:none;user-select:none}
+.rollbox-floating header{position:sticky;top:0;z-index:1}
+.rollbox.dragging header{cursor:grabbing}
 .rollbox header b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rollbox header small{display:block;margin-left:auto;color:var(--accent);letter-spacing:0;font-weight:500;font-size:11px;flex-shrink:0;max-width:51%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rollbox header button{border:0;background:transparent;margin:0;font-size:15px;min-height:24px;padding:0 5px;height:24px;flex:0 0 24px}
@@ -171,13 +177,22 @@ button.character-source-roll,#characterPanel button.character-source-roll{grid-t
 .rollbox .choices{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
 .rollbox section button{min-height:37px;text-align:center;flex:1 1 auto;padding:7px 10px;font-size:13px;line-height:1.3;margin:0;border-radius:6px;white-space:normal;overflow-wrap:anywhere}
 .rollbox .choices button.primary{font-weight:640}
+.rollbox .pool{padding:5px 0 7px}
+.rollbox .pool-group{display:flex;flex-wrap:wrap;gap:5px;margin:5px 0 8px;align-items:center;color:var(--accent)}
+.rollbox .pool-group:nth-child(even){color:var(--bad)}
+.rollbox .pool-group small{flex:1 1 98px;color:inherit}
+.rollbox .pool .pool-die{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;gap:5px;color:inherit;background:var(--raised);border:1px solid var(--border);border-radius:6px;min-width:37px;min-height:37px;padding:4px 6px;font-size:17px;font-weight:620;font-variant-numeric:tabular-nums}
+.rollbox .pool button.pool-die:hover:not(:disabled),.rollbox .pool button[aria-pressed=true]{border-color:currentColor;background:var(--selected)}
+.rollbox .pool button[aria-pressed=true]{box-shadow:inset 0 0 0 1px currentColor;text-decoration:underline;text-underline-offset:3px}
+.rollbox .pool-die s{color:var(--muted);font-size:12px}
+.rollbox .pool strong{display:block;font-size:13px;font-weight:600}
+.rollbox .pool p{margin:6px 0}
+.rollbox .pool .choices{margin-top:3px}
 .rollbox .choices button.quiet{color:var(--muted)}
 .rollbox button:focus-visible{outline:2px solid var(--accent)}
 .rollbox .phase{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
 .rollbox .phase b{font-size:14px;font-variant-numeric:tabular-nums}
 .rollbox .phase.passed b{color:var(--accent)}
-.rollbox .phase.later{margin-top:11px;color:var(--muted)}
-.rollbox .phase.later b{font-size:11px;font-weight:500}
 .rollbox .dicepair{display:flex;align-items:center;justify-content:space-between;color:var(--muted);padding:10px 0 16px}
 .rollbox .dicepair b,.rollbox .dicepair s{background:var(--raised);font-size:21px;padding:7px 9px;border-radius:6px;min-width:50px;text-align:center}
 .rollbox .dicepair b{color:var(--accent)}

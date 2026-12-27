@@ -306,6 +306,7 @@ const (
 )
 
 type actionCallCandidate struct {
+	inheritedObjects           map[string]bool
 	args                       []callExpression
 	id, name, actionID, modeID string
 	objects                    []string
@@ -361,7 +362,7 @@ func parseActionCall(table map[string]any) (*actionCall, error) {
 	}
 	seen := map[string]bool{}
 	for _, fields := range tables {
-		if err := defs.CheckStepFields(fields, "id name action mode objects args"); err != nil {
+		if err := defs.CheckStepFields(fields, "id name action mode objects args inherit_source"); err != nil {
 			return nil, err
 		}
 		candidate := actionCallCandidate{}
@@ -387,6 +388,12 @@ func parseActionCall(table map[string]any) (*actionCall, error) {
 		candidate.modeID, err = rulesource.String(fields, "mode", false)
 		if err != nil {
 			return nil, err
+		}
+		if raw, exists := fields["inherit_source"]; exists {
+			if raw != true || call.source != "same" || fields["objects"] != nil {
+				return nil, fmt.Errorf("inherit_source = true requires source = same without objects")
+			}
+			candidate.inheritedObjects = map[string]bool{}
 		}
 		if raw, ok := fields["objects"]; ok {
 			objects, err := rulesource.Strings(raw, "objects", false)
@@ -433,7 +440,7 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 		parent := plans[id]
 		height := 1
 		for _, step := range parent.steps {
-			parent.hasChoice = parent.hasChoice || step.kind == "choice" || step.check != nil && step.check.retry != nil && !step.check.retry.auto
+			parent.hasChoice = parent.hasChoice || step.kind == "choice" || step.check != nil && step.check.retry != nil && !step.check.retry.auto || step.check.poolChoice()
 			parent.hasStagedRoll = parent.hasStagedRoll || step.kind == "roll"
 			if step.call == nil {
 				continue
@@ -452,6 +459,7 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 					return 0, err
 				}
 				resolved := plans[candidate.actionID]
+				parent.inheritsSource = parent.inheritsSource || step.call.source == "same" && (candidate.inheritedObjects != nil || resolved.inheritsSource)
 				parent.hasChoice = parent.hasChoice || resolved.hasChoice
 				parent.hasStagedRoll = parent.hasStagedRoll || resolved.hasStagedRoll
 				height = max(height, next+1)
@@ -495,8 +503,8 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 			return fmt.Errorf("unknown object.%s", id)
 		}
 	}
-	if (call.source == "choose" || child.callOnly && call.source == "same") && len(candidate.objects) == 0 {
-		return fmt.Errorf("action.%s requires an explicit object allowlist", candidate.actionID)
+	if (call.source == "choose" || child.callOnly && call.source == "same") && len(candidate.objects) == 0 && candidate.inheritedObjects == nil {
+		return fmt.Errorf("action.%s requires an explicit object allowlist or inherited source", candidate.actionID)
 	}
 	if call.source == "none" && child.selector == "source" {
 		return fmt.Errorf("action.%s requires an item source", candidate.actionID)
@@ -523,7 +531,7 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 			return fmt.Errorf("%s requires a costless internal action with steps", call.commit)
 		}
 		for i, step := range child.steps {
-			if step.kind == "apply" || step.kind == "call" || step.check != nil && step.check.retry != nil && step.check.retry.amount > 0 {
+			if step.kind == "apply" || step.kind == "call" || step.check.paidRetry() {
 				return fmt.Errorf("action.%s.steps.%d: %s forbids writes, calls and paid decisions", candidate.actionID, i, call.commit)
 			}
 			if step.kind == "finish" && step.program == nil {
@@ -565,12 +573,23 @@ func actionBudget(plan compiledAction, children map[string]callBudget) (callBudg
 		for _, branch := range step.outcomes {
 			b.include(tails[branch.next])
 		}
-		b.ops++
+		b.ops += 1 + len(step.locals)
+		b.results += len(step.locals)
 		switch step.kind {
 		case "branch", "calculate", "choice", "roll":
 			b.results++
+			if step.check != nil {
+				for _, pool := range step.check.pools {
+					if pool != nil {
+						b.results += len(pool.flags)
+					}
+				}
+			}
 			if step.check != nil && step.check.success != "" {
 				b.results++
+				if step.check.opponentResult != "" {
+					b.results++
+				}
 			}
 		case "finish":
 			b.results += len(step.outputs)

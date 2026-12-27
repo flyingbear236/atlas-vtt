@@ -20,7 +20,7 @@ var (
 
 func isPublicProgressError(message string) bool {
 	return message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
-		message == errActionStepStale.Error() || message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
+		message == errPoolPrice.Error() || message == errActionStepStale.Error() || message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
 }
 
 func actionProgressInvalid(session *Session, current *actionProgress, now time.Time) string {
@@ -32,7 +32,9 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	}
 	scene, member := session.Scenes[current.SceneID], session.Members[current.OwnerID]
 	if member == nil || member.Revoked || !sceneVisible(scene, member) ||
-		!characterHasControllableToken(session, scene, member, current.Request.CharacterID) {
+		current.OffMap && (!actionOffMap(session, scene, session.Ruleset.actionPlans[current.Request.ActionID], current.Request) ||
+			!controlsUnplacedActionCharacter(session, member, current.Request.CharacterID)) ||
+		!current.OffMap && !characterHasControllableToken(session, scene, member, current.Request.CharacterID) {
 		return "Исполнитель недоступен"
 	}
 	inCombat := session.CombatSceneID == scene.ID
@@ -49,7 +51,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	if req.SourceID != "" {
 		instance := session.CharacterInstances[req.CharacterID]
 		instance = effectiveCharacterConfig(instance, EffectiveRegistry{Presets: session.Ruleset.Registry.Presets})
-		if item, ok := findInventoryItem(instance, req.SourceID); !ok || !item.Equipped {
+		if item, ok := findInventoryItem(instance, req.SourceID); !ok || !item.Equipped || current.SourceObject != "" && item.ObjectID != current.SourceObject {
 			return "Источник действия недоступен"
 		}
 	}
@@ -63,7 +65,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 			if !ok || !activeObject(element) || !scene.ensureRuntime().elementPublic(element) {
 				return "Цель недоступна"
 			}
-		} else if !actionCharacterVisible(session, scene, member, req.Target.CharacterID) {
+		} else if !current.OffMap && !actionCharacterVisible(session, scene, member, req.Target.CharacterID) {
 			return "Цель недоступна"
 		}
 	}
@@ -77,14 +79,21 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	if current.Step < 0 || current.Step >= len(steps) || steps[current.Step].id != current.StepID {
 		return "Рулсет изменился"
 	}
+	if d := current.Decision; d != nil {
+		rule := steps[current.Step].choice
+		token := scene.Tokens[d.TokenID]
+		if rule == nil || !current.OffMap && (token.ID == "" || token.CharacterInstanceID != current.checkCharacter(rule.role)) {
+			return "Участник недоступен"
+		}
+	}
 	if c := current.Check; c != nil {
 		rule := steps[current.Step].check
-		if rule == nil || c.Retry && rule.retry == nil || (len(c.Sides) == 2) != (rule.compare == "versus") {
+		if rule == nil || c.Retry && rule.retry == nil && !rule.poolChoice() || (len(c.Sides) == 2) != (rule.compare == "versus") {
 			return "Рулсет изменился"
 		}
 		for _, side := range c.Sides {
 			t := scene.Tokens[side.TokenID]
-			if t.ID == "" || t.CharacterInstanceID != current.checkCharacter(side.Die.Role) || t.Hidden && !memberIsGM(member) || side.Die.Role == "actor" && !memberCanControlToken(member, t) {
+			if !current.OffMap && (t.ID == "" || t.CharacterInstanceID != current.checkCharacter(side.Die.Role) || t.Hidden && !memberIsGM(member) || side.Die.Role == "actor" && !memberCanControlToken(member, t)) {
 				return "Участник недоступен"
 			}
 		}
@@ -99,6 +108,9 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 		return nil, errActionProgressGone
 	}
 	active := activeActionProgress(progress)
+	if active.Check == nil && len(input.DiceIDs) > 0 {
+		return nil, errActionStepChoice
+	}
 	request := progress.Request
 	a := audienceForActionAt(session, p, c.at)
 	if active.Check != nil {
@@ -117,6 +129,20 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 			return nil, errActionProgressGone
 		}
 		a = checkOwnerAudience(session, progress, a.at)
+	} else if active.Decision != nil {
+		// Cancellation continues to belong to the initiator and the GM.
+		if input.Cancel {
+			if p.member.ID != progress.OwnerID && !peerCanReadTrace(p) {
+				return nil, errActionProgressGone
+			}
+		}
+		if input.RequestID != "" || input.Version != progress.Version || input.StepID != active.StepID || hasCallSelection(input) || input.Stop {
+			return nil, errActionStepStale
+		}
+		if session.Members[progress.OwnerID] == nil || !input.Cancel && !input.expired && !a.validChoiceAnswer(progress, active, input) {
+			return nil, errActionProgressGone
+		}
+		a = checkOwnerAudience(session, progress, a.at)
 	} else {
 		if input.RequestID != "" || progress.OwnerID != p.member.ID && !(input.Cancel && peerCanReadTrace(p)) {
 			return nil, errActionProgressGone
@@ -125,7 +151,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 			return nil, errActionStepStale
 		}
 	}
-	if p.playerPreview && active.Check == nil {
+	if p.playerPreview && active.Check == nil && active.Decision == nil {
 		if !a.controlsActionActor(request) {
 			return nil, errActionProgressGone
 		}
@@ -150,7 +176,7 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	}
 	if progress.Compound != nil {
 		commit, err := s.prepareCompoundAction(a, c, request, progress, stream, digest)
-		if commit != nil && active.Check != nil {
+		if commit != nil && (active.Check != nil || active.Decision != nil) {
 			commit.entry.UserID, commit.entry.AuthorName = p.member.ID, p.member.Name
 		}
 		return commit, err
@@ -175,15 +201,20 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 		var commit *actionCommit
 		commit, err = s.actionCommitFromResult(session, a, c, request, result, stream, digest)
 		if err == nil {
-			if active.Check != nil {
+			if active.Check != nil || active.Decision != nil {
 				commit.entry.UserID, commit.entry.AuthorName = p.member.ID, p.member.Name
 			}
 			return commit, nil
 		}
 	}
+	if errors.Is(err, errPoolPrice) {
+		return nil, errPoolPrice
+	}
 	s.diagnosticActionResult(c, result, err, 0)
 	reason := "Ошибка при выполнении этапа"
-	if public := publicBudgetError(err); public != nil {
+	if errors.Is(err, errActionOutOfRange) {
+		reason = errActionOutOfRange.Error()
+	} else if public := publicBudgetError(err); public != nil {
 		reason = public.Error()
 	}
 	commit := s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, reason, "interrupted")
@@ -204,7 +235,7 @@ func (s *Server) interruptActionProgress(session *Session, current *actionProgre
 	entry := actionJournalEntry{
 		ActionEvent: ActionEvent{
 			ExecutionID: id(), SceneID: current.SceneID, CharacterID: req.CharacterID, ActionID: req.ActionID,
-			UserID: current.OwnerID, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: current.ActionName,
+			UserID: current.OwnerID, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: current.ActionName, SourceID: req.SourceID,
 			ModeID: req.ModeID, ModeName: current.ModeName, WorkflowID: current.ID, WorkflowState: status,
 			WorkflowNote: reason, Revision: session.ActionRevision + 1, Timestamp: s.rollService.now().UTC(),
 		},
@@ -233,8 +264,10 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	// Complete due requests before batching interruptions. A failed save must
 	// never roll back an independently committed timeout.
 	for _, current := range session.PendingActions {
-		check := activeActionProgress(current).Check
-		if check != nil && session.sceneMode(current.SceneID) != frozenTime && !session.gameNow(current.SceneID, now).Before(check.Deadline) && compoundContextInvalid(session, current, now) == "" {
+		active := activeActionProgress(current)
+		clock := session.gameNow(current.SceneID, now)
+		due := active.Check != nil && !clock.Before(active.Check.Deadline) || active.Decision != nil && !clock.Before(active.Decision.Deadline)
+		if due && session.sceneMode(current.SceneID) != frozenTime && compoundContextInvalid(session, current, now) == "" {
 			s.expireCheck(session, current, now)
 		}
 	}
@@ -273,8 +306,10 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 }
 
 type actionProgressOption struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Description string               `json:"description,omitempty"`
+	Cost        []actionProgressCost `json:"cost,omitempty"`
+	ID          string               `json:"id"`
+	Name        string               `json:"name"`
 }
 
 type actionProgressCost struct {
@@ -308,6 +343,7 @@ func projectedPhaseResults(action compiledAction, frame *actionProgress, prefix 
 }
 
 type actionProgressView struct {
+	Decision      *actionDecisionView          `json:"decision,omitempty"`
 	Check         *checkView                   `json:"check,omitempty"`
 	CanCancel     *bool                        `json:"canCancel,omitempty"`
 	BlocksTurn    bool                         `json:"blocksTurn,omitempty"`
@@ -316,6 +352,7 @@ type actionProgressView struct {
 	Description   string                       `json:"description,omitempty"`
 	Threshold     *int64                       `json:"threshold,omitempty"`
 	TargetTokenID string                       `json:"targetTokenId,omitempty"`
+	TargetName    string                       `json:"targetName,omitempty"`
 	Parts         []ActionPreviewPart          `json:"parts,omitempty"`
 	ID            string                       `json:"id"`
 	Version       uint64                       `json:"version"`
@@ -364,7 +401,19 @@ func fixedRollThreshold(action compiledAction, step actionStep) *int64 {
 
 // Keep the comparison visible while its owner rolls the consequence.
 func (p *actionProgress) sharedRoll() bool {
-	return p.Check != nil || len(p.Rolls) > 0 && p.Rolls[len(p.Rolls)-1].Check != nil
+	return p.Check != nil || p.Decision != nil || len(p.Rolls) > 0 && p.Rolls[len(p.Rolls)-1].Check != nil
+}
+
+func (a actionAudience) projectProgressTarget(request ActionExecutionRequest, view *actionProgressView) {
+	if request.Target == nil || request.TargetTokenID == "" {
+		return
+	}
+	t := a.scene.Tokens[request.TargetTokenID]
+	if t.ID == "" || t.CharacterInstanceID != request.Target.CharacterID || !a.seesTargetToken(t) {
+		return
+	}
+	view.TargetTokenID = t.ID
+	view.TargetName = a.session.CharacterInstances[t.CharacterInstanceID].Name
 }
 
 func projectActionProgress(session *Session, a actionAudience, current *actionProgress) *actionProgressView {
@@ -380,15 +429,33 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	action := session.Ruleset.actionPlans[active.Request.ActionID]
 	step := action.steps[active.Step]
 	if !ownerView {
+		if step.kind == "choice" && active.Decision != nil {
+			if !a.canAnswerChoice(active, step.choice) {
+				return nil
+			}
+			view := &actionProgressView{ID: current.ID, Version: current.Version, Name: current.ActionName,
+				StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind,
+				Rolls: active.Rolls, Outcomes: active.Outcomes, BlocksTurn: current.InCombat, CanCancel: new(bool)}
+			a.projectProgressTarget(active.Request, view)
+			appendProgressPayment(view, current, session)
+			a.projectChoice(active, step, view)
+			return view
+		}
 		if step.kind != "roll" {
 			return nil
 		}
-		view := &actionProgressView{ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, BlocksTurn: current.InCombat, CanCancel: new(bool)}
+		view := &actionProgressView{ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, Description: step.description, BlocksTurn: current.InCombat, CanCancel: new(bool)}
 		if active.Check != nil {
 			a.projectCheck(active, step, view)
+			for _, side := range active.Check.Sides {
+				if side.Die.Role == "actor" && side.Die.Info != nil && side.Die.Info.Pool != nil && a.controlsPoolDecision(active, side) {
+					appendProgressPayment(view, current, session)
+				}
+			}
 		} else {
 			view.Rolls = active.Rolls[len(active.Rolls)-1:]
-			view.ActorTokenID, view.TargetTokenID = active.Request.ActorTokenID, active.Request.TargetTokenID
+			view.ActorTokenID = active.Request.ActorTokenID
+			a.projectProgressTarget(active.Request, view)
 		}
 		return view
 	}
@@ -415,9 +482,6 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	if step.kind == "roll" {
 		view.Description = step.description
 		view.Threshold = fixedRollThreshold(action, step)
-		if t := a.scene.Tokens[active.Request.TargetTokenID]; t.ID != "" && a.seesTargetToken(t) {
-			view.TargetTokenID = t.ID
-		}
 		if t := a.scene.Tokens[active.Request.ActorTokenID]; t.ID != "" && a.seesTargetToken(t) {
 			view.ActorTokenID = t.ID
 		}
@@ -455,14 +519,28 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		}
 		view.History = current.Compound.History
 		if active.Call != nil && step.call != nil {
-			view.Call = projectActionCall(session, active, step.call, view.CanContinue)
+			view.Call = projectActionCall(session, current, active, step.call, view.CanContinue)
 		} else if current.Call != nil {
 			view.Call = &actionCallView{Done: current.Call.Done, Count: current.Call.Count}
 		}
 	}
-	for _, edge := range step.edges {
-		view.Options = append(view.Options, actionProgressOption{ID: edge.id, Name: edge.name})
+	if active.Decision != nil {
+		cancel := view.CanContinue || peerCanReadTrace(a.peer)
+		view.CanCancel = &cancel
+		a.projectChoice(active, step, view)
+	} else {
+		for _, edge := range step.edges {
+			view.Options = append(view.Options, actionProgressOption{ID: edge.id, Name: edge.name})
+		}
 	}
+	if step.kind == "roll" || active.Decision != nil {
+		a.projectProgressTarget(active.Request, view)
+	}
+	appendProgressPayment(view, current, session)
+	return view
+}
+
+func appendProgressPayment(view *actionProgressView, current *actionProgress, session *Session) {
 	for _, change := range current.Payment {
 		before, bErr := exprScalar(change.Before)
 		after, aErr := exprScalar(change.After)
@@ -475,7 +553,6 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 			view.Payment = append(view.Payment, actionProgressCost{Name: name, Amount: new(big.Rat).Sub(before.num, after.num).RatString()})
 		}
 	}
-	return view
 }
 
 func pendingActionViews(session *Session, p *peer) []*actionProgressView {
@@ -539,8 +616,11 @@ func validatePendingActions(session *Session) error {
 			current.SceneID == "" || current.Request.ActionID == "" || current.Request.CharacterID == "" ||
 			current.Version == 0 || current.Version > maxProgressVersion || current.Step < 0 || current.Step >= maxActionSteps ||
 			current.StepID == "" || current.Status != "waiting" || current.Deadline.IsZero() || owners[current.OwnerID] ||
-			len(current.Results) > maxCompoundResults || current.Compound == nil && len(current.Results) > 2*maxActionSteps || len(current.Params) > 0 || len(current.Rolls) > maxActionSteps || !validPendingCheck(current) || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) || !validSavedSpatialEffects(current.SpatialEffects) {
+			len(current.Results) > maxCompoundResults || len(current.Params) > 0 || len(current.Rolls) > maxActionSteps || !validPendingCheck(current, session.Ruleset.actionPlans[current.Request.ActionID]) || !validPendingChoice(current) || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) || !validSavedSpatialEffects(current.SpatialEffects) {
 			return fmt.Errorf("invalid pending action %q", id)
+		}
+		if len(current.Locals) != 0 && !validSavedStepLocals(session.Ruleset.actionPlans[current.Request.ActionID], current) {
+			return fmt.Errorf("invalid saved locals in action %q", id)
 		}
 		if current.Compound == nil {
 			for _, value := range current.Results {

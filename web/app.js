@@ -23,7 +23,7 @@ import {groupSheetActionSources,knownActionFormula,shortActionFormula} from './a
 import {createInventoryCreator} from './inventory/inventory-creator.js';
 import {renderReactionCard} from './actions/reaction-card.js';
 import {installActionHint,setActionBlock} from './actions/action-hint.js';
-import {actionFormulaPreviews,actionPreviewForSource} from './actions/action-preview-index.js';
+import {actionFormulaPreviews,actionPreviewForSource,hasVariableRollMode,visibleActionPhases} from './actions/action-preview-index.js';
 import {canPatchCharacterSnapshot} from './characters/character-live-update.js';
 import {normalizeSheetSearch,searchCharacterSheet} from './characters/character-search.js';
 import {currentStackAction,itemStacks} from './characters/item-stacks.js';
@@ -50,7 +50,7 @@ import {motionInput,rememberTurn,resumeMotionSequence,normalizeHeading,headingSt
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters/characters.js';
 import {DefinitionsEditor} from './rules/definitions.js';
 import {ActionTargetPicker,displayRulesetValue,actionFeedback,actionStartBlocked,modeStartReason,preparationBlock,fixedPriceReason,localActionBudgetError,localActionTargeting,preparationRadius,preparationQuoteForRadius,selectedPreparationRadius,activeActionCostOptions,selectableActionModes,preparationModesFor,actionCostPresentation,previewActionAllowed} from './rules/ruleset-sheet.js';
-import {ActionProgressPanel,phaseFormula,actionTargetProgressChanged} from './actions/action-progress.js';
+import {ActionProgressPanel,phaseFormula,formatRuleDistances,actionTargetProgressChanged} from './actions/action-progress.js';
 import {RollHUD} from './actions/roll-hud.js';
 import {CharacterTracePanel} from './characters/character-trace.js';
 import {collectStatDependencies,catalogDefinitionFields,catalogDerivedFields,catalogActionEntries,catalogFullPath,catalogParentPath} from './rules/stat-catalog.js';
@@ -61,7 +61,7 @@ import {ActionVisualGate,ObjectReactionGate,ActionPresentationReady,receiveChara
 import {movementImpactTime,ActionImpacts} from './actions/action-impacts.js';
 import {derivedDisplayName,humanTargetName} from './rules/ruleset-presentation.js';
 import {ActionTraceJournal} from './actions/action-trace-journal.js';
-import {ActionReferencePanel,renderActionReference} from './actions/action-reference.js';
+import {itemActionPresentation,ActionReferencePanel,renderActionReference} from './actions/action-reference.js';
 import {EffectReferencePanel,characterEffectsFromSnapshot,effectCounts,effectDefinitionId,effectKey,effectMatches,renderEffectCard,renderEffectRow} from './characters/character-effects.js';
 import {ResourceOverlayEditor} from './characters/resource-overlay-editor.js';
 import {presetDraft,presetDraftChanged,presetSavePayload} from './rules/preset-sheet.js';
@@ -476,6 +476,7 @@ function updateJournalHistoryButton(){journalHistoryButton.hidden=!actionTraceJo
 let actionGeneration=null;
 dice.presentCheck=event=>actionProgressPanel.rollHUD.present(event);
 const actionProgressPanel=new ActionProgressPanel($('stage'),{
+ distanceUnit:()=>settingsOf(state).unit,
  rollHUD:new RollHUD(document.body,async(id,signal)=>{
   const token=state?.tokens?.[id];
   const key=token&&avatarKey(token.asset||state.tokenListAvatars?.[id],token.appearance);
@@ -532,6 +533,7 @@ function enqueueAction(sceneId,action,firstRollId){
 }
 let targetHover=null;
 const actionTargetPicker=new ActionTargetPicker(enqueueAction,toast);
+let nextActionAdmission=0;
 const objectMasks=new ObjectMasks(),assignmentMasks=new ObjectMasks(4*1024*1024,256,true);let hoveredObject='';
 const objectContext=()=>state?.scene?.id||'';
 async function readSceneObject(scene,id){const query=new URLSearchParams({session:credentials.session,scene,id});const res=await diagnosticFetch(`/api/scene/object?${query}`,{headers:campaignHeaders(),cache:'no-store'});if(!res.ok)throw Error(await res.text());return res.json();}
@@ -1690,9 +1692,11 @@ function connect(){
     acceptMovementGuides(msg);state.mapTools=msg.mapTools;state.initiative=msg.initiative;actionProgressPanel.setManeuver(state.initiative?.maneuver,state.initiative?.preparations);if(actionTargetPicker.request?.preparation&&actionTargetPicker.request.preparation.turnId!==state.initiative?.turnId)actionTargetPicker.close();combatHudUpdateSeq.applied=++combatHudUpdateSeq.received;state.combatHud=msg.combatHud;
     if(msg.combatSettings!==undefined)state.combatSettings=msg.combatSettings;
    if(priorInitiative?.inCombat!==state.initiative?.inCombat)sceneUI.updateIndicators(state.initiative?.inCombat);
-    if(snapshot&&(priorError!==combatTokenError(state,token)||priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode||actionCardsChanged(priorInitiative,state.initiative)))renderCharacterPanel();
+    const unitChanged=priorUnit!==state.mapTools?.unit;
+    if(snapshot&&(unitChanged||priorError!==combatTokenError(state,token)||priorInitiative?.inCombat!==state.initiative?.inCombat||priorInitiative?.settingsRevision!==state.initiative?.settingsRevision||priorInitiative?.actionRollMode!==state.initiative?.actionRollMode||actionCardsChanged(priorInitiative,state.initiative)))renderCharacterPanel();
     else if(token&&priorInitiative?.active!==state.initiative?.active)refreshCharacterCombatNotice(sheetSnapshot());
-    cancelStaleMovement();if(priorUnit!==state.mapTools?.unit)refreshMovementSheet();
+    cancelStaleMovement();
+    if(unitChanged){refreshMovementSheet();if(!snapshot)actionProgressPanel.render();}
     if(Number.isSafeInteger(msg.revision))state.revision=Math.max(state.revision,msg.revision);
     $('revision').textContent=`Ревизия ${state.revision}`;mapTools.refreshUI();settingsCenter.refresh('map','access','combat');objectPresentation.refreshTokenEffects();dirty=true;
    }
@@ -1831,6 +1835,7 @@ function connect(){
   }
   if(msg.type==='snapshot'){
    if(!desiredSceneID||msg.scene.id!==desiredSceneID)return;
+   const decisionUnitChanged=state?.scene.id===msg.scene.id&&state.mapTools?.unit!==msg.mapTools?.unit;
    syncAppearanceCatalog(msg.appearanceCatalog);
    acceptVisionVisual(msg.visionVisual,msg.visionVisualRevision);msg.visionVisual=visionVisual;
    const battleChanged=state?.scene.id===msg.scene.id&&state.battleContext!==msg.battleContext;
@@ -1901,6 +1906,7 @@ function connect(){
     if(selected!==active)select(active,false,true);
    }
    if(selected&&!navigationToken(selected))select(null,false,true);else if(selected||state.activeTokenId)syncCharacterWatch();reconcileAssetSelection();renderPanels();
+   if(decisionUnitChanged)actionProgressPanel.render();
   if(pendingSheetToken){
    if(!isEditorView()&&selected===state.activeTokenId&&selected===pendingSheetToken&&sheetAvailable(navigationToken(selected),false,state.you.id,state.playerPreview,state.activeTokenId))sceneUI.show('sheet');
    pendingSheetToken='';
@@ -1929,7 +1935,7 @@ function connect(){
    regionInFlight=false;transitionFollow=null;pendingActiveFocus='';pendingSheetToken='';if(msg.operation==='playerPreview'){preferredPlayerPreview=!!state?.playerPreview;previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;renderInteractionMode();}if(msg.operation==='activeToken'&&pendingActiveSwitch&&state){state.activeTokenId=pendingActiveSwitch.activeTokenId;state.currentFloorId=pendingActiveSwitch.floorId;currentFloorID=pendingActiveSwitch.floorId;camera=cameraFromCenter(pendingActiveSwitch.center,workspaceSize);scheduleViewportSave();rememberActiveToken(state.scene.id,state.activeTokenId||'');pendingActiveSwitch=null;renderPanels();send({type:'sync'});dirty=true;}diag('warn','protocol.rejected',{preview:!!state?.playerPreview,published:state?.scene?.published,region:!!state?.region,operation:msg.operation,error_code:msg.errorCode,server_reason:msg.diagnosticReason||'unclassified_error',scene:state?.scene?.id});toast(msg.message);if(drag?.type==='pan')endMapPan();drag=null;if(!state&&desiredSceneID){desiredSceneID='';screens.visit(credentials.session,'',true);scenes.showHome();}return;
   }
   // Older clients may still use the server target-preview protocol.
-  if(msg.type==='actionTargets')return;
+  if(msg.type==='actionTargets'){actionTargetPicker.updateAdmissions(msg);return;}
   if(msg.type==='actionProgressSync'||msg.type==='actionProgress'){
    const aim=actionTargetPicker.request?.action;
    if(msg.sceneId===state?.scene.id&&actionTargetProgressChanged(aim,msg))actionTargetPicker.close();
@@ -3219,10 +3225,11 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
   const targeting=localActionTargeting(snapshot,fields,source,selector,state);
   if(targeting.spatial&&(!actorToken||actorToken.floorId!==currentFloorID)){reject('Выберите токен исполнителя на текущем этаже','local_actor_unavailable');return;}
   if((fields.range||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
-  const staged=!!actionPreviewForSource(snapshot,choice.actionId,source)?.staged;
+  const actionPreview=actionPreviewForSource(snapshot,choice.actionId,source);
+  const staged=!!actionPreview?.staged,admission=actionPreview?.targetAdmission?++nextActionAdmission:undefined;
   const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
   if(objectID){if(selector!=='select(object)'||staged||!isSceneObject(state.elements?.[objectID]||state.elementCatalog?.[objectID]))return reject('Действие или объект недоступны','local_target_unavailable');mapTools.deactivate();actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,{...action,target:{elementId:objectID}},firstRollId))toast('Действие недоступно');return;}
-  mapTools.deactivate();if(actionTargetPicker.open(sceneId,action,selector,{...targeting,required:staged,modeName:mode?.name,submit})){if(door&&selector==='select(door)')actionTargetPicker.chooseDoor(door);else canvas.focus();}
+  mapTools.deactivate();if(actionTargetPicker.open(sceneId,action,selector,{...targeting,required:staged,modeName:mode?.name,submit,admission})){if(admission&&!send({type:'actionTargets',sceneId,seq:admission,action})){actionTargetPicker.close('send_failed');toast('Действие недоступно');return;}if(door&&selector==='select(door)')actionTargetPicker.chooseDoor(door);else canvas.focus();}
  }else{actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,action,firstRollId))toast('Действие недоступно');}
 }
 const expandedActionSources=new Map();
@@ -3245,19 +3252,21 @@ function refreshCharacterCombatNotice(snapshot){
  notice.textContent=reason;notice.hidden=!reason;
 }
 function setActionModePrice(output,snapshot,mode,preview,showFree){
- renderActionCostChips(output,actionCostPresentation({mode,preview,snapshot,initiative:state?.initiative,showFree}));
+ renderActionCostChips(output,actionCostPresentation({mode,preview,snapshot,initiative:state?.initiative,showFree,movementSettings:settingsOf(state)}));
 }
 function allBlocked(reasons){
  if(!reasons.length||reasons.some(reason=>!reason))return '';
  return reasons.every(reason=>reason===reasons[0])?reasons[0]:'Нет доступных способов выполнения';
 }
 function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShortcut=false){
- const inspect=canInspectAction(snapshot)||!!snapshot.actions?.[choice.actionId]?.v04,id=choice.actionId,name=snapshot.actions?.[id]?.name||id;
+ const inspect=canInspectAction(snapshot)||!!snapshot.actions?.[choice.actionId]?.v04,id=choice.actionId;
+ const presentation=itemActionPresentation(snapshot,id,choice.sourceId),name=presentation?.name||snapshot.actions?.[id]?.name||id;
  const shortcuts=!fromShortcut&&inspect&&snapshot.permissions?.edit&&!state?.playerPreview?workspaceMenus?.shortcuts:null;
  const preview=actionPreviewForSource(snapshot,id,choice.sourceId);
  const costFields=catalogDefinitionFields(snapshot.actions?.[id]),rule=costFields.reaction,onlyReaction=rule?.only===true;
  const actor=actionActorToken(snapshot),prepared=rule&&actor&&state?.initiative?.preparations?.find(p=>p.tokenId===actor.id&&p.actionId===id&&(p.sourceId||'')===(choice.sourceId||''));
- const phases=(preview?.phases||[]).filter(phase=>phase.kind!=='target'),inlinePhases=inspect&&phases.length>0&&!onlyReaction;
+ const phases=visibleActionPhases(preview?.phases);
+ const inlinePhases=inspect&&!onlyReaction&&preview?.phases?.some(phase=>phase.kind!=='target');
  const manual=state?.initiative?.actionRollMode==='manual';
  const unequipped=!!item&&!item.equipped;
  const row=document.createElement(inspect?'div':'button');
@@ -3267,6 +3276,13 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
  const title=document.createElement('span');title.textContent=name;heading.append(title);
  const content=document.createElement(inspect?'button':'span');content.className='character-source-roll-content';
  content.append(heading);
+ const description=presentation?.description||costFields.description;
+ if(costFields.range&&description&&phases.some(hasVariableRollMode)){
+  const note=document.createElement('small');note.className='muted';
+  const firstSentence=description.split(/(?<=[.!?])\s+/u,1)[0];
+  note.textContent=formatRuleDistances(firstSentence,settingsOf(state).unit);
+  content.append(note);
+ }
  let reference;
  if(inspect){
   reference=document.createElement('button');reference.type='button';reference.className='action-reference-trigger action-reference-info';
@@ -3317,7 +3333,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
    row.priceReason=fixedPriceReason(snapshot,options,initiative,navigationToken,isEditorView());
    startReason||=row.priceReason;
   }
-  const presentation=actionCostPresentation({preview,snapshot,initiative:state?.initiative,options,declaredCost});
+  const presentation=actionCostPresentation({preview,snapshot,initiative:state?.initiative,options,declaredCost,movementSettings:settingsOf(state)});
   renderActionCostChips(costs,presentation);
   if(!costs.hidden)standaloneCosts=costs;
  }
@@ -3445,7 +3461,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
  }
  if(inlinePhases){
   const slot=document.createElement('div');slot.className='character-action-phases';
-  actionProgressPanel.attach(slot,{characterId:snapshot.characterId,actionId:id,sourceId:choice.sourceId||'',phases,disabled:unavailable,startBlocked,blockReason,manual,
+  actionProgressPanel.attach(slot,{characterId:snapshot.characterId,actionId:id,sourceId:choice.sourceId||'',phases:preview.phases,disabled:unavailable,startBlocked,blockReason,manual,
    start:phase=>{
     const phaseId=phase.kind==='roll'?phase.id:undefined;
     if(chooser){firstRollId=phaseId;showChooser(true,true);}else start(modes[0],phaseId);
@@ -5415,6 +5431,9 @@ function drawSpatialGuide(previewConeDrawn){
   const source=actionGuideSource(),target=actionGuideTarget(targetHover);
   if(source&&target&&source.floorId===currentFloorID&&(!target.floorId||target.floorId===currentFloorID)){
    const aim=actionGuideStatus(targetHover);
+   if(targetHover.token&&!actionTargetPicker.acceptsTarget(targetHover.token.characterInstanceId,targetHover.token.id)){
+    aim.allowed=false;aim.label='Цель недоступна';aim.meters=null;
+   }
    options.aim=true;options.startRadius=source.size*camera.scale/2;options.color=aim.allowed?(aim.modified?paint.warning:paint.ok):paint.bad;
    if(!aim.allowed&&!aim.blocked)options.notice={name:'Прицеливание',text:aim.meters===null?aim.label:'Цель вне дальности'};
    if(targetHover.token)options.radius=target.size*camera.scale/2+7;

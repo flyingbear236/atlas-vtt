@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -199,6 +200,9 @@ func evaluateCallFields(fields []callExpression, bindings map[string]any, parent
 		if err := bindFrameValues(bindings, "param", parent.Params); err != nil {
 			return nil, err
 		}
+		if err := bindFrameValues(bindings, "local", parent.Locals); err != nil {
+			return nil, err
+		}
 		if err := bindFrameValues(bindings, "result", parent.Results); err != nil {
 			return nil, err
 		}
@@ -223,11 +227,65 @@ func evaluateCallFields(fields []callExpression, bindings map[string]any, parent
 	return values, nil
 }
 
+// Resolve eligible object types once on import. Follow only same-source edges
+// from direct public grants, keeping explicit candidate restrictions in force.
+func compileInheritedSources(plans map[string]compiledAction, objects map[string]*defs.RulesetFields) (map[string]map[string]bool, error) {
+	grants := map[string]map[string]bool{}
+	for objectID, object := range objects {
+		seen := map[string]bool{}
+		var visit func(string)
+		visit = func(id string) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			for _, step := range plans[id].steps {
+				if step.call == nil || step.call.source != "same" {
+					continue
+				}
+				for _, candidate := range step.call.candidates {
+					if len(candidate.objects) != 0 && !slices.Contains(candidate.objects, objectID) {
+						continue
+					}
+					if candidate.inheritedObjects != nil {
+						candidate.inheritedObjects[objectID] = true
+					}
+					visit(candidate.actionID)
+				}
+			}
+		}
+		for _, id := range rulesetGrantIDs(object.Values()["actions"]) {
+			if plan := plans[id]; !plan.callOnly && (plan.inheritsSource || plan.hasLocals) {
+				visit(id)
+			}
+		}
+		for id := range seen {
+			if grants[id] == nil {
+				grants[id] = map[string]bool{}
+			}
+			grants[id][objectID] = true
+		}
+	}
+	for _, id := range defs.SortedIDs(plans) {
+		for _, step := range plans[id].steps {
+			if step.call == nil {
+				continue
+			}
+			for _, candidate := range step.call.candidates {
+				if candidate.inheritedObjects != nil && len(candidate.inheritedObjects) == 0 {
+					return nil, fmt.Errorf("action.%s step %s candidate %s: inherit_source requires a same-source path from an object granting the public action", id, step.id, candidate.id)
+				}
+			}
+		}
+	}
+	return grants, nil
+}
+
 // A shared body must type-check for every item on the candidate allowlist.
 // The ordinary expression compiler intentionally leaves open item fields
 // dynamic. Recheck just source-dependent programs against concrete defaults
 // during import. Outgoing arguments belong to the selected child's source.
-func (c *expressionCompiler) checkCallSources(plans map[string]compiledAction, objects map[string]*defs.RulesetFields) error {
+func (c *expressionCompiler) checkCallSources(plans map[string]compiledAction, objects map[string]*defs.RulesetFields, grants map[string]map[string]bool) error {
 	reads := map[string][]string{}
 	for key, site := range c.sites {
 		if site.argument || !strings.HasPrefix(site.owner, "action.") {
@@ -242,20 +300,31 @@ func (c *expressionCompiler) checkCallSources(plans map[string]compiledAction, o
 	}
 	registry := EffectiveRegistry{Objects: objects}
 	for _, id := range defs.SortedIDs(plans) {
+		for _, obj := range defs.SortedIDs(grants[id]) {
+			fields := registry.itemBindings(InventoryItem{ObjectID: obj, Equipped: true})
+			if err := c.checkSourceVariant(plans[id], fields, reads["action."+id]); err != nil {
+				return fmt.Errorf("object.%s grants action.%s: %w", obj, id, err)
+			}
+		}
 		for i, s := range plans[id].steps {
 			if s.call == nil {
 				continue
 			}
 			for j, candidate := range s.call.candidates {
 				child := plans[candidate.actionID]
-				if len(child.params) == 0 && len(child.returns) == 0 {
+				if candidate.inheritedObjects == nil && len(child.params) == 0 && len(child.returns) == 0 && !child.hasLocals {
 					continue
 				}
-				keys := reads["action."+candidate.actionID]
+				keys := slices.Clone(reads["action."+candidate.actionID])
 				for _, arg := range candidate.args {
 					keys = append(keys, "action."+id+"."+arg.program.traceName)
 				}
 				variants := candidate.objects
+				if candidate.inheritedObjects != nil {
+					variants = defs.SortedIDs(candidate.inheritedObjects)
+				} else if s.call.source == "same" && len(variants) == 0 && len(grants[id]) != 0 {
+					variants = defs.SortedIDs(grants[id])
+				}
 				if len(variants) == 0 {
 					variants = []string{""}
 				}

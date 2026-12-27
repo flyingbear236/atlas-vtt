@@ -14,19 +14,20 @@ import (
 // applying its consequences. Previews are projected from the same actor state
 // as the character sheet, so changing equipment requires no dependency index.
 type ActionPreview struct {
-	ActionID       string                `json:"actionId"`
-	SourceID       string                `json:"sourceId,omitempty"`
-	Formula        string                `json:"formula,omitempty"`
-	Parts          []ActionPreviewPart   `json:"parts,omitempty"`
-	Notes          []string              `json:"notes,omitempty"`
-	Named          []ActionPreview       `json:"named,omitempty"`
-	Label          string                `json:"label,omitempty"`
-	Modes          []actionModePreview   `json:"modes,omitempty"`
-	ItemSpends     []itemSpendView       `json:"itemSpends,omitempty"`
-	Staged         bool                  `json:"staged,omitempty"`
-	Phases         []actionPhasePreview  `json:"phases,omitempty"`
-	ReactionQuotes []reactionRadiusQuote `json:"reactionQuotes,omitempty"`
-	work           int
+	TargetAdmission bool                  `json:"targetAdmission,omitempty"`
+	ActionID        string                `json:"actionId"`
+	SourceID        string                `json:"sourceId,omitempty"`
+	Formula         string                `json:"formula,omitempty"`
+	Parts           []ActionPreviewPart   `json:"parts,omitempty"`
+	Notes           []string              `json:"notes,omitempty"`
+	Named           []ActionPreview       `json:"named,omitempty"`
+	Label           string                `json:"label,omitempty"`
+	Modes           []actionModePreview   `json:"modes,omitempty"`
+	ItemSpends      []itemSpendView       `json:"itemSpends,omitempty"`
+	Staged          bool                  `json:"staged,omitempty"`
+	Phases          []actionPhasePreview  `json:"phases,omitempty"`
+	ReactionQuotes  []reactionRadiusQuote `json:"reactionQuotes,omitempty"`
+	work            int
 }
 
 type actionPhasePreview struct {
@@ -42,9 +43,22 @@ type actionPhasePreview struct {
 
 func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, actionID string, registry EffectiveRegistry, bindings map[string]any, prefix string, conditional bool) []actionPhasePreview {
 	action := ruleset.actionPlans[actionID]
+	var localBindings map[string]any
 	for i, step := range action.steps {
 		if len(phases) >= maxActionSteps {
 			break
+		}
+		if !step.conditional && len(step.locals) != 0 {
+			if localBindings == nil {
+				localBindings = maps.Clone(bindings)
+				bindings = localBindings
+			}
+			for _, local := range step.locals {
+				frame := ExpressionFrame{Bindings: bindings}
+				if value, err := frame.Evaluate(local.program); err == nil && value.typ == local.typ {
+					localBindings[rulesource.Path([]string{"local", local.name})] = value.scalar()
+				}
+			}
 		}
 		phase := actionPhasePreview{ID: prefix + step.id, Name: step.name, Kind: step.kind, Description: step.description, Conditional: conditional || step.conditional}
 		switch step.kind {
@@ -57,6 +71,11 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 			}
 		case "roll":
 			if step.check != nil && step.check.role == "target" {
+				phases = append(phases, phase)
+				continue
+			}
+			if step.check != nil && step.check.pools[0] != nil {
+				phase.Parts = step.check.pools[0].preview(bindings)
 				phases = append(phases, phase)
 				continue
 			}
@@ -86,7 +105,7 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 			if !step.call.asks() {
 				candidate := step.call.candidates[0]
 				childBindings := bindings
-				if step.call.source == "none" || step.call.target == "none" || len(action.params) > 0 || len(candidate.args) > 0 {
+				if localBindings != nil || step.call.source == "none" || step.call.target == "none" || len(action.params) > 0 || len(candidate.args) > 0 {
 					childBindings = maps.Clone(bindings)
 					if step.call.source == "none" {
 						delete(childBindings, "source")
@@ -116,6 +135,9 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 						delete(childBindings, rulesource.Path([]string{"param", key}))
 					}
 					maps.Copy(childBindings, known)
+				}
+				if localBindings != nil {
+					maps.DeleteFunc(childBindings, func(key string, _ any) bool { return strings.HasPrefix(key, "local.") })
 				}
 				from := len(phases)
 				phases = appendActionPhases(phases, ruleset, candidate.actionID, registry, childBindings, phase.ID+"\x00", phase.Conditional)
@@ -310,7 +332,9 @@ func reactionRadiusPreviews(ruleset RulesetSnapshot, actionID string, action com
 			q.Result.ItemSpends = itemSpendPreviews(action, frame, registry, item)
 		}
 		rollEffects := state.activeEffects.forTarget("action." + actionID + ".roll")
-		if roll := ruleset.expressions["action."+actionID+".roll"]; roll != nil {
+		if action.pool != nil {
+			q.Result.Parts = action.pool.preview(frame.Bindings)
+		} else if roll := ruleset.expressions["action."+actionID+".roll"]; roll != nil {
 			appendPreviewExpression(&q.Result, roll.root, frame, registry, 1)
 			appendPreviewEffects(&q.Result, rollEffects, frame, registry)
 		}
@@ -369,7 +393,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		if !ok {
 			continue
 		}
-		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0}
+		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0, TargetAdmission: action.targetWhen != nil}
 		bindings := base
 		if action.selector == "self" {
 			bindings = self
@@ -407,7 +431,10 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		}
 		// Never evaluate the roll program: doing so would draw random dice.
 		rollEffects := state.activeEffects.forTarget("action." + choice.ActionID + ".roll")
-		if roll != nil {
+		if action.pool != nil {
+			preview.Parts = action.pool.preview(frame.Bindings)
+			preview.Formula = ""
+		} else if roll != nil {
 			appendPreviewExpression(&preview, roll.root, frame, registry, 1)
 			appendPreviewEffects(&preview, rollEffects, frame, registry)
 		}
@@ -430,7 +457,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 			}
 		}
 		preview.ReactionQuotes = reactionRadiusPreviews(ruleset, choice.ActionID, action, bindings, state, registry, items[choice.SourceID])
-		if preview.Staged || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 || len(preview.ItemSpends) > 0 || len(preview.ReactionQuotes) > 0 {
+		if preview.Staged || preview.TargetAdmission || roll != nil || len(preview.Named) > 0 || len(preview.Modes) > 0 || len(preview.ItemSpends) > 0 || len(preview.ReactionQuotes) > 0 {
 			previews = append(previews, preview)
 		}
 	}

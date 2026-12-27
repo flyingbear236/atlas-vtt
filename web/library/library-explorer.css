@@ -66,6 +66,7 @@
 .lb-check{display:block;font-size:12px;margin:4px 0;overflow-wrap:anywhere}
 .lb-conflict{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0;overflow-wrap:anywhere}
 .lb-import-report{white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto}
+.lb-import-status:empty,.lb-import-advanced .lb-import-report:empty{display:none}
 @media(max-width:700px){.lb-columns{grid-template-columns:minmax(0,1fr)}
 .lb-left,.lb-right{max-height:260px}
 .lb-columns.gallery .lb-left{max-height:60vh}

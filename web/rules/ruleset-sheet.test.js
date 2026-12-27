@@ -42,6 +42,21 @@ const initiative={inCombat:true,active:'actor',entries:[{tokenId:'actor'},{token
 const snapshot={characterId:'beef',statDefinitions:{time:{budget:true},ammo:{budget:true}},effective:{statValues:{'stat.time.cost_multiplier':1},resources:{time:{current:{type:'number',value:6},initial:{type:'number',value:6}},ammo:{current:{type:'integer',value:2},initial:{type:'integer',value:10}}}},itemDetails:{gun:{fields:[{path:['max_range'],value:'80'},{path:['blast_radius'],value:'5'}]}}};
 const budget=(fields,turn=initiative,sheet=snapshot,lookup=tokenFor,complete=true)=>localActionBudgetError(sheet,fields,turn,lookup,complete);
 
+test('a filtered action waits for the current admissions and checks the chosen token',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('scene',action,'select(character)',{spatial:true,admission:4});
+ const targets=[{characterId:'victim',tokenId:'right'}];
+ picker.choose('victim','right');
+ assert.deepEqual(executions,[]);
+ assert.equal(picker.updateAdmissions({sceneId:'scene',seq:3,targets}),false);
+ assert.equal(picker.updateAdmissions({sceneId:'elsewhere',seq:4,targets}),false);
+ assert.equal(picker.updateAdmissions({sceneId:'scene',seq:4,targets}),true);
+ picker.choose('victim','wrong');
+ assert.deepEqual(executions,[]);
+ picker.choose('victim','right');
+ assert.deepEqual(executions,[['scene',{...action,target:{characterId:'victim'},targetTokenId:'right'}]]);
+});
+
 test('resource notices hide internal operation names and distinguish other failures',()=>{
  const text='Действие недоступно. Не хватает ресурса для выполнения.';
  for(const message of ['cost: недостаточно ресурсов для действия','недостаточно ресурсов для действия',budget({cost:{ammo:3}})])assert.equal(actionFeedback(message),text);
@@ -216,6 +231,21 @@ test('named ways show server prices and resource shortages while omitting inappl
  assert.deepEqual(present(cheap,false,{showFree:true}).groups,[[{text:'Без затрат'}]]);
  assert.match(present(unknown,true).reason,/проверяется/);
  assert.equal(present(cheap,undefined).groups[0][0].text,'Стоимость при выполнении');
+});
+
+test('action prices display movement in scene units and check availability in millimeters',()=>{
+ const sheet={
+  statDefinitions:{walk:{name:'Перемещение',movement:true},ammo:{name:'Стрелы'}},
+  effective:{resources:{walk:{current:{value:4571},initial:{value:9144}}}}
+ };
+ const mode={combat:{costKnown:true,costs:[{statId:'walk',amount:'4572'},{statId:'ammo',amount:'1'}]}};
+ const quote=unit=>actionCostPresentation({mode,snapshot:sheet,initiative:{inCombat:true},movementSettings:{unit}}).groups[0];
+ assert.deepEqual(quote('ft'),[{text:'Перемещение −15 фт',insufficient:true},{text:'Стрелы −1',insufficient:false}]);
+ assert.equal(quote('m')[0].text,'Перемещение −4,572 м');
+ sheet.effective.resources.walk.current.value=4572;
+ assert.equal(quote('ft')[0].insufficient,false);
+ const fixed=actionCostPresentation({snapshot:sheet,options:[{walk:4572}],movementSettings:{unit:'cm'}});
+ assert.equal(fixed.groups[0][0].text,'Перемещение −457,2 см (баз.)');
 });
 
 test('the chosen way and source survive local targeting with no trusted price in the request',t=>{

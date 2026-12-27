@@ -1,0 +1,41 @@
+# Minimal КС2 load control from ATLAS Mechanics v4.7, stage 1.6.
+# Uses the item and magazine fields of ATLAS-CS2-v15-bestiary-folders.toml.
+[stat.seconds]
+type = "number"
+default = 6.0
+resource = true
+budget = true
+cost_scope = "combat"
+refill = "turn_start"
+
+[stat.movement]
+type = "integer"
+default = 12000
+resource = true
+movement = true
+cost_scope = "combat"
+refill = "turn_start"
+
+[action.shot]
+name = "Одиночный выстрел"
+target = "select(character)"
+modes.use = {name="Выстрел", cost={seconds=2.75}, requirements=[{when="source.stock.loaded > 0", message="Магазин пуст"}]}
+roll = "1d100"
+apply = {path="source.stock.loaded", formula="value - 1"}
+outcomes = [{id="hit", name="Попадание", when="roll <= 70"}, {id="miss", name="Промах"}]
+
+[object.famas]
+name = "FAMAS"
+stock = {loaded=25, reserve=4}
+resource_fields = {"stock.loaded"="Патроны", "stock.reserve"="Магазины"}
+actions = ["action.shot"]
+
+[character.shooter]
+name = "Стрелок"
+[[character.shooter.inventory]]
+id = "famas"
+object = "object.famas"
+equipped = true
+
+[character.target]
+name = "Цель"

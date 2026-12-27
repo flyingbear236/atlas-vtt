@@ -1,7 +1,11 @@
 import {humanTargetName} from '../rules/ruleset-presentation.js';
 import {catalogActionRules,catalogActionSource,catalogDefinitionFields,catalogFullPath} from '../rules/stat-catalog.js';
-import {actionFormulaPreviews,actionPreviewForSource} from './action-preview-index.js';
+import {actionFormulaPreviews,actionPreviewForSource,visibleActionPhases} from './action-preview-index.js';
 import {reactionCardModel} from './reaction-card.js';
+
+export function itemActionPresentation(snapshot, actionId, sourceId) {
+ return snapshot?.itemDetails?.[sourceId]?.actionUI?.[actionId];
+}
 
 // The catalogue and the floating inspector consume the same model and DOM.
 export function actionReferenceModel(definition,group=null){
@@ -21,6 +25,9 @@ function referencePreview(snapshot,id,sourceID){
 }
 export function renderActionReference(definition,group=null,detailed=true,snapshot=null,sourceID=null){
  const data=actionReferenceModel(definition,group);
+ const presentation=itemActionPresentation(snapshot,definition?.id,sourceID);
+ if(presentation?.name)data.name=presentation.name;
+ if(presentation?.description)data.description=presentation.description;
  const root=document.createElement('div');root.className='action-reference-content';
  const heading=document.createElement('h3');heading.textContent=data.name;
  const path=document.createElement('p');path.className='action-reference-id';path.textContent=data.id;
@@ -50,8 +57,8 @@ export function renderActionReference(definition,group=null,detailed=true,snapsh
   }
   info.append(table);
  }
- const phases=preview?.phases?.filter(phase=>phase.kind!=='target');
- if(phases?.length){
+ const phases=visibleActionPhases(preview?.phases);
+ if(phases.length){
   const title=document.createElement('h4');title.textContent='Этапы';info.append(title);
   const list=document.createElement('ul');list.className='action-reference-phases';
   for(const phase of phases){

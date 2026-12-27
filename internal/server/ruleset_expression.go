@@ -499,6 +499,7 @@ type ExpressionFrame struct {
 	traceEffect        func(*activeDefinition, EffectGrant, exprValue, exprValue)
 	traceSkip          func(*activeDefinition, string)
 	effectOverrides    map[string]map[string]int64
+	faceCapture        *actionFaceCapture
 	diceTrace          *[]dice.DiceGroup
 	observeStep        func(ActionTraceStep)
 	activeStep         *ActionTraceStep
@@ -861,6 +862,11 @@ func (f *ExpressionFrame) evalFunction(n *exprNode) (exprValue, error) {
 			return exprValue{}, fmt.Errorf("byte %d: %s argument %d requires %s, got %s", n.offset, n.op, i+1, want, v.typ)
 		}
 		args[i] = v
+	}
+	if f.faceCapture != nil {
+		if order := f.faceCapture.info.pairs[n]; order != "" {
+			f.faceCapture.order = order
+		}
 	}
 	a, b := args[0], args[1]
 	switch n.op {

@@ -27,3 +27,14 @@ export function actionFormulaPreviews(snapshot, actionId) {
 export function actionPreviewForSource(snapshot, actionId, sourceId = '') {
   return indexFor(snapshot).get(actionId)?.sources.get(sourceId || '');
 }
+
+// Conditional decisions and the target's unresolved checks belong to live progress.
+export function hasVariableRollMode(phase) {
+  return phase.notes?.includes('Режим броска зависит от контекста и выбранной цели');
+}
+
+export function visibleActionPhases(phases = []) {
+  return phases.filter(phase => phase.kind !== 'target' &&
+    !(phase.conditional && (phase.kind === 'choice' || phase.kind === 'call' ||
+      phase.kind === 'roll' && !phase.formula && !phase.parts?.length)));
+}

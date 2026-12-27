@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -87,13 +88,14 @@ type inventorySheetEffect struct {
 }
 
 type inventorySheetDetail struct {
-	Stackable      bool                   `json:"stackable,omitempty"`
-	PrimaryTag     string                 `json:"primaryTag,omitempty"`
-	ArtworkAssetID string                 `json:"artworkAssetId,omitempty"`
-	Effects        []inventorySheetEffect `json:"effects,omitempty"`
-	Description    string                 `json:"description,omitempty"`
-	Fields         []inventorySheetField  `json:"fields,omitempty"`
-	Resources      []itemResourceView     `json:"resources,omitempty"`
+	ActionUI       map[string]itemActionPresentation `json:"actionUI,omitempty"`
+	Stackable      bool                              `json:"stackable,omitempty"`
+	PrimaryTag     string                            `json:"primaryTag,omitempty"`
+	ArtworkAssetID string                            `json:"artworkAssetId,omitempty"`
+	Effects        []inventorySheetEffect            `json:"effects,omitempty"`
+	Description    string                            `json:"description,omitempty"`
+	Fields         []inventorySheetField             `json:"fields,omitempty"`
+	Resources      []itemResourceView                `json:"resources,omitempty"`
 }
 
 func inventoryDetailsForSheet(registry EffectiveRegistry, items []InventoryItem, directGrants ...EffectGrant) map[string]inventorySheetDetail {
@@ -138,6 +140,9 @@ func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, ef
 		if mechanics := registry.mechanics; mechanics != nil {
 			compiled := mechanics.objects[item.ObjectID]
 			detail.Stackable = compiled.stackable
+			if !effectsOnly {
+				detail.ActionUI = compiled.actionUI
+			}
 			if len(compiled.effects) > 0 && (!effectsOnly || item.Equipped) {
 				overrides := map[string]int64{}
 				if item.Fields != nil {
@@ -205,7 +210,7 @@ func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, ef
 			detail.Description = strings.ToValidUTF8(detail.Description[:2048], "�")
 		}
 		fields := registry.itemBindings(item)
-		for _, key := range []string{"id", "object", "equipped", "name", "description", "actions", "effects", "effect_overrides", "resource_fields"} {
+		for _, key := range []string{"id", "object", "equipped", "name", "description", "actions", "action_ui", "effects", "effect_overrides", "resource_fields"} {
 			delete(fields, key)
 		}
 		var walk func(map[string]any, []string)
@@ -788,6 +793,16 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 		}
 		combined = append(combined, direct...)
 		direct = nil
+	}
+	if !memberIsGM(member) || len(playerPreview) != 0 && playerPreview[0] {
+		for id, definition := range actions {
+			if definition.V04 != nil && definition.V04.Values()["target_when"] != nil {
+				fields := maps.Clone(definition.V04.Values())
+				delete(fields, "target_when")
+				definition.V04, _ = defs.NewRulesetFields(fields)
+				actions[id] = definition
+			}
+		}
 	}
 	combatRefills, combatCosts := sheetCombatSettings(session, stats, actions)
 	sheetLayout, sheetEntries := session.Ruleset.sheetForCharacter(stats, actions)

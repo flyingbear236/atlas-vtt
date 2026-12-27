@@ -1,5 +1,6 @@
 import {groupSheetActionSources} from '../actions/action-groups.js';
 import {characterEffectsFromSnapshot,effectKey} from './character-effects.js';
+import {itemActionPresentation} from '../actions/action-reference.js';
 import {itemStacks} from './item-stacks.js';
 
 export const normalizeSheetSearch=value=>String(value??'').trim().toLocaleLowerCase('ru').replaceAll('ё','е');
@@ -31,7 +32,8 @@ export function searchCharacterSheet(snapshot,layout,entries,rawQuery){
   if(snapshot.actions?.[id]?.v04&&sources.length){
    const found=sources.filter(choice=>{
     const item=byItem.get(choice.sourceId);
-    return common||matches(query,snapshot.itemNames?.[choice.sourceId],choice.sourceId,item?.objectId);
+    const presentation=itemActionPresentation(snapshot,id,choice.sourceId);
+    return common||matches(query,snapshot.itemNames?.[choice.sourceId],choice.sourceId,item?.objectId,presentation?.name,presentation?.description);
    });
    if(found.length){actionKeys.push(entry.key);choices.push(...found);}
   }else if(common){actionKeys.push(entry.key);fallbackActions.push(entry.key);}

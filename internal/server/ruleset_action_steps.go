@@ -5,6 +5,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"time"
 
 	defs "planar/internal/definition"
 	"planar/internal/rulesource"
@@ -362,19 +363,28 @@ const (
 )
 
 type actionStepEdge struct {
-	id, name string
-	next     int
+	id, name, description, condition string
+	next                             int
+	when                             *Expression
+	cost                             [][]actionCostEntry
+}
+
+type actionChoiceRule struct {
+	role, fallback string
+	timeout        time.Duration
 }
 
 type actionStep struct {
-	outputs                     []callExpression
+	locals, outputs             []callExpression
 	id, kind, name, description string
 	conditional                 bool
 	next                        int
 	edges                       []actionStepEdge
+	choice                      *actionChoiceRule
 	outcomes                    []actionOutcomeCase
 	program                     *Expression
 	check                       *rollRule
+	rollInfo                    *actionRollInfo
 	consequences                actionConsequences
 	call                        *actionCall
 }
@@ -433,7 +443,7 @@ func parseStepChoices(raw any, indices map[string]int, index int) ([]actionStepE
 	edges := make([]actionStepEdge, 0, len(tables))
 	seen := map[string]bool{}
 	for _, table := range tables {
-		if err := defs.CheckStepFields(table, "id name next"); err != nil {
+		if err := defs.CheckStepFields(table, "id name description when cost next"); err != nil {
 			return nil, err
 		}
 		edge := actionStepEdge{}
@@ -451,6 +461,29 @@ func parseStepChoices(raw any, indices map[string]int, index int) ([]actionStepE
 		}
 		if err = defs.ValidateText("name", edge.name, defs.MaxDefinitionNameRunes, false); err != nil {
 			return nil, err
+		}
+		edge.description, err = rulesource.String(table, "description", false)
+		if err != nil {
+			return nil, err
+		}
+		if err := defs.ValidateText("description", edge.description, defs.MaxDefinitionDescriptionRunes, true); err != nil {
+			return nil, err
+		}
+		edge.condition, err = rulesource.String(table, "when", table["when"] != nil)
+		if err != nil {
+			return nil, err
+		}
+		if table["cost"] != nil {
+			cost, err := parseActionCosts(table["cost"], nil)
+			if err != nil || len(cost) != 1 {
+				return nil, fmt.Errorf("choice cost requires one resource table")
+			}
+			for _, entry := range cost[0] {
+				if _, dynamic := entry.raw.(string); dynamic {
+					return nil, fmt.Errorf("choice cost requires fixed resource amounts")
+				}
+			}
+			edge.cost = cost
 		}
 		edge.next, err = nextActionStep(table["next"], indices, index)
 		if err != nil {
@@ -471,7 +504,7 @@ func nextActionStep(raw any, indices map[string]int, index int) (int, error) {
 }
 
 func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) ([]actionStepDefinition, error) {
-	for _, key := range []string{"roll", "outcomes", "var", "apply", "area", "grant", "consume", "message", "door"} {
+	for _, key := range []string{"roll", "pool", "outcomes", "var", "apply", "area", "grant", "consume", "message", "door"} {
 		if _, ok := body[key]; ok {
 			return nil, fmt.Errorf("%s must be declared in steps for a staged action", key)
 		}
@@ -505,6 +538,8 @@ func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) 
 	}
 	inputs := make([]map[string]exprType, len(tables))
 	inputs[0] = map[string]exprType{}
+	localNames := map[string]bool{}
+	checkResults := map[string]bool{}
 	paths := make([]uint32, len(tables))
 	required := ^uint32(0)
 	steps := make([]actionStepDefinition, 0, len(tables))
@@ -517,6 +552,16 @@ func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) 
 			return nil, fmt.Errorf("step %q is unreachable", step.id)
 		}
 		step.available = inputs[i]
+		for _, local := range step.locals {
+			if localNames[local.name] {
+				return nil, fmt.Errorf("step %q locals.%s: duplicate local name; choose a different name", step.id, local.name)
+			}
+			localNames[local.name] = true
+			step.available[localKey(local.name)] = local.typ
+		}
+		if len(localNames) > maxCompoundResults {
+			return nil, fmt.Errorf("step %q: too many local definitions; limit is %d", step.id, maxCompoundResults)
+		}
 		out := step.available
 		if step.kind == "finish" && (len(returns) > 0 || isOutputTable(table["output"])) {
 			step.outputs, err = callExpressions(table["output"], returns, "output")
@@ -539,13 +584,35 @@ func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) 
 		if step.result != "" {
 			out = maps.Clone(out)
 			out[step.id] = step.result
-			if step.check != nil && step.check.success != "" {
-				key := step.check.success
-				_, declared := indices[key]
-				if declared || out[key] != "" {
-					return nil, fmt.Errorf("steps.%d.check.success: duplicate result %q", i, key)
+			if step.check != nil {
+				for _, field := range []struct {
+					field, key string
+					typ        exprType
+				}{
+					{"success", step.check.success, exprBool}, {"opponent_result", step.check.opponentResult, exprNumber},
+				} {
+					if field.key == "" {
+						continue
+					}
+					_, declared := indices[field.key]
+					if declared || checkResults[field.key] || out[field.key] != "" {
+						return nil, fmt.Errorf("steps.%d.check.%s: duplicate result %q", i, field.field, field.key)
+					}
+					checkResults[field.key] = true
+					out[field.key] = field.typ
 				}
-				out[key] = exprBool
+				for n, pool := range step.check.pools {
+					if pool == nil {
+						continue
+					}
+					key := step.id
+					if n == 1 {
+						key = step.check.opponentResult
+					}
+					for _, flag := range pool.flags {
+						out[returnKey(key, flag.id)] = exprBool
+					}
+				}
 			}
 		}
 		// Intersect the phases taken on every route to a join or finish.
@@ -591,8 +658,14 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 	step.id, _ = table["id"].(string)
 	step.kind, _ = table["kind"].(string)
 	step.next = -1
-	allowed := "id kind name description"
+	allowed := "id kind name description locals"
 	var err error
+	if raw, exists := table["locals"]; exists {
+		step.locals, err = parseStepLocals(raw)
+		if err != nil {
+			return step, fmt.Errorf("step %q: %w", step.id, err)
+		}
+	}
 	step.name, err = rulesource.String(table, "name", step.kind == "roll" || step.kind == "choice" || step.kind == "call")
 	if err != nil {
 		return step, err
@@ -613,12 +686,24 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 			return step, fmt.Errorf("target must be the first step of an action with a selected target")
 		}
 	case "roll":
-		allowed += " formula check"
+		allowed += " formula check roll_info pool"
 		step.result, step.input = exprNumber, exprNumber
 		if raw, ok := table["check"]; ok {
 			step.check, err = parseRollRule(raw, selector)
 			if err != nil {
 				return step, fmt.Errorf("check: %w", err)
+			}
+		}
+		if raw, exists := table["pool"]; exists {
+			if step.check == nil {
+				step.check, err = parseRollRule(map[string]any{"role": "actor"}, selector)
+				if err != nil {
+					return step, err
+				}
+			}
+			step.check.pools[0], err = parseRollPool(raw, step.check.role, step.check.compare != "")
+			if err != nil {
+				return step, fmt.Errorf("pool: %w", err)
 			}
 		}
 	case "calculate":
@@ -633,9 +718,12 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 		step.outcomeSpecs, err = parseNamedBranch(table, indices, i)
 		step.result = exprText
 	case "choice":
-		allowed += " options"
+		allowed += " options decision"
 		step.result = exprText
 		step.edges, err = parseStepChoices(table["options"], indices, i)
+		if err == nil {
+			step.choice, err = parseActionChoiceRule(table["decision"], selector, step.edges)
+		}
 	case "call":
 		allowed += " count candidates commit source target optional"
 		step.call, err = parseActionCall(table)

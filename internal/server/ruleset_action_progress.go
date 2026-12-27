@@ -18,7 +18,8 @@ const (
 )
 
 type actionStepRequest struct {
-	RequestID     string `json:"requestId,omitempty"`
+	DiceIDs       []string `json:"diceIds,omitempty"`
+	RequestID     string   `json:"requestId,omitempty"`
 	expired       bool
 	answeredBy    string
 	ExecutionID   string             `json:"executionId"`
@@ -40,16 +41,19 @@ type actionStepValue struct {
 }
 
 type actionNamedRoll struct {
-	Name  string       `json:"name"`
-	Total string       `json:"total"`
-	Math  string       `json:"math,omitempty"`
-	Check *checkResult `json:"check,omitempty"`
+	Info  *acceptedActionDie `json:"info,omitempty"`
+	Name  string             `json:"name"`
+	Total string             `json:"total"`
+	Math  string             `json:"math,omitempty"`
+	Check *checkResult       `json:"check,omitempty"`
 }
 
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
+	OffMap         bool                       `json:"offMap,omitempty"`
 	Params         map[string]actionStepValue `json:"params,omitempty"`
+	SourceObject   string                     `json:"sourceObject,omitempty"`
 	ID             string                     `json:"id"`
 	CampaignID     string                     `json:"campaignId"`
 	SceneID        string                     `json:"sceneId"`
@@ -68,13 +72,16 @@ type actionProgress struct {
 	ModeName       string                     `json:"modeName,omitempty"`
 	Status         string                     `json:"status"`
 	Reason         string                     `json:"reason,omitempty"`
+	Locals         map[string]actionStepValue `json:"locals,omitempty"`
 	Results        map[string]actionStepValue `json:"results,omitempty"`
 	Rolls          []actionNamedRoll          `json:"rolls,omitempty"`
 	Outcomes       []ActionOutcome            `json:"outcomes,omitempty"`
 	Payment        []ActionChange             `json:"payment,omitempty"`
 	PaymentCommit  string                     `json:"paymentCommit,omitempty"`
+	DelegatedShot  bool                       `json:"delegatedShot,omitempty"`
 	Call           *actionCallState           `json:"call,omitempty"`
 	Compound       *actionCompoundState       `json:"compound,omitempty"`
+	Decision       *pendingActionChoice       `json:"decision,omitempty"`
 	Check          *pendingCheck              `json:"check,omitempty"`
 	RollParts      []ActionPreviewPart        `json:"rollParts,omitempty"`
 }
@@ -165,6 +172,7 @@ func (v actionStepValue) binding() (any, bool) {
 }
 
 func (w actionProgress) copyForTransition() *actionProgress {
+	w.Locals = maps.Clone(w.Locals)
 	w.Results = maps.Clone(w.Results)
 	if w.Results == nil {
 		w.Results = map[string]actionStepValue{}
@@ -225,7 +233,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		progress = &actionProgress{
 			ID: id(), CampaignID: r.session.ID, SceneID: r.plan.SceneID, OwnerID: owner, Request: req,
 			Definition: r.session.RegistryRevision, Version: 1, Deadline: r.session.gameNow(r.plan.SceneID, time.Now()).Add(actionStepLifetime),
-			ActionName: r.registry.Actions[req.ActionID].Name, ModeName: r.result.ModeName, Payment: r.result.Payment,
+			ActionName: r.result.actionName, OffMap: r.offMap, SourceObject: r.result.sourceObject, ModeName: r.result.ModeName, Payment: r.result.Payment,
 			SpatialEffects: &r.spatialEffects,
 			InCombat:       r.session.CombatSceneID == r.plan.SceneID,
 			ManualRolls:    r.session.CombatSettings.ActionRollMode == "manual", Results: map[string]actionStepValue{},
@@ -240,21 +248,32 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 	} else {
 		progress = previous.copyForTransition()
 		r.result.ModeID, r.result.ModeName = previous.Request.ModeID, previous.ModeName
+		if err := bindFrameValues(r.frame.Bindings, "local", progress.Locals); err != nil {
+			return "steps", err
+		}
 		if err := bindFrameValues(r.frame.Bindings, "result", progress.Results); err != nil {
 			return "steps", err
 		}
 	}
 	r.result.progress = progress
+	// Use the saved initiative turn, including when a roll resumes after a pause.
+	r.frame.Bindings["combat.turn"] = progress.TurnID
 	for progress.Step >= 0 && progress.Step < len(action.steps) {
 		step := action.steps[progress.Step]
 		// Waiting and resuming are two transitions of a single operation.
-		if r.callContext != nil && (previous == nil || progress.Step != previous.Step) {
-			r.callContext.limits.Ops++
+		entering := previous == nil || progress.Step != previous.Step
+		if r.callContext != nil && entering {
+			r.callContext.limits.Ops += 1 + len(step.locals)
 			if r.callContext.limits.Ops > maxCompoundOps {
 				return step.id, fmt.Errorf("compound operation limit exceeded")
 			}
 		}
 		progress.StepID = step.id
+		if entering && len(step.locals) != 0 {
+			if err := r.freezeStepLocals(progress, step.locals); err != nil {
+				return step.id, err
+			}
+		}
 		next := step.next
 		// Bounds apply to each declared operation in either roll mode.
 		r.frame.steps, r.frame.dice = 0, 0
@@ -281,6 +300,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				break
 			}
 			var roll *ActionExecutionRoll
+			capture := actionFaceCapture{info: step.rollInfo}
 			if step.kind == "roll" {
 				if progress.ManualRolls && input == nil {
 					progress.RollParts = r.rollPreview(step.program, "actor")
@@ -291,9 +311,12 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				input = nil
 				roll = &ActionExecutionRoll{}
 				r.frame.diceTrace = &roll.Dice
+				if step.rollInfo != nil {
+					r.frame.faceCapture = &capture
+				}
 			}
 			value, err := r.frame.Evaluate(step.program)
-			r.frame.diceTrace = nil
+			r.frame.diceTrace, r.frame.faceCapture = nil, nil
 			if err != nil {
 				return step.id, err
 			}
@@ -310,23 +333,28 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				roll.Total = value.num.Num().Int64()
 				roll.Base = roll.Total
 				r.result.Roll = roll
-				named := actionNamedRoll{Name: step.name, Total: frozen.Text}
-				if len(roll.Dice) == 1 && len(roll.Dice[0].Results) == 1 && value.num.IsInt() && additiveDie(step.program.root, 1) == 1 {
+				roll.Info, err = capture.result(roll.Dice, roll.Total, "actor", r.session.Members[owner].Name)
+				if err != nil {
+					return step.id, err
+				}
+				named := actionNamedRoll{Name: step.name, Total: frozen.Text, Info: roll.Info}
+				if roll.Info != nil && roll.Info.Natural != 0 {
+					named.Math = fmt.Sprintf("%d %+d", roll.Info.Natural, roll.Info.Modifier)
+				} else if len(roll.Dice) == 1 && len(roll.Dice[0].Results) == 1 && value.num.IsInt() && additiveDie(step.program.root, 1) == 1 {
 					n := roll.Dice[0].Results[0]
 					named.Math = fmt.Sprintf("%d %+d", n, roll.Total-int64(n))
 				}
 				progress.Rolls = append(progress.Rolls, named)
 			}
 		case "choice":
-			if input == nil {
+			edge, waiting, err := r.resolveChoice(progress, step, input)
+			if err != nil {
+				return step.id, err
+			}
+			if waiting {
 				progress.Status = "waiting"
 				return "", nil
 			}
-			index := slices.IndexFunc(step.edges, func(edge actionStepEdge) bool { return edge.id == input.ChoiceID })
-			if index < 0 {
-				return step.id, fmt.Errorf("неизвестный вариант")
-			}
-			edge := step.edges[index]
 			if err := r.callContext.recordResult(); err != nil {
 				return step.id, err
 			}

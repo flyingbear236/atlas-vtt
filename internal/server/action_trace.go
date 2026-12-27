@@ -144,7 +144,7 @@ func areaIntersectsAction(a AreaEffect, scene *Scene, presets *board.CompiledObs
 const targetOutsideVision = "Цель вне поля зрения персонажа"
 
 func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) error {
-	if !plan.spatialIn(scene) || req.Target == nil && req.Point == nil {
+	if r.offMap || !plan.spatialIn(scene) || req.Target == nil && req.Point == nil {
 		return nil
 	} // prepare also serves target/price previews
 	actor, ok := scene.Tokens[req.ActorTokenID]

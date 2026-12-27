@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -33,6 +34,8 @@ type ActionExecutionResult struct {
 	// Provenance of the messages actually emitted, in the same order. The
 	// server uses their compiled references to project interpolated values.
 	diagnosticStage  string
+	actionName       string
+	sourceObject     string
 	messageTemplates []*actionMessage
 	progress         *actionProgress
 	output           *actionStepValue
@@ -56,9 +59,10 @@ type ActionExecutionResult struct {
 }
 
 type ActionExecutionRoll struct {
-	Base  int64            `json:"base"`
-	Total int64            `json:"total"`
-	Dice  []dice.DiceGroup `json:"dice,omitempty"`
+	Info  *acceptedActionDie `json:"info,omitempty"`
+	Base  int64              `json:"base"`
+	Total int64              `json:"total"`
+	Dice  []dice.DiceGroup   `json:"dice,omitempty"`
 }
 
 type ActionExecutionIssue struct {
@@ -67,6 +71,7 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	offMap                bool
 	objectInteraction     *ObjectInteraction
 	callContext           *actionCallContext
 	combatParticipant     bool
@@ -142,6 +147,17 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 			return run.failure("args", err)
 		}
 	}
+	if err := run.checkTargetAdmission(action); err != nil {
+		return run.failure("target", err)
+	}
+	var poolLayout *acceptedPool
+	if action.pool != nil {
+		layout, _, err := action.pool.layout(run.frame.Bindings)
+		if err != nil {
+			return run.failure("pool", err)
+		}
+		poolLayout = layout
+	}
 	if progress == nil {
 		if err := run.chargeActionCosts(action, req.ModeID); err != nil {
 			return run.failure("cost", err)
@@ -168,13 +184,33 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 			}
 			return base, nil
 		}
+		if action.pool != nil {
+			info, err := action.pool.accept(run.frame, poolLayout, "actor", member.Name, action.rollInfo)
+			if err != nil {
+				return run.failure("pool", err)
+			}
+			roll.Info = info
+			action.pool.count(info, run.frame.Bindings, true)
+		}
 		run.frame.diceTrace = &roll.Dice
+		capture := actionFaceCapture{info: action.rollInfo}
+		if action.rollInfo != nil {
+			run.frame.faceCapture = &capture
+		}
 		value, err := run.frame.Evaluate(program)
-		run.frame.diceTrace = nil
+		run.frame.diceTrace, run.frame.faceCapture = nil, nil
 		if err != nil {
 			return run.failure("roll", err)
 		}
 		roll.Total = value.num.Num().Int64()
+		if action.pool != nil {
+			err = action.pool.outcomes(roll.Info, roll.Total, false, nil)
+		} else {
+			roll.Info, err = capture.result(roll.Dice, roll.Total, "actor", session.Members[member.ID].Name)
+		}
+		if err != nil {
+			return run.failure("roll", err)
+		}
 		if run.result.Trace != nil {
 			run.result.Trace.RollTotal = traceScalar(roll.Total)
 		}
@@ -338,7 +374,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	}
 	r.result.diagnosticStage = "actor_validation"
 	actor, exists := session.CharacterInstances[req.CharacterID]
-	if !exists || !characterHasControllableToken(session, scene, member, req.CharacterID) {
+	if !exists {
 		return fmt.Errorf("actor is unavailable in scene")
 	}
 	r.result.diagnosticStage = "action_lookup"
@@ -353,10 +389,15 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
 	}
 	plan = r.callContext.executionPlan(session, req.ActionID)
+	r.offMap = actionOffMap(session, scene, plan, req)
+	if r.offMap && !controlsUnplacedActionCharacter(session, member, req.CharacterID) ||
+		!r.offMap && !characterHasControllableToken(session, scene, member, req.CharacterID) {
+		return fmt.Errorf("actor is unavailable in scene")
+	}
 	if plan.callOnly && (r.callContext == nil || !r.callContext.child) {
 		return fmt.Errorf("action %q is only available as a subaction", req.ActionID)
 	}
-	if plan.spatialIn(scene) || req.ActorTokenID != "" {
+	if !r.offMap && (plan.spatialIn(scene) || req.ActorTokenID != "") {
 		t, ok := scene.Tokens[req.ActorTokenID]
 		if !ok || t.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, t) {
 			return fmt.Errorf("actor token is unavailable")
@@ -420,7 +461,14 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	r.session, r.registry = session, registry
 	r.actorState = state
 	r.refs = map[string]ActionInstanceRef{"actor": {CharacterID: actor.ID}}
+	r.result.actionName = registry.Actions[req.ActionID].Name
 	if source != nil {
+		r.result.sourceObject = source.ObjectID
+		if registry.mechanics != nil {
+			if name := registry.mechanics.objects[source.ObjectID].actionUI[req.ActionID].Name; name != "" {
+				r.result.actionName = name
+			}
+		}
 		ref := ActionInstanceRef{CharacterID: actor.ID, ItemID: source.ID}
 		r.refs["source"] = ref
 		r.result.Source = &ref
@@ -514,7 +562,7 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		if ref.ItemID != "" || ref.ElementID != "" || ref.DoorID != "" || ref.FloorID != "" {
 			return fmt.Errorf("selected target has the wrong instance type")
 		}
-		if !actionCharacterVisible(r.session, scene, member, ref.CharacterID) {
+		if !r.offMap && !actionCharacterVisible(r.session, scene, member, ref.CharacterID) {
 			return fmt.Errorf("selected character is unavailable")
 		}
 	default:
@@ -581,4 +629,23 @@ func findInventoryItem(instance CharacterInstance, id string) (InventoryItem, bo
 		}
 	}
 	return InventoryItem{}, false
+}
+
+var errActionTargetRejected = errors.New("Цель недоступна")
+
+func (r *actionExecution) checkTargetAdmission(action compiledAction) error {
+	if action.targetWhen == nil {
+		return nil
+	}
+	if r.result.Target == nil {
+		return errActionTargetNeeded
+	}
+	frame := ExpressionFrame{Bindings: r.frame.Bindings}
+	frame.Bindings["action.id"] = r.result.ActionID
+	value, err := frame.Evaluate(action.targetWhen)
+	delete(frame.Bindings, "action.id")
+	if err != nil || value.typ != exprBool || !value.flag {
+		return errActionTargetRejected
+	}
+	return nil
 }
