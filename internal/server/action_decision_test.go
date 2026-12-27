@@ -415,9 +415,14 @@ func TestWorkingDNDTargetAdmission(t *testing.T) {
 	ss.CharacterInstances["iska"] = WithStatOverride(ss.CharacterInstances["iska"], "bad", defs.IntegerStatValue(3))
 	reject("cure")
 	reject("word")
+	// A manual hit point edit must not conceal three failed death saves.
+	r1Resource(f, "iska", "hp", 1)
+	reject("cure")
+	reject("word")
 	if ss.CharacterInstances["mira"].ResourceCurrent["slots"].Type() != "" {
 		t.Fatal("invalid target consumed slot")
 	}
+	r1Resource(f, "iska", "hp", 0)
 	ss.CharacterInstances["iska"] = WithStatOverride(ss.CharacterInstances["iska"], "bad", defs.IntegerStatValue(0))
 	req.ActionID, req.Target, req.TargetTokenID = "cure", &ActionInstanceRef{CharacterID: "iska"}, "victim"
 	p := checkCommand(t, f, "alice", req, nil)

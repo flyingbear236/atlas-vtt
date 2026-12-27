@@ -3,35 +3,48 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-
-	"planar/internal/appearance"
 )
 
-const r1Guide = "ATLAS-ruleset-authoring-guide-v12-2026-12-27.md"
+const r1Guide = "ATLAS-ruleset-authoring-guide-v13-2026-12-27.md"
 
 func TestR1GuideImport(t *testing.T) {
 	doc := r1Read(t, r1Guide)
 	fences := regexp.MustCompile("(?ms)^```toml(-error)?[^\\r\\n]*\\r?\\n(.*?)^```").FindAllStringSubmatch(doc, -1)
-	if len(fences) < 67 {
-		t.Fatal("missing examples")
+	valid, invalid := 0, 0
+	for _, f := range fences {
+		if f[1] == "-error" {
+			invalid++
+		} else {
+			valid++
+		}
 	}
+	if valid != 68 || invalid != 3 {
+		t.Fatalf("got %d valid examples and %d error examples, want 68 and 3", valid, invalid)
+	}
+	fixture := newDiceCommandFixture(t)
 	for i, f := range fences {
 		line := strings.Count(doc[:strings.Index(doc, f[0])], "\n") + 1
 		t.Run(fmt.Sprintf("block_%02d_line_%d", i, line), func(t *testing.T) {
-			var err error
+			files := map[string][]byte{"example.toml": []byte(f[2])}
 			if strings.HasPrefix(f[2], "# Нужен каталог appearance dlc") {
-				catalog, e := appearance.Load("appearance dlc")
-				if e != nil {
-					t.Fatal(e)
+				packs, err := filepath.Glob("appearance dlc/atlas-appearance-*.json")
+				if err != nil || len(packs) == 0 {
+					t.Fatal("appearance packs unavailable", err)
 				}
-				base := RulesetSnapshot{Registry: RulesetRegistry{appearance: catalog}}
-				_, err = base.compileFiles(map[string]string{"appearance.toml": f[2]}, true)
-			} else {
-				_, err = ParseRulesetTOML([]byte(f[2]))
+				for _, path := range packs {
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					files["appearance/"+filepath.Base(path)] = data
+				}
 			}
+			_, err := importWorkingDND(t, fixture, files)
 			if f[1] == "-error" {
 				want := strings.TrimPrefix(strings.SplitN(f[2], "\n", 2)[0], "# ")
 				if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) {
@@ -78,15 +91,18 @@ stat.attack.base = 5
 actions = ["action.tracking"]
 inventory = [{id="spear", object="object.pike", equipped=true}]
 `
-	rs := r1Import(t, source)
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
+	rs, err := importWorkingDND(t, f, map[string][]byte{"training.toml": []byte(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		id, item     string
 		bonus, total int64
 	}{
-		{"hunter", "spear", 5, 15}, {"student", "first", 2, 13},
+		{"hunter", "spear", 5, 15}, {"student", "first", 2, 13}, {"student", "second", 2, 12},
 	} {
 		r1Install(t, f, rs, test.id, "dummy")
 		f.rng.values = []int{2, 3, 9, 3}
@@ -124,8 +140,12 @@ inventory = [{id="spear", object="object.pike", equipped=true}]
 			t.Fatal(err)
 		}
 		checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, &saved, "alice"), "", ""))
-		if f.rng.next != 4 || len(f.session.PendingActions) != 0 || f.session.CharacterInstances["dummy"].ResourceCurrent["hp"].Integer() != 16 {
+		if f.rng.next != 4 || len(f.session.PendingActions) != 0 || f.session.CharacterInstances["dummy"].ResourceCurrent["hp"].Integer() != 16 ||
+			f.session.CharacterInstances[test.id].ResourceCurrent["action_points"].Integer() != 0 {
 			t.Fatal("failed damage or repeated roll")
+		}
+		if _, err := r1Prepare(f, "alice", req, nil); err == nil || f.rng.next != 4 {
+			t.Fatal("unfunded attack admitted", err)
 		}
 	}
 }

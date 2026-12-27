@@ -351,20 +351,38 @@ func TestOracleReplay(t *testing.T) {
 	s, ss, sc := f.server, f.session, f.sceneA
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r1Install(t, f, loadWorkingDND(t, f), "bandit", "radan")
+	r1Install(t, f, loadWorkingDND(t, f), "bandit", "skeleton")
 	startHelpCombat(t, f, "cyclops_oracle", "victim")
-	ss.CombatSettings.ActionRollMode = "automatic"
+	ss.CombatSettings.ActionRollMode = "manual"
 	f.rng.values = []int{7, 13, 1}
 	s.dirty = true
 	if err := s.saveLocked(); err != nil {
 		t.Fatal(err)
 	}
-	req := workingWeaponRequest(weaponCase{actor: "bandit", action: "crossbow", item: "crossbow", target: "radan"})
+	req := workingWeaponRequest(weaponCase{actor: "bandit", action: "crossbow", item: "crossbow", target: "skeleton"})
+	shooter := dndPeer(ss, sc, "alice", "token-a")
+	target := sc.Tokens["victim"]
+	distant := target
+	distant.X += 1000
+	sc.Tokens[target.ID] = distant
+	sc.rebuildRuntime()
+	bandit := ss.CharacterInstances["bandit"]
+	s.command(ss, shooter, dndActionCommand(ss, sc, "out-of-range", 1, req))
+	if ss.Receipts["alice:out-of-range"].Error == "" || f.rng.next != 0 || ss.battle.Open != "" ||
+		ss.CharacterInstances["bandit"].ResourceCurrent["act"] != bandit.ResourceCurrent["act"] ||
+		ss.CharacterInstances["bandit"].ResourceCurrent["ammo"] != bandit.ResourceCurrent["ammo"] {
+		t.Fatal("out-of-range shot did not preserve the attempt", ss.Receipts)
+	}
+	sc.Tokens[target.ID] = target
+	sc.rebuildRuntime()
 	s.command(ss, dndPeer(ss, sc, "alice", "token-a"), dndActionCommand(ss, sc, "shot", 1, req))
 	root := ss.battle.Open
 	if root == "" {
 		t.Fatal(ss.Receipts)
 	}
+	attack := dndActionCommand(ss, sc, "shot", 2, nil)
+	attack.ActionStep = checkReply(t, checkViewFor(f, ss.PendingActions[root], "alice"), "", "")
+	s.command(ss, dndPeer(ss, sc, "alice", "token-a"), attack)
 	cmd := dndActionCommand(ss, sc, "help", 1, nil)
 	cmd.ActionStep = helpReply(t, checkViewFor(f, ss.PendingActions[root], "bob"), "accept")
 	s.command(ss, dndPeer(ss, sc, "bob", "seer"), cmd)
@@ -384,14 +402,29 @@ func TestOracleReplay(t *testing.T) {
 	peer := dndPeer(live, scene, "bob", "seer")
 	loaded.command(live, peer, cmd)
 	restored := projectActionProgress(live, audienceForAction(live, peer), live.PendingActions[root])
-	if restored.Check.Deadline != v.Check.Deadline || restored.Help[0].Alternative != 14 || restored.Help[0].RequestID != v.Help[0].RequestID || f.rng.next != 2 {
+	if restored.Check.Deadline != v.Check.Deadline || restored.Help[0].Alternative != 14 || restored.Help[0].RequestID != v.Help[0].RequestID ||
+		restored.Name != "Лёгкий арбалет" || f.rng.next != 2 {
 		t.Fatal("replayed die", restored)
 	}
 	cmd = dndActionCommand(live, scene, "help", 2, nil)
 	cmd.ActionStep = helpReply(t, restored, "replace")
 	loaded.command(live, peer, cmd)
 	loaded.command(live, peer, cmd)
-	if len(live.PendingActions) != 0 || live.battle.Open != "" || live.CharacterInstances["bandit"].ResourceCurrent["ammo"].Integer() != 19 || live.CharacterInstances["cyclops_oracle"].ResourceCurrent["reaction"].Integer() != 0 || f.rng.next > 3 {
+	shooter = dndPeer(live, scene, "alice", "token-a")
+	if live.PendingActions[root] == nil {
+		t.Fatal("weapon did not wait for damage", live.Receipts)
+	}
+	damage := projectActionProgress(live, audienceForAction(live, shooter), live.PendingActions[root])
+	if damage == nil || damage.StepID != "damage" || f.rng.next != 2 {
+		t.Fatal("expected a separate damage roll", damage)
+	}
+	finish := dndActionCommand(live, scene, "shot", 3, nil)
+	finish.ActionStep = checkReply(t, damage, "", "")
+	loaded.command(live, shooter, finish)
+	loaded.command(live, shooter, finish)
+	if len(live.PendingActions) != 0 || live.battle.Open != "" || live.CharacterInstances["bandit"].ResourceCurrent["ammo"].Integer() != 19 ||
+		live.CharacterInstances["cyclops_oracle"].ResourceCurrent["reaction"].Integer() != 0 || f.rng.next != 3 ||
+		live.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer() != 10 {
 		t.Fatal(live.Receipts)
 	}
 }

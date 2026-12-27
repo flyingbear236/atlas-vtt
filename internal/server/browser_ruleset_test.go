@@ -132,7 +132,13 @@ func TestBrowserWorkingDNDWeapon(t *testing.T) {
 	player := post(t, f.host.URL+"/api/join", map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Player"})
 	files := workingDNDEntries(t)
 	name := filepath.Base(workingDNDPath)
-	files[name] = []byte(strings.Replace(string(files[name]), "stat.sneak.base = true", "stat.sneak.base = true\nstat.hide_dc.base = 15", 1))
+	source := strings.Replace(string(files[name]), "stat.sneak.base = true", "stat.sneak.base = true\nstat.hide_dc.base = 15", 1)
+	const bow = `{id="bow_one", object="object.bow", equipped=true}`
+	withBackup := strings.Replace(source, bow, bow+`, {id="bow_backup", object="object.bow", equipped=true}`, 1)
+	if withBackup == source {
+		t.Fatal("could not equip the second bow")
+	}
+	files[name] = []byte(withBackup)
 	importSpecZIP(t, f.host.URL, gm, plainZIP(t, files))
 	ws := dialRaw(t, f.host.URL, gm)
 	defer ws.Close()
@@ -197,12 +203,14 @@ const browserWorkingDNDWeapon = `async () => {
  },'bow card');
  const sword=card('weapon_melee','shortsword_one');
  if(!bow.textContent.includes('Короткий лук')||!sword?.textContent.includes('Короткий меч'))throw Error('wrong item presentation');
+ const backup=card('weapon_shoot','bow_backup');
+ if(!backup?.querySelector('button:enabled.character-source-roll-content')||backup===bow)throw Error('second equipped bow was lost');
  bow.querySelector('.action-reference-trigger').click();
  await wait(()=>query('.action-reference-shell:not([hidden]) .action-reference-description')?.textContent.includes('одна стрела'),'bow description');
  await click('.action-reference-close');
  for(const key of Object.keys(localStorage))if(key.startsWith('atlas-viewport-v1/'))localStorage.removeItem(key);
  await click('#characterCenter');
- card('weapon_shoot','bow_one').querySelector('.character-source-roll-content').click();
+ card('weapon_shoot','bow_backup').querySelector('.character-source-roll-content').click();
  await wait(()=>query('.character-action-target-prompt:not([hidden])'),'target prompt');
  const target=await wait(()=>received.flatMap(m=>Object.values(m.tokens||m.state?.tokens||{})).find(t=>t.name==='Скелет'),'visible skeleton');
  const view=await wait(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('atlas-viewport-v1/')))||'null'),'saved map center');

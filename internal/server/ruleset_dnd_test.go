@@ -625,6 +625,20 @@ actions = ["action.gun.fire"]
 id = "test_rifle"
 object = "object.test_rifle"
 equipped = true
+
+[object.test_carbine]
+name = "Контрольный карабин"
+shot_s = 2
+shot_rounds = 1
+capacity = 12
+stock = {loaded=12, reserve=3}
+resource_fields = {"stock.loaded"="Патроны", "stock.reserve"="Магазины"}
+actions = ["action.gun.fire"]
+
+[[character.shooter.inventory]]
+id = "test_carbine"
+object = "object.test_carbine"
+equipped = true
 `
 	for _, tc := range []struct {
 		id                                                 string
@@ -633,6 +647,7 @@ equipped = true
 	}{
 		{"famas", 25, 25, 4, 3, 2, 0, 3.25},
 		{"test_rifle", 9, 9, 2, 2, 2, 0, 4.5},
+		{"test_carbine", 12, 12, 3, 1, 1, 0, 4},
 		{"famas", 25, 2, 4, 2, 2, 0, 3.25},
 		{"famas", 25, 0, 4, 0, 0, 0, 6},
 	} {
@@ -709,6 +724,8 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		{id: "skeleton", species: "skeleton", outfit: "atlas.medieval.undead:fallen_soldier"},
 		{id: "zombie", species: "vampire", outfit: "atlas.medieval.undead:risen_villager", variants: []string{"ash"}},
 		{id: "harpy", species: "angel", outfit: "atlas.medieval.bandit:crow", variants: []string{"bronze"}},
+		{id: "empyrean"},
+		{id: "cyclops_oracle"},
 	}
 	placed := make(map[string]string, len(looks))
 	for i, want := range looks {
@@ -736,6 +753,12 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		t.Helper()
 		c := ss.CharacterInstances[placed[want.id]]
 		r := c.Appearance
+		if want.species == "" {
+			if c.PresetID != want.id {
+				t.Fatalf("%s: wrong instance %+v", want.id, c)
+			}
+			return r
+		}
 		if r == nil || r.Tag("species") != want.species ||
 			len(want.variants) != 0 && !slices.Contains(want.variants, r.Tag("variation")) ||
 			!want.hero && c.PresetID != want.id {
@@ -831,6 +854,12 @@ const dndAppearanceBrowser = `async () => {
       return card.getAttribute('aria-label')?.startsWith(name) &&
         image && !image.hidden && image.complete && image.naturalWidth > 0;
     }), 'Portrait did not render for '+name);
+  }
+  for (const name of ['Эмпиреец', 'Циклоп-оракул']) {
+    search.value = name;
+    search.dispatchEvent(new Event('input', {bubbles:true}));
+    await wait(() => [...document.querySelectorAll('#bestiaryMount [data-card]')].some(card =>
+      card.getAttribute('aria-label')?.startsWith(name)), 'Preset not found for '+name);
   }
   return true;
 }`

@@ -98,7 +98,14 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 	}
 	frozen := ss.sceneMode(p.SceneID) == frozenTime
 	now := ss.gameNow(p.SceneID, a.at)
-	view := &actionProgressView{ID: root.ID, Version: root.Version, Name: p.ActionName, StepID: p.StepID, StepName: step.name, PhaseID: p.StepID, StepKind: "help", BlocksTurn: p.InCombat, CanCancel: new(bool)}
+	name := p.ActionName
+	// A shared weapon body can inherit the public command's exact item.
+	if owner || root.Request.SourceID != "" && root.Request.SourceID == p.Request.SourceID &&
+		root.Request.CharacterID == p.Request.CharacterID && root.Request.ActorTokenID == p.Request.ActorTokenID &&
+		a.seesTargetToken(a.scene.Tokens[root.Request.ActorTokenID]) {
+		name = root.ActionName
+	}
+	view := &actionProgressView{ID: root.ID, Version: root.Version, Name: name, StepID: p.StepID, StepName: step.name, PhaseID: p.StepID, StepKind: "help", BlocksTurn: p.InCombat, CanCancel: new(bool)}
 	deadline := p.Deadline
 	if p.Check != nil {
 		deadline = p.Check.Deadline

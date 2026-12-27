@@ -230,6 +230,7 @@ func TestWorkingDNDWeapons(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
+	frozen := r1Parse(t, dndAfterR1)
 	rs := loadWorkingDND(t, f)
 	for _, c := range weaponCases {
 		automatic := observeWeapon(t, f, rs, workingWeaponCase(c), false)
@@ -248,6 +249,14 @@ func TestWorkingDNDWeapons(t *testing.T) {
 		if c.action == "longsword" && c.target == "skeleton" && (len(automatic.Pauses) != 0 || len(automatic.Events) != 1) {
 			t.Fatal("ordinary strike must resolve in one command", automatic.Pauses, automatic.Events)
 		}
+		switch c.action {
+		case "longsword", "mace", "scimitar", "dagger", "crossbow":
+			original := observeWeapon(t, f, frozen, c, false)
+			if original.Dice != automatic.Dice || original.Target["hp"] != automatic.Target["hp"] ||
+				!reflect.DeepEqual(original.Groups, automatic.Groups) || original.Actor["ammo"] != automatic.Actor["ammo"] {
+				t.Fatal(c.action, c.target, "changed outcome since R1", original, automatic)
+			}
+		}
 		if c.action == "bow" {
 			want := map[string]string{"add": "Атака 25, колющий урон 17.", "skip": "Атака 14, колющий урон 7.", "": "Промах, на кости 1"}[c.choice]
 			if text := strings.Join(manual.Messages, " "); !strings.Contains(text, want) {
@@ -262,7 +271,7 @@ func TestWorkingDNDSkipsLocalDamageBranch(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(source string) string {
-		const condition = "source.ambush AND stat.ambush AND result.position.adv AND NOT result.position.dis"
+		const condition = "source.ambush AND stat.ambush AND result.position.edge > 0"
 		changed := strings.Replace(source, condition, "1 / stat.edge > 0", 1)
 		if changed == source {
 			t.Fatal("damage local was not replaced")

@@ -183,7 +183,7 @@ func TestBrowserReaction(t *testing.T) {
        if(primary())throw Error('not folded');
        box().querySelector('header button').click();await wait(primary,'unfold');`)
 			if oracle {
-				run(helper, `primary().click();await wait(()=>primary()?.innerText.includes('Выбрать 14'),'paid choice');if(!box().innerText.includes('оплачено')||!box().innerText.includes('Оставить 8'))throw Error(box().innerText);`)
+				run(helper, `primary().click();await wait(()=>primary()?.innerText.includes('Выбрать 14'),'paid choice');if(!box().innerText.includes('оплачено')||!box().innerText.includes('Оставить 8')||!box().querySelector('header b')?.textContent.includes('Лёгкий арбалет'))throw Error(box().innerText);`)
 				if scenario == "gm" {
 					run(helper, `await click('.combat-hud-toggle');await wait(()=>q('.combat-hud-toggle').getAttribute('aria-expanded')==='false','combat folded');if(!primary())throw Error('decision folded with combat HUD');`)
 				}

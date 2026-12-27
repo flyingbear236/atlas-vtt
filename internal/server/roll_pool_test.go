@@ -77,6 +77,55 @@ func TestPoolSkills(t *testing.T) {
 	}
 }
 
+func TestPoolSocialAttributePairs(t *testing.T) {
+	source := r1Read(t, poolExample)
+	source = strings.NewReplacer(
+		"\"stat.persuasion\"", "\"stat.charisma + stat.persuasion\"",
+		"actions = [\"action.persuade\", \"action.deceive\"]", "actions = [\"action.persuade\", \"action.deceive\", \"action.intimidate\"]",
+		"[stat.persuasion]\nname = \"Убеждение\"\ndefault = 5", "[stat.persuasion]\nname = \"Убеждение\"\ndefault = 2",
+	).Replace(source)
+	source += `
+[stat.charisma]
+default = 3
+[stat.resolve]
+default = 3
+[stat.intimidation]
+default = 1
+[action.intimidate]
+name = "Запугивание"
+steps = [
+  {id="skill", kind="call", name="Запугивание", source="none", target="none", commit="each", candidates=[{id="try", action="action.social", args={size="stat.resolve + stat.intimidation"}}], next="done"},
+  {id="done", kind="finish"}
+]
+`
+	for _, tc := range []struct {
+		id          string
+		pool, total int
+		faces       []int
+	}{
+		{"persuade", 5, 5, []int{9, 6, 9, 2, 0}},
+		{"intimidate", 4, 3, []int{9, 6, 5, 2}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			f := checkFixture(t, source, true, tc.faces...)
+			p := checkCommand(t, f, "alice", poolRequest(tc.id), nil)
+			p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "actor", ""))
+			view := checkViewFor(f, p, "alice")
+			if view == nil || view.Check == nil || len(view.Check.Sides) != 1 {
+				t.Fatal("expected a pool reroll decision", view, p.Status)
+			}
+			side := view.Check.Sides[0]
+			if side.Result.Total != int64(tc.total) || len(side.Result.Info.Faces) != tc.pool || side.Limit != tc.pool-2 {
+				t.Fatal(side, side.Result)
+			}
+			p = checkCommand(t, f, "alice", nil, checkReply(t, view, "actor", "keep"))
+			if p.Status != "completed" || f.rng.next != tc.pool || f.session.CharacterInstances["hero"].ResourceCurrent["will"].Type() != "" {
+				t.Fatal("declining a reroll must not consume willpower", p)
+			}
+		})
+	}
+}
+
 func TestPoolAtomic(t *testing.T) {
 	src := `
 [action.small]

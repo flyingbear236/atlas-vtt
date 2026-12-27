@@ -186,7 +186,7 @@ function helpChoices(p,section,add){
   if(!h.early)section.append(phase(h.target,h.threshold!=null?'Порог '+h.threshold:'Грань '+h.face,h.total));
   if(h.alternative){
    const next=h.total-h.face+h.alternative;
-   section.append(phase('Новая кость','Грань '+h.alternative,next,'passed'));
+   section.append(phase('Новая кость','Грань '+h.alternative,next));
    section.append(el('p',h.helper+' · оплачено '+cost(h.price)+'. Поправки остаются у проверяемого.'));
    if(h.requestId){
     if(!h.skipOnly)add(buttons,'Выбрать '+h.alternative+' · итог '+next,'replace',h.requestId);

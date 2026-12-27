@@ -176,7 +176,11 @@ func TestWorkingDNDBardDie(t *testing.T) {
 		checkCommand(t, f, "alice", inspire, nil)
 		roll := func(action string) *ActionExecutionRoll {
 			t.Helper()
-			m, err := r1Prepare(f, "bob", &ActionExecutionRequest{CharacterID: "iska", ActorTokenID: "victim", ActionID: action}, nil)
+			req := &ActionExecutionRequest{CharacterID: "iska", ActorTokenID: "victim", ActionID: action}
+			if action == "common.music" {
+				req.ModeID = "use"
+			}
+			m, err := r1Prepare(f, "bob", req, nil)
 			if err != nil || m.progress != nil {
 				t.Fatal(m, err)
 			}
@@ -190,6 +194,10 @@ func TestWorkingDNDBardDie(t *testing.T) {
 		if manual := roll("common.music"); manual.Total != 4 ||
 			f.session.CharacterInstances["iska"].Materialized.Stats["inspired"].Integer() != 0 || f.rng.next != 2 {
 			t.Fatal(manual)
+		}
+		replayed := &ActionExecutionRequest{CharacterID: "iska", ActorTokenID: "victim", ActionID: "common.music", ModeID: "use"}
+		if _, err := r1Prepare(f, "bob", replayed, nil); err == nil || f.rng.next != 2 {
+			t.Fatal("stale manual command drew another bard die", err)
 		}
 	})
 }

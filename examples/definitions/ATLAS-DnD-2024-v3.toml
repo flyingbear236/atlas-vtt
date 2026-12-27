@@ -1067,9 +1067,10 @@ message = "{actor.name} возвращает автоматический рас
 
 [action.common.music]
 name = "Добавить к6"
-description = "Используйте сразу после провала проверки к20. Прибавьте число к прошлому результату и согласуйте изменение последствий с ГМ."
+description = "Если сложность решает ГМ и окно добавления к6 не появилось, согласуйте поправку и последствия с ГМ. При известной сложности отвечайте в окне броска."
 tags = ["action.support"]
 ui = {tab="actions", section="Вдохновение", order=4, view="list", visibility="conditional", visible_when="stat.inspired > 0", preview={"Бросок"="roll"}}
+modes.use = {name="Добавить вручную", cost={}, requirements=[{when="stat.inspired > 0", message="Кости барда уже нет."}]}
 roll = "1d6"
 apply = {path="actor.stat.inspired.base", formula="0"}
 message = "{actor.name} добавляет {roll} к прошлому результату. ГМ уточняет итог."
@@ -1407,7 +1408,7 @@ apply = [
 name = "Условия попадания"
 call_only = true
 params = {melee="boolean", far="boolean"}
-returns = {adv="boolean", dis="boolean", close_crit="boolean"}
+returns = {adv="boolean", dis="boolean", edge="number", close_crit="boolean"}
 target = "select(character)"
 spatial = false
 steps = [
@@ -1424,10 +1425,10 @@ steps = [
     {id="threatened", name="До 5 футов · враг мешает", next="contested"},
     {id="clear", name="До 5 футов · никто не мешает", next="close"}
   ]},
-  {id="normal", kind="finish", output={adv="result.adv", dis="result.dis", close_crit=false}},
-  {id="distant", kind="finish", output={adv="result.adv", dis=true, close_crit=false}},
-  {id="contested", kind="finish", output={adv=true, dis=true, close_crit="target.stat.hp.current <= 0"}},
-  {id="close", kind="finish", output={adv=true, dis="result.dis", close_crit="target.stat.hp.current <= 0"}}
+  {id="normal", kind="finish", output={adv="result.adv", dis="result.dis", edge="if(result.adv, 1, 0) - if(result.dis, 1, 0)", close_crit=false}},
+  {id="distant", kind="finish", output={adv="result.adv", dis=true, edge="if(result.adv, 0, -1)", close_crit=false}},
+  {id="contested", kind="finish", output={adv=true, dis=true, edge=0, close_crit="target.stat.hp.current <= 0"}},
+  {id="close", kind="finish", output={adv=true, dis="result.dis", edge="if(result.dis, 0, 1)", close_crit="target.stat.hp.current <= 0"}}
 ]
 
 [action.bite]
@@ -1442,7 +1443,7 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
@@ -1469,7 +1470,7 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
@@ -1496,7 +1497,7 @@ modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=true, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
@@ -1569,7 +1570,7 @@ modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{wh
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={melee=false, far=false}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.spellmod", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.spellmod", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
@@ -1611,7 +1612,7 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=30, view="list"}
 target = "select(character)"
 target_stats = ["stat.prone", "stat.good", "stat.bad"]
-target_when = "NOT target.stat.defeated"
+target_when = "target.stat.bad < 3 AND NOT target.stat.defeated"
 range = {formula="5", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1630,7 +1631,7 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=30, view="list"}
 target = "select(character)"
 target_stats = ["stat.prone", "stat.good", "stat.bad"]
-target_when = "NOT target.stat.defeated"
+target_when = "target.stat.bad < 3 AND NOT target.stat.defeated"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={bonus=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2067,7 +2068,7 @@ locals = {choose_sneak={type="boolean", formula="stat.sneak_choice"}}
 kind = "roll"
 roll_info = {kind="attack", face=true}
 name = "Попадание"
-formula = "keep_die(1d20, if(result.position.adv, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + local.ability"
+formula = "keep_die(1d20, result.position.edge) + stat.pb + local.ability"
 check = {role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}
 next = "reveal"
 
@@ -2105,7 +2106,7 @@ apply = [
 
 [[action.weapon.steps]]
 id = "extra"
-locals = {eligible={type="boolean", formula="source.sneak AND stat.sneak AND (combat.turn == '' OR combat.turn != stat.sneak_turn) AND if(result.position.adv == result.position.dis, local.choose_sneak, result.position.adv)"}}
+locals = {eligible={type="boolean", formula="source.sneak AND stat.sneak AND (combat.turn == '' OR combat.turn != stat.sneak_turn) AND if(result.position.edge == 0, local.choose_sneak, result.position.edge > 0)"}}
 kind = "call"
 name = "Скрытая атака"
 source = "none"
@@ -2116,11 +2117,11 @@ next = "damage"
 
 [[action.weapon.steps]]
 id = "damage"
-locals = {ambush={type="boolean", formula="source.ambush AND stat.ambush AND result.position.adv AND NOT result.position.dis"}, sneak={type="boolean", formula="result.extra.add"}}
+locals = {ambush={type="boolean", formula="source.ambush AND stat.ambush AND result.position.edge > 0"}}
 kind = "roll"
 name = "Урон"
 description = "Бросается после попадания."
-formula = "dice(source.damage) + if(local.sneak, 1d6, 0) + if(local.ambush, 1d4, 0) + if(result.outcome == 'critical', dice(source.damage) + if(local.sneak, 1d6, 0) + if(local.ambush, 1d4, 0), 0) + local.ability"
+formula = "dice(source.damage) + if(result.extra.add, 1d6, 0) + if(local.ambush, 1d4, 0) + if(result.outcome == 'critical', dice(source.damage) + if(result.extra.add, 1d6, 0) + if(local.ambush, 1d4, 0), 0) + local.ability"
 next = "resolve"
 
 [[action.weapon.steps]]
@@ -2156,7 +2157,7 @@ kind = "apply"
 next = "done"
 message = "{target.name} выдерживает удар на {local.raw} и остаётся с 1 хитом. Спасбросок {result.save}."
 apply = [
-  {path="actor.stat.sneak_turn.base", formula="if(local.sneak AND combat.turn != '', combat.turn, value)"},
+  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
   {path="target.stat.hp.current", formula="1"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
@@ -2180,7 +2181,7 @@ kind = "apply"
 next = "done"
 message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.raw}."
 apply = [
-  {path="actor.stat.sneak_turn.base", formula="if(local.sneak AND combat.turn != '', combat.turn, value)"},
+  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.raw >= target.stat.hp.current)"},
   {path="target.stat.hp.current", formula="max(0, value - local.raw)"},
   {path="target.stat.good.base", formula="if(local.raw > 0 AND value >= 3, 0, value)"},
@@ -2196,7 +2197,7 @@ kind = "apply"
 next = "done"
 message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.raw}."
 apply = [
-  {path="actor.stat.sneak_turn.base", formula="if(local.sneak AND combat.turn != '', combat.turn, value)"},
+  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.raw >= target.stat.hp.current)"},
   {path="target.stat.hp.current", formula="max(0, value - local.raw)"},
   {path="target.stat.good.base", formula="if(local.raw > 0 AND value >= 3, 0, value)"},
