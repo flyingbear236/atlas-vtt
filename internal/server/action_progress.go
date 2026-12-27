@@ -539,12 +539,14 @@ func validatePendingActions(session *Session) error {
 			current.SceneID == "" || current.Request.ActionID == "" || current.Request.CharacterID == "" ||
 			current.Version == 0 || current.Version > maxProgressVersion || current.Step < 0 || current.Step >= maxActionSteps ||
 			current.StepID == "" || current.Status != "waiting" || current.Deadline.IsZero() || owners[current.OwnerID] ||
-			len(current.Results) > 2*maxActionSteps || len(current.Rolls) > maxActionSteps || !validPendingCheck(current) || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) || !validSavedSpatialEffects(current.SpatialEffects) {
+			len(current.Results) > maxCompoundResults || current.Compound == nil && len(current.Results) > 2*maxActionSteps || len(current.Params) > 0 || len(current.Rolls) > maxActionSteps || !validPendingCheck(current) || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) || !validSavedSpatialEffects(current.SpatialEffects) {
 			return fmt.Errorf("invalid pending action %q", id)
 		}
-		for _, value := range current.Results {
-			if _, ok := value.binding(); !ok {
-				return fmt.Errorf("invalid saved result in action %q", id)
+		if current.Compound == nil {
+			for _, value := range current.Results {
+				if _, ok := value.binding(); !ok {
+					return fmt.Errorf("invalid saved result in action %q", id)
+				}
 			}
 		}
 		if current.Compound != nil {
@@ -558,7 +560,7 @@ func validatePendingActions(session *Session) error {
 					return fmt.Errorf("invalid saved child outcome")
 				}
 			}
-			if err := validateActionCallState(current, current, 1); err != nil {
+			if err := validateActionCallState(session.Ruleset.actionPlans, current, current, 1); err != nil {
 				return err
 			}
 		} else if current.Call != nil {

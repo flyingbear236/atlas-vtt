@@ -96,7 +96,7 @@ func messageAccess(result ActionExecutionResult) []actionMessageAccess {
 			case "roll": // The action's announced roll.
 			case "target", "action":
 				permission.Target = true
-			case "var":
+			case "var", "param", "result":
 				permission.Actor = true
 				permission.Target = result.Target != nil
 			default:

@@ -14,6 +14,9 @@ import (
 )
 
 type expressionSite struct {
+	callField          bool
+	argument           bool
+	noSource           bool
 	kind, owner, field string
 	selector           string
 	source             string
@@ -25,6 +28,7 @@ type expressionSite struct {
 }
 
 type expressionCompiler struct {
+	params          map[string]map[string]exprType
 	stats           statPlan
 	sites           map[string]expressionSite
 	scalars         map[string]exprType
@@ -94,6 +98,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		return nil
 	}
 	c := expressionCompiler{
+		params:        map[string]map[string]exprType{},
 		visualActions: map[string]bool{},
 		stats:         statPlan{constants: map[string]any{}, types: map[string]defs.StatType{}},
 		sites:         map[string]expressionSite{}, scalars: map[string]exprType{}, aliases: map[string]string{},
@@ -224,13 +229,21 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					add("range.formula", dist["formula"], exprNumber)
 				}
 				if _, ok := fields.Values()["steps"]; ok {
-					steps, err := parseActionSteps(fields.Values())
+					params, _, err := actionSignature(fields.Values())
+					if err != nil {
+						return fmt.Errorf("%s: %w", owner, err)
+					}
+					if len(params) > 0 || fields.Values()["returns"] != nil {
+						c.params[owner] = params
+					}
+					steps, err := parseActionSteps(fields.Values(), s.Registry.Actions)
 					if err != nil {
 						return fmt.Errorf("%s: %w", owner, err)
 					}
 					for i, step := range steps {
 						prefix := actionStepPrefix(i)
 						site := expressionSite{kind: "workflow", owner: owner, selector: selector, results: step.available}
+						c.addCallSites(site, prefix, step.actionStep, s.Registry.Actions)
 						if step.input != "" {
 							site.field, site.source, site.expected = prefix+"formula", step.fields["formula"].(string), step.input
 							site.workflowRoll = step.kind == "roll"
@@ -351,6 +364,11 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	}
 	if err := validateActionCallGraph(actions, s.Registry.Objects); err != nil {
 		return err
+	}
+	if len(c.params) > 0 {
+		if err := c.checkCallSources(actions, s.Registry.Objects); err != nil {
+			return err
+		}
 	}
 	s.actionPlans = actions
 	s.expressions = c.programs
@@ -502,7 +520,19 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 		if !exprFits(p.Type, want) {
+			if site.callField {
+				return nil, fmt.Errorf("%s: expected %s, got %s; match the declared field type", key, want, p.Type)
+			}
 			return nil, fmt.Errorf("%s: expected %s, got %s", key, want, p.Type)
+		}
+		if site.callField && len(p.Dependencies) == 0 {
+			value, err := (&ExpressionFrame{}).Evaluate(p)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+			if _, err = freezeActionStepValue(value); err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
 		}
 		if want != exprDynamic {
 			p.Type = want
@@ -581,6 +611,12 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
+	if site.callField && p[0] == "target" && site.selector == "" {
+		return "", fmt.Errorf("unavailable target %q; declare a compatible selector", address)
+	}
+	if site.argument && !(p[0] == "result" || p[0] == "param" || p[0] == "stat" || p[0] == "actor" && len(p) > 2 && p[1] == "stat" || p[0] == "source" && !site.noSource || p[0] == "target" && site.selector != "") {
+		return "", fmt.Errorf("unavailable argument reference %q", address)
+	}
 	if (site.kind == "stat" || site.kind == "effect") && len(p) > 2 && p[0] == "actor" && (p[1] == "tags" || p[1] == "appearance") {
 		c.stats.usesActorTags = true
 	}
@@ -616,12 +652,22 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 				}
 			}
 		}
-	case "result":
+	case "param":
 		if site.kind == "workflow" && len(p) == 2 {
-			if typ, ok := site.results[p[1]]; ok {
+			if typ, ok := c.params[site.owner][p[1]]; ok {
 				return typ, nil
 			}
-			return "", fmt.Errorf("result %q is not defined on every path to this step", p[1])
+		}
+	case "result":
+		if site.kind == "workflow" && (len(p) == 2 || len(p) == 3) {
+			key := p[1]
+			if len(p) == 3 {
+				key = returnKey(key, p[2])
+			}
+			if typ, ok := site.results[key]; ok {
+				return typ, nil
+			}
+			return "", fmt.Errorf("result %q is not defined on every path to this step", strings.Join(p[1:], "."))
 		}
 	case "stat":
 		return c.addressType(address)

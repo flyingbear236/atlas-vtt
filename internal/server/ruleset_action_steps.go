@@ -179,6 +179,11 @@ func (r *actionExecution) selectNamedOutcome(progress *actionProgress, step acti
 		outcome.StepID = step.id
 		progress.Results[step.id] = actionStepValue{Type: exprText, Text: outcome.ID}
 		r.frame.Bindings[rulesource.Path([]string{"result", step.id})] = outcome.ID
+		// A computational call exposes only its declared output. Its local
+		// branches are control flow, not public outcomes.
+		if len(r.session.Ruleset.actionPlans[progress.Request.ActionID].returns) != 0 {
+			return branch.next, nil
+		}
 		if branch.message != nil && !r.skip(step.id+".message", branch.message.usesTarget) {
 			text, err := branch.message.render(r.frame, maxOutcomeMessageBytes)
 			if err != nil {
@@ -362,6 +367,7 @@ type actionStepEdge struct {
 }
 
 type actionStep struct {
+	outputs                     []callExpression
 	id, kind, name, description string
 	conditional                 bool
 	next                        int
@@ -464,11 +470,15 @@ func nextActionStep(raw any, indices map[string]int, index int) (int, error) {
 	return next, nil
 }
 
-func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
+func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) ([]actionStepDefinition, error) {
 	for _, key := range []string{"roll", "outcomes", "var", "apply", "area", "grant", "consume", "message", "door"} {
 		if _, ok := body[key]; ok {
 			return nil, fmt.Errorf("%s must be declared in steps for a staged action", key)
 		}
+	}
+	_, returns, err := actionSignature(body)
+	if err != nil {
+		return nil, err
 	}
 	tables, err := actionStepTableList(body["steps"], maxActionSteps)
 	if err != nil {
@@ -508,6 +518,24 @@ func parseActionSteps(body map[string]any) ([]actionStepDefinition, error) {
 		}
 		step.available = inputs[i]
 		out := step.available
+		if step.kind == "finish" && (len(returns) > 0 || isOutputTable(table["output"])) {
+			step.outputs, err = callExpressions(table["output"], returns, "output")
+			if err != nil {
+				return nil, fmt.Errorf("steps.%d.%w", i, err)
+			}
+		}
+		if step.call != nil {
+			fields, err := step.call.bindSignature(table, actions)
+			if err != nil {
+				return nil, fmt.Errorf("steps.%d.%w", i, err)
+			}
+			if len(fields) != 0 {
+				out = maps.Clone(out)
+				for name, typ := range fields {
+					out[returnKey(step.id, name)] = typ
+				}
+			}
+		}
 		if step.result != "" {
 			out = maps.Clone(out)
 			out[step.id] = step.result
@@ -624,7 +652,9 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 		}
 	case "finish":
 		allowed += " output"
-		err = rulesetExpression(table, "output")
+		if !isOutputTable(table["output"]) {
+			err = rulesetExpression(table, "output")
+		}
 	default:
 		return step, fmt.Errorf("unknown step kind %q", step.kind)
 	}

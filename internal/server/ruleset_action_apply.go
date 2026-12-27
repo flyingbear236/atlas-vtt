@@ -306,6 +306,7 @@ const (
 )
 
 type actionCallCandidate struct {
+	args                       []callExpression
 	id, name, actionID, modeID string
 	objects                    []string
 }
@@ -338,8 +339,8 @@ func parseActionCall(table map[string]any) (*actionCall, error) {
 			return nil, fmt.Errorf("%s must be none, same or choose", field.name)
 		}
 	}
-	if call.commit != "each" && call.commit != "sum" {
-		return nil, fmt.Errorf("commit must be each or sum")
+	if call.commit != "each" && call.commit != "sum" && call.commit != "one" {
+		return nil, fmt.Errorf("commit must be each, sum or one")
 	}
 	if call.commit == "sum" && call.target != "same" {
 		return nil, fmt.Errorf("sum requires target = 'same'")
@@ -355,9 +356,12 @@ func parseActionCall(table map[string]any) (*actionCall, error) {
 	if err != nil {
 		return nil, fmt.Errorf("candidates: %w", err)
 	}
+	if call.commit == "one" && (len(tables) != 1 || table["count"] != nil || call.asks()) {
+		return nil, fmt.Errorf("commit one requires a single fixed candidate without count, optional choice or source/target selection")
+	}
 	seen := map[string]bool{}
 	for _, fields := range tables {
-		if err := defs.CheckStepFields(fields, "id name action mode objects"); err != nil {
+		if err := defs.CheckStepFields(fields, "id name action mode objects args"); err != nil {
 			return nil, err
 		}
 		candidate := actionCallCandidate{}
@@ -411,6 +415,7 @@ func (c actionCall) asks() bool {
 
 func validateActionCallGraph(plans map[string]compiledAction, objects map[string]*defs.RulesetFields) error {
 	depths := make(map[string]int, len(plans))
+	budgets := make(map[string]callBudget, len(plans))
 	visiting := map[string]bool{}
 	var visit func(string, int) (int, error)
 	visit = func(id string, depth int) (int, error) {
@@ -455,6 +460,11 @@ func validateActionCallGraph(plans map[string]compiledAction, objects map[string
 		if height > maxActionCallDepth {
 			return 0, fmt.Errorf("action.%s exceeds call depth %d", id, maxActionCallDepth)
 		}
+		budget, err := actionBudget(parent, budgets)
+		if err != nil {
+			return 0, fmt.Errorf("action.%s: %w", id, err)
+		}
+		budgets[id] = budget
 		depths[id] = height
 		plans[id] = parent
 		return height, nil
@@ -509,17 +519,90 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 		}
 	}
 	if call.commit == "sum" {
+		if !child.callOnly || len(child.costs) != 0 || len(child.modes) != 0 || len(child.steps) == 0 || child.reaction != nil {
+			return fmt.Errorf("%s requires a costless internal action with steps", call.commit)
+		}
+		for i, step := range child.steps {
+			if step.kind == "apply" || step.kind == "call" || step.check != nil && step.check.retry != nil && step.check.retry.amount > 0 {
+				return fmt.Errorf("action.%s.steps.%d: %s forbids writes, calls and paid decisions", candidate.actionID, i, call.commit)
+			}
+			if step.kind == "finish" && step.program == nil {
+				return fmt.Errorf("sum requires numeric output on every finish")
+			}
+		}
 		if parent.selector != "select(character)" && parent.selector != "self" {
 			return fmt.Errorf("sum requires one character target")
 		}
-		if !child.callOnly || len(child.costs) != 0 || len(child.modes) != 0 || len(child.steps) == 0 {
-			return fmt.Errorf("sum requires a costless internal action with steps")
-		}
-		for _, step := range child.steps {
-			if step.kind == "apply" || step.kind == "call" || step.kind == "finish" && step.program == nil || step.check != nil && step.check.retry != nil && step.check.retry.amount > 0 {
-				return fmt.Errorf("sum requires a numeric output on every finish of a computation without writes")
-			}
-		}
 	}
 	return nil
+}
+
+// Forward-only edges let us bound every path in reverse order. Child plans
+// have already been visited by the depth/cycle check. Exclusive branches and
+// alternative candidates contribute their maximum, not the sum of all arms.
+type callBudget struct{ calls, ops, results int }
+
+func (b *callBudget) include(other callBudget) {
+	b.calls = max(b.calls, other.calls)
+	b.ops = max(b.ops, other.ops)
+	b.results = max(b.results, other.results)
+}
+
+func actionBudget(plan compiledAction, children map[string]callBudget) (callBudget, error) {
+	if len(plan.steps) == 0 {
+		return callBudget{}, nil
+	}
+	tails := make([]callBudget, len(plan.steps))
+	for i := len(plan.steps) - 1; i >= 0; i-- {
+		step := plan.steps[i]
+		b := &tails[i]
+		if step.next >= 0 {
+			b.include(tails[step.next])
+		}
+		for _, edge := range step.edges {
+			b.include(tails[edge.next])
+		}
+		for _, branch := range step.outcomes {
+			b.include(tails[branch.next])
+		}
+		b.ops++
+		switch step.kind {
+		case "branch", "calculate", "choice", "roll":
+			b.results++
+			if step.check != nil && step.check.success != "" {
+				b.results++
+			}
+		case "finish":
+			b.results += len(step.outputs)
+			if step.program != nil {
+				b.results++
+			}
+		case "call":
+			count := maxActionCallRepeat
+			if len(step.program.Dependencies) == 0 {
+				v, err := (&ExpressionFrame{}).Evaluate(step.program)
+				if err != nil || v.typ != exprNumber || !v.num.IsInt() || !v.num.Num().IsInt64() || v.num.Sign() < 0 || v.num.Num().Int64() > maxActionCallRepeat {
+					return callBudget{}, fmt.Errorf("steps.%d.count: expected integer 0..%d", i, maxActionCallRepeat)
+				}
+				count = int(v.num.Num().Int64())
+			}
+			var child callBudget
+			for _, candidate := range step.call.candidates {
+				child.include(children[candidate.actionID])
+			}
+			b.calls += count * (1 + child.calls)
+			b.ops += count * child.ops
+			b.results += count * child.results
+			if step.call.commit == "sum" {
+				b.results++
+			}
+		}
+		if i == 0 {
+			b.results += len(plan.params)
+		}
+		if b.calls > maxActionCalls || b.ops > maxCompoundOps || b.results > maxCompoundResults {
+			return callBudget{}, fmt.Errorf("steps.%d (%s): reduce repetitions or fields: calls %d/%d, operations %d/%d, results %d/%d", i, step.id, b.calls, maxActionCalls, b.ops, maxCompoundOps, b.results, maxCompoundResults)
+		}
+	}
+	return tails[0], nil
 }

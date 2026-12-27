@@ -12,21 +12,22 @@ import (
 )
 
 type compiledAction struct {
-	reaction      *reactionRule
-	callOnly      bool
-	compound      bool
-	hasChoice     bool
-	hasStagedRoll bool
-	costs         [][]actionCostEntry
-	modes         []compiledActionMode
-	steps         []actionStep
-	costScope     string
-	selector      string
-	rangeLimit    *distancePlan
-	spatialPolicy actionSpatialPolicy
-	threat        bool
-	outcomes      []actionOutcomeCase
-	direct        actionConsequences
+	params, returns map[string]exprType
+	reaction        *reactionRule
+	callOnly        bool
+	compound        bool
+	hasChoice       bool
+	hasStagedRoll   bool
+	costs           [][]actionCostEntry
+	modes           []compiledActionMode
+	steps           []actionStep
+	costScope       string
+	selector        string
+	rangeLimit      *distancePlan
+	spatialPolicy   actionSpatialPolicy
+	threat          bool
+	outcomes        []actionOutcomeCase
+	direct          actionConsequences
 }
 
 type actionConsequences struct {
@@ -136,6 +137,10 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			}
 		}
 		plan.callOnly, _ = body["call_only"].(bool)
+		plan.params, plan.returns, err = actionSignature(body)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", owner, err)
+		}
 		plan.selector, _ = body["target"].(string)
 		plan.spatialPolicy = readActionSpatial(body)
 		// Explicit false silences even a projectile. Keep the old defaults
@@ -214,12 +219,13 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		}
 		site := expressionSite{kind: "action", owner: owner, selector: plan.selector}
 		if _, ok := body["steps"]; ok {
-			steps, err := parseActionSteps(body)
+			steps, err := parseActionSteps(body, definitions)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", owner, err)
 			}
 			for i, def := range steps {
 				step := def.actionStep
+				step.linkCallPrograms(c.programs, owner+"."+actionStepPrefix(i))
 				prefix := actionStepPrefix(i)
 				step.program = c.programs[owner+"."+prefix+"formula"]
 				if rule := step.check; rule != nil {
@@ -258,6 +264,16 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 					}
 				}
 				plan.steps = append(plan.steps, step)
+			}
+			if len(plan.returns) > 0 {
+				if len(plan.costs) != 0 || len(plan.modes) != 0 || plan.reaction != nil {
+					return nil, fmt.Errorf("%s.returns: remove costs, modes and reactions from a computational action", owner)
+				}
+				for i, s := range plan.steps {
+					if s.kind == "apply" || s.kind == "call" || s.check != nil && s.check.retry != nil && s.check.retry.amount > 0 {
+						return nil, fmt.Errorf("%s.steps.%d: one forbids writes, calls and paid decisions", owner, i)
+					}
+				}
 			}
 			if plan.reaction != nil && !reactionFrameSupported(plan) {
 				return nil, fmt.Errorf("%s: unsupported reaction action", owner)

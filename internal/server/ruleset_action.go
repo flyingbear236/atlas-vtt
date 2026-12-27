@@ -36,6 +36,7 @@ type ActionExecutionResult struct {
 	messageTemplates []*actionMessage
 	progress         *actionProgress
 	output           *actionStepValue
+	outputs          map[string]actionStepValue
 	projectileAim    *ActionMapPoint
 	ActionID         string                 `json:"actionId"`
 	ModeID           string                 `json:"modeId,omitempty"`
@@ -103,7 +104,12 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	if err := run.prepare(session, sceneID, member, req, rng); err != nil {
 		return run.failure("context", err)
 	}
-	action := session.Ruleset.actionPlans[req.ActionID]
+	if call != nil && call.unpublished != nil {
+		prior := call.unpublished
+		run.result.Roll, run.result.Trace, run.result.Outcomes = prior.Roll, prior.Trace, prior.Outcomes
+		run.result.Messages, run.result.messageTemplates = prior.Messages, prior.messageTemplates
+	}
+	action := call.executionPlan(session, req.ActionID)
 	if action.reaction != nil && action.reaction.Only && (call == nil || !call.reaction) {
 		return run.failure("context", errReactionOnly)
 	}
@@ -113,6 +119,28 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	}
 	if err := run.checkSpatial(action, req); err != nil {
 		return run.failure("spatial", err)
+	}
+	if len(action.params) > 0 {
+		if progress != nil {
+			call.params = progress.Params
+		} else {
+			values, err := evaluateCallFields(call.args, run.frame.Bindings, call.parent)
+			if err != nil {
+				return run.failure("args", err)
+			}
+			for range values {
+				if err := call.recordResult(); err != nil {
+					return run.failure("args", err)
+				}
+			}
+			call.params = values
+		}
+		if !validCallParams(action.params, call.params) {
+			return run.failure("args", fmt.Errorf("invalid action parameters"))
+		}
+		if err := bindFrameValues(run.frame.Bindings, "param", call.params); err != nil {
+			return run.failure("args", err)
+		}
 	}
 	if progress == nil {
 		if err := run.chargeActionCosts(action, req.ModeID); err != nil {
@@ -324,6 +352,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		}
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
 	}
+	plan = r.callContext.executionPlan(session, req.ActionID)
 	if plan.callOnly && (r.callContext == nil || !r.callContext.child) {
 		return fmt.Errorf("action %q is only available as a subaction", req.ActionID)
 	}

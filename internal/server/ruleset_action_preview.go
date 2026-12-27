@@ -86,7 +86,7 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 			if !step.call.asks() {
 				candidate := step.call.candidates[0]
 				childBindings := bindings
-				if step.call.source == "none" || step.call.target == "none" {
+				if step.call.source == "none" || step.call.target == "none" || len(action.params) > 0 || len(candidate.args) > 0 {
 					childBindings = maps.Clone(bindings)
 					if step.call.source == "none" {
 						delete(childBindings, "source")
@@ -99,9 +99,27 @@ func appendActionPhases(phases []actionPhasePreview, ruleset RulesetSnapshot, ac
 						}
 					}
 				}
+				if len(action.params) > 0 || len(candidate.args) > 0 {
+					// Evaluate only known values. A future target, roll or choice
+					// stays unknown. Never reuse a same-named parent argument.
+					frame := ExpressionFrame{Bindings: childBindings}
+					known := make(map[string]any, len(candidate.args))
+					for _, arg := range candidate.args {
+						frame.steps = 0
+						if v, err := frame.Evaluate(arg.program); err == nil {
+							if field, err := freezeActionStepValue(v); err == nil {
+								known[rulesource.Path([]string{"param", arg.name})], _ = field.binding()
+							}
+						}
+					}
+					for key := range action.params {
+						delete(childBindings, rulesource.Path([]string{"param", key}))
+					}
+					maps.Copy(childBindings, known)
+				}
 				from := len(phases)
 				phases = appendActionPhases(phases, ruleset, candidate.actionID, registry, childBindings, phase.ID+"\x00", phase.Conditional)
-				if len(phases) != from {
+				if len(phases) != from || step.call.commit == "one" {
 					continue
 				}
 			}

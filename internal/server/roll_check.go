@@ -376,6 +376,9 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 	p.Results[step.id] = actionStepValue{Type: exprNumber, Text: total}
 	r.frame.Bindings[rulesource.Path([]string{"result", step.id})] = primary.Total
 	if rule.success != "" {
+		if err := r.callContext.recordResult(); err != nil {
+			return false, err
+		}
 		won := result.Winner == primary.Role
 		p.Results[rule.success] = actionStepValue{Type: exprBool, Text: strconv.FormatBool(won)}
 		r.frame.Bindings[rulesource.Path([]string{"result", rule.success})] = won

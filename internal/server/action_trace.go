@@ -382,6 +382,9 @@ type ActionTraceStep struct {
 }
 
 func (s *ActionTraceStep) addInput(path string, value exprValue) {
+	if privateFramePath(path) {
+		return
+	}
 	if _, ok := s.Inputs[path]; ok {
 		return
 	}
@@ -503,7 +506,16 @@ func traceItemName(instance CharacterInstance, registry EffectiveRegistry, grant
 	return grant.SourceID
 }
 
+func privateFramePath(path string) bool {
+	return strings.HasPrefix(path, "param.") || strings.HasPrefix(path, "result.") && strings.Count(path, ".") > 1
+}
+
 func (r *actionExecution) appendTraceRead(path string, v exprValue) {
+	// Frame input and named exports can include private details. Only
+	// explicitly authored messages may expose these values to the audience.
+	if privateFramePath(path) {
+		return
+	}
 	t := r.result.Trace
 	if t == nil {
 		return

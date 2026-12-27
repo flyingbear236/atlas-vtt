@@ -49,6 +49,7 @@ type actionNamedRoll struct {
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
+	Params         map[string]actionStepValue `json:"params,omitempty"`
 	ID             string                     `json:"id"`
 	CampaignID     string                     `json:"campaignId"`
 	SceneID        string                     `json:"sceneId"`
@@ -100,6 +101,10 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
+	unpublished        *ActionExecutionResult
+	args               []callExpression
+	parent             *actionProgress
+	params             map[string]actionStepValue
 	eventTargetTokenID string
 	reactionParams     *reactionParameters
 	reaction           bool
@@ -227,6 +232,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		}
 		if r.callContext != nil {
 			progress.ManualRolls = r.callContext.manual
+			progress.Params = r.callContext.params
 		}
 		if progress.InCombat {
 			progress.TurnID = r.session.Scenes[r.plan.SceneID].Initiative.TurnID
@@ -234,18 +240,15 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 	} else {
 		progress = previous.copyForTransition()
 		r.result.ModeID, r.result.ModeName = previous.Request.ModeID, previous.ModeName
-		for id, value := range progress.Results {
-			binding, ok := value.binding()
-			if !ok {
-				return "steps", fmt.Errorf("invalid saved step result %q", id)
-			}
-			r.frame.Bindings[rulesource.Path([]string{"result", id})] = binding
+		if err := bindFrameValues(r.frame.Bindings, "result", progress.Results); err != nil {
+			return "steps", err
 		}
 	}
 	r.result.progress = progress
 	for progress.Step >= 0 && progress.Step < len(action.steps) {
 		step := action.steps[progress.Step]
-		if r.callContext != nil && progress.Check == nil {
+		// Waiting and resuming are two transitions of a single operation.
+		if r.callContext != nil && (previous == nil || progress.Step != previous.Step) {
 			r.callContext.limits.Ops++
 			if r.callContext.limits.Ops > maxCompoundOps {
 				return step.id, fmt.Errorf("compound operation limit exceeded")
@@ -365,6 +368,18 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				return op, err
 			}
 		case "finish":
+			if len(step.outputs) > 0 {
+				values, err := evaluateCallFields(step.outputs, r.frame.Bindings, nil)
+				if err != nil {
+					return step.id, err
+				}
+				for range values {
+					if err := r.callContext.recordResult(); err != nil {
+						return step.id, err
+					}
+				}
+				r.result.outputs = values
+			}
 			if step.program != nil {
 				value, err := r.frame.Evaluate(step.program)
 				if err != nil {

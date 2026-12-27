@@ -54,7 +54,7 @@ export class VisionMemory {
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.strokeStyle=color;
   ctx.globalAlpha=.72;
-  ctx.lineWidth=1.5;
+  ctx.lineWidth=3;
   ctx.setLineDash([4,3]);
   ctx.beginPath();
   for(const [target,{x,y,size}] of this.marks){

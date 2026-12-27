@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strings"
 	"time"
 
 	"planar/internal/board"
@@ -26,7 +27,11 @@ func hasCallSelection(input *actionStepRequest) bool {
 }
 
 type compoundFrame struct {
+	unpublished    *ActionExecutionResult
+	parent         *actionProgress
+	args           []callExpression
 	id, parentStep string
+	displayName    string
 	iteration      int
 	depth          int
 	child          bool
@@ -94,7 +99,7 @@ func (r *compoundExecution) execute(req ActionExecutionRequest, previous *action
 	if err := r.audience.validateSpatialRequest(req); err != nil {
 		return ActionExecutionResult{}, err
 	}
-	context := &actionCallContext{limits: &r.limits, child: frame.child, manual: r.manual}
+	context := &actionCallContext{limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
 	out, err := executeActionFrame(r.audience.session, r.audience.scene.ID, r.audience.peer.member, req, r.server.rollService.rng, previous, input, context)
 	if previous == nil && out.progress != nil {
 		out.progress.ID = frame.id
@@ -147,15 +152,22 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 	}
 	for out.progress != nil && out.progress.Call != nil {
 		parent := out.progress
-		if out.Plan != nil || out.Roll != nil || len(out.Messages) != 0 || len(out.Outcomes) != 0 {
-			if err := r.checkpoint(req, out, frame, readRolls); err != nil {
-				return out, err
-			}
-			readRolls = len(parent.Rolls)
-		}
 		plan := r.audience.session.Ruleset.actionPlans[req.ActionID]
 		step := plan.steps[parent.Step]
 		call := parent.Call
+		if out.Plan != nil || out.Roll != nil || len(out.Messages) != 0 || len(out.Outcomes) != 0 {
+			// A silent calculation must not split an attack and its damage
+			// into two journal entries. Always commit actual writes first.
+			if step.call.commit == "one" && out.Plan == nil {
+				pending := out
+				frame.unpublished = &pending
+			} else {
+				if err := r.checkpoint(req, out, frame, readRolls); err != nil {
+					return out, err
+				}
+				readRolls = len(parent.Rolls)
+			}
+		}
 		out = resultForCall(parent)
 		if call.Child == nil && input != nil && input.Stop {
 			onlyStop := *input
@@ -169,6 +181,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		if call.Done == call.Count {
 			var err error
 			out, err = r.execute(req, parent, nil, frame)
+			frame.unpublished = nil
 			if err != nil {
 				return out, err
 			}
@@ -178,7 +191,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			parent.Status = "waiting"
 			return out, nil
 		}
-		childFrame := compoundFrame{child: true, parentStep: step.id, iteration: call.Done + 1, depth: frame.depth + 1}
+		childFrame := compoundFrame{child: true, parent: parent, parentStep: step.id, iteration: call.Done + 1, depth: frame.depth + 1}
 		var childReq ActionExecutionRequest
 		var childInput *actionStepRequest
 		var childRolls int
@@ -203,16 +216,38 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			}
 			childFrame.id = id()
 		}
+		selected := slices.IndexFunc(step.call.candidates, func(c actionCallCandidate) bool { return c.id == call.Candidate })
+		if selected < 0 {
+			return out, errActionProgressGone
+		}
+		candidate := step.call.candidates[selected]
+		if call.Child != nil && (candidate.actionID != childReq.ActionID || step.call.source != "none" && !allowedCallItem(r.audience.session, childReq.CharacterID, childReq.SourceID, candidate.objects)) {
+			return out, errActionProgressGone
+		}
+		childFrame.args = candidate.args
+		childFrame.displayName = r.audience.session.Ruleset.Registry.Actions[childReq.ActionID].Name
+		// A shared internal body can keep the distinct titles of its public entries.
+		if len(candidate.args) > 0 && candidate.name != "" {
+			childFrame.displayName = candidate.name
+		}
 		child, err := r.advance(childReq, call.Child, childInput, childFrame)
 		input = nil
 		if err != nil {
 			return out, err
 		}
 		waiting := child.progress != nil && child.progress.Status == "waiting"
-		if step.call.commit == "sum" && child.Plan != nil {
+		if step.call.commit != "each" && child.Plan != nil {
 			return out, fmt.Errorf("a computational subaction produced writes")
 		}
-		if !waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 || child.progress != nil && len(child.progress.Rolls) > childRolls {
+		publish := !waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 || child.progress != nil && len(child.progress.Rolls) > childRolls
+		if pending := frame.unpublished; pending != nil && (waiting || publish) {
+			if err := r.checkpoint(req, *pending, frame, readRolls); err != nil {
+				return out, err
+			}
+			frame.unpublished = nil
+			readRolls = len(parent.Rolls)
+		}
+		if publish {
 			if err := r.checkpoint(childReq, child, childFrame, childRolls); err != nil {
 				return out, err
 			}
@@ -222,12 +257,20 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			parent.Status = "waiting"
 			return out, nil
 		}
+		if step.call.commit == "one" {
+			if len(child.outputs) == 0 {
+				return out, fmt.Errorf("missing named output")
+			}
+			for name, value := range child.outputs {
+				parent.Results[returnKey(step.id, name)] = value
+			}
+		}
 		if step.call.commit == "sum" {
 			if err := addCallOutput(call, child.output); err != nil {
 				return out, err
 			}
 		}
-		summary := actionChildSummary{Name: r.audience.session.Ruleset.Registry.Actions[childReq.ActionID].Name}
+		summary := actionChildSummary{Name: childFrame.displayName}
 		if child.progress != nil {
 			summary.Note = child.progress.Reason
 			if outcomes := child.progress.Outcomes; len(outcomes) != 0 {
@@ -241,7 +284,10 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			latest.Message = ""
 			summary.Outcome = &latest
 		}
-		r.limits.History = append(r.limits.History, summary)
+		// Keep the owner's accepted choice label, never a silent calculation.
+		if step.call.commit != "one" || call.Child != nil {
+			r.limits.History = append(r.limits.History, summary)
+		}
 		call.Child, call.Candidate = nil, ""
 		call.Done++
 	}
@@ -291,6 +337,7 @@ func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result Action
 	commit.entry.Checkpoint = true
 	if frame.child {
 		commit.entry.ChildID, commit.entry.CallStep, commit.entry.Iteration = frame.id, frame.parentStep, frame.iteration
+		commit.entry.ActionName = frame.displayName
 	}
 	if result.progress != nil {
 		from := max(previousRolls, r.published[frame.id])
@@ -577,22 +624,40 @@ func compoundContextInvalid(session *Session, current *actionProgress, now time.
 	return ""
 }
 
-func validateActionCallState(root, frame *actionProgress, depth int) error {
+func validateActionCallState(plans map[string]compiledAction, root, frame *actionProgress, depth int) error {
 	if depth > maxActionCallDepth || frame.CampaignID != root.CampaignID || frame.SceneID != root.SceneID ||
 		frame.OwnerID != root.OwnerID || frame.Request.CharacterID != root.Request.CharacterID ||
 		frame.Definition != root.Definition || frame.InCombat != root.InCombat || frame.TurnID != root.TurnID ||
 		frame.ID == "" || frame.Status != "waiting" || frame.Step < 0 || frame.Step >= maxActionSteps ||
 		frame.StepID == "" || frame.Version == 0 || frame.Version > maxProgressVersion ||
-		len(frame.Results) > 2*maxActionSteps || len(frame.Rolls) > maxActionSteps || !validPendingCheck(frame) || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
+		len(frame.Results) > maxCompoundResults || !validCallParams(plans[frame.Request.ActionID].params, frame.Params) || len(frame.Rolls) > maxActionSteps || !validPendingCheck(frame) || len(frame.Payment) > maxCostResources || !validActionOutcomes(frame.Outcomes) || !validSavedSpatialEffects(frame.SpatialEffects) {
 		return fmt.Errorf("invalid saved subaction")
 	}
-	for _, result := range frame.Results {
+	plan := plans[frame.Request.ActionID]
+	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID {
+		return fmt.Errorf("invalid saved call step")
+	}
+	ordinary := 0
+	for key, result := range frame.Results {
 		if _, ok := result.binding(); !ok {
 			return fmt.Errorf("invalid saved subaction result")
 		}
+		step, field, named := strings.Cut(key, "\x00")
+		if !named {
+			ordinary++
+			continue
+		}
+		idx := slices.IndexFunc(plan.steps[:frame.Step], func(s actionStep) bool { return s.id == step })
+		if idx < 0 || plan.steps[idx].call == nil || plan.steps[idx].call.commit != "one" ||
+			plans[plan.steps[idx].call.candidates[0].actionID].returns[field] != result.Type {
+			return fmt.Errorf("invalid saved named result")
+		}
+	}
+	if ordinary > 2*maxActionSteps {
+		return fmt.Errorf("too many saved results")
 	}
 	if call := frame.Call; call != nil {
-		if call.Count < 1 || call.Count > maxActionCallRepeat || call.Done < 0 || call.Done >= call.Count {
+		if step := plan.steps[frame.Step].call; step == nil || step.commit == "one" && call.Count != 1 || call.Count < 1 || call.Count > maxActionCallRepeat || call.Done < 0 || call.Done >= call.Count {
 			return fmt.Errorf("invalid saved repetition")
 		}
 		if _, ok := (actionStepValue{Type: exprNumber, Text: call.Sum}).binding(); !ok {
@@ -602,7 +667,7 @@ func validateActionCallState(root, frame *actionProgress, depth int) error {
 			if call.Child.ID == frame.ID || call.Candidate == "" {
 				return fmt.Errorf("invalid saved child identity")
 			}
-			return validateActionCallState(root, call.Child, depth+1)
+			return validateActionCallState(plans, root, call.Child, depth+1)
 		}
 	}
 	return nil

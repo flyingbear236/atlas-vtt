@@ -597,6 +597,9 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 			return fmt.Errorf("threat requires a boolean on an executable action")
 		}
 	}
+	if _, _, err := actionSignature(f); err != nil {
+		return err
+	}
 	if raw, exists := f["call_only"]; exists {
 		if _, ok := raw.(bool); !ok || !executable {
 			return fmt.Errorf("call_only requires a boolean on an executable action")
@@ -682,7 +685,7 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		}
 	}
 	if _, ok := f["steps"]; ok {
-		steps, err := parseActionSteps(f)
+		steps, err := parseActionSteps(f, s.Registry.Actions)
 		if err != nil {
 			return err
 		}
