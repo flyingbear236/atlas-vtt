@@ -17,7 +17,7 @@ const formula=side=>{
 };
 const personalFace=d=>d.assistance?.find(h=>h.effect==='choose_die')?.original??d.selected;
 const helpLine=h=>{
- let outcome='+'+h.value;
+ let outcome=h.value<0?'−'+Math.abs(h.value):'+'+h.value;
  if(h.effect==='choose_die'){
   const selected=h.original+(h.accepted-h.before);
   outcome=selected===h.original||selected===h.face?'Грани '+h.original+' и '+h.face+' · выбрана '+selected:
@@ -30,7 +30,7 @@ const math=d=>{
  if(d.assistance?.some(h=>h.effect==='best_total'&&h.value>h.before))return 'Лучший итог';
  const bonuses=(d.assistance||[]).filter(h=>h.effect==='bonus');
  if(d.selected+d.modifier+(d.bonus||0)+bonuses.reduce((sum,h)=>sum+h.value,0)!==d.total)return 'Принятый итог';
- return d.selected+(d.modifier<0?' − '+Math.abs(d.modifier):' + '+d.modifier)+(d.bonus?' + '+d.bonus:'')+bonuses.map(h=>' + '+h.value).join('');
+ return d.selected+(d.modifier<0?' − '+Math.abs(d.modifier):' + '+d.modifier)+(d.bonus?' + '+d.bonus:'')+bonuses.map(h=>h.value<0?' − '+Math.abs(h.value):' + '+h.value).join('');
 };
 const cost=c=>c?`${c.amount} ${c.name}`:'';
 const author=name=>name==='server'?'Сервер':name;
@@ -178,14 +178,48 @@ function poolRows(section,side,add,card){
  section.append(box);
 }
 
+// Distinguish identically named tokens using the same number on the map.
+function replyNumber(targets,index){
+ return targets.some((other,i)=>i!==index&&other.name===targets[index].name)?'№'+(index+1):'';
+}
 function helpChoices(p,section,add){
  const offer=p.help?.[0];
+ if(p.stepKind==='help'&&p.payment?.length)section.append(el('div','Оплачено · '+p.payment.map(cost).join(', '),'compare'));
  if(!offer){
-  section.append(el('h2','Ждём решения о помощи'),el('p',p.check.onTimeout==='keep'?'Попытка оплачена. Без ответа останется прежняя кость.':'Без ответа проверка продолжится без помощи.'));
+  const roll=p.rolls?.at(-1);
+  if(roll?.check){
+   const side=roll.check.sides[0];
+   section.append(el('h2','Итог зафиксирован'),phase(side.name,roll.check.winner===side.role?'Успех':'Неудача',roll.total),el('p','Ждём отдельного ответа цели. Без ответа действие продолжится.'));
+  }else if(p.description)section.append(el('h2','Ждём решения о реакции'),el('p',p.description));
+  else section.append(el('h2','Ждём решения о помощи'),el('p',p.check.onTimeout==='keep'?'Попытка оплачена. Без ответа останется прежняя кость.':'Без ответа проверка продолжится без помощи.'));
   return;
  }
  for(const h of p.help){
   const buttons=el('div',null,'choices');
+  if(h.initiator){
+   const reply=h.effect==='reply',delta=h.bonus<0?'−'+Math.abs(h.bonus):'+'+h.bonus;
+   section.append(el('h2',h.name+(h.joined?' · заявлено':'')),el('p',h.initiator+' → '+h.helper+' · '+p.stepName));
+   if(h.committed&&!p.payment?.length)section.append(el('div','Исходная попытка оплачена','compare'));
+   const check=p.rolls?.at(-1)?.check;
+   if(!h.early)section.append(phase(h.target,reply?(check?.winner===check?.sides[0].role?'Итог · успех':'Итог · неудача'):'Предварительно',h.total));
+   section.append(el('p',h.description),el('div',cost(h.price)+' · '+(h.early?'Оплата только при срабатывании':reply?'Первый итог сохранится':'До фиксации итога'),'compare'));
+   if(h.joined&&reply)section.append(el('p',h.targets?.length?'Цель · '+h.targets[0].name:'Цель недоступна. Можно отозвать заявку.'));
+   if(h.skipOnly)section.append(el('p',reply&&!h.targets?.length?'Нет доступной цели или права на ответ.':'Решает владелец. ГМ может пропустить.'));
+   if(h.requestId){
+    if(h.joined)add(buttons,'Отозвать заявку','withdraw',h.requestId,true);
+    else if(!h.skipOnly){
+     if(reply){
+      for(const [i,t] of (h.targets||[]).entries()){
+       const name=[t.name,replyNumber(h.targets,i)].filter(Boolean).join(' ');
+       add(buttons,(h.early?'Заявить':'Бросить')+' · '+name,(h.early?'join@':'accept@')+t.tokenId,h.requestId);
+      }
+     }else add(buttons,(h.early?'Заявить':'Применить')+' '+delta,h.early?'join':'accept',h.requestId);
+    }
+    if(!h.early&&h===p.help.at(-1))add(buttons,'Пропустить','skip',h.requestId,true);
+   }
+   section.append(buttons);
+   continue;
+  }
   const label=h.bonus?'Помочь · +'+h.bonus:'Бросить 1d'+h.sides;
   const heading=h.alternative?'Какую грань оставить?':h.early?h.joined?'Помощь заявлена':'Можно помочь до броска':h.bonus&&h.threshold!=null?'Не хватает '+(h.threshold-h.total)+' до успеха':h.name;
   section.append(el('h2',heading));
@@ -302,6 +336,11 @@ function content(p,section,add,portrait,card){
 // Map labels use the approved SVG tag proportions. Their only data sources
 // are visible tokens and the same recipient-filtered sides as the cards.
 function mapLabels(p,portraits){
+ const targets=p.help?.find(h=>h.targets?.length>1)?.targets;
+ if(targets){
+  const marks=targets.map((t,i)=>({id:t.tokenId,text:replyNumber(targets,i),color:'#f6f1e7'})).filter(mark=>mark.text);
+  if(marks.length)return marks;
+ }
  const result=p.rolls?.findLast(r=>r.check)?.check;
  const check=p.check||result;
  if(check?.sides.length===2){

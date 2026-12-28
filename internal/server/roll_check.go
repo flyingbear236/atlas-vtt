@@ -558,6 +558,11 @@ func (r *actionExecution) retryCheck(p *actionProgress, step actionStep, input *
 
 func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *actionStepRequest) (bool, error) {
 	rule := step.check
+	if p.Help != nil && p.Help.Final {
+		// The check was already published. Its bindings came from Results.
+		p.Help, p.Check = nil, nil
+		return true, nil
+	}
 	if p.Check == nil {
 		c, err := r.newCheck(p, step)
 		if err != nil {
@@ -622,7 +627,7 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 			return done, err
 		}
 		input = nil
-		if len(r.session.Ruleset.helpRadius) != 0 {
+		if r.session.Ruleset.hasCheckReactions() {
 			r.collectHelpers(p, step)
 		}
 	}
@@ -630,7 +635,9 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 		if done, err := r.resolveHelp(p, step, input); err != nil || !done {
 			return done, err
 		}
-		p.Help = nil
+		if p.Help == nil || len(p.Help.Options) == 0 || len(p.Help.Options[0].Targets) == 0 {
+			p.Help = nil
+		}
 	}
 	if rule.pools[0] != nil || rule.pools[1] != nil {
 		if err := r.poolOutcomes(p, step, true); err != nil {
@@ -693,6 +700,9 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 		r.frame.Bindings[rulesource.Path([]string{"result", rule.opponentResult})] = other
 	}
 	p.Rolls = append(p.Rolls, actionNamedRoll{Name: step.name, Total: total, Check: result})
+	if len(r.session.Ruleset.recipientChecks) > 0 && r.offerReply(p, step) {
+		return false, nil
+	}
 	p.Check = nil
 	return true, nil
 }

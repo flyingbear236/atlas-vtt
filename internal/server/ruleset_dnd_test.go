@@ -726,6 +726,8 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		{id: "harpy", species: "angel", outfit: "atlas.medieval.bandit:crow", variants: []string{"bronze"}},
 		{id: "empyrean"},
 		{id: "cyclops_oracle"},
+		{id: "commander", species: "human", outfit: "atlas.medieval.guard:mail_guard"},
+		{id: "spectator"},
 	}
 	placed := make(map[string]string, len(looks))
 	for i, want := range looks {

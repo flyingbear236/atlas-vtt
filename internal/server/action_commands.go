@@ -368,7 +368,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if plan.reaction != nil && plan.reaction.Only {
 		return nil, errReactionOnly
 	}
-	mayPause := plan.hasChoice || plan.hasStagedRoll && (session.CombatSettings.ActionRollMode == "manual" || len(session.Ruleset.helpRadius) != 0 && session.CombatSceneID == p.sceneID)
+	mayPause := plan.hasChoice || plan.hasStagedRoll && (session.CombatSettings.ActionRollMode == "manual" || session.Ruleset.hasCheckReactions() && session.CombatSceneID == p.sceneID)
 	if mayPause && len(session.PendingActions) >= maxPendingActions {
 		return nil, errActionProgressLimit
 	}
@@ -377,16 +377,10 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			return nil, errActionProgressLimit
 		}
 	}
-	if plan.targetWhen != nil && len(a.scene.Preparations) != 0 {
-		var probe actionExecution
-		if probe.prepare(session, p.sceneID, p.member, req, nil) != nil || probe.checkTargetAdmission(plan) != nil {
-			return nil, errActionTargetRejected
-		}
-	}
 	if m := deferForDefense(session, a, req); m != nil {
 		return &actionCommit{deferred: m, deferredScene: a.scene}, nil
 	}
-	if plan.compound {
+	if plan.compound || len(session.Ruleset.recipientChecks) > 0 && session.CombatSceneID == p.sceneID && req.TargetTokenID != "" && plan.hasStagedRoll && slices.ContainsFunc(plan.steps, supportsRecipient) {
 		return s.prepareCompoundAction(a, c, req, nil, stream, digest)
 	}
 	var started time.Time

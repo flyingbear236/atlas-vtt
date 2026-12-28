@@ -5,6 +5,16 @@ import {ActionVisualGate} from './action-visual-gate.js';
 import {RollHUD,checkHistory} from './roll-hud.js';
 
 const progress={id:'execution',version:2,stepId:'check',stepKind:'roll',canContinue:true};
+test('a recipient can only select an offered token for a separate reply',()=>{
+ const h={requestId:'offer',effect:'reply',targets:[{tokenId:'guard'}]};
+ const send=(choice,extra={})=>actionStepIntent({...progress,stepKind:'help',help:[{...h,...extra}]},choice,false,'','offer');
+ assert.equal(send('accept'),null);
+ assert.equal(send('accept@secret'),null);
+ assert.equal(send('accept@guard',{skipOnly:true}),null);
+ assert.equal(send('accept@guard').targetTokenId,'guard');
+ assert.equal(send('join@guard',{early:true}).choiceId,'join');
+ assert.equal(send('skip').targetTokenId,undefined);
+});
 const duel={...progress,stepKind:'check',name:'Удар',canCancel:false,check:{tie:'target',sides:[
  {name:'Рен',label:'Атака',role:'actor',requestId:'own',parts:[{label:'1d20'},{value:'4'}]},
  {name:'Страж',label:'Парирование',role:'target',ready:true},
@@ -82,6 +92,10 @@ test('roll cards show the current roll, explained outcomes, and the counter for 
  show({...row,stepKind:'help',version:3,help:[{...help,total:0,alternativeSelected:2,alternativeTotal:-6}]});
  assert.ok(texts(card).includes('Оставить 8 · итог 0'));
  assert.ok(texts(card).includes('Выбрать 2 · итог -6'));
+ const targets=[{tokenId:'left',name:'Страж'},{tokenId:'right',name:'Страж'}];
+ show({...row,stepKind:'help',version:4,help:[{...help,initiator:'Мира',effect:'reply',early:true,targets}]});
+ assert.ok(texts(card).includes('Заявить · Страж №2'));
+ assert.deepEqual(hud.cards.get(row.id).labels.map(mark=>[mark.id,mark.text]),[['left','№1'],['right','№2']]);
  hud.present({id:'result',actionName:'Короткий лук',namedRolls:[
   {name:'Стойкость нежити · Телосложение',check:{sides:[{name:'Зомби',label:'Телосложение',total:11,selected:8,modifier:3}],threshold:10}}
  ],outcomes:[{name:'Стойкость помогла',message:'У цели остаётся 1 хит.'}]});

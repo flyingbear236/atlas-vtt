@@ -22,6 +22,7 @@ type actionStepRequest struct {
 	RequestID     string   `json:"requestId,omitempty"`
 	expired       bool
 	answeredBy    string
+	controller    string
 	ExecutionID   string             `json:"executionId"`
 	Version       uint64             `json:"version"`
 	StepID        string             `json:"stepId"`
@@ -302,7 +303,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		case "roll", "calculate":
 			if step.check != nil {
-				if entering && progress.ManualRolls && progress.InCombat && len(r.session.Ruleset.helpRadius) != 0 {
+				if entering && progress.ManualRolls && progress.InCombat && r.session.Ruleset.hasCheckReactions() {
 					r.collectHelpers(progress, step)
 				}
 				if step.check.ownerRoll && progress.Check == nil {

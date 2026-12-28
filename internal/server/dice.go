@@ -459,6 +459,13 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 					actionRequest = &active.Request
 					if step.Target != nil && audienceForActionAt(session, peer, command.at).seesActionTarget(*step.Target) {
 						selectedTarget = step.Target.CharacterID
+					} else if active.Help != nil && active.Help.Final && step.ChoiceID == "accept" {
+						if o, ok := active.Help.replySelection(step); ok {
+							t := session.Scenes[peer.sceneID].Tokens[step.TargetTokenID]
+							if t.CharacterInstanceID == o.Targets[0].Character && audienceForActionAt(session, peer, command.at).seesTargetToken(t) {
+								selectedTarget = t.CharacterInstanceID
+							}
+						}
 					}
 				}
 			}

@@ -175,6 +175,15 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 			}
 			copy := *input
 			copy.answeredBy = p.member.Name
+			copy.controller = p.member.ID
+			if active.Help != nil && active.Help.Final && input.ChoiceID == "accept" {
+				t := a.scene.Tokens[input.TargetTokenID]
+				if t.ID == "" || !a.seesTargetToken(t) {
+					// Never widen the answering client's vision when switching back
+					// to the initiator. A lost target skips just this response.
+					copy.ChoiceID, copy.TargetTokenID = "skip", ""
+				}
+			}
 			input, c.ActionStep = &copy, &copy
 		}
 		if session.Members[progress.OwnerID] == nil {

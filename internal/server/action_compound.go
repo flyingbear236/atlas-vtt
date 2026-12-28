@@ -118,14 +118,31 @@ func (r *compoundExecution) execute(req ActionExecutionRequest, previous *action
 		return ActionExecutionResult{}, err
 	}
 	context := &actionCallContext{preparation: &r.preparation, limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
-	out, err := executeActionFrame(r.audience.session, r.audience.scene.ID, r.audience.peer.member, req, r.server.rollService.rng, previous, input, context)
-	if previous == nil && out.progress != nil {
-		out.progress.ID = frame.id
+	for {
+		out, err := executeActionFrame(r.audience.session, r.audience.scene.ID, r.audience.peer.member, req, r.server.rollService.rng, previous, input, context)
+		if previous == nil && out.progress != nil {
+			out.progress.ID = frame.id
+		}
+		if !frame.child && out.progress != nil {
+			r.root = out.progress
+		}
+		p := out.progress
+		if err != nil || p == nil || p.Help == nil || !p.Help.Final || p.Help.Waiting {
+			return out, err
+		}
+		// An automatic or previously declared response needs no client turn.
+		// Make the payment and the immutable roll visible before executing it.
+		from := 0
+		if previous != nil {
+			from = len(previous.Rolls)
+		}
+		if err := r.checkpoint(req, out, frame, from); err != nil {
+			return out, err
+		}
+		r.completed = len(r.commits)
+		r.runReply(p, p.Help.Options[0], frame.depth)
+		previous, input, context.unpublished = p, nil, nil
 	}
-	if !frame.child && out.progress != nil {
-		r.root = out.progress
-	}
-	return out, err
 }
 
 func (r *compoundExecution) advance(req ActionExecutionRequest, previous *actionProgress, input *actionStepRequest, frame compoundFrame) (ActionExecutionResult, error) {
@@ -143,6 +160,16 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			r.root = out.progress
 		}
 	} else {
+		if previous != nil && previous.Help != nil && previous.Help.Final && input != nil {
+			if input.ChoiceID == "accept" && !input.expired {
+				o, ok := previous.Help.replySelection(input)
+				if !ok {
+					return out, errActionStepChoice
+				}
+				r.runReply(previous, o, frame.depth)
+			}
+			input = nil
+		}
 		if input != nil && hasCallSelection(input) {
 			return out, errActionStepChoice
 		}
@@ -379,7 +406,7 @@ func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result Action
 		from := max(previousRolls, r.published[frame.id])
 		commit.entry.NamedRolls = result.progress.Rolls[from:]
 		r.published[frame.id] = len(result.progress.Rolls)
-		if result.progress.Status == "calling" {
+		if h := result.progress.Help; result.progress.Status == "calling" || h != nil && h.Final && !h.Waiting {
 			commit.entry.WorkflowState = "checkpoint"
 		}
 	}

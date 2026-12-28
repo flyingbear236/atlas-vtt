@@ -14,15 +14,22 @@ import (
 
 const maxCheckHelpers = 32
 
+func (s *RulesetSnapshot) hasCheckReactions() bool {
+	return len(s.recipientChecks) != 0 || len(s.helpRadius) != 0
+}
+
 // The candidate list belongs to this roll, including when it lives inside
 // call/each. Only its current request can spend anything.
 type helpPhase struct {
+	Final   bool `json:",omitempty"`
 	Options []helpOption
 	Waiting bool
 	Request string
 	NewFace int
 }
 type helpOption struct {
+	Targets    []replyTarget `json:",omitempty"`
+	Controller string        `json:",omitempty"`
 	ActionSource
 	ID, Character, Token, Owners, Object, Policy string
 	Side                                         int
@@ -54,10 +61,16 @@ func validHelpPhase(p *actionProgress, plan compiledAction) bool {
 	if h.NewFace != 0 && (p.Check == nil || h.Options[0].Side < 0 || h.Options[0].Side >= len(p.Check.Sides) || len(p.Check.Sides[h.Options[0].Side].Die.Assistance) == 0) {
 		return false
 	}
+	if h.Final && (!h.Waiting || h.NewFace != 0 || len(p.Rolls) == 0 || p.Rolls[len(p.Rolls)-1].Check == nil || p.Rolls[len(p.Rolls)-1].Check.Step != p.StepID) {
+		return false
+	}
 	if h.Waiting != (h.Request != "") || h.Waiting && p.Check == nil || h.NewFace < 0 || h.NewFace > defs.MaxExpressionSides || h.NewFace != 0 && !h.Waiting {
 		return false
 	}
 	for _, o := range h.Options {
+		if len(o.Targets) > maxCheckHelpers || h.Waiting && h.Final != (len(o.Targets) > 0) && !o.Joined {
+			return false
+		}
 		if o.Policy != "manual" && o.Policy != "ask" && o.Policy != "auto" || o.Side < 0 || o.Side > 1 || o.Side == 1 && plan.steps[p.Step].check.compare != "versus" || o.ID == "" || o.Token == "" || o.Character == "" || o.ActionID == "" {
 			return false
 		}
@@ -92,7 +105,15 @@ func (o helpOption) eligible(ss *Session, p *actionProgress, reg EffectiveRegist
 		return nil, 0
 	}
 	var target Token
-	if p.Check != nil {
+	if rule.Targets == "recipient" {
+		if !p.InCombat || p.Request.Target == nil || p.Request.Target.CharacterID != o.Character || p.Request.TargetTokenID != t.ID || p.Request.CharacterID == o.Character {
+			return nil, 0
+		}
+		target = scene.Tokens[p.Request.ActorTokenID]
+		if target.CharacterInstanceID != p.Request.CharacterID {
+			return nil, 0
+		}
+	} else if p.Check != nil {
 		target = scene.Tokens[p.Check.Sides[o.Side].TokenID]
 	} else {
 		role := ss.Ruleset.actionPlans[p.Request.ActionID].steps[p.Step].check.role
@@ -162,10 +183,23 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 	}
 	// Honor the original reservations first. A paid bonus or a face
 	// choice may change which optional contributions are useful.
+	var reserved *helpOption
 	if p.Help != nil {
 		p.Help.Options = slices.DeleteFunc(p.Help.Options, func(o helpOption) bool { return !o.Joined })
 		if len(p.Help.Options) != 0 {
-			return
+			// A declared reply must survive the other side's modifiers.
+			at := slices.IndexFunc(p.Help.Options, func(o helpOption) bool { return len(o.Targets) != 0 })
+			if at < 0 {
+				return
+			}
+			if len(p.Help.Options) > 1 {
+				opts := p.Help.Options
+				reply := opts[at]
+				copy(opts[at:], opts[at+1:])
+				opts[len(opts)-1] = reply
+				return
+			}
+			reserved = &p.Help.Options[at]
 		}
 	}
 	capacity := maxCheckHelpers
@@ -219,7 +253,7 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 				for _, group := range ids {
 					for _, action := range r.registry.mechanics.actionLeaves[group] {
 						rule := ss.Ruleset.actionPlans[action].reaction
-						if rule == nil || rule.Help == nil {
+						if rule == nil || rule.Help == nil || rule.Targets == "recipient" {
 							continue
 						}
 						h := rule.Help
@@ -284,6 +318,12 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 
 		}
 	}
+	if reserved != nil {
+		options = append(options[:min(len(options), capacity-1)], *reserved)
+	} else {
+		options = r.recipientOptions(p, step, options, false)
+		options = options[:min(len(options), capacity)]
+	}
 	if len(options) == 0 {
 		p.Help = nil
 		return
@@ -296,6 +336,20 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 
 func (o helpOption) useful(c *pendingCheck, check *rollRule, h *helpRule, mod int64) bool {
 	d := c.Sides[o.Side].Die
+	if h.Effect == "reply" {
+		// Success is always from the recipient's perspective.
+		defended := (c.winner(check) == d.Role) == (d.Role == "target")
+		return defended == (h.When == "success")
+	}
+	if h.Recipient {
+		if c.Threshold == nil || (c.winner(check) == d.Role) != (h.Bonus < 0) || d.Total < -defs.MaxSafeInteger-h.Bonus || d.Total > defs.MaxSafeInteger-h.Bonus {
+			return false
+		}
+		trial := *c
+		trial.Sides = slices.Clone(c.Sides)
+		trial.Sides[o.Side].Die.Total += h.Bonus
+		return trial.winner(check) != c.winner(check)
+	}
 	// Both a prompt and an automatic payment are observable. Only the
 	// first die choice is independent of success. After another helper
 	// contributes, even offering that choice would signal a failed check.
@@ -331,7 +385,7 @@ func (o helpOption) useful(c *pendingCheck, check *rollRule, h *helpRule, mod in
 // Alternatives are one decision for this character. A late reply cannot
 // select a second item, even if it has a different action ID.
 func (h *helpPhase) alternative(o helpOption) bool {
-	return h.NewFace == 0 && !o.Joined && o.Policy == "ask" && o.Character == h.Options[0].Character
+	return h.NewFace == 0 && !o.Joined && o.Policy == "ask" && o.Character == h.Options[0].Character && h.Final == (len(o.Targets) != 0)
 }
 func (h *helpPhase) requestID(i int) string {
 	if i == 0 {
@@ -365,6 +419,7 @@ func (r *actionExecution) resolveHelp(p *actionProgress, step actionStep, input 
 	phase, c := p.Help, p.Check
 	if phase.Waiting && input != nil {
 		if input.expired && input.ChoiceID != "unavailable" {
+			phase.Options = slices.DeleteFunc(phase.Options, func(o helpOption) bool { return !o.Joined || len(o.Targets) == 0 })
 			return true, nil
 		}
 		if phase.NewFace == 0 {
@@ -389,6 +444,10 @@ func (r *actionExecution) resolveHelp(p *actionProgress, step actionStep, input 
 	}
 	for len(phase.Options) > 0 {
 		o := phase.Options[0]
+		if len(o.Targets) != 0 {
+			// Only a previously declared response can reach this point.
+			return true, nil
+		}
 		rule, mod := o.eligible(r.session, p, r.registry)
 		d := &c.Sides[o.Side].Die
 		if phase.NewFace != 0 {
@@ -417,7 +476,7 @@ func (r *actionExecution) resolveHelp(p *actionProgress, step actionStep, input 
 		}
 		input = nil
 		phase.Options = phase.Options[1:]
-		if o.Joined && len(phase.Options) == 0 {
+		if o.Joined && len(phase.Options) == 0 && rule != nil && rule.Targets != "recipient" {
 			r.collectHelpers(p, step)
 		}
 	}

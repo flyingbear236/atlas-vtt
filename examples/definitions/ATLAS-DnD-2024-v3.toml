@@ -266,7 +266,7 @@ ui = {tab="stats", section="Бой", order=51, view="list"}
 
 [stat.reaction]
 name = "Реакция"
-description = "Восстанавливается в начале своего хода. Вне хода отметьте расход вручную."
+description = "Восстанавливается в начале своего хода. Ответ через карточку списывает реакцию сам. Остальные расходы отмечайте вручную."
 default = 1
 resource = true
 cost_scope = "combat"
@@ -1531,7 +1531,7 @@ tags = ["action.cast"]
 ui = {tab="magic", section="Заговоры", order=10, view="list"}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resist", name="Спасбросок · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="test", kind="roll", next="resist", name="Спасбросок · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", tags=["spell"], face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="safe", name="Успех", when="result.saved", next="done", message="{target.name} · спасбросок {result.test}, урона нет."}], otherwise={id="failed", name="Провал", next="damage"}},
   {id="damage", kind="roll", next="apply", name="Урон", formula="1d8"},
   {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, лучистый урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
@@ -1581,7 +1581,7 @@ modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{wh
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'ranged'"}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.spellmod", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="die", kind="roll", roll_info={kind="attack", tags=["spell"], face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.spellmod", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
@@ -2608,3 +2608,75 @@ stat.size.base = 3
 stat.speed.base = 40
 actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.foresight"]
 inventory = [{id="mace_one", object="object.mace", equipped=true}]
+
+[action.parry]
+name = "Парирование"
+description = "Если −3 к атаке с расстояния до 5 футов превратит попадание в промах, можно потратить реакцию. На ответный удар она уже не останется."
+tags = ["action.defend"]
+target = "self"
+cost = {reaction=1}
+reaction = {trigger="check", only=true, targets="recipient", kind="attack", effect="bonus", bonus=-3, radius=1.524, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=15}
+
+[action.riposte]
+name = "Ответный удар"
+description = "После промаха в пределах 5 футов бросьте к20 + 5 против КД нападающего. При попадании он теряет 7 хитов."
+tags = ["action.defend"]
+target = "select(character)"
+target_when = "target.stat.hp.current > 0"
+target_stats = ["stat.prone"]
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+cost = {reaction=1}
+reaction = {trigger="check", only=true, targets="recipient", kind="attack", effect="reply", when="success", strategy="actor", radius=1.524, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=15}
+roll = "1d20 + 5"
+outcomes = [
+  {id="hit", name="Попадание", when="roll == 25 OR (roll > 6 AND roll >= target.stat.ac)", message="{actor.name} · ответный удар по цели {target.name}. Атака {roll}, рубящий урон 7.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND target.stat.hp.current <= 7)"}, {path="target.stat.hp.current", formula="max(0, value - 7)"}]},
+  {id="miss", name="Промах", animation="miss", message="{actor.name} · ответный удар по цели {target.name}. Атака {roll}, промах."}
+]
+
+[preset.commander]
+name = "Командир"
+description = "Игровая адаптация. Обычная атака длинным мечом. В пределах 5 футов выбирает, потратить реакцию на парирование попадания или ответить после промаха. Ответ наносит фиксированный урон."
+kind = "monster"
+folder = "D&D 2024/Гуманоиды"
+appearance = {species="human", outfit="atlas.medieval.guard:mail_guard"}
+stat.hits.base = 52
+stat.ac_override.base = 16
+stat.str.base = 16
+stat.dex.base = 14
+stat.con.base = 14
+stat.int.base = 12
+stat.wis.base = 12
+stat.cha.base = 15
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.parry", "action.riposte"]
+inventory = [{id="longsword_one", object="object.longsword", equipped=true}]
+
+[action.return_ray]
+name = "Ответный луч"
+description = "После успешной защиты от пламени или снаряда выберите видимую цель в пределах 60 футов. Луч наносит 1к8 излучением. Особое отражение исходного заклинания решает ГМ вместо луча."
+tags = ["action.defend"]
+target = "select(character)"
+target_when = "target.stat.hp.current > 0"
+target_stats = ["stat.prone"]
+range = {formula="60", unit="ft"}
+spatial_category = "magic"
+cost = {reaction=1}
+reaction = {trigger="check", only=true, targets="recipient", tag="spell", effect="reply", when="success", strategy="choose", radius=18.288, target_when="stat.hp.can_act", early=true, policies=["manual","ask"], policy="ask", timeout=20}
+roll = "1d8"
+message = "{actor.name} · ответный луч по цели {target.name}, лучистый урон {roll}."
+apply = [{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND target.stat.hp.current <= roll)"}, {path="target.stat.hp.current", formula="max(0, value - roll)"}]
+
+[preset.spectator]
+name = "Наблюдатель"
+description = "Авторский вариант. В свой ход применяет Священное пламя. После удачного спасброска от этого заговора или промаха Направляющего снаряда может ответить отдельным лучом. Точное отражение ведёт ГМ."
+kind = "monster"
+folder = "D&D 2024/Аберрации"
+stat.hits.base = 39
+stat.ac_override.base = 14
+stat.str.base = 8
+stat.dex.base = 14
+stat.con.base = 14
+stat.int.base = 13
+stat.wis.base = 14
+stat.cha.base = 11
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.flame", "action.return_ray"]

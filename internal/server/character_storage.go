@@ -126,7 +126,8 @@ type RulesetFileManifest struct {
 }
 
 type RulesetSnapshot struct {
-	helpRadius map[string]float64
+	helpRadius      map[string]float64
+	recipientChecks map[string]*reactionRule
 
 	Metadata RulesetMetadata                `json:"metadata"`
 	Registry RulesetRegistry                `json:"registry"`
@@ -188,6 +189,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.expressions = snapshot.expressions // immutable after compilation
 	result.actionPlans = snapshot.actionPlans
 	result.helpRadius = snapshot.helpRadius
+	result.recipientChecks = snapshot.recipientChecks
 	result.Registry.mechanics = snapshot.Registry.mechanics
 	result.Registry.statPlan = snapshot.Registry.statPlan
 	result.Registry.appearance = snapshot.Registry.appearance

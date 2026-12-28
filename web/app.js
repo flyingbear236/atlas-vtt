@@ -3233,7 +3233,7 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
  if(!sceneId||actionGeneration===null){diag('warn','action.not_started',{action:choice.actionId,actor:snapshot.characterId,reason:!sceneId?'scene_unavailable':'generation_unavailable'});toast('Дождитесь подключения к сцене');return;}
  const action={characterId:snapshot.characterId,actionId:choice.actionId,...(source?{sourceId:source}:{}),...(mode?{modeId:mode.id}:{})};
  const fields=catalogDefinitionFields(snapshot.actions?.[choice.actionId]);
- if(fields.reaction?.trigger==='check'){toast('Помощь доступна в карточке подходящей проверки.');return;}
+ if(fields.reaction?.trigger==='check'){toast('Реакция доступна в карточке подходящей проверки.');return;}
  if(fields.reaction?.only===true){startReactionPreparation(snapshot,choice,mode,fields.reaction);return;}
  const reject=(message,reason)=>{diag('debug','action.not_started',{scene:sceneId,action:choice.actionId,actor:snapshot.characterId,reason});actionTargetPicker.close('local_rejected');toast(message);};
  const actorToken=actionActorToken(snapshot);if(actorToken)action.actorTokenId=actorToken.id;
@@ -3273,7 +3273,7 @@ function refreshCharacterCombatNotice(snapshot){
  const notice=$('characterCombatNotice'),token=snapshot&&actionActorToken(snapshot),initiative=state?.initiative;
  const block=token?combatTokenError(state,token):'';
  notice.dataset.block=block;
- const reason=token?(block||(initiative?.inCombat&&initiative.active!==token.id?'Платные действия доступны только в свой ход':'')):'';
+ const reason=token?(block||(initiative?.inCombat&&initiative.active!==token.id?'Платные действия из листа доступны только в свой ход':'')):'';
  notice.textContent=reason;notice.hidden=!reason;
 }
 function setActionModePrice(output,snapshot,mode,preview,showFree){
@@ -3320,7 +3320,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
   const note=document.createElement('small');note.className='muted';
   const price=Object.entries(costFields.cost||{}).map(([id,n])=>n+' '+(snapshot.statDefinitions?.[id]?.name||id)).join(', ');
   row.blockedStats=Object.keys(costFields.cost||{});
-  const reason=unequipped?'Нужно экипировать предмет':Object.entries(costFields.cost||{}).some(([id,n])=>snapshot.effective?.resources?.[id]?.current?.value<n)?'Недостаточно ресурса':'В бою можно помочь вне своего хода через HUD';
+  const reason=unequipped?'Нужно экипировать предмет':Object.entries(costFields.cost||{}).some(([id,n])=>snapshot.effective?.resources?.[id]?.current?.value<n)?'Недостаточно ресурса':rule.targets==='recipient'?(rule.effect==='reply'?'Ответ после итога в карточке боя':'До итога в карточке боя'):'В бою можно помочь вне своего хода через HUD';
   note.textContent=price+' · '+reason;note.title=description||'';
   info.append(heading,note);row.append(info);
   if(reference)row.append(reference);

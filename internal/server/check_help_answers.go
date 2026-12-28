@@ -8,6 +8,10 @@ import (
 // Deliberately excludes owner IDs, internal item IDs and the eligibility
 // expression. A waiting initiator only receives the phase and its clock.
 type helpView struct {
+	Targets             []replyTargetView   `json:"targets,omitempty"`
+	Initiator           string              `json:"initiator,omitempty"`
+	Description         string              `json:"description,omitempty"`
+	Committed           bool                `json:"committed,omitempty"`
 	RequestID           string              `json:"requestId,omitempty"`
 	Helper              string              `json:"helper,omitempty"`
 	Name                string              `json:"name,omitempty"`
@@ -71,7 +75,7 @@ func (p *actionProgress) canCancelBeforeRoll(ss *Session) bool {
 		return false
 	}
 	info := steps[p.Step].rollInfo
-	return ss.Ruleset.helpRadius[""] > 0 || info != nil && ss.Ruleset.helpRadius[info.kind] > 0
+	return len(ss.Ruleset.recipientChecks) > 0 && p.Request.TargetTokenID != "" && supportsRecipient(steps[p.Step]) || ss.Ruleset.helpRadius[""] > 0 || info != nil && ss.Ruleset.helpRadius[info.kind] > 0
 }
 
 func (p *actionProgress) beforeCheck() bool {
@@ -114,6 +118,15 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 		if h.NewFace != 0 {
 			view.Check.OnTimeout = "keep"
 		}
+		if owner && ss.Ruleset.recipientChecks[h.Options[0].ActionID] != nil {
+			appendProgressPayment(view, root, ss)
+			if !h.Final {
+				view.Description = "Итог ещё не определён. Без ответа проверка продолжится."
+			}
+		}
+		if h.Final {
+			view.Rolls = a.projectedRolls(p.Rolls[len(p.Rolls)-1:], p.Request.CharacterID, p.Request.Target)
+		}
 	}
 	for i, o := range h.Options {
 		if !h.Waiting && !o.Joined && h.joinedBy(o.Character) || h.Waiting && i > 0 && !h.alternative(o) {
@@ -131,6 +144,30 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 				v := helpView{Helper: t.Name, Name: o.label(ss, reg), Effect: rule.Help.Effect, Price: &price, Bonus: rule.Help.Bonus, Sides: rule.Help.Sides, Early: !h.Waiting, Joined: o.Joined, SkipOnly: !control}
 				if v.Helper == "" {
 					v.Helper = ss.CharacterInstances[o.Character].Name
+				}
+				if rule.Targets == "recipient" {
+					v.Initiator = a.scene.Tokens[p.Request.ActorTokenID].Name
+					if v.Initiator == "" {
+						v.Initiator = ss.CharacterInstances[p.Request.CharacterID].Name
+					}
+					v.Description = reg.Actions[o.ActionID].Description
+					v.Committed = len(root.Payment) > 0
+					if control {
+						for _, target := range o.Targets {
+							t := a.scene.Tokens[target.Token]
+							if t.CharacterInstanceID != target.Character || !o.visibleReplyTarget(a, t, rule) {
+								continue
+							}
+							name := t.Name
+							if name == "" {
+								name = ss.CharacterInstances[target.Character].Name
+							}
+							v.Targets = append(v.Targets, replyTargetView{TokenID: t.ID, Name: name})
+						}
+						if !o.Joined && rule.Help.Effect == "reply" && len(v.Targets) == 0 {
+							v.SkipOnly = true
+						}
+					}
 				}
 				if h.Waiting {
 					d := p.Check.Sides[o.Side].Die
@@ -171,7 +208,7 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 func (a actionAudience) validHelpAnswer(root *actionProgress, in *actionStepRequest) bool {
 	p := activeActionProgress(root)
 	h := p.Help
-	if h == nil || !h.Waiting || in.Cancel || hasCallSelection(in) || len(in.DiceIDs) != 0 || in.Version != root.Version || in.StepID != p.StepID {
+	if h == nil || !h.Waiting || in.Cancel || !validHelpSelection(in, h.Final && in.ChoiceID == "accept") || len(in.DiceIDs) != 0 || in.Version != root.Version || in.StepID != p.StepID {
 		return false
 	}
 	idx := slices.IndexFunc(h.Options, func(o helpOption) bool { return h.alternative(o) && o.ID == in.RequestID })
@@ -191,6 +228,9 @@ func (a actionAudience) validHelpAnswer(root *actionProgress, in *actionStepRequ
 	if !control || h.NewFace == 0 && in.ChoiceID != "accept" || h.NewFace != 0 && in.ChoiceID != "replace" {
 		return false
 	}
+	if h.Final {
+		return slices.ContainsFunc(o.Targets, func(t replyTarget) bool { return t.Token == in.TargetTokenID })
+	}
 	reg, err := rollRegistry(a.session)
 	if err != nil {
 		return false
@@ -209,7 +249,7 @@ func (s *Server) declareHelp(a actionAudience, root *actionProgress, c Command, 
 	in := c.ActionStep
 	p := activeActionProgress(root)
 	ss := a.session
-	if !p.beforeCheck() || in.Cancel || hasCallSelection(in) || len(in.DiceIDs) != 0 || in.StepID != p.StepID || root.Version != in.Version ||
+	if !p.beforeCheck() || in.Cancel || len(in.DiceIDs) != 0 || in.StepID != p.StepID || root.Version != in.Version ||
 		!ss.answerOpen(p.SceneID, a.at, p.answerDeadline()) || compoundContextInvalid(ss, root, a.at) != "" {
 		return nil, errActionStepStale
 	}
@@ -226,10 +266,29 @@ func (s *Server) declareHelp(a actionAudience, root *actionProgress, c Command, 
 		if rule == nil || !rule.Help.Early {
 			break
 		}
+		if !validHelpSelection(in, !o.Joined && rule.Help.Effect == "reply") {
+			break
+		}
 		if !o.Joined {
 			if p.Help.joinedBy(o.Character) || !o.affordable(ss, p, reg, rule) {
 				break
 			}
+			if rule.Help.Effect == "reply" {
+				at := slices.IndexFunc(o.Targets, func(t replyTarget) bool { return t.Token == in.TargetTokenID })
+				if at < 0 {
+					break
+				}
+				target := o.Targets[at]
+				t := a.scene.Tokens[target.Token]
+				if t.CharacterInstanceID != target.Character || !o.visibleReplyTarget(a, t, rule) {
+					break
+				}
+				o.Targets = []replyTarget{target}
+				o.Controller = a.peer.member.ID
+			}
+		} else if rule.Help.Effect == "reply" {
+			// Withdrawal must release the reservation even if the only target vanished.
+			o.Targets = o.replyTargets(ss, p, rule)
 		}
 		next := root.copyForTransition()
 		next.Version = root.Version

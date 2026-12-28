@@ -71,11 +71,14 @@ func (a actionAudience) seesCheck(p *actionProgress) bool {
 func (a actionAudience) validCheckAnswer(root *actionProgress, in *actionStepRequest) bool {
 	active := activeActionProgress(root)
 	c := active.Check
-	if c == nil || in.RequestID == "" || in.StepID != active.StepID || in.Version < c.Generation || in.Version > root.Version || in.Cancel || hasCallSelection(in) {
+	if c == nil || in.RequestID == "" || in.StepID != active.StepID || in.Version < c.Generation || in.Version > root.Version || in.Cancel {
 		return false
 	}
 	if active.Help != nil && active.Help.Waiting {
 		return a.validHelpAnswer(root, in)
+	}
+	if hasCallSelection(in) {
+		return false
 	}
 	if c.Retry {
 		answer := "reroll"

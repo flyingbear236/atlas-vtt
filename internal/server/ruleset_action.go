@@ -72,6 +72,7 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	targetSources         []ActionSource
 	helpReservation       string
 	offMap                bool
 	objectInteraction     *ObjectInteraction
@@ -650,6 +651,7 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 				return fmt.Errorf("target: %w", err)
 			}
 		}
+		r.targetSources = state.ActionSources
 		bindings["target"] = characterInstanceBindings(effectiveCharacterConfig(instance, r.registry))
 		for address, value := range state.StatValues {
 			bindings["target."+address] = value

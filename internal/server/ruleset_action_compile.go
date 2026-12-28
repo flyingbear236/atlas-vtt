@@ -200,7 +200,12 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				if h.Program != nil && h.Program.UsesRandom || reaction.TargetFilter != nil && reaction.TargetFilter.UsesRandom {
 					return nil, fmt.Errorf("%s.reaction: deterministic filter and modifier required", owner)
 				}
-				for _, key := range []string{"steps", "apply", "modes", "roll", "message", "grant", "area", "door", "consume", "outcomes", "target_when", "call_only", "range", "var"} {
+				forbidden := []string{"steps", "apply", "modes", "roll", "message", "grant", "area", "door", "consume", "outcomes", "target_when", "call_only", "range", "var"}
+				if h.Effect == "reply" {
+					// The click authorizes exactly one independent, atomic action.
+					forbidden = []string{"steps", "modes", "call_only", "cost_scope"}
+				}
+				for _, key := range forbidden {
 					if body[key] != nil {
 						return nil, fmt.Errorf("%s.reaction: check intervention cannot execute %s", owner, key)
 					}

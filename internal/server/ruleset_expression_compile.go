@@ -421,8 +421,16 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		return err
 	}
 	s.helpRadius = nil
-	for _, a := range actions {
+	s.recipientChecks = nil
+	for id, a := range actions {
 		if r := a.reaction; r != nil && r.Help != nil {
+			if r.Targets == "recipient" {
+				if s.recipientChecks == nil {
+					s.recipientChecks = map[string]*reactionRule{}
+				}
+				s.recipientChecks[id] = r
+				continue
+			}
 			if s.helpRadius == nil {
 				s.helpRadius = map[string]float64{}
 			}

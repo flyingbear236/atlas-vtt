@@ -52,6 +52,12 @@ export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='
  const offer=requestId&&progress.help?.find(h=>h.requestId===requestId);
  if(offer){
   if(cancel||diceIds.length||sourceId)return null;
+  if(offer.effect==='reply'&&!offer.joined&&!offer.skipOnly){
+   const answer=offer.early?'join':'accept';
+   if(choiceId===answer)return null;
+   const target=offer.targets?.find(t=>choiceId===answer+'@'+t.tokenId);
+   if(target)return {...intent,requestId,choiceId:answer,targetTokenId:target.tokenId};
+  }
   const options=offer.early?[offer.joined?'withdraw':'join']:offer.alternative?['keep','replace']:['skip','accept'];
   return options.includes(choiceId)&&(!offer.skipOnly||choiceId===options[0])?{...intent,requestId,choiceId}:null;
  }

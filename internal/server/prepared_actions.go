@@ -57,7 +57,7 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 	for key, value := range f {
 		valid := true
 		switch key {
-		case "policies", "policy", "timeout", "interrupt", "effect", "kind", "tag", "bonus", "sides", "modifier", "strategy", "early", "self":
+		case "policies", "policy", "timeout", "interrupt", "effect", "kind", "tag", "bonus", "sides", "modifier", "strategy", "early", "self", "when":
 			continue // Cross-field constraints are checked after parsing the trigger.
 		case "trigger":
 			r.Trigger, valid = value.(string)
@@ -228,17 +228,17 @@ func reservedReactionCosts(ss *Session, scene *Scene, cid, except string) map[st
 		return nil
 	}
 	var held map[string]int64
-	if len(ss.Ruleset.helpRadius) > 0 {
+	if ss.Ruleset.hasCheckReactions() {
 		for _, root := range ss.PendingActions {
 			if root.SceneID != scene.ID {
 				continue
 			}
 			active := activeActionProgress(root)
-			if active.Help == nil || active.Help.Waiting {
+			if active.Help == nil {
 				continue
 			}
 			for _, option := range active.Help.Options {
-				if !option.Joined || option.Character != cid || option.ID == except {
+				if !option.Joined || option.Character != cid || option.ID == except || active.Help.Waiting && len(option.Targets) == 0 {
 					continue
 				}
 				rule := ss.Ruleset.actionPlans[option.ActionID].reaction
@@ -825,6 +825,9 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 		return nil, errReactionOnly
 	}
 	if err := run.checkSpatial(plan, req); err != nil {
+		return nil, err
+	}
+	if err := run.checkTargetAdmission(plan); err != nil {
 		return nil, err
 	}
 	if f.Progress != nil {

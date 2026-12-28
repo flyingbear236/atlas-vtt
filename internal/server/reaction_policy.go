@@ -12,9 +12,10 @@ import (
 )
 
 type helpRule struct {
+	When                                  string
 	Effect, Kind, Tag, Modifier, Strategy string
 	Bonus, Sides                          int64
-	Early, Self                           bool
+	Early, Self, Recipient                bool
 	Price                                 rerollRule
 	Program                               *Expression
 }
@@ -74,23 +75,24 @@ func (r *reactionRule) parsePolicies(f map[string]any) error {
 		r.Policy = "manual"
 	}
 	if r.Trigger != "check" {
-		for _, k := range []string{"effect", "kind", "tag", "bonus", "sides", "modifier", "strategy", "early", "self"} {
+		for _, k := range []string{"effect", "kind", "tag", "bonus", "sides", "modifier", "strategy", "early", "self", "when"} {
 			if f[k] != nil {
 				return fmt.Errorf("reaction.%s requires check", k)
 			}
 		}
 		return nil
 	}
-	if !r.Only || !r.Visibility || r.Radius <= 0 || r.Radius > maxVisionWorldRadius || r.Priority < -10000 || r.Priority > 10000 || r.Targets != "all" && r.Targets != "allies" {
-		return fmt.Errorf("reaction.check: expected only, visibility, radius and targets all or allies")
+	recipient := r.Targets == "recipient"
+	if !r.Only || !r.Visibility || r.Radius <= 0 || r.Radius > maxVisionWorldRadius || r.Priority < -10000 || r.Priority > 10000 || !recipient && r.Targets != "all" && r.Targets != "allies" {
+		return fmt.Errorf("reaction.check: expected only, visibility, radius and targets all, allies or recipient")
 	}
 	for _, k := range []string{"min_radius", "angle", "end_turn", "prepare_cost", "reserve_cost", "uses"} {
 		if f[k] != nil {
 			return fmt.Errorf("reaction.%s: not a preparation", k)
 		}
 	}
-	h := &helpRule{}
-	for k, dst := range map[string]*string{"effect": &h.Effect, "kind": &h.Kind, "tag": &h.Tag, "modifier": &h.Modifier, "strategy": &h.Strategy} {
+	h := &helpRule{Recipient: recipient}
+	for k, dst := range map[string]*string{"effect": &h.Effect, "kind": &h.Kind, "tag": &h.Tag, "modifier": &h.Modifier, "strategy": &h.Strategy, "when": &h.When} {
 		if v, ok := f[k]; ok {
 			s, ok := v.(string)
 			if !ok || strings.TrimSpace(s) == "" || k != "modifier" && defs.ValidateID(s) != nil {
@@ -108,10 +110,20 @@ func (r *reactionRule) parsePolicies(f map[string]any) error {
 			*dst = b
 		}
 	}
-	if h.Effect == "bonus" {
+	if recipient && (h.Self || h.Kind == "" && h.Tag == "" || h.Effect != "bonus" && h.Effect != "reply") {
+		return fmt.Errorf("reaction.recipient: specify kind or tag and bonus or reply, without self")
+	}
+	if h.Effect == "reply" {
+		if !recipient || h.When != "success" && h.When != "failure" || h.Strategy != "actor" && h.Strategy != "choose" ||
+			h.Strategy == "choose" && slices.Contains(r.Policies, "auto") || f["bonus"] != nil || f["sides"] != nil || h.Modifier != "" {
+			return fmt.Errorf("reaction.reply: expected recipient, when success/failure, strategy actor or non-automatic choose")
+		}
+	} else if h.When != "" {
+		return fmt.Errorf("reaction.when requires reply")
+	} else if h.Effect == "bonus" {
 		h.Bonus, _ = f["bonus"].(int64)
-		if h.Bonus <= 0 || h.Bonus > defs.MaxSafeInteger || f["sides"] != nil || h.Modifier != "" || h.Strategy != "" {
-			return fmt.Errorf("reaction.bonus: expected a positive bonus only")
+		if h.Bonus == 0 || h.Bonus < 0 && !recipient || h.Bonus < -defs.MaxSafeInteger || h.Bonus > defs.MaxSafeInteger || f["sides"] != nil || h.Modifier != "" || h.Strategy != "" {
+			return fmt.Errorf("reaction.bonus: expected a nonzero bonus, negative only for recipient")
 		}
 	} else {
 		h.Sides, _ = f["sides"].(int64)

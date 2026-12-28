@@ -781,7 +781,7 @@ func TestCheckPreparationCS2(t *testing.T) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			ss.AppearancePacks = base.session.AppearancePacks
-			reg := r1Install(t, f, rs, "t_sniper", "ct_pistol")
+			reg := r1Install(t, f, rs, "t_sniper", "ct_support")
 			sc.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: .1, CellSize: 5}
 			sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a", Score: 20}, {TokenID: "victim", Score: 10}}
 			actor, enemy := sc.Tokens["token-a"], sc.Tokens["victim"]
@@ -790,7 +790,13 @@ func TestCheckPreparationCS2(t *testing.T) {
 			enemy.X, enemy.Y = actor.X+45, actor.Y
 			sc.Tokens[actor.ID], sc.Tokens[enemy.ID] = actor, enemy
 			sc.rebuildRuntime()
-			movementTurn(t, ss, sc, "start")
+			turn := func(op string, seq uint64) {
+				s.command(ss, dndPeer(ss, sc, "gm", actor.ID), Command{Type: "initiativeUpdate", Client: "turn", Seq: seq, SceneID: sc.ID, BattleContext: ss.combatContext(), InitiativeCommand: &maptools.InitiativeCommand{Operation: op}})
+				if receipt := ss.Receipts["gm:turn"]; receipt.Seq != seq || receipt.Error != "" {
+					t.Fatal(op, receipt)
+				}
+			}
+			turn("start", 1)
 			req := ActionExecutionRequest{ActionID: tc.action, ModeID: "standard", CharacterID: "t_sniper", SourceID: tc.item, ActorTokenID: actor.ID}
 			cmd := Command{Seq: 1, Preparation: &preparationCommand{Request: req, Radius: tc.radius, TurnID: sc.Initiative.TurnID}}
 			b := &effectClockBatch{ss: ss}
@@ -808,7 +814,7 @@ func TestCheckPreparationCS2(t *testing.T) {
 			if got := ss.CharacterInstances["t_sniper"].ResourceCurrent["time"].Number(); got != 6-tc.prepare {
 				t.Fatal(got)
 			}
-			movementTurn(t, ss, sc, "next")
+			turn("next", 2)
 			m := &combatManeuver{ID: id(), RegistryRevision: ss.RegistryRevision, Turn: sc.Initiative.TurnID, Phase: "action", Path: auraPath{enemy, enemy}}
 			b = &effectClockBatch{ss: ss, maneuver: m}
 			if tc.radius != 0 {
@@ -829,7 +835,10 @@ func TestCheckPreparationCS2(t *testing.T) {
 				restored.mu.Unlock()
 				t.Fatal("lost preparation")
 			}
-			restored.mu.Unlock()
+			defer restored.mu.Unlock()
+			restored.rollService = s.rollService
+			s, ss, sc = restored, live, live.Scenes[sc.ID]
+			b.ss = ss
 			prep := sc.Preparations[0]
 			original := ss.CharacterInstances["t_sniper"]
 			changed := ownCharacterInventory(original, reg)
@@ -854,10 +863,31 @@ func TestCheckPreparationCS2(t *testing.T) {
 			}
 			ss.CharacterInstances["t_sniper"] = original
 			if tc.radius == 0 {
-				attack := reactionFrame{Request: ActionExecutionRequest{ActionID: "gun.fire", SourceID: "usp_1", CharacterID: "ct_pistol", ActorTokenID: enemy.ID, Target: &ActionInstanceRef{CharacterID: "t_sniper"}, TargetTokenID: actor.ID}}
+				attack := reactionFrame{Request: ActionExecutionRequest{ActionID: "gun.fire", ModeID: "standard", SourceID: "famas_1", CharacterID: "ct_support", ActorTokenID: enemy.ID, Target: &ActionInstanceRef{CharacterID: "t_sniper"}, TargetTokenID: actor.ID}}
 				if matched, ok := defensivePreparation(ss, sc, attack); !ok || matched.ID != prep.ID {
 					t.Fatal("defensive event")
 				}
+				// Drive the actual declaration and its automatic response together.
+				f.rng.values = []int{1, 70, 70, 0}
+				fire := dndActionCommand(ss, sc, "burst", 1, &attack.Request)
+				shooter := dndPeer(ss, sc, "bob", enemy.ID)
+				s.command(ss, shooter, fire)
+				if receipt := ss.Receipts["bob:burst"]; receipt.Seq != 1 || receipt.Error != "" {
+					t.Fatal(receipt)
+				}
+				s.command(ss, shooter, fire)
+				gunner, sniper := ss.CharacterInstances["ct_support"], ss.CharacterInstances["t_sniper"]
+				ammo := func(c CharacterInstance, itemID string) int64 {
+					item, _ := findInventoryItem(effectiveCharacterConfig(c, reg), itemID)
+					n, _ := numericItemField(reg.itemBindings(item), []string{"stock", "loaded"})
+					return n.Integer()
+				}
+				if sc.Maneuver != nil || len(sc.Preparations) != 0 || f.rng.next != 4 || ammo(gunner, "famas_1") != 22 || ammo(sniper, tc.item) != 19 ||
+					gunner.ResourceCurrent["time"].Number() != 3.25 || sniper.ResourceCurrent["time"].Number() != 6-tc.execution || sniper.ResourceCurrent["hp"].Integer() != 58 ||
+					sniper.ResourceCurrent["armor"].Integer() != 91 || len(ss.ActionHistory) != 2 || ss.ActionHistory[0].ActionID != tc.action {
+					t.Fatal("declaration/response", f.rng.next, ammo(gunner, "famas_1"), ammo(sniper, tc.item), gunner.ResourceCurrent["time"].Number(), sniper.ResourceCurrent["time"].Number(), sniper.ResourceCurrent["hp"].Integer(), sniper.ResourceCurrent["armor"].Integer(), len(ss.ActionHistory))
+				}
+				return
 			}
 			if !m.offerReaction(sc, ss, prep, enemy) || !m.Wait.Reaction.Auto {
 				t.Fatal("missing automatic response")

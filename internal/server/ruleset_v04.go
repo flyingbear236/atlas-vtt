@@ -646,7 +646,14 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		if err != nil {
 			return err
 		}
-		if !executable || r == nil || r.Help != nil && selector != "self" || r.Help == nil && selector != "select(character)" && (r.Trigger != "defend" || selector != "self") {
+		if !executable || r == nil {
+			return fmt.Errorf("reaction requires an executable character action with a matching target")
+		}
+		validTarget := selector == "select(character)" || r.Trigger == "defend" && selector == "self"
+		if r.Help != nil && r.Help.Effect != "reply" {
+			validTarget = selector == "self"
+		}
+		if !validTarget {
 			return fmt.Errorf("reaction requires an executable character action with a matching target")
 		}
 	}

@@ -12,12 +12,52 @@ func TestBrowserReaction(t *testing.T) {
 	if chrome == "" {
 		t.Skip("set ATLAS_CHROME for real browser checks")
 	}
-	for _, scenario := range []string{"mira", "oracle", "gm", "early", "seer", "interrupt"} {
+	for _, scenario := range []string{"mira", "oracle", "gm", "early", "seer", "interrupt", "parry", "ray", "riposte", "declare"} {
 		t.Run(scenario, func(t *testing.T) {
 			oracle := scenario == "oracle" || scenario == "gm"
 			var f diceCommandFixture
 			var req *ActionExecutionRequest
-			if oracle {
+			recipient := scenario == "parry" || scenario == "ray" || scenario == "riposte" || scenario == "declare"
+			if recipient {
+				f = newDiceCommandFixture(t)
+				f.server.mu.Lock()
+				rs := loadWorkingDND(t, f)
+				if scenario == "ray" || scenario == "declare" {
+					req = setupReplyCombat(t, f, rs, "bolt", 0, 4)
+				} else if scenario == "parry" {
+					req = setupReplyCombat(t, f, rs, "bow", 10)
+				} else {
+					req = setupReplyCombat(t, f, rs, "bow", 0, 16)
+					token := f.sceneA.Tokens["victim"]
+					token.OwnerIDs = nil
+					commander := f.session.CharacterInstances["commander"]
+					commander.Name = "Командир караула у дальних ворот северной крепости"
+					f.session.CharacterInstances[commander.ID] = commander
+					f.sceneA.Tokens[token.ID] = token
+					f.sceneA.rebuildRuntime()
+				}
+				token := f.sceneA.Tokens["token-a"]
+				token.Name = ""
+				f.sceneA.Tokens[token.ID] = token
+				// Separate the 80-unit tokens while retaining the same distances.
+				f.sceneA.MapTools.Calibration.MetersPerUnit /= 25
+				for id, tkn := range f.sceneA.Tokens {
+					tkn.X = token.X + (tkn.X-token.X)*25
+					f.sceneA.Tokens[id] = tkn
+				}
+				if scenario == "ray" {
+					guard := f.session.CharacterInstances["bandit"]
+					guard.Name = "Страж"
+					f.session.CharacterInstances[guard.ID] = guard
+					other := f.sceneA.Tokens["other"]
+					other.Y += 240
+					f.sceneA.Tokens[other.ID] = other
+					other.ID, other.CharacterInstanceID, other.X = "second", "bandit", other.X+100
+					f.sceneA.Tokens[other.ID] = other
+					rebuildCharacterReferences(f.session)
+				}
+				f.sceneA.rebuildRuntime()
+			} else if oracle {
 				f = newDiceCommandFixture(t)
 				f.server.mu.Lock()
 				r1Install(t, f, loadWorkingDND(t, f), "bandit", "radan")
@@ -46,6 +86,9 @@ func TestBrowserReaction(t *testing.T) {
 			}
 			attacker := "alice"
 			credentials, initiator := f.bob, f.alice
+			if scenario == "riposte" {
+				credentials = f.gm
+			}
 			if scenario == "interrupt" {
 				attacker = "bob"
 				credentials, initiator = f.alice, f.bob
@@ -63,7 +106,7 @@ func TestBrowserReaction(t *testing.T) {
 				f.sceneA.rebuildRuntime()
 			}
 			f.session.CombatSettings.ActionRollMode = "automatic"
-			if scenario == "early" {
+			if scenario == "early" || scenario == "declare" {
 				f.session.CombatSettings.ActionRollMode = "manual"
 			}
 			f.server.mu.Unlock()
@@ -103,6 +146,20 @@ func TestBrowserReaction(t *testing.T) {
             await wait(()=>q('[data-card]'),'catalog');
         }else await wait(()=>q('.token-row'),'scene');`)
 			}
+			if scenario == "parry" {
+				run(helper, `
+        const token=await wait(()=>[...document.querySelectorAll('.token-row')].find(row=>row.textContent.includes('Командир')),'commander token');
+        token.querySelector('.token-row-main').click();
+        await click('#characterLayoutTabs [data-tab-id="actions"]');
+        await wait(()=>{
+          const row=q('[data-action-id="parry"]');
+          if(row)return row.innerText.includes('До итога')&&row.querySelector('details.reaction-policy').innerText.includes('Спрашивать');
+          const tab=[...document.querySelectorAll('.character-action-section-tabs [role="tab"]')].find(tab=>/Защита|Реакц/.test(tab.textContent));
+          if(tab?.getAttribute('aria-selected')==='false')tab.click();
+        },'parry policy');`)
+				capture("commander-sheet")
+				run(helper, `q('#characterClose').click();`)
+			}
 			if oracle {
 				run(helper, `
         const token=await wait(()=>[...document.querySelectorAll('.token-row,[data-card]')].find(row=>row.textContent.includes('Циклоп')),'oracle token');
@@ -129,9 +186,72 @@ func TestBrowserReaction(t *testing.T) {
 				capture(scenario + "-sheet")
 				run(helper, `q('#characterClose').click();`)
 			}
-			f.server.mu.Lock()
-			f.server.command(f.session, dndPeer(f.session, f.sceneA, attacker, "token-a"), dndActionCommand(f.session, f.sceneA, "first", 1, req))
-			f.server.mu.Unlock()
+			if scenario == "parry" {
+				run(actor, `
+					const iska=await wait(()=>[...document.querySelectorAll('.token-row')].find(row=>row.textContent.includes('Иска')),'Iska');
+					iska.querySelector('.token-row-main').click();
+					await click('#characterLayoutTabs [data-tab-id="actions"]');
+					const bow=await wait(()=>{
+					  const row=q('[data-action-id="weapon_shoot"][data-source-id="bow_one"] .character-source-roll-content');
+					  if(row)return row;
+					  const tab=[...document.querySelectorAll('.character-action-section-tabs [role="tab"]')].find(tab=>tab.textContent.includes('Атаки'));
+					  if(tab?.getAttribute('aria-selected')==='false')tab.click();
+					},'shortbow');
+					await click('#characterCenter');
+					bow.click();
+					await wait(()=>q('.character-action-target-prompt:not([hidden])'),'target prompt');
+					const board=q('#board'),rect=board.getBoundingClientRect();
+					const scale=parseFloat(q('#zoom').textContent)/100;
+					const x=rect.left+rect.width/2+100*scale;
+					const y=rect.top+rect.height/2;
+					board.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,pointerId:71,clientX:x,clientY:y}));
+					await wait(()=>q('.character-action-target-prompt').hidden,'target selected');
+					await click('#characterClose');`)
+			} else {
+				f.server.mu.Lock()
+				f.server.command(f.session, dndPeer(f.session, f.sceneA, attacker, "token-a"), dndActionCommand(f.session, f.sceneA, "first", 1, req))
+				f.server.mu.Unlock()
+			}
+			if scenario == "declare" {
+				run(helper, `
+					const select=()=>[...document.querySelectorAll('.rollbox button:enabled')].find(b=>b.innerText.includes('Заявить · Страж'));
+					(await wait(select,'declare')).click();
+					const undo=()=>[...document.querySelectorAll('.rollbox button:enabled')].find(b=>b.innerText.includes('Отозвать заявку'));
+					(await wait(undo,'withdraw')).click();
+					(await wait(select,'declare again')).click();
+					await wait(undo,'reserved');
+					if(!box().innerText.includes('Цель · Страж'))throw Error(box().innerText);`)
+				capture(scenario)
+				run(actor, `(await wait(primary,'manual roll')).click();`)
+				run(helper, `await wait(()=>!box()?.innerText.includes('Отозвать заявку'),'done');`)
+				f.server.mu.Lock()
+				defer f.server.mu.Unlock()
+				if len(f.session.PendingActions) != 0 || f.rng.next != 2 || f.session.CharacterInstances["twin"].ResourceCurrent["hp"].Integer() != 34 {
+					t.Fatal("manual reply", f.session.Receipts)
+				}
+				return
+			}
+			if recipient {
+				run(helper, `await wait(primary,'recipient');if(q('#characterClose')?.offsetWidth||!box().innerText.includes('Пропустить')||!/оплачен[ао]/i.test(box().innerText)||box().innerText.includes('Скрытая цель'))throw Error(box().innerText);`)
+				run(actor, `await wait(()=>box()?.innerText.includes('Оплачено'),'price');if(primary()||box().innerText.includes('Страж')||!(/Итог зафиксирован|Итог ещё не определён/.test(box().innerText)))throw Error(box().innerText);`)
+				if scenario == "ray" {
+					run(helper, `if(!box().innerText.includes('Страж №1')||!box().innerText.includes('Страж №2'))throw Error(box().innerText);`)
+				}
+				capture(scenario)
+				helper.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 800, "height": 650, "deviceScaleFactor": 1, "mobile": false})
+				run(helper, `await new Promise(r=>setTimeout(r,200));await click('.combat-hud-toggle');box().querySelector('header button').click();if(primary())throw Error('fold');box().querySelector('header button').click();await wait(primary,'unfold');
+				const rect=box().getBoundingClientRect();if(rect.right>innerWidth||rect.bottom>innerHeight||box().scrollWidth>box().clientWidth)throw Error('overflow');`)
+				capture(scenario + "-narrow")
+				run(helper, `const buttons=[...box().querySelectorAll('button.primary')];(buttons.find(b=>b.textContent.includes('Страж'))||buttons[0]).click();await wait(()=>!box()?.innerText.includes('Пропустить'),'done');`)
+				run(actor, `await wait(()=>!box()?.innerText.includes('Ждём'),'resume');`)
+				f.server.mu.Lock()
+				defer f.server.mu.Unlock()
+				_, paid := f.session.CharacterInstances[req.Target.CharacterID].ResourceCurrent["reaction"]
+				if !paid || len(f.session.PendingActions) != 0 || scenario == "ray" && f.session.CharacterInstances["twin"].ResourceCurrent["hp"].Integer() != 34 {
+					t.Fatal("reaction not resolved", scenario, f.rng.next)
+				}
+				return
+			}
 			if scenario == "interrupt" {
 				run(helper, `await wait(()=>primary()&&box().innerText.includes('Контрприём')&&box().innerText.includes('Пропуск'),'interrupt');`)
 				capture("interrupt")
