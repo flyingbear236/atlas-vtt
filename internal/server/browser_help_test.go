@@ -12,17 +12,19 @@ func TestBrowserReaction(t *testing.T) {
 	if chrome == "" {
 		t.Skip("set ATLAS_CHROME for real browser checks")
 	}
-	for _, scenario := range []string{"mira", "oracle", "gm", "early", "seer", "interrupt", "parry", "ray", "riposte", "declare"} {
+	for _, scenario := range []string{"mira", "oracle", "gm", "early", "seer", "interrupt", "parry", "ray", "riposte", "declare", "flame"} {
 		t.Run(scenario, func(t *testing.T) {
 			oracle := scenario == "oracle" || scenario == "gm"
 			var f diceCommandFixture
 			var req *ActionExecutionRequest
-			recipient := scenario == "parry" || scenario == "ray" || scenario == "riposte" || scenario == "declare"
+			recipient := scenario == "parry" || scenario == "ray" || scenario == "riposte" || scenario == "declare" || scenario == "flame"
 			if recipient {
 				f = newDiceCommandFixture(t)
 				f.server.mu.Lock()
 				rs := loadWorkingDND(t, f)
-				if scenario == "ray" || scenario == "declare" {
+				if scenario == "flame" {
+					req = setupReplyCombat(t, f, rs, "flame", 19, 4)
+				} else if scenario == "ray" || scenario == "declare" {
 					req = setupReplyCombat(t, f, rs, "bolt", 0, 4)
 				} else if scenario == "parry" {
 					req = setupReplyCombat(t, f, rs, "bow", 10)
@@ -106,7 +108,7 @@ func TestBrowserReaction(t *testing.T) {
 				f.sceneA.rebuildRuntime()
 			}
 			f.session.CombatSettings.ActionRollMode = "automatic"
-			if scenario == "early" || scenario == "declare" {
+			if scenario == "early" || scenario == "declare" || scenario == "flame" {
 				f.session.CombatSettings.ActionRollMode = "manual"
 			}
 			f.server.mu.Unlock()
@@ -232,6 +234,12 @@ func TestBrowserReaction(t *testing.T) {
 				return
 			}
 			if recipient {
+				if scenario == "flame" {
+					run(helper, `await wait(()=>primary()&&box().innerText.includes('Ловкость'),'mandatory save');
+					if(q('#characterClose')?.offsetWidth||primary().innerText.includes('Заявить'))throw Error(box().innerText);`)
+					capture("flame-save")
+					run(helper, `primary().click();await wait(()=>box()?.innerText.includes('Пропустить'),'reply after save');`)
+				}
 				run(helper, `await wait(primary,'recipient');if(q('#characterClose')?.offsetWidth||!box().innerText.includes('Пропустить')||!/оплачен[ао]/i.test(box().innerText)||box().innerText.includes('Скрытая цель'))throw Error(box().innerText);`)
 				run(actor, `await wait(()=>box()?.innerText.includes('Оплачено'),'price');if(primary()||box().innerText.includes('Страж')||!(/Итог зафиксирован|Итог ещё не определён/.test(box().innerText)))throw Error(box().innerText);`)
 				if scenario == "ray" {
@@ -247,7 +255,7 @@ func TestBrowserReaction(t *testing.T) {
 				f.server.mu.Lock()
 				defer f.server.mu.Unlock()
 				_, paid := f.session.CharacterInstances[req.Target.CharacterID].ResourceCurrent["reaction"]
-				if !paid || len(f.session.PendingActions) != 0 || scenario == "ray" && f.session.CharacterInstances["twin"].ResourceCurrent["hp"].Integer() != 34 {
+				if !paid || len(f.session.PendingActions) != 0 || (scenario == "ray" || scenario == "flame") && f.session.CharacterInstances["twin"].ResourceCurrent["hp"].Integer() != 34 {
 					t.Fatal("reaction not resolved", scenario, f.rng.next)
 				}
 				return

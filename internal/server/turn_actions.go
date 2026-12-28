@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 
@@ -131,13 +132,13 @@ func (actor turnActionActor) prompt(ss *Session, scene *Scene, offer maptools.Tu
 	return view
 }
 
-func (ss *Session) openTurnActions(scene *Scene, token Token) []maptools.TurnAction {
+func (ss *Session) openTurnActions(scene *Scene, token Token) ([]maptools.TurnAction, error) {
 	if !ss.Ruleset.hasTurnPrompts {
-		return nil
+		return nil, nil
 	}
 	actor, ok := ss.turnActionActor(token)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	var offers []maptools.TurnAction
 	// Two equipped copies of the same rule still produce one offer.
@@ -145,13 +146,13 @@ func (ss *Session) openTurnActions(scene *Scene, token Token) []maptools.TurnAct
 		offer := maptools.TurnAction{CharacterID: actor.instance.ID, ActionID: source.ActionID, SourceID: source.SourceID}
 		if view := actor.prompt(ss, scene, offer); view != nil && view.CanContinue &&
 			!slices.ContainsFunc(offers, func(open maptools.TurnAction) bool { return open.ActionID == offer.ActionID }) {
-			offers = append(offers, offer)
 			if len(offers) == maptools.MaxTurnActions {
-				break
+				return nil, fmt.Errorf("Слишком много проверок и напоминаний в начале хода. Оставьте не более %d", maptools.MaxTurnActions)
 			}
+			offers = append(offers, offer)
 		}
 	}
-	return offers
+	return offers, nil
 }
 
 // Invalidated offers stay closed if a later edit restores the old condition.

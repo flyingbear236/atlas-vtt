@@ -728,6 +728,7 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		{id: "cyclops_oracle"},
 		{id: "commander", species: "human", outfit: "atlas.medieval.guard:mail_guard"},
 		{id: "spectator"},
+		{id: "marilith"},
 	}
 	placed := make(map[string]string, len(looks))
 	for i, want := range looks {
@@ -847,8 +848,9 @@ const dndAppearanceBrowser = `async () => {
   await click('.scene-card .primary');
   await wait(() => document.querySelector('#sceneExit')?.offsetWidth, 'scene ready');
   await click('#bestiaryToggle');
+  await wait(() => document.querySelector('#bestiaryMount [data-card]'), 'placed characters ready');
   const search = await wait(() => document.querySelector('#bestiaryMount [data-ui=query]'), 'bestiary search');
-  for (const name of ['Радан', 'Иска', 'Мира', 'Линн', 'Волк', 'Гоблин-приспешник', 'Гоблин-воитель', 'Скелет', 'Зомби', 'Бандит', 'Гарпия']) {
+  for (const name of ['Радан', 'Иска', 'Мира', 'Линн', 'Волк', 'Гоблин-приспешник', 'Гоблин-воитель', 'Скелет', 'Зомби', 'Бандит', 'Гарпия', 'Командир']) {
     search.value = name;
     search.dispatchEvent(new Event('input', {bubbles:true}));
     await wait(() => [...document.querySelectorAll('#bestiaryMount [data-card]')].some(card => {
@@ -857,7 +859,7 @@ const dndAppearanceBrowser = `async () => {
         image && !image.hidden && image.complete && image.naturalWidth > 0;
     }), 'Portrait did not render for '+name);
   }
-  for (const name of ['Эмпиреец', 'Циклоп-оракул']) {
+  for (const name of ['Эмпиреец', 'Циклоп-оракул', 'Наблюдатель', 'Марилит']) {
     search.value = name;
     search.dispatchEvent(new Event('input', {bubbles:true}));
     await wait(() => [...document.querySelectorAll('#bestiaryMount [data-card]')].some(card =>

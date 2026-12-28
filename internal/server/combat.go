@@ -361,6 +361,23 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 	}
 	inCombat := r.session.CombatSceneID == r.plan.SceneID
 	cid := r.refs["actor"].CharacterID
+	if rule := action.reaction; rule != nil && rule.Help != nil && rule.Help.Effect == "reply" {
+		// The offer and its reservation both use the fixed check price.
+		// Ordinary action multipliers and scopes must not change it on click.
+		if r.callContext == nil || !r.callContext.reaction {
+			return errReactionOnly
+		}
+		start := len(r.plan.Changes)
+		_, ok, err := r.helpPrice(helpOption{Character: cid, ID: r.callContext.reservation}, rule, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errBudgetInsufficient
+		}
+		r.recordActionPayment(start)
+		return nil
+	}
 	costs, frame := action.costs, r.frame
 	if len(action.modes) != 0 || modeID != "" {
 		mode, err := action.mode(modeID)
@@ -419,11 +436,17 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 		draft.ResourceCurrent[d.stat] = d.after
 		field := "stat." + d.stat + ".current"
 		r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: r.refs["actor"], Field: field, Before: d.before, After: d.after})
-		r.appendTraceStep(ActionTraceStep{Kind: "change", Name: "cost: " + field, Before: traceScalar(d.before.Interface()), Result: traceScalar(d.after.Interface())})
 	}
-	r.result.Payment = r.plan.Changes[start:len(r.plan.Changes):len(r.plan.Changes)]
+	r.recordActionPayment(start)
 	r.plan.replacements[cid] = draft
 	return nil
+}
+
+func (r *actionExecution) recordActionPayment(start int) {
+	r.result.Payment = r.plan.Changes[start:len(r.plan.Changes):len(r.plan.Changes)]
+	for _, change := range r.result.Payment {
+		r.appendTraceStep(ActionTraceStep{Kind: "change", Name: "cost: " + change.Field, Before: traceScalar(change.Before.Interface()), Result: traceScalar(change.After.Interface())})
+	}
 }
 
 // Refills use effective (possibly derived or modified) maxima. The caller

@@ -92,6 +92,7 @@ func (b *changeBuilder) objectFields(value any) map[string]json.RawMessage {
 // These backups already exist for command rollback. Use the first backup
 // across checkpoints and compare it with the final state exactly once.
 type actionChangeBefore struct {
+	turn         *actionCommit
 	characters   map[string]CharacterInstance
 	areas        map[*Scene][]AreaEffect
 	preparations map[*Scene][]preparedAction
@@ -129,6 +130,9 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 	for _, earlier := range action.earlier {
 		before.includeAction(ss, earlier)
 	}
+	if before.turn == nil && action.turnScene != nil {
+		before.turn = action
+	}
 	if action.plan != nil && len(action.plan.areas) > 0 {
 		rememberFirst(before.areas, ss.Scenes[action.plan.SceneID], action.previousAreas)
 	}
@@ -155,6 +159,10 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 }
 
 func (before *actionChangeBefore) record(b *changeBuilder, ss *Session) {
+	if turn := before.turn; turn != nil {
+		sc := turn.turnScene
+		b.record(changeKey{SceneID: sc.ID, Entity: "scene", ID: sc.ID, Component: "initiative"}, turn.previousInitiative, true, sc.Initiative, true)
+	}
 	for id, c := range before.characters {
 		b.character(c, ss.CharacterInstances[id])
 	}
@@ -181,9 +189,6 @@ func (b *changeBuilder) action(ss *Session, action *actionCommit) {
 	before := newActionChangeBefore()
 	before.includeAction(ss, action)
 	before.record(b, ss)
-	if sc := action.turnScene; sc != nil {
-		b.record(changeKey{SceneID: sc.ID, Entity: "scene", ID: sc.ID, Component: "initiative"}, action.previousInitiative, true, sc.Initiative, true)
-	}
 	switch {
 	case action.deferred != nil:
 		b.set.RootActionID = action.deferred.ID

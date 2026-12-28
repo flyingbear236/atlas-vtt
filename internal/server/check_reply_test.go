@@ -89,6 +89,10 @@ func TestRecipientCheck(t *testing.T) {
 				join := helpReply(t, v, "join")
 				join.RequestID, join.TargetTokenID = v.Help[1].RequestID, "token-a"
 				p = checkCommand(t, f, "bob", nil, join)
+				manual := &ActionExecutionRequest{CharacterID: "commander", ActorTokenID: "victim", ActionID: "common.react", ModeID: "use"}
+				if _, err := r1Prepare(f, "bob", manual, nil); err == nil {
+					t.Error("manual spending ignored the pending reservation")
+				}
 				p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
 			} else if name != "auto" && name != "critical" {
 				v := checkViewFor(f, p, "bob")
@@ -333,5 +337,38 @@ func TestReplyAfterHit(t *testing.T) {
 		ss.CharacterInstances["mira"].ResourceCurrent["slots"].Integer() != 1 || ss.CharacterInstances["spectator"].ResourceCurrent["hp"].Integer() != 29 ||
 		ss.CharacterInstances["twin"].ResourceCurrent["hp"].Integer() != 34 {
 		t.Fatal("original damage and reply must both stand", p.Status, f.rng.next, p.Rolls)
+	}
+}
+
+func TestReplyFixedPrice(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	rs := loadWorkingDND(t, f, func(src string) string {
+		return strings.Replace(src, `default.formula = "if(stat.reactive, 0, 1)"`, `default.formula = "if(stat.reactive, 0, 2)"
+cost_multiplier.formula = "2"`, 1)
+	})
+	req := setupReplyCombat(t, f, rs, "bolt", 0, 4)
+	bob := dndPeer(f.session, f.sceneA, "bob", "victim")
+	f.server.sendActionTargets(f.session, bob, Command{SceneID: f.sceneA.ID, Action: &ActionExecutionRequest{
+		CharacterID: "spectator", ActorTokenID: "victim", ActionID: "return_ray",
+	}})
+	if msg := (<-bob.out).(map[string]any); msg["error"] != errReactionOnly.Error() || msg["targets"] != nil {
+		t.Fatal("standalone picker disclosed reply candidates", msg)
+	}
+	p := checkCommand(t, f, "alice", req, nil)
+	v := checkViewFor(f, p, "bob")
+	in := helpReply(t, v, "accept")
+	in.TargetTokenID = "other"
+	p = checkCommand(t, f, "bob", nil, in)
+	if got := f.session.CharacterInstances["spectator"].ResourceCurrent["reaction"].Integer(); v.Help[0].Price.Amount != "1" || got != 1 || p.Status != "completed" || f.rng.next != 2 {
+		t.Fatalf("quoted %s, remaining %d of 2, rolls %d", v.Help[0].Price.Amount, got, f.rng.next)
+	}
+	if !slices.ContainsFunc(f.session.ActionHistory, func(e actionJournalEntry) bool {
+		return e.ActionID == "return_ray" && e.Trace != nil && slices.ContainsFunc(e.Trace.Steps, func(step ActionTraceStep) bool {
+			return step.Name == "cost: stat.reaction.current" && step.Before == "2" && step.Result == "1"
+		})
+	}) {
+		t.Fatal("GM trace missing the fixed reply payment")
 	}
 }

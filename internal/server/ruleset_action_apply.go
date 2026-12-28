@@ -490,6 +490,9 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 }
 
 func validateActionCallCandidate(parent, child compiledAction, call *actionCall, candidate actionCallCandidate, objects map[string]*defs.RulesetFields) error {
+	if child.turnPrompt != "" {
+		return fmt.Errorf("action.%s with turn_prompt requires a direct command", candidate.actionID)
+	}
 	if child.reaction != nil && child.reaction.Only {
 		return fmt.Errorf("reaction-only action cannot be called as a subaction")
 	}

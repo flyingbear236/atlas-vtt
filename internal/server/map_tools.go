@@ -507,7 +507,11 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		return old, err
 	}
 	if edges.turnStart != "" && ss.CombatSceneID == scene.ID {
-		next.TurnActions = ss.openTurnActions(scene, scene.Tokens[edges.turnStart])
+		offers, err := ss.openTurnActions(scene, scene.Tokens[edges.turnStart])
+		if err != nil {
+			return old, err
+		}
+		next.TurnActions = offers
 	}
 	if !maptools.ValidInitiative(next) {
 		return old, fmt.Errorf("превышен предел трекера")

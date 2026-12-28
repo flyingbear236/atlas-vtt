@@ -33,6 +33,11 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		return
 	}
 	plan := session.Ruleset.actionPlans[request.ActionID]
+	if plan.reaction != nil && plan.reaction.Help != nil {
+		// Check replies expose only the candidates of the actual event.
+		response["error"] = errReactionOnly.Error()
+		return
+	}
 	selector := plan.selector
 	if !spatialSelector(selector) {
 		response["error"] = "Действие не использует выбор цели"

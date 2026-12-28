@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,51 @@ func TestTurnPrompt(t *testing.T) {
 		t.Fatal("restore recovered an obsolete prompt", next)
 	}
 
+}
+
+func TestTurnPromptRestart(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	first := func() string {
+		f.server.mu.Lock()
+		defer f.server.mu.Unlock()
+		r1Install(t, f, loadWorkingDND(t, f), "radan", "iska")
+		r1Resource(f, "radan", "hp", 0)
+		dndStartCombat(t, f)
+		return f.sceneA.Initiative.TurnID
+	}()
+	if err := f.server.stop(); err != nil {
+		t.Fatal(err)
+	}
+	s := testServer(t, f.root)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss := s.sessions[f.session.ID]
+	scene := ss.Scenes[f.sceneA.ID]
+	views := turnActionViews(ss, scene, dndPeer(ss, scene, "alice", "token-a"))
+	if len(views) != 1 || scene.Initiative.TurnID != first || !views[0].BlocksTurn || !views[0].CanContinue {
+		t.Fatal("restart lost or changed the required check", views)
+	}
+}
+
+func TestTurnPromptLimit(t *testing.T) {
+	source := checkExample(t)
+	var grants, actions strings.Builder
+	for i := 0; i < maptools.MaxTurnActions; i++ {
+		fmt.Fprintf(&grants, `"action.note%d", `, i)
+		fmt.Fprintf(&actions, "\n[action.note%d]\nname=\"Уточнить\"\nturn_prompt=\"reminder\"\nmessage=\"Решено\"\n", i)
+	}
+	grants.WriteString(`"action.required", `)
+	actions.WriteString("\n[action.required]\nname=\"Проверка\"\nturn_prompt=\"check\"\nroll=\"1d6\"\n")
+	f := checkFixture(t, strings.Replace(source, "actions = [", "actions = ["+grants.String(), 1)+actions.String(), true)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a"}, {TokenID: "guard"}}
+	s.command(ss, dndPeer(ss, sc, "gm", "token-a"), Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "init", Seq: 1,
+		InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
+	if ss.Receipts["gm:init"].Error == "" || ss.CombatSceneID != "" || sc.Initiative.TurnID != "" || f.rng.next != 0 {
+		t.Fatal("turn started with a truncated list of checks", ss.Receipts["gm:init"].Error, sc.Initiative.TurnActions)
+	}
 }
 
 func TestTurnPromptBrowser(t *testing.T) {
@@ -254,9 +300,9 @@ func TestTurnBoundaryRefill(t *testing.T) {
 	}
 }
 
-func TestTurnPromptOutsideAndReminder(t *testing.T) {
+func turnReminderExample(t *testing.T) string {
 	source := strings.Replace(checkExample(t), `actions = [`, `actions = ["action.consult", `, 1)
-	source += `
+	return source + `
 
 [action.consult]
 name = "Уточнить исход"
@@ -264,6 +310,10 @@ description = "ГМ уточняет результат разговора за 
 turn_prompt = "reminder"
 message = "Исход разговора согласован за столом."
 `
+}
+
+func TestTurnPromptOutsideAndReminder(t *testing.T) {
+	source := turnReminderExample(t)
 	f := checkFixture(t, source, true, 9)
 	s, ss, sc := f.server, f.session, f.sceneA
 	s.mu.Lock()
@@ -298,6 +348,104 @@ message = "Исход разговора согласован за столом.
 	if len(sc.Initiative.TurnActions) != 0 || f.rng.next != 1 || ss.Receipts["gm:consult"].Error != "" {
 		t.Fatal("marking the reminder changed the roll or did not close the card")
 	}
+	if err := validateCombatSettings(ss, maptools.CombatSettings{Costs: map[string]map[string]float64{"consult": {"effort": 1}}}); err == nil {
+		t.Error("a reminder can silently charge an action")
+	}
+	if _, ok := combatSettingsView(ss)["actions"].(map[string]any)["consult"]; ok {
+		t.Error("reminder offered in GM cost settings")
+	}
+	if _, err := ParseRulesetTOML([]byte(source + `
+[action.bypass]
+name = "Заявка"
+steps = [
+  {id="ask", kind="call", name="Решить", source="none", target="none", commit="each", candidates=[{id="mark",action="action.consult"}], next="done"},
+  {id="done", kind="finish"}
+]`)); err == nil || !strings.Contains(err.Error(), "turn_prompt") {
+		t.Errorf("a child call bypasses the turn prompt: %v", err)
+	}
+}
+
+func TestTurnReminderBrowser(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := checkFixture(t, turnReminderExample(t), true)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a"}, {TokenID: "guard"}}
+	s.command(ss, dndPeer(ss, sc, "gm", "token-a"), Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "init", Seq: 1, InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
+	turn := sc.Initiative.TurnID
+	s.mu.Unlock()
+	const setup = `async()=>{
+ const q=s=>document.querySelector(s), wait=async fn=>{
+   for(let i=0;i<150;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,40));}
+   throw Error(document.body.innerText.slice(-500));
+ };
+ (await wait(()=>q('#resumeList button'))).click();
+ (await wait(()=>q('.scene-card .primary'))).click();
+ const box=await wait(()=>q('.rollbox'));
+ if(!q('#characterPanel').hidden||!box.innerText.includes('Напоминание')||!box.innerText.includes('разговора')||q('.combat-hud-end').disabled)throw Error(box.innerText);
+ `
+	runRulesetBrowser(t, chrome, f.host.URL, f.alice, setup+`
+ if(!box.innerText.includes('Решение отмечает ГМ')||box.querySelector('.primary'))throw Error(box.innerText);
+ return true;}`)
+	runRulesetBrowser(t, chrome, f.host.URL, f.gm, setup+`
+ const button=box.querySelector('.primary');
+ if(button?.innerText!=='Решено за столом')throw Error(box.innerText);
+ button.click();await wait(()=>!q('.rollbox')?.innerText.includes('Напоминание'));
+ return true;}`)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(sc.Initiative.TurnActions) != 0 || sc.Initiative.TurnID != turn || f.rng.next != 0 || len(ss.ActionHistory) != 1 {
+		t.Fatal("unexpected reminder result")
+	}
+}
+
+func TestTurnPromptNestedHealUndo(t *testing.T) {
+	source := strings.Replace(checkExample(t), `actions = [`, `actions = ["action.save", "action.heal", `, 1)
+	f := checkFixture(t, source+`
+[action.save]
+name = "Проверка раны"
+turn_prompt = "check"
+roll = "1d6"
+modes.use = {name="Бросить",cost={},requirements=[{when="stat.hp.current < 22",message="Здоров"}]}
+
+[action.heal]
+name = "Лечение"
+steps = [
+  {id="heal",kind="call",name="Лечение",source="none",target="none",commit="each",candidates=[{id="use",action="action.recover"}],next="done"},
+  {id="done", kind="finish"}
+]
+[action.recover]
+name = "Восстановление"
+call_only = true
+apply = {path="actor.stat.hp.current",formula="22"}
+`, false)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r1Resource(f, "hero", "hp", 10)
+	sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a"}}
+	gm := dndPeer(ss, sc, "gm", "token-a")
+	s.command(ss, gm, Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "init", Seq: 1, InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
+	offers := turnActionViews(ss, sc, gm)
+	if len(offers) != 1 {
+		t.Fatal("missing initial check", ss.Receipts)
+	}
+	req := &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", ActionID: "heal"}
+	s.command(ss, gm, dndActionCommand(ss, sc, "heal", 1, req))
+	if len(sc.Initiative.TurnActions) != 0 || ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() != 22 {
+		t.Fatal("healing did not clear the prompt", ss.Receipts)
+	}
+	s.command(ss, gm, combatTestRequest(t, ss, false, "history", 1))
+	if got := turnActionViews(ss, sc, gm); len(got) != 1 || got[0].ID != offers[0].ID || ss.CharacterInstances["hero"].ResourceCurrent["hp"].Integer() != 10 {
+		t.Fatal("Undo lost the required check", ss.Receipts["gm:history"].Error)
+	}
+	s.command(ss, gm, combatTestRequest(t, ss, true, "history", 2))
+	if len(sc.Initiative.TurnActions) != 0 || f.rng.next != 0 {
+		t.Fatal("Redo did not clear the check")
+	}
 }
 
 func TestTurnParryCompetes(t *testing.T) {
@@ -329,6 +477,49 @@ func TestTurnParryCompetes(t *testing.T) {
 	if _, err := r1Prepare(f, "bob", other, nil); err == nil || f.rng.next != 1 {
 		t.Fatal("the second response did not respect the shared resource", err)
 	}
+}
+
+func TestTurnManualReaction(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r1Install(t, f, loadWorkingDND(t, f), "radan", "marilith")
+	ss.rebuildBoundaryRefills()
+	dndStartCombat(t, f)
+	gm := dndPeer(ss, sc, "gm", "token-a")
+	checkHUD := func(want string) {
+		t.Helper()
+		hud := combatHUD(ss, sc, gm.member, gm)
+		count := 0
+		for _, r := range hud.Resources {
+			if r.ID == "reaction" || r.ID == "reactive_charge" {
+				count++
+				if r.ID != want || r.Resource.Current.Integer() != 1 {
+					t.Errorf("expected one available %s, got %+v", want, r)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("expected one reaction on HUD, got %d", count)
+		}
+	}
+	checkHUD("reaction")
+	for _, tc := range []struct{ actor, token, owner, resource string }{
+		{"marilith", "victim", "bob", "reactive_charge"},
+		{"radan", "token-a", "alice", "reaction"},
+	} {
+		req := &ActionExecutionRequest{CharacterID: tc.actor, ActorTokenID: tc.token, ActionID: "common.react", ModeID: "use"}
+		p := dndPeer(ss, sc, tc.owner, tc.token)
+		s.command(ss, p, dndActionCommand(ss, sc, "manual", 1, req))
+		value, spent := ss.CharacterInstances[tc.actor].ResourceCurrent[tc.resource]
+		if receipt := ss.Receipts[tc.owner+":manual"]; receipt.Error != "" || !spent || value.Integer() != 0 || f.rng.next != 0 {
+			t.Errorf("%s manual payment: %v, %v", tc.actor, value, receipt.Error)
+		}
+	}
+	s.command(ss, gm, Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "initiative", Seq: 2, BattleContext: ss.combatContext(),
+		InitiativeCommand: &maptools.InitiativeCommand{Operation: "next", TokenID: "token-a", Round: sc.Initiative.Round, TurnID: sc.Initiative.TurnID}})
+	checkHUD("reactive_charge")
 }
 
 func TestTurnMarilithBrowser(t *testing.T) {
@@ -375,13 +566,15 @@ func TestTurnMarilithBrowser(t *testing.T) {
  if(attack.disabled||attack.getAttribute('aria-disabled')==='true')throw Error('off-turn action disabled');
  attack.click();
  await wait(()=>q('.character-action-target-prompt:not([hidden])'),'target prompt');
- await click('.combat-hud-find');
- await new Promise(requestAnimationFrame);
+ // Let the character dock resize the canvas before centering on Marilith.
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ await click('#characterCenter:not([hidden])');
  const board=q('#board'),rect=board.getBoundingClientRect();
- const x=rect.left+rect.width/2;
+ const scale=parseFloat(q('#zoom').textContent)/100;
+ const x=rect.left+rect.width/2-100*scale;
  const y=rect.top+rect.height/2;
  board.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,pointerId:71,clientX:x,clientY:y}));
- await wait(()=>q('.character-action-target-prompt').hidden,JSON.stringify({x,y,hint:q('.character-action-target-prompt').textContent}));
+ await wait(()=>q('.character-action-target-prompt').hidden,JSON.stringify({scale,x,y,hint:q('.character-action-target-prompt').textContent}));
  await click('#characterClose');await click('#diceJournalToggle');
  await wait(()=>q('#diceJournal')?.textContent.includes('Промах'),'result in journal');
  return true;

@@ -438,6 +438,17 @@ func (s RulesetSnapshot) sheetForCharacter(stats map[string]defs.StatDefinition,
 	return s.sheetPlan.layout, entries
 }
 
+func (plan *rulesetSheetPlan) visible(key string, effective EffectiveCharacter) bool {
+	program := plan.conditions[key]
+	if program == nil {
+		return true
+	}
+	frame := ExpressionFrame{Bindings: effective.StatValues}
+	value, err := frame.Evaluate(program)
+	// Runtime arithmetic errors hide presentation only, never reject mechanics.
+	return err == nil && value.typ == exprBool && value.flag
+}
+
 func (s RulesetSnapshot) sheetVisibility(entries map[string]sheet.Entry, effective EffectiveCharacter) map[string]bool {
 	if s.sheetPlan == nil || len(s.sheetPlan.conditions) == 0 {
 		return nil
@@ -447,14 +458,10 @@ func (s RulesetSnapshot) sheetVisibility(entries map[string]sheet.Entry, effecti
 		if entry.Visibility != "conditional" {
 			continue
 		}
-		program := s.sheetPlan.conditions[key]
-		frame := ExpressionFrame{Bindings: effective.StatValues}
-		value, err := frame.Evaluate(program)
-		// Runtime arithmetic errors hide presentation only, never reject mechanics.
 		if result == nil {
 			result = map[string]bool{}
 		}
-		result[key] = err == nil && value.typ == exprBool && value.flag
+		result[key] = s.sheetPlan.visible(key, effective)
 	}
 	return result
 }

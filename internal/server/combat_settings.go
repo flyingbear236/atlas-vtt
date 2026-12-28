@@ -236,8 +236,7 @@ func combatStatusFor(rules []maptools.TokenStateRule, state EffectiveCharacter) 
 
 // Compute resource values and only the ordinary stat addresses used by rules.
 // This avoids evaluating unrelated formulas for every visible token.
-func tokenStateProjection(instance CharacterInstance, preset *CharacterPresetDefinition, reg EffectiveRegistry, rules []maptools.TokenStateRule) (EffectiveCharacter, error) {
-	var extra []string
+func tokenStateProjection(instance CharacterInstance, preset *CharacterPresetDefinition, reg EffectiveRegistry, rules []maptools.TokenStateRule, extra ...string) (EffectiveCharacter, error) {
 	for _, r := range rules {
 		d := reg.Stats[r.StatID]
 		if d.V04 != nil && !d.IsResource() {
@@ -402,7 +401,7 @@ func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c maptools.CombatSe
 	}
 	for action, cost := range c.Costs {
 		plan, ok := ruleset.actionPlans[action]
-		if !ok || plan.reaction != nil && plan.reaction.Help != nil || len(cost) > maxCostResources {
+		if !ok || plan.turnPrompt == "reminder" || plan.reaction != nil && plan.reaction.Help != nil || len(cost) > maxCostResources {
 			return fmt.Errorf("некорректная стоимость %s", action)
 		}
 		if plan.callOnly {
@@ -461,14 +460,32 @@ func combatHUD(ss *Session, scene *Scene, member *Member, p *peer) CombatHUD {
 	}
 	preset := reg.Presets[c.PresetID]
 	rules := ss.tokenStateRules(reg)
-	state, err := tokenStateProjection(c, &preset, reg, rules)
+	// Use the sheet's conditions for alternative budgets. Resolve only
+	// their dependencies here, never in the per-token blocking projection.
+	ids := defs.SortedIDs(reg.Stats)
+	budgets := ids[:0]
+	var extra []string
+	sheet := ss.Ruleset.sheetPlan
+	for _, id := range ids {
+		d := reg.Stats[id]
+		if !d.Budget && (!d.Movement || !movementBudgetRequired(ss, scene)) {
+			continue
+		}
+		budgets = append(budgets, id)
+		if sheet != nil {
+			if condition := sheet.conditions["stat:"+id]; condition != nil {
+				extra = append(extra, condition.Dependencies...)
+			}
+		}
+	}
+	state, err := tokenStateProjection(c, &preset, reg, rules, extra...)
 	if err != nil {
 		return hud
 	}
 	hud.Status = combatStatusFor(rules, state)
-	for _, id := range defs.SortedIDs(reg.Stats) {
+	for _, id := range budgets {
 		d := reg.Stats[id]
-		if !d.Budget && (!d.Movement || !movementBudgetRequired(ss, scene)) {
+		if sheet != nil && !sheet.visible("stat:"+id, state) {
 			continue
 		}
 		if r, ok := state.Resources[id]; ok {
@@ -498,7 +515,7 @@ func combatSettingsView(ss *Session) map[string]any {
 		}
 	}
 	for id, d := range reg.Actions {
-		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && (plan.reaction == nil || plan.reaction.Help == nil) && d.V04 != nil {
+		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && plan.turnPrompt != "reminder" && (plan.reaction == nil || plan.reaction.Help == nil) && d.V04 != nil {
 			actions[id] = map[string]any{"name": d.Name, "cost": d.V04.Values()["cost"], "costScope": d.V04.Values()["cost_scope"], "hasModes": len(plan.modes) != 0}
 		}
 	}
@@ -554,7 +571,7 @@ func pruneCombatSettings(ss *Session, reg EffectiveRegistry) maptools.CombatSett
 		}
 	}
 	for id, cost := range old.Costs {
-		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || plan.reaction != nil && plan.reaction.Help != nil || len(plan.modes) != 0 {
+		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || plan.turnPrompt == "reminder" || plan.reaction != nil && plan.reaction.Help != nil || len(plan.modes) != 0 {
 			continue
 		}
 		valid := true

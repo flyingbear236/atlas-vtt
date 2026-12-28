@@ -272,7 +272,7 @@ resource = true
 cost_scope = "combat"
 refill = "turn_start"
 budget = true
-ui = {tab="stats", section="Бой", order=52, view="list"}
+ui = {tab="stats", section="Бой", order=52, view="list", visibility="conditional", visible_when="NOT stat.reactive"}
 
 [stat.reactive]
 name = "Реакция на каждом ходу"
@@ -287,6 +287,7 @@ default.formula = "if(stat.reactive, 1, 0)"
 resource = true
 cost_scope = "combat"
 refill = "each_turn_start"
+budget = true
 ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.reactive"}
 
 [stat.edge]
@@ -1143,12 +1144,13 @@ message = "{actor.name} · Другое действие. Объявите де�
 
 [action.common.react]
 name = "Потратить реакцию"
-description = "Вручную отметьте согласованную с ГМ реакцию, например провоцированную атаку. Сам бросок совершается отдельно."
+description = "Отметьте реакцию, которую разыграли с ГМ вручную. После ответа из карточки или оплаченной атаки по возможности повторно не нажимайте."
 tags = ["action.prepare"]
 ui = {tab="actions", section="Тактика", order=71, view="list"}
-modes.use = {name="Отметить", cost={}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}, {when="stat.reaction.current > 0", message="Реакция уже потрачена."}]}
-apply = {path="actor.stat.reaction.current", formula="0"}
-message = "{actor.name} использует реакцию. Она вернётся в начале его хода."
+off_turn = true
+cost_scope = "always"
+modes.use = {name="Отметить", cost=[{reaction=1},{reactive_charge=1}], requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}, {when="stat.reaction.current > 0 OR stat.reactive_charge.current > 0", message="Реакция уже потрачена."}]}
+message = "{actor.name} использует реакцию по решению за столом."
 
 [action.common.drop_prone]
 name = "Лечь"

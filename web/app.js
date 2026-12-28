@@ -3227,13 +3227,19 @@ function startReactionPreparation(snapshot,choice,mode,rule){
  mapTools.deactivate();
  actionTargetPicker.open(sceneId,action,'select(point)',{preparation:{name:snapshot.actions?.[choice.actionId]?.name||choice.actionId,origin,metersPerUnit,maximum,minimum,angle,turnId,rule,quotes,scale:localActionTargeting(snapshot,fields,choice.sourceId,snapshot.actionSelectors?.[choice.actionId],state).rangeMeters,statDefinitions:snapshot.statDefinitions,reserve:!!rule.reserve_cost,executionOverride,registryRevision:snapshot.registryRevision,combatSettingsRevision:snapshot.combatSettingsRevision},submit});canvas.focus();
 }
+function turnPromptHint(fields){
+ if(!fields.turn_prompt)return '';
+ if(fields.turn_prompt==='reminder'&&!isEditorView())return 'Решение отмечает ГМ';
+ return state?.initiative?.inCombat?'Ответ в карточке начала хода':'';
+}
 function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,door){
  if(snapshot?.presetMode||directSheetID)return;
  const source=choice.sourceId,sceneId=state?.scene.id;
  if(!sceneId||actionGeneration===null){diag('warn','action.not_started',{action:choice.actionId,actor:snapshot.characterId,reason:!sceneId?'scene_unavailable':'generation_unavailable'});toast('Дождитесь подключения к сцене');return;}
  const action={characterId:snapshot.characterId,actionId:choice.actionId,...(source?{sourceId:source}:{}),...(mode?{modeId:mode.id}:{})};
  const fields=catalogDefinitionFields(snapshot.actions?.[choice.actionId]);
- if(fields.turn_prompt&&state.initiative?.inCombat){toast('Ответьте в карточке начала хода');return;}
+ const turnHint=turnPromptHint(fields);
+ if(turnHint){toast(turnHint);return;}
  if(fields.reaction?.trigger==='check'){toast('Реакция доступна в карточке подходящей проверки.');return;}
  if(fields.reaction?.only===true){startReactionPreparation(snapshot,choice,mode,fields.reaction);return;}
  const reject=(message,reason)=>{diag('debug','action.not_started',{scene:sceneId,action:choice.actionId,actor:snapshot.characterId,reason});actionTargetPicker.close('local_rejected');toast(message);};
@@ -3316,9 +3322,10 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
   reference.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg>';
   reference.onclick=()=>openActionReference(sheetSnapshot()||snapshot,id,choice.sourceId||'');
  }
- if(costFields.turn_prompt&&state?.initiative?.inCombat){
+ const turnHint=turnPromptHint(costFields);
+ if(turnHint){
   const info=document.createElement('div');info.className='character-source-roll-content';
-  const note=document.createElement('small');note.className='muted';note.textContent='Ответ в карточке начала хода';
+  const note=document.createElement('small');note.className='muted';note.textContent=turnHint;
   info.append(heading,note);row.append(info);if(reference)row.append(reference);
   return row;
  }
