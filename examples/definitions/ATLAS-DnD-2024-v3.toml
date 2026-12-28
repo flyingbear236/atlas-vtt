@@ -1569,18 +1569,14 @@ spatial = false
 params = {kind="text", amount="number"}
 returns = {damage="number", heal="number", note="text"}
 steps = [
-  {id="target", kind="target", next="done"},
+  {id="target", kind="target", next="done", impact={resource="stat.hp", amount="amount", link="effect.ward_guard", share="floor(param.amount / 2)", loss="damage", gain="heal", watch="effect.ward_focus", after="action.hold_focus"}},
   {id="done", kind="finish", locals={
-    raw={type="number", formula="max(0, param.amount)"},
-    absorb={type="boolean", formula="param.kind == 'кислотный' AND target.stat.absorb_acid"},
-    immune={type="boolean", formula="param.kind != '' AND param.kind == target.stat.damage_immunity"},
-    resist={type="boolean", formula="param.kind != '' AND param.kind == target.stat.damage_resistance"},
-    weak={type="boolean", formula="param.kind == 'дробящий' AND target.stat.blunt_weak"},
-    reduced={type="number", formula="if(local.resist, floor(local.raw / 2), local.raw)"}
+    defense={type="text", formula="if(param.kind == '', '', if(param.kind == 'кислотный' AND target.stat.absorb_acid, 'absorb', if(param.kind == target.stat.damage_immunity, 'immune', if(param.kind == target.stat.damage_resistance, 'resist', ''))))"},
+    weak={type="boolean", formula="param.kind == 'дробящий' AND target.stat.blunt_weak"}
   }, output={
-    damage="if(local.absorb OR local.immune, 0, local.reduced * if(local.weak, 2, 1))",
-    heal="if(local.absorb, min(local.raw, max(0, target.stat.hp - target.stat.hp.current)), 0)",
-    note="if(local.absorb, if(target.stat.hp.current >= target.stat.hp, ' Кислота поглощена, хиты уже на максимуме.', ' Кислота превращена в лечение.'), if(local.immune, ' Иммунитет.', if(local.resist, if(local.weak, ' Сопротивление, затем уязвимость.', ' Сопротивление.'), if(local.weak, ' Уязвимость.', ''))))"
+    damage="if(local.defense == 'absorb' OR local.defense == 'immune', 0, max(0, if(local.defense == 'resist', floor(param.amount / 2), param.amount)) * if(local.weak, 2, 1))",
+    heal="if(local.defense == 'absorb', min(max(0, param.amount), max(0, target.stat.hp - target.stat.hp.current)), 0)",
+    note="if(local.defense == 'absorb', if(target.stat.hp.current >= target.stat.hp, ' Кислота поглощена, хиты уже на максимуме.', ' Кислота превращена в лечение.'), if(local.defense == 'immune', ' Иммунитет.', if(local.defense == 'resist', if(local.weak, ' Сопротивление, затем уязвимость.', ' Сопротивление.'), if(local.weak, ' Уязвимость.', ''))))"
   }}
 ]
 
@@ -2371,6 +2367,7 @@ locals = {ambush={type="boolean", formula="source.ambush AND stat.ambush AND loc
 kind = "roll"
 name = "Урон"
 description = "Бросается после попадания."
+roll_info = {kind="damage"}
 formula = "dice(source.damage) + if(result.extra.add, 1d6, 0) + if(local.ambush, 1d4, 0) + if(result.outcome == 'critical', dice(source.damage) + if(result.extra.add, 1d6, 0) + if(local.ambush, 1d4, 0), 0) + local.ability"
 next = "impact"
 
@@ -2578,6 +2575,7 @@ actions = [
   "action.saves",
   "action.skills",
   "action.heroes",
+  "action.focus",
   "action.flame",
   "action.light",
   "action.spare",
@@ -2643,11 +2641,11 @@ inventory = [
 # 10. Бестиарий. Бандит с. 23, гарпия с. 64, гоблины с. 76, зомби с. 121, скелет с. 277, волк с. 351.
 
 [stat.warding]
-name = "Поддерживает оберег"
+name = "Поддерживает концентрацию"
 default = false
 
 [effect.ward_focus]
-name = "Концентрация на оберегах"
+name = "Концентрация"
 tags = ["effect.modifier"]
 application = ["action"]
 target = "stat.warding"
@@ -2655,12 +2653,46 @@ formula = "true"
 
 [effect.ward_guard]
 name = "Оберег рубежа · КД +1"
-description = "Даёт +1 к классу доспеха, пока Маг рубежа поддерживает обереги."
+description = "КД +1. Видимый маг с хитами принимает половину урона с округлением вниз до защит каждого. Доли не делятся повторно."
 tags = ["effect.armor"]
 application = ["action"]
 target = "stat.ac"
 formula = "target + 1"
 stack = "unique"
+
+[action.hold_focus]
+name = "Удержать концентрацию"
+call_only = true
+target = "select(character)"
+spatial = false
+params = {loss="number"}
+steps = [
+  {id="target",kind="target",next="awake"},
+  {id="awake",kind="branch",cases=[{id="down",name="Нет хитов",when="target.stat.hp.current <= 0",next="drop"}],otherwise={id="save",name="Проверка концентрации",next="hold"}},
+  {id="hold",kind="roll",name="Концентрация · Телосложение",description="Хиты уже списаны. Бросок без затрат. Успех сохраняет концентрацию, провал завершает её и снимает связанные обереги.",formula="1d20 + target.stat.trained_con.bonus",roll_info={kind="save",face=true},check={role="target",threshold="min(30, max(10, floor(param.loss / 2)))",success="held",reroll={role="target",when="loss",mode="replace",resource="heroic",amount=1},bonus={stat="inspired",sides=6}},next="result"},
+  {id="result",kind="branch",cases=[{id="success",name="Концентрация сохранена",when="result.held",next="keep"}],otherwise={id="failure",name="Концентрация потеряна",next="drop"}},
+  {id="keep",kind="apply",message="{target.name} сохраняет концентрацию. Потеря хитов {param.loss}.",next="done"},
+  {id="drop",kind="apply",remove_effect="effect.ward_focus",message="{target.name} прекращает концентрацию. Потеря хитов {param.loss}. Связанные обереги сняты.",next="done"},
+  {id="done",kind="finish"}
+]
+
+[action.focus]
+name = "Концентрация"
+ui = {tab="actions", section="Концентрация", view="list"}
+
+[action.focus.start]
+name = "Отметить концентрацию"
+description = "После заклинания, разыгранного с ГМом, отметьте концентрацию. Заклинание, его цену и срок ведите вручную. Потеря хитов от атаки вызывает спасбросок."
+ui = {order=4, visibility="conditional", visible_when="NOT stat.warding"}
+grant = {effect="effect.ward_focus", duration=-1, group="concentration"}
+message = "{actor.name} поддерживает концентрацию."
+
+[action.focus.stop]
+name = "Прекратить концентрацию"
+off_turn = true
+ui = {order=5, visibility="conditional", visible_when="stat.warding"}
+remove_effect = "effect.ward_focus"
+message = "{actor.name} прекращает концентрацию."
 
 [action.ward_weave]
 name = "Обереги рубежа"
@@ -2676,14 +2708,14 @@ message = "{actor.name} начинает поддерживать обереги
 
 [action.ward_weave.guard]
 name = "Дать оберег"
-description = "Выберите получателя в пределах 30 футов. Можно защитить нескольких участников."
+description = "Выберите получателя в пределах 30 футов. Он получит КД +1. Если вы видимы атакующему и у вас есть хиты, вы примете половину урона до защиты с округлением вниз. Защита каждого считается отдельно."
 tags = ["action.cast"]
 ui = {order=5, visibility="conditional", visible_when="stat.warding"}
 target = "select(character)"
 range = {formula="30", unit="ft"}
 modes.use = {name="Получатель", cost={}, requirements=[{when="stat.warding", message="Сначала начните концентрацию."}]}
 grant = {effect="effect.ward_guard", duration=600, parent="effect.ward_focus"}
-message = "{target.name} получает оберег рубежа."
+message = "{target.name} получает оберег рубежа. КД +1, половину урона может принять маг."
 
 [action.ward_weave.stop]
 name = "Прекратить концентрацию"
@@ -2696,7 +2728,7 @@ message = "{actor.name} прекращает концентрацию. Связ�
 
 [preset.ward_mage]
 name = "Маг рубежа"
-description = "В «Атаках» есть кислотный удар. Может толкать и перемещаться насквозь. Во вкладке «Действия» поддерживает обереги для нескольких участников."
+description = "В «Атаках» есть кислотный удар. Может толкать и перемещаться насквозь. В «Действиях» поддерживает обереги для нескольких участников. Делит с ними урон, проверяет концентрацию при потере хитов."
 appearance = { species="human", outfit="none" }
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
@@ -2960,6 +2992,33 @@ tags = ["action.defend"]
 target = "self"
 cost = {reaction=1}
 reaction = {trigger="check", only=true, targets="allies", self=true, early=true, target_when="stat.hp.can_act", radius=9.144, effect="choose_die", sides=20, policies=["manual","ask","auto"], policy="ask", strategy="higher", timeout=8}
+
+[action.catch_projectile]
+name = "Перехватить снаряд"
+description = "Уменьшите урон стрелы или болта на 7, минимум до нуля. Попадание сохранится."
+tags = ["action.defend"]
+target = "self"
+cost = {reaction=1}
+reaction = {trigger="check", only=true, targets="recipient", kind="damage", tag="action.ranged", effect="reduce", bonus=-7, radius=97.536, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=30}
+
+[preset.stone_giant]
+name = "Каменный великан"
+description = "Игровая адаптация. Один удар булавой и перехват стрелы или болта с фиксированным снижением на 7 в пределах 320 футов. Бросок камня, другие снаряды и дополнительные атаки ведёт ГМ."
+kind = "monster"
+folder = "D&D 2024/Великаны"
+stat.hits.base = 126
+stat.ac_override.base = 17
+stat.str.base = 23
+stat.dex.base = 15
+stat.con.base = 20
+stat.int.base = 10
+stat.wis.base = 12
+stat.cha.base = 9
+stat.size.base = 4
+stat.speed.base = 40
+stat.mon_pb.base = 3
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.catch_projectile"]
+inventory = [{id="mace_one", object="object.mace", equipped=true}]
 
 [preset.cyclops_oracle]
 name = "Циклоп-оракул"

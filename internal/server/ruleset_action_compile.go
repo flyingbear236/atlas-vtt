@@ -12,6 +12,7 @@ import (
 )
 
 type compiledAction struct {
+	impacts                     []impactCall
 	effectParents               map[string]bool
 	movement                    *actionMovementRule
 	pool                        *rollPoolRule

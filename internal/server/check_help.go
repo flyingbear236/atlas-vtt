@@ -55,7 +55,11 @@ func validHelpPhase(p *actionProgress, plan compiledAction) bool {
 	if h == nil {
 		return true
 	}
-	if len(h.Options) == 0 || len(h.Options) > maxCheckHelpers || p.Step < 0 || p.Step >= len(plan.steps) || plan.steps[p.Step].check == nil || !p.InCombat && h.Waiting {
+	if len(h.Options) == 0 || len(h.Options) > maxCheckHelpers || p.Step < 0 || p.Step >= len(plan.steps) || !p.InCombat && h.Waiting {
+		return false
+	}
+	step := plan.steps[p.Step]
+	if step.check == nil && (!step.reducible || h.Final || h.NewFace != 0) {
 		return false
 	}
 	if h.NewFace != 0 && (p.Check == nil || h.Options[0].Side < 0 || h.Options[0].Side >= len(p.Check.Sides) || len(p.Check.Sides[h.Options[0].Side].Die.Assistance) == 0) {
@@ -71,7 +75,7 @@ func validHelpPhase(p *actionProgress, plan compiledAction) bool {
 		if len(o.Targets) > maxCheckHelpers || h.Waiting && h.Final != (len(o.Targets) > 0) && !o.Joined {
 			return false
 		}
-		if o.Policy != "manual" && o.Policy != "ask" && o.Policy != "auto" || o.Side < 0 || o.Side > 1 || o.Side == 1 && plan.steps[p.Step].check.compare != "versus" || o.ID == "" || o.Token == "" || o.Character == "" || o.ActionID == "" {
+		if o.Policy != "manual" && o.Policy != "ask" && o.Policy != "auto" || o.Side < 0 || o.Side > 1 || o.Side == 1 && (step.check == nil || step.check.compare != "versus") || o.ID == "" || o.Token == "" || o.Character == "" || o.ActionID == "" {
 			return false
 		}
 	}
@@ -341,6 +345,9 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 
 func (o helpOption) useful(c *pendingCheck, check *rollRule, h *helpRule, mod int64) bool {
 	d := c.Sides[o.Side].Die
+	if h.Effect == "reduce" {
+		return check == nil && d.Total > 0
+	}
 	if h.Effect == "reply" {
 		// Success is always from the recipient's perspective.
 		defended := (c.winner(check) == d.Role) == (d.Role == "target")

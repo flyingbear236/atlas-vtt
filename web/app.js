@@ -3358,7 +3358,8 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
   const note=document.createElement('small');note.className='muted';
   const price=Object.entries(costFields.cost||{}).map(([id,n])=>n+' '+(snapshot.statDefinitions?.[id]?.name||id)).join(', ');
   row.blockedStats=Object.keys(costFields.cost||{});
-  const reason=unequipped?'Нужно экипировать предмет':Object.entries(costFields.cost||{}).some(([id,n])=>snapshot.effective?.resources?.[id]?.current?.value<n)?'Недостаточно ресурса':rule.targets==='recipient'?(rule.effect==='reply'?'Ответ после итога в карточке боя':'До итога в карточке боя'):'В бою можно помочь вне своего хода через HUD';
+  const timing=rule.effect==='reduce'?'В карточке броска до списания ресурса':rule.effect==='reply'?'Ответ после итога в карточке боя':'До итога в карточке боя';
+  const reason=unequipped?'Нужно экипировать предмет':Object.entries(costFields.cost||{}).some(([id,n])=>snapshot.effective?.resources?.[id]?.current?.value<n)?'Недостаточно ресурса':rule.targets==='recipient'?timing:'В бою можно помочь вне своего хода через HUD';
   note.textContent=price+' · '+reason;note.title=description||'';
   info.append(heading,note);row.append(info);
   if(reference)row.append(reference);

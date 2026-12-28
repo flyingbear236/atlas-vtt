@@ -75,7 +75,7 @@ func (p *actionProgress) canCancelBeforeRoll(ss *Session) bool {
 		return false
 	}
 	info := steps[p.Step].rollInfo
-	return len(ss.Ruleset.recipientChecks) > 0 && p.Request.TargetTokenID != "" && supportsRecipient(steps[p.Step]) || ss.Ruleset.helpRadius[""] > 0 || info != nil && ss.Ruleset.helpRadius[info.kind] > 0
+	return steps[p.Step].check != nil && (len(ss.Ruleset.recipientChecks) > 0 && p.Request.TargetTokenID != "" && supportsRecipient(steps[p.Step]) || ss.Ruleset.helpRadius[""] > 0 || info != nil && ss.Ruleset.helpRadius[info.kind] > 0)
 }
 
 func (p *actionProgress) beforeCheck() bool {
@@ -122,6 +122,9 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 			appendProgressPayment(view, root, ss)
 			if !h.Final {
 				view.Description = "Итог ещё не определён. Без ответа проверка продолжится."
+				if step.check == nil {
+					view.Description = fmt.Sprintf("%s · %d. Без ответа цели результат не изменится.", step.name, p.Check.Sides[0].Die.Total)
+				}
 			}
 		}
 		if h.Final {
@@ -172,19 +175,25 @@ func (a actionAudience) projectHelp(root, p *actionProgress, step actionStep, ow
 				if h.Waiting {
 					d := p.Check.Sides[o.Side].Die
 					v.Target, v.Face, v.Total, v.Alternative = d.Name, d.Selected, d.Total, h.NewFace
-					if h.NewFace != 0 {
+					if rule.Help.Effect == "reduce" {
+						after := rule.Help.reducedTotal(d.Total)
+						v.AlternativeTotal = &after
+					} else if h.NewFace != 0 {
 						if err := d.replaceSelectedFace(h.NewFace, false); err != nil {
 							v.SkipOnly = true
 						} else {
 							v.AlternativeTotal, v.AlternativeSelected = &d.Total, d.Selected
 						}
 					}
-					if !step.check.hideThreshold {
+					if step.check != nil && !step.check.hideThreshold {
 						v.Threshold = p.Check.Threshold
 					}
 					v.RequestID = h.requestID(i)
 				} else {
-					role := step.check.role
+					role := "actor"
+					if step.check != nil {
+						role = step.check.role
+					}
 					if o.Side == 1 {
 						role = "target"
 					}
@@ -272,6 +281,9 @@ func (s *Server) declareHelp(a actionAudience, root *actionProgress, c Command, 
 		if !o.Joined {
 			if p.Help.joinedBy(o.Character) || !o.affordable(ss, p, reg, rule) {
 				break
+			}
+			if rule.Help.Effect == "reduce" {
+				o.Controller = a.peer.member.ID
 			}
 			if rule.Help.Effect == "reply" {
 				at := slices.IndexFunc(o.Targets, func(t replyTarget) bool { return t.Token == in.TargetTokenID })

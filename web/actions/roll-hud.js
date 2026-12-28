@@ -204,7 +204,9 @@ function helpChoices(p,section,add){
    section.append(el('h2',h.name+(h.joined?' · заявлено':'')),el('p',h.initiator+' → '+h.helper+' · '+p.stepName));
    if(h.committed&&!p.payment?.length)section.append(el('div','Исходная попытка оплачена','compare'));
    const check=p.rolls?.at(-1)?.check;
-   if(!h.early)section.append(phase(h.target,reply?(check?.winner===check?.sides[0].role?'Итог · успех':'Итог · неудача'):'Предварительно',h.total));
+   const reduce=h.effect==='reduce';
+   if(!h.early)section.append(phase(reduce?p.stepName:h.target,reply?(check?.winner===check?.sides[0].role?'Итог · успех':'Итог · неудача'):'Предварительно',h.total));
+   if(reduce&&h.alternativeTotal!=null)section.append(el('p','После реакции останется '+h.alternativeTotal+'. Без ответа останется '+h.total+'.'));
    section.append(el('p',h.description),el('div',cost(h.price)+' · '+(h.early?'Оплата только при срабатывании':reply?'Первый итог сохранится':'До фиксации итога'),'compare'));
    if(h.joined&&reply)section.append(el('p',h.targets?.length?'Цель · '+h.targets[0].name:'Цель недоступна. Можно отозвать заявку.'));
    if(h.skipOnly)section.append(el('p',reply&&!h.targets?.length?'Нет доступной цели или права на ответ.':'Решает владелец. ГМ может пропустить.'));

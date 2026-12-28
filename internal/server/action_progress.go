@@ -125,6 +125,9 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	if current.Step < 0 || current.Step >= len(steps) || steps[current.Step].id != current.StepID {
 		return "Рулсет изменился"
 	}
+	if current.LossCommitted && (!current.validLossCall(plan) || !current.Call.Loss[current.Call.Done].active(session)) {
+		return "Потеря уже учтена. Связанный эффект завершён."
+	}
 	if d := current.Decision; d != nil {
 		rule := steps[current.Step].choice
 		token := scene.Tokens[d.TokenID]
@@ -134,7 +137,11 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	}
 	if c := current.Check; c != nil {
 		rule := steps[current.Step].check
-		if rule == nil || c.Bonus && rule.bonus == nil ||
+		if rule == nil {
+			if !current.pendingReduction(steps[current.Step]) {
+				return "Рулсет изменился"
+			}
+		} else if c.Bonus && rule.bonus == nil ||
 			c.Retry && !c.Bonus && rule.retry == nil && !rule.poolChoice() || (len(c.Sides) == 2) != (rule.compare == "versus") {
 			return "Рулсет изменился"
 		}
@@ -536,7 +543,10 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 			return nil
 		}
 	}
-	if !ownerView {
+	// A loss check belongs to the recipient. The original actor's payment
+	// and attack outcomes would describe the wrong character here.
+	loss := current.activeLoss()
+	if !ownerView || loss != nil {
 		if step.kind == "choice" && active.Decision != nil {
 			if !a.canAnswerChoice(active, step.choice) {
 				return nil
@@ -553,6 +563,10 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 			return nil
 		}
 		view := &actionProgressView{Help: early, ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, Description: a.rollDescription(active, step), BlocksTurn: current.InCombat, CanCancel: new(bool)}
+		if loss != nil {
+			view.PhaseID = active.ID
+			view.Description = fmt.Sprintf("%s · %s −%d. %s", session.CharacterInstances[loss.Target.Character].Name, session.Ruleset.Registry.Stats[loss.Resource].Name, loss.Amount, step.description)
+		}
 		if active.Check != nil {
 			a.projectCheck(active, step, view)
 			for _, side := range active.Check.Sides {
@@ -629,7 +643,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		view.History = current.Compound.History
 		if active.Call != nil && step.call != nil {
 			view.Call = projectActionCall(session, current, active, step.call, view.CanContinue)
-		} else if current.Call != nil {
+		} else if current.Call != nil || len(current.Shares) > 0 || current.Reduction != nil || current.LossCommitted {
 			view.Call = &actionCallView{Done: current.Call.Done, Count: current.Call.Count}
 		}
 	}

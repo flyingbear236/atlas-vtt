@@ -27,6 +27,7 @@ func hasCallSelection(input *actionStepRequest) bool {
 }
 
 type compoundFrame struct {
+	loss           *lossResponse
 	unpublished    *ActionExecutionResult
 	parent         *actionProgress
 	args           []callExpression
@@ -129,6 +130,12 @@ func (r *compoundExecution) execute(req ActionExecutionRequest, previous *action
 		return ActionExecutionResult{}, err
 	}
 	context := &actionCallContext{preparation: &r.preparation, limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
+	context.audience = &r.audience
+	if frame.loss != nil {
+		context.loss = frame.loss
+		context.params = map[string]actionStepValue{"loss": impactNumber(frame.loss.Amount)}
+		context.forcedCheck = true
+	}
 	if f := r.audience.movementReply; f != nil {
 		context.eventTargetTokenID = r.audience.eventTargetTokenID
 		if !frame.child {
@@ -215,6 +222,9 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 	}
 	for out.progress != nil && out.progress.Call != nil {
 		parent := out.progress
+		if len(parent.Call.Loss) != 0 {
+			return r.advanceLoss(parent, frame, input)
+		}
 		plan := r.audience.session.Ruleset.actionPlans[req.ActionID]
 		step := plan.steps[parent.Step]
 		call := parent.Call
@@ -312,7 +322,8 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		if step.call.commit != "each" && child.Plan != nil {
 			return out, fmt.Errorf("a computational subaction produced writes")
 		}
-		publish := !waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 || child.progress != nil && len(child.progress.Rolls) > childRolls
+		publishedLoss := child.progress != nil && child.progress.LossCommitted
+		publish := !publishedLoss && (!waiting && step.call.commit == "each" || child.Plan != nil || child.Roll != nil || len(child.Messages) != 0 || len(child.Outcomes) != 0 || child.progress != nil && len(child.progress.Rolls) > childRolls)
 		if pending := frame.unpublished; pending != nil && (waiting || publish) {
 			if err := r.checkpoint(req, *pending, frame, readRolls); err != nil {
 				return out, err
@@ -335,7 +346,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		}
 		// The child owns the shot and its outcome. Remember it across any
 		// later pauses so completing the wrapper cannot fire a second time.
-		if child.projectileAim != nil && step.call.commit == "each" && step.call.source == "same" && step.call.target == "same" {
+		if (child.projectileAim != nil || child.progress != nil && child.progress.DelegatedShot) && step.call.commit == "each" && step.call.source == "same" && step.call.target == "same" {
 			parent.DelegatedShot = true
 		}
 		if step.call.commit == "one" {
@@ -371,6 +382,18 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		}
 		call.Child, call.Candidate = nil, ""
 		call.Done++
+	}
+	if p := out.progress; p != nil && p.Status == "completed" && out.Plan != nil && !p.LossCommitted {
+		if losses := r.lossResponses(p, out.Plan); len(losses) > 0 {
+			if err := r.checkpoint(req, out, frame, readRolls); err != nil {
+				return out, err
+			}
+			r.completed = len(r.commits)
+			p.LossCommitted = true
+			p.DelegatedShot = p.DelegatedShot || out.projectileAim != nil
+			p.Call = &actionCallState{Count: len(losses), Loss: losses, Sum: "0"}
+			return r.advanceLoss(p, frame, nil)
+		}
 	}
 	return out, nil
 }
@@ -741,6 +764,9 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID || !validSavedStepLocals(plan, frame) || !validSavedEffectParents(plan, frame) {
 		return fmt.Errorf("invalid saved call step")
 	}
+	if !frame.validPendingImpact(plans, plan) {
+		return fmt.Errorf("invalid saved resource impact")
+	}
 	ordinary := 0
 	for key, result := range frame.Results {
 		if _, ok := result.binding(); !ok {
@@ -774,6 +800,12 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 		return fmt.Errorf("too many saved results")
 	}
 	if call := frame.Call; call != nil {
+		if frame.LossCommitted || len(call.Loss) != 0 {
+			if !frame.validLossCall(plan) {
+				return fmt.Errorf("invalid saved loss response")
+			}
+			return validateActionCallState(plans, root, call.Child, depth+1)
+		}
 		if step := plan.steps[frame.Step].call; step == nil || step.commit == "one" && call.Count != 1 || call.Count < 1 || call.Count > maxActionCallRepeat || call.Done < 0 || call.Done >= call.Count {
 			return fmt.Errorf("invalid saved repetition")
 		}

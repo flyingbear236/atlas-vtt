@@ -434,6 +434,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	}
 	s.helpRadius = nil
 	s.recipientChecks = nil
+	var reduceKinds map[string]bool
 	s.exitRadius = 0
 	s.hasTurnPrompts = false
 	for id, a := range actions {
@@ -447,12 +448,34 @@ func (s *RulesetSnapshot) compileExpressions() error {
 					s.recipientChecks = map[string]*reactionRule{}
 				}
 				s.recipientChecks[id] = r
+				if r.Help.Effect == "reduce" {
+					if reduceKinds == nil {
+						reduceKinds = make(map[string]bool)
+					}
+					reduceKinds[r.Help.Kind] = true
+				}
 				continue
 			}
 			if s.helpRadius == nil {
 				s.helpRadius = map[string]float64{}
 			}
 			s.helpRadius[r.Help.Kind] = max(s.helpRadius[r.Help.Kind], r.Radius)
+		}
+	}
+	if len(reduceKinds) != 0 {
+		for _, a := range actions {
+			// A numeric roll without a subsequent resource write is not
+			// a pre-write response point (for example a pure dice helper).
+			writes := false
+			for i := len(a.steps) - 1; i >= 0; i-- {
+				step := &a.steps[i]
+				for _, w := range step.consequences.apply {
+					if len(w.path) >= 4 && w.path[0] == "target" && w.path[1] == "stat" && w.path[len(w.path)-1] == "current" {
+						writes = true
+					}
+				}
+				step.reducible = writes && step.kind == "roll" && step.check == nil && step.rollInfo != nil && reduceKinds[step.rollInfo.kind]
+			}
 		}
 	}
 	for _, id := range defs.SortedIDs(s.SceneObjects) {

@@ -110,8 +110,8 @@ func (r *reactionRule) parsePolicies(f map[string]any) error {
 			*dst = b
 		}
 	}
-	if recipient && (h.Self || h.Kind == "" && h.Tag == "" || h.Effect != "bonus" && h.Effect != "reply") {
-		return fmt.Errorf("reaction.recipient: specify kind or tag and bonus or reply, without self")
+	if recipient && (h.Self || h.Kind == "" && h.Tag == "" || h.Effect != "bonus" && h.Effect != "reply" && h.Effect != "reduce") {
+		return fmt.Errorf("reaction.recipient: specify kind or tag and bonus, reduce or reply, without self")
 	}
 	if h.Effect == "reply" {
 		if !recipient || h.When != "success" && h.When != "failure" || h.Strategy != "actor" && h.Strategy != "choose" ||
@@ -120,8 +120,11 @@ func (r *reactionRule) parsePolicies(f map[string]any) error {
 		}
 	} else if h.When != "" {
 		return fmt.Errorf("reaction.when requires reply")
-	} else if h.Effect == "bonus" {
+	} else if h.Effect == "bonus" || h.Effect == "reduce" {
 		h.Bonus, _ = f["bonus"].(int64)
+		if h.Effect == "reduce" && (!recipient || h.Kind == "" || h.Bonus >= 0) {
+			return fmt.Errorf("reaction.reduce: expected recipient, kind and a negative bonus")
+		}
 		if h.Bonus == 0 || h.Bonus < 0 && !recipient || h.Bonus < -defs.MaxSafeInteger || h.Bonus > defs.MaxSafeInteger || f["sides"] != nil || h.Modifier != "" || h.Strategy != "" {
 			return fmt.Errorf("reaction.bonus: expected a nonzero bonus, negative only for recipient")
 		}

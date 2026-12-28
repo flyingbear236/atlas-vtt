@@ -31,7 +31,7 @@ func validHelpSelection(in *actionStepRequest, choose bool) bool {
 }
 
 func supportsRecipient(step actionStep) bool {
-	return step.check != nil && step.rollInfo != nil && step.check.compare == "threshold" && step.check.pools[0] == nil
+	return step.reducible || step.check != nil && step.rollInfo != nil && step.check.compare == "threshold" && step.check.pools[0] == nil
 }
 
 func (r *actionExecution) recipientOptions(p *actionProgress, step actionStep, options []helpOption, final bool) []helpOption {
@@ -53,13 +53,13 @@ func (r *actionExecution) recipientOptions(p *actionProgress, step actionStep, o
 		}
 		h := rule.Help
 		reply := h.Effect == "reply"
-		if early && !h.Early || !early && reply != final || h.Kind != "" && h.Kind != step.rollInfo.kind || h.Tag != "" && !r.recipientCheckTag(p, step, h.Tag) ||
-			!reply && (h.Bonus < 0) != (step.check.role == "actor") {
+		if step.reducible != (h.Effect == "reduce") || early && !h.Early || !early && reply != final || h.Kind != "" && h.Kind != step.rollInfo.kind || h.Tag != "" && !r.recipientCheckTag(p, step, h.Tag) ||
+			!step.reducible && !reply && (h.Bonus < 0) != (step.check.role == "actor") {
 			continue
 		}
 		// An outcome-dependent intervention may only probe a hidden defence
 		// derived from the recipient's own sheet.
-		if !reply && step.check.hideThreshold && (len(step.check.other.Dependencies) == 0 || slices.ContainsFunc(step.check.other.Dependencies, func(key string) bool { return !strings.HasPrefix(key, "target.stat.") })) {
+		if !step.reducible && !reply && step.check.hideThreshold && (len(step.check.other.Dependencies) == 0 || slices.ContainsFunc(step.check.other.Dependencies, func(key string) bool { return !strings.HasPrefix(key, "target.stat.") })) {
 			continue
 		}
 		mode, _ := rule.policy(ss, t, src, r.registry)

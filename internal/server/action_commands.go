@@ -32,9 +32,10 @@ type actionCommandWire struct {
 // Action journal records and receipts are server-only. Project them for the
 // subscriber both on live delivery and on replay after permissions change.
 type actionJournalEntry struct {
-	Movement  *confirmedRuleMovement `json:"movement,omitempty"`
-	HelpOwner string                 `json:"helpOwner,omitempty"`
-	OffMap    bool                   `json:"offMap,omitempty"`
+	LinkedTarget *replyTarget           `json:"linkedTarget,omitempty"`
+	Movement     *confirmedRuleMovement `json:"movement,omitempty"`
+	HelpOwner    string                 `json:"helpOwner,omitempty"`
+	OffMap       bool                   `json:"offMap,omitempty"`
 	ActionEvent
 	CheckActorToken  string                `json:"checkActorToken,omitempty"`
 	CheckTargetToken string                `json:"checkTargetToken,omitempty"`
@@ -246,6 +247,9 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 		return ActionEvent{}, false
 	}
 	if e.GMOnly || !a.seesCharacter(e.CharacterID, false) || e.Target != nil && !a.seesHistoricalTarget(*e.Target) && !(e.Target.ElementID != "" && e.UserID == a.peer.member.ID) {
+		return ActionEvent{}, false
+	}
+	if e.LinkedTarget != nil && !a.seesLinkedTarget(*e.LinkedTarget) {
 		return ActionEvent{}, false
 	}
 	// Rendered ruleset messages are public results of an action visible to
@@ -563,7 +567,14 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			if (npcTarget && npcStats[change.Field] || visibleTarget && permissions.targetStats[change.Field]) && change.Instance == *result.Target {
 				continue
 			}
-			if !canApplyActionChange(a, result.Target, change) {
+			target := result.Target
+			if linked := plan.linkedTarget; linked != nil && change.Instance.CharacterID == linked.Character {
+				if !a.seesLinkedTarget(*linked) {
+					return nil, errActionTargetRejected
+				}
+				target = &ActionInstanceRef{CharacterID: linked.Character}
+			}
+			if !canApplyActionChange(a, target, change) {
 				s.diagnosticActionRejection(c, "action write denied")
 				if result.Target != nil && change.Instance == *result.Target {
 					return nil, errActionTargetRejected
@@ -666,6 +677,9 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	player := &Member{}
 	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && result.Target.DoorID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
 	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress, npcThreats: npcThreats}
+	if result.Plan != nil {
+		commit.entry.LinkedTarget = result.Plan.linkedTarget
+	}
 	if result.Plan != nil && result.Plan.movement != nil {
 		var sight *maneuverSight
 		if result.Plan.movement.cause.Kind != "place" {
@@ -673,7 +687,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		}
 		commit.movement = &ruleMovementCommit{server: s, sight: sight, clock: &effectClockBatch{ss: session, clockTime: c.at, sight: sight}}
 	}
-	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
+	if result.progress == nil || entry.WorkflowState == "completed" && !result.progress.LossCommitted {
 		outcomes := result.Outcomes
 		if result.progress != nil {
 			outcomes = result.progress.Outcomes

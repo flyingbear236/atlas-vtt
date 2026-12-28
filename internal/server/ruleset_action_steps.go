@@ -375,6 +375,8 @@ type actionChoiceRule struct {
 }
 
 type actionStep struct {
+	reducible                   bool
+	impact                      *impactRule
 	locals, outputs             []callExpression
 	id, kind, name, description string
 	conditional                 bool
@@ -685,6 +687,10 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 	}
 	switch step.kind {
 	case "target":
+		allowed += " impact"
+		if raw, ok := table["impact"]; ok {
+			step.impact, err = parseImpactRule(raw)
+		}
 		if i != 0 || !strings.HasPrefix(selector, "select(") {
 			return step, fmt.Errorf("target must be the first step of an action with a selected target")
 		}

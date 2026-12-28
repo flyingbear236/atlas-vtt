@@ -76,10 +76,13 @@ func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 	if p.Call != nil || len(c.Sides) < 1 || len(c.Sides) > 2 || c.Deadline.IsZero() || c.Generation == 0 || !validRollEffectSpends(p, c) {
 		return false
 	}
-	if p.Step < 0 || p.Step >= len(plan.steps) || plan.steps[p.Step].check == nil {
+	if p.Step < 0 || p.Step >= len(plan.steps) {
 		return false
 	}
 	rule := plan.steps[p.Step].check
+	if rule == nil {
+		return p.pendingReduction(plan.steps[p.Step])
+	}
 	if (len(c.Sides) == 2) != (rule.compare == "versus") || c.Sides[0].Die.Role != rule.role ||
 		(c.Threshold != nil) != (rule.compare == "threshold") ||
 		c.Bonus && (!c.Retry || rule.bonus == nil) {

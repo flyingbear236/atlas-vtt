@@ -52,6 +52,9 @@ type actionNamedRoll struct {
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
+	Shares         []impactShare              `json:"shares,omitempty"`
+	LossCommitted  bool                       `json:"lossCommitted,omitempty"`
+	Reduction      *impactReduction           `json:"reduction,omitempty"`
 	EffectParents  map[string]string          `json:"effectParents,omitempty"`
 	Help           *helpPhase                 `json:"help,omitempty"`
 	OffMap         bool                       `json:"offMap,omitempty"`
@@ -90,6 +93,7 @@ type actionProgress struct {
 }
 
 type actionCallState struct {
+	Loss      []lossResponse  `json:"loss,omitempty"`
 	Count     int             `json:"count"`
 	Done      int             `json:"done"`
 	Sum       string          `json:"sum,omitempty"`
@@ -111,6 +115,8 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
+	audience           *actionAudience
+	loss               *lossResponse
 	preparation        *actionPreparation
 	unpublished        *ActionExecutionResult
 	args               []callExpression
@@ -198,6 +204,7 @@ func (w actionProgress) copyForTransition() *actionProgress {
 		call := *w.Call
 		w.Call = &call
 	}
+	w.Shares = slices.Clip(w.Shares)
 	w.Version++
 	return &w
 }
@@ -340,6 +347,11 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		switch step.kind {
 		case "target":
 			// The initial target was verified by the shared execution entry point.
+			if step.impact != nil && step.impact.link != "" && r.callContext != nil && r.callContext.parent != nil {
+				if err := r.prepareShare(progress, step.impact); err != nil {
+					return step.id, err
+				}
+			}
 		case "branch":
 			var err error
 			next, err = r.selectNamedOutcome(progress, step)
@@ -373,7 +385,20 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			var roll *ActionExecutionRoll
 			capture := actionFaceCapture{info: step.rollInfo}
 			if step.kind == "roll" {
+				if progress.Check != nil {
+					if !progress.pendingReduction(step) {
+						return step.id, errActionProgressGone
+					}
+					r.resolveReduction(progress, input)
+					input = nil
+					break
+				}
 				if progress.ManualRolls && input == nil {
+					if entering && step.reducible && progress.InCombat {
+						if options := r.recipientOptions(progress, step, nil, false); len(options) > 0 {
+							progress.Help = &helpPhase{Options: options}
+						}
+					}
 					progress.RollParts = r.rollPreview(step.program, "actor")
 					progress.Status = "waiting"
 					return "", nil
@@ -417,6 +442,10 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				}
 				progress.Rolls = append(progress.Rolls, named)
 				r.spendRollEffects(step.rollInfo, "actor", nil)
+				if step.reducible && progress.InCombat && value.num.IsInt() && r.offerReduction(progress, step, roll.Total) {
+					progress.Status = "waiting"
+					return "", nil
+				}
 			}
 		case "choice":
 			edge, waiting, err := r.resolveChoice(progress, step, input)
@@ -464,8 +493,18 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 			progress.Call = nil
 		case "apply":
+			if progress.Reduction != nil {
+				if err := r.payReduction(progress); err != nil {
+					return step.id, err
+				}
+			}
 			if op, err := r.consequences(actionStepPrefix(progress.Step), step.consequences); err != nil {
 				return op, err
+			}
+			if len(progress.Shares) > 0 {
+				if err := r.writeShares(progress, action); err != nil {
+					return step.id, err
+				}
 			}
 		case "finish":
 			if len(step.outputs) > 0 {

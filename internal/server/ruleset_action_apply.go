@@ -27,6 +27,7 @@ type ActionChangePlan struct {
 	areaBursts         []AreaEffect
 	areaWrites         map[int]bool
 	rollDecisionWrites map[int]bool
+	linkedTarget       *replyTarget
 	doors              map[ActionInstanceRef]bool
 	movement           *actionMovement
 }
@@ -445,6 +446,11 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 		visiting[id] = true
 		defer delete(visiting, id)
 		parent := plans[id]
+		if rule := parent.impactRule(); rule != nil {
+			if err := rule.validate(s, parent); err != nil {
+				return 0, fmt.Errorf("action.%s.impact: %w", id, err)
+			}
+		}
 		parent.unsafeMovementReply = slices.ContainsFunc(parent.consequenceBlocks(), func(b actionConsequences) bool {
 			return b.area != nil || b.door != ""
 		})
@@ -471,6 +477,22 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 					return 0, err
 				}
 				resolved := plans[candidate.actionID]
+				if rule := resolved.impactRule(); rule != nil {
+					if step.call.commit != "one" || step.call.target != "same" || step.call.source != "none" || len(step.call.candidates) != 1 {
+						return 0, fmt.Errorf("action.%s step %s: impact needs one fixed calculation, same target and no source", id, step.id)
+					}
+					key := returnKey(step.id, resolved.steps[1].outputs[0].name)
+					parent.impacts = append(parent.impacts, impactCall{step: step.id, action: candidate.actionID, result: key, rule: rule})
+					if rule.after != "" {
+						// Both the second calculation and a recipient's follow-up
+						// run at the original call depth, never recursively.
+						if _, err := visit(rule.after, depth+1); err != nil {
+							return 0, err
+						}
+						parent.hasStagedRoll = parent.hasStagedRoll || plans[rule.after].hasStagedRoll
+						parent.hasChoice = parent.hasChoice || plans[rule.after].hasChoice
+					}
+				}
 				parent.unsafeMovementReply = parent.unsafeMovementReply || resolved.unsafeMovementReply
 				parent.inheritsSource = parent.inheritsSource || step.call.source == "same" && (candidate.inheritedObjects != nil || resolved.inheritsSource)
 				parent.hasChoice = parent.hasChoice || resolved.hasChoice
@@ -603,6 +625,18 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 	if len(plan.steps) == 0 {
 		return callBudget{access: plan.atomicAccess(s, false)}, nil
 	}
+	// Components share one confirmed loss per recipient for the whole hit.
+	var follow callBudget
+	for _, c := range plan.impacts {
+		if c.rule.after != "" {
+			n := 1
+			if c.rule.link != "" {
+				n = 2
+			}
+			b := children[c.rule.after]
+			follow.include(callBudget{calls: n * (1 + b.calls), ops: n * b.ops, results: n * b.results})
+		}
+	}
 	tails := make([]callBudget, len(plan.steps))
 	for i := len(plan.steps) - 1; i >= 0; i-- {
 		step := plan.steps[i]
@@ -670,12 +704,19 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 			b.calls += count * (1 + child.calls)
 			b.ops += count * child.ops
 			b.results += count * child.results
+			if _, ok := plan.shareCall(step.id); ok {
+				b.calls++
+				b.ops += 1 + child.ops
+				b.results += child.results
+			}
 			if step.call.commit == "sum" {
 				b.results++
 			}
 		}
 		if i == 0 {
-			b.results += len(plan.params)
+			b.calls += follow.calls
+			b.ops += follow.ops
+			b.results += len(plan.params) + follow.results
 		}
 		if b.calls > maxActionCalls || b.ops > maxCompoundOps || b.results > maxCompoundResults {
 			return callBudget{}, fmt.Errorf("steps.%d (%s): reduce repetitions or fields: calls %d/%d, operations %d/%d, results %d/%d", i, step.id, b.calls, maxActionCalls, b.ops, maxCompoundOps, b.results, maxCompoundResults)

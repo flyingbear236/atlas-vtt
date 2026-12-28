@@ -523,6 +523,221 @@ func openRulesetBrowser(t *testing.T, chrome, url string, credentials map[string
 	return page, seed, browser.close
 }
 
+func impactBrowserTools(t *testing.T) (func(*profileCDP, string), func(*profileCDP, string)) {
+	capture := func(page *profileCDP, name string) {
+		t.Helper()
+		if dir := os.Getenv("ATLAS_IMPACT_SCREENSHOTS"); dir != "" {
+			var shot struct{ Data string }
+			if err := json.Unmarshal(page.call("Page.captureScreenshot", map[string]any{"format": "png"}), &shot); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeScreenshot(filepath.Join(dir, name+".png"), shot.Data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	run := func(page *profileCDP, js string) {
+		t.Helper()
+		if got := page.eval("(async()=>{" + js + ";return true})().catch(err=>err.message)"); string(got) != "true" || len(page.Errors) > 0 {
+			capture(page, "failure")
+			t.Fatalf("impact: %s %v", got, page.Errors)
+		}
+	}
+	return run, capture
+}
+
+const impactBrowserSetup = conditionBrowserSetup + `
+    const primary=()=>q('.rollbox .choices .primary:not(:disabled)');
+    window.impactUI={q,wait,click,select,action,pick,primary};
+ `
+
+func TestBrowserImpactResponse(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	ss := f.session
+	impactSetup(t, f, loadWorkingDND(t, f), "stone_giant", true)
+	mage := ss.CharacterInstances["ward_mage"]
+	mage.Name = "Маг рубежа из дозора у северных ворот Серебряной крепости"
+	ss.CharacterInstances[mage.ID] = mage
+	for id, x := range map[string]float64{"token-a": 350, "victim": 510, "mage": 610} {
+		token := f.sceneA.Tokens[id]
+		token.Size, token.X, token.Y = 42, x, 200
+		f.sceneA.Tokens[id] = token
+	}
+	setupConditionMap(f)
+	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
+	ss.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{17, 5, 0}
+	f.server.mu.Unlock()
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	bob, _, closeBob := openRulesetBrowser(t, chrome, f.host.URL, f.bob)
+	defer closeBob()
+	alice, _, closeAlice := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closeAlice()
+	run, capture := impactBrowserTools(t)
+	run(gm, impactBrowserSetup)
+	gm.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 700, "deviceScaleFactor": 1, "mobile": false})
+	run(bob, impactBrowserSetup+`
+	  await select('Каменный великан');
+	  const row=await wait(()=>{
+	    const row=q('[data-action-id="catch_projectile"]');
+	    if(row)return row;
+	    const tab=[...document.querySelectorAll('.character-action-section-tabs [role="tab"]')].find(t=>/Защита|Реакц/.test(t.textContent));
+	    if(tab?.getAttribute('aria-selected')==='false')tab.click();
+	  },'reaction tab');
+	  const settings=row.querySelector('details.reaction-policy');
+	  if(!settings||!settings.innerText.includes('Спрашивать')||!row.innerText.includes('до списания'))throw Error(row.innerText);
+	  settings.querySelector('summary').click();
+	  if(settings.querySelector('select').options.length!==4)throw Error('missing policies');
+	  row.scrollIntoView({block:'center'});
+	`)
+	capture(bob, "reaction-settings")
+	run(bob, `
+	  const {q,click,wait}=impactUI;
+	  await click('#characterClose');
+	  await click('.combat-hud-toggle');
+	  await wait(()=>q('.combat-hud.collapsed'),'combat folded');
+	`)
+	bob.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 700, "deviceScaleFactor": 1, "mobile": false})
+	run(alice, impactBrowserSetup+`
+	  await select('Иска');
+	  await action('weapon_shoot','Атаки');
+	  await pick(510,200);
+	  await wait(()=>q('.character-action-target-prompt').hidden,'target selected');
+	  await click('#characterClose');
+	  await wait(()=>primary()&&q('.rollbox').innerText.includes('Урон'),'manual damage');
+	`)
+	run(bob, `const {wait,primary}=impactUI; await wait(()=>primary()?.innerText.includes('Заявить'),'early');`)
+	capture(bob, "early")
+	run(alice, `impactUI.primary().click()`)
+	run(bob, `
+	  const {q,click,wait,primary}=impactUI;
+	  await wait(()=>primary()?.innerText.includes('Применить −7'),'reduce');
+	  const box=q('.rollbox');
+	  if(!box.innerText.includes('останется 2')||!box.innerText.includes('Пропустить')||box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error(box.innerText);
+	  await click('.rollbox header button');
+	  if(primary())throw Error('answer remained visible');
+	`)
+	capture(bob, "collapsed")
+	run(bob, `const {click,wait,primary}=impactUI;await click('.rollbox header button');await wait(primary,'answer');`)
+	capture(bob, "catch")
+	capture(alice, "waiting")
+	run(bob, `impactUI.primary().click()`)
+	run(gm, `
+	 const {q,wait,primary}=impactUI;
+	 await wait(()=>primary()&&q('.rollbox').innerText.includes('Концентрация'),'after');
+	 const text=q('.rollbox').innerText;
+	 const box=q('.rollbox');
+	 if(!text.includes('Серебряной крепости · Хиты −1')||text.includes('Мастерство оружия')||box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error(text);
+	`)
+	capture(gm, "after")
+	run(gm, `
+	  const {q,wait,click,primary}=impactUI;
+	  primary().click();
+	  await click('#diceJournalToggle');
+	  await wait(()=>q('#diceJournal')?.innerText.includes('прекращает концентрацию'),'journal');
+	  await wait(()=>!q('.rollbox')?.offsetWidth,'check closed');
+	  if(primary())throw Error('duplicate confirmation');
+	`)
+	capture(gm, "after-journal")
+	run(bob, `
+	  const {select,q,wait}=impactUI;
+	  await select('Каменный великан');
+	  await wait(()=>q('[data-action-id="catch_projectile"]')?.innerText.includes('Недостаточно ресурса'),'spent reaction');
+	`)
+	capture(bob, "spent")
+	if mock := os.Getenv("ATLAS_IMPACT_MOCK"); mock != "" {
+		bob.call("Page.navigate", map[string]any{"url": mock})
+		run(bob, `
+		  const q=s=>document.querySelector(s);
+		  for(let i=0;i<120&&!q('#example option[value=aid]');i++)await new Promise(r=>setTimeout(r,50));
+		  q('#example').value='aid';q('#example').dispatchEvent(new Event('change'));
+		  q('#characterClose').click();q('#lab [data-ui=hide]').click();
+		  await new Promise(r=>setTimeout(r,500));
+		`)
+		capture(bob, "reference-aid")
+	}
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	giant := ss.CharacterInstances["stone_giant"]
+	if len(ss.PendingActions) != 0 || f.rng.next != 3 || giant.ResourceCurrent["hp"].Integer() != 125 || giant.ResourceCurrent["reaction"].Integer() != 0 || ss.CharacterInstances["ward_mage"].ResourceCurrent["hp"].Integer() != 23 || len(ss.CharacterInstances["ward_mage"].TimedEffects) != 0 {
+		t.Fatal("wrong recipients, reaction or focus", giant.ResourceCurrent, f.rng.next)
+	}
+}
+
+func TestBrowserImpactFocus(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	r1Install(t, f, loadWorkingDND(t, f), "iska", "mira")
+	for _, token := range []Token{
+		placeConditionToken(f, "token-a", "iska", "alice", 350, 200),
+		placeConditionToken(f, "victim", "mira", "bob", 510, 200),
+	} {
+		token.Size = 42
+		f.sceneA.Tokens[token.ID] = token
+	}
+	setupConditionMap(f)
+	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
+	f.session.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{17, 5, 17}
+	f.server.mu.Unlock()
+	bob, _, closeBob := openRulesetBrowser(t, chrome, f.host.URL, f.bob)
+	defer closeBob()
+	alice, _, closeAlice := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closeAlice()
+	run, capture := impactBrowserTools(t)
+	run(bob, impactBrowserSetup+`
+	  await select('Мира');
+	  const mark=async id=>await wait(()=>{
+	    const card=q('[data-action-id="focus.'+id+'"] .character-source-roll-content');
+	    if(card?.offsetWidth)return card;
+	    const tab=[...document.querySelectorAll('.character-action-section-tabs [role="tab"]')].find(t=>t.textContent.includes('Концентрация'));
+	    if(tab?.getAttribute('aria-selected')==='false')tab.click();
+	  },id);
+	  (await mark('start')).click();
+	  const stop=await mark('stop');
+	  if(q('[data-action-id="focus.start"]')?.offsetWidth)throw Error('ambiguous focus');
+	  stop.scrollIntoView({block:'center'});
+	`)
+	capture(bob, "focus")
+	run(bob, `await impactUI.click('#characterClose')`)
+	run(alice, impactBrowserSetup+`
+	  await select('Иска');
+	  await action('weapon_shoot','Атаки');
+	  await pick(510,200);
+	  await wait(()=>q('.character-action-target-prompt').hidden,'target selected');
+	  await click('#characterClose');
+	  await wait(()=>primary()&&q('.rollbox').innerText.includes('Урон'),'damage');
+	  primary().click();
+	`)
+	run(bob, `
+	  const {q,wait,primary}=impactUI;
+	  await wait(()=>primary()&&q('.rollbox').innerText.includes('Хиты −9'),'personal save');
+	`)
+	capture(bob, "hero-save")
+	run(bob, `
+	  const {q,wait,click,primary}=impactUI;
+	  primary().click();
+	  await click('#diceJournalToggle');
+	  await wait(()=>q('#diceJournal')?.innerText.includes('сохраняет концентрацию'),'journal');
+	  await wait(()=>!q('.rollbox')?.offsetWidth,'check closed');
+	`)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	if f.rng.next != 3 || len(f.session.PendingActions) != 0 || f.session.CharacterInstances["mira"].ResourceCurrent["hp"].Integer() != 3 {
+		t.Fatal("wrong hero loss or repeated roll")
+	}
+}
+
 func TestBrowserWorkingDNDImpact(t *testing.T) {
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {
@@ -562,31 +777,9 @@ func TestBrowserWorkingDNDImpact(t *testing.T) {
 	defer closeGM()
 	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
 	defer closePlayer()
-	capture := func(page *profileCDP, name string) {
-		t.Helper()
-		if dir := os.Getenv("ATLAS_IMPACT_SCREENSHOTS"); dir != "" {
-			var shot struct{ Data string }
-			if err := json.Unmarshal(page.call("Page.captureScreenshot", map[string]any{"format": "png"}), &shot); err != nil {
-				t.Fatal(err)
-			}
-			if err := writeScreenshot(filepath.Join(dir, name+".png"), shot.Data); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	run := func(page *profileCDP, js string) {
-		t.Helper()
-		if got := page.eval("(async()=>{" + js + ";return true})().catch(err=>err.message)"); string(got) != "true" || len(page.Errors) > 0 {
-			capture(page, "failure")
-			t.Fatalf("impact: %s %v", got, page.Errors)
-		}
-	}
-	const setup = conditionBrowserSetup + `
-    const primary=()=>q('.rollbox .choices .primary:not(:disabled)');
-    window.impactUI={q,wait,click,select,action,pick,primary};
- `
-	run(gm, setup)
-	run(player, setup+`
+	run, capture := impactBrowserTools(t)
+	run(gm, impactBrowserSetup)
+	run(player, impactBrowserSetup+`
    await select('Маг рубежа');
    const strike=await wait(()=>q('[data-action-id="acid_strike"] .character-source-roll-content'),'acid attack');
    strike.scrollIntoView({block:'center'});

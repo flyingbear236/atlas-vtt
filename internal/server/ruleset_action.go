@@ -137,16 +137,18 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 		if progress != nil {
 			call.params = progress.Params
 		} else {
-			values, err := evaluateCallFields(call.args, run.frame.Bindings, call.parent)
-			if err != nil {
-				return run.failure("args", err)
+			if call.params == nil {
+				values, err := evaluateCallFields(call.args, run.frame.Bindings, call.parent)
+				if err != nil {
+					return run.failure("args", err)
+				}
+				call.params = values
 			}
-			for range values {
+			for range call.params {
 				if err := call.recordResult(); err != nil {
 					return run.failure("args", err)
 				}
 			}
-			call.params = values
 		}
 		if !validCallParams(action.params, call.params) {
 			return run.failure("args", fmt.Errorf("invalid action parameters"))
@@ -350,7 +352,14 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		if r.missingOptionalTarget {
 			return prefix + "remove_effect", fmt.Errorf("remove_effect requires a selected character")
 		}
-		r.removeAddressedEffect(block.removeEffect)
+		if r.callContext != nil && r.callContext.loss != nil {
+			loss := r.callContext.loss
+			r.clearTimedEffects(loss.Target.Character, func(e TimedEffect) bool {
+				return e.ID == loss.Effect && e.EffectID == block.removeEffect && e.Source == *r.result.Target
+			})
+		} else {
+			r.removeAddressedEffect(block.removeEffect)
+		}
 	}
 	if block.grant != nil {
 		if r.missingOptionalTarget {
