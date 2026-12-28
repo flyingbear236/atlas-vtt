@@ -125,6 +125,9 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	if current.Step < 0 || current.Step >= len(steps) || steps[current.Step].id != current.StepID {
 		return "Рулсет изменился"
 	}
+	if call := current.Call; call != nil && call.Boundary != nil && call.Boundary.stale(session, current, plan) {
+		return "Ресурс цели изменился. Прежняя проверка больше не требуется."
+	}
 	if current.LossCommitted && (!current.validLossCall(plan) || !current.Call.Loss[current.Call.Done].active(session)) {
 		return "Потеря уже учтена. Связанный эффект завершён."
 	}
@@ -643,7 +646,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		view.History = current.Compound.History
 		if active.Call != nil && step.call != nil {
 			view.Call = projectActionCall(session, current, active, step.call, view.CanContinue)
-		} else if current.Call != nil || len(current.Shares) > 0 || current.Reduction != nil || current.LossCommitted {
+		} else if current.Call != nil {
 			view.Call = &actionCallView{Done: current.Call.Done, Count: current.Call.Count}
 		}
 	}

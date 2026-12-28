@@ -90,6 +90,13 @@ func (s *RulesetSnapshot) compileMechanics() error {
 		actionLeaves: map[string][]string{},
 	}
 	var executable []string
+	for id, def := range s.Registry.Effects {
+		if raw := def.Values()["impact"]; raw != nil {
+			if err := s.compileEffectImpact(m.effects[id], raw); err != nil {
+				return fmt.Errorf("effect.%s.impact: %w", id, err)
+			}
+		}
+	}
 	for _, effect := range m.effects {
 		if kind := effect.spend.kind; kind != "" {
 			if m.spendRolls == nil {

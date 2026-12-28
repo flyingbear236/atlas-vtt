@@ -263,17 +263,35 @@ func (r *compoundExecution) runReply(p *actionProgress, o helpOption, depth int)
 	if t.CharacterInstanceID != target.Character || !o.visibleReplyTarget(a, t, rule) || a.validateActionActorTarget(req) != nil || a.validateSpatialRequest(req) != nil {
 		return
 	}
-	ctx := &actionCallContext{reaction: true, reservation: o.ID, limits: &r.limits, preparation: &r.preparation}
+	// Reserve the reply itself before any calculation inside it. A rejected
+	// optional reply must not consume the interrupted action's budget.
+	if depth+1 == maxActionCallDepth && len(ss.Ruleset.actionPlans[req.ActionID].impacts) != 0 {
+		return
+	}
+	limits := r.limits
+	limits.Calls++
+	ctx := &actionCallContext{reaction: true, reservation: o.ID, limits: &limits, preparation: &r.preparation, audience: &a, automaticOnly: true}
 	result, err := executeActionFrame(ss, p.SceneID, a.peer.member, req, r.server.rollService.rng, nil, nil, ctx)
-	if err != nil {
+	if err != nil || result.progress != nil && result.progress.Status != "completed" {
 		return
 	}
 	parent := r.audience
 	r.audience = a
-	err = r.checkpoint(req, result, compoundFrame{child: true, id: o.ID, parentStep: p.StepID, iteration: 1, displayName: result.actionName}, 0)
-	r.audience = parent
+	defer func() { r.audience = parent }()
+	frame := compoundFrame{child: true, depth: depth + 1, id: o.ID, parentStep: p.StepID, iteration: 1, displayName: result.actionName}
+	err = r.checkpoint(req, result, frame, 0)
 	if err == nil {
-		r.limits.Calls++
+		r.limits = limits
 		r.completed = len(r.commits)
+		if q := result.progress; q != nil && result.Plan != nil {
+			if losses := r.lossResponses(q, result.Plan); len(losses) > 0 {
+				q.LossCommitted = true
+				q.Call = &actionCallState{Count: len(losses), Loss: losses, Sum: "0"}
+				frame.automaticOnly = true
+				if out, err := r.advanceLoss(q, frame, nil); err != nil {
+					r.server.diagnosticActionResult(Command{SceneID: p.SceneID}, out, err, 0)
+				}
+			}
+		}
 	}
 }

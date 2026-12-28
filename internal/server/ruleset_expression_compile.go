@@ -469,6 +469,12 @@ func (s *RulesetSnapshot) compileExpressions() error {
 			writes := false
 			for i := len(a.steps) - 1; i >= 0; i-- {
 				step := &a.steps[i]
+				if step.call != nil && step.call.commit == "one" {
+					child := actions[step.call.candidates[0].actionID]
+					if rule := child.impactRule(); rule != nil && rule.transition != "" {
+						writes = true
+					}
+				}
 				for _, w := range step.consequences.apply {
 					if len(w.path) >= 4 && w.path[0] == "target" && w.path[1] == "stat" && w.path[len(w.path)-1] == "current" {
 						writes = true

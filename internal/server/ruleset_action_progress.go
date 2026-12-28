@@ -93,6 +93,7 @@ type actionProgress struct {
 }
 
 type actionCallState struct {
+	Boundary  *impactBoundary `json:"boundary,omitempty"`
 	Loss      []lossResponse  `json:"loss,omitempty"`
 	Count     int             `json:"count"`
 	Done      int             `json:"done"`
@@ -115,6 +116,8 @@ type actionCompoundState struct {
 }
 
 type actionCallContext struct {
+	deferApply         bool
+	automaticOnly      bool
 	audience           *actionAudience
 	loss               *lossResponse
 	preparation        *actionPreparation
@@ -288,7 +291,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			Definition: r.session.RegistryRevision, Version: 1, Deadline: r.session.gameNow(r.plan.SceneID, time.Now()).Add(actionStepLifetime),
 			ActionName: r.result.actionName, OffMap: r.offMap, SourceObject: r.result.sourceObject, ModeName: r.result.ModeName, Payment: r.result.Payment,
 			SpatialEffects: &r.spatialEffects,
-			InCombat:       r.session.CombatSceneID == r.plan.SceneID,
+			InCombat:       r.plan.SceneID != "" && r.session.CombatSceneID == r.plan.SceneID,
 			ManualRolls:    r.session.CombatSettings.ActionRollMode == "manual", Results: map[string]actionStepValue{},
 		}
 		if r.callContext != nil {
@@ -464,6 +467,14 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			r.frame.Bindings[rulesource.Path([]string{"result", step.id})] = edge.id
 			input = nil
 		case "call":
+			// A check reply has no continuation for a call. Its only allowed
+			// child is the same pure calculation, inside the paid draft.
+			if r.callContext != nil && r.callContext.automaticOnly {
+				if err := r.calculateImpact(progress, step); err != nil {
+					return step.id, err
+				}
+				break
+			}
 			if progress.Call == nil {
 				count, err := r.frame.Evaluate(step.program)
 				if err != nil {
@@ -493,6 +504,18 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 			progress.Call = nil
 		case "apply":
+			if r.callContext != nil && r.callContext.deferApply {
+				progress.Status = "ready"
+				return "", nil
+			}
+			var suffix *actionExecution
+			if len(action.impacts) != 0 && action.impacts[0].rule.transition != "" {
+				var err error
+				suffix, err = r.transitionImpact(progress, action, input)
+				if err != nil || progress.Call != nil {
+					return step.id, err
+				}
+			}
 			if progress.Reduction != nil {
 				if err := r.payReduction(progress); err != nil {
 					return step.id, err
@@ -500,6 +523,9 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 			if op, err := r.consequences(actionStepPrefix(progress.Step), step.consequences); err != nil {
 				return op, err
+			}
+			if suffix != nil {
+				r.appendTransitionMessage(suffix, step.consequences.message != nil)
 			}
 			if len(progress.Shares) > 0 {
 				if err := r.writeShares(progress, action); err != nil {

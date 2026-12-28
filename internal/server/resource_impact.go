@@ -14,6 +14,7 @@ import (
 // A pure named calculation can describe how to split its input, and which
 // self-sourced effect listens to the caller's actual resource write.
 type impactRule struct {
+	transition                                       string
 	resource, amount, link, loss, gain, watch, after string
 	share                                            callExpression
 }
@@ -27,7 +28,7 @@ func parseImpactRule(raw any) (*impactRule, error) {
 	if !ok {
 		return nil, fmt.Errorf("impact requires a table")
 	}
-	if err := defs.CheckStepFields(f, "resource amount link share loss gain watch after"); err != nil {
+	if err := defs.CheckStepFields(f, "resource amount link share loss gain watch after transition"); err != nil {
 		return nil, err
 	}
 	rule := &impactRule{}
@@ -46,7 +47,12 @@ func parseImpactRule(raw any) (*impactRule, error) {
 		}
 		rule.share.typ = exprNumber
 	}
-	if f["watch"] != nil || f["after"] != nil || rule.link == "" {
+	if f["transition"] != nil {
+		if rule.transition, err = callReference(f["transition"], "action"); err != nil {
+			return nil, err
+		}
+	}
+	if f["watch"] != nil || f["after"] != nil || rule.link == "" && rule.transition == "" {
 		if rule.watch, err = callReference(f["watch"], "effect"); err != nil {
 			return nil, err
 		}
@@ -64,6 +70,31 @@ func (a *compiledAction) impactRule() *impactRule {
 	return nil
 }
 
+func (r *actionExecution) calculateImpact(p *actionProgress, step actionStep) error {
+	c := step.call.candidates[0]
+	plan := r.session.Ruleset.actionPlans[c.actionID]
+	if plan.impactRule() == nil {
+		return errActionTargetRejected
+	}
+	ctx := &actionCallContext{child: true, parent: p, preparation: r.callContext.preparation, limits: r.callContext.limits, args: c.args, audience: r.callContext.audience}
+	ctx.limits.Calls++
+	if ctx.limits.Calls > maxActionCalls {
+		return fmt.Errorf("compound call limit exceeded")
+	}
+	req := p.Request
+	req.ActionID, req.SourceID, req.ModeID = c.actionID, "", ""
+	out, err := executeActionFrame(r.session, p.SceneID, r.session.Members[p.OwnerID], req, r.frame.RNG, nil, nil, ctx)
+	if err != nil {
+		return err
+	}
+	ctx.limits.Results -= len(plan.params) + len(plan.steps[1].locals)
+	for k, v := range out.outputs {
+		p.Results[returnKey(step.id, k)] = v
+		r.frame.Bindings[rulesource.Path([]string{"result", step.id, k})], _ = v.binding()
+	}
+	return nil
+}
+
 func (rule *impactRule) validate(s *RulesetSnapshot, a compiledAction) error {
 	stat := s.Registry.Stats[rule.resource]
 	if !stat.IsResource() || stat.Type != defs.StatTypeInteger || a.selector != "select(character)" || !a.spatialPolicy.disabled || len(a.returns) == 0 || len(a.steps) != 2 || a.steps[1].kind != "finish" || len(a.steps[0].locals) > 0 {
@@ -71,6 +102,11 @@ func (rule *impactRule) validate(s *RulesetSnapshot, a compiledAction) error {
 	}
 	if rule.link != "" && (s.Registry.Effects[rule.link] == nil || a.params[rule.amount] != exprNumber || a.returns[rule.loss] != exprNumber || rule.gain != "" && a.returns[rule.gain] != exprNumber || rule.share.program == nil || rule.share.program.UsesRandom) {
 		return fmt.Errorf("expected link effect, numeric input, pure share and numeric loss/gain outputs")
+	}
+	if rule.transition != "" {
+		if err := rule.validateTransition(s, a); err != nil {
+			return err
+		}
 	}
 	if rule.after == "" {
 		return nil
@@ -244,17 +280,21 @@ func (p *actionProgress) validPendingImpact(plans map[string]compiledAction, a c
 	return true
 }
 
-func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error {
+type sharedImpact struct {
+	resource                       string
+	damage, heal, amount, retained int64
+	inputs                         map[string]actionStepValue
+}
+
+func (r *actionExecution) calculateShares(p *actionProgress, a compiledAction, total *sharedImpact) error {
 	first := p.Shares[0]
-	var resource string
-	var damage, heal, amount, retained int64
 	for _, part := range p.Shares {
 		c, ok := a.shareCall(part.Step)
-		if !ok || part.Target != first.Target || part.Link != first.Link || resource != "" && resource != c.rule.resource {
+		if !ok || part.Target != first.Target || part.Link != first.Link || total.resource != "" && total.resource != c.rule.resource {
 			return errActionTargetRejected
 		}
 		rule := c.rule
-		resource = rule.resource
+		total.resource = rule.resource
 		live, ok := r.linkedTarget(p, rule)
 		if !ok || live.Target != part.Target || live.Link != part.Link || live.Owners != part.Owners {
 			return errActionTargetRejected
@@ -269,17 +309,23 @@ func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error
 		if err != nil {
 			return err
 		}
-		if part.Retained < 0 || part.Retained > defs.MaxSafeInteger-retained {
+		if total.inputs != nil {
+			ctx.limits.Results -= len(out.progress.Locals)
+			if err := addImpactInputs(total.inputs, r.session.Ruleset.actionPlans[rule.transition].params, out.outputs, ""); err != nil {
+				return err
+			}
+		}
+		if part.Retained < 0 || part.Retained > defs.MaxSafeInteger-total.retained {
 			return fmt.Errorf("invalid impact input")
 		}
-		retained += part.Retained
+		total.retained += part.Retained
 		for _, field := range []struct {
 			value actionStepValue
 			total *int64
 		}{
-			{part.Params[rule.amount], &amount}, {out.outputs[rule.loss], &damage}, {out.outputs[rule.gain], &heal},
+			{part.Params[rule.amount], &total.amount}, {out.outputs[rule.loss], &total.damage}, {out.outputs[rule.gain], &total.heal},
 		} {
-			if field.total == &heal && rule.gain == "" {
+			if field.total == &total.heal && rule.gain == "" {
 				continue
 			}
 			n, err := strconv.ParseInt(field.value.Text, 10, 64)
@@ -289,6 +335,16 @@ func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error
 			*field.total += n
 		}
 	}
+	return nil
+}
+
+func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error {
+	first := p.Shares[0]
+	var total sharedImpact
+	if err := r.calculateShares(p, a, &total); err != nil {
+		return err
+	}
+	resource, damage, heal := total.resource, total.damage, total.heal
 	path, _ := rulesource.ParsePath("stat." + resource + ".current")
 	field := rulesource.Path(path)
 	if !slices.ContainsFunc(r.plan.Changes, func(c ActionChange) bool { return c.Instance == *p.Request.Target && c.Field == field }) {
@@ -310,7 +366,7 @@ func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error
 	r.plan.replacements[draft.ID] = draft
 	r.plan.linkedTarget = &first.Target
 	r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ActionInstanceRef{CharacterID: draft.ID}, Field: field, Before: before, After: after})
-	r.impactNotice(fmt.Sprintf("До защиты у цели %d. %s · доля %d. После защиты %d. %s %+d.", retained, draft.Name, amount, damage, r.registry.Stats[resource].Name, delta))
+	r.impactNotice(fmt.Sprintf("До защиты у цели %d. %s · доля %d. После защиты %d. %s %+d.", total.retained, draft.Name, total.amount, damage, r.registry.Stats[resource].Name, delta))
 	p.Shares = nil
 	return nil
 }

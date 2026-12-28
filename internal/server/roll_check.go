@@ -214,9 +214,15 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 	}
 	budget := 0
 	for i, role := range roles {
-		token, err := p.checkToken(r.session, role)
-		if err != nil {
-			return nil, err
+		var token Token
+		if c := r.initialCharacter; c != nil && role == "target" {
+			token = Token{CharacterInstanceID: c.ID, Name: c.Name}
+		} else {
+			var err error
+			token, err = p.checkToken(r.session, role)
+			if err != nil {
+				return nil, err
+			}
 		}
 		label := step.name
 		if i == 1 {
@@ -636,7 +642,7 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 	if waiting {
 		return false, nil
 	}
-	if p.Help == nil || !p.Help.Waiting {
+	if (p.Help == nil || !p.Help.Waiting) && (r.callContext == nil || !r.callContext.automaticOnly) {
 		if !c.Bonus {
 			done, err := r.retryCheck(p, step, input)
 			if err != nil {

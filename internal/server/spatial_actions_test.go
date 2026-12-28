@@ -455,6 +455,10 @@ func TestGMManualAreaSourceAndRollback(t *testing.T) {
 	if view[0].AreaRemainingMS == nil || *view[0].AreaRemainingMS != -1 {
 		t.Fatalf("indefinite area lifetime missing: %+v", view[0])
 	}
+	// Compare the two projected durations at a fixed instant. The sheet
+	// otherwise subtracts wall time since the area was created.
+	anchor := sc.Areas[0].anchor
+	sc.Areas[0].anchor = time.Time{}
 	sc.Areas[0].RemainingMS = 18000
 	view = timedEffectsForSheet(ss, member, c, b.registry, false, nil)
 	if view[0].AreaRemainingMS == nil || *view[0].AreaRemainingMS != 18000 || view[0].RemainingMS != -1 {
@@ -484,6 +488,7 @@ func TestGMManualAreaSourceAndRollback(t *testing.T) {
 		t.Fatal("paused area lifetime missing")
 	}
 	ss.EffectTimeDisabled = false
+	sc.Areas[0].anchor = anchor
 	sc.Areas[0].RemainingMS = -1
 	phaseOverride := cloneCharacterInstance(c)
 	phaseOverride.TimedEffects[0].TickAt = "turn_start"

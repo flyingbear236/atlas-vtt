@@ -27,6 +27,7 @@ type ActionChangePlan struct {
 	areaBursts         []AreaEffect
 	areaWrites         map[int]bool
 	rollDecisionWrites map[int]bool
+	transitionWrites   map[int]bool
 	linkedTarget       *replyTarget
 	doors              map[ActionInstanceRef]bool
 	movement           *actionMovement
@@ -290,7 +291,7 @@ func (r *actionExecution) validatePlan() error {
 		c := r.plan.replacements[op.Instance.CharacterID]
 		for _, e := range c.TimedEffects {
 			if e.ID == op.TimedID {
-				if e.immediate(def) || r.session.EffectTimeDisabled {
+				if def.impact != nil || e.immediate(def) || r.session.EffectTimeDisabled {
 					break
 				}
 				if _, err := periodicWrite(r.session, r.registry, c, e, def.periodic); err != nil {
@@ -477,12 +478,26 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 					return 0, err
 				}
 				resolved := plans[candidate.actionID]
+				if parent.reaction != nil && parent.reaction.Help != nil && resolved.impactRule() == nil {
+					return 0, fmt.Errorf("action.%s: a reply can only call a fixed impact", id)
+				}
 				if rule := resolved.impactRule(); rule != nil {
 					if step.call.commit != "one" || step.call.target != "same" || step.call.source != "none" || len(step.call.candidates) != 1 {
 						return 0, fmt.Errorf("action.%s step %s: impact needs one fixed calculation, same target and no source", id, step.id)
 					}
 					key := returnKey(step.id, resolved.steps[1].outputs[0].name)
 					parent.impacts = append(parent.impacts, impactCall{step: step.id, action: candidate.actionID, result: key, rule: rule})
+					if rule.transition != "" {
+						if _, err := visit(rule.transition, depth+1); err != nil {
+							return 0, err
+						}
+						transition := plans[rule.transition]
+						parent.hasStagedRoll = parent.hasStagedRoll || transition.hasStagedRoll
+						parent.hasChoice = parent.hasChoice || transition.hasChoice
+						if parent.reaction != nil && parent.reaction.Help != nil && slices.ContainsFunc(transition.steps, func(s actionStep) bool { return s.choice != nil }) {
+							return 0, fmt.Errorf("action.%s: reply cannot require a transition choice", id)
+						}
+					}
 					if rule.after != "" {
 						// Both the second calculation and a recipient's follow-up
 						// run at the original call depth, never recursively.
@@ -499,6 +514,9 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 				parent.hasStagedRoll = parent.hasStagedRoll || resolved.hasStagedRoll
 				height = max(height, next+1)
 			}
+		}
+		if err := parent.validateImpactWrites(); err != nil {
+			return 0, fmt.Errorf("action.%s: %w", id, err)
 		}
 		if r := parent.reaction; r != nil && r.Trigger == "before_exit" && (parent.callOnly || parent.unsafeMovementReply || len(parent.modes) > 1 || r.TargetFilter != nil && r.TargetFilter.UsesRandom) {
 			return 0, fmt.Errorf("action.%s: before_exit requires a deterministic filter, one execution mode, fixed calls and no map writes", id)
@@ -628,13 +646,27 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 	// Components share one confirmed loss per recipient for the whole hit.
 	var follow callBudget
 	for _, c := range plan.impacts {
-		if c.rule.after != "" {
+		if c.rule.after != "" || c.rule.transition != "" {
 			n := 1
 			if c.rule.link != "" {
 				n = 2
 			}
-			b := children[c.rule.after]
-			follow.include(callBudget{calls: n * (1 + b.calls), ops: n * b.ops, results: n * b.results})
+			var total callBudget
+			for _, id := range []string{c.rule.transition, c.rule.after} {
+				if id != "" {
+					b := children[id]
+					total.calls += n * (1 + b.calls)
+					total.ops += n * b.ops
+					// The recipient frame is gone before an after-action can
+					// start. Its params alias the already counted outputs.
+					if id == c.rule.transition {
+						total.results = n * (b.results - len(s.actionPlans[id].params))
+					} else {
+						total.results = max(total.results, n*b.results)
+					}
+				}
+			}
+			follow.include(total)
 		}
 	}
 	tails := make([]callBudget, len(plan.steps))
@@ -708,6 +740,20 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 				b.calls++
 				b.ops += 1 + child.ops
 				b.results += child.results
+			}
+			// A fixed impact is pure. Its locals and primary arguments are
+			// released before the transition starts. A share retains its
+			// arguments until the joint write.
+			if step.call.commit == "one" {
+				calc := s.actionPlans[step.call.candidates[0].actionID]
+				if rule := calc.impactRule(); rule != nil && rule.transition != "" {
+					n := len(calc.steps[1].locals)
+					temp := n + len(calc.params)
+					if rule.link != "" {
+						temp += n
+					}
+					b.results -= min(temp, follow.results)
+				}
 			}
 			if step.call.commit == "sum" {
 				b.results++

@@ -27,6 +27,7 @@ func hasCallSelection(input *actionStepRequest) bool {
 }
 
 type compoundFrame struct {
+	automaticOnly  bool
 	loss           *lossResponse
 	unpublished    *ActionExecutionResult
 	parent         *actionProgress
@@ -131,6 +132,10 @@ func (r *compoundExecution) execute(req ActionExecutionRequest, previous *action
 	}
 	context := &actionCallContext{preparation: &r.preparation, limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
 	context.audience = &r.audience
+	if frame.automaticOnly {
+		context.automaticOnly = true
+		context.manual = false
+	}
 	if frame.loss != nil {
 		context.loss = frame.loss
 		context.params = map[string]actionStepValue{"loss": impactNumber(frame.loss.Amount)}
@@ -179,7 +184,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 	if previous != nil {
 		readRolls = len(previous.Rolls)
 	}
-	if previous != nil && previous.Call != nil {
+	if previous != nil && previous.Call != nil && previous.Call.Boundary == nil {
 		out = resultForCall(previous.copyForTransition())
 		if !frame.child {
 			r.root = out.progress
@@ -198,7 +203,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		if input != nil && hasCallSelection(input) {
 			return out, errActionStepChoice
 		}
-		if previous != nil && input != nil {
+		if previous != nil && input != nil && previous.Call == nil {
 			step := r.audience.session.Ruleset.actionPlans[req.ActionID].steps[previous.Step]
 			switch step.kind {
 			case "roll":
@@ -222,6 +227,9 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 	}
 	for out.progress != nil && out.progress.Call != nil {
 		parent := out.progress
+		if parent.Call.Boundary != nil {
+			return out, nil
+		}
 		if len(parent.Call.Loss) != 0 {
 			return r.advanceLoss(parent, frame, input)
 		}
@@ -355,6 +363,12 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			}
 			for name, value := range child.outputs {
 				parent.Results[returnKey(step.id, name)] = value
+			}
+			if len(plan.impacts) > 0 {
+				calc := r.audience.session.Ruleset.actionPlans[candidate.actionID]
+				if rule := calc.impactRule(); rule != nil && rule.transition != "" {
+					r.limits.Results -= len(calc.params) + len(calc.steps[1].locals)
+				}
 			}
 		}
 		if step.call.commit == "sum" {
@@ -800,6 +814,12 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 		return fmt.Errorf("too many saved results")
 	}
 	if call := frame.Call; call != nil {
+		if call.Boundary != nil {
+			if !frame.validBoundary(plans, plan) {
+				return fmt.Errorf("invalid saved impact transition")
+			}
+			return validateActionCallState(plans, root, call.Child, depth+1)
+		}
 		if frame.LossCommitted || len(call.Loss) != 0 {
 			if !frame.validLossCall(plan) {
 				return fmt.Errorf("invalid saved loss response")

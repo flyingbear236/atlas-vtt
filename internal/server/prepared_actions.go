@@ -142,19 +142,22 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 }
 
 // A restricted character-action frame uses the same executor, permissions,
-// costs and roll steps. Calls/choices and map-writing actions are not supported
-// in an interrupted frame (they can still run normally outside it).
+// costs and roll steps. A reply can include a fixed impact calculation.
+// Choices and map writes cannot be run inside an interrupted frame.
 func reactionFrameSupported(a compiledAction) bool {
+	// Only fixed impact calculations are allowed in check replies.
+	// validateActionCallGraph checks the actual callee after compilation.
+	reply := a.reaction != nil && a.reaction.Help != nil && a.reaction.Help.Effect == "reply"
 	for _, step := range a.steps {
 		if step.check != nil {
 			return false
 		}
 	}
-	if a.movement != nil || a.callOnly || a.compound || a.hasChoice || a.selector != "self" && a.selector != "select(character)" && a.selector != "" {
+	if a.movement != nil || a.callOnly || a.compound && !reply || a.hasChoice || a.selector != "self" && a.selector != "select(character)" && a.selector != "" {
 		return false
 	}
 	for _, step := range a.steps {
-		if step.kind == "choice" || step.call != nil {
+		if step.kind == "choice" || step.call != nil && !reply {
 			return false
 		}
 	}

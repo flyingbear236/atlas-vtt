@@ -247,7 +247,7 @@ func TestReplyReplay(t *testing.T) {
 				}
 				// Same action, a smaller die and an equipped grant.
 				src = strings.Replace(src, "Луч наносит 1к8", "Луч наносит 1к6", 1)
-				src = strings.Replace(src, "roll = \"1d8\"\nmessage = \"{actor.name} · ответный луч", "roll = \"1d6\"\nmessage = \"{actor.name} · ответный луч", 1)
+				src = strings.Replace(src, `name="Ответный луч", formula="1d8"`, `name="Ответный луч", formula="1d6"`, 1)
 				return strings.Replace(src, `"action.flame", "action.return_ray"]`, `"action.flame"]
 inventory=[{id="lens",object="object.lens",equipped=true}]
 [object.lens]

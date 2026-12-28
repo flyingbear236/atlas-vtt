@@ -21,8 +21,15 @@ func inlineWeaponImpact(src string) string {
 	head, weapon, _ := strings.Cut(src, "[action.weapon]\n")
 	weapon, tail, _ := strings.Cut(weapon, `id = "done"`)
 	before, _, _ := strings.Cut(weapon, `next = "impact"`)
-	_, after, _ := strings.Cut(weapon, `id = "resolve"`)
+	_, after, _ := strings.Cut(weapon, `id = "remind"`)
 	inline := strings.NewReplacer("result.impact.damage", "local.amount", "result.impact.heal", "0", "result.impact.note", "local.protection")
+	before = strings.Replace(before, `"stat.guiding", "stat.hindered"`, `"stat.guiding", "stat.hindered", "stat.bad", "stat.good", "stat.prone"`, 1)
+	after = strings.ReplaceAll(after, `{result.impact.note}"`, `{result.impact.note} Изменение хитов {local.delta}."`)
+	after = strings.ReplaceAll(after, `  {path="actor.stat.sneak_turn.base"`, `  {path="target.stat.hp.current", formula="value + local.delta"},
+  {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.amount >= target.stat.hp.current)"},
+  {path="target.stat.good.base", formula="if(local.amount > 0 AND value >= 3, 0, value)"},
+  {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR local.amount <= 0, value, if(local.amount >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
+  {path="actor.stat.sneak_turn.base"`)
 	return head + "[action.weapon]\n" + before + `next = "resolve"
 
 [[action.weapon.steps]]
@@ -31,7 +38,44 @@ locals = {
   weak={type="boolean", formula="source.damage_kind == 'дробящий' AND target.stat.blunt_weak"},
   amount={type="number", formula="max(0, result.damage) * if(local.weak, 2, 1)"},
   protection={type="text", formula="if(local.weak, ' Уязвимость.', '')"}
-}` + inline.Replace(after) + `id = "done"` + tail
+}
+kind = "branch"
+cases = [{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND local.amount >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}]
+otherwise = {id="regular", name="Урон", next="remind"}
+
+[[action.weapon.steps]]
+id = "save"
+kind = "roll"
+next = "resist"
+name = "Стойкость нежити · Телосложение"
+formula = "1d20 + target.stat.trained_con.bonus"
+roll_info = {kind="save", face=true}
+check = {role="target", threshold="5 + local.amount", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}
+
+[[action.weapon.steps]]
+id = "resist"
+kind = "branch"
+cases = [{id="pass", name="Стойкость помогла", when="result.saved", next="stand"}]
+otherwise = {id="fail", name="Стойкость не помогла", next="remind"}
+
+[[action.weapon.steps]]
+id = "stand"
+locals = {lost={type="number", formula="target.stat.hp.current - 1"}}
+kind = "apply"
+next = "done"
+message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.amount}.{local.protection} {target.name} остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}."
+apply = [
+  {path="target.stat.hp.current", formula="1"},
+  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
+  {path="actor.stat.edge.base", formula="0"},
+  {path="actor.stat.hindered.base", formula="false"},
+  {path="target.stat.guiding.base", formula="false"},
+  {path="target.stat.hindered.base", formula="if(source.mastery == 'sap' AND stat.sap, true, value)"}
+]
+
+[[action.weapon.steps]]
+id = "remind"
+locals = {delta={type="number", formula="0 - min(max(0, target.stat.hp.current), local.amount)"}}` + inline.Replace(after) + `id = "done"` + tail
 }
 
 func TestWeaponDamageCall(t *testing.T) {
@@ -44,6 +88,9 @@ func TestWeaponDamageCall(t *testing.T) {
 		for _, c := range weaponCases {
 			c = workingWeaponCase(c)
 			a, b := observeWeapon(t, f, normal, c, manual), observeWeapon(t, f, extra, c, manual)
+			// The recipient adds named outcomes and has its own HUD step.
+			// Compare every write, die, pause and final message.
+			a.Events, b.Events, a.Views, b.Views, a.Outcomes, b.Outcomes = nil, nil, nil, nil, nil, nil
 			if !reflect.DeepEqual(a, b) || a.Dice != len(c.dice) {
 				t.Fatalf("changed damage call %s/%s manual=%v: %+v vs %+v", c.actor, c.item, manual, a, b)
 			}

@@ -26,6 +26,7 @@ type EffectGrant struct {
 }
 
 type compiledEffect struct {
+	impact                                        *effectImpact
 	spend                                         effectSpend
 	threat                                        bool
 	periodic                                      *actionApply
@@ -599,7 +600,7 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		e.SourceFields = fields
 	}
 	if def.periodic != nil && (def.tickImmediate || r.session.EffectTimeDisabled) {
-		next, changes, err := periodicWriteChanges(r.session, r.registry, c, e, def.periodic)
+		next, changes, err := periodicWriteWithParent(r.session, r.registry, c, e, def.periodic, r)
 		if err != nil {
 			return err
 		}
@@ -637,34 +638,47 @@ func periodicWrite(ss *Session, r EffectiveRegistry, c CharacterInstance, e Time
 }
 
 func periodicWriteChanges(ss *Session, r EffectiveRegistry, c CharacterInstance, e TimedEffect, a *actionApply) (CharacterInstance, []ActionChange, error) {
+	return periodicWriteWithParent(ss, r, c, e, a, nil)
+}
+
+func periodicWriteWithParent(ss *Session, r EffectiveRegistry, c CharacterInstance, e TimedEffect, a *actionApply, parent *actionExecution) (CharacterInstance, []ActionChange, error) {
+	var impact *effectImpact
+	if def := r.mechanics.effects[e.EffectID]; def != nil {
+		impact = def.impact
+	}
 	view := effectiveCharacterConfig(c, r)
 	bindings := map[string]any{"target": characterInstanceBindings(view), "actor": characterInstanceBindings(view)}
 	if e.SourceFields != nil {
 		maps.Copy(bindings, e.SourceFields)
 	}
-	for _, dep := range a.formula.Dependencies {
-		if strings.HasPrefix(dep, "stat.") || strings.HasPrefix(dep, "actor.stat.") || strings.HasPrefix(dep, "target.stat.") {
-			state, err := characterStatsForRegistry(c, r)
-			if err != nil {
-				return c, nil, err
-			}
-			for k, v := range state.StatValues {
-				bindings[k] = v
-				bindings["target."+k] = v
-			}
-			break
+	if impact != nil || slices.ContainsFunc(a.formula.Dependencies, func(dep string) bool {
+		return strings.HasPrefix(dep, "stat.") || strings.HasPrefix(dep, "actor.stat.") || strings.HasPrefix(dep, "target.stat.")
+	}) {
+		state, err := characterStatsForRegistry(c, r)
+		if err != nil {
+			return c, nil, err
+		}
+		for k, v := range state.StatValues {
+			bindings[k] = v
+			bindings["target."+k] = v
 		}
 	}
 	run := actionExecution{session: ss, initialCharacter: &c, registry: r, refs: map[string]ActionInstanceRef{"target": {CharacterID: c.ID}},
 		frame: &ExpressionFrame{Bindings: bindings}, plan: ActionChangePlan{replacements: map[string]CharacterInstance{c.ID: cloneCharacterInstance(c)}}}
-	if err := run.apply(a); err != nil {
+	var err error
+	if impact != nil {
+		err = run.applyEffectImpact(impact, a, parent)
+	} else {
+		err = run.apply(a)
+	}
+	if err != nil {
 		return c, nil, err
 	}
 	next := run.plan.replacements[c.ID]
 	if err := ValidateCharacterInstance(next, r); err != nil {
 		return c, nil, err
 	}
-	next, _, err := preserveResourceCurrents(c, r, next, r, "")
+	next, _, err = preserveResourceCurrents(c, r, next, r, "")
 	return next, run.plan.Changes, err
 }
 

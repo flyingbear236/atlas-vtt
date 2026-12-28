@@ -228,7 +228,8 @@ func TestImpactRevalidate(t *testing.T) {
 				t.Fatal(err)
 			}
 			active := activeActionProgress(p)
-			if active.StepID != "save" || len(active.Shares) != 1 || active.Reduction == nil || ss.CharacterInstances[c.ID].ResourceCurrent["reaction"].Integer() != 1 {
+			hit := p.Call.Child
+			if active.StepID != "save" || active.Request.ActionID != "receive" || len(hit.Shares) != 1 || hit.Reduction == nil || ss.CharacterInstances[c.ID].ResourceCurrent["reaction"].Integer() != 1 {
 				t.Fatal("wrong pause", active.StepID)
 			}
 			hp, price := int64(24), int64(1)

@@ -564,6 +564,15 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			if plan.areaWrites[i] || plan.rollDecisionWrites[i] {
 				continue
 			}
+			if plan.transitionWrites[i] {
+				if result.Target != nil && change.Instance == *result.Target && (offMap && a.seesCharacter(result.Target.CharacterID, false) || !offMap && a.seesActionTarget(*result.Target)) {
+					continue
+				}
+				if linked := plan.linkedTarget; linked != nil && change.Instance.CharacterID == linked.Character && a.seesLinkedTarget(*linked) {
+					continue
+				}
+				return nil, errActionTargetRejected
+			}
 			if (npcTarget && npcStats[change.Field] || visibleTarget && permissions.targetStats[change.Field]) && change.Instance == *result.Target {
 				continue
 			}

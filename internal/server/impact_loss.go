@@ -104,6 +104,7 @@ func (r *compoundExecution) advanceLoss(p *actionProgress, frame compoundFrame, 
 		}
 		req := ActionExecutionRequest{ActionID: l.Action, CharacterID: p.Request.CharacterID, ActorTokenID: p.Request.ActorTokenID, TargetTokenID: l.Target.Token, Target: &ActionInstanceRef{CharacterID: l.Target.Character}}
 		next := compoundFrame{child: true, parentStep: l.Step, depth: frame.depth + 1, iteration: c.Done + 1, loss: &l, displayName: r.audience.session.Ruleset.Registry.Actions[l.Action].Name}
+		next.automaticOnly = frame.automaticOnly
 		seen := 0
 		if c.Child != nil {
 			next.id = c.Child.ID

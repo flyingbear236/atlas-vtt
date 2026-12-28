@@ -216,7 +216,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				forbidden := []string{"steps", "apply", "modes", "roll", "message", "grant", "remove_effect", "area", "door", "consume", "outcomes", "target_when", "call_only", "range", "var"}
 				if h.Effect == "reply" {
 					// The click authorizes exactly one independent, atomic action.
-					forbidden = []string{"steps", "modes", "call_only", "cost_scope"}
+					forbidden = []string{"modes", "call_only", "cost_scope"}
 				}
 				for _, key := range forbidden {
 					if body[key] != nil {

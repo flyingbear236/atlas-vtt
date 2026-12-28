@@ -738,6 +738,96 @@ func TestBrowserImpactFocus(t *testing.T) {
 	}
 }
 
+func TestBrowserImpactTransition(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	reg := r1Install(t, f, loadWorkingDND(t, f), "clay_golem", "zombie")
+	ss := f.session
+	preset := reg.Presets["zombie"]
+	other, err := reg.newCharacterInstance("other", &preset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Name = "Страж"
+	ss.CharacterInstances["other"] = other
+	target := ss.CharacterInstances["zombie"]
+	target.Name = "Зомби из подземелья у северных ворот"
+	ss.CharacterInstances[target.ID] = target
+	for _, token := range []Token{
+		placeConditionToken(f, "token-a", "clay_golem", "alice", 350, 200),
+		placeConditionToken(f, "victim", "zombie", "gm", 420, 200),
+		placeConditionToken(f, "other", "other", "gm", 350, 330),
+	} {
+		token.Size = 42
+		f.sceneA.Tokens[token.ID] = token
+	}
+	setupConditionMap(f)
+	r1Resource(f, "zombie", "hp", 2)
+	r1Resource(f, "other", "hp", 15)
+	dndStartCombat(t, f)
+	f.sceneA.MapTools.Calibration.MetersPerUnit = .018
+	ss.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{14, 5, 6, 19}
+	f.server.mu.Unlock()
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closePlayer()
+	run, capture := impactBrowserTools(t)
+	run(gm, impactBrowserSetup)
+	run(player, impactBrowserSetup+`
+		await select('Глиняный голем');
+		await action('clay_fist','Атаки');
+		await pick(420,200);
+		await wait(()=>q('.character-action-target-prompt').hidden,'target selected');
+		await click('#characterClose');
+		(await wait(()=>primary()?.innerText.includes('2d10')&&primary(),'damage')).click();
+	`)
+	run(gm, `
+		const {q,wait,primary}=impactUI;
+		await wait(()=>primary()&&q('.rollbox').innerText.includes('Стойкость нежити')&&q('.rollbox').innerText.includes('23'),'save');
+		if(!q('#characterPanel').hidden)throw Error('character sheet opened');
+	`)
+	capture(gm, "fortitude")
+	run(player, `
+		const {q,wait,primary}=impactUI;
+		await wait(()=>!primary()&&q('.rollbox')?.innerText.includes('Ждём')&&q('.combat-hud-value')?.innerText.replaceAll(' ','')==='0/1','paid, waiting for target');
+	`)
+	capture(player, "fortitude-wait")
+	gm.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 425, "height": 780, "deviceScaleFactor": 1, "mobile": false})
+	run(gm, `
+		const {q,wait,click,primary}=impactUI;
+		await click('.combat-hud-toggle');
+		await click('.rollbox header button');
+		if(primary())throw Error('duplicate control');
+		await click('.rollbox header button');
+		await wait(primary,'reopen');
+		const box=q('.rollbox');
+		if(box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error('clipped save');
+	`)
+	capture(gm, "fortitude-narrow")
+	run(gm, `impactUI.primary().click()`)
+	for name, page := range map[string]*profileCDP{"gm": gm, "player": player} {
+		run(page, `
+			const {q,wait,click,primary}=impactUI;
+			await click('#diceJournalToggle');
+			await wait(()=>q('#diceJournal')?.innerText.includes('Потеря хитов 1.'),'result');
+			await wait(()=>!q('.rollbox')?.offsetWidth,'request closed');
+			if(primary())throw Error('extra roll');
+		`)
+		capture(page, "fortitude-"+name)
+	}
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	if f.rng.next != 4 || len(ss.PendingActions) != 0 || ss.CharacterInstances["zombie"].ResourceCurrent["hp"].Integer() != 1 || ss.CharacterInstances["other"].ResourceCurrent["hp"].Integer() != 15 {
+		t.Fatal("wrong recipients")
+	}
+}
+
 func TestBrowserWorkingDNDImpact(t *testing.T) {
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {

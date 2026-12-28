@@ -27,7 +27,7 @@ func TestWorkingDNDImpact(t *testing.T) {
 		{"weak", "zombie", "slam", "skeleton", 13, 3, []int{17, 3}, "урон 10. Уязвимость."},
 		{"critical", "clay_golem", "clay_fist", "skeleton", 13, 0, []int{19, 0, 1, 2, 3}, "урон 30. Уязвимость. Изменение хитов -13"},
 		{"miss", "ward_mage", "acid_strike", "clay_golem", 115, 115, []int{0}, "Кислотный удар по цели Глиняный голем. Промах"},
-		{"immune", "linn", "mock", "clay_golem", 115, 115, []int{0, 3}, "психический урон 0. Иммунитет. Потеря хитов 0"},
+		{"immune", "linn", "mock", "clay_golem", 115, 115, []int{0, 3}, "психический урон 0. Иммунитет. Помеха на следующую атаку. Изменение хитов 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r1Install(t, f, rs, tc.actor, tc.target)
@@ -116,9 +116,9 @@ target = "select(character)"
 modes.use = {name="Удар", cost={act=1}}
 steps = [
  {id="target", kind="target", next="blow"},
- {id="blow", kind="call", name="Удар", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'дробящий'", amount=5}}], next="acid"},
- {id="acid", kind="call", name="Кислота", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'кислотный'", amount=3}}], next="apply"},
- {id="apply", kind="apply", locals={total={type="number", formula="result.blow.damage + result.acid.damage"}}, apply={path="target.stat.hp.current", formula="max(0, value - local.total)"}, message="{result.blow.damage} + {result.acid.damage}", next="done"},
+ {id="blow", kind="call", name="Удар", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'дробящий'", amount=5,critical=false}}], next="acid"},
+ {id="acid", kind="call", name="Кислота", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'кислотный'", amount=3,critical=false}}], next="apply"},
+ {id="apply", kind="apply", message="{result.blow.damage} + {result.acid.damage}", next="done"},
  {id="done", kind="finish"}
 ]
 `
@@ -140,9 +140,9 @@ steps = [
 		p := checkCommand(t, f, "alice", req, nil)
 		last := ss.ActionHistory[len(ss.ActionHistory)-1]
 		var details actionDetails
-		if p.Status != "completed" || p.Compound.Calls != 2 || f.rng.next != 0 || ss.CharacterInstances["ward_mage"].ResourceCurrent["act"].Integer() != 0 ||
-			ss.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer() != tc.hp || len(last.Messages) != 1 || last.Messages[0] != tc.parts ||
-			json.Unmarshal(last.Details, &details) != nil || len(details.Changes) != 1 {
+		if p.Status != "completed" || p.Compound.Calls != 3 || f.rng.next != 0 || ss.CharacterInstances["ward_mage"].ResourceCurrent["act"].Integer() != 0 ||
+			ss.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer() != tc.hp || len(last.Messages) != 1 || !strings.HasPrefix(last.Messages[0], tc.parts+" Изменение хитов ") ||
+			json.Unmarshal(last.Details, &details) != nil || len(details.Changes) != 4 || details.Changes[0].Field != "stat.hp.current" || details.Changes[0].After.Integer() != tc.hp {
 			t.Fatal(tc, p.Status, last.Messages, details.Changes)
 		}
 	}

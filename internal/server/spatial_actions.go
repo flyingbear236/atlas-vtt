@@ -470,7 +470,7 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 			continue
 		}
 		if def.periodic != nil && (p.immediate || a.immediate(def) || r.session.EffectTimeDisabled) {
-			next, changes, err := periodicWriteChanges(r.session, r.registry, c, a.timed(cid, -1), def.periodic)
+			next, changes, err := periodicWriteWithParent(r.session, r.registry, c, a.timed(cid, -1), def.periodic, r)
 			if err != nil {
 				return err
 			}

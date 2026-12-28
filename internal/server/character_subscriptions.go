@@ -486,7 +486,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 						view.Mechanic = fmt.Sprintf("%s: %s", timedEffectTargetName(registry, path), formula)
 					}
 				}
-				if mode != frozenTime && !e.Paused && !view.AreaTimePaused && !e.immediate(def) && !session.EffectTimeDisabled && !def.periodic.formula.UsesRandom {
+				if mode != frozenTime && !e.Paused && !view.AreaTimePaused && !e.immediate(def) && !session.EffectTimeDisabled && def.impact == nil && !def.periodic.formula.UsesRandom {
 					if _, changes, err := periodicWriteChanges(session, registry, instance, e, def.periodic); err == nil {
 						ref := ActionInstanceRef{CharacterID: instance.ID}
 						view.NextTick = actionImpacts(&ActionChangePlan{Changes: changes}, &ref, registry.Stats)
