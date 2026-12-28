@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	defs "planar/internal/definition"
+	"planar/internal/maptools"
 )
 
 func TestRollModifiersOwnerAfterGMCheck(t *testing.T) {
@@ -138,6 +139,7 @@ func TestWorkingDNDBardDie(t *testing.T) {
 			f.rng.values = trial.faces
 			linn := f.sceneA.Tokens["token-a"]
 			linn.ID, linn.CharacterInstanceID, linn.X = "bard", "linn", 60
+			f.sceneA.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: .3048, CellSize: 5}
 			f.sceneA.Tokens[linn.ID] = linn
 			f.sceneA.rebuildRuntime()
 			rebuildCharacterReferences(f.session)

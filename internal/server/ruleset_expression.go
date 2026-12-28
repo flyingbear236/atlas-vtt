@@ -496,6 +496,7 @@ func exprScalar(raw any) (exprValue, error) {
 // One frame belongs to one invocation with stable actor/source/target bindings.
 // Results and failures are memoized, including a failed or successful roll.
 type ExpressionFrame struct {
+	targetNeighbor     func() bool
 	readStat           func(string) (any, error)
 	valueAddress       string
 	intermediate       *exprValue
@@ -737,6 +738,9 @@ func expressionBinding(bindings map[string]any, address string, path []string) (
 }
 
 func (f *ExpressionFrame) read(n *exprNode) (exprValue, error) {
+	if f.targetNeighbor != nil && n.address == targetNeighborAddress {
+		return f.chargeRead(n, exprBoolean(f.targetNeighbor()))
+	}
 	if local := f.Locals[n.address]; local != nil {
 		return f.Evaluate(local)
 	}

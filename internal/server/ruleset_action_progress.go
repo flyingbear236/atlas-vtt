@@ -284,8 +284,12 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		}
 		progress.StepID = step.id
-		if entering && len(step.locals) != 0 {
-			if err := r.freezeStepLocals(progress, step.locals); err != nil {
+		// At an unrolled manual check, refresh only this step's locals that
+		// depend on the neighborhood. Once accepted, keep the roll and locals.
+		refresh := step.liveTargetNeighbor && !entering && input != nil &&
+			(progress.Check == nil || !slices.ContainsFunc(progress.Check.Sides, func(side checkSide) bool { return side.Die.rolled() }))
+		if (entering || refresh) && len(step.locals) != 0 {
+			if err := r.freezeStepLocals(progress, step, refresh); err != nil {
 				return step.id, err
 			}
 		}

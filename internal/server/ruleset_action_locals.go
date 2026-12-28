@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	defs "planar/internal/definition"
@@ -78,13 +79,28 @@ func orderedStepLocals(locals []callExpression, programs map[string]*Expression,
 	return ordered, nil
 }
 
-func (r *actionExecution) freezeStepLocals(progress *actionProgress, locals []callExpression) error {
+func (r *actionExecution) freezeStepLocals(progress *actionProgress, step actionStep, refresh bool) error {
+	locals := step.locals
 	if progress.Locals == nil {
 		progress.Locals = make(map[string]actionStepValue, len(locals))
 	}
 	// The bindings are shared with the operation, without publishing private reads.
 	frame := ExpressionFrame{Bindings: r.frame.Bindings}
+	if step.liveTargetNeighbor {
+		frame.targetNeighbor = r.readTargetNeighbor
+	}
+	var refreshed map[string]bool
+	if refresh {
+		refreshed = map[string]bool{targetNeighborAddress: true}
+	}
 	for _, local := range locals {
+		address := rulesource.Path([]string{"local", local.name})
+		if refresh {
+			if !slices.ContainsFunc(local.program.Dependencies, func(dep string) bool { return refreshed[dep] }) {
+				continue
+			}
+			refreshed[address] = true
+		}
 		frame.steps = 0
 		value, err := frame.Evaluate(local.program)
 		if err != nil {
@@ -97,11 +113,13 @@ func (r *actionExecution) freezeStepLocals(progress *actionProgress, locals []ca
 		if err != nil {
 			return fmt.Errorf("locals.%s: %w", local.name, err)
 		}
-		if err := r.callContext.recordResult(); err != nil {
-			return err
+		if !refresh {
+			if err := r.callContext.recordResult(); err != nil {
+				return err
+			}
 		}
 		progress.Locals[local.name] = frozen
-		r.frame.Bindings[rulesource.Path([]string{"local", local.name})] = value.scalar()
+		r.frame.Bindings[address] = value.scalar()
 	}
 	return nil
 }

@@ -34,6 +34,9 @@ type compiledAction struct {
 	targetAccess                targetWriteAccess
 	rangeLimit                  *distancePlan
 	targetWhen                  *Expression
+	targetNeighbor              *actionNeighbor
+	effectReads                 map[string]actionEffectRead
+	admissionEffects            []string
 	rollInfo                    *actionRollInfo
 	spatialPolicy               actionSpatialPolicy
 	threat                      bool
@@ -237,6 +240,15 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			}
 		}
 		plan.targetWhen = c.programs[owner+".target_when"]
+		plan.effectReads = c.effectReads[owner]
+		plan.admissionEffects = admissionEffects(plan.targetWhen, plan.effectReads)
+		if when := c.programs[owner+".target_neighbor.when"]; when != nil {
+			meters, _, err := parseActionNeighbor(body["target_neighbor"], plan.selector)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", owner, err)
+			}
+			plan.targetNeighbor = &actionNeighbor{meters: meters, when: when}
+		}
 		for _, fields := range []struct {
 			key string
 			dst *map[string]bool
@@ -382,6 +394,9 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				step.locals, err = orderedStepLocals(step.locals, c.programs, owner+"."+prefix)
 				if err != nil {
 					return nil, err
+				}
+				for _, local := range step.locals {
+					step.liveTargetNeighbor = step.liveTargetNeighbor || usesTargetNeighbor(local.program)
 				}
 				step.program = c.programs[owner+"."+prefix+"formula"]
 				for j := range step.edges {

@@ -194,6 +194,13 @@ name = "Урон гоблина с преимуществом"
 default = false
 ui = {tab="stats", section="Расчёт", order=50, view="list", visibility="technical"}
 
+[stat.alliance]
+name = "Сторона"
+description = "0 — обычная сторона (герои и чудовища отдельно). Одинаковое ненулевое число объединяет участников. ГМ может переопределить сторону."
+default = 0
+group.formula = "if(stat.alliance != 0, stat.alliance, if(stat.level > 0, 1, 2))"
+ui = {tab="stats", section="Тактика", view="list", visibility="technical"}
+
 [stat.sneak]
 name = "Скрытая атака"
 default = false
@@ -1070,7 +1077,7 @@ message = "{actor.name} больше не скрывается."
 
 [action.common.sneak_choice]
 name = "Уточнить скрытую атаку"
-description = "Включите, если дееспособный союзник стоит в 5 футах от цели или если хотите решить после попадания, тратить ли скрытую атаку. Выбор включается на один бросок атаки."
+description = "Включите, если хотите решить после попадания или ГМ вручную подтвердил право на скрытую атаку. При обычной расстановке движок находит союзника сам. Выбор включается на один бросок атаки."
 tags = ["action.prepare"]
 ui = {tab="actions", section="Атаки", order=39, view="list", visibility="conditional", visible_when="stat.sneak AND NOT stat.sneak_choice"}
 modes.use = {name="Включить выбор", cost={}, requirements=[{when="stat.sneak AND NOT stat.sneak_choice", message="Выбор скрытой атаки недоступен."}]}
@@ -1079,7 +1086,7 @@ message = "{actor.name} включает выбор скрытой атаки н
 
 [action.common.sneak_auto]
 name = "Скрытая атака · автоматически"
-description = "Вернуться к автоматическому применению скрытой атаки при преимуществе."
+description = "Вернуться к автоматическому применению скрытой атаки при преимуществе или подходящем союзнике рядом с целью."
 tags = ["action.prepare"]
 ui = {tab="actions", section="Атаки", order=39, view="list", visibility="conditional", visible_when="stat.sneak AND stat.sneak_choice"}
 modes.use = {name="Вернуть авто", cost={}, requirements=[{when="stat.sneak AND stat.sneak_choice", message="Скрытая атака уже рассчитывается автоматически."}]}
@@ -1181,19 +1188,19 @@ message = "{actor.name} встаёт."
 
 [action.common.against_song]
 name = "Повторить спасбросок"
-description = "Мудрость против 11 в конце хода, перед опасностью или при получении урона от других существ."
+description = "Для прежней отметки без записанного источника. Если известна певица, ГМ запускает «Проверить слушателя», а слушатель бросает в HUD."
 tags = ["action.defend"]
 ui = {tab="actions", section="Песня гарпии", order=18, view="list", visibility="conditional", visible_when="stat.song", preview={"Бросок"="roll"}}
 roll = "keep_die(1d20, stat.edge) + stat.trained_wis.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 outcomes = [
-  {id="ok", name="Свободен", when="roll >= 11", apply={path="actor.stat.song.base", formula="false"}, message="{actor.name} · Мудрость {roll}. Свобода и иммунитет к этой гарпии на сутки."},
+  {id="ok", name="Свободен", when="roll >= 11", apply={path="actor.stat.song.base", formula="false"}, message="{actor.name} · Мудрость {roll}. Свобода. Если источник известен только ГМу, он ведёт иммунитет за столом."},
   {id="fail", name="Очарован", message="{actor.name} · Мудрость {roll}. Очарование сохраняется."}
 ]
 
 [action.common.unlure]
 name = "Песня окончена"
-description = "Снять очарование без спасброска, когда гарпия замолчала."
+description = "Снять состояние песни, когда гарпия замолчала. ГМ снимает отметку очарования от этой певицы в эффектах."
 tags = ["action.wait"]
 ui = {tab="actions", section="Песня гарпии", order=19, view="list", visibility="conditional", visible_when="stat.song"}
 apply = {path="actor.stat.song.base", formula="false"}
@@ -1375,6 +1382,23 @@ outcomes = [
   {id="failed", name="Спрятаться не удалось", message="{actor.name} · Скрытность {roll} против 15."}
 ]
 
+[effect.source_immunity]
+name = "Иммунитет к очарованию этого источника"
+description = "Защищает от очарования, исходящего от этого экземпляра."
+application = ["action"]
+target = "stat.song"
+formula = "target"
+priority = 21
+
+[effect.source_charm]
+name = "Очарование источника"
+description = "Нельзя атаковать того, кто наложил эффект. Остальные цели проверяются по обычным правилам."
+application = ["action", "area"]
+target = "stat.song"
+formula = "target"
+priority = 22
+blocked_by = "effect.source_immunity"
+
 [action.siren]
 name = "Манящая песня"
 ui = {tab="actions", section="Песня гарпии", view="list"}
@@ -1391,18 +1415,20 @@ message = "{actor.name} начинает петь. ГМ выбирает слу�
 [action.siren.listener]
 target_stats = ["stat.song"]
 name = "Проверить слушателя"
-description = "Только при начале песни. Один раз для каждого подходящего существа без иммунитета. Мудрость против 11."
+description = "Мудрость против 11 при начале песни и при положенном повторном спасброске. Иммунитет к этой певице исключает слушателя."
 tags = ["action.cast"]
 ui = {order=42, visibility="conditional", visible_when="stat.singing"}
 target = "select(character)"
+target_when = "NOT target.effect.source_immunity.from_actor"
 range = {formula="300", unit="ft"}
 spatial_category = "sound"
 modes.use = {name="Слушатель", cost={}, requirements=[{when="stat.singing", message="Сначала начните петь."}]}
 steps = [
   {id="target", kind="target", next="test"},
   {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="resist", kind="branch", cases=[{id="saved", name="Иммунитет на сутки", when="result.saved", next="done", message="{target.name} сопротивляется, результат {result.test}. Запомните иммунитет к этой гарпии на сутки."}], otherwise={id="charm", name="Очарование", next="charmed"}},
-  {id="charmed", kind="apply", next="done", message="{target.name} под песней. Идите к певице кратчайшим путём. Повторите проверку в конце хода, перед опасностью и при уроне от других.", apply={path="target.stat.song.base", formula="true"}},
+  {id="resist", kind="branch", cases=[{id="immune", name="Уже защищён", when="target.effect.source_immunity.from_actor", next="done"}, {id="saved", name="Иммунитет на сутки", when="result.saved", next="immune"}], otherwise={id="charm", name="Очарование", next="charmed"}},
+  {id="immune", kind="apply", next="done", grant={effect="effect.source_immunity", duration=86400}, apply={path="target.stat.song.base", formula="if(target.effect.source_charm.from_actor, false, value)"}, message="{target.name} сопротивляется, результат {result.test}. Иммунитет к этой гарпии на сутки."},
+  {id="charmed", kind="apply", next="done", message="{target.name} под песней. Идите к певице кратчайшим путём. Повторите проверку в конце хода, перед опасностью и при уроне от других.", apply={path="target.stat.song.base", formula="true"}, grant={effect="effect.source_charm", duration=86400}},
   {id="done", kind="finish"}
 ]
 
@@ -1469,17 +1495,19 @@ steps = [
 [action.bite]
 target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Укус"
-description = "5 футов, 1к6 + 2. Если деятельный союзник волка рядом с целью в 5 футах, выберите преимущество. При попадании цель до Среднего размера падает."
+description = "5 футов, 1к6 + 2. Дееспособный видимый союзник не дальше 5 футов от цели даёт преимущество. При попадании цель до Среднего размера падает."
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_neighbor = { meters=1.524, when="target.stat.alliance.group == stat.alliance.group AND target.stat.hp.can_act" }
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="position"},
   {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, result.position.edge) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="die", kind="roll", locals={ally={type="boolean", formula="action.target_has_neighbor"}}, roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if(result.position.adv OR local.ally, 1, 0) - if(result.position.dis, 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
@@ -1501,6 +1529,7 @@ description = "5 футов, 1к8 + 1 дробящего урона."
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1529,6 +1558,7 @@ description = "5 футов, 2к4 + 1 рубящего урона."
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1567,6 +1597,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1604,6 +1635,7 @@ description = "Действие и ячейка, до 120 футов. 4к6 из�
 tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=35, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="120", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1641,6 +1673,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="5", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1720,6 +1753,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1753,6 +1787,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1775,6 +1810,7 @@ description = "Выберите цель в пределах 15 футов. То
 tags = ["action.cast"]
 ui = {tab="actions", section="Тактика", view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="15", unit="ft"}
 movement = {kind="push", distance_m=3.048}
 modes.use = {name="Толкнуть", cost={act=1}}
@@ -1892,6 +1928,7 @@ name = "Удар оружием"
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="source.reach", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1972,6 +2009,7 @@ name = "Метание оружия"
 tags = ["action.throw"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="source.near", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, knives=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1987,6 +2025,7 @@ name = "Метание оружия · далеко"
 tags = ["action.throw"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="source.far", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, knives=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2019,6 +2058,7 @@ name = "Выстрел"
 tags = ["action.ranged"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="source.near", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, ammo=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2034,6 +2074,7 @@ name = "Выстрел · далеко"
 tags = ["action.ranged"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="source.far", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, ammo=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2093,7 +2134,7 @@ tags = ["item.gear"]
 
 [action.sneak_decision]
 name = "Скрытая атака"
-description = "При преимуществе к6 добавляется автоматически, если игрок не включил выбор перед атакой."
+description = "При преимуществе или подходящем союзнике рядом к6 добавляется автоматически, если игрок не включил выбор перед атакой."
 call_only = true
 params = {eligible="boolean", choose="boolean"}
 returns = {add="boolean"}
@@ -2102,7 +2143,7 @@ spatial = false
 steps = [
   {id="target", kind="target", next="offer"},
   {id="offer", kind="branch", cases=[{id="choose", name="Решение игрока", when="param.eligible AND param.choose", next="option"}, {id="yes", name="Скрытая атака", when="param.eligible", next="automatic"}], otherwise={id="no", name="Недоступно", next="skip"}},
-  {id="option", kind="choice", name="Добавить скрытую атаку? При обычном броске нужен дееспособный союзник в 5 футах от цели.", options=[{id="add", name="Да, добавить 1к6", next="answer"}, {id="skip", name="Нет, обычный урон", next="answer"}]},
+  {id="option", kind="choice", name="Добавить скрытую атаку?", options=[{id="add", name="Да, добавить 1к6", next="answer"}, {id="skip", name="Нет, обычный урон", next="answer"}]},
   {id="answer", kind="finish", output={add="result.option == 'add'"}},
   {id="automatic", kind="finish", output={add=true}},
   {id="skip", kind="finish", output={add=false}}
@@ -2116,6 +2157,7 @@ name = "Атака оружием"
 description = "Общий расчёт. Дистанция в футах и свойства взяты с предмета. Оплата выполнена командой оружия."
 call_only = true
 target = "select(character)"
+target_neighbor = { meters=1.524, when="target.stat.alliance.group == stat.alliance.group AND target.stat.hp.can_act" }
 params = {far="boolean", melee="boolean", label="text"}
 target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding", "stat.hindered"]
 
@@ -2137,7 +2179,7 @@ next = "die"
 
 [[action.weapon.steps]]
 id = "die"
-locals = {choose_sneak={type="boolean", formula="stat.sneak_choice"}}
+locals = {choose_sneak={type="boolean", formula="stat.sneak_choice"}, ally={type="boolean", formula="stat.sneak AND source.sneak AND result.position.edge == 0 AND action.target_has_neighbor"}}
 kind = "roll"
 roll_info = {kind="attack", face=true}
 name = "Попадание"
@@ -2179,7 +2221,7 @@ apply = [
 
 [[action.weapon.steps]]
 id = "extra"
-locals = {eligible={type="boolean", formula="source.sneak AND stat.sneak AND (combat.turn == '' OR combat.turn != stat.sneak_turn) AND if(result.position.edge == 0, local.choose_sneak, result.position.edge > 0)"}}
+locals = {eligible={type="boolean", formula="source.sneak AND stat.sneak AND (combat.turn == '' OR combat.turn != stat.sneak_turn) AND (result.position.edge > 0 OR local.ally OR (result.position.edge == 0 AND local.choose_sneak))"}}
 kind = "call"
 name = "Скрытая атака"
 source = "none"
@@ -2598,10 +2640,38 @@ stat.fortitude.base = true
 stat.trained_wis.base = 1
 actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.slam"]
 
+# Проверочный вариант общего адресного очарования без обездвиживания песней.
+[action.dragon_charm]
+name = "Очаровывающий взгляд"
+description = "Действие, Мудрость против 11. Успех защищает на сутки. Провал запрещает атаковать этого дракона."
+tags = ["action.cast"]
+target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+range = {formula="30", unit="ft"}
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Взгляд", cost={act=1}}
+steps = [
+  {id="target", kind="target", next="test"},
+  {id="test", kind="roll", next="resist", name="Взгляд · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved"}},
+  {id="resist", kind="branch", cases=[{id="protected", name="Иммунитет", when="target.effect.source_immunity.from_actor", next="done", message="Очарование не действует."}, {id="saved", name="Сопротивление", when="result.saved", next="immune"}], otherwise={id="charmed", name="Очарование", next="charm"}},
+  {id="immune", kind="apply", next="done", grant={effect="effect.source_immunity", duration=86400}, message="Взгляд не подействовал. Иммунитет к этому дракону на сутки."},
+  {id="charm", kind="apply", next="done", grant={effect="effect.source_charm", duration=86400}, message="Взгляд подействовал. Нельзя атаковать этого дракона."},
+  {id="done", kind="finish"}
+]
+
+[preset.dragon_demo]
+name = "Учебный дракон"
+description = "Проверочный пресет адресного очарования. Поставьте двух драконов и сравните защиту от их взгляда."
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+stat.hits.base = 38
+stat.speed.base = 30
+actions = ["action.common", "action.dragon_charm"]
+
 [preset.harpy]
 name = "Гарпия"
 appearance = { species="angel", gender="female", variation="bronze", outfit="atlas.medieval.bandit:crow" }
-description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. ГМ ведёт концентрацию, маршрут, суточный иммунитет к этой певице и окончание песни. Для теста используйте одну певицу."
+description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. Суточный иммунитет привязан к певице. ГМ ведёт концентрацию, маршрут и снимает песню и отметку очарования при окончании."
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.str.base = 12
@@ -2627,6 +2697,7 @@ application = ["action"]
 name = "Удар Эмпирейца"
 description = "Удар в пределах 10 футов наносит дробящий урон. При попадании цель принимает Шок или ещё 21 урона."
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 range = {formula="10", unit="ft"}
 spatial_category = "melee"
@@ -2700,7 +2771,7 @@ name = "Ответный удар"
 description = "После промаха в пределах 5 футов бросьте к20 + 5 против КД нападающего. При попадании он теряет 7 хитов."
 tags = ["action.defend"]
 target = "select(character)"
-target_when = "target.stat.hp.current > 0"
+target_when = "target.stat.hp.current > 0 AND (NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target)"
 target_stats = ["stat.prone"]
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
@@ -2734,7 +2805,7 @@ name = "Ответный луч"
 description = "После успешной защиты от пламени или снаряда выберите видимую цель в пределах 60 футов. Луч наносит 1к8 излучением. Особое отражение исходного заклинания решает ГМ вместо луча."
 tags = ["action.defend"]
 target = "select(character)"
-target_when = "target.stat.hp.current > 0"
+target_when = "target.stat.hp.current > 0 AND (NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target)"
 target_stats = ["stat.prone"]
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
@@ -2773,6 +2844,7 @@ name = "Атака по возможности"
 description = "Перед выходом видимого противника за 5 футов можно потратить реакцию на удар. Толчок, перенос и Отход не провоцируют. Вручную выберите цель до выхода по согласованию с ГМ."
 tags = ["action.melee"]
 target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 off_turn = true
 range = {formula="source.reach", unit="ft"}
 spatial_category = "melee"

@@ -281,7 +281,7 @@ function previewDistance(spec,snapshot,sourceId){
 
 export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
   const area=fields.area??fields.outcomes?.find(o=>o.area)?.area;
-  return {spatial:!!fields.movement||selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
+  return {spatial:!!fields.movement||selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!fields.target_neighbor||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
     ...(scene?{policy:fields}:{}),
     ...(fields.movement?{movement:fields.movement}:{}),
     rangeMeters:previewDistance(fields.range,snapshot,sourceId),

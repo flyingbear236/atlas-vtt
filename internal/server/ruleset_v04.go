@@ -323,6 +323,15 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 	if f["area_defaults"] != nil && !seen["area"] {
 		return fmt.Errorf("area_defaults requires application area")
 	}
+	if raw, exists := f["blocked_by"]; exists {
+		ref, ok := raw.(string)
+		if !ok || seen["equipment"] || seen["character"] {
+			return fmt.Errorf("blocked_by requires an effect reference and action or area application")
+		}
+		if err := s.validateV04Reference("effect", ref); err != nil {
+			return fmt.Errorf("blocked_by: %w", err)
+		}
+	}
 	defaults, err := readManualAreaDefaults(f)
 	if err != nil {
 		return err
@@ -609,7 +618,7 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		if !hasExecutableChild {
 			return fmt.Errorf("requires roll, message, apply or an executable descendant")
 		}
-		for _, field := range []string{"target", "target_when", "pool", "roll_info", "var", "outcomes", "range", "npc_target_stats", "target_stats"} {
+		for _, field := range []string{"target", "target_when", "target_neighbor", "pool", "roll_info", "var", "outcomes", "range", "npc_target_stats", "target_stats"} {
 			if _, exists := f[field]; exists {
 				return fmt.Errorf("group cannot define %s", field)
 			}

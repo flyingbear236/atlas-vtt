@@ -393,7 +393,7 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		if !ok {
 			continue
 		}
-		checkTargets := action.targetWhen != nil || action.selector == "select(character)" && action.targetAccess != targetVisible
+		checkTargets := action.needsAdmissionList(instance)
 		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0, TargetAdmission: checkTargets}
 		bindings := base
 		if action.selector == "self" {

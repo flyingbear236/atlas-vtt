@@ -365,6 +365,10 @@ test('scene spatial settings activate targeting without range and doors use stab
  const targeting=localActionTargeting(snapshot,{},'gun','select(character)',{spatialActionsEnabled:true});assert.equal(targeting.spatial,true);
  assert.equal(localActionTargeting(snapshot,{spatial:false},'gun','select(character)',{spatialActionsEnabled:true}).spatial,false);
  assert.equal(localActionTargeting(snapshot,{spatial:false},'gun','select(character)',{fieldOfViewEnabled:true}).spatial,true);
+ const nearby=localActionTargeting(snapshot,{target_neighbor:{meters:1.524}},'gun','select(character)',{});
+ picker.open('arena',action,'select(character)',nearby);
+ picker.choose('target','token');
+ assert.deepEqual(executions.splice(0),[['arena',{...action,target:{characterId:'target'},targetTokenId:'token'}]]);
  picker.open('dead',action,'select(door)');picker.chooseDoor(null);assert.equal(executions.length,0);picker.chooseDoor({id:'door',floorId:'floor'});assert.deepEqual(executions,[['dead',{...action,target:{doorId:'door',floorId:'floor'}}]]);
 });
 

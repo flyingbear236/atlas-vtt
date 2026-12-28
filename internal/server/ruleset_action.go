@@ -74,6 +74,8 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	request               ActionExecutionRequest
+	neighbor              *actionNeighbor
 	targetSources         []ActionSource
 	helpReservation       string
 	offMap                bool
@@ -520,8 +522,12 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		}
 	}
 	r.session, r.registry = session, registry
+	if plan.targetNeighbor != nil {
+		r.request, r.neighbor = req, plan.targetNeighbor
+	}
 	r.actorState = state
 	r.refs = map[string]ActionInstanceRef{"actor": {CharacterID: actor.ID}}
+	r.result.Actor = r.refs["actor"]
 	r.result.actionName = registry.Actions[req.ActionID].Name
 	if source != nil {
 		r.result.sourceObject = source.ObjectID
@@ -545,6 +551,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	}
 	bindReactionParameters(bindings, plan.reaction, reactionParams)
 	r.frame = session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, rng, state.activeEffects)
+	r.bindAddressedEffects(plan)
 	r.frame.effectOverrides = itemEffectOverrides(effectiveCharacterConfig(actor, registry))
 	r.result.Trace = &ActionTrace{}
 	if def := registry.Actions[req.ActionID]; def.V04 != nil {
@@ -705,6 +712,9 @@ func (r *actionExecution) checkTargetAdmission(action compiledAction) error {
 		return errActionTargetNeeded
 	}
 	frame := ExpressionFrame{Bindings: r.frame.Bindings}
+	if action.targetNeighbor != nil {
+		frame.targetNeighbor = r.readTargetNeighbor
+	}
 	frame.Bindings["action.id"] = r.result.ActionID
 	value, err := frame.Evaluate(action.targetWhen)
 	delete(frame.Bindings, "action.id")

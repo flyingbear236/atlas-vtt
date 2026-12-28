@@ -33,6 +33,7 @@ type compiledEffect struct {
 	tickImmediate                                 bool
 	tickIntervalMS                                int64
 	id                                            string
+	blockedBy                                     string
 	targets                                       []string
 	priority                                      int64
 	sourceScope, unique, needsSource, needsTarget bool
@@ -50,6 +51,10 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		e := &compiledEffect{id: id, formula: s.expressions[prefix+"formula"], when: s.expressions[prefix+"when"],
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
 		e.threat = f["threat"] == true
+		if ref, ok := f["blocked_by"].(string); ok {
+			parts, _ := rulesource.ParsePath(ref)
+			e.blockedBy = rulesource.Path(parts[1:])
+		}
 		e.manualAreaBlocked = !effectAllowsApplication(f, "area")
 		if f["kind"] == "periodic" {
 			e.tickAtStart = f["tick_at"] == "turn_start"
@@ -510,6 +515,22 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 	if r.result.Target != nil {
 		ref = *r.result.Target
 	}
+	source := r.result.Actor
+	if r.result.Source != nil {
+		source = *r.result.Source
+	}
+	def := r.registry.mechanics.effects[g.effectID]
+	if def.blockedBy != "" {
+		recipient, ok := r.plan.replacements[ref.CharacterID]
+		if !ok {
+			recipient = r.session.CharacterInstances[ref.CharacterID]
+		}
+		if recipient.hasAddressedEffect(def.blockedBy, source) {
+			r.result.Messages = append(r.result.Messages, "Эффект не подействовал.")
+			r.result.messageTemplates = append(r.result.messageTemplates, &actionMessage{})
+			return nil
+		}
+	}
 	c := r.draft(ref.CharacterID)
 	v, err := r.frame.Evaluate(g.duration)
 	if err != nil {
@@ -519,12 +540,7 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 	if err != nil {
 		return err
 	}
-	source := r.result.Actor
-	if r.result.Source != nil {
-		source = *r.result.Source
-	}
 	e := TimedEffect{ID: id(), EffectID: g.effectID, Recipient: c.ID, Source: source, RemainingMS: ms}
-	def := r.registry.mechanics.effects[g.effectID]
 	if def.periodic != nil {
 		// Persist only scalar source reads of this tick formula, even if the item
 		// disappears in this very transaction. Actor/target stats remain live.

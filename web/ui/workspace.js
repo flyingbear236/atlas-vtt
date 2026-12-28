@@ -289,6 +289,7 @@ export class SceneWorkspace {
  resize(value){
   const {min,max,width}=this.bounds(value);
   this.dock.style.setProperty('--dock-width',width+'px');
+  this.dock.parentElement?.style.setProperty('--dock-overlay-width',width+'px');
   for(const [key,n] of Object.entries({min,max,now:width}))this.handle.setAttribute('aria-value'+key,String(n));
  }
  bindTabDrag(){

@@ -27,6 +27,7 @@ type expressionSite struct {
 	writePath          string
 	results            map[string]exprType
 	workflowRoll       bool
+	rollLocal          bool
 }
 
 type expressionCompiler struct {
@@ -41,6 +42,8 @@ type expressionCompiler struct {
 	level           int
 	reactionActions map[string]bool
 	visualActions   map[string]bool
+	effectReads     map[string]map[string]actionEffectRead
+	effects         map[string]*defs.RulesetFields
 }
 
 func (c *expressionCompiler) addFields(kind, owner string, path []string, raw any) {
@@ -106,6 +109,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		sites:         map[string]expressionSite{}, scalars: map[string]exprType{}, aliases: map[string]string{},
 		instanceTypes: map[string]map[string]exprType{"object": {}, "character": {}},
 		programs:      map[string]*Expression{}, visiting: map[string]bool{},
+		effectReads: map[string]map[string]actionEffectRead{}, effects: s.Registry.Effects,
 	}
 	for kind, entities := range s.v04Document(nil) {
 		if kind == "sheet" {
@@ -168,6 +172,13 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.Values()["formula"], exprDynamic, targets...)
 				add("when", fields.Values()["when"], exprBool)
 			case "action":
+				if raw, exists := fields.Values()["target_neighbor"]; exists {
+					_, when, err := parseActionNeighbor(raw, selector)
+					if err != nil {
+						return fmt.Errorf("%s: %w", owner, err)
+					}
+					c.sites[owner+".target_neighbor.when"] = expressionSite{kind: "neighborFilter", owner: owner, field: "target_neighbor.when", source: when, selector: selector, expected: exprBool}
+				}
 				if raw, exists := fields.Values()["target_when"]; exists {
 					formula, ok := raw.(string)
 					if !ok || formula == "" || selector != "select(character)" {
@@ -258,6 +269,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 						for _, local := range step.locals {
 							loc := site
 							loc.callField, loc.beforeTarget = true, step.kind == "target"
+							loc.rollLocal = step.kind == "roll"
 							loc.field, loc.source, loc.expected = prefix+"locals."+local.name, local.source, local.typ
 							c.sites[owner+"."+loc.field] = loc
 						}
@@ -692,6 +704,28 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
+	if address == targetNeighborAddress {
+		if _, ok := c.sites[site.owner+".target_neighbor.when"]; ok && (site.kind == "targetAdmission" || site.rollLocal) {
+			return exprBool, nil
+		}
+		return "", fmt.Errorf("%s requires target_neighbor and is available in target_when or roll locals", address)
+	}
+	if read, ok := addressedEffectRead(p); ok {
+		if site.selector != "select(character)" || site.beforeTarget ||
+			site.kind != "targetAdmission" && site.kind != "workflow" && site.kind != "action" ||
+			read.from == "from_source" && site.noSource || c.effects[read.effectID] == nil {
+			return "", fmt.Errorf("unavailable addressed effect %q", address)
+		}
+		if c.effectReads[site.owner] == nil {
+			c.effectReads[site.owner] = map[string]actionEffectRead{}
+		}
+		c.effectReads[site.owner][address] = read
+		return exprBool, nil
+	}
+	if site.kind == "neighborFilter" && !(p[0] == "stat" && len(p) > 1 ||
+		(p[0] == "actor" || p[0] == "target") && len(p) > 2 && (p[1] == "stat" || p[1] == "tags")) {
+		return "", fmt.Errorf("target_neighbor.when may only read actor and neighbor stats or tags: %q", address)
+	}
 	if p[0] == "target" && site.beforeTarget {
 		return "", fmt.Errorf("unavailable target %q; move the local definition to a step after target selection", address)
 	}

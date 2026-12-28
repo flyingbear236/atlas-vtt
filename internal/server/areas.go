@@ -91,8 +91,11 @@ func (b *effectClockBatch) tickArea(scene *Scene, a AreaEffect, recipients []str
 		return err
 	}
 	if scene.NPCBehavior != nil && scene.npcPause(b.ss) == "" && len(recipients) > 0 && b.registry.mechanics.effects[a.EffectID].threat {
+		def := b.registry.mechanics.effects[a.EffectID]
 		for _, cid := range recipients {
-			b.npcThreats.area(b.ss, scene, a, cid, b.clockTime)
+			if def.blockedBy == "" || !b.ss.CharacterInstances[cid].hasAddressedEffect(def.blockedBy, a.Source) {
+				b.npcThreats.area(b.ss, scene, a, cid, b.clockTime)
+			}
 		}
 	}
 	return nil
@@ -121,7 +124,7 @@ func (b *effectClockBatch) areaTickRecipients(scene *Scene, a AreaEffect, recipi
 			continue
 		}
 		c, ok := b.ss.CharacterInstances[cid]
-		if !ok {
+		if !ok || c.hasAddressedEffect(def.blockedBy, a.Source) {
 			continue
 		}
 		updated, changes, err := periodicWriteChanges(b.ss, r, c, a.timed(cid, -1), def.periodic)
@@ -572,7 +575,8 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 			return e, false
 		}
 		d := ss.Ruleset.Registry.mechanics.effects[e.EffectID]
-		if d == nil || d.periodic != nil && (a.immediate(d) || ss.EffectTimeDisabled) {
+		if d == nil || d.blockedBy != "" && ss.CharacterInstances[e.Recipient].hasAddressedEffect(d.blockedBy, a.Source) ||
+			d.periodic != nil && (a.immediate(d) || ss.EffectTimeDisabled) {
 			return e, false
 		}
 		remaining := a.RemainingMS
@@ -630,6 +634,11 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 						recipients = append(recipients, cid)
 					}
 				}
+			}
+			if def.blockedBy != "" {
+				recipients = slices.DeleteFunc(slices.Clone(recipients), func(cid string) bool {
+					return ss.CharacterInstances[cid].hasAddressedEffect(def.blockedBy, a.Source)
+				})
 			}
 			added := 0
 			overflow := fixed[a.ID]+len(recipients) > maxAreaRecipients

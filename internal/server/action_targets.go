@@ -179,8 +179,11 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 // deciding whether that actor projection still applies.
 func (r *actionExecution) admitsCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) bool {
 	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap}
+	if plan.targetNeighbor != nil {
+		probe.request, probe.neighbor = req, plan.targetNeighbor
+	}
 	probe.plan.SceneID = scene.ID
-	probe.result.ActionID = req.ActionID
+	probe.result.ActionID, probe.result.Actor, probe.result.Source = req.ActionID, r.result.Actor, r.result.Source
 	if probe.resolveSpatial(r.session, scene, member, plan, req) != nil {
 		return false
 	}
@@ -207,6 +210,8 @@ func (r *actionExecution) admitsCandidate(scene *Scene, member *Member, plan com
 		return false
 	}
 	probe.frame = r.session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, nil, state.activeEffects)
+	probe.actorState = state
+	probe.bindAddressedEffects(plan)
 	probe.frame.effectOverrides = r.frame.effectOverrides
 	return probe.checkSpatial(plan, req) == nil && probe.checkTargetAdmission(plan) == nil
 }

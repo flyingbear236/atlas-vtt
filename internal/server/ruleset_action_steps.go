@@ -378,6 +378,7 @@ type actionStep struct {
 	locals, outputs             []callExpression
 	id, kind, name, description string
 	conditional                 bool
+	liveTargetNeighbor          bool
 	next                        int
 	edges                       []actionStepEdge
 	choice                      *actionChoiceRule

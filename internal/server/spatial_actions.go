@@ -272,7 +272,8 @@ func (d *distancePlan) meters(frame *ExpressionFrame) (float64, error) {
 }
 
 func (p compiledAction) spatial() bool {
-	return p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") || p.spatialPolicy.enabled || p.spatialPolicy.category != ""
+	return p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
+		p.spatialPolicy.enabled || p.spatialPolicy.category != "" || p.targetNeighbor != nil && !p.callOnly
 }
 
 func (p compiledAction) spatialIn(scene *Scene) bool {
@@ -459,6 +460,9 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 	}
 	for _, cid := range recipients {
 		if !r.session.acceptsSpatial(scene, cid) {
+			continue
+		}
+		if def.blockedBy != "" && r.session.CharacterInstances[cid].hasAddressedEffect(def.blockedBy, source) {
 			continue
 		}
 		c := r.draft(cid)
