@@ -172,6 +172,43 @@ func TestCompoundBudgetKeepsCompletedChild(t *testing.T) {
 	}
 }
 
+func TestCompoundRollbackOnlyUnfinishedChild(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	ss := f.session
+	installCompoundRules(t, ss)
+	// Each shot needs a charge to aim and another to fire. With three
+	// charges only the first shot can finish. The second aim is provisional.
+	src := strings.Replace(compoundRules, `action = "action.loose"`, `action = "action.aim"`, 1)
+	ss.Ruleset = r1Import(t, executorRules+src+`
+[action.aim]
+target="select(character)"
+call_only=true
+cost={loads=1}
+steps=[
+  {id="target",kind="target",next="aim"},
+  {id="aim",kind="roll",name="Прицеливание",formula="1d8",next="fire"},
+  {id="fire",kind="call",name="Выстрел",commit="each",source="none",target="same",candidates=[{id="shot",action="action.loose"}],next="done"},
+  {id="done",kind="finish"}
+]
+`)
+	f.rng.values = []int{3, 4, 5}
+	req := &ActionExecutionRequest{CharacterID: "hero", ActorTokenID: "token-a", TargetTokenID: "token-goblin", ActionID: "salvo", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	rolls, actions := ss.RollRevision, ss.ActionRevision
+	m, err := r1Prepare(f, "alice", req, nil)
+	if err != nil || m == nil || m.entry.WorkflowState != "interrupted" || m.entry.WorkflowNote != errBudgetInsufficient.Error() {
+		t.Fatal("expected second shot to run out of charges", err)
+	}
+	m.apply(ss)
+	h := ss.ActionHistory
+	if f.rng.next != 3 || ss.RollRevision != rolls+2 || ss.ActionRevision != actions+5 || len(h) != 5 ||
+		h[1].Roll == nil || h[2].Roll == nil || h[3].Roll != nil || h[4].Roll != nil ||
+		ss.CharacterInstances["hero"].ResourceCurrent["loads"].Integer() != 1 || ss.CharacterInstances["goblin"].ResourceCurrent["hp"].Integer() != 22 {
+		t.Fatal("rolled back a completed hit or kept a provisional payment or roll")
+	}
+}
+
 func TestCompoundManualNestedOutputSurvivesBetweenRequests(t *testing.T) {
 	f := newActionFixture(t)
 	f.server.mu.Lock()
@@ -335,6 +372,43 @@ steps = [
 	ss.Ruleset = r1Import(t, executorRules+strings.Replace(self, "hp.base", "hp.current", 1))
 	if m, err = r1Prepare(f, "alice", req, nil); err != nil || m == nil || m.progress == nil || f.rng.next != 0 {
 		t.Fatal("an actor's current resource must still allow the manual roll", err)
+	}
+}
+
+func TestOptionalTargetResourceBaseBeforeRoll(t *testing.T) {
+	f := newActionFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	ss, scene := f.session, f.sceneA
+	scene.ObstacleSettings.SpatialActions, scene.ObstacleSettings.FieldOfView = false, false
+	ss.CharacterInstances["hero"] = WithActionAdded(ss.CharacterInstances["hero"], "optional")
+	req := &ActionExecutionRequest{ActionID: "optional", CharacterID: "hero", ActorTokenID: "token-a"}
+	viewer := dndPeer(ss, scene, "alice", "token-a")
+	for _, tc := range []struct {
+		path, formula string
+		denied        bool
+	}{
+		{"actor.stat.hp.base", "value - 1", true},
+		{"target.stat.hp.base", "value - 1", false},
+		{"actor.stat.hp.base", "target.stat.hp.current", false},
+	} {
+		ss.Ruleset = r1Import(t, executorRules+`
+[action.optional]
+target="select(character)"
+roll="1d8"
+apply={path="`+tc.path+`",formula="`+tc.formula+`"}
+`)
+		f.rng.next, f.rng.values = 0, []int{3}
+		f.server.sendActionTargets(ss, viewer, Command{SceneID: scene.ID, Action: req})
+		msg := (<-viewer.out).(map[string]any)
+		m, err := r1Prepare(f, "alice", req, nil)
+		if tc.denied {
+			if msg["error"] != errActionGMOnly.Error() || !errors.Is(err, errActionGMOnly) || m != nil || f.rng.next != 0 {
+				t.Fatal("mandatory actor write reached a roll", msg, err)
+			}
+		} else if msg["error"] != nil || err != nil || m == nil || m.plan != nil || f.rng.next != 1 {
+			t.Fatal("optional write was not skipped", tc, msg, err)
+		}
 	}
 }
 

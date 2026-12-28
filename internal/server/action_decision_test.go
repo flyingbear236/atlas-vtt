@@ -611,6 +611,12 @@ steps = [
 			t.Fatal("incorrect visible quote", view)
 		}
 		input := checkReply(t, view, "", "pay")
+		invalid := *input
+		invalid.ChoiceID = "secret"
+		if m, err := r1Prepare(f, "bob", nil, &invalid); m != nil || !errors.Is(err, errActionStepChoice) ||
+			f.session.PendingActions[p.ID] != p || f.rng.next != 0 || f.session.CharacterInstances["goblin"].ResourceCurrent["luck"].Type() != "" {
+			t.Fatal("an unoffered option consumed the pending choice", err)
+		}
 		if stale {
 			r1Resource(f, "goblin", "luck", 0)
 			p = checkCommand(t, f, "bob", nil, input)

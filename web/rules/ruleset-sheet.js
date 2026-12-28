@@ -377,15 +377,24 @@ export class ActionTargetPicker {
     return true;
   }
 
-  updateAdmissions(message){
-    if(!this.request?.admission||message.sceneId!==this.request.sceneId||message.seq!==this.request.admission)return false;
+  updateAdmissions(message,tokens){
+    const request=this.request;
+    if(!request?.admission||request.allowed||message.sceneId!==request.sceneId||message.seq!==request.admission)return false;
     if(message.error){
       this.close('rejected');
       this.onError(actionFeedback(message.error));
       return true;
     }
-    this.request.allowed=new Set((message.targets||[]).map(target=>target.tokenId||target.characterId));
-    this.admissionHint(this.request.allowed.size?'Выберите доступную цель.':'Доступных целей нет.');
+    request.allowed=new Map();
+    for(const t of message.targets||[])request.allowed.set(t.tokenId||t.characterId,t.characterId);
+    const pending=request.pending;
+    request.pending=null;
+    if(pending&&(!tokens||tokens[pending.tokenId]?.characterInstanceId===pending.targetId)){
+      this.choose(pending.targetId,pending.tokenId);
+      if(this.request!==request)return true;
+    }else{
+      this.admissionHint(request.allowed.size?'Выберите доступную цель.':'Доступных целей нет.');
+    }
     this.onChange?.();
     return true;
   }
@@ -396,7 +405,7 @@ export class ActionTargetPicker {
 
   acceptsTarget(targetId,tokenId=''){
     const request=this.request;
-    return !request?.admission||request.allowed?.has(this.spatial?tokenId:targetId)===true;
+    return !request?.admission||request.allowed?.get(this.spatial?tokenId:targetId)===targetId;
   }
 
   submit(action){
@@ -409,6 +418,8 @@ export class ActionTargetPicker {
   // A click on empty map space executes with the optional target omitted.
   choose(targetId='',tokenId=''){
     if(!this.request||this.selector==='select(point)')return false;
+    // Keep only the last click for this opening of the picker.
+    if(this.request.admission&&!this.request.allowed)this.request.pending=targetId?{targetId,tokenId}:null;
     if(!targetId){
       if(this.required){this.status.textContent='Выберите доступную цель.';return true;}
       return this.submit({...this.request.action});

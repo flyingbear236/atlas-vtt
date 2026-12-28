@@ -1935,7 +1935,7 @@ function connect(){
    regionInFlight=false;transitionFollow=null;pendingActiveFocus='';pendingSheetToken='';if(msg.operation==='playerPreview'){preferredPlayerPreview=!!state?.playerPreview;previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;renderInteractionMode();}if(msg.operation==='activeToken'&&pendingActiveSwitch&&state){state.activeTokenId=pendingActiveSwitch.activeTokenId;state.currentFloorId=pendingActiveSwitch.floorId;currentFloorID=pendingActiveSwitch.floorId;camera=cameraFromCenter(pendingActiveSwitch.center,workspaceSize);scheduleViewportSave();rememberActiveToken(state.scene.id,state.activeTokenId||'');pendingActiveSwitch=null;renderPanels();send({type:'sync'});dirty=true;}diag('warn','protocol.rejected',{preview:!!state?.playerPreview,published:state?.scene?.published,region:!!state?.region,operation:msg.operation,error_code:msg.errorCode,server_reason:msg.diagnosticReason||'unclassified_error',scene:state?.scene?.id});toast(msg.message);if(drag?.type==='pan')endMapPan();drag=null;if(!state&&desiredSceneID){desiredSceneID='';screens.visit(credentials.session,'',true);scenes.showHome();}return;
   }
   // Older clients may still use the server target-preview protocol.
-  if(msg.type==='actionTargets'){actionTargetPicker.updateAdmissions(msg);return;}
+  if(msg.type==='actionTargets'){if(msg.sceneId===state?.scene.id)actionTargetPicker.updateAdmissions(msg,state.tokens);return;}
   if(msg.type==='actionProgressSync'||msg.type==='actionProgress'){
    const aim=actionTargetPicker.request?.action;
    if(msg.sceneId===state?.scene.id&&actionTargetProgressChanged(aim,msg))actionTargetPicker.close();

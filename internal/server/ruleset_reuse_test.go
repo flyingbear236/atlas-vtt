@@ -325,8 +325,8 @@ func TestWorkingDNDSheets(t *testing.T) {
 		found := false
 		for _, p := range sheets[c.actor].ActionPreviews {
 			if p.ActionID == workingWeaponCase(c).action && p.SourceID == c.item+"_one" {
-				if !p.TargetAdmission {
-					t.Fatal("the map must check the nested weapon's NPC restriction", p.ActionID)
+				if p.TargetAdmission {
+					t.Fatal("an unrestricted weapon should not query the target list", p.ActionID)
 				}
 				found = true
 				break
@@ -451,12 +451,28 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f)
+	restricted := loadWorkingDND(t, f, npcOnlyWeapon)
 	attack := weaponCases[5]
-	for _, owned := range []bool{false, true} {
-		reg := r1Install(t, f, rs, attack.actor, attack.target)
+	for _, tc := range []struct {
+		target  string
+		owned   bool
+		npcOnly bool
+		hp      int64
+	}{
+		{"skeleton", false, false, 4},
+		{"skeleton", true, false, 4},
+		{"mira", true, false, 3},
+		{"skeleton", true, true, 13},
+	} {
+		rules := rs
+		if tc.npcOnly {
+			rules = restricted
+		}
+		attack.target = tc.target
+		reg := r1Install(t, f, rules, attack.actor, attack.target)
 		target := f.sceneA.Tokens["victim"]
 		target.OwnerIDs = nil
-		if owned {
+		if tc.owned {
 			target.OwnerIDs = []string{"bob"}
 		}
 		f.sceneA.Tokens[target.ID] = target
@@ -474,11 +490,11 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 		for _, option := range options {
 			offered = offered || option.TokenID == target.ID
 		}
-		if !ok || offered == owned {
-			t.Fatal("target preview disagrees with weapon access", owned, reply)
+		if !ok || offered == (tc.npcOnly && tc.owned) {
+			t.Fatal("target preview disagrees with weapon access", tc, reply)
 		}
 		commit, err := r1Prepare(f, "alice", req, nil)
-		if owned {
+		if !offered {
 			if err != errActionTargetRejected || commit != nil || f.rng.next != 0 ||
 				f.session.CharacterInstances[attack.target].ResourceCurrent["hp"].Type() != "" {
 				t.Fatal("the NPC rule wrote to another player's character", err)
@@ -486,7 +502,7 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 			continue
 		}
 		if err != nil {
-			t.Fatal("NPC attack failed", err)
+			t.Fatal("weapon attack failed", tc, err)
 		}
 		commit.apply(f.session)
 		foe := f.session.CharacterInstances[attack.target]
@@ -495,10 +511,16 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 			t.Fatal(err)
 		}
 		hindered, _ := state.StatValues["stat.hindered"].(bool)
-		if commit.progress.Status != "completed" || !hindered || foe.ResourceCurrent["hp"].Integer() != 4 {
-			t.Fatal("NPC did not receive damage and mastery", commit.progress.Status, hindered, foe.ResourceCurrent)
+		if commit.progress.Status != "completed" || !hindered || foe.ResourceCurrent["hp"].Integer() != tc.hp {
+			t.Fatal("target did not receive damage and mastery", tc, commit.progress.Status, hindered, foe.ResourceCurrent)
 		}
 	}
+}
+
+// Keep exercising the opt-in NPC restriction independently of D&D's weapon policy.
+func npcOnlyWeapon(src string) string {
+	before, weapon, _ := strings.Cut(src, "[action.weapon]")
+	return before + "[action.weapon]" + strings.Replace(weapon, "target_stats =", "npc_target_stats =", 1)
 }
 
 func TestWorkingDNDPauseGuards(t *testing.T) {
@@ -506,9 +528,14 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f)
+	restricted := loadWorkingDND(t, f, npcOnlyWeapon)
 	for _, test := range []string{"empty", "wrong", "cancel", "unequip", "replace", "move", "foreign", "gone", "owner"} {
 		c := weaponCases[0]
-		r1Install(t, f, rs, c.actor, c.target)
+		rules := rs
+		if test == "foreign" || test == "owner" {
+			rules = restricted
+		}
+		r1Install(t, f, rules, c.actor, c.target)
 		f.session.CombatSettings.ActionRollMode = "manual"
 		f.rng.values = c.dice
 		req := workingWeaponRequest(c)
@@ -591,27 +618,55 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 }
 
 func TestWorkingDNDPauseOwnershipChange(t *testing.T) {
+	t.Run("visible target", func(t *testing.T) { testWeaponOwnershipChange(t, false) })
+	t.Run("NPC only", func(t *testing.T) { testWeaponOwnershipChange(t, true) })
+}
+
+func testWeaponOwnershipChange(t *testing.T, restricted bool) {
 	f := newDiceCommandFixture(t)
 	s, ss, sc := f.server, f.session, f.sceneA
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	attack := weaponCases[0]
-	r1Install(t, f, loadWorkingDND(t, f), attack.actor, attack.target)
+	attack := weaponCases[1]
+	var edits []func(string) string
+	if restricted {
+		edits = append(edits, npcOnlyWeapon)
+	}
+	r1Install(t, f, loadWorkingDND(t, f, edits...), attack.actor, attack.target)
 	foe := sc.Tokens["victim"]
 	foe.OwnerIDs = nil
 	sc.Tokens[foe.ID] = foe
 	sc.rebuildRuntime()
 	ss.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = attack.dice
 	s.command(ss, dndPeer(ss, sc, "alice", "token-a"), dndActionCommand(ss, sc, "bow", 1, workingWeaponRequest(attack)))
 	if len(ss.PendingActions) != 1 || f.rng.next != 0 {
 		t.Fatal("expected a paid pause", ss.Receipts)
 	}
+	pending := ss.PendingActions[ss.ActionHistory[len(ss.ActionHistory)-1].WorkflowID]
+	pending = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, pending, "alice"), "", ""))
+	damage := checkReply(t, checkViewFor(f, pending, "alice"), "", "")
 	owners := []string{"bob"}
 	s.command(ss, dndPeer(ss, sc, "gm", "token-a"), Command{Type: "properties", Client: "transfer", Seq: 1, SceneID: sc.ID, Token: Token{ID: foe.ID}, Properties: Properties{OwnerIDs: &owners}})
-	last := ss.ActionHistory[len(ss.ActionHistory)-1]
-	if len(ss.PendingActions) != 0 || last.WorkflowState != "interrupted" || last.WorkflowNote != errActionTargetRejected.Error() ||
-		f.rng.next != 0 || ss.CharacterInstances[attack.actor].ResourceCurrent["ammo"].Integer() != 19 {
-		t.Fatal("lost access left a hidden prompt or repeated the payment", last.WorkflowState, last.WorkflowNote, ss.Receipts)
+	if restricted {
+		last := ss.ActionHistory[len(ss.ActionHistory)-1]
+		if len(ss.PendingActions) != 0 || last.WorkflowState != "interrupted" || last.WorkflowNote != errActionTargetRejected.Error() ||
+			f.rng.next != 1 || ss.CharacterInstances[attack.actor].ResourceCurrent["ammo"].Integer() != 19 {
+			t.Fatal("lost access left a hidden prompt or repeated the payment", last.WorkflowState, last.WorkflowNote, ss.Receipts)
+		}
+		return
+	}
+	if !reflect.DeepEqual(sc.Tokens[foe.ID].OwnerIDs, owners) || len(ss.PendingActions) != 1 || f.rng.next != 1 {
+		t.Fatal("changing the target's owner should preserve the damage roll", ss.Receipts)
+	}
+	if _, err := r1Prepare(f, "bob", nil, damage); err == nil {
+		t.Fatal("target owner took over the attack")
+	}
+	done := checkCommand(t, f, "alice", nil, damage)
+	if done.Status != "completed" || len(ss.PendingActions) != 0 || f.rng.next != 2 ||
+		ss.CharacterInstances[attack.actor].ResourceCurrent["ammo"].Integer() != 19 ||
+		ss.CharacterInstances[attack.target].ResourceCurrent["hp"].Integer() != 6 {
+		t.Fatal("expected one arrow and damage to the original target")
 	}
 }
 

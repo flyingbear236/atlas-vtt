@@ -296,6 +296,12 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 
 func (o helpOption) useful(c *pendingCheck, check *rollRule, h *helpRule, mod int64) bool {
 	d := c.Sides[o.Side].Die
+	// Both a prompt and an automatic payment are observable. Only the
+	// first die choice is independent of success. After another helper
+	// contributes, even offering that choice would signal a failed check.
+	if check.hideThreshold && !o.Joined && (h.Effect != "choose_die" || len(d.Assistance) != 0) {
+		return false
+	}
 	if !o.Joined && len(d.Assistance) > 0 && c.winner(check) == d.Role {
 		return false
 	}
@@ -305,7 +311,7 @@ func (o helpOption) useful(c *pendingCheck, check *rollRule, h *helpRule, mod in
 	if o.Joined {
 		return true
 	}
-	if c.Threshold == nil && len(c.Sides) < 2 || c.winner(check) == d.Role || check.hideThreshold && o.Policy != "auto" {
+	if c.Threshold == nil && len(c.Sides) < 2 || c.winner(check) == d.Role {
 		return false
 	}
 	if h.Effect == "best_total" {

@@ -441,15 +441,25 @@ func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) er
 	if offMap {
 		a.offMapActor, a.offMapTarget = req.CharacterID, req.Target.CharacterID
 	}
-	// Self and point actions have no explicit character target. An atomic
-	// action with an omitted optional character skips its target writes.
-	if req.Target == nil && plan.selector != "select(character)" && plan.targetAccess == targetGM && peerUsesPlayerProjection(a.peer) {
+	if req.Target == nil && a.requiresGMWithoutTarget(&plan) {
 		return errActionGMOnly
 	}
 	if req.Target != nil && !a.allowsTargetWrites(plan.targetAccess, req.Target) {
 		return errActionTargetRejected
 	}
 	return nil
+}
+
+// Omitting an optional target skips only operations that depend on it.
+func (a actionAudience) requiresGMWithoutTarget(plan *compiledAction) bool {
+	if plan.targetAccess != targetGM || !peerUsesPlayerProjection(a.peer) {
+		return false
+	}
+	if len(plan.steps) == 0 && plan.targetWhen == nil && !plan.spatialIn(a.scene) &&
+		(plan.selector == "select(character)" || plan.selector == "select(object)") {
+		return plan.atomicAccess(&a.session.Ruleset, true) == targetGM
+	}
+	return true
 }
 
 func (a actionAudience) allowsTargetWrites(required targetWriteAccess, target *ActionInstanceRef) bool {

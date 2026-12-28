@@ -48,7 +48,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["error"] = "Действие или источник недоступны"
 		return
 	}
-	if plan.targetAccess == targetGM && peerUsesPlayerProjection(p) && (len(plan.steps) > 0 || plan.spatialIn(a.scene)) {
+	if a.requiresGMWithoutTarget(&plan) {
 		response["error"] = errActionGMOnly.Error()
 		return
 	}

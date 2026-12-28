@@ -2058,7 +2058,7 @@ description = "Общий расчёт. Дистанция в футах и св
 call_only = true
 target = "select(character)"
 params = {far="boolean", melee="boolean", label="text"}
-npc_target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding", "stat.hindered"]
+target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding", "stat.hindered"]
 
 [[action.weapon.steps]]
 id = "target"

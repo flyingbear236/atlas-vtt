@@ -445,6 +445,61 @@ func TestHelpUsefulAfterReservation(t *testing.T) {
 	}
 }
 
+func TestHiddenHelpDoesNotSignalFailure(t *testing.T) {
+	for _, mode := range []string{"ask", "auto"} {
+		for _, effect := range []string{`effect="bonus",bonus=4`, `effect="best_total",sides=20,modifier="stat.attack"`} {
+			t.Run(mode+"/"+effect, func(t *testing.T) {
+				src := strings.Replace(helpExample(t), `threshold = "15"`, `threshold = "15", hide_threshold=true`, 1)
+				src = strings.Replace(src, `effect="bonus",bonus=4,early=true`, effect, 1)
+				f := checkFixture(t, src, false, 6, 13, 2)
+				f.server.mu.Lock()
+				defer f.server.mu.Unlock()
+				startHelpCombat(t, f, "helper", "guard")
+				setHelperPolicy(t, f, "assist", mode)
+				p := checkCommand(t, f, "alice", checkRequest("lucky"), nil)
+				if p.Status != "completed" || p.Results["aim"].Text != "11" || p.Rolls[0].Check.Threshold != nil ||
+					f.rng.next != 1 || f.session.CharacterInstances["helper"].ResourceCurrent["response"].Type() != "" {
+					t.Fatal("a request or payment would disclose the hidden failure")
+				}
+			})
+		}
+	}
+}
+
+func TestHiddenHelpAfterReservation(t *testing.T) {
+	for _, dc := range []int{10, 15, 16} {
+		t.Run(fmt.Sprint(dc), func(t *testing.T) {
+			src := strings.Replace(helpExample(t), `threshold = "15"`, fmt.Sprintf(`threshold = "%d", hide_threshold=true`, dc), 1)
+			f := checkFixture(t, src+`
+[action.oracle]
+target="self"
+cost={response=1}
+reaction={trigger="check",only=true,targets="all",kind="attack",effect="choose_die",sides=20,radius=6,policies=["manual","ask"],policy="ask",timeout=8}
+[character.other]
+name="Оракул"
+actions=["action.oracle"]
+`, true, 2)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			startHelpCombat(t, f, "helper", "guard")
+			second := f.sceneA.Tokens["seer"]
+			second.ID, second.CharacterInstanceID = "two", "other"
+			f.sceneA.Tokens[second.ID] = second
+			f.sceneA.Initiative.Entries = append(f.sceneA.Initiative.Entries, maptools.InitiativeEntry{TokenID: "two", Score: 2})
+			f.sceneA.rebuildRuntime()
+			rebuildCharacterReferences(f.session)
+			p := checkCommand(t, f, "alice", checkRequest("lucky"), nil)
+			shot := checkReply(t, checkViewFor(f, p, "alice"), "actor", "")
+			checkCommand(t, f, "bob", nil, helpReply(t, checkViewFor(f, p, "bob"), "join"))
+			p = checkCommand(t, f, "alice", nil, shot)
+			if p.Help != nil || p.Results["aim"].Text != "11" || p.Rolls[0].Check.Threshold != nil ||
+				len(p.Rolls[0].Check.Sides[0].Assistance) != 1 || f.rng.next != 1 {
+				t.Fatal("a second invitation would disclose the result of the paid +4")
+			}
+		})
+	}
+}
+
 func TestHelpUsefulBeforeLimit(t *testing.T) {
 	for _, n := range []int{31, 32, 40, 100} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {

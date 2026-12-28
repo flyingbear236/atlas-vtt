@@ -262,6 +262,11 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 			return commit, nil
 		}
 	}
+	// A defined option may have been absent from the actual offer.
+	// Reject that answer without consuming the pending decision.
+	if errors.Is(err, errActionStepChoice) {
+		return nil, errActionStepChoice
+	}
 	if errors.Is(err, errPoolPrice) {
 		return nil, errPoolPrice
 	}

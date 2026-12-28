@@ -57,7 +57,7 @@ const (
 	targetGM
 )
 
-func (a *compiledAction) requiredAccess(block actionConsequences, s *RulesetSnapshot) targetWriteAccess {
+func (a *compiledAction) requiredAccess(block actionConsequences, s *RulesetSnapshot, missingTarget bool) targetWriteAccess {
 	access := func(write *actionApply, direct bool) targetWriteAccess {
 		if objectWritePath(write.path, a.selector) {
 			return targetVisible
@@ -87,6 +87,9 @@ func (a *compiledAction) requiredAccess(block actionConsequences, s *RulesetSnap
 	}
 	var required targetWriteAccess
 	for _, write := range block.apply {
+		if missingTarget && (write.path[0] == "target" || write.formula.UsesOptionalTarget) {
+			continue
+		}
 		required = max(required, access(write, true))
 	}
 	if g := block.grant; g != nil {

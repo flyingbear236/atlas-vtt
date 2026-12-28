@@ -130,6 +130,7 @@ func TestBrowserWorkingDNDWeapon(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	gm := post(t, f.host.URL+"/api/sessions", map[string]string{"name": "D&D weapon"})
 	player := post(t, f.host.URL+"/api/join", map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Player"})
+	other := post(t, f.host.URL+"/api/join", map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Target"})
 	files := workingDNDEntries(t)
 	name := filepath.Base(workingDNDPath)
 	source := strings.Replace(string(files[name]), "stat.sneak.base = true", "stat.sneak.base = true\nstat.hide_dc.base = 15", 1)
@@ -151,6 +152,7 @@ func TestBrowserWorkingDNDWeapon(t *testing.T) {
 	f.server.mu.Lock()
 	ss := f.server.sessions[gm["session"]]
 	owner := ss.Keys[player["key"]]
+	targetOwner := ss.Keys[other["key"]]
 	ss.CombatSettings.ActionRollMode = "automatic"
 	f.rng.values = []int{19, 0, 1, 2, 3, 4}
 	f.server.mu.Unlock()
@@ -161,7 +163,7 @@ func TestBrowserWorkingDNDWeapon(t *testing.T) {
 		t.Fatalf("link Iska: %s", msg)
 	}
 	sendCommand(t, ws, Command{Type: "create", Client: "weapons", Seq: 2, SceneID: scene, PresetID: "skeleton",
-		Token: Token{X: 400, Y: 200, Size: 70, Opacity: 1, Color: "#ffffff"},
+		Token: Token{X: 400, Y: 200, Size: 70, Opacity: 1, Color: "#ffffff", OwnerIDs: []string{targetOwner}},
 	})
 	if msg := read(t, ws, "ack"); string(msg["error"]) != `""` {
 		t.Fatalf("instantiate skeleton: %s", msg)
@@ -213,7 +215,6 @@ const browserWorkingDNDWeapon = `async () => {
  card('weapon_shoot','bow_backup').querySelector('.character-source-roll-content').click();
  await wait(()=>query('.character-action-target-prompt:not([hidden])'),'target prompt');
  const target=await wait(()=>received.flatMap(m=>Object.values(m.tokens||m.state?.tokens||{})).find(t=>t.name==='Скелет'),'visible skeleton');
- await wait(()=>received.some(m=>m.type==='actionTargets'&&m.targets?.some(t=>t.tokenId===target.id)),'eligible skeleton');
  const view=await wait(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('atlas-viewport-v1/')))||'null'),'saved map center');
  const board=query('#board'),rect=board.getBoundingClientRect();
  const x=rect.left+query('#workspace').getBoundingClientRect().width/2+(target.x-view.cx)*view.scale;
@@ -226,6 +227,7 @@ const browserWorkingDNDWeapon = `async () => {
   journal:query('#diceJournal')?.textContent.slice(0,600),messages:received.flatMap(m=>m.events||m.actions||[m]).flatMap(e=>e.messages||[]).slice(-8)
  }));
  if([...document.querySelectorAll('.action-progress-controls button')].some(b=>b.textContent.includes('добавить 1к6')))throw Error('unexpected sneak attack prompt');
+ if(received.some(m=>m.type==='actionTargets'))throw Error('unexpected target lookup for a weapon attack');
  return true;
 }`
 

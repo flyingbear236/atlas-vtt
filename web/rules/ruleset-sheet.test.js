@@ -51,11 +51,43 @@ test('a filtered action waits for the current admissions and checks the chosen t
  assert.equal(picker.updateAdmissions({sceneId:'scene',seq:3,targets}),false);
  assert.equal(picker.updateAdmissions({sceneId:'elsewhere',seq:4,targets}),false);
  assert.equal(picker.updateAdmissions({sceneId:'scene',seq:4,targets}),true);
+ assert.deepEqual(executions,[['scene',{...action,target:{characterId:'victim'},targetTokenId:'right'}]]);
+ assert.equal(picker.updateAdmissions({sceneId:'scene',seq:4,targets}),false);
+ assert.equal(executions.length,1);
+});
+
+test('only the last click may fire and a rejected target leaves the picker open',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('scene',action,'select(character)',{spatial:true,admission:4});
+ picker.choose('victim','right');
  picker.choose('victim','wrong');
+ picker.updateAdmissions({sceneId:'scene',seq:4,targets:[{characterId:'victim',tokenId:'right'}]});
  assert.deepEqual(executions,[]);
  assert.match(picker.status.textContent,/Цель недоступна/);
  picker.choose('victim','right');
  assert.deepEqual(executions,[['scene',{...action,target:{characterId:'victim'},targetTokenId:'right'}]]);
+});
+
+test('a late response cannot fire after cancellation, replacement or a token change',t=>{
+ const {picker,executions}=fixture(t);
+ const open=admission=>{
+  picker.open('scene',action,'select(character)',{spatial:true,admission});
+  picker.choose('victim','right');
+ };
+ const answer=(seq,tokens)=>picker.updateAdmissions({sceneId:'scene',seq,targets:[{characterId:'victim',tokenId:'right'}]},tokens);
+ open(1);
+ picker.close();
+ assert.equal(answer(1),false);
+ open(2);
+ open(3);
+ assert.equal(answer(2),false);
+ answer(3,{right:{characterInstanceId:'other'}});
+ open(4);
+ answer(4,{});
+ open(5);
+ picker.choose();
+ answer(5);
+ assert.deepEqual(executions,[]);
 });
 
 test('an optional action still accepts empty space when no character is eligible',t=>{
@@ -66,6 +98,11 @@ test('an optional action still accepts empty space when no character is eligible
  assert.match(picker.status.textContent,/Пустое место/);
  picker.choose();
  assert.deepEqual(executions,[['scene',action]]);
+ picker.open('scene',action,'select(character)',{admission:6});
+ picker.choose('victim');
+ picker.choose();
+ assert.equal(picker.updateAdmissions({sceneId:'scene',seq:6,targets:[{characterId:'victim'}]}),false);
+ assert.deepEqual(executions,[['scene',action],['scene',action]]);
 });
 
 test('only a current admission rejection ends selection and explains the refusal',t=>{

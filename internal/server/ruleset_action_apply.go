@@ -563,18 +563,26 @@ func (b *callBudget) include(other callBudget) {
 	b.results = max(b.results, other.results)
 }
 
+func (plan *compiledAction) atomicAccess(s *RulesetSnapshot, missingTarget bool) targetWriteAccess {
+	required := plan.requiredAccess(plan.direct, s, missingTarget)
+	// Without a fallback the action can finish without any outcome.
+	if n := len(plan.outcomes); n > 0 && plan.outcomes[n-1].when == nil {
+		common := targetGM
+		for _, outcome := range plan.outcomes {
+			// matchesOutcome stops at a skipped condition, even with a fallback.
+			if missingTarget && outcome.when != nil && outcome.when.UsesOptionalTarget {
+				return required
+			}
+			common = min(common, plan.requiredAccess(outcome.consequences, s, missingTarget))
+		}
+		required = max(required, common)
+	}
+	return required
+}
+
 func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]callBudget) (callBudget, error) {
 	if len(plan.steps) == 0 {
-		required := plan.requiredAccess(plan.direct, s)
-		// Without a fallback the action can finish without any outcome.
-		if n := len(plan.outcomes); n > 0 && plan.outcomes[n-1].when == nil {
-			common := targetGM
-			for _, outcome := range plan.outcomes {
-				common = min(common, plan.requiredAccess(outcome.consequences, s))
-			}
-			required = max(required, common)
-		}
-		return callBudget{access: required}, nil
+		return callBudget{access: plan.atomicAccess(s, false)}, nil
 	}
 	tails := make([]callBudget, len(plan.steps))
 	for i := len(plan.steps) - 1; i >= 0; i-- {
@@ -599,7 +607,7 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 		b.results += len(step.locals)
 		switch step.kind {
 		case "apply":
-			b.access = max(b.access, plan.requiredAccess(step.consequences, s))
+			b.access = max(b.access, plan.requiredAccess(step.consequences, s, false))
 		case "branch", "calculate", "choice", "roll":
 			b.results++
 			if step.check != nil {
