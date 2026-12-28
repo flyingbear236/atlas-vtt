@@ -228,9 +228,20 @@ default = ""
 ui = {tab="stats", section="Расчёт", visibility="technical"}
 
 [stat.sneak_turn]
-name = "Последний ход со скрытой атакой"
+# Сохранён для чтения старых экземпляров. Лимит ведёт sneak_charge.
+name = "Прежняя отметка скрытой атаки"
 default = ""
 ui = {tab="stats", section="Расчёт", order=50, view="list", visibility="technical"}
+
+[stat.sneak_charge]
+name = "Скрытая атака"
+description = "Один дополнительный урон за текущий ход инициативы. Заряд возвращается и в начале чужого хода."
+type = "integer"
+default.formula = "if(stat.sneak, 1, 0)"
+resource = true
+budget = true
+refill = "each_turn_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.sneak"}
 
 [stat.sneak_choice]
 name = "Уточнить скрытую атаку"
@@ -317,6 +328,25 @@ cost_scope = "combat"
 refill = "each_turn_start"
 budget = true
 ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.reactive"}
+
+[stat.regrowth_window]
+name = "Порог регенерации"
+description = "Сколько подходящего урона после защиты осталось до подавления следующего восстановления. Ноль означает, что оно пропустит ближайшее начало собственного хода. После проверки порог восстановится."
+default = 0
+resource = true
+budget = true
+refill = "turn_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.regrowth_window > 0"}
+
+[stat.acid_stops_recovery]
+name = "Кислота подавляет восстановление"
+default = false
+ui = {tab="stats", section="Расчёт", visibility="technical"}
+
+[stat.regrowth_hp]
+name = "Восстановление хитов"
+default = 0
+ui = {tab="stats", section="Расчёт", visibility="technical"}
 
 [stat.edge]
 name = "Следующий бросок"
@@ -1569,16 +1599,18 @@ call_only = true
 target = "select(character)"
 spatial = false
 params = {kind="text", amount="number", critical="boolean"}
-returns = {damage="number", heal="number", note="text", critical="boolean", radiant="boolean"}
+returns = {damage="number", heal="number", note="text", critical="boolean", radiant="boolean", searing="number"}
 steps = [
   {id="target", kind="target", next="done", impact={transition="action.receive", resource="stat.hp", amount="amount", link="effect.ward_guard", share="floor(param.amount / 2)", loss="damage", gain="heal", watch="effect.ward_focus", after="action.hold_focus"}},
   {id="done", kind="finish", locals={
     defense={type="text", formula="if(param.kind == '', '', if(param.kind == 'кислотный' AND target.stat.absorb_acid, 'absorb', if(param.kind == target.stat.damage_immunity, 'immune', if(param.kind == target.stat.damage_resistance, 'resist', ''))))"},
-    weak={type="boolean", formula="param.kind == 'дробящий' AND target.stat.blunt_weak"}
+    weak={type="boolean", formula="param.kind == 'дробящий' AND target.stat.blunt_weak"},
+    damage={type="number", formula="if(local.defense == 'absorb' OR local.defense == 'immune', 0, max(0, if(local.defense == 'resist', floor(param.amount / 2), param.amount)) * if(local.weak, 2, 1))"}
   }, output={
-    damage="if(local.defense == 'absorb' OR local.defense == 'immune', 0, max(0, if(local.defense == 'resist', floor(param.amount / 2), param.amount)) * if(local.weak, 2, 1))",
+    damage="local.damage",
     heal="if(local.defense == 'absorb', min(max(0, param.amount), max(0, target.stat.hp - target.stat.hp.current)), 0)",
     critical="param.critical", radiant="param.kind == 'лучистый'",
+    searing="if(param.kind == 'огненный' OR (param.kind == 'кислотный' AND target.stat.acid_stops_recovery), local.damage, 0)",
     note="if(local.defense == 'absorb', if(target.stat.hp.current >= target.stat.hp, ' Кислота поглощена, хиты уже на максимуме.', ' Кислота превращена в лечение.'), if(local.defense == 'immune', ' Иммунитет.', if(local.defense == 'resist', if(local.weak, ' Сопротивление, затем уязвимость.', ' Сопротивление.'), if(local.weak, ' Уязвимость.', ''))))"
   }}
 ]
@@ -1590,7 +1622,7 @@ target = "select(character)"
 target_stats = ["stat.prone", "stat.good", "stat.bad"]
 call_only = true
 spatial = false
-params = {damage="number", heal="number", critical="boolean", radiant="boolean"}
+params = {damage="number", heal="number", critical="boolean", radiant="boolean", searing="number"}
 steps = [
   {id="target", kind="target", next="resolve"},
   {id="resolve", kind="branch", cases=[
@@ -1606,7 +1638,10 @@ steps = [
   {id="resist", kind="branch", cases=[{id="pass", name="Стойкость помогла", when="result.saved", next="stand", message="Спасбросок успешен. У цели остаётся 1 хит."}],
     otherwise={id="fail", name="Стойкость не помогла", next="state", message="Спасбросок провален. Урон применяется."}},
   {id="stand", kind="apply", next="done", locals={lost={type="number", formula="target.stat.hp.current - 1"}},
-    message="{target.name} остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}.", apply={path="target.stat.hp.current", formula="1"}},
+    message="{target.name} остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}.", apply=[
+      {path="target.stat.hp.current", formula="1"},
+      {path="target.stat.regrowth_window.current", when="param.searing > 0 AND target.stat.regrowth_window.current > 0", formula="max(0, value - param.searing)"}
+    ]},
   {id="state", kind="branch", locals={
     after={type="number", formula="min(target.stat.hp, max(0, target.stat.hp.current - param.damage) + param.heal)"},
     failures={type="number", formula="if(local.after > 0 AND param.heal > 0, 0, if(target.stat.level == 0 OR param.damage <= 0, target.stat.bad, if(param.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, target.stat.bad + if(param.critical, 2, 1)), target.stat.bad))))"}
@@ -1618,6 +1653,7 @@ steps = [
   {id="write", kind="apply", next="done", locals={delta={type="number", formula="local.after - target.stat.hp.current"}},
     message="Изменение хитов {local.delta}.", apply=[
       {path="target.stat.hp.current", formula="local.after"},
+      {path="target.stat.regrowth_window.current", when="param.searing > 0 AND target.stat.regrowth_window.current > 0", formula="max(0, value - param.searing)"},
       {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND param.damage > 0 AND local.after == 0)"},
       {path="target.stat.good.base", formula="if((param.damage > 0 AND value >= 3) OR (param.heal > 0 AND local.after > 0), 0, value)"},
       {path="target.stat.bad.base", formula="local.failures"}
@@ -2099,7 +2135,7 @@ name = "Короткий меч"
 description = "1к6, колющий урон. Фехтовальное. Плут может применить скрытую атаку."
 tags = ["item.melee_weapon"]
 damage = "1d6"
-actions = ["action.weapon_melee"]
+actions = ["action.weapon_melee", "action.opportunity_blade"]
 action_ui."action.weapon_melee" = {name="Короткий меч", description="До 5 футов. 1к6, колющий урон. Фехтовальное. Плут может применить скрытую атаку."}
 strike = "Короткий меч"
 damage_kind = "колющий"
@@ -2376,7 +2412,7 @@ apply = [
 
 [[action.weapon.steps]]
 id = "extra"
-locals = {eligible={type="boolean", formula="source.sneak AND stat.sneak AND (combat.turn == '' OR combat.turn != stat.sneak_turn) AND (local.edge > 0 OR local.ally OR (local.edge == 0 AND local.choose_sneak))"}}
+locals = {eligible={type="boolean", formula="source.sneak AND stat.sneak AND (combat.turn == '' OR stat.sneak_charge.current > 0) AND (local.edge > 0 OR local.ally OR (local.edge == 0 AND local.choose_sneak))"}}
 kind = "call"
 name = "Скрытая атака"
 source = "none"
@@ -2411,36 +2447,24 @@ id = "remind"
 kind = "branch"
 cases = [
   {id="mastery", name="Мастерство оружия", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0", next="apply", message="Ваша следующая атака по той же цели до конца следующего хода получает преимущество."},
-  {id="sap", name="Мастерство оружия", when="param.melee AND source.mastery == 'sap' AND stat.sap", next="sap_hit", message="Цель получает помеху на следующую атаку до начала вашего следующего хода."},
-  {id="untrained", name="Обычное применение", when="param.melee AND source.mastery == 'sap'", next="sap_hit"}
+  {id="sap", name="Мастерство оружия", when="param.melee AND source.mastery == 'sap' AND stat.sap", next="apply", message="Цель получает помеху на следующую атаку до начала вашего следующего хода."},
+  {id="untrained", name="Обычное применение", when="param.melee AND source.mastery == 'sap'", next="apply"}
 ]
 otherwise = {id="plain", name="Обычное применение", next="apply"}
 
 [[action.weapon.steps]]
 id = "apply"
-grant = {effect="effect.vex_mark", expires={at="turn_end", of="source", skip_current=true}, group="vex", source="actor", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0"}
+grant = {effect="effect.vex_mark", expires={at="turn_end", of="source", skip_current=true}, group="vex", source="actor", when="result.remind == 'mastery'"}
 locals = {note={type="text", formula="if(result.extra.add, ' со скрытой атакой', '')"}}
 kind = "apply"
 next = "done"
 message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {result.impact.damage}.{result.impact.note}"
 apply = [
-  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
-  {path="actor.stat.edge.base", formula="0"},
-  {path="actor.stat.hindered.base", formula="false"},
-  {path="target.stat.guiding.base", formula="false"}
-]
-
-[[action.weapon.steps]]
-id = "sap_hit"
-kind = "apply"
-next = "done"
-message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {result.impact.damage}.{result.impact.note}"
-apply = [
-  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
+  {path="actor.stat.sneak_charge.current", when="result.extra.add AND combat.turn != ''", formula="0"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
   {path="target.stat.guiding.base", formula="false"},
-  {path="target.stat.hindered.base", formula="if(source.mastery == 'sap' AND stat.sap, true, value)"}
+  {path="target.stat.hindered.base", when="result.remind == 'sap'", formula="true"}
 ]
 
 [[action.weapon.steps]]
@@ -2967,6 +2991,38 @@ stat.wis.base = 11
 stat.cha.base = 16
 stat.dragon_breath.base = 1
 actions = ["action.common", "action.abilities", "action.saves", "action.claw", "action.shadow_breath", "action.shadow_recharge"]
+
+[effect.turn_regrowth]
+name = "Регенерация в начале хода"
+description = "Восстановление пропускается, если подходящий урон исчерпал порог. При нуле хитов и подавленной регенерации исход определяет ГМ."
+kind = "periodic"
+application = ["action"]
+apply = {path="target.stat.hp.current", formula="if(target.stat.regrowth_window.current > 0, min(target.stat.hp, value + target.stat.regrowth_hp), value)"}
+
+[action.enable_regrowth]
+name = "Включить регенерацию"
+description = "Включите один раз до боя. В начале своего хода восстанавливает хиты, если «Порог регенерации» в характеристиках больше нуля. Действие не тратится."
+ui = {tab="actions", section="Тактика", view="list"}
+off_turn = true
+remove_effect = "effect.turn_regrowth"
+grant = {effect="effect.turn_regrowth", duration=-1, clock={at="turn_start", of="recipient"}}
+message = "{actor.name} · регенерация включена в этой сцене."
+
+[preset.troll]
+name = "Тролль"
+description = "Включите регенерацию перед боем. В начале хода возвращает 15 хитов. Кислота или огонь после защиты отменяют ближайшее восстановление. Подавленную регенерацию при нуле хитов и окончательную гибель разбирает ГМ."
+kind = "monster"
+folder = "D&D 2024/Великаны"
+stat.hits.base = 94
+stat.ac_override.base = 15
+stat.str.base = 18
+stat.dex.base = 13
+stat.con.base = 20
+stat.size.base = 3
+stat.acid_stops_recovery.base = true
+stat.regrowth_window.base = 1
+stat.regrowth_hp.base = 15
+actions = ["action.common", "action.abilities", "action.saves", "action.claw", "action.enable_regrowth"]
 
 [effect.empyrean_shock]
 name = "Шок Эмпирейца"

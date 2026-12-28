@@ -1,0 +1,62 @@
+# Дополнение для проверки 8.2. Импортируйте вместе с рабочим D&D v3.
+[stat.test_heads]
+name = "Головы гидры"
+default = 0
+resource = true
+refill = "never"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.test_heads > 0"}
+
+[action.test_hydra_bites]
+name = "Укусы гидры"
+description = "Одно действие и по одному укусу на действующую голову. Все укусы этой серии направлены в выбранную цель. ГМ выставляет число голов."
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+tags = ["action.melee"]
+ui = {tab="actions", section="Атаки", view="list"}
+modes.use = {name="Выбрать цель", cost={act=1}, requirements=[{when="stat.hp.can_act AND stat.test_heads.current > 0 AND stat.test_heads.current <= 2", message="В этой проверочной сцене у гидры должна быть одна или две действующие головы."}]}
+steps = [
+  {id="target", kind="target", next="bites"},
+  {id="bites", kind="call", name="Укус", source="none", target="same", commit="each", count="min(2, stat.test_heads.current)", candidates=[
+    {id="run", action="action.natural_strike", args={label="'Укус'", dice_set="'1d6'", kind="'колющий'", pack=false, knockdown=-1}}
+  ], next="done"},
+  {id="done", kind="finish"}
+]
+
+[preset.test_hydra]
+name = "Гидра · проверка счётчиков"
+description = "Порог подавления восстановления — 10 огненного урона после защиты. Перед боем включите регенерацию. Отсечение, рост голов и атаки по разным целям ведёт ГМ."
+kind = "monster"
+folder = "Проверка 8.2"
+stat.hits.base = 100
+stat.ac_override.base = 15
+stat.str.base = 18
+stat.test_heads.base = 2
+stat.regrowth_window.base = 10
+stat.regrowth_hp.base = 10
+actions = ["action.test_hydra_bites", "action.enable_regrowth"]
+
+[action.test_ember]
+name = "Контрольный огонь"
+description = "Шесть огненного урона до защиты. Для проверки горения, иммунитета и восстановления."
+target = "select(character)"
+target_when = "condition.can_attack"
+spatial = false
+ui = {tab="actions", section="Проверка 8.2", view="list"}
+modes.use = {name="Выбрать цель", cost={act=1}}
+steps = [
+  {id="target", kind="target", next="impact"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[
+    {id="run", action="action.impact", args={kind="'огненный'", amount=6, critical=false}}
+  ], next="apply"},
+  {id="apply", kind="apply", next="done", message="{target.name} · огненный урон после защиты {result.impact.damage}.{result.impact.note}"},
+  {id="done", kind="finish"}
+]
+
+[preset.test_pyromancer]
+name = "Источник огня"
+kind = "monster"
+folder = "Проверка 8.2"
+stat.hits.base = 80
+actions = ["action.test_ember"]

@@ -337,16 +337,32 @@ func (r *actionExecution) skip(op string, dependsOnTarget bool) bool {
 }
 
 func (r *actionExecution) consequences(prefix string, block actionConsequences) (string, error) {
+	transition := r.callContext != nil && r.callContext.deferApply
 	for i, apply := range block.apply {
 		op := prefix + "apply"
 		if len(block.apply) > 1 {
 			op = fmt.Sprintf("%s.%d", op, i)
 		}
-		if r.skip(op, apply.path[0] == "target" || apply.formula.UsesOptionalTarget) {
+		if r.skip(op, apply.path[0] == "target" || apply.formula.UsesOptionalTarget || apply.when != nil && apply.when.UsesOptionalTarget) {
 			continue
+		}
+		if apply.when != nil {
+			enabled, err := r.frame.Evaluate(apply.when)
+			if err != nil {
+				return op + ".when", err
+			}
+			if !enabled.flag {
+				continue
+			}
 		}
 		if err := r.apply(apply); err != nil {
 			return op, err
+		}
+		if transition && !r.session.Ruleset.areaPlayerWriteAllowed(apply) {
+			if r.plan.transitionWrites == nil {
+				r.plan.transitionWrites = map[int]bool{}
+			}
+			r.plan.transitionWrites[len(r.plan.Changes)-1] = true
 		}
 	}
 	if block.removeEffect != "" {

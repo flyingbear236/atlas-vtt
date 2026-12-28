@@ -40,6 +40,9 @@ func (rule *impactRule) validateTransition(s *RulesetSnapshot, calc compiledActi
 					return fmt.Errorf("transition requires target stats")
 				}
 				if rulesource.Path(w.path[1:]) == "stat."+rule.resource+".current" {
+					if w.when != nil {
+						return fmt.Errorf("transition resource write must be unconditional")
+					}
 					n++
 				}
 			}
@@ -264,19 +267,10 @@ func (r *actionExecution) commitTransition(p *actionProgress, child *actionExecu
 			}
 		}
 	}
-	start := len(child.plan.Changes)
 	if _, err := child.consequences(actionStepPrefix(q.Step), step.consequences); err != nil {
 		return err
 	}
 	r.plan = child.plan
-	for i := start; i < len(r.plan.Changes); i++ {
-		if !r.session.Ruleset.areaPlayerWriteAllowed(step.consequences.apply[i-start]) {
-			if r.plan.transitionWrites == nil {
-				r.plan.transitionWrites = map[int]bool{}
-			}
-			r.plan.transitionWrites[i] = true
-		}
-	}
 	p.Rolls = append(p.Rolls, q.Rolls...)
 	r.callContext.limits.Results -= len(q.Results) + len(q.Locals)
 	if r.callContext.limits.Results < 0 {

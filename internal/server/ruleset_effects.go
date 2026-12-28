@@ -66,7 +66,7 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 			e.tickImmediate = f["tick_at"] == "immediate"
 			e.tickIntervalMS = tickIntervalMS(f["tick_interval"])
 			path, _ := rulesource.ParsePath(f["apply"].(map[string]any)["path"].(string))
-			e.periodic = &actionApply{path, s.expressions[prefix+"apply.formula"]}
+			e.periodic = &actionApply{path: path, formula: s.expressions[prefix+"apply.formula"]}
 			effects[id] = e
 			continue
 		}

@@ -25,11 +25,11 @@ func inlineWeaponImpact(src string) string {
 	inline := strings.NewReplacer("result.impact.damage", "local.amount", "result.impact.heal", "0", "result.impact.note", "local.protection")
 	before = strings.Replace(before, `"stat.guiding", "stat.hindered"`, `"stat.guiding", "stat.hindered", "stat.bad", "stat.good", "stat.prone"`, 1)
 	after = strings.ReplaceAll(after, `{result.impact.note}"`, `{result.impact.note} Изменение хитов {local.delta}."`)
-	after = strings.ReplaceAll(after, `  {path="actor.stat.sneak_turn.base"`, `  {path="target.stat.hp.current", formula="value + local.delta"},
+	after = strings.ReplaceAll(after, `  {path="actor.stat.sneak_charge.current"`, `  {path="target.stat.hp.current", formula="value + local.delta"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.amount >= target.stat.hp.current)"},
   {path="target.stat.good.base", formula="if(local.amount > 0 AND value >= 3, 0, value)"},
   {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR local.amount <= 0, value, if(local.amount >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
-  {path="actor.stat.sneak_turn.base"`)
+  {path="actor.stat.sneak_charge.current"`)
 	return head + "[action.weapon]\n" + before + `next = "resolve"
 
 [[action.weapon.steps]]
@@ -66,11 +66,11 @@ next = "done"
 message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.amount}.{local.protection} {target.name} остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}."
 apply = [
   {path="target.stat.hp.current", formula="1"},
-  {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
+  {path="actor.stat.sneak_charge.current", when="result.extra.add AND combat.turn != ''", formula="0"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
   {path="target.stat.guiding.base", formula="false"},
-  {path="target.stat.hindered.base", formula="if(source.mastery == 'sap' AND stat.sap, true, value)"}
+  {path="target.stat.hindered.base", when="param.melee AND source.mastery == 'sap' AND stat.sap", formula="true"}
 ]
 
 [[action.weapon.steps]]

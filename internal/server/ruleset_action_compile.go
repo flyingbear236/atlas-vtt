@@ -177,8 +177,8 @@ func grantDurationExpression(raw any) (string, error) {
 }
 
 type actionApply struct {
-	path    []string
-	formula *Expression
+	path          []string
+	formula, when *Expression
 }
 
 type actionMessage struct {
@@ -572,7 +572,12 @@ func (c *expressionCompiler) compileActionConsequences(site expressionSite, pref
 		}
 		for i, fields := range tables {
 			path, _ := rulesource.ParsePath(fields["path"].(string))
-			out.apply = append(out.apply, &actionApply{path: path, formula: c.programs[key+actionApplyKey(raw, i)+".formula"]})
+			prefix := key + actionApplyKey(raw, i)
+			when := c.programs[prefix+".when"]
+			if when != nil && when.UsesRandom {
+				return out, fmt.Errorf("%s.when must be deterministic", prefix)
+			}
+			out.apply = append(out.apply, &actionApply{path: path, formula: c.programs[prefix+".formula"], when: when})
 		}
 	}
 	return out, nil

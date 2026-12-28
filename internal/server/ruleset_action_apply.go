@@ -724,6 +724,20 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 					return callBudget{}, fmt.Errorf("steps.%d.count: expected integer 0..%d", i, maxActionCallRepeat)
 				}
 				count = int(v.num.Num().Int64())
+			} else if root := step.program.root; root.op == "min" {
+				// A literal ceiling bounds the compiled workload. The
+				// executor still validates the actual count and its type.
+				for _, arg := range root.args {
+					if bound, ok := arg.literal.(int64); arg.op == "literal" && ok && bound >= 0 && bound < int64(count) {
+						count = int(bound)
+					}
+				}
+			} else if root.op == "if" {
+				yes, yesOK := root.args[1].literal.(int64)
+				no, noOK := root.args[2].literal.(int64)
+				if yesOK && noOK && min(yes, no) >= 0 && max(yes, no) < int64(count) {
+					count = int(max(yes, no))
+				}
 			}
 			child := callBudget{access: targetGM}
 			for _, candidate := range step.call.candidates {

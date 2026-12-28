@@ -150,9 +150,9 @@ func TestRecipientCheck(t *testing.T) {
 			}
 			a, b := ss.CharacterInstances["iska"], ss.CharacterInstances["commander"]
 			_, spent := b.ResourceCurrent["reaction"]
-			_, extra := a.Materialized.Stats["sneak_turn"]
+			_, extra := a.ResourceCurrent["sneak_charge"]
 			if p.Status != "completed" || f.rng.next != len(dice) || a.ResourceCurrent["ammo"].Integer() != 19 || a.ResourceCurrent["act"].Integer() != 0 ||
-				spent != (name != "decline" && name != "critical") || extra && a.Materialized.Stats["sneak_turn"].String() != "" && spent {
+				spent != (name != "decline" && name != "critical") || extra && spent {
 				t.Fatal(name, p.Status, f.rng.next, a.ResourceCurrent, b.ResourceCurrent)
 			}
 			if name == "marked" && len(a.TimedEffects) != 0 {

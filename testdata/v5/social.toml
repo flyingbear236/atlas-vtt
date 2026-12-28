@@ -15,6 +15,22 @@ default = 5
 name = "Обман"
 default = 4
 
+[stat.interval_successes]
+name = "Успехов до цели раунда"
+default = 0
+resource = true
+budget = true
+refill = "round_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.interval_successes > 0"}
+
+[stat.interval_tests]
+name = "Проверок до цели раунда"
+default = 0
+resource = true
+budget = true
+refill = "round_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.interval_tests > 0"}
+
 [action.social]
 name = "Социальная проверка"
 call_only = true
@@ -32,9 +48,13 @@ steps = [
    formula="count.hits + 2 * floor(count.tens / 2)",
    check={role="actor", threshold="3", success="passed"}},
   {id="outcome", kind="branch", cases=[
-    {id="beast", name="Зверь проявился", when="result.test.messy OR result.test.failure", next="done"},
-    {id="pass", name="Успех", when="result.passed", next="done"}],
-   otherwise={id="fail", name="Провал", next="done"}},
+    {id="beast", name="Зверь проявился", when="result.test.messy OR result.test.failure", next="collect"},
+    {id="pass", name="Успех", when="result.passed", next="collect"}],
+   otherwise={id="fail", name="Провал", next="collect"}},
+  {id="collect", kind="apply", next="done", locals={tracking={type="boolean", formula="combat.turn != '' AND stat.interval_tests > 0"}}, apply=[
+    {path="actor.stat.interval_successes.current", when="local.tracking AND result.test > 0 AND stat.interval_successes.current > 0", formula="max(0, value - result.test)"},
+    {path="actor.stat.interval_tests.current", when="local.tracking AND stat.interval_tests.current > 0", formula="value - 1"}
+  ]},
   {id="done", kind="finish"}
 ]
 
@@ -64,3 +84,9 @@ actions = ["action.persuade", "action.deceive"]
 name = "Свидетель"
 stat.hunger.base = 0
 actions = ["action.persuade"]
+
+[character.interval]
+name = "Участник сцены"
+stat.interval_successes.base = 8
+stat.interval_tests.base = 3
+actions = ["action.persuade", "action.deceive"]

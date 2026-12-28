@@ -176,37 +176,63 @@ func TestWorkingDNDSneakAttackOncePerTurn(t *testing.T) {
 	defer f.server.mu.Unlock()
 	ss, scene := f.session, f.sceneA
 	reg := r1Install(t, f, loadWorkingDND(t, f), "iska", "skeleton")
+	ss.rebuildBoundaryRefills()
 	dndStartCombat(t, f)
 	r1Resource(f, "skeleton", "hp", 13)
 	req := workingWeaponRequest(weaponCase{actor: "iska", action: "bow", item: "bow", target: "skeleton"})
-	shoot := func(values []int, wantHP int64, wantTurn string) {
-		t.Helper()
+	edge := func() {
 		actor := ss.CharacterInstances["iska"]
 		preset := reg.Presets[actor.PresetID]
 		actor = MaterializeCharacter(actor, &preset, reg)
 		ss.CharacterInstances["iska"] = WithStatOverride(actor, "edge", defs.IntegerStatValue(1))
+	}
+	shoot := func(values []int, wantHP int64) {
+		t.Helper()
+		edge()
 		f.rng.values, f.rng.next = values, 0
 		p := checkCommand(t, f, "alice", req, nil)
 		hp := ss.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer()
-		turn := ss.CharacterInstances["iska"].Materialized.Stats["sneak_turn"].String()
-		if p.Status != "completed" || f.rng.next != len(values) || hp != wantHP || turn != wantTurn {
-			t.Fatalf("shot %s, dice %d, HP %d (want %d), stored turn %q (want %q)", p.Status, f.rng.next, hp, wantHP, turn, wantTurn)
+		charge, spent := ss.CharacterInstances["iska"].ResourceCurrent["sneak_charge"]
+		if p.Status != "completed" || f.rng.next != len(values) || hp != wantHP || !spent || charge.Integer() != 0 {
+			t.Fatalf("shot %s, dice %d, HP %d (want %d), spent charge %t at %v", p.Status, f.rng.next, hp, wantHP, spent, charge)
 		}
 	}
 	firstTurn := scene.Initiative.TurnID
-	shoot([]int{14, 0, 0, 1}, 7, firstTurn)
+	shoot([]int{14, 0, 0, 1}, 7)
 	r1Resource(f, "iska", "act", 1)
-	shoot([]int{14, 0, 0}, 3, firstTurn)
+	shoot([]int{14, 0, 0}, 3)
 
 	gm := dndPeer(ss, scene, "gm", "token-a")
 	for seq := uint64(2); seq <= 3; seq++ {
 		step := &maptools.InitiativeCommand{Operation: "next", TokenID: scene.Initiative.Active, Round: scene.Initiative.Round, TurnID: scene.Initiative.TurnID}
 		f.server.command(ss, gm, Command{Type: "initiativeUpdate", Client: "initiative", Seq: seq, SceneID: scene.ID, InitiativeCommand: step})
+		if seq == 2 {
+			if _, spent := ss.CharacterInstances["iska"].ResourceCurrent["sneak_charge"]; spent || scene.Initiative.Active != "victim" {
+				t.Fatal("foreign turn did not reopen the sneak attack budget")
+			}
+			original := scene.Tokens["victim"]
+			closeTarget := original
+			closeTarget.X = scene.Tokens["token-a"].X + 4
+			scene.Tokens[original.ID] = closeTarget
+			scene.rebuildRuntime()
+			edge()
+			f.rng.values, f.rng.next = []int{14, 0, 0, 1}, 0
+			reaction := workingWeaponRequest(weaponCase{actor: "iska", action: "opportunity_blade", item: "shortsword", target: "skeleton"})
+			p := checkCommand(t, f, "alice", reaction, nil)
+			current := ss.CharacterInstances["iska"].ResourceCurrent
+			if _, spent := current["sneak_charge"]; p.Status != "completed" || f.rng.next != 4 || !spent ||
+				current["sneak_charge"].Integer() != 0 || current["reaction"].Integer() != 0 {
+				t.Fatal("off-turn sneak attack did not spend one charge and one reaction", current, f.rng.next)
+			}
+			scene.Tokens[original.ID] = original
+			scene.rebuildRuntime()
+			r1Resource(f, "skeleton", "hp", 6)
+		}
 	}
 	if scene.Initiative.Active != "token-a" || scene.Initiative.TurnID == firstTurn {
 		t.Fatal("initiative did not return to Iska", ss.Receipts)
 	}
-	shoot([]int{14, 0, 0, 1}, 0, scene.Initiative.TurnID)
+	shoot([]int{14, 0, 0, 1}, 0)
 }
 
 func TestWorkingDNDCrawlAfterRestart(t *testing.T) {

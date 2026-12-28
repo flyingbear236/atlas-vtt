@@ -571,7 +571,9 @@ func (c *expressionCompiler) addActionConsequenceSites(site expressionSite, pref
 			if len(parts) > 2 && parts[1] == "stat" && !objectWritePath(parts, site.selector) {
 				targets = []string{rulesource.Path(parts[1:])}
 			}
-			add(actionApplyKey(raw, i)+".formula", apply["formula"], exprDynamic, rulesource.Path(parts), targets)
+			key := actionApplyKey(raw, i)
+			add(key+".formula", apply["formula"], exprDynamic, rulesource.Path(parts), targets)
+			add(key+".when", apply["when"], exprBool, "", nil)
 		}
 	}
 	return nil

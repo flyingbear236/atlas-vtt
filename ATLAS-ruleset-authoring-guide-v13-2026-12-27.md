@@ -960,6 +960,22 @@ default = 5
 name = "Обман"
 default = 4
 
+[stat.interval_successes]
+name = "Успехов до цели раунда"
+default = 0
+resource = true
+budget = true
+refill = "round_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.interval_successes > 0"}
+
+[stat.interval_tests]
+name = "Проверок до цели раунда"
+default = 0
+resource = true
+budget = true
+refill = "round_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.interval_tests > 0"}
+
 [action.social]
 name = "Социальная проверка"
 call_only = true
@@ -977,9 +993,13 @@ steps = [
    formula="count.hits + 2 * floor(count.tens / 2)",
    check={role="actor", threshold="3", success="passed"}},
   {id="outcome", kind="branch", cases=[
-    {id="beast", name="Зверь проявился", when="result.test.messy OR result.test.failure", next="done"},
-    {id="pass", name="Успех", when="result.passed", next="done"}],
-   otherwise={id="fail", name="Провал", next="done"}},
+    {id="beast", name="Зверь проявился", when="result.test.messy OR result.test.failure", next="collect"},
+    {id="pass", name="Успех", when="result.passed", next="collect"}],
+   otherwise={id="fail", name="Провал", next="collect"}},
+  {id="collect", kind="apply", next="done", locals={tracking={type="boolean", formula="combat.turn != '' AND stat.interval_tests > 0"}}, apply=[
+    {path="actor.stat.interval_successes.current", when="local.tracking AND result.test > 0 AND stat.interval_successes.current > 0", formula="max(0, value - result.test)"},
+    {path="actor.stat.interval_tests.current", when="local.tracking AND stat.interval_tests.current > 0", formula="value - 1"}
+  ]},
   {id="done", kind="finish"}
 ]
 
@@ -1009,6 +1029,12 @@ actions = ["action.persuade", "action.deceive"]
 name = "Свидетель"
 stat.hunger.base = 0
 actions = ["action.persuade"]
+
+[character.interval]
+name = "Участник сцены"
+stat.interval_successes.base = 8
+stat.interval_tests.base = 3
+actions = ["action.persuade", "action.deceive"]
 ```
 
 При обычных 10, 10, 7 и Голоде 3, 1 получится три успешные грани и два дополнительных успеха за пару десяток. Если поменять местами вторую десятку и тройку, итог останется равен пяти, а `result.test.messy` станет истинным. Единица Голода при успехе не вызывает провал. Следующий шаг читает окончательные признаки после решения о перебросе.
@@ -1338,6 +1364,15 @@ outcomes = [
 Оба вида `turn_prompt` выдавай напрямую, без вложенного `call`. На одного участника допускается до 16 разных доступных действий начала хода вместе с напоминаниями. При превышении лимита сервер отклоняет переход. Два источника одного действия дают одну карточку.
 
 У обычной реакции в D&D `refill = "turn_start"`. У Марилит `refill = "each_turn_start"`, оба ответа тратят один `reactive_charge`. При другом правиле замени только значение на `other_turn_start` (все чужие ходы) или `round_start` (общий раунд). Перемещение пополняется на собственных границах. Для атаки по возможности используй `before_exit` и обычный вызов оружия (§12.3). `off_turn = true` сохраняет ручной удар вне своего хода. Допуск к цели и полный расход по данным всё равно проверяет сервер. Для фильтра реакции по атаке используй `tag` из `roll_info.tags` либо тег действия, например `action.melee` у обёртки рукопашного оружия.
+
+#### Счётчик подтверждённых действий и воздействий
+
+1. Выбери владельца и границу. Используй обычный числовой ресурс, где `current` — остаток до лимита или порога. Задай `refill = "turn_start"` для собственного хода, `"each_turn_start"` для каждого настоящего хода или `"round_start"` для общего раунда. У Иски скрытая атака убирает один заряд при подтверждённом попадании со скрытым уроном. Ручная заявка, промах и отказ заряд не расходуют.
+2. Запиши подтверждённую величину вместе с игровым последствием. Например, `apply = {path="actor.stat.interval_tests.current", when="stat.interval_tests.current > 0", formula="value - 1"}`. `when` — необязательное детерминированное условие отдельной записи действия. При ложном условии формула и запись пропускаются. Для обязательного изменения основного ресурса в `impact.transition` условие на эту запись не ставь. Число событий уменьшает остаток на единицу, окончательный итог пула — на число успехов. Пример двух счётчиков с одним общим броском и личным перебросом дан выше.
+3. Для урона явно выбери величину. В D&D `action.impact` передаёт в общий `action.receive` подходящую часть **после защит**, до ограничения остатком хитов. `regrowth_window` хранит один остаток на получателя. Тролль использует порог 1 и учитывает кислоту вместе с огнём. Тестовая Гидра использует порог 10 и учитывает огонь. Вторая разновидность меняет порог, тип урона и объём восстановления в пресете. Формулу, переход хитов и эффект не копируй. Одну регенерацию включают на сцене действием `enable_regrowth`. На своём старте сначала срабатывает её периодический эффект, затем возвращается порог.
+4. Для серии укажи `count = "min(2, stat.test_heads.current)"` при пределе в два укуса. Импорт учитывает буквальную верхнюю границу внешнего `min` или обе целые ветви внешнего `if`. При исполнении число всё равно должно быть целым и допустимым. Объяви стоимость серии один раз и используй `commit = "each"` для самостоятельных укусов. Один магазин с несколькими костями КС2 — один платёж, один пул и единое списание, как в §4.6.
+
+Число голов и выбор разных целей тестовой Гидры, финальную гибель Тролля и последствия успехов V5 определяет ГМ. Двум экземплярам с одним пресетом игра ведёт самостоятельные ресурсы. Один экземпляр с двумя токенами использует один ресурс.
 
 Практический выбор: `cost` — цена попытки, недостаток запрещает действие; `outcomes[].when` — логическое условие игрового исхода, недостаток может означать неудачу с сообщением и всё равно расходовать стоимость. `apply` — произвольное сохраняемое изменение, в том числе условный расход только при успехе.
 

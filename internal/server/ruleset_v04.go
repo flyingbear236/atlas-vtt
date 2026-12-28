@@ -368,7 +368,7 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 				return fmt.Errorf("periodic effect cannot define %s", key)
 			}
 		}
-		if err := s.validateV04Apply(f["apply"], "self"); err != nil {
+		if err := s.validateV04Apply(f["apply"], "self", false); err != nil {
 			return err
 		}
 		path, _ := rulesource.ParsePath(f["apply"].(map[string]any)["path"].(string))
@@ -495,13 +495,13 @@ func objectWritePath(parts []string, selector string) bool {
 	return parts[0] == "source" || parts[0] == "target" && (selector == "source" || selector == "select(object)")
 }
 
-func (s RulesetSnapshot) validateV04Apply(raw any, selector string) error {
+func (s RulesetSnapshot) validateV04Apply(raw any, selector string, conditional bool) error {
 	fields, ok := raw.(map[string]any)
 	if !ok {
 		return fmt.Errorf("apply must be a table")
 	}
 	for _, key := range defs.SortedIDs(fields) {
-		if key != "path" && key != "formula" {
+		if key != "path" && key != "formula" && !(conditional && key == "when") {
 			return fmt.Errorf("unknown apply field %q", key)
 		}
 	}
@@ -511,6 +511,11 @@ func (s RulesetSnapshot) validateV04Apply(raw any, selector string) error {
 	}
 	if _, err := rulesource.String(fields, "formula", true); err != nil {
 		return fmt.Errorf("apply.%w", err)
+	}
+	if _, exists := fields["when"]; exists {
+		if _, err := rulesource.String(fields, "when", true); err != nil {
+			return fmt.Errorf("apply.%w", err)
+		}
 	}
 	parts, err := rulesource.ParsePath(path)
 	if err != nil {
@@ -592,7 +597,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 			return err
 		}
 		for i, table := range tables {
-			if err := s.validateV04Apply(table, selector); err != nil {
+			if err := s.validateV04Apply(table, selector, true); err != nil {
 				return fmt.Errorf("%s: %w", actionApplyKey(raw, i), err)
 			}
 		}
