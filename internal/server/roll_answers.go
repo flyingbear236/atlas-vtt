@@ -226,7 +226,7 @@ func (a actionAudience) projectCheck(active *actionProgress, step actionStep, vi
 
 // The campaign actor serializes deadline handling and normal answers.
 // Save the same changes and checkpoints as a command, without a client receipt.
-func (s *Server) expireCheck(ss *Session, p *actionProgress, now time.Time) {
+func expiredCheckInput(ss *Session, p *actionProgress, now time.Time) *actionStepRequest {
 	active := activeActionProgress(p)
 	input := &actionStepRequest{ExecutionID: p.ID, Version: p.Version, StepID: active.StepID, expired: true, answeredBy: "server"}
 	if active.Help != nil && active.Help.Waiting && ss.gameNow(p.SceneID, now).Before(active.Check.Deadline) {
@@ -238,7 +238,11 @@ func (s *Server) expireCheck(ss *Session, p *actionProgress, now time.Time) {
 	if active.Decision != nil {
 		input.ChoiceID = ss.Ruleset.actionPlans[active.Request.ActionID].steps[active.Step].choice.fallback
 	}
-	cmd := Command{Type: "actionExecute", SceneID: p.SceneID, ActionStep: input, at: now}
+	return input
+}
+
+func (s *Server) expireCheck(ss *Session, p *actionProgress, now time.Time) {
+	cmd := Command{Type: "actionExecute", SceneID: p.SceneID, ActionStep: expiredCheckInput(ss, p, now), at: now}
 	owner := checkOwnerAudience(ss, p, now)
 	before := currentChangeRevisions(ss, p.SceneID)
 	oldRoll, dirty := ss.RollRevision, s.dirty

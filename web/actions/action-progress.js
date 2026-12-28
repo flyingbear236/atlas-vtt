@@ -107,15 +107,15 @@ export function actionTargetProgressChanged(aim,message){
  return message.type==='actionProgress'&&aim.workflowId===message.executionId&&aim.workflowVersion!==message.progress?.version;
 }
 
-export function maneuverProgressView(view){
+export function maneuverProgressView(view,unit){
  const reaction=view.step==='reaction',roll=view.step==='roll'||view.step==='reactionRoll';
  return {
   name:view.name||'Манёвр приостановлен',
   stepName:view.step==='waiting'?(view.responder?`Ожидаем: ${view.responder}`:'Ожидается ответ участника'):reaction?'Использовать реакцию?':roll?(view.obsolete?'Закрыть проверку':view.canAnswer?'Бросить кубики':'Ожидается проверка'):'Ожидается решение о продолжении',
-  reason:[view.reason,view.targetName&&(view.interrupt?'Инициатор · ':'Цель · ')+view.targetName,view.responder&&`Отвечает ${view.responder}`,view.obsolete&&'Условия изменились',view.costs?.length&&`Стоимость · ${view.costs.map(c=>`${c.amount} ${view.statNames?.[c.statId]||c.statId}`).join(', ')}`].filter(Boolean).join(' · '),
+  reason:[view.reason,view.paid>0&&('Оплачено за путь · '+formatMovement(view.paid,{unit})),view.targetName&&(view.interrupt?'Инициатор · ':'Цель · ')+view.targetName,view.responder&&`Отвечает ${view.responder}`,view.obsolete&&'Условия изменились',view.costs?.length&&`Стоимость · ${view.costs.map(c=>`${c.amount} ${view.statNames?.[c.statId]||c.statId}`).join(', ')}`].filter(Boolean).join(' · '),
   id:view.id,version:view.version,stepId:view.step,stepKind:roll?'roll':'choice',
   canContinue:view.canAnswer,canCancel:!!view.canCancel,maneuver:true,
-  options:reaction?[...(!view.obsolete&&!view.skipOnly?[{id:'accept',name:view.interrupt?'Прервать действие':'Использовать'}]:[]),{id:'decline',name:'Пропустить'}]:[...(view.canResume?[{id:'continue',name:'Продолжить путь'}]:[]),{id:'stop',name:'Остановиться'}],
+  options:reaction?[...(!view.obsolete&&!view.skipOnly?[{id:'accept',name:view.interrupt?'Прервать действие':view.melee?'Ударить':'Использовать'}]:[]),{id:'decline',name:'Пропустить'}]:[...(view.canResume?[{id:'continue',name:'Продолжить путь'}]:[]),{id:'stop',name:'Остановиться'}],
  };
 }
 
@@ -136,13 +136,14 @@ export class ActionProgressPanel {
  armFirstRoll(command,phaseId){if(command?.action)this.lastResults.delete(this.actionKey(command.action));if(command&&phaseId)this.firstRolls.set(command,phaseId);}
  isPending(id){
   const progress=this.rows.get(id);
-  return this.presentations.has(id)||this.commandPending(id)||!!(progress&&this.isStarting?.(progress));
+  const reply=this.timedManeuver?.id===id?this.timedManeuver?.movementReply:null;
+  return this.presentations.has(id)||this.commandPending(reply?.id||id)||!!(progress&&this.isStarting?.(progress));
  }
  setScene(sceneId,visible=true){
   const next=visible?sceneId:'';
   if(this.sceneId===next)return;
   this.rollHUD?.reset();
-  this.sceneId=next;this.maneuver=null;this.preparations=[];this.turnActions=[];this.maneuverKey='';
+  this.sceneId=next;this.maneuver=null;this.timedManeuver=null;this.preparations=[];this.turnActions=[];this.maneuverKey='';
   this.rows.clear();this.presentations.clear();this.firstRolls=new WeakMap();this.firstRollsAfterPresentation.clear();this.lastResults.clear();
   this.render();
  }
@@ -151,10 +152,12 @@ export class ActionProgressPanel {
   if(this.maneuverKey===next)return;
   this.maneuverKey=next;this.maneuver=view||null;this.preparations=preparations||[];this.turnActions=turnActions;
   this.timedManeuver=null;
-  if(view?.deadline){
-   const progress=maneuverProgressView(view);
+  if(view?.progress){
+   this.timedManeuver={...view.progress,movementReply:{id:view.id,version:view.version,step:view.step}};
+  }else if(view?.deadline){
+   const progress=maneuverProgressView(view,this.distanceUnit());
    progress.id||='waiting-maneuver';
-   progress.decision={serverTime:view.serverTime,deadline:view.deadline,frozen:view.frozen,fallback:'Пропуск без оплаты'};
+   progress.decision={serverTime:view.serverTime,deadline:view.deadline,frozen:view.frozen,fallback:view.step==='waiting'?'Если ответа нет, путь продолжится':'Пропуск без оплаты'};
    progress.canCancel=false;
    if(!progress.canContinue)progress.options=[];
    this.timedManeuver=progress;
@@ -232,7 +235,7 @@ export class ActionProgressPanel {
   this.render();
  }
  render(){
-  const timed=this.maneuver?.deadline&&this.rollHUD;
+  const timed=this.timedManeuver&&this.rollHUD;
   const rows=timed||this.turnActions?.length?new Map(this.rows):this.rows;
   if(timed)rows.set(this.timedManeuver.id,this.timedManeuver);
   for(const prompt of this.turnActions||[])rows.set(prompt.id,prompt);
@@ -322,11 +325,12 @@ export class ActionProgressPanel {
   for(const progress of this.rows.values()){
    if(!inlineRows.has(progress.id)&&!this.rollHUD?.accepts(progress))this.root.append(this.progressCard(progress,false,false,false));
   }
-  if(this.maneuver&&!timed)this.root.append(this.maneuverCard(this.maneuver));
+  if(timed&&!this.rollHUD.accepts(this.timedManeuver))this.root.append(this.progressCard(this.timedManeuver,false,false,false));
+  else if(this.maneuver&&!timed)this.root.append(this.maneuverCard(this.maneuver));
   const preparedHost=this.preparedHost||this.root;if(this.preparedHost)preparedHost.replaceChildren();
   for(const p of this.preparations){
    const card=element('article');card.className='action-progress-card';
-   card.append(element('small','Подготовлено'),element('strong',p.name),element('small',`${({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[p.trigger]||p.trigger} · до следующего хода · осталось ${p.remaining}`));
+   card.append(element('small','Подготовлено'),element('strong',p.name),element('small',`${({appearance:'На обнаружение',enter:'На вход',exit:'На выход',defend:'На воздействие'})[p.trigger]||p.trigger} · до следующего хода · осталось ${p.remaining}`));
    if(p.reserved&&Object.keys(p.reserved).length)card.append(element('small',`Резерв · ${Object.entries(p.reserved).map(([k,v])=>`${v} ${p.statNames?.[k]||k}`).join(', ')}`));
    if(p.trigger!=='defend')card.append(element('small',`Радиус ${p.radius} м · сектор ${p.angle}° · при отходе отменяется`));
    const button=element('button','Отменить');button.type='button';button.disabled=!p.canCancel||this.isPending(p.id);
@@ -351,7 +355,7 @@ export class ActionProgressPanel {
   };
  }
  maneuverCard(view){
-  const progress=maneuverProgressView(view);
+  const progress=maneuverProgressView(view,this.distanceUnit());
   return this.progressCard(progress,false,false,false);
  }
  progressCard(progress,inlineRoll,inline,disabled,matchedCurrent=false){

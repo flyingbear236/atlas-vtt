@@ -42,7 +42,7 @@ type reactionRule struct {
 }
 
 func (r *reactionRule) spatialTrigger() bool {
-	return r.Trigger == "appearance" || r.Trigger == "enter"
+	return r.Trigger == "appearance" || r.Trigger == "enter" || r.Trigger == "exit" || r.Trigger == "before_exit"
 }
 
 func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule, error) {
@@ -117,6 +117,13 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 	if r.Help != nil {
 		return r, nil
 	}
+	if r.Trigger == "before_exit" {
+		for _, k := range []string{"prepare_cost", "uses", "reserve_cost", "end_turn", "min_radius", "angle", "auto"} {
+			if f[k] != nil {
+				return nil, fmt.Errorf("reaction.%s: before_exit is not a preparation", k)
+			}
+		}
+	}
 	if _, exists := f["min_radius"]; !exists {
 		r.MinRadius = r.Radius
 	} else if r.Trigger == "defend" || r.MinRadius <= 0 || r.MinRadius > r.Radius {
@@ -125,7 +132,7 @@ func parseReaction(raw any, stats map[string]defs.StatDefinition) (*reactionRule
 	if r.EndTurn && !r.spatialTrigger() {
 		return nil, fmt.Errorf("reaction.end_turn requires a spatial preparation")
 	}
-	if r.Trigger != "appearance" && r.Trigger != "enter" && r.Trigger != "defend" || r.Radius < 0 || r.Radius > maxVisionWorldRadius || r.Trigger != "defend" && r.Radius <= 0 || r.Angle <= 0 || r.Angle > 360 || r.Uses < 1 || r.Uses > 16 || r.Priority < -10000 || r.Priority > 10000 || r.Targets != "opposite" && r.Targets != "all" && r.Targets != "players" && r.Targets != "npc" || r.Trigger == "appearance" && !r.Visibility || r.Reserve && r.Uses != 1 {
+	if !r.spatialTrigger() && r.Trigger != "defend" || r.Radius < 0 || r.Radius > maxVisionWorldRadius || r.Trigger != "defend" && r.Radius <= 0 || r.Angle <= 0 || r.Angle > 360 || r.Uses < 1 || r.Uses > 16 || r.Priority < -10000 || r.Priority > 10000 || r.Targets != "opposite" && r.Targets != "all" && r.Targets != "players" && r.Targets != "npc" || r.Trigger == "appearance" && !r.Visibility || r.Reserve && r.Uses != 1 {
 		return nil, fmt.Errorf("invalid reaction parameters")
 	}
 	if !r.spatialTrigger() {
@@ -205,14 +212,14 @@ func preparationOwner(ss *Session, scene *Scene, p preparedAction) (*Member, Tok
 	t := scene.Tokens[p.Request.ActorTokenID]
 	m := ss.Members[p.Owner]
 	a := ss.Ruleset.actionPlans[p.Request.ActionID]
-	if ss.CombatSceneID != scene.ID || p.Registry != ss.RegistryRevision || p.Remaining <= 0 || m == nil || m.Revoked || t.ID == "" || t.CharacterInstanceID != p.Request.CharacterID || !memberCanControlToken(m, t) || !slices.Equal(p.OwnerIDs, t.OwnerIDs) || !initiativeContains(scene, t.ID) || a.reaction == nil || scene.Initiative.Active == t.ID && scene.Initiative.TurnID != p.Turn {
+	if ss.CombatSceneID != scene.ID || p.Registry != ss.RegistryRevision || p.Remaining <= 0 || m == nil || m.Revoked || t.ID == "" || t.CharacterInstanceID != p.Request.CharacterID || !memberCanControlToken(m, t) || !slices.Equal(p.OwnerIDs, t.OwnerIDs) || !initiativeContains(scene, t.ID) || a.reaction == nil || a.reaction.Trigger != "before_exit" && scene.Initiative.Active == t.ID && scene.Initiative.TurnID != p.Turn {
 		return nil, t, nil, false
 	}
 	if a.reaction.spatialTrigger() && p.leftPosition(t) || ss.tokenCombatError(scene, t) != nil {
 		return nil, t, nil, false
 	}
-	if p.Request.SourceID != "" {
-		reg, err := rollRegistry(ss)
+	if p.Request.SourceID != "" || a.reaction.Trigger == "before_exit" {
+		reg, err := ss.movementRegistry()
 		if err != nil || !grantedReaction(ss.CharacterInstances[t.CharacterInstanceID], reg, ActionSource{ActionID: p.Request.ActionID, SourceID: p.Request.SourceID}) {
 			return nil, t, nil, false
 		}
@@ -229,13 +236,13 @@ func reservedReactionCosts(ss *Session, scene *Scene, cid, except string) map[st
 	}
 	var held map[string]int64
 	if ss.Ruleset.hasCheckReactions() {
-		for _, root := range ss.PendingActions {
+		reserveHelp := func(root *actionProgress) {
 			if root.SceneID != scene.ID {
-				continue
+				return
 			}
 			active := activeActionProgress(root)
 			if active.Help == nil {
-				continue
+				return
 			}
 			for _, option := range active.Help.Options {
 				if !option.Joined || option.Character != cid || option.ID == except || active.Help.Waiting && len(option.Targets) == 0 {
@@ -256,6 +263,12 @@ func reservedReactionCosts(ss *Session, scene *Scene, cid, except string) map[st
 				price := rule.Help.Price
 				held[price.resource] = min(defs.MaxSafeInteger, held[price.resource]+price.amount)
 			}
+		}
+		for _, root := range ss.PendingActions {
+			reserveHelp(root)
+		}
+		if m := scene.Maneuver; m != nil && m.Wait != nil && m.Wait.Reaction != nil && m.Wait.Reaction.Progress != nil {
+			reserveHelp(m.Wait.Reaction.Progress)
 		}
 	}
 	for _, p := range scene.Preparations {
@@ -369,7 +382,7 @@ func (b *effectClockBatch) prepareReaction(scene *Scene, peer *peer, c Command) 
 	t := scene.Tokens[req.ActorTokenID]
 	a := b.ss.Ruleset.actionPlans[req.ActionID]
 	r := a.reaction
-	if r == nil || r.Help != nil || t.ID == "" || t.ID != scene.Initiative.Active || req.CharacterID != t.CharacterInstanceID || req.Target != nil || req.TargetTokenID != "" || req.Point != nil || !peerCanControlToken(peer, t) || b.ss.tokenCombatError(scene, t) != nil || !reactionFrameSupported(a) {
+	if r == nil || r.Help != nil || r.Trigger == "before_exit" || t.ID == "" || t.ID != scene.Initiative.Active || req.CharacterID != t.CharacterInstanceID || req.Target != nil || req.TargetTokenID != "" || req.Point != nil || !peerCanControlToken(peer, t) || b.ss.tokenCombatError(scene, t) != nil || !reactionFrameSupported(a) {
 		return fmt.Errorf("Подготовка доступна только в свой ход для разрешённого действия")
 	}
 	if len(scene.Preparations) >= maxPreparedActions || slices.ContainsFunc(scene.Preparations, func(v preparedAction) bool { return v.Request.CharacterID == t.CharacterInstanceID }) {
@@ -531,6 +544,9 @@ func (c *reactionFilterContext) evaluate(owner, target Token, program *Expressio
 		return exprValue{}, false
 	}
 	bindings := make(map[string]any, len(actorStats)+len(targetStats))
+	if scene := c.ss.Scenes[c.ss.CombatSceneID]; scene != nil {
+		bindings["combat.turn"] = scene.Initiative.TurnID
+	}
 	for address, value := range actorStats {
 		bindings[address] = value
 	}
@@ -572,7 +588,7 @@ func reactionTargetMatches(ss *Session, owner, target Token, r *reactionRule) bo
 // A defensive response may also answer a genuine enemy reaction on the
 // owner's turn, never the creation of the preparation itself.
 func preparationArmed(scene *Scene, p preparedAction, r *reactionRule) bool {
-	return r.Trigger == "defend" || scene.Initiative.TurnID != p.Turn && scene.Initiative.Active != p.Request.ActorTokenID
+	return r.Trigger == "before_exit" || r.Trigger == "defend" || scene.Initiative.TurnID != p.Turn && scene.Initiative.Active != p.Request.ActorTokenID
 }
 
 func inPreparedZone(scene *Scene, p preparedAction, r *reactionRule, t Token) bool {
@@ -642,19 +658,24 @@ func firstPathEntry(cuts []float64, predicate func(float64) bool) (float64, bool
 }
 
 type preparedEvent struct {
-	ID       string
-	Fraction float64
+	ID        string
+	Fraction  float64
+	Before    bool
+	Intrinsic *preparedAction
 }
 
 func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []preparedEvent {
-	if len(scene.Preparations) == 0 || path.From.X == path.To.X && path.From.Y == path.To.Y {
+	if b.ss.CombatSceneID != scene.ID || path.From.X == path.To.X && path.From.Y == path.To.Y {
 		return nil
 	}
-	var events []preparedEvent
-	filters := reactionFilterContext{ss: b.ss}
+	events := b.exitEvents(scene, path)
+	if len(scene.Preparations) == 0 {
+		sortReactionEvents(b.ss, scene, events)
+		return events
+	}
 	ignoreHeading := scene.ObstacleSettings.FieldOfView && ignoresPreparedHeading(b.ss, scene)
 	for _, p := range scene.Preparations {
-		if slices.Contains(b.maneuver.ReactionSeen, p.ID) {
+		if b.maneuver != nil && slices.Contains(b.maneuver.ReactionSeen, p.ID) {
 			continue
 		}
 		_, owner, r, ok := preparationOwner(b.ss, scene, p)
@@ -673,7 +694,7 @@ func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []prepare
 			q = max(0, min(1, ((p.X-path.From.X)*dx+(p.Y-path.From.Y)*dy)/length))
 		}
 		near := path.at(q)
-		if math.Hypot(near.X-p.X, near.Y-p.Y) > radius+1e-8 || !filters.matches(owner, path.From, r) {
+		if math.Hypot(near.X-p.X, near.Y-p.Y) > radius+1e-8 {
 			continue
 		}
 		cuts := radialPathCuts([]float64{0, 1}, path, p.X, p.Y, radius, p.Heading, r.Angle)
@@ -687,41 +708,51 @@ func (b *effectClockBatch) reactionEvents(scene *Scene, path auraPath) []prepare
 			cuts = append(cuts, pass.cuts(path, nil)...)
 			predicate = func(f float64) bool { return zone(f) && pass.sees(owner, path.at(f)) }
 		}
-		f, ok := firstPathEntry(cuts, predicate)
+		var f float64
+		if r.Trigger == "exit" {
+			f, ok = firstPathExit(cuts, zone)
+		} else {
+			f, ok = firstPathEntry(cuts, predicate)
+		}
 		if ok && (!r.Visibility || r.Trigger == "appearance" || pass.sees(owner, path.at(f))) {
-			events = append(events, preparedEvent{p.ID, f})
+			events = append(events, preparedEvent{ID: p.ID, Fraction: f, Before: r.Trigger == "exit"})
 		}
 	}
-	slices.SortFunc(events, func(a, c preparedEvent) int {
-		if d := cmp.Compare(a.Fraction, c.Fraction); d != 0 {
-			return d
-		}
-		return comparePreparations(b.ss, scene, a.ID, c.ID)
-	})
+	sortReactionEvents(b.ss, scene, events)
 	return events
 }
-func comparePreparations(ss *Session, scene *Scene, a, c string) int {
-	x, _ := preparedByID(scene, a)
-	y, _ := preparedByID(scene, c)
-	rx := ss.Ruleset.actionPlans[x.Request.ActionID].reaction
-	ry := ss.Ruleset.actionPlans[y.Request.ActionID].reaction
-	if rx != nil && ry != nil {
-		if d := cmp.Compare(ry.Priority, rx.Priority); d != 0 {
+
+func sortReactionEvents(ss *Session, scene *Scene, events []preparedEvent) {
+	// Build an initiative index only if contacts actually tie.
+	var ranks map[string]int
+	slices.SortFunc(events, func(a, b preparedEvent) int {
+		if d := cmp.Compare(a.Fraction, b.Fraction); d != 0 {
 			return d
 		}
-	}
-	rank := func(t string) int {
-		for i, e := range scene.Initiative.Entries {
-			if e.TokenID == t {
-				return i
+		if a.Before != b.Before {
+			if a.Before {
+				return -1
+			}
+			return 1
+		}
+		x, y := a.source(scene), b.source(scene)
+		rx, ry := ss.Ruleset.actionPlans[x.Request.ActionID].reaction, ss.Ruleset.actionPlans[y.Request.ActionID].reaction
+		if rx != nil && ry != nil {
+			if d := cmp.Compare(ry.Priority, rx.Priority); d != 0 {
+				return d
 			}
 		}
-		return len(scene.Initiative.Entries)
-	}
-	if d := cmp.Compare(rank(x.Request.ActorTokenID), rank(y.Request.ActorTokenID)); d != 0 {
-		return d
-	}
-	return cmp.Compare(a, c)
+		if ranks == nil {
+			ranks = make(map[string]int, len(scene.Initiative.Entries))
+			for i, e := range scene.Initiative.Entries {
+				ranks[e.TokenID] = i
+			}
+		}
+		if d := cmp.Compare(ranks[x.Request.ActorTokenID], ranks[y.Request.ActorTokenID]); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
 }
 
 // A suspended frame is server-owned; the client only receives an offer or a
@@ -754,6 +785,8 @@ func bindReactionParameters(bindings map[string]any, r *reactionRule, p *reactio
 }
 
 type reactionFrame struct {
+	Intrinsic     *preparedAction `json:",omitempty"`
+	SourceObject  string          `json:",omitempty"`
 	Deadline      time.Time
 	Parameters    reactionParameters
 	PreparationID string
@@ -799,7 +832,7 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 	p := reactionPeer(ss, scene, f)
 	req := f.Request
 	plan := ss.Ruleset.actionPlans[req.ActionID]
-	if p.member == nil || p.member.Revoked || !reactionFrameSupported(plan) {
+	if p.member == nil || p.member.Revoked || !sceneVisible(scene, p.member) || f.Intrinsic == nil && !reactionFrameSupported(plan) {
 		return nil, fmt.Errorf("Действие недоступно")
 	}
 	a := audienceForAction(ss, p)
@@ -852,29 +885,45 @@ func reactionPrice(ss *Session, scene *Scene, f reactionFrame) ([]actionModeCost
 	return costs, nil
 }
 
-func (m *combatManeuver) offerReaction(scene *Scene, ss *Session, p preparedAction, target Token) bool {
-	if _, ok := preparedByID(scene, p.ID); !ok {
-		return false
+func reactionCandidate(scene *Scene, ss *Session, p preparedAction, target Token) *reactionFrame {
+	intrinsic := ss.Ruleset.actionPlans[p.Request.ActionID].reaction
+	if _, ok := preparedByID(scene, p.ID); !ok && (intrinsic == nil || intrinsic.Trigger != "before_exit") {
+		return nil
 	}
 	owner, t, r, ok := preparationOwner(ss, scene, p)
 	if !ok || !preparationArmed(scene, p, r) || !reactionTarget(ss, scene, t, target, r) || !reactionTargetMatches(ss, t, target, r) || r.spatialTrigger() && r.Visibility && !reactionSees(ss, scene, t, target) {
-		return false
+		return nil
 	}
 	reg, err := rollRegistry(ss)
 	if err != nil {
-		return false
+		return nil
 	}
 	policy, _ := r.policy(ss, t, ActionSource{ActionID: p.Request.ActionID, SourceID: p.Request.SourceID}, reg)
 	if policy == "manual" || policy == "ask" && automaticSide(scene, checkSide{TokenID: t.ID}) {
-		return false
+		return nil
 	}
 	f := reactionFrame{PreparationID: p.ID, Owner: owner.ID, Request: reactionRequest(ss, p, target), Reaction: true, Auto: policy == "auto", TargetToken: target.ID}
+	if r.Trigger == "before_exit" {
+		f.PreparationID = ""
+		f.Intrinsic = &p
+		f.SourceObject = preferenceContext(ss, t, ActionSource{ActionID: p.Request.ActionID, SourceID: p.Request.SourceID}, reg).Object
+	}
 	f.Parameters = reactionParameters{Radius: p.Radius, MaxRadius: r.Radius, MinRadius: r.MinRadius, Angle: r.Angle, Distance: math.Hypot(target.X-t.X, target.Y-t.Y) * scene.MapTools.Calibration.MetersPerUnit, Active: true}
 	if reactionPreflight(ss, scene, f) != nil {
+		return nil
+	}
+	return &f
+}
+
+func (m *combatManeuver) offerReaction(scene *Scene, ss *Session, p preparedAction, target Token) bool {
+	f := reactionCandidate(scene, ss, p, target)
+	if f == nil {
 		return false
 	}
+	r := ss.Ruleset.actionPlans[p.Request.ActionID].reaction
+	t := scene.Tokens[p.Request.ActorTokenID]
 	m.Version++
-	m.Wait = &maneuverWait{Reaction: &f, Responder: owner.ID, Action: f.Request.ActionID, Event: auraEvent{Source: target, Target: t, Reason: r.Trigger}}
+	m.Wait = &maneuverWait{Reaction: f, Responder: f.Owner, Action: f.Request.ActionID, Event: auraEvent{Source: target, Target: t, Reason: r.Trigger}}
 	if !f.Auto {
 		m.Wait.Reaction.Deadline = ss.gameNow(scene.ID, time.Now()).Add(r.Timeout)
 	}
@@ -927,9 +976,7 @@ func defensivePreparation(ss *Session, scene *Scene, f reactionFrame) (preparedA
 }
 
 func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionFrame, roll bool, rng dice.DiceRNG) (*actionProgress, error) {
-	if err := reactionPreflight(b.ss, scene, f); err != nil {
-		return nil, err
-	}
+	// answerPrepared has just checked the live target, price and source.
 	p := reactionPeer(b.ss, scene, f)
 	ctx := &actionCallContext{reaction: f.Reaction, reservation: f.PreparationID, manual: !f.Auto && (f.Reaction && !b.ss.auraNPC(scene.Tokens[f.Request.ActorTokenID]) || b.ss.CombatSettings.ActionRollMode == "manual"), limits: &actionCompoundState{}}
 	ctx.eventTargetTokenID = f.eventTargetTokenID(b.ss, scene, b.ss.Ruleset.actionPlans[f.Request.ActionID].reaction)
@@ -1001,8 +1048,24 @@ func (m *combatManeuver) reactionFrameValid(ss *Session, scene *Scene, f reactio
 	if m.RegistryRevision != ss.RegistryRevision || m.Turn != scene.Initiative.TurnID || ss.CombatSceneID != scene.ID {
 		return false
 	}
+	if f.Intrinsic != nil {
+		return m.validExit(ss, scene, f)
+	}
 	if f.Progress != nil {
-		return ss.gameNow(scene.ID, time.Now()).Before(f.Progress.Deadline)
+		if compoundContextInvalid(ss, f.Progress, time.Now()) != "" {
+			return false
+		}
+		if f.PreparationID != "" {
+			owner, target := scene.Tokens[f.Request.ActorTokenID], scene.Tokens[f.TargetToken]
+			r := ss.Ruleset.actionPlans[f.Request.ActionID].reaction
+			if r == nil || !reactionTarget(ss, scene, owner, target, r) || !reactionTargetMatches(ss, owner, target, r) {
+				return false
+			}
+			if r.spatialTrigger() && (!sameManeuverPoint(target, m.Path.at(m.Fraction)) || r.Visibility && !reactionSees(ss, scene, owner, target)) {
+				return false
+			}
+		}
+		return true
 	}
 	if f.PreparationID == "" {
 		return true
@@ -1024,7 +1087,11 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 	answer := c.ManeuverAnswer
 	gm := memberIsGM(p.member) && !p.playerPreview
 	t := scene.Tokens[f.Request.ActorTokenID]
-	if !gm && (p.member.ID != f.Owner || !peerCanControlToken(p, t)) || gm && p.member.ID != f.Owner && answer.Choice == "accept" {
+	nested := f.Intrinsic != nil && f.Progress != nil
+	if nested != (answer.Input != nil) || nested && (answer.Cancel || answer.Choice != "") {
+		return from, errActionStepStale
+	}
+	if !nested && (!gm && (p.member.ID != f.Owner || !peerCanControlToken(p, t)) || gm && p.member.ID != f.Owner && answer.Choice == "accept") {
 		return from, fmt.Errorf("Реакция назначена другому участнику")
 	}
 	if f.Progress != nil || w.Event.Reason == "execute" {
@@ -1051,7 +1118,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 					}
 				}
 			}
-			progress, err := b.runReactionFrame(scene, s, f, f.Progress != nil, rng)
+			progress, err := b.runMovementReply(scene, s, f, p, c, rng)
 			if err != nil {
 				return from, err
 			}
@@ -1082,7 +1149,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 		// Recheck the attack after the defensive result; invalidated attacks do not pay.
 		if m.reactionFrameValid(b.ss, scene, root) && reactionPreflight(b.ss, scene, root) == nil {
 			attackCheck := len(b.checks)
-			progress, err := b.runReactionFrame(scene, s, root, false, rng)
+			progress, err := b.runMovementReply(scene, s, root, p, c, rng)
 			if err != nil {
 				return from, err
 			}
@@ -1091,6 +1158,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 			}
 			if progress != nil {
 				root.Progress = progress
+				root.Deadline = time.Time{}
 				m.waitFrame(scene, root)
 				return from, nil
 			}
@@ -1123,7 +1191,7 @@ func (b *effectClockBatch) answerPrepared(scene *Scene, s *Server, p *peer, c Co
 		m.Stopped = true
 		return from, nil
 	}
-	return b.advanceManeuver(scene, from, nil)
+	return b.advanceManeuver(scene, from, nil, nil)
 }
 
 // Automatic responses use the same validated frame and movement prefix as
@@ -1140,7 +1208,7 @@ func (b *effectClockBatch) autoPrepared(scene *Scene, s *Server, at Token) (Toke
 	}()
 	for n := 0; n < maxManeuverBoundaries; n++ {
 		m := b.maneuver
-		if m.Wait == nil || m.Wait.Reaction == nil || !m.Wait.Reaction.Auto {
+		if m.Wait == nil || m.Wait.Reaction == nil || !m.Wait.Reaction.Auto || m.Wait.Reaction.Progress != nil && m.Wait.Reaction.Intrinsic != nil {
 			return at, nil
 		}
 		f := *m.Wait.Reaction

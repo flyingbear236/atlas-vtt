@@ -156,7 +156,12 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	if progress == nil && input.StepID == "turn-prompt" {
 		return s.answerTurnAction(session, p, c, stream, digest)
 	}
-	if progress == nil || progress.SceneID != p.sceneID {
+	return s.prepareProgressStep(session, p, c, stream, digest, progress, nil)
+}
+
+func (s *Server) prepareProgressStep(session *Session, p *peer, c Command, stream, digest string, progress *actionProgress, reply *reactionFrame) (*actionCommit, error) {
+	input := c.ActionStep
+	if progress == nil || progress.SceneID != p.sceneID || progress.ID != input.ExecutionID {
 		return nil, errActionProgressGone
 	}
 	active := activeActionProgress(progress)
@@ -231,6 +236,10 @@ func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream,
 	}
 	if reason := compoundContextInvalid(session, progress, time.Now()); reason != "" {
 		return s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, reason, "interrupted"), nil
+	}
+	if reply != nil {
+		a.movementReply = reply
+		a.eventTargetTokenID = reply.eventTargetTokenID(session, a.scene, session.Ruleset.actionPlans[request.ActionID].reaction)
 	}
 	if err := a.validateActionActorTarget(request); err != nil {
 		if errors.Is(err, errActionTargetRejected) {

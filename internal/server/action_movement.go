@@ -72,6 +72,7 @@ func parseActionMovement(raw any, body map[string]any, selector string) (*action
 // The rule holds the independent identities needed to resume a paid prefix.
 type actionMovementCause struct {
 	Kind, Action, Source, ActorToken, Actor, Payer string
+	Mode                                           string `json:",omitempty"`
 	Requested                                      geom.ScenePoint
 }
 
@@ -90,6 +91,7 @@ type actionMovement struct {
 }
 
 type ruleMovementCommit struct {
+	server          *Server
 	direct          bool
 	scene           *Scene
 	clock           *effectClockBatch
@@ -163,7 +165,7 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 		return nil, errRuleMovement
 	}
 	move := &actionMovement{
-		cause: actionMovementCause{Kind: rule.kind, Action: req.ActionID, Source: req.SourceID, ActorToken: actor.ID, Actor: actor.CharacterInstanceID, Requested: requested},
+		cause: actionMovementCause{Kind: rule.kind, Mode: req.ModeID, Action: req.ActionID, Source: req.SourceID, ActorToken: actor.ID, Actor: actor.CharacterInstanceID, Requested: requested},
 		path:  auraPath{From: old, To: old},
 	}
 	move.path.To.X, move.path.To.Y = to.X, to.Y
@@ -180,6 +182,26 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 		}
 	}
 	return move, nil
+}
+
+// A walk may spend a reaction instead of movement. Recheck the selected
+// mode after an interruption without charging the action a second time.
+func (m *combatManeuver) canContinueWalk(ss *Session, scene *Scene, author *Member, actor Token) bool {
+	c := m.Cause
+	if c.Kind != "walk" || c.Mode == "" {
+		return true
+	}
+	plan := ss.Ruleset.actionPlans[c.Action]
+	mode, err := plan.mode(c.Mode)
+	if err != nil {
+		return false
+	}
+	req := ActionExecutionRequest{ActorTokenID: actor.ID, CharacterID: c.Actor, SourceID: c.Source, ActionID: c.Action, ModeID: c.Mode, Point: &ActionMapPoint{FloorID: actor.FloorID, ScenePoint: c.Requested}}
+	var run actionExecution
+	if run.prepare(ss, scene.ID, author, req, nil) != nil {
+		return false
+	}
+	return mode.check(&ExpressionFrame{Bindings: run.frame.Bindings}) == nil
 }
 
 func (scene *Scene) ruleMovementPrefix(floor string, from, to geom.ScenePoint, limits tokenMovementLimits) geom.ScenePoint {
@@ -268,11 +290,17 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 		}
 	} else {
 		var err error
-		next, err = b.advanceManeuver(scene, move.path.From, nil)
+		next, err = b.advanceManeuver(scene, move.path.From, nil, nil)
+		if err == nil && b.maneuver.Wait != nil && b.maneuver.Wait.Reaction != nil {
+			if m.preparationScene == nil {
+				m.preparationScene, m.previousPreparations = scene, scene.Preparations
+			}
+			next, err = b.autoPrepared(scene, stage.server, next)
+		}
 		if err != nil {
 			return err
 		}
-		if auraPoint(next) == auraPoint(move.path.From) && b.maneuver.Wait == nil && !b.maneuver.Choice {
+		if auraPoint(next) == auraPoint(move.path.From) && b.maneuver.Wait == nil && !b.maneuver.Choice && !b.maneuver.Stopped {
 			return errRuleMovement
 		}
 	}

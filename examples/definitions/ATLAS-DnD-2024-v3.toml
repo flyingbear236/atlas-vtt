@@ -199,6 +199,11 @@ name = "Скрытая атака"
 default = false
 ui = {tab="stats", section="Расчёт", order=50, view="list", visibility="technical"}
 
+[stat.disengage_turn]
+name = "Ход с Отходом"
+default = ""
+ui = {tab="stats", section="Расчёт", visibility="technical"}
+
 [stat.sneak_turn]
 name = "Последний ход со скрытой атакой"
 default = ""
@@ -1116,7 +1121,10 @@ description = "До конца вашего хода движение не пр�
 tags = ["action.move"]
 ui = {tab="actions", section="Тактика", order=65, view="list"}
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
-message = "{actor.name} · Отход. До конца вашего хода движение не провоцирует атак."
+steps = [
+  {id="protect", kind="apply", next="done", apply={path="actor.stat.disengage_turn.base", formula="combat.turn"}, message = "{actor.name} · Отход. До конца вашего хода движение не провоцирует атак."},
+  {id="done", kind="finish"}
+]
 
 [action.common.dodge]
 name = "Уклонение"
@@ -1349,7 +1357,10 @@ name = "Отход · бонусное"
 description = "Проворное бегство гоблина. Сохраняет основное действие."
 tags = ["action.move"]
 modes.use = {name="Выполнить", cost={bonus=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
-message = "{actor.name} отходит бонусным действием и до конца хода не провоцирует атак движением."
+steps = [
+  {id="protect", kind="apply", next="done", apply={path="actor.stat.disengage_turn.base", formula="combat.turn"}, message = "{actor.name} отходит бонусным действием и до конца хода не провоцирует атак движением."},
+  {id="done", kind="finish"}
+]
 
 [action.nimble.slink]
 name = "Спрятаться · бонусное"
@@ -1866,7 +1877,7 @@ name = "Длинный меч"
 description = "1к8, рубящий урон. Одной рукой. Мастерство воина даёт цели помеху на следующую атаку до начала следующего хода воина."
 tags = ["item.melee_weapon"]
 damage = "1d8"
-actions = ["action.weapon_melee"]
+actions = ["action.weapon_melee", "action.opportunity_blade"]
 action_ui."action.weapon_melee" = {name="Длинный меч", description="До 5 футов. 1к8, рубящий урон. Одной рукой. Мастерство воина даёт цели помеху на следующую атаку до начала следующего хода воина."}
 strike = "Длинный меч"
 damage_kind = "рубящий"
@@ -1926,7 +1937,7 @@ name = "Скимитар"
 description = "1к6, рубящий урон. У гоблина-воителя ещё 1к4 с преимуществом."
 tags = ["item.melee_weapon"]
 damage = "1d6"
-actions = ["action.weapon_melee"]
+actions = ["action.weapon_melee", "action.opportunity_blade"]
 action_ui."action.weapon_melee" = {name="Скимитар", description="До 5 футов. 1к6, рубящий урон. У гоблина-воителя ещё 1к4 с преимуществом."}
 strike = "Скимитар"
 damage_kind = "рубящий"
@@ -2759,13 +2770,14 @@ reaction = {trigger="check", only=true, targets="recipient", kind="attack", tag=
 
 [action.opportunity_blade]
 name = "Атака по возможности"
-description = "ГМ подтверждает выход видимой цели из досягаемости. Выберите её в пределах 5 футов до перемещения. Атака тратит реакцию текущего хода."
+description = "Перед выходом видимого противника за 5 футов можно потратить реакцию на удар. Толчок, перенос и Отход не провоцируют. Вручную выберите цель до выхода по согласованию с ГМ."
 tags = ["action.melee"]
 target = "select(character)"
 off_turn = true
 range = {formula="source.reach", unit="ft"}
 spatial_category = "melee"
-modes.use = {name="Выполнить", cost={reactive_charge=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+reaction = {trigger="before_exit", radius=1.524, targets="opposite", target_when="stat.hp.can_act AND target.stat.disengage_turn != combat.turn", policies=["manual","ask","auto"], policy="ask", timeout=15}
+modes.use = {name="Ударить вручную", cost=[{reaction=1},{reactive_charge=1}], requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
 steps = [
   {id="target", kind="target", next="attack"},
   {id="attack", kind="call", name="Удар оружием", source="same", target="same", commit="each", candidates=[{id="run", name="Удар оружием", action="action.weapon", args={far=false, melee=true, label="source.strike"}, inherit_source=true}], next="done"},
@@ -2774,7 +2786,7 @@ steps = [
 
 [object.marilith_blade]
 name = "Клинок марилит"
-description = "1к8 рубящего урона плюс Сила. Для атаки по возможности момент выхода подтверждает ГМ."
+description = "1к8 рубящего урона плюс Сила. Атака по возможности и парирование тратят одну общую реакцию."
 tags = ["item.melee_weapon"]
 damage = "1d8"
 actions = ["action.weapon_melee", "action.opportunity_blade"]

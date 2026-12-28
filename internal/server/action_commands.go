@@ -118,6 +118,7 @@ func peerCanReadTrace(p *peer) bool {
 }
 
 type actionAudience struct {
+	movementReply             *reactionFrame
 	offMapActor, offMapTarget string
 	session                   *Session
 	peer                      *peer
@@ -670,7 +671,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		if result.Plan.movement.cause.Kind != "place" {
 			sight = s.newManeuverSight(session, a.scene, result.Plan.movement.path.From)
 		}
-		commit.movement = &ruleMovementCommit{sight: sight, clock: &effectClockBatch{ss: session, clockTime: c.at, sight: sight}}
+		commit.movement = &ruleMovementCommit{server: s, sight: sight, clock: &effectClockBatch{ss: session, clockTime: c.at, sight: sight}}
 	}
 	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
 		outcomes := result.Outcomes
@@ -730,6 +731,30 @@ func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change Ac
 	return a.seesCharacter(change.Instance.CharacterID, true)
 }
 
+func (progress *actionProgress) armDecision() {
+	active := activeActionProgress(progress)
+	var deadline time.Time
+	if check := active.Check; check != nil && check.Generation == 0 {
+		check.Generation = progress.Version
+		deadline = check.Deadline
+	}
+	if active.Decision != nil {
+		deadline = active.Decision.Deadline
+	}
+	if !deadline.IsZero() {
+		// A new request may open near the end of its parent's lifetime.
+		// Leave room for the timeout to finish before the frame expires.
+		for frame := progress; frame != nil; frame = frame.Call.Child {
+			if limit := deadline.Add(time.Minute); frame.Deadline.Before(limit) {
+				frame.Deadline = limit
+			}
+			if frame.Call == nil {
+				break
+			}
+		}
+	}
+}
+
 func (m *actionCommit) apply(session *Session) {
 	if m.turnAction != nil {
 		m.previousInitiative = m.turnScene.Initiative
@@ -743,27 +768,7 @@ func (m *actionCommit) apply(session *Session) {
 		return
 	}
 	if m.progress != nil {
-		active := activeActionProgress(m.progress)
-		var deadline time.Time
-		if check := active.Check; check != nil && check.Generation == 0 {
-			check.Generation = m.progress.Version
-			deadline = check.Deadline
-		}
-		if active.Decision != nil {
-			deadline = active.Decision.Deadline
-		}
-		if !deadline.IsZero() {
-			// A new request may open near the end of its parent's lifetime.
-			// Leave room for the timeout to finish before the frame expires.
-			for frame := m.progress; frame != nil; frame = frame.Call.Child {
-				if limit := deadline.Add(time.Minute); frame.Deadline.Before(limit) {
-					frame.Deadline = limit
-				}
-				if frame.Call == nil {
-					break
-				}
-			}
-		}
+		m.progress.armDecision()
 		m.previousProgress = session.PendingActions[m.progress.ID]
 		if m.progress.Status == "waiting" {
 			if session.PendingActions == nil {

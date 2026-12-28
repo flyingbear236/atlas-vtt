@@ -79,7 +79,12 @@ func TestPreparedEntryFreeTurnAllowsTargetOutsideCurrentSight(t *testing.T) {
 	testPreparedEntry(t, preparedEntryOptions{automatic: true, freeLook: true})
 }
 
+func TestPreparedExit(t *testing.T) {
+	testPreparedEntry(t, preparedEntryOptions{exit: true})
+}
+
 type preparedEntryOptions struct {
+	exit                                        bool
 	automatic, endTurn, freeLook, leavePosition bool
 }
 
@@ -92,6 +97,9 @@ func testPreparedEntry(t *testing.T, options preparedEntryOptions) {
 	}
 	angle := 360
 	trigger := "enter"
+	if options.exit {
+		trigger = "exit"
+	}
 	if options.freeLook {
 		angle, trigger = 90, "appearance"
 		ss.VisionVisual = &vision.VisionVisualSettings{AngleOverride: 90}
@@ -208,6 +216,18 @@ actions = ["action.ready_test"]
 	// staying inside nor leaving it creates a fresh entry.
 	for i, x := range []float64{46, 38} {
 		s.command(ss, p, movementCommand(sc, sc.Tokens["a"], uint64(i+1), x, 0))
+		if options.exit && i == 1 {
+			if sc.Maneuver == nil || sc.Maneuver.Wait.Event.Reason != "exit" || math.Abs(sc.Tokens["a"].X-40) > 1e-6 || rng.next != 0 {
+				t.Fatal("missing departure")
+			}
+			answer := exitAnswer(ss, sc, 1, "accept")
+			s.command(ss, guardPeer, answer)
+			s.command(ss, guardPeer, answer)
+			if sc.Maneuver != nil || sc.Tokens["a"].X != 38 || rng.next != 1 || len(sc.Preparations) != 0 || ss.CharacterInstances["guard"].ResourceCurrent["movement"].Integer() != 8944 {
+				t.Fatal("exit answer", rng.next, ss.Receipts)
+			}
+			return
+		}
 		if sc.Maneuver != nil || math.Abs(sc.Tokens["a"].X-x) > 1e-6 || len(sc.Preparations) != 1 {
 			t.Fatalf("existing occupant/exit paused at %v", x)
 		}

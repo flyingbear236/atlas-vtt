@@ -279,7 +279,7 @@ func previewReactionPayment(action compiledAction, costs [][]actionCostEntry, bi
 
 func reactionRadiusPreviews(ruleset RulesetSnapshot, actionID string, action compiledAction, bindings map[string]any, state EffectiveCharacter, registry EffectiveRegistry, item InventoryItem) []reactionRadiusQuote {
 	r := action.reaction
-	if r == nil || r.Help != nil {
+	if r == nil || r.Help != nil || r.Trigger == "before_exit" {
 		return nil
 	}
 	intervals := 0

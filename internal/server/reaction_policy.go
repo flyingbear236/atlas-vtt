@@ -49,7 +49,7 @@ func (r *reactionRule) parsePolicies(f map[string]any) error {
 			}
 			r.Policies = append(r.Policies, mode)
 		}
-	} else if r.Trigger == "check" || f["policy"] != nil {
+	} else if r.Trigger == "check" || r.Trigger == "before_exit" || f["policy"] != nil {
 		r.Policies = []string{"manual", "ask"}
 	} else {
 		r.Policy = "ask"

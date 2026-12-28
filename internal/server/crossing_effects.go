@@ -364,6 +364,9 @@ func (s *Server) sendMovementPreview(ss *Session, p *peer, c Command) {
 	reason := ""
 	if err != nil {
 		reason = err.Error()
+	} else if ss.Ruleset.exitRadius > 0 && scene.Maneuver == nil {
+		path := maneuverPath(scene.Tokens[c.Token.ID], c)
+		result.Exit = previewExit(ss, scene, p, path)
 	}
 	s.send(p, map[string]any{"type": "movementPreview", "sceneId": scene.ID, "nonce": c.MovementPreviewID, "result": result, "reason": reason})
 }

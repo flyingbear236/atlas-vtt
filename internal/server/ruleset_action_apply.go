@@ -441,6 +441,9 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 		visiting[id] = true
 		defer delete(visiting, id)
 		parent := plans[id]
+		parent.unsafeMovementReply = slices.ContainsFunc(parent.consequenceBlocks(), func(b actionConsequences) bool {
+			return b.area != nil || b.door != ""
+		})
 		height := 1
 		for _, step := range parent.steps {
 			parent.hasChoice = parent.hasChoice || step.kind == "choice" ||
@@ -450,6 +453,7 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 				continue
 			}
 			parent.hasChoice = parent.hasChoice || step.call.asks()
+			parent.unsafeMovementReply = parent.unsafeMovementReply || step.call.asks()
 			for _, candidate := range step.call.candidates {
 				child, ok := plans[candidate.actionID]
 				if !ok {
@@ -463,11 +467,15 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 					return 0, err
 				}
 				resolved := plans[candidate.actionID]
+				parent.unsafeMovementReply = parent.unsafeMovementReply || resolved.unsafeMovementReply
 				parent.inheritsSource = parent.inheritsSource || step.call.source == "same" && (candidate.inheritedObjects != nil || resolved.inheritsSource)
 				parent.hasChoice = parent.hasChoice || resolved.hasChoice
 				parent.hasStagedRoll = parent.hasStagedRoll || resolved.hasStagedRoll
 				height = max(height, next+1)
 			}
+		}
+		if r := parent.reaction; r != nil && r.Trigger == "before_exit" && (parent.callOnly || parent.unsafeMovementReply || len(parent.modes) > 1 || r.TargetFilter != nil && r.TargetFilter.UsesRandom) {
+			return 0, fmt.Errorf("action.%s: before_exit requires a deterministic filter, one execution mode, fixed calls and no map writes", id)
 		}
 		if height > maxActionCallDepth {
 			return 0, fmt.Errorf("action.%s exceeds call depth %d", id, maxActionCallDepth)

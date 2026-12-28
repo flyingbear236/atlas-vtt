@@ -766,22 +766,42 @@ func TestCheckPreparationCS2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Variant of the same AWP. Only the event changes, the weapon,
+	// preparation price and payment on firing are identical.
+	source := string(files[path])
+	start := strings.Index(source, "[action.gun.camp_awp]")
+	if start < 0 {
+		t.Fatal("missing AWP")
+	}
+	files[path] = []byte(source[:start] + strings.Replace(source[start:], `trigger = "appearance"`, `trigger = "exit"`, 1))
+	onExit, err := importWorkingDND(t, base, files)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
+		exit                       bool
 		action, item               string
 		radius, prepare, execution float64
 		ammo                       int64
 	}{
-		{"gun.camp_awp", "awp_1", 15, 1, 3.5, 5},
-		{"gun.camp_awp", "awp_1", 60, 3, 3.5, 5},
-		{"gun.riposte", "glock_2", 0, 1.5, 2, 20},
+		{false, "gun.camp_awp", "awp_1", 15, 1, 3.5, 5},
+		{true, "gun.camp_awp", "awp_1", 15, 1, 3.5, 5},
+		{false, "gun.camp_awp", "awp_1", 60, 3, 3.5, 5},
+		{false, "gun.riposte", "glock_2", 0, 1.5, 2, 20},
 	} {
-		t.Run(fmt.Sprint(tc.action, tc.radius), func(t *testing.T) {
+		name := fmt.Sprint(tc.action, tc.radius)
+		rules := rs
+		if tc.exit {
+			name += "_exit"
+			rules = onExit
+		}
+		t.Run(name, func(t *testing.T) {
 			f := newDiceCommandFixture(t)
 			s, ss, sc := f.server, f.session, f.sceneA
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			ss.AppearancePacks = base.session.AppearancePacks
-			reg := r1Install(t, f, rs, "t_sniper", "ct_support")
+			reg := r1Install(t, f, rules, "t_sniper", "ct_support")
 			sc.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: .1, CellSize: 5}
 			sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a", Score: 20}, {TokenID: "victim", Score: 10}}
 			actor, enemy := sc.Tokens["token-a"], sc.Tokens["victim"]
@@ -804,7 +824,7 @@ func TestCheckPreparationCS2(t *testing.T) {
 			if err := b.prepareReaction(sc, owner, cmd); err != nil {
 				t.Fatal(err)
 			}
-			rule := rs.actionPlans[tc.action].reaction
+			rule := rules.actionPlans[tc.action].reaction
 			if rule.Policy != "auto" || len(rule.Policies) != 1 || rule.Reserve || rule.Uses != 1 || tc.radius > 0 && (rule.Angle != 3 || rule.MinRadius != 15 || rule.Radius != 60) || tc.radius == 0 && rule.Visibility {
 				t.Fatal(rule)
 			}
@@ -820,7 +840,11 @@ func TestCheckPreparationCS2(t *testing.T) {
 			if tc.radius != 0 {
 				from := enemy
 				from.Y += 20
-				if len(b.reactionEvents(sc, auraPath{from, enemy})) != 1 || len(b.reactionEvents(sc, auraPath{enemy, enemy})) != 0 {
+				to := enemy
+				if tc.exit {
+					from, to = to, from
+				}
+				if len(b.reactionEvents(sc, auraPath{from, to})) != 1 || len(b.reactionEvents(sc, auraPath{enemy, enemy})) != 0 {
 					t.Fatal("appearance boundary")
 				}
 			}
@@ -889,12 +913,22 @@ func TestCheckPreparationCS2(t *testing.T) {
 				}
 				return
 			}
-			if !m.offerReaction(sc, ss, prep, enemy) || !m.Wait.Reaction.Auto {
-				t.Fatal("missing automatic response")
+			from, to := enemy, enemy
+			from.Y += 20
+			if tc.exit {
+				from, to = to, from
 			}
+			sc.Tokens[enemy.ID] = from
+			sc.rebuildRuntime()
 			f.rng.values = []int{1}
-			if _, err := b.autoPrepared(sc, s, enemy); err != nil {
-				t.Fatal(err)
+			move := movementCommand(sc, from, 1, to.X, to.Y)
+			move.CombatMove.Turn = combatMovementTurn(sc)
+			move.BattleContext = ss.combatContext()
+			mover := dndPeer(ss, sc, "bob", enemy.ID)
+			s.command(ss, mover, move)
+			s.command(ss, mover, move)
+			if receipt := ss.Receipts["bob:movement"]; receipt.Error != "" || sc.Maneuver != nil || sc.Tokens[enemy.ID].Y != to.Y {
+				t.Fatal("AWP movement", receipt, sc.Tokens[enemy.ID].Y)
 			}
 			sniper := ss.CharacterInstances["t_sniper"]
 			item, _ := findInventoryItem(effectiveCharacterConfig(sniper, reg), tc.item)

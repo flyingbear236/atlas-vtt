@@ -530,7 +530,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	}
 	// Ignore old realtime previews in combat without producing full-scene
 	// corrections on every pointer event. The final command reports rejection.
-	if c.Type == "move" && (scene.Maneuver != nil || c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || !c.AdministrativeMove && ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0)) {
+	if c.Type == "move" && (scene.Maneuver != nil || c.RealtimeMoveEpoch != scene.RealtimeMoveEpoch || !c.AdministrativeMove && ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0 || ss.Ruleset.exitRadius > 0)) {
 		return
 	}
 	if c.Type == "move" && movementBudgetRequired(ss, scene) && !(c.AdministrativeMove && memberIsGM(p.member) && !p.playerPreview) {
@@ -656,7 +656,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = "Административное перемещение доступно ведущему"
 			break
 		}
-		if c.Type != "combatMove" && (movementBudgetRequired(ss, scene) || ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0)) && !c.AdministrativeMove {
+		if c.Type != "combatMove" && (movementBudgetRequired(ss, scene) || ss.CombatSceneID == scene.ID && (scene.hasAuras() || len(scene.Preparations) > 0 || ss.Ruleset.exitRadius > 0)) && !c.AdministrativeMove {
 			issue = "Используйте боевое перемещение"
 			break
 		}
@@ -731,9 +731,17 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				issue = err.Error()
 				break
 			}
-			if old.CharacterInstanceID != "" && slices.ContainsFunc(crossings, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+			exits := []preparedEvent{}
+			if ss.CombatSceneID == scene.ID && ss.Ruleset.exitRadius > 0 && auraPoint(path.From) != auraPoint(path.To) {
+				exits = (&effectClockBatch{ss: ss}).reactionEvents(scene, path)
+			}
+			if len(exits) > 0 || old.CharacterInstanceID != "" && slices.ContainsFunc(crossings, func(h crossingHit) bool { return h.Rule.Duration != nil }) {
+				if !previewContextMatches(p, c) {
+					issue = previewContextChangedIssue
+					break
+				}
 				moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
-				t, err = moveEffects.beginManeuver(scene, p, c, path, []auraEvent{})
+				t, err = moveEffects.beginValidatedManeuver(scene, p, c, path, []auraEvent{}, exits)
 				if err != nil {
 					issue = err.Error()
 					break

@@ -473,7 +473,27 @@ func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
 	}
 	if m != nil && m.Wait != nil && m.Wait.Reaction != nil && m.RegistryRevision == ss.RegistryRevision {
 		f := m.Wait.Reaction
-		if !f.Deadline.IsZero() && !ss.gameNow(h.Scene, now).Before(f.Deadline) && ss.gameNow(h.Scene, now).Before(h.Deadline) {
+		answer := &maneuverAnswer{ID: m.ID, Version: m.Version, Step: m.step(), Choice: "decline"}
+		clock := ss.gameNow(h.Scene, now)
+		due := !f.Deadline.IsZero() && !clock.Before(f.Deadline)
+		if f.Intrinsic != nil {
+			if f.Progress != nil {
+				active := activeActionProgress(f.Progress)
+				due = (active.Check != nil || active.Decision != nil) && !clock.Before(active.answerDeadline()) || active.Help != nil && active.Help.Waiting && s.helpUnavailable(ss, active)
+				if due {
+					answer.Choice = ""
+					answer.Input = expiredCheckInput(ss, f.Progress, now)
+				}
+			}
+			if !m.reactionFrameValid(ss, sc, *f) {
+				due = true
+				if f.Progress != nil {
+					answer.Choice = ""
+					answer.Input = &actionStepRequest{ExecutionID: f.Progress.ID}
+				}
+			}
+		}
+		if due && clock.Before(h.Deadline) {
 			// Use the ordinary maneuver transaction, including path continuation,
 			// area updates, history and rollback. One bounded stream per campaign.
 			for _, member := range ss.Members {
@@ -482,7 +502,7 @@ func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
 				}
 				const client = "reaction-timeout"
 				p := &peer{session: ss.ID, member: member, sceneID: h.Scene, out: make(chan any, 8)}
-				s.command(ss, p, Command{Type: "maneuverAnswer", Client: client, Seq: ss.Receipts[member.ID+":"+client].Seq + 1, SceneID: h.Scene, at: now, BattleContext: ss.combatContext(), ManeuverAnswer: &maneuverAnswer{ID: m.ID, Version: m.Version, Step: m.step(), Choice: "decline"}})
+				s.command(ss, p, Command{Type: "maneuverAnswer", Client: client, Seq: ss.Receipts[member.ID+":"+client].Seq + 1, SceneID: h.Scene, at: now, BattleContext: ss.combatContext(), ManeuverAnswer: answer})
 				return
 			}
 		}

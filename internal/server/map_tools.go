@@ -65,6 +65,7 @@ func turnPosition(scene *Scene, t Token) initiativePosition {
 }
 
 type initiativeView struct {
+	ExitPreview        bool                    `json:"exitPreview,omitempty"`
 	RealtimeMoveEpoch  uint64                  `json:"realtimeMoveEpoch,omitempty"`
 	Preparations       []preparationView       `json:"preparations,omitempty"`
 	Maneuver           *maneuverView           `json:"maneuver,omitempty"`
@@ -522,6 +523,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
+	out.ExitPreview = out.InCombat && ss.Ruleset.exitRadius > 0
 	out.TurnID = v.TurnID
 	out.RealtimeMoveEpoch = scene.RealtimeMoveEpoch
 	out.SettingsRevision = ss.CombatSettings.Revision

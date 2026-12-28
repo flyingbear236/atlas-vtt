@@ -107,7 +107,10 @@ func (r *actionExecution) recipientCheckTag(p *actionProgress, step actionStep, 
 
 func (o helpOption) controller(ss *Session, p *actionProgress) string {
 	scene := ss.Scenes[p.SceneID]
-	t := scene.Tokens[o.Token]
+	return reactionController(ss, scene, scene.Tokens[o.Token])
+}
+
+func reactionController(ss *Session, scene *Scene, t Token) string {
 	for _, uid := range t.OwnerIDs {
 		if m := ss.Members[uid]; m != nil && !m.Revoked && memberCanControlToken(m, t) && sceneVisible(scene, m) {
 			return uid

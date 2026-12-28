@@ -490,6 +490,10 @@ const actionProgressPanel=new ActionProgressPanel($('stage'),{
  submit:(sceneId,actionStep,progress)=>{
   if(state?.scene.id!==sceneId||previewSwitchPending||state.playerPreview&&pendingActiveSwitch)return false;
   const previewRevision=state.previewRevision||0;
+  if(progress?.movementReply){
+   const {id,version,step}=progress.movementReply;
+   return queueCommand('maneuverAnswer',{sceneId,previewRevision,maneuverAnswer:{id,version,step,input:actionStep}});
+  }
   if(progress?.maneuver){
    const {executionId:id,version,stepId:step,choiceId:choice,cancel}=actionStep;
    return queueCommand('maneuverAnswer',{sceneId,previewRevision,maneuverAnswer:{id,version,step,choice,cancel}});
@@ -3202,7 +3206,7 @@ function reactionSettings(snapshot,choice,rule,actor,unequipped){
   queueCommand('characterReactionSet',{characterId:snapshot.characterId,sceneId:state.scene.id,reactionPolicy:{actionId:choice.actionId,sourceId:choice.sourceId||'',tokenId:actor.id,mode}});
  };
  const hint=document.createElement('small');
- hint.textContent='Для следующих событий. '+(rule.trigger==='check'?(rule.early?'Заявка до броска доступна в HUD во всех режимах. ':''):'Подготовьте действие отдельно. ')+(modes.includes('ask')?'На ответ '+(rule.timeout||8)+' с. ':'')+(rule.strategy==='higher'?'Автоматически остаётся большая грань.':'');
+ hint.textContent='Для следующих событий. '+(rule.trigger==='check'?(rule.early?'Заявка до броска доступна в HUD во всех режимах. ':''):rule.trigger==='before_exit'?(rule.only?'Срабатывает только по событию. ':'Для ручного ответа согласуйте момент до выхода с ГМ. '):'Подготовьте действие отдельно. ')+(modes.includes('ask')?'На ответ '+(rule.timeout||8)+' с. ':'')+(rule.strategy==='higher'?'Автоматически остаётся большая грань.':'');
  control.append(title,select,hint);return control;
 }
 function startReactionPreparation(snapshot,choice,mode,rule){
@@ -3309,6 +3313,11 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
  const content=document.createElement(inspect?'button':'span');content.className='character-source-roll-content';
  content.append(heading);
  const description=presentation?.description||costFields.description;
+ if(rule?.trigger==='before_exit'){
+  const note=document.createElement('small');note.className='muted';
+  note.textContent='При выходе цели из зоны · без подготовки'+(onlyReaction?' · только по событию':' · нажмите для ручного применения');
+  content.append(note);
+ }
  if(costFields.range&&description&&phases.some(hasVariableRollMode)){
   const note=document.createElement('small');note.className='muted';
   const firstSentence=description.split(/(?<=[.!?])\s+/u,1)[0];
@@ -3327,6 +3336,13 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
   const info=document.createElement('div');info.className='character-source-roll-content';
   const note=document.createElement('small');note.className='muted';note.textContent=turnHint;
   info.append(heading,note);row.append(info);if(reference)row.append(reference);
+  return row;
+ }
+ if(rule?.trigger==='before_exit'&&onlyReaction){
+  const info=document.createElement('div');info.className='character-source-roll-content';
+  info.append(...content.childNodes);row.append(info);
+  if(reference)row.append(reference);
+  row.append(reactionSettings(snapshot,choice,rule,actor,unequipped));
   return row;
  }
  if(rule?.trigger==='check'){
@@ -3390,7 +3406,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
  }
  if(summary)formula?.querySelector('.character-formula-uncertain')?.remove();
  if(!onlyReaction&&!phases.length&&!preview?.named?.length)content.append(formula);
- if(rule){
+ if(rule&&rule.trigger!=='before_exit'){
   const compact=document.createElement('span');compact.className='reaction-card-summary';
   const scale=rule.trigger==='defend'?null:localActionTargeting(snapshot,costFields,choice.sourceId,snapshot.actionSelectors?.[id],state).rangeMeters;
   row.refreshReactionCard=()=>{
@@ -3489,7 +3505,7 @@ function renderActionChoiceCard(snapshot,choice,item,chooserOpen=false,fromShort
  if(inspect)row.onclick=event=>{if(!event.target.closest('button,select,input,textarea,a,[data-action-phases]')||(!manual&&!event.target.closest('button,select,input,textarea,a')&&event.target.closest('.action-phase-strip')))execute.click();};
  row.append(content);if(reference)row.append(reference);
  if(chooser)row.append(chooser);
- if(rule&&inspect){
+ if(rule&&rule.trigger!=='before_exit'&&inspect){
   if(prepared){
    const status=document.createElement('small');status.textContent='Подготовлено · ожидание события';content.append(status);
    const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Отменить подготовку';cancel.disabled=!prepared.canCancel||actionProgressPanel.isPending(prepared.id);
@@ -5488,6 +5504,18 @@ function drawSpatialGuide(previewConeDrawn){
  if(g?.combat&&(g.moved||g.blockedPreview)&&status&&state?.tokens?.[g.id]&&g.floorId===currentFloorID){
   const from=g.combat.from,a=guideScreen(from),b=guideScreen(g),token=state.tokens[g.id],r=Math.max(8,token.size*camera.scale/2);
   const hits=traceMovementGuide(state,g.floorId,from,g,{ignoreObstacles:g.ignoreObstacles,areaEntries:status.areaEntries}).hits;
+  const exit=g.crossingPreview?.result?.exit;
+  if(exit&&status.allowed&&g.crossingPreview.key===movementPreviewKey(g)){
+   const source=state.tokens[exit.tokenId];
+   if(source?.floorId===currentFloorID){
+    const t=exit.fraction,point={x:a.x+t*(b.x-a.x),y:a.y+t*(b.y-a.y)};
+    if(!options.visible||options.visible(point)){
+     options.exit={point,center:guideScreen(source)};
+     hits.push({t,name:'Выход из зоны',effects:[{primaryTag:'action.melee',text:exit.melee?'Возможен удар':'Возможен ответ'}]});
+     hits.sort((x,y)=>x.t-y.t);
+    }
+   }
+  }
   let contact=null;
   const collision=g.blockedPreview;
   if(collision&&guidePointVisible(collision.point)){
@@ -5507,6 +5535,13 @@ function drawSpatialGuide(previewConeDrawn){
    options.notice={name:'Перемещение',text:status.reason};
   }else if(contact&&!contact.sources.length)options.notice={name:'Перемещение',text:'Путь перекрыт'};
   spatialGuide.draw(guideModel(a,b,hits,contact,options),options);return;
+ }
+ const pause=state?.initiative?.maneuver,actor=state?.tokens?.[pause?.tokenId];
+ if(pause?.route&&actor?.floorId===currentFloorID){
+  const a=guideScreen(pause.route.from),b=guideScreen(pause.route.to),at=guideScreen(actor);
+  options.radius=actor.size*camera.scale/2;options.color=paint.ok;options.paused=true;
+  const model=guideModel(a,b,[],null,options);model.first=at;
+  spatialGuide.draw(model,options);return;
  }
  if(movementNotice&&state?.scene?.id===movementNotice.scene&&movementNotice.floor===currentFloorID){
   const token=state.tokens?.[movementNotice.id];
@@ -6217,8 +6252,11 @@ function acceptMovementGuides(msg){
  if(changed)invalidateCrossingPreview();
 }
 function requestCrossingPreview(g,now){
- if(g.movementStatus?.reason!=='Расчёт пространственных эффектов'){g.crossingExactCandidate=null;return;}
- const plan=g.movementStatus.previewPlan,key=movementPreviewKey(g);
+ const required=g.movementStatus?.reason==='Расчёт пространственных эффектов';
+ if(!required&&(!g.moved||!state?.initiative?.exitPreview||!g.movementStatus?.allowed)){g.crossingExactCandidate=null;return;}
+ const key=movementPreviewKey(g);
+ if(!required&&g.crossingPreview?.key===key)return;
+ const plan=required?g.movementStatus.previewPlan:null;
  // A hidden or geometrically ambiguous crossing cannot be cached safely.
  // Wait for the pointer to settle, but never delay an explicit confirmation.
  if(!plan?.reusable){

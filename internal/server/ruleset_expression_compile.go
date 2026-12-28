@@ -422,9 +422,13 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	}
 	s.helpRadius = nil
 	s.recipientChecks = nil
+	s.exitRadius = 0
 	s.hasTurnPrompts = false
 	for id, a := range actions {
 		s.hasTurnPrompts = s.hasTurnPrompts || a.turnPrompt != ""
+		if r := a.reaction; r != nil && r.Trigger == "before_exit" {
+			s.exitRadius = max(s.exitRadius, r.Radius)
+		}
 		if r := a.reaction; r != nil && r.Help != nil {
 			if r.Targets == "recipient" {
 				if s.recipientChecks == nil {
@@ -708,15 +712,15 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 			return "", fmt.Errorf("use game tags instead of visual field %q for mechanical bonuses", address)
 		}
 	}
-	if site.kind == "reactionFilter" && !(p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance" || p[1] == "tags")) {
-		return "", fmt.Errorf("reaction.target_when may only read actor and target stats, tags or appearance: %q", address)
+	if site.kind == "reactionFilter" && !(address == "combat.turn" || p[0] == "stat" && len(p) > 1 || (p[0] == "actor" || p[0] == "target") && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance" || p[1] == "tags")) {
+		return "", fmt.Errorf("reaction.target_when may only read combat.turn, actor and target stats, tags or appearance: %q", address)
 	}
 	if (site.kind == "actionMode" || site.kind == "reactionPrice") && p[0] != "reaction" && p[0] != "stat" && p[0] != "source" && !(p[0] == "actor" && len(p) > 2 && (p[1] == "stat" || p[1] == "appearance" || p[1] == "tags")) {
 		return "", fmt.Errorf("reference %q is unavailable before choosing a target", address)
 	}
 	switch p[0] {
 	case "combat":
-		if site.kind == "workflow" && address == "combat.turn" {
+		if (site.kind == "workflow" || site.kind == "reactionFilter") && address == "combat.turn" {
 			return exprText, nil
 		}
 	case "reaction":

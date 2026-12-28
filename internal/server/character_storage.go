@@ -129,6 +129,7 @@ type RulesetSnapshot struct {
 	hasTurnPrompts  bool
 	helpRadius      map[string]float64
 	recipientChecks map[string]*reactionRule
+	exitRadius      float64
 
 	Metadata RulesetMetadata                `json:"metadata"`
 	Registry RulesetRegistry                `json:"registry"`

@@ -418,6 +418,9 @@ func (ss *Session) nextActionDeadline() time.Time {
 		if sc := ss.Scenes[h.Scene]; sc != nil && sc.Maneuver != nil {
 			if w := sc.Maneuver.Wait; w != nil && w.Reaction != nil {
 				include(h.Scene, w.Reaction.Deadline)
+				if p := w.Reaction.Progress; p != nil && w.Reaction.Intrinsic != nil {
+					include(h.Scene, activeActionProgress(p).answerDeadline())
+				}
 			}
 		}
 	}

@@ -161,6 +161,25 @@ func (r *actionExecution) helpPrice(o helpOption, rule *reactionRule, spend bool
 	return price, ok, err
 }
 
+// Read grants without projecting stats for every token in the spatial query.
+func eachActionSource(inst CharacterInstance, reg EffectiveRegistry, add func([]string, string)) {
+	if inst.Materialized != nil {
+		add(inst.Materialized.ActionIDs, "")
+	} else {
+		add(reg.Presets[inst.PresetID].ActionIDs, "")
+	}
+	if inst.Generation != nil {
+		for _, src := range inst.Generation.Sources {
+			add(src.Actions, "")
+		}
+	}
+	for _, item := range effectiveCharacterConfig(inst, reg).Inventory {
+		if item.Equipped {
+			add(reg.mechanics.objects[item.ObjectID].actions, item.ID)
+		}
+	}
+}
+
 func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 	if p.OffMap || step.check.pools[0] != nil || step.check.pools[1] != nil {
 		return
@@ -300,21 +319,7 @@ func (r *actionExecution) collectHelpers(p *actionProgress, step actionStep) {
 					}
 				}
 			}
-			if inst.Materialized != nil {
-				add(inst.Materialized.ActionIDs, "")
-			} else {
-				add(r.registry.Presets[inst.PresetID].ActionIDs, "")
-			}
-			if inst.Generation != nil {
-				for _, src := range inst.Generation.Sources {
-					add(src.Actions, "")
-				}
-			}
-			for _, item := range effectiveCharacterConfig(inst, r.registry).Inventory {
-				if item.Equipped {
-					add(r.registry.mechanics.objects[item.ObjectID].actions, item.ID)
-				}
-			}
+			eachActionSource(inst, r.registry, add)
 
 		}
 	}

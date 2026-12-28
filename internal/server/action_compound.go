@@ -55,8 +55,15 @@ type compoundExecution struct {
 
 func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionExecutionRequest, previous *actionProgress, stream, digest string) (*actionCommit, error) {
 	run := compoundExecution{server: s, audience: a, command: c, rootID: id(), manual: a.session.CombatSettings.ActionRollMode == "manual", published: map[string]int{}}
+	if f := a.movementReply; f != nil && f.Auto {
+		run.manual = false
+	}
 	if previous != nil {
 		run.root, run.rootID, run.manual = previous, previous.ID, previous.ManualRolls
+		if a.movementReply != nil {
+			// The maneuver owns this progress instead of PendingActions.
+			run.published[run.rootID] = len(previous.Rolls)
+		}
 		if previous.Compound != nil {
 			run.limits = *previous.Compound
 			run.limits.History = slices.Clone(run.limits.History)
@@ -118,6 +125,13 @@ func (r *compoundExecution) execute(req ActionExecutionRequest, previous *action
 		return ActionExecutionResult{}, err
 	}
 	context := &actionCallContext{preparation: &r.preparation, limits: &r.limits, child: frame.child, manual: r.manual, args: frame.args, parent: frame.parent, unpublished: frame.unpublished}
+	if f := r.audience.movementReply; f != nil {
+		context.eventTargetTokenID = r.audience.eventTargetTokenID
+		if !frame.child {
+			context.reaction = true
+			context.reactionParams = &f.Parameters
+		}
+	}
 	for {
 		out, err := executeActionFrame(r.audience.session, r.audience.scene.ID, r.audience.peer.member, req, r.server.rollService.rng, previous, input, context)
 		if previous == nil && out.progress != nil {

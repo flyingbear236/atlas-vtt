@@ -20,6 +20,7 @@ type compiledAction struct {
 	reaction                    *reactionRule
 	callOnly                    bool
 	compound                    bool
+	unsafeMovementReply         bool
 	inheritsSource              bool
 	hasLocals                   bool
 	hasChoice                   bool
@@ -475,7 +476,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 					}
 				}
 			}
-			if plan.reaction != nil && !reactionFrameSupported(plan) {
+			if plan.reaction != nil && plan.reaction.Trigger != "before_exit" && !reactionFrameSupported(plan) {
 				return nil, fmt.Errorf("%s: unsupported reaction action", owner)
 			}
 			plans[id] = plan

@@ -113,7 +113,7 @@ export function reactionCardModel({rule,quotes=[],modeID='',statDefinitions={},r
  const executionQuote=q=>mode(q)?.combat||q.execution;
  const execution=executionOverride??(multiple?'По способу':!active.length?'Уточняется':!applicable.length?'—':costSummary(applicable.map(executionQuote),statDefinitions));
  const spending=spendSummary(applicable);
- const trigger=({appearance:'На обнаружение',enter:'На вход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
+ const trigger=({appearance:'На обнаружение',enter:'На вход',exit:'На выход',defend:'На воздействие'})[rule.trigger]||rule.trigger;
  const positionRule=rule.trigger==='defend'?'Без сектора':rule.end_turn?'Сразу завершает ход':'Снимается при отходе';
  const policy=rule.policy||(rule.auto?'auto':rule.policies?'manual':'ask');
  const modeLabel={auto:'Авто',manual:'Вручную',ask:'Спрашивать'}[policy];

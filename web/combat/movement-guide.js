@@ -103,6 +103,7 @@ export class SpatialGuide {
   this.free=svg(this.svg,'path',{stroke:palette.green});
   this.modified=svg(this.svg,'path',{stroke:palette.gold});
   this.blocked=svg(this.svg,'path',{stroke:palette.red,'stroke-width':1.8,'stroke-dasharray':'6 7',opacity:.62});
+  this.exitArc=svg(this.svg,'path',{stroke:palette.gold,'stroke-width':4});
   this.cone=svg(this.svg,'path',{stroke:'currentColor',fill:'currentColor','fill-opacity':.08,'stroke-width':1.5,'stroke-dasharray':'5 4'});
   this.end=svg(this.svg,'circle',{stroke:'currentColor','stroke-width':2});
   this.leaders=svg(this.svg,'g',{'stroke-dasharray':'3 3','stroke-opacity':.75});
@@ -187,7 +188,7 @@ export class SpatialGuide {
    m.colors.forEach((c,j)=>svg(mark.rings,'circle',{r:6,stroke:c,pathLength:n,'stroke-dasharray':`1 ${n-1}`,'stroke-dashoffset':-j}));
   }
  }
- draw(model,{width,height,aim=false,color,radius=0,startRadius=0,cone='',tokens}){
+ draw(model,{width,height,aim=false,color,radius=0,startRadius=0,cone='',tokens,exit,visible,paused}){
   if(this.root.hidden)this.root.hidden=false;
   const {a,b,markers,cards,contact,first,stop,notice}=model;
   const end=stop||b;
@@ -200,9 +201,25 @@ export class SpatialGuide {
   for(const node of [this.free,this.modified]){
    node.setAttribute('stroke-width',aim?2.4:3.1);node.setAttribute('stroke-dasharray',aim?'9 4':'none');
   }
-  path(this.shadow,line(start,end));path(this.free,line(start,split||end));
-  path(this.modified,split?line(split,end):'');
+  if(paused&&split&&length){
+   const t=Math.hypot(split.x-a.x,split.y-a.y)/length,margin=(radius+5)/length;
+   const before=interpolate(a,b,Math.max(0,t-margin)),after=interpolate(a,b,Math.min(1,t+margin));
+   path(this.shadow,line(a,before)+line(after,b));path(this.free,line(a,before));path(this.modified,line(after,b));
+  }else{
+   path(this.shadow,line(start,end));path(this.free,line(start,split||end));
+   path(this.modified,split?line(split,end):'');
+  }
   path(this.blocked,contact?line(contact.point,contact.target):stop?line(stop,b):'');
+  let arc='';
+  if(exit){
+   const {point:p,center:c}=exit,r=Math.hypot(p.x-c.x,p.y-c.y),angle=Math.atan2(p.y-c.y,p.x-c.x);
+   const edge=a=>({x:c.x+r*Math.cos(a),y:c.y+r*Math.sin(a)});
+   const left=edge(angle-.36),right=edge(angle+.36);
+   if(r>0&&(!visible||visible(left)&&visible(right)))arc='M'+left.x+' '+left.y+'A'+r+' '+r+' 0 0 1 '+right.x+' '+right.y;
+  }
+  if(exit||paused)this.modified.setAttribute('stroke-dasharray','7 7');
+  this.end.setAttribute('stroke-dasharray',paused?'6 6':'none');
+  path(this.exitArc,arc);
   path(this.cone,cone);
   this.end.setAttribute('cx',b.x);this.end.setAttribute('cy',b.y);this.end.setAttribute('r',radius);
   this.end.setAttribute('fill',aim?'none':'currentColor');this.end.setAttribute('fill-opacity',.12);

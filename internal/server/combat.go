@@ -758,6 +758,7 @@ type movementPreviewModel struct {
 }
 
 type movementPreviewResult struct {
+	Exit           *exitPreview `json:"exit,omitempty"`
 	validateIntent bool
 	Cost           int64                 `json:"cost"`
 	AreaEntries    []string              `json:"areaEntries"`
