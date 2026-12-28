@@ -14,36 +14,30 @@ import (
 	"planar/internal/maptools"
 )
 
-// Exercise exactly one more pure call on a hit. Keep the public entries,
-// damage dice, branches and writes identical to those in the working file.
-func extraDamageCall(src string) string {
-	const start = "id = \"resolve\"\nlocals = {raw={type=\"number\", formula=\"max(0, result.damage) * if(param.melee AND source.damage_kind == 'дробящий' AND target.stat.blunt_weak, 2, 1)\"}}"
-	src = strings.Replace(src, "next = \"resolve\"\n\n[[action.weapon.steps]]", "next = \"physical\"\n\n[[action.weapon.steps]]", 1)
-	return strings.Replace(src, start, `id = "physical"
-kind = "call"
-locals = {blunt={type="boolean", formula="param.melee AND source.damage_kind == 'дробящий'"}, weak={type="boolean", formula="target.stat.blunt_weak"}}
-name = "Физический урон"
-source = "none"
-target = "none"
-commit = "one"
-candidates = [{id="compute", action="action.physical_damage", args={damage="result.damage", blunt="local.blunt", weak="local.weak"}}]
-next = "resolve"
+// Production now uses the pure call. The S2 control has only physical
+// weapons, skeletons and zombies. Keep the original inline vulnerability
+// calculation for that workload, with the same public explanation.
+func inlineWeaponImpact(src string) string {
+	head, weapon, _ := strings.Cut(src, "[action.weapon]\n")
+	weapon, tail, _ := strings.Cut(weapon, `id = "done"`)
+	before, _, _ := strings.Cut(weapon, `next = "impact"`)
+	_, after, _ := strings.Cut(weapon, `id = "resolve"`)
+	inline := strings.NewReplacer("result.impact.damage", "local.amount", "result.impact.heal", "0", "result.impact.note", "local.protection")
+	return head + "[action.weapon]\n" + before + `next = "resolve"
 
 [[action.weapon.steps]]
 id = "resolve"
-locals = {raw={type="number", formula="result.physical.amount"}}`, 1) + `
-[action.physical_damage]
-call_only = true
-params = {damage="number", blunt="boolean", weak="boolean"}
-returns = {amount="number"}
-steps = [{id="done", kind="finish", output={amount="max(0, param.damage) * if(param.blunt AND param.weak, 2, 1)"}}]
-`
+locals = {
+  weak={type="boolean", formula="source.damage_kind == 'дробящий' AND target.stat.blunt_weak"},
+  amount={type="number", formula="max(0, result.damage) * if(local.weak, 2, 1)"},
+  protection={type="text", formula="if(local.weak, ' Уязвимость.', '')"}
+}` + inline.Replace(after) + `id = "done"` + tail
 }
 
 func TestWeaponDamageCall(t *testing.T) {
 	f := newDiceCommandFixture(t)
-	normal, extra := loadWorkingDND(t, f), loadWorkingDND(t, f, extraDamageCall)
-	if len(weaponCases) != 16 || !strings.Contains(extra.Registry.Actions["weapon"].V04.TOML(), "physical_damage") {
+	normal, extra := loadWorkingDND(t, f, inlineWeaponImpact), loadWorkingDND(t, f)
+	if len(weaponCases) != 16 || strings.Contains(normal.Registry.Actions["weapon"].V04.TOML(), "action.impact") || !strings.Contains(extra.Registry.Actions["weapon"].V04.TOML(), "action.impact") {
 		t.Fatal("missing weapon workload")
 	}
 	for _, manual := range []bool{false, true} {
@@ -65,8 +59,8 @@ func BenchmarkWeaponComposition(b *testing.B) {
 		for _, variant := range []string{"base", "call"} {
 			b.Run(mode+"/"+variant, func(b *testing.B) {
 				var edits []func(string) string
-				if variant == "call" {
-					edits = append(edits, extraDamageCall)
+				if variant == "base" {
+					edits = append(edits, inlineWeaponImpact)
 				}
 				var rs RulesetSnapshot
 				var attacks []func()

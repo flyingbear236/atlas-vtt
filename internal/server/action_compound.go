@@ -106,6 +106,10 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 		if errors.Is(err, errActionTargetNeeded) {
 			return nil, errActionTargetNeeded
 		}
+		// Match the plain action's public rejection without exposing the call path.
+		if errors.Is(err, errActionOutOfRange) {
+			return nil, errActionOutOfRange
+		}
 		return nil, err
 	}
 	reason := actionInterruptionReason(err, "Не удалось выполнить поддействие")

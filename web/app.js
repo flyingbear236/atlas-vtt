@@ -347,7 +347,7 @@ function initOutbox(){
           if(receipt.stateBlocked){rememberRealtimeMovementBlock(state,token);cancelStaleMovement();}
           showMovementNotice(token,error,cmd.token);
         }
-        else if(errorCode!=='movementBlocked'){toast(error,true);commitStatus(actionFeedback(error));}
+        else if(errorCode!=='movementBlocked'){toast(error,true,cmd.action?.target?cmd.action.actionId:'');commitStatus(actionFeedback(error));}
         if(cmd.type==='actionExecute'&&cmd.action?.modeId)refreshActionModeProjection(cmd.action.characterId);
         if(cmd.type==='characterEdit'&&characterEditSession?.characterId===cmd.characterId){characterEditSession.saving=false;characterEditSession.conflict=/changed|revision|conflict/i.test(String(error));characterEditSession.saveError=error;updateEditButtons();}if(cmd.type.startsWith('character')){if(cmd.statId&&sameValue(characterDrafts.get(cmd.characterId)[cmd.statId],cmd.statValue))pendingNewStats.delete(`${cmd.characterId}/${cmd.statId}`);renderCharacterPanel();}
         if(cmd.type==='transitionCreate'&&transitionDraft?.phase==='awaitingCreate'){transitionDraft={...transitionDraft,phase:'placingB',endpointB:null};delete transitionDraft.priorIds;fillTransitionProperties();}
@@ -1351,14 +1351,21 @@ function diskPut(key, blob) {
     });
   }).catch(error=>{if(diskEnabled)diag('warn','cache.write_failed',failureMetadata(error));diskEnabled=false;}).finally(release);
 }
-function toast(message,failed=false) {
+function hideToast(){
+ const notice=$('toast');
+ clearTimeout(toastTimer);
+ delete notice.dataset.rejectedAction;
+ notice.hidePopover?.();notice.hidden=true;
+}
+function toast(message,failed=false,rejectedAction='') {
  const notice=$('toast'),text=actionFeedback(message);
+ notice.dataset.rejectedAction=rejectedAction;
  notice.toggleAttribute('data-error',failed===true||text!==message);
  notice.textContent=text;
  notice.hidden=false;
  if(notice.showPopover&&!notice.matches(':popover-open'))notice.showPopover();
  clearTimeout(toastTimer);
- toastTimer=setTimeout(()=>{notice.hidePopover?.();notice.hidden=true;},5000);
+ toastTimer=setTimeout(hideToast,5000);
 }
 function applyImageMemorySetting(value,persist=true){
   if(!IMAGE_MEMORY_SETTINGS.has(value))value='auto';
@@ -3264,6 +3271,7 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
   const actionPreview=actionPreviewForSource(snapshot,choice.actionId,source);
   const staged=!!actionPreview?.staged,admission=actionPreview?.targetAdmission?++nextActionAdmission:undefined;
   const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
+  if($('toast').dataset.rejectedAction===choice.actionId)hideToast();
   if(objectID){if(selector!=='select(object)'||staged||!isSceneObject(state.elements?.[objectID]||state.elementCatalog?.[objectID]))return reject('Действие или объект недоступны','local_target_unavailable');mapTools.deactivate();actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,{...action,target:{elementId:objectID}},firstRollId))toast('Действие недоступно');return;}
   mapTools.deactivate();if(actionTargetPicker.open(sceneId,action,selector,{...targeting,required:staged,modeName:mode?.name,submit,admission})){if(admission&&!send({type:'actionTargets',sceneId,seq:admission,action})){actionTargetPicker.close('send_failed');toast('Действие недоступно');return;}if(door&&selector==='select(door)')actionTargetPicker.chooseDoor(door);else canvas.focus();}
  }else{actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,action,firstRollId))toast('Действие недоступно');}

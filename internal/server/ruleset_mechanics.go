@@ -314,7 +314,9 @@ func bindCharacterActionSource(instance CharacterInstance, state EffectiveCharac
 		return nil, nil, fmt.Errorf("character %q cannot use action %q from source %q", instance.ID, choice.ActionID, choice.SourceID)
 	}
 	instance = effectiveCharacterConfig(instance, registry)
-	bindings := map[string]any{"actor": characterInstanceBindings(instance)}
+	// Each call needs fresh bindings, even when it reuses a prepared character.
+	bindings := make(map[string]any, len(state.StatValues)+2)
+	bindings["actor"] = characterInstanceBindings(instance)
 	var source *InventoryItem
 	if choice.SourceID != "" {
 		for _, item := range instance.Inventory {
@@ -328,9 +330,7 @@ func bindCharacterActionSource(instance CharacterInstance, state EffectiveCharac
 			return nil, nil, fmt.Errorf("action source is unavailable")
 		}
 	}
-	for address, value := range state.StatValues {
-		bindings[address] = value
-	}
+	maps.Copy(bindings, state.StatValues)
 	return bindings, source, nil
 }
 

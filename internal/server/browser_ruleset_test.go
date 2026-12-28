@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"planar/internal/maptools"
 )
 
 func TestBrowserRulesetV04(t *testing.T) {
@@ -519,4 +521,143 @@ func openRulesetBrowser(t *testing.T, chrome, url string, credentials map[string
 	page.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": "localStorage.setItem('atlas-sessions',JSON.stringify([" + string(seed) + "]));localStorage.setItem('atlas-dice-animation','off');"})
 	navigateBrowser(t, page.call, url, false, func() []string { return page.Errors })
 	return page, seed, browser.close
+}
+
+func TestBrowserWorkingDNDImpact(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	reg := r1Install(t, f, loadWorkingDND(t, f), "ward_mage", "clay_golem")
+	ss := f.session
+	preset := reg.Presets["clay_golem"]
+	other, err := reg.newCharacterInstance("other", &preset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Name = "Страж"
+	ss.CharacterInstances["other"] = other
+	target := ss.CharacterInstances["clay_golem"]
+	target.Name = "Глиняный голем из мастерской у Серебряных ворот"
+	ss.CharacterInstances[target.ID] = target
+	for _, token := range []Token{
+		placeConditionToken(f, "token-a", "ward_mage", "alice", 350, 200),
+		placeConditionToken(f, "victim", target.ID, "gm", 420, 200),
+		placeConditionToken(f, "other", "other", "gm", 350, 320),
+	} {
+		token.Size = 42
+		f.sceneA.Tokens[token.ID] = token
+	}
+	setupConditionMap(f)
+	r1Resource(f, target.ID, "hp", 131)
+	dndStartCombat(t, f)
+	f.sceneA.Initiative.Entries = append(f.sceneA.Initiative.Entries, maptools.InitiativeEntry{TokenID: "other", Score: 2})
+	f.sceneA.MapTools.Calibration.MetersPerUnit = .018
+	ss.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{17, 2, 3}
+	f.server.mu.Unlock()
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closePlayer()
+	capture := func(page *profileCDP, name string) {
+		t.Helper()
+		if dir := os.Getenv("ATLAS_IMPACT_SCREENSHOTS"); dir != "" {
+			var shot struct{ Data string }
+			if err := json.Unmarshal(page.call("Page.captureScreenshot", map[string]any{"format": "png"}), &shot); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeScreenshot(filepath.Join(dir, name+".png"), shot.Data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	run := func(page *profileCDP, js string) {
+		t.Helper()
+		if got := page.eval("(async()=>{" + js + ";return true})().catch(err=>err.message)"); string(got) != "true" || len(page.Errors) > 0 {
+			capture(page, "failure")
+			t.Fatalf("impact: %s %v", got, page.Errors)
+		}
+	}
+	const setup = conditionBrowserSetup + `
+    const primary=()=>q('.rollbox .choices .primary:not(:disabled)');
+    window.impactUI={q,wait,click,select,action,pick,primary};
+ `
+	run(gm, setup)
+	run(player, setup+`
+   await select('Маг рубежа');
+   const strike=await wait(()=>q('[data-action-id="acid_strike"] .character-source-roll-content'),'acid attack');
+   strike.scrollIntoView({block:'center'});
+   await wait(()=>strike.offsetWidth,'visible attack');
+   await action('acid_strike','Атаки');
+   await wait(()=>q('.character-action-target-prompt').innerText.includes('Кислотный удар'),'named target prompt');
+   await pick(350,320);
+   const issue=await wait(()=>q('#toast:not([hidden])')?.textContent,'range rejection');
+   if(!issue.includes('вне дальности'))throw Error(issue);
+   if(primary()||q('.combat-hud-value').innerText.replaceAll(' ','')!=='1/1')throw Error('rejected attack spent an action');
+ `)
+	capture(player, "out-of-range")
+	run(player, `
+   const {q,click,wait}=impactUI;
+   await click('[data-action-id="acid_strike"] .character-source-roll-content');
+   await wait(()=>q('.character-action-target-prompt:not([hidden])'),'retry attack');
+   if(!q('#toast').hidden)throw Error('stale rejection covers the retry');
+ `)
+	capture(player, "target")
+	run(player, `
+   const {q,wait,click,pick,primary}=impactUI;
+   await pick(420,200);
+   await wait(()=>q('.character-action-target-prompt').hidden,'target selected');
+   await click('#characterClose');
+   await wait(()=>primary()?.innerText.includes('2d6'),'manual damage');
+   await wait(()=>q('.combat-hud-value')?.innerText.replaceAll(' ','')==='0/1','paid action');
+ `)
+	capture(player, "damage-wide")
+	run(player, `
+   const {q,wait,click,primary}=impactUI;
+   if(!q('.rollbox').innerText.includes('Попадание')||!q('.rollbox').innerText.includes('Оплачено'))throw Error(q('.rollbox').innerText);
+   if(!primary().innerText.includes('2d6'))throw Error('missing damage preview '+primary().innerText);
+   await click('.combat-hud-toggle');
+   await wait(()=>q('.combat-hud.collapsed'),'combat folded');
+ `)
+	player.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 700, "deviceScaleFactor": 1, "mobile": false})
+	capture(player, "damage")
+	run(player, `
+   const {q,click,wait,primary}=impactUI;
+   const box=q('.rollbox');
+   if(box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error('rollbox overflow');
+   await click('.rollbox header button');
+   if(primary())throw Error('duplicate control');
+   await click('.rollbox header button');
+   (await wait(primary,'reopen damage')).click();
+ `)
+	for name, page := range map[string]*profileCDP{"gm": gm, "player": player} {
+		run(page, `
+    const {q,click,wait,primary}=impactUI;
+    await click('#diceJournalToggle');
+    await wait(()=>q('#diceJournal')?.innerText.includes('Кислота превращена в лечение. Изменение хитов 2'),'healing in journal');
+    if(primary())throw Error('another confirmation');
+   `)
+		capture(page, name+"-journal")
+	}
+	if mock := os.Getenv("ATLAS_IMPACT_MOCK"); mock != "" {
+		player.call("Page.navigate", map[string]any{"url": mock})
+		run(player, `
+      const q=s=>document.querySelector(s);
+      for(let i=0;i<120&&!q('#example option[value=chain]');i++)await new Promise(r=>setTimeout(r,50));
+      q('#example').value='chain';q('#example').dispatchEvent(new Event('change'));
+      q('#characterClose').click();q('#lab [data-ui=hide]').click();
+      q('.rollbox .choices .primary').click();
+      await new Promise(r=>setTimeout(r,500));
+    `)
+		capture(player, "reference")
+	}
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	if len(ss.PendingActions) != 0 || f.rng.next != 3 || ss.CharacterInstances[target.ID].ResourceCurrent["hp"].Integer() != 133 ||
+		ss.CharacterInstances["ward_mage"].ResourceCurrent["act"].Integer() != 0 || ss.CharacterInstances["other"].ResourceCurrent["hp"].Type() != "" {
+		t.Fatal("wrong healing, payment or recipient")
+	}
 }

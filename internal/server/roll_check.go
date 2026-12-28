@@ -160,12 +160,33 @@ func (p *actionProgress) checkToken(ss *Session, role string) (Token, error) {
 	return chosen, nil
 }
 
+// The actor already sees named outcomes. A constant argument can also
+// supply dice, but a computed one might encode a private target read.
+func (r *actionExecution) publicRollInput(path string) bool {
+	if strings.HasPrefix(path, "result.") && r.result.progress != nil {
+		for _, outcome := range r.result.progress.Outcomes {
+			if path == rulesource.Path([]string{"result", outcome.StepID}) {
+				return true
+			}
+		}
+	}
+	if strings.HasPrefix(path, "param.") && r.callContext != nil {
+		for _, arg := range r.callContext.args {
+			if path == rulesource.Path([]string{"param", arg.name}) {
+				return len(arg.program.Dependencies) == 0
+			}
+		}
+	}
+	return false
+}
+
 // Preview only the participant's own terms. Never resolve a reference to
 // another character or to the other side's equipment in an open request.
 func (r *actionExecution) rollPreview(program *Expression, role string) []ActionPreviewPart {
 	frame := ExpressionFrame{Bindings: make(map[string]any)}
 	for _, path := range program.Dependencies {
-		if strings.HasPrefix(path, "target.stat.") && role == "target" || strings.HasPrefix(path, "stat.") && role == "actor" {
+		if role == "target" && strings.HasPrefix(path, "target.stat.") ||
+			role == "actor" && (strings.HasPrefix(path, "stat.") || r.publicRollInput(path)) {
 			if v, ok := r.frame.Bindings[path]; ok {
 				frame.Bindings[path] = v
 			}

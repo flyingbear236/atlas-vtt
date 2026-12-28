@@ -183,6 +183,22 @@ name = "Уязвимость к дробящему урону"
 default = false
 ui = {tab="stats", section="Расчёт", order=50, view="list", visibility="technical"}
 
+[stat.absorb_acid]
+name = "Поглощение кислоты"
+description = "Кислота восстанавливает хиты до максимума вместо нанесения урона."
+default = false
+ui = {tab="stats", section="Бой", order=15, view="list", visibility="conditional", visible_when="stat.absorb_acid"}
+
+[stat.damage_immunity]
+name = "Иммунитет к виду урона"
+default = ""
+ui = {tab="stats", section="Расчёт", visibility="technical"}
+
+[stat.damage_resistance]
+name = "Сопротивление виду урона"
+default = ""
+ui = {tab="stats", section="Расчёт", visibility="technical"}
+
 [stat.fortitude]
 name = "Стойкость нежити"
 description = "Если обычный удар снижает хиты до 0, цель делает спасбросок Телосложения со сложностью 5 + урон. При успехе остаётся 1 хит. Критическое попадание обходит стойкость."
@@ -1543,38 +1559,83 @@ steps = [
   {id="close", kind="finish", output={adv=true, dis="result.dis", close_crit="target.stat.hp.current <= 0"}}
 ]
 
-[action.bite]
+# Защита применяется к сумме однотипных частей одного попадания.
+# После возможной проверки стойкости вызывающее действие учитывает текущий остаток.
+[action.impact]
+name = "Защита от урона"
+call_only = true
+target = "select(character)"
+spatial = false
+params = {kind="text", amount="number"}
+returns = {damage="number", heal="number", note="text"}
+steps = [
+  {id="target", kind="target", next="done"},
+  {id="done", kind="finish", locals={
+    raw={type="number", formula="max(0, param.amount)"},
+    absorb={type="boolean", formula="param.kind == 'кислотный' AND target.stat.absorb_acid"},
+    immune={type="boolean", formula="param.kind != '' AND param.kind == target.stat.damage_immunity"},
+    resist={type="boolean", formula="param.kind != '' AND param.kind == target.stat.damage_resistance"},
+    weak={type="boolean", formula="param.kind == 'дробящий' AND target.stat.blunt_weak"},
+    reduced={type="number", formula="if(local.resist, floor(local.raw / 2), local.raw)"}
+  }, output={
+    damage="if(local.absorb OR local.immune, 0, local.reduced * if(local.weak, 2, 1))",
+    heal="if(local.absorb, min(local.raw, max(0, target.stat.hp - target.stat.hp.current)), 0)",
+    note="if(local.absorb, if(target.stat.hp.current >= target.stat.hp, ' Кислота поглощена, хиты уже на максимуме.', ' Кислота превращена в лечение.'), if(local.immune, ' Иммунитет.', if(local.resist, if(local.weak, ' Сопротивление, затем уязвимость.', ' Сопротивление.'), if(local.weak, ' Уязвимость.', ''))))"
+  }}
+]
+
+[action.natural_strike]
+name = "Рукопашная атака"
+call_only = true
+tags = ["action.melee"]
+target = "select(character)"
 target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_neighbor = { meters=1.524, when="target.stat.alliance.group == stat.alliance.group AND target.stat.hp.can_act" }
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+params = {label="text", dice_set="text", kind="text", pack="boolean", knockdown="number"}
+steps = [
+  {id="target", kind="target", next="position"},
+  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
+  {id="die", kind="roll", locals={ally={type="boolean", formula="param.pack AND action.target_has_neighbor"}}, roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if((result.position.adv OR target.stat.guiding OR target.effect.vex_mark.from_actor) OR local.ally, 1, 0) - if((result.position.dis OR stat.hindered), 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
+  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
+  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
+  {id="miss", kind="apply", next="done", message="{actor.name} · {param.label} по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="damage", kind="roll", next="impact", name="Урон", formula="dice(param.dice_set) + if(result.outcome == 'critical', dice(param.dice_set), 0) + stat.str.modifier"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="param.kind", amount="result.damage"}}], next="resolve"},
+  {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.impact.damage >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
+  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.impact.damage", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
+  {id="stand", kind="apply", next="done", locals={lost={type="number", formula="target.stat.hp.current - 1"}}, message="{target.name} выдерживает удар на {result.impact.damage} и остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="apply", kind="apply", next="done", locals={
+    knocked={type="boolean", formula="param.knockdown >= 0 AND target.stat.size <= param.knockdown"},
+    fall={type="text", formula="if(local.knocked, ' Цель сбита с ног.', '')"},
+    delta={type="number", formula="result.impact.heal - min(max(0, target.stat.hp.current), result.impact.damage)"}
+  }, message="{actor.name} · {param.label} по цели {target.name}. Атака {result.die}, {param.kind} урон {result.impact.damage}.{result.impact.note} Изменение хитов {local.delta}.{local.fall}", apply=[{path="target.stat.prone.base", formula="value OR local.knocked OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="value + local.delta"}, {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="done", kind="finish"}
+]
+
+[action.bite]
 name = "Укус"
 description = "5 футов, 1к6 + 2. Дееспособный видимый союзник не дальше 5 футов от цели даёт преимущество. При попадании цель до Среднего размера падает."
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_neighbor = { meters=1.524, when="target.stat.alliance.group == stat.alliance.group AND target.stat.hp.can_act" }
 target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
-  {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
-  {id="die", kind="roll", locals={ally={type="boolean", formula="action.target_has_neighbor"}}, roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if((result.position.adv OR target.stat.guiding OR target.effect.vex_mark.from_actor) OR local.ally, 1, 0) - if((result.position.dis OR stat.hindered), 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="damage", kind="roll", next="raw", name="Урон", formula="1d6 + if(result.outcome == 'critical', 1d6, 0) + stat.str.modifier"},
-  {id="raw", kind="calculate", next="resolve", type="number", formula="max(0, result.damage)"},
-  {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.raw >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
-  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
-  {id="stand", kind="apply", next="done", message="{target.name} выдерживает удар на {result.raw} и остаётся с 1 хитом. Спасбросок {result.save}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Укус по цели {target.name}. Атака {result.die}, колющий урон {result.raw}. Цель не крупнее Среднего размера сбита с ног.", apply=[{path="target.stat.prone.base", formula="value OR target.stat.size <= 2 OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Укус", source="none", target="same", commit="each", candidates=[
+    {id="run", name="Укус", action="action.natural_strike", args={label="'Укус'", dice_set="'1d6'", kind="'колющий'", pack=true, knockdown=2}}
+  ], next="done"},
   {id="done", kind="finish"}
 ]
 threat = true
 
 [action.slam]
-target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Крушащий удар"
 description = "5 футов, 1к8 + 1 дробящего урона."
 tags = ["action.melee"]
@@ -1585,25 +1646,15 @@ range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
-  {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if((result.position.adv OR target.stat.guiding OR target.effect.vex_mark.from_actor), 1, 0) - if((result.position.dis OR stat.hindered), 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="damage", kind="roll", next="raw", name="Урон", formula="1d8 + if(result.outcome == 'critical', 1d8, 0) + stat.str.modifier"},
-  {id="raw", kind="calculate", next="resolve", type="number", formula="max(0, result.damage) * if(target.stat.blunt_weak, 2, 1)"},
-  {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.raw >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
-  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
-  {id="stand", kind="apply", next="done", message="{target.name} выдерживает удар на {result.raw} и остаётся с 1 хитом. Спасбросок {result.save}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Крушащий удар по цели {target.name}. Атака {result.die}, дробящий урон {result.raw}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Крушащий удар", source="none", target="same", commit="each", candidates=[
+    {id="run", name="Крушащий удар", action="action.natural_strike", args={label="'Крушащий удар'", dice_set="'1d8'", kind="'дробящий'", pack=false, knockdown=-1}}
+  ], next="done"},
   {id="done", kind="finish"}
 ]
 threat = true
 
 [action.claw]
-target_stats = ["stat.prone", "stat.good", "stat.bad", "stat.guiding"]
 name = "Лапа"
 description = "5 футов, 2к4 + 1 рубящего урона."
 tags = ["action.melee"]
@@ -1614,19 +1665,48 @@ range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
-  {id="target", kind="target", next="position"},
-  {id="position", kind="call", name="Условия попадания", source="none", target="same", commit="one", candidates=[{id="check", action="action.attack_position", args={distance="'melee'"}}], next="die"},
-  {id="die", kind="roll", roll_info={kind="attack", face=true}, next="reveal", name="Попадание", formula="keep_die(1d20, if((result.position.adv OR target.stat.guiding OR target.effect.vex_mark.from_actor), 1, 0) - if((result.position.dis OR stat.hindered), 1, 0)) + stat.pb + stat.str.modifier", check={role="actor", owner_roll=true, threshold="target.stat.ac", hide_threshold=true, success="hit_roll", face_result="natural", win_face=20, lose_face=1, bonus={stat="inspired", sides=6}}},
-  {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
-  {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
-  {id="miss", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="damage", kind="roll", next="raw", name="Урон", formula="2d4 + if(result.outcome == 'critical', 2d4, 0) + stat.str.modifier"},
-  {id="raw", kind="calculate", next="resolve", type="number", formula="max(0, result.damage)"},
-  {id="resolve", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.raw >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}], otherwise={id="regular", name="Урон", next="apply"}},
-  {id="save", kind="roll", next="resist", name="Стойкость нежити · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="resist", kind="branch", cases=[{id="pass", name="Выдержал", when="result.saved", next="stand"}], otherwise={id="fail", name="Стойкость не помогла", next="apply"}},
-  {id="stand", kind="apply", next="done", message="{target.name} выдерживает удар на {result.raw} и остаётся с 1 хитом. Спасбросок {result.save}.", apply=[{path="target.stat.hp.current", formula="1"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Лапа по цели {target.name}. Атака {result.die}, рубящий урон {result.raw}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Лапа", source="none", target="same", commit="each", candidates=[
+    {id="run", name="Лапа", action="action.natural_strike", args={label="'Лапа'", dice_set="'2d4'", kind="'рубящий'", pack=false, knockdown=-1}}
+  ], next="done"},
+  {id="done", kind="finish"}
+]
+threat = true
+
+[action.acid_strike]
+name = "Кислотный удар"
+description = "5 футов, 2к6 + модификатор Силы. Кислота лечит глиняного голема до максимума."
+tags = ["action.melee"]
+ui = {tab="actions", section="Атаки", order=30, view="list"}
+target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Кислотный удар", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+steps = [
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Кислотный удар", source="none", target="same", commit="each", candidates=[
+    {id="run", name="Кислотный удар", action="action.natural_strike", args={label="'Кислотный удар'", dice_set="'2d6'", kind="'кислотный'", pack=false, knockdown=-1}}
+  ], next="done"},
+  {id="done", kind="finish"}
+]
+threat = true
+
+[action.clay_fist]
+name = "Глиняный кулак"
+description = "5 футов, 2к10 + модификатор Силы дробящего урона."
+tags = ["action.melee"]
+ui = {tab="actions", section="Атаки", order=30, view="list"}
+target = "select(character)"
+target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Глиняный кулак", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+steps = [
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Глиняный кулак", source="none", target="same", commit="each", candidates=[
+    {id="run", name="Глиняный кулак", action="action.natural_strike", args={label="'Глиняный кулак'", dice_set="'2d10'", kind="'дробящий'", pack=false, knockdown=-1}}
+  ], next="done"},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1643,8 +1723,9 @@ steps = [
   {id="target", kind="target", next="test"},
   {id="test", kind="roll", next="resist", name="Спасбросок · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", tags=["spell"], face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="safe", name="Успех", when="result.saved", next="done", message="{target.name} · спасбросок {result.test}, урона нет."}], otherwise={id="failed", name="Провал", next="damage"}},
-  {id="damage", kind="roll", next="apply", name="Урон", formula="1d8"},
-  {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, лучистый урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
+  {id="damage", kind="roll", next="impact", name="Урон", formula="1d8"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'лучистый'", amount="result.damage"}}], next="apply"},
+  {id="apply", kind="apply", next="done", locals={loss={type="number", formula="min(max(0, target.stat.hp.current), result.impact.damage)"}}, message="{target.name} · спасбросок {result.test}, лучистый урон {result.impact.damage}.{result.impact.note} Потеря хитов {local.loss}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
   {id="done", kind="finish"}
 ]
 target = "select(character)"
@@ -1697,9 +1778,9 @@ steps = [
   {id="reveal", kind="call", name="После броска атаки", source="none", target="none", commit="each", count="if(stat.hide_dc >= 15 OR stat.sneak_choice, 1, 0)", candidates=[{id="run", action="action.attack_reveal"}], next="outcome"},
   {id="outcome", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage", color="#DFA54D"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage", color="#49AE82"}], otherwise={id="miss", name="Промах", next="miss", animation="miss", color="#A49998"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
-  {id="damage", kind="roll", next="raw", name="Урон", formula="4d6 + if(result.outcome == 'critical', 4d6, 0)"},
-  {id="raw", kind="calculate", next="apply", type="number", formula="max(0, result.damage)"},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Атака {result.die}, лучистый урон {result.raw}. Следующая атака по этой цели получает преимущество.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.raw >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.raw)"}, {path="target.stat.good.base", formula="if(result.raw > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.raw <= 0, value, if(result.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}], grant={effect="effect.bolt_mark", duration=-1}},
+  {id="damage", kind="roll", next="impact", name="Урон", formula="4d6 + if(result.outcome == 'critical', 4d6, 0)"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'лучистый'", amount="result.damage"}}], next="apply"},
+  {id="apply", kind="apply", next="done", locals={loss={type="number", formula="min(max(0, target.stat.hp.current), result.impact.damage)"}}, message="{actor.name} · Направляющий снаряд по цели {target.name}. Атака {result.die}, лучистый урон {result.impact.damage}.{result.impact.note} Потеря хитов {local.loss}. Следующая атака по этой цели получает преимущество.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"}, {path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}], grant={effect="effect.bolt_mark", duration=-1}},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1715,12 +1796,13 @@ steps = [
   {id="test", kind="roll", next="resultcheck", name="Спасбросок · Телосложение", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resultcheck", kind="branch", cases=[{id="savedhalf", name="Успех, половина урона", when="result.saved", next="amount"}], otherwise={id="full", name="Провал, полный урон", next="amount"}},
   {id="amount", kind="roll", next="damage", name="Урон", formula="2d10"},
-  {id="damage", kind="calculate", next="zombie", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
-  {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
-  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="damage", kind="calculate", next="impact", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'некротический'", amount="result.damage"}}], next="zombie"},
+  {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.impact.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
+  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.impact.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="stand", kind="branch", cases=[{id="ok", name="Выдержал", when="result.survive", next="one"}], otherwise={id="fail", name="Провал", next="apply"}},
-  {id="one", kind="apply", next="done", message="{target.name} выдерживает удар на {result.damage} и остаётся с 1 хитом.", apply={path="target.stat.hp.current", formula="1"}},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Нанесение ран. Цель {target.name} · спасбросок {result.test}, некротический урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
+  {id="one", kind="apply", next="done", locals={lost={type="number", formula="target.stat.hp.current - 1"}}, message="{target.name} выдерживает удар на {result.impact.damage} и остаётся с 1 хитом. Потеря хитов {local.lost}.", apply={path="target.stat.hp.current", formula="1"}},
+  {id="apply", kind="apply", next="done", locals={loss={type="number", formula="min(max(0, target.stat.hp.current), result.impact.damage)"}}, message="{actor.name} · Нанесение ран. Цель {target.name} · спасбросок {result.test}, некротический урон {result.impact.damage}.{result.impact.note} Потеря хитов {local.loss}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
   {id="done", kind="finish"}
 ]
 target = "select(character)"
@@ -1795,12 +1877,13 @@ steps = [
   {id="target", kind="target", next="test"},
   {id="test", kind="roll", next="resist", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="safe", name="Успех", when="result.saved", next="done", message="{target.name} · спасбросок {result.test}, урона нет."}], otherwise={id="failed", name="Провал", next="damage"}},
-  {id="damage", kind="roll", next="zombie", name="Урон", formula="1d6"},
-  {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
-  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="damage", kind="roll", next="impact", name="Урон", formula="1d6"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'психический'", amount="result.damage"}}], next="zombie"},
+  {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.impact.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
+  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.impact.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="stand", kind="branch", cases=[{id="ok", name="Выдержал", when="result.survive", next="one"}], otherwise={id="fail", name="Провал", next="apply"}},
-  {id="one", kind="apply", next="done", message="{target.name} выдерживает насмешку с 1 хитом. Следующая атака с помехой.", apply=[{path="target.stat.hp.current", formula="1"}], grant={effect="effect.mock_penalty", duration=-1}},
-  {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, психический урон {result.damage}. Помеха на следующую атаку.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}], grant={effect="effect.mock_penalty", duration=-1}},
+  {id="one", kind="apply", next="done", locals={lost={type="number", formula="target.stat.hp.current - 1"}}, message="{target.name} выдерживает насмешку с 1 хитом. Потеря хитов {local.lost}. Следующая атака с помехой.", apply=[{path="target.stat.hp.current", formula="1"}], grant={effect="effect.mock_penalty", duration=-1}},
+  {id="apply", kind="apply", next="done", locals={loss={type="number", formula="min(max(0, target.stat.hp.current), result.impact.damage)"}}, message="{target.name} · спасбросок {result.test}, психический урон {result.impact.damage}.{result.impact.note} Потеря хитов {local.loss}. Помеха на следующую атаку.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}], grant={effect="effect.mock_penalty", duration=-1}},
   {id="done", kind="finish"}
 ]
 target = "select(character)"
@@ -1829,12 +1912,13 @@ steps = [
   {id="test", kind="roll", next="resultcheck", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resultcheck", kind="branch", cases=[{id="savedhalf", name="Успех, половина урона", when="result.saved", next="amount"}], otherwise={id="full", name="Провал, полный урон", next="amount", message="После урона ГМ проверяет, может ли цель уйти, и согласует безопасный путь. Для прямого участка выдайте цели «Отход от шёпота» на этот ответ."}},
   {id="amount", kind="roll", next="damage", name="Урон", formula="3d6"},
-  {id="damage", kind="calculate", next="zombie", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
-  {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
-  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="damage", kind="calculate", next="impact", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'психический'", amount="result.damage"}}], next="zombie"},
+  {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.impact.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
+  {id="endure", kind="roll", next="stand", name="Стойкость нежити", formula="1d20 + target.stat.trained_con.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="5 + result.impact.damage", success="survive", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="stand", kind="branch", cases=[{id="ok", name="Выдержал", when="result.survive", next="one"}], otherwise={id="fail", name="Провал", next="apply"}},
-  {id="one", kind="apply", next="done", message="{target.name} выдерживает удар на {result.damage} и остаётся с 1 хитом.", apply={path="target.stat.hp.current", formula="1"}},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Диссонирующий шёпот. Цель {target.name} · спасбросок {result.test}, психический урон {result.damage}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="max(0, value - result.damage)"}, {path="target.stat.good.base", formula="if(result.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.damage <= 0, value, if(result.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
+  {id="one", kind="apply", next="done", locals={lost={type="number", formula="target.stat.hp.current - 1"}}, message="{target.name} выдерживает удар на {result.impact.damage} и остаётся с 1 хитом. Потеря хитов {local.lost}.", apply={path="target.stat.hp.current", formula="1"}},
+  {id="apply", kind="apply", next="done", locals={loss={type="number", formula="min(max(0, target.stat.hp.current), result.impact.damage)"}}, message="{actor.name} · Диссонирующий шёпот. Цель {target.name} · спасбросок {result.test}, психический урон {result.impact.damage}.{result.impact.note} Потеря хитов {local.loss}.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"}, {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(false, 2, 1)), value)))"}]},
   {id="done", kind="finish"}
 ]
 target = "select(character)"
@@ -2288,15 +2372,25 @@ kind = "roll"
 name = "Урон"
 description = "Бросается после попадания."
 formula = "dice(source.damage) + if(result.extra.add, 1d6, 0) + if(local.ambush, 1d4, 0) + if(result.outcome == 'critical', dice(source.damage) + if(result.extra.add, 1d6, 0) + if(local.ambush, 1d4, 0), 0) + local.ability"
+next = "impact"
+
+[[action.weapon.steps]]
+id = "impact"
+locals = {kind={type="text", formula="source.damage_kind"}}
+kind = "call"
+name = "Защита"
+source = "none"
+target = "same"
+commit = "one"
+candidates = [{id="run", action="action.impact", args={kind="local.kind", amount="result.damage"}}]
 next = "resolve"
 
 [[action.weapon.steps]]
 id = "resolve"
-locals = {raw={type="number", formula="max(0, result.damage) * if(param.melee AND source.damage_kind == 'дробящий' AND target.stat.blunt_weak, 2, 1)"}}
 kind = "branch"
 cases = [
   {id="regular", name="Урон", when="NOT target.stat.fortitude OR target.stat.hp.current <= 0", next="remind"},
-  {id="above_zero", name="Стойкость нежити не сработала", when="local.raw < target.stat.hp.current", next="remind", message="После урона у цели остаются хиты."},
+  {id="above_zero", name="Стойкость нежити не сработала", when="result.impact.damage < target.stat.hp.current", next="remind", message="После урона у цели остаются хиты."},
   {id="critical_bypass", name="Стойкость нежити не сработала", when="result.outcome == 'critical'", next="remind", message="Критическое попадание обходит стойкость."}
 ]
 otherwise = {id="last", name="Стойкость нежити", next="save", message="Удар снизил бы хиты до 0. Спасбросок Телосложения может оставить цели 1 хит."}
@@ -2309,7 +2403,7 @@ name = "Стойкость нежити · Телосложение"
 description = "Сложность равна 5 + урон. При успехе цель остаётся с 1 хитом."
 formula = "1d20 + target.stat.trained_con.bonus"
 roll_info = {kind="save", face=true}
-check = {role="target", threshold="5 + local.raw", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}
+check = {role="target", threshold="5 + result.impact.damage", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}
 
 [[action.weapon.steps]]
 id = "resist"
@@ -2319,9 +2413,10 @@ otherwise = {id="fail", name="Стойкость не помогла", next="rem
 
 [[action.weapon.steps]]
 id = "stand"
+locals = {lost={type="number", formula="target.stat.hp.current - 1"}}
 kind = "apply"
 next = "done"
-message = "{target.name} выдерживает удар на {local.raw} и остаётся с 1 хитом. Спасбросок {result.save}."
+message = "{target.name} выдерживает удар на {result.impact.damage} и остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}."
 apply = [
   {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
   {path="target.stat.hp.current", formula="1"},
@@ -2332,9 +2427,10 @@ apply = [
 
 [[action.weapon.steps]]
 id = "remind"
+locals = {delta={type="number", formula="result.impact.heal - min(max(0, target.stat.hp.current), result.impact.damage)"}}
 kind = "branch"
 cases = [
-  {id="mastery", name="Мастерство оружия", when="source.mastery == 'vex' AND stat.vex AND local.raw > 0", next="apply", message="Ваша следующая атака по той же цели до конца следующего хода получает преимущество."},
+  {id="mastery", name="Мастерство оружия", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0", next="apply", message="Ваша следующая атака по той же цели до конца следующего хода получает преимущество."},
   {id="sap", name="Мастерство оружия", when="param.melee AND source.mastery == 'sap' AND stat.sap", next="sap_hit", message="Цель получает помеху на следующую атаку до начала вашего следующего хода."},
   {id="untrained", name="Обычное применение", when="param.melee AND source.mastery == 'sap'", next="sap_hit"}
 ]
@@ -2342,17 +2438,17 @@ otherwise = {id="plain", name="Обычное применение", next="apply
 
 [[action.weapon.steps]]
 id = "apply"
-grant = {effect="effect.vex_mark", duration=-1, group="vex", source="actor", when="source.mastery == 'vex' AND stat.vex AND local.raw > 0"}
+grant = {effect="effect.vex_mark", duration=-1, group="vex", source="actor", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0"}
 locals = {note={type="text", formula="if(result.extra.add, ' со скрытой атакой', '')"}}
 kind = "apply"
 next = "done"
-message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.raw}."
+message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {result.impact.damage}.{result.impact.note} Изменение хитов {local.delta}."
 apply = [
   {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
-  {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.raw >= target.stat.hp.current)"},
-  {path="target.stat.hp.current", formula="max(0, value - local.raw)"},
-  {path="target.stat.good.base", formula="if(local.raw > 0 AND value >= 3, 0, value)"},
-  {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR local.raw <= 0, value, if(local.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
+  {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"},
+  {path="target.stat.hp.current", formula="value + local.delta"},
+  {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"},
+  {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
   {path="target.stat.guiding.base", formula="false"}
@@ -2362,13 +2458,13 @@ apply = [
 id = "sap_hit"
 kind = "apply"
 next = "done"
-message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.raw}."
+message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {result.impact.damage}.{result.impact.note} Изменение хитов {local.delta}."
 apply = [
   {path="actor.stat.sneak_turn.base", formula="if(result.extra.add AND combat.turn != '', combat.turn, value)"},
-  {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.raw >= target.stat.hp.current)"},
-  {path="target.stat.hp.current", formula="max(0, value - local.raw)"},
-  {path="target.stat.good.base", formula="if(local.raw > 0 AND value >= 3, 0, value)"},
-  {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR local.raw <= 0, value, if(local.raw >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
+  {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND result.impact.damage > 0 AND result.impact.damage >= target.stat.hp.current)"},
+  {path="target.stat.hp.current", formula="value + local.delta"},
+  {path="target.stat.good.base", formula="if(result.impact.damage > 0 AND value >= 3, 0, value)"},
+  {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR result.impact.damage <= 0, value, if(result.impact.damage >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
   {path="target.stat.guiding.base", formula="false"},
@@ -2600,13 +2696,33 @@ message = "{actor.name} прекращает концентрацию. Связ�
 
 [preset.ward_mage]
 name = "Маг рубежа"
-description = "Может толкать и перемещаться насквозь. Во вкладке «Действия» поддерживает обереги для нескольких участников."
+description = "В «Атаках» есть кислотный удар. Может толкать и перемещаться насквозь. Во вкладке «Действия» поддерживает обереги для нескольких участников."
 appearance = { species="human", outfit="none" }
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.hits.base = 24
 stat.speed.base = 30
-actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave"]
+actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike"]
+
+[preset.clay_golem]
+name = "Глиняный голем"
+description = "Игровая адаптация большого конструкта. Кислота восстанавливает хиты до максимума, психический урон не действует. Один удар кулаком. Остальные защиты, серию и особые последствия удара ведёт ГМ."
+kind = "monster"
+folder = "D&D 2024/Конструкты"
+stat.size.base = 3
+stat.hits.base = 133
+stat.ac_override.base = 14
+stat.speed.base = 20
+stat.str.base = 20
+stat.dex.base = 9
+stat.con.base = 18
+stat.int.base = 3
+stat.wis.base = 8
+stat.cha.base = 1
+stat.mon_pb.base = 4
+stat.absorb_acid.base = true
+stat.damage_immunity.base = "психический"
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.clay_fist"]
 
 [preset.allosaurus]
 name = "Аллозавр"
@@ -2815,10 +2931,11 @@ steps = [
   {id="compare", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage"}], otherwise={id="miss", name="Промах", animation="miss", next="miss"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Промах, на кости {result.natural}, итог {result.hit}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", name="Основной урон", formula="4d10 + 10 + if(result.compare == 'critical', 4d10, 0)", next="shock"},
-  {id="shock", kind="choice", name="Последствие удара", description="Основной урон определён. Выберите дополнительное последствие удара.", decision={role="target", timeout=60, fallback="shocked"}, options=[{id="shocked", name="Принять Шок", description="Только основной урон. ГМ снимает отметку в конце следующего хода Эмпирейца.", next="consequence"}, {id="extra", name="Получить ещё 21 урона", description="Шок не применяется.", next="consequence"}]},
-  {id="consequence", kind="branch", locals={total={type="number", formula="result.damage + if(result.shock == 'extra', 21, 0)"}, prone={type="boolean", formula="target.stat.prone OR (target.stat.level > 0 AND local.total >= target.stat.hp.current)"}, good={type="number", formula="if(target.stat.good >= 3, 0, target.stat.good)"}, bad={type="number", formula="if(target.stat.level == 0, target.stat.bad, if(local.total >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, target.stat.bad + if(result.compare == 'critical', 2, 1)), target.stat.bad)))"}, stability={type="text", formula="if(target.stat.stable, ' Цель утратила стабильность из-за урона.', '')"}}, cases=[{id="shock", name="Шок", when="result.shock == 'shocked'", next="mark"}], otherwise={id="extra", name="Дополнительный урон", next="more"}},
-  {id="mark", kind="apply", next="done", message="{target.name}: {local.total} дробящего урона и Шок.{local.stability}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}, {path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="max(0, value - local.total)"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}], grant={effect="effect.empyrean_shock", duration="86400"}},
-  {id="more", kind="apply", next="done", message="{target.name}: {local.total} дробящего урона без Шока.{local.stability}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}, {path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="max(0, value - local.total)"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}]},
+  {id="shock", kind="choice", name="Последствие удара", description="Основной урон определён. Выберите дополнительное последствие удара.", decision={role="target", timeout=60, fallback="shocked"}, options=[{id="shocked", name="Принять Шок", description="Только основной урон. ГМ снимает отметку в конце следующего хода Эмпирейца.", next="impact"}, {id="extra", name="Получить ещё 21 урона", description="Дополнительная часть того же дробящего удара до защиты. Шок не применяется.", next="impact"}]},
+  {id="impact", kind="call", locals={base={type="number", formula="result.damage"}, extra={type="number", formula="if(result.shock == 'extra', 21, 0)"}}, name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={kind="'дробящий'", amount="local.base + local.extra"}}], next="consequence"},
+  {id="consequence", kind="branch", locals={total={type="number", formula="result.impact.damage"}, loss={type="number", formula="min(max(0, target.stat.hp.current), local.total)"}, prone={type="boolean", formula="target.stat.prone OR (target.stat.level > 0 AND local.total > 0 AND local.total >= target.stat.hp.current)"}, good={type="number", formula="if(local.total > 0 AND target.stat.good >= 3, 0, target.stat.good)"}, bad={type="number", formula="if(target.stat.level == 0 OR local.total <= 0, target.stat.bad, if(local.total >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, target.stat.bad + if(result.compare == 'critical', 2, 1)), target.stat.bad)))"}, stability={type="text", formula="if(local.total > 0 AND target.stat.stable, ' Цель утратила стабильность из-за урона.', '')"}}, cases=[{id="shock", name="Шок", when="result.shock == 'shocked'", next="mark"}], otherwise={id="extra", name="Дополнительный урон", next="more"}},
+  {id="mark", kind="apply", next="done", message="{target.name} · основной урон {local.base}. Итог — {local.total} дробящего урона и Шок.{result.impact.note} Потеря хитов {local.loss}.{local.stability}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}, {path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}], grant={effect="effect.empyrean_shock", duration="86400"}},
+  {id="more", kind="apply", next="done", message="{target.name} · основной урон {local.base} + {local.extra}. Итог — {local.total} дробящего урона без Шока.{result.impact.note} Потеря хитов {local.loss}.{local.stability}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}, {path="target.stat.prone.base", formula="local.prone"}, {path="target.stat.hp.current", formula="value - local.loss"}, {path="target.stat.good.base", formula="local.good"}, {path="target.stat.bad.base", formula="local.bad"}]},
   {id="done", kind="finish"}
 ]
 

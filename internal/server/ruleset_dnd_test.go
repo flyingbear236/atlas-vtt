@@ -597,18 +597,41 @@ func TestCS2SingleShotLoad(t *testing.T) {
 // The same small ruleset as the load control, with one authored burst action.
 func TestCS2SharedFire(t *testing.T) {
 	base := r1Read(t, "testdata/cs2/single-shot.toml")
-	base = strings.Replace(base, `stock = {loaded=25, reserve=4}`, "shot_s = 2.75\nshot_rounds = 3\ncapacity = 25\n"+`stock = {loaded=25, reserve=4}`, 1)
+	base = strings.Replace(base, `stock = {loaded=25, reserve=4}`, "shot_s = 2.75\nshot_rounds = 3\ndamage = 30\narmor_ratio = 70\ncapacity = 25\n"+`stock = {loaded=25, reserve=4}`, 1)
 	base = strings.Replace(base, `actions = ["action.shot"]`, `actions = ["action.shot", "action.gun.fire"]`, 1)
 	base += `
+[stat.hp]
+default = 100
+resource = true
+[stat.armor]
+default = 100
+resource = true
+[object.vest]
+name = "Бронежилет"
+[[character.target.inventory]]
+id = "vest"
+object = "object.vest"
+equipped = true
+
 [action.gun.fire]
 name = "Очередь"
 target = "select(character)"
 modes.use = {name="Выстрел", cost={seconds="source.shot_s"}, requirements=[{when="source.stock.loaded > 0", message="Магазин пуст"}, {when="source.stock.loaded <= source.capacity", message="Превышена ёмкость магазина"}]}
 steps = [
   {id="target", kind="target", next="fire"},
-  {id="fire", kind="roll", name="Попадания", locals={rounds={type="number", formula="min(local.stock_loaded, source.shot_rounds)"}, stock_loaded={type="number", formula="source.stock.loaded"}, accuracy={type="number", formula="70"}},
-   formula="if(local.rounds >= 1 AND 1d100 <= local.accuracy, 1, 0) + if(local.rounds >= 2 AND 1d100 <= local.accuracy, 1, 0) + if(local.rounds >= 3 AND 1d100 <= local.accuracy, 1, 0)", next="spend"},
-  {id="spend", kind="apply", apply={path="source.stock.loaded", formula="value - local.rounds"}, next="done"},
+  {id="fire", kind="roll", name="Попадания в корпус", locals={rounds={type="number", formula="min(source.stock.loaded, source.shot_rounds)"}},
+   pool={sides=100, zero="reject", groups=[{id="shots", name="Пули", size="local.rounds"}],
+         counts={all={min=1}, misses={min=71, name="Промахи"}}}, formula="count.all - count.misses", next="spend"},
+  {id="spend", kind="apply", locals={
+     raw={type="number", formula="result.fire * source.damage"},
+     absorbed={type="number", formula="min(2 * target.stat.armor.current, floor(local.raw * (100 - source.armor_ratio) / 100))"},
+     wear={type="number", formula="ceil(local.absorbed / 2)"},
+     lost={type="number", formula="min(target.stat.hp.current, local.raw - local.absorbed)"}
+   }, apply=[
+     {path="source.stock.loaded", formula="value - local.rounds"},
+     {path="target.stat.armor.current", formula="value - local.wear"},
+     {path="target.stat.hp.current", formula="value - local.lost"}
+   ], message="Попадания {result.fire} из {local.rounds}. Урон {local.raw}, поглощено {local.absorbed}, потеря здоровья {local.lost}, брони {local.wear}.", next="done"},
   {id="done", kind="finish"}
 ]
 
@@ -616,6 +639,8 @@ steps = [
 name = "Вторая модель"
 shot_s = 1.5
 shot_rounds = 2
+damage = 30
+armor_ratio = 70
 capacity = 9
 stock = {loaded=9, reserve=2}
 resource_fields = {"stock.loaded"="Патроны", "stock.reserve"="Магазины"}
@@ -630,6 +655,8 @@ equipped = true
 name = "Контрольный карабин"
 shot_s = 2
 shot_rounds = 1
+damage = 30
+armor_ratio = 70
 capacity = 12
 stock = {loaded=12, reserve=3}
 resource_fields = {"stock.loaded"="Патроны", "stock.reserve"="Магазины"}
@@ -641,29 +668,41 @@ object = "object.test_carbine"
 equipped = true
 `
 	for _, tc := range []struct {
-		id                                                 string
-		capacity, loaded, reserve, rolls, normal, modified int
-		seconds                                            float64
+		id                        string
+		capacity, loaded, reserve int
+		dice                      []int
+		hits, armor, hpLoss, wear int64
+		seconds                   float64
 	}{
-		{"famas", 25, 25, 4, 3, 2, 0, 3.25},
-		{"test_rifle", 9, 9, 2, 2, 2, 0, 4.5},
-		{"test_carbine", 12, 12, 3, 1, 1, 0, 4},
-		{"famas", 25, 2, 4, 2, 2, 0, 3.25},
-		{"famas", 25, 0, 4, 0, 0, 0, 6},
+		{"famas", 25, 25, 4, []int{55, 65, 95}, 2, 100, 42, 9, 3.25},
+		{"famas", 25, 25, 4, []int{70, 71, 95}, 1, 100, 21, 5, 3.25},
+		{"famas", 25, 25, 4, []int{55, 65, 70}, 3, 100, 63, 14, 3.25},
+		{"famas", 25, 25, 4, []int{55, 65, 95}, 2, 3, 54, 3, 3.25},
+		{"famas", 25, 2, 4, []int{55, 65}, 2, 100, 42, 9, 3.25},
+		{"famas", 25, 0, 4, nil, 0, 100, 0, 0, 6},
+		{"test_rifle", 9, 9, 2, []int{55, 65}, 2, 100, 42, 9, 4.5},
+		{"test_carbine", 12, 12, 3, []int{55}, 1, 100, 21, 5, 4},
 	} {
 		for _, change := range []bool{false, true} {
 			body := strings.Replace(base, fmt.Sprintf("loaded=%d", tc.capacity), fmt.Sprintf("loaded=%d", tc.loaded), 1)
-			want := tc.normal
+			want, hp, armor := tc.hits, 100-tc.hpLoss, tc.armor-tc.wear
 			if change {
-				body = strings.Replace(body, `formula="70"`, `formula="45"`, 1)
-				want = tc.modified
+				body = strings.Replace(body, "min=71", "min=46", 1)
+				want, hp, armor = 0, 100, tc.armor
 			}
 			f := newDiceCommandFixture(t)
 			f.server.mu.Lock()
 			reg := r1Install(t, f, r1Import(t, body), "shooter", "target")
 			dndStartCombat(t, f)
 			f.session.CombatSettings.ActionRollMode = "automatic"
-			f.rng.values = []int{54, 64, 94}
+			placeConditionToken(f, "victim", "target", "bob", 95, 60)
+			setupConditionMap(f)
+			r1Resource(f, "target", "armor", tc.armor)
+			r1Resource(f, "target", "hp", 100)
+			f.rng.values = nil
+			for _, die := range tc.dice {
+				f.rng.values = append(f.rng.values, die-1)
+			}
 			req := r1Request(weaponCase{actor: "shooter", action: "gun.fire", target: "target"})
 			req.SourceID = tc.id
 			commit, err := r1Prepare(f, "alice", req, nil)
@@ -671,7 +710,19 @@ equipped = true
 				commit.apply(f.session)
 			}
 			f.server.mu.Unlock()
-			if tc.rolls == 0 {
+			target := f.session.CharacterInstances["target"].ResourceCurrent
+			actor := f.session.CharacterInstances["shooter"]
+			if actor.ResourceCurrent["seconds"].Number() != tc.seconds || target["hp"].Integer() != hp || target["armor"].Integer() != armor {
+				t.Fatalf("burst %v modified=%v: %v, %v, %v", tc, change, actor.ResourceCurrent, target, err)
+			}
+			item, _ := findInventoryItem(actor, tc.id)
+			fields := reg.itemBindings(item)
+			loaded, _ := numericItemField(fields, []string{"stock", "loaded"})
+			reserve, _ := numericItemField(fields, []string{"stock", "reserve"})
+			if actor.ResourceCurrent["movement"].Integer() != 12000 || loaded.Integer() != int64(tc.loaded-len(tc.dice)) || reserve.Integer() != int64(tc.reserve) {
+				t.Fatal("wrong ammunition or movement", tc, actor.ResourceCurrent, loaded, reserve)
+			}
+			if len(tc.dice) == 0 {
 				if err == nil || f.rng.next != 0 || len(f.session.ActionHistory) != 0 {
 					t.Fatal("empty magazine executed", err)
 				}
@@ -680,15 +731,32 @@ equipped = true
 			if err != nil {
 				t.Fatal(err)
 			}
-			actor := f.session.CharacterInstances["shooter"]
-			item, _ := findInventoryItem(actor, tc.id)
-			fields := reg.itemBindings(item)
-			loaded, _ := numericItemField(fields, []string{"stock", "loaded"})
-			reserve, _ := numericItemField(fields, []string{"stock", "reserve"})
-			if commit.progress.Status != "completed" || commit.entry.Roll == nil || commit.entry.Roll.Total != int64(want) ||
-				f.rng.next != tc.rolls || commit.entry.SourceID != tc.id || actor.ResourceCurrent["seconds"].Number() != tc.seconds ||
-				actor.ResourceCurrent["movement"].Integer() != 12000 || loaded.Integer() != int64(tc.loaded-tc.rolls) || reserve.Integer() != int64(tc.reserve) {
-				t.Fatal(tc, change, commit.entry, actor.ResourceCurrent, loaded, reserve, f.rng.next)
+			if commit.progress.Status != "completed" || len(commit.entry.NamedRolls) != 1 || commit.entry.NamedRolls[0].Check == nil ||
+				len(commit.entry.NamedRolls[0].Check.Sides) != 1 || commit.entry.NamedRolls[0].Check.Sides[0].Total != want ||
+				!slices.Equal(commit.entry.NamedRolls[0].Check.Sides[0].Info.Faces, tc.dice) ||
+				len(f.session.ActionHistory) != 1 || len(commit.entry.Messages) != 1 ||
+				f.rng.next != len(tc.dice) || commit.entry.SourceID != tc.id {
+				t.Fatal(tc, change, commit.entry.Messages, actor.ResourceCurrent, loaded, reserve, f.rng.next)
+			}
+			if tc.id == "famas" && !change && tc.loaded == 25 && tc.hits == 2 && tc.armor == 100 {
+				// Model a GM moving the spent instance between two character sheets.
+				recipient := f.session.CharacterInstances["target"]
+				actor.Inventory = slices.DeleteFunc(slices.Clone(actor.Inventory), func(it InventoryItem) bool { return it.ID == tc.id })
+				recipient.Inventory = append(slices.Clone(recipient.Inventory), item)
+				choice := ActionSource{ActionID: "gun.fire", SourceID: tc.id}
+				old := mustEffectiveCharacter(t, actor, nil, reg)
+				next := mustEffectiveCharacter(t, recipient, nil, reg)
+				bindings, moved, err := characterActionBindings(recipient, next, reg, choice)
+				if err != nil || moved == nil || slices.Contains(old.ActionSources, choice) || next.Resources["seconds"].Current.Number() != 6 {
+					t.Fatal("recipient did not get independent firing rights", err)
+				}
+				source := bindings["source"].(map[string]any)
+				for key, n := range map[string]int64{"loaded": 22, "reserve": 4} {
+					v, ok := numericItemField(source, []string{"stock", key})
+					if !ok || v.Integer() != n {
+						t.Fatal("transfer changed ammunition", key, v)
+					}
+				}
 			}
 		}
 	}

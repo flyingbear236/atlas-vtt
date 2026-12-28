@@ -217,7 +217,7 @@ func TestWorkingDNDForeignAttack(t *testing.T) {
 			f.rng.values = tc.dice
 			req := &ActionExecutionRequest{ActionID: tc.action, ModeID: "use", CharacterID: tc.actor, ActorTokenID: "token-a", TargetTokenID: "victim", Target: &ActionInstanceRef{CharacterID: "foe"}}
 			actor := dndPeer(ss, sc, "alice", "token-a")
-			if tc.action == "bolt" && !tc.miss {
+			if !tc.miss {
 				for _, forge := range []func(*ActionExecutionRequest){
 					func(r *ActionExecutionRequest) { r.ActorTokenID = "victim" },
 					func(r *ActionExecutionRequest) { r.TargetTokenID = "token-a" },
@@ -236,16 +236,26 @@ func TestWorkingDNDForeignAttack(t *testing.T) {
 			s.command(ss, actor, cmd)
 			check := func(live *Session) {
 				t.Helper()
-				if len(live.ActionHistory) == 0 {
+				if len(live.ActionHistory) < 2 {
 					t.Fatal(live.Receipts)
 				}
 				last := live.ActionHistory[len(live.ActionHistory)-1]
+				wantEntries := 2 // payment and result
+				if tc.action != "bolt" {
+					wantEntries++ // the public action also acknowledges its completed each call
+					hit := live.ActionHistory[1]
+					if hit.ActionID != "natural_strike" || hit.CallStep != "attack" ||
+						hit.WorkflowID != last.WorkflowID || hit.WorkflowState != "completed" || len(hit.Messages) != 1 ||
+						len(hit.NamedRolls) != 2 || last.Roll != nil || len(last.Messages) != 0 || last.ActionID != tc.action {
+						t.Fatal("expected one result in the shared attack body", hit.ActionID, hit.Messages)
+					}
+				}
 				paid := live.CharacterInstances[tc.actor].ResourceCurrent
 				victim := live.CharacterInstances["foe"]
 				state := mustEffectiveCharacter(t, victim, &preset, reg)
 				guiding := state.Stats["guiding"].Boolean()
 				wantMark := tc.action == "bolt" && !tc.miss
-				if len(live.ActionHistory) != 2 || last.WorkflowState != "completed" || f.rng.next != len(tc.dice) || paid["act"].Integer() != 0 || len(live.PendingActions) != 0 ||
+				if len(live.ActionHistory) != wantEntries || last.WorkflowState != "completed" || f.rng.next != len(tc.dice) || paid["act"].Integer() != 0 || len(live.PendingActions) != 0 ||
 					guiding != wantMark || victim.hasAddressedEffect("bolt_mark", ActionInstanceRef{CharacterID: tc.actor}) != wantMark ||
 					len(victim.TimedEffects) > 1 || state.Stats["prone"].Boolean() != (tc.action == "bite") ||
 					state.Resources["hp"].Current.Integer() != tc.hp || live.CharacterInstances["harpy"].ResourceCurrent["hp"].Type() != "" {
@@ -263,7 +273,7 @@ func TestWorkingDNDForeignAttack(t *testing.T) {
 				}
 			}
 			check(ss)
-			if tc.action == "bolt" && !tc.miss {
+			if !tc.miss {
 				check(testServer(t, f.root).sessions[ss.ID])
 			}
 		})
@@ -271,7 +281,7 @@ func TestWorkingDNDForeignAttack(t *testing.T) {
 }
 
 func TestWorkingDNDEmpyreanDecision(t *testing.T) {
-	for _, choice := range []string{"shocked", "extra", "timeout", "transfer", "nested", "manual_range", "stable_target", "stable_close"} {
+	for _, choice := range []string{"shocked", "extra", "resistance", "timeout", "transfer", "nested", "manual_range", "stable_target", "stable_close"} {
 		t.Run(choice, func(t *testing.T) {
 			f := newDiceCommandFixture(t)
 			action := "empyrean_strike"
@@ -375,6 +385,10 @@ steps = [
 				switch selected {
 				case "nested":
 					selected = "shocked"
+				case "resistance":
+					// The defender gains resistance while choosing. Round once on 31 + 21.
+					f.session.CharacterInstances[foe.ID] = WithStatOverride(MaterializeCharacter(foe, &preset, reg), "damage_resistance", defs.StringStatValue("дробящий"))
+					selected = "extra"
 				case "stable_target", "stable_close":
 					selected = "extra"
 				}
@@ -387,6 +401,8 @@ steps = [
 			want := int64(282)
 			if choice == "extra" {
 				want = 261
+			} else if choice == "resistance" {
+				want = 287
 			}
 			if stable {
 				want = 0
@@ -399,7 +415,8 @@ steps = [
 					t.Fatal("damage did not clear stability and add a death-save failure", state.Stats)
 				}
 			}
-			if foe.ResourceCurrent["hp"].Integer() != want || (len(foe.TimedEffects) == 1) != (choice != "extra" && !stable) ||
+			if foe.ResourceCurrent["hp"].Integer() != want || (len(foe.TimedEffects) == 1) != (choice != "extra" && choice != "resistance" && !stable) ||
+				f.session.CharacterInstances["empyrean"].ResourceCurrent["act"].Integer() != 0 ||
 				f.rng.next != len(f.rng.values) || len(f.session.PendingActions) != 0 {
 				t.Fatal(choice, foe.ResourceCurrent, foe.TimedEffects, f.rng.next, p.Status)
 			}
@@ -416,7 +433,7 @@ func testDNDEmpyreanManualRange(t *testing.T, f diceCommandFixture, req *ActionE
 		f.sceneA.rebuildRuntime()
 	}
 	setDistance(24.94)
-	if commit, err := r1Prepare(f, "alice", req, nil); !errors.Is(err, errActionOutOfRange) || commit != nil ||
+	if commit, err := r1Prepare(f, "alice", req, nil); err != errActionOutOfRange || commit != nil ||
 		f.rng.next != 0 || f.session.CharacterInstances[req.CharacterID].ResourceCurrent["act"].Integer() != 1 {
 		t.Fatalf("out-of-range strike was not rejected before spending or rolling: %v", err)
 	}
