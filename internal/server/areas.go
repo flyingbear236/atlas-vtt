@@ -843,7 +843,8 @@ func (ss *Session) realtimeAreaEntries(scene *Scene, old, next Token) (bool, []A
 		before := area.contains(scene, old, ss.Ruleset.obstaclePlan)
 		after := area.contains(scene, next, ss.Ruleset.obstaclePlan)
 		boundary = boundary || before != after
-		if !before && !after && area.FloorID == old.FloorID && old.FloorID == next.FloorID &&
+		// In combat a complete transit is governed by crossing_effects.
+		if ss.CombatSceneID != scene.ID && !before && !after && area.FloorID == old.FloorID && old.FloorID == next.FloorID &&
 			def.periodic != nil && (area.immediate(def) || ss.EffectTimeDisabled) &&
 			areaIntersectsAction(area, scene, ss.Ruleset.obstaclePlan, from, to) {
 			transit = append(transit, area)

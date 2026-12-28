@@ -320,6 +320,39 @@ func TestMovementExitContacts(t *testing.T) {
 	}
 }
 
+func TestMovementExitStaticArea(t *testing.T) {
+	for _, guard := range []string{"skeleton", "goblin"} {
+		t.Run(guard, func(t *testing.T) {
+			f := exitScene(t, "radan", guard, func(src string) string { return src + movementHazardRule })
+			s, ss, sc := f.server, f.session, f.sceneA
+			r1Resource(f, "radan", "hp", 10)
+			a := sc.Tokens["token-a"]
+			b := effectClockBatch{ss: ss, clockTime: time.Now()}
+			if err := b.createManualArea(sc, &manualAreaRequest{
+				EffectID: "control_hazard", FloorID: a.FloorID, Center: geom.ScenePoint{X: 55, Y: 50},
+				RadiusMeters: .5, Color: "#e2a36e", Visible: true, DurationMS: -1, TickAt: "immediate",
+			}, a.FloorID, b.clockTime); err != nil {
+				t.Fatal(err)
+			}
+			player := dndPeer(ss, sc, "alice", a.ID)
+			s.command(ss, player, exitMove(ss, sc, 1, 55))
+			if guard == "goblin" {
+				if sc.Maneuver == nil || ss.CharacterInstances["radan"].ResourceCurrent["hp"].Integer() != 10 {
+					t.Fatal("premature contact or missing pause")
+				}
+				cmd := exitAnswer(ss, sc, 1, "decline")
+				gm := dndPeer(ss, sc, "gm", "victim")
+				s.command(ss, gm, cmd)
+				s.command(ss, gm, cmd)
+			}
+			c := ss.CharacterInstances["radan"]
+			if sc.Maneuver != nil || sc.Tokens[a.ID].X != 55 || c.ResourceCurrent["hp"].Integer() != 9 || len(c.TimedEffects) != 1 {
+				t.Fatal("entry at destination", sc.Tokens[a.ID].X, c.ResourceCurrent, len(c.TimedEffects))
+			}
+		})
+	}
+}
+
 func TestMovementExitCauses(t *testing.T) {
 	for _, action := range []string{"ward_step", "ward_push", "whispers_retreat", "whispers_blocked"} {
 		t.Run(action, func(t *testing.T) {
@@ -365,6 +398,10 @@ func TestMovementExitCauses(t *testing.T) {
 			if walk {
 				if sc.Maneuver == nil || sc.Tokens[a.ID].X != 51 {
 					t.Fatal("walk did not provoke", sc.Tokens[a.ID].X)
+				}
+				view := projectManeuver(ss, sc, player, nil)
+				if view == nil || view.Step != "waiting" || view.Deadline <= view.ServerTime || view.ID != "" || view.Responder != "" || view.CanAnswer {
+					t.Fatalf("expected anonymous timed wait for walk: %+v", view)
 				}
 				if _, ok := ss.CharacterInstances[actor].ResourceCurrent["reaction"]; !ok {
 					t.Fatal("missing movement fee")

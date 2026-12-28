@@ -154,11 +154,13 @@ export class ActionProgressPanel {
   this.timedManeuver=null;
   if(view?.progress){
    this.timedManeuver={...view.progress,movementReply:{id:view.id,version:view.version,step:view.step}};
-  }else if(view?.deadline){
+  }else if(view){
    const progress=maneuverProgressView(view,this.distanceUnit());
    progress.id||='waiting-maneuver';
-   progress.decision={serverTime:view.serverTime,deadline:view.deadline,frozen:view.frozen,fallback:view.step==='waiting'?'Если ответа нет, путь продолжится':'Пропуск без оплаты'};
-   progress.canCancel=false;
+   if(view.deadline){
+    progress.decision={serverTime:view.serverTime,deadline:view.deadline,frozen:view.frozen,fallback:view.step==='waiting'?'Если ответа нет, путь продолжится':'Пропуск без оплаты'};
+    progress.canCancel=false;
+   }
    if(!progress.canContinue)progress.options=[];
    this.timedManeuver=progress;
   }

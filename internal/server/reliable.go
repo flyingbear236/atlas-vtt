@@ -1068,11 +1068,16 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	if issue == "" && maneuverChanged {
 		scene.Maneuver = nil
 		if m := moveEffects.maneuver; m != nil {
-			if m.Phase == "" && auraPoint(old) != auraPoint(t) && movementLimited(ss, scene) && ss.MovementPolicy.SingleSegment &&
+			// A resumed action retains the same movement policy as its
+			// uninterrupted path, including the revision that invalidated drags.
+			if m.Cause != nil {
+				t.TransitionRevision = old.TransitionRevision
+			}
+			if m.Cause == nil && m.Phase == "" && auraPoint(old) != auraPoint(t) && movementLimited(ss, scene) && ss.MovementPolicy.SingleSegment &&
 				!slices.Contains(oldMovementUsed, t.CharacterInstanceID) {
 				scene.Initiative.MovementUsed = append(slices.Clone(oldMovementUsed), t.CharacterInstanceID)
 			}
-			if m.Phase == "" && m.Fraction == 1 && !m.Stopped && m.Wait == nil && !m.Choice && auraPoint(old) != auraPoint(t) {
+			if m.Cause == nil && m.Phase == "" && m.Fraction == 1 && !m.Stopped && m.Wait == nil && !m.Choice && auraPoint(old) != auraPoint(t) {
 				if dst, ok := transitionForMove(scene, old, auraPoint(t)); ok {
 					t.TransitionRevision = scene.Revision + 1
 					t.FloorID = dst.FloorID

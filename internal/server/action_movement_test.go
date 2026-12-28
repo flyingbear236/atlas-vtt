@@ -223,6 +223,9 @@ name = "Partner"
 		t.Fatal(err)
 	}
 	reg := r1Install(t, f, rs, "runner", "partner")
+	if reactionFrameSupported(rs.actionPlans["control_push"]) || reactionFrameSupported(rs.actionPlans["control_place"]) {
+		t.Fatal("defend cannot resume map-writing actions in a reaction frame")
+	}
 	ss, scene := f.session, f.sceneA
 	actor, partner := scene.Tokens["token-a"], scene.Tokens["victim"]
 	actor.X, actor.Y, actor.Size = 0, 0, 1
@@ -245,6 +248,114 @@ name = "Partner"
 	if err != nil || len(ss.ActionHistory) != 2 || scene.Tokens[partner.ID].X != 12 || before-after != 4000 ||
 		ss.CharacterInstances["runner"].ResourceCurrent["act"].Integer() != 1 {
 		t.Fatalf("generic movement: spent=%d, pose=%v, error=%v, receipts=%+v", before-after, scene.Tokens[partner.ID].X, err, ss.Receipts)
+	}
+}
+
+func pushThroughArea(t *testing.T, combat bool) diceCommandFixture {
+	t.Helper()
+	f := newDiceCommandFixture(t)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs := loadWorkingDND(t, f, func(src string) string {
+		return src + movementHazardRule + `
+area_defaults = { radius_meters=0.762, duration_ms=-1, visible=true, aura={trigger="enter", targets="all", combat="auto", outside="auto", continuation="choice"} }
+`
+	})
+	r1Install(t, f, rs, "ward_mage", "skeleton")
+	a, target := sc.Tokens["token-a"], sc.Tokens["victim"]
+	a.X, a.Y, a.Size = 0, 0, 1
+	target.X, target.Y, target.Size, target.OwnerIDs = 5, 0, 1, []string{"bob"}
+	target.Name = "Скелет"
+	anchor := a
+	anchor.ID, anchor.CharacterInstanceID, anchor.X, anchor.Y = "anchor", "bandit", 10, 1.5
+	sc.Tokens[a.ID], sc.Tokens[target.ID], sc.Tokens[anchor.ID] = a, target, anchor
+	sc.rebuildRuntime()
+	rebuildCharacterReferences(ss)
+	sc.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: .3048, CellSize: 5}
+	if combat {
+		ss.MovementPolicy.SingleSegment = true
+		dndStartCombat(t, f)
+	}
+	var area manualAreaDefaults
+	for _, option := range manualAreaOptions(ss) {
+		if option.ID == "control_hazard" {
+			area = option.Defaults
+		}
+	}
+	b := effectClockBatch{ss: ss, clockTime: time.Now()}
+	if err := b.createManualArea(sc, &manualAreaRequest{
+		EffectID: "control_hazard", FloorID: a.FloorID, AnchorTokenID: anchor.ID, RadiusMeters: area.RadiusMeters,
+		Color: area.Color, Visible: area.Visible, DurationMS: area.DurationMS, Aura: area.Aura,
+	}, a.FloorID, b.clockTime); err != nil {
+		t.Fatal(err)
+	}
+	req := &ActionExecutionRequest{ActorTokenID: a.ID, CharacterID: a.CharacterInstanceID, ActionID: "ward_push", ModeID: "use",
+		Target: &ActionInstanceRef{CharacterID: target.CharacterInstanceID}, TargetTokenID: target.ID}
+	author := dndPeer(ss, sc, "alice", a.ID)
+	s.command(ss, author, dndActionCommand(ss, sc, "push", 1, req))
+	if err := ss.Receipts["alice:push"].Error; err != "" {
+		t.Fatal(err)
+	}
+	if err := validateManeuvers(ss); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestActionMovementChoice(t *testing.T) {
+	for _, mode := range []string{"continue", "stop", "realtime"} {
+		t.Run(mode, func(t *testing.T) {
+			combat := mode != "realtime"
+			f := pushThroughArea(t, combat)
+			s, ss, sc := f.server, f.session, f.sceneA
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			target := sc.Tokens["victim"]
+			author := dndPeer(ss, sc, "alice", "token-a")
+			end := 15.
+			if combat {
+				m := sc.Maneuver
+				if m == nil || !m.Choice || sc.Tokens[target.ID].X != 8 {
+					t.Fatal("expected a choice at the first contact", sc.Tokens[target.ID].X)
+				}
+				s.expireCombatManeuver(ss, time.Now())
+				if sc.Maneuver != m {
+					t.Fatal("lost the author's choice for another owner's target")
+				}
+				view := projectManeuver(ss, sc, author, nil)
+				if view == nil || !view.CanResume || view.CanCancel || view.Name != "Толчок рубежа" || view.TargetName != target.Name || view.Route == nil {
+					t.Fatalf("ambiguous continuation for author: %+v", view)
+				}
+				if projectManeuver(ss, sc, dndPeer(ss, sc, "bob", target.ID), nil) != nil {
+					t.Fatal("target owner received the author's decision")
+				}
+				answer := Command{Type: "maneuverAnswer", Client: "resume", Seq: 1, SceneID: sc.ID, BattleContext: ss.combatContext(),
+					ManeuverAnswer: &maneuverAnswer{ID: m.ID, Version: m.Version, Step: m.step(), Choice: mode}}
+				s.command(ss, dndPeer(ss, sc, "bob", target.ID), answer)
+				if sc.Maneuver != m || ss.Receipts["bob:resume"].Error == "" {
+					t.Fatal("target owner answered for the author")
+				}
+				revision := sc.Tokens[target.ID].TransitionRevision
+				s.command(ss, author, answer)
+				s.command(ss, author, answer)
+				if mode == "stop" {
+					end = 8
+				}
+				if err := ss.Receipts["alice:resume"].Error; err != "" {
+					t.Fatal(err)
+				}
+				if paid, ok := ss.CharacterInstances["ward_mage"].ResourceCurrent["act"]; !ok || paid.Integer() != 0 {
+					t.Fatal("expected the mage to spend its action exactly once")
+				}
+				if len(sc.Initiative.MovementUsed) != 0 || sc.Tokens[target.ID].TransitionRevision < revision {
+					t.Fatal("push consumed ordinary movement or restored a stale pose revision", sc.Initiative.MovementUsed, revision, sc.Tokens[target.ID].TransitionRevision)
+				}
+			}
+			if sc.Maneuver != nil || sc.Tokens[target.ID].X != end || ss.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer() != 12 {
+				t.Fatal("unexpected end of push", sc.Tokens[target.ID].X, ss.CharacterInstances["skeleton"].ResourceCurrent, ss.Receipts["alice:resume"].Error)
+			}
+		})
 	}
 }
 
@@ -328,6 +439,35 @@ func TestWorkingDNDAllosaurusRunUp(t *testing.T) {
 	}
 }
 
+func TestBrowserActionMovementChoice(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := pushThroughArea(t, true)
+	runRulesetBrowser(t, chrome, f.host.URL, f.alice, `async () => {
+ const q=s=>document.querySelector(s);
+ const wait=async fn=>{
+  for(let i=0;i<130;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,40));}
+  throw Error(document.body.innerText.slice(0,500));
+ };
+ (await wait(()=>q('#resumeList button'))).click();
+ (await wait(()=>q('.scene-card .primary'))).click();
+ const box=await wait(()=>q('.rollbox .choices')?.closest('.rollbox'));
+ const buttons=[...box.querySelectorAll('.choices button')];
+ if(!q('#characterPanel').hidden||!box.innerText.includes('Толчок рубежа')||!box.innerText.includes('Скелет')||
+    buttons.map(b=>b.innerText).join('|')!=='Продолжить путь|Остановиться'||q('.action-progress-card'))throw Error(box.innerText);
+ buttons[0].click();
+ await wait(()=>!q('.rollbox .choices'));
+ return true;
+}`)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	if f.sceneA.Maneuver != nil || f.sceneA.Tokens["victim"].X != 15 {
+		t.Fatal("continuation from the HUD did not reach the endpoint")
+	}
+}
+
 func TestBrowserActionMovement(t *testing.T) {
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {
@@ -354,9 +494,9 @@ func TestBrowserActionMovement(t *testing.T) {
 	for i, entry := range []struct {
 		preset, owner string
 		x             float64
-	}{{"ward_mage", owner, 300}, {"skeleton", targetOwner, 400}} {
+	}{{"ward_mage", owner, 300}, {"skeleton", targetOwner, 400}, {"ward_mage", targetOwner, 700}} {
 		sendCommand(t, ws, Command{Type: "create", Client: "movement", Seq: uint64(i + 1), SceneID: scene, PresetID: entry.preset,
-			Token: Token{X: entry.x, Y: 200, Size: 45, Opacity: 1, Color: "#ffffff", OwnerIDs: []string{entry.owner}}})
+			Token: Token{X: entry.x, Y: 200, Size: 45, Opacity: 1, Color: "#ffffff", OwnerIDs: []string{entry.owner}, Hidden: i == 2}})
 		if msg := read(t, ws, "ack"); string(msg["error"]) != `""` {
 			t.Fatalf("place %s: %s", entry.preset, msg)
 		}
@@ -373,13 +513,24 @@ func TestBrowserActionMovement(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tokens map[string]Token
-	if err := json.Unmarshal(read(t, ws, "snapshot")["tokens"], &tokens); err != nil || len(tokens) != 2 {
+	if err := json.Unmarshal(read(t, ws, "snapshot")["tokens"], &tokens); err != nil || len(tokens) != 3 {
 		t.Fatalf("GM projection: %+v, %v", tokens, err)
 	}
+	var acting, otherMage Token
 	for _, token := range tokens {
-		if token.Name == "Скелет" && token.X <= 400 || token.Name == "Маг рубежа" && token.Y <= 200 {
+		if token.Name == "Скелет" && token.X <= 400 {
 			t.Fatalf("GM sees stale pose: %+v", token)
 		}
+		if token.Name == "Маг рубежа" {
+			if token.Hidden {
+				otherMage = token
+			} else {
+				acting = token
+			}
+		}
+	}
+	if acting.Y <= 200 || otherMage.X != 700 || otherMage.Y != 200 || acting.CharacterInstanceID == otherMage.CharacterInstanceID {
+		t.Fatal("expected independent mage instances", acting, otherMage)
 	}
 	runRulesetBrowser(t, chrome, f.host.URL, gm, browserGMActionMovement)
 }

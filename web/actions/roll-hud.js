@@ -118,6 +118,7 @@ function cueFor(p,requests){
  if(p.resolved)return 'Итог';
  if(p.check?.frozen||p.decision?.frozen)return 'Пауза';
  if(p.stepKind==='help')return p.help?.length?p.help[0].early?'До броска':'Ваше решение':'Ждём ответа';
+ if(p.maneuver&&p.stepKind==='roll'&&p.canContinue)return p.stepId==='roll'?'Обязательная проверка':'Ваш бросок';
  if(p.maneuver)return p.canContinue?'Ваше решение':'Ждём ответа';
  if(p.decision)return p.canContinue?'Ваше решение':p.decision.role==='target'?'Ждём решения цели':'Ждём решения исполнителя';
  if(requests.length||p.canContinue)return p.stepKind==='reroll'?'Ваше решение':'Ваш бросок';
@@ -331,7 +332,7 @@ function content(p,section,add,portrait,card){
    add(choices,[label,formula(s)].filter(Boolean).join(' · '),'',s.requestId,requests.length>1);
   }
   if(p.canCancel)add(choices,'Отменить действие','','',true,true);
- }else if(p.decision){
+ }else if(p.maneuver?p.stepKind==='choice':p.decision){
   for(const [index,option] of (p.options||[]).entries()){
    const detail=[option.description,option.cost?.length?'Цена · '+option.cost.map(cost).join(', '):''].filter(Boolean).join(' ');
    if(detail)section.append(el('p',option.name+' · '+detail));
@@ -339,7 +340,7 @@ function content(p,section,add,portrait,card){
   }
   if(p.canCancel)add(choices,'Прервать','','',true,true);
  }else if(p.canContinue){
-  add(choices,['Бросить',formula(p)].filter(Boolean).join(' · '),'','');
+  add(choices,p.maneuver&&p.stepKind==='roll'?p.stepName:['Бросить',formula(p)].filter(Boolean).join(' · '),'','');
   if(p.canCancel!==false)add(choices,'Прервать','','',true,true);
  }
  if(choices.childElementCount)section.append(choices);
@@ -446,7 +447,7 @@ export class RollHUD{
   }
   ctx.restore();
  }
- accepts(p){return !!p?.decision||['check','reroll','roll','help','turn-prompt'].includes(p?.stepKind);}
+ accepts(p){return !!p?.maneuver||!!p?.decision||['check','reroll','roll','help','turn-prompt'].includes(p?.stepKind);}
  reset(){
   for(const card of this.cards.values())this.remove(card);
  }

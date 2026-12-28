@@ -509,7 +509,7 @@ func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
 	}
 	if m != nil && ss.gameNow(h.Scene, now).Before(h.Deadline) && m.RegistryRevision == ss.RegistryRevision {
 		owner := m.Author
-		token := m.Path.From.ID
+		token := m.movementActor(sc, sc.Tokens[m.Path.From.ID]).ID
 		if m.Wait != nil {
 			owner = m.Wait.Responder
 			token = m.Wait.Event.Target.ID

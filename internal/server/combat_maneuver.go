@@ -422,7 +422,9 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		if err := b.maneuverStaticPrefix(scene, from, end, start); err != nil {
 			return from, err
 		}
-		if m.Cause != nil && b.ss.CombatSceneID != scene.ID {
+		// Commit static memberships at the actual endpoint, including
+		// pauses and affordable prefixes. Future segments stay untouched.
+		if len(scene.Areas) != 0 {
 			boundary, transit := b.ss.realtimeAreaEntries(scene, from, end)
 			if err := b.reconcileRealtimeMove(scene, from, end, boundary, transit); err != nil {
 				return from, err
@@ -511,7 +513,9 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 		if err != nil {
 			return false, err
 		}
-		if m.Wait != nil || changed && ready && a.Aura.Continuation == "choice" && !blocked && m.Fraction < 1 {
+		// Only combat has a resumable choice. A real-time passage uses
+		// the same automatic contact as ordinary real-time movement.
+		if m.Wait != nil || b.ss.CombatSceneID == scene.ID && changed && ready && a.Aura.Continuation == "choice" && !blocked && m.Fraction < 1 {
 			if m.Wait == nil {
 				m.Version++
 				m.Choice = true
@@ -913,7 +917,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 	if gm || tokenVisibleToPeer(p, t) && t.ID != "" && t.Opacity > 0 && tokenFloorID(scene, t) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, t) {
 		out.TokenID = t.ID
 	}
-	if m.Phase == "" && out.TokenID != "" && (gm || m.Author == p.member.ID && peerCanControlToken(p, m.movementActor(scene, t))) && m.Wait != nil && m.Wait.Reaction != nil && m.Fraction < 1 {
+	if m.Phase == "" && out.TokenID != "" && (gm || m.Author == p.member.ID && peerCanControlToken(p, m.movementActor(scene, t))) && m.Fraction < 1 {
 		out.Route = &maneuverRoute{From: auraPoint(m.Path.From), To: auraPoint(m.Path.To)}
 	}
 	if w := m.Wait; w != nil && w.Reaction != nil && w.Reaction.Intrinsic != nil && w.Reaction.Progress != nil {
@@ -940,7 +944,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 		respondent = scene.Tokens[m.Wait.Event.Target.ID]
 	}
 	canAnswer := gm || respondent.ID != "" && responder == p.member.ID && peerCanControlToken(p, respondent)
-	if m.Cause != nil && !canAnswer {
+	if m.Cause != nil && !canAnswer && (m.Wait == nil || m.Wait.Reaction == nil) {
 		if m.Author != p.member.ID {
 			return nil
 		}
@@ -969,11 +973,24 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 	}
 	if canAnswer {
 		out.ID, out.Version = m.ID, m.Version
-		out.CanAnswer, out.CanCancel = !out.Frozen && (out.Deadline == 0 || out.ServerTime < out.Deadline), gm || m.Choice
+		out.CanAnswer = !out.Frozen && (out.Deadline == 0 || out.ServerTime < out.Deadline)
+		out.CanCancel = gm && !m.Choice
 		if p.member.ID == m.Author || gm && (m.Wait == nil || m.Wait.Reaction == nil) {
 			out.Paid = m.Paid
 		}
 		out.CanResume = m.Choice && m.canResume(ss, scene, t)
+		if m.Choice {
+			if m.Cause != nil && m.RegistryRevision == ss.RegistryRevision {
+				out.Name = ss.Ruleset.Registry.Actions[m.Cause.Action].Name
+			}
+			if out.TokenID != "" {
+				out.TargetName = t.Name
+			}
+			out.Reason = "Пройденный участок сохранён"
+			if !out.CanResume {
+				out.Reason = "Условия изменились. Продолжить путь нельзя"
+			}
+		}
 		if m.Wait != nil {
 			if f := m.Wait.Reaction; f != nil {
 				out.Name = ss.Ruleset.Registry.Actions[f.Request.ActionID].Name
@@ -1009,6 +1026,10 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 			}
 			if _, valid := m.actionStillValid(ss, scene); valid {
 				out.Name = ss.Ruleset.Registry.Actions[m.Wait.Action].Name
+				out.Reason = "Обязательная проверка при контакте с областью"
+				if out.TokenID != "" && m.Wait.Event.Target.ID == out.TokenID {
+					out.TargetName = t.Name
+				}
 			} else {
 				out.Name = "Условия проверки изменились"
 				out.Obsolete = true

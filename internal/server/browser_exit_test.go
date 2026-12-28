@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"planar/internal/maptools"
 )
 
 func TestBrowserMovementExit(t *testing.T) {
@@ -15,7 +17,7 @@ func TestBrowserMovementExit(t *testing.T) {
 	}
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
-	r1Install(t, f, loadWorkingDND(t, f), "radan", "goblin")
+	reg := r1Install(t, f, loadWorkingDND(t, f), "radan", "goblin")
 	ss, sc := f.session, f.sceneA
 	a, g := sc.Tokens["token-a"], sc.Tokens["victim"]
 	a.Name, a.X, a.Y, a.Size = "Радан", 300, 300, 48
@@ -111,6 +113,37 @@ func TestBrowserMovementExit(t *testing.T) {
 	f.server.mu.Unlock()
 	if !ok {
 		t.Fatal("failed to resume after one attack")
+	}
+	// Reverse the roles. The player can answer with the sheet closed,
+	// while the GM can skip the offer but cannot spend the player's reaction.
+	run(player, `if(q('#characterPanel').checkVisibility())await click('#characterClose');
+ await wait(()=>!q('#characterPanel').checkVisibility(),'closed sheet');`)
+	f.server.mu.Lock()
+	leader := dndPeer(ss, sc, "gm", g.ID)
+	f.server.command(ss, leader, Command{Type: "initiativeUpdate", Client: "initiative", Seq: 2, SceneID: sc.ID,
+		BattleContext: ss.combatContext(), InitiativeCommand: &maptools.InitiativeCommand{
+			Operation: "next", TokenID: a.ID, Round: sc.Initiative.Round, TurnID: sc.Initiative.TurnID}})
+	move := movementCommand(sc, g, 1, 640, g.Y)
+	move.BattleContext, move.CombatMove.Turn = ss.combatContext(), combatMovementTurn(sc)
+	f.server.command(ss, leader, move)
+	issue := ss.Receipts["gm:movement"].Error
+	f.server.mu.Unlock()
+	if issue != "" {
+		t.Fatal(issue)
+	}
+	run(player, `await wait(()=>primary()?.innerText==='Ударить','player offer');
+ if(q('#characterPanel').checkVisibility()||!box().innerText.includes('Гоблин')||!box().innerText.includes('Радан'))throw Error(box().innerText);`)
+	capture(player, "player-offer")
+	run(gm, `await wait(()=>q('.rollbox .choices')?.innerText.includes('Пропустить'),'GM skip');
+ if(box().innerText.includes('Ударить'))throw Error('GM can spend player reaction');`)
+	run(player, `q('.rollbox .choices .quiet').click();await wait(()=>!primary(),'declined');`)
+	f.server.mu.Lock()
+	paused, end, rolls := sc.Maneuver != nil, sc.Tokens[g.ID].X, f.rng.next
+	hero := cloneCharacterInstance(ss.CharacterInstances["radan"])
+	f.server.mu.Unlock()
+	remaining := effectiveCharacterForTest(t, hero, reg).Resources["reaction"].Current.Integer()
+	if paused || end != 640 || remaining != 1 || rolls != 1 {
+		t.Fatal("unexpected state after player decline", paused, end, remaining, rolls)
 	}
 	if mock := os.Getenv("ATLAS_EXIT_MOCK"); mock != "" {
 		gm.call("Page.navigate", map[string]any{"url": mock})

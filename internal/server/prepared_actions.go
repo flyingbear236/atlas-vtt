@@ -150,7 +150,7 @@ func reactionFrameSupported(a compiledAction) bool {
 			return false
 		}
 	}
-	if a.callOnly || a.compound || a.hasChoice || a.selector != "self" && a.selector != "select(character)" && a.selector != "" {
+	if a.movement != nil || a.callOnly || a.compound || a.hasChoice || a.selector != "self" && a.selector != "select(character)" && a.selector != "" {
 		return false
 	}
 	for _, step := range a.steps {
