@@ -114,6 +114,7 @@ function comparison(check,section,portrait){
  section.append(vs);
 }
 function cueFor(p,requests){
+ if(p.turnPrompt)return p.turnPrompt==='check'?'Обязательная проверка':'Напоминание';
  if(p.resolved)return 'Итог';
  if(p.check?.frozen||p.decision?.frozen)return 'Пауза';
  if(p.stepKind==='help')return p.help?.length?p.help[0].early?'До броска':'Ваше решение':'Ждём ответа';
@@ -250,6 +251,18 @@ function helpChoices(p,section,add){
 }
 function content(p,section,add,portrait,card){
  if(p.stepKind==='help')return helpChoices(p,section,add);
+ if(p.turnPrompt){
+  section.append(el('h2',p.turnActor),el('small','Начало хода'));
+  if(p.description)section.append(el('p',p.description));
+  if(p.turnQuote?.length)section.append(el('div','Цена · '+p.turnQuote.map(cost).join(', '),'compare'));
+  if(p.reason)section.append(el('p',p.reason));
+  if(p.canContinue){
+   const choices=el('div',null,'choices');
+   add(choices,p.turnPrompt==='check'?['Бросить',formula(p)].filter(Boolean).join(' · '):'Решено за столом','','');
+   section.append(choices);
+  }else if(p.turnPrompt==='reminder')section.append(el('p','Решение отмечает ГМ.'));
+  return;
+ }
  const check=p.check,requests=check?.sides.filter(s=>s.requestId)||[];
  const duel=check?.sides.length===2,retry=p.stepKind==='reroll';
  const title=p.resolved?p.stepName:check?.bonusSides?'Добавить кость к итогу?':retry?'Изменить бросок?':duel?'Встречная проверка':p.stepName;
@@ -433,7 +446,7 @@ export class RollHUD{
   }
   ctx.restore();
  }
- accepts(p){return !!p?.decision||['check','reroll','roll','help'].includes(p?.stepKind);}
+ accepts(p){return !!p?.decision||['check','reroll','roll','help','turn-prompt'].includes(p?.stepKind);}
  reset(){
   for(const card of this.cards.values())this.remove(card);
  }

@@ -396,7 +396,7 @@ func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c maptools.CombatSe
 	}
 	for stat, phase := range c.Refills {
 		d := reg.Stats[stat]
-		if !numericResource(d) || phase != "turn_start" && phase != "turn_end" && phase != "never" {
+		if !numericResource(d) || !validRefillPhase(phase, d.Movement) {
 			return fmt.Errorf("некорректное восстановление %s", stat)
 		}
 	}

@@ -267,12 +267,27 @@ ui = {tab="stats", section="Бой", order=51, view="list"}
 [stat.reaction]
 name = "Реакция"
 description = "Восстанавливается в начале своего хода. Ответ через карточку списывает реакцию сам. Остальные расходы отмечайте вручную."
-default = 1
+default.formula = "if(stat.reactive, 0, 1)"
 resource = true
 cost_scope = "combat"
 refill = "turn_start"
 budget = true
 ui = {tab="stats", section="Бой", order=52, view="list"}
+
+[stat.reactive]
+name = "Реакция на каждом ходу"
+type = "boolean"
+default = false
+ui = {tab="stats", section="Расчёт", visibility="technical"}
+
+[stat.reactive_charge]
+name = "Реакция на текущий ход"
+type = "integer"
+default.formula = "if(stat.reactive, 1, 0)"
+resource = true
+cost_scope = "combat"
+refill = "each_turn_start"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.reactive"}
 
 [stat.edge]
 name = "Следующий бросок"
@@ -1181,8 +1196,9 @@ name = "Действия героев и отдых"
 ui = {view="list"}
 
 [action.heroes.death]
+turn_prompt = "check"
 name = "Спасбросок от смерти"
-description = "В начале своего хода при нуле хитов. 10 и выше дают успех, 1 даёт два провала, 20 возвращает 1 хит. Три успеха стабилизируют."
+description = "При нуле хитов. 10 и выше дают успех, 1 даёт два провала, 20 возвращает 1 хит. Три успеха стабилизируют."
 tags = ["action.defend"]
 ui = {tab="actions", section="При нуле хитов", order=12, visibility="conditional", visible_when="stat.hp.dying", preview={"Бросок"="roll"}}
 modes.use = {name="Бросить", cost={death_save=1}, requirements=[{when="stat.hp.dying", message="Проверка сейчас не требуется."}]}
@@ -2680,3 +2696,59 @@ stat.int.base = 13
 stat.wis.base = 14
 stat.cha.base = 11
 actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.flame", "action.return_ray"]
+
+
+[action.reactive_parry]
+name = "Парирование клинком"
+description = "Против видимой рукопашной атаки в пределах 5 футов, если снижение итога на 5 даст промах. Тратит реакцию до следующего хода в инициативе."
+tags = ["action.defend"]
+target = "self"
+cost = {reactive_charge=1}
+reaction = {trigger="check", only=true, targets="recipient", kind="attack", tag="action.melee", effect="bonus", bonus=-5, radius=1.524, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=15}
+
+[action.opportunity_blade]
+name = "Атака по возможности"
+description = "ГМ подтверждает выход видимой цели из досягаемости. Выберите её в пределах 5 футов до перемещения. Атака тратит реакцию текущего хода."
+tags = ["action.melee"]
+target = "select(character)"
+off_turn = true
+range = {formula="source.reach", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Выполнить", cost={reactive_charge=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+steps = [
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Удар оружием", source="same", target="same", commit="each", candidates=[{id="run", name="Удар оружием", action="action.weapon", args={far=false, melee=true, label="source.strike"}, inherit_source=true}], next="done"},
+  {id="done", kind="finish"}
+]
+
+[object.marilith_blade]
+name = "Клинок марилит"
+description = "1к8 рубящего урона плюс Сила. Для атаки по возможности момент выхода подтверждает ГМ."
+tags = ["item.melee_weapon"]
+damage = "1d8"
+actions = ["action.weapon_melee", "action.opportunity_blade"]
+strike = "Клинок марилит"
+damage_kind = "рубящий"
+ability = "str"
+mastery = ""
+sneak = false
+ambush = false
+reach = 5
+
+[preset.marilith]
+name = "Марилит"
+description = "Игровая адаптация демона. В начале каждого фактического хода получает одну общую реакцию для парирования и атаки по возможности. Мультиатаку, удержание хвостом и прочие способности ведёт ГМ."
+kind = "monster"
+folder = "D&D 2024/Исчадия"
+stat.hits.base = 189
+stat.ac_override.base = 18
+stat.str.base = 18
+stat.dex.base = 20
+stat.con.base = 20
+stat.int.base = 18
+stat.wis.base = 16
+stat.cha.base = 20
+stat.size.base = 2
+stat.reactive.base = true
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.reactive_parry"]
+inventory = [{id="blade_one", object="object.marilith_blade", equipped=true}]

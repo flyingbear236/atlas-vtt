@@ -79,6 +79,7 @@ type initiativeView struct {
 	MovementTurn       string                  `json:"movementTurn,omitempty"`
 	MovementReady      []string                `json:"movementReady,omitempty"`
 	MovementUsed       []string                `json:"movementUsed,omitempty"`
+	TurnActions        []*actionProgressView   `json:"turnActions,omitempty"`
 	InCombat           bool                    `json:"inCombat"`
 	OtherCombat        bool                    `json:"otherCombat,omitempty"`
 	ElapsedMS          int64                   `json:"elapsedMs,omitempty"`
@@ -281,6 +282,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 	}
 	ss := b.ss
 	active := ss.CombatSceneID == scene.ID
+	if cmd.Operation == "next" && active && b.requiredTurnAction(scene) {
+		return old, errRequiredTurnAction
+	}
 	if ss.sceneMode(scene.ID) == frozenTime && cmd.Operation != "end" {
 		return old, fmt.Errorf("симуляция сцены приостановлена")
 	}
@@ -368,6 +372,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if cmd.CombatSettings.Revision != ss.CombatSettings.Revision {
 			return old, fmt.Errorf("Настройки изменились, откройте их заново")
 		}
+		oldRefills := ss.CombatSettings.Refills
 		nextSettings := *cmd.CombatSettings
 		if nextSettings.ActionRollMode == "" {
 			nextSettings.ActionRollMode = ss.CombatSettings.ActionRollMode
@@ -377,6 +382,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		}
 		ss.CombatSettings = nextSettings
 		ss.CombatSettings.Revision++
+		if !maps.Equal(oldRefills, nextSettings.Refills) {
+			ss.rebuildBoundaryRefills()
+		}
 	case "combatOptions":
 		if err := validateCombatOptions(cmd.ActionRollMode, cmd.TurnIndicator); err != nil {
 			return old, err
@@ -431,7 +439,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if err := b.reconcileAreaModifiers(false); err != nil {
 			return old, err
 		}
-		if cid != "" && !slices.Contains(old.Acted, cid) {
+		if cid != "" && initiativeEdges(scene, old, next).turnEnd != "" {
 			if err := b.advance(cid, now, ms, true, false, false); err != nil {
 				return old, err
 			}
@@ -453,7 +461,8 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 			return old, fmt.Errorf("возврат хода во время боя недоступен")
 		}
 	}
-	if active && old.Round > 0 && next.Round > old.Round {
+	edges := initiativeEdges(scene, old, next)
+	if active && edges.roundEnd {
 		if err := b.areaCombatRound(scene, old.RoundSpanMS); err != nil {
 			return old, err
 		}
@@ -466,10 +475,13 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 		next.Acted = nil
 	}
-	// A start-phase effect is charged once per character per round, before movement refill.
-	if ss.CombatSceneID == scene.ID && next.Active != "" && (cmd.Operation == "start" || cmd.Operation == "next" || old.Active != next.Active) {
+	// All personal start consumers use the same confirmed transition.
+	if ss.CombatSceneID == scene.ID && edges.advance {
 		cid := scene.Tokens[next.Active].CharacterInstanceID
-		if cid != "" && !slices.Contains(next.Acted, cid) {
+		if err := b.refillAtBoundary(edges, cid); err != nil {
+			return old, err
+		}
+		if edges.turnStart != "" && cid != "" {
 			if err := b.advancePhase(cid, now, next.RoundSpanMS, true, false, false, true); err != nil {
 				return old, err
 			}
@@ -484,14 +496,18 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 			return old, err
 		}
 	}
-	if cmd.Operation == "start" || cmd.Operation == "next" || old.Active != next.Active || old.Round != next.Round {
+	if edges.advance || cmd.Operation == "start" || cmd.Operation == "end" {
 		next.TurnID = id()
+		next.TurnActions = nil
 	}
 	if ss.CombatSceneID != scene.ID || next.Active == "" {
 		next.TurnID = ""
 	}
 	if err := b.beginMovementTurn(scene, old, &next, cmd.Operation); err != nil {
 		return old, err
+	}
+	if edges.turnStart != "" && ss.CombatSceneID == scene.ID {
+		next.TurnActions = ss.openTurnActions(scene, scene.Tokens[edges.turnStart])
 	}
 	if !maptools.ValidInitiative(next) {
 		return old, fmt.Errorf("превышен предел трекера")

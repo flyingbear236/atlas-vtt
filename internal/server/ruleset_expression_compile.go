@@ -422,7 +422,9 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	}
 	s.helpRadius = nil
 	s.recipientChecks = nil
+	s.hasTurnPrompts = false
 	for id, a := range actions {
+		s.hasTurnPrompts = s.hasTurnPrompts || a.turnPrompt != ""
 		if r := a.reaction; r != nil && r.Help != nil {
 			if r.Targets == "recipient" {
 				if s.recipientChecks == nil {

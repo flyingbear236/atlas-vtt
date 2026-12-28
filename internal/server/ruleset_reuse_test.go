@@ -783,8 +783,8 @@ func TestWorkingDNDExtension(t *testing.T) {
 	blade := body[strings.Index(body, "[object.shortsword]"):]
 	blade = blade[:strings.Index(blade, "\n[")]
 	blade = strings.NewReplacer("[object.shortsword]", "[object.rapier]", "Короткий меч", "Рапира", "1d6", "1d8", "1к6", "1к8").Replace(blade)
-	// Five original melee weapons, then three compatible definitions, then the
-	// ninth definition. No changes to the common action or candidate.
+	// Extend the current set with three compatible definitions and a rapier.
+	// The common action and its candidate stay the same.
 	extra := body
 	for _, id := range []string{"test_blade_a", "test_blade_b", "test_blade_c"} {
 		extra += "\n" + strings.Replace(blade, "[object.rapier]", "[object."+id+"]", 1)
@@ -805,8 +805,10 @@ func TestWorkingDNDExtension(t *testing.T) {
 	equipped += "\n" + lookalike
 	rs := loadWorkingDND(t, f, func(string) string { return equipped })
 	call := rs.actionPlans["weapon_melee"].steps[1].call
-	if got := len(call.candidates[0].inheritedObjects); got != 9 {
-		t.Fatal("expected nine inherited types", got)
+	originalSet := loadWorkingDND(t, f)
+	wantInherited := len(originalSet.actionPlans["weapon_melee"].steps[1].call.candidates[0].inheritedObjects) + 4
+	if got := len(call.candidates[0].inheritedObjects); got != wantInherited {
+		t.Fatalf("inherited types = %d, want %d", got, wantInherited)
 	}
 	o := observeWeapon(t, f, rs, workingWeaponCase(weaponCases[4]), true)
 	if !strings.Contains(strings.Join(o.Messages, " "), "Рапира") || o.Views[0].Name != "Рапира" {

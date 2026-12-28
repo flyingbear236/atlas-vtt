@@ -107,7 +107,7 @@ export function actionFeedback(message){
 
 export function localActionBudgetError(snapshot,fields,initiative,tokenFor,completeInitiative=false){
   const options=activeActionCostOptions(snapshot,fields,initiative);
-  return paymentError(snapshot,options,initiative,tokenFor,completeInitiative);
+  return paymentError(snapshot,options,initiative,tokenFor,completeInitiative,fields?.off_turn===true);
 }
 
 // A scoped price can change after choosing a spatial target. Preparation
@@ -122,7 +122,7 @@ export function actionStartBlocked(snapshot,options,{dynamicSpatial,onlyReaction
   return paymentError(snapshot,options)===insufficientBudget;
 }
 
-function paymentError(snapshot,options,initiative,tokenFor,completeInitiative){
+function paymentError(snapshot,options,initiative,tokenFor,completeInitiative,offTurn){
   if(!options?.length)return '';
   const effective=snapshot.effective;
   if(!effective?.resources||!effective.statValues||!options.length)return '';
@@ -150,7 +150,7 @@ function paymentError(snapshot,options,initiative,tokenFor,completeInitiative){
     if(unaffordable)continue;
     if(unknown)return '';
     if(!paid)return '';
-    return initiative?.inCombat?localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative):'';
+    return initiative?.inCombat&&!offTurn?localTurnError(initiative,snapshot.characterId,tokenFor,completeInitiative):'';
   }
   return insufficientBudget;
 }
@@ -173,8 +173,8 @@ function shortage(snapshot,costs){
  return '';
 }
 
-export function fixedPriceReason(snapshot,options,initiative,tokenFor,complete){
- const reason=paymentError(snapshot,options,initiative,tokenFor,complete);
+export function fixedPriceReason(snapshot,options,initiative,tokenFor,complete,offTurn){
+ const reason=paymentError(snapshot,options,initiative,tokenFor,complete,offTurn);
  if(reason!==insufficientBudget)return reason;
  if(options.length===1){
   const costs=Object.entries(options[0]).map(([statId,base])=>{
@@ -187,7 +187,7 @@ export function fixedPriceReason(snapshot,options,initiative,tokenFor,complete){
  return 'Не хватает ресурсов ни для одного варианта оплаты';
 }
 
-export function modeStartReason(snapshot,mode,initiative,dynamicSpatial,tokenFor,complete){
+export function modeStartReason(snapshot,mode,initiative,dynamicSpatial,tokenFor,complete,offTurn){
  const quote=initiative?.inCombat===true?mode.combat:initiative?.inCombat===false?mode.outsideCombat:null;
  if(mode.applicable===false)return 'Условия действия не выполнены';
  if(mode.requirement)return actionStartBlocked(snapshot,null,{mode,dynamicSpatial})?mode.requirement:'';
@@ -196,7 +196,7 @@ export function modeStartReason(snapshot,mode,initiative,dynamicSpatial,tokenFor
   if(missing)return missing;
   if(!dynamicSpatial)return actionFeedback(quote.reason)||insufficientBudget;
  }
- if(initiative?.inCombat&&quote?.costs?.some(c=>nonnegativeNumber(c.amount)>0))
+ if(initiative?.inCombat&&!offTurn&&quote?.costs?.some(c=>nonnegativeNumber(c.amount)>0))
   return localTurnError(initiative,snapshot.characterId,tokenFor,complete);
  return '';
 }

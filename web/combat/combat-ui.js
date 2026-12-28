@@ -34,7 +34,7 @@ const button=(text,fn)=>{const b=el('button','',text);b.type='button';b.onclick=
 const label=(text,control)=>{const l=el('label','combat-config-field');l.append(el('span','',text),control);return l;};
 const select=(options,value)=>{const s=el('select');for(const [id,name] of options){const o=el('option','',name);o.value=id;s.append(o);}s.value=value;return s;};
 const costScopeNames={always:'В любом режиме',combat:'Только в бою',outside_combat:'Только вне боя'};
-const phaseNames={turn_start:'В начале хода',turn_end:'В конце хода',never:'Не восстанавливать'};
+const phaseNames={turn_start:'В начале хода',turn_end:'В конце хода',each_turn_start:'В начале каждого хода',other_turn_start:'В начале чужого хода',round_start:'В начале раунда',never:'Не восстанавливать'};
 const numberFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:4});
 function resourceValue(value,movement,unit){if(!Number.isFinite(value))return '—';if(!movement)return numberFormat.format(value);const factor={m:1,cm:.01,ft:.3048}[unit]||1;return `${numberFormat.format(value/1000/factor)} ${{m:'м',cm:'см',ft:'фт'}[unit]||'м'}`;}
 // Resource pages contain at most two rows. A final odd item spans the last row.
@@ -86,8 +86,8 @@ export class CombatHUD {
   const hud=s.combatHud||{},gm=this.isGM(),own=!!hud.canEnd,active=v.entries?.find(e=>e.tokenId===v.active),unit=s.mapTools?.unit||'m';
   const scene=s.scene?.id,was=this.battleActive&&this.scene===scene,start=!was&&this.scene===scene;
   if(!was){this.stopIntro();this.scene=scene;this.battleActive=true;this.collapse(false);this.page=0;}
-  const waiting=waitingForCombatants(v);
-  const key=JSON.stringify([scene,waiting,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
+  const waiting=waitingForCombatants(v),checkRequired=v.turnActions?.some(p=>p.blocksTurn);
+  const key=JSON.stringify([scene,waiting,checkRequired,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
   this.root.classList.toggle('is-own-turn',own);this.root.classList.toggle('waiting',waiting);
   this.mode.textContent=waiting?'Бой':`Бой · раунд ${v.round||1}`;
   this.turn.textContent=waiting?'Ведущий добавляет токены в бой':own&&!gm?`Твой ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
@@ -100,7 +100,7 @@ export class CombatHUD {
    this.resources.append(page);
   }
   this.resourceBox.hidden=!pages.length;this.nav.hidden=pages.length<2;this.dots.replaceChildren(...pages.map((_,i)=>{const dot=button('',()=>this.showPage(i));dot.title=`Страница ${i+1} из ${pages.length}`;dot.setAttribute('aria-label',dot.title);return dot;}));this.showPage(this.page,false);
-  this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending||!!v.maneuver;this.end.textContent=pending?'Завершение…':'Завершить ход';
+  this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending||!!v.maneuver||!!checkRequired;this.end.title=checkRequired?'Перед завершением хода выполните обязательную проверку':'Завершить ход (Enter)';this.end.textContent=pending?'Завершение…':checkRequired?'Требуется проверка':'Завершить ход';
   this.finish.hidden=!gm;this.finish.disabled=pending;
   this.actionBox.hidden=this.end.hidden&&this.finish.hidden;
   this.applyPreview();if(start)this.intro();
@@ -266,7 +266,7 @@ export class CombatSettingsPanel {
   };renderState();
   const refills=this.refills=el('section','combat-config-section');refills.append(el('h3','','Восстановление ресурсов'));
   for(const [id,phase] of Object.entries(view.refills||{})){
-   const s=select([['',`Как в рулсете (${phaseNames[phase]||phase})`],...Object.entries(phaseNames)],this.draft.refills[id]||'');
+   const s=select([['',`Как в рулсете (${phaseNames[phase]||phase})`],...Object.entries(phaseNames).filter(([key])=>!view.stats[id]?.movement||['turn_start','turn_end','never'].includes(key))],this.draft.refills[id]||'');
    s.onchange=()=>{
     if(s.value)Object.defineProperty(this.draft.refills,id,{value:s.value,writable:true,enumerable:true,configurable:true});
     else delete this.draft.refills[id];

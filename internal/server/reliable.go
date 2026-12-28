@@ -1130,6 +1130,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	if issue == "" {
 		if kind == "delete" {
 			delete(scene.Tokens, t.ID)
+			if scene.Initiative.Active == t.ID {
+				scene.Initiative.TurnActions = nil
+			}
 			changed = true
 		} else if t.ID != "" && (!exists || !tokensEqual(t, old)) {
 			scene.Tokens[t.ID] = t

@@ -1161,6 +1161,7 @@ func (ss *Session) realInterval() int64 {
 
 func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 	c := ss.CharacterInstances[id]
+	ss.indexBoundaryRefills(id, c)
 	ss.indexEffects(id)
 	if len(c.TimedEffects) == 0 {
 		ss.indexTimer(id, now)
@@ -1181,6 +1182,7 @@ func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 
 func (ss *Session) rebuildTimedRecipients(now time.Time) {
 	ss.timedRecipients = nil
+	ss.configureBoundaryRefills()
 	if ss.sim != nil {
 		for cid := range ss.sim.timers {
 			if !ss.hasPersonalClock(cid) || ss.characterMode(cid) != realTime {

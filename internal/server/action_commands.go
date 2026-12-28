@@ -12,6 +12,7 @@ import (
 
 	"planar/internal/board"
 	defs "planar/internal/definition"
+	"planar/internal/maptools"
 	"planar/internal/rulesource"
 )
 
@@ -294,6 +295,9 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	turnAction                                                                                     *maptools.TurnAction
+	turnScene                                                                                      *Scene
+	previousInitiative                                                                             maptools.InitiativeState
 	attack                                                                                         *batchAttack
 	npcThreats                                                                                     npcEffectThreats
 	shot                                                                                           *npcShot
@@ -365,6 +369,20 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 
 	plan := session.Ruleset.actionPlans[req.ActionID]
+	var turnAction *maptools.TurnAction
+	if plan.turnPrompt == "reminder" && !peerCanReadTrace(p) {
+		return nil, errActionGMOnly
+	}
+	if plan.turnPrompt != "" && session.CombatSceneID == a.scene.ID {
+		offer := maptools.TurnAction{CharacterID: req.CharacterID, ActionID: req.ActionID, SourceID: req.SourceID}
+		actor := a.scene.Tokens[a.scene.Initiative.Active]
+		if actor.CharacterInstanceID != req.CharacterID || req.ActorTokenID != "" && req.ActorTokenID != actor.ID ||
+			!slices.Contains(a.scene.Initiative.TurnActions, offer) {
+			return nil, errTurnActionUnavailable
+		}
+		req.ActorTokenID = actor.ID
+		turnAction = &offer
+	}
 	if plan.reaction != nil && plan.reaction.Only {
 		return nil, errReactionOnly
 	}
@@ -415,7 +433,11 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		}
 		return nil, err
 	}
-	return s.actionCommitFromResult(session, a, c, req, result, stream, digest)
+	commit, err := s.actionCommitFromResult(session, a, c, req, result, stream, digest)
+	if commit != nil && turnAction != nil {
+		commit.turnAction, commit.turnScene = turnAction, a.scene
+	}
+	return commit, err
 }
 
 func (a actionAudience) controlsActionActor(req ActionExecutionRequest) bool {
@@ -694,6 +716,12 @@ func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change Ac
 }
 
 func (m *actionCommit) apply(session *Session) {
+	if m.turnAction != nil {
+		m.previousInitiative = m.turnScene.Initiative
+		m.turnScene.Initiative.TurnActions = slices.DeleteFunc(slices.Clone(m.previousInitiative.TurnActions), func(offer maptools.TurnAction) bool {
+			return offer == *m.turnAction
+		})
+	}
 	if m.deferred != nil {
 		m.previousManeuver = m.deferredScene.Maneuver
 		m.deferredScene.Maneuver = m.deferred
@@ -759,6 +787,14 @@ func (m *actionCommit) apply(session *Session) {
 			m.changed[id] = false
 		}
 		session.CharacterRevision++
+		if scene := session.Scenes[session.CombatSceneID]; scene != nil && len(scene.Initiative.TurnActions) != 0 &&
+			hasCharacterChange(m.changed, scene.Tokens[scene.Initiative.Active].CharacterInstanceID) {
+			before := scene.Initiative
+			session.pruneTurnActions(scene)
+			if m.turnScene == nil && len(before.TurnActions) != len(scene.Initiative.TurnActions) {
+				m.turnScene, m.previousInitiative = scene, before
+			}
+		}
 	}
 	if m.entry.Roll != nil {
 		session.RollRevision++
@@ -826,6 +862,9 @@ func (m *actionCommit) reconcileAreas(session *Session) error {
 }
 
 func (m *actionCommit) rollback(session *Session) {
+	if m.turnScene != nil {
+		m.turnScene.Initiative = m.previousInitiative
+	}
 	if m.deferred != nil {
 		m.deferredScene.Maneuver = m.previousManeuver
 		if m.deferredBatch != nil {
@@ -1036,6 +1075,9 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		}
 		s.publishCharacterDisplayChanged(session, m.changed, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
+	}
+	if sc := session.Scenes[session.CombatSceneID]; sc != nil && (m.turnScene != nil || len(sc.Initiative.TurnActions) != 0 && hasCharacterChange(m.changed, sc.Tokens[sc.Initiative.Active].CharacterInstanceID)) {
+		s.publishMapState(session, sc)
 	}
 	if m.progress != nil {
 		s.publishActionProgress(session, m.progress, &m.entry, m.previousProgress)

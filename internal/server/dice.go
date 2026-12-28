@@ -468,6 +468,8 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 						}
 					}
 				}
+			} else if step.StepID == "turn-prompt" {
+				actionRequest = turnActionRequest(session, peer, command)
 			}
 		}
 		if actionRequest != nil && peer.playerPreview && !audienceForActionAt(session, peer, command.at).controlsActionActor(*actionRequest) {

@@ -407,7 +407,7 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 	if len(payment.debits) == 0 {
 		return nil
 	}
-	if inCombat && !r.combatOwnTurn && (r.callContext == nil || !r.callContext.reaction) {
+	if inCombat && !r.combatOwnTurn && !action.offTurn && (r.callContext == nil || !r.callContext.reaction) {
 		return errBudgetWrongTurn
 	}
 	draft := r.draft(cid)
@@ -443,29 +443,44 @@ func (b *effectClockBatch) refillBudgets(cid, phase string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if b.registry.Stats == nil {
-		r, err := rollRegistry(b.ss)
-		if err != nil {
-			return err
-		}
-		b.registry = r
-	}
+	slices.Sort(ids)
+	return b.refillResources(cid, ids, false)
+}
+
+func (b *effectClockBatch) refillResources(cid string, ids []string, naturalMaximum bool) error {
 	c := b.ss.CharacterInstances[cid]
 	if c.ID == "" {
 		return fmt.Errorf("персонаж инициативы не найден")
 	}
-	preset := b.registry.Presets[c.PresetID]
-	state, err := resourceState(c, &preset, b.registry)
-	if err != nil {
-		return err
+	var state EffectiveCharacter
+	if !naturalMaximum {
+		if b.registry.Stats == nil {
+			registry, err := rollRegistry(b.ss)
+			if err != nil {
+				return err
+			}
+			b.registry = registry
+		}
+		preset := b.registry.Presets[c.PresetID]
+		var err error
+		state, err = resourceState(c, &preset, b.registry)
+		if err != nil {
+			return err
+		}
 	}
 	draft := cloneCharacterInstance(c)
 	changed := false
 	if draft.ResourceCurrent == nil {
 		draft.ResourceCurrent = map[string]defs.StatValue{}
 	}
-	slices.Sort(ids)
 	for _, id := range ids {
+		if naturalMaximum {
+			if _, overridden := draft.ResourceCurrent[id]; overridden {
+				delete(draft.ResourceCurrent, id)
+				changed = true
+			}
+			continue
+		}
 		r, ok := state.Resources[id]
 		if !ok {
 			// Legacy campaign resources are optional per character. Only

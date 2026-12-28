@@ -181,6 +181,9 @@ func (b *changeBuilder) action(ss *Session, action *actionCommit) {
 	before := newActionChangeBefore()
 	before.includeAction(ss, action)
 	before.record(b, ss)
+	if sc := action.turnScene; sc != nil {
+		b.record(changeKey{SceneID: sc.ID, Entity: "scene", ID: sc.ID, Component: "initiative"}, action.previousInitiative, true, sc.Initiative, true)
+	}
 	switch {
 	case action.deferred != nil:
 		b.set.RootActionID = action.deferred.ID

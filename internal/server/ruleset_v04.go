@@ -176,8 +176,8 @@ func decodeRulesetV04Stat(id string, fields *defs.RulesetFields) (defs.StatDefin
 	}
 	if raw, exists := f["refill"]; exists {
 		value, ok := raw.(string)
-		if !ok || (value != "turn_start" && value != "turn_end" && value != "never") {
-			return def, fmt.Errorf("refill must be turn_start, turn_end or never")
+		if !ok || !validRefillPhase(value, def.Movement) {
+			return def, fmt.Errorf("invalid refill phase for resource (turn_start, turn_end, each_turn_start, other_turn_start, round_start or never)")
 		}
 		if !def.IsResource() {
 			return def, fmt.Errorf("refill requires a numeric resource")
@@ -641,6 +641,31 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		}
 	}
 	selector, _ := f["target"].(string)
+	if raw, exists := f["off_turn"]; exists {
+		if _, ok := raw.(bool); !ok || !executable {
+			return fmt.Errorf("off_turn requires a boolean on an executable action")
+		}
+	}
+	if raw, exists := f["turn_prompt"]; exists {
+		if !executable || selector != "" || f["steps"] != nil || f["reaction"] != nil || f["call_only"] == true {
+			return fmt.Errorf("turn_prompt requires a direct actor-only action")
+		}
+		switch raw {
+		case "check":
+			if modes, err := parseActionModes(f["modes"], s.Registry.Stats); f["modes"] != nil && (err != nil || len(modes) != 1) {
+				return fmt.Errorf("turn_prompt check supports a single action mode")
+			}
+			if f["roll"] == nil {
+				return fmt.Errorf("turn_prompt check requires roll")
+			}
+		case "reminder":
+			if f["message"] == nil || f["roll"] != nil || f["cost"] != nil || f["modes"] != nil || f["apply"] != nil || f["outcomes"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil || f["door"] != nil {
+				return fmt.Errorf("turn_prompt reminder requires a message without automatic consequences")
+			}
+		default:
+			return fmt.Errorf("turn_prompt must be check or reminder")
+		}
+	}
 	if raw, exists := f["reaction"]; exists {
 		r, err := parseReaction(raw, s.Registry.Stats)
 		if err != nil {

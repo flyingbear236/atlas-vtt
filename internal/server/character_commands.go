@@ -10,6 +10,7 @@ import (
 	"time"
 
 	defs "planar/internal/definition"
+	"planar/internal/maptools"
 	"planar/internal/raster"
 )
 
@@ -1114,6 +1115,17 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	}
 	session.Receipts[stream] = receipt
 	s.dirty = true
+	var beforeTurn maptools.InitiativeState
+	turnScene := session.Scenes[session.CombatSceneID]
+	refreshPrompt := issue == "" && turnScene != nil && len(turnScene.Initiative.TurnActions) != 0 &&
+		(mutation.registryChanged || hasCharacterChange(mutation.changedCharacters, turnScene.Tokens[turnScene.Initiative.Active].CharacterInstanceID))
+	if refreshPrompt {
+		beforeTurn = turnScene.Initiative
+		session.pruneTurnActions(turnScene)
+		if changes != nil {
+			changes.record(changeKey{SceneID: turnScene.ID, Entity: "scene", ID: turnScene.ID, Component: "initiative"}, beforeTurn, true, turnScene.Initiative, true)
+		}
+	}
 	if changes != nil && issue == "" {
 		for characterID, backup := range mutation.instances {
 			changes.game = true
@@ -1121,6 +1133,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		}
 	}
 	if err := changes.save(s, session); err != nil {
+		if refreshPrompt {
+			turnScene.Initiative = beforeTurn
+		}
 		if editorHistory {
 			session.finishEdit(false)
 		}
@@ -1147,6 +1162,11 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	s.finishCombatBoundary(session, true)
 	if issue == "" {
 		delete(session.generationDrafts, mutation.previewID)
+		if len(session.boundaryRefills) != 0 {
+			for id := range mutation.changedCharacters {
+				session.indexBoundaryRefills(id, session.CharacterInstances[id])
+			}
+		}
 		if b := mutation.tokenClock; b != nil {
 			if session.sim != nil {
 				s.syncBattleClocks(session, command.at)
@@ -1203,6 +1223,9 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			}
 		}
 		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
+		if refreshPrompt {
+			s.publishMapState(session, turnScene)
+		}
 		if wardrobe && characterChanged || mutation.oldBrushes != nil || mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {
 			s.publishBestiaryChanged(session)
 		}

@@ -416,6 +416,9 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				scene.Preparations = oldPreparations
 				session.ActionHistory, session.ActionRevision, session.RollRevision = oldHistory, oldActionRevision, oldRollRevision
 				session.CombatSettings = oldSettings
+				if cmd.Operation == "combatSettings" {
+					session.rebuildBoundaryRefills()
+				}
 				clock.rollback()
 				session.CharacterRevision = oldCharacter
 				session.EffectTimeDisabled = oldTimeDisabled

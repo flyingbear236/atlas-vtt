@@ -737,7 +737,10 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 		return next, err
 	}
 	b.clockTime = now
-	if b.ss.CombatSceneID == scene.ID && old.Active != "" && (cmd.Operation == "next" || cmd.Operation == "remove" && old.Active == cmd.TokenID) {
+	if b.ss.CombatSceneID == scene.ID && cmd.Operation == "next" && b.requiredTurnAction(scene) {
+		return old, errRequiredTurnAction
+	}
+	if b.ss.CombatSceneID == scene.ID && old.Active != "" && !slices.Contains(old.Acted, scene.Tokens[old.Active].CharacterInstanceID) && (cmd.Operation == "next" || cmd.Operation == "remove" && old.Active == cmd.TokenID) {
 		if err := b.turnAuraEvents(scene, scene.Tokens[old.Active], "turn_end"); err != nil {
 			return old, err
 		}
@@ -774,7 +777,7 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 		}
 		return next, nil
 	}
-	if next.Active != "" && next.TurnID != old.TurnID && b.ss.CombatSceneID == scene.ID {
+	if initiativeEdges(scene, old, next).turnStart != "" && b.ss.CombatSceneID == scene.ID {
 		scene.Initiative = next
 		if err := b.turnAuraEvents(scene, scene.Tokens[next.Active], "turn_start"); err != nil {
 			return old, err

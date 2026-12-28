@@ -53,7 +53,7 @@ func (r *actionExecution) recipientOptions(p *actionProgress, step actionStep, o
 		}
 		h := rule.Help
 		reply := h.Effect == "reply"
-		if early && !h.Early || !early && reply != final || h.Kind != "" && h.Kind != step.rollInfo.kind || h.Tag != "" && !slices.Contains(step.rollInfo.tags, h.Tag) ||
+		if early && !h.Early || !early && reply != final || h.Kind != "" && h.Kind != step.rollInfo.kind || h.Tag != "" && !r.recipientCheckTag(p, step, h.Tag) ||
 			!reply && (h.Bonus < 0) != (step.check.role == "actor") {
 			continue
 		}
@@ -94,6 +94,15 @@ func (r *actionExecution) recipientOptions(p *actionProgress, step actionStep, o
 		}
 	}
 	return options
+}
+
+// A wrapper may classify the same shared check differently (e.g. a
+// melee or ranged weapon attack). A rule can match the roll or action tag.
+func (r *actionExecution) recipientCheckTag(p *actionProgress, step actionStep, tag string) bool {
+	if slices.Contains(step.rollInfo.tags, tag) || slices.Contains(r.registry.Actions[p.Request.ActionID].Tags, tag) {
+		return true
+	}
+	return r.callContext.parent != nil && slices.Contains(r.registry.Actions[r.callContext.parent.Request.ActionID].Tags, tag)
 }
 
 func (o helpOption) controller(ss *Session, p *actionProgress) string {

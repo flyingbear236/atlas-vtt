@@ -128,7 +128,18 @@ type InitiativeEntry struct {
 	Score   float64 `json:"score"`
 }
 
+// TurnAction identifies an authored action offered when the current character
+// actually began its turn. The turn itself is the lifetime of the offer.
+const MaxTurnActions = 16
+
+type TurnAction struct {
+	CharacterID string `json:"characterId"`
+	ActionID    string `json:"actionId"`
+	SourceID    string `json:"sourceId,omitempty"`
+}
+
 type InitiativeState struct {
+	TurnActions   []TurnAction      `json:"turnActions,omitempty"`
 	TurnID        string            `json:"turnId,omitempty"`
 	MovementTurn  string            `json:"movementTurn,omitempty"`
 	MovementReady []string          `json:"movementReady,omitempty"`
@@ -161,7 +172,7 @@ type InitiativeCommand struct {
 }
 
 func ValidInitiative(v InitiativeState) bool {
-	if len(v.TurnID) > 128 || len(v.MovementReady) > MaxInitiativeEntries || len(v.MovementUsed) > MaxInitiativeEntries || len(v.MovementRound) > MaxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > MaxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > MaxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !RegionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
+	if len(v.TurnActions) > MaxTurnActions || len(v.TurnID) > 128 || len(v.MovementReady) > MaxInitiativeEntries || len(v.MovementUsed) > MaxInitiativeEntries || len(v.MovementRound) > MaxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > MaxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > MaxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !RegionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
 		return false
 	}
 	seen := make(map[string]bool, len(v.Entries))

@@ -20,7 +20,7 @@ var (
 )
 
 func isPublicProgressError(message string) bool {
-	return message == errActionGMOnly.Error() || message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
+	return message == errTurnActionUnavailable.Error() || message == errActionGMOnly.Error() || message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
 		message == errPoolPrice.Error() || message == errBonusPrice.Error() || message == errActionStepStale.Error() ||
 		message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
 }
@@ -153,6 +153,9 @@ func (e *actionJournalEntry) setResponder(member *Member, root, active *actionPr
 func (s *Server) prepareActionStep(session *Session, p *peer, c Command, stream, digest string) (*actionCommit, error) {
 	input := c.ActionStep
 	progress := session.PendingActions[input.ExecutionID]
+	if progress == nil && input.StepID == "turn-prompt" {
+		return s.answerTurnAction(session, p, c, stream, digest)
+	}
 	if progress == nil || progress.SceneID != p.sceneID {
 		return nil, errActionProgressGone
 	}
@@ -413,6 +416,9 @@ func projectedPhaseResults(action compiledAction, frame *actionProgress, prefix 
 }
 
 type actionProgressView struct {
+	TurnPrompt    string                       `json:"turnPrompt,omitempty"`
+	TurnActor     string                       `json:"turnActor,omitempty"`
+	TurnQuote     []actionProgressCost         `json:"turnQuote,omitempty"`
 	Help          []helpView                   `json:"help,omitempty"`
 	Decision      *actionDecisionView          `json:"decision,omitempty"`
 	Check         *checkView                   `json:"check,omitempty"`

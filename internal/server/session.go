@@ -107,6 +107,7 @@ type Session struct {
 	EffectTimeDisabled   bool                    `json:"effectTimeDisabled,omitempty"`
 	RealIntervalMS       int64                   `json:"realIntervalMs,omitempty"`
 	CombatSceneID        string                  `json:"combatSceneId,omitempty"`
+	boundaryRefills      map[string]map[string]bool
 	timedRecipients      map[string]bool
 	areaModifiersDirty   bool
 	sheetArtworkRevision uint64

@@ -13,6 +13,8 @@ import (
 
 type compiledAction struct {
 	pool                        *rollPoolRule
+	turnPrompt                  string
+	offTurn                     bool
 	params, returns             map[string]exprType
 	reaction                    *reactionRule
 	callOnly                    bool
@@ -188,6 +190,8 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		body := def.V04.Values()
 		owner := "action." + id
 		plan := compiledAction{}
+		plan.turnPrompt, _ = body["turn_prompt"].(string)
+		plan.offTurn, _ = body["off_turn"].(bool)
 		reaction, err := parseReaction(body["reaction"], nil)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", owner, err)

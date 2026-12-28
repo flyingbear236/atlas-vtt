@@ -49,6 +49,7 @@ function phaseIcon(status){
 export function actionStepIntent(progress, choiceId='', cancel=false, sourceId='',requestId='',diceIds=[]){
  if(!progress?.id||!progress.stepId||!Number.isSafeInteger(progress.version)||progress.version<1)return null;
  const intent={executionId:progress.id,version:progress.version,stepId:progress.stepId};
+ if(progress.stepKind==='turn-prompt')return progress.canContinue&&!choiceId&&!cancel&&!sourceId&&!requestId&&!diceIds.length?intent:null;
  const offer=requestId&&progress.help?.find(h=>h.requestId===requestId);
  if(offer){
   if(cancel||diceIds.length||sourceId)return null;
@@ -141,14 +142,14 @@ export class ActionProgressPanel {
   const next=visible?sceneId:'';
   if(this.sceneId===next)return;
   this.rollHUD?.reset();
-  this.sceneId=next;this.maneuver=null;this.preparations=[];this.maneuverKey='';
+  this.sceneId=next;this.maneuver=null;this.preparations=[];this.turnActions=[];this.maneuverKey='';
   this.rows.clear();this.presentations.clear();this.firstRolls=new WeakMap();this.firstRollsAfterPresentation.clear();this.lastResults.clear();
   this.render();
  }
- setManeuver(view,preparations=[]){
-  const next=JSON.stringify([view||null,preparations||[]]);
+ setManeuver(view,preparations=[],turnActions=[]){
+  const next=JSON.stringify([view||null,preparations||[],turnActions]);
   if(this.maneuverKey===next)return;
-  this.maneuverKey=next;this.maneuver=view||null;this.preparations=preparations||[];
+  this.maneuverKey=next;this.maneuver=view||null;this.preparations=preparations||[];this.turnActions=turnActions;
   this.timedManeuver=null;
   if(view?.deadline){
    const progress=maneuverProgressView(view);
@@ -232,8 +233,9 @@ export class ActionProgressPanel {
  }
  render(){
   const timed=this.maneuver?.deadline&&this.rollHUD;
-  const rows=timed?new Map(this.rows):this.rows;
+  const rows=timed||this.turnActions?.length?new Map(this.rows):this.rows;
   if(timed)rows.set(this.timedManeuver.id,this.timedManeuver);
+  for(const prompt of this.turnActions||[])rows.set(prompt.id,prompt);
   this.rollHUD?.render(rows,id=>this.isPending(id),(progress,choice,request,cancel,diceIds)=>{
    if(rows.get(progress.id)!==progress||this.isPending(progress.id))return;
    const intent=actionStepIntent(progress,choice,cancel,'',request,diceIds);
