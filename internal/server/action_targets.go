@@ -165,7 +165,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		if !spatial {
 			seen[id] = true
 		}
-		if plan.targetWhen != nil || single {
+		if plan.targetWhen != nil || plan.movementLink || plan.linkRelease || single {
 			candidate := *request
 			candidate.at = a.at
 			candidate.Target = &ActionInstanceRef{CharacterID: id}
@@ -259,8 +259,8 @@ func targetSearchRegion(view *SceneRegion, actor Token, radius float64) *SceneRe
 // prepared the source without a target. Resolve the individual path before
 // deciding whether that actor projection still applies.
 func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest, rangeChecked bool) error {
-	if plan.movementLink {
-		if _, err := movementLinkTarget(scene, req); err != nil {
+	if plan.movementLink || plan.linkRelease {
+		if err := r.checkActionLinks(scene, plan, req); err != nil {
 			return err
 		}
 	}

@@ -1040,6 +1040,27 @@ priority = 20
 [action.common]
 name = "Общие действия и состояния"
 
+[action.common.escape_hold]
+name = "Освободиться из захвата"
+description = "После успешной проверки, согласованной с ГМом, снимите свой захват. Сложность и цену попытки объявляет ГМ."
+ui = {tab="actions", section="Связи", view="list"}
+off_turn = true
+remove_effect = {effect="effect.carried_hold", from_link=true}
+message = "{actor.name} освобождается из захвата."
+
+[action.common.help_hold]
+name = "Освободить из захвата"
+description = "После решения ГМа выберите удерживаемого союзника рядом. Проверку, цену помощи и размещение решает ГМ."
+ui = {tab="actions", section="Связи", view="list"}
+target = "select(character)"
+target_when = "target.effect.carried_hold.any"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+off_turn = true
+modes.use = {name="Выбрать союзника", cost={}}
+remove_effect = {effect="effect.carried_hold", from_link=true}
+message = "{target.name} освобождается из захвата."
+
 [action.common.actions_adv]
 name = "Преимущество"
 description = "Меняет следующий собственный бросок атаки, навыка, характеристики, инициативы или спасброска. При взаимной отмене выберите обычный бросок."
@@ -1558,7 +1579,27 @@ remove_effect = "effect.song_active"
 message = "{actor.name} прекращает петь. Связанные слушатели освобождены."
 
 [condition.can_attack]
-formula = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+formula = "(NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target) AND (NOT actor.effect.swallowed.any OR actor.effect.swallowed.from_target) AND (NOT target.effect.swallowed.any OR target.effect.swallowed.from_actor)"
+
+[effect.carried_hold]
+name = "Удерживается"
+description = "Токен следует за держателем. При успехе игрок выбирает «Освободиться из захвата», союзник рядом может выбрать «Освободить из захвата»."
+tags = ["effect.modifier"]
+application = ["action"]
+target = "stat.song"
+formula = "target"
+movement_link = {follow=true, capacity=1}
+
+[effect.swallowed]
+name = "Внутри держателя"
+description = "Токен следует за держателем. В начале хода держателя действует кислота. Обычной атакой изнутри можно выбрать только держателя, а атаковать находящегося внутри может только сам держатель. Видимость и место выхода регулирует ГМ."
+tags = ["effect.modifier"]
+kind = "periodic"
+application = ["action"]
+tick_interval = 6
+apply = {path="target.stat.hp.current", formula="6"}
+impact = {action="action.impact", amount="amount", args={kind="кислотный", critical=false}}
+movement_link = {follow=true, capacity=2}
 
 [action.attack_reveal]
 name = "После броска атаки"
@@ -2814,6 +2855,94 @@ folder = "D&D 2024/Первая встреча"
 stat.hits.base = 51
 stat.speed.base = 60
 actions = ["action.common"]
+
+[action.large_bite]
+name = "Укус крупного чудовища"
+description = "10 футов, демонстрационный колющий урон 3к8 + Сила. После попадания разыграйте особенность существа во вкладке действий."
+tags = ["action.melee"]
+ui = {tab="actions", section="Атаки", view="list"}
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="10", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+steps = [
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Укус", source="none", target="same", commit="each", candidates=[
+    {id="run", action="action.natural_strike", args={label="'Укус'", dice_set="'3d8'", kind="'колющий'", pack=false, knockdown=-1}}
+  ], next="done"},
+  {id="done", kind="finish"}
+]
+
+[action.grasp_confirmed]
+name = "Удерживать после укуса"
+description = "Выберите жертву после попадания укуса. Бросок, урон, габариты цели и стоимость укуса разрешаются отдельно. Сложность освобождения назначает ГМ."
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="10", unit="ft"}
+spatial_category = "melee"
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Подтвердить захват", cost={}}
+grant = {effect="effect.carried_hold", duration=-1}
+message = "{target.name} удерживается и следует за держателем."
+
+[action.release_hold]
+name = "Отпустить удерживаемого"
+description = "Выберите жертву своего захвата. Её токен останется на последней подтверждённой позиции."
+target = "select(character)"
+target_when = "target.effect.carried_hold.from_actor"
+spatial = false
+off_turn = true
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать жертву", cost={}}
+remove_effect = "effect.carried_hold"
+message = "{target.name} освобождается из захвата."
+
+[preset.tyrannosaurus]
+name = "Тираннозавр"
+description = "После укуса подтвердите захват отдельной командой. У каждого тираннозавра одно место; отпустите свою жертву командой или снимите конкретную связь. При спорном маршруте и спасении решает ГМ."
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+stat.hits.base = 136
+stat.speed.base = 50
+stat.str.base = 25
+stat.ac_override.base = 13
+actions = ["action.common", "action.large_bite", "action.grasp_confirmed", "action.release_hold"]
+
+[action.swallow_confirmed]
+name = "Поместить внутрь после укуса"
+description = "После попадания и решения ГМа выберите жертву. В начале хода червя она получает 6 кислотного урона до защиты. Это демонстрационная величина. Доступно два места."
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="10", unit="ft"}
+spatial_category = "melee"
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Подтвердить", cost={}}
+grant = {effect="effect.swallowed", duration=-1, clock={at="turn_start", of="source"}}
+message = "{target.name} следует за держателем. Кислота действует в начале хода держателя."
+
+[action.release_swallowed]
+name = "Выпустить изнутри"
+description = "ГМ выбирает конкретную жертву. Связь и кислотный вред прекратятся сразу. ГМ учитывает фактические потери от этой жертвы в текущем интервале и при необходимости размещает её обычным перемещением."
+target = "select(character)"
+target_when = "target.effect.swallowed.from_actor"
+spatial = false
+off_turn = true
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать жертву", cost={}}
+remove_effect = "effect.swallowed"
+message = "{target.name} выходит. Кислотный вред от этой связи прекращён."
+
+[preset.purple_worm]
+name = "Пурпурный червь"
+description = "Укус, решение о помещении внутрь и освобождение по порогу потерь ведёт ГМ. Индивидуальный обзор, размеры жертвы и точное место выхода проверяются за столом."
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+stat.hits.base = 247
+stat.speed.base = 50
+stat.str.base = 28
+stat.ac_override.base = 18
+actions = ["action.common", "action.large_bite", "action.swallow_confirmed", "action.release_swallowed"]
 
 [preset.wolf]
 name = "Волк"

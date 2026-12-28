@@ -192,6 +192,7 @@ func (b *changeBuilder) action(ss *Session, action *actionCommit) {
 		before.includeClock(m.clock)
 		scene := m.scene
 		b.record(changeKey{SceneID: scene.ID, Entity: "token", ID: m.after.ID, Component: "pose"}, poseOf(m.before), true, poseOf(m.after), true)
+		m.clock.followers.record(b)
 		key := changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "maneuver"}
 		b.record(key, m.maneuver, m.maneuver != nil, scene.Maneuver, scene.Maneuver != nil)
 		key.Component = "initiative"

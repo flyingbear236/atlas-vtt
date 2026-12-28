@@ -164,7 +164,11 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 	if err := r.session.checkMovementLinks(scene, old, to, rule.kind, req.at); err != nil {
 		return nil, err
 	}
-	if math.Hypot(from.X-to.X, from.Y-to.Y)*scale < 0.001 || !scene.movementDestinationFreeAt(old, to, req.at) {
+	followers, err := r.session.followerPaths(scene, old, to, limits, req.at, nil, rule.kind == "place")
+	if err != nil {
+		return nil, err
+	}
+	if math.Hypot(from.X-to.X, from.Y-to.Y)*scale < 0.001 || !scene.movementDestinationFreeAt(old, to, req.at, followers...) {
 		return nil, errRuleMovement
 	}
 	move := &actionMovement{
@@ -227,12 +231,13 @@ func ruleMovementPoint(from, to geom.ScenePoint, fraction float64) geom.ScenePoi
 	return geom.ScenePoint{X: from.X + (to.X-from.X)*fraction, Y: from.Y + (to.Y-from.Y)*fraction}
 }
 
-func (scene *Scene) movementDestinationFreeAt(old Token, to geom.ScenePoint, at time.Time) bool {
+func (scene *Scene) movementDestinationFreeAt(old Token, to geom.ScenePoint, at time.Time, followers ...auraPath) bool {
 	r := old.Size / 2
 	box := SceneRegion{Left: to.X - r, Right: to.X + r, Top: to.Y - r, Bottom: to.Y + r}
 	for _, token := range scene.ensureRuntime().queryAt(box, at) {
 		if token.ID != old.ID && token.FloorID == old.FloorID &&
-			math.Hypot(token.X-to.X, token.Y-to.Y) < r+token.Size/2-1e-8 {
+			math.Hypot(token.X-to.X, token.Y-to.Y) < r+token.Size/2-1e-8 &&
+			!slices.ContainsFunc(followers, func(path auraPath) bool { return path.From.ID == token.ID }) {
 			return false
 		}
 	}
@@ -285,9 +290,17 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 		if err := ss.checkMovementLinks(scene, move.path.From, auraPoint(next), move.cause.Kind, now); err != nil {
 			return err
 		}
+		limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
+		followers, err := ss.followerPaths(scene, move.path.From, auraPoint(next), limits, now, nil, true)
+		if err != nil {
+			return err
+		}
 		fraction, err := b.payManeuver(scene, move.path.From, 1)
 		if err != nil || fraction < 1 {
 			return errRuleMovement
+		}
+		if err := b.stageFollowers(scene, followers, true); err != nil {
+			return err
 		}
 		if len(scene.Areas) != 0 {
 			if err := b.reconcileRulePlacement(scene, next); err != nil {
@@ -335,6 +348,7 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 	next.TransitionRevision = scene.Revision
 	scene.Tokens[next.ID] = next
 	scene.applyTokenRuntimeChange(stage.before, true, next, true)
+	b.followers.apply()
 	stage.after = next
 	if stage.combatScene != scene.ID && scene.NPCBehavior != nil {
 		stage.npcBefore = scene.npcActor(next.ID)
@@ -397,6 +411,7 @@ func (m *ruleMovementCommit) publish(s *Server, ss *Session) {
 	s.commitFog(m.sight)
 	registry, _ := m.clock.areaRegistry()
 	s.publishObservedAt(ss, registry, m.scene.ID, "upsert", m.before, true, m.after, m.sight, m.clock.clockTime, !m.direct)
+	m.clock.followers.publish(s, ss, m.clock.clockTime)
 	m.clock.publish(s, m.clock.clockTime)
 	if m.scene.Maneuver != nil || m.combatScene != ss.CombatSceneID {
 		s.publishMapState(ss, m.scene)

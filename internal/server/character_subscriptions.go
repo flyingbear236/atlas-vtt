@@ -377,6 +377,16 @@ func timedEffectSourceName(session *Session, member *Member, registry EffectiveR
 	if !memberCanAccessCharacter(session, member, e.Source.CharacterID) {
 		return "Другой персонаж"
 	}
+	if address := e.MovementLink; address != nil && !memberIsGM(member) {
+		scene := session.Scenes[address.Scene]
+		if scene == nil || !scene.Published {
+			return "Другой персонаж"
+		}
+		source := scene.Tokens[address.Source]
+		if source.Hidden || source.CharacterInstanceID != e.Source.CharacterID || !tokenOwnedBy(source, member.ID) {
+			return "Другой персонаж"
+		}
+	}
 	source := effectiveCharacterConfig(session.CharacterInstances[e.Source.CharacterID], registry)
 	name := source.Name
 	if source.ID == instance.ID {
@@ -499,6 +509,9 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 						view.Targets, view.Formula = []string{path}, formula
 						view.Mechanic = fmt.Sprintf("%s: %s", timedEffectTargetName(registry, path), formula)
 					}
+				}
+				if e.MovementLink != nil && def.movementLink != nil {
+					view.Mechanic += " · " + def.movementLink.summary()
 				}
 				if mode != frozenTime && !e.Paused && !view.AreaTimePaused && !e.immediate(def) && !session.EffectTimeDisabled && def.impact == nil && !def.periodic.formula.UsesRandom {
 					if _, changes, err := periodicWriteChanges(session, registry, instance, e, def.periodic); err == nil {

@@ -586,9 +586,15 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 	e := TimedEffect{ID: id(), EffectID: g.effectID, Recipient: ref.CharacterID, Source: source,
 		RemainingMS: ms, Group: g.group, WhileEquipped: g.whileEquipped, Deadline: deadline}
 	if def.movementLink != nil {
-		address, err := movementLinkTarget(r.session.Scenes[r.plan.SceneID], r.request)
+		scene := r.session.Scenes[r.plan.SceneID]
+		address, err := movementLinkTarget(scene, r.request)
 		if err != nil {
 			return err
+		}
+		if def.movementLink.follow {
+			if err := r.session.checkFollowerGrant(scene, address, g.effectID, def.movementLink, r.effectCharacter, r.plan.replacements); err != nil {
+				return err
+			}
 		}
 		e.MovementLink = &address
 	}

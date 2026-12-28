@@ -1223,7 +1223,20 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 				command.Type == "characterItemEquip" || command.Type == "characterTimedEffectRemove" || command.Type == "characterItemAdd" ||
 				command.Type == "characterItemCreate" || command.Type == "characterItemCopy" || command.Type == "characterItemRemove" || command.Type == "characterTraitAdd" || command.Type == "characterTraitRemove" || command.Type == "characterEffectAdd" || command.Type == "characterEffectRemove" || command.Type == "characterTraceEdit")
 		if derivedResourcesChanged || command.Type == "characterResourceCurrentSet" || command.Type == "characterResourceCurrentReset" || command.Type == "characterResourceInitialSet" || command.Type == "characterResourceAdd" || command.Type == "characterParameterAdd" || command.Type == "characterParameterRemove" || command.Type == "characterEdit" {
-			s.publishCharacterDisplayChanged(session, mutation.changedCharacters)
+			displays := mutation.changedCharacters
+			if command.Type == "characterTimedEffectRemove" {
+				var sources map[string]bool
+				for cid, before := range mutation.instances {
+					sources = session.followerSourceChanges(before.instance, session.CharacterInstances[cid], sources)
+				}
+				if len(sources) != 0 {
+					for cid, deleted := range mutation.changedCharacters {
+						sources[cid] = deleted
+					}
+					displays = sources
+				}
+			}
+			s.publishCharacterDisplayChanged(session, displays)
 		}
 		// Committed equipment and explicit stat changes share the same feedback.
 		if !wardrobe && !mutation.registryChanged && len(mutation.instances) > 0 && command.Type != "characterHotkeySet" && command.Type != "characterReactionSet" {

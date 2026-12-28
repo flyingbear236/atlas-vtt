@@ -422,14 +422,29 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
 			return from, b.validateAuraMove()
 		}
+		followers, err := b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, b.followers.poses, false)
+		if err != nil {
+			m.Stopped = true
+			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
+			return from, b.validateAuraMove()
+		}
 		start := m.Fraction
 		actual, err := b.payManeuver(scene, from, goal)
 		if err != nil {
 			return from, err
 		}
 		end = m.Path.at(actual)
-		if m.Cause != nil && !scene.movementDestinationFreeAt(from, auraPoint(end), b.clockTime) {
+		if actual < goal && len(followers) != 0 {
+			followers, err = b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, b.followers.poses, false)
+			if err != nil {
+				return from, err
+			}
+		}
+		if m.Cause != nil && !scene.movementDestinationFreeAt(from, auraPoint(end), b.clockTime, followers...) {
 			return from, errRuleMovement
+		}
+		if err := b.stageFollowers(scene, followers, false); err != nil {
+			return from, err
 		}
 		if m.Phase == "" {
 			b.sight.record(b.ss, scene, auraPath{from, end}, start, actual)

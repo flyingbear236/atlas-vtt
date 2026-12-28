@@ -327,11 +327,12 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 		return fmt.Errorf("area_defaults requires application area")
 	}
 	if raw, exists := f["movement_link"]; exists {
-		if len(seen) != 1 || !seen["action"] || f["kind"] == "periodic" || f["when"] != nil {
-			return fmt.Errorf("movement_link requires an unconditional action modifier")
-		}
-		if _, err := parseMovementLink(raw); err != nil {
+		link, err := parseMovementLink(raw)
+		if err != nil {
 			return err
+		}
+		if len(seen) != 1 || !seen["action"] || f["when"] != nil || f["kind"] == "periodic" && !link.follow {
+			return fmt.Errorf("movement_link requires an unconditional action effect; periodic effects require follow")
 		}
 	}
 	if raw, exists := f["blocked_by"]; exists {

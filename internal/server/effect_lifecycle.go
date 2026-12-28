@@ -405,7 +405,8 @@ func validateEffectParent(e TimedEffect, c CharacterInstance, registry Effective
 		defs.ValidateID(a.Scene) != nil || defs.ValidateID(a.Source) != nil || defs.ValidateID(a.Recipient) != nil) {
 		return fmt.Errorf("invalid movement link on %q", c.ID)
 	}
-	if (e.trackedLink() && (e.AreaID != "" || e.OriginAreaID != "" || def.Values()["kind"] == "periodic")) ||
+	if (e.trackedLink() && (e.AreaID != "" || e.OriginAreaID != "")) ||
+		def.Values()["kind"] == "periodic" && (e.Group != "" || e.ParentID != "" || e.WhileEquipped) ||
 		e.Group != "" && (defs.ValidateID(e.Group) != nil || e.ParentID != "") ||
 		e.ParentID != "" && defs.ValidateID(e.ParentID) != nil ||
 		e.WhileEquipped && e.Source.ItemID == "" {
@@ -499,13 +500,38 @@ func validateEffectGrant(g map[string]any, s RulesetSnapshot) error {
 	return nil
 }
 
-func parseRemoveEffect(raw any, s RulesetSnapshot) (string, error) {
-	ref, ok := raw.(string)
+func removeEffectFields(raw any) (string, bool, error) {
+	if ref, ok := raw.(string); ok {
+		return ref, false, nil
+	}
+	fields, ok := raw.(map[string]any)
 	if !ok {
-		return "", fmt.Errorf("remove_effect requires an effect reference")
+		return "", false, fmt.Errorf("remove_effect requires an effect reference")
+	}
+	if err := defs.CheckStepFields(fields, "effect from_link"); err != nil {
+		return "", false, err
+	}
+	ref, ok := fields["effect"].(string)
+	if !ok || fields["from_link"] != true {
+		return "", false, fmt.Errorf("remove_effect table requires effect and from_link = true")
+	}
+	return ref, true, nil
+}
+
+func parseRemoveEffect(raw any, s RulesetSnapshot) (string, error) {
+	ref, linked, err := removeEffectFields(raw)
+	if err != nil {
+		return "", err
 	}
 	if err := s.validateV04Reference("effect", ref); err != nil {
 		return "", err
 	}
-	return effectReferenceID(ref), nil
+	effectID := effectReferenceID(ref)
+	if linked {
+		rule, err := parseMovementLink(s.Registry.Effects[effectID].Values()["movement_link"])
+		if err != nil || !rule.follow {
+			return "", fmt.Errorf("remove_effect.from_link requires a following effect")
+		}
+	}
+	return effectID, nil
 }

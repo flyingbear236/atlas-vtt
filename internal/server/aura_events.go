@@ -377,6 +377,15 @@ func (b *effectClockBatch) applyAuraMove(scene *Scene, path auraPath, events []a
 			b.movementLinkStop = err
 			return old, true, b.validateAuraMove()
 		}
+		limits := tokenMovementLimits{presets: b.ss.Ruleset.obstaclePlan}
+		followers, err := b.ss.followerPaths(scene, old, auraPoint(next), limits, b.clockTime, b.followers.poses, false)
+		if err != nil {
+			b.movementLinkStop = err
+			return old, true, b.validateAuraMove()
+		}
+		if err := b.stageFollowers(scene, followers, false); err != nil {
+			return old, false, err
+		}
 		hits, err := movementCrossingsAt(b.ss, scene, old.FloorID, auraPoint(old), auraPoint(next), ignore, true)
 		if err != nil {
 			return old, false, err

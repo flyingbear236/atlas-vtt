@@ -13,6 +13,7 @@ import (
 
 type compiledAction struct {
 	movementLink                bool
+	linkRelease                 bool
 	impacts                     []impactCall
 	effectParents               map[string]bool
 	movement                    *actionMovementRule
@@ -49,6 +50,7 @@ type compiledAction struct {
 
 type actionConsequences struct {
 	removeEffect string
+	removeLink   bool
 	consume      bool
 	door         string
 	area         *areaPlan
@@ -552,6 +554,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 
 func (a *compiledAction) markMovementLink(effects map[string]*defs.RulesetFields) {
 	eachItemConsequence(*a, func(block actionConsequences, _ bool) {
+		a.linkRelease = a.linkRelease || block.removeLink
 		if block.grant != nil && effects[block.grant.effectID] != nil {
 			a.movementLink = a.movementLink || effects[block.grant.effectID].Values()["movement_link"] != nil
 		}
@@ -573,8 +576,12 @@ func (c *expressionCompiler) compileActionConsequences(site expressionSite, pref
 	if g, ok := fields["grant"].(map[string]any); ok {
 		out.grant = compileEffectGrant(g, c.programs[key+"grant.duration"], c.programs[key+"grant.when"])
 	}
-	if ref, ok := fields["remove_effect"].(string); ok {
-		out.removeEffect = effectReferenceID(ref)
+	if raw, ok := fields["remove_effect"]; ok {
+		ref, linked, err := removeEffectFields(raw)
+		if err != nil {
+			return out, err
+		}
+		out.removeEffect, out.removeLink = effectReferenceID(ref), linked
 	}
 	if raw, ok := fields["message"].(string); ok {
 		var err error

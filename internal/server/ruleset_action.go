@@ -162,8 +162,8 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	if err := run.checkTargetAdmission(action); err != nil {
 		return run.failure("target", err)
 	}
-	if action.movementLink {
-		if _, err := movementLinkTarget(session.Scenes[sceneID], req); err != nil {
+	if action.movementLink || action.linkRelease {
+		if err := run.checkActionLinks(session.Scenes[sceneID], action, req); err != nil {
 			return run.failure("target", err)
 		}
 	}
@@ -375,7 +375,13 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		if r.missingOptionalTarget {
 			return prefix + "remove_effect", fmt.Errorf("remove_effect requires a selected character")
 		}
-		if r.callContext != nil && r.callContext.loss != nil {
+		if block.removeLink {
+			e, err := r.followRelease(r.session.Scenes[r.plan.SceneID], r.request, block.removeEffect)
+			if err != nil {
+				return prefix + "remove_effect", err
+			}
+			r.clearTimedEffects(e.Recipient, func(old TimedEffect) bool { return old.ID == e.ID })
+		} else if r.callContext != nil && r.callContext.loss != nil {
 			loss := r.callContext.loss
 			r.clearTimedEffects(loss.Target.Character, func(e TimedEffect) bool {
 				return e.ID == loss.Effect && e.EffectID == block.removeEffect && e.Source == *r.result.Target
@@ -568,7 +574,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	if plan.targetNeighbor != nil {
 		r.neighbor = plan.targetNeighbor
 	}
-	if plan.targetNeighbor != nil || plan.movementLink {
+	if plan.targetNeighbor != nil || plan.movementLink || plan.linkRelease {
 		r.request = req
 	}
 	r.actorState = state

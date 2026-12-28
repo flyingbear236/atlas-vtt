@@ -827,6 +827,21 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if c.LookAngle != nil {
 				t.LookAngle = *c.LookAngle
 			}
+			limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
+			followers, err := ss.followerPaths(scene, old, auraPoint(t), limits, c.at, nil, adminReposition)
+			if err != nil {
+				issue = err.Error()
+				break
+			}
+			if len(followers) != 0 {
+				if moveEffects == nil {
+					moveEffects = &effectClockBatch{ss: ss, clockTime: c.at}
+				}
+				if err := moveEffects.stageFollowers(scene, followers, adminReposition); err != nil {
+					issue = err.Error()
+					break
+				}
+			}
 		}
 		if !swept && realtimeMove {
 			sight.record(ss, scene, auraPath{old, t}, 0, 1)
@@ -1184,6 +1199,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				s.dirty = true
 			}
 			scene.applyTokenRuntimeChange(old, exists, t, kind != "delete")
+			if moveEffects != nil {
+				moveEffects.followers.apply()
+			}
 			if poseChanged && (moveEffects == nil || !moveEffects.areaReconciled) && ss.sceneHasAreaModifiers(scene) {
 				ss.areaModifiersDirty = true
 			}
@@ -1301,6 +1319,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				before.characters[updatedCharacterID] = updatedCharacterBefore
 			}
 			before.includeClock(moveEffects)
+			if moveEffects != nil {
+				moveEffects.followers.record(changes)
+			}
 			if maneuverChanged {
 				before.preparations[scene] = oldPreparations
 				key := changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "maneuver"}
@@ -1452,6 +1473,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	} else if issue == "" && poseCommand && !combatPreview {
 		if t.ID != "" && changed {
 			s.markTokenPose(ss, scene, t.ID)
+			if moveEffects != nil {
+				for id := range moveEffects.followers.poses {
+					s.markTokenPose(ss, scene, id)
+				}
+			}
 		}
 		if c.Seq > 0 {
 			s.deferReceipt(ss, stream)
@@ -1516,6 +1542,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if moveEffects != nil {
 			now := time.Now()
+			moveEffects.followers.publish(s, ss, c.at)
 			moveEffects.publish(s, now)
 			if oldCombat == ss.CombatSceneID && oldInitiative.TurnID != scene.Initiative.TurnID && len(ss.PendingActions) > 0 {
 				s.expireSessionActions(ss, now)

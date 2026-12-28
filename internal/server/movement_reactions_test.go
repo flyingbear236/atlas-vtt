@@ -325,6 +325,16 @@ func TestMovementExitStaticArea(t *testing.T) {
 		t.Run(guard, func(t *testing.T) {
 			f := exitScene(t, "radan", guard, func(src string) string { return src + movementHazardRule })
 			s, ss, sc := f.server, f.session, f.sceneA
+			if guard == "skeleton" {
+				// The equipped shortsword inherits the ruleset's ask policy.
+				// Exercise entry without a pause by selecting manual explicitly.
+				gm := dndPeer(ss, sc, "gm", "victim")
+				s.command(ss, gm, Command{Type: "characterReactionSet", SceneID: sc.ID, Client: "area-mode", Seq: 1, CharacterID: guard,
+					ReactionPolicy: &reactionPolicyEdit{ActionSource: ActionSource{ActionID: "opportunity_blade", SourceID: "shortsword_one"}, TokenID: "victim", Mode: "manual"}})
+				if err := ss.Receipts["gm:area-mode"].Error; err != "" {
+					t.Fatal(err)
+				}
+			}
 			r1Resource(f, "radan", "hp", 10)
 			a := sc.Tokens["token-a"]
 			b := effectClockBatch{ss: ss, clockTime: time.Now()}

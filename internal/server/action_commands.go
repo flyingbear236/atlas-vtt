@@ -436,6 +436,11 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			if errors.Is(err, errActionOutOfRange) {
 				return nil, errActionOutOfRange
 			}
+			for _, reason := range []error{errLinkCapacity, errLinkRelease, errLinkPassenger, errLinkRoute} {
+				if errors.Is(err, reason) {
+					return nil, reason
+				}
+			}
 			if result.diagnosticStage == "movement" || len(result.Errors) > 0 && result.Errors[0].Operation == "movement" {
 				return nil, errRuleMovement
 			}
@@ -1130,21 +1135,25 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.publishEffectiveImpacts(session, changes, m.entry.ExecutionID, m.entry.CharacterID, target, &m.entry, &batchImpactProjection{attack: m.attack})
 	}
 	if len(m.changed) > 0 {
-		if session.sim != nil && m.plan.grantedLink {
-			// A newly bound NPC may still have a published autonomous route.
-			// Checkpoint it at the action before its next scheduled segment.
-			var linked map[string]bool
-			for cid := range m.changed {
-				if session.movementLinkActive(cid) {
-					if linked == nil {
-						linked = map[string]bool{}
-					}
-					linked[cid] = false
+		var linked map[string]bool
+		for cid, before := range m.previous {
+			linked = session.followerSourceChanges(before, session.CharacterInstances[cid], linked)
+			if m.plan.grantedLink && session.movementLinkActive(cid) {
+				if linked == nil {
+					linked = map[string]bool{}
 				}
+				linked[cid] = false
 			}
-			if len(linked) > 0 {
-				s.refreshNPCsAfterClock(&effectClockBatch{ss: session, changed: linked}, time.Now())
+		}
+		if session.sim != nil && len(linked) > 0 {
+			s.refreshNPCsAfterClock(&effectClockBatch{ss: session, changed: linked}, time.Now())
+		}
+		displays := m.changed
+		if len(linked) != 0 {
+			for cid, deleted := range m.changed {
+				linked[cid] = deleted
 			}
+			displays = linked
 		}
 		renamed := map[string]bool{}
 		for _, change := range m.plan.Changes {
@@ -1156,7 +1165,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		if len(renamed) > 0 {
 			s.publishBestiaryChanged(session)
 		}
-		s.publishCharacterDisplayChanged(session, m.changed, m.entry.ExecutionID)
+		s.publishCharacterDisplayChanged(session, displays, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
 	}
 	if sc := session.Scenes[session.CombatSceneID]; sc != nil && (m.turnScene != nil || sc.Initiative.Rolling && len(m.changed) != 0 || len(sc.Initiative.TurnActions) != 0 && hasCharacterChange(m.changed, sc.Tokens[sc.Initiative.Active].CharacterInstanceID)) {

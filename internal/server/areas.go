@@ -1282,6 +1282,7 @@ type effectClockBatch struct {
 	impactAfter           map[string]CharacterInstance
 	movementStart         float64
 	movementLinkStop      error
+	followers             followerMoves
 	realtimeCheck         *auraEvent
 	auraWrites            map[*auraBinding]int
 	contactsOnly          map[*Scene]bool
@@ -1330,6 +1331,7 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 }
 
 func (b *effectClockBatch) rollback() {
+	b.followers.rollback()
 	b.npcThreats = nil
 	for scene, areas := range b.areaBefore {
 		scene.nextAreaClock = time.Time{}
@@ -1397,7 +1399,18 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 		s.publishCharacterTokens(b.ss, renamed)
 		s.publishBestiaryChanged(b.ss)
 	}
-	if len(b.mechanical) > 0 {
+	displays := b.mechanical
+	var sources map[string]bool
+	for cid, before := range b.before {
+		sources = b.ss.followerSourceChanges(before, b.ss.CharacterInstances[cid], sources)
+	}
+	if len(sources) != 0 {
+		for cid, deleted := range b.mechanical {
+			sources[cid] = deleted
+		}
+		displays = sources
+	}
+	if len(displays) > 0 {
 		if b.registry.Stats != nil {
 			changes := map[string][]actionImpact{}
 			for cid := range b.mechanical {
@@ -1414,7 +1427,7 @@ func (b *effectClockBatch) publish(s *Server, now time.Time) {
 		}
 		// One final authoritative projection per character. Captured resource
 		// snapshots are cosmetic and use the same presentation IDs as hits.
-		s.publishCharacterDisplayChangedWithIDs(b.ss, b.mechanical, lastVisual, "")
+		s.publishCharacterDisplayChangedWithIDs(b.ss, displays, lastVisual, "")
 	}
 	// Area clocks can advance without changing any character instance (for
 	// example smoke). Refresh only open sheets with affected zone grants.
