@@ -29,6 +29,27 @@ func setupConditionMap(f diceCommandFixture) {
 	rebuildCharacterReferences(f.session)
 }
 
+func TestTargetConditionValidation(t *testing.T) {
+	one := func(formula string) string { return "[condition.a]\nformula = '" + formula + "'\n" }
+	pair := func(a, b string) string { return one(a) + "[condition.b]\nformula = '" + b + "'\n" }
+	for _, tc := range []struct{ src, want string }{
+		{one("condition.absent"), "unknown condition"},
+		{pair("condition.b", "condition.a"), "cyclic"},
+		{one("1d6 > 1"), "random"},
+		{one("1"), "expected boolean"},
+		{one("source.unknown"), "expected boolean"},
+		{one("result.foo"), "unavailable"},
+		{one("true") + "[action.x]\nroll='if(condition.a, 1, 0)'", "unavailable"},
+		{pair(strings.Repeat("NOT ", 25)+"true", strings.Repeat("NOT ", 25)+"condition.a"), "complexity"},
+		{pair(strings.Repeat(" ", 2100)+"true", "condition.a OR condition.a"), "complexity"},
+		{pair(strings.Repeat("true OR ", 34)+"true", "condition.a AND condition.a AND condition.a AND condition.a"), "complexity"},
+	} {
+		if _, err := ParseRulesetTOML([]byte(tc.src)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%.100s: expected %q, got %v", tc.src, tc.want, err)
+		}
+	}
+}
+
 func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
@@ -125,6 +146,28 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	attack.Target, attack.TargetTokenID = &other, "second"
 	if _, err := r1Prepare(f, "alice", &attack, nil); !errors.Is(err, errActionTargetRejected) || f.rng.next != 2 {
 		t.Fatal("direct command bypassed target admission", err, f.rng.next)
+	}
+	shot := attack
+	shot.ActionID, shot.SourceID = "weapon_shoot", "bow_one"
+	r1Resource(f, "iska", "ammo", 1)
+	if _, err := r1Prepare(f, "alice", &shot, nil); !errors.Is(err, errActionTargetRejected) || f.rng.next != 2 ||
+		ss.CharacterInstances["iska"].ResourceCurrent["ammo"].Integer() != 1 {
+		t.Fatal("rejected shot spent ammunition or rolled", err)
+	}
+	for _, id := range []string{"claw", "natural_strike", "riposte", "return_ray"} {
+		plan := ss.Ruleset.actionPlans[id]
+		for _, tc := range []struct {
+			target ActionInstanceRef
+			hp     int64
+			allow  bool
+		}{{other, 1, false}, {harpy, 1, true}, {harpy, 0, id == "claw" || id == "natural_strike"}} {
+			run := actionExecution{session: ss, frame: &ExpressionFrame{Bindings: map[string]any{"target.stat.hp.current": tc.hp}}}
+			run.result.Actor, run.result.Target, run.result.ActionID = ActionInstanceRef{CharacterID: "iska"}, &tc.target, id
+			run.bindAddressedEffects(plan)
+			if (run.checkTargetAdmission(plan) == nil) != tc.allow {
+				t.Fatal(id, tc)
+			}
+		}
 	}
 
 	request.ActionID, request.CharacterID, request.ActorTokenID = "dragon_charm", "dragon_demo", "dragon-a"

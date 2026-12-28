@@ -13,7 +13,7 @@ import (
 	defs "planar/internal/definition"
 )
 
-var V04Kinds = [...]string{"stat", "action", "effect", "object", "character", "preset", "scene_object", "obstacle", "generation"}
+var V04Kinds = [...]string{"stat", "condition", "action", "effect", "object", "character", "preset", "scene_object", "obstacle", "generation"}
 
 func EqualRulesetFields(a, b *defs.RulesetFields) bool {
 	if a == nil || b == nil {
@@ -109,6 +109,7 @@ func ParsePath(path string) ([]string, error) {
 }
 
 var ReservedFields = map[string][]string{
+	"condition":    {"formula"},
 	"stat":         {"name", "description", "type", "default", "resource", "movement", "vision", "vision_unit", "budget", "refill", "cost_scope", "token_states", "ui"},
 	"effect":       {"name", "description", "tags", "primary_tag", "preview_text", "preview_vars", "target", "formula", "priority", "when", "scope", "stack", "kind", "apply", "tick_at", "tick_interval", "area_defaults", "application", "threat", "blocked_by", "spend_on"},
 	"action":       {"name", "short_name", "description", "tags", "primary_tag", "target", "target_when", "target_neighbor", "roll", "pool", "roll_info", "var", "outcomes", "success", "on", "message", "apply", "consume", "grant", "remove_effect", "range", "spatial", "spatial_category", "threat", "ignore_spatial", "ignore_obstacle_presets", "ignore_area_categories", "door", "area", "movement", "cost", "cost_scope", "modes", "steps", "call_only", "params", "returns", "reaction", "turn_prompt", "off_turn", "npc_target_stats", "target_stats", "ui"},

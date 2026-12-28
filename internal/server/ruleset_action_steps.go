@@ -358,6 +358,7 @@ func (r *actionExecution) matchesOutcome(step string, b *actionOutcomeCase, pref
 
 const (
 	maxActionSteps   = 24
+	maxActionLocals  = 64 // All declarations, including mutually exclusive paths.
 	maxStepChoices   = 8
 	maxStepValueSize = 256
 )
@@ -563,8 +564,8 @@ func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) 
 			localNames[local.name] = true
 			step.available[localKey(local.name)] = local.typ
 		}
-		if len(localNames) > maxCompoundResults {
-			return nil, fmt.Errorf("step %q: too many local definitions; limit is %d", step.id, maxCompoundResults)
+		if len(localNames) > maxActionLocals {
+			return nil, fmt.Errorf("step %q: too many local definitions; limit is %d", step.id, maxActionLocals)
 		}
 		out := step.available
 		if step.kind == "finish" && (len(returns) > 0 || isOutputTable(table["output"])) {

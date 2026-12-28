@@ -1516,6 +1516,9 @@ apply = {path="actor.stat.singing.base", formula="false"}
 remove_effect = "effect.song_active"
 message = "{actor.name} прекращает петь. Связанные слушатели освобождены."
 
+[condition.can_attack]
+formula = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+
 [action.attack_reveal]
 name = "После броска атаки"
 call_only = true
@@ -1628,7 +1631,7 @@ call_only = true
 tags = ["action.melee"]
 target = "select(character)"
 target_stats = ["stat.prone", "stat.guiding"]
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 target_neighbor = { meters=1.524, when="target.stat.alliance.group == stat.alliance.group AND target.stat.hp.can_act" }
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
@@ -1655,7 +1658,7 @@ description = "5 футов, 1к6 + 2. Дееспособный видимый �
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1674,7 +1677,7 @@ description = "5 футов, 1к8 + 1 дробящего урона."
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1693,7 +1696,7 @@ description = "5 футов, 2к4 + 1 рубящего урона."
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1712,7 +1715,7 @@ description = "5 футов, 2к6 + модификатор Силы. Кисло�
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Кислотный удар", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1731,7 +1734,7 @@ description = "5 футов, 2к10 + модификатор Силы дробя�
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Глиняный кулак", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1761,7 +1764,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1799,7 +1802,7 @@ description = "Действие и ячейка, до 120 футов. 4к6 из�
 tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=35, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="120", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1833,7 +1836,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1909,7 +1912,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1939,7 +1942,7 @@ steps = [
   {id="done", kind="finish"}
 ]
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -1962,7 +1965,7 @@ description = "Выберите цель в пределах 15 футов. То
 tags = ["action.cast"]
 ui = {tab="actions", section="Тактика", view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="15", unit="ft"}
 movement = {kind="push", distance_m=3.048}
 modes.use = {name="Толкнуть", cost={act=1}}
@@ -2080,7 +2083,7 @@ name = "Удар оружием"
 tags = ["action.melee"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="source.reach", unit="ft"}
 spatial_category = "melee"
 modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2161,7 +2164,7 @@ name = "Метание оружия"
 tags = ["action.throw"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="source.near", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, knives=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2177,7 +2180,7 @@ name = "Метание оружия · далеко"
 tags = ["action.throw"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="source.far", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, knives=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2210,7 +2213,7 @@ name = "Выстрел"
 tags = ["action.ranged"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="source.near", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, ammo=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2226,7 +2229,7 @@ name = "Выстрел · далеко"
 tags = ["action.ranged"]
 ui = {tab="actions", section="Атаки", order=30, view="list"}
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="source.far", unit="ft"}
 spatial_category = "projectile"
 modes.use = {name="Выполнить", cost={act=1, ammo=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
@@ -2870,7 +2873,7 @@ name = "Очаровывающий взгляд"
 description = "Действие, Мудрость против 11. Успех защищает на сутки. Провал запрещает атаковать этого дракона."
 tags = ["action.cast"]
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 range = {formula="30", unit="ft"}
 ui = {tab="actions", section="Тактика", view="list"}
 modes.use = {name="Взгляд", cost={act=1}}
@@ -2921,7 +2924,7 @@ application = ["action"]
 name = "Удар Эмпирейца"
 description = "Удар в пределах 10 футов наносит дробящий урон. При попадании цель принимает Шок или ещё 21 урона."
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 target_stats = ["stat.guiding"]
 range = {formula="10", unit="ft"}
 spatial_category = "melee"
@@ -3023,7 +3026,7 @@ name = "Ответный удар"
 description = "После промаха в пределах 5 футов бросьте к20 + 5 против КД нападающего. При попадании рубящий урон 7 до защиты."
 tags = ["action.defend"]
 target = "select(character)"
-target_when = "target.stat.hp.current > 0 AND (NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target)"
+target_when = "target.stat.hp.current > 0 AND condition.can_attack"
 range = {formula="5", unit="ft"}
 spatial_category = "melee"
 cost = {reaction=1}
@@ -3060,7 +3063,7 @@ name = "Ответный луч"
 description = "После успешной защиты от пламени или снаряда выберите видимую цель в пределах 60 футов. Луч наносит 1к8 излучением. Особое отражение исходного заклинания решает ГМ вместо луча."
 tags = ["action.defend"]
 target = "select(character)"
-target_when = "target.stat.hp.current > 0 AND (NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target)"
+target_when = "target.stat.hp.current > 0 AND condition.can_attack"
 range = {formula="60", unit="ft"}
 spatial_category = "magic"
 cost = {reaction=1}
@@ -3102,7 +3105,7 @@ name = "Атака по возможности"
 description = "Перед выходом видимого противника за 5 футов можно потратить реакцию на удар. Толчок, перенос и Отход не провоцируют. Вручную выберите цель до выхода по согласованию с ГМ."
 tags = ["action.melee"]
 target = "select(character)"
-target_when = "NOT actor.effect.source_charm.from_target OR actor.effect.source_immunity.from_target"
+target_when = "condition.can_attack"
 off_turn = true
 range = {formula="source.reach", unit="ft"}
 spatial_category = "melee"

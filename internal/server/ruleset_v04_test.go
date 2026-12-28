@@ -94,8 +94,10 @@ object = "object.weapons.runic_sword"
 
 func TestRulesetV04EntitiesAndRoundTrip(t *testing.T) {
 	files := map[string]string{
-		"rules/core/stats.toml": v04Stats, "rules/actions.toml": v04Actions,
-		"rules/items.toml": v04Objects, "party/hero.toml": v04Character,
+		"rules/core/stats.toml": v04Stats,
+		"rules/conditions.toml": "[condition.alive]\nformula = 'target.stat.hp.current > 0'\n",
+		"rules/actions.toml":    strings.Replace(v04Actions, `target = "select(character)"`, "target = 'select(character)'\ntarget_when = 'condition.alive'", 1),
+		"rules/items.toml":      v04Objects, "party/hero.toml": v04Character,
 	}
 	snapshot, err := CompileRulesetFiles(files)
 	if err != nil {

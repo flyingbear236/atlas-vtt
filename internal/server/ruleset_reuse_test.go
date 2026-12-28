@@ -271,6 +271,80 @@ func TestWorkingDNDWeapons(t *testing.T) {
 	}
 }
 
+func TestWorkingDNDWeaponExtraCall(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	base := loadWorkingDND(t, f)
+	extra := loadWorkingDND(t, f, func(src string) string {
+		head, weapon, ok := strings.Cut(src, "[action.weapon]\n")
+		if !ok || !strings.Contains(weapon, `next = "impact"`) {
+			t.Fatal("missing weapon impact step")
+		}
+		weapon = strings.Replace(weapon, `amount="result.damage"`, `amount="result.measured.n"`, 1)
+		return head + "[action.weapon]\n" + strings.Replace(weapon, `next = "impact"`, `next = "measured"
+[[action.weapon.steps]]
+id = "measured"
+kind = "call"
+name = "Урон"
+source = "none"
+target = "none"
+commit = "one"
+candidates = [{id="run", action="action.measure", args={n="result.damage"}}]
+next = "impact"`, 1) + `
+[action.measure]
+call_only = true
+params = {n="number"}
+returns = {n="number"}
+steps = [{id="done", kind="finish", output={n="param.n"}}]
+`
+	})
+	c := workingWeaponCase(weaponCases[0])
+	want := observeWeapon(t, f, base, c, true)
+	if got := observeWeapon(t, f, extra, c, true); !reflect.DeepEqual(got, want) {
+		t.Fatalf("identity call changed attack: %+v vs %+v", got, want)
+	}
+}
+
+func TestCompoundResultBoundary(t *testing.T) {
+	// Each of eight calls records 15 calculations and one manual roll.
+	src := `
+[character.hero]
+name="Hero"
+actions=["action.series"]
+[character.other]
+name="Other"
+[action.series]
+steps=[
+  {id="repeat",kind="call",name="Series",count="8",commit="each",source="none",target="none",candidates=[{id="run",action="action.unit"}],next="end"},
+  {id="end",kind="finish"}
+]
+[action.unit]
+call_only=true
+steps=[
+`
+	for i := range 15 {
+		src += fmt.Sprintf(`{id="v%d",kind="calculate",type="number",formula="1",next="v%d"},`, i, i+1)
+	}
+	src += `{id="v15",kind="roll",name="Roll",formula="1d6",next="done"},{id="done",kind="finish"}]`
+	f := newDiceCommandFixture(t)
+	r1Install(t, f, r1Import(t, src), "hero", "other")
+	f.session.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = make([]int, 8)
+	p := checkCommand(t, f, "alice", &ActionExecutionRequest{ActionID: "series", CharacterID: "hero", ActorTokenID: "token-a"}, nil)
+	for range 8 {
+		if err := validatePendingActions(f.session); err != nil {
+			t.Fatal(err)
+		}
+		p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
+	}
+	if p.Status != "completed" || p.Compound.Results != 128 || f.rng.next != 8 {
+		t.Fatal(p.Status, p.Compound, f.rng.next)
+	}
+	over := strings.Replace(src, `id="end",kind="finish"`, `id="end",kind="finish",locals={extra={type="number",formula="1"}}`, 1)
+	if _, err := ParseRulesetTOML([]byte(over)); err == nil || !strings.Contains(err.Error(), "results 129/128") {
+		t.Fatal("expected result budget error", err)
+	}
+}
+
 func TestWorkingDNDSkipsLocalDamageBranch(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()

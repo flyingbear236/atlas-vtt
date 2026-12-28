@@ -20,6 +20,7 @@ func rulesetV04Manifest(source string, doc rulesource.V04Document) RulesetFileMa
 		Effects: defs.SortedIDs(doc["effect"]), Objects: defs.SortedIDs(doc["object"]),
 		Characters: defs.SortedIDs(doc["character"]), Presets: defs.SortedIDs(doc["preset"]), SceneObjects: defs.SortedIDs(doc["scene_object"]),
 		Generation: defs.SortedIDs(doc["generation"]), Obstacles: defs.SortedIDs(doc["obstacle"]),
+		Conditions: defs.SortedIDs(doc["condition"]),
 	}
 }
 
@@ -41,7 +42,7 @@ func encodeRulesetV04(doc rulesource.V04Document) []byte {
 
 func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesource.V04Document {
 	doc := rulesource.V04Document{
-		"stat": {}, "action": {}, "effect": s.Registry.Effects,
+		"stat": {}, "action": {}, "condition": s.Conditions, "effect": s.Registry.Effects,
 		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects, "obstacle": s.ObstaclePresets, "generation": s.Generation,
 	}
 	for id, stat := range s.Registry.Stats {
@@ -66,7 +67,7 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesource.V
 		return doc
 	}
 	for kind, ids := range map[string][]string{
-		"stat": manifest.Stats, "action": manifest.Actions, "effect": manifest.Effects,
+		"stat": manifest.Stats, "action": manifest.Actions, "condition": manifest.Conditions, "effect": manifest.Effects,
 		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects, "obstacle": manifest.Obstacles, "generation": manifest.Generation,
 	} {
 		owned := make(map[string]*defs.RulesetFields, len(ids))
@@ -1098,6 +1099,7 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 	snapshot.Characters = merged["character"]
 	snapshot.SceneObjects = merged["scene_object"]
 	snapshot.Generation = merged["generation"]
+	snapshot.Conditions = merged["condition"]
 	snapshot.ObstaclePresets = merged["obstacle"]
 	for _, id := range defs.SortedIDs(merged["preset"]) {
 		preset, err := snapshot.decodeV04Preset(id, merged["preset"][id])

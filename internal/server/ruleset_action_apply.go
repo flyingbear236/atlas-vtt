@@ -309,7 +309,7 @@ const (
 	maxActionCallRepeat = 8
 	maxActionCalls      = 24
 	maxCompoundOps      = 192
-	maxCompoundResults  = 64
+	maxCompoundResults  = 128 // Conservative path budget, including completed calls. No preallocation.
 	maxCallSources      = 16
 )
 

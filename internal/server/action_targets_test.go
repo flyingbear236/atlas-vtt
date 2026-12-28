@@ -81,14 +81,22 @@ kind = "modifier"
 application = ["action","area","character"]
 target = "stat.reach"
 formula = "target + 3"
+[condition.other]
+formula = "target.id != actor.id"
+[condition.living]
+formula = "condition.other AND target.stat.hp.current > 0"
+[condition.pick]
+formula = "condition.living AND actor.stat.reach == stat.reach AND action.id == 'pick'"
+[condition.in_reach]
+formula = "condition.other AND source.distance > 0"
 [action.pick]
 target = "select(character)"
-target_when = "target.id != actor.id AND target.stat.hp.current > 0 AND actor.stat.reach == stat.reach AND action.id == 'pick'"
+target_when = "condition.pick"
 range = {formula="stat.reach", unit="m"}
 roll = "1d20"
 [action.shoot]
 target = "select(character)"
-target_when = "target.id != actor.id AND source.distance > 0"
+target_when = "condition.in_reach"
 range = {formula="source.distance", unit="cm"}
 roll = "1d20"
 [action.addressed]

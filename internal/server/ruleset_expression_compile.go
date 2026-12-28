@@ -31,6 +31,7 @@ type expressionSite struct {
 }
 
 type expressionCompiler struct {
+	conditionCosts  map[string]conditionCost
 	params          map[string]map[string]exprType
 	stats           statPlan
 	sites           map[string]expressionSite
@@ -102,11 +103,16 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if !s.usesV04() {
 		return nil
 	}
+	const maxConditions = 256
+	if len(s.Conditions) > maxConditions {
+		return fmt.Errorf("ruleset exceeds %d target conditions", maxConditions)
+	}
 	c := expressionCompiler{
-		params:        map[string]map[string]exprType{},
-		visualActions: map[string]bool{},
-		stats:         statPlan{constants: map[string]any{}, types: map[string]defs.StatType{}},
-		sites:         map[string]expressionSite{}, scalars: map[string]exprType{}, aliases: map[string]string{},
+		conditionCosts: make(map[string]conditionCost, len(s.Conditions)),
+		params:         map[string]map[string]exprType{},
+		visualActions:  map[string]bool{},
+		stats:          statPlan{constants: map[string]any{}, types: map[string]defs.StatType{}},
+		sites:          map[string]expressionSite{}, scalars: map[string]exprType{}, aliases: map[string]string{},
 		instanceTypes: map[string]map[string]exprType{"object": {}, "character": {}},
 		programs:      map[string]*Expression{}, visiting: map[string]bool{},
 		effectReads: map[string]map[string]actionEffectRead{}, effects: s.Registry.Effects,
@@ -117,6 +123,14 @@ func (s *RulesetSnapshot) compileExpressions() error {
 		}
 		for id, fields := range entities {
 			owner := kind + "." + id
+			if kind == "condition" {
+				formula, err := rulesource.String(fields.Values(), "formula", true)
+				if err != nil || len(fields.Values()) != 1 {
+					return fmt.Errorf("%s: expected only a nonempty formula string", owner)
+				}
+				c.sites[owner] = expressionSite{kind: "targetAdmission", owner: owner, field: "formula", source: formula, selector: "select(character)", expected: exprBool}
+				continue
+			}
 			for key, raw := range fields.Values() {
 				if !slices.Contains(rulesource.ReservedFields[kind], key) || kind == "stat" && key == "default" {
 					fieldKind := kind
@@ -580,6 +594,50 @@ func (c *expressionCompiler) addressType(address string) (exprType, error) {
 	return "", fmt.Errorf("unknown scalar address %q", address)
 }
 
+type conditionCost struct{ bytes, nodes, depth int }
+
+// Link parsed subtrees before type checking so the ordinary resolver sees
+// every read in the consuming action (including effect and source reads).
+// Charge each use, even when the referenced tree is already compiled.
+func (c *expressionCompiler) linkConditions(node **exprNode, depth int, cost *conditionCost) error {
+	n := *node
+	if n == nil {
+		return nil
+	}
+	cost.nodes++
+	cost.depth = max(cost.depth, depth)
+	if n.op == "read" && n.path[0] == "condition" {
+		if _, ok := c.sites[n.address]; !ok {
+			return fmt.Errorf("unknown condition %q", n.address)
+		}
+		p, err := c.compile(n.address)
+		if err != nil {
+			return err
+		}
+		sub := c.conditionCosts[n.address]
+		cost.bytes += sub.bytes
+		cost.nodes += sub.nodes
+		cost.depth = max(cost.depth, depth+sub.depth)
+		*node = p.root
+	} else {
+		if err := c.linkConditions(&n.left, depth+1, cost); err != nil {
+			return err
+		}
+		if err := c.linkConditions(&n.right, depth+1, cost); err != nil {
+			return err
+		}
+		for i := range n.args {
+			if err := c.linkConditions(&n.args[i], depth+1, cost); err != nil {
+				return err
+			}
+		}
+	}
+	if cost.bytes > defs.MaxExpressionBytes || cost.nodes > defs.MaxExpressionNodes || cost.depth > defs.MaxExpressionDepth {
+		return fmt.Errorf("expression complexity limit including referenced conditions")
+	}
+	return nil
+}
+
 func (c *expressionCompiler) compile(key string) (*Expression, error) {
 	if program := c.programs[key]; program != nil {
 		return program, nil
@@ -598,6 +656,16 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 	root, err := parseExpression(site.source)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
+	}
+	namedCondition := site.kind == "targetAdmission" && site.field == "formula"
+	if site.kind == "targetAdmission" {
+		cost := conditionCost{bytes: len(site.source)}
+		if err := c.linkConditions(&root, 1, &cost); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		if namedCondition {
+			c.conditionCosts[key] = cost
+		}
 	}
 	wants := []exprType{site.expected}
 	if site.writePath != "" && len(site.targets) == 0 {
@@ -638,7 +706,9 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		if !exprFits(p.Type, want) {
+		// Inlining a contextual scalar must not let it become a number or
+		// string operand in its caller. Require a boolean at the definition.
+		if !exprFits(p.Type, want) || namedCondition && p.Type != exprBool {
 			if site.callField {
 				return nil, fmt.Errorf("%s: expected %s, got %s; match the declared field type", key, want, p.Type)
 			}
