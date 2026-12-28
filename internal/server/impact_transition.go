@@ -207,7 +207,7 @@ func (r *actionExecution) transitionFrame(p *actionProgress, rule *impactRule, t
 	if target.Character != p.Request.Target.CharacterID {
 		ctx.preparation = r.callContext.preparation
 		child.spatialEffects = spatialActionEffects{}
-		if err := child.bindTarget(r.session.Scenes[p.SceneID], r.session.Members[p.OwnerID], plan.selector, req.Target, child.frame.Bindings, r.actorState); err != nil {
+		if err := child.bindTarget(r.session.Scenes[p.SceneID], r.session.Members[p.OwnerID], plan.selector, req.Target, child.frame.Bindings, r.actorState, nil); err != nil {
 			return nil, err
 		}
 	}

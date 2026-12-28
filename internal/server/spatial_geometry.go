@@ -26,6 +26,7 @@ type spatialFloorGeometry struct {
 	doors              obstacleIndex
 	doorIDs            map[obstacleEdge][]string
 	actionProperties   map[obstacleEdge][]actionObstacleProperties
+	actionActorEffects bool
 	source             *board.ObstacleGeometry
 	presets            *board.CompiledObstaclePresets
 	vision             obstacleIndex
@@ -91,6 +92,9 @@ func (s *Scene) spatialFloor(floorID string, presets *board.CompiledObstaclePres
 				current.doorIDs[e] = append(current.doorIDs[e], id)
 			}
 			if p.Actions != nil || p.ActorEffects != nil || p.TargetEffects != nil || board.HasCrossingEvent(p.CrossingEffects, "action") {
+				if p.ActorEffects != nil || board.HasCrossingEvent(p.CrossingEffects, "action") {
+					current.actionActorEffects = true
+				}
 				if len(current.actionProperties[e]) == 0 {
 					current.actions.edges = append(current.actions.edges, e)
 				}

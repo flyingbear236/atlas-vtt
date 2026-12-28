@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	defs "planar/internal/definition"
@@ -558,7 +559,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		r.result.Source = &ref
 	}
 	r.result.diagnosticStage = "target_binding"
-	if err := r.bindTarget(scene, member, plan.selector, req.Target, bindings, state); err != nil {
+	if err := r.bindTarget(scene, member, plan.selector, req.Target, bindings, state, nil); err != nil {
 		return err
 	}
 	r.result.diagnosticStage = "frame_setup"
@@ -586,7 +587,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	return nil
 }
 
-func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector string, requested *ActionInstanceRef, bindings map[string]any, actor EffectiveCharacter) error {
+func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector string, requested *ActionInstanceRef, bindings map[string]any, actor EffectiveCharacter, admission *Expression) error {
 	var ref ActionInstanceRef
 	switch selector {
 	case "self", "source":
@@ -689,8 +690,20 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		}
 		r.targetSources = state.ActionSources
 		bindings["target"] = characterInstanceBindings(effectiveCharacterConfig(instance, r.registry))
-		for address, value := range state.StatValues {
-			bindings["target."+address] = value
+		if admission == nil {
+			for address, value := range state.StatValues {
+				bindings["target."+address] = value
+			}
+		} else {
+			// Keep projection errors identical to execution, but materialize
+			// only the stat bindings the admission expression can read.
+			for _, dep := range admission.Dependencies {
+				if key, ok := strings.CutPrefix(dep, "target."); ok {
+					if value, found := state.StatValues[key]; found {
+						bindings[dep] = value
+					}
+				}
+			}
 		}
 	}
 	r.refs["target"] = ref

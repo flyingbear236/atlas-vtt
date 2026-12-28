@@ -587,12 +587,15 @@ func projectCharacterStatsInternal(instance CharacterInstance, preset *Character
 	if plan == nil {
 		return state, nil
 	}
-	pass := statPass{instance: instance, registry: registry, state: state, effects: effects, values: map[string]any{}, visiting: map[string]bool{}, trace: trace, traceAddresses: addresses, overrides: itemEffectOverrides(instance)}
-	pass.frame = ExpressionFrame{Bindings: map[string]any{"actor": actorFields, "actor.id": instance.ID, "actor.name": instance.Name}, readStat: pass.read}
 	outputs := plan.outputs
+	// A full pass also reads the base of every default stat.
+	capacity := len(plan.byAddress) + len(plan.constants)
 	if resourcesOnly {
 		outputs = plan.resourceOutputs
+		capacity = len(outputs)
 	}
+	pass := statPass{instance: instance, registry: registry, state: state, effects: effects, values: make(map[string]any, capacity), visiting: map[string]bool{}, trace: trace, traceAddresses: addresses, overrides: itemEffectOverrides(instance)}
+	pass.frame = ExpressionFrame{Bindings: map[string]any{"actor": actorFields, "actor.id": instance.ID, "actor.name": instance.Name}, readStat: pass.read}
 	for _, address := range outputs {
 		if _, err := pass.read(address); err != nil {
 			return EffectiveCharacter{}, err

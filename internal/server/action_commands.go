@@ -364,10 +364,8 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 
 	req := *c.Action
 	plan := session.Ruleset.actionPlans[req.ActionID]
-	if plan.movement != nil {
-		req.at = c.at
-	}
 	a := audienceForActionAt(session, p, c.at)
+	req.at = a.at
 	if p.playerPreview && req.ActorTokenID == "" {
 		req.ActorTokenID = p.activeTokenID
 	}

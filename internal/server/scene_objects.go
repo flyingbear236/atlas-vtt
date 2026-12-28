@@ -337,8 +337,8 @@ func (a actionAudience) seesActionTarget(ref ActionInstanceRef) bool {
 		if link.SceneID != a.scene.ID {
 			continue
 		}
-		t, ok := a.scene.Tokens[link.TokenID]
-		if !ok || t.CharacterInstanceID != ref.CharacterID || !tokenVisibleToPeer(a.peer, t) || t.Opacity <= 0 {
+		t := a.scene.tokenAt(link.TokenID, a.at)
+		if t.ID == "" || t.CharacterInstanceID != ref.CharacterID || !tokenVisibleToPeer(a.peer, t) || t.Opacity <= 0 {
 			continue
 		}
 		if !a.seesActionToken(t, false) {

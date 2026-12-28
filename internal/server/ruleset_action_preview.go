@@ -15,6 +15,7 @@ import (
 // as the character sheet, so changing equipment requires no dependency index.
 type ActionPreview struct {
 	TargetAdmission bool                  `json:"targetAdmission,omitempty"`
+	ChecksRange     bool                  `json:"targetRangeChecked,omitempty"`
 	ActionID        string                `json:"actionId"`
 	SourceID        string                `json:"sourceId,omitempty"`
 	Formula         string                `json:"formula,omitempty"`
@@ -395,6 +396,8 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		}
 		checkTargets := action.needsAdmissionList(instance)
 		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0, TargetAdmission: checkTargets}
+		// Access-only lists don't certify distance. Never send the predicate itself.
+		preview.ChecksRange = checkTargets && action.targetWhen != nil && action.rangeLimit != nil
 		bindings := base
 		if action.selector == "self" {
 			bindings = self

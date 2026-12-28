@@ -8,6 +8,8 @@ import (
 	"time"
 
 	defs "planar/internal/definition"
+	geom "planar/internal/geometry"
+	"planar/internal/maptools"
 )
 
 func setupReplyCombat(t *testing.T, f diceCommandFixture, rs RulesetSnapshot, action string, dice ...int) *ActionExecutionRequest {
@@ -231,6 +233,48 @@ func TestReplyTarget(t *testing.T) {
 				t.Fatal("wrong target, author or damage")
 			}
 		})
+	}
+}
+
+func TestReplyAtCombatBoundary(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r1Install(t, f, loadWorkingDND(t, f), "mira", "spectator")
+	placeConditionToken(f, "victim", "spectator", "bob", 54, 60)
+	moving := placeConditionToken(f, "other", "skeleton", "gm", 1058, 60)
+	setupConditionMap(f)
+	now := time.Now()
+	goal := npcDestination{Point: geom.ScenePoint{X: -1000, Y: 60}, Speed: 100}
+	if err := s.assignNPC(ss, sc, moving.ID, goal, nil, now.Add(-10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Only the pose at combat start is in range. Both the saved anchor and
+	// the projected position two seconds later would exclude this target.
+	if sc.Tokens[moving.ID].X < 1000 || sc.tokenAt(moving.ID, now).X != 58 || sc.tokenAt(moving.ID, now.Add(2*time.Second)).X > -100 {
+		t.Fatal("expected a moving candidate", sc.tokenAt(moving.ID, now))
+	}
+	sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a", Score: 20}, {TokenID: "victim", Score: 10}}
+	ss.CombatSettings.ActionRollMode = "automatic"
+	s.command(ss, dndPeer(ss, sc, "gm", "token-a"), Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "start", Seq: 1, at: now,
+		InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
+	if ss.CombatSceneID != sc.ID || sc.Tokens[moving.ID].X != 58 || sc.tokenAt(moving.ID, now.Add(2*time.Second)).X != 58 {
+		t.Fatal("combat did not freeze the event pose", sc.Tokens[moving.ID], ss.Receipts)
+	}
+	f.rng.values = []int{0, 3}
+	request := &ActionExecutionRequest{ActionID: "bolt", ModeID: "use", CharacterID: "mira", ActorTokenID: "token-a", TargetTokenID: "victim", Target: &ActionInstanceRef{CharacterID: "spectator"}}
+	p := checkCommand(t, f, "alice", request, nil)
+	view := checkViewFor(f, p, "bob")
+	answer := helpReply(t, view, "accept")
+	if !slices.ContainsFunc(view.Help[0].Targets, func(v replyTargetView) bool { return v.TokenID == moving.ID }) {
+		t.Fatal("candidate at contact missing", view.Help)
+	}
+	answer.TargetTokenID = moving.ID
+	if p = checkCommand(t, f, "bob", nil, answer); p.Status != "completed" || f.rng.next != 2 || !slices.ContainsFunc(ss.ActionHistory, func(e actionJournalEntry) bool {
+		return e.ActionID == "return_ray" && e.Target.CharacterID == moving.CharacterInstanceID
+	}) {
+		t.Fatal("reply was not executed at contact", p.Status, f.rng.next)
 	}
 }
 

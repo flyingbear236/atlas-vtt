@@ -92,6 +92,49 @@ test('a late response cannot fire after cancellation, replacement or a token cha
  assert.deepEqual(executions,[]);
 });
 
+test('a stale admission rechecks only the clicked token and keeps unrelated choices',t=>{
+ const {picker,executions}=fixture(t);
+ const clicked=[],targets=[{characterId:'beef',tokenId:'duplicate'},{characterId:'cafe',tokenId:'other'}];
+ const recheck={capture:(tokenId,characterId)=>({characterId}),changed:id=>id==='other',send:id=>10+clicked.push(id)};
+ picker.open('scene',action,'select(character)',{spatial:true,admission:10,onAdmissions:()=>recheck});
+ const answer=(seq,list)=>picker.updateAdmissions({sceneId:'scene',seq,targets:list},tokens);
+ answer(10,targets);
+ picker.choose('cafe','other');
+ assert.deepEqual(clicked,['other']);
+ answer(11,[]);
+ assert.equal(picker.acceptsTarget('cafe','other'),false);
+ assert.equal(picker.acceptsTarget('beef','duplicate'),true);
+ assert.deepEqual(executions,[]);
+ picker.choose('cafe','other');
+ assert.equal(answer(11,targets),false);
+ answer(12,[targets[1]]);
+ assert.deepEqual(executions,[['scene',{...action,target:{characterId:'cafe'},targetTokenId:'other'}]]);
+ assert.equal(answer(12,targets),false);
+});
+
+test('single checks ignore changed identities, older clicks, empty space and cancellation',t=>{
+ const {picker,executions}=fixture(t);
+ let seq=1;
+ const recheck={changed:()=>true,send:()=>++seq};
+ picker.open('scene',action,'select(character)',{spatial:true,admission:seq,onAdmissions:()=>recheck});
+ const answer=(seq,visible=tokens)=>picker.updateAdmissions({sceneId:'scene',seq,targets:[{characterId:'cafe',tokenId:'other'}]},visible);
+ picker.choose('cafe','other');
+ picker.updateAdmissions({sceneId:'scene',seq,targets:[]},tokens);
+ assert.equal(seq,2);
+ picker.choose('beef','duplicate');
+ assert.equal(answer(2),false);
+ answer(3);
+ picker.choose('cafe','other');
+ answer(4,{other:{characterInstanceId:'changed'}});
+ picker.choose('cafe','other');
+ picker.choose();
+ assert.equal(answer(5),false);
+ picker.choose('cafe','other');
+ picker.close();
+ assert.equal(answer(6),false);
+ assert.deepEqual(executions,[]);
+});
+
 test('an optional action still accepts empty space when no character is eligible',t=>{
  const {picker,executions}=fixture(t);
  picker.open('scene',action,'select(character)',{admission:5});

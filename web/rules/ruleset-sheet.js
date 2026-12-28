@@ -366,6 +366,8 @@ export class ActionTargetPicker {
   open(sceneId,action,selector="select(character)",targeting={}){
     this.close('replaced');
     this.selector=selector;this.request={sceneId,action,submit:targeting.submit,admission:targeting.admission,movement:targeting.movement};
+    this.request.rangeChecked=!!targeting.rangeChecked;
+    this.request.onAdmissions=targeting.onAdmissions;
     this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
@@ -382,24 +384,37 @@ export class ActionTargetPicker {
 
   updateAdmissions(message,tokens){
     const request=this.request;
-    if(!request?.admission||request.allowed||message.sceneId!==request.sceneId||message.seq!==request.admission)return false;
+    if(!request?.admission||message.sceneId!==request.sceneId||message.seq!==request.admission||request.allowed&&!request.pending)return false;
     if(message.error){
       this.close('rejected');
       this.onError(actionFeedback(message.error));
       return true;
     }
-    request.allowed=new Map();
-    request.effectBlocked=message.effectBlocked;
-    for(const t of message.targets||[])request.allowed.set(t.tokenId||t.characterId,t.characterId);
     const pending=request.pending;
     request.pending=null;
+    if(request.allowed){
+      const {tokenId,targetId}=pending;
+      if(tokens?.[tokenId]?.characterInstanceId!==targetId){
+        this.admissionHint('Выберите доступную цель.');
+        return true;
+      }
+      if(message.targets?.some(t=>t.tokenId===tokenId&&t.characterId===targetId))return this.submitTarget(targetId,tokenId);
+      request.allowed.delete(tokenId);
+      this.rejected(message.effectBlocked?.includes(tokenId));
+      this.onChange?.(true);
+      return true;
+    }
+    request.allowed=new Map();
+    request.recheck=request.onAdmissions?.();
+    request.effectBlocked=message.effectBlocked;
+    for(const t of message.targets||[])request.allowed.set(t.tokenId||t.characterId,request.recheck?.capture(t.tokenId,t.characterId)??t);
     if(pending&&(!tokens||tokens[pending.tokenId]?.characterInstanceId===pending.targetId)){
       this.choose(pending.targetId,pending.tokenId);
       if(this.request!==request)return true;
     }else{
-      this.admissionHint(request.allowed.size?'Выберите доступную цель.':'Доступных целей нет.');
+      this.admissionHint(request.allowed.size?'Выберите доступную цель.':request.recheck?'Сейчас доступных целей нет. Можно проверить цель кликом.':'Доступных целей нет.');
     }
-    this.onChange?.();
+    this.onChange?.(true);
     return true;
   }
 
@@ -428,7 +443,12 @@ export class ActionTargetPicker {
 
   acceptsTarget(targetId,tokenId=''){
     const request=this.request;
-    return !request?.admission||request.allowed?.get(this.spatial?tokenId:targetId)===targetId;
+    return !request?.admission||request.allowed?.get(this.spatial?tokenId:targetId)?.characterId===targetId;
+  }
+
+  admissionChanged(tokenId){
+    const request=this.request;
+    return request.allowed&&request.recheck?.changed(tokenId,request.allowed.get(tokenId));
   }
 
   submit(action){
@@ -438,23 +458,40 @@ export class ActionTargetPicker {
     return true;
   }
 
+  rejected(effect){
+    this.admissionHint(effect?'Цель недоступна из-за эффекта на вашем персонаже. Выберите другую.':this.request.recheck||this.request.allowed.size?'Цель недоступна. Выберите другую.':'Доступных целей нет.');
+    return true;
+  }
+
   // A click on empty map space executes with the optional target omitted.
   choose(targetId='',tokenId=''){
     if(!this.request||this.selector==='select(point)')return false;
     // Keep only the last click for this opening of the picker.
-    if(this.request.admission&&!this.request.allowed)this.request.pending=targetId?{targetId,tokenId}:null;
+    const request=this.request;
+    if(request.admission)request.pending=null;
     if(!targetId){
       if(this.required){this.status.textContent='Выберите доступную цель.';return true;}
       return this.submit({...this.request.action});
     }
-    if(!this.acceptsTarget(targetId,tokenId)){
-      if(this.request.effectBlocked?.includes(this.spatial?tokenId:targetId)){
-        this.admissionHint('Цель недоступна из-за эффекта на вашем персонаже. Выберите другую.');
-        return true;
-      }
-      this.admissionHint(!this.request.allowed?'Проверяем допустимые цели.':this.request.allowed.size?'Цель недоступна. Выберите другую.':'Доступных целей нет.');
+    if(request.admission&&!request.allowed){
+      request.pending={targetId,tokenId};
+      this.admissionHint('Проверяем допустимые цели.');
       return true;
     }
+    const accepted=this.acceptsTarget(targetId,tokenId);
+    if(request.recheck&&tokenId&&(!accepted||this.admissionChanged(tokenId))){
+      const seq=request.recheck.send(tokenId);
+      if(!seq){this.close('send_failed');this.onError('Действие недоступно');return true;}
+      request.pending={targetId,tokenId};
+      request.admission=seq;
+      this.admissionHint('Проверяем цель.');
+      return true;
+    }
+    if(!accepted)return this.rejected(request.effectBlocked?.includes(this.spatial?tokenId:targetId));
+    return this.submitTarget(targetId,tokenId);
+  }
+
+  submitTarget(targetId,tokenId){
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};
     if(this.spatial&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;
     if(this.request.movement?.kind==='place')return this.chooseMovementDestination(action);

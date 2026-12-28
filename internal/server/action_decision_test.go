@@ -487,6 +487,9 @@ func TestWorkingDNDTargetAdmission(t *testing.T) {
 	other := foe
 	other.ID, other.CharacterInstanceID, other.X = "other", "radan", actor.X+2
 	f.sceneA.Tokens[other.ID] = other
+	far := foe
+	far.ID, far.X = "far", actor.X+6
+	f.sceneA.Tokens[far.ID] = far
 	f.sceneA.rebuildRuntime()
 	rebuildCharacterReferences(f.session)
 	dndStartCombat(t, f)
@@ -496,11 +499,9 @@ func TestWorkingDNDTargetAdmission(t *testing.T) {
 	req := &ActionExecutionRequest{ActionID: "heroes.aid", CharacterID: "mira", ActorTokenID: "token-a", ModeID: "use"}
 	checkTargets := func(want string) {
 		t.Helper()
-		f.server.sendActionTargets(ss, peer, Command{SceneID: f.sceneA.ID, Action: req})
-		message := (<-peer.out).(map[string]any)
-		options, ok := message["targets"].([]actionTargetOption)
-		if !ok || want == "" && len(options) != 0 || want != "" && (len(options) != 1 || options[0].TokenID != want) {
-			t.Fatalf("expected only %q, got %v", want, message)
+		ids, _ := checkPicker(t, f.server, ss, peer, Command{SceneID: f.sceneA.ID, Action: req})
+		if want == "" && len(ids) != 0 || want != "" && (len(ids) != 1 || ids[0] != want) {
+			t.Fatalf("expected only %q, got %v", want, ids)
 		}
 	}
 	checkTargets("")
@@ -510,7 +511,11 @@ func TestWorkingDNDTargetAdmission(t *testing.T) {
 	r1Resource(f, "iska", "hp", 0)
 	checkTargets("victim")
 	aid := *req
-	aid.Target, aid.TargetTokenID = &ActionInstanceRef{CharacterID: "iska"}, "victim"
+	aid.Target, aid.TargetTokenID = &ActionInstanceRef{CharacterID: "iska"}, "far"
+	if _, err := r1Prepare(f, "alice", &aid, nil); err == nil || f.rng.next != 0 || ss.CharacterInstances["mira"].ResourceCurrent["act"].Integer() != 1 {
+		t.Fatal("distant token consumed action or rolled", err)
+	}
+	aid.TargetTokenID = "victim"
 	// A preview cannot reserve the actor's action or the target's eligibility.
 	r1Resource(f, "mira", "act", 0)
 	if _, err := r1Prepare(f, "alice", &aid, nil); err == nil || f.rng.next != 0 || ss.CharacterInstances["mira"].ResourceCurrent["act"].Integer() != 0 {
@@ -523,7 +528,7 @@ func TestWorkingDNDTargetAdmission(t *testing.T) {
 	}
 	r1Resource(f, "iska", "hp", 0)
 	if p := checkCommand(t, f, "alice", &aid, nil); p.Status != "completed" || f.rng.next != 1 ||
-		ss.CharacterInstances["iska"].ResourceCurrent["hp"].Integer() != 0 {
+		ss.CharacterInstances["iska"].ResourceCurrent["hp"].Integer() != 0 || ss.CharacterInstances["mira"].ResourceCurrent["act"].Integer() != 0 {
 		t.Fatal("stabilization did not leave the target stable at zero hit points", p.Status)
 	}
 	checkTargets("")

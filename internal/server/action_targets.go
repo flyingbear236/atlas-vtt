@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 
+	"planar/internal/board"
 	defs "planar/internal/definition"
 )
 
@@ -26,7 +28,7 @@ type actionTargetOption struct {
 func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 	response := map[string]any{"type": "actionTargets", "sceneId": p.sceneID, "seq": command.Seq}
 	defer func() { s.send(p, response) }()
-	a := audienceForAction(session, p)
+	a := audienceForActionAt(session, p, command.at)
 	request := command.Action
 	if request == nil || request.Target != nil || command.SceneID != p.sceneID || !a.seesCharacter(request.CharacterID, true) {
 		response["error"] = "Действие недоступно"
@@ -72,8 +74,10 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		}
 		return
 	}
-	response["spatial"] = plan.spatialIn(a.scene)
-	if plan.spatialIn(a.scene) {
+	spatial := plan.spatialIn(a.scene)
+	response["spatial"] = spatial
+	var rangeMeters float64
+	if spatial {
 		if (plan.rangeLimit != nil || selector == "select(point)") && a.scene.MapTools.Calibration.MetersPerUnit <= 0 {
 			response["error"] = "Масштаб сцены не задан"
 			return
@@ -85,6 +89,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 				return
 			}
 			response["rangeMeters"] = meters
+			rangeMeters = meters
 		}
 		for _, block := range plan.atomicConsequenceBlocks() {
 			if block.area != nil {
@@ -123,34 +128,51 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["targets"] = options
 		return
 	}
+	actor := a.scene.tokenAt(request.ActorTokenID, a.at)
+	floor := tokenFloorID(a.scene, actor)
+	region := p.region
+	single := spatial && command.TokenID != ""
+	// Without target_when the existing list describes access only. The client
+	// applies its own range overlay to that list.
+	bounded := plan.targetWhen != nil && rangeMeters > 0 && plan.sharedTargetRange(session, a.scene, floor)
+	if bounded {
+		region = targetSearchRegion(region, actor, (rangeMeters+actionRangeTolerance)/a.scene.MapTools.Calibration.MetersPerUnit)
+	}
 	seen := map[string]bool{}
 	var effectBlocked []string
 	addToken := func(token Token) {
 		id := token.CharacterInstanceID
-		if !plan.spatialIn(a.scene) && seen[id] {
-			return
-		}
-		if plan.spatialIn(a.scene) {
-			if tokenFloorID(a.scene, token) != tokenFloorID(a.scene, a.scene.Tokens[request.ActorTokenID]) || !a.seesTargetToken(token) {
+		if spatial {
+			if tokenFloorID(a.scene, token) != floor {
 				return
 			}
-		} else if !a.seesCharacter(id, false) {
+			if bounded {
+				d, ok := a.scene.MapTools.Calibration.DistanceMeters(auraPoint(actor), auraPoint(token))
+				if !ok || d > rangeMeters+actionRangeTolerance {
+					return
+				}
+			}
+			if !a.seesTargetToken(token) {
+				return
+			}
+		} else if seen[id] || !a.seesCharacter(id, false) {
 			return
 		}
 		instance, ok := session.CharacterInstances[id]
 		if !ok || !a.allowsTargetWrites(plan.targetAccess, &ActionInstanceRef{CharacterID: id}) {
 			return
 		}
-		seen[id] = true
-		if plan.targetWhen != nil {
+		if !spatial {
+			seen[id] = true
+		}
+		if plan.targetWhen != nil || single {
 			candidate := *request
+			candidate.at = a.at
 			candidate.Target = &ActionInstanceRef{CharacterID: id}
-			if plan.spatialIn(a.scene) {
+			if spatial {
 				candidate.TargetTokenID = token.ID
-				// Each token can have its own geometry and modifiers.
-				delete(seen, id)
 			}
-			if err := run.checkCandidate(a.scene, p.member, plan, candidate); err != nil {
+			if err := run.checkCandidate(a.scene, p.member, plan, candidate, bounded); err != nil {
 				// Only explain a visible, in-range refusal that depends solely
 				// on the acting character's own effects. Keep other filters private.
 				if err == errActionTargetRejected && len(plan.admissionEffects) != 0 {
@@ -160,13 +182,19 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			}
 		}
 		option := actionTargetOption{ActionInstanceRef: ActionInstanceRef{CharacterID: id}, Name: instance.Name}
-		if plan.spatialIn(a.scene) {
+		if spatial {
 			option.TokenID = token.ID
 		}
 		options = append(options, option)
 	}
-	if plan.spatialIn(a.scene) && p.region != nil {
-		for _, token := range a.scene.ensureRuntime().queryAt(*p.region, a.at) {
+	if single {
+		// A click can recheck one visible token without rebuilding the list.
+		token := a.scene.tokenAt(command.TokenID, a.at)
+		if token.ID != "" && (region == nil || tokenIntersectsRegion(token, *region)) {
+			addToken(token)
+		}
+	} else if spatial && region != nil {
+		for _, token := range a.scene.ensureRuntime().queryAt(*region, a.at) {
 			addToken(token)
 		}
 	} else {
@@ -183,10 +211,54 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 	}
 }
 
+// Literal and equipped item fields do not change along a trajectory. For
+// other expressions even an indirect stat dependency can change the range.
+func (plan compiledAction) sharedTargetRange(ss *Session, scene *Scene, floor string) bool {
+	if !slices.ContainsFunc(plan.rangeLimit.formula.Dependencies, func(dep string) bool {
+		return !strings.HasPrefix(dep, "source.")
+	}) {
+		return true
+	}
+	for _, read := range plan.effectReads {
+		if read.from == "from_target" {
+			return false
+		}
+	}
+	if !scene.ObstacleSettings.SpatialActions || plan.spatialPolicy.ignore || plan.spatialPolicy.disabled {
+		return true
+	}
+	if scene.spatialFloor(floor, ss.Ruleset.obstaclePlan).actionActorEffects {
+		return false
+	}
+	for _, area := range scene.Areas {
+		if area.FloorID == floor && !area.Paused && (area.ActorEffects != nil || board.HasCrossingEvent(area.CrossingEffects, "action")) {
+			return false
+		}
+	}
+	return true
+}
+
+func targetSearchRegion(view *SceneRegion, actor Token, radius float64) *SceneRegion {
+	if !(radius > 0 && radius <= maxAreaWorldRadius) {
+		return view
+	}
+	box := SceneRegion{Left: actor.X - radius, Top: actor.Y - radius, Right: actor.X + radius, Bottom: actor.Y + radius}
+	if view != nil {
+		// Subscriptions intersect token bounds, not centers. A large token
+		// may touch the viewport even when the two rectangles are disjoint.
+		if !regionOverlaps(box, *view) {
+			return view
+		}
+		box.Left, box.Top = max(box.Left, view.Left), max(box.Top, view.Top)
+		box.Right, box.Bottom = min(box.Right, view.Right), min(box.Bottom, view.Bottom)
+	}
+	return &box
+}
+
 // The picker has already authenticated the actor, checked the grant and
 // prepared the source without a target. Resolve the individual path before
 // deciding whether that actor projection still applies.
-func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) error {
+func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest, rangeChecked bool) error {
 	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap}
 	if plan.targetNeighbor != nil {
 		probe.request, probe.neighbor = req, plan.targetNeighbor
@@ -198,9 +270,9 @@ func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan comp
 	}
 	state := r.actorState
 	var bindings map[string]any
-	if len(probe.spatialEffects.Actor) == 0 {
-		bindings = maps.Clone(r.frame.Bindings)
-	} else {
+	evaluateRange := !rangeChecked && plan.rangeLimit != nil
+	switch {
+	case len(probe.spatialEffects.Actor) != 0:
 		actor := r.session.CharacterInstances[req.CharacterID]
 		var err error
 		preset := r.registry.Presets[actor.PresetID]
@@ -213,16 +285,36 @@ func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan comp
 			return err
 		}
 		bindReactionParameters(bindings, plan.reaction, nil)
+	case evaluateRange || plan.targetWhen == nil:
+		// A range formula may also depend on action locals.
+		bindings = maps.Clone(r.frame.Bindings)
+	default:
+		// Admission has no locals. Borrow immutable actor and source fields,
+		// keeping target-specific writes in a fresh, small map.
+		bindings = map[string]any{"actor": r.frame.Bindings["actor"], "source": r.frame.Bindings["source"]}
+		for _, dep := range plan.targetWhen.Dependencies {
+			key := strings.TrimPrefix(dep, "actor.")
+			if value, ok := state.StatValues[key]; ok {
+				bindings[key] = value
+			}
+		}
 	}
-	probe.refs = map[string]ActionInstanceRef{}
-	if err := probe.bindTarget(scene, member, plan.selector, req.Target, bindings, state); err != nil {
-		return err
+	probe.result.Target = req.Target
+	if evaluateRange {
+		probe.frame = r.session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, nil, state.activeEffects)
+		probe.frame.effectOverrides = r.frame.effectOverrides
+	} else {
+		probe.frame = &ExpressionFrame{Bindings: bindings}
 	}
-	probe.frame = r.session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, nil, state.activeEffects)
 	probe.actorState = state
 	probe.bindAddressedEffects(plan)
-	probe.frame.effectOverrides = r.frame.effectOverrides
-	if err := probe.checkSpatial(plan, req); err != nil {
+	if !rangeChecked {
+		if err := probe.checkSpatial(plan, req); err != nil {
+			return err
+		}
+	}
+	probe.refs = map[string]ActionInstanceRef{}
+	if err := probe.bindTarget(scene, member, plan.selector, req.Target, bindings, state, plan.targetWhen); err != nil {
 		return err
 	}
 	return probe.checkTargetAdmission(plan)

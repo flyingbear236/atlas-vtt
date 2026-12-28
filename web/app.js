@@ -598,7 +598,7 @@ function syncPreparationHUD(){
  const quote=p?preparationQuoteForRadius(p.quotes,p.selectedRadius??null):null;
  hud.setPreparationPreview(p&&request.action.actorTokenId===state?.initiative?.active?preparationResourcePreview(quote,p.reserve,request.action.modeId):[]);
 }
-actionTargetPicker.onChange=()=>{targetHover=null;dirty=true;syncPreparationHUD();};
+actionTargetPicker.onChange=keepHover=>{if(!keepHover)targetHover=null;dirty=true;syncPreparationHUD();};
 actionTargetPicker.onPreparationChange=(action)=>{
  syncPreparationHUD();
  if(sheetSnapshot()?.characterId!==action.characterId)return;
@@ -1651,6 +1651,7 @@ function connect(){
    if(state?.scene?.id!==msg.sceneId)return;
    if(npcManager.report.active&&Array.isArray(msg.areas)&&msg.areas.length!==(state.areas?.length||0))npcManager.report.event('Областей в сообщении · '+msg.areas.length);
    const sequence=++areaUpdateReceived,areas=areaProjection.accept(msg.areas);
+   if(actionTargetPicker.request?.recheck)actionTargetPicker.request.recheck.areasChanged=true;
    const apply=()=>{
     if(state?.scene?.id!==msg.sceneId||sequence<=areaUpdateApplied)return;
     areaUpdateApplied=sequence;
@@ -1763,7 +1764,11 @@ function connect(){
     else refreshCharacterCombatNotice(sheet);
    }
    cancelStaleMovement();dirty=true;
-  },()=>{objectPresentation.refreshTokenEffects(msg.characterId);dirty=true;});return;}
+  },()=>{objectPresentation.refreshTokenEffects(msg.characterId);dirty=true;});
+   const recheck=actionTargetPicker.request?.recheck;
+   if(recheck&&msg.sceneId===state?.scene.id&&displayUpdateSeq.has(msg.characterId))recheck.updates.add(displayUpdateSeq.get(msg.characterId));
+   return;
+  }
   if(msg.type==='presence'&&state){
    if(msg.member)state.members[msg.member.id]=msg.member;
    if(msg.member)state.online[msg.member.id]=!!msg.online;
@@ -1945,7 +1950,6 @@ function connect(){
    if(msg.operation==='view')pendingGeometry=null;
    regionInFlight=false;transitionFollow=null;pendingActiveFocus='';pendingSheetToken='';if(msg.operation==='playerPreview'){preferredPlayerPreview=!!state?.playerPreview;previewSwitchPending=null;clearTimeout(previewSwitchTimer);previewSwitchTimer=null;renderInteractionMode();}if(msg.operation==='activeToken'&&pendingActiveSwitch&&state){state.activeTokenId=pendingActiveSwitch.activeTokenId;state.currentFloorId=pendingActiveSwitch.floorId;currentFloorID=pendingActiveSwitch.floorId;camera=cameraFromCenter(pendingActiveSwitch.center,workspaceSize);scheduleViewportSave();rememberActiveToken(state.scene.id,state.activeTokenId||'');pendingActiveSwitch=null;renderPanels();send({type:'sync'});dirty=true;}diag('warn','protocol.rejected',{preview:!!state?.playerPreview,published:state?.scene?.published,region:!!state?.region,operation:msg.operation,error_code:msg.errorCode,server_reason:msg.diagnosticReason||'unclassified_error',scene:state?.scene?.id});toast(msg.message);if(drag?.type==='pan')endMapPan();drag=null;if(!state&&desiredSceneID){desiredSceneID='';screens.visit(credentials.session,'',true);scenes.showHome();}return;
   }
-  // Older clients may still use the server target-preview protocol.
   if(msg.type==='actionTargets'){if(msg.sceneId===state?.scene.id)actionTargetPicker.updateAdmissions(msg,state.tokens);return;}
   if(msg.type==='actionProgressSync'||msg.type==='actionProgress'){
    const aim=actionTargetPicker.request?.action;
@@ -3270,6 +3274,8 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
   if((fields.range||fields.movement||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
   const actionPreview=actionPreviewForSource(snapshot,choice.actionId,source);
   const staged=!!actionPreview?.staged,admission=actionPreview?.targetAdmission?++nextActionAdmission:undefined;
+  targeting.rangeChecked=actionPreview?.targetRangeChecked;
+  if(admission&&targeting.spatial&&selector==='select(character)')targeting.onAdmissions=()=>targetRecheck(sceneId,action);
   const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
   if($('toast').dataset.rejectedAction===choice.actionId)hideToast();
   if(objectID){if(selector!=='select(object)'||staged||!isSceneObject(state.elements?.[objectID]||state.elementCatalog?.[objectID]))return reject('Действие или объект недоступны','local_target_unavailable');mapTools.deactivate();actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,{...action,target:{elementId:objectID}},firstRollId))toast('Действие недоступно');return;}
@@ -5414,6 +5420,41 @@ function targetedTokenAt(x,y,picking=false){
  }
  return null;
 }
+// Keep only the opening poses of admitted tokens. Movement and sheet updates
+// never trigger network traffic or a walk over the scene.
+function targetRecheck(sceneId,action){
+ // A previous action's animation can present an already received update
+ // after the new list arrives. Compare receipt order, not presentation time.
+ const sheetRevision=()=>characterWatch.queue.at(-1)?.message.revision??characterWatch.revision;
+ const revision=state.revision,sheet=sheetRevision(),obstacles=state.obstacles?.version;
+ const updates=new WeakSet();
+ // Ignore interpolation toward an already confirmed position. Only NPC
+ // routes advance autonomously between messages.
+ const pose=id=>npcPlayback.plans.get(id)?.pose||state.tokens[id];
+ const capture=(id,characterId)=>{
+  const p=pose(id);
+  return {characterId,x:p?.x,y:p?.y};
+ };
+ const changed=(id,saved)=>{
+  const characterId=state.tokens[id]?.characterInstanceId;
+  if(updates.has(displayUpdateSeq.get(characterId)))return true;
+  if(!saved)return state.revision!==revision||!!npcPlayback.plans.get(id)?.plan.active;
+  const p=pose(id);
+  return characterId!==saved.characterId||p?.x!==saved.x||p?.y!==saved.y;
+ };
+ const actor=capture(action.actorTokenId,action.characterId);
+ return {
+  capture,updates,
+  changed(id,saved){
+   return this.areasChanged||sheetRevision()!==sheet||obstacles!==state.obstacles?.version||
+    changed(action.actorTokenId,actor)||changed(id,saved);
+  },
+  send(tokenId){
+   const seq=++nextActionAdmission;
+   return send({type:'actionTargets',sceneId,seq,action,tokenId})&&seq;
+  }
+ };
+}
 function actionGuideSource(){
  const request=actionTargetPicker.request,action=request?.action;
  if(!action)return null;
@@ -5429,9 +5470,11 @@ function occupiedMovementPoint(token,point){
 }
 function actionGuideStatus(hover){
  const source=actionGuideSource(),target=actionGuideTarget(hover),settings=settingsOf(state);
- const rule=actionTargetPicker.request?.movement;
+ const request=actionTargetPicker.request,rule=request?.movement;
  const pointMovement=actionTargetPicker.selector==='select(point)'&&rule;
- const status=spatialTargetStatus(source,target,settings,actionTargetPicker.rangeMeters,!!pointMovement);
+ const uncertain=hover?.token&&actionTargetPicker.admissionChanged(hover.token.id);
+ const verified=hover?.token&&!uncertain&&request.rangeChecked&&actionTargetPicker.acceptsTarget(target?.characterInstanceId,target?.id);
+ const status=spatialTargetStatus(source,target,settings,verified?null:actionTargetPicker.rangeMeters,!!pointMovement);
  if(actionTargetPicker.spatial&&(!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;
  if(rule&&!status.allowed&&status.meters!==null)status.label='Цель вне дальности';
  if(pointMovement){
@@ -5444,7 +5487,7 @@ function actionGuideStatus(hover){
  const trace=actionTargetPicker.spatial&&source&&target?traceActionGuide(state,currentFloorID,source,target,actionTargetPicker.policy,hover?.door?.id):{hits:[]};
  if(trace.blocked){status.allowed=false;status.label='Траектория заблокирована';}
  else if(trace.modified){status.label+=' · Модификатор';}
- if(status.allowed&&hover?.token&&(rule?.kind==='push'||rule?.kind==='pull')){
+ if(status.allowed&&!uncertain&&hover?.token&&(rule?.kind==='push'||rule?.kind==='pull')){
   const dx=target.x-source.x,dy=target.y-source.y,gap=Math.hypot(dx,dy),factor=settings.calibration?.metersPerUnit;
   if(gap>0&&factor>0){
    const reach=rule.distance_m/factor;
@@ -5452,7 +5495,7 @@ function actionGuideStatus(hover){
    return actionMovementForecast(target,{x:target.x+distance*dx/gap,y:target.y+distance*dy/gap},status);
   }
  }
- return {...status,...trace};
+ return {...status,...trace,uncertain};
 }
 function actionMovementForecast(from,to,status){
  const {point,clipped}=straightTokenMovement(state,currentFloorID,from,to);
@@ -5571,11 +5614,14 @@ function drawSpatialGuide(previewConeDrawn){
   const source=actionGuideSource(),target=actionGuideTarget(targetHover);
   if(source&&target&&source.floorId===currentFloorID&&(!target.floorId||target.floorId===currentFloorID)){
    const aim=actionGuideStatus(targetHover);
-   if(targetHover.token&&!actionTargetPicker.acceptsTarget(targetHover.token.characterInstanceId,targetHover.token.id)){
+   if(aim.uncertain&&!aim.blocked){
+    options.notice={name:'Прицеливание',text:'Проверим цель при выборе',uncertain:true};
+   }else if(targetHover.token&&!actionTargetPicker.acceptsTarget(target.characterInstanceId,target.id)){
     aim.allowed=false;aim.label='Цель недоступна';aim.meters=null;
    }
-   options.aim=true;options.startRadius=source.size*camera.scale/2;options.color=aim.allowed?(aim.modified?paint.warning:paint.ok):paint.bad;
-   if(!aim.allowed&&!aim.blocked)options.notice={name:'Прицеливание',text:aim.meters===null||actionTargetPicker.request.movement?aim.label:'Цель вне дальности'};
+   options.aim=true;options.startRadius=source.size*camera.scale/2;
+   options.color=options.notice?paint.warning:!aim.allowed?paint.bad:aim.modified?paint.warning:paint.ok;
+   if(!aim.allowed&&!aim.blocked&&!aim.uncertain)options.notice={name:'Прицеливание',text:aim.meters===null||actionTargetPicker.request.movement?aim.label:'Цель вне дальности'};
    if(targetHover.token)options.radius=target.size*camera.scale/2+7;
    const factor=settingsOf(state).calibration?.metersPerUnit;
    if(actionTargetPicker.radiusMeters&&factor>0)drawAreaCircle(ctx,target.x,target.y,actionTargetPicker.radiusMeters/factor,aim.allowed?actionTargetPicker.areaColor:options.color,camera.scale);
@@ -6159,9 +6205,10 @@ canvas.onpointerdown=e=>{
    if(aim.blocked){dirty=true;return;}
    if(pointMode&&actionTargetPicker.request.movement&&!aim.allowed){toast(aim.label);dirty=true;return;}
   }
-  if(token&&actionTargetPicker.request.movement&&actionTargetPicker.acceptsTarget(token.characterInstanceId,token.id)){
+  if(token&&(actionTargetPicker.request.movement||actionTargetPicker.request.onAdmissions)){
    const aim=actionGuideStatus({x,y,token});
-   if(!aim.allowed){toast(aim.label);dirty=true;return;}
+   const invalidMove=actionTargetPicker.request.movement&&!aim.allowed&&!aim.uncertain&&actionTargetPicker.acceptsTarget(token.characterInstanceId,token.id);
+   if(aim.blocked||invalidMove){toast(aim.label);dirty=true;return;}
   }
   if(doorMode)actionTargetPicker.chooseDoor(door);else if(pointMode)actionTargetPicker.choosePoint({floorId:currentFloorID,x,y});else actionTargetPicker.choose(objectMode?(object?.id||''):(token?.characterInstanceId||''),token?.id||'');targetHover=null;dirty=true;return;
  }

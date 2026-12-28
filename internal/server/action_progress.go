@@ -187,6 +187,7 @@ func (s *Server) prepareProgressStep(session *Session, p *peer, c Command, strea
 	}
 	request := progress.Request
 	a := audienceForActionAt(session, p, c.at)
+	request.at = a.at
 	if input.RequestID != "" && (input.ChoiceID == "join" || input.ChoiceID == "withdraw") {
 		return s.declareHelp(a, progress, c, stream, digest)
 	}

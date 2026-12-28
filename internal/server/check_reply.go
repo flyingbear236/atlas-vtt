@@ -176,7 +176,7 @@ func (o helpOption) replyTargets(ss *Session, p *actionProgress, rule *reactionR
 			continue
 		}
 		target := replyTarget{Token: t.ID, Character: t.CharacterInstanceID}
-		if run.checkCandidate(scene, a.peer.member, plan, o.replyRequest(target)) == nil {
+		if run.checkCandidate(scene, a.peer.member, plan, o.replyRequest(target), false) == nil {
 			targets = append(targets, target)
 			if len(targets) == maxCheckHelpers {
 				break

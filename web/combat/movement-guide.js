@@ -44,8 +44,8 @@ export function guideModel(a,b,hits,contact=null,{width=Infinity,height=Infinity
  if(notice){
   const point=interpolate(a,b,.5);
   if(onScreen(point)){
-   const effect={primaryTag:'effect.blocked',text:notice.text};
-   cards.unshift({name:notice.name,point,effect,tone:tagIconInfo(effect).tint,blocked:true});
+   const effect={primaryTag:notice.uncertain?'effect.modifier':'effect.blocked',text:notice.text};
+   cards.unshift({name:notice.name,point,effect,tone:notice.uncertain?palette.gold:tagIconInfo(effect).tint,blocked:!notice.uncertain});
    if(cards.length>MAX_CARDS)cards.pop();
   }
  }
@@ -196,8 +196,9 @@ export class SpatialGuide {
   const start=startRadius&&length?interpolate(a,end,Math.min(1,startRadius/length)):a;
   const split=first&&Math.hypot(first.x-a.x,first.y-a.y)<startRadius?start:first;
   this.svg.setAttribute('color',color);
-  this.free.setAttribute('stroke',notice&&!contact&&!stop?palette.red:palette.green);
-  this.modified.setAttribute('stroke',notice&&!contact&&!stop?palette.red:palette.gold);
+  const noticeColor=notice&&!contact&&!stop&&(notice.uncertain?palette.gold:palette.red);
+  this.free.setAttribute('stroke',noticeColor||palette.green);
+  this.modified.setAttribute('stroke',noticeColor||palette.gold);
   for(const node of [this.free,this.modified]){
    node.setAttribute('stroke-width',aim?2.4:3.1);node.setAttribute('stroke-dasharray',aim?'9 4':'none');
   }

@@ -282,6 +282,8 @@ func (p compiledAction) spatialIn(scene *Scene) bool {
 
 var errActionOutOfRange = errors.New("Цель вне дальности действия")
 
+const actionRangeTolerance = 1e-9
+
 func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionRequest) error {
 	scene := r.session.Scenes[r.plan.SceneID]
 	if r.offMap || !plan.spatialIn(scene) {
@@ -303,7 +305,7 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 			if err != nil {
 				return err
 			}
-			if d > limit+1e-9 {
+			if d > limit+actionRangeTolerance {
 				return errActionOutOfRange
 			}
 		}

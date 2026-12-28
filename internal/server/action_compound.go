@@ -124,6 +124,7 @@ func (s *Server) prepareCompoundAction(a actionAudience, c Command, req ActionEx
 }
 
 func (r *compoundExecution) execute(req ActionExecutionRequest, previous *actionProgress, input *actionStepRequest, frame compoundFrame) (ActionExecutionResult, error) {
+	req.at = r.audience.at
 	if err := r.audience.validateActionActorTarget(req); err != nil {
 		return ActionExecutionResult{}, err
 	}
