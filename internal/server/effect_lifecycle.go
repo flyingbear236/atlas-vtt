@@ -201,6 +201,23 @@ func (b *effectClockBatch) effectSourceChanges(sourceID string, source Character
 	return changes, err
 }
 
+// The clock is still advancing the source locally. Only stage its dependents.
+func (b *effectClockBatch) reconcileClockSource(source CharacterInstance) (CharacterInstance, error) {
+	changes, err := b.effectSourceChanges(source.ID, source)
+	if err != nil {
+		return source, err
+	}
+	for _, c := range changes {
+		if c.ID == source.ID {
+			source = c
+		} else {
+			b.stage(c)
+			b.markMechanical(c.ID)
+		}
+	}
+	return source, nil
+}
+
 func (b *effectClockBatch) reconcileEffectSource(source string) error {
 	changes, err := b.effectSourceChanges(source, b.ss.CharacterInstances[source])
 	if err != nil {

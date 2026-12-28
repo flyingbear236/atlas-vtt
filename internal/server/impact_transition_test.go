@@ -4,9 +4,148 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	defs "planar/internal/definition"
 )
+
+func TestImpactTickEndsFocus(t *testing.T) {
+	base := newDiceCommandFixture(t)
+	rs := loadWorkingDND(t, base, func(src string) string {
+		return src + `
+[effect.collapse]
+name="Обвал"
+kind="periodic"
+application=["action","area"]
+tick_at="turn_end"
+apply={path="target.stat.hp.current",formula="18"}
+impact={action="action.impact",amount="amount",args={kind="дробящий",critical=false}}
+`
+	})
+	for _, mode := range []string{"area", "entry", "crossing", "personal"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDiceCommandFixture(t)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			ss := f.session
+			ss.AppearancePacks = base.session.AppearancePacks
+			impactSetup(t, f, rs, "skeleton", true)
+			r1Resource(f, "ward_mage", "hp", 1)
+			c := ss.CharacterInstances["ward_mage"]
+			ref := ActionInstanceRef{CharacterID: c.ID}
+			b := effectClockBatch{ss: ss}
+			a := AreaEffect{ID: id(), EffectID: "collapse", Source: ref}
+			switch mode {
+			case "area":
+				if err := b.areaTickRecipients(f.sceneA, a, []string{c.ID, "skeleton"}); err != nil {
+					t.Fatal(err)
+				}
+				if ss.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer() != 0 {
+					t.Fatal("removing the ward overwrote the recipient's damage")
+				}
+			case "entry":
+				reg, err := b.areaRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := b.stageAreaGrants(c, c, reg, []TimedEffect{a.timed(c.ID, -1)}, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "crossing":
+				var hit crossingHit
+				hit.Rule.Effect, hit.Rule.Duration = "collapse", new(int64)
+				if err := b.applyMovementGrants(f.sceneA, f.sceneA.Tokens["mage"], []crossingHit{hit}, 0, 1); err != nil {
+					t.Fatal(err)
+				}
+			case "personal":
+				// The concentration effect precedes the ticking effect.
+				c.TimedEffects = append(c.TimedEffects, TimedEffect{ID: id(), EffectID: "collapse", Source: ref, Recipient: c.ID, RemainingMS: 12000})
+				ss.CharacterInstances[c.ID] = c
+				if err := b.advance(c.ID, time.Now(), 6000, true, false, false); err != nil {
+					t.Fatal(err)
+				}
+				if effects := ss.CharacterInstances[c.ID].TimedEffects; len(effects) != 1 || effects[0].EffectID != "collapse" || effects[0].RemainingMS != 6000 {
+					t.Fatal("wrong surviving tick", effects)
+				}
+			}
+			if ss.CharacterInstances[c.ID].ResourceCurrent["hp"].Integer() != 0 || len(ss.CharacterInstances["skeleton"].TimedEffects) != 0 {
+				t.Fatal("focus ended but ward survived", ss.CharacterInstances[c.ID].TimedEffects, ss.CharacterInstances["skeleton"].TimedEffects)
+			}
+			b.rollback()
+			if !ss.effectLinks[c.ID]["skeleton"] || ss.CharacterInstances[c.ID].ResourceCurrent["hp"].Integer() != 1 || len(ss.CharacterInstances["skeleton"].TimedEffects) != 1 {
+				t.Fatal("rollback lost original ward")
+			}
+		})
+	}
+}
+
+func TestImpactJointChoice(t *testing.T) {
+	base := newDiceCommandFixture(t)
+	rs := loadWorkingDND(t, base, func(src string) string {
+		// Replies cannot open a choice. Only direct hits use this variant.
+		for line := range strings.Lines(src) {
+			if strings.Contains(line, `effect="reply"`) {
+				src = strings.Replace(src, line, "", 1)
+			}
+		}
+		head, rest, _ := strings.Cut(src, `{id="resolve", kind="branch", cases=[
+    {id="regular", name="Урон"`)
+		_, tail, _ := strings.Cut(rest, `{id="state", kind="branch", locals={`)
+		return head + `{id="resolve",kind="choice",name="Устоять",decision={role="target",fallback="take"},options=[
+    {id="take",name="Принять",next="state"},
+    {id="spend",name="Заплатить хитом",cost={hp=1},next="avoid"},
+    {id="pay",name="Устоять",cost={reaction=1},next="avoid"}]},
+  {id="avoid",kind="apply",next="done",apply={path="target.stat.hp.current",formula="value"}},
+  {id="state", kind="branch", locals={` + tail
+	})
+	for _, mode := range []string{"pay", "changed", "cancel", "spend"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDiceCommandFixture(t)
+			f.server.mu.Lock()
+			defer f.server.mu.Unlock()
+			ss := f.session
+			ss.AppearancePacks = base.session.AppearancePacks
+			req := impactSetup(t, f, rs, "skeleton", true)
+			for _, cid := range []string{"skeleton", "ward_mage"} {
+				r1Resource(f, cid, "reaction", 1)
+			}
+			f.rng.values = []int{17, 5, 16}
+			p := checkCommand(t, f, "alice", req, nil)
+			p = checkCommand(t, f, "bob", nil, checkReply(t, checkViewFor(f, p, "bob"), "", "pay"))
+			if err := validatePendingActions(ss); err != nil {
+				t.Fatal(err)
+			}
+			if ss.CharacterInstances["skeleton"].ResourceCurrent["reaction"].Integer() != 1 {
+				t.Fatal("first recipient paid before the second decision")
+			}
+			in := checkReply(t, checkViewFor(f, p, "gm"), "", "pay")
+			want, first, second := "completed", int64(0), int64(0)
+			switch mode {
+			case "spend":
+				in.ChoiceID, second = "spend", 1
+			case "changed":
+				r1Resource(f, "skeleton", "reaction", 0)
+				want, second = "interrupted", 1
+			case "cancel":
+				in.Cancel, in.ChoiceID = true, ""
+				want, first, second = "cancelled", 1, 1
+			}
+			m, err := r1Prepare(f, "gm", nil, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.apply(ss)
+			p = m.progress
+			if mode == "spend" && ss.CharacterInstances["ward_mage"].ResourceCurrent["hp"].Integer() != 23 {
+				t.Fatal("expected only the personal cost")
+			}
+			if p.Status != want || ss.CharacterInstances["skeleton"].ResourceCurrent["reaction"].Integer() != first ||
+				ss.CharacterInstances["ward_mage"].ResourceCurrent["reaction"].Integer() != second || ss.CharacterInstances["iska"].ResourceCurrent["ammo"].Integer() != 19 || f.rng.next != 2 {
+				t.Fatal("inconsistent joint payment", p.Status, ss.CharacterInstances["skeleton"].ResourceCurrent, ss.CharacterInstances["ward_mage"].ResourceCurrent)
+			}
+		})
+	}
+}
 
 func TestImpactSources(t *testing.T) {
 	f := newDiceCommandFixture(t)

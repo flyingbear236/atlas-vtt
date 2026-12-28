@@ -234,12 +234,37 @@ func (r *actionExecution) transitionFrame(p *actionProgress, rule *impactRule, t
 
 func (r *actionExecution) commitTransition(p *actionProgress, child *actionExecution) error {
 	q := child.result.progress
-	step := r.session.Ruleset.actionPlans[q.Request.ActionID].steps[q.Step]
+	plan := r.session.Ruleset.actionPlans[q.Request.ActionID]
+	step := plan.steps[q.Step]
 	if q.Status != "ready" || step.kind != "apply" {
 		return fmt.Errorf("missing transition apply")
 	}
 	child.plan = r.plan
-	start := len(r.plan.Changes)
+	// A choice may precede another recipient's wait. Requote the saved
+	// selection against the live draft and pay only with the joint write.
+	if plan.hasChoice {
+		for _, s := range plan.steps[:q.Step] {
+			if s.choice == nil {
+				continue
+			}
+			for _, edge := range s.edges {
+				if edge.id != q.Results[s.id].Text || len(edge.cost) == 0 {
+					continue
+				}
+				payment, ok, err := child.choicePayment(q, s.choice, edge, false)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errBudgetInsufficient
+				}
+				if err = child.payChoice(child.refs[s.choice.role], payment); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	start := len(child.plan.Changes)
 	if _, err := child.consequences(actionStepPrefix(q.Step), step.consequences); err != nil {
 		return err
 	}
@@ -374,7 +399,7 @@ func (r *actionExecution) transitionImpact(p *actionProgress, a compiledAction, 
 			return nil, err
 		}
 		x := guard.Share
-		r.impactNotice(fmt.Sprintf("До защиты у цели %d. %s · доля %d. После защиты %d.", x.Retained, r.session.CharacterInstances[p.Shares[0].Target.Character].Name, x.Amount, x.Damage))
+		r.impactNotice(splitNotice(r.session.CharacterInstances[p.Shares[0].Target.Character].Name, x.Retained, x.Amount, x.Damage))
 		r.appendTransitionMessage(linked, true)
 		p.Shares = nil
 	}

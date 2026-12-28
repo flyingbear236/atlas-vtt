@@ -119,6 +119,7 @@ func (b *effectClockBatch) areaTickRecipients(scene *Scene, a AreaEffect, recipi
 	// A failed recipient must not leave the other recipients partially updated.
 	priorLosses := len(b.npcLosses)
 	next := make([]CharacterInstance, 0, len(recipients))
+	var ended []string
 	for _, cid := range recipients {
 		if !b.ss.acceptsSpatial(scene, cid) {
 			continue
@@ -135,7 +136,41 @@ func (b *effectClockBatch) areaTickRecipients(scene *Scene, a AreaEffect, recipi
 		if b.ss.npcRecording != nil {
 			b.recordNPCTick(a.ID, changes)
 		}
+		if len(updated.TimedEffects) < len(c.TimedEffects) && len(b.ss.effectLinks[cid]) != 0 {
+			ended = append(ended, cid)
+		}
 		next = append(next, updated)
+	}
+	if len(ended) != 0 {
+		// A linked recipient may have taken damage in this same tick.
+		// Reconcile against its draft before publishing any of the writes.
+		indices := make(map[string]int, len(next))
+		for i := range next {
+			indices[next[i].ID] = i
+		}
+		read := func(id string) CharacterInstance {
+			if i, ok := indices[id]; ok {
+				return next[i]
+			}
+			return b.ss.CharacterInstances[id]
+		}
+		err = b.ss.reconcileEffectLinks(ended, r, read, func(c CharacterInstance) error {
+			c, _, err := preserveResourceCurrents(read(c.ID), r, c, r, "")
+			if err != nil {
+				return err
+			}
+			if i, ok := indices[c.ID]; ok {
+				next[i] = c
+			} else {
+				indices[c.ID] = len(next)
+				next = append(next, c)
+			}
+			return nil
+		})
+		if err != nil {
+			b.npcLosses = b.npcLosses[:priorLosses]
+			return err
+		}
 	}
 	for _, c := range next {
 		b.stage(c)
@@ -820,6 +855,9 @@ func (b *effectClockBatch) stageAreaGrants(old, c CharacterInstance, r Effective
 	}
 	b.stage(next)
 	b.markMechanical(c.ID)
+	if len(next.TimedEffects) < len(c.TimedEffects) {
+		return b.reconcileEffectSource(c.ID)
+	}
 	return nil
 }
 
@@ -1558,6 +1596,10 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 				}
 			}
 			next, err := periodicWrite(b.ss, b.registry, c, e, def.periodic)
+			removed := len(next.TimedEffects) < len(c.TimedEffects)
+			if err == nil && removed {
+				next, err = b.reconcileClockSource(next)
+			}
 			if err != nil {
 				// Isolate a formula invalidated by later edits. Keep its last
 				// good state and let the GM inspect/remove the paused instance.
@@ -1567,6 +1609,13 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 			c = next
 			mechanical = true
 			threatTick = threatTick || def.threat
+			if removed {
+				// A loss response may end this effect or one preceding it.
+				index = slices.IndexFunc(c.TimedEffects, func(t TimedEffect) bool { return t.ID == e.ID })
+				if index < 0 {
+					continue
+				}
+			}
 		}
 		debitEffect(&e, first.Sub(e.anchor).Milliseconds(), def.periodic != nil)
 		if tick {
@@ -1588,7 +1637,7 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 				mechanical = true
 			}
 			if e.Group != "" {
-				changes, err := b.effectSourceChanges(id, c)
+				next, err := b.reconcileClockSource(c)
 				if err != nil {
 					// Keep the last valid group when a leaf's modifier
 					// cannot be removed under the current definitions.
@@ -1596,14 +1645,7 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 					c.TimedEffects[index].Paused = true
 					continue
 				}
-				for _, next := range changes {
-					if next.ID == id {
-						c = next
-					} else {
-						b.stage(next)
-						b.markMechanical(next.ID)
-					}
-				}
+				c = next
 			}
 		} else {
 			c.TimedEffects[index] = e

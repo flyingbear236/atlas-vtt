@@ -338,6 +338,11 @@ func (r *actionExecution) calculateShares(p *actionProgress, a compiledAction, t
 	return nil
 }
 
+func splitNotice(name string, retained, amount, damage int64) string {
+	// Components rounded to a zero share stay entirely on the first target.
+	return fmt.Sprintf("Разделено до защиты %d. Цели %d. %s · доля %d. После защиты %d.", retained+amount, retained, name, amount, damage)
+}
+
 func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error {
 	first := p.Shares[0]
 	var total sharedImpact
@@ -366,7 +371,7 @@ func (r *actionExecution) writeShares(p *actionProgress, a compiledAction) error
 	r.plan.replacements[draft.ID] = draft
 	r.plan.linkedTarget = &first.Target
 	r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ActionInstanceRef{CharacterID: draft.ID}, Field: field, Before: before, After: after})
-	r.impactNotice(fmt.Sprintf("До защиты у цели %d. %s · доля %d. После защиты %d. %s %+d.", total.retained, draft.Name, total.amount, damage, r.registry.Stats[resource].Name, delta))
+	r.impactNotice(splitNotice(draft.Name, total.retained, total.amount, damage) + fmt.Sprintf(" %s %+d.", r.registry.Stats[resource].Name, delta))
 	p.Shares = nil
 	return nil
 }

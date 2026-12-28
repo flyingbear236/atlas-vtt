@@ -795,6 +795,7 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		{id: "empyrean"},
 		{id: "cyclops_oracle"},
 		{id: "stone_giant"},
+		{id: "clay_golem"},
 		{id: "commander", species: "human", outfit: "atlas.medieval.guard:mail_guard"},
 		{id: "spectator"},
 		{id: "marilith"},
@@ -928,7 +929,7 @@ const dndAppearanceBrowser = `async () => {
         image && !image.hidden && image.complete && image.naturalWidth > 0;
     }), 'Portrait did not render for '+name);
   }
-  for (const name of ['Эмпиреец', 'Циклоп-оракул', 'Каменный великан', 'Наблюдатель', 'Марилит']) {
+  for (const name of ['Эмпиреец', 'Циклоп-оракул', 'Каменный великан', 'Глиняный голем', 'Наблюдатель', 'Марилит']) {
     search.value = name;
     search.dispatchEvent(new Event('input', {bubbles:true}));
     await wait(() => [...document.querySelectorAll('#bestiaryMount [data-card]')].some(card =>

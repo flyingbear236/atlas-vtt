@@ -128,7 +128,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	if call := current.Call; call != nil && call.Boundary != nil && call.Boundary.stale(session, current, plan) {
 		return "Ресурс цели изменился. Прежняя проверка больше не требуется."
 	}
-	if current.LossCommitted && (!current.validLossCall(plan) || !current.Call.Loss[current.Call.Done].active(session)) {
+	if current.LossCommitted && !current.validLossCall(plan) {
 		return "Потеря уже учтена. Связанный эффект завершён."
 	}
 	if d := current.Decision; d != nil {
@@ -363,6 +363,9 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 		active := activeActionProgress(current)
 		clock := session.gameNow(current.SceneID, now)
 		due := (active.Check != nil || active.Decision != nil) && !clock.Before(active.answerDeadline())
+		if loss := current.activeLoss(); loss != nil && !loss.active(session) {
+			due = true
+		}
 		if !due && active.Help != nil && active.Help.Waiting && s.helpUnavailable(session, active) {
 			due = true
 		}
@@ -524,6 +527,10 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		current.Status != "waiting" || compoundContextInvalid(session, current, time.Now()) != "" {
 		return nil
 	}
+	loss := current.activeLoss()
+	if loss != nil && !loss.active(session) {
+		return nil
+	}
 	active := activeActionProgress(current)
 	ownerView := (current.OwnerID == a.peer.member.ID || peerCanReadTrace(a.peer)) && a.validateActionActorTarget(current.Request) == nil && a.validateActionActorTarget(active.Request) == nil
 	if !ownerView && (!active.sharedRoll() || !a.seesCheck(active)) {
@@ -548,7 +555,6 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	}
 	// A loss check belongs to the recipient. The original actor's payment
 	// and attack outcomes would describe the wrong character here.
-	loss := current.activeLoss()
 	if !ownerView || loss != nil {
 		if step.kind == "choice" && active.Decision != nil {
 			if !a.canAnswerChoice(active, step.choice) {

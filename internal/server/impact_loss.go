@@ -15,7 +15,7 @@ type lossResponse struct {
 
 func (p *actionProgress) activeLoss() *lossResponse {
 	for ; p != nil && p.Call != nil; p = p.Call.Child {
-		if p.LossCommitted {
+		if p.LossCommitted && p.Call.Done >= 0 && p.Call.Done < len(p.Call.Loss) {
 			return &p.Call.Loss[p.Call.Done]
 		}
 	}
@@ -52,11 +52,19 @@ func (r *compoundExecution) lossResponses(p *actionProgress, plan *ActionChangeP
 				if e.EffectID != rule.watch || !e.activeAddressed() || e.Source != (ActionInstanceRef{CharacterID: c.ID}) {
 					continue
 				}
-				for i, change := range plan.Changes {
-					if change.Instance != e.Source || change.Field != "stat."+rule.resource+".current" || plan.rollDecisionWrites[i] {
+				// The recipient's final apply follows any choice price. A
+				// response paid after that write is also separate from loss.
+				after := c.ResourceCurrent[rule.resource].Integer()
+				for i := len(plan.Changes) - 1; i >= 0; i-- {
+					change := plan.Changes[i]
+					if change.Instance != e.Source || change.Field != "stat."+rule.resource+".current" {
 						continue
 					}
-					amount := change.Before.Integer() - c.ResourceCurrent[rule.resource].Integer()
+					if plan.rollDecisionWrites[i] {
+						after = change.Before.Integer()
+						continue
+					}
+					amount := change.Before.Integer() - after
 					if amount > 0 {
 						result = append(result, lossResponse{Step: call.step, Effect: e.ID, Watch: e.EffectID, Action: rule.after, Resource: rule.resource, Target: target, Amount: amount})
 					}
@@ -100,7 +108,10 @@ func (r *compoundExecution) advanceLoss(p *actionProgress, frame compoundFrame, 
 	for c.Done < c.Count {
 		l := c.Loss[c.Done]
 		if !l.active(r.audience.session) {
-			return out, errEffectParentEnded
+			// Never carry an answer over to a different recipient.
+			c.Child, input = nil, nil
+			c.Done++
+			continue
 		}
 		req := ActionExecutionRequest{ActionID: l.Action, CharacterID: p.Request.CharacterID, ActorTokenID: p.Request.ActorTokenID, TargetTokenID: l.Target.Token, Target: &ActionInstanceRef{CharacterID: l.Target.Character}}
 		next := compoundFrame{child: true, parentStep: l.Step, depth: frame.depth + 1, iteration: c.Done + 1, loss: &l, displayName: r.audience.session.Ruleset.Registry.Actions[l.Action].Name}

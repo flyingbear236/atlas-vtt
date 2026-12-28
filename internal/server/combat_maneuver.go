@@ -339,12 +339,18 @@ func (b *effectClockBatch) applyMovementGrants(scene *Scene, from Token, added [
 		if h.Rule.Duration == nil {
 			continue
 		}
-		c, err := applyCrossingGrants(b.ss, reg, b.ss.CharacterInstances[cid], []crossingHit{h})
+		before := b.ss.CharacterInstances[cid]
+		c, err := applyCrossingGrants(b.ss, reg, before, []crossingHit{h})
 		if err != nil {
 			return err
 		}
 		b.stage(c)
 		b.markMechanical(c.ID)
+		if len(c.TimedEffects) < len(before.TimedEffects) {
+			if err := b.reconcileEffectSource(c.ID); err != nil {
+				return err
+			}
+		}
 		if reg.mechanics.effects[h.Rule.Effect].threat {
 			b.npcThreats.add(b.ss, scene, from, auraPoint(from), b.clockTime)
 		}

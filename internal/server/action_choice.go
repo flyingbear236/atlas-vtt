@@ -97,57 +97,76 @@ func (r *actionExecution) resolveChoice(p *actionProgress, step actionStep, inpu
 		decision.Deadline = p.Decision.Deadline
 	}
 	for _, edge := range step.edges {
-		if edge.when != nil {
-			frame := ExpressionFrame{Bindings: r.frame.Bindings}
-			value, err := frame.Evaluate(edge.when)
-			if err != nil || value.typ != exprBool || !value.flag {
-				continue
-			}
+		payment, ok, err := r.choicePayment(p, rule, edge, edge.id != selection)
+		if err != nil {
+			return actionStepEdge{}, false, err
 		}
-		option := actionProgressOption{ID: edge.id, Name: edge.name, Description: edge.description}
-		ref := r.refs[rule.role]
-		var payment actionPayment
-		if len(edge.cost) != 0 {
-			state := r.actorState
-			if rule.role == "target" {
-				state, err = characterStatsForRegistry(r.draft(ref.CharacterID), r.registry)
-				if err != nil {
+		if !ok {
+			continue
+		}
+		if edge.id == selection {
+			if r.callContext == nil || !r.callContext.deferApply {
+				if err := r.payChoice(r.refs[rule.role], payment); err != nil {
 					return actionStepEdge{}, false, err
 				}
 			}
-			scope := r.session.Ruleset.actionPlans[p.Request.ActionID]
-			held := reservedReactionCosts(r.session, r.session.Scenes[p.SceneID], ref.CharacterID, "")
-			payment, err = scope.selectPayment(edge.cost, r.registry, state, r.frame, p.InCombat, edge.id != selection, held)
-			if err != nil {
-				continue
-			}
-			for _, cost := range payment.costs {
-				option.Cost = append(option.Cost, actionProgressCost{Name: r.registry.Stats[cost.StatID].Name, Amount: cost.Amount})
-			}
-		}
-		if edge.id == selection {
-			if len(payment.debits) != 0 {
-				draft := r.draft(ref.CharacterID)
-				for _, debit := range payment.debits {
-					path := []string{"stat", debit.stat, "current"}
-					_, write, err := r.savedStat(&draft, path)
-					if err != nil {
-						return actionStepEdge{}, false, err
-					}
-					if err := write(debit.after); err != nil {
-						return actionStepEdge{}, false, err
-					}
-					r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesource.Path(path), Before: debit.before, After: debit.after})
-				}
-				r.plan.replacements[ref.CharacterID] = draft
-			}
 			p.Decision = nil
 			return edge, false, nil
+		}
+		option := actionProgressOption{ID: edge.id, Name: edge.name, Description: edge.description}
+		for _, cost := range payment.costs {
+			option.Cost = append(option.Cost, actionProgressCost{Name: r.registry.Stats[cost.StatID].Name, Amount: cost.Amount})
 		}
 		decision.Options = append(decision.Options, option)
 	}
 	p.Decision = decision
 	return actionStepEdge{}, true, nil
+}
+
+func (r *actionExecution) choicePayment(p *actionProgress, rule *actionChoiceRule, edge actionStepEdge, preview bool) (actionPayment, bool, error) {
+	if edge.when != nil {
+		frame := ExpressionFrame{Bindings: r.frame.Bindings}
+		value, err := frame.Evaluate(edge.when)
+		if err != nil || value.typ != exprBool || !value.flag {
+			return actionPayment{}, false, nil
+		}
+	}
+	if len(edge.cost) == 0 {
+		return actionPayment{}, true, nil
+	}
+	ref := r.refs[rule.role]
+	state := r.actorState
+	if rule.role == "target" {
+		var err error
+		state, err = characterStatsForRegistry(r.draft(ref.CharacterID), r.registry)
+		if err != nil {
+			return actionPayment{}, false, err
+		}
+	}
+	scope := r.session.Ruleset.actionPlans[p.Request.ActionID]
+	held := reservedReactionCosts(r.session, r.session.Scenes[p.SceneID], ref.CharacterID, "")
+	payment, err := scope.selectPayment(edge.cost, r.registry, state, r.frame, p.InCombat, preview, held)
+	return payment, err == nil, nil
+}
+
+func (r *actionExecution) payChoice(ref ActionInstanceRef, payment actionPayment) error {
+	if len(payment.debits) == 0 {
+		return nil
+	}
+	draft := r.draft(ref.CharacterID)
+	for _, debit := range payment.debits {
+		path := []string{"stat", debit.stat, "current"}
+		_, write, err := r.savedStat(&draft, path)
+		if err != nil {
+			return err
+		}
+		if err := write(debit.after); err != nil {
+			return err
+		}
+		r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesource.Path(path), Before: debit.before, After: debit.after})
+	}
+	r.plan.replacements[ref.CharacterID] = draft
+	return nil
 }
 
 func (a actionAudience) canAnswerChoice(p *actionProgress, rule *actionChoiceRule) bool {

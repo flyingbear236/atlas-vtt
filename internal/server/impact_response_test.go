@@ -349,6 +349,41 @@ func TestImpactSharedLoss(t *testing.T) {
 	}
 }
 
+func TestImpactEndedListener(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	ss := f.session
+	req := impactSetup(t, f, loadWorkingDND(t, f), "mira", true)
+	ss.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{17, 5, 16}
+	p := checkCommand(t, f, "alice", req, nil)
+	for range 2 {
+		p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
+	}
+	stale := checkReply(t, checkViewFor(f, p, "bob"), "target", "")
+	first := p.activeLoss()
+	if first == nil || first.Target.Character != "mira" {
+		t.Fatal("expected the first recipient's check")
+	}
+	remove := Command{Type: "characterTimedEffectRemove", CharacterID: "mira", TimedEffectID: first.Effect}
+	if err := applyCharacterCommand(ss, ss.Members["gm"], f.sceneA.ID, remove, newCharacterMutation(ss)); err != nil {
+		t.Fatal(err)
+	}
+	f.server.expireSessionActions(ss, time.Now())
+	p = ss.PendingActions[p.ID]
+	if p == nil || p.activeLoss() == nil || p.activeLoss().Target.Character != "ward_mage" || f.rng.next != 2 {
+		t.Fatal("removing one listener lost the other recipient's check")
+	}
+	if _, err := r1Prepare(f, "bob", nil, stale); err == nil {
+		t.Fatal("stale answer accepted for a different recipient")
+	}
+	p = checkCommand(t, f, "gm", nil, checkReply(t, checkViewFor(f, p, "gm"), "target", ""))
+	if p.Status != "completed" || f.rng.next != 3 || ss.CharacterInstances["mira"].ResourceCurrent["hp"].Integer() != 7 || ss.CharacterInstances["ward_mage"].ResourceCurrent["hp"].Integer() != 20 {
+		t.Fatal("repeated impact or missing second save")
+	}
+}
+
 func TestImpactPowerGrid(t *testing.T) {
 	// No attack, HP, concentration or dice. Each station filters its own
 	// share of a surge, and the supplier reports only energy actually spent.
@@ -467,6 +502,42 @@ actions=["action.connect","action.plug"]
 		if _, err := ParseRulesetTOML([]byte(strings.Replace(grid, "floor(param.input / 3)", bad, 1))); err == nil {
 			t.Fatal("invalid share", bad)
 		}
+	}
+}
+
+func TestImpactMixedShare(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	rs := loadWorkingDND(t, f, func(src string) string {
+		return strings.ReplaceAll(src, `"action.heroes"]`, `"action.heroes", "action.mixed"]`) + `
+[action.mixed]
+name="Стрела с кислотой"
+target="select(character)"
+spatial=false
+steps=[
+ {id="target",kind="target",next="arrow"},
+ {id="arrow",kind="call",name="Стрела",source="none",target="same",commit="one",candidates=[{id="run",action="action.impact",args={critical=false,kind="'колющий'",amount=9}}],next="acid"},
+ {id="acid",kind="call",name="Кислота",source="none",target="same",commit="one",candidates=[{id="run",action="action.impact",args={critical=false,kind="'кислотный'",amount=1}}],next="apply"},
+ {id="apply",kind="apply",message="{result.arrow.damage} + {result.acid.damage}",next="done"},
+ {id="done",kind="finish"}
+]
+`
+	})
+	req := impactSetup(t, f, rs, "skeleton", true)
+	req.ActionID, req.SourceID, req.ModeID = "mixed", "", ""
+	f.rng.values = []int{16}
+	checkCommand(t, f, "alice", req, nil)
+	var messages []string
+	for _, entry := range f.session.ActionHistory {
+		messages = append(messages, entry.Messages...)
+	}
+	log := strings.Join(messages, " ")
+	// The acid point stays on the skeleton. Five is only the retained
+	// portion of the arrow, not the total before defenses.
+	if f.session.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer() != 7 ||
+		!strings.Contains(log, "доля 4") || !strings.Contains(log, "Разделено до защиты 9. Цели 5.") || !strings.Contains(log, "5 + 1") {
+		t.Fatal("incorrect split of mixed hit", log)
 	}
 }
 
