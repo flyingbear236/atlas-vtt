@@ -278,7 +278,8 @@ export class CombatTracker {
   this.start.hidden=battle;this.start.disabled=!!tools.pendingStart||!!turn.otherCombat;
   this.end.hidden=!battle;this.end.disabled=!!tools.pendingTurn;
   this.navigation.hidden=!battle||!turn.round;
-  const blocked=gm?cycleBlock(turn):'';
+  const checkRequired=gm&&!turn.rolling&&!!turn.turnActions?.some(p=>p.blocksTurn);
+  const blocked=gm?(checkRequired?'Перед завершением хода выполните обязательную проверку':cycleBlock(turn)):'';
   this.next.disabled=!gm||!!turn.maneuver||!entries.length||!!tools.pendingTurn||!!blocked;
   this.focus.disabled=!turn.active;
   this.refreshPrevious();this.refreshLinks();
@@ -286,10 +287,10 @@ export class CombatTracker {
    const token=state.tokenCatalog?.[tokenId]||state.tokens?.[tokenId];
    return avatarKey(token?.asset||state.tokenListAvatars?.[tokenId],token?.appearance);
   });
-  const key=JSON.stringify([gm,battle,turn.otherCombat,turn.round,turn.rolling,turn.cycles,turn.active,!!turn.maneuver,entries]);
+  const key=JSON.stringify([gm,battle,turn.otherCombat,turn.round,turn.rolling,turn.cycles,turn.active,!!turn.maneuver,checkRequired,entries]);
   if(key===this.key&&avatars.every((value,i)=>value===this.avatarKeys?.[i]))return;
-  this.next.textContent=turn.rolling?'Начать раунд':'Следующий ход';
   this.next.title=blocked;
+  this.next.textContent=turn.rolling?'Начать раунд':checkRequired?'Требуется проверка':'Следующий ход';
   this.help.textContent=turn.cycles?'Нажимайте на токены на карте. Перед циклом участники бросают инициативу. В середине раунда задайте оценку новичку.':'Нажимайте на токены на карте. Каждый сразу добавляется с инициативой 0.';
   this.avatarKeys=avatars;
   this.key=key;
@@ -370,7 +371,14 @@ export class CombatTracker {
    toggle.title=title;
    toggle.setAttribute('aria-label',this.eventRow.hidden?'Бой':title);
   }
-  if(this.eventRow.hidden)return;
+  if(this.eventRow.hidden){
+   if(this.eventKey){
+    this.eventSelect.replaceChildren();
+    this.eventKey='';
+    this.pendingEvent='';
+   }
+   return;
+  }
   const key=JSON.stringify(events);
   if(key!==this.eventKey){
    this.eventKey=key;

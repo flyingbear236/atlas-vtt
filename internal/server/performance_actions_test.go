@@ -23,7 +23,7 @@ func inlineWeaponImpact(src string) string {
 	before, _, _ := strings.Cut(weapon, `next = "impact"`)
 	_, after, _ := strings.Cut(weapon, `id = "remind"`)
 	inline := strings.NewReplacer("result.impact.damage", "local.amount", "result.impact.heal", "0", "result.impact.note", "local.protection")
-	before = strings.Replace(before, `"stat.guiding", "stat.hindered"`, `"stat.guiding", "stat.hindered", "stat.bad", "stat.good", "stat.prone"`, 1)
+	before = strings.Replace(before, `"stat.guiding"`, `"stat.guiding", "stat.bad", "stat.good", "stat.prone"`, 1)
 	after = strings.ReplaceAll(after, `{result.impact.note}"`, `{result.impact.note} Изменение хитов {local.delta}."`)
 	after = strings.ReplaceAll(after, `  {path="actor.stat.sneak_charge.current"`, `  {path="target.stat.hp.current", formula="value + local.delta"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.amount >= target.stat.hp.current)"},
@@ -63,14 +63,14 @@ id = "stand"
 locals = {lost={type="number", formula="target.stat.hp.current - 1"}}
 kind = "apply"
 next = "done"
+grant = {effect="effect.sap_penalty", expires={at="turn_start", of="source"}, source="actor", when="param.melee AND source.mastery == 'sap' AND stat.sap"}
 message = "{actor.name} · {param.label}{local.distance} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {local.amount}.{local.protection} {target.name} остаётся с 1 хитом. Спасбросок {result.save}. Потеря хитов {local.lost}."
 apply = [
   {path="target.stat.hp.current", formula="1"},
-  {path="actor.stat.sneak_charge.current", when="result.extra.add AND combat.turn != ''", formula="0"},
+  {path="actor.stat.sneak_charge.current", when="local.spend_sneak", formula="0"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
-  {path="target.stat.guiding.base", formula="false"},
-  {path="target.stat.hindered.base", when="param.melee AND source.mastery == 'sap' AND stat.sap", formula="true"}
+  {path="target.stat.guiding.base", formula="false"}
 ]
 
 [[action.weapon.steps]]

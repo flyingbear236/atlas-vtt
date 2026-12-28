@@ -23,8 +23,8 @@ func TestR1GuideImport(t *testing.T) {
 			valid++
 		}
 	}
-	if valid != 69 || invalid != 3 {
-		t.Fatalf("got %d valid examples and %d error examples, want 69 and 3", valid, invalid)
+	if valid != 72 || invalid != 3 {
+		t.Fatalf("got %d valid examples and %d error examples, want 72 and 3", valid, invalid)
 	}
 	fixture := newDiceCommandFixture(t)
 	for i, f := range fences {

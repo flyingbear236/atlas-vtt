@@ -1476,6 +1476,16 @@ formula = "true"
 stack = "unique"
 spend_on = {roll="attack", recipient="roller"}
 
+[effect.sap_penalty]
+name = "Мастерство оружия · помеха"
+description = "Помеха на первую атаку цели до начала следующего хода того, кто нанёс удар."
+tags = ["effect.modifier"]
+application = ["action"]
+target = "stat.hindered"
+formula = "true"
+stack = "unique"
+spend_on = {roll="attack", recipient="roller"}
+
 [effect.bolt_mark]
 name = "Метка света"
 description = "Следующая атака по отмеченному получает преимущество. Метка истекает в конце следующего хода жреца."
@@ -2350,7 +2360,7 @@ call_only = true
 target = "select(character)"
 target_neighbor = { meters=1.524, when="target.stat.alliance.group == stat.alliance.group AND target.stat.hp.can_act" }
 params = {far="boolean", melee="boolean", label="text"}
-target_stats = ["stat.guiding", "stat.hindered"]
+target_stats = ["stat.guiding"]
 
 [[action.weapon.steps]]
 id = "target"
@@ -2423,7 +2433,11 @@ next = "damage"
 
 [[action.weapon.steps]]
 id = "damage"
-locals = {ambush={type="boolean", formula="source.ambush AND stat.ambush AND local.edge > 0"}}
+locals = {
+  ambush={type="boolean", formula="source.ambush AND stat.ambush AND local.edge > 0"},
+  note={type="text", formula="if(result.extra.add, ' со скрытой атакой', '')"},
+  spend_sneak={type="boolean", formula="result.extra.add AND combat.turn != ''"}
+}
 kind = "roll"
 name = "Урон"
 description = "Бросается после попадания."
@@ -2447,24 +2461,34 @@ id = "remind"
 kind = "branch"
 cases = [
   {id="mastery", name="Мастерство оружия", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0", next="apply", message="Ваша следующая атака по той же цели до конца следующего хода получает преимущество."},
-  {id="sap", name="Мастерство оружия", when="param.melee AND source.mastery == 'sap' AND stat.sap", next="apply", message="Цель получает помеху на следующую атаку до начала вашего следующего хода."},
-  {id="untrained", name="Обычное применение", when="param.melee AND source.mastery == 'sap'", next="apply"}
+  {id="sap", name="Мастерство оружия", when="param.melee AND source.mastery == 'sap' AND stat.sap", next="sap", message="Цель получает помеху на следующую атаку до начала вашего следующего хода."}
 ]
 otherwise = {id="plain", name="Обычное применение", next="apply"}
 
 [[action.weapon.steps]]
 id = "apply"
 grant = {effect="effect.vex_mark", expires={at="turn_end", of="source", skip_current=true}, group="vex", source="actor", when="result.remind == 'mastery'"}
-locals = {note={type="text", formula="if(result.extra.add, ' со скрытой атакой', '')"}}
 kind = "apply"
 next = "done"
 message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {result.impact.damage}.{result.impact.note}"
 apply = [
-  {path="actor.stat.sneak_charge.current", when="result.extra.add AND combat.turn != ''", formula="0"},
+  {path="actor.stat.sneak_charge.current", when="local.spend_sneak", formula="0"},
   {path="actor.stat.edge.base", formula="0"},
   {path="actor.stat.hindered.base", formula="false"},
-  {path="target.stat.guiding.base", formula="false"},
-  {path="target.stat.hindered.base", when="result.remind == 'sap'", formula="true"}
+  {path="target.stat.guiding.base", formula="false"}
+]
+
+[[action.weapon.steps]]
+id = "sap"
+kind = "apply"
+next = "done"
+grant = {effect="effect.sap_penalty", expires={at="turn_start", of="source"}, source="actor"}
+message = "{actor.name} · {param.label}{local.distance}{local.note} по цели {target.name}. Атака {result.die}, {source.damage_kind} урон {result.impact.damage}.{result.impact.note}"
+apply = [
+  {path="actor.stat.sneak_charge.current", when="local.spend_sneak", formula="0"},
+  {path="actor.stat.edge.base", formula="0"},
+  {path="actor.stat.hindered.base", formula="false"},
+  {path="target.stat.guiding.base", formula="false"}
 ]
 
 [[action.weapon.steps]]

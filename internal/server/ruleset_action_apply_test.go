@@ -385,18 +385,19 @@ func TestOptionalTargetResourceBaseBeforeRoll(t *testing.T) {
 	req := &ActionExecutionRequest{ActionID: "optional", CharacterID: "hero", ActorTokenID: "token-a"}
 	viewer := dndPeer(ss, scene, "alice", "token-a")
 	for _, tc := range []struct {
-		path, formula string
-		denied        bool
+		path, formula, when string
+		denied              bool
 	}{
-		{"actor.stat.hp.base", "value - 1", true},
-		{"target.stat.hp.base", "value - 1", false},
-		{"actor.stat.hp.base", "target.stat.hp.current", false},
+		{"actor.stat.hp.base", "value - 1", "", true},
+		{"target.stat.hp.base", "value - 1", "", false},
+		{"actor.stat.hp.base", "target.stat.hp.current", "", false},
+		{"actor.stat.hp.base", "value - 1", `,when="target.stat.hp.current > 0"`, false},
 	} {
 		ss.Ruleset = r1Import(t, executorRules+`
 [action.optional]
 target="select(character)"
 roll="1d8"
-apply={path="`+tc.path+`",formula="`+tc.formula+`"}
+apply={path="`+tc.path+`",formula="`+tc.formula+`"`+tc.when+`}
 `)
 		f.rng.next, f.rng.values = 0, []int{3}
 		f.server.sendActionTargets(ss, viewer, Command{SceneID: scene.ID, Action: req})

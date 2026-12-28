@@ -249,11 +249,9 @@ func TestStage82RegrowthBrowser(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	s, ss, sc := f.server, f.session, f.sceneA
 	s.mu.Lock()
-	r1Install(t, f, loadWorkingDND(t, f, func(src string) string {
-		return src + "\n" + r1Read(t, "testdata/dnd2024/counters.toml")
-	}), "test_pyromancer", "troll")
+	r1Install(t, f, loadWorkingDND(t, f), "ward_mage", "troll")
 	for _, token := range []Token{
-		placeConditionToken(f, "token-a", "test_pyromancer", "alice", 350, 200),
+		placeConditionToken(f, "token-a", "ward_mage", "alice", 350, 200),
 		placeConditionToken(f, "victim", "troll", "bob", 420, 200),
 	} {
 		token.Size = 42
@@ -284,16 +282,18 @@ func TestStage82RegrowthBrowser(t *testing.T) {
 		t.Fatal("regeneration button did not attach the effect")
 	}
 	dndStartCombat(t, f)
+	sc.MapTools.Calibration.MetersPerUnit = .018
+	f.rng.values = []int{17, 2, 2}
 	s.mu.Unlock()
 	alice, _, closeAlice := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
 	defer closeAlice()
 	run(alice, impactBrowserSetup+`
- await select('Источник огня');
- await action('test_ember','Проверка 8.2');
+ await select('Маг рубежа');
+ await action('acid_strike','Атаки');
  await pick(420,200);
  await wait(()=>q('.character-action-target-prompt').hidden,'выбран тролль');
  await click('#characterClose');await click('#diceJournalToggle');
- await wait(()=>q('#diceJournal')?.textContent.includes('огненный урон после защиты 6'),'подтверждённый урон');
+ await wait(()=>q('#diceJournal')?.textContent.includes('кислотный урон 6'),'подтверждённый урон');
  if(primary()||document.body.innerText.includes('Порог регенерации'))throw Error('лишний запрос или чужой счётчик');
  `)
 	gm.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 760, "height": 780, "deviceScaleFactor": 1, "mobile": false})
@@ -315,6 +315,6 @@ func TestStage82RegrowthBrowser(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sc.Initiative.Active != "victim" || ss.CharacterInstances["troll"].ResourceCurrent["hp"].Integer() != 64 {
-		t.Fatal("fire did not delay healing for the own-turn boundary")
+		t.Fatal("acid did not delay healing for the own-turn boundary")
 	}
 }

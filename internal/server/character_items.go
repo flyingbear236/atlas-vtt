@@ -586,6 +586,17 @@ func itemSpendPreviews(action compiledAction, frame *ExpressionFrame, registry E
 		}
 		bindings["value"] = before.Interface()
 		eval := &ExpressionFrame{Bindings: bindings, Locals: locals, RNG: previewNoDiceRNG{}}
+		if write.when != nil {
+			enabled, err := eval.Evaluate(write.when)
+			if err != nil {
+				unknown[key] = true
+				result = append(result, itemSpendView{Name: field.name, Conditional: true})
+				continue
+			}
+			if !enabled.flag {
+				continue
+			}
+		}
 		after, err := eval.Evaluate(write.formula)
 		if err != nil {
 			unknown[key] = true

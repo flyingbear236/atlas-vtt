@@ -245,6 +245,10 @@ outcomes = [{ id = "hit", name = "Попадание", when = "roll >= 10" }, { 
 name = "Очередь"
 var.rounds = "min(3, source.stock.loaded)"
 apply = { path = "source.stock.loaded", formula = "value - var.rounds" }
+[action.full_burst]
+name = "Только полная очередь"
+modes.standard = { name = "Очередь", cost = {} }
+apply = { path = "source.stock.loaded", when = "source.stock.loaded >= 3", formula = "value - 3" }
 [action.reload]
 name = "Перезарядить"
 target = "source"
@@ -261,7 +265,7 @@ consume = "source"
 name = "Оружие"
 stock = {loaded = 5, reserve = 2, capacity = 5}
 resource_fields = {"stock.loaded" = "Патроны", "stock.reserve" = "Магазины"}
-actions = ["action.tap", "action.burst", "action.reload", "action.random_spend"]
+actions = ["action.tap", "action.burst", "action.full_burst", "action.reload", "action.random_spend"]
 [object.grenade]
 name = "Граната"
 actions = ["action.throw"]
@@ -352,6 +356,10 @@ func TestItemResourcesInitializationProjectionAndSpend(t *testing.T) {
 	check("tap", first.ID, "Патроны", "1", false)
 	check("burst", first.ID, "Патроны", "2", false)
 	check("burst", second.ID, "Патроны", "3", false)
+	if spends := preview("full_burst", first.ID).ItemSpends; len(spends) != 0 {
+		t.Fatal("quoted a skipped conditional write", spends)
+	}
+	check("full_burst", second.ID, "Патроны", "3", false)
 	check("reload", first.ID, "Магазины", "1", false)
 	check("random_spend", first.ID, "Патроны", "", true)
 	check("throw", grenade.ID, "Граната", "1", false)

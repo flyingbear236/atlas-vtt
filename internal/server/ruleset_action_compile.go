@@ -97,7 +97,7 @@ func (a *compiledAction) requiredAccess(block actionConsequences, s *RulesetSnap
 	}
 	var required targetWriteAccess
 	for _, write := range block.apply {
-		if missingTarget && (write.path[0] == "target" || write.formula.UsesOptionalTarget) {
+		if missingTarget && write.needsTarget() {
 			continue
 		}
 		required = max(required, access(write, true))
@@ -179,6 +179,10 @@ func grantDurationExpression(raw any) (string, error) {
 type actionApply struct {
 	path          []string
 	formula, when *Expression
+}
+
+func (a *actionApply) needsTarget() bool {
+	return a.path[0] == "target" || a.formula.UsesOptionalTarget || a.when != nil && a.when.UsesOptionalTarget
 }
 
 type actionMessage struct {

@@ -10,6 +10,21 @@ scope = "scene"
 name = "Отметка сцены"
 default = false
 
+[stat.rouse_due]
+name = "Нужна проверка Пробуждения крови"
+default = false
+
+[stat.hunger]
+name = "Голод"
+default = 2
+
+[effect.sleep]
+name = "До начала ночи"
+application = ["action"]
+target = "stat.rouse_due"
+formula = "false"
+stack = "unique"
+
 [effect.mark]
 name = "Временная отметка"
 application = ["action"]
@@ -18,8 +33,25 @@ formula = "true"
 
 [action.night_mark]
 name = "Отметить до следующей ночи"
-grant = {effect="effect.mark", expires={at="event", event="night"}}
+description = "Перед первой ночью включите проверку Пробуждения крови. В дальнейшем её открывает ГМ объявлением начала ночи."
+modes.use = {name="Включить", cost={}, requirements=[{when="NOT stat.rouse_due.base", message="Проверка уже включена. В начале ночи выберите «Пробуждение крови»."}]}
+apply = {path="actor.stat.rouse_due.base", formula="true"}
+grant = {effect="effect.sleep", expires={at="event", event="night"}, group="sleep"}
 message = "{actor.name} · отметка до начала ночи."
+
+[action.rouse]
+name = "Пробуждение крови"
+description = "Один к10 за ночь. На 1–5 Голод растёт на один, максимум до пяти. Кости Голода и перебросы не применяются."
+modes.use = {name="Бросить к10", cost={}, requirements=[
+  {when="stat.rouse_due.base", message="Сначала выберите «Отметить до следующей ночи»."},
+  {when="stat.rouse_due", message="Дождитесь, пока ГМ объявит начало следующей ночи."}
+]}
+roll = "1d10"
+grant = {effect="effect.sleep", expires={at="event", event="night"}, group="sleep"}
+outcomes = [
+  {id="rise", name="Голод растёт", when="roll <= 5 AND stat.hunger < 5", apply={path="actor.stat.hunger.base", formula="value + 1"}, message="{actor.name} · Пробуждение крови, {roll}. Голод вырос на один."},
+  {id="same", name="Без изменения", message="{actor.name} · Пробуждение крови, {roll}. Голод не изменился."}
+]
 
 [action.chapter_mark]
 name = "Отметить до смены сюжетной сцены"
@@ -28,8 +60,8 @@ message = "{actor.name} · отметка до смены сюжетной сц�
 
 [character.hero]
 name = "Вампир"
-actions = ["action.night_mark", "action.chapter_mark"]
+actions = ["action.night_mark", "action.chapter_mark", "action.rouse"]
 
 [character.goblin]
 name = "Собеседник"
-actions = ["action.night_mark", "action.chapter_mark"]
+actions = ["action.night_mark", "action.chapter_mark", "action.rouse"]

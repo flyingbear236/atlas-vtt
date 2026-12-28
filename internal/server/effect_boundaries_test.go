@@ -31,6 +31,9 @@ func stage81Grant(t *testing.T, f diceCommandFixture, scene *Scene, token, actio
 	t.Helper()
 	ss := f.session
 	request := &ActionExecutionRequest{CharacterID: scene.Tokens[token].CharacterInstanceID, ActorTokenID: token, ActionID: action}
+	if modes := ss.Ruleset.actionPlans[action].modes; len(modes) == 1 {
+		request.ModeID = modes[0].id
+	}
 	f.server.command(ss, dndPeer(ss, scene, "gm", token), dndActionCommand(ss, scene, stream, seq, request))
 	receipt := ss.Receipts["gm:"+stream]
 	if receipt.Seq != seq || receipt.Error != "" {
@@ -40,7 +43,7 @@ func stage81Grant(t *testing.T, f diceCommandFixture, scene *Scene, token, actio
 
 func TestStage81NamedEvents(t *testing.T) {
 	src := r1Read(t, "testdata/v5/time.toml")
-	f := checkFixture(t, src, false)
+	f := checkFixture(t, src, false, 5)
 	s, ss, sc, other := f.server, f.session, f.sceneA, f.sceneB
 	s.mu.Lock()
 	now := time.Now()
@@ -65,7 +68,7 @@ func TestStage81NamedEvents(t *testing.T) {
 	if effects := ss.CharacterInstances["hero"].TimedEffects; len(effects) != 1 || effects[0].Deadline.Key.Event != "chapter" {
 		t.Fatal("campaign event did not reach subscriptions on the other map", effects)
 	}
-	stage81Grant(t, f, sc, "token-a", "night_mark", "grants", 4)
+	stage81Grant(t, f, sc, "token-a", "rouse", "grants", 4)
 	s.mu.Unlock()
 
 	restarted := testServer(t, f.root)
@@ -95,6 +98,47 @@ func TestStage81NamedEvents(t *testing.T) {
 	}
 	if len(f.session.effectBoundaries) != 0 || f.session.CombatSceneID != "" || f.sceneA.Initiative.TurnID != "" {
 		t.Fatal("the announcements left subscriptions or opened combat")
+	}
+}
+
+func TestStage81NightRoll(t *testing.T) {
+	f := checkFixture(t, r1Read(t, "testdata/v5/time.toml"), false, 4, 9, 5, 0)
+	s, ss, sc := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage81Grant(t, f, sc, "token-a", "night_mark", "grants", 1)
+	stage81Grant(t, f, sc, "guard", "night_mark", "grants", 2)
+	roll := func(who, token string, seq uint64, allowed bool) {
+		t.Helper()
+		req := &ActionExecutionRequest{ActorTokenID: token, CharacterID: sc.Tokens[token].CharacterInstanceID, ActionID: "rouse", ModeID: "use"}
+		s.command(ss, dndPeer(ss, sc, who, token), dndActionCommand(ss, sc, "rouse", seq, req))
+		if receipt := ss.Receipts[who+":rouse"]; receipt.Seq != seq || (receipt.Error == "") != allowed {
+			t.Fatalf("%s night roll %d: %+v", who, seq, receipt)
+		}
+	}
+	roll("alice", "token-a", 1, false)
+	for night := uint64(1); night <= 2; night++ {
+		announce := func() {
+			t.Helper()
+			if err := stage81Initiative(t, f, "gm", f.sceneB, "night", night, "announceEvent", "night", time.Now()); err != "" {
+				t.Fatal(err)
+			}
+		}
+		announce()
+		roll("alice", "token-a", 2*night, true)
+		roll("alice", "token-a", 2*night, true)
+		announce()
+		roll("alice", "token-a", 2*night+1, false)
+		roll("bob", "guard", night, true)
+		state := mustEffectiveCharacter(t, ss.CharacterInstances["hero"], nil, reg)
+		other := mustEffectiveCharacter(t, ss.CharacterInstances["goblin"], nil, reg)
+		if state.StatValues["stat.hunger"] != int64(3) || other.StatValues["stat.hunger"] != int64(1+night) || f.rng.next != 2*int(night) {
+			t.Fatalf("night %d: hunger %v and %v, rolls %d", night, state.StatValues["stat.hunger"], other.StatValues["stat.hunger"], f.rng.next)
+		}
 	}
 }
 
@@ -261,7 +305,7 @@ func TestStage81NamedEventsBrowser(t *testing.T) {
 	if chrome == "" {
 		t.Skip("set ATLAS_CHROME for real browser checks")
 	}
-	f := checkFixture(t, r1Read(t, "testdata/v5/time.toml"), false)
+	f := checkFixture(t, r1Read(t, "testdata/v5/time.toml"), false, 4)
 	f.server.mu.Lock()
 	stage81Grant(t, f, f.sceneA, "token-a", "night_mark", "grants", 1)
 	f.server.mu.Unlock()
@@ -297,10 +341,71 @@ func TestStage81NamedEventsBrowser(t *testing.T) {
  })()`)
 	capture(gm, "stage81-ruleset-event")
 	run(gm, "await window.announceNight()")
+	owner, _, closeOwner := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closeOwner()
+	run(owner, impactBrowserSetup+`
+ await click('.token-row[data-token-id="token-a"] .token-row-main');
+ await wait(()=>!q('#characterPanel').hidden,'лист Вампира');
+ q('#characterLayoutTabs [data-tab-id="actions"]')?.click();
+ await click('[data-action-id="rouse"] .character-source-roll-content');
+ await wait(()=>q('[data-action-id="rouse"]')?.querySelector('[aria-disabled="true"][aria-description*="начало следующей ночи"]')||
+   q('[data-action-id="rouse"][aria-disabled="true"][aria-description*="начало следующей ночи"]'),'причина недоступности повторного броска');
+ await click('#characterClose');await click('#diceJournalToggle');
+ await wait(()=>q('#diceJournal')?.textContent.includes('Голод вырос на один'),'Пробуждение крови');
+ `)
+	capture(owner, "stage81-rouse")
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
-	if got := len(f.session.CharacterInstances["hero"].TimedEffects); got != 0 {
-		t.Fatalf("GM click did not expire the saved mark: %d", got)
+	if got := len(f.session.CharacterInstances["hero"].TimedEffects); got != 1 || f.rng.next != 1 {
+		t.Fatalf("expected one night roll and a new deadline: %d rolls, %d effects", f.rng.next, got)
+	}
+}
+
+func TestStage81WeaponPenaltyExpires(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	ss, scene := f.session, f.sceneA
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	reg := r1Install(t, f, loadWorkingDND(t, f), "radan", "skeleton")
+	target := scene.Tokens["victim"]
+	target.X, target.OwnerIDs = scene.Tokens["token-a"].X+4, []string{"bob"}
+	scene.Tokens[target.ID] = target
+	scene.rebuildRuntime()
+	dndStartCombat(t, f)
+	next := func(seq uint64) {
+		t.Helper()
+		if err := stage81Initiative(t, f, "gm", scene, "turn", seq, "next", "", time.Now()); err != "" {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		foe := ss.CharacterInstances["skeleton"]
+		state, err := characterStatsForRegistry(foe, reg)
+		if err != nil || state.StatValues["stat.hindered"] != want || foe.ResourceCurrent["hp"].Integer() != 4 {
+			t.Fatalf("expected hindrance %t, got %v, HP %d, error %v", want, state.StatValues["stat.hindered"], foe.ResourceCurrent["hp"].Integer(), err)
+		}
+	}
+	strike := workingWeaponRequest(weaponCases[5])
+	f.rng.values = []int{16, 5, 16, 5, 0, 19}
+	checkCommand(t, f, "alice", strike, nil)
+	check(true)
+	next(1)
+	check(true)
+	next(2)
+	check(false)
+
+	r1Resource(f, "skeleton", "hp", 13)
+	checkCommand(t, f, "alice", strike, nil)
+	next(3)
+	check(true)
+	checkCommand(t, f, "bob", &ActionExecutionRequest{
+		CharacterID: "skeleton", ActorTokenID: "victim", ActionID: "weapon_melee", SourceID: "shortsword_one", ModeID: "use",
+		Target: &ActionInstanceRef{CharacterID: "radan"}, TargetTokenID: "token-a",
+	}, nil)
+	check(false)
+	if f.rng.next != 6 {
+		t.Fatal("the missed counterattack must roll two dice and spend the effect")
 	}
 }
 
@@ -325,10 +430,21 @@ func TestStage81DragonRechargeBrowser(t *testing.T) {
  (await wait(()=>q('.scene-card .primary'))).click();
  await wait(()=>!q('#workspace').hidden&&q('.combat-hud-mode')?.textContent.includes('Бой'));
  `
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	run, capture := impactBrowserTools(t)
+	run(gm, "await ("+setup+`
+ q('[data-mode=game]').click();
+ q('[data-initiative-toggle]').click();
+ await wait(()=>q('#sceneDock').dataset.panel==='combat'&&q('.rollbox .primary'));
+ window.nextTurnReady=()=>q('.map-initiative .map-initiative-controls .primary:enabled')&&!q('.rollbox .primary');
+ const next=q('.map-initiative .map-initiative-controls .primary');
+ if(!next?.disabled||!next.title.includes('проверк'))throw Error('Не объяснена блокировка перехода к следующему ходу');
+ })()`)
+	capture(gm, "stage81-required")
 	owner, _, closeOwner := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
 	defer closeOwner()
 	owner.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 425, "height": 780, "deviceScaleFactor": 1, "mobile": false})
-	run, capture := impactBrowserTools(t)
 	run(owner, "await ("+setup+`
  const roll=await wait(()=>q('.rollbox .primary')),card=roll.closest('.rollbox');
  const rect=card.getBoundingClientRect();
@@ -343,6 +459,8 @@ func TestStage81DragonRechargeBrowser(t *testing.T) {
  })()`)
 	capture(owner, "stage81-dragon-recharge")
 	run(owner, "await window.rechargeBreath()")
+	run(gm, `for(let i=0;i<100&&!window.nextTurnReady();i++)await new Promise(r=>setTimeout(r,40));
+ if(!window.nextTurnReady())throw Error('После проверки ход остался заблокирован');`)
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	if f.rng.next != 1 || f.session.CharacterInstances["shadow_dragon"].ResourceCurrent["dragon_breath"].Integer() != 1 {

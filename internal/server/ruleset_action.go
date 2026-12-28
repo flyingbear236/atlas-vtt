@@ -344,7 +344,7 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		if len(block.apply) > 1 {
 			op = fmt.Sprintf("%s.%d", op, i)
 		}
-		if r.skip(op, apply.path[0] == "target" || apply.formula.UsesOptionalTarget || apply.when != nil && apply.when.UsesOptionalTarget) {
+		if r.skip(op, apply.needsTarget()) {
 			continue
 		}
 		if apply.when != nil {
