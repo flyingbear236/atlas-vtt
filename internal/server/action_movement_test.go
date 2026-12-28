@@ -2,15 +2,18 @@ package server
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"os"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
 	"planar/internal/board"
+	defs "planar/internal/definition"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
+	"planar/internal/rulesource"
 )
 
 const extraMovementRules = `
@@ -38,6 +41,33 @@ apply = {path="target.stat.hp.current", formula="max(0, value - 1)"}
 
 `
 
+func addControlMovementRules(t *testing.T, source string) string {
+	t.Helper()
+	doc, _, err := rulesource.V04Source([]byte(source))
+	if err != nil {
+		t.Fatalf("parse movement test ruleset: %v", err)
+	}
+	mage := doc["preset"]["ward_mage"]
+	if mage == nil {
+		t.Fatal("movement test ruleset is missing preset.ward_mage")
+	}
+	fields := maps.Clone(mage.Values())
+	actions, ok := fields["actions"].([]any)
+	if !ok && fields["actions"] != nil {
+		t.Fatal("preset.ward_mage.actions must be an array")
+	}
+	fields["actions"] = append(actions, "action.control_push", "action.control_place")
+	preset, err := defs.NewRulesetFields(fields)
+	if err != nil {
+		t.Fatalf("prepare preset.ward_mage: %v", err)
+	}
+	updated, err := rewriteMechanicSource(workingDNDPath, source, "preset", "ward_mage", preset)
+	if err != nil {
+		t.Fatalf("update movement test ruleset: %v", err)
+	}
+	return updated + extraMovementRules + movementHazardRule
+}
+
 func TestActionMovementRules(t *testing.T) {
 	for _, scenario := range []string{"ward_push", "control_push", "control_place", "control_arrival", "ward_step"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -49,11 +79,20 @@ func TestActionMovementRules(t *testing.T) {
 			f.server.mu.Lock()
 			defer f.server.mu.Unlock()
 			rs := loadWorkingDND(t, f, func(source string) string {
-				return strings.Replace(source, `"action.ward_step"]`, `"action.ward_step", "action.control_push", "action.control_place"]`, 1) + extraMovementRules + movementHazardRule
+				return addControlMovementRules(t, source)
 			})
 			reg := r1Install(t, f, rs, "ward_mage", "skeleton")
 			ss, scene := f.session, f.sceneA
 			caster, target := scene.Tokens["token-a"], scene.Tokens["victim"]
+			mage, err := characterStatsForRegistry(ss.CharacterInstances[caster.CharacterInstanceID], reg)
+			if err != nil {
+				t.Fatalf("prepare ward_mage actions: %v", err)
+			}
+			for _, id := range []string{"control_push", "control_place"} {
+				if !slices.Contains(mage.ActionSources, ActionSource{ActionID: id}) {
+					t.Fatalf("movement test setup: ward_mage did not receive %s", id)
+				}
+			}
 			caster.X, caster.Y, caster.Size = 0, 0, 1
 			target.X, target.Y, target.Size, target.OwnerIDs = 5, 0, 1, []string{"bob"}
 			scene.Tokens[caster.ID], scene.Tokens[target.ID] = caster, target
@@ -132,6 +171,9 @@ func TestActionMovementRules(t *testing.T) {
 				store := &recordingCampaignStore{campaignStore: f.server.campaignStore(), fail: true}
 				f.server.store = store
 				f.server.command(ss, p, cmd)
+				if store.changes == nil || store.changes.RootActionID == "" {
+					t.Fatal("rollback test did not reach action persistence")
+				}
 				left, _, err := movementBudget(ss.CharacterInstances[c.ID], reg, "movement")
 				if err != nil || len(ss.ActionHistory) != 0 || left != remainingBefore || scene.Tokens[target.ID].X != target.X {
 					t.Fatal("save failure did not roll back position and payment")
