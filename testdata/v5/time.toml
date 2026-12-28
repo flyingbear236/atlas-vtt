@@ -1,0 +1,35 @@
+[event.night]
+name = "Начало ночи"
+scope = "campaign"
+
+[event.chapter]
+name = "Смена сюжетной сцены"
+scope = "scene"
+
+[stat.marked]
+name = "Отметка сцены"
+default = false
+
+[effect.mark]
+name = "Временная отметка"
+application = ["action"]
+target = "stat.marked"
+formula = "true"
+
+[action.night_mark]
+name = "Отметить до следующей ночи"
+grant = {effect="effect.mark", expires={at="event", event="night"}}
+message = "{actor.name} · отметка до начала ночи."
+
+[action.chapter_mark]
+name = "Отметить до смены сюжетной сцены"
+grant = {effect="effect.mark", expires={at="event", event="chapter"}}
+message = "{actor.name} · отметка до смены сюжетной сцены."
+
+[character.hero]
+name = "Вампир"
+actions = ["action.night_mark", "action.chapter_mark"]
+
+[character.goblin]
+name = "Собеседник"
+actions = ["action.night_mark", "action.chapter_mark"]

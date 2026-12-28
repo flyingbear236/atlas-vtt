@@ -21,6 +21,7 @@ func rulesetV04Manifest(source string, doc rulesource.V04Document) RulesetFileMa
 		Characters: defs.SortedIDs(doc["character"]), Presets: defs.SortedIDs(doc["preset"]), SceneObjects: defs.SortedIDs(doc["scene_object"]),
 		Generation: defs.SortedIDs(doc["generation"]), Obstacles: defs.SortedIDs(doc["obstacle"]),
 		Conditions: defs.SortedIDs(doc["condition"]),
+		Events:     defs.SortedIDs(doc["event"]),
 	}
 }
 
@@ -42,7 +43,7 @@ func encodeRulesetV04(doc rulesource.V04Document) []byte {
 
 func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesource.V04Document {
 	doc := rulesource.V04Document{
-		"stat": {}, "action": {}, "condition": s.Conditions, "effect": s.Registry.Effects,
+		"stat": {}, "action": {}, "condition": s.Conditions, "effect": s.Registry.Effects, "event": s.Events,
 		"object": s.Registry.Objects, "character": s.Characters, "preset": {}, "scene_object": s.SceneObjects, "obstacle": s.ObstaclePresets, "generation": s.Generation,
 	}
 	for id, stat := range s.Registry.Stats {
@@ -68,6 +69,7 @@ func (s RulesetSnapshot) v04Document(manifest *RulesetFileManifest) rulesource.V
 	}
 	for kind, ids := range map[string][]string{
 		"stat": manifest.Stats, "action": manifest.Actions, "condition": manifest.Conditions, "effect": manifest.Effects,
+		"event":  manifest.Events,
 		"object": manifest.Objects, "character": manifest.Characters, "preset": manifest.Presets, "scene_object": manifest.SceneObjects, "obstacle": manifest.Obstacles, "generation": manifest.Generation,
 	} {
 		owned := make(map[string]*defs.RulesetFields, len(ids))
@@ -551,7 +553,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 	if raw, ok := fields["grant"]; ok {
 		g, ok := raw.(map[string]any)
 		if !ok {
-			return fmt.Errorf("grant requires effect and duration")
+			return fmt.Errorf("grant requires effect and duration or expires")
 		}
 		ref, err := rulesource.String(g, "effect", true)
 		if err != nil {
@@ -563,9 +565,6 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		parts, _ := rulesource.ParsePath(ref)
 		if !effectAllowsApplication(s.Registry.Effects[rulesource.Path(parts[1:])].Values(), "action") {
 			return fmt.Errorf("effect %s does not allow action", ref)
-		}
-		if _, err = grantDurationExpression(g["duration"]); err != nil {
-			return err
 		}
 		if selector == "select(object)" || selector == "select(point)" || selector == "select(door)" || selector == "source" {
 			return fmt.Errorf("grant requires a character recipient")
@@ -910,6 +909,9 @@ func (s RulesetSnapshot) walkV04CharacterStats(parts []string, table map[string]
 }
 
 func visitRulesetV04Problems(s RulesetSnapshot, checkCatalog bool, visit func(error) bool) error {
+	if len(s.Events) > 32 {
+		return fmt.Errorf("ruleset supports up to 32 named events")
+	}
 	doc := s.v04Document(nil)
 	executable := make([]string, 0, len(doc["action"]))
 	for _, id := range defs.SortedIDs(doc["action"]) {
@@ -968,6 +970,8 @@ func visitRulesetV04Problems(s RulesetSnapshot, checkCatalog bool, visit func(er
 					}
 				case "effect":
 					err = s.validateV04Effect(fields.Values())
+				case "event":
+					_, err = readRulesetEvent(id, fields)
 				case "object":
 					err = s.validateV04Grants(fields.Values(), "equipment")
 					if err == nil {
@@ -1100,6 +1104,7 @@ func assembleRulesetV04(files map[string]string, names []string, documents map[s
 	snapshot.SceneObjects = merged["scene_object"]
 	snapshot.Generation = merged["generation"]
 	snapshot.Conditions = merged["condition"]
+	snapshot.Events = merged["event"]
 	snapshot.ObstaclePresets = merged["obstacle"]
 	for _, id := range defs.SortedIDs(merged["preset"]) {
 		preset, err := snapshot.decodeV04Preset(id, merged["preset"][id])

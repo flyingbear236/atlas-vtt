@@ -13,7 +13,7 @@ import (
 	defs "planar/internal/definition"
 )
 
-var V04Kinds = [...]string{"stat", "condition", "action", "effect", "object", "character", "preset", "scene_object", "obstacle", "generation"}
+var V04Kinds = [...]string{"stat", "condition", "action", "effect", "object", "character", "preset", "scene_object", "obstacle", "generation", "event"}
 
 func EqualRulesetFields(a, b *defs.RulesetFields) bool {
 	if a == nil || b == nil {

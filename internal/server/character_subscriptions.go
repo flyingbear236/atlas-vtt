@@ -357,6 +357,8 @@ type timedEffectView struct {
 	TickIntervalMS       int64          `json:"tickIntervalMs,omitempty"`
 	CombatTickIntervalMS int64          `json:"combatTickIntervalMs,omitempty"`
 	Periodic             bool           `json:"periodic,omitempty"`
+	Deadline             string         `json:"deadline,omitempty"`
+	Clock                string         `json:"clock,omitempty"`
 	Immediate            bool           `json:"immediate,omitempty"`
 	TimeDisabled         bool           `json:"timeDisabled,omitempty"`
 	Realtime             bool           `json:"realtime,omitempty"`
@@ -438,6 +440,9 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 		}
 		mode := personalMode
 		running := realtime
+		if e.hasBoundary() {
+			running = false
+		}
 		if e.AreaID != "" {
 			mode = areaModes[e.AreaID]
 			running = mode == realTime && !e.dormant && !session.EffectTimeDisabled
@@ -453,6 +458,15 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				ArtworkAssetID: session.EffectArtwork[e.EffectID], PrimaryTag: primaryTag(fields),
 			},
 			DefinitionID: "effect." + e.EffectID, Area: e.AreaID != "", RemainingMS: remaining, Paused: e.Paused, Permanent: e.Permanent, RetainedOnExit: e.OriginAreaID != "" && e.AreaID == "",
+		}
+		if e.Deadline != nil {
+			view.Deadline = e.Deadline.label()
+			if session.EffectTimeDisabled && e.Deadline.Key.At != "event" {
+				view.Deadline += " · учёт времени отключён"
+			}
+		}
+		if e.Clock != nil {
+			view.Clock = e.Clock.label()
 		}
 		if area, ok := areas[e.AreaID]; ok {
 			remaining := area.RemainingMS
@@ -493,8 +507,13 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 					}
 				}
 			} else if def != nil {
-				view.Targets = append([]string(nil), def.targets...)
-				view.Formula = def.formulaSource
+				// Identity effects can be addressed marks. Their technical
+				// target is not a changed characteristic.
+				markOnly := def.formulaSource == "target"
+				if !markOnly {
+					view.Targets = append([]string(nil), def.targets...)
+					view.Formula = def.formulaSource
+				}
 				view.Condition, _ = fields.Values()["when"].(string)
 				if def.unique {
 					view.Stack = "unique"
@@ -516,12 +535,18 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 					value := def.additiveValue
 					view.Value = &value
 					view.Mechanic = fmt.Sprintf("%s: %+d", strings.Join(names, ", "), def.additiveValue)
-				} else if formula, ok := fields.Values()["formula"].(string); ok {
+				} else if formula, ok := fields.Values()["formula"].(string); ok && !markOnly {
 					view.Mechanic = strings.Join(names, ", ") + ": " + formula
 				}
 			}
 		}
 		view.Frozen = (mode == frozenTime || e.dormant || session.EffectTimeDisabled) && !e.Permanent
+		if e.Clock != nil {
+			view.Frozen = session.sceneMode(e.Clock.Key.Scene) == frozenTime || session.EffectTimeDisabled
+		}
+		if e.Deadline != nil {
+			view.Frozen = e.Deadline.Key.At != "event" && (session.sceneMode(e.Deadline.Key.Scene) == frozenTime || session.EffectTimeDisabled)
+		}
 		if e.dormant {
 			view.Status, view.State = "Воздействие области приостановлено", "inactive"
 		}

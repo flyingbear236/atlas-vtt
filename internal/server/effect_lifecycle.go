@@ -424,20 +424,53 @@ func validateEffectReference(ref string, s RulesetSnapshot) error {
 func compileEffectGrant(g map[string]any, duration, when *Expression) *effectGrantPlan {
 	group, _ := g["group"].(string)
 	parent, _ := g["parent"].(string)
-	return &effectGrantPlan{
+	plan := &effectGrantPlan{
 		effectID: effectReferenceID(g["effect"].(string)), duration: duration, when: when, group: group,
 		parent: effectReferenceID(parent), actorSource: g["source"] == "actor", whileEquipped: g["while_equipped"] == true,
 	}
+	if g["expires"] != nil {
+		plan.deadline, _ = parseEffectDeadline(g["expires"])
+	}
+	if g["clock"] != nil {
+		plan.clock, _ = parseEffectDeadline(g["clock"])
+	}
+	return plan
 }
 
 func validateEffectGrant(g map[string]any, s RulesetSnapshot) error {
-	if err := defs.CheckStepFields(g, "effect duration when group parent source while_equipped"); err != nil {
+	if err := defs.CheckStepFields(g, "effect duration expires clock when group parent source while_equipped"); err != nil {
 		return err
 	}
 	if _, err := rulesource.String(g, "when", false); err != nil {
 		return err
 	}
 	ref, _ := g["effect"].(string)
+	if raw, ok := g["clock"]; ok {
+		clock, err := parseEffectDeadline(raw)
+		if err != nil || clock.event != "" || clock.skipCurrent || g["expires"] != nil {
+			return fmt.Errorf("grant.clock requires duration and a turn or round boundary without skip_current")
+		}
+		if s.Registry.Effects[effectReferenceID(ref)].Values()["tick_at"] == "immediate" {
+			return fmt.Errorf("grant.clock cannot be combined with immediate ticks")
+		}
+	}
+	if raw, ok := g["expires"]; ok {
+		if g["duration"] != nil {
+			return fmt.Errorf("grant requires either duration or expires")
+		}
+		deadline, err := parseEffectDeadline(raw)
+		if err != nil {
+			return err
+		}
+		if deadline.event != "" && s.Events[deadline.event] == nil {
+			return fmt.Errorf("unknown event %q", deadline.event)
+		}
+		if err := validateEffectReference(ref, s); err != nil {
+			return err
+		}
+	} else if _, err := grantDurationExpression(g["duration"]); err != nil {
+		return err
+	}
 	if raw, ok := g["group"]; ok {
 		group, _ := raw.(string)
 		if defs.ValidateID(group) != nil || g["parent"] != nil {

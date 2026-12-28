@@ -68,9 +68,9 @@ const node=(tag,cls='',value)=>{const el=document.createElement(tag);if(cls)el.c
 const effectValue=effect=>effect.value===undefined||effect.value===null?'ƒ':`${Number(effect.value)>0?'+':''}${effect.value}`;
 const isTimed=effect=>effect.sourceKind==='timed'||effect.sourceKind==='permanent';
 export const effectDefinitionId=effect=>effect.definitionId||effect.id;
-export const effectDuration=effect=>effect.area?'Пока в области':effect.permanent?'Постоянный':effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(Math.max(0,effect.remainingMs||0)/1000)} с${effect.frozen?' · пауза':''}`;
+export const effectDuration=effect=>effect.deadline||(effect.area?'Пока в области':effect.permanent?'Постоянный':effect.remainingMs<0?'Бессрочно':`Осталось ${Math.ceil(Math.max(0,effect.remainingMs||0)/1000)} с${effect.clock?' по границам боя':''}${effect.frozen?' · пауза':''}`);
 export const areaDuration=effect=>!effect.area||!Number.isFinite(effect.areaRemainingMs)?'':effect.areaRemainingMs<0?'Бессрочно':`Осталось ${Math.ceil(Math.max(0,effect.areaRemainingMs)/1000)} с${effect.areaTimePaused?' · пауза':''}`;
-export const effectTickLabel=effect=>effect.periodic?(effect.immediate?(effect.area?'При входе в область':'Однократно'):effect.timeDisabled?(effect.area?'При входе в область':'Учёт времени отключён'):effect.frozen?'Таймер приостановлен':effect.realtime?'За срабатывание':effect.tickAtStart?'В начале хода':'В конце хода'):'';
+export const effectTickLabel=effect=>effect.periodic?(effect.immediate?(effect.area?'При входе в область':'Однократно'):effect.timeDisabled?(effect.area?'При входе в область':'Учёт времени отключён'):effect.frozen?'Таймер приостановлен':effect.clock||(effect.realtime?'За срабатывание':effect.tickAtStart?'В начале хода':'В конце хода')):'';
 const impactValue=change=>`${change.negative?'−':'+'}${String(change.delta).replace(/^[-+]/,'')}`;
 const effectStatusLabel=(effect,detailed)=>effect.paused?'Ошибка расчёта, таймер приостановлен':detailed?(effect.status||'Активен'):simpleEffectStatus(effect);
 

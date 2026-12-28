@@ -548,11 +548,13 @@ func (c *expressionCompiler) addActionConsequenceSites(site expressionSite, pref
 		}
 	}
 	if g, ok := body["grant"].(map[string]any); ok {
-		expr, err := grantDurationExpression(g["duration"])
-		if err != nil {
-			return err
+		if g["expires"] == nil {
+			expr, err := grantDurationExpression(g["duration"])
+			if err != nil {
+				return err
+			}
+			add("grant.duration", expr, exprNumber, "", nil)
 		}
-		add("grant.duration", expr, exprNumber, "", nil)
 		if when, ok := g["when"].(string); ok {
 			add("grant.when", when, exprBool, "", nil)
 		}

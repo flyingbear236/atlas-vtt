@@ -15,8 +15,8 @@
 # Цена и дальность проверяются на кнопке. Не выдавайте внутренние действия вручную.
 # При ручной правке хитов проверьте отметки от смерти. ГМ определяет ситуативные
 # проверки, освещение, занятость рук и условия реакции. Стартовые владельцы владеют оружием.
-# Дальняя дистанция выбирается второй кнопкой. Эффекты на следующую атаку, которые
-# не израсходовались до истечения срока, снимайте вручную.
+# Дальняя дистанция выбирается второй кнопкой. Эффекты с указанным сроком хода
+# истекают в трекере. Вне боя срок по ходам ведёт ГМ.
 # Лёжа и по лежащему модификаторы атаки учитываются автоматически. При обычном
 # выстреле по лежащему укажите дистанцию и помеху от врага рядом, когда появится выбор.
 # Прочие помехи от врагов рядом указывайте кнопками к20. Спасбросок от смерти
@@ -1438,7 +1438,7 @@ blocked_by = "effect.source_immunity"
 
 [effect.mock_penalty]
 name = "Злая насмешка · помеха"
-description = "Следующая атака с помехой. Если она не состоялась, ГМ снимает эффект в конце следующего хода цели."
+description = "Следующая атака с помехой. Эффект истекает в конце следующего хода цели."
 tags = ["effect.modifier"]
 application = ["action"]
 target = "stat.hindered"
@@ -1448,7 +1448,7 @@ spend_on = {roll="attack", recipient="roller"}
 
 [effect.bolt_mark]
 name = "Метка света"
-description = "Следующая атака по отмеченному получает преимущество. Если атаки не было, ГМ снимает метку в конце следующего хода жреца."
+description = "Следующая атака по отмеченному получает преимущество. Метка истекает в конце следующего хода жреца."
 tags = ["effect.modifier"]
 application = ["action"]
 target = "stat.guiding"
@@ -1458,7 +1458,7 @@ spend_on = {roll="attack", recipient="target"}
 
 [effect.vex_mark]
 name = "Досада · Vex"
-description = "Следующая атака наложившего метку по этой цели получает преимущество. ГМ снимает неиспользованную метку в конце следующего хода атакующего."
+description = "Следующая атака наложившего метку по этой цели получает преимущество. Метка истекает в конце следующего хода атакующего."
 tags = ["effect.modifier"]
 application = ["action"]
 target = "stat.guiding"
@@ -1815,7 +1815,7 @@ steps = [
   {id="miss", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Промах, на кости {result.natural}, итог {result.die}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", next="impact", name="Урон", formula="4d6 + if(result.outcome == 'critical', 4d6, 0)"},
   {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical="result.outcome == 'critical'", kind="'лучистый'", amount="result.damage"}}], next="apply"},
-  {id="apply", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Атака {result.die}, лучистый урон {result.impact.damage}.{result.impact.note} Следующая атака по этой цели получает преимущество.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}], grant={effect="effect.bolt_mark", duration=-1}},
+  {id="apply", kind="apply", next="done", message="{actor.name} · Направляющий снаряд по цели {target.name}. Атака {result.die}, лучистый урон {result.impact.damage}.{result.impact.note} Следующая атака по этой цели получает преимущество.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}], grant={effect="effect.bolt_mark", expires={at="turn_end", of="source", skip_current=true}}},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -1908,7 +1908,7 @@ steps = [
   {id="resist", kind="branch", cases=[{id="safe", name="Успех", when="result.saved", next="done", message="{target.name} · спасбросок {result.test}, урона нет."}], otherwise={id="failed", name="Провал", next="damage"}},
   {id="damage", kind="roll", next="impact", name="Урон", formula="1d6"},
   {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical=false, kind="'психический'", amount="result.damage"}}], next="apply"},
-  {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, психический урон {result.impact.damage}.{result.impact.note} Помеха на следующую атаку.", grant={effect="effect.mock_penalty", duration=-1}},
+  {id="apply", kind="apply", next="done", message="{target.name} · спасбросок {result.test}, психический урон {result.impact.damage}.{result.impact.note} Помеха на следующую атаку.", grant={effect="effect.mock_penalty", expires={at="turn_end", of="recipient", skip_current=true}}},
   {id="done", kind="finish"}
 ]
 target = "select(character)"
@@ -2418,7 +2418,7 @@ otherwise = {id="plain", name="Обычное применение", next="apply
 
 [[action.weapon.steps]]
 id = "apply"
-grant = {effect="effect.vex_mark", duration=-1, group="vex", source="actor", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0"}
+grant = {effect="effect.vex_mark", expires={at="turn_end", of="source", skip_current=true}, group="vex", source="actor", when="source.mastery == 'vex' AND stat.vex AND result.impact.damage > 0"}
 locals = {note={type="text", formula="if(result.extra.add, ' со скрытой атакой', '')"}}
 kind = "apply"
 next = "done"
@@ -2912,10 +2912,65 @@ stat.speed.base = 20
 stat.ac_override.base = 11
 actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.claw", "action.siren"]
 
-# Эмпиреец. Срок Шока завершается вручную до подключения событий хода.
+[stat.dragon_breath]
+name = "Заряд дыхания"
+default = 0
+resource = true
+refill = "never"
+cost_scope = "always"
+ui = {tab="stats", section="Бой", visibility="conditional", visible_when="stat.dragon_breath > 0"}
+
+[action.shadow_breath]
+name = "Теневое дыхание"
+description = "Действие и один заряд дыхания. ГМ определяет цель в конусе 30 футов. Ловкость СЛ 15, 8к6 некротического урона или половина при успехе."
+tags = ["action.cast"]
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="30", unit="ft"}
+spatial_category = "magic"
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать цель", cost={act=1, dragon_breath=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}, {when="stat.dragon_breath.current > 0", message="Дыхание разряжено. Бросьте перезарядку в начале следующего хода."}]}
+steps = [
+  {id="target", kind="target", next="save"},
+  {id="save", kind="roll", next="damage", name="Теневое дыхание · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="15", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="damage", kind="roll", next="impact", name="Урон дыхания", formula="8d6"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical=false, kind="'некротический'", amount="if(result.saved, floor(result.damage / 2), result.damage)"}}], next="result"},
+  {id="result", kind="apply", next="done", message="{target.name} · Теневое дыхание, потеря хитов {result.impact.damage}.{result.impact.note}"},
+  {id="done", kind="finish"}
+]
+
+[action.shadow_recharge]
+name = "Перезарядить дыхание"
+description = "В начале хода, пока дыхание разряжено, бросьте к6. 5–6 возвращают заряд. Проверка не расходует действие."
+turn_prompt = "check"
+ui = {tab="actions", section="Тактика", view="list", visibility="conditional", visible_when="stat.dragon_breath.current == 0", preview={"Перезарядка"="roll"}}
+modes.use = {name="Бросить к6", cost={}, requirements=[{when="stat.hp.can_act AND stat.dragon_breath.current == 0", message="Перезарядка сейчас не требуется."}]}
+roll = "1d6"
+outcomes = [
+  {id="ready", name="Дыхание готово", when="roll >= 5", apply={path="actor.stat.dragon_breath.current", formula="1"}, message="{actor.name} · {roll}. Дыхание готово."},
+  {id="wait", name="Дыхание разряжено", message="{actor.name} · {roll}. Следующая попытка в начале нового хода."}
+]
+
+[preset.shadow_dragon]
+name = "Теневой дракон"
+description = "Игровая адаптация для одной выбранной ГМом цели дыхания. Остальных существ в конусе и особые последствия гибели ГМ разыгрывает за столом."
+kind = "monster"
+folder = "D&D 2024/Драконы"
+stat.hits.base = 110
+stat.speed.base = 40
+stat.ac_override.base = 18
+stat.str.base = 19
+stat.dex.base = 14
+stat.con.base = 19
+stat.int.base = 14
+stat.wis.base = 11
+stat.cha.base = 16
+stat.dragon_breath.base = 1
+actions = ["action.common", "action.abilities", "action.saves", "action.claw", "action.shadow_breath", "action.shadow_recharge"]
+
 [effect.empyrean_shock]
 name = "Шок Эмпирейца"
-description = "ГМ снимает отметку в конце следующего хода Эмпирейца."
+description = "Шок истекает в конце следующего хода наложившего его Эмпирейца. Игровые последствия Шока определяет ГМ."
 target = "stat.speed"
 formula = "target"
 application = ["action"]
@@ -2938,10 +2993,10 @@ steps = [
   {id="compare", kind="branch", cases=[{id="critical", name="Критическое попадание", when="result.natural == 20 OR (result.position.close_crit AND result.hit_roll)", next="damage"}, {id="hit", name="Попадание", when="result.hit_roll", next="damage"}], otherwise={id="miss", name="Промах", animation="miss", next="miss"}},
   {id="miss", kind="apply", next="done", message="{actor.name} · Промах, на кости {result.natural}, итог {result.hit}.", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="damage", kind="roll", name="Основной урон", formula="4d10 + 10 + if(result.compare == 'critical', 4d10, 0)", next="shock"},
-  {id="shock", kind="choice", name="Последствие удара", description="Основной урон определён. Выберите дополнительное последствие удара.", decision={role="target", timeout=60, fallback="shocked"}, options=[{id="shocked", name="Принять Шок", description="Только основной урон. ГМ снимает отметку в конце следующего хода Эмпирейца.", next="impact"}, {id="extra", name="Получить ещё 21 урона", description="Дополнительная часть того же дробящего удара до защиты. Шок не применяется.", next="impact"}]},
+  {id="shock", kind="choice", name="Последствие удара", description="Основной урон определён. Выберите дополнительное последствие удара.", decision={role="target", timeout=60, fallback="shocked"}, options=[{id="shocked", name="Принять Шок", description="Только основной урон. Шок истечёт в конце следующего хода Эмпирейца.", next="impact"}, {id="extra", name="Получить ещё 21 урона", description="Дополнительная часть того же дробящего удара до защиты. Шок не применяется.", next="impact"}]},
   {id="impact", kind="call", locals={base={type="number", formula="result.damage"}, extra={type="number", formula="if(result.shock == 'extra', 21, 0)"}}, name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical="result.compare == 'critical'", kind="'дробящий'", amount="local.base + local.extra"}}], next="consequence"},
   {id="consequence", kind="branch", locals={total={type="number", formula="result.impact.damage"}}, cases=[{id="shock", name="Шок", when="result.shock == 'shocked'", next="mark"}], otherwise={id="extra", name="Дополнительный урон", next="more"}},
-  {id="mark", kind="apply", next="done", message="{target.name} · основной урон {local.base}. Итог — {local.total} дробящего урона и Шок.{result.impact.note}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}], grant={effect="effect.empyrean_shock", duration="86400"}},
+  {id="mark", kind="apply", next="done", message="{target.name} · основной урон {local.base}. Итог — {local.total} дробящего урона и Шок.{result.impact.note}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}], grant={effect="effect.empyrean_shock", expires={at="turn_end", of="source", skip_current=true}}},
   {id="more", kind="apply", next="done", message="{target.name} · основной урон {local.base} + {local.extra}. Итог — {local.total} дробящего урона без Шока.{result.impact.note}", apply=[{path="actor.stat.edge.base", formula="0"}, {path="actor.stat.hindered.base", formula="false"}, {path="target.stat.guiding.base", formula="false"}]},
   {id="done", kind="finish"}
 ]

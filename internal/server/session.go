@@ -111,6 +111,8 @@ type Session struct {
 	timedRecipients      map[string]bool
 	effectLinks          map[string]map[string]bool
 	effectLinkSources    map[string][]string
+	effectBoundaries     map[effectBoundary]map[string]bool
+	effectBoundaryKeys   map[string][]effectBoundary
 	areaModifiersDirty   bool
 	sheetArtworkRevision uint64
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`

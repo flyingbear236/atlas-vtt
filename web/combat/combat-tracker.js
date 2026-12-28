@@ -102,7 +102,20 @@ export class CombatTracker {
   this.bindRoster();
   this.footer=node('div','combat-footer');
   this.footer.append(this.start,this.end);
-  root.append(this.navigation,this.settings,this.split,this.head,this.help,this.labels,this.list,this.footer);
+  this.eventSelect=node('select','');
+  this.eventSelect.setAttribute('aria-label','Событие рулсета');
+  this.eventButton=button('Объявить',()=>{
+   const eventId=this.eventSelect.value;
+   if(this.tools.initiative({operation:'announceEvent',eventId})){
+    this.pendingEvent=eventId;
+    this.refresh();
+   }
+  });
+  this.eventSelect.onchange=()=>this.refresh();
+  this.eventRow=node('div','map-initiative-controls ruleset-events');
+  this.eventRow.append(this.eventSelect,this.eventButton);
+  this.eventRow.hidden=true;
+  root.append(this.navigation,this.eventRow,this.settings,this.split,this.head,this.help,this.labels,this.list,this.footer);
  }
  toggleSettings(){
   this.fold(!this.folded);
@@ -253,6 +266,8 @@ export class CombatTracker {
  refresh(){
   const tools=this.tools,state=tools.getState(),turn=state?.initiative||{},gm=tools.isGM();
   const entries=turn.entries||[],battle=!!turn.inCombat;
+  if(this.scene!==state?.scene?.id)this.pendingEvent='';
+  this.refreshEvents(gm?turn.events:undefined,!!turn.maneuver);
   if(this.effects)this.effects.hidden=gm;
   if(!gm||turn.maneuver||this.scene!==state?.scene?.id||this.battle!==battle)this.pick(false);
   this.scene=state?.scene?.id;this.battle=battle;
@@ -327,5 +342,32 @@ export class CombatTracker {
   }
   this.syncAvatars();
   this.list.scrollTop=scroll;
+ }
+ refreshEvents(events,waiting){
+  this.eventRow.hidden=!events?.length;
+  const toggle=this.tools.initiativeButton;
+  const title=this.eventRow.hidden?'Пошаговый режим':'Бой и события рулсета';
+  if(toggle.title!==title){
+   toggle.title=title;
+   toggle.setAttribute('aria-label',this.eventRow.hidden?'Бой':title);
+  }
+  if(this.eventRow.hidden)return;
+  const key=JSON.stringify(events);
+  if(key!==this.eventKey){
+   this.eventKey=key;
+   const previous=this.eventSelect.value;
+   this.eventSelect.replaceChildren(new Option('Событие рулсета',''),...events.map(event=>
+    new Option(event.name+(event.scope==='campaign'?' · кампания':' · текущая сцена'),event.id)));
+   this.eventSelect.value=events.some(event=>event.id===previous)?previous:'';
+  }
+  this.eventSelect.disabled=waiting||!!this.pendingEvent;
+  this.eventButton.disabled=this.eventSelect.disabled||!this.eventSelect.value;
+  this.eventButton.textContent=this.pendingEvent?'Объявляем…':'Объявить';
+  this.eventButton.title=waiting?'Сначала завершите ожидающее действие':'Объявить выбранное событие';
+ }
+ eventReceipt(eventId,error){
+  if(this.pendingEvent===eventId)this.pendingEvent='';
+  const event=this.tools.getState()?.initiative?.events?.find(e=>e.id===eventId);
+  if(!error&&event)this.tools.toast('Объявлено: '+event.name);
  }
 }

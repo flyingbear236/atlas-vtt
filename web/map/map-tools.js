@@ -509,6 +509,7 @@ export class MapToolsRuntime{
  initiative(command){if(this.isGM())return this.queue('initiativeUpdate',{initiativeCommand:command});return false;}
  finishTurn(){const state=this.getState(),v=state?.initiative;if(!v?.inCombat||v.maneuver||v.turnActions?.some(p=>p.blocksTurn)||(!this.isGM()&&(!v.active||!state.combatHud?.canEnd))||!v.entries?.length)return false;const key=`${state.scene.id}/${v.turnId||''}/${v.round}/${v.active}`;if(this.pendingTurn===key)return false;const queued=this.queue('initiativeUpdate',{initiativeCommand:{operation:'next',tokenId:v.active||'',round:v.round,turnId:v.turnId||''}});if(queued){this.pendingTurn=key;this.combatHUD.refresh(true);this.combatTracker.refresh();}return queued;}
  initiativeReceipt(command,error){
+  if(command.operation==='announceEvent')this.combatTracker.eventReceipt(command.eventId,error);
   if(command.operation==='start'&&this.pendingStart){
    if(error)this.pendingStart=false;
    else this.pendingStart.accepted=true;

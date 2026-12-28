@@ -1,0 +1,36 @@
+[event.shop]
+name = "Фаза закупки"
+scope = "scene"
+
+[stat.aim]
+name = "Поправка меткости"
+default = 0
+
+[stat.waiting]
+name = "Ожидает закупки"
+default = false
+
+[effect.smoke]
+name = "Дым"
+application = ["area"]
+target = "stat.aim"
+formula = "target - 25"
+stack = "unique"
+
+[effect.waiting]
+name = "До закупки"
+application = ["action"]
+target = "stat.waiting"
+formula = "true"
+
+[action.wait_for_shop]
+name = "Отметить ожидание закупки"
+grant = {effect="effect.waiting", expires={at="event", event="shop"}}
+message = "{actor.name} ждёт объявления закупки."
+
+[character.hero]
+name = "Боец"
+actions = ["action.wait_for_shop"]
+
+[character.goblin]
+name = "Напарник"

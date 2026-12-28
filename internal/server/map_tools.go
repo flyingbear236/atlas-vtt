@@ -65,6 +65,7 @@ func turnPosition(scene *Scene, t Token) initiativePosition {
 }
 
 type initiativeView struct {
+	Events             []rulesetEventView      `json:"events,omitempty"`
 	ExitPreview        bool                    `json:"exitPreview,omitempty"`
 	RealtimeMoveEpoch  uint64                  `json:"realtimeMoveEpoch,omitempty"`
 	Preparations       []preparationView       `json:"preparations,omitempty"`
@@ -450,6 +451,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 			if err := b.refillBudgets(cid, "turn_end"); err != nil {
 				return old, err
 			}
+			if err := b.deliverEffectBoundary(effectBoundary{At: "turn_end", Scene: scene.ID, Character: cid}, old.TurnID, ms); err != nil {
+				return old, err
+			}
 			next.Acted = append(slices.Clone(old.Acted), cid)
 		}
 		next.Processed = true
@@ -470,6 +474,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if err := b.reconcileExpiry(); err != nil {
 			return old, err
 		}
+		if err := b.deliverEffectBoundary(effectBoundary{At: "round_end", Scene: scene.ID}, "", old.RoundSpanMS); err != nil {
+			return old, err
+		}
 		if !ss.EffectTimeDisabled {
 			next.ElapsedMS += old.RoundSpanMS
 		}
@@ -479,10 +486,18 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 	// All personal start consumers use the same confirmed transition.
 	if ss.CombatSceneID == scene.ID && edges.advance {
 		cid := scene.Tokens[next.Active].CharacterInstanceID
+		if edges.roundStart {
+			if err := b.deliverEffectBoundary(effectBoundary{At: "round_start", Scene: scene.ID}, "", next.RoundSpanMS); err != nil {
+				return old, err
+			}
+		}
 		if err := b.refillAtBoundary(edges, cid); err != nil {
 			return old, err
 		}
 		if edges.turnStart != "" && cid != "" {
+			if err := b.deliverEffectBoundary(effectBoundary{At: "turn_start", Scene: scene.ID, Character: cid}, "", next.RoundSpanMS); err != nil {
+				return old, err
+			}
 			if err := b.advancePhase(cid, now, next.RoundSpanMS, true, false, false, true); err != nil {
 				return old, err
 			}
@@ -524,6 +539,9 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
 	out.ExitPreview = out.InCombat && ss.Ruleset.exitRadius > 0
+	if !player && ss.Ruleset.Registry.mechanics != nil {
+		out.Events = ss.Ruleset.Registry.mechanics.eventOptions
+	}
 	out.TurnID = v.TurnID
 	out.RealtimeMoveEpoch = scene.RealtimeMoveEpoch
 	out.SettingsRevision = ss.CombatSettings.Revision

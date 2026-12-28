@@ -157,6 +157,8 @@ func actionApplyKey(raw any, i int) string {
 }
 
 type effectGrantPlan struct {
+	deadline                   *effectDeadlinePlan
+	clock                      *effectDeadlinePlan
 	effectID, group, parent    string
 	duration, when             *Expression
 	actorSource, whileEquipped bool

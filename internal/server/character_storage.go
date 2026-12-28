@@ -115,6 +115,7 @@ type RulesetFileManifest struct {
 	HasSheet     bool     `json:"hasSheet,omitempty"`
 	Stats        []string `json:"stats,omitempty"`
 	Conditions   []string `json:"conditions,omitempty"`
+	Events       []string `json:"events,omitempty"`
 	Actions      []string `json:"actions,omitempty"`
 	Presets      []string `json:"presets,omitempty"`
 	V04          bool     `json:"v04,omitempty"`
@@ -138,6 +139,7 @@ type RulesetSnapshot struct {
 	Media    map[string]string              `json:"media,omitempty"`
 	// Source-owned v0.4 declarations live apart from the live CharacterInstances.
 	Conditions      map[string]*defs.RulesetFields `json:"conditions,omitempty"`
+	Events          map[string]*defs.RulesetFields `json:"events,omitempty"`
 	Characters      map[string]*defs.RulesetFields `json:"characters,omitempty"`
 	SceneObjects    map[string]*defs.RulesetFields `json:"sceneObjects,omitempty"`
 	Generation      map[string]*defs.RulesetFields `json:"generation,omitempty"`
@@ -203,6 +205,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.SceneObjects = maps.Clone(snapshot.SceneObjects)
 	result.Generation = maps.Clone(snapshot.Generation)
 	result.Conditions = maps.Clone(snapshot.Conditions)
+	result.Events = maps.Clone(snapshot.Events)
 	result.ObstaclePresets = maps.Clone(snapshot.ObstaclePresets)
 	result.obstaclePlan = snapshot.obstaclePlan
 	result.vision = snapshot.vision
@@ -226,6 +229,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 			manifest.SceneObjects = slices.Clone(manifest.SceneObjects)
 			manifest.Generation = slices.Clone(manifest.Generation)
 			manifest.Conditions = slices.Clone(manifest.Conditions)
+			manifest.Events = slices.Clone(manifest.Events)
 			manifest.Obstacles = slices.Clone(manifest.Obstacles)
 			manifest.Characters = slices.Clone(manifest.Characters)
 			result.Files[name] = manifest
@@ -242,7 +246,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 
 func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	if snapshot.Files == nil {
-		if snapshot.SheetSource != nil || len(snapshot.Conditions)+len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects)+len(snapshot.Generation)+len(snapshot.ObstaclePresets) != 0 {
+		if snapshot.SheetSource != nil || len(snapshot.Events)+len(snapshot.Conditions)+len(snapshot.Registry.Effects)+len(snapshot.Registry.Objects)+len(snapshot.Characters)+len(snapshot.SceneObjects)+len(snapshot.Generation)+len(snapshot.ObstaclePresets) != 0 {
 			return errors.New("v0.4 definitions require TOML source owners")
 		}
 		for _, preset := range snapshot.Registry.Presets {
@@ -270,6 +274,10 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	sceneObjectOwners := map[string]string{}
 	generationOwners := map[string]string{}
 	conditionOwners := map[string]string{}
+	var eventOwners map[string]string
+	if len(snapshot.Events) != 0 {
+		eventOwners = map[string]string{}
+	}
 	obstacleOwners := map[string]string{}
 	v04 := snapshot.usesV04()
 	sheetOwners := 0
@@ -313,7 +321,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			return fmt.Errorf("ruleset file %q mixes legacy and v0.4 sources", name)
 		}
 		if v04 && (manifest.Source == "" || manifest.HasMetadata) ||
-			!v04 && len(manifest.Conditions)+len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects)+len(manifest.Generation)+len(manifest.Obstacles) != 0 {
+			!v04 && len(manifest.Events)+len(manifest.Conditions)+len(manifest.Effects)+len(manifest.Objects)+len(manifest.Characters)+len(manifest.SceneObjects)+len(manifest.Generation)+len(manifest.Obstacles) != 0 {
 			return fmt.Errorf("ruleset file %q has an invalid manifest for its format", name)
 		}
 		hasStat := func(id string) bool {
@@ -344,6 +352,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 			{"scene_object", manifest.SceneObjects, snapshot.SceneObjects, sceneObjectOwners},
 			{"generation", manifest.Generation, snapshot.Generation, generationOwners},
 			{"condition", manifest.Conditions, snapshot.Conditions, conditionOwners},
+			{"event", manifest.Events, snapshot.Events, eventOwners},
 			{"obstacle", manifest.Obstacles, snapshot.ObstaclePresets, obstacleOwners},
 			{"character", manifest.Characters, snapshot.Characters, characterOwners},
 		} {
@@ -355,7 +364,7 @@ func validateRulesetFileManifests(snapshot RulesetSnapshot) error {
 	if sheetOwners > 1 || (sheetOwners == 1) != (snapshot.SheetSource != nil) {
 		return errors.New("ruleset file manifest must own sheet exactly once")
 	}
-	if len(conditionOwners) != len(snapshot.Conditions) || len(statOwners) != len(snapshot.Registry.Stats) || len(actionOwners) != len(snapshot.Registry.Actions) || len(presetOwners) != len(snapshot.Registry.Presets) ||
+	if len(eventOwners) != len(snapshot.Events) || len(conditionOwners) != len(snapshot.Conditions) || len(statOwners) != len(snapshot.Registry.Stats) || len(actionOwners) != len(snapshot.Registry.Actions) || len(presetOwners) != len(snapshot.Registry.Presets) ||
 		len(effectOwners) != len(snapshot.Registry.Effects) || len(objectOwners) != len(snapshot.Registry.Objects) || len(characterOwners) != len(snapshot.Characters) || len(sceneObjectOwners) != len(snapshot.SceneObjects) || len(generationOwners) != len(snapshot.Generation) || len(obstacleOwners) != len(snapshot.ObstaclePresets) {
 		return errors.New("ruleset file manifest does not own every definition")
 	}

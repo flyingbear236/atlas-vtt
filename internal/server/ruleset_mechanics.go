@@ -37,6 +37,8 @@ type objectMechanics struct {
 }
 
 type rulesetMechanics struct {
+	events       map[string]*defs.RulesetFields
+	eventOptions []rulesetEventView
 	generation   *generationPlan
 	effects      map[string]*compiledEffect
 	spendRolls   map[string]bool
@@ -85,9 +87,17 @@ func createCharacterInstance(session *Session, cmd Command, registry EffectiveRe
 
 func (s *RulesetSnapshot) compileMechanics() error {
 	m := &rulesetMechanics{
+		events:       s.Events,
 		effects:      s.compileEffects(),
 		objects:      make(map[string]objectMechanics, len(s.Registry.Objects)),
 		actionLeaves: map[string][]string{},
+	}
+	for _, id := range defs.SortedIDs(s.Events) {
+		event, err := readRulesetEvent(id, s.Events[id])
+		if err != nil {
+			return err
+		}
+		m.eventOptions = append(m.eventOptions, event)
 	}
 	var executable []string
 	for id, def := range s.Registry.Effects {

@@ -407,6 +407,8 @@ type TimedEffect struct {
 	Group         string            `json:"group,omitempty" toml:"group,omitempty"`
 	ParentID      string            `json:"parentId,omitempty" toml:"parent_id,omitempty"`
 	WhileEquipped bool              `json:"whileEquipped,omitempty" toml:"while_equipped,omitempty"`
+	Deadline      *effectDeadline   `json:"deadline,omitempty" toml:"deadline,omitempty"`
+	Clock         *effectDeadline   `json:"clock,omitempty" toml:"clock,omitempty"`
 	Recipient     string            `json:"recipient" toml:"recipient"`
 	RemainingMS   int64             `json:"remainingMs,omitempty" toml:"remaining_ms,omitempty"` // -1 is unlimited; omitted for permanent modifiers
 	ProgressMS    int64             `json:"progressMs,omitempty" toml:"progress_ms,omitempty"`
@@ -428,6 +430,13 @@ func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
 		}
 		if e.TickAt != "" && !validEffectPhase(e.TickAt) || e.OriginAreaID != "" && defs.ValidateID(e.OriginAreaID) != nil || e.Permanent && (e.RemainingMS != 0 || e.AreaID != "" || e.ProgressMS != 0 || r.Effects[e.EffectID].Values()["kind"] == "periodic") {
 			return fmt.Errorf("invalid effect timing")
+		}
+		if e.Deadline != nil && (r.mechanics == nil || !e.Deadline.valid(e, r.mechanics.events) || r.Effects[e.EffectID].Values()["kind"] == "periodic") {
+			return fmt.Errorf("invalid effect deadline")
+		}
+		if e.Clock != nil && (e.Deadline != nil || e.Permanent || e.AreaID != "" || e.OriginAreaID != "" ||
+			e.Clock.SkipTurn != "" || !e.Clock.Key.validCombatAddress(e.Clock.Of, e) || r.Effects[e.EffectID].Values()["tick_at"] == "immediate") {
+			return fmt.Errorf("invalid effect clock")
 		}
 		if e.AreaID != "" && (defs.ValidateID(e.AreaID) != nil || e.RemainingMS != -1 || e.ProgressMS != 0) {
 			return fmt.Errorf("invalid area modifier")
@@ -550,16 +559,33 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 			return nil
 		}
 	}
-	v, err := r.frame.Evaluate(g.duration)
-	if err != nil {
-		return err
-	}
-	ms, err := durationMS(v)
-	if err != nil {
-		return err
+	ms := int64(-1)
+	var deadline *effectDeadline
+	if g.deadline != nil {
+		var err error
+		deadline, err = g.deadline.bind(r.session, r.plan.SceneID, source.CharacterID, ref.CharacterID)
+		if err != nil {
+			return err
+		}
+	} else {
+		v, err := r.frame.Evaluate(g.duration)
+		if err != nil {
+			return err
+		}
+		ms, err = durationMS(v)
+		if err != nil {
+			return err
+		}
 	}
 	e := TimedEffect{ID: id(), EffectID: g.effectID, Recipient: ref.CharacterID, Source: source,
-		RemainingMS: ms, Group: g.group, WhileEquipped: g.whileEquipped}
+		RemainingMS: ms, Group: g.group, WhileEquipped: g.whileEquipped, Deadline: deadline}
+	if g.clock != nil {
+		var err error
+		e.Clock, err = g.clock.bind(r.session, r.plan.SceneID, source.CharacterID, ref.CharacterID)
+		if err != nil {
+			return err
+		}
+	}
 	if g.whileEquipped && !sourceEquipped(r.effectCharacter(source.CharacterID), r.registry, source) {
 		return fmt.Errorf("Для эффекта нужен экипированный предмет")
 	}
@@ -599,7 +625,7 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		}
 		e.SourceFields = fields
 	}
-	if def.periodic != nil && (def.tickImmediate || r.session.EffectTimeDisabled) {
+	if def.periodic != nil && (def.tickImmediate || r.session.EffectTimeDisabled && e.Clock == nil) {
 		next, changes, err := periodicWriteWithParent(r.session, r.registry, c, e, def.periodic, r)
 		if err != nil {
 			return err
@@ -615,7 +641,7 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 	if len(c.TimedEffects) >= maxTimedEffects {
 		return fmt.Errorf("timed effect limit reached")
 	}
-	if r.session.EffectTimeDisabled {
+	if r.session.EffectTimeDisabled && !e.hasBoundary() {
 		e.RemainingMS = 0
 		e.Permanent = true
 		ms = 0

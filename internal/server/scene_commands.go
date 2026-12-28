@@ -369,6 +369,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				break
 			}
 			cmd := command.InitiativeCommand
+			if cmd != nil && cmd.Operation == "announceEvent" && peer.sceneID != scene.ID {
+				issue = "Объявите событие на текущей сцене"
+				break
+			}
 			oldManeuver := scene.Maneuver
 			oldPreparations := scene.Preparations
 			oldEpoch := scene.RealtimeMoveEpoch

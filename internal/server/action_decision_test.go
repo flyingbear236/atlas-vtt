@@ -420,6 +420,17 @@ steps = [
 				f.rng.next != len(f.rng.values) || len(f.session.PendingActions) != 0 {
 				t.Fatal(choice, foe.ResourceCurrent, foe.TimedEffects, f.rng.next, p.Status)
 			}
+			if choice == "shocked" {
+				now := time.Now()
+				for i, wantEffects := range []int{1, 1, 0} {
+					if err := stage81Initiative(t, f, "gm", f.sceneA, "shock-expiry", uint64(i+1), "next", "", now); err != "" {
+						t.Fatal(err)
+					}
+					if got := len(f.session.CharacterInstances[foe.ID].TimedEffects); got != wantEffects {
+						t.Fatalf("after transition %d: effects = %d, want %d", i+1, got, wantEffects)
+					}
+				}
+			}
 		})
 	}
 }

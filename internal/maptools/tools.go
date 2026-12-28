@@ -164,6 +164,7 @@ type InitiativeCommand struct {
 	MovementPolicy     *MovementPolicy `json:"movementPolicy,omitempty"`
 	EffectTimeDisabled *bool           `json:"effectTimeDisabled,omitempty"`
 	Operation          string          `json:"operation"`
+	EventID            string          `json:"eventId,omitempty"`
 	TokenID            string          `json:"tokenId,omitempty"`
 	TargetTokenID      string          `json:"targetTokenId,omitempty"`
 	After              bool            `json:"after,omitempty"`

@@ -801,7 +801,13 @@ func (m *combatManeuver) involves(tokenID string) bool {
 
 func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.InitiativeCommand, now time.Time) (maptools.InitiativeState, error) {
 	old := scene.Initiative
-	if cmd == nil || !scene.hasAuras() {
+	if cmd == nil {
+		return old, fmt.Errorf("Укажите команду инициативы")
+	}
+	if cmd.Operation == "announceEvent" {
+		return old, b.announceEvent(scene, cmd.EventID)
+	}
+	if !scene.hasAuras() {
 		next, err := b.initiative(scene, cmd, now)
 		if err == nil && cmd.Operation == "end" {
 			scene.Maneuver = nil

@@ -1216,6 +1216,7 @@ func (ss *Session) realInterval() int64 {
 func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 	c := ss.CharacterInstances[id]
 	ss.indexEffectLinks(id)
+	ss.indexEffectBoundaries(id)
 	ss.indexBoundaryRefills(id, c)
 	ss.indexEffects(id)
 	if len(c.TimedEffects) == 0 {
@@ -1238,6 +1239,7 @@ func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 func (ss *Session) rebuildTimedRecipients(now time.Time) {
 	ss.timedRecipients = nil
 	ss.effectLinks, ss.effectLinkSources = nil, nil
+	ss.effectBoundaries, ss.effectBoundaryKeys = nil, nil
 	ss.configureBoundaryRefills()
 	if ss.sim != nil {
 		for cid := range ss.sim.timers {
@@ -1314,6 +1316,10 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 		b.before[c.ID] = previous
 	}
 	b.ss.CharacterInstances[c.ID] = c
+	if (len(b.ss.effectBoundaryKeys[c.ID]) > 0 || slices.ContainsFunc(c.TimedEffects, TimedEffect.hasBoundary)) &&
+		changedEffectBoundaries(previous.TimedEffects, c.TimedEffects) {
+		b.ss.indexEffectBoundaries(c.ID)
+	}
 	if !slices.EqualFunc(previous.TimedEffects, c.TimedEffects, func(a, b TimedEffect) bool {
 		return a.ID == b.ID && a.trackedLink() == b.trackedLink() && a.Source == b.Source
 	}) {
@@ -1334,6 +1340,7 @@ func (b *effectClockBatch) rollback() {
 	for id, c := range b.before {
 		b.ss.CharacterInstances[id] = c
 		b.ss.indexEffectLinks(id)
+		b.ss.indexEffectBoundaries(id)
 	}
 }
 
@@ -1484,8 +1491,12 @@ func (b *effectClockBatch) advance(id string, end time.Time, interval int64, com
 }
 
 func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64, combat, reset, force, start bool) error {
+	return b.advanceEffectClock(id, end, interval, combat, reset, force, start, nil)
+}
+
+func (b *effectClockBatch) advanceEffectClock(id string, end time.Time, interval int64, combat, reset, force, start bool, boundary *effectBoundary) error {
 	if combat {
-		if b.ss.sim != nil && b.ss.characterMode(id) != turnTime {
+		if boundary == nil && b.ss.sim != nil && b.ss.characterMode(id) != turnTime {
 			return nil
 		}
 	} else if b.ss.sim != nil && !b.ss.sim.timers[id] || b.ss.inBattle(id) {
@@ -1503,10 +1514,13 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 		return fmt.Errorf("timed effects require compiled definitions")
 	}
 	matchesPhase := func(e TimedEffect) bool {
-		if e.Paused || e.Permanent || e.AreaID != "" {
+		if e.Paused || e.Permanent || e.AreaID != "" || e.Deadline != nil {
 			return false
 		}
 		def := mechanics.effects[e.EffectID]
+		if boundary != nil || e.Clock != nil {
+			return boundary != nil && e.Clock != nil && *boundary == e.Clock.Key
+		}
 		return def == nil || !e.immediate(def) && (!combat || e.atStart(def) == start)
 	}
 	ready := reset || combat

@@ -305,7 +305,7 @@ func (ss *Session) indexTimer(cid string, now time.Time) {
 	}
 	var due time.Time
 	for _, e := range effects {
-		if e.Permanent || e.Paused || e.AreaID != "" {
+		if e.Permanent || e.Paused || e.AreaID != "" || e.hasBoundary() {
 			continue
 		}
 		ms := int64(6000)
@@ -958,7 +958,7 @@ func (ss *Session) hasClockWork() bool {
 
 func (ss *Session) hasPersonalClock(cid string) bool {
 	for _, e := range ss.CharacterInstances[cid].TimedEffects {
-		if e.Permanent || e.Paused || e.AreaID != "" {
+		if e.Permanent || e.Paused || e.AreaID != "" || e.hasBoundary() {
 			continue
 		}
 		if e.RemainingMS > 0 {

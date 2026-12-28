@@ -49,6 +49,7 @@
 .map-initiative-row span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
 .map-initiative-row.active{border-color:var(--accent);background:var(--selected)}
 .map-initiative-controls{display:flex;flex-wrap:wrap;gap:4px}
+.ruleset-events select{flex:1 1 11rem;min-width:0;max-width:100%}
 @container (max-width:370px){.map-tools-strip{gap:2px;padding:4px}
 .map-tools-strip>button{width:32px;height:34px}}
 .map-scale-wizard{width:340px;gap:10px}
