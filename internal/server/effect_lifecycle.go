@@ -52,7 +52,7 @@ func effectReferenceID(ref string) string {
 }
 
 func (e TimedEffect) trackedLink() bool {
-	return e.Group != "" || e.ParentID != "" || e.WhileEquipped
+	return e.Group != "" || e.ParentID != "" || e.WhileEquipped || e.MovementLink != nil
 }
 
 // Derived from the saved grants. There is one entry per source/recipient pair,
@@ -401,6 +401,10 @@ func (r *actionExecution) spendCheckEffects(check *pendingCheck, winner string) 
 
 func validateEffectParent(e TimedEffect, c CharacterInstance, registry EffectiveRegistry) error {
 	def := registry.Effects[e.EffectID]
+	if a := e.MovementLink; a != nil && (a.Source == a.Recipient || e.Source.CharacterID == e.Recipient ||
+		defs.ValidateID(a.Scene) != nil || defs.ValidateID(a.Source) != nil || defs.ValidateID(a.Recipient) != nil) {
+		return fmt.Errorf("invalid movement link on %q", c.ID)
+	}
 	if (e.trackedLink() && (e.AreaID != "" || e.OriginAreaID != "" || def.Values()["kind"] == "periodic")) ||
 		e.Group != "" && (defs.ValidateID(e.Group) != nil || e.ParentID != "") ||
 		e.ParentID != "" && defs.ValidateID(e.ParentID) != nil ||

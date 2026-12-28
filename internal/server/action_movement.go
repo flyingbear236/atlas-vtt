@@ -161,6 +161,9 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 	if rule.kind != "place" {
 		to = scene.ruleMovementPrefix(old.FloorID, from, to, limits)
 	}
+	if err := r.session.checkMovementLinks(scene, old, to, rule.kind, req.at); err != nil {
+		return nil, err
+	}
 	if math.Hypot(from.X-to.X, from.Y-to.Y)*scale < 0.001 || !scene.movementDestinationFreeAt(old, to, req.at) {
 		return nil, errRuleMovement
 	}
@@ -279,6 +282,9 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 	}
 	next := move.path.To
 	if move.cause.Kind == "place" {
+		if err := ss.checkMovementLinks(scene, move.path.From, auraPoint(next), move.cause.Kind, now); err != nil {
+			return err
+		}
 		fraction, err := b.payManeuver(scene, move.path.From, 1)
 		if err != nil || fraction < 1 {
 			return errRuleMovement
@@ -304,6 +310,7 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 			return errRuleMovement
 		}
 	}
+	b.reconcileMovementLinks(scene, move.path.From, next, move.cause.Kind)
 	paid := b.maneuver.Paid
 	if b.realtimeCheck != nil {
 		initiative, err := b.beginCombatAtAura(scene, next)

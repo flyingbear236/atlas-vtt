@@ -965,7 +965,7 @@ func (s *Server) refreshClockRoutes(batch *effectClockBatch, now time.Time, rout
 	ss := batch.ss
 	for r, changedArea := range routes {
 		t := r.scene.Tokens[r.tokenID]
-		if ss.tokenStateBlockError(t) != nil {
+		if ss.tokenStateBlockError(t) != nil || ss.npcMovementLinked(r.scene, t) {
 			s.checkpointNPC(r, now, true)
 			s.closeNPC(r)
 			continue
@@ -1002,7 +1002,7 @@ func (s *Server) refreshClockRoutes(batch *effectClockBatch, now time.Time, rout
 				continue
 			}
 			id := ref.TokenID
-			if ss.tokenStateBlockError(scene.Tokens[id]) != nil {
+			if token := scene.Tokens[id]; ss.tokenStateBlockError(token) != nil || ss.npcMovementLinked(scene, token) {
 				s.cancelNPCDecision(scene, id)
 				delete(scene.NPCOrders, id)
 			} else if scene.npcRoutes[id] == nil && scene.npcPending[id] == nil {

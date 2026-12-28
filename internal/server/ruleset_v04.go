@@ -326,6 +326,14 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 	if f["area_defaults"] != nil && !seen["area"] {
 		return fmt.Errorf("area_defaults requires application area")
 	}
+	if raw, exists := f["movement_link"]; exists {
+		if len(seen) != 1 || !seen["action"] || f["kind"] == "periodic" || f["when"] != nil {
+			return fmt.Errorf("movement_link requires an unconditional action modifier")
+		}
+		if _, err := parseMovementLink(raw); err != nil {
+			return err
+		}
+	}
 	if raw, exists := f["blocked_by"]; exists {
 		ref, ok := raw.(string)
 		if !ok || seen["equipment"] || seen["character"] {
@@ -568,8 +576,12 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 			return err
 		}
 		parts, _ := rulesource.ParsePath(ref)
-		if !effectAllowsApplication(s.Registry.Effects[rulesource.Path(parts[1:])].Values(), "action") {
+		effect := s.Registry.Effects[rulesource.Path(parts[1:])].Values()
+		if !effectAllowsApplication(effect, "action") {
 			return fmt.Errorf("effect %s does not allow action", ref)
+		}
+		if effect["movement_link"] != nil && selector != "select(character)" {
+			return fmt.Errorf("movement_link requires select(character)")
 		}
 		if selector == "select(object)" || selector == "select(point)" || selector == "select(door)" || selector == "source" {
 			return fmt.Errorf("grant requires a character recipient")

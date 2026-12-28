@@ -413,6 +413,15 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		if !scene.movementAllowed(from.FloorID, auraPoint(from), auraPoint(end), limits) {
 			return from, nil
 		}
+		cause := ""
+		if m.Cause != nil {
+			cause = m.Cause.Kind
+		}
+		if err := b.ss.checkMovementLinks(scene, from, auraPoint(end), cause, b.clockTime); err != nil {
+			m.Stopped = true
+			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
+			return from, b.validateAuraMove()
+		}
 		start := m.Fraction
 		actual, err := b.payManeuver(scene, from, goal)
 		if err != nil {

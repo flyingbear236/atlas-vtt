@@ -813,6 +813,11 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	if moved && !scene.movementAllowed(old.FloorID, m.From, to, limits) {
 		return bad(movementBlockedIssue)
 	}
+	if moved {
+		if err := ss.checkMovementLinks(scene, old, to, "", c.at); err != nil {
+			return CharacterInstance{}, err
+		}
+	}
 	// Confirm ambiguous area entries independently of deduplication of grants.
 	var entered func(AreaEffect)
 	if preview != nil {

@@ -37,6 +37,8 @@ export function movementCrossingPlan(state,drag){
  const from=drag.combat.from,to=drag;
  if(from.x===to.x&&from.y===to.y)return {needed:false};
  const exact=()=>({needed:true,reusable:false,key:movementPreviewKey(drag)});
+ const character=state.tokens?.[drag.id]?.characterInstanceId;
+ if(character&&state.characterDisplays?.[character]?.movementLinked)return exact();
  const walls=state.movementWalls,areas=state.movementAreas;
  const covered=guide=>guide?.complete===true&&(!guide.region||[from,to].every(p=>p.x>=guide.region.left&&p.x<=guide.region.right&&p.y>=guide.region.top&&p.y<=guide.region.bottom));
  if((!drag.ignoreObstacles&&!covered(walls))||!covered(areas))return exact();

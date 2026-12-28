@@ -444,7 +444,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err := s.compileSheetPlan(&c); err != nil {
 		return err
 	}
-	actions, err := c.compileActionPlans(s.Registry.Actions, s.Registry.Stats)
+	actions, err := c.compileActionPlans(s.Registry.Actions, s.Registry.Stats, s.Registry.Effects)
 	if err != nil {
 		return err
 	}

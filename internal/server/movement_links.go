@@ -1,0 +1,236 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	defs "planar/internal/definition"
+	geom "planar/internal/geometry"
+)
+
+type movementLinkRule struct {
+	direction string
+	maxMeters float64
+	forced    string
+}
+
+func (r movementLinkRule) summary() string {
+	var parts []string
+	switch r.direction {
+	case "toward":
+		parts = append(parts, "Движение только к источнику")
+	case "away":
+		parts = append(parts, "Движение без приближения к источнику")
+	}
+	if r.maxMeters != 0 {
+		parts = append(parts, fmt.Sprintf("Дистанция до %g м", r.maxMeters))
+	}
+	switch r.forced {
+	case "stop":
+		parts = append(parts, "Действует при принудительном перемещении")
+	case "break":
+		parts = append(parts, "Принудительное нарушение снимает связь")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// Keep the two map representatives chosen by the action. A second token for
+// either character must neither inherit the restriction nor become its anchor.
+type movementLinkAddress struct {
+	Scene     string `json:"scene"`
+	Source    string `json:"source"`
+	Recipient string `json:"recipient"`
+}
+
+func parseMovementLink(raw any) (*movementLinkRule, error) {
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("movement_link must be a table")
+	}
+	if err := defs.CheckStepFields(fields, "direction max_distance_m forced"); err != nil {
+		return nil, err
+	}
+	rule := &movementLinkRule{}
+	if raw, ok := fields["direction"]; ok {
+		rule.direction, _ = raw.(string)
+		if rule.direction != "toward" && rule.direction != "away" {
+			return nil, fmt.Errorf("movement_link.direction must be toward or away")
+		}
+	}
+	if raw, ok := fields["max_distance_m"]; ok {
+		switch v := raw.(type) {
+		case int64:
+			rule.maxMeters = float64(v)
+		case float64:
+			rule.maxMeters = v
+		}
+		if !geom.ValidNumber(rule.maxMeters) || rule.maxMeters <= 0 {
+			return nil, fmt.Errorf("movement_link.max_distance_m must be positive")
+		}
+	}
+	if raw, ok := fields["forced"]; ok {
+		rule.forced, _ = raw.(string)
+		if rule.forced != "ignore" && rule.forced != "stop" && rule.forced != "break" {
+			return nil, fmt.Errorf("movement_link.forced must be ignore, stop or break")
+		}
+	}
+	if rule.direction == "" && rule.maxMeters == 0 {
+		return nil, fmt.Errorf("movement_link requires direction or max_distance_m")
+	}
+	return rule, nil
+}
+
+var (
+	errLinkToward = errors.New("Действующая связь разрешает только движение к источнику")
+	errLinkAway   = errors.New("Действующая связь запрещает приближаться к источнику")
+	errLinkRange  = errors.New("Действующая связь ограничивает дистанцию. Сократите путь или двигайтесь к источнику")
+	errLinkScale  = errors.New("Действующая связь ограничивает дистанцию. ГМ должен задать масштаб сцены")
+	errLinkTokens = errors.New("Для пространственной связи нужны два токена на одном этаже")
+)
+
+func isMovementLinkIssue(issue string) bool {
+	return issue == errLinkToward.Error() || issue == errLinkAway.Error() ||
+		issue == errLinkRange.Error() || issue == errLinkScale.Error()
+}
+
+func movementLinkTarget(scene *Scene, req ActionExecutionRequest) (movementLinkAddress, error) {
+	if scene == nil || req.Target == nil {
+		return movementLinkAddress{}, errLinkTokens
+	}
+	source, target := scene.Tokens[req.ActorTokenID], scene.Tokens[req.TargetTokenID]
+	if source.ID == "" || target.ID == "" || source.CharacterInstanceID == target.CharacterInstanceID ||
+		source.CharacterInstanceID != req.CharacterID || target.CharacterInstanceID != req.Target.CharacterID || source.FloorID != target.FloorID {
+		return movementLinkAddress{}, errLinkTokens
+	}
+	return movementLinkAddress{Scene: scene.ID, Source: source.ID, Recipient: target.ID}, nil
+}
+
+// A straight segment's squared distance to the source is convex. Its
+// derivative at the start/end detects a forbidden part even when the end
+// by itself would pass. For placement, only the two actual poses matter.
+func (r movementLinkRule) check(from, to, source geom.ScenePoint, scale float64, placement bool) error {
+	if from == to {
+		return nil
+	}
+	dx, dy := to.X-from.X, to.Y-from.Y
+	x, y := from.X-source.X, from.Y-source.Y
+	startSlope := x*dx + y*dy
+	endSlope := startSlope + dx*dx + dy*dy
+	if placement {
+		difference := startSlope + endSlope
+		startSlope, endSlope = difference, difference
+	}
+	const epsilon = 1e-9
+	if r.direction == "toward" && endSlope > epsilon {
+		return errLinkToward
+	}
+	if r.direction == "away" && startSlope < -epsilon {
+		return errLinkAway
+	}
+	if r.maxMeters > 0 {
+		if !geom.ValidNumber(scale) || scale <= 0 {
+			return errLinkScale
+		}
+		start, end := math.Hypot(x, y), math.Hypot(to.X-source.X, to.Y-source.Y)
+		if end*scale > r.maxMeters+epsilon && (start*scale <= r.maxMeters+epsilon || endSlope > epsilon) {
+			return errLinkRange
+		}
+	}
+	return nil
+}
+
+func (ss *Session) movementLinkRule(e TimedEffect) *movementLinkRule {
+	if e.MovementLink == nil || ss.Ruleset.Registry.mechanics == nil {
+		return nil
+	}
+	if def := ss.Ruleset.Registry.mechanics.effects[e.EffectID]; def != nil {
+		return def.movementLink
+	}
+	return nil
+}
+
+func (ss *Session) movementLinkActive(cid string) bool {
+	return len(ss.effectLinkSources[cid]) != 0 && slices.ContainsFunc(ss.CharacterInstances[cid].TimedEffects, func(e TimedEffect) bool {
+		return ss.movementLinkRule(e) != nil
+	})
+}
+
+func (ss *Session) npcMovementLinked(scene *Scene, token Token) bool {
+	return len(ss.effectLinkSources[token.CharacterInstanceID]) != 0 && slices.ContainsFunc(ss.CharacterInstances[token.CharacterInstanceID].TimedEffects, func(e TimedEffect) bool {
+		if ss.movementLinkRule(e) == nil || e.MovementLink.Scene != scene.ID || e.MovementLink.Recipient != token.ID {
+			return false
+		}
+		source := scene.Tokens[e.MovementLink.Source]
+		return source.ID != "" && source.FloorID == token.FloorID && source.CharacterInstanceID == e.Source.CharacterID
+	})
+}
+
+func (ss *Session) checkMovementLinks(scene *Scene, token Token, to geom.ScenePoint, cause string, at time.Time) error {
+	if len(ss.effectLinkSources[token.CharacterInstanceID]) == 0 || auraPoint(token) == to {
+		return nil
+	}
+	for _, e := range ss.CharacterInstances[token.CharacterInstanceID].TimedEffects {
+		rule := ss.movementLinkRule(e)
+		if rule == nil || e.MovementLink.Scene != scene.ID || e.MovementLink.Recipient != token.ID {
+			continue
+		}
+		if cause != "" && cause != "walk" && rule.forced != "stop" {
+			continue
+		}
+		source := scene.tokenAt(e.MovementLink.Source, at)
+		if source.ID == "" || source.CharacterInstanceID != e.Source.CharacterID || source.FloorID != token.FloorID {
+			continue
+		}
+		if err := rule.check(auraPoint(token), to, auraPoint(source), scene.MapTools.Calibration.MetersPerUnit, cause == "place"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Use the existing effect index and transaction. Only the exact addressed
+// grants are removed. A route candidate and an unpaid suffix cannot break a link.
+func (b *effectClockBatch) reconcileMovementLinks(scene *Scene, old, next Token, cause string) {
+	ss := b.ss
+	cid := old.CharacterInstanceID
+	departed := old.FloorID != next.FloorID || cid != next.CharacterInstanceID || next.ID == ""
+	forced := cause == "push" || cause == "pull" || cause == "place"
+	if cid == "" || !departed && !forced {
+		return
+	}
+	clear := func(recipient string, remove func(TimedEffect) bool) {
+		c := ss.CharacterInstances[recipient]
+		updated := filterTimedEffects(c, remove)
+		if len(updated.TimedEffects) != len(c.TimedEffects) {
+			b.stage(updated)
+		}
+	}
+	if len(ss.effectLinkSources[cid]) != 0 {
+		clear(cid, func(e TimedEffect) bool {
+			rule := ss.movementLinkRule(e)
+			if rule == nil || e.MovementLink.Scene != scene.ID || e.MovementLink.Recipient != old.ID {
+				return false
+			}
+			if departed {
+				return true
+			}
+			if rule.forced != "break" {
+				return false
+			}
+			source := scene.tokenAt(e.MovementLink.Source, b.clockTime)
+			return source.ID != "" && source.FloorID == old.FloorID && source.CharacterInstanceID == e.Source.CharacterID &&
+				rule.check(auraPoint(old), auraPoint(next), auraPoint(source), scene.MapTools.Calibration.MetersPerUnit, cause == "place") != nil
+		})
+	}
+	if departed {
+		for recipient := range ss.effectLinks[cid] {
+			clear(recipient, func(e TimedEffect) bool {
+				return e.MovementLink != nil && e.MovementLink.Scene == scene.ID && e.MovementLink.Source == old.ID && e.Source.CharacterID == cid
+			})
+		}
+	}
+}

@@ -10,6 +10,20 @@ function fixture(){
  const drag={id:'a',floorId:'f',sceneId:'s',x:30,y:40,combat:movementContext(state,token)};
  return {state,snapshot,drag};
 }
+test('a linked character needs a server route preview without anchor data',()=>{
+ const {state,snapshot,drag}=fixture();
+ assert.equal(movementCrossingPlan(state,drag).needed,false);
+ state.characterDisplays={hero:{movementLinked:true}};
+ const plan=movementCrossingPlan(state,drag);
+ assert.equal(plan.needed,true);
+ assert.equal(plan.reusable,false);
+ const reason='Действующая связь запрещает приближаться к источнику';
+ assert.equal(acceptMovementCrossingPreview(state,drag,{key:plan.key,generation:0},{result:{},reason}),true);
+ assert.equal(movementStatus(state,drag,snapshot,'f').reason,reason);
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
+ delete state.characterDisplays.hero;
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,true);
+});
 test('distance uses physical scale, rounds nonzero millimetres up, and ignores camera or display units',()=>{
  const p={x:0,y:0};assert.equal(movementCost(p,{x:30,y:40},.1),5000);assert.equal(movementCost(p,{x:30,y:0},.3048),9144);assert.equal(movementCost(p,{x:0.000001,y:0},.1),1);assert.equal(movementCost(p,p,.1),0);assert.equal(movementCost(p,{x:1,y:0},0),null);assert.equal(formatMovement(9144,{unit:'ft'}),'30 фт');assert.equal(formatMovement(9144,{unit:'cm'}),'914,4 см');
 });

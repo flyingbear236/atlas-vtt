@@ -1458,13 +1458,14 @@ stack = "unique"
 
 [effect.song_listener]
 name = "Под манящей песней"
-description = "Слушатель идёт к Гарпии и лишён действий. Успешный повторный спасбросок освобождает только его."
+description = "Слушатель лишён действий. При собственном перемещении весь отрезок должен вести к певице. Успешный повторный спасбросок освобождает только этого слушателя от песни этой певицы."
 tags = ["effect.modifier"]
 application = ["action"]
 target = "stat.song"
 formula = "true"
 stack = "unique"
 blocked_by = "effect.source_immunity"
+movement_link = {direction="toward"}
 
 [effect.mock_penalty]
 name = "Злая насмешка · помеха"
@@ -1533,7 +1534,7 @@ steps = [
   {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", description="Обязательный спасбросок без затрат. Успех даёт иммунитет к этой певице на сутки. При провале вы идёте к ней и теряете возможность действовать.", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="immune", name="Уже защищён", when="target.effect.source_immunity.from_actor", next="done"}, {id="saved", name="Иммунитет на сутки", when="result.saved", next="immune"}], otherwise={id="charm", name="Очарование", next="charmed"}},
   {id="immune", kind="apply", next="done", grant={effect="effect.source_immunity", duration=86400}, remove_effect="effect.song_listener", message="{target.name} сопротивляется, результат {result.test}. Иммунитет к этой гарпии на сутки."},
-  {id="charmed", kind="apply", next="done", message="{target.name} под песней. Идите к певице кратчайшим путём. Повторите проверку в конце хода, перед опасностью и при уроне от других.", grant={effect="effect.song_listener", duration=-1, parent="effect.song_active"}},
+  {id="charmed", kind="apply", next="done", message="{target.name} под песней. Выберите отрезок к певице. ГМ оценивает маршрут и назначает повторную проверку в конце хода, перед опасностью и при уроне от других.", grant={effect="effect.song_listener", duration=-1, parent="effect.song_active"}},
   {id="done", kind="finish"}
 ]
 
@@ -2749,15 +2750,41 @@ ui = {order=6, visibility="conditional", visible_when="stat.warding"}
 remove_effect = "effect.ward_focus"
 message = "{actor.name} прекращает концентрацию. Связанные обереги сняты."
 
+[effect.ward_dread]
+name = "Страх рубежа"
+description = "Нельзя добровольно приближаться к источнику. Можно отступить, действовать на месте или идти по маршруту, который не приближает к нему. Остальные последствия страха определяет ГМ."
+tags = ["effect.modifier"]
+application = ["action"]
+target = "stat.song"
+formula = "target"
+movement_link = {direction="away"}
+
+[action.ward_dread]
+name = "Страх рубежа"
+description = "Авторский приём. Цель в 30 футах делает спасбросок Мудрости СЛ 12. При провале она не может добровольно приближаться к магу до конца своего следующего хода."
+tags = ["action.cast"]
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="30", unit="ft"}
+spatial_category = "magic"
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать цель", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+steps = [
+  {id="target", kind="target", next="save"},
+  {id="save", kind="roll", next="result", name="Страх рубежа · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="12", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="result", kind="apply", next="done", grant={effect="effect.ward_dread", expires={at="turn_end", of="recipient", skip_current=true}, group="ward_dread", when="NOT result.saved"}, message="{target.name} · Спасбросок Мудрости {result.save} против 12. При провале нельзя приближаться к источнику."},
+  {id="done", kind="finish"}
+]
+
 [preset.ward_mage]
 name = "Маг рубежа"
-description = "В «Атаках» есть кислотный удар. Может толкать и перемещаться насквозь. В «Действиях» поддерживает обереги для нескольких участников. Делит с ними урон, проверяет концентрацию при потере хитов."
+description = "В «Атаках» есть кислотный удар. Может толкать и перемещаться насквозь. В «Действиях» доступны обереги и авторский приём «Страх рубежа». Делит урон оберегов, проверяет концентрацию при потере хитов."
 appearance = { species="human", outfit="none" }
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.hits.base = 24
 stat.speed.base = 30
-actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike"]
+actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_dread"]
 
 [preset.clay_golem]
 name = "Глиняный голем"
@@ -2946,7 +2973,7 @@ actions = ["action.common", "action.dragon_charm"]
 [preset.harpy]
 name = "Гарпия"
 appearance = { species="angel", gender="female", variation="bronze", outfit="atlas.medieval.bandit:crow" }
-description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. Суточный иммунитет привязан к певице. ГМ ведёт концентрацию и маршрут. «Прекратить песню» освобождает всех слушателей этой певицы."
+description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. Суточный иммунитет привязан к певице. Под песней допустимы только отрезки движения к певице. ГМ ведёт концентрацию, опасности и выбор пути. «Прекратить песню» освобождает всех слушателей этой певицы."
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.str.base = 12

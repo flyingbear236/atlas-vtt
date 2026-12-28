@@ -450,7 +450,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			revision = current.Revision
 		}
 		response := map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "error": r.Error, "revision": revision, "sceneId": sceneID}
-		if r.Error == movementBlockedIssue || r.Error == errCombatTokenState.Error() {
+		if r.Error == movementBlockedIssue || r.Error == errCombatTokenState.Error() || isMovementLinkIssue(r.Error) {
 			response["errorCode"] = movementBlockedErrorCode
 			if r.Error == errCombatTokenState.Error() && c.Type == "final" && ss.CombatSceneID != sceneID {
 				if current := ss.Scenes[sceneID]; current != nil {
@@ -768,6 +768,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan, ignoreAreas: !player, ignoreObstacles: !player && c.IgnoreObstacles}
 			if !scene.movementAllowed(old.FloorID, from, to, limits) {
 				issue = movementBlockedIssue
+				break
+			}
+			if err := ss.checkMovementLinks(scene, old, to, "", c.at); err != nil {
+				issue = err.Error()
 				break
 			}
 			if realtimeMove {
@@ -1123,6 +1127,22 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				issue = err.Error()
 			}
 		}
+	}
+	if issue == "" && exists && (kind == "delete" || old.FloorID != t.FloorID || old.CharacterInstanceID != t.CharacterInstanceID ||
+		moveEffects != nil && moveEffects.maneuver != nil && moveEffects.maneuver.Cause != nil) &&
+		(len(ss.effectLinkSources[old.CharacterInstanceID]) != 0 || len(ss.effectLinks[old.CharacterInstanceID]) != 0) {
+		if moveEffects == nil {
+			moveEffects = &effectClockBatch{ss: ss, clockTime: c.at}
+		}
+		cause, next := "", t
+		if kind == "delete" {
+			next = Token{}
+		}
+		if m := moveEffects.maneuver; m != nil && m.Cause != nil {
+			cause = m.Cause.Kind
+		}
+		moveEffects.reconcileMovementLinks(scene, old, next, cause)
+		characterStateChanged = characterStateChanged || len(moveEffects.changed) != 0
 	}
 	if issue == "" && poseChanged && ss.sceneHasAreaModifiers(scene) {
 		if moveEffects == nil {
@@ -1488,7 +1508,11 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			}
 		}
 		if stoppedByState {
-			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": t.ID, "floorId": t.FloorID, "x": t.X, "y": t.Y, "message": errCombatTokenState.Error(), "stateBlocked": true})
+			reason := errCombatTokenState
+			if moveEffects != nil && moveEffects.movementLinkStop != nil {
+				reason = moveEffects.movementLinkStop
+			}
+			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": t.ID, "floorId": t.FloorID, "x": t.X, "y": t.Y, "message": reason.Error(), "stateBlocked": reason == errCombatTokenState})
 		}
 		if moveEffects != nil {
 			now := time.Now()
@@ -1521,7 +1545,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.refreshCharacterWatches(ss, nil, true)
 		}
 	} else if issue != "" && c.Seq == 0 && issue != staleMotionIssue {
-		if (issue == movementBlockedIssue || issue == errCombatTokenState.Error()) && exists {
+		if (issue == movementBlockedIssue || issue == errCombatTokenState.Error() || isMovementLinkIssue(issue)) && exists {
 			// Preview rejections are expected while a pointer presses against a
 			// boundary. Return only the authoritative position: a full snapshot on
 			// every pointer move is both disruptive and unnecessarily expensive.
@@ -1746,6 +1770,11 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	}
 	var editErr error
 	departures := effectClockBatch{ss: ss, clockTime: c.at}
+	if issue == "" && c.Type == "sceneDelete" {
+		for _, token := range previousScene.Tokens {
+			departures.reconcileMovementLinks(previousScene, token, Token{}, "")
+		}
+	}
 	for _, cid := range defs.SortedIDs(collectedCharacters) {
 		if ss.CharacterInstances[cid].ID == "" {
 			if editErr = departures.reconcileEffectSource(cid); editErr != nil {

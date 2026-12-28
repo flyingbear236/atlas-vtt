@@ -434,7 +434,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		r.version = scene.npcVersion
 		s.markNPCPlan(r)
 	}()
-	if t.ID == "" || !ss.auraNPC(t) || ss.tokenStateBlockError(t) != nil {
+	if t.ID == "" || !ss.auraNPC(t) || ss.tokenStateBlockError(t) != nil || ss.npcMovementLinked(scene, t) {
 		s.closeNPC(r)
 		return
 	}

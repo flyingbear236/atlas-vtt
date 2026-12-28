@@ -12,6 +12,7 @@ import (
 )
 
 type compiledAction struct {
+	movementLink                bool
 	impacts                     []impactCall
 	effectParents               map[string]bool
 	movement                    *actionMovementRule
@@ -195,7 +196,7 @@ type messagePart struct {
 	ref  *exprNode
 }
 
-func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDefinition, stats map[string]defs.StatDefinition) (map[string]compiledAction, error) {
+func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDefinition, stats map[string]defs.StatDefinition, effects map[string]*defs.RulesetFields) (map[string]compiledAction, error) {
 	plans := map[string]compiledAction{}
 	for _, id := range defs.SortedIDs(definitions) {
 		def := definitions[id]
@@ -518,6 +519,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			if plan.reaction != nil && plan.reaction.Trigger != "before_exit" && !reactionFrameSupported(plan) {
 				return nil, fmt.Errorf("%s: unsupported reaction action", owner)
 			}
+			plan.markMovementLink(effects)
 			plans[id] = plan
 			continue
 		}
@@ -542,9 +544,18 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		if plan.reaction != nil && !reactionFrameSupported(plan) {
 			return nil, fmt.Errorf("%s: unsupported reaction action", owner)
 		}
+		plan.markMovementLink(effects)
 		plans[id] = plan
 	}
 	return plans, nil
+}
+
+func (a *compiledAction) markMovementLink(effects map[string]*defs.RulesetFields) {
+	eachItemConsequence(*a, func(block actionConsequences, _ bool) {
+		if block.grant != nil && effects[block.grant.effectID] != nil {
+			a.movementLink = a.movementLink || effects[block.grant.effectID].Values()["movement_link"] != nil
+		}
+	})
 }
 
 func (c *expressionCompiler) compileActionConsequences(site expressionSite, prefix string, fields map[string]any) (actionConsequences, error) {

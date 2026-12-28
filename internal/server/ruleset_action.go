@@ -162,6 +162,11 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	if err := run.checkTargetAdmission(action); err != nil {
 		return run.failure("target", err)
 	}
+	if action.movementLink {
+		if _, err := movementLinkTarget(session.Scenes[sceneID], req); err != nil {
+			return run.failure("target", err)
+		}
+	}
 	if action.movement != nil {
 		if call != nil {
 			return run.failure("movement", errRuleMovement)
@@ -561,7 +566,10 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	}
 	r.session, r.registry = session, registry
 	if plan.targetNeighbor != nil {
-		r.request, r.neighbor = req, plan.targetNeighbor
+		r.neighbor = plan.targetNeighbor
+	}
+	if plan.targetNeighbor != nil || plan.movementLink {
+		r.request = req
 	}
 	r.actorState = state
 	r.refs = map[string]ActionInstanceRef{"actor": {CharacterID: actor.ID}}

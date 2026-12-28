@@ -26,6 +26,7 @@ type EffectGrant struct {
 }
 
 type compiledEffect struct {
+	movementLink                                  *movementLinkRule
 	impact                                        *effectImpact
 	spend                                         effectSpend
 	threat                                        bool
@@ -54,6 +55,9 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
 		if f["spend_on"] != nil {
 			e.spend, _ = parseEffectSpend(f["spend_on"])
+		}
+		if f["movement_link"] != nil {
+			e.movementLink, _ = parseMovementLink(f["movement_link"])
 		}
 		e.threat = f["threat"] == true
 		if ref, ok := f["blocked_by"].(string); ok {
@@ -415,6 +419,8 @@ type TimedEffect struct {
 	SourceFields  capturedFields    `json:"sourceFields,omitempty" toml:"source_fields,omitempty"`
 	Paused        bool              `json:"paused,omitempty" toml:"paused,omitempty"`
 	anchor        time.Time         // monotonic, never persisted
+
+	MovementLink *movementLinkAddress `json:"movementLink,omitempty" toml:"movement_link,omitempty"`
 }
 
 func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
@@ -579,6 +585,13 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 	}
 	e := TimedEffect{ID: id(), EffectID: g.effectID, Recipient: ref.CharacterID, Source: source,
 		RemainingMS: ms, Group: g.group, WhileEquipped: g.whileEquipped, Deadline: deadline}
+	if def.movementLink != nil {
+		address, err := movementLinkTarget(r.session.Scenes[r.plan.SceneID], r.request)
+		if err != nil {
+			return err
+		}
+		e.MovementLink = &address
+	}
 	if g.clock != nil {
 		var err error
 		e.Clock, err = g.clock.bind(r.session, r.plan.SceneID, source.CharacterID, ref.CharacterID)

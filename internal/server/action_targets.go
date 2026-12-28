@@ -259,6 +259,11 @@ func targetSearchRegion(view *SceneRegion, actor Token, radius float64) *SceneRe
 // prepared the source without a target. Resolve the individual path before
 // deciding whether that actor projection still applies.
 func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest, rangeChecked bool) error {
+	if plan.movementLink {
+		if _, err := movementLinkTarget(scene, req); err != nil {
+			return err
+		}
+	}
 	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap}
 	if plan.targetNeighbor != nil {
 		probe.request, probe.neighbor = req, plan.targetNeighbor

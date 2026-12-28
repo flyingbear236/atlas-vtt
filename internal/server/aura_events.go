@@ -373,6 +373,10 @@ func (b *effectClockBatch) applyAuraMove(scene *Scene, path auraPath, events []a
 			fraction = events[0].Fraction
 		}
 		next := path.at(fraction)
+		if err := b.ss.checkMovementLinks(scene, old, auraPoint(next), "", b.clockTime); err != nil {
+			b.movementLinkStop = err
+			return old, true, b.validateAuraMove()
+		}
 		hits, err := movementCrossingsAt(b.ss, scene, old.FloorID, auraPoint(old), auraPoint(next), ignore, true)
 		if err != nil {
 			return old, false, err

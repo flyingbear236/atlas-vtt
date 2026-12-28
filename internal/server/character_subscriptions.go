@@ -521,7 +521,7 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				if def.sourceScope {
 					view.Scope = "source"
 				}
-				if timedEffectIsSuppressed(active, def, e) {
+				if e.MovementLink == nil && timedEffectIsSuppressed(active, def, e) {
 					view.Status, view.State = "Не складывается (unique)", "inactive"
 				}
 				if !e.Paused && view.State == "active" && (view.Condition != "" || def.needsSource || def.needsTarget || def.sourceScope) {
@@ -531,7 +531,9 @@ func timedEffectsForSheet(session *Session, member *Member, instance CharacterIn
 				for _, target := range def.targets {
 					names = append(names, timedEffectTargetName(registry, target))
 				}
-				if def.additiveEditable {
+				if e.MovementLink != nil && def.movementLink != nil {
+					view.Mechanic = def.movementLink.summary()
+				} else if def.additiveEditable {
 					value := def.additiveValue
 					view.Value = &value
 					view.Mechanic = fmt.Sprintf("%s: %+d", strings.Join(names, ", "), def.additiveValue)

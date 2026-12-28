@@ -1130,6 +1130,22 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.publishEffectiveImpacts(session, changes, m.entry.ExecutionID, m.entry.CharacterID, target, &m.entry, &batchImpactProjection{attack: m.attack})
 	}
 	if len(m.changed) > 0 {
+		if session.sim != nil && m.plan.grantedLink {
+			// A newly bound NPC may still have a published autonomous route.
+			// Checkpoint it at the action before its next scheduled segment.
+			var linked map[string]bool
+			for cid := range m.changed {
+				if session.movementLinkActive(cid) {
+					if linked == nil {
+						linked = map[string]bool{}
+					}
+					linked[cid] = false
+				}
+			}
+			if len(linked) > 0 {
+				s.refreshNPCsAfterClock(&effectClockBatch{ss: session, changed: linked}, time.Now())
+			}
+		}
 		renamed := map[string]bool{}
 		for _, change := range m.plan.Changes {
 			if change.Instance.ItemID == "" && (change.Field == "name" || strings.HasPrefix(change.Field, "appearance.")) {

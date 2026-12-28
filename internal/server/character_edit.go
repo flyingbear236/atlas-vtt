@@ -390,6 +390,8 @@ type CharacterDisplay struct {
 	Resources    map[string]EffectiveResource `json:"resources"`
 	CombatStatus *CombatStatus                `json:"combatStatus,omitempty"`
 	EffectNames  *tokenEffectNames            `json:"effectNames,omitempty"`
+
+	MovementLinked bool `json:"movementLinked,omitempty"`
 }
 
 func cloneResourceOverlayConfig(config []ResourceOverlayConfig) []ResourceOverlayConfig {
@@ -557,8 +559,9 @@ func characterDisplaysForViewer(session *Session, registry EffectiveRegistry, to
 		if display, exists := characterDisplayForCombatRules(session, registry, characterID, rules); exists {
 			if inspect {
 				display.EffectNames = tokenEffectNamesForCharacter(registry, session.CharacterInstances[characterID])
+				display.MovementLinked = session.movementLinkActive(characterID)
 			}
-			if !shared && display.EffectNames == nil {
+			if !shared && display.EffectNames == nil && !display.MovementLinked {
 				continue
 			}
 			displays[characterID] = display
@@ -747,6 +750,7 @@ func (s *Server) publishCharacterDisplayChangedWithIDs(session *Session, changed
 						effectNames[characterID] = names
 					}
 					display.EffectNames = names
+					display.MovementLinked = session.movementLinkActive(characterID)
 				}
 				message := map[string]any{"type": "characterDisplayChanged", "sceneId": peer.sceneID, "characterId": characterID, "display": display}
 				if v := executionFor(characterID); v != "" {
