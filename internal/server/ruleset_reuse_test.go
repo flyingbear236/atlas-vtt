@@ -276,7 +276,7 @@ func TestWorkingDNDSkipsLocalDamageBranch(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(source string) string {
-		const condition = "source.ambush AND stat.ambush AND result.position.edge > 0"
+		const condition = "source.ambush AND stat.ambush AND local.edge > 0"
 		changed := strings.Replace(source, condition, "1 / stat.edge > 0", 1)
 		if changed == source {
 			t.Fatal("damage local was not replaced")

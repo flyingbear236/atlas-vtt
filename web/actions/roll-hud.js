@@ -121,6 +121,7 @@ function cueFor(p,requests){
  if(p.maneuver&&p.stepKind==='roll'&&p.canContinue)return p.stepId==='roll'?'Обязательная проверка':'Ваш бросок';
  if(p.maneuver)return p.canContinue?'Ваше решение':'Ждём ответа';
  if(p.decision)return p.canContinue?'Ваше решение':p.decision.role==='target'?'Ждём решения цели':'Ждём решения исполнителя';
+ if(p.stepKind==='check'&&p.characterId&&p.check?.sides.length===1&&requests[0]?.role==='target')return 'Бросок цели';
  if(requests.length||p.canContinue)return p.stepKind==='reroll'?'Ваше решение':'Ваш бросок';
  const actor=p.rolls?.at(-1)?.check?.sides.find(side=>side.role==='actor');
  if(!p.check&&actor)return 'Ждём · '+actor.name;
@@ -328,7 +329,7 @@ function content(p,section,add,portrait,card){
    section.append(el('p',requests.length?'Броски независимы. При равенстве выигрывает '+tie.name+'.':'Результаты откроются после двух бросков.'));
   }
   for(const s of requests){
-   const label=requests.length>1?s.name:s.label;
+   const label=!duel&&p.characterId&&s.role==='target'?'Бросить за цель':requests.length>1?s.name:s.label;
    add(choices,[label,formula(s)].filter(Boolean).join(' · '),'',s.requestId,requests.length>1);
   }
   if(p.canCancel)add(choices,'Отменить действие','','',true,true);

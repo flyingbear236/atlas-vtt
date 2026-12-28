@@ -1384,6 +1384,7 @@ outcomes = [
 
 [effect.source_immunity]
 name = "Иммунитет к очарованию этого источника"
+tags = ["effect.modifier"]
 description = "Защищает от очарования, исходящего от этого экземпляра."
 application = ["action"]
 target = "stat.song"
@@ -1392,6 +1393,7 @@ priority = 21
 
 [effect.source_charm]
 name = "Очарование источника"
+tags = ["effect.modifier"]
 description = "Нельзя атаковать того, кто наложил эффект. Остальные цели проверяются по обычным правилам."
 application = ["action", "area"]
 target = "stat.song"
@@ -1472,7 +1474,7 @@ spatial_category = "sound"
 modes.use = {name="Слушатель", cost={}, requirements=[{when="stat.singing", message="Сначала начните петь."}]}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", description="Обязательный спасбросок без затрат. Успех даёт иммунитет к этой певице на сутки. При провале вы идёте к ней и теряете возможность действовать.", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
   {id="resist", kind="branch", cases=[{id="immune", name="Уже защищён", when="target.effect.source_immunity.from_actor", next="done"}, {id="saved", name="Иммунитет на сутки", when="result.saved", next="immune"}], otherwise={id="charm", name="Очарование", next="charmed"}},
   {id="immune", kind="apply", next="done", grant={effect="effect.source_immunity", duration=86400}, remove_effect="effect.song_listener", message="{target.name} сопротивляется, результат {result.test}. Иммунитет к этой гарпии на сутки."},
   {id="charmed", kind="apply", next="done", message="{target.name} под песней. Идите к певице кратчайшим путём. Повторите проверку в конце хода, перед опасностью и при уроне от других.", grant={effect="effect.song_listener", duration=-1, parent="effect.song_active"}},
@@ -1513,7 +1515,7 @@ apply = [
 name = "Условия попадания"
 call_only = true
 params = {distance="text"}
-returns = {adv="boolean", dis="boolean", edge="number", close_crit="boolean"}
+returns = {adv="boolean", dis="boolean", close_crit="boolean"}
 target = "select(character)"
 spatial = false
 steps = [
@@ -1535,10 +1537,10 @@ steps = [
     {id="threatened", name="До 5 футов · враг мешает стрельбе", next="contested"},
     {id="clear", name="До 5 футов · никто не мешает", next="close"}
   ]},
-  {id="normal", kind="finish", output={adv="result.adv", dis="result.dis", edge="if(result.adv, 1, 0) - if(result.dis, 1, 0)", close_crit=false}},
-  {id="distant", kind="finish", output={adv="result.adv", dis=true, edge="if(result.adv, 0, -1)", close_crit=false}},
-  {id="contested", kind="finish", output={adv=true, dis=true, edge=0, close_crit="target.stat.hp.current <= 0"}},
-  {id="close", kind="finish", output={adv=true, dis="result.dis", edge="if(result.dis, 0, 1)", close_crit="target.stat.hp.current <= 0"}}
+  {id="normal", kind="finish", output={adv="result.adv", dis="result.dis", close_crit=false}},
+  {id="distant", kind="finish", output={adv="result.adv", dis=true, close_crit=false}},
+  {id="contested", kind="finish", output={adv=true, dis=true, close_crit="target.stat.hp.current <= 0"}},
+  {id="close", kind="finish", output={adv=true, dis="result.dis", close_crit="target.stat.hp.current <= 0"}}
 ]
 
 [action.bite]
@@ -2754,10 +2756,10 @@ ui = {tab="actions", section="Тактика", view="list"}
 modes.use = {name="Взгляд", cost={act=1}}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", next="resist", name="Взгляд · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved"}},
+  {id="test", kind="roll", next="resist", name="Взгляд · Мудрость", description="Обязательный спасбросок без затрат. При провале нельзя атаковать этого дракона. Успех даёт иммунитет к его взгляду на сутки.", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved"}},
   {id="resist", kind="branch", cases=[{id="protected", name="Иммунитет", when="target.effect.source_immunity.from_actor", next="done", message="Очарование не действует."}, {id="saved", name="Сопротивление", when="result.saved", next="immune"}], otherwise={id="charmed", name="Очарование", next="charm"}},
-  {id="immune", kind="apply", next="done", grant={effect="effect.source_immunity", duration=86400}, message="Взгляд не подействовал. Иммунитет к этому дракону на сутки."},
-  {id="charm", kind="apply", next="done", grant={effect="effect.source_charm", duration=86400}, message="Взгляд подействовал. Нельзя атаковать этого дракона."},
+  {id="immune", kind="apply", next="done", remove_effect="effect.source_charm", grant={effect="effect.source_immunity", duration=86400}, message="Взгляд не подействовал. Иммунитет к этому дракону на сутки."},
+  {id="charm", kind="apply", next="done", remove_effect="effect.source_charm", grant={effect="effect.source_charm", duration=86400}, message="Взгляд подействовал. Нельзя атаковать этого дракона."},
   {id="done", kind="finish"}
 ]
 
@@ -2773,7 +2775,7 @@ actions = ["action.common", "action.dragon_charm"]
 [preset.harpy]
 name = "Гарпия"
 appearance = { species="angel", gender="female", variation="bronze", outfit="atlas.medieval.bandit:crow" }
-description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. Суточный иммунитет привязан к певице. ГМ ведёт концентрацию, маршрут и снимает песню и отметку очарования при окончании."
+description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. Суточный иммунитет привязан к певице. ГМ ведёт концентрацию и маршрут. «Прекратить песню» освобождает всех слушателей этой певицы."
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.str.base = 12
@@ -2879,7 +2881,8 @@ range = {formula="5", unit="ft"}
 spatial_category = "melee"
 cost = {reaction=1}
 reaction = {trigger="check", only=true, targets="recipient", kind="attack", effect="reply", when="success", strategy="actor", radius=1.524, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=15}
-roll = "1d20 + 5"
+roll_info = {kind="attack", face=true}
+roll = "keep_die(1d20, if(target.stat.guiding OR target.effect.vex_mark.from_actor, 1, 0) - if(stat.hindered, 1, 0)) + 5"
 outcomes = [
   {id="hit", name="Попадание", when="roll == 25 OR (roll > 6 AND roll >= target.stat.ac)", message="{actor.name} · ответный удар по цели {target.name}. Атака {roll}, рубящий урон 7.", apply=[{path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND target.stat.hp.current <= 7)"}, {path="target.stat.hp.current", formula="max(0, value - 7)"}]},
   {id="miss", name="Промах", animation="miss", message="{actor.name} · ответный удар по цели {target.name}. Атака {roll}, промах."}

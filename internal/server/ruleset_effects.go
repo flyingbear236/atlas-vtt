@@ -563,9 +563,9 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		return fmt.Errorf("Для эффекта нужен экипированный предмет")
 	}
 	if g.parent != "" {
-		e.ParentID = r.activeEffectParent(source, g.parent)
+		e.ParentID = r.effectCharacter(source.CharacterID).activeEffectParent(r.registry, source, g.parent)
 		if e.ParentID == "" || r.result.progress != nil && e.ParentID != r.result.progress.EffectParents[g.parentKey()] {
-			return fmt.Errorf("Действие источника уже завершилось")
+			return errEffectParentEnded
 		}
 		r.clearTimedEffects(ref.CharacterID, func(old TimedEffect) bool {
 			return old.Source == source && old.ParentID == e.ParentID && old.EffectID == e.EffectID

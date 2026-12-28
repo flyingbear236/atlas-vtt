@@ -45,7 +45,7 @@ func setupReplyCombat(t *testing.T, f diceCommandFixture, rs RulesetSnapshot, ac
 func TestRecipientCheck(t *testing.T) {
 	base := newDiceCommandFixture(t)
 	rs := loadWorkingDND(t, base)
-	for _, name := range []string{"parry", "decline", "miss", "auto", "late", "manual", "critical"} {
+	for _, name := range []string{"parry", "decline", "miss", "auto", "late", "manual", "critical", "marked"} {
 		t.Run(name, func(t *testing.T) {
 			f := newDiceCommandFixture(t)
 			s, ss := f.server, f.session
@@ -59,15 +59,24 @@ func TestRecipientCheck(t *testing.T) {
 			if name == "critical" {
 				dice = []int{19, 0, 0, 0, 0, 0}
 			}
-			reply := name == "miss" || name == "auto" || name == "late" || name == "manual"
+			reply := name == "miss" || name == "auto" || name == "late" || name == "manual" || name == "marked"
 			if reply {
 				dice = []int{1, 0, 17}
+			}
+			if name == "marked" {
+				dice = []int{1, 0, 0, 17}
 			}
 			req := setupReplyCombat(t, f, rs, "bow", dice...)
 			r1Resource(f, "commander", "hp", 52)
 			r1Resource(f, "iska", "hp", 10)
 			c := ss.CharacterInstances["iska"]
+			if name == "marked" {
+				c.TimedEffects = []TimedEffect{{ID: id(), EffectID: "bolt_mark", Source: ActionInstanceRef{CharacterID: "mira"}, Recipient: c.ID, RemainingMS: -1}}
+			}
 			ss.CharacterInstances["iska"] = WithStatOverride(c, "edge", defs.IntegerStatValue(1))
+			if name == "marked" {
+				ss.trackTimedCharacter(c.ID, time.Now())
+			}
 			if name == "parry" || name == "decline" {
 				dndIskaAction(t, f, "common.sneak_choice")
 			}
@@ -143,6 +152,9 @@ func TestRecipientCheck(t *testing.T) {
 			if p.Status != "completed" || f.rng.next != len(dice) || a.ResourceCurrent["ammo"].Integer() != 19 || a.ResourceCurrent["act"].Integer() != 0 ||
 				spent != (name != "decline" && name != "critical") || extra && a.Materialized.Stats["sneak_turn"].String() != "" && spent {
 				t.Fatal(name, p.Status, f.rng.next, a.ResourceCurrent, b.ResourceCurrent)
+			}
+			if name == "marked" && len(a.TimedEffects) != 0 {
+				t.Fatal("counterattack left the light mark on the attacker")
 			}
 			if reply && a.ResourceCurrent["hp"].Integer() != 3 {
 				t.Fatal("missing counterattack")

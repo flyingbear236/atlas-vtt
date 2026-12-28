@@ -282,6 +282,72 @@ name = "Recipient B"
 	}
 }
 
+func TestLinkedSpendWithinAction(t *testing.T) {
+	ss, member := executorSession(t)
+	rules, err := ParseRulesetTOML([]byte(`
+[stat.rating]
+default = 0
+[stat.energy]
+resource = true
+default = 5
+[effect.boost]
+application = ["action"]
+target = "stat.rating"
+formula = "target + 1"
+spend_on = {roll="strike", recipient="target"}
+[action.mark]
+target = "select(character)"
+grant = {effect="effect.boost", duration=30}
+apply = {path="target.stat.energy.current", formula="value - 1"}
+[action.pair]
+target = "select(character)"
+steps = [
+  {id="target", kind="target", next="first"},
+  {id="first", name="First", kind="roll", roll_info={kind="strike"}, formula="1d6 + target.stat.rating", next="second"},
+  {id="second", name="Second", kind="roll", roll_info={kind="strike"}, formula="1d6 + target.stat.rating + if(target.effect.boost.any, 1, 0)", next="debit"},
+  {id="debit", kind="apply", apply={path="target.stat.energy.current", formula="value - 1"}, next="done"},
+  {id="done", kind="finish"}
+]
+[character.hero]
+actions = ["action.mark", "action.pair"]
+[character.goblin]
+name = "Recipient"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rules
+	reg, err := rollRegistry(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.CharacterInstances, err = seedRulesetCharacters(nil, nil, rules, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ActionExecutionRequest{ActionID: "mark", CharacterID: "hero", Target: &ActionInstanceRef{CharacterID: "goblin"}}
+	mark, err := ExecuteRulesetAction(ss, "arena", member, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.CharacterInstances["goblin"] = mark.Plan.replacements["goblin"]
+	ss.trackTimedCharacter("goblin", time.Now())
+	req.ActionID = "pair"
+	pair, err := ExecuteRulesetAction(ss, "arena", member, req, &deterministicDiceRNG{values: []int{0, 0}, failAt: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before := ss.CharacterInstances["goblin"]; before.ResourceCurrent["energy"].Integer() != 4 || len(before.TimedEffects) != 1 {
+		t.Error("uncommitted action changed the live recipient", before.ResourceCurrent)
+	}
+	if after := pair.Plan.replacements["goblin"]; after.ResourceCurrent["energy"].Integer() != 3 || len(after.TimedEffects) != 0 {
+		t.Error("incorrect staged payment or spend", after)
+	}
+	if rolls := pair.progress.Rolls; len(rolls) != 2 || rolls[0].Total != "2" || rolls[1].Total != "1" {
+		t.Error("one-use effect contributed to a later roll", rolls)
+	}
+}
+
 func TestLinkedDNDSongAndAttackRoll(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
@@ -401,6 +467,7 @@ func TestLinkedDNDPendingListenerKeepsParent(t *testing.T) {
 	listen := &ActionExecutionRequest{CharacterID: "harpy", ActorTokenID: "token-a", ActionID: "siren.listener", ModeID: "use",
 		Target: &ActionInstanceRef{CharacterID: "iska"}, TargetTokenID: "victim"}
 	pending := checkCommand(t, f, "gm", listen, nil)
+	answer := checkReply(t, checkViewFor(f, pending, "alice"), "target", "")
 	root := ss.CharacterInstances["harpy"].TimedEffects[0].ID
 	if pending.EffectParents["song_active"] != root {
 		t.Fatal("the pending check did not retain the exact instance")
@@ -428,11 +495,14 @@ func TestLinkedDNDPendingListenerKeepsParent(t *testing.T) {
 		t.Fatal("the checkpoint did not preserve the old and new identities independently")
 	}
 	f.rng.values = []int{0}
-	answer := checkReply(t, checkViewFor(f, pending, "alice"), "target", "")
+	if checkViewFor(f, pending, "alice") != nil || checkViewFor(f, pending, "gm") != nil {
+		t.Fatal("a replaced song still invites the listener to roll")
+	}
 	if response, err := r1Prepare(f, "alice", nil, answer); err == nil {
 		response.apply(ss)
 	}
-	if len(ss.CharacterInstances["iska"].TimedEffects) != 0 || f.rng.next != 0 {
+	reopened.expireSessionActions(ss, time.Now())
+	if len(ss.PendingActions) != 0 || len(ss.CharacterInstances["iska"].TimedEffects) != 0 || f.rng.next != 0 {
 		t.Fatal("answering a stale check attached the listener to a later song")
 	}
 }

@@ -17,6 +17,7 @@ var (
 	errActionStepChoice    = errors.New("выберите один из предложенных вариантов")
 	errActionTargetNeeded  = errors.New("выберите цель действия")
 	errActionGMOnly        = errors.New("Для этого действия нужны права ГМа")
+	errEffectParentEnded   = errors.New("Действие источника уже завершилось")
 )
 
 func isPublicProgressError(message string) bool {
@@ -48,6 +49,9 @@ func actionInterruptionReason(err error, fallback string) string {
 	}
 	if errors.Is(err, errActionOutOfRange) {
 		return errActionOutOfRange.Error()
+	}
+	if errors.Is(err, errEffectParentEnded) {
+		return errEffectParentEnded.Error()
 	}
 	return fallback
 }
@@ -84,6 +88,9 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 		if item, ok := findInventoryItem(instance, req.SourceID); !ok || !item.Equipped || current.SourceObject != "" && item.ObjectID != current.SourceObject {
 			return "Источник действия недоступен"
 		}
+	}
+	if current.effectParentEnded(session) {
+		return errEffectParentEnded.Error()
 	}
 	if req.Target != nil {
 		if req.Target.DoorID != "" {
@@ -545,7 +552,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		if step.kind != "roll" {
 			return nil
 		}
-		view := &actionProgressView{Help: early, ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, Description: step.description, BlocksTurn: current.InCombat, CanCancel: new(bool)}
+		view := &actionProgressView{Help: early, ID: current.ID, Version: current.Version, Name: active.ActionName, StepID: step.id, PhaseID: step.id, StepName: step.name, StepKind: step.kind, Description: a.rollDescription(active, step), BlocksTurn: current.InCombat, CanCancel: new(bool)}
 		if active.Check != nil {
 			a.projectCheck(active, step, view)
 			for _, side := range active.Check.Sides {
@@ -582,7 +589,7 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		a.projectCheck(active, step, view)
 	}
 	if step.kind == "roll" {
-		view.Description = step.description
+		view.Description = a.rollDescription(active, step)
 		view.Threshold = fixedRollThreshold(action, step)
 		if t := a.scene.Tokens[active.Request.ActorTokenID]; t.ID != "" && a.seesTargetToken(t) {
 			view.ActorTokenID = t.ID
@@ -640,6 +647,22 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	}
 	appendProgressPayment(view, current, session)
 	return view
+}
+
+func (a actionAudience) rollDescription(active *actionProgress, step actionStep) string {
+	check := active.Check
+	if step.description == "" || check == nil || len(check.Sides) != 1 || check.Sides[0].Die.Role != "target" || active.OffMap {
+		return step.description
+	}
+	token := a.scene.Tokens[active.Request.ActorTokenID]
+	if token.ID == "" || token.CharacterInstanceID != active.Request.CharacterID || !a.seesTargetToken(token) {
+		return step.description
+	}
+	name := token.Name
+	if name == "" {
+		name = a.session.CharacterInstances[token.CharacterInstanceID].Name
+	}
+	return name + " → " + check.Sides[0].Die.Name + ". " + step.description
 }
 
 func appendProgressPayment(view *actionProgressView, current *actionProgress, session *Session) {

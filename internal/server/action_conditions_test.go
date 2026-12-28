@@ -47,6 +47,9 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	placeConditionToken(f, "token-a", "harpy", "gm", 50, 60)
 	placeConditionToken(f, "victim", "iska", "alice", 52, 60)
 	placeConditionToken(f, "second", "harpy_two", "gm", 54, 60)
+	hidden := placeConditionToken(f, "hidden-copy", "harpy_two", "gm", 54, 61)
+	hidden.Hidden = true
+	f.sceneA.Tokens[hidden.ID] = hidden
 	placeConditionToken(f, "dragon-a", "dragon_demo", "gm", 52, 58)
 	placeConditionToken(f, "dragon-b", "dragon_two", "gm", 52, 62)
 	setupConditionMap(f)
@@ -110,7 +113,11 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	attack := ActionExecutionRequest{ActionID: "weapon_melee", CharacterID: "iska", ActorTokenID: "victim", SourceID: "shortsword_one", ModeID: "use"}
 	player := dndPeer(ss, f.sceneA, "alice", "victim")
 	f.server.sendActionTargets(ss, player, Command{SceneID: f.sceneA.ID, Action: &attack})
-	options, _ := (<-player.out).(map[string]any)["targets"].([]actionTargetOption)
+	response := (<-player.out).(map[string]any)
+	options, _ := response["targets"].([]actionTargetOption)
+	if blocked, _ := response["effectBlocked"].([]string); !slices.Equal(blocked, []string{"second"}) {
+		t.Fatal("only the visible token may get an own-effect refusal", blocked)
+	}
 	if !slices.ContainsFunc(options, func(o actionTargetOption) bool { return o.CharacterID == harpy.CharacterID }) ||
 		slices.ContainsFunc(options, func(o actionTargetOption) bool { return o.CharacterID == other.CharacterID }) {
 		t.Fatalf("invalid picker candidates: %+v", options)
@@ -149,6 +156,12 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 		ss.CharacterInstances["iska"].hasAddressedEffect("source_immunity", dragon) || f.rng.next != 4 {
 		t.Fatal("the two dragons share protection", f.rng.next)
 	}
+	r1Resource(f, "dragon_two", "act", 1)
+	checkCommand(t, f, "gm", &request, nil)
+	if f.rng.next != 5 || ss.CharacterInstances["dragon_two"].ResourceCurrent["act"].Integer() != 0 ||
+		ss.CharacterInstances["iska"].hasAddressedEffect("source_charm", ActionInstanceRef{CharacterID: "dragon_two"}) {
+		t.Fatal("immunity must block the effect, without refunding the attempt")
+	}
 	c := ss.CharacterInstances["iska"]
 	c.TimedEffects = slices.DeleteFunc(slices.Clone(c.TimedEffects), func(e TimedEffect) bool {
 		return e.EffectID == "source_charm" && e.Source == other
@@ -169,6 +182,20 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	}
 	if _, err := r1Prepare(f, "alice", &attack, nil); err != nil {
 		t.Fatal("removed charm still restricts its source", err)
+	}
+	request.CharacterID, request.ActorTokenID = "dragon_demo", "dragon-a"
+	f.rng.next, f.rng.values = 0, []int{0, 0, 19}
+	for _, want := range []int{1, 1, 0} {
+		checkCommand(t, f, "gm", &request, nil)
+		count := 0
+		for _, effect := range ss.CharacterInstances["iska"].TimedEffects {
+			if effect.Source == dragon && effect.EffectID == "source_charm" {
+				count++
+			}
+		}
+		if count != want {
+			t.Fatal("a repeated gaze left a duplicate or obsolete restriction", count, want)
+		}
 	}
 }
 
@@ -471,23 +498,37 @@ func TestBrowserAddressedDND(t *testing.T) {
 		placeConditionToken(f, "second", "dragon_two", "gm", 490, 200),
 	} {
 		token.Size = 30
+		if token.ID == "victim" {
+			token.Name = "Иска, разведчица пограничной заставы у Серебряного перевала"
+		}
 		f.sceneA.Tokens[token.ID] = token
 	}
 	setupConditionMap(f)
 	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
+	f.sceneA.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a", Score: 20}, {TokenID: "victim", Score: 15}, {TokenID: "second", Score: 10}}
+	f.server.command(f.session, dndPeer(f.session, f.sceneA, "gm", "token-a"), Command{Type: "initiativeUpdate", Client: "initiative", Seq: 1,
+		SceneID: f.sceneA.ID, InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
 	f.session.CombatSettings.ActionRollMode = "manual"
 	f.rng.values = []int{0, 0}
 	f.server.mu.Unlock()
 
-	runRulesetBrowser(t, chrome, f.host.URL, f.gm, `async()=>{`+conditionBrowserSetup+`
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	if got := gm.eval(`(async()=>{` + conditionBrowserSetup + `
   await select('Учебный дракон');
   await action('dragon_charm','Тактика');
   await pick(420,200);
   await wait(()=>q('.character-action-target-prompt').hidden,'target confirmed');
   await click('#characterClose');
   await wait(()=>q('.rollbox')?.innerText.includes('Взгляд · Мудрость'),'GM sees the listener check');
+  for(const label of ['Бросок цели','Бросить за цель','Оплачено']){
+   if(!q('.rollbox').innerText.includes(label))throw Error(q('.rollbox').innerText);
+  }
+  window.dragonWait=wait;
   return true;
- }`)
+ })()`); string(got) != "true" || len(gm.Errors) > 0 {
+		t.Fatal("GM check", string(got), gm.Errors)
+	}
 	page, _, closeBrowser := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
 	defer closeBrowser()
 	page.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 700, "deviceScaleFactor": 1, "mobile": false})
@@ -497,7 +538,7 @@ func TestBrowserAddressedDND(t *testing.T) {
 			t.Fatalf("addressed action in browser: %s, %v", result, page.Errors)
 		}
 	}
-	capture := func(name string) {
+	capture := func(page *profileCDP, name string) {
 		if dir := os.Getenv("ATLAS_61_SCREENSHOTS"); dir != "" {
 			var shot struct{ Data string }
 			if err := json.Unmarshal(page.call("Page.captureScreenshot", map[string]any{"format": "png"}), &shot); err != nil {
@@ -508,33 +549,61 @@ func TestBrowserAddressedDND(t *testing.T) {
 			}
 		}
 	}
+	capture(gm, "gm-dragon")
 	run(conditionBrowserSetup + `
-  const roll=await wait(()=>q('.rollbox .choices .primary:not(:disabled)'),'target save');
+  await wait(()=>q('.rollbox .choices .primary:not(:disabled)'),'target save');
   if(q('#characterClose')?.offsetWidth)throw Error('character sheet opened for listener');
-  if(!q('.rollbox').innerText.includes('Мудрость'))throw Error(q('.rollbox').innerText);
-  window.addressScene={q,wait,click,select,action,pick,roll};
+  for(const label of ['Мудрость','Учебный дракон','Иска','Обязательный спасбросок','без затрат','нельзя атаковать','Автоматический бросок']){
+   if(!q('.rollbox').innerText.includes(label))throw Error(q('.rollbox').innerText);
+  }
+  const box=q('.rollbox');
+  if(!box.innerText.includes('Серебряного перевала')||box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error('long check overflow '+box.innerText);
+  await click('.combat-hud-toggle');
+  await wait(()=>q('.combat-hud.collapsed .combat-hud-toggle'),'combat folded');
+  const fold=q('.rollbox header button');
+  fold.click();
+  if(q('.rollbox .choices'))throw Error('folded check still has active controls');
+  q('.rollbox header button').click();
+  const answer=await wait(()=>q('.rollbox .choices .primary:not(:disabled)'),'reopen target save');
+  window.addressScene={q,wait,click,select,action,pick,roll:answer};
  `)
-	capture("atlas-save")
+	capture(page, "atlas-save")
 	run(`
-  const {q,wait,click,select,action,pick,roll}=window.addressScene;
+  const {q,wait,click,roll}=window.addressScene;
   roll.click();
   await wait(()=>!q('.rollbox .choices .primary:not(:disabled)'),'save answered');
   await click('#diceJournalToggle');
   await wait(()=>q('#diceJournal')?.textContent.includes('Нельзя атаковать этого дракона'),'failed save in the journal');
   await click('#diceJournalToggle');
+ `)
+	if got := gm.eval(`(async()=>{
+  const end=await window.dragonWait(()=>document.querySelector('.combat-hud-end:not(:disabled)'),'end turn');
+  end.click();
+  await window.dragonWait(()=>document.querySelector('.combat-hud-turn').textContent.includes('Иска'),'Iska turn');
+  return true;
+ })()`); string(got) != "true" || len(gm.Errors) > 0 {
+		t.Fatal("GM handoff", string(got), gm.Errors)
+	}
+	run(`
+  const {q,wait,select,action,pick}=window.addressScene;
+  await wait(()=>q('.combat-hud-turn').textContent.includes('Твой ход'),'player turn');
   await select('Иска');
   await action('weapon_shoot','Атаки');
   await wait(()=>q('.character-action-target-prompt').innerText.includes('Выберите доступную цель'),'server admission list');
   await pick(350,200);
-  const prompt=await wait(()=>q('.character-action-target-prompt').innerText.includes('Цель недоступна')&&q('.character-action-target-prompt'),'specific source refused');
+  const prompt=await wait(()=>q('.character-action-target-prompt').innerText.includes('Цель недоступна из-за эффекта')&&q('.character-action-target-prompt'),'specific source refused');
   if(prompt.getBoundingClientRect().right>q('#sceneDock').getBoundingClientRect().left)throw Error('character sheet covers the refusal');
  `)
-	capture("atlas-refusal")
+	capture(page, "atlas-refusal")
 	run(`
-  const {q,wait,pick}=window.addressScene;
+  const {q,wait,click,pick}=window.addressScene;
   await pick(490,200);
   await wait(()=>q('.character-action-target-prompt').hidden,'other source accepted');
+  await click('#characterClose');
+  await click('#diceJournalToggle');
+  await wait(()=>q('#diceJournal')?.textContent.includes('Второй дракон. Промах'),'ordinary attack against the second dragon');
  `)
+	capture(page, "atlas-other")
 	if mock := os.Getenv("ATLAS_61_MOCK"); mock != "" {
 		page.call("Page.navigate", map[string]any{"url": mock})
 		run(`
@@ -552,13 +621,13 @@ func TestBrowserAddressedDND(t *testing.T) {
   const box=q('.rollbox');
   if(!box?.innerText.includes('Сопротивление чарам'))throw Error(box?.innerText);
  `)
-		capture("reference-save")
+		capture(page, "reference-save")
 		run(`
   const resist=[...document.querySelectorAll('.rollbox button')].find(button=>button.textContent.includes('Сопротивляться'));
   if(!resist)throw Error('reference save unavailable');
   resist.click();
   if(!document.querySelector('.restr button:disabled')?.innerText.includes('Сирен'))throw Error('reference refusal unavailable');
  `)
-		capture("reference-refusal")
+		capture(page, "reference-refusal")
 	}
 }

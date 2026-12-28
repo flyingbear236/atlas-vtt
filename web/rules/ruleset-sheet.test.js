@@ -61,9 +61,11 @@ test('only the last click may fire and a rejected target leaves the picker open'
  picker.open('scene',action,'select(character)',{spatial:true,admission:4});
  picker.choose('victim','right');
  picker.choose('victim','wrong');
- picker.updateAdmissions({sceneId:'scene',seq:4,targets:[{characterId:'victim',tokenId:'right'}]});
+ picker.updateAdmissions({sceneId:'scene',seq:4,targets:[{characterId:'victim',tokenId:'right'}],effectBlocked:['wrong']});
  assert.deepEqual(executions,[]);
- assert.match(picker.status.textContent,/Цель недоступна/);
+ assert.match(picker.status.textContent,/Цель недоступна из-за эффекта/);
+ picker.choose('victim','out-of-range');
+ assert.doesNotMatch(picker.status.textContent,/эффект/);
  picker.choose('victim','right');
  assert.deepEqual(executions,[['scene',{...action,target:{characterId:'victim'},targetTokenId:'right'}]]);
 });

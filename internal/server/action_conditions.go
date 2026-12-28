@@ -41,7 +41,7 @@ func (r *actionExecution) bindAddressedEffects(plan compiledAction) {
 	if r.result.Target != nil {
 		target = *r.result.Target
 	}
-	actorState, targetState := r.session.CharacterInstances[actor.CharacterID], r.session.CharacterInstances[target.CharacterID]
+	actorState, targetState := r.effectCharacter(actor.CharacterID), r.effectCharacter(target.CharacterID)
 	for _, read := range plan.effectReads {
 		var found bool
 		switch read.from {

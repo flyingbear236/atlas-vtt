@@ -208,7 +208,10 @@ func (r *actionExecution) bindPaidActor() error {
 	if len(r.result.Payment) == 0 {
 		return nil
 	}
-	draft := r.plan.replacements[r.refs["actor"].CharacterID]
+	return r.bindActorDraft(r.plan.replacements[r.refs["actor"].CharacterID])
+}
+
+func (r *actionExecution) bindActorDraft(draft CharacterInstance) error {
 	preset := r.registry.Presets[draft.PresetID]
 	// Do not write post-payment trace entries into a shared pre-payment projection.
 	if r.callContext != nil && r.callContext.preparation != nil {
@@ -238,6 +241,32 @@ func (r *actionExecution) bindPaidActor() error {
 		}
 	}
 	r.actorState = state
+	return nil
+}
+
+// Manual rolls get a new frame on resume. Consecutive automatic rolls share
+// one frame, so refresh the affected projections before the next roll's locals.
+func (r *actionExecution) refreshRollEffects(action compiledAction) error {
+	if draft, ok := r.plan.replacements[r.result.Actor.CharacterID]; ok {
+		if err := r.bindActorDraft(draft); err != nil {
+			return err
+		}
+	}
+	if target := r.result.Target; target != nil && *target != r.result.Actor && target.ItemID == "" {
+		if draft, ok := r.plan.replacements[target.CharacterID]; ok {
+			preset := r.registry.Presets[draft.PresetID]
+			r.targetStatTraces = make(map[string]*statCalculationTrace)
+			state, err := projectSpatialCharacterStats(draft, &preset, r.registry, r.spatialEffects.Target, r.targetStatTraces)
+			if err != nil {
+				return err
+			}
+			for path, value := range state.StatValues {
+				r.frame.Bindings["target."+path] = value
+			}
+		}
+	}
+	r.bindAddressedEffects(action)
+	r.effectsRemoved = false
 	return nil
 }
 
@@ -275,15 +304,8 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 	r.result.progress = progress
 	if previous == nil && len(action.effectParents) != 0 {
 		progress.EffectParents = r.captureEffectParents(action.effectParents)
-	} else if len(progress.EffectParents) == 1 {
-		// A continuation tied to one source can reject a stale request
-		// before rolling. Alternative grants still check their own parent
-		// at the selected consequence.
-		for key, id := range progress.EffectParents {
-			if id != "" && id != r.effectParentIdentity(key) {
-				return progress.StepID, fmt.Errorf("Действие источника уже завершилось")
-			}
-		}
+	} else if progress.effectParentEnded(r.session) {
+		return progress.StepID, errEffectParentEnded
 	}
 	// Use the saved initiative turn, including when a roll resumes after a pause.
 	r.frame.Bindings["combat.turn"] = progress.TurnID
@@ -298,6 +320,11 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		}
 		progress.StepID = step.id
+		if r.effectsRemoved && step.kind == "roll" {
+			if err := r.refreshRollEffects(action); err != nil {
+				return step.id, err
+			}
+		}
 		// Refresh live conditions before accepting the roll. Freeze their
 		// values for follow-up decisions and consequences.
 		refresh := (step.liveTargetNeighbor || len(step.liveEffectReads) != 0) && !entering && input != nil &&

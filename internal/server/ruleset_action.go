@@ -94,6 +94,7 @@ type actionExecution struct {
 	frame                 *ExpressionFrame
 	refs                  map[string]ActionInstanceRef
 	missingOptionalTarget bool
+	effectsRemoved        bool
 	plan                  ActionChangePlan
 	result                ActionExecutionResult
 	statTraces            map[string]*statCalculationTrace

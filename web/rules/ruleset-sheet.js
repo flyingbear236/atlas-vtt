@@ -389,6 +389,7 @@ export class ActionTargetPicker {
       return true;
     }
     request.allowed=new Map();
+    request.effectBlocked=message.effectBlocked;
     for(const t of message.targets||[])request.allowed.set(t.tokenId||t.characterId,t.characterId);
     const pending=request.pending;
     request.pending=null;
@@ -447,6 +448,10 @@ export class ActionTargetPicker {
       return this.submit({...this.request.action});
     }
     if(!this.acceptsTarget(targetId,tokenId)){
+      if(this.request.effectBlocked?.includes(this.spatial?tokenId:targetId)){
+        this.admissionHint('Цель недоступна из-за эффекта на вашем персонаже. Выберите другую.');
+        return true;
+      }
       this.admissionHint(!this.request.allowed?'Проверяем допустимые цели.':this.request.allowed.size?'Цель недоступна. Выберите другую.':'Доступных целей нет.');
       return true;
     }

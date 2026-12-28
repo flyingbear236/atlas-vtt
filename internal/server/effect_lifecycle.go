@@ -217,10 +217,12 @@ func (r *actionExecution) clearTimedEffects(recipient string, remove func(TimedE
 	c := r.effectCharacter(recipient)
 	next := filterTimedEffects(c, remove)
 	if len(c.TimedEffects) != len(next.TimedEffects) {
-		if r.plan.replacements == nil {
-			r.plan.replacements = map[string]CharacterInstance{}
-		}
-		r.plan.replacements[recipient] = next
+		// A later apply may write resources or materialized stats into this
+		// same draft. Own those maps even when removal was the first write.
+		draft := r.draft(recipient)
+		draft.TimedEffects = next.TimedEffects
+		r.plan.replacements[recipient] = draft
+		r.effectsRemoved = true
 	}
 }
 
@@ -238,11 +240,10 @@ func (g *effectGrantPlan) parentKey() string {
 	return g.parent
 }
 
-func (r *actionExecution) activeEffectParent(source ActionInstanceRef, effectID string) string {
-	c := r.effectCharacter(source.CharacterID)
+func (c CharacterInstance) activeEffectParent(registry EffectiveRegistry, source ActionInstanceRef, effectID string) string {
 	for _, e := range c.TimedEffects {
 		if e.EffectID == effectID && e.Source == source && e.Group != "" && e.activeAddressed() &&
-			(!e.WhileEquipped || sourceEquipped(c, r.registry, source)) {
+			(!e.WhileEquipped || sourceEquipped(c, registry, source)) {
 			return e.ID
 		}
 	}
@@ -263,7 +264,7 @@ func (r *actionExecution) effectParentIdentity(key string) string {
 	if actor {
 		source = r.result.Actor
 	}
-	return r.activeEffectParent(source, effectID)
+	return r.effectCharacter(source.CharacterID).activeEffectParent(r.registry, source, effectID)
 }
 
 func validSavedEffectParents(plan compiledAction, p *actionProgress) bool {
@@ -276,6 +277,24 @@ func validSavedEffectParents(plan compiledAction, p *actionProgress) bool {
 		}
 	}
 	return true
+}
+
+// Only a unique captured parent can invalidate the whole request. Alternative
+// grants verify their own parent when the corresponding outcome is selected.
+func (p *actionProgress) effectParentEnded(ss *Session) bool {
+	if len(p.EffectParents) != 1 {
+		return false
+	}
+	for key, id := range p.EffectParents {
+		effectID, actor := strings.CutPrefix(key, "actor:")
+		source := ActionInstanceRef{CharacterID: p.Request.CharacterID}
+		if !actor {
+			source.ItemID = p.Request.SourceID
+		}
+		registry := EffectiveRegistry{Presets: ss.Ruleset.Registry.Presets}
+		return id != "" && id != ss.CharacterInstances[source.CharacterID].activeEffectParent(registry, source, effectID)
+	}
+	return false
 }
 
 func (r *actionExecution) removeAddressedEffect(effectID string) {

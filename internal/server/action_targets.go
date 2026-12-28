@@ -124,6 +124,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		return
 	}
 	seen := map[string]bool{}
+	var effectBlocked []string
 	addToken := func(token Token) {
 		id := token.CharacterInstanceID
 		if !plan.spatialIn(a.scene) && seen[id] {
@@ -149,7 +150,12 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 				// Each token can have its own geometry and modifiers.
 				delete(seen, id)
 			}
-			if !run.admitsCandidate(a.scene, p.member, plan, candidate) {
+			if err := run.checkCandidate(a.scene, p.member, plan, candidate); err != nil {
+				// Only explain a visible, in-range refusal that depends solely
+				// on the acting character's own effects. Keep other filters private.
+				if err == errActionTargetRejected && len(plan.admissionEffects) != 0 {
+					effectBlocked = append(effectBlocked, cmp.Or(candidate.TargetTokenID, id))
+				}
 				return
 			}
 		}
@@ -172,20 +178,23 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.CharacterID, b.CharacterID), cmp.Compare(a.ItemID, b.ItemID), cmp.Compare(a.TokenID, b.TokenID))
 	})
 	response["targets"] = options
+	if len(effectBlocked) != 0 {
+		response["effectBlocked"] = effectBlocked
+	}
 }
 
 // The picker has already authenticated the actor, checked the grant and
 // prepared the source without a target. Resolve the individual path before
 // deciding whether that actor projection still applies.
-func (r *actionExecution) admitsCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) bool {
+func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan compiledAction, req ActionExecutionRequest) error {
 	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap}
 	if plan.targetNeighbor != nil {
 		probe.request, probe.neighbor = req, plan.targetNeighbor
 	}
 	probe.plan.SceneID = scene.ID
 	probe.result.ActionID, probe.result.Actor, probe.result.Source = req.ActionID, r.result.Actor, r.result.Source
-	if probe.resolveSpatial(r.session, scene, member, plan, req) != nil {
-		return false
+	if err := probe.resolveSpatial(r.session, scene, member, plan, req); err != nil {
+		return err
 	}
 	state := r.actorState
 	var bindings map[string]any
@@ -197,21 +206,24 @@ func (r *actionExecution) admitsCandidate(scene *Scene, member *Member, plan com
 		preset := r.registry.Presets[actor.PresetID]
 		state, err = projectSpatialCharacterStats(actor, &preset, r.registry, probe.spatialEffects.Actor, nil)
 		if err != nil {
-			return false
+			return err
 		}
 		bindings, _, err = bindCharacterActionSource(actor, state, r.registry, ActionSource{ActionID: req.ActionID, SourceID: req.SourceID}, plan.callOnly)
 		if err != nil {
-			return false
+			return err
 		}
 		bindReactionParameters(bindings, plan.reaction, nil)
 	}
 	probe.refs = map[string]ActionInstanceRef{}
-	if probe.bindTarget(scene, member, plan.selector, req.Target, bindings, state) != nil {
-		return false
+	if err := probe.bindTarget(scene, member, plan.selector, req.Target, bindings, state); err != nil {
+		return err
 	}
 	probe.frame = r.session.Ruleset.actionFrameWithEffects(req.ActionID, bindings, nil, state.activeEffects)
 	probe.actorState = state
 	probe.bindAddressedEffects(plan)
 	probe.frame.effectOverrides = r.frame.effectOverrides
-	return probe.checkSpatial(plan, req) == nil && probe.checkTargetAdmission(plan) == nil
+	if err := probe.checkSpatial(plan, req); err != nil {
+		return err
+	}
+	return probe.checkTargetAdmission(plan)
 }
