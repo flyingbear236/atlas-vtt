@@ -12,6 +12,7 @@ import (
 )
 
 type compiledAction struct {
+	movement                    *actionMovementRule
 	pool                        *rollPoolRule
 	turnPrompt                  string
 	offTurn                     bool
@@ -228,6 +229,12 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			return nil, fmt.Errorf("%s: %w", owner, err)
 		}
 		plan.selector, _ = body["target"].(string)
+		if raw, ok := body["movement"]; ok {
+			plan.movement, err = parseActionMovement(raw, body, plan.selector)
+			if err != nil {
+				return nil, fmt.Errorf("%s.movement: %w", owner, err)
+			}
+		}
 		plan.targetWhen = c.programs[owner+".target_when"]
 		for _, fields := range []struct {
 			key string

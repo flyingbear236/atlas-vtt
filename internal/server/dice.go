@@ -352,7 +352,7 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 					response["error"] = errActionTargetRejected.Error()
 				case "context: " + targetOutsideVision:
 					response["error"] = targetOutsideVision
-				case previewContextChangedIssue, errActionOutOfRange.Error(), "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
+				case previewContextChangedIssue, errActionOutOfRange.Error(), errRuleMovement.Error(), "Цель недоступна, вне дальности или масштаб не задан", "Токен исполнителя недоступен", "Выберите токен исполнителя на текущем этаже", "Токен цели недоступен", "Точка недоступна", "Действие или источник недоступны":
 					response["error"] = receipt.Error
 				default:
 					if !slices.ContainsFunc(publicBudgetErrors[:], func(reason error) bool { return receipt.Error == reason.Error() }) && !isPublicProgressError(receipt.Error) {
@@ -621,6 +621,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 		s.publishRoll(session, *event)
 	}
 	if action != nil {
+		if action.movement != nil {
+			action.movement.publish(s, session)
+		}
 		// Only newly committed commands reach this point. A rejected action,
 		// rollback or receipt replay must never start another panic.
 		for _, earlier := range action.earlier {

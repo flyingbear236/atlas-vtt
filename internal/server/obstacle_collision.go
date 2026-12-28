@@ -168,6 +168,27 @@ func (ix obstacleIndex) blocks(from, to geom.ScenePoint) bool {
 	return len(ix.nodes) > 0 && ix.query(len(ix.nodes)-1, segmentBounds(from, to), from, to)
 }
 
+func (ix obstacleIndex) containsPoint(point geom.ScenePoint) bool {
+	return len(ix.nodes) != 0 && ix.queryPoint(len(ix.nodes)-1, point)
+}
+
+func (ix obstacleIndex) queryPoint(i int, point geom.ScenePoint) bool {
+	node := ix.nodes[i]
+	bounds := segmentBounds(point, point)
+	if !node.bounds.Intersects(bounds) {
+		return false
+	}
+	if node.end-node.first > 8 {
+		return ix.queryPoint(node.left, point) || ix.queryPoint(node.right, point)
+	}
+	for _, edge := range ix.edges[node.first:node.end] {
+		if edge.bounds().Intersects(bounds) && originSide(edge, point) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (ix obstacleIndex) query(i int, bounds geom.AABB, from, to geom.ScenePoint) bool {
 	node := ix.nodes[i]
 	if !node.bounds.Intersects(bounds) {

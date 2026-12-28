@@ -188,8 +188,25 @@ func (before *actionChangeBefore) record(b *changeBuilder, ss *Session) {
 func (b *changeBuilder) action(ss *Session, action *actionCommit) {
 	before := newActionChangeBefore()
 	before.includeAction(ss, action)
+	if m := action.movement; m != nil {
+		before.includeClock(m.clock)
+		scene := m.scene
+		b.record(changeKey{SceneID: scene.ID, Entity: "token", ID: m.after.ID, Component: "pose"}, poseOf(m.before), true, poseOf(m.after), true)
+		key := changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "maneuver"}
+		b.record(key, m.maneuver, m.maneuver != nil, scene.Maneuver, scene.Maneuver != nil)
+		key.Component = "initiative"
+		b.record(key, m.initiative, true, scene.Initiative, true)
+		b.transition = m.combatScene != ss.CombatSceneID
+		if m.undoNPC != nil {
+			b.record(changeKey{SceneID: scene.ID, Entity: "npcActor", ID: m.after.ID}, m.npcBefore, true, scene.npcActor(m.after.ID), true)
+			order, ok := scene.NPCOrders[m.after.ID]
+			b.record(changeKey{SceneID: scene.ID, Entity: "npcOrder", ID: m.after.ID}, m.orderBefore, m.orderExisted, order, ok)
+		}
+	}
 	before.record(b, ss)
 	switch {
+	case action.movement != nil && action.movement.scene.Maneuver != nil:
+		b.set.RootActionID, b.set.Progress = action.movement.scene.Maneuver.ID, "waiting"
 	case action.deferred != nil:
 		b.set.RootActionID = action.deferred.ID
 		scene := action.deferredScene

@@ -147,8 +147,8 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 	if r.offMap || !plan.spatialIn(scene) || req.Target == nil && req.Point == nil {
 		return nil
 	} // prepare also serves target/price previews
-	actor, ok := scene.Tokens[req.ActorTokenID]
-	if !ok || actor.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, actor) {
+	actor := scene.tokenAt(req.ActorTokenID, req.at)
+	if actor.ID == "" || actor.CharacterInstanceID != req.CharacterID || !memberCanControlToken(member, actor) {
 		return fmt.Errorf("Токен исполнителя недоступен")
 	}
 	floor := tokenFloorID(scene, actor)
@@ -161,11 +161,11 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 		}
 		point = *req.Point
 	case "select(character)":
-		if req.Target == nil || req.Point != nil {
+		if req.Target == nil || req.Point != nil && !plan.movement.selectsDestination() {
 			return fmt.Errorf("Выберите цель")
 		}
-		target, ok := scene.Tokens[req.TargetTokenID]
-		if !ok || target.CharacterInstanceID != req.Target.CharacterID || target.Opacity <= 0 || target.Hidden && !memberIsGM(member) {
+		target := scene.tokenAt(req.TargetTokenID, req.at)
+		if target.ID == "" || target.CharacterInstanceID != req.Target.CharacterID || target.Opacity <= 0 || target.Hidden && !memberIsGM(member) {
 			return fmt.Errorf("Токен цели недоступен. Выберите цель заново")
 		}
 		point = ActionMapPoint{tokenFloorID(scene, target), geom.ScenePoint{X: target.X, Y: target.Y}}
@@ -198,7 +198,8 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 		return fmt.Errorf(targetOutsideVision)
 	}
 	r.spatial = actionSpatialContext{scene, actor, point, true}
-	if !scene.ObstacleSettings.SpatialActions || plan.spatialPolicy.ignore || plan.spatialPolicy.disabled {
+	if !scene.ObstacleSettings.SpatialActions || plan.spatialPolicy.ignore || plan.spatialPolicy.disabled ||
+		plan.movement != nil && plan.movement.kind == "place" && plan.selector == "select(point)" {
 		if old := r.spatialPrevious; old != nil && old.SpatialEffects != nil && sameSpatialRequest(old.Request, req) {
 			r.spatialEffects = *old.SpatialEffects
 		}

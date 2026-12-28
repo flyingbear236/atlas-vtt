@@ -1725,13 +1725,13 @@ message = "{actor.name} · Волшебная рука. Рука может пе
 [action.whispers]
 target_stats = ["stat.prone", "stat.good", "stat.bad"]
 name = "Диссонирующий шёпот"
-description = "Действие и ячейка. 60 футов. Мудрость, 3к6, при успехе половина. При провале цель, если может, немедленно тратит реакцию и идёт прочь самым безопасным путём. Переместите жетон вручную."
+description = "Действие и ячейка. 60 футов. Мудрость, 3к6, при успехе половина. При провале ГМ проверяет, может ли цель уйти, и согласует безопасный путь. Для прямого участка выдайте цели действие «Отход от шёпота» на этот ответ."
 tags = ["action.cast"]
 ui = {tab="magic", section="Заклинания 1-го круга", order=33, view="list"}
 steps = [
   {id="target", kind="target", next="test"},
   {id="test", kind="roll", next="resultcheck", name="Спасбросок · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="stat.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="resultcheck", kind="branch", cases=[{id="savedhalf", name="Успех, половина урона", when="result.saved", next="amount"}], otherwise={id="full", name="Провал, полный урон", next="amount", message="При провале цель, если может, немедленно тратит реакцию и идёт прочь самым безопасным путём. Переместите жетон вручную."}},
+  {id="resultcheck", kind="branch", cases=[{id="savedhalf", name="Успех, половина урона", when="result.saved", next="amount"}], otherwise={id="full", name="Провал, полный урон", next="amount", message="После урона ГМ проверяет, может ли цель уйти, и согласует безопасный путь. Для прямого участка выдайте цели «Отход от шёпота» на этот ответ."}},
   {id="amount", kind="roll", next="damage", name="Урон", formula="3d6"},
   {id="damage", kind="calculate", next="zombie", type="number", formula="if(result.saved, floor(result.amount / 2), result.amount)"},
   {id="zombie", kind="branch", cases=[{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND result.damage >= target.stat.hp.current", next="endure"}], otherwise={id="other", name="Урон", next="apply"}},
@@ -1746,6 +1746,36 @@ range = {formula="60", unit="ft"}
 spatial_category = "magic"
 modes.use = {name="Выполнить", cost={act=1, slots=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 threat = true
+
+[action.whispers_retreat]
+name = "Отход от шёпота"
+description = "Временное действие цели после провала спасброска. После урона согласуйте безопасное направление с ГМом. Укажите точку в пределах скорости, чтобы потратить реакцию и пройти к ней. Сложный маршрут ведёт ГМ."
+tags = ["action.cast"]
+target = "select(point)"
+range = {formula="stat.speed", unit="ft"}
+ignore_spatial = true
+off_turn = true
+movement = {kind="walk"}
+modes.use = {name="Потратить реакцию и пройти", cost={reaction=1}, requirements=[{when="stat.hp.can_act", message="Персонаж сейчас не может уйти."}]}
+
+[action.ward_push]
+name = "Толчок рубежа"
+description = "Выберите цель в пределах 15 футов. Толчок от Мага рубежа на 10 футов останавливается перед стеной. Цель сохраняет своё перемещение."
+tags = ["action.cast"]
+ui = {tab="actions", section="Тактика", view="list"}
+target = "select(character)"
+range = {formula="15", unit="ft"}
+movement = {kind="push", distance_m=3.048}
+modes.use = {name="Толкнуть", cost={act=1}}
+
+[action.ward_step]
+name = "Шаг сквозь рубеж"
+description = "Выберите точку в пределах 10 футов. Маг сразу оказывается в допустимой точке. Цена — действие."
+tags = ["action.teleport"]
+ui = {tab="actions", section="Тактика", view="list"}
+target = "select(point)"
+movement = {kind="place", distance_m=3.048}
+modes.use = {name="Перенестись", cost={act=1}}
 
 [action.disguise]
 name = "Маскировка"
@@ -2410,6 +2440,25 @@ inventory = [
 ]
 
 # 10. Бестиарий. Бандит с. 23, гарпия с. 64, гоблины с. 76, зомби с. 121, скелет с. 277, волк с. 351.
+
+[preset.ward_mage]
+name = "Маг рубежа"
+description = "Учебный противник для толчка и прямого переноса."
+appearance = { species="human", outfit="none" }
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+stat.hits.base = 24
+stat.speed.base = 30
+actions = ["action.common", "action.ward_push", "action.ward_step"]
+
+[preset.allosaurus]
+name = "Аллозавр"
+description = "После движения ГМ сверяет прямой подтверждённый разбег к цели. Если подряд пройденные отрезки или направление были спорными, ГМ решает, получен ли разбег. Условия и последствия наскока разрешаются за столом."
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+stat.hits.base = 51
+stat.speed.base = 60
+actions = ["action.common"]
 
 [preset.wolf]
 name = "Волк"

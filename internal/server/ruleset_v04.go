@@ -574,7 +574,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil || f["door"] != nil {
+	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil || f["door"] != nil || f["movement"] != nil {
 		return true
 	}
 	if f["outcomes"] != nil {

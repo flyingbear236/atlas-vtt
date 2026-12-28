@@ -156,6 +156,11 @@ function adjacentEdge(edge,atStart){const ring=edge.entry.rings[edge.ringIndex];
 function tangentPoints(point,a,b){const dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy);if(length<=SEGMENT_EPSILON)return [];const step=Math.min(SLIDE_INSET*2,length/4),offsetX=dx*step/length,offsetY=dy*step/length;return [{x:point.x-offsetX,y:point.y-offsetY},{x:point.x+offsetX,y:point.y+offsetY}];}
 export function canMoveTokenSegment(state,floorId,from,to,options){return movementLimit(state,floorId,from,to,options).allowed;}
 
+export function straightTokenMovement(state,floorId,from,to){
+ const limit=movementLimit(state,floorId,from,to);
+ return {point:interpolate(from,to,limit.parameter),clipped:!limit.allowed};
+}
+
 export function tokenPathHitsObstacle(state,floorId,from,to){
  return !!obstacleContact(movementObstacleEdges(state,floorId),from,to);
 }

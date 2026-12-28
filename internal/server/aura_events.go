@@ -55,6 +55,10 @@ func (b *effectClockBatch) applyAuraEvent(scene *Scene, event auraEvent) (bool, 
 	return b.acceptAuraContact(scene, event, true)
 }
 
+func auraPassage(reason string) bool {
+	return reason == "move" || reason == "walk" || reason == "push" || reason == "pull"
+}
+
 // During a full reconciliation the normal area pass installs all linked
 // grants together, including removals and retained static effects.
 func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, applyLinked bool) (bool, error) {
@@ -106,7 +110,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		} else {
 			// A movement sample can arrive just before the clock wake. Settle
 			// intervals already completed before removing the confirmed contact.
-			if event.Reason == "move" && b.ss.sceneMode(scene.ID) == realTime && !b.ss.EffectTimeDisabled && c.NextMS > 0 && c.NextMS <= now {
+			if auraPassage(event.Reason) && b.ss.sceneMode(scene.ID) == realTime && !b.ss.EffectTimeDisabled && c.NextMS > 0 && c.NextMS <= now {
 				ticks := (now-c.NextMS)/r.IntervalMS + 1
 				if ticks > 32 {
 					return false, fmt.Errorf("Обрабатываются пропущенные интервалы ауры, повторите перемещение")
@@ -141,7 +145,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		case b.ss.CombatSceneID == scene.ID && b.maneuver != nil && a.Aura.Action != "" && a.Aura.Combat != "auto":
 			b.maneuver.waitFor(b.ss, scene, a, event)
 		case b.ss.CombatSceneID != scene.ID && a.Aura.Outside == "start_combat":
-			if !b.sweeping || event.Reason != "move" || b.ss.CombatSceneID != "" {
+			if !b.sweeping || !auraPassage(event.Reason) && event.Reason != "placement" || b.ss.CombatSceneID != "" {
 				fire = false
 			} else {
 				b.realtimeCheck = &event
@@ -178,7 +182,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 	if r.periodicInside() && len(r.Contacts) > maxAreaRecipients {
 		return false, fmt.Errorf("Превышен лимит получателей ауры")
 	}
-	if !phase && event.Reason == "move" && b.ss.sceneMode(scene.ID) == realTime && scene.NPCBehavior != nil {
+	if !phase && auraPassage(event.Reason) && b.ss.sceneMode(scene.ID) == realTime && scene.NPCBehavior != nil {
 		scene.npcWork.AuraContacts++
 	}
 	return true, nil

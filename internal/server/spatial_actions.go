@@ -276,7 +276,7 @@ func (p compiledAction) spatial() bool {
 }
 
 func (p compiledAction) spatialIn(scene *Scene) bool {
-	return p.spatial() || spatialSelector(p.selector) && scene != nil && (scene.ObstacleSettings.FieldOfView || !p.spatialPolicy.disabled && scene.ObstacleSettings.SpatialActions)
+	return p.movement != nil || p.spatial() || spatialSelector(p.selector) && scene != nil && (scene.ObstacleSettings.FieldOfView || !p.spatialPolicy.disabled && scene.ObstacleSettings.SpatialActions)
 }
 
 var errActionOutOfRange = errors.New("Цель вне дальности действия")
@@ -959,7 +959,7 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	}
 	if req.Point != nil {
 		p := req.Point
-		if plan.selector != "select(point)" || p.FloorID != currentFloorForPeer(a.peer, a.scene) || !maptools.ValidMapPoint(p.ScenePoint) {
+		if plan.selector != "select(point)" && !plan.movement.selectsDestination() || p.FloorID != currentFloorForPeer(a.peer, a.scene) || !maptools.ValidMapPoint(p.ScenePoint) {
 			return fmt.Errorf("Точка недоступна")
 		}
 		if !a.vision.seesPoint(p.FloorID, p.ScenePoint) {

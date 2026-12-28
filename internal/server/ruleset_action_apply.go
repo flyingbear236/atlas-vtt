@@ -27,6 +27,7 @@ type ActionChangePlan struct {
 	areaWrites         map[int]bool
 	rollDecisionWrites map[int]bool
 	doors              map[ActionInstanceRef]bool
+	movement           *actionMovement
 }
 
 type ActionChange struct {
@@ -490,6 +491,9 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 }
 
 func validateActionCallCandidate(parent, child compiledAction, call *actionCall, candidate actionCallCandidate, objects map[string]*defs.RulesetFields) error {
+	if child.movement != nil {
+		return fmt.Errorf("action.%s with movement requires a direct command", candidate.actionID)
+	}
 	if child.turnPrompt != "" {
 		return fmt.Errorf("action.%s with turn_prompt requires a direct command", candidate.actionID)
 	}

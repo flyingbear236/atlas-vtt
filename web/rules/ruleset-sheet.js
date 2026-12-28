@@ -281,8 +281,9 @@ function previewDistance(spec,snapshot,sourceId){
 
 export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
   const area=fields.area??fields.outcomes?.find(o=>o.area)?.area;
-  return {spatial:selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
+  return {spatial:!!fields.movement||selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
     ...(scene?{policy:fields}:{}),
+    ...(fields.movement?{movement:fields.movement}:{}),
     rangeMeters:previewDistance(fields.range,snapshot,sourceId),
     radiusMeters:previewDistance(area?.radius,snapshot,sourceId),
     areaColor:areaColor(area?.color)};
@@ -364,10 +365,12 @@ export class ActionTargetPicker {
 
   open(sceneId,action,selector="select(character)",targeting={}){
     this.close('replaced');
-    this.selector=selector;this.request={sceneId,action,submit:targeting.submit,admission:targeting.admission};
+    this.selector=selector;this.request={sceneId,action,submit:targeting.submit,admission:targeting.admission,movement:targeting.movement};
     this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    if(targeting.movement&&selector==='select(point)')this.chooseMovementDestination(action);
+    else if(targeting.movement)this.admissionHint('Выберите цель.');
     if(targeting.preparation){
       this.request.preparation={...targeting.preparation,selectedRadius:undefined};
       this.title.textContent=targeting.preparation.name||(targeting.preparation.minimum===targeting.preparation.maximum?'Подтвердите область подготовки':'Выберите радиус подготовки');this.maximumButton.hidden=true;this.title.hidden=!!targeting.preparation.rule;
@@ -400,7 +403,26 @@ export class ActionTargetPicker {
   }
 
   admissionHint(message){
-    this.status.textContent=message+(this.required?'':' Пустое место — без цели.')+' Esc — отмена.';
+    const movement=this.request?.movement;
+    this.status.textContent=message+(movement&&movement.kind!=='place'?' '+this.movementPrice(movement):this.required?'':' Пустое место — без цели.')+' Esc — отмена.';
+  }
+
+  movementPrice(movement){
+    if(movement.payer==='actor')return 'Дистанция расходует перемещение исполнителя.';
+    if(movement.payer==='target')return 'Дистанция расходует перемещение цели.';
+    return 'Дистанция не расходует ресурс перемещения.';
+  }
+
+  chooseMovementDestination(action){
+    const {movement}=this.request;
+    this.request.action=action;
+    this.request.admission=undefined;
+    this.selector='select(point)';
+    this.rangeMeters=movement.kind==='place'&&action.targetTokenId?movement.distance_m:Math.min(this.rangeMeters??Infinity,movement.distance_m??Infinity);
+    this.title.textContent='Выберите место назначения';
+    this.status.textContent=this.movementPrice(movement)+(movement.kind==='place'?' Клик — перенести.':' Клик — пройти.')+' Esc — отмена.';
+    this.onChange?.();
+    return true;
   }
 
   acceptsTarget(targetId,tokenId=''){
@@ -430,6 +452,7 @@ export class ActionTargetPicker {
     }
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};
     if(this.spatial&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;
+    if(this.request.movement?.kind==='place')return this.chooseMovementDestination(action);
     return this.submit(action);
   }
 

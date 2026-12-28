@@ -877,6 +877,15 @@ func (b *effectClockBatch) reconcileRealtimeMove(scene *Scene, old, next Token, 
 // Administrative changes and transitions compare endpoints. Make the same
 // draft visible to the spatial index and the normal action target resolver.
 func (b *effectClockBatch) reconcileTokenPose(scene *Scene, next Token, present bool) error {
+	return b.withTokenPose(scene, next, present, func(original Token) error {
+		if present && b.sweeping && next.CharacterInstanceID != "" && next.CharacterInstanceID == original.CharacterInstanceID && !b.areaMembershipChanged {
+			return b.reconcileAreaScope(true, map[string]bool{next.CharacterInstanceID: true})
+		}
+		return b.reconcileAreaModifiers(true)
+	})
+}
+
+func (b *effectClockBatch) withTokenPose(scene *Scene, next Token, present bool, reconcile func(Token) error) error {
 	runtime := scene.ensureRuntime()
 	original, exists := scene.Tokens[next.ID]
 	if exists {
@@ -899,10 +908,7 @@ func (b *effectClockBatch) reconcileTokenPose(scene *Scene, next Token, present 
 			runtime.add(original)
 		}
 	}()
-	if present && b.sweeping && next.CharacterInstanceID != "" && next.CharacterInstanceID == original.CharacterInstanceID && !b.areaMembershipChanged {
-		return b.reconcileAreaScope(true, map[string]bool{next.CharacterInstanceID: true})
-	}
-	return b.reconcileAreaModifiers(true)
+	return reconcile(original)
 }
 
 func (ss *Session) hasAreaWork() bool {

@@ -41,7 +41,7 @@ import {editableAsset,assetShortcut,updateAssetArea,finishAssetArea,groupBounds,
 import {assetLocked,RenderBoundaryFeather,FloorRenderBoundsPathCache,FloorRenderBoundsResourceCache,SceneRenderIndex,scenePrefetchRegion,scenePrefetchGuard,abortUnwantedImageLoads,clipFloorRenderBounds,drawPlayerWalkableOverlay,drawPlayerTransitionMarkers,drawSceneStack,drawTransitionOverlay,elementHandleAt,elementsAtPoint,compositeFloors,floorCameraBounds,inversePoint,orderedFloors,orderedLayers,pointInPlayableArea,pointInRenderBounds,renderBoundsAABB,transitionHit,transitionShape,transformTransitionEndpoint,transformedFromDrag} from './scene/scene-content.js';
 import {SceneTreeRuntime} from './scene/scene-tree.js';
 import {ObjectMasks,SceneObjectEditor,ObjectPresentation,isSceneObject} from './scene/scene-objects.js';
-import {constrainTokenMovement,canMoveTokenSegment} from './map/movement-geometry.js';
+import {constrainTokenMovement,canMoveTokenSegment,straightTokenMovement} from './map/movement-geometry.js';
 import {ObstacleEditor} from './map/obstacle-editor.js';
 import {tagIcon} from './rules/tag-icons.js';
 import {guideModel,SpatialGuide} from './combat/movement-guide.js';
@@ -3256,7 +3256,7 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
  if(selector==='select(character)'||selector==='select(object)'||selector==='select(point)'||selector==='select(door)'){
   const targeting=localActionTargeting(snapshot,fields,source,selector,state);
   if(targeting.spatial&&(!actorToken||actorToken.floorId!==currentFloorID)){reject('Выберите токен исполнителя на текущем этаже','local_actor_unavailable');return;}
-  if((fields.range||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
+  if((fields.range||fields.movement||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
   const actionPreview=actionPreviewForSource(snapshot,choice.actionId,source);
   const staged=!!actionPreview?.staged,admission=actionPreview?.targetAdmission?++nextActionAdmission:undefined;
   const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
@@ -5389,9 +5389,53 @@ function targetedTokenAt(x,y,picking=false){
  }
  return null;
 }
-function actionGuideSource(){const action=actionTargetPicker.request?.action;if(!action)return null;return displayedToken(navigationToken(action.actorTokenId)||(!actionTargetPicker.spatial?Object.values(state?.tokens||{}).find(t=>t.floorId===currentFloorID&&t.characterInstanceId===action.characterId&&canMove(t)):null));}
+function actionGuideSource(){
+ const request=actionTargetPicker.request,action=request?.action;
+ if(!action)return null;
+ const placement=request.movement?.kind==='place'&&actionTargetPicker.selector==='select(point)';
+ const token=placement&&action.targetTokenId?state.tokens?.[action.targetTokenId]:navigationToken(action.actorTokenId);
+ return displayedToken(token||(!actionTargetPicker.spatial?Object.values(state?.tokens||{}).find(t=>t.floorId===currentFloorID&&t.characterInstanceId===action.characterId&&canMove(t)):null));
+}
 function actionGuideTarget(hover){if(hover?.door){const d=hover.door;return{x:(d.a.x+d.b.x)/2,y:(d.a.y+d.b.y)/2,floorId:d.floorId};}if(hover?.object?.transform){const t=hover.object.transform;return{x:t.x+t.width/2,y:t.y+t.height/2,floorId:hover.object.floorId};}return hover?.token?displayedToken(state.tokens[hover.token.id]):hover;}
-function actionGuideStatus(hover){const source=actionGuideSource(),target=actionGuideTarget(hover),status=spatialTargetStatus(source,target,settingsOf(state),actionTargetPicker.rangeMeters,false);if(actionTargetPicker.spatial&&(!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;const trace=actionTargetPicker.spatial&&source&&target?traceActionGuide(state,currentFloorID,source,target,actionTargetPicker.policy,hover?.door?.id):{hits:[]};if(trace.blocked){status.allowed=false;status.label='Траектория заблокирована';}else if(trace.modified){status.label+=' · Модификатор';}return {...status,...trace};}
+function occupiedMovementPoint(token,point){
+ const radius=token.size/2;
+ return tokenIndex.query(point.x-radius,point.y-radius,point.x+radius,point.y+radius)
+  .some(t=>t.id!==token.id&&t.floorId===currentFloorID&&Math.hypot(t.x-point.x,t.y-point.y)<radius+t.size/2-1e-8);
+}
+function actionGuideStatus(hover){
+ const source=actionGuideSource(),target=actionGuideTarget(hover),settings=settingsOf(state);
+ const rule=actionTargetPicker.request?.movement;
+ const pointMovement=actionTargetPicker.selector==='select(point)'&&rule;
+ const status=spatialTargetStatus(source,target,settings,actionTargetPicker.rangeMeters,!!pointMovement);
+ if(actionTargetPicker.spatial&&(!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;
+ if(rule&&!status.allowed&&status.meters!==null)status.label='Цель вне дальности';
+ if(pointMovement){
+  if(!status.allowed)return {...status,label:source?'Точка вне дальности':'Цель недоступна',hits:[]};
+  if(rule.kind==='walk')return actionMovementForecast(source,target,status);
+  const occupied=occupiedMovementPoint(source,target);
+  const allowed=status.meters>=.001&&!occupied&&canMoveTokenSegment(state,currentFloorID,target,target,{});
+  return {...status,allowed,label:occupied?'Место занято':allowed?status.label:'Выберите доступную точку',hits:[]};
+ }
+ const trace=actionTargetPicker.spatial&&source&&target?traceActionGuide(state,currentFloorID,source,target,actionTargetPicker.policy,hover?.door?.id):{hits:[]};
+ if(trace.blocked){status.allowed=false;status.label='Траектория заблокирована';}
+ else if(trace.modified){status.label+=' · Модификатор';}
+ if(status.allowed&&hover?.token&&(rule?.kind==='push'||rule?.kind==='pull')){
+  const dx=target.x-source.x,dy=target.y-source.y,gap=Math.hypot(dx,dy),factor=settings.calibration?.metersPerUnit;
+  if(gap>0&&factor>0){
+   const reach=rule.distance_m/factor;
+   const distance=rule.kind==='push'?reach:-Math.min(reach,Math.max(0,gap-(source.size+target.size)/2));
+   return actionMovementForecast(target,{x:target.x+distance*dx/gap,y:target.y+distance*dy/gap},status);
+  }
+ }
+ return {...status,...trace};
+}
+function actionMovementForecast(from,to,status){
+ const {point,clipped}=straightTokenMovement(state,currentFloorID,from,to);
+ const length=spatialTargetStatus(from,point,settingsOf(state)).meters;
+ const occupied=occupiedMovementPoint(from,point);
+ return {...status,allowed:length>=.001&&!occupied,label:occupied?'Место занято':'Нет доступного отрезка',
+  movementFrom:from,movementTo:point,modified:clipped,hits:[]};
+}
 let movementNotice=null,movementNoticeTimer;
 function showMovementNotice(token,text,target=cursorWorld()){
  if(!token||!text||token.floorId!==currentFloorID)return;
@@ -5487,11 +5531,11 @@ function drawSpatialGuide(previewConeDrawn){
     aim.allowed=false;aim.label='Цель недоступна';aim.meters=null;
    }
    options.aim=true;options.startRadius=source.size*camera.scale/2;options.color=aim.allowed?(aim.modified?paint.warning:paint.ok):paint.bad;
-   if(!aim.allowed&&!aim.blocked)options.notice={name:'Прицеливание',text:aim.meters===null?aim.label:'Цель вне дальности'};
+   if(!aim.allowed&&!aim.blocked)options.notice={name:'Прицеливание',text:aim.meters===null||actionTargetPicker.request.movement?aim.label:'Цель вне дальности'};
    if(targetHover.token)options.radius=target.size*camera.scale/2+7;
    const factor=settingsOf(state).calibration?.metersPerUnit;
    if(actionTargetPicker.radiusMeters&&factor>0)drawAreaCircle(ctx,target.x,target.y,actionTargetPicker.radiusMeters/factor,aim.allowed?actionTargetPicker.areaColor:options.color,camera.scale);
-   spatialGuide.draw(guideModel(guideScreen(source),guideScreen(target),aim.hits,null,options),options);return;
+   spatialGuide.draw(guideModel(guideScreen(aim.movementFrom||source),guideScreen(aim.movementTo||target),aim.hits,null,options),options);return;
   }
  }
  spatialGuide.hide();
@@ -6066,7 +6110,15 @@ canvas.onpointerdown=e=>{
   const objectMode=actionTargetPicker.selector==='select(object)',pointMode=actionTargetPicker.selector==='select(point)',doorMode=actionTargetPicker.selector==='select(door)';const token=objectMode||pointMode||doorMode?null:targetedTokenAt(x,y),object=objectMode?targetedObjectAt(x,y):null,door=doorMode?actionDoorAt(state,currentFloorID,x,y,camera.scale):null;
   if(object?.loading){diag('info','action.target_deferred',{reason:'object_image_loading'});toast('Подождите загрузки изображения объекта');dirty=true;return;}
   // The guide is a local preview; the authoritative range and target checks run on actionExecute.
-  if((pointMode||object||door)&&actionGuideStatus({x,y,token,object,door}).blocked){dirty=true;return;}
+  if(pointMode||object||door){
+   const aim=actionGuideStatus({x,y,token,object,door});
+   if(aim.blocked){dirty=true;return;}
+   if(pointMode&&actionTargetPicker.request.movement&&!aim.allowed){toast(aim.label);dirty=true;return;}
+  }
+  if(token&&actionTargetPicker.request.movement&&actionTargetPicker.acceptsTarget(token.characterInstanceId,token.id)){
+   const aim=actionGuideStatus({x,y,token});
+   if(!aim.allowed){toast(aim.label);dirty=true;return;}
+  }
   if(doorMode)actionTargetPicker.chooseDoor(door);else if(pointMode)actionTargetPicker.choosePoint({floorId:currentFloorID,x,y});else actionTargetPicker.choose(objectMode?(object?.id||''):(token?.characterInstanceId||''),token?.id||'');targetHover=null;dirty=true;return;
  }
  if(mapTools.pointerDown(e))return;

@@ -59,6 +59,13 @@ func (scene *Scene) movementAllowed(floorID string, from, to geom.ScenePoint, li
 		(limits.ignoreObstacles || scene.obstaclesAllowMove(limits.presets, floorID, from, to))
 }
 
+func (scene *Scene) placementAllowed(floorID string, point geom.ScenePoint, limits tokenMovementLimits) bool {
+	if !CanOccupyTokenPoint(scene, floorID, point) {
+		return false
+	}
+	return !scene.ObstacleSettings.Collisions || !scene.obstacleIndex(scene.Floors[floorID], limits.presets).containsPoint(point)
+}
+
 func canMoveTokenThroughAreas(scene *Scene, floorID string, from, to geom.ScenePoint) bool {
 	floor, ok := scene.Floors[floorID]
 	if !ok {

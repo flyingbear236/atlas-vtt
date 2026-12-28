@@ -18,7 +18,7 @@ func controlsUnplacedActionCharacter(ss *Session, member *Member, cid string) bo
 
 func actionOffMap(ss *Session, scene *Scene, plan compiledAction, req ActionExecutionRequest) bool {
 	return scene != nil && scene.Published && ss.CombatSceneID != scene.ID &&
-		plan.spatialPolicy.disabled && !plan.spatial() && plan.selector == "select(character)" &&
+		plan.movement == nil && plan.spatialPolicy.disabled && !plan.spatial() && plan.selector == "select(character)" &&
 		req.ActorTokenID == "" && req.TargetTokenID == "" && req.Point == nil &&
 		req.Target != nil && req.Target.ItemID == "" && req.Target.ElementID == "" && req.Target.DoorID == "" && req.Target.FloorID == "" &&
 		unplacedActionCharacter(ss, req.CharacterID) && unplacedActionCharacter(ss, req.Target.CharacterID)

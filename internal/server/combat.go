@@ -633,15 +633,23 @@ func turnCost(maximum int64, from, to, percent float64) (int64, bool) {
 
 // No rounding down: repeated sub-millimetre movements cannot become free.
 func movementCost(cal maptools.MapCalibration, from, to geom.ScenePoint) (int64, bool) {
-	d, ok := cal.DistanceMeters(from, to)
-	if !ok || d < 0 || d*1000 > float64(1<<53-1) {
+	distance, ok := movementDistanceMM(cal, from, to)
+	if !ok {
 		return 0, false
 	}
 	if from == to {
 		return 0, true
 	}
 	// Account for floating-point noise at exact millimetre boundaries.
-	return max(int64(1), int64(math.Ceil(d*1000-1e-9))), true
+	return max(int64(1), int64(math.Ceil(distance-1e-9))), true
+}
+
+func movementDistanceMM(cal maptools.MapCalibration, from, to geom.ScenePoint) (float64, bool) {
+	d, ok := cal.DistanceMeters(from, to)
+	if !ok || d < 0 || d*1000 > float64(1<<53-1) {
+		return 0, false
+	}
+	return d * 1000, true
 }
 
 func movementBudget(c CharacterInstance, registry EffectiveRegistry, stat string) (int64, int64, error) {

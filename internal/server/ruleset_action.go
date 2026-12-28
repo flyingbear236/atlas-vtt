@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	defs "planar/internal/definition"
 	"planar/internal/dice"
 )
 
 type ActionExecutionRequest struct {
+	at            time.Time
 	CharacterID   string             `json:"characterId"`
 	ActionID      string             `json:"actionId"`
 	SourceID      string             `json:"sourceId,omitempty"`
@@ -153,6 +155,16 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	if err := run.checkTargetAdmission(action); err != nil {
 		return run.failure("target", err)
 	}
+	if action.movement != nil {
+		if call != nil {
+			return run.failure("movement", errRuleMovement)
+		}
+		move, err := run.planActionMovement(sceneID, member, req, action)
+		if err != nil {
+			return run.failure("movement", err)
+		}
+		run.plan.movement = move
+	}
 	var poolLayout *acceptedPool
 	if action.pool != nil {
 		layout, _, err := action.pool.layout(run.frame.Bindings)
@@ -271,7 +283,7 @@ func (run *actionExecution) finish() (ActionExecutionResult, error) {
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
-	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 || len(run.plan.doors) > 0 {
+	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 || len(run.plan.doors) > 0 || run.plan.movement != nil {
 		run.result.Plan = &run.plan
 	}
 	run.collectVariables()

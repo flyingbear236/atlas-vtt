@@ -32,8 +32,9 @@ type actionCommandWire struct {
 // Action journal records and receipts are server-only. Project them for the
 // subscriber both on live delivery and on replay after permissions change.
 type actionJournalEntry struct {
-	HelpOwner string `json:"helpOwner,omitempty"`
-	OffMap    bool   `json:"offMap,omitempty"`
+	Movement  *confirmedRuleMovement `json:"movement,omitempty"`
+	HelpOwner string                 `json:"helpOwner,omitempty"`
+	OffMap    bool                   `json:"offMap,omitempty"`
 	ActionEvent
 	CheckActorToken  string                `json:"checkActorToken,omitempty"`
 	CheckTargetToken string                `json:"checkTargetToken,omitempty"`
@@ -295,6 +296,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	movement                                                                                       *ruleMovementCommit
 	turnAction                                                                                     *maptools.TurnAction
 	turnScene                                                                                      *Scene
 	previousInitiative                                                                             maptools.InitiativeState
@@ -356,6 +358,10 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 
 	req := *c.Action
+	plan := session.Ruleset.actionPlans[req.ActionID]
+	if plan.movement != nil {
+		req.at = c.at
+	}
 	a := audienceForActionAt(session, p, c.at)
 	if p.playerPreview && req.ActorTokenID == "" {
 		req.ActorTokenID = p.activeTokenID
@@ -368,7 +374,6 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		return nil, err
 	}
 
-	plan := session.Ruleset.actionPlans[req.ActionID]
 	var turnAction *maptools.TurnAction
 	if plan.turnPrompt == "reminder" && !peerCanReadTrace(p) {
 		return nil, errActionGMOnly
@@ -422,6 +427,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 			}
 			if errors.Is(err, errActionOutOfRange) {
 				return nil, errActionOutOfRange
+			}
+			if result.diagnosticStage == "movement" || len(result.Errors) > 0 && result.Errors[0].Operation == "movement" {
+				return nil, errRuleMovement
 			}
 			if result.diagnosticStage == "source_binding" {
 				return nil, errors.New("Действие или источник недоступны")
@@ -657,6 +665,13 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	player := &Member{}
 	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && result.Target.DoorID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
 	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress, npcThreats: npcThreats}
+	if result.Plan != nil && result.Plan.movement != nil {
+		var sight *maneuverSight
+		if result.Plan.movement.cause.Kind != "place" {
+			sight = s.newManeuverSight(session, a.scene, result.Plan.movement.path.From)
+		}
+		commit.movement = &ruleMovementCommit{sight: sight, clock: &effectClockBatch{ss: session, clockTime: c.at, sight: sight}}
+	}
 	if entry.WorkflowState == "" || entry.WorkflowState == "completed" {
 		outcomes := result.Outcomes
 		if result.progress != nil {
@@ -846,6 +861,12 @@ func (m *actionCommit) resolveAutomaticDefense(session *Session, s *Server) erro
 }
 
 func (m *actionCommit) reconcileAreas(session *Session) error {
+	if m.movement != nil {
+		if err := m.applyMovement(session); err != nil {
+			// Geometry and contacts can include data hidden from the initiator.
+			return errRuleMovement
+		}
+	}
 	if m.plan == nil || len(m.plan.areas) == 0 && len(m.plan.doors) == 0 {
 		return nil
 	}
@@ -862,6 +883,9 @@ func (m *actionCommit) reconcileAreas(session *Session) error {
 }
 
 func (m *actionCommit) rollback(session *Session) {
+	if m.movement != nil {
+		m.movement.rollback(session)
+	}
 	if m.turnScene != nil {
 		m.turnScene.Initiative = m.previousInitiative
 	}
