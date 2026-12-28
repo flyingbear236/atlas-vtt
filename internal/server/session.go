@@ -109,6 +109,8 @@ type Session struct {
 	CombatSceneID        string                  `json:"combatSceneId,omitempty"`
 	boundaryRefills      map[string]map[string]bool
 	timedRecipients      map[string]bool
+	effectLinks          map[string]map[string]bool
+	effectLinkSources    map[string][]string
 	areaModifiersDirty   bool
 	sheetArtworkRevision uint64
 	characterReferences  map[string]map[CharacterTokenReference]struct{} `json:"-"`

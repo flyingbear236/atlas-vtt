@@ -728,6 +728,9 @@ func validatePendingActions(session *Session) error {
 		if len(current.Locals) != 0 && !validSavedStepLocals(session.Ruleset.actionPlans[current.Request.ActionID], current) {
 			return fmt.Errorf("invalid saved locals in action %q", id)
 		}
+		if !validSavedEffectParents(session.Ruleset.actionPlans[current.Request.ActionID], current) {
+			return fmt.Errorf("invalid saved effect parents in action %q", id)
+		}
 		if current.Compound == nil {
 			for _, value := range current.Results {
 				if _, ok := value.binding(); !ok {

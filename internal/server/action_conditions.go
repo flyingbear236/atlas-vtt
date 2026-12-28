@@ -23,6 +23,7 @@ func addressedEffectRead(path []string) (actionEffectRead, bool) {
 	}
 	from := path[len(path)-1]
 	switch {
+	case (path[0] == "actor" || path[0] == "target") && from == "any":
 	case path[0] == "actor" && from == "from_target":
 	case path[0] == "target" && (from == "from_actor" || from == "from_source"):
 	default:
@@ -32,14 +33,26 @@ func addressedEffectRead(path []string) (actionEffectRead, bool) {
 }
 
 func (r *actionExecution) bindAddressedEffects(plan compiledAction) {
-	if len(plan.effectReads) == 0 || r.result.Target == nil {
+	if len(plan.effectReads) == 0 {
 		return
 	}
-	actor, target := r.result.Actor, *r.result.Target
+	actor := r.result.Actor
+	var target ActionInstanceRef
+	if r.result.Target != nil {
+		target = *r.result.Target
+	}
 	actorState, targetState := r.session.CharacterInstances[actor.CharacterID], r.session.CharacterInstances[target.CharacterID]
 	for _, read := range plan.effectReads {
 		var found bool
 		switch read.from {
+		case "any":
+			c := targetState
+			if strings.HasPrefix(read.address, "actor.") {
+				c = actorState
+			}
+			found = slices.ContainsFunc(c.TimedEffects, func(e TimedEffect) bool {
+				return e.EffectID == read.effectID && e.activeAddressed()
+			})
 		case "from_target":
 			found = actorState.hasAddressedEffect(read.effectID, target)
 		case "from_actor":

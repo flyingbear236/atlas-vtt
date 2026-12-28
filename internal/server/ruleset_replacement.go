@@ -119,6 +119,18 @@ func prepareRulesetReplacement(base, next *Session, registry EffectiveRegistry, 
 			delete(next.CharacterSources, id)
 		}
 	}
+	for cid, c := range next.CharacterInstances {
+		nextCharacter := filterTimedEffects(c, func(e TimedEffect) bool {
+			return e.trackedLink() && effectLinkBroken(next.CharacterInstances[e.Source.CharacterID], registry, e)
+		})
+		if len(nextCharacter.TimedEffects) != len(c.TimedEffects) {
+			nextCharacter, _, err = preserveResourceCurrents(c, registry, nextCharacter, registry, "")
+			if err != nil {
+				return nil, nil, err
+			}
+			next.CharacterInstances[cid] = nextCharacter
+		}
+	}
 	var overlays []string
 	next.ResourceOverlays = slices.DeleteFunc(cloneResourceOverlayConfig(base.ResourceOverlays), func(overlay ResourceOverlayConfig) bool {
 		if validateResourceOverlayConfig([]ResourceOverlayConfig{overlay}, registry) == nil {

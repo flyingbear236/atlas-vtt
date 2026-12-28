@@ -232,6 +232,7 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 			run.result.Trace.RollTotal = traceScalar(roll.Total)
 		}
 		run.result.Roll = roll
+		run.spendRollEffects(action.rollInfo, "actor", nil)
 	}
 	var selected *actionOutcomeCase
 	// Resolve before any writes, preserving the existing snapshot semantics.
@@ -343,6 +344,12 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		if err := r.apply(apply); err != nil {
 			return op, err
 		}
+	}
+	if block.removeEffect != "" {
+		if r.missingOptionalTarget {
+			return prefix + "remove_effect", fmt.Errorf("remove_effect requires a selected character")
+		}
+		r.removeAddressedEffect(block.removeEffect)
 	}
 	if block.grant != nil {
 		if r.missingOptionalTarget {

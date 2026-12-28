@@ -39,6 +39,7 @@ type objectMechanics struct {
 type rulesetMechanics struct {
 	generation   *generationPlan
 	effects      map[string]*compiledEffect
+	spendRolls   map[string]bool
 	objects      map[string]objectMechanics
 	actionLeaves map[string][]string
 }
@@ -89,6 +90,14 @@ func (s *RulesetSnapshot) compileMechanics() error {
 		actionLeaves: map[string][]string{},
 	}
 	var executable []string
+	for _, effect := range m.effects {
+		if kind := effect.spend.kind; kind != "" {
+			if m.spendRolls == nil {
+				m.spendRolls = map[string]bool{}
+			}
+			m.spendRolls[kind] = true
+		}
+	}
 	for _, id := range defs.SortedIDs(s.Registry.Actions) {
 		if a := s.Registry.Actions[id]; a.V04 != nil && a.V04.Values()["call_only"] != true && rulesetExecutable(a.V04.Values()) {
 			executable = append(executable, id)

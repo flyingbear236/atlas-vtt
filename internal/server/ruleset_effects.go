@@ -26,6 +26,7 @@ type EffectGrant struct {
 }
 
 type compiledEffect struct {
+	spend                                         effectSpend
 	threat                                        bool
 	periodic                                      *actionApply
 	tickAtStart                                   bool
@@ -50,6 +51,9 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		prefix := "effect." + id + "."
 		e := &compiledEffect{id: id, formula: s.expressions[prefix+"formula"], when: s.expressions[prefix+"when"],
 			sourceScope: f["scope"] == "source", unique: f["stack"] == "unique"}
+		if f["spend_on"] != nil {
+			e.spend, _ = parseEffectSpend(f["spend_on"])
+		}
 		e.threat = f["threat"] == true
 		if ref, ok := f["blocked_by"].(string); ok {
 			parts, _ := rulesource.ParsePath(ref)
@@ -391,20 +395,23 @@ func (f *capturedFields) UnmarshalJSON(data []byte) error {
 }
 
 type TimedEffect struct {
-	dormant      bool              // derived from spatial ownership, never a physical exit
-	ID           string            `json:"id" toml:"id"`
-	OriginAreaID string            `json:"originAreaId,omitempty" toml:"origin_area_id,omitempty"`
-	TickAt       string            `json:"tickAt,omitempty" toml:"tick_at,omitempty"`
-	Permanent    bool              `json:"permanent,omitempty" toml:"permanent,omitempty"`
-	AreaID       string            `json:"areaId,omitempty" toml:"area_id,omitempty"`
-	EffectID     string            `json:"effectId" toml:"effect"`
-	Source       ActionInstanceRef `json:"source" toml:"source"`
-	Recipient    string            `json:"recipient" toml:"recipient"`
-	RemainingMS  int64             `json:"remainingMs,omitempty" toml:"remaining_ms,omitempty"` // -1 is unlimited; omitted for permanent modifiers
-	ProgressMS   int64             `json:"progressMs,omitempty" toml:"progress_ms,omitempty"`
-	SourceFields capturedFields    `json:"sourceFields,omitempty" toml:"source_fields,omitempty"`
-	Paused       bool              `json:"paused,omitempty" toml:"paused,omitempty"`
-	anchor       time.Time         // monotonic, never persisted
+	dormant       bool              // derived from spatial ownership, never a physical exit
+	ID            string            `json:"id" toml:"id"`
+	OriginAreaID  string            `json:"originAreaId,omitempty" toml:"origin_area_id,omitempty"`
+	TickAt        string            `json:"tickAt,omitempty" toml:"tick_at,omitempty"`
+	Permanent     bool              `json:"permanent,omitempty" toml:"permanent,omitempty"`
+	AreaID        string            `json:"areaId,omitempty" toml:"area_id,omitempty"`
+	EffectID      string            `json:"effectId" toml:"effect"`
+	Source        ActionInstanceRef `json:"source" toml:"source"`
+	Group         string            `json:"group,omitempty" toml:"group,omitempty"`
+	ParentID      string            `json:"parentId,omitempty" toml:"parent_id,omitempty"`
+	WhileEquipped bool              `json:"whileEquipped,omitempty" toml:"while_equipped,omitempty"`
+	Recipient     string            `json:"recipient" toml:"recipient"`
+	RemainingMS   int64             `json:"remainingMs,omitempty" toml:"remaining_ms,omitempty"` // -1 is unlimited; omitted for permanent modifiers
+	ProgressMS    int64             `json:"progressMs,omitempty" toml:"progress_ms,omitempty"`
+	SourceFields  capturedFields    `json:"sourceFields,omitempty" toml:"source_fields,omitempty"`
+	Paused        bool              `json:"paused,omitempty" toml:"paused,omitempty"`
+	anchor        time.Time         // monotonic, never persisted
 }
 
 func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
@@ -423,6 +430,11 @@ func validateTimedEffects(c CharacterInstance, r EffectiveRegistry) error {
 		}
 		if e.AreaID != "" && (defs.ValidateID(e.AreaID) != nil || e.RemainingMS != -1 || e.ProgressMS != 0) {
 			return fmt.Errorf("invalid area modifier")
+		}
+		if e.trackedLink() {
+			if err := validateEffectParent(e, c, r); err != nil {
+				return err
+			}
 		}
 		if len(e.SourceFields) > defs.MaxExpressionSteps {
 			return fmt.Errorf("too many captured source fields")
@@ -511,13 +523,19 @@ func (r *actionExecution) consumeSource(prefix string) error {
 }
 
 func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
+	if g.when != nil {
+		value, err := r.frame.Evaluate(g.when)
+		if err != nil || !value.flag {
+			return err
+		}
+	}
 	ref := r.result.Actor
 	if r.result.Target != nil {
 		ref = *r.result.Target
 	}
-	source := r.result.Actor
-	if r.result.Source != nil {
-		source = *r.result.Source
+	source := r.effectSource()
+	if g.actorSource {
+		source = r.result.Actor
 	}
 	def := r.registry.mechanics.effects[g.effectID]
 	if def.blockedBy != "" {
@@ -531,7 +549,6 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 			return nil
 		}
 	}
-	c := r.draft(ref.CharacterID)
 	v, err := r.frame.Evaluate(g.duration)
 	if err != nil {
 		return err
@@ -540,7 +557,30 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 	if err != nil {
 		return err
 	}
-	e := TimedEffect{ID: id(), EffectID: g.effectID, Recipient: c.ID, Source: source, RemainingMS: ms}
+	e := TimedEffect{ID: id(), EffectID: g.effectID, Recipient: ref.CharacterID, Source: source,
+		RemainingMS: ms, Group: g.group, WhileEquipped: g.whileEquipped}
+	if g.whileEquipped && !sourceEquipped(r.effectCharacter(source.CharacterID), r.registry, source) {
+		return fmt.Errorf("Для эффекта нужен экипированный предмет")
+	}
+	if g.parent != "" {
+		e.ParentID = r.activeEffectParent(source, g.parent)
+		if e.ParentID == "" || r.result.progress != nil && e.ParentID != r.result.progress.EffectParents[g.parentKey()] {
+			return fmt.Errorf("Действие источника уже завершилось")
+		}
+		r.clearTimedEffects(ref.CharacterID, func(old TimedEffect) bool {
+			return old.Source == source && old.ParentID == e.ParentID && old.EffectID == e.EffectID
+		})
+	}
+	if g.group != "" {
+		remove := func(old TimedEffect) bool { return old.Source == source && old.Group == g.group }
+		for recipient := range r.session.effectLinks[source.CharacterID] {
+			r.clearTimedEffects(recipient, remove)
+		}
+		for recipient := range r.plan.replacements {
+			r.clearTimedEffects(recipient, remove)
+		}
+	}
+	c := r.draft(ref.CharacterID)
 	if def.periodic != nil {
 		// Persist only scalar source reads of this tick formula, even if the item
 		// disappears in this very transaction. Actor/target stats remain live.
@@ -580,6 +620,7 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		ms = 0
 	}
 	c.TimedEffects = append(c.TimedEffects, e)
+	r.plan.grantedLink = r.plan.grantedLink || e.trackedLink()
 	message := "Наложен временный эффект."
 	if e.Permanent {
 		message = "Наложен постоянный эффект."

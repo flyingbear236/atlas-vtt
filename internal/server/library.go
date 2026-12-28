@@ -525,6 +525,16 @@ func deleteLibraryFile(ss *Session, p string) error {
 			}
 			delete(ss.CharacterSources, id)
 			delete(ss.CharacterInstances, id)
+			if len(ss.effectLinks[id]) != 0 {
+				batch := effectClockBatch{ss: ss}
+				changes, err := batch.effectSourceChanges(id, CharacterInstance{})
+				if err != nil {
+					return err
+				}
+				for _, c := range changes {
+					ss.CharacterInstances[c.ID] = c
+				}
+			}
 			return nil
 		}
 	}
@@ -812,6 +822,18 @@ func (s *Server) libraryOperation(w http.ResponseWriter, r *http.Request) {
 		}
 		if registryChanged {
 			s.publishRegistryChanged(ss)
+		}
+		if characterChanged && len(ss.effectLinks) != 0 {
+			changed := map[string]bool{}
+			for id, before := range oldCharacters {
+				if len(before.TimedEffects) != len(ss.CharacterInstances[id].TimedEffects) {
+					ss.trackTimedCharacter(id, time.Now())
+					changed[id] = false
+				}
+			}
+			if len(changed) != 0 {
+				s.publishCharacterDisplayChanged(ss, changed)
+			}
 		}
 		if registryChanged || characterChanged {
 			s.refreshCharacterWatches(ss, nil, true)

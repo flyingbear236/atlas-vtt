@@ -92,6 +92,9 @@ func (r *actionExecution) freezeStepLocals(progress *actionProgress, step action
 	var refreshed map[string]bool
 	if refresh {
 		refreshed = map[string]bool{targetNeighborAddress: true}
+		for _, dep := range step.liveEffectReads {
+			refreshed[dep] = true
+		}
 	}
 	for _, local := range locals {
 		address := rulesource.Path([]string{"local", local.name})

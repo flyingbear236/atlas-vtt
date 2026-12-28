@@ -52,6 +52,7 @@ type actionNamedRoll struct {
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
+	EffectParents  map[string]string          `json:"effectParents,omitempty"`
 	Help           *helpPhase                 `json:"help,omitempty"`
 	OffMap         bool                       `json:"offMap,omitempty"`
 	Params         map[string]actionStepValue `json:"params,omitempty"`
@@ -190,6 +191,7 @@ func (w actionProgress) copyForTransition() *actionProgress {
 	if w.Check != nil {
 		check := *w.Check
 		check.Sides = slices.Clone(check.Sides)
+		check.Spend = slices.Clone(check.Spend)
 		w.Check = &check
 	}
 	if w.Call != nil {
@@ -271,6 +273,18 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		}
 	}
 	r.result.progress = progress
+	if previous == nil && len(action.effectParents) != 0 {
+		progress.EffectParents = r.captureEffectParents(action.effectParents)
+	} else if len(progress.EffectParents) == 1 {
+		// A continuation tied to one source can reject a stale request
+		// before rolling. Alternative grants still check their own parent
+		// at the selected consequence.
+		for key, id := range progress.EffectParents {
+			if id != "" && id != r.effectParentIdentity(key) {
+				return progress.StepID, fmt.Errorf("Действие источника уже завершилось")
+			}
+		}
+	}
 	// Use the saved initiative turn, including when a roll resumes after a pause.
 	r.frame.Bindings["combat.turn"] = progress.TurnID
 	for progress.Step >= 0 && progress.Step < len(action.steps) {
@@ -284,9 +298,9 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 			}
 		}
 		progress.StepID = step.id
-		// At an unrolled manual check, refresh only this step's locals that
-		// depend on the neighborhood. Once accepted, keep the roll and locals.
-		refresh := step.liveTargetNeighbor && !entering && input != nil &&
+		// Refresh live conditions before accepting the roll. Freeze their
+		// values for follow-up decisions and consequences.
+		refresh := (step.liveTargetNeighbor || len(step.liveEffectReads) != 0) && !entering && input != nil &&
 			(progress.Check == nil || !slices.ContainsFunc(progress.Check.Sides, func(side checkSide) bool { return side.Die.rolled() }))
 		if (entering || refresh) && len(step.locals) != 0 {
 			if err := r.freezeStepLocals(progress, step, refresh); err != nil {
@@ -375,6 +389,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 					named.Math = fmt.Sprintf("%d %+d", n, roll.Total-int64(n))
 				}
 				progress.Rolls = append(progress.Rolls, named)
+				r.spendRollEffects(step.rollInfo, "actor", nil)
 			}
 		case "choice":
 			edge, waiting, err := r.resolveChoice(progress, step, input)

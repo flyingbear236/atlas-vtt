@@ -223,7 +223,7 @@ func parseAtomicOutcomes(raw any) ([]actionOutcomeSpec, []map[string]any, error)
 	specs := make([]actionOutcomeSpec, 0, len(tables))
 	seen := map[string]bool{}
 	for i, fields := range tables {
-		if err := defs.CheckStepFields(fields, "id name color when message animation apply grant consume area door"); err != nil {
+		if err := defs.CheckStepFields(fields, "id name color when message animation apply grant remove_effect consume area door"); err != nil {
 			return nil, nil, err
 		}
 		meta := map[string]any{}
@@ -379,6 +379,7 @@ type actionStep struct {
 	id, kind, name, description string
 	conditional                 bool
 	liveTargetNeighbor          bool
+	liveEffectReads             []string
 	next                        int
 	edges                       []actionStepEdge
 	choice                      *actionChoiceRule
@@ -505,7 +506,7 @@ func nextActionStep(raw any, indices map[string]int, index int) (int, error) {
 }
 
 func parseActionSteps(body map[string]any, actions map[string]ActionDefinition) ([]actionStepDefinition, error) {
-	for _, key := range []string{"roll", "pool", "outcomes", "var", "apply", "area", "grant", "consume", "message", "door"} {
+	for _, key := range []string{"roll", "pool", "outcomes", "var", "apply", "area", "grant", "remove_effect", "consume", "message", "door"} {
 		if _, ok := body[key]; ok {
 			return nil, fmt.Errorf("%s must be declared in steps for a staged action", key)
 		}
@@ -736,8 +737,8 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 			err = rulesetExpression(table, "count")
 		}
 	case "apply":
-		allowed += " apply area grant consume message door"
-		if table["apply"] == nil && table["area"] == nil && table["grant"] == nil && table["consume"] == nil && table["message"] == nil && table["door"] == nil {
+		allowed += " apply area grant remove_effect consume message door"
+		if table["apply"] == nil && table["area"] == nil && table["grant"] == nil && table["remove_effect"] == nil && table["consume"] == nil && table["message"] == nil && table["door"] == nil {
 			return step, fmt.Errorf("apply requires at least one consequence")
 		}
 	case "finish":

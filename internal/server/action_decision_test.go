@@ -244,8 +244,10 @@ func TestWorkingDNDForeignAttack(t *testing.T) {
 				victim := live.CharacterInstances["foe"]
 				state := mustEffectiveCharacter(t, victim, &preset, reg)
 				guiding := state.Stats["guiding"].Boolean()
+				wantMark := tc.action == "bolt" && !tc.miss
 				if len(live.ActionHistory) != 2 || last.WorkflowState != "completed" || f.rng.next != len(tc.dice) || paid["act"].Integer() != 0 || len(live.PendingActions) != 0 ||
-					guiding != (tc.action == "bolt" && !tc.miss) || state.Stats["prone"].Boolean() != (tc.action == "bite") || len(victim.TimedEffects) != 0 ||
+					guiding != wantMark || victim.hasAddressedEffect("bolt_mark", ActionInstanceRef{CharacterID: tc.actor}) != wantMark ||
+					len(victim.TimedEffects) > 1 || state.Stats["prone"].Boolean() != (tc.action == "bite") ||
 					state.Resources["hp"].Current.Integer() != tc.hp || live.CharacterInstances["harpy"].ResourceCurrent["hp"].Type() != "" {
 					t.Errorf("unexpected attack result: %v %v", last.WorkflowNote, last.Messages)
 				}

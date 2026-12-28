@@ -734,7 +734,7 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 		return fmt.Errorf("invalid saved subaction")
 	}
 	plan := plans[frame.Request.ActionID]
-	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID || !validSavedStepLocals(plan, frame) {
+	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID || !validSavedStepLocals(plan, frame) || !validSavedEffectParents(plan, frame) {
 		return fmt.Errorf("invalid saved call step")
 	}
 	ordinary := 0

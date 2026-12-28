@@ -9,6 +9,7 @@ import (
 	"runtime/pprof"
 	"strings"
 	"testing"
+	"time"
 
 	"planar/internal/maptools"
 )
@@ -86,7 +87,15 @@ func BenchmarkWeaponComposition(b *testing.B) {
 					ss.CombatSettings.ActionRollMode = mode
 					actor, target := ss.CharacterInstances[c.actor], ss.CharacterInstances[c.target]
 					attacks = append(attacks, func() {
+						actorEffects := len(ss.CharacterInstances[c.actor].TimedEffects)
+						targetEffects := len(ss.CharacterInstances[c.target].TimedEffects)
 						ss.CharacterInstances[c.actor], ss.CharacterInstances[c.target] = actor, target
+						if actorEffects != len(actor.TimedEffects) {
+							ss.trackTimedCharacter(c.actor, time.Now())
+						}
+						if targetEffects != len(target.TimedEffects) {
+							ss.trackTimedCharacter(c.target, time.Now())
+						}
 						ss.ActionHistory = nil
 						f.rng.next, f.rng.values = 0, c.dice
 						if o := playWeapon(b, f, c); o.Dice != len(c.dice) {

@@ -1312,7 +1312,13 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		var editErr error
 		var restoreNPC func()
-		if issue == "" && (changed || updatedCharacterID != "") && gm && c.Seq != 0 && oldCombat != scene.ID && ss.CombatSceneID != scene.ID && (c.Type == "create" || c.Type == "delete" || c.Type == "properties") && !maneuverChanged {
+		if issue == "" && collectedCharacterExists && ss.CharacterInstances[collectedCharacter.ID].ID == "" && len(ss.effectLinks[collectedCharacter.ID]) != 0 {
+			if moveEffects == nil {
+				moveEffects = &effectClockBatch{ss: ss, clockTime: c.at}
+			}
+			editErr = moveEffects.reconcileEffectSource(collectedCharacter.ID)
+		}
+		if editErr == nil && issue == "" && (changed || updatedCharacterID != "") && gm && c.Seq != 0 && oldCombat != scene.ID && ss.CombatSceneID != scene.ID && (c.Type == "create" || c.Type == "delete" || c.Type == "properties") && !maneuverChanged {
 			original := updatedCharacterBefore
 			if collectedCharacterExists {
 				original = collectedCharacter
@@ -1739,7 +1745,15 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		s.dirty = true
 	}
 	var editErr error
-	if issue == "" && changedSceneID != "" && c.Seq > 0 {
+	departures := effectClockBatch{ss: ss, clockTime: c.at}
+	for _, cid := range defs.SortedIDs(collectedCharacters) {
+		if ss.CharacterInstances[cid].ID == "" {
+			if editErr = departures.reconcileEffectSource(cid); editErr != nil {
+				break
+			}
+		}
+	}
+	if editErr == nil && issue == "" && changedSceneID != "" && c.Seq > 0 {
 		b := newChangeBuilder(ss, changedSceneID, p.member.ID, c, stream, digest, currentChangeRevisions(ss, changedSceneID))
 		if previousScene != nil {
 			b.set.Before.Scene = previousScene.Revision
@@ -1747,13 +1761,13 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 		if c.Type == "sceneCreate" {
 			previousScene = nil
 		}
+		b.editorClock(ss, &departures)
 		editErr = ss.recordSceneEdit(b, previousScene, info, collectedCharacters, sources)
 		if oldAssets != nil {
 			refreshAssetOrphans(ss, c.at)
 		}
 	}
 	saveErr := editErr
-	departures := effectClockBatch{ss: ss, clockTime: c.at}
 	if saveErr == nil && issue == "" {
 		disconnect := ""
 		if s.actor != nil && changedMemberID != "" && !memberIsGM(ss.Members[changedMemberID]) {

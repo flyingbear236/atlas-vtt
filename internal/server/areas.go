@@ -1177,6 +1177,7 @@ func (ss *Session) realInterval() int64 {
 
 func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 	c := ss.CharacterInstances[id]
+	ss.indexEffectLinks(id)
 	ss.indexBoundaryRefills(id, c)
 	ss.indexEffects(id)
 	if len(c.TimedEffects) == 0 {
@@ -1198,6 +1199,7 @@ func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 
 func (ss *Session) rebuildTimedRecipients(now time.Time) {
 	ss.timedRecipients = nil
+	ss.effectLinks, ss.effectLinkSources = nil, nil
 	ss.configureBoundaryRefills()
 	if ss.sim != nil {
 		for cid := range ss.sim.timers {
@@ -1269,10 +1271,16 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 		b.before = map[string]CharacterInstance{}
 		b.changed = map[string]bool{}
 	}
+	previous := b.ss.CharacterInstances[c.ID]
 	if _, ok := b.before[c.ID]; !ok {
-		b.before[c.ID] = b.ss.CharacterInstances[c.ID]
+		b.before[c.ID] = previous
 	}
 	b.ss.CharacterInstances[c.ID] = c
+	if !slices.EqualFunc(previous.TimedEffects, c.TimedEffects, func(a, b TimedEffect) bool {
+		return a.ID == b.ID && a.trackedLink() == b.trackedLink() && a.Source == b.Source
+	}) {
+		b.ss.indexEffectLinks(c.ID)
+	}
 	b.changed[c.ID] = false
 }
 
@@ -1287,6 +1295,7 @@ func (b *effectClockBatch) rollback() {
 	}
 	for id, c := range b.before {
 		b.ss.CharacterInstances[id] = c
+		b.ss.indexEffectLinks(id)
 	}
 }
 
@@ -1577,6 +1586,24 @@ func (b *effectClockBatch) advancePhase(id string, end time.Time, interval int64
 				}
 				c = next
 				mechanical = true
+			}
+			if e.Group != "" {
+				changes, err := b.effectSourceChanges(id, c)
+				if err != nil {
+					// Keep the last valid group when a leaf's modifier
+					// cannot be removed under the current definitions.
+					c = before
+					c.TimedEffects[index].Paused = true
+					continue
+				}
+				for _, next := range changes {
+					if next.ID == id {
+						c = next
+					} else {
+						b.stage(next)
+						b.markMechanical(next.ID)
+					}
+				}
 			}
 		} else {
 			c.TimedEffects[index] = e

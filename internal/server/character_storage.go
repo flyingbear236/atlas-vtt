@@ -570,12 +570,32 @@ func validateSessionCharacterState(session *Session) error {
 		}
 	}
 	timedCount := 0
+	type effectSlot struct {
+		source ActionInstanceRef
+		group  string
+	}
+	var occupiedSlots map[effectSlot]bool
 	for id, instance := range session.CharacterInstances {
 		timedCount += len(instance.TimedEffects)
 		if timedCount > maxCampaignTimedEffects {
 			return fmt.Errorf("campaign timed effect limit exceeded")
 		}
 		for _, effect := range instance.TimedEffects {
+			if effect.trackedLink() {
+				if effectLinkBroken(session.CharacterInstances[effect.Source.CharacterID], registry, effect) {
+					return fmt.Errorf("invalid linked effect %q", effect.ID)
+				}
+				if effect.Group != "" {
+					slot := effectSlot{effect.Source, effect.Group}
+					if occupiedSlots[slot] {
+						return fmt.Errorf("duplicate effect group %q", effect.Group)
+					}
+					if occupiedSlots == nil {
+						occupiedSlots = map[effectSlot]bool{}
+					}
+					occupiedSlots[slot] = true
+				}
+			}
 			var def *compiledEffect
 			if registry.mechanics != nil {
 				def = registry.mechanics.effects[effect.EffectID]

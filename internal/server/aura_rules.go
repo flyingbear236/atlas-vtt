@@ -240,12 +240,13 @@ func (s *RulesetSnapshot) validateAuraAction(id string) error {
 		return fmt.Errorf("Действие ауры %s должно быть внутренним, с целью self, без этапов и стоимости", id)
 	}
 	valid := func(c actionConsequences) bool {
-		if c.area != nil || c.door != "" || c.consume {
+		if c.area != nil || c.door != "" || c.consume || c.removeEffect != "" {
 			return false
 		}
 		if c.grant != nil {
 			def := s.Registry.mechanics.effects[c.grant.effectID]
-			if def == nil || def.needsSource || def.sourceScope || def.periodic != nil && !s.areaPlayerWriteAllowed(def.periodic) {
+			if def == nil || def.needsSource || def.sourceScope || c.grant.group != "" || c.grant.parent != "" ||
+				c.grant.whileEquipped || def.periodic != nil && !s.areaPlayerWriteAllowed(def.periodic) {
 				return false
 			}
 		}

@@ -12,6 +12,7 @@ import (
 )
 
 type compiledAction struct {
+	effectParents               map[string]bool
 	movement                    *actionMovementRule
 	pool                        *rollPoolRule
 	turnPrompt                  string
@@ -45,12 +46,13 @@ type compiledAction struct {
 }
 
 type actionConsequences struct {
-	consume bool
-	door    string
-	area    *areaPlan
-	grant   *effectGrantPlan
-	message *actionMessage
-	apply   []*actionApply
+	removeEffect string
+	consume      bool
+	door         string
+	area         *areaPlan
+	grant        *effectGrantPlan
+	message      *actionMessage
+	apply        []*actionApply
 }
 
 // Ordered from least to most restrictive. This is a lower bound for
@@ -113,7 +115,7 @@ func (a *compiledAction) requiredAccess(block actionConsequences, s *RulesetSnap
 }
 
 func (b actionConsequences) hasOperations() bool {
-	return b.door != "" || b.consume || b.area != nil || b.grant != nil || b.message != nil || len(b.apply) != 0
+	return b.door != "" || b.consume || b.area != nil || b.grant != nil || b.removeEffect != "" || b.message != nil || len(b.apply) != 0
 }
 
 const maxActionApplies = 16
@@ -154,8 +156,9 @@ func actionApplyKey(raw any, i int) string {
 }
 
 type effectGrantPlan struct {
-	effectID string
-	duration *Expression
+	effectID, group, parent    string
+	duration, when             *Expression
+	actorSource, whileEquipped bool
 }
 
 func grantDurationExpression(raw any) (string, error) {
@@ -209,7 +212,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				if h.Program != nil && h.Program.UsesRandom || reaction.TargetFilter != nil && reaction.TargetFilter.UsesRandom {
 					return nil, fmt.Errorf("%s.reaction: deterministic filter and modifier required", owner)
 				}
-				forbidden := []string{"steps", "apply", "modes", "roll", "message", "grant", "area", "door", "consume", "outcomes", "target_when", "call_only", "range", "var"}
+				forbidden := []string{"steps", "apply", "modes", "roll", "message", "grant", "remove_effect", "area", "door", "consume", "outcomes", "target_when", "call_only", "range", "var"}
 				if h.Effect == "reply" {
 					// The click authorizes exactly one independent, atomic action.
 					forbidden = []string{"steps", "modes", "call_only", "cost_scope"}
@@ -397,6 +400,11 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				}
 				for _, local := range step.locals {
 					step.liveTargetNeighbor = step.liveTargetNeighbor || usesTargetNeighbor(local.program)
+					for _, dep := range local.program.Dependencies {
+						if _, ok := c.effectReads[owner][dep]; ok && step.kind == "roll" && !slices.Contains(step.liveEffectReads, dep) {
+							step.liveEffectReads = append(step.liveEffectReads, dep)
+						}
+					}
 				}
 				step.program = c.programs[owner+"."+prefix+"formula"]
 				for j := range step.edges {
@@ -478,6 +486,12 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 					if err != nil {
 						return nil, err
 					}
+					if grant := step.consequences.grant; grant != nil && grant.parent != "" {
+						if plan.effectParents == nil {
+							plan.effectParents = map[string]bool{}
+						}
+						plan.effectParents[grant.parentKey()] = true
+					}
 				}
 				plan.steps = append(plan.steps, step)
 			}
@@ -536,8 +550,10 @@ func (c *expressionCompiler) compileActionConsequences(site expressionSite, pref
 		}
 	}
 	if g, ok := fields["grant"].(map[string]any); ok {
-		parts, _ := rulesource.ParsePath(g["effect"].(string))
-		out.grant = &effectGrantPlan{rulesource.Path(parts[1:]), c.programs[key+"grant.duration"]}
+		out.grant = compileEffectGrant(g, c.programs[key+"grant.duration"], c.programs[key+"grant.when"])
+	}
+	if ref, ok := fields["remove_effect"].(string); ok {
+		out.removeEffect = effectReferenceID(ref)
 	}
 	if raw, ok := fields["message"].(string); ok {
 		var err error

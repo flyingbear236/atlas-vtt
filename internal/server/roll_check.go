@@ -54,12 +54,13 @@ type checkSide struct {
 }
 
 type pendingCheck struct {
-	Sides      []checkSide `json:"sides"`
-	Threshold  *int64      `json:"threshold,omitempty"`
-	Retry      bool        `json:"retry,omitempty"`
-	Bonus      bool        `json:"bonus,omitempty"`
-	Generation uint64      `json:"generation"`
-	Deadline   time.Time   `json:"deadline"`
+	Spend      []rollEffectSpend `json:"spend,omitempty"`
+	Sides      []checkSide       `json:"sides"`
+	Threshold  *int64            `json:"threshold,omitempty"`
+	Retry      bool              `json:"retry,omitempty"`
+	Bonus      bool              `json:"bonus,omitempty"`
+	Generation uint64            `json:"generation"`
+	Deadline   time.Time         `json:"deadline"`
 }
 
 var errBonusPrice = fmt.Errorf("Для добавочной кости больше не хватает ресурса. Можно оставить текущий итог.")
@@ -72,7 +73,7 @@ func validPendingCheck(p *actionProgress, plan compiledAction) bool {
 	if c == nil {
 		return true
 	}
-	if p.Call != nil || len(c.Sides) < 1 || len(c.Sides) > 2 || c.Deadline.IsZero() || c.Generation == 0 {
+	if p.Call != nil || len(c.Sides) < 1 || len(c.Sides) > 2 || c.Deadline.IsZero() || c.Generation == 0 || !validRollEffectSpends(p, c) {
 		return false
 	}
 	if p.Step < 0 || p.Step >= len(plan.steps) || plan.steps[p.Step].check == nil {
@@ -605,6 +606,7 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 		} else if err := r.rollSide(&side.Die, program, author, info); err != nil {
 			return false, err
 		}
+		r.spendRollEffects(info, side.Die.Role, c)
 		side.RequestID = ""
 	}
 	if waiting {
@@ -700,6 +702,7 @@ func (r *actionExecution) runCheck(p *actionProgress, step actionStep, input *ac
 		r.frame.Bindings[rulesource.Path([]string{"result", rule.opponentResult})] = other
 	}
 	p.Rolls = append(p.Rolls, actionNamedRoll{Name: step.name, Total: total, Check: result})
+	r.spendCheckEffects(c, result.Winner)
 	if len(r.session.Ruleset.recipientChecks) > 0 && r.offerReply(p, step) {
 		return false, nil
 	}

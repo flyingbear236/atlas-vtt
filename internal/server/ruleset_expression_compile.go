@@ -510,6 +510,9 @@ func (c *expressionCompiler) addActionConsequenceSites(site expressionSite, pref
 			return err
 		}
 		add("grant.duration", expr, exprNumber, "", nil)
+		if when, ok := g["when"].(string); ok {
+			add("grant.when", when, exprBool, "", nil)
+		}
 	}
 	if raw, ok := body["apply"]; ok {
 		tables, err := actionApplyTables(raw)
@@ -711,7 +714,8 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 		return "", fmt.Errorf("%s requires target_neighbor and is available in target_when or roll locals", address)
 	}
 	if read, ok := addressedEffectRead(p); ok {
-		if site.selector != "select(character)" || site.beforeTarget ||
+		self := p[0] == "actor" && read.from == "any"
+		if !self && (site.selector != "select(character)" || site.beforeTarget) ||
 			site.kind != "targetAdmission" && site.kind != "workflow" && site.kind != "action" ||
 			read.from == "from_source" && site.noSource || c.effects[read.effectID] == nil {
 			return "", fmt.Errorf("unavailable addressed effect %q", address)
@@ -950,7 +954,7 @@ func (s RulesetSnapshot) actionFrameWithEffects(id string, bindings map[string]a
 // A visual condition (including an intermediate variable) must not select
 // gameplay consequences indirectly through an outcome or reaction.
 func onlyVisualConsequences(body map[string]any) bool {
-	for _, key := range []string{"roll", "grant", "area", "consume", "door", "steps", "cost", "success", "on"} {
+	for _, key := range []string{"roll", "grant", "remove_effect", "area", "consume", "door", "steps", "cost", "success", "on"} {
 		if body[key] != nil {
 			return false
 		}

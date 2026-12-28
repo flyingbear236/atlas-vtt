@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	defs "planar/internal/definition"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
 )
@@ -75,7 +74,7 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	}
 	request.CharacterID, request.ActorTokenID = "harpy_two", "second"
 	second := checkCommand(t, f, "gm", &request, nil)
-	if !ss.CharacterInstances["iska"].hasAddressedEffect("source_charm", other) || f.rng.next != 2 {
+	if !ss.CharacterInstances["iska"].hasAddressedEffect("song_listener", other) || f.rng.next != 2 {
 		t.Fatal("the second singer should be able to affect the same listener", second.Status, f.rng.next, ss.CharacterInstances["iska"].TimedEffects)
 	}
 
@@ -97,7 +96,17 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	reopened.rollService = f.server.rollService
 	f.server, f.session, f.sceneA = reopened, loaded, loaded.Scenes[f.sceneA.ID]
 	ss = loaded
-	ss.CharacterInstances["iska"] = WithStatOverride(ss.CharacterInstances["iska"], "song", defs.BooleanStatValue(false))
+	// Isolate the admission rule from the song's separate prohibition on
+	// taking actions. Use the ordinary source-addressed charm.
+	iska := cloneCharacterInstance(ss.CharacterInstances["iska"])
+	for i := range iska.TimedEffects {
+		if iska.TimedEffects[i].EffectID == "song_listener" {
+			iska.TimedEffects[i].EffectID = "source_charm"
+			iska.TimedEffects[i].ParentID = ""
+		}
+	}
+	ss.CharacterInstances[iska.ID] = iska
+	ss.trackTimedCharacter(iska.ID, time.Now())
 	attack := ActionExecutionRequest{ActionID: "weapon_melee", CharacterID: "iska", ActorTokenID: "victim", SourceID: "shortsword_one", ModeID: "use"}
 	player := dndPeer(ss, f.sceneA, "alice", "victim")
 	f.server.sendActionTargets(ss, player, Command{SceneID: f.sceneA.ID, Action: &attack})
@@ -393,37 +402,7 @@ name = "Mortal"
 	}
 }
 
-func TestBrowserAddressedDND(t *testing.T) {
-	chrome := os.Getenv("ATLAS_CHROME")
-	if chrome == "" {
-		t.Skip("set ATLAS_CHROME for real browser checks")
-	}
-	f := newDiceCommandFixture(t)
-	f.server.mu.Lock()
-	rs := loadWorkingDND(t, f)
-	reg := r1Install(t, f, rs, "dragon_demo", "iska")
-	preset := reg.Presets["dragon_demo"]
-	second, err := reg.newCharacterInstance("dragon_two", &preset)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second.Name = "Второй дракон"
-	f.session.CharacterInstances[second.ID] = second
-	for _, token := range []Token{
-		placeConditionToken(f, "token-a", "dragon_demo", "gm", 350, 200),
-		placeConditionToken(f, "victim", "iska", "alice", 420, 200),
-		placeConditionToken(f, "second", "dragon_two", "gm", 490, 200),
-	} {
-		token.Size = 30
-		f.sceneA.Tokens[token.ID] = token
-	}
-	setupConditionMap(f)
-	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
-	f.session.CombatSettings.ActionRollMode = "manual"
-	f.rng.values = []int{0, 0}
-	f.server.mu.Unlock()
-
-	const setup = `
+const conditionBrowserSetup = `
  const q=s=>document.querySelector(s);
  const wait=async(fn,label)=>{
   for(let i=0;i<200;i++){
@@ -469,7 +448,38 @@ func TestBrowserAddressedDND(t *testing.T) {
   board.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,pointerId:++pointer,clientX,clientY}));
  };
  `
-	runRulesetBrowser(t, chrome, f.host.URL, f.gm, `async()=>{`+setup+`
+
+func TestBrowserAddressedDND(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	rs := loadWorkingDND(t, f)
+	reg := r1Install(t, f, rs, "dragon_demo", "iska")
+	preset := reg.Presets["dragon_demo"]
+	second, err := reg.newCharacterInstance("dragon_two", &preset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Name = "Второй дракон"
+	f.session.CharacterInstances[second.ID] = second
+	for _, token := range []Token{
+		placeConditionToken(f, "token-a", "dragon_demo", "gm", 350, 200),
+		placeConditionToken(f, "victim", "iska", "alice", 420, 200),
+		placeConditionToken(f, "second", "dragon_two", "gm", 490, 200),
+	} {
+		token.Size = 30
+		f.sceneA.Tokens[token.ID] = token
+	}
+	setupConditionMap(f)
+	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
+	f.session.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{0, 0}
+	f.server.mu.Unlock()
+
+	runRulesetBrowser(t, chrome, f.host.URL, f.gm, `async()=>{`+conditionBrowserSetup+`
   await select('Учебный дракон');
   await action('dragon_charm','Тактика');
   await pick(420,200);
@@ -498,7 +508,7 @@ func TestBrowserAddressedDND(t *testing.T) {
 			}
 		}
 	}
-	run(setup + `
+	run(conditionBrowserSetup + `
   const roll=await wait(()=>q('.rollbox .choices .primary:not(:disabled)'),'target save');
   if(q('#characterClose')?.offsetWidth)throw Error('character sheet opened for listener');
   if(!q('.rollbox').innerText.includes('Мудрость'))throw Error(q('.rollbox').innerText);

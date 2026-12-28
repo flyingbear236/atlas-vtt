@@ -22,6 +22,7 @@ type ActionChangePlan struct {
 	// Keep the validated copies for the atomic server commit. The
 	// public change list describes the declared writes in execution order.
 	replacements       map[string]CharacterInstance
+	grantedLink        bool
 	areas              []AreaEffect
 	areaBursts         []AreaEffect
 	areaWrites         map[int]bool
@@ -246,6 +247,9 @@ func customSavedField(fields **defs.RulesetFields, path []string) (defs.StatValu
 }
 
 func (r *actionExecution) validatePlan() error {
+	if err := r.reconcileEffectPlan(); err != nil {
+		return err
+	}
 	for _, id := range defs.SortedIDs(r.plan.replacements) {
 		if r.plan.SceneID != r.session.CombatSceneID && r.session.inBattle(id) {
 			return fmt.Errorf("Персонаж участвует в пошаговом бою")

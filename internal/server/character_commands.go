@@ -943,6 +943,20 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 			}
 		}
 	}
+	if len(session.effectLinks) != 0 {
+		err := session.reconcileEffectLinks(defs.SortedIDs(mutation.instances), registry, func(id string) CharacterInstance {
+			return session.CharacterInstances[id]
+		}, func(c CharacterInstance) error {
+			next, _, err := preserveResourceCurrents(session.CharacterInstances[c.ID], registry, c, registry, "")
+			if err == nil {
+				mutation.setInstance(next)
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
 	return validateSessionCharacterState(session)
 }
 
@@ -1183,8 +1197,10 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			session.finishEdit(true)
 			s.publishEdits(session, peer.sceneID)
 		}
-		if command.Type == "characterTimedEffectRemove" {
-			session.trackTimedCharacter(command.CharacterID, time.Now())
+		for id, before := range mutation.instances {
+			if len(before.instance.TimedEffects) != len(session.CharacterInstances[id].TimedEffects) {
+				session.trackTimedCharacter(id, time.Now())
+			}
 		}
 		if mutation.itemArtworkChanged {
 			session.sheetArtworkRevision++

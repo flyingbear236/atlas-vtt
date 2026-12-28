@@ -478,6 +478,7 @@ func (s *Server) persistLocked(write campaignWrite) (saveErr error) {
 		for id := range ss.timedRecipients {
 			if len(ss.CharacterInstances[id].TimedEffects) == 0 {
 				delete(ss.timedRecipients, id)
+				ss.indexEffectLinks(id)
 				if ss.sim != nil {
 					ss.sim.stopTimer(id)
 					ss.indexEffects(id)

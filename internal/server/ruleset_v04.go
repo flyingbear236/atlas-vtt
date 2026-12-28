@@ -332,6 +332,14 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 			return fmt.Errorf("blocked_by: %w", err)
 		}
 	}
+	if raw, exists := f["spend_on"]; exists {
+		if len(seen) != 1 || !seen["action"] || f["kind"] == "periodic" {
+			return fmt.Errorf("spend_on requires an action-only modifier")
+		}
+		if _, err := parseEffectSpend(raw); err != nil {
+			return err
+		}
+	}
 	defaults, err := readManualAreaDefaults(f)
 	if err != nil {
 		return err
@@ -541,7 +549,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 	}
 	if raw, ok := fields["grant"]; ok {
 		g, ok := raw.(map[string]any)
-		if !ok || len(g) != 2 {
+		if !ok {
 			return fmt.Errorf("grant requires effect and duration")
 		}
 		ref, err := rulesource.String(g, "effect", true)
@@ -560,6 +568,17 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		}
 		if selector == "select(object)" || selector == "select(point)" || selector == "select(door)" || selector == "source" {
 			return fmt.Errorf("grant requires a character recipient")
+		}
+		if err := validateEffectGrant(g, s); err != nil {
+			return err
+		}
+	}
+	if raw, ok := fields["remove_effect"]; ok {
+		if selector != "" && selector != "self" && selector != "select(character)" {
+			return fmt.Errorf("remove_effect requires a character recipient")
+		}
+		if _, err := parseRemoveEffect(raw, s); err != nil {
+			return err
 		}
 	}
 	if raw, exists := fields["area"]; exists {
@@ -583,7 +602,7 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 }
 
 func rulesetExecutable(f map[string]any) bool {
-	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil || f["door"] != nil || f["movement"] != nil {
+	if f["cost"] != nil || f["modes"] != nil || f["steps"] != nil || f["roll"] != nil || f["message"] != nil || f["apply"] != nil || f["consume"] != nil || f["grant"] != nil || f["remove_effect"] != nil || f["area"] != nil || f["door"] != nil || f["movement"] != nil {
 		return true
 	}
 	if f["outcomes"] != nil {
@@ -668,7 +687,7 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 				return fmt.Errorf("turn_prompt check requires roll")
 			}
 		case "reminder":
-			if f["message"] == nil || f["roll"] != nil || f["cost"] != nil || f["modes"] != nil || f["apply"] != nil || f["outcomes"] != nil || f["consume"] != nil || f["grant"] != nil || f["area"] != nil || f["door"] != nil {
+			if f["message"] == nil || f["roll"] != nil || f["cost"] != nil || f["modes"] != nil || f["apply"] != nil || f["outcomes"] != nil || f["consume"] != nil || f["grant"] != nil || f["remove_effect"] != nil || f["area"] != nil || f["door"] != nil {
 				return fmt.Errorf("turn_prompt reminder requires a message without automatic consequences")
 			}
 		default:
