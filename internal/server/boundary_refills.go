@@ -10,7 +10,7 @@ func validRefillPhase(phase string, movement bool) bool {
 	switch phase {
 	case "turn_start", "turn_end", "never":
 		return true
-	case "each_turn_start", "other_turn_start", "round_start":
+	case "each_turn_start", "other_turn_start", "round_start", "cycle_start":
 		return !movement
 	}
 	return false
@@ -23,7 +23,7 @@ func (ss *Session) configureBoundaryRefills() {
 	for _, definitions := range []map[string]defs.StatDefinition{ss.Ruleset.Registry.Stats, ss.CampaignDefinitions.Stats} {
 		for stat, d := range definitions {
 			switch ss.refillPhase(stat, d) {
-			case "each_turn_start", "other_turn_start", "round_start":
+			case "each_turn_start", "other_turn_start", "round_start", "cycle_start":
 				if ss.boundaryRefills == nil {
 					ss.boundaryRefills = map[string]map[string]bool{}
 				}
@@ -70,7 +70,8 @@ func (b *effectClockBatch) refillAtBoundary(edges initiativeBoundaries, actor st
 			d = ss.CampaignDefinitions.Stats[stat]
 		}
 		phase := ss.refillPhase(stat, d)
-		if phase == "round_start" && !edges.roundStart || phase != "round_start" && edges.turnStart == "" {
+		if phase == "cycle_start" && !edges.cycleStart || phase == "round_start" && !edges.roundStart ||
+			(phase == "each_turn_start" || phase == "other_turn_start") && edges.turnStart == "" {
 			continue
 		}
 		collect := func(id string) {

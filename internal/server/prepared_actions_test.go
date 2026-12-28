@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,9 +244,13 @@ actions = ["action.ready_test"]
 	ss.CharacterInstances["runner"] = WithStatOverride(ss.CharacterInstances["runner"], "team", defs.StringStatValue("КТ"))
 	ss.CharacterRevision++
 	move := movementCommand(sc, sc.Tokens["a"], 4, 38, 0)
+	beforeTurn, beforeOrder := sc.Initiative.TurnID, slices.Clone(sc.Initiative.Entries)
 	s.command(ss, p, move)
 	if options.automatic {
 		s.command(ss, p, move)
+		if sc.Initiative.TurnID != beforeTurn || !slices.Equal(sc.Initiative.Entries, beforeOrder) {
+			t.Fatal("prepared response changed initiative")
+		}
 		if sc.Maneuver != nil || math.Abs(sc.Tokens["a"].X-38) > 1e-6 || len(sc.Preparations) != 0 || rng.next != 1 || len(ss.ActionHistory) != 1 {
 			t.Fatalf("expected one automatic response before resuming movement, got %+v, %d preparations, %d rolls and %d entries", sc.Maneuver, len(sc.Preparations), rng.next, len(ss.ActionHistory))
 		}

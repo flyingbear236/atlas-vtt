@@ -2808,7 +2808,7 @@ function renderCharacterResources(snapshot,visibleKeys=null){
   if(snapshot.presetMode&&characterEditSession&&definition.default!=null){
    const base=document.createElement('label');base.textContent='Начальное значение';base.append(editInput(statID,'resource',definition,characterEditSession.resourceInitial[statID],'initial'));row.append(base);
   }
-  if(definition.budget||definition.movement||definition.refill||snapshot.combatRefills?.[statID]&&snapshot.combatRefills[statID]!=='never'){const phase=snapshot.combatRefills?.[statID]||definition.refill||(definition.movement?'turn_start':definition.budget?'turn_end':'never'),hint=document.createElement('small');hint.className='muted';hint.textContent=`${definition.budget||definition.movement?'На боевой панели · ':''}${phase==='turn_end'?'Восстановление в конце хода':phase==='turn_start'?'Восстановление в начале хода':phase==='each_turn_start'?'Восстановление в начале каждого хода':phase==='other_turn_start'?'Восстановление в начале чужого хода':phase==='round_start'?'Восстановление в начале раунда':'Без автоматического восстановления'}`;row.append(hint);}
+  if(definition.budget||definition.movement||definition.refill||snapshot.combatRefills?.[statID]&&snapshot.combatRefills[statID]!=='never'){const phase=snapshot.combatRefills?.[statID]||definition.refill||(definition.movement?'turn_start':definition.budget?'turn_end':'never'),hint=document.createElement('small');hint.className='muted';hint.textContent=`${definition.budget||definition.movement?'На боевой панели · ':''}${phase==='turn_end'?'Восстановление в конце хода':phase==='turn_start'?'Восстановление в начале хода':phase==='each_turn_start'?'Восстановление в начале каждого хода':phase==='other_turn_start'?'Восстановление в начале чужого хода':phase==='round_start'?'Восстановление в начале раунда':phase==='cycle_start'?'Восстановление в начале цикла':'Без автоматического восстановления'}`;row.append(hint);}
   if(definition.type==='integer'||definition.type==='number'){
    const maximum=Number(resource.initial?.value),current=Number(resource.current?.value);
    if(Number.isFinite(maximum)&&maximum>0&&Number.isFinite(current)){
@@ -3243,6 +3243,7 @@ function startReactionPreparation(snapshot,choice,mode,rule){
  actionTargetPicker.open(sceneId,action,'select(point)',{preparation:{name:snapshot.actions?.[choice.actionId]?.name||choice.actionId,origin,metersPerUnit,maximum,minimum,angle,turnId,rule,quotes,scale:localActionTargeting(snapshot,fields,choice.sourceId,snapshot.actionSelectors?.[choice.actionId],state).rangeMeters,statDefinitions:snapshot.statDefinitions,reserve:!!rule.reserve_cost,executionOverride,registryRevision:snapshot.registryRevision,combatSettingsRevision:snapshot.combatSettingsRevision},submit});canvas.focus();
 }
 function turnPromptHint(fields){
+ if(fields.turn_order)return 'Бросок доступен в карточке инициативы перед началом цикла';
  if(!fields.turn_prompt)return '';
  if(fields.turn_prompt==='reminder'&&!isEditorView())return 'Решение отмечает ГМ';
  return state?.initiative?.inCombat?'Ответ в карточке начала хода':'';

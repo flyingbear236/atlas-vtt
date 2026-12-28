@@ -243,7 +243,7 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 	}
 	// A second, visible token for the same character does not authorize
 	// the faces, group sizes or outcomes of a hidden participant.
-	if (e.CheckActorToken != "" && out.Portraits["actor"] == "" || e.CheckTargetToken != "" && out.Portraits["target"] == "") && out.hasPool() {
+	if (e.CheckActorToken != "" && out.Portraits["actor"] == "" || e.CheckTargetToken != "" && out.Portraits["target"] == "") && (out.Roll != nil && e.WorkflowID == "" || out.hasPool()) {
 		return ActionEvent{}, false
 	}
 	if e.GMOnly || !a.seesCharacter(e.CharacterID, false) || e.Target != nil && !a.seesHistoricalTarget(*e.Target) && !(e.Target.ElementID != "" && e.UserID == a.peer.member.ID) {
@@ -301,6 +301,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	initiativeToken                                                                                string
 	movement                                                                                       *ruleMovementCommit
 	turnAction                                                                                     *maptools.TurnAction
 	turnScene                                                                                      *Scene
@@ -381,7 +382,11 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if plan.turnPrompt == "reminder" && !peerCanReadTrace(p) {
 		return nil, errActionGMOnly
 	}
-	if plan.turnPrompt != "" && session.CombatSceneID == a.scene.ID {
+	if plan.turnPrompt == "initiative" {
+		if !req.cycleRoll {
+			return nil, errTurnActionUnavailable
+		}
+	} else if plan.turnPrompt != "" && session.CombatSceneID == a.scene.ID {
 		offer := maptools.TurnAction{CharacterID: req.CharacterID, ActionID: req.ActionID, SourceID: req.SourceID}
 		actor := a.scene.Tokens[a.scene.Initiative.Active]
 		if actor.CharacterInstanceID != req.CharacterID || req.ActorTokenID != "" && req.ActorTokenID != actor.ID ||
@@ -444,7 +449,13 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		}
 		return nil, err
 	}
+	if req.cycleRoll && (result.Roll == nil || !maptools.RegionNumber(float64(result.Roll.Total))) {
+		return nil, errors.New("Результат инициативы вне допустимых пределов")
+	}
 	commit, err := s.actionCommitFromResult(session, a, c, req, result, stream, digest)
+	if commit != nil && req.cycleRoll {
+		commit.initiativeToken, commit.turnScene = req.ActorTokenID, a.scene
+	}
 	if commit != nil && turnAction != nil {
 		commit.turnAction, commit.turnScene = turnAction, a.scene
 	}
@@ -663,7 +674,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		UserID: p.member.ID, AuthorName: p.member.Name, CharacterName: session.CharacterInstances[req.CharacterID].Name, ActionName: name,
 		Revision: session.ActionRevision + 1, Roll: result.Roll, Messages: result.Messages, Outcomes: result.Outcomes, Trace: result.Trace,
 	}, Details: encoded, Stream: stream, Seq: c.Seq, Digest: digest, Target: result.Target, MessageAccess: messageAccess(result)}
-	if entry.Roll != nil && entry.Roll.Info != nil && entry.Roll.Info.Pool != nil {
+	if req.cycleRoll || entry.Roll != nil && entry.Roll.Info != nil && entry.Roll.Info.Pool != nil {
 		entry.CheckActorToken, entry.CheckTargetToken = req.ActorTokenID, req.TargetTokenID
 	}
 	if progress := result.progress; progress != nil {
@@ -682,7 +693,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	}
 	entry.SpatialArea = session.Ruleset.actionPlans[req.ActionID].selector == "select(point)"
 	player := &Member{}
-	entry.GMOnly = !a.scene.Published || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && result.Target.DoorID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
+	entry.GMOnly = !a.scene.Published || req.cycleRoll && a.scene.Tokens[req.ActorTokenID].Hidden || !actionCharacterVisible(session, a.scene, player, req.CharacterID) || result.Target != nil && result.Target.ElementID == "" && result.Target.DoorID == "" && !actionCharacterVisible(session, a.scene, player, result.Target.CharacterID)
 	commit := &actionCommit{entry: entry, plan: result.Plan, progress: result.progress, npcThreats: npcThreats}
 	if result.Plan != nil {
 		commit.entry.LinkedTarget = result.Plan.linkedTarget
@@ -777,7 +788,13 @@ func (progress *actionProgress) armDecision() {
 }
 
 func (m *actionCommit) apply(session *Session) {
-	if m.turnAction != nil {
+	if m.initiativeToken != "" {
+		m.previousInitiative = m.turnScene.Initiative
+		entries := slices.Clone(m.previousInitiative.Entries)
+		acceptCycleScore(m.turnScene, entries, m.initiativeToken, float64(m.entry.Roll.Total))
+		sortInitiative(entries)
+		m.turnScene.Initiative.Entries = entries
+	} else if m.turnAction != nil {
 		m.previousInitiative = m.turnScene.Initiative
 		m.turnScene.Initiative.TurnActions = slices.DeleteFunc(slices.Clone(m.previousInitiative.TurnActions), func(offer maptools.TurnAction) bool {
 			return offer == *m.turnAction
@@ -1126,7 +1143,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.publishCharacterDisplayChanged(session, m.changed, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
 	}
-	if sc := session.Scenes[session.CombatSceneID]; sc != nil && (m.turnScene != nil || len(sc.Initiative.TurnActions) != 0 && hasCharacterChange(m.changed, sc.Tokens[sc.Initiative.Active].CharacterInstanceID)) {
+	if sc := session.Scenes[session.CombatSceneID]; sc != nil && (m.turnScene != nil || sc.Initiative.Rolling && len(m.changed) != 0 || len(sc.Initiative.TurnActions) != 0 && hasCharacterChange(m.changed, sc.Tokens[sc.Initiative.Active].CharacterInstanceID)) {
 		s.publishMapState(session, sc)
 	}
 	if m.progress != nil {

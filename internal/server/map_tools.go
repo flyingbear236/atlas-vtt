@@ -50,7 +50,9 @@ func rescaleSceneTokens(old maptools.MapToolSettings, next *maptools.MapToolSett
 
 type initiativeViewEntry struct {
 	maptools.InitiativeEntry
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	NeedsRoll bool   `json:"needsRoll,omitempty"`
+	Waiting   bool   `json:"waiting,omitempty"`
 }
 
 type initiativePosition struct {
@@ -65,6 +67,8 @@ func turnPosition(scene *Scene, t Token) initiativePosition {
 }
 
 type initiativeView struct {
+	Cycles             bool                    `json:"cycles,omitempty"`
+	Rolling            bool                    `json:"rolling,omitempty"`
 	Events             []rulesetEventView      `json:"events,omitempty"`
 	ExitPreview        bool                    `json:"exitPreview,omitempty"`
 	RealtimeMoveEpoch  uint64                  `json:"realtimeMoveEpoch,omitempty"`
@@ -106,6 +110,7 @@ func currentInitiative(scene *Scene) maptools.InitiativeState {
 		v.RoundSeconds = 6
 	}
 	if len(v.Entries) == 0 {
+		v.Rolling = false
 		v.Active = ""
 		v.Round = 0
 	} else if v.Active != "" {
@@ -117,7 +122,14 @@ func currentInitiative(scene *Scene) maptools.InitiativeState {
 }
 
 func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.InitiativeState, bool) {
-	v := currentInitiative(scene)
+	return editInitiative(scene, currentInitiative(scene), c, false)
+}
+
+func sortInitiative(entries []maptools.InitiativeEntry) {
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Score > entries[j].Score })
+}
+
+func editInitiative(scene *Scene, v maptools.InitiativeState, c *maptools.InitiativeCommand, cycles bool) (maptools.InitiativeState, bool) {
 	if c == nil {
 		return v, false
 	}
@@ -147,14 +159,16 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 		}
 		entry := v.Entries[from]
 		rest := slices.Delete(v.Entries, from, from+1)
-		// Insert explicitly so equal scores retain the GM's chosen order.
-		if to < len(rest) {
-			entry.Score = min(1e9, rest[to].Score+1)
-			if to > 0 {
-				entry.Score = min(entry.Score, rest[to-1].Score)
+		// With cycles the score is a remaining balance, independent of priority.
+		if !cycles {
+			if to < len(rest) {
+				entry.Score = min(1e9, rest[to].Score+1)
+				if to > 0 {
+					entry.Score = min(entry.Score, rest[to-1].Score)
+				}
+			} else {
+				entry.Score = max(-1e9, rest[to-1].Score-1)
 			}
-		} else {
-			entry.Score = max(-1e9, rest[to-1].Score-1)
 		}
 		v.Entries = slices.Insert(rest, to, entry)
 	case "set", "add":
@@ -166,14 +180,32 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 			return v, false
 		}
 		if i >= 0 {
-			v.Entries[i].Score = c.Score
-		} else {
-			if len(v.Entries) >= maptools.MaxInitiativeEntries {
+			if cycles && v.Entries[i].PendingRoll != c.TurnID {
 				return v, false
 			}
-			v.Entries = append(v.Entries, maptools.InitiativeEntry{TokenID: c.TokenID, Score: c.Score})
+			if v.Entries[i].PendingRoll != "" {
+				acceptCycleScore(scene, v.Entries, c.TokenID, c.Score)
+			} else {
+				v.Entries[i].Score = c.Score
+			}
+		} else {
+			if len(v.Entries) >= maptools.MaxInitiativeEntries || cycles && c.TurnID != "" {
+				return v, false
+			}
+			entry := maptools.InitiativeEntry{TokenID: c.TokenID, Score: c.Score}
+			if v.Rolling && c.Operation == "add" {
+				entry.PendingRoll = id()
+				cid := scene.Tokens[c.TokenID].CharacterInstanceID
+				for _, previous := range v.Entries {
+					if cid != "" && scene.Tokens[previous.TokenID].CharacterInstanceID == cid && previous.PendingRoll == "" {
+						entry.Score, entry.PendingRoll = previous.Score, ""
+						break
+					}
+				}
+			}
+			v.Entries = append(v.Entries, entry)
 		}
-		sort.SliceStable(v.Entries, func(i, j int) bool { return v.Entries[i].Score > v.Entries[j].Score })
+		sortInitiative(v.Entries)
 	case "remove":
 		i := index(c.TokenID)
 		if i < 0 {
@@ -192,6 +224,7 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 		}
 		if len(v.Entries) == 0 {
 			v.Round = 0
+			v.Rolling = false
 		}
 	case "start":
 		v.Active = ""
@@ -228,6 +261,9 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 		if len(v.Entries) == 0 {
 			return v, false
 		}
+		if v.Rolling {
+			break
+		}
 		i := index(v.Active) + 1
 		if v.Round == 0 {
 			v.Round = 1
@@ -254,6 +290,12 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 		}
 		v.Active = v.Entries[i-1].TokenID
 	case "reset", "end":
+		if v.Rolling {
+			v.Rolling = false
+			for i := range v.Entries {
+				v.Entries[i].PendingRoll = ""
+			}
+		}
 		v.Acted = nil
 		v.Processed = false
 		v.ElapsedMS = 0
@@ -278,7 +320,10 @@ func applyInitiative(scene *Scene, c *maptools.InitiativeCommand) (maptools.Init
 func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeCommand, now time.Time) (maptools.InitiativeState, error) {
 	b.clockTime = now
 	old := currentInitiative(scene)
-	next, ok := applyInitiative(scene, cmd)
+	rule := b.ss.Ruleset.initiative
+	draft := old
+	draft.Entries = slices.Clone(old.Entries)
+	next, ok := editInitiative(scene, draft, cmd, rule != nil)
 	if !ok {
 		return old, fmt.Errorf("некорректное изменение инициативы")
 	}
@@ -316,6 +361,12 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if active && len(old.Entries) == 0 {
 			next.Active = next.Entries[0].TokenID
 			next.Round = 1
+			if rule != nil {
+				openCycleRolls(&next)
+				if cmd.Operation == "set" {
+					next.Entries[0].PendingRoll = ""
+				}
+			}
 		}
 	case "start":
 		if ss.CombatSceneID != "" {
@@ -337,6 +388,9 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 			}
 		}
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
+		if rule != nil && len(next.Entries) > 0 {
+			openCycleRolls(&next)
+		}
 	case "end":
 		if !active {
 			return old, fmt.Errorf("бой не начат")
@@ -436,6 +490,12 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		if !active {
 			return old, fmt.Errorf("сначала начните бой")
 		}
+		if old.Rolling {
+			if err := rule.startCycle(&next); err != nil {
+				return old, err
+			}
+			break
+		}
 		cid := scene.Tokens[old.Active].CharacterInstanceID
 		ms := old.RoundSpanMS
 		if err := b.reconcileAreaModifiers(false); err != nil {
@@ -457,6 +517,11 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 			next.Acted = append(slices.Clone(old.Acted), cid)
 		}
 		next.Processed = true
+		if rule != nil && len(next.Entries) > 0 {
+			if err := rule.selectNext(scene, old, &next); err != nil {
+				return old, err
+			}
+		}
 	case "clear", "reset":
 		if active {
 			return old, fmt.Errorf("сначала завершите бой")
@@ -482,6 +547,12 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		}
 		next.RoundSpanMS = int64(math.Round(next.RoundSeconds * 1000))
 		next.Acted = nil
+		if rule != nil {
+			if err := rule.newRound(b, scene, &next); err != nil {
+				return old, err
+			}
+			edges = initiativeEdges(scene, old, next)
+		}
 	}
 	// All personal start consumers use the same confirmed transition.
 	if ss.CombatSceneID == scene.ID && edges.advance {
@@ -539,6 +610,7 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 	v := currentInitiative(scene)
 	out := initiativeView{InCombat: ss.CombatSceneID != "" && ss.CombatSceneID == scene.ID, OtherCombat: !player && ss.CombatSceneID != "" && ss.CombatSceneID != scene.ID, Processed: v.Processed, ElapsedMS: v.ElapsedMS, RealIntervalMS: ss.realInterval(), EffectTimeDisabled: ss.EffectTimeDisabled, Entries: make([]initiativeViewEntry, 0, len(v.Entries)), Round: v.Round, RoundSeconds: v.RoundSeconds}
 	out.ExitPreview = out.InCombat && ss.Ruleset.exitRadius > 0
+	out.Cycles, out.Rolling = ss.Ruleset.initiative != nil, v.Rolling
 	if !player && ss.Ruleset.Registry.mechanics != nil {
 		out.Events = ss.Ruleset.Registry.mechanics.eventOptions
 	}
@@ -560,7 +632,15 @@ func projectInitiative(ss *Session, scene *Scene, player bool) initiativeView {
 		if name == "" {
 			name = t.Name
 		}
-		out.Entries = append(out.Entries, initiativeViewEntry{e, name})
+		entry := initiativeViewEntry{InitiativeEntry: e, Name: name, NeedsRoll: e.PendingRoll != ""}
+		if player {
+			entry.PendingRoll = ""
+		}
+		if out.Cycles && out.InCombat && !entry.NeedsRoll && e.TokenID != v.Active {
+			eligible, _ := ss.Ruleset.initiative.admits(e.Score)
+			entry.Waiting = !eligible
+		}
+		out.Entries = append(out.Entries, entry)
 		if slices.Contains(v.MovementReady, t.CharacterInstanceID) {
 			out.MovementReady = append(out.MovementReady, e.TokenID)
 		}

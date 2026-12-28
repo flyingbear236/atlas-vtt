@@ -1,0 +1,60 @@
+[stat.speed]
+name = "Бонус инициативы"
+default = 0
+
+[stat.actions]
+name = "Действия"
+default = 3
+resource = true
+budget = true
+refill = "turn_start"
+
+[stat.reaction]
+name = "Реакция"
+default = 1
+resource = true
+budget = true
+refill = "turn_start"
+
+[stat.talent]
+name = "Талант"
+default = 1
+resource = true
+budget = true
+refill = "cycle_start"
+
+[action.order]
+name = "Инициатива"
+description = "Один бросок задаёт порядок и запас инициативы. При нуле и ниже участник ждёт."
+roll = "1d20 + stat.speed"
+turn_order = { round = "score - 10", eligible = "score > 0" }
+message = "{actor.name} · инициатива {roll}."
+
+[action.act]
+name = "Потратить действие"
+cost = { actions = 1 }
+message = "{actor.name} тратит действие."
+
+[action.respond]
+name = "Ответить"
+off_turn = true
+cost = { reaction = 1 }
+message = "{actor.name} тратит реакцию."
+
+[action.talent]
+name = "Использовать талант"
+cost = { talent = 1 }
+message = "{actor.name} использует талант."
+
+[character.leader]
+name = "Альва"
+stat.speed.base = 4
+actions = ["action.order", "action.act", "action.respond", "action.talent"]
+
+[character.guard]
+name = "Борис"
+actions = ["action.order", "action.act", "action.respond", "action.talent"]
+
+[character.scout]
+name = "Вера"
+actions = ["action.order", "action.act", "action.respond", "action.talent"]

@@ -3,7 +3,7 @@ import {bindBrushSize,stepBrushSize} from './brush-size.js';
 import {areaColor,areaColorSelect} from '../rules/tag-icons.js';
 import {crossingEffectInputs} from './obstacle-editor.js';
 import {paint} from '../themes/theme.js';
-import {CombatHUD,CombatSettingsPanel} from '../combat/combat-ui.js';
+import {CombatHUD,CombatSettingsPanel,cycleBlock} from '../combat/combat-ui.js';
 // The map and its camera use scene units. Physical units are a presentation
 // conversion; changing the camera or device pixel ratio cannot change distance.
 export const METERS_PER_UNIT=Object.freeze({m:1,ft:.3048,cm:.01});
@@ -507,7 +507,7 @@ export class MapToolsRuntime{
   if(view)this.combatSettings.update(view,!!(v.inCombat||v.otherCombat));
  }
  initiative(command){if(this.isGM())return this.queue('initiativeUpdate',{initiativeCommand:command});return false;}
- finishTurn(){const state=this.getState(),v=state?.initiative;if(!v?.inCombat||v.maneuver||v.turnActions?.some(p=>p.blocksTurn)||(!this.isGM()&&(!v.active||!state.combatHud?.canEnd))||!v.entries?.length)return false;const key=`${state.scene.id}/${v.turnId||''}/${v.round}/${v.active}`;if(this.pendingTurn===key)return false;const queued=this.queue('initiativeUpdate',{initiativeCommand:{operation:'next',tokenId:v.active||'',round:v.round,turnId:v.turnId||''}});if(queued){this.pendingTurn=key;this.combatHUD.refresh(true);this.combatTracker.refresh();}return queued;}
+ finishTurn(){const state=this.getState(),v=state?.initiative;if(!v?.inCombat||v.maneuver||cycleBlock(v)||v.turnActions?.some(p=>p.blocksTurn)||(!this.isGM()&&(!v.active||!state.combatHud?.canEnd))||!v.entries?.length)return false;const key=`${state.scene.id}/${v.turnId||''}/${v.round}/${v.active}`;if(this.pendingTurn===key)return false;const queued=this.queue('initiativeUpdate',{initiativeCommand:{operation:'next',tokenId:v.active||'',round:v.round,turnId:v.turnId||''}});if(queued){this.pendingTurn=key;this.combatHUD.refresh(true);this.combatTracker.refresh();}return queued;}
  initiativeReceipt(command,error){
   if(command.operation==='announceEvent')this.combatTracker.eventReceipt(command.eventId,error);
   if(command.operation==='start'&&this.pendingStart){

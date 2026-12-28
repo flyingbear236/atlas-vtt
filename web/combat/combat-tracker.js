@@ -1,5 +1,6 @@
 import {avatarKey} from '../characters/appearance.js';
 import {ThumbnailPool} from '../characters/thumbnail-pool.js';
+import {cycleBlock} from './combat-ui.js';
 import {combatHead} from '../map/combat-history.js';
 
 const links=[
@@ -277,42 +278,55 @@ export class CombatTracker {
   this.start.hidden=battle;this.start.disabled=!!tools.pendingStart||!!turn.otherCombat;
   this.end.hidden=!battle;this.end.disabled=!!tools.pendingTurn;
   this.navigation.hidden=!battle||!turn.round;
-  this.next.disabled=!gm||!!turn.maneuver||!entries.length||!!tools.pendingTurn;
+  const blocked=gm?cycleBlock(turn):'';
+  this.next.disabled=!gm||!!turn.maneuver||!entries.length||!!tools.pendingTurn||!!blocked;
   this.focus.disabled=!turn.active;
   this.refreshPrevious();this.refreshLinks();
   const avatars=entries.map(({tokenId})=>{
    const token=state.tokenCatalog?.[tokenId]||state.tokens?.[tokenId];
    return avatarKey(token?.asset||state.tokenListAvatars?.[tokenId],token?.appearance);
   });
-  const key=JSON.stringify([gm,battle,turn.otherCombat,turn.round,turn.active,!!turn.maneuver,entries]);
+  const key=JSON.stringify([gm,battle,turn.otherCombat,turn.round,turn.rolling,turn.cycles,turn.active,!!turn.maneuver,entries]);
   if(key===this.key&&avatars.every((value,i)=>value===this.avatarKeys?.[i]))return;
+  this.next.textContent=turn.rolling?'Начать раунд':'Следующий ход';
+  this.next.title=blocked;
+  this.help.textContent=turn.cycles?'Нажимайте на токены на карте. Перед циклом участники бросают инициативу. В середине раунда задайте оценку новичку.':'Нажимайте на токены на карте. Каждый сразу добавляется с инициативой 0.';
   this.avatarKeys=avatars;
   this.key=key;
   this.avatarObserver?.disconnect();
   this.visibleAvatars.clear();
   this.roster=new Set(entries.map(e=>e.tokenId));
-  this.round.textContent=(turn.otherCombat?'Бой на другой сцене':battle?(turn.round?'Раунд '+turn.round:'Ожидание участников'):'Подготовка')+' · '+entries.length+' в списке';
+  this.round.textContent=(turn.otherCombat?'Бой на другой сцене':turn.rolling?'Инициатива':battle?(turn.round?'Раунд '+turn.round:'Ожидание участников'):'Подготовка')+' · '+entries.length+' в списке';
   this.labels.hidden=!entries.length;
   this.cancelDrag();
+  // Another owner can answer while the GM is entering a manual result.
+  const editing=turn.rolling&&gm&&document.activeElement?.dataset?.pendingRoll?document.activeElement:null;
   const focus=document.activeElement?.closest('.combat-grip')?.closest('.combat-person')?.dataset.token;
   const scroll=this.list.scrollTop;
   this.list.replaceChildren();
   if(!entries.length)this.list.append(node('p','muted',gm?'Добавьте персонажей с карты.':'Нет участников'));
   for(const [index,entry] of entries.entries()){
    const name=entry.name||'Токен',id=entry.tokenId,active=battle&&id===turn.active;
-   const pending=!entry.score,disabled=!gm||!!turn.maneuver;
+   const pending=turn.cycles?entry.needsRoll:!entry.score,disabled=!gm||!!turn.maneuver;
    const row=node('div','combat-person'+(active?' active':'')+(pending?' pending':''));
    row.dataset.token=id;
-   const score=node('input','combat-actor-score');
+   const score=editing&&editing.dataset.pendingRoll===entry.pendingRoll?editing:node('input','combat-actor-score');
    score.type='number';score.min='-1000000000';score.max='1000000000';score.step='any';score.required=true;
-   score.value=entry.score??0;score.disabled=disabled;score.setAttribute('aria-label','Инициатива '+name);
+   if(score!==editing)score.value=entry.needsRoll?'':entry.score??0;
+   if(entry.pendingRoll)score.dataset.pendingRoll=entry.pendingRoll;
+   if(entry.needsRoll){
+    score.placeholder='…';
+    score.title=gm?'Введите результат вместо броска. Предыдущая оценка '+entry.score:'Ждём броска инициативы';
+   }
+   score.disabled=disabled;score.setAttribute('aria-label','Инициатива '+name);
    score.onkeydown=e=>{
-    if(e.key==='Escape'){e.stopPropagation();score.value=entry.score??0;score.blur();}
+    if(e.key==='Escape'){e.stopPropagation();score.value=entry.needsRoll?'':entry.score??0;score.blur();}
     if(e.key==='Enter'){e.preventDefault();score.blur();}
    };
    score.onchange=()=>{
-    if(!score.reportValidity()){score.value=entry.score??0;return;}
-    if(score.valueAsNumber!==entry.score&&!tools.initiative({operation:'set',tokenId:id,score:score.valueAsNumber}))score.value=entry.score??0;
+    const previous=entry.needsRoll?'':entry.score??0;
+    if(!score.reportValidity()){score.value=previous;return;}
+    if((entry.needsRoll||score.valueAsNumber!==entry.score)&&!tools.initiative({operation:'set',tokenId:id,score:score.valueAsNumber,turnId:entry.pendingRoll}))score.value=previous;
    };
    const label=node('div','combat-person-name');label.title=name;
    label.onclick=()=>this.focusActor({tokenId:id},false);
@@ -325,8 +339,12 @@ export class CombatTracker {
     else this.visibleAvatars.add(image);
    }
    label.append(node('strong','',name));
-   if(pending)label.append(node('small','','Задайте инициативу'));
+   if(entry.needsRoll)label.append(node('small','',gm?'Ждём броска · можно ввести':'Ждём броска'));
+   else if(pending)label.append(node('small','','Задайте инициативу'));
    else if(active)label.append(node('small','turn-now','Сейчас ходит'));
+   else if(entry.waiting)label.append(node('small','','Пропуск по инициативе'));
+   else if(turn.rolling)label.append(node('small','','Оценка принята'));
+   else if(turn.cycles&&!battle)label.append(node('small','','Бросок в начале боя'));
    const locate=button('',()=>this.focusActor({tokenId:id}),'combat-locate');
    locate.title='Найти на карте';locate.setAttribute('aria-label','Найти на карте — '+name);
    locate.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>';
@@ -338,7 +356,8 @@ export class CombatTracker {
    grip.disabled=remove.disabled=disabled;
    row.append(score,label,locate,grip,remove);
    this.list.append(row);
-   if(focus===id)grip.focus({preventScroll:true});
+   if(score===editing)score.focus({preventScroll:true});
+   else if(focus===id)grip.focus({preventScroll:true});
   }
   this.syncAvatars();
   this.list.scrollTop=scroll;

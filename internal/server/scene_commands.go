@@ -364,7 +364,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				issue = "Инициатива требует надёжной команды"
 				break
 			}
-			if c := command.InitiativeCommand; c != nil && c.Operation == "next" && (c.TokenID != "" || c.TurnID != "") && (c.TokenID != activeInitiativeToken(scene) || c.Round != scene.Initiative.Round || c.TurnID != scene.Initiative.TurnID) {
+			if c := command.InitiativeCommand; c != nil && c.Operation == "next" && (c.TokenID != "" || c.TurnID != "" || session.Ruleset.initiative != nil) && (c.TokenID != activeInitiativeToken(scene) || c.Round != scene.Initiative.Round || c.TurnID != scene.Initiative.TurnID) {
 				issue = "Ход уже изменился"
 				break
 			}

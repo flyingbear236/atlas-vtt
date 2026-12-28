@@ -180,7 +180,7 @@ func decodeRulesetV04Stat(id string, fields *defs.RulesetFields) (defs.StatDefin
 	if raw, exists := f["refill"]; exists {
 		value, ok := raw.(string)
 		if !ok || !validRefillPhase(value, def.Movement) {
-			return def, fmt.Errorf("invalid refill phase for resource (turn_start, turn_end, each_turn_start, other_turn_start, round_start or never)")
+			return def, fmt.Errorf("invalid refill phase for resource (turn_start, turn_end, each_turn_start, other_turn_start, round_start, cycle_start or never)")
 		}
 		if !def.IsResource() {
 			return def, fmt.Errorf("refill requires a numeric resource")
@@ -677,6 +677,19 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 	if raw, exists := f["off_turn"]; exists {
 		if _, ok := raw.(bool); !ok || !executable {
 			return fmt.Errorf("off_turn requires a boolean on an executable action")
+		}
+	}
+	if _, exists := f["turn_order"]; exists {
+		if !executable || selector != "" || f["roll"] == nil || f["call_only"] == true {
+			return fmt.Errorf("turn_order requires a direct actor-only roll")
+		}
+		for _, key := range []string{"turn_prompt", "reaction", "steps", "modes", "pool", "area", "movement", "door", "outcomes", "apply", "grant", "consume", "remove_effect"} {
+			if f[key] != nil {
+				return fmt.Errorf("turn_order cannot define %s", key)
+			}
+		}
+		if f["cost"] != nil && f["off_turn"] != true {
+			return fmt.Errorf("turn_order cost requires off_turn = true")
 		}
 	}
 	if raw, exists := f["turn_prompt"]; exists {

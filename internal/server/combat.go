@@ -674,7 +674,7 @@ func movementBudgetFromState(effective EffectiveCharacter, stat string) (int64, 
 // multiple initiative tokens gets a single refill per round, as with effects.
 func (b *effectClockBatch) beginMovementTurn(scene *Scene, old maptools.InitiativeState, next *maptools.InitiativeState, operation string) error {
 	ss := b.ss
-	if movementResourceID(ss.Ruleset.Registry.Stats) == "" {
+	if next.Rolling || movementResourceID(ss.Ruleset.Registry.Stats) == "" {
 		next.MovementTurn = ""
 		next.MovementReady = nil
 		next.MovementUsed = nil

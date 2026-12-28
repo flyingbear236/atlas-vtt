@@ -128,6 +128,7 @@ type RulesetFileManifest struct {
 }
 
 type RulesetSnapshot struct {
+	initiative      *initiativeRule
 	hasTurnPrompts  bool
 	helpRadius      map[string]float64
 	recipientChecks map[string]*reactionRule
@@ -196,6 +197,7 @@ func cloneRulesetSnapshot(snapshot RulesetSnapshot) RulesetSnapshot {
 	result.actionPlans = snapshot.actionPlans
 	result.helpRadius = snapshot.helpRadius
 	result.hasTurnPrompts = snapshot.hasTurnPrompts
+	result.initiative = snapshot.initiative
 	result.recipientChecks = snapshot.recipientChecks
 	result.Registry.mechanics = snapshot.Registry.mechanics
 	result.Registry.statPlan = snapshot.Registry.statPlan

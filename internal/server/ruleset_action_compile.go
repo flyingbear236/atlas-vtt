@@ -202,6 +202,9 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		owner := "action." + id
 		plan := compiledAction{}
 		plan.turnPrompt, _ = body["turn_prompt"].(string)
+		if body["turn_order"] != nil {
+			plan.turnPrompt = "initiative"
+		}
 		plan.offTurn, _ = body["off_turn"].(bool)
 		reaction, err := parseReaction(body["reaction"], nil)
 		if err != nil {

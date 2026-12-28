@@ -253,7 +253,9 @@ func (ss *Session) stageCombat(b *changeBuilder) error {
 		if b.operation == "next" {
 			step.TurnAdvance = true
 			step.Label = fmt.Sprintf("Передача хода · раунд %d", sc.Initiative.Round)
-			if t := sc.Tokens[sc.Initiative.Active]; t.Name != "" {
+			if sc.Initiative.Rolling {
+				step.Label = fmt.Sprintf("Броски инициативы перед раундом %d", sc.Initiative.Round)
+			} else if t := sc.Tokens[sc.Initiative.Active]; t.Name != "" {
 				step.Label += " · " + t.Name
 			}
 		}

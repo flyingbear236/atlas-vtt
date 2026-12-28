@@ -124,8 +124,9 @@ func ValidTokenSize(size float64) bool {
 // Initiative order is independent of the camera/floor. Only public token names
 // are projected to players. Entries reference tokens rather than characters.
 type InitiativeEntry struct {
-	TokenID string  `json:"tokenId"`
-	Score   float64 `json:"score"`
+	TokenID     string  `json:"tokenId"`
+	Score       float64 `json:"score"`
+	PendingRoll string  `json:"pendingRoll,omitempty"`
 }
 
 // TurnAction identifies an authored action offered when the current character
@@ -139,6 +140,7 @@ type TurnAction struct {
 }
 
 type InitiativeState struct {
+	Rolling       bool              `json:"rolling,omitempty"` // between rounds, before the GM opens the first turn
 	TurnActions   []TurnAction      `json:"turnActions,omitempty"`
 	TurnID        string            `json:"turnId,omitempty"`
 	MovementTurn  string            `json:"movementTurn,omitempty"`
@@ -173,12 +175,15 @@ type InitiativeCommand struct {
 }
 
 func ValidInitiative(v InitiativeState) bool {
+	if v.Rolling && (v.Active != "" || v.Round == 0 || len(v.Entries) == 0) {
+		return false
+	}
 	if len(v.TurnActions) > MaxTurnActions || len(v.TurnID) > 128 || len(v.MovementReady) > MaxInitiativeEntries || len(v.MovementUsed) > MaxInitiativeEntries || len(v.MovementRound) > MaxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > MaxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > MaxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !RegionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
 		return false
 	}
 	seen := make(map[string]bool, len(v.Entries))
 	for _, e := range v.Entries {
-		if e.TokenID == "" || len(e.TokenID) > 128 || seen[e.TokenID] || !RegionNumber(e.Score) {
+		if e.TokenID == "" || len(e.TokenID) > 128 || seen[e.TokenID] || !RegionNumber(e.Score) || len(e.PendingRoll) > 128 || e.PendingRoll != "" && !v.Rolling {
 			return false
 		}
 		seen[e.TokenID] = true

@@ -21,13 +21,16 @@ type initiativeBoundaries struct {
 	advance              bool
 	turnStart, turnEnd   string
 	roundStart, roundEnd bool
+	cycleStart           bool
 }
 
 func initiativeEdges(scene *Scene, old, next maptools.InitiativeState) initiativeBoundaries {
-	roundStart := next.Round > old.Round
+	newRound := next.Round > old.Round
+	cycleStart := old.Rolling && next.Active != ""
+	roundStart := newRound && !next.Rolling || cycleStart
 	edges := initiativeBoundaries{
 		advance:    old.Active != next.Active || old.Round != next.Round,
-		roundStart: roundStart, roundEnd: roundStart && old.Round != 0,
+		roundStart: roundStart, roundEnd: newRound && old.Round != 0, cycleStart: cycleStart,
 	}
 	if !edges.advance {
 		return edges
@@ -82,7 +85,7 @@ func (actor turnActionActor) prompt(ss *Session, scene *Scene, offer maptools.Tu
 		ID:      turnActionID(scene.Initiative.TurnID, offer),
 		Version: 1, StepID: "turn-prompt", StepKind: "turn-prompt", TurnPrompt: plan.turnPrompt,
 		ActorTokenID: actor.token.ID, TurnActor: actor.instance.Name,
-		Name: actor.registry.Actions[offer.ActionID].Name, CanContinue: true, BlocksTurn: plan.turnPrompt == "check",
+		Name: actor.registry.Actions[offer.ActionID].Name, CanContinue: true, BlocksTurn: plan.turnPrompt != "reminder",
 	}
 	if view.TurnActor == "" {
 		view.TurnActor = actor.token.Name
@@ -143,6 +146,9 @@ func (ss *Session) openTurnActions(scene *Scene, token Token) ([]maptools.TurnAc
 	var offers []maptools.TurnAction
 	// Two equipped copies of the same rule still produce one offer.
 	for _, source := range actor.state.ActionSources {
+		if r := ss.Ruleset.initiative; r != nil && source.ActionID == r.actionID {
+			continue
+		}
 		offer := maptools.TurnAction{CharacterID: actor.instance.ID, ActionID: source.ActionID, SourceID: source.SourceID}
 		if view := actor.prompt(ss, scene, offer); view != nil && view.CanContinue &&
 			!slices.ContainsFunc(offers, func(open maptools.TurnAction) bool { return open.ActionID == offer.ActionID }) {
@@ -191,8 +197,11 @@ func (b *effectClockBatch) requiredTurnAction(scene *Scene) bool {
 }
 
 func turnActionViews(ss *Session, scene *Scene, p *peer) []*actionProgressView {
-	if len(scene.Initiative.TurnActions) == 0 || p == nil || !sceneVisible(scene, p.member) {
+	if !scene.Initiative.Rolling && len(scene.Initiative.TurnActions) == 0 || p == nil || !sceneVisible(scene, p.member) {
 		return nil
+	}
+	if scene.Initiative.Rolling {
+		return ss.cycleRollViews(scene, p)
 	}
 	token := scene.Tokens[scene.Initiative.Active]
 	if !peerCanControlToken(p, token) || token.Hidden && peerUsesPlayerProjection(p) {
@@ -220,7 +229,13 @@ func turnActionRequest(ss *Session, p *peer, c Command) *ActionExecutionRequest 
 	input := c.ActionStep
 	scene := ss.Scenes[c.SceneID]
 	if input.Version != 1 || input.Cancel || input.RequestID != "" || input.ChoiceID != "" || len(input.DiceIDs) != 0 || hasCallSelection(input) ||
-		scene == nil || ss.CombatSceneID != scene.ID || len(scene.Initiative.TurnActions) == 0 {
+		scene == nil || ss.CombatSceneID != scene.ID {
+		return nil
+	}
+	if scene.Initiative.Rolling {
+		return ss.cycleRollRequest(scene, p, input.ExecutionID)
+	}
+	if len(scene.Initiative.TurnActions) == 0 {
 		return nil
 	}
 	token := scene.Tokens[scene.Initiative.Active]

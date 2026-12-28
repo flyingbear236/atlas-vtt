@@ -114,7 +114,7 @@ function comparison(check,section,portrait){
  section.append(vs);
 }
 function cueFor(p,requests){
- if(p.turnPrompt)return p.turnPrompt==='check'?'Обязательная проверка':'Напоминание';
+ if(p.turnPrompt)return p.turnPrompt==='reminder'?'Напоминание':'Обязательная проверка';
  if(p.resolved)return 'Итог';
  if(p.check?.frozen||p.decision?.frozen)return 'Пауза';
  if(p.stepKind==='help')return p.help?.length?p.help[0].early?'До броска':'Ваше решение':'Ждём ответа';
@@ -256,13 +256,16 @@ function helpChoices(p,section,add){
 function content(p,section,add,portrait,card){
  if(p.stepKind==='help')return helpChoices(p,section,add);
  if(p.turnPrompt){
-  section.append(el('h2',p.turnActor),el('small','Начало хода'));
+  section.append(el('h2',p.turnActor),el('small',p.turnPrompt==='initiative'?'Перед началом цикла':'Начало хода'));
   if(p.description)section.append(el('p',p.description));
-  if(p.turnQuote?.length)section.append(el('div','Цена · '+p.turnQuote.map(cost).join(', '),'compare'));
+  if(p.turnPrompt==='initiative'){
+   section.append(el('p','Раунд ждёт всех оценок. ГМ может ввести итог в списке боя.'));
+   if(p.canContinue)section.append(el('div',p.turnQuote?.length?'При броске · '+p.turnQuote.map(cost).join(', '):'Без затрат','compare'));
+  }else if(p.turnQuote?.length)section.append(el('div','Цена · '+p.turnQuote.map(cost).join(', '),'compare'));
   if(p.reason)section.append(el('p',p.reason));
   if(p.canContinue){
    const choices=el('div',null,'choices');
-   add(choices,p.turnPrompt==='check'?['Бросить',formula(p)].filter(Boolean).join(' · '):'Решено за столом','','');
+   add(choices,p.turnPrompt!=='reminder'?['Бросить',formula(p)].filter(Boolean).join(' · '):'Решено за столом','','');
    section.append(choices);
   }else if(p.turnPrompt==='reminder')section.append(el('p','Решение отмечает ГМ.'));
   return;

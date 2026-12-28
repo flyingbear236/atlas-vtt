@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {waitingForCombatants,combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition,CombatHUD} from './combat-ui.js';
+import {waitingForCombatants,cycleBlock,combatTokenError,tokenMovementError,effectiveCombatCost,tokenStateValue,tokenStateOperators,validTokenStateDraft,CombatSettingsPanel,tokenStateRulesByStat,tokenStateMatches,tokenStateCondition,CombatHUD} from './combat-ui.js';
 import {turnArrowGeometry} from '../tokens/token-renderer.js';
 import {CombatTracker,combatLinkValues,previousTurnBlock} from './combat-tracker.js';
 import {MapToolsRuntime} from '../map/map-tools.js';
@@ -84,6 +84,18 @@ test('only a newly started combat without a roster waits for participants',()=>{
  for(const turn of [{},{inCombat:true,round:1},{inCombat:true,active:'a'},{inCombat:true,entries:[{tokenId:'a'}]}]){
   assert.equal(waitingForCombatants(turn),false);
  }
+});
+
+test('cycle start waits for all scores and at least one eligible participant',()=>{
+ const r=Object.create(MapToolsRuntime.prototype),commands=[],entry={tokenId:'a',needsRoll:true};
+ const initiative={inCombat:true,rolling:true,round:4,entries:[entry,{tokenId:'b',waiting:true}]};
+ Object.assign(r,{getState:()=>({scene:{id:'s'},initiative}),isGM:()=>true,queue:(type,payload)=>{commands.push(payload.initiativeCommand);return true;},combatHUD:{refresh(){}},combatTracker:{refresh(){}}});
+ assert.match(cycleBlock(initiative),/бросков/);assert.equal(r.finishTurn(),false);
+ entry.needsRoll=false;entry.waiting=true;
+ assert.match(cycleBlock(initiative),/Нет допущенных/);assert.equal(r.finishTurn(),false);
+ entry.waiting=false;
+ assert.equal(cycleBlock(initiative),'');assert.equal(r.finishTurn(),true);assert.equal(r.finishTurn(),false);
+ assert.deepEqual(commands,[{operation:'next',tokenId:'',round:4,turnId:''}]);
 });
 
 test('player end turn sends a specific authoritative turn only once, then accepts next turn',()=>{

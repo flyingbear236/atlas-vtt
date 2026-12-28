@@ -12,6 +12,7 @@ import (
 )
 
 type ActionExecutionRequest struct {
+	cycleRoll     bool // resolved from an addressed turn prompt, never from wire input
 	at            time.Time
 	CharacterID   string             `json:"characterId"`
 	ActionID      string             `json:"actionId"`
@@ -467,6 +468,9 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 			return fmt.Errorf("action group %q cannot be executed", req.ActionID)
 		}
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
+	}
+	if plan.turnPrompt == "initiative" && !req.cycleRoll {
+		return errTurnActionUnavailable
 	}
 	plan = r.callContext.executionPlan(session, req.ActionID)
 	r.offMap = actionOffMap(session, scene, plan, req)

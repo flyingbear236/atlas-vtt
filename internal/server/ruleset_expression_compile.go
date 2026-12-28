@@ -95,6 +95,7 @@ func (c *expressionCompiler) recordField(kind, key string, typ exprType) {
 }
 
 func (s *RulesetSnapshot) compileExpressions() error {
+	s.initiative = nil
 	s.expressions = nil
 	s.sheetPlan = nil
 	s.actionPlans = nil
@@ -186,6 +187,23 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				add("formula", fields.Values()["formula"], exprDynamic, targets...)
 				add("when", fields.Values()["when"], exprBool)
 			case "action":
+				if raw, ok := fields.Values()["turn_order"]; ok {
+					if s.initiative != nil {
+						return fmt.Errorf("%s: only one initiative rule is allowed", owner)
+					}
+					rule, ok := raw.(map[string]any)
+					if !ok || len(rule) != 2 {
+						return fmt.Errorf("%s.turn_order: expected round and eligible", owner)
+					}
+					s.initiative = &initiativeRule{actionID: id}
+					for field, want := range map[string]exprType{"round": exprNumber, "eligible": exprBool} {
+						formula, err := rulesource.String(rule, field, true)
+						if err != nil {
+							return fmt.Errorf("%s.turn_order: %w", owner, err)
+						}
+						c.sites[owner+".turn_order."+field] = expressionSite{kind: "initiative", owner: owner, field: field, source: formula, expected: want}
+					}
+				}
 				if raw, exists := fields.Values()["target_neighbor"]; exists {
 					_, when, err := parseActionNeighbor(raw, selector)
 					if err != nil {
@@ -430,6 +448,16 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	if err != nil {
 		return err
 	}
+	if rule := s.initiative; rule != nil {
+		prefix := "action." + rule.actionID + ".turn_order."
+		rule.round, rule.eligible = c.programs[prefix+"round"], c.programs[prefix+"eligible"]
+	} else {
+		for id, stat := range s.Registry.Stats {
+			if stat.Refill == "cycle_start" {
+				return fmt.Errorf("stat.%s: cycle_start requires an initiative rule", id)
+			}
+		}
+	}
 	// Admission needs the same periodic write paths as the final commit.
 	s.actionPlans = actions
 	s.expressions = c.programs
@@ -452,7 +480,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	s.exitRadius = 0
 	s.hasTurnPrompts = false
 	for id, a := range actions {
-		s.hasTurnPrompts = s.hasTurnPrompts || a.turnPrompt != ""
+		s.hasTurnPrompts = s.hasTurnPrompts || a.turnPrompt != "" && a.turnPrompt != "initiative"
 		if r := a.reaction; r != nil && r.Trigger == "before_exit" {
 			s.exitRadius = max(s.exitRadius, r.Radius)
 		}
@@ -810,6 +838,15 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 
 func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType exprType) (exprType, error) {
 	address := rulesource.Path(p)
+	if site.kind == "initiative" {
+		if address == "score" {
+			return exprNumber, nil
+		}
+		if site.field == "round" && p[0] == "stat" {
+			return c.addressType(address)
+		}
+		return "", fmt.Errorf("unavailable initiative reference %q", address)
+	}
 	if address == targetNeighborAddress {
 		if _, ok := c.sites[site.owner+".target_neighbor.when"]; ok && (site.kind == "targetAdmission" || site.rollLocal) {
 			return exprBool, nil

@@ -1239,7 +1239,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 			}
 		}
 		s.refreshCharacterWatches(session, mutation.changedCharacters, mutation.token != nil || mutation.registryChanged || mutation.itemArtworkChanged)
-		if refreshPrompt {
+		if refreshPrompt || turnScene != nil && turnScene.Initiative.Rolling && (mutation.registryChanged || len(mutation.changedCharacters) != 0) {
 			s.publishMapState(session, turnScene)
 		}
 		if wardrobe && characterChanged || mutation.oldBrushes != nil || mutation.oldBestiary != nil || bestiaryCharacterMetadataChanged(mutation) {

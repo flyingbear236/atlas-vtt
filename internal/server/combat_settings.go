@@ -370,6 +370,11 @@ func validateCombatOptions(rollMode, turnIndicator string) error {
 	}
 }
 
+func (plan *compiledAction) allowsCostOverride() bool {
+	return plan.turnPrompt != "reminder" && (plan.turnPrompt != "initiative" || plan.offTurn) &&
+		(plan.reaction == nil || plan.reaction.Help == nil)
+}
+
 func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c maptools.CombatSettings, reg EffectiveRegistry) error {
 	if err := validateCombatOptions(c.ActionRollMode, c.TurnIndicator); err != nil {
 		return err
@@ -395,13 +400,13 @@ func validateCombatSettingsRegistry(ruleset RulesetSnapshot, c maptools.CombatSe
 	}
 	for stat, phase := range c.Refills {
 		d := reg.Stats[stat]
-		if !numericResource(d) || !validRefillPhase(phase, d.Movement) {
+		if !numericResource(d) || !validRefillPhase(phase, d.Movement) || phase == "cycle_start" && ruleset.initiative == nil {
 			return fmt.Errorf("некорректное восстановление %s", stat)
 		}
 	}
 	for action, cost := range c.Costs {
 		plan, ok := ruleset.actionPlans[action]
-		if !ok || plan.turnPrompt == "reminder" || plan.reaction != nil && plan.reaction.Help != nil || len(cost) > maxCostResources {
+		if !ok || !plan.allowsCostOverride() || len(cost) > maxCostResources {
 			return fmt.Errorf("некорректная стоимость %s", action)
 		}
 		if plan.callOnly {
@@ -515,11 +520,15 @@ func combatSettingsView(ss *Session) map[string]any {
 		}
 	}
 	for id, d := range reg.Actions {
-		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && plan.turnPrompt != "reminder" && (plan.reaction == nil || plan.reaction.Help == nil) && d.V04 != nil {
+		if plan, ok := ss.Ruleset.actionPlans[id]; ok && !plan.callOnly && plan.allowsCostOverride() && d.V04 != nil {
 			actions[id] = map[string]any{"name": d.Name, "cost": d.V04.Values()["cost"], "costScope": d.V04.Values()["cost_scope"], "hasModes": len(plan.modes) != 0}
 		}
 	}
-	return map[string]any{"stats": stats, "tokenStateDefaults": defaults, "refills": refills, "actions": actions, "overrides": ss.CombatSettings}
+	view := map[string]any{"stats": stats, "tokenStateDefaults": defaults, "refills": refills, "actions": actions, "overrides": ss.CombatSettings}
+	if ss.Ruleset.initiative != nil {
+		view["cycles"] = true
+	}
+	return view
 }
 
 func combatSettingsForMember(ss *Session, m *Member, preview bool) map[string]any {
@@ -566,12 +575,12 @@ func pruneCombatSettings(ss *Session, reg EffectiveRegistry) maptools.CombatSett
 	}
 	for id, p := range old.Refills {
 		d := reg.Stats[id]
-		if numericResource(d) {
+		if numericResource(d) && (p != "cycle_start" || ss.Ruleset.initiative != nil) {
 			next.Refills[id] = p
 		}
 	}
 	for id, cost := range old.Costs {
-		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || plan.turnPrompt == "reminder" || plan.reaction != nil && plan.reaction.Help != nil || len(plan.modes) != 0 {
+		if plan, ok := ss.Ruleset.actionPlans[id]; !ok || plan.callOnly || !plan.allowsCostOverride() || len(plan.modes) != 0 {
 			continue
 		}
 		valid := true
