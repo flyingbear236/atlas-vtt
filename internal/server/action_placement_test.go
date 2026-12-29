@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"planar/internal/board"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
+	"planar/internal/raster"
 )
 
 const coverRules = `
@@ -44,6 +46,9 @@ func TestObjectAndPlacementRules(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs, err := ParseRulesetTOML([]byte(coverRules + reserveRules + `
+[stat.mana]
+resource = true
+default = 2
 [preset.dispatch]
 name="Дозорный"
 kind="monster"
@@ -55,6 +60,11 @@ actions=["action.break_cover","action.reserve"]
 	r1Install(t, f, rs, "dispatch", "drone")
 	setupConditionMap(f)
 	ss, sc := f.session, f.sceneA
+	settings := maptools.CombatSettings{Costs: map[string]map[string]float64{"reserve": {"mana": 1}}}
+	if err := validateCombatSettings(ss, settings); err != nil {
+		t.Fatal(err)
+	}
+	ss.CombatSettings = settings
 	placeObjectForAction(t, f, "barrier", "wall", 78, 60, 10)
 	placeObjectForAction(t, f, "barrier", "intact", 90, 60, 10)
 	req := &ActionExecutionRequest{ActionID: "break_cover", ActorTokenID: "token-a", CharacterID: "dispatch", Target: &ActionInstanceRef{ElementID: "wall"}}
@@ -76,10 +86,25 @@ actions=["action.break_cover","action.reserve"]
 	}
 	n := len(sc.Tokens)
 	req = &ActionExecutionRequest{ActionID: "reserve", ActorTokenID: "token-a", CharacterID: "dispatch", Point: &ActionMapPoint{firstFloorID(sc), geom.ScenePoint{X: 160, Y: 100}}}
+	mana := ss.CharacterInstances["dispatch"].ResourceCurrent["mana"]
 	p := placementCommand(t, f, "alice", "reserve", req, nil)
+	gm := checkViewFor(f, p, "gm")
+	if len(p.Payment) != 0 || gm == nil || len(gm.Options) != 2 || len(gm.Options[0].Cost) != 1 || gm.Options[0].Cost[0].Amount != "1" {
+		t.Fatal("expected a quote without a debit", p.Payment, gm)
+	}
+	ss.CombatSettings.Costs["reserve"]["mana"] = 2
+	if commit, err := r1Prepare(f, "gm", nil, checkReply(t, gm, "", "yes")); err != nil || commit.entry.WorkflowState != "interrupted" || commit.plan != nil {
+		t.Fatal("approved a different price from the offer", err)
+	}
+	ss.CombatSettings.Costs["reserve"]["mana"] = 1
+	placementCommand(t, f, "gm", "decline", nil, checkReply(t, gm, "", "no"))
+	if len(sc.Tokens) != n || ss.CharacterInstances["dispatch"].ResourceCurrent["mana"] != mana {
+		t.Fatal("decline placed a drone or consumed mana")
+	}
+	p = placementCommand(t, f, "alice", "retry", req, nil)
 	placementCommand(t, f, "gm", "send", nil, checkReply(t, checkViewFor(f, p, "gm"), "", "yes"))
-	if len(sc.Tokens) != n+1 {
-		t.Fatal("reinforcement missing")
+	if len(sc.Tokens) != n+1 || ss.CharacterInstances["dispatch"].ResourceCurrent["mana"].Integer() != 1 {
+		t.Fatal("reinforcement missing or override charged incorrectly")
 	}
 	// A second independent reinforcement needs no action or summoner.
 	delete(sc.Tokens, "token-a")
@@ -269,6 +294,57 @@ func TestWorkingDNDObjectAnchors(t *testing.T) {
 	}
 }
 
+func TestWorkingDNDAnchorEditor(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	ss, sc := f.session, f.sceneA
+	r1Install(t, f, loadWorkingDND(t, f), "roper", "radan")
+	setupConditionMap(f)
+	gm := placementPeer(f, "gm")
+	edit := func(c Command, want string) {
+		t.Helper()
+		c.SceneID, c.Client, c.Seq = sc.ID, c.Type, ss.Receipts["gm:"+c.Type].Seq+1
+		f.server.command(ss, gm, c)
+		if rec, ok := ss.Receipts["gm:"+c.Client]; !ok || rec.Error != want {
+			t.Fatalf("%s: receipt %v, got %q, want %q", c.Type, ok, rec.Error, want)
+		}
+	}
+	edit(Command{Type: "floorCreate", Floor: board.Floor{Name: "Upper", Order: 1}}, "")
+	lower, upper := firstFloorID(sc), orderedFloors(sc)[1].ID
+	layer := firstLayerID(sc, lower)
+	edit(Command{Type: "elementCreate", SceneObjectPresetID: "tendril", SceneObjectWithoutAsset: true,
+		Element: SceneElement{FloorID: lower, LayerID: layer, Visible: true, Opacity: 1,
+			Transform: raster.Transform{X: 75, Y: 55, Width: 10, Height: 10}}}, "")
+	undo, _, version := ss.editTops(sc.ID, "gm")
+	if undo == nil || undo.Kind != "elementCreate" {
+		t.Fatal("missing marker creation")
+	}
+	id := undo.Changes[0].Key.ID
+	p := placementCommand(t, f, "gm", "bind", &ActionExecutionRequest{ActionID: "tether", ModeID: "use",
+		ActorTokenID: "token-a", CharacterID: "roper", Target: &ActionInstanceRef{ElementID: id}}, nil)
+	placementCommand(t, f, "gm", "hold", nil, &actionStepRequest{ExecutionID: p.ID, Version: p.Version,
+		StepID: p.StepID, ChoiceID: "hold", TargetTokenID: "victim", Target: &ActionInstanceRef{CharacterID: "radan"}})
+	edit(Command{Type: "editorUndo", Editor: &editorRequest{ID: undo.ID, Version: version}}, errAnchorEdit.Error())
+	if sc.Elements[id].FloorID != lower || !ss.movementLinkActive("radan") {
+		t.Fatal("undo detached a live anchor")
+	}
+	move := Command{Type: "layerUpdate", Layer: Layer{ID: layer}, LayerProperties: LayerProperties{FloorID: &upper}}
+	edit(move, errAnchorEdit.Error())
+	if sc.Elements[id].FloorID != lower || sc.Layers[layer].FloorID != lower {
+		t.Fatal("layer detached a live anchor")
+	}
+	placementCommand(t, f, "gm", "release", &ActionExecutionRequest{ActionID: "release_tether", ModeID: "use",
+		ActorTokenID: "token-a", CharacterID: "roper", TargetTokenID: "victim", Target: &ActionInstanceRef{CharacterID: "radan"}}, nil)
+	if ss.movementLinkActive("radan") || !ss.validAnchorEdit(sc, id, SceneElement{}) {
+		t.Fatal("manual release did not unlock the marker")
+	}
+	edit(move, "")
+	if sc.Elements[id].FloorID != upper {
+		t.Fatal("released marker did not move with its layer")
+	}
+}
+
 func TestWorkingDNDPlacement(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
@@ -313,6 +389,14 @@ func TestWorkingDNDPlacement(t *testing.T) {
 	if gm.Decision.Point == nil || *gm.Decision.Point != *req.Point {
 		t.Fatal("GM cannot verify point")
 	}
+	actor := sc.Tokens[req.ActorTokenID]
+	actor.OwnerIDs = []string{"bob"}
+	sc.Tokens[actor.ID] = actor
+	if commit, err := r1Prepare(f, "gm", nil, reply); err == nil && (commit.entry.WorkflowState != "interrupted" || commit.plan != nil) {
+		t.Fatal("placement continued after the actor changed owners")
+	}
+	actor.OwnerIDs = []string{"alice"}
+	sc.Tokens[actor.ID] = actor
 	r1Resource(f, "ward_mage", "act", 0)
 	if commit, err := r1Prepare(f, "gm", nil, reply); err != nil || commit.entry.WorkflowState != "interrupted" || commit.plan != nil && commit.plan.placement != nil {
 		t.Fatal("stale budget")

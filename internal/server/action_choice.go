@@ -86,12 +86,19 @@ func (r *actionExecution) resolveChoice(p *actionProgress, step actionStep, inpu
 		return actionStepEdge{}, false, err
 	}
 	selection := ""
+	var offeredCost []actionProgressCost
 	if input != nil {
 		selection = input.ChoiceID
 		if input.expired {
 			selection = rule.fallback
-		} else if p.Decision == nil || !slices.ContainsFunc(p.Decision.Options, func(option actionProgressOption) bool { return option.ID == selection }) {
+		} else if p.Decision == nil {
 			return actionStepEdge{}, false, errActionStepChoice
+		} else {
+			i := slices.IndexFunc(p.Decision.Options, func(option actionProgressOption) bool { return option.ID == selection })
+			if i < 0 {
+				return actionStepEdge{}, false, errActionStepChoice
+			}
+			offeredCost = p.Decision.Options[i].Cost
 		}
 	}
 	if rule.role != "gm" && automaticSide(r.session.Scenes[p.SceneID], checkSide{TokenID: token.ID}) {
@@ -115,10 +122,17 @@ func (r *actionExecution) resolveChoice(p *actionProgress, step actionStep, inpu
 			}
 			continue
 		}
+		option := actionProgressOption{ID: edge.id, Name: edge.name, Description: edge.description}
+		for _, cost := range payment.costs {
+			option.Cost = append(option.Cost, actionProgressCost{Name: r.registry.Stats[cost.StatID].Name, Amount: cost.Amount})
+		}
 		if edge.id == selection {
 			if edge.place != nil {
 				if input == nil || input.expired || p.Request.Point == nil {
 					return actionStepEdge{}, false, errActionStepChoice
+				}
+				if !slices.Equal(offeredCost, option.Cost) {
+					return actionStepEdge{}, false, errPlacementPriceChanged
 				}
 				r.plan.placement = edge.place.request(p.Request, r.registry)
 			}
@@ -138,10 +152,6 @@ func (r *actionExecution) resolveChoice(p *actionProgress, step actionStep, inpu
 			p.Decision = nil
 			return edge, false, nil
 		}
-		option := actionProgressOption{ID: edge.id, Name: edge.name, Description: edge.description}
-		for _, cost := range payment.costs {
-			option.Cost = append(option.Cost, actionProgressCost{Name: r.registry.Stats[cost.StatID].Name, Amount: cost.Amount})
-		}
 		decision.Options = append(decision.Options, option)
 	}
 	if rule.role == "gm" && len(decision.Options) == 1 {
@@ -159,14 +169,14 @@ func (rule *actionChoiceRule) payer() string {
 }
 
 func (r *actionExecution) choicePayment(p *actionProgress, rule *actionChoiceRule, edge actionStepEdge, preview bool) (actionPayment, bool, error) {
+	costs := edge.cost
 	if edge.place != nil {
 		scope := r.session.Ruleset.actionPlans[p.Request.ActionID]
-		if p.Decision != nil {
-			if err := r.checkActionCombat(); err != nil {
-				return actionPayment{}, false, err
-			}
-		}
-		if len(scope.modes) > 0 && p.Decision != nil {
+		// The GM's price replaces the confirmation cost. Starting and
+		// declining the request must both remain free.
+		if len(scope.modes) == 0 {
+			costs = r.session.turnCosts(p.Request.ActionID, costs)
+		} else if p.Decision != nil {
 			mode, err := scope.mode(p.Request.ModeID)
 			if err != nil {
 				return actionPayment{}, false, err
@@ -192,7 +202,7 @@ func (r *actionExecution) choicePayment(p *actionProgress, rule *actionChoiceRul
 			return actionPayment{}, false, nil
 		}
 	}
-	if len(edge.cost) == 0 {
+	if len(costs) == 0 {
 		return actionPayment{}, true, nil
 	}
 	ref := r.refs[rule.payer()]
@@ -209,7 +219,7 @@ func (r *actionExecution) choicePayment(p *actionProgress, rule *actionChoiceRul
 	}
 	scope := r.session.Ruleset.actionPlans[p.Request.ActionID]
 	held := reservedReactionCosts(r.session, r.session.Scenes[p.SceneID], ref.CharacterID, "")
-	payment, err := scope.selectPayment(edge.cost, r.registry, state, r.frame, p.InCombat, preview, held)
+	payment, err := scope.selectPayment(costs, r.registry, state, r.frame, p.InCombat, preview, held)
 	return payment, err == nil, nil
 }
 

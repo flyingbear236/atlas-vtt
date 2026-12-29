@@ -746,6 +746,21 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 					issue = "Этаж не найден"
 					break
 				}
+				if *props.FloorID != layer.FloorID && len(session.effectLinks) != 0 {
+					for id, e := range scene.Elements {
+						if e.LayerID != layer.ID {
+							continue
+						}
+						e.FloorID = *props.FloorID
+						if !session.validAnchorEdit(scene, id, e) {
+							issue = errAnchorEdit.Error()
+							break
+						}
+					}
+					if issue != "" {
+						break
+					}
+				}
 				layer.FloorID = *props.FloorID
 			}
 			if props.Name != nil {

@@ -51,13 +51,14 @@ var (
 	errBudgetNotInCombat         = errors.New("персонаж не участвует в бою")
 	errBudgetInsufficient        = errors.New("недостаточно ресурсов для действия")
 	errBudgetResourceUnavailable = errors.New("ресурс действия недоступен")
+	errPlacementPriceChanged     = errors.New("Стоимость размещения изменилась. Укажите место заново")
 )
 
 // Only these public business rejections may be forwarded to players. Other
 // calculation failures can contain private ruleset data.
 var publicBudgetErrors = [...]error{
 	errBudgetWrongTurn, errBudgetNotInCombat, errCombatTokenState, errBudgetInsufficient, errBudgetResourceUnavailable,
-	errActionModeRequired, errActionModeUnknown, errActionModeInapplicable, errActionModeCost,
+	errActionModeRequired, errActionModeUnknown, errActionModeInapplicable, errActionModeCost, errPlacementPriceChanged,
 }
 
 func publicBudgetError(err error) error {
@@ -288,9 +289,11 @@ func (a compiledAction) selectPayment(costs [][]actionCostEntry, registry Effect
 				affordable = false
 				break
 			}
-			if preview && amount.Sign() > 0 {
+			// A placement must still match the price shown to the GM.
+			if (preview || a.placement != nil) && amount.Sign() > 0 {
 				payment.costs = append(payment.costs, actionModeCost{StatID: entry.stat, Amount: amount.RatString()})
-			} else if !preview && debit.after != debit.before {
+			}
+			if !preview && debit.after != debit.before {
 				payment.debits = append(payment.debits, debit)
 			}
 		}
@@ -395,7 +398,7 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 		r.appendTraceStep(ActionTraceStep{Kind: "check", Name: "mode", Result: mode.name})
 		costs = mode.costs
 		frame = &ExpressionFrame{Bindings: frame.Bindings, observeRead: frame.observeRead, observeStep: frame.observeStep}
-	} else if !action.callOnly {
+	} else if !action.callOnly && action.placement == nil {
 		costs = r.session.turnCosts(r.result.ActionID, costs)
 	}
 	paymentState := r.actorState

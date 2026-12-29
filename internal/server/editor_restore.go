@@ -423,6 +423,9 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 				next.Elements = maps.Clone(next.Elements)
 			}
 			err = editApply(next.Elements, x)
+			if err == nil && sc != nil && !ss.validAnchorEdit(sc, k.ID, next.Elements[k.ID]) {
+				return nil, errAnchorEdit
+			}
 		case "transition":
 			if first {
 				next.Transitions = maps.Clone(next.Transitions)
