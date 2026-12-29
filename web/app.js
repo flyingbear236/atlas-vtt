@@ -507,7 +507,7 @@ const actionProgressPanel=new ActionProgressPanel($('stage'),{
   if(candidate.spatial&&!navigationToken(local.actorTokenId)){toast('Токен исполнителя недоступен');return;}
   mapTools.deactivate();
   if(actionTargetPicker.open(sceneId,local,candidate.selector,{
-   required:true,spatial:candidate.spatial,policy:candidate.policy,modeName:candidate.name,
+   required:true,spatial:candidate.spatial,policy:candidate.policy,modeName:candidate.name,areaTargets:candidate.areaTargets,
    submit:(sceneId,chosen)=>{
     if(actionProgressPanel.isPending(progress.id))return false;
     const {target,targetTokenId,point}=chosen;

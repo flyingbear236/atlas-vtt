@@ -26,6 +26,7 @@ type EffectGrant struct {
 }
 
 type compiledEffect struct {
+	movementPrice                                 bool
 	movementLink                                  *movementLinkRule
 	impact                                        *effectImpact
 	spend                                         effectSpend
@@ -80,6 +81,9 @@ func (s *RulesetSnapshot) compileEffects() map[string]*compiledEffect {
 		for _, target := range targets {
 			parts, _ := rulesource.ParsePath(target)
 			e.targets = append(e.targets, rulesource.Path(parts))
+			if len(parts) >= 3 && parts[0] == "stat" && parts[len(parts)-1] == "cost_multiplier" && s.Registry.Stats[rulesource.Path(parts[1:len(parts)-1])].Movement {
+				e.movementPrice = true
+			}
 		}
 		slices.Sort(e.targets)
 		e.targets = slices.Compact(e.targets)

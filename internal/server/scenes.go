@@ -848,7 +848,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		floors[key] = floor
 	}
 	areas := projectAreas(ss, scene, playerProjection, floorID, region, vision)
-	movementAreas := projectMovementAreas(scene, floorID, region, playerProjection, areas)
+	movementAreas := projectMovementAreas(ss, scene, floorID, region, playerProjection, areas)
 	snapshot := map[string]any{
 		"type":                  "snapshot",
 		"id":                    ss.ID,

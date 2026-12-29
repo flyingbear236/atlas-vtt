@@ -92,6 +92,15 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			response["rangeMeters"] = meters
 			rangeMeters = meters
 		}
+		if plan.areaCall != nil {
+			area := plan.areaCall.area
+			meters, err := area.radius.meters(run.frame)
+			if err != nil {
+				response["error"] = "Не удалось вычислить радиус"
+				return
+			}
+			response["radiusMeters"], response["areaColor"] = meters, area.color
+		}
 		for _, block := range plan.atomicConsequenceBlocks() {
 			if block.area != nil {
 				meters, err := block.area.radius.meters(run.frame)
@@ -273,7 +282,7 @@ func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan comp
 			return err
 		}
 	}
-	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap}
+	probe := actionExecution{session: r.session, registry: r.registry, offMap: r.offMap, callContext: r.callContext}
 	if plan.targetNeighbor != nil {
 		probe.request, probe.neighbor = req, plan.targetNeighbor
 	}

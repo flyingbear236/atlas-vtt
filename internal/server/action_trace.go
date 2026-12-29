@@ -165,7 +165,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 			return fmt.Errorf("Выберите цель")
 		}
 		target := scene.tokenAt(req.TargetTokenID, req.at)
-		if target.ID == "" || target.CharacterInstanceID != req.Target.CharacterID || target.Opacity <= 0 || target.Hidden && !memberIsGM(member) {
+		if target.ID == "" || target.CharacterInstanceID != req.Target.CharacterID || target.Opacity <= 0 || target.Hidden && !memberIsGM(member) && !r.areaTarget(req.Target) {
 			return fmt.Errorf("Токен цели недоступен. Выберите цель заново")
 		}
 		point = ActionMapPoint{tokenFloorID(scene, target), geom.ScenePoint{X: target.X, Y: target.Y}}
@@ -194,7 +194,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 		return fmt.Errorf("Цель должна быть на этаже исполнителя")
 	}
 	eventTarget := plan.selector == "select(character)" && r.callContext != nil && req.TargetTokenID == r.callContext.eventTargetTokenID && req.TargetTokenID != ""
-	if scene.ObstacleSettings.FieldOfView && !eventTarget && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {
+	if scene.ObstacleSettings.FieldOfView && !eventTarget && !r.areaTarget(req.Target) && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {
 		return fmt.Errorf(targetOutsideVision)
 	}
 	r.spatial = actionSpatialContext{scene, actor, point, true}

@@ -57,6 +57,10 @@ func actionInterruptionReason(err error, fallback string) string {
 }
 
 func actionProgressInvalid(session *Session, current *actionProgress, now time.Time) string {
+	return progressContextInvalid(session, current, now, "")
+}
+
+func progressContextInvalid(session *Session, current *actionProgress, now time.Time, areaToken string) string {
 	if !session.gameNow(current.SceneID, now).Before(current.Deadline) {
 		return "Истекло время ожидания"
 	}
@@ -75,6 +79,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 		return "Ход или режим боя изменился"
 	}
 	req := current.Request
+	area := areaToken != "" && areaToken == req.TargetTokenID
 	plan := session.Ruleset.actionPlans[req.ActionID]
 	if req.ActorTokenID != "" {
 		token := scene.Tokens[req.ActorTokenID]
@@ -102,7 +107,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 			if !ok || !activeObject(element) || !scene.ensureRuntime().elementPublic(element) {
 				return "Цель недоступна"
 			}
-		} else if !current.OffMap && !actionCharacterVisible(session, scene, member, req.Target.CharacterID) {
+		} else if !area && !current.OffMap && !actionCharacterVisible(session, scene, member, req.Target.CharacterID) {
 			return "Цель недоступна"
 		}
 		if plan.targetAccess != targetVisible && !memberIsGM(member) {
@@ -117,7 +122,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 	}
 	if req.TargetTokenID != "" {
 		token := scene.Tokens[req.TargetTokenID]
-		if token.ID == "" || req.Target == nil || token.CharacterInstanceID != req.Target.CharacterID || token.Hidden && !memberIsGM(member) {
+		if token.ID == "" || req.Target == nil || token.CharacterInstanceID != req.Target.CharacterID || !area && token.Hidden && !memberIsGM(member) {
 			return "Цель недоступна"
 		}
 	}
@@ -150,7 +155,7 @@ func actionProgressInvalid(session *Session, current *actionProgress, now time.T
 		}
 		for _, side := range c.Sides {
 			t := scene.Tokens[side.TokenID]
-			if !current.OffMap && (t.ID == "" || t.CharacterInstanceID != current.checkCharacter(side.Die.Role) || t.Hidden && !memberIsGM(member) || side.Die.Role == "actor" && !memberCanControlToken(member, t)) {
+			if !current.OffMap && (t.ID == "" || t.CharacterInstanceID != current.checkCharacter(side.Die.Role) || t.Hidden && !memberIsGM(member) && t.ID != areaToken || side.Die.Role == "actor" && !memberCanControlToken(member, t)) {
 				return "Участник недоступен"
 			}
 		}
@@ -534,6 +539,14 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 	}
 	active := activeActionProgress(current)
 	ownerView := (current.OwnerID == a.peer.member.ID || peerCanReadTrace(a.peer)) && a.validateActionActorTarget(current.Request) == nil && a.validateActionActorTarget(active.Request) == nil
+	if token := current.areaToken(); token != "" && !peerCanReadTrace(a.peer) && !a.seesTargetToken(a.scene.Tokens[token]) {
+		if current.OwnerID != a.peer.member.ID || a.validateActionActorTarget(current.Request) != nil {
+			return nil
+		}
+		view := &actionProgressView{ID: current.ID, Version: current.Version, Name: current.ActionName, StepKind: "roll", StepName: "Ожидается результат области", BlocksTurn: current.InCombat, CanCancel: new(bool)}
+		appendProgressPayment(view, current, session)
+		return view
+	}
 	if !ownerView && (!active.sharedRoll() || !a.seesCheck(active)) {
 		return nil
 	}
@@ -652,8 +665,8 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		}
 		view.History = current.Compound.History
 		if active.Call != nil && step.call != nil {
-			view.Call = projectActionCall(session, current, active, step.call, view.CanContinue)
-		} else if current.Call != nil {
+			view.Call = projectActionCall(a, current, active, step.call, view.CanContinue)
+		} else if current.Call != nil && (current.Area == nil || peerCanReadTrace(a.peer)) {
 			view.Call = &actionCallView{Done: current.Call.Done, Count: current.Call.Count}
 		}
 	}
@@ -759,16 +772,22 @@ func (s *Server) publishActionProgress(session *Session, current *actionProgress
 	}
 }
 
+// A GM waiting for another participant's save can run an independent
+// encounter. Keep serialization for the same scene or the same actor.
+func (p *actionProgress) blocksAction(owner, scene, actor string, area bool) bool {
+	return p.OwnerID == owner && (p.Area == nil && !area || p.SceneID == scene || p.Request.CharacterID == actor)
+}
+
 func validatePendingActions(session *Session) error {
 	if len(session.PendingActions) > maxPendingActions {
 		return fmt.Errorf("too many pending actions")
 	}
-	owners := map[string]bool{}
+	var checked []*actionProgress
 	for id, current := range session.PendingActions {
 		if current == nil || id == "" || current.ID != id || current.CampaignID != session.ID || current.OwnerID == "" ||
 			current.SceneID == "" || current.Request.ActionID == "" || current.Request.CharacterID == "" ||
 			current.Version == 0 || current.Version > maxProgressVersion || current.Step < 0 || current.Step >= maxActionSteps ||
-			current.StepID == "" || current.Status != "waiting" || current.Deadline.IsZero() || owners[current.OwnerID] ||
+			current.StepID == "" || current.Status != "waiting" || current.Deadline.IsZero() ||
 			len(current.Results) > maxCompoundResults || len(current.Params) > 0 || len(current.Rolls) > maxActionSteps || !validPendingCheck(current, session.Ruleset.actionPlans[current.Request.ActionID]) || !validPendingChoice(current) || len(current.Payment) > maxCostResources || !validActionOutcomes(current.Outcomes) || !validSavedSpatialEffects(current.SpatialEffects) {
 			return fmt.Errorf("invalid pending action %q", id)
 		}
@@ -786,23 +805,18 @@ func validatePendingActions(session *Session) error {
 			}
 		}
 		if current.Compound != nil {
-			c := current.Compound
-			if c.Calls < 0 || c.Calls > maxActionCalls || c.Ops < 0 || c.Ops > maxCompoundOps ||
-				c.Results < 0 || c.Results > maxCompoundResults || len(c.History) > maxActionCalls {
-				return fmt.Errorf("invalid compound action limits")
-			}
-			for _, child := range c.History {
-				if child.Outcome != nil && (child.Outcome.Message != "" || !validActionOutcomes([]ActionOutcome{*child.Outcome})) {
-					return fmt.Errorf("invalid saved child outcome")
-				}
-			}
 			if err := validateActionCallState(session.Ruleset.actionPlans, current, current, 1); err != nil {
 				return err
 			}
-		} else if current.Call != nil {
+		} else if current.Call != nil || current.Area != nil {
 			return fmt.Errorf("subaction without a compound root")
 		}
-		owners[current.OwnerID] = true
+		for _, other := range checked {
+			if other.blocksAction(current.OwnerID, current.SceneID, current.Request.CharacterID, current.Area != nil) {
+				return fmt.Errorf("conflicting pending actions")
+			}
+		}
+		checked = append(checked, current)
 	}
 	return nil
 }

@@ -71,16 +71,15 @@ func TestMovementLinkWorkingDND(t *testing.T) {
 		scene.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: 1, CellSize: 1}
 		ss.CombatSettings.ActionRollMode = "automatic"
 		r1Resource(f, "radan", "heroic", 0)
-		f.rng.values = []int{0, 0}
+		f.rng.values = []int{0, 19, 0} // Radan fails, the mage resists.
 		movementLinkAction(t, f, "gm", "siren.sing", "harpy", singer.ID, Token{})
-		movementLinkAction(t, f, "gm", "siren.listener", "harpy", singer.ID, hero)
 		invalid := &ActionExecutionRequest{ActionID: "ward_dread", CharacterID: "ward_mage", ActorTokenID: mage.ID,
 			ModeID: "use", Target: &ActionInstanceRef{CharacterID: "radan"}, TargetTokenID: singer.ID}
-		if _, err := r1Prepare(f, "gm", invalid, nil); err == nil || f.rng.next != 1 || len(ss.CharacterInstances["radan"].TimedEffects) != 1 {
+		if _, err := r1Prepare(f, "gm", invalid, nil); err == nil || f.rng.next != 2 || len(ss.CharacterInstances["radan"].TimedEffects) != 1 {
 			t.Fatal("foreign target token reached the roll or the effect write", err)
 		}
 		movementLinkAction(t, f, "gm", "ward_dread", "ward_mage", mage.ID, hero)
-		if f.rng.next != 2 || len(ss.CharacterInstances["radan"].TimedEffects) != 2 {
+		if f.rng.next != 3 || len(ss.CharacterInstances["radan"].TimedEffects) != 2 {
 			t.Fatal("expected one roll and link per source")
 		}
 		f.server.dirty = true

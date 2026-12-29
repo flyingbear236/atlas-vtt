@@ -217,6 +217,8 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 		var token Token
 		if c := r.initialCharacter; c != nil && role == "target" {
 			token = Token{CharacterInstanceID: c.ID, Name: c.Name}
+		} else if role == "target" && r.areaTarget(p.Request.Target) {
+			token = r.session.Scenes[p.SceneID].Tokens[p.Request.TargetTokenID]
 		} else {
 			var err error
 			token, err = p.checkToken(r.session, role)
@@ -234,6 +236,16 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 		}
 		side := checkSide{TokenID: token.ID, Die: checkDie{Role: role, Label: label, Name: name}}
 		manual := p.ManualRolls && !rule.ownerRoll
+		if role == "target" && r.areaTarget(p.Request.Target) {
+			// A shooter without sight of a recipient cannot be prompted for
+			// their shot. The recipient may still see and answer their save.
+			if parent := r.callContext.parent; parent != nil && parent.Area != nil && !token.Hidden {
+				manual = parent.ManualRolls && !rule.ownerRoll
+			}
+			if len(token.OwnerIDs) == 0 && r.session.auraNPC(token) {
+				manual = false
+			}
+		}
 		if pool := rule.pools[i]; pool != nil {
 			layout, n, err := pool.layout(r.frame.Bindings)
 			if err != nil {

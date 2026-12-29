@@ -77,17 +77,17 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 	ss.CombatSettings.ActionRollMode = "automatic"
 	r1Resource(f, "iska", "heroic", 0)
 	f.rng.values = []int{19, 0, 0, 19, 0}
-	for _, spec := range []struct{ cid, token string }{{"harpy", "token-a"}, {"harpy_two", "second"}} {
-		sing := ActionExecutionRequest{CharacterID: spec.cid, ActorTokenID: spec.token, ActionID: "siren.sing", ModeID: "use"}
+	startSong := func(cid, token string) {
+		sing := ActionExecutionRequest{CharacterID: cid, ActorTokenID: token, ActionID: "siren.sing", ModeID: "use"}
 		commit, err := r1Prepare(f, "gm", &sing, nil)
 		if err != nil {
 			t.Fatal("start song", err)
 		}
 		commit.apply(ss)
 	}
+	startSong("harpy", "token-a")
 	request := ActionExecutionRequest{CharacterID: "harpy", ActorTokenID: "token-a", ActionID: "siren.listener",
 		Target: &ActionInstanceRef{CharacterID: "iska"}, TargetTokenID: "victim", ModeID: "use"}
-	checkCommand(t, f, "gm", &request, nil)
 	harpy := ActionInstanceRef{CharacterID: "harpy"}
 	other := ActionInstanceRef{CharacterID: "harpy_two"}
 	if !ss.CharacterInstances["iska"].hasAddressedEffect("source_immunity", harpy) {
@@ -97,9 +97,9 @@ func TestAddressedDNDAdmissionAndPayment(t *testing.T) {
 		t.Fatal("the first singer can still roll", err, f.rng.next)
 	}
 	request.CharacterID, request.ActorTokenID = "harpy_two", "second"
-	second := checkCommand(t, f, "gm", &request, nil)
+	startSong("harpy_two", "second")
 	if !ss.CharacterInstances["iska"].hasAddressedEffect("song_listener", other) || f.rng.next != 2 {
-		t.Fatal("the second singer should be able to affect the same listener", second.Status, f.rng.next, ss.CharacterInstances["iska"].TimedEffects)
+		t.Fatal("the second singer should be able to affect the same listener", f.rng.next, ss.CharacterInstances["iska"].TimedEffects)
 	}
 
 	f.server.dirty = true

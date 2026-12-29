@@ -52,6 +52,7 @@ type actionNamedRoll struct {
 // This frame contains server-produced scalar results and references only.
 // Each successful transition replaces the previous immutable version.
 type actionProgress struct {
+	Area           *areaRoster                `json:"area,omitempty"`
 	Shares         []impactShare              `json:"shares,omitempty"`
 	LossCommitted  bool                       `json:"lossCommitted,omitempty"`
 	Reduction      *impactReduction           `json:"reduction,omitempty"`
@@ -283,11 +284,20 @@ func (r *actionExecution) refreshRollEffects(action compiledAction) error {
 func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionRequest, owner string, previous *actionProgress, input *actionStepRequest) (string, error) {
 	progress := previous
 	if previous == nil {
+		var roster *areaRoster
+		if action.areaCall != nil {
+			var err error
+			roster, err = r.selectArea(action.areaCall, req)
+			if err != nil {
+				return "area", err
+			}
+		}
 		if err := r.bindPaidActor(); err != nil {
 			return "steps", err
 		}
 		progress = &actionProgress{
-			ID: id(), CampaignID: r.session.ID, SceneID: r.plan.SceneID, OwnerID: owner, Request: req,
+			Area: roster,
+			ID:   id(), CampaignID: r.session.ID, SceneID: r.plan.SceneID, OwnerID: owner, Request: req,
 			Definition: r.session.RegistryRevision, Version: 1, Deadline: r.session.gameNow(r.plan.SceneID, time.Now()).Add(actionStepLifetime),
 			ActionName: r.result.actionName, OffMap: r.offMap, SourceObject: r.result.sourceObject, ModeName: r.result.ModeName, Payment: r.result.Payment,
 			SpatialEffects: &r.spatialEffects,
@@ -474,6 +484,12 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 					return step.id, err
 				}
 				break
+			}
+			if progress.Call == nil && step.call.area != nil {
+				if progress.Area == nil {
+					return step.id, errActionProgressGone
+				}
+				progress.Call = &actionCallState{Count: progress.Area.Count, Sum: "0"}
 			}
 			if progress.Call == nil {
 				count, err := r.frame.Evaluate(step.program)

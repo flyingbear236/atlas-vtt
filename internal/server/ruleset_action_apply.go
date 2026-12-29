@@ -321,6 +321,7 @@ type actionCallCandidate struct {
 }
 
 type actionCall struct {
+	area                   *areaSelection
 	source, target, commit string
 	optional               bool
 	candidates             []actionCallCandidate
@@ -344,6 +345,9 @@ func parseActionCall(table map[string]any) (*actionCall, error) {
 		name  string
 		value string
 	}{{"source", call.source}, {"target", call.target}} {
+		if field.name == "target" && field.value == "area" {
+			continue
+		}
 		if field.value != "none" && field.value != "same" && field.value != "choose" {
 			return nil, fmt.Errorf("%s must be none, same or choose", field.name)
 		}
@@ -364,6 +368,15 @@ func parseActionCall(table map[string]any) (*actionCall, error) {
 	tables, err := actionStepTableList(table["candidates"], maxStepChoices)
 	if err != nil {
 		return nil, fmt.Errorf("candidates: %w", err)
+	}
+	if call.target == "area" || table["area"] != nil {
+		if len(tables) != 1 || call.commit != "each" || call.source == "choose" || call.target != "area" && call.target != "choose" || call.optional && call.target != "choose" {
+			return nil, fmt.Errorf("area requires one fixed candidate, commit each and target area or choose")
+		}
+		call.area, err = parseAreaSelection(table, call.target == "choose")
+		if err != nil {
+			return nil, err
+		}
 	}
 	if call.commit == "one" && (len(tables) != 1 || table["count"] != nil || call.asks()) {
 		return nil, fmt.Errorf("commit one requires a single fixed candidate without count, optional choice or source/target selection")
@@ -464,7 +477,7 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 				continue
 			}
 			parent.hasChoice = parent.hasChoice || step.call.asks()
-			parent.unsafeMovementReply = parent.unsafeMovementReply || step.call.asks()
+			parent.unsafeMovementReply = parent.unsafeMovementReply || step.call.asks() || step.call.area != nil
 			for _, candidate := range step.call.candidates {
 				child, ok := plans[candidate.actionID]
 				if !ok {
@@ -543,6 +556,14 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 }
 
 func validateActionCallCandidate(parent, child compiledAction, call *actionCall, candidate actionCallCandidate, objects map[string]*defs.RulesetFields) error {
+	if child.areaCall != nil {
+		return fmt.Errorf("a fixed area must be confirmed by a direct action")
+	}
+	if call.area != nil {
+		if child.selector != "select(character)" || !child.callOnly || len(child.costs)+len(child.modes) != 0 || child.reaction != nil {
+			return fmt.Errorf("area requires a costless internal action with select(character)")
+		}
+	}
 	if child.movement != nil {
 		return fmt.Errorf("action.%s with movement requires a direct command", candidate.actionID)
 	}
@@ -718,7 +739,11 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 			}
 		case "call":
 			count := maxActionCallRepeat
-			if len(step.program.Dependencies) == 0 {
+			if step.call.area != nil {
+				// Only the active recipient's bounded call tree is retained.
+				// The separate spatial limit bounds the number of such trees.
+				count = 1
+			} else if len(step.program.Dependencies) == 0 {
 				v, err := (&ExpressionFrame{}).Evaluate(step.program)
 				if err != nil || v.typ != exprNumber || !v.num.IsInt() || !v.num.Num().IsInt64() || v.num.Sign() < 0 || v.num.Num().Int64() > maxActionCallRepeat {
 					return callBudget{}, fmt.Errorf("steps.%d.count: expected integer 0..%d", i, maxActionCallRepeat)

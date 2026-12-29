@@ -53,7 +53,7 @@ export function movementCrossingPlan(state,drag){
   // a possible effect or reuse an incorrect hit set.
   const epsilon=1e-8*Math.max(1,r,Math.abs(x),Math.abs(y),Math.abs(from.x),Math.abs(from.y),Math.abs(to.x),Math.abs(to.y));
   if(nearest>r+epsilon)continue;
-  if(area.clipped)return exact();
+  if(area.clipped||area.exact)return exact();
   if(Math.abs(origin-(area.radiusMeters+1e-9))<=epsilon*scale)return exact();
   if(origin<area.radiusMeters+1e-9)continue;
   if(Math.abs(nearest-r)<=epsilon)return exact();

@@ -272,7 +272,7 @@ func (d *distancePlan) meters(frame *ExpressionFrame) (float64, error) {
 }
 
 func (p compiledAction) spatial() bool {
-	return p.requiresLinkTokens() || p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
+	return p.areaCall != nil || p.requiresLinkTokens() || p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
 		p.spatialPolicy.enabled || p.spatialPolicy.category != "" || p.targetNeighbor != nil && !p.callOnly
 }
 
@@ -289,6 +289,12 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 	if r.offMap || !plan.spatialIn(scene) {
 		if req.Point != nil {
 			return fmt.Errorf("action does not select a point")
+		}
+		return nil
+	}
+	if plan.areaCall != nil && plan.selector == "self" {
+		if scene.MapTools.Calibration.MetersPerUnit <= 0 {
+			return fmt.Errorf("Масштаб сцены не задан")
 		}
 		return nil
 	}
@@ -367,21 +373,35 @@ func (a AreaEffect) recipientsAt(scene *Scene, at time.Time, rules ...*board.Com
 	if a.Aura != nil {
 		return a.auraRecipients()
 	}
+	var presets *board.CompiledObstaclePresets
+	if len(rules) > 0 {
+		presets = rules[0]
+	}
+	ids := map[string]bool{}
+	_ = a.visitTokens(scene, at, presets, func(t Token) bool {
+		ids[t.CharacterInstanceID] = true
+		return len(ids) <= maxAreaRecipients
+	})
+	return defs.SortedIDs(ids)
+}
+
+func (a AreaEffect) visitTokens(scene *Scene, at time.Time, presets *board.CompiledObstaclePresets, visit func(Token) bool) error {
 	r := a.radiusWorld(scene)
 	if !(r > 0 && r <= maxAreaWorldRadius) {
-		return nil
+		return fmt.Errorf("Недопустимый радиус области")
 	}
 	p := a.Center
-	ids := map[string]bool{}
+	geometry := a.geometry(scene, presets)
 	for _, t := range scene.ensureRuntime().queryAt(SceneRegion{Left: p.X - r, Right: p.X + r, Top: p.Y - r, Bottom: p.Y + r}, at) {
-		if t.CharacterInstanceID != "" && a.contains(scene, t, rules...) {
-			ids[t.CharacterInstanceID] = true
-			if len(ids) > maxAreaRecipients {
-				break
-			}
+		if t.CharacterInstanceID == "" || tokenFloorID(scene, t) != a.FloorID {
+			continue
+		}
+		point := auraPoint(t)
+		if d, ok := scene.MapTools.Calibration.DistanceMeters(p, point); ok && d <= a.RadiusMeters+actionRangeTolerance && geometry.contains(point) && !visit(t) {
+			break
 		}
 	}
-	return defs.SortedIDs(ids)
+	return nil
 }
 
 func captureAreaSource(frame *ExpressionFrame, def *compiledEffect) (capturedFields, error) {
@@ -959,7 +979,7 @@ func (a actionAudience) validateSpatialRequest(req ActionExecutionRequest) error
 	}
 	if req.TargetTokenID != "" {
 		t := a.scene.tokenAt(req.TargetTokenID, a.at)
-		if t.ID == "" || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || !a.seesTargetToken(t) {
+		if t.ID == "" || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || !(a.includesAreaTarget(req.Target) && t.ID == a.areaTarget.Token) && !a.seesTargetToken(t) {
 			return fmt.Errorf("Токен цели недоступен")
 		}
 	}
@@ -995,7 +1015,7 @@ func (s *Server) publishAreaState(ss *Session, scene *Scene, presentation ...*ac
 func (s *Server) sendAreaState(ss *Session, scene *Scene, p *peer, presentation ...*actionJournalEntry) {
 	floor := currentFloorForPeer(p, scene)
 	areas := projectAreas(ss, scene, peerUsesPlayerProjection(p), floor, p.region, visionForPeer(ss, scene, p, floor))
-	movementAreas := projectMovementAreas(scene, floor, p.region, peerUsesPlayerProjection(p), areas)
+	movementAreas := projectMovementAreas(ss, scene, floor, p.region, peerUsesPlayerProjection(p), areas)
 	message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": trackAreaContours(p, areas, true), "movementAreas": movementAreas}
 	if len(presentation) != 0 {
 		if id := audienceForAction(ss, p).presentationID(presentation[0]); id != "" {

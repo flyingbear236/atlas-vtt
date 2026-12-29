@@ -10,6 +10,20 @@ function fixture(){
  const drag={id:'a',floorId:'f',sceneId:'s',x:30,y:40,combat:movementContext(state,token)};
  return {state,snapshot,drag};
 }
+test('terrain quotes depend on both endpoints, including exits and full transits',()=>{
+ const {state,snapshot,drag}=fixture();
+ state.movementAreas.areas=[{id:'mud',center:{x:15,y:20},radiusMeters:1,exact:true}];
+ const plan=movementCrossingPlan(state,drag);
+ assert.equal(plan.reusable,false);
+ assert.equal(acceptMovementCrossingPreview(state,drag,{key:plan.key,generation:0},{result:{cost:7000}}),true);
+ assert.equal(movementStatus(state,drag,snapshot,'f').cost,7000);
+ drag.x=31;
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
+ state.movementAreas.areas[0].center={x:0,y:0};
+ assert.equal(movementCrossingPlan(state,drag).reusable,false);
+ state.movementAreas.areas[0].center={x:100,y:100};
+ assert.equal(movementCrossingPlan(state,drag).needed,false);
+});
 test('a linked character needs a server route preview without anchor data',()=>{
  const {state,snapshot,drag}=fixture();
  assert.equal(movementCrossingPlan(state,drag).needed,false);

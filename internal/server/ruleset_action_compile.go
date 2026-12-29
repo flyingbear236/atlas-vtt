@@ -12,6 +12,7 @@ import (
 )
 
 type compiledAction struct {
+	areaCall                    *actionCall
 	movementLink                bool
 	linkRelease                 bool
 	impacts                     []impactCall
@@ -420,6 +421,22 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 					}
 				}
 				step.program = c.programs[owner+"."+prefix+"formula"]
+				if step.call != nil && step.call.area != nil {
+					if plan.areaCall != nil || plan.reaction != nil || plan.callOnly || plan.selector != "self" && plan.selector != "select(point)" {
+						return nil, fmt.Errorf("%s: one area call requires self or select(point) on a direct action", owner)
+					}
+					sel := step.call.area
+					sel.radius.formula = c.programs[owner+"."+prefix+"area.radius.formula"]
+					sel.limit = step.program
+					for _, expr := range []*Expression{sel.limit, sel.radius.formula} {
+						if !deterministicSpatial(expr) || slices.ContainsFunc(expr.Dependencies, func(d string) bool {
+							return strings.HasPrefix(d, "local.") || strings.HasPrefix(d, "result.") || strings.HasPrefix(d, "target.")
+						}) {
+							return nil, fmt.Errorf("%s: area radius and count must be known before payment", owner)
+						}
+					}
+					plan.areaCall = step.call
+				}
 				for j := range step.edges {
 					edge := &step.edges[j]
 					edge.when = c.programs[owner+"."+choiceConditionKey(prefix, j)]

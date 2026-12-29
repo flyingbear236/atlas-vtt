@@ -735,7 +735,7 @@ func parseActionStep(table map[string]any, indices map[string]int, i int, select
 			step.choice, err = parseActionChoiceRule(table["decision"], selector, step.edges)
 		}
 	case "call":
-		allowed += " count candidates commit source target optional"
+		allowed += " count candidates commit source target optional area"
 		step.call, err = parseActionCall(table)
 		if err == nil && step.call.commit == "sum" {
 			step.result = exprNumber

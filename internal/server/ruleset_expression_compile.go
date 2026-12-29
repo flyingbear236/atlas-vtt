@@ -341,6 +341,11 @@ func (s *RulesetSnapshot) compileExpressions() error {
 								}
 							}
 						case "call":
+							if step.call.area != nil {
+								radius := site
+								radius.field, radius.source, radius.expected = prefix+"area.radius.formula", step.call.area.formula, exprNumber
+								c.sites[owner+"."+radius.field] = radius
+							}
 							source, _ := step.fields["count"].(string)
 							if source == "" {
 								source = "1"

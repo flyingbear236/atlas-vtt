@@ -282,7 +282,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		var childInput *actionStepRequest
 		var childRolls int
 		if call.Child != nil {
-			if reason := actionProgressInvalid(r.audience.session, call.Child, time.Now()); reason != "" {
+			if reason := progressContextInvalid(r.audience.session, call.Child, time.Now(), r.root.areaToken()); reason != "" {
 				return out, fmt.Errorf("%s", reason)
 			}
 			childFrame.id, childReq, childInput = call.Child.ID, call.Child.Request, input
@@ -296,9 +296,11 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 				}
 				return out, err
 			}
-			r.limits.Calls++
-			if r.limits.Calls > maxActionCalls {
-				return out, fmt.Errorf("compound call limit exceeded")
+			if step.call.area == nil {
+				r.limits.Calls++
+				if r.limits.Calls > maxActionCalls {
+					return out, fmt.Errorf("compound call limit exceeded")
+				}
 			}
 			childFrame.id = id()
 		}
@@ -322,7 +324,25 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		} else if len(candidate.args) > 0 && candidate.name != "" {
 			childFrame.displayName = candidate.name
 		}
-		child, err := r.advance(childReq, call.Child, childInput, childFrame)
+		var child ActionExecutionResult
+		var err error
+		if step.call.area != nil {
+			before := len(r.commits)
+			child, err = r.advanceAreaChild(childReq, call.Child, childInput, childFrame, step.call)
+			if errors.Is(err, errActionTargetRejected) && call.Child == nil && len(r.commits) == before {
+				if step.call.target == "choose" {
+					return out, errCallSelection
+				}
+				// A later recipient can cease to qualify during a preceding
+				// check. Never fill the vacancy from outside the frozen roster.
+				input = nil
+				call.Child, call.Candidate = nil, ""
+				call.Done++
+				continue
+			}
+		} else {
+			child, err = r.advance(childReq, call.Child, childInput, childFrame)
+		}
 		input = nil
 		if err != nil {
 			return out, err
@@ -392,7 +412,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			summary.Outcome = &latest
 		}
 		// Keep the owner's accepted choice label, never a silent calculation.
-		if step.call.commit != "one" || call.Child != nil {
+		if step.call.area == nil && (step.call.commit != "one" || call.Child != nil) {
 			r.limits.History = append(r.limits.History, summary)
 		}
 		call.Child, call.Candidate = nil, ""
@@ -447,7 +467,14 @@ func addCallOutput(call *actionCallState, output *actionStepValue) error {
 func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result ActionExecutionResult, frame compoundFrame, previousRolls int) error {
 	command := r.command
 	command.Seq = 0
-	commit, err := r.server.actionCommitFromResult(r.audience.session, r.audience, command, req, result, "", "")
+	a := r.audience
+	if parent := frame.parent; parent != nil && parent.Area != nil && req.Target != nil {
+		plan := a.session.Ruleset.actionPlans[parent.Request.ActionID]
+		if plan.steps[parent.Step].call == plan.areaCall && parent.Call.Done < len(parent.Area.Targets) {
+			a.areaTarget = parent.Area.Targets[parent.Call.Done]
+		}
+	}
+	commit, err := r.server.actionCommitFromResult(a.session, a, command, req, result, "", "")
 	if err != nil {
 		return err
 	}
@@ -457,6 +484,11 @@ func (r *compoundExecution) checkpoint(req ActionExecutionRequest, result Action
 	if frame.child {
 		commit.entry.ChildID, commit.entry.CallStep, commit.entry.Iteration = frame.id, frame.parentStep, frame.iteration
 		commit.entry.ActionName = frame.displayName
+		if a.includesAreaTarget(req.Target) {
+			commit.entry.SpatialArea = true
+			commit.entry.CheckTargetToken = req.TargetTokenID
+			commit.entry.GMOnly = commit.entry.GMOnly || a.scene.Tokens[req.TargetTokenID].Hidden
+		}
 	}
 	if result.progress != nil {
 		from := max(previousRolls, r.published[frame.id])
@@ -515,9 +547,17 @@ func (a actionAudience) callRequest(parent *actionProgress, call *actionCall, in
 		return req, "", errCallSelection
 	}
 	switch call.target {
+	case "area":
+		if input != nil || parent.Area == nil || parent.Call.Done >= len(parent.Area.Targets) {
+			return req, "", errCallSelection
+		}
+		t := parent.Area.Targets[parent.Call.Done]
+		req.Target, req.TargetTokenID = &ActionInstanceRef{CharacterID: t.Character}, t.Token
+		return req, candidate.id, nil // validated by execute with server-selected scope
 	case "same":
 		req.Target, req.TargetTokenID, req.Point = parent.Request.Target, parent.Request.TargetTokenID, parent.Request.Point
 	case "choose":
+		a.areaTarget = areaMember{}
 		if input != nil {
 			req.Target, req.TargetTokenID, req.Point = input.Target, input.TargetTokenID, input.Point
 		}
@@ -535,6 +575,9 @@ func (a actionAudience) callRequest(parent *actionProgress, call *actionCall, in
 		return req, "", errCallSelection
 	}
 	if err := a.validateSpatialRequest(req); err != nil {
+		return req, "", errCallSelection
+	}
+	if call.area != nil && !parent.chooseAreaTarget(req) {
 		return req, "", errCallSelection
 	}
 	return req, candidate.id, nil
@@ -666,12 +709,13 @@ type actionCallSourceView struct {
 }
 
 type actionCallCandidateView struct {
-	ID       string                 `json:"id"`
-	Name     string                 `json:"name"`
-	Selector string                 `json:"selector,omitempty"`
-	Policy   map[string]any         `json:"policy,omitempty"`
-	Spatial  bool                   `json:"spatial,omitempty"`
-	Sources  []actionCallSourceView `json:"sources,omitempty"`
+	AreaTargets []actionTargetOption   `json:"areaTargets,omitempty"`
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Selector    string                 `json:"selector,omitempty"`
+	Policy      map[string]any         `json:"policy,omitempty"`
+	Spatial     bool                   `json:"spatial,omitempty"`
+	Sources     []actionCallSourceView `json:"sources,omitempty"`
 }
 
 type actionCallView struct {
@@ -681,7 +725,8 @@ type actionCallView struct {
 	Candidates []actionCallCandidateView `json:"candidates,omitempty"`
 }
 
-func projectActionCall(session *Session, root, current *actionProgress, call *actionCall, canChoose bool) *actionCallView {
+func projectActionCall(a actionAudience, root, current *actionProgress, call *actionCall, canChoose bool) *actionCallView {
+	session := a.session
 	view := &actionCallView{Done: current.Call.Done, Count: current.Call.Count, Optional: call.optional}
 	if !canChoose {
 		return view
@@ -720,6 +765,18 @@ func projectActionCall(session *Session, root, current *actionProgress, call *ac
 		}
 		if call.target == "choose" {
 			option.Selector = child.selector
+			if call.area != nil {
+				for _, member := range current.Area.Targets[current.Call.Done:] {
+					t := a.scene.tokenAt(member.Token, a.at)
+					ref := ActionInstanceRef{CharacterID: member.Character}
+					if t.CharacterInstanceID == member.Character && a.seesTargetToken(t) && a.allowsTargetWrites(child.targetAccess, &ref) {
+						option.AreaTargets = append(option.AreaTargets, actionTargetOption{ActionInstanceRef: ref, TokenID: member.Token})
+					}
+				}
+				if len(option.AreaTargets) == 0 {
+					continue
+				}
+			}
 			option.Spatial = child.spatialIn(session.Scenes[current.SceneID])
 			if option.Spatial {
 				p := child.spatialPolicy
@@ -755,7 +812,7 @@ func projectActionCall(session *Session, root, current *actionProgress, call *ac
 
 func compoundContextInvalid(session *Session, current *actionProgress, now time.Time) string {
 	for frame := current; frame != nil; {
-		if reason := actionProgressInvalid(session, frame, now); reason != "" {
+		if reason := progressContextInvalid(session, frame, now, current.areaToken()); reason != "" {
 			return reason
 		}
 		if frame.Call == nil {
@@ -767,6 +824,17 @@ func compoundContextInvalid(session *Session, current *actionProgress, now time.
 }
 
 func validateActionCallState(plans map[string]compiledAction, root, frame *actionProgress, depth int) error {
+	if c := frame.Compound; c != nil {
+		if c.Calls < 0 || c.Calls > maxActionCalls || c.Ops < 0 || c.Ops > maxCompoundOps ||
+			c.Results < 0 || c.Results > maxCompoundResults || len(c.History) > maxActionCalls {
+			return fmt.Errorf("invalid compound action limits")
+		}
+		for _, child := range c.History {
+			if child.Outcome != nil && (child.Outcome.Message != "" || !validActionOutcomes([]ActionOutcome{*child.Outcome})) {
+				return fmt.Errorf("invalid saved child outcome")
+			}
+		}
+	}
 	if depth > maxActionCallDepth || frame.CampaignID != root.CampaignID || frame.SceneID != root.SceneID ||
 		frame.OwnerID != root.OwnerID || frame.Request.CharacterID != root.Request.CharacterID ||
 		frame.Definition != root.Definition || frame.InCombat != root.InCombat || frame.TurnID != root.TurnID ||
@@ -779,7 +847,7 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 	if frame.Step >= len(plan.steps) || plan.steps[frame.Step].id != frame.StepID || !validSavedStepLocals(plan, frame) || !validSavedEffectParents(plan, frame) {
 		return fmt.Errorf("invalid saved call step")
 	}
-	if !frame.validPendingImpact(plans, plan) {
+	if !frame.validArea(plan) || !frame.validPendingImpact(plans, plan) {
 		return fmt.Errorf("invalid saved resource impact")
 	}
 	ordinary := 0
@@ -827,7 +895,7 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 			}
 			return validateActionCallState(plans, root, call.Child, depth+1)
 		}
-		if step := plan.steps[frame.Step].call; step == nil || step.commit == "one" && call.Count != 1 || call.Count < 1 || call.Count > maxActionCallRepeat || call.Done < 0 || call.Done >= call.Count {
+		if step := plan.steps[frame.Step].call; step == nil || step.commit == "one" && call.Count != 1 || call.Count < 1 || step.area == nil && call.Count > maxActionCallRepeat || call.Done < 0 || call.Done >= call.Count {
 			return fmt.Errorf("invalid saved repetition")
 		}
 		if _, ok := (actionStepValue{Type: exprNumber, Text: call.Sum}).binding(); !ok {

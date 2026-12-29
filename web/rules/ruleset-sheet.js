@@ -280,7 +280,7 @@ function previewDistance(spec,snapshot,sourceId){
 }
 
 export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
-  const area=fields.area??fields.outcomes?.find(o=>o.area)?.area;
+  const area=fields.area??fields.outcomes?.find(o=>o.area)?.area??fields.steps?.find(step=>step.kind==='call'&&step.area)?.area;
   return {spatial:!!fields.movement||selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!fields.target_neighbor||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
     ...(scene?{policy:fields}:{}),
     ...(fields.movement?{movement:fields.movement}:{}),
@@ -367,10 +367,16 @@ export class ActionTargetPicker {
     this.close('replaced');
     this.selector=selector;this.request={sceneId,action,submit:targeting.submit,admission:targeting.admission,movement:targeting.movement};
     this.request.rangeChecked=!!targeting.rangeChecked;
+    if(targeting.areaTargets)this.request.areaTargets=new Map(targeting.areaTargets.map(t=>[t.tokenId,t.characterId]));
     this.request.onAdmissions=targeting.onAdmissions;
     this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
+    if(selector==='select(point)'&&this.radiusMeters){
+      this.title.textContent=targeting.modeName?'Центр круга · '+targeting.modeName:'Центр круга';
+      this.status.textContent='Выберите точку на карте. Радиус '+this.radiusMeters.toLocaleString('ru-RU',{maximumFractionDigits:3})+' м. Esc — отмена.';
+    }
+    if(this.request.areaTargets)this.admissionHint('Выберите ещё не затронутую цель из исходной области.');
     if(targeting.movement&&selector==='select(point)')this.chooseMovementDestination(action);
     else if(targeting.movement)this.admissionHint('Выберите цель.');
     if(targeting.preparation){
@@ -443,6 +449,7 @@ export class ActionTargetPicker {
 
   acceptsTarget(targetId,tokenId=''){
     const request=this.request;
+    if(request?.areaTargets)return !!targetId&&request.areaTargets.get(tokenId)===targetId;
     return !request?.admission||request.allowed?.get(this.spatial?tokenId:targetId)?.characterId===targetId;
   }
 
@@ -479,6 +486,10 @@ export class ActionTargetPicker {
       return true;
     }
     const accepted=this.acceptsTarget(targetId,tokenId);
+    if(!accepted&&request.areaTargets){
+      this.admissionHint('Эта цель вне исходного списка или уже выбрана. Выберите другую.');
+      return true;
+    }
     if(request.recheck&&tokenId&&(!accepted||this.admissionChanged(tokenId))){
       const seq=request.recheck.send(tokenId);
       if(!seq){this.close('send_failed');this.onError('Действие недоступно');return true;}
@@ -493,7 +504,7 @@ export class ActionTargetPicker {
 
   submitTarget(targetId,tokenId){
     const action={...this.request.action,target:this.selector==='select(object)'?{elementId:targetId}:{characterId:targetId}};
-    if(this.spatial&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;
+    if((this.spatial||this.request.areaTargets)&&this.selector==='select(character)'&&tokenId)action.targetTokenId=tokenId;
     if(this.request.movement?.kind==='place')return this.chooseMovementDestination(action);
     return this.submit(action);
   }

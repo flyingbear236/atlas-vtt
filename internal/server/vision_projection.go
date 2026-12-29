@@ -211,7 +211,7 @@ func (s *Server) refreshObservedProjectionAt(ss *Session, scene *Scene, p *peer,
 	}
 	player := peerUsesPlayerProjection(p)
 	areas := projectAreas(ss, scene, player, floorID, p.region, v)
-	movementAreas := projectMovementAreas(scene, floorID, p.region, player, areas)
+	movementAreas := projectMovementAreas(ss, scene, floorID, p.region, player, areas)
 	p.delivery++
 	message := map[string]any{
 		"type": "visionPatch", "sceneId": scene.ID, "revision": scene.Revision, "delivery": p.delivery,

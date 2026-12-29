@@ -384,10 +384,10 @@ func TestLinkedDNDSongAndAttackRoll(t *testing.T) {
 		part.apply(ss)
 		return part
 	}
-	f.rng.values = []int{0, 0, 19, 0, 1, 13, 0, 0, 0, 0}
+	// Iska fails both songs. Linn and Mira resist each initial cast.
+	f.rng.values = []int{0, 19, 19, 0, 19, 19, 19, 0, 1, 13, 0, 0, 0, 0}
 	for _, singer := range []struct{ cid, token string }{{"harpy", "token-a"}, {second.ID, "second"}} {
 		execute("gm", "siren.sing", singer.cid, singer.token, "", "")
-		execute("gm", "siren.listener", singer.cid, singer.token, "iska", "victim")
 	}
 	execute("gm", "siren.listener", "harpy", "token-a", "iska", "victim")
 	execute("gm", "siren.end_song", "harpy", "token-a", "", "")
@@ -458,21 +458,15 @@ func TestLinkedDNDPendingListenerKeepsParent(t *testing.T) {
 	setupConditionMap(f)
 	r1Resource(f, "iska", "heroic", 0)
 	sing := ActionExecutionRequest{CharacterID: "harpy", ActorTokenID: "token-a", ActionID: "siren.sing", ModeID: "use"}
-	begin, err := r1Prepare(f, "gm", &sing, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	begin.apply(ss)
 	ss.CombatSettings.ActionRollMode = "manual"
-	listen := &ActionExecutionRequest{CharacterID: "harpy", ActorTokenID: "token-a", ActionID: "siren.listener", ModeID: "use",
-		Target: &ActionInstanceRef{CharacterID: "iska"}, TargetTokenID: "victim"}
-	pending := checkCommand(t, f, "gm", listen, nil)
+	pending := checkCommand(t, f, "gm", &sing, nil)
 	answer := checkReply(t, checkViewFor(f, pending, "alice"), "target", "")
 	root := ss.CharacterInstances["harpy"].TimedEffects[0].ID
-	if pending.EffectParents["song_active"] != root {
+	if activeActionProgress(pending).EffectParents["song_active"] != root {
 		t.Fatal("the pending check did not retain the exact instance")
 	}
-	replacement, err := ExecuteRulesetAction(ss, f.sceneA.ID, ss.Members["gm"], sing, nil)
+	sing.ActionID, sing.ModeID = "begin_song", ""
+	replacement, err := executeActionFrame(ss, f.sceneA.ID, ss.Members["gm"], sing, nil, nil, nil, &actionCallContext{child: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +485,7 @@ func TestLinkedDNDPendingListenerKeepsParent(t *testing.T) {
 	ss = reopened.sessions[ss.ID]
 	f.server, f.session, f.sceneA = reopened, ss, ss.Scenes[f.sceneA.ID]
 	pending = ss.PendingActions[pending.ID]
-	if pending == nil || pending.EffectParents["song_active"] != root || ss.CharacterInstances["harpy"].TimedEffects[0].ID == root {
+	if pending == nil || activeActionProgress(pending).EffectParents["song_active"] != root || ss.CharacterInstances["harpy"].TimedEffects[0].ID == root {
 		t.Fatal("the checkpoint did not preserve the old and new identities independently")
 	}
 	f.rng.values = []int{0}
@@ -528,7 +522,7 @@ func TestBrowserLinkedDND(t *testing.T) {
 	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
 	f.session.CombatSettings.ActionRollMode = "manual"
 	r1Resource(f, "iska", "heroic", 0)
-	f.rng.values = []int{0}
+	f.rng.values = []int{0, 19, 19}
 	f.server.mu.Unlock()
 
 	open := func(credentials map[string]string) *profileCDP {
@@ -540,7 +534,7 @@ func TestBrowserLinkedDND(t *testing.T) {
 	}
 	run := func(page *profileCDP, script string) {
 		t.Helper()
-		if got := page.eval("(async()=>{" + script + ";return true})()"); string(got) != "true" || len(page.Errors) > 0 {
+		if got := page.eval("(async()=>{" + script + ";return true})().catch(err=>err.message)"); string(got) != "true" || len(page.Errors) > 0 {
 			t.Fatalf("linked effects in browser: %s, %v", got, page.Errors)
 		}
 	}
@@ -606,16 +600,10 @@ func TestBrowserLinkedDND(t *testing.T) {
   const sing=await wait(()=>card('sing'),'start song');
   sing.scrollIntoView({block:'nearest'});
   sing.click();
-  await action('siren.listener','Песня гарпии');
+  await wait(()=>q('.rollbox')?.innerText.includes('Мудрость'),'initial song check');
   window.wardUI.songCard=card;
  `)
-	capture(gm, "gm-song-target")
-	// With the view centered on the singer at 75%, the listener is 15px
-	// right and 37.5px up from the center of the 900 × 700 game viewport.
-	for _, event := range []string{"mousePressed", "mouseReleased"} {
-		gm.call("Input.dispatchMouseEvent", map[string]any{"type": event, "x": 465, "y": 354, "button": "left", "clickCount": 1})
-	}
-	run(gm, "await window.wardUI.wait(()=>window.wardUI.q('.character-action-target-prompt').hidden,'listener selected');")
+	capture(gm, "gm-song-check")
 	run(player, `
   const {q,click,wait}=window.wardUI;
   await click('#characterClose');
@@ -632,7 +620,12 @@ func TestBrowserLinkedDND(t *testing.T) {
   await wait(()=>[...document.querySelectorAll('.character-effect-row')].some(row=>row.textContent.includes('Под манящей песней')),'song effect');
  `)
 	run(gm, `
-  const {wait,songCard}=window.wardUI;
+  const {q,wait,songCard}=window.wardUI;
+  for (const name of ['Радан','Маг рубежа']) {
+   const button=await wait(()=>q('.rollbox')?.innerText.includes(name)&&q('.rollbox .choices .primary:not(:disabled)'),name);
+   button.click();
+  }
+  await wait(()=>!q('.rollbox .choices .primary:not(:disabled)'),'initial checks complete');
   const stop=await wait(()=>songCard('end_song'),'end song');
   stop.scrollIntoView({block:'nearest'});
   stop.click();

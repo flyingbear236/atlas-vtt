@@ -879,12 +879,20 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	held := reservedReactionCosts(ss, scene, cid, "")[stat]
 	available := max(0, remaining-held)
 	multiplierText := "1"
+	var spans []terrainSpan
 	if limited && moved {
 		cost, ok = movementCost(scene.MapTools.Calibration, m.From, to)
 		if !ok {
 			return bad("Масштаб сцены не задан")
 		}
-		if local := localCrossingGrants(hits); len(local) > 0 {
+		local := localCrossingGrants(hits)
+		if len(scene.Areas) != 0 {
+			spans, err = ss.terrainSpans(scene, maneuverPath(old, c), registry, stat, local)
+			if err != nil {
+				return CharacterInstance{}, err
+			}
+		}
+		if len(local) > 0 && len(spans) == 0 {
 			preset := registry.Presets[instance.PresetID]
 			effective, err = projectSpatialCharacterStats(instance, &preset, registry, local, nil)
 			if err != nil {
@@ -896,10 +904,16 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 			if err != nil {
 				return CharacterInstance{}, err
 			}
+			if len(spans) > 0 {
+				multiplier = terrainMultiplier(spans)
+			}
 			if preview != nil {
 				multiplierText = multiplier.RatString()
 			}
 			amount := new(big.Rat).Mul(big.NewRat(cost, 1), multiplier)
+			if len(spans) > 0 {
+				amount = terrainAmount(amount)
+			}
 			q, rem := new(big.Int), new(big.Int)
 			q.QuoRem(amount.Num(), amount.Denom(), rem)
 			if rem.Sign() > 0 {
@@ -933,7 +947,9 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 			}
 		}
 		if !peerUsesPlayerProjection(p) || !slices.ContainsFunc(hits, func(h crossingHit) bool { return !h.Public }) {
-			preview.Model = model
+			if len(spans) == 0 {
+				preview.Model = model
+			}
 		}
 	}
 	if m.ExpectedCost != nil && *m.ExpectedCost != cost {

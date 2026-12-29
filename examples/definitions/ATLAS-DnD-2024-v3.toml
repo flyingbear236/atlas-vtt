@@ -511,6 +511,12 @@ default = false
 token_states = [{id="prone", operator="==", value=true, label="Лежит", color="#D8984C", priority=65, blocks_combat=false}]
 ui = {tab="actions", section="Положение", order=18, view="list", visibility="conditional", visible_when="stat.prone"}
 
+[stat.song_target]
+name = "Слышит манящую песню"
+description = "Для гуманоидов и великанов. Снимите отметку до начала песни, если персонаж её не слышит."
+default = false
+ui = {tab="stats", section="Расчёт", order=51, view="list", visibility="technical"}
+
 [stat.song]
 name = "Под песней гарпии"
 description = "Нет действий. Идите к певице. Повторите спасбросок в конце хода, перед опасностью и при уроне от других."
@@ -1255,7 +1261,7 @@ message = "{actor.name} встаёт."
 
 [action.common.against_song]
 name = "Повторить спасбросок"
-description = "Для прежней отметки без записанного источника. Если известна певица, ГМ запускает «Проверить слушателя», а слушатель бросает в HUD."
+description = "Для прежней отметки без записанного источника. Если известна певица, ГМ запускает «Повторить спасбросок слушателя», а слушатель бросает в HUD."
 tags = ["action.defend"]
 ui = {tab="actions", section="Песня гарпии", order=18, view="list", visibility="conditional", visible_when="stat.song.base", preview={"Бросок"="roll"}}
 roll = "keep_die(1d20, stat.edge) + stat.trained_wis.bonus"
@@ -1533,23 +1539,45 @@ ui = {tab="actions", section="Песня гарпии", view="list"}
 
 [action.siren.sing]
 name = "Манящая песня"
-description = "Действие, концентрация. Затем проведите «Проверить слушателя» для каждого гуманоида и великана в 300 футах. Успех даёт иммунитет к этой певице на сутки."
+description = "Действие, концентрация. Слышащие гуманоиды и великаны в 300 футах сейчас делают спасбросок Мудрости СЛ 11. Поздний вход безопасен. Успех даёт иммунитет к этой певице на сутки."
 tags = ["action.cast"]
 ui = {order=41, visibility="conditional", visible_when="NOT stat.singing"}
-modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+target = "self"
+modes.use = {name="Начать песню", cost={act=1}, requirements=[{when="stat.hp.can_act AND NOT stat.singing", message="Нельзя петь повторно, при нуле хитов или под действием песни."}]}
+steps = [
+  {id="start", kind="call", name="Начать песню", source="none", target="none", commit="each", candidates=[{id="start", action="action.begin_song"}], next="listeners"},
+  {id="listeners", kind="call", name="Слушатели", source="none", target="area", area={shape="circle", radius={formula="300", unit="ft"}, category="sound"}, commit="each", candidates=[{id="save", action="action.song_save"}], next="done"},
+  {id="done", kind="finish", name="Начальные спасброски завершены"}
+]
+
+[action.begin_song]
+name = "Начать песню"
+call_only = true
 grant = {effect="effect.song_active", duration=-1, group="concentration"}
-message = "{actor.name} начинает петь. ГМ выбирает слушателей по очереди. При получении урона проверьте концентрацию."
+message = "{actor.name} начинает петь. При получении урона проверьте концентрацию."
 
 [action.siren.listener]
-name = "Проверить слушателя"
-description = "Мудрость против 11 при начале песни и при положенном повторном спасброске. Иммунитет к этой певице исключает слушателя."
+name = "Повторить спасбросок слушателя"
+description = "Только для уже очарованного этой певицей. ГМ назначает повтор в конце хода, перед опасностью и при уроне от других."
 tags = ["action.cast"]
 ui = {order=42, visibility="conditional", visible_when="stat.singing"}
 target = "select(character)"
-target_when = "NOT target.effect.source_immunity.from_actor"
+target_when = "target.effect.song_listener.from_actor AND NOT target.effect.source_immunity.from_actor"
 range = {formula="300", unit="ft"}
 spatial_category = "sound"
 modes.use = {name="Слушатель", cost={}, requirements=[{when="stat.singing", message="Сначала начните петь."}]}
+steps = [
+  {id="target", kind="target", next="again"},
+  {id="again", kind="call", name="Повторный спасбросок", source="none", target="same", commit="each", candidates=[{id="save", action="action.song_save"}], next="done"},
+  {id="done", kind="finish"}
+]
+
+[action.song_save]
+name = "Манящая песня"
+call_only = true
+target = "select(character)"
+target_when = "target.stat.song_target AND NOT target.effect.source_immunity.from_actor"
+spatial = false
 steps = [
   {id="target", kind="target", next="test"},
   {id="test", kind="roll", next="resist", name="Песня гарпии · Мудрость", description="Обязательный спасбросок без затрат. Успех даёт иммунитет к этой певице на сутки. При провале вы идёте к ней и теряете возможность действовать.", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="11", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
@@ -2047,6 +2075,37 @@ off_turn = true
 movement = {kind="walk"}
 modes.use = {name="Потратить реакцию и пройти", cost={reaction=1}, requirements=[{when="stat.hp.can_act", message="Персонаж сейчас не может уйти."}]}
 
+[action.ward_circle]
+name = "Кислотный круг"
+description = "Авторский приём. Выберите точку до 60 футов. Все, кроме мага, в радиусе 10 футов однократно делают спасбросок Ловкости СЛ 13. Общий урон кислотой 2к6, при успехе половина."
+tags = ["action.cast"]
+ui = {tab="actions", section="Атаки", order=31, view="list"}
+target = "select(point)"
+range = {formula="60", unit="ft"}
+spatial_category = "magic"
+modes.use = {name="Кислотный круг", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+steps = [
+  {id="target", kind="target", next="damage"},
+  {id="damage", kind="roll", name="Общий урон кислотой", formula="2d6", next="circle"},
+  {id="circle", kind="call", name="Кислотный круг", source="none", target="area", area={shape="circle", radius={formula="10", unit="ft"}, category="magic", color="#b9d18a"}, commit="each", candidates=[{id="save", action="action.circle_save", args={amount="result.damage", kind="'кислотный'", dc=13}}], next="done"},
+  {id="done", kind="finish", name="Круг рассеялся"}
+]
+
+[action.circle_save]
+name = "Спасбросок от круга"
+call_only = true
+target = "select(character)"
+target_when = "target.id != actor.id"
+spatial = false
+params = {amount="number", kind="text", dc="number"}
+steps = [
+  {id="target", kind="target", next="test"},
+  {id="test", kind="roll", name="Круг · Ловкость", description="Обязательный спасбросок без затрат. Успех вдвое уменьшает урон до применения защиты.", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", tags=["spell"], face=true}, check={role="target", threshold="param.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}, next="impact"},
+  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical=false, kind="param.kind", amount="if(result.saved, floor(param.amount / 2), param.amount)"}}], next="apply"},
+  {id="apply", kind="apply", message="{target.name} · Ловкость {result.test} против {param.dc}. Урон после защиты {result.impact.damage}.{result.impact.note}", next="done"},
+  {id="done", kind="finish"}
+]
+
 [action.ward_push]
 name = "Толчок рубежа"
 description = "Выберите цель в пределах 15 футов. Толчок от Мага рубежа на 10 футов останавливается перед стеной. Цель сохраняет своё перемещение."
@@ -2540,6 +2599,7 @@ kind = "finish"
 # 09. Персонажи. При изменении уровня добавляйте новые классовые умения и корректируйте запасы вручную.
 
 [character.radan]
+stat.song_target.base = true
 name = "Радан · воин 1"
 appearance = { species="human", gender="male", outfit="atlas.medieval.guard:mail_guard" }
 description = "Человек, стражник, Средний. Крепкий, Бдительный. Стиль «Оборона». Мастерство длинного меча, метательного копья и боевого топора. После инициативы можно поменяться с согласным союзником. При ранении проверьте Второе дыхание."
@@ -2574,6 +2634,7 @@ inventory = [
 ]
 
 [character.iska]
+stat.song_target.base = true
 name = "Иска · плут 1"
 appearance = { species="human", gender="female", outfit="atlas.medieval.bandit:nightshade" }
 description = "Человек, преступница, Средняя. Крепкая, Бдительная. Компетентность в Скрытности и Ловкости рук. Воровской жаргон. Мастерство короткого меча и лука. Скрытая атака доступна один раз за ход. После нанесения урона освоенным оружием отметьте преимущество на следующую атаку по той же цели до конца следующего хода."
@@ -2610,6 +2671,7 @@ inventory = [
 ]
 
 [character.mira]
+stat.song_target.base = true
 name = "Мира · жрица 1"
 appearance = { species="human", gender="female", outfit="atlas.medieval.clergy:wandering_priest" }
 description = "Человек, фермер, Средняя. Крепкая, Бдительная. Орден защитника, владение тяжёлыми доспехами и воинским оружием. Для соматических компонентов при необходимости освободите руку. Против скелета полезна булава, против зомби — излучение."
@@ -2657,6 +2719,7 @@ inventory = [
 ]
 
 [character.linn]
+stat.song_target.base = true
 name = "Линн · бард 1"
 appearance = { species="human", gender="male", outfit="atlas.medieval.citizen:musician" }
 description = "Человек, артист, Средний. Бдительный, Музыкант. Лютня, флейта, барабан. После отдыха можно сыграть для двух союзников и дать им Героическое вдохновение. Отметьте его вручную. Бардовское вдохновение выдаётся другому существу бонусным действием."
@@ -2819,14 +2882,15 @@ steps = [
 ]
 
 [preset.ward_mage]
+stat.song_target.base = true
 name = "Маг рубежа"
-description = "В «Атаках» есть кислотный удар. Может толкать и перемещаться насквозь. В «Действиях» доступны обереги и авторский приём «Страх рубежа». Делит урон оберегов, проверяет концентрацию при потере хитов."
+description = "В «Атаках» есть кислотный удар и разовый «Кислотный круг». Может толкать и перемещаться насквозь. В «Действиях» доступны обереги и авторский приём «Страх рубежа». Делит урон оберегов, проверяет концентрацию при потере хитов."
 appearance = { species="human", outfit="none" }
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.hits.base = 24
 stat.speed.base = 30
-actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_dread"]
+actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_circle", "action.ward_dread"]
 
 [preset.clay_golem]
 name = "Глиняный голем"
@@ -3009,6 +3073,7 @@ inventory = [
 ]
 
 [preset.bandit]
+stat.song_target.base = true
 name = "Бандит"
 appearance = { species="human", era="medieval", profession="bandit" }
 description = "Средний гуманоид, опасность 1/8, 25 опыта. Общий язык и воровской жаргон. Проверяет стрельбу, расход болтов и переход к клинку."
@@ -3103,7 +3168,7 @@ actions = ["action.common", "action.dragon_charm"]
 [preset.harpy]
 name = "Гарпия"
 appearance = { species="angel", gender="female", variation="bronze", outfit="atlas.medieval.bandit:crow" }
-description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Сначала начните песню, затем выберите слушателей по одному. Суточный иммунитет привязан к певице. Под песней допустимы только отрезки движения к певице. ГМ ведёт концентрацию, опасности и выбор пути. «Прекратить песню» освобождает всех слушателей этой певицы."
+description = "Средний монстр, опасность 1, 200 опыта. Пешком 20 футов, полёт 40. Начало песни определяет слушателей один раз. Суточный иммунитет привязан к певице. Под песней допустимы только отрезки движения к певице. ГМ ведёт концентрацию, опасности и выбор пути. «Прекратить песню» освобождает всех слушателей этой певицы."
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.str.base = 12
@@ -3190,6 +3255,7 @@ grant = {effect="effect.turn_regrowth", duration=-1, clock={at="turn_start", of=
 message = "{actor.name} · регенерация включена в этой сцене."
 
 [preset.troll]
+stat.song_target.base = true
 name = "Тролль"
 description = "Включите регенерацию перед боем. В начале хода возвращает 15 хитов. Кислота или огонь после защиты отменяют ближайшее восстановление. Подавленную регенерацию при нуле хитов и окончательную гибель разбирает ГМ."
 kind = "monster"
@@ -3269,6 +3335,7 @@ cost = {reaction=1}
 reaction = {trigger="check", only=true, targets="recipient", kind="damage", tag="action.ranged", effect="reduce", bonus=-7, radius=97.536, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=30}
 
 [preset.stone_giant]
+stat.song_target.base = true
 name = "Каменный великан"
 description = "Игровая адаптация. Один удар булавой и перехват стрелы или болта с фиксированным снижением на 7 в пределах 320 футов. Бросок камня, другие снаряды и дополнительные атаки ведёт ГМ."
 kind = "monster"
@@ -3288,6 +3355,7 @@ actions = ["action.common", "action.abilities", "action.saves", "action.skills",
 inventory = [{id="mace_one", object="object.mace", equipped=true}]
 
 [preset.cyclops_oracle]
+stat.song_target.base = true
 name = "Циклоп-оракул"
 description = "Огромный великан. Игровая адаптация с булавой и Предвидением для проверок к20. В этой версии союзниками считаются существа на той же стороне ПИ или НИП. Прочие способности ведёт ГМ."
 kind = "monster"
@@ -3334,6 +3402,7 @@ steps = [
 ]
 
 [preset.commander]
+stat.song_target.base = true
 name = "Командир"
 description = "Игровая адаптация. Обычная атака длинным мечом. В пределах 5 футов выбирает, потратить реакцию на парирование попадания или ответить после промаха. Ответ наносит фиксированный урон."
 kind = "monster"

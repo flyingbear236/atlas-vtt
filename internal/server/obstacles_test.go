@@ -533,17 +533,17 @@ func TestMovementGuideCoverageAndPrivateSources(t *testing.T) {
 	}
 	scene.MapTools.Calibration = maptools.MapCalibration{MetersPerUnit: 1}
 	scene.Areas = []AreaEffect{{ID: "area", FloorID: floorID, Center: geom.ScenePoint{X: 100, Y: 20}, RadiusMeters: 10, Visible: true, AreaSpatial: AreaSpatial{PublicPreview: true, CrossingEffects: &rules}}}
-	areas := projectMovementAreas(scene, floorID, near, true, nil)
+	areas := projectMovementAreas(ss, scene, floorID, near, true, nil)
 	if !areas.Complete || areas.Region == nil || len(areas.Areas) != 0 {
 		t.Fatalf("distant public area: %+v", areas)
 	}
 	views := []areaView{{ID: "area", FloorID: floorID, Contour: []geom.ScenePoint{{X: 100, Y: 20}}}}
-	areas = projectMovementAreas(scene, floorID, far, true, views)
+	areas = projectMovementAreas(ss, scene, floorID, far, true, views)
 	if !areas.Complete || len(areas.Areas) != 1 || !areas.Areas[0].Clipped {
 		t.Fatalf("public area contour: %+v", areas)
 	}
 	scene.Areas[0].Visible = false
-	areas = projectMovementAreas(scene, floorID, near, true, nil)
+	areas = projectMovementAreas(ss, scene, floorID, near, true, nil)
 	if areas.Complete || areas.Region != nil || len(areas.Areas) != 0 {
 		t.Fatalf("private area leaked: %+v", areas)
 	}

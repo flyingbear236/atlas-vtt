@@ -22,10 +22,31 @@ var errNPCStorage = errors.New("не удалось сохранить собы�
 // representable pose on the new side, so the existing area engine can use
 // its normal boundary rules (including exits from a closed disk).
 func npcStaticBoundary(ss *Session, scene *Scene, a AreaEffect, path auraPath) (float64, bool) {
+	cuts := staticAreaCuts(ss, scene, a, path)
+	if len(cuts) == 0 {
+		return 0, false
+	}
+	test := func(f float64) bool { return a.contains(scene, path.at(f), ss.Ruleset.obstaclePlan) }
+	inside := test(0)
+	last := 0.
+	for i := 1; i < len(cuts); i++ {
+		f := (cuts[i-1] + cuts[i]) / 2
+		if test(f) != inside {
+			return visibleBoundary(last, f, func(at float64) bool { return test(at) != inside }), true
+		}
+		last = f
+	}
+	if test(1) != inside {
+		return visibleBoundary(last, 1, func(at float64) bool { return test(at) != inside }), true
+	}
+	return 0, false
+}
+
+func staticAreaCuts(ss *Session, scene *Scene, a AreaEffect, path auraPath) []float64 {
 	from, to := auraPoint(path.From), auraPoint(path.To)
 	radius := a.radiusWorld(scene)
 	if !(radius > 0 && radius <= maxAreaWorldRadius) || !circleBounds(a.Center, radius+1e-8).Intersects(segmentBounds(from, to)) {
-		return 0, false
+		return nil
 	}
 	cuts := radialPathCuts([]float64{0, 1}, path, a.Center.X, a.Center.Y, radius, 0, 360)
 	g := a.geometry(scene, ss.Ruleset.obstaclePlan)
@@ -46,21 +67,7 @@ func npcStaticBoundary(ss *Session, scene *Scene, a AreaEffect, path auraPath) (
 		})
 	}
 	slices.Sort(cuts)
-	cuts = slices.Compact(cuts)
-	test := func(f float64) bool { return a.contains(scene, path.at(f), ss.Ruleset.obstaclePlan) }
-	inside := test(0)
-	last := 0.
-	for i := 1; i < len(cuts); i++ {
-		f := (cuts[i-1] + cuts[i]) / 2
-		if test(f) != inside {
-			return visibleBoundary(last, f, func(at float64) bool { return test(at) != inside }), true
-		}
-		last = f
-	}
-	if test(1) != inside {
-		return visibleBoundary(last, 1, func(at float64) bool { return test(at) != inside }), true
-	}
-	return 0, false
+	return slices.Compact(cuts)
 }
 
 func npcWalkingSpeed(r *npcRoute, token Token, local []EffectGrant) (float64, error) {

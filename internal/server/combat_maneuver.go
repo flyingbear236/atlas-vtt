@@ -174,10 +174,14 @@ func (b *effectClockBatch) beginValidatedManeuver(scene *Scene, p *peer, c Comma
 // Cumulative unrounded price. Allocate the original millimetre distance
 // over fractions of the route, so splitting a neutral route cannot charge
 // extra units. Re-evaluate the multiplier after each committed consequence.
-func (b *effectClockBatch) maneuverPrice(scene *Scene, from, to Token) (*big.Rat, int64, error) {
+func (b *effectClockBatch) maneuverPrice(scene *Scene, from, to Token, terrain *big.Rat) (*big.Rat, int64, error) {
 	m := b.maneuver
 	if m.Cause != nil {
-		return b.ruleMovementPrice(scene, m.Path, m.Cause.Payer, m.Resource)
+		rate, left, err := b.ruleMovementPrice(scene, m.Path, m.Cause.Payer, m.Resource)
+		if err == nil && terrain != nil {
+			rate.Mul(rate, terrain)
+		}
+		return rate, left, err
 	}
 	reg, err := b.areaRegistry()
 	if err != nil {
@@ -205,20 +209,24 @@ func (b *effectClockBatch) maneuverPrice(scene *Scene, from, to Token) (*big.Rat
 		if err != nil {
 			return nil, 0, err
 		}
-		// Static local modifiers retain their ordinary segment semantics.
-		hits, err := movementCrossings(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles)
-		if err != nil {
-			return nil, 0, err
-		}
-		if grants := localCrossingGrants(hits); len(grants) > 0 {
-			preset := reg.Presets[c.PresetID]
-			local, err := projectSpatialCharacterStats(c, &preset, reg, grants, nil)
+		if terrain != nil {
+			mult = terrain
+		} else {
+			// Static local modifiers retain their ordinary segment semantics.
+			hits, err := movementCrossings(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles)
 			if err != nil {
 				return nil, 0, err
 			}
-			mult, err = budgetMultiplier(local, m.Resource)
-			if err != nil {
-				return nil, 0, err
+			if grants := localCrossingGrants(hits); len(grants) > 0 {
+				preset := reg.Presets[c.PresetID]
+				local, err := projectSpatialCharacterStats(c, &preset, reg, grants, nil)
+				if err != nil {
+					return nil, 0, err
+				}
+				mult, err = budgetMultiplier(local, m.Resource)
+				if err != nil {
+					return nil, 0, err
+				}
 			}
 		}
 		rate.Mul(big.NewRat(distance, 1), mult)
@@ -250,7 +258,38 @@ func ceilManeuverCost(cost *big.Rat) (int64, error) {
 // event after a slow, a resource write or a change to turn cost.
 func (b *effectClockBatch) payManeuver(scene *Scene, from Token, goal float64) (float64, error) {
 	m := b.maneuver
-	rate, remaining, err := b.maneuverPrice(scene, from, m.Path.at(goal))
+	to := m.Path.at(goal)
+	if m.Resource != "" && m.movementPayer(from) == from.CharacterInstanceID && (m.Cause == nil || m.Cause.Kind == "walk") && slices.ContainsFunc(scene.Areas, b.ss.terrainArea) {
+		reg, err := b.areaRegistry()
+		if err != nil {
+			return m.Fraction, err
+		}
+		hits, err := movementCrossings(b.ss, scene, from.FloorID, auraPoint(from), auraPoint(to), m.IgnoreObstacles)
+		if err != nil {
+			return m.Fraction, err
+		}
+		spans, err := b.ss.terrainSpans(scene, auraPath{from, to}, reg, m.Resource, localCrossingGrants(hits))
+		if err != nil {
+			return m.Fraction, err
+		}
+		start := m.Fraction
+		for _, span := range spans {
+			end := goal
+			if span.end < 1 {
+				end = start + (goal-start)*span.end
+			}
+			actual, err := b.payManeuverSpan(scene, from, end, span.multiplier)
+			if err != nil || actual < end || end == goal {
+				return actual, err
+			}
+		}
+	}
+	return b.payManeuverSpan(scene, from, goal, nil)
+}
+
+func (b *effectClockBatch) payManeuverSpan(scene *Scene, from Token, goal float64, terrain *big.Rat) (float64, error) {
+	m := b.maneuver
+	rate, remaining, err := b.maneuverPrice(scene, from, m.Path.at(goal), terrain)
 	if err != nil {
 		return m.Fraction, err
 	}
@@ -260,6 +299,9 @@ func (b *effectClockBatch) payManeuver(scene *Scene, from Token, goal float64) (
 	}
 	step := new(big.Rat).Sub(new(big.Rat).SetFloat64(goal), new(big.Rat).SetFloat64(m.Fraction))
 	amount := new(big.Rat).Add(raw, new(big.Rat).Mul(step, rate))
+	if terrain != nil {
+		amount = terrainAmount(amount)
+	}
 	payer := m.movementPayer(from)
 	var held int64
 	if payer != "" && m.Resource != "" {

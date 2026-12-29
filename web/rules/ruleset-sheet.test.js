@@ -92,6 +92,17 @@ test('a late response cannot fire after cancellation, replacement or a token cha
  assert.deepEqual(executions,[]);
 });
 
+test('area choice accepts only the offered token even for a nonspatial child',t=>{
+ const {picker,executions}=fixture(t);
+ picker.open('scene',action,'select(character)',{required:true,areaTargets:[{tokenId:'right',characterId:'victim'}]});
+ picker.choose('victim','alias');
+ assert.match(picker.status.textContent,/вне исходного списка/);
+ picker.choose('other','right');
+ assert.equal(executions.length,0);
+ picker.choose('victim','right');
+ assert.deepEqual(executions,[['scene',{...action,target:{characterId:'victim'},targetTokenId:'right'}]]);
+});
+
 test('a stale admission rechecks only the clicked token and keeps unrelated choices',t=>{
  const {picker,executions}=fixture(t);
  const clicked=[],targets=[{characterId:'beef',tokenId:'duplicate'},{characterId:'cafe',tokenId:'other'}];
@@ -302,6 +313,8 @@ test('literal/source/stat spatial previews preserve meters and unknown formulas 
  const sheet=structuredClone(snapshot);sheet.effective.statValues['stat.range']='25/2';
  const fields=catalogDefinitionFields({v04:'range = { formula = "source.max_range", unit = "m" }\noutcomes = [{ id = "hit", name = "Hit", area = { radius = { formula = "source.blast_radius", unit = "ft" }, color = "#e39489" } }]'});
  assert.deepEqual(localActionTargeting(sheet,fields,'gun','select(point)'),{spatial:true,rangeMeters:80,radiusMeters:5*.3048,areaColor:'#e39489'});
+ const circle={steps:[{kind:'target'},{kind:'call',area:{radius:{formula:'10',unit:'ft'},color:'#b9d18a'}}]};
+ assert.equal(localActionTargeting(sheet,circle,'','select(point)').radiusMeters,10*.3048);
  assert.equal(localActionTargeting(sheet,{range:{formula:'stat.range',unit:'m'}},'gun','select(character)').rangeMeters,12.5);
  assert.equal(localActionTargeting(sheet,{range:{formula:'source.max_range * 2',unit:'m'}},'gun','select(character)').rangeMeters,null);
  assert.equal(localActionTargeting(sheet,{range:{formula:'250',unit:'cm'}},'gun','select(character)').rangeMeters,2.5);

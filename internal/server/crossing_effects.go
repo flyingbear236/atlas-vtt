@@ -227,6 +227,7 @@ type movementWallGuide struct {
 }
 
 type movementAreaHint struct {
+	Exact        bool            `json:"exact,omitempty"`
 	ID           string          `json:"id"`
 	Revision     uint64          `json:"revision,omitempty"`
 	Center       geom.ScenePoint `json:"center"`
@@ -302,7 +303,7 @@ func projectMovementWalls(ss *Session, scene *Scene, floor string, region *Scene
 
 // Reuse the already authorized area projection. Do not expose hidden area
 // locations, identifiers, or the number of unprojected sources.
-func projectMovementAreas(scene *Scene, floor string, region *SceneRegion, player bool, views []areaView) movementAreaGuide {
+func projectMovementAreas(ss *Session, scene *Scene, floor string, region *SceneRegion, player bool, views []areaView) movementAreaGuide {
 	out := movementAreaGuide{Complete: true}
 	if len(scene.Areas) == 0 {
 		return out
@@ -310,7 +311,7 @@ func projectMovementAreas(scene *Scene, floor string, region *SceneRegion, playe
 	// As with walls, private effects retain a floor-wide conservative fallback.
 	relevant := 0
 	for _, a := range scene.Areas {
-		if a.FloorID != floor || a.Paused || !board.HasCrossingEvent(a.CrossingEffects, "move") {
+		if a.FloorID != floor || a.Paused || !board.HasCrossingEvent(a.CrossingEffects, "move") && !ss.terrainArea(a) {
 			continue
 		}
 		if player && (!a.Visible || !a.PublicPreview) {
@@ -328,7 +329,7 @@ func projectMovementAreas(scene *Scene, floor string, region *SceneRegion, playe
 		}
 	}
 	for _, a := range scene.Areas {
-		if a.FloorID != floor || a.Paused || !board.HasCrossingEvent(a.CrossingEffects, "move") {
+		if a.FloorID != floor || a.Paused || !board.HasCrossingEvent(a.CrossingEffects, "move") && !ss.terrainArea(a) {
 			continue
 		}
 		r := a.radiusWorld(scene)
@@ -339,7 +340,7 @@ func projectMovementAreas(scene *Scene, floor string, region *SceneRegion, playe
 		if !ok {
 			return movementAreaGuide{}
 		}
-		out.Areas = append(out.Areas, movementAreaHint{ID: a.ID, Revision: a.GeometryRevision, Center: a.Center, RadiusMeters: a.RadiusMeters, Clipped: len(v.Contour) > 0 || v.ReuseContour})
+		out.Areas = append(out.Areas, movementAreaHint{ID: a.ID, Revision: a.GeometryRevision, Center: a.Center, RadiusMeters: a.RadiusMeters, Clipped: len(v.Contour) > 0 || v.ReuseContour, Exact: ss.terrainArea(a)})
 	}
 	if player && region != nil && len(out.Areas) != relevant {
 		copy := *region

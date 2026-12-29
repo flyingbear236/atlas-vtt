@@ -119,6 +119,7 @@ func peerCanReadTrace(p *peer) bool {
 }
 
 type actionAudience struct {
+	areaTarget                areaMember // server-selected, scoped to one call and its exact token
 	movementReply             *reactionFrame
 	offMapActor, offMapTarget string
 	session                   *Session
@@ -233,6 +234,12 @@ func (a actionAudience) project(e *actionJournalEntry) (ActionEvent, bool) {
 			out.ObjectText = e.ObjectResponse.Text
 		}
 		return out, true
+	}
+	if e.SpatialArea && e.ChildID != "" {
+		if e.CheckTargetToken != "" && out.Portraits["target"] == "" {
+			return ActionEvent{}, false
+		}
+		out.Iteration = 0
 	}
 	if e.OffMap && e.Target != nil {
 		a.offMapActor, a.offMapTarget = e.CharacterID, e.Target.CharacterID
@@ -404,7 +411,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 		return nil, errActionProgressLimit
 	}
 	for _, current := range session.PendingActions {
-		if current.OwnerID == p.member.ID && (mayPause || current.Compound != nil) {
+		if (mayPause || current.Compound != nil) && current.blocksAction(p.member.ID, c.SceneID, req.CharacterID, plan.areaCall != nil) {
 			return nil, errActionProgressLimit
 		}
 	}
@@ -485,7 +492,7 @@ func (a actionAudience) controlsActionActor(req ActionExecutionRequest) bool {
 func (a actionAudience) validateActionActorTarget(req ActionExecutionRequest) error {
 	plan := a.session.Ruleset.actionPlans[req.ActionID]
 	offMap := actionOffMap(a.session, a.scene, plan, req)
-	if !a.controlsActionActor(req) || !offMap && req.Target != nil && !a.seesActionTarget(*req.Target) {
+	if !a.controlsActionActor(req) || !offMap && req.Target != nil && !(a.includesAreaTarget(req.Target) && req.TargetTokenID == a.areaTarget.Token) && !a.seesActionTarget(*req.Target) {
 		return errors.New("actor or target unavailable")
 	}
 	if offMap {
@@ -552,7 +559,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			}
 			if op.Kind == "grant" {
 				if result.Target != nil && op.Instance == *result.Target {
-					ok = a.seesCharacter(op.Instance.CharacterID, false)
+					ok = a.includesAreaTarget(result.Target) || a.seesCharacter(op.Instance.CharacterID, false)
 				}
 				if tick := session.Ruleset.Registry.mechanics.effects[op.EffectID].periodic; tick != nil {
 					ok = ok && canApplyActionChange(a, &op.Instance, ActionChange{Instance: op.Instance, Field: rulesource.Path(tick.path[1:])})
@@ -564,6 +571,11 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 			npcThreats.operation(session, a.scene, req, plan, op, c.at)
 		}
 		for _, area := range slices.Concat(plan.areas, plan.areaBursts) {
+			// A point call has a visual burst only. Its effects are checked
+			// as ordinary child writes against the selected token.
+			if area.EffectID == "" && session.Ruleset.actionPlans[req.ActionID].areaCall != nil {
+				continue
+			}
 			if area.Aura != nil && area.Aura.Action != "" {
 				if err := session.Ruleset.validateAuraAction(area.Aura.Action); err != nil {
 					return nil, err
@@ -586,7 +598,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 				continue
 			}
 			if plan.transitionWrites[i] {
-				if result.Target != nil && change.Instance == *result.Target && (offMap && a.seesCharacter(result.Target.CharacterID, false) || !offMap && a.seesActionTarget(*result.Target)) {
+				if result.Target != nil && change.Instance == *result.Target && (a.includesAreaTarget(result.Target) || offMap && a.seesCharacter(result.Target.CharacterID, false) || !offMap && a.seesActionTarget(*result.Target)) {
 					continue
 				}
 				if linked := plan.linkedTarget; linked != nil && change.Instance.CharacterID == linked.Character && a.seesLinkedTarget(*linked) {
@@ -768,7 +780,7 @@ func canApplyActionChange(a actionAudience, target *ActionInstanceRef, change Ac
 				return false
 			}
 			if path[len(path)-1] == "current" && target != nil && change.Instance == *target {
-				return a.seesCharacter(target.CharacterID, false)
+				return a.includesAreaTarget(target) || a.seesCharacter(target.CharacterID, false)
 			}
 		}
 	}

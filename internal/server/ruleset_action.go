@@ -507,7 +507,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 	}
 	if req.TargetTokenID != "" {
 		t, ok := scene.Tokens[req.TargetTokenID]
-		if !ok || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || t.Hidden && !memberIsGM(member) {
+		if !ok || req.Target == nil || t.CharacterInstanceID != req.Target.CharacterID || t.Hidden && !memberIsGM(member) && !r.areaTarget(req.Target) {
 			return fmt.Errorf("target token is unavailable")
 		}
 	}
@@ -685,7 +685,7 @@ func (r *actionExecution) bindTarget(scene *Scene, member *Member, selector stri
 		if ref.ItemID != "" || ref.ElementID != "" || ref.DoorID != "" || ref.FloorID != "" {
 			return fmt.Errorf("selected target has the wrong instance type")
 		}
-		if !r.offMap && !actionCharacterVisible(r.session, scene, member, ref.CharacterID) {
+		if !r.offMap && !r.areaTarget(requested) && !actionCharacterVisible(r.session, scene, member, ref.CharacterID) {
 			return fmt.Errorf("selected character is unavailable")
 		}
 	default:

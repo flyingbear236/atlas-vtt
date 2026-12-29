@@ -1086,6 +1086,11 @@ func TestWorkingDNDInvalidCalls(t *testing.T) {
 		if test.from == `{id="target", kind="target", next="offer"}` {
 			start = strings.Index(src, "[action.sneak_decision]")
 		}
+		if test.from == `commit="each", candidates=` {
+			// Exercise the full natural-strike budget even when smaller
+			// calls such as starting a song precede the bite.
+			start = strings.Index(src, "[action.bite]")
+		}
 		changed := src[:start] + strings.Replace(src[start:], test.from, test.to, 1)
 		if changed == src {
 			t.Fatal("test did not edit", test.from)
