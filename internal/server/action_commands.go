@@ -1072,7 +1072,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 						continue
 					}
 					if peerUsesPlayerProjection(p) && p.region != nil {
-						r := a.radiusWorld(scene)
+						r := a.extentWorld(scene)
 						if a.Center.X+r < p.region.Left || a.Center.X-r > p.region.Right || a.Center.Y+r < p.region.Top || a.Center.Y-r > p.region.Bottom {
 							continue
 						}
@@ -1080,7 +1080,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 					if !areaInVision(scene, a, audience.vision, session.Ruleset.obstaclePlan) {
 						continue
 					}
-					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "color": a.Color, "visible": a.Visible, "contour": a.geometry(scene, session.Ruleset.obstaclePlan).contour, "hasRoll": event.Roll != nil, "hasMessage": event.hasAnnouncement()})
+					s.send(p, map[string]any{"type": "areaBurst", "sceneId": scene.ID, "executionId": event.ExecutionID, "floorId": a.FloorID, "center": a.Center, "radiusMeters": a.RadiusMeters, "shape": a.Shape, "angleDeg": a.AngleDeg, "widthMeters": a.WidthM, "heading": a.Heading, "color": a.Color, "visible": a.Visible, "contour": a.geometry(scene, session.Ruleset.obstaclePlan).contour, "hasRoll": event.Roll != nil, "hasMessage": event.hasAnnouncement()})
 				}
 			}
 		}

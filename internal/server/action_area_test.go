@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"planar/internal/board"
 	geom "planar/internal/geometry"
 )
 
@@ -81,6 +82,147 @@ func TestAreaGroupBrowser(t *testing.T) {
 	if len(f.session.PendingActions) != 0 || f.rng.next != 3 {
 		t.Fatal("circle did not complete", f.rng.next)
 	}
+}
+
+func TestAreaShapesBrowser(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	ss, sc := f.session, f.sceneA
+	f.server.mu.Lock()
+	r1Install(t, f, loadWorkingDND(t, f), "shadow_dragon", "radan")
+	for _, token := range []Token{
+		placeConditionToken(f, "token-a", "shadow_dragon", "gm", 350, 200),
+		placeConditionToken(f, "victim", "radan", "alice", 420, 200),
+		placeConditionToken(f, "mage", "ward_mage", "gm", 350, 240),
+		placeConditionToken(f, "behind", "iska", "bob", 500, 200),
+	} {
+		token.Size = 30
+		sc.Tokens[token.ID] = token
+	}
+	setupConditionMap(f)
+	sc.MapTools.Calibration.MetersPerUnit = .05
+	floorID := firstFloorID(sc)
+	floor := sc.Floors[floorID]
+	magic := map[string]bool{"magic": true}
+	floor.Obstacles = &board.ObstacleGeometry{
+		Nodes:    map[string]geom.ScenePoint{"a": {X: 470, Y: 120}, "b": {X: 470, Y: 300}},
+		Segments: map[string]board.ObstacleSegment{"wall": {A: "a", B: "b", Kind: "wall", Overrides: board.ObstacleProperties{Areas: &magic}}},
+	}
+	sc.Floors[floorID] = floor
+	ss.CombatSettings.ActionRollMode = "manual"
+	r1Resource(f, "radan", "heroic", 0)
+	r1Resource(f, "radan", "hp", 14)
+	r1Resource(f, "iska", "hp", 8)
+	f.rng.values = []int{0, 0, 0, 0, 0, 0, 0, 0, 19, 2, 4, 0}
+	f.server.mu.Unlock()
+
+	run, capture := impactBrowserTools(t)
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closePlayer()
+	player.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 780, "height": 680, "deviceScaleFactor": 1, "mobile": false})
+	run(player, impactBrowserSetup)
+	run(gm, impactBrowserSetup+`
+ window.hoverArea=async(x,y)=>{
+  const view=JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('atlas-viewport-v1/'))));
+  const board=q('#board'),rect=board.getBoundingClientRect();
+  board.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:rect.left+q('#workspace').getBoundingClientRect().width/2+(x-view.cx)*view.scale,clientY:rect.top+rect.height/2+(y-view.cy)*view.scale}));
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const prompt=q('.character-action-target-prompt').getBoundingClientRect();
+  const rolls=q('.roll-hud:not([hidden])')?.getBoundingClientRect();
+  if(rolls&&prompt.left<rolls.right&&prompt.right>rolls.left&&prompt.top<rolls.bottom&&prompt.bottom>rolls.top)throw Error('roll HUD covers area prompt');
+ };
+ await select('Теневой дракон');
+ await action('shadow_breath','Тактика');
+ window.dispatchEvent(new Event('pagehide'));
+ await wait(()=>q('.character-action-target-prompt')?.innerText.includes('Направление конуса'),'cone prompt');
+ await window.hoverArea(500,200);
+ `)
+	capture(gm, "10.2-cone")
+	run(gm, `
+ const {q,pick,wait,click}=window.impactUI;
+ await pick(500,200);
+ await wait(()=>q('.character-action-target-prompt').hidden,'confirmed');
+ await click('#characterClose');
+ await wait(()=>q('.rollbox')?.innerText.includes('Бросок цели'),'recipient');
+ `)
+	run(player, `
+ const {q,wait,primary}=window.impactUI;
+ await wait(primary,'Dexterity save');
+ const box=q('.rollbox');
+ for(const label of ['Радан','Ловкость','15','без затрат'])if(!box.innerText.includes(label))throw Error(box.innerText);
+ if(q('#characterClose')?.offsetWidth||box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error('card unavailable in narrow HUD');
+ `)
+	capture(player, "10.2-save")
+	run(player, `const {wait,primary}=window.impactUI;(await wait(primary,'ready after animation')).click();await wait(()=>!primary(),'done');`)
+	run(gm, `
+  const {q,select,action,wait}=window.impactUI;
+ await wait(()=>!q('.rollbox')?.innerText.includes('Бросок цели'),'breath done');
+ await select('Маг рубежа');
+ await action('ward_line','Атаки');
+ window.dispatchEvent(new Event('pagehide'));
+ await wait(()=>q('.character-action-target-prompt')?.innerText.includes('Направление линии'),'line prompt');
+  await window.hoverArea(420,200);
+ `)
+	capture(gm, "10.2-line")
+	run(gm, `
+ const {q,pick,wait,click}=window.impactUI;
+ await pick(420,200);
+ await wait(()=>q('.character-action-target-prompt').hidden,'line confirmed');
+ await click('#characterClose');
+ await wait(()=>q('.rollbox')?.innerText.includes('Бросок цели'),'recipient');
+ `)
+	run(player, `const {wait,primary}=window.impactUI;await wait(primary,'line save');primary().click();await wait(()=>!primary(),'done');`)
+	run(gm, `
+ const {q,select,action,wait,pick}=window.impactUI;
+ await wait(()=>!q('.rollbox')?.innerText.includes('Бросок цели'),'line done');
+ await select('Маг рубежа');
+ await action('ward_square','Тактика');
+ window.dispatchEvent(new Event('pagehide'));
+ await wait(()=>q('.character-action-target-prompt')?.innerText.includes('Центр квадрата'),'square prompt');
+ await window.hoverArea(420,260);
+ `)
+	capture(gm, "10.2-square")
+	run(gm, `const {q,pick,wait}=window.impactUI;await pick(420,260);await wait(()=>q('.character-action-target-prompt').hidden,'square confirmed');`)
+	run(gm, `
+ const {q,wait}=window.impactUI;
+ const areas=await wait(()=>q('[aria-label="Области"]'),'area menu');
+ const menu=areas.closest('details');
+ if(menu&&!menu.open)menu.querySelector('summary').click();
+ areas.click();
+ const areaButton=label=>[...document.querySelectorAll('.map-area-list button')].find(b=>b.textContent===label&&b.offsetWidth);
+ (await wait(()=>areaButton('Геометрия'),'area geometry')).click();
+ await wait(()=>[...document.querySelectorAll('.map-area-form:not([hidden])')].some(form=>form.innerText.includes('Половина стороны (м)')),'square size field');
+ (await wait(()=>areaButton('Действие'),'area action')).click();
+ const shape=await wait(()=>q('dialog.mechanic-editor[open] [aria-label="Форма"]'),'shape editor');
+ const angle=q('dialog.mechanic-editor [aria-label="Угол конуса (°)"]'),width=q('dialog.mechanic-editor [aria-label="Ширина линии (м)"]');
+ if(shape.value!=='square'||angle.offsetWidth||width.offsetWidth)throw Error('square editor fields');
+ shape.value='line';shape.dispatchEvent(new Event('change'));
+ if(angle.offsetWidth||!width.offsetWidth)throw Error('line editor fields');
+ `)
+	capture(gm, "10.2-editor")
+	for i := 0; i < 80; i++ {
+		f.server.mu.Lock()
+		if len(sc.Areas) == 1 {
+			area := sc.Areas[0]
+			radan := ss.CharacterInstances["radan"].ResourceCurrent["hp"].Integer()
+			iska := ss.CharacterInstances["iska"].ResourceCurrent["hp"].Integer()
+			charge := ss.CharacterInstances["shadow_dragon"].ResourceCurrent["dragon_breath"].Integer()
+			rolled, pending := f.rng.next, len(ss.PendingActions)
+			f.server.mu.Unlock()
+			if area.Shape != "square" || radan != 2 || iska != 8 || charge != 0 || rolled != 12 || pending != 0 {
+				t.Fatal(area.Shape, radan, iska, charge, rolled, pending)
+			}
+			return
+		}
+		f.server.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("square action did not create an area")
 }
 
 const areaTerrain = `
@@ -297,10 +439,21 @@ func controlArea(t *testing.T, src string, manual bool, values ...int) (diceComm
 }
 
 func TestAreaGroupNearest(t *testing.T) {
-	for _, x := range []float64{50, 59} {
-		f, req := controlArea(t, areaControl, false, 7, 14, 0, 14)
+	for _, shape := range []struct {
+		x    float64
+		cone bool
+	}{{50, false}, {59, false}, {59, true}} {
+		src := areaControl
+		if shape.cone {
+			src = areaControlCone(src)
+		}
+		f, req := controlArea(t, src, false, 7, 14, 0, 14)
 		ss, sc := f.session, f.sceneA
-		req.Point.X = x
+		req.Point.X = shape.x
+		if shape.cone {
+			// This opponent is closer than any of the three recipients.
+			placeConditionToken(f, "c", "c", "bob", 50, 62)
+		}
 		tok := sc.Tokens["goblin"]
 		tok.Hidden = true
 		sc.Tokens[tok.ID] = tok
@@ -348,9 +501,16 @@ func TestAreaGroupNearest(t *testing.T) {
 	}
 }
 
+func areaControlCone(src string) string {
+	return strings.Replace(src, `shape="circle",radius={formula="15",unit="m"},nearest="actor"`, `shape="cone",angle_deg=60,radius={formula="15",unit="m"},nearest="actor"`, 1)
+}
+
 func TestAreaGroupPulse(t *testing.T) {
 	for _, amount := range []int64{5, 9} {
 		src := strings.Replace(areaControl, "amount=5", fmt.Sprintf("amount=%d", amount), 1)
+		if amount == 9 {
+			src = strings.Replace(src, `shape="circle",radius={formula="15",unit="m"},nearest="center"`, `shape="square",radius={formula="15",unit="m"},nearest="center"`, 1)
+		}
 		for _, cid := range []string{"a", "c", "d"} {
 			src = strings.Replace(src, "[character."+cid+"]", "[character."+cid+"]\nstat.ally.base=true", 1)
 		}
@@ -382,7 +542,7 @@ func TestAreaGroupPulse(t *testing.T) {
 
 func TestAreaGroupTie(t *testing.T) {
 	for i, want := range []string{"b", "c"} {
-		f, req := controlArea(t, areaControl, true, i, 7, 14, 0, 14)
+		f, req := controlArea(t, areaControlCone(areaControl), true, i, 7, 14, 0, 14)
 		ss, sc := f.session, f.sceneA
 		placeConditionToken(f, "c", "c", "bob", 57, 60)
 		setupConditionMap(f)
@@ -424,6 +584,89 @@ func TestAreaGroupTie(t *testing.T) {
 		if p.Status != "completed" || f.rng.next != 5 || ss.CharacterInstances[want].ResourceCurrent["hp"].Integer() >= 100 || ss.CharacterInstances["d"].ResourceCurrent["hp"].Integer() != 100 {
 			t.Fatal(p.Status, f.rng.next, ss.CharacterInstances[want].ResourceCurrent)
 		}
+	}
+}
+
+func TestAreaShapesFootprint(t *testing.T) {
+	_, sc, _ := movementFixture(t)
+	f := firstFloorID(sc)
+	floor := sc.Floors[f]
+	walls := map[string]bool{"magic": true}
+	floor.Obstacles = &board.ObstacleGeometry{
+		Nodes:    map[string]geom.ScenePoint{"a": {X: 14, Y: -50}, "b": {X: 14, Y: 50}},
+		Segments: map[string]board.ObstacleSegment{"wall": {A: "a", B: "b", Overrides: board.ObstacleProperties{Areas: &walls}}},
+	}
+	sc.Floors[f] = floor
+	p := func(x, y float64) geom.ScenePoint { return geom.ScenePoint{X: x, Y: y} }
+	for _, tc := range []struct {
+		form       areaForm
+		edge, miss geom.ScenePoint
+	}{
+		{areaForm{}, p(20, 0), p(20.1, 0)},
+		{areaForm{Shape: "cone", AngleDeg: 60}, p(10, 10/math.Sqrt(3)), p(10, 5.8)},
+		{areaForm{Shape: "cone", AngleDeg: 3}, p(10, 10*math.Tan(math.Pi/120)), p(10, .27)},
+		{areaForm{Shape: "line", WidthM: 1}, p(20, 5), p(20, 5.1)},
+		{areaForm{Shape: "square"}, p(20, 20), p(20, 20.1)},
+	} {
+		a := AreaEffect{ID: "test", areaForm: tc.form, FloorID: f, RadiusMeters: 2, AreaSpatial: AreaSpatial{Category: "magic", IgnoreObstacles: true}}
+		if !a.containsPoint(sc, tc.edge) || a.containsPoint(sc, tc.miss) {
+			t.Fatalf("%v: boundary %v outside %v", tc.form, tc.edge, tc.miss)
+		}
+		if !areaIntersectsAction(a, sc, nil, p(-35, 0), p(35, 0)) {
+			t.Fatalf("%v: complete transit missed", tc.form)
+		}
+		a.IgnoreObstacles = false
+		g := a.geometry(sc, nil)
+		if !g.contains(p(10, 0)) || g.contains(p(18, 0)) || len(g.contour) < 3 {
+			t.Fatalf("%v: wall failed to clip", tc.form)
+		}
+		if areaIntersectsAction(a, sc, nil, p(18, -1), p(18, 1)) {
+			t.Fatalf("%v: false contact behind wall", tc.form)
+		}
+	}
+	for _, tc := range []map[string]any{
+		{"shape": "cone", "angle_deg": int64(181)},
+		{"shape": "line"},
+		{"shape": "circle", "width_m": int64(1)},
+		{"shape": []any{}},
+	} {
+		if _, err := readAreaForm(tc); err == nil {
+			t.Fatal("invalid area accepted", tc)
+		}
+	}
+}
+
+func TestAreaShapesSquareTerrain(t *testing.T) {
+	ss, sc, member := movementFixture(t)
+	src := strings.Replace(r1Read(t, "testdata/diagnostics/movement.toml"), "movement = true", "movement = true\ncost_multiplier = 1", 1)
+	rs, err := ParseRulesetTOML([]byte(src + areaTerrain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.Ruleset = rs
+	movementTurn(t, ss, sc, "start")
+	old := sc.Tokens["a"]
+	old.Y = 11
+	sc.Tokens[old.ID] = old
+	sc.rebuildRuntime()
+	p := &peer{member: member, session: ss.ID, sceneID: sc.ID, activeTokenID: old.ID, floorID: old.FloorID}
+	a := AreaEffect{ID: "square", areaForm: areaForm{Shape: "square"}, FloorID: old.FloorID, Center: geom.ScenePoint{X: 25}, RadiusMeters: 1.25, EffectID: "mud", RemainingMS: -1, Visible: true}
+	saved, err := json.Marshal(a)
+	var loaded AreaEffect
+	if err != nil || json.Unmarshal(saved, &loaded) != nil || !loaded.validShape() || loaded.areaForm != a.areaForm {
+		t.Fatal("square failed geometry round trip", string(saved), err)
+	}
+	sc.Areas = []AreaEffect{loaded}
+	cmd := movementCommand(sc, old, 1, 60, old.Y)
+	var preview movementPreviewResult
+	want := int64(8500)
+	if _, err := planCombatMove(ss, sc, p, cmd, old, &preview); err != nil || preview.Cost != want {
+		t.Fatal(preview, err)
+	}
+	cmd.CombatMove.ExpectedCost = &want
+	next, err := validateCombatMove(ss, sc, p, cmd, old)
+	if err != nil || next.ResourceCurrent["movement"].Integer() != 644 {
+		t.Fatal(next.ResourceCurrent, err)
 	}
 }
 
@@ -728,6 +971,15 @@ func TestAreaGroupBrowserChoice(t *testing.T) {
 }
 
 func TestAreaGroupBrowserTerrain(t *testing.T) {
+	testAreaTerrainBrowser(t, areaForm{}, 300)
+}
+
+func TestAreaShapesSquareBrowserTerrain(t *testing.T) {
+	testAreaTerrainBrowser(t, areaForm{Shape: "square"}, 345)
+}
+
+func testAreaTerrainBrowser(t *testing.T, form areaForm, zoneY float64) {
+	t.Helper()
 	chrome := os.Getenv("ATLAS_CHROME")
 	if chrome == "" {
 		t.Skip("set ATLAS_CHROME for real browser checks")
@@ -745,7 +997,7 @@ func TestAreaGroupBrowserTerrain(t *testing.T) {
 	sc.MapTools.Calibration.MetersPerUnit = .02
 	sc.MapTools.Calibration.CellSize = 50
 	for i, x := range []float64{425, 475} {
-		sc.Areas = append(sc.Areas, AreaEffect{ID: fmt.Sprintf("zone%d", i), FloorID: runner.FloorID, Center: geom.ScenePoint{X: x, Y: 300}, RadiusMeters: 1, EffectID: "mud", RemainingMS: -1, Visible: true, Color: "#e4bf70", AreaSpatial: AreaSpatial{PublicPreview: true}})
+		sc.Areas = append(sc.Areas, AreaEffect{ID: fmt.Sprintf("zone%d", i), areaForm: form, FloorID: runner.FloorID, Center: geom.ScenePoint{X: x, Y: zoneY}, RadiusMeters: 1, EffectID: "mud", RemainingMS: -1, Visible: true, Color: "#e4bf70", AreaSpatial: AreaSpatial{PublicPreview: true}})
 	}
 	f.server.mu.Unlock()
 	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
@@ -769,7 +1021,7 @@ func TestAreaGroupBrowserTerrain(t *testing.T) {
 	mouse("mousePressed", 0, 1)
 	mouse("mouseMoved", 300, 1)
 	run(player, `const {q,wait}=window.impactUI;await wait(()=>q('.combat-movement-guide:not([hidden])')?.textContent.includes('Стоимость движения')&&document.body.innerText.includes('0,144 м'),'price');`)
-	capture(player, "terrain")
+	capture(player, "terrain-"+form.Shape)
 	mouse("mouseReleased", 300, 0)
 	for i := 0; i < 60; i++ {
 		f.server.mu.Lock()

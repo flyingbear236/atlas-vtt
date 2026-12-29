@@ -547,9 +547,9 @@ func TestStage81DragonRecharge(t *testing.T) {
 		t.Fatal("a charged dragon opened a recharge check")
 	}
 	rng := f.rng
-	rng.values = []int{14, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 4}
+	rng.values = []int{0, 0, 0, 0, 0, 0, 0, 0, 14, 1, 3, 4}
 	breath := &ActionExecutionRequest{ActionID: "shadow_breath", CharacterID: "shadow_dragon", ActorTokenID: "token-a",
-		ModeID: "use", Target: &ActionInstanceRef{CharacterID: "empyrean"}, TargetTokenID: "victim"}
+		ModeID: "use", Point: &ActionMapPoint{FloorID: tokenFloorID(scene, actor), ScenePoint: auraPoint(victim)}}
 	send := func(peer *peer, stream string, seq uint64, req *ActionExecutionRequest, reply *actionStepRequest) Receipt {
 		cmd := dndActionCommand(ss, scene, stream, seq, req)
 		cmd.ActionStep = reply
@@ -557,7 +557,7 @@ func TestStage81DragonRecharge(t *testing.T) {
 		return ss.Receipts[peer.member.ID+":"+stream]
 	}
 	invalid := *breath
-	invalid.TargetTokenID = "token-a"
+	invalid.Point = &ActionMapPoint{FloorID: tokenFloorID(scene, actor), ScenePoint: auraPoint(actor)}
 	if got := send(owner, "breath", 1, &invalid, nil); got.Error == "" || rng.next != 0 {
 		t.Fatal("invalid target charged or rolled", got)
 	}
@@ -569,13 +569,20 @@ func TestStage81DragonRecharge(t *testing.T) {
 		t.Fatal("legal breath", got)
 	}
 	for _, pending := range ss.PendingActions {
+		view := checkViewFor(f, pending, "alice")
+		if got := send(owner, "damage", 1, nil, checkReply(t, view, "", "")); got.Error != "" {
+			t.Fatal("shared damage roll", got)
+		}
+	}
+	for _, pending := range ss.PendingActions {
 		view := checkViewFor(f, pending, "bob")
 		if got := send(other, "save", 1, nil, checkReply(t, view, "target", "")); got.Error != "" {
 			t.Fatal("addressed save", got)
 		}
 	}
-	if charge() != 0 || rng.next != 9 || len(ss.PendingActions) != 0 {
-		t.Fatal("breath must spend one charge and roll once on the selected target", charge(), rng.next)
+	send(owner, "breath", 2, breath, nil)
+	if charge() != 0 || ss.CharacterInstances["shadow_dragon"].ResourceCurrent["act"].Integer() != 0 || rng.next != 9 || len(ss.PendingActions) != 0 {
+		t.Fatal("breath must spend one charge and roll damage and the recipient's save once", charge(), rng.next)
 	}
 	if hp := ss.CharacterInstances["empyrean"].ResourceCurrent["hp"].Integer(); hp != 309 {
 		t.Fatalf("successful save against eight points should lose four HP, got %d", hp)

@@ -879,7 +879,7 @@ func (ss *Session) realtimeAreaEntries(scene *Scene, old, next Token) (bool, []A
 		if area.Aura != nil || area.Paused || area.FloorID != old.FloorID && area.FloorID != next.FloorID {
 			continue
 		}
-		radius := (area.RadiusMeters + 1e-9) / scale
+		radius := (area.extent(area.RadiusMeters) + 1e-9) / scale
 		if !circleBounds(area.Center, radius).Intersects(bounds) {
 			continue
 		}
@@ -1135,7 +1135,7 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 	}
 	a.GeometryRevision++
 	a.Paused = false
-	if !(a.radiusWorld(scene) > 0 && a.radiusWorld(scene) <= maxAreaWorldRadius) ||
+	if !(a.extentWorld(scene) > 0 && a.extentWorld(scene) <= maxAreaWorldRadius) ||
 		len(a.recipients(scene, b.ss.Ruleset.obstaclePlan)) > maxAreaRecipients {
 		return fmt.Errorf("Превышен лимит радиуса или получателей области")
 	}

@@ -1,8 +1,22 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spatialTargetStatus,drawSceneAreas,AreaBursts,areasAtPoint,areaInspectionLines,traceMovementGuide} from './spatial-actions.js';
+import {spatialTargetStatus,drawSceneAreas,AreaBursts,areasAtPoint,areaInspectionLines,traceMovementGuide,aimedArea,areaAimContour} from './spatial-actions.js';
 
 const settings={unit:'m',calibration:{metersPerUnit:.1}};
+test('a cone takes its origin and direction from the actor and clips only category walls',()=>{
+ const origin={x:10,y:15},cast={shape:'cone',angleDeg:3,radiusMeters:6,category:'magic'};
+ assert.equal(aimedArea(cast,origin,origin),null);
+ const zone=aimedArea(cast,origin,{x:40,y:15});
+ assert.equal(zone.center,origin);
+ assert.equal(zone.heading,0);
+ const nodes={a:{x:30,y:-20},b:{x:30,y:50}};
+ const wall={a:'a',b:'b',presetId:'wall'};
+ const presets={wall:{properties:{areas:{magic:true}}}};
+ const contour=areaAimContour(zone,.1,{nodes,segments:{wall}},presets);
+ assert.ok(contour.length>=3&&Math.abs(Math.max(...contour.map(p=>p.x))-30)<1e-8);
+ assert.equal(areaAimContour(zone,.1,{nodes,segments:{wall:{...wall,open:true}}},presets),undefined);
+ assert.equal(areaAimContour({...zone,category:'gas'},.1,{nodes,segments:{wall}},presets),undefined);
+});
 test('disabling effect time keeps entry previews until the area itself pauses',()=>{
  const area={id:'a',floorId:'f',name:'Fire',center:{x:30,y:0},radiusMeters:1,remainingMs:-1,paused:false,
   move:[{name:'Fire',membership:true}],inspection:{kind:'periodic',timeDisabled:true,phase:'immediate'}};

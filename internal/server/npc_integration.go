@@ -445,7 +445,7 @@ func npcAreaOverlaps(scene *Scene, a AreaEffect, r *npcRoute) bool {
 			source.path = auraPath{t, t}
 		}
 	}
-	region := npcSweep(source, a.radiusWorld(scene)+1e-8)
+	region := npcSweep(source, a.extentWorld(scene)+1e-8)
 	return r.intersectsRegion(region)
 }
 
@@ -874,7 +874,7 @@ func (c npcAreaChange) affects(r *npcRoute) bool {
 
 func sameNPCArea(a, b AreaEffect) bool {
 	return a.ID == b.ID && a.Paused == b.Paused && a.BlocksVision == b.BlocksVision && a.GeometryRevision == b.GeometryRevision &&
-		a.FloorID == b.FloorID && a.Center == b.Center && a.RadiusMeters == b.RadiusMeters && (a.Aura == nil) == (b.Aura == nil)
+		a.FloorID == b.FloorID && a.Center == b.Center && a.RadiusMeters == b.RadiusMeters && a.areaForm == b.areaForm && a.Heading == b.Heading && (a.Aura == nil) == (b.Aura == nil)
 }
 
 func (s *Server) changedNPCAreas(ss *Session, scene *Scene, before []AreaEffect) npcAreaChange {
@@ -903,7 +903,7 @@ func (s *Server) changedNPCAreas(ss *Session, scene *Scene, before []AreaEffect)
 		}
 		sight = sight || a.BlocksVision
 		// Include the tolerances of containsPoint and npcStaticBoundary.
-		radius := (a.RadiusMeters+1e-9)/scale + 1e-8
+		radius := (a.extent(a.RadiusMeters)+1e-9)/scale + 1e-8
 		x, y := a.Center.X, a.Center.Y
 		if !change.changed {
 			change = npcAreaChange{changed: true, floor: a.FloorID, bounds: SceneRegion{Left: x, Right: x, Top: y, Bottom: y}}

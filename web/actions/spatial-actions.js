@@ -1,6 +1,7 @@
 import {obstacleIntersections,obstacleIntersectionParameter} from '../map/obstacle-collision.js';
 import {paint} from '../themes/theme.js';
 import {formatDistance,settingsOf} from '../map/map-tools.js';
+import {polygonContains,radialContour,visionGeometryIndex} from '../vision/vision-prediction.js';
 
 // Scene coordinates are independent of zoom; compare physical meters using the
 // same tolerance as the server. Missing calibration only blocks spatial rules.
@@ -28,19 +29,72 @@ export function drawAreaCircle(ctx,x,y,r,color,scale,hidden=false){
  paintArea(ctx,x,y,r,color,scale,hidden,true);
  ctx.restore();
 }
-export function drawAreaShape(ctx,area,r,scale,growth=1){
+export const directionalArea=area=>area?.shape==='cone'||area?.shape==='line';
+export const areaSizeLabel=area=>area?.shape==='square'?'Половина стороны':directionalArea(area)?'Длина':'Радиус';
+const extent=(area,r,scale)=>area.shape==='square'?r*Math.SQRT2:area.shape==='line'?Math.hypot(r,area.widthMeters/(2*scale)):r;
+function rectangle(area,r,w){
+ const {x,y}=area.center;
+ if(area.shape==='square')return [{x:x-r,y:y-r},{x:x+r,y:y-r},{x:x+r,y:y+r},{x:x-r,y:y+r}];
+ const c=Math.cos(area.heading||0),s=Math.sin(area.heading||0);
+ return [[0,-w],[r,-w],[r,w],[0,w]].map(([u,v])=>({x:x+c*u-s*v,y:y+s*u+c*v}));
+}
+export function aimedArea(form,actor,point){
+ if(!directionalArea(form))return {...form,center:point};
+ const x=point.x-actor.x,y=point.y-actor.y;
+ return x||y?{...form,center:actor,heading:Math.atan2(y,x)}:null;
+}
+
+// The editor already receives complete obstacle geometry for its floor.
+// The player's outline uses only the authored shape, with no private edges.
+let areaPreviewCache;
+export function areaAimContour(area,scale,geometry,presets){
+ if(!geometry||!area.category||area.ignoreObstacles)return;
+ if(areaPreviewCache?.geometry!==geometry||areaPreviewCache.presets!==presets||areaPreviewCache.category!==area.category){
+  const edges=[];
+  for(const s of Object.values(geometry.segments)){
+   const areas=s.overrides?.areas??presets?.[s.presetId]?.properties?.areas;
+   if(s.open||!Object.hasOwn(areas||{},area.category)||!areas[area.category])continue;
+   const a=geometry.nodes[s.a],b=geometry.nodes[s.b];
+   if(a&&b)edges.push([a.x,a.y,b.x,b.y]);
+  }
+  areaPreviewCache={geometry,presets,category:area.category,index:edges.length?visionGeometryIndex({edges}):null};
+ }
+ const cache=areaPreviewCache,{x,y}=area.center,r=area.radiusMeters/scale,w=area.widthMeters/(2*scale),heading=area.heading||0;
+ if(!cache.index)return;
+ const key=[x,y,r,w,heading,area.shape,area.angleDeg].join('/');
+ if(cache.key===key)return cache.contour;
+ const opts=area.shape==='square'
+  ?{limit:a=>r/Math.max(Math.abs(Math.cos(a)),Math.abs(Math.sin(a))),corners:[1,3,5,7].map(n=>n*Math.PI/4)}
+  :area.shape==='line'
+   ?{limit:a=>Math.min(r/Math.sin(a),w/Math.abs(Math.cos(a))),corners:[Math.atan2(r,w),Math.PI-Math.atan2(r,w)]}
+   :undefined;
+ cache.key=key;
+ cache.contour=radialContour(area.center,extent(area,r,scale),area.shape==='cone'?area.angleDeg:area.shape==='line'?180:360,heading*180/Math.PI,cache.index,false,1,0,0,opts);
+ return cache.contour;
+}
+export function drawAreaShape(ctx,area,r,scale,growth=1,metersPerUnit=1){
  const center=area.center;
+ if(!(r>0&&Number.isFinite(r)))return;
+ let contour=area.contour;
  if(!area.contour?.length){
-  if(!area.reuseContour)drawAreaCircle(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible);
-  return;
+  if(area.reuseContour)return;
+  if(area.shape==='cone'){
+   const heading=area.heading||0,half=area.angleDeg*Math.PI/360;
+   ctx.save();ctx.beginPath();ctx.moveTo(center.x,center.y);
+   ctx.arc(center.x,center.y,r*growth,heading-half,heading+half);ctx.closePath();
+   paintArea(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible,false);ctx.restore();
+   return;
+  }
+  if(area.shape==='line'||area.shape==='square')contour=rectangle(area,r,area.widthMeters/(2*metersPerUnit));
+  else{drawAreaCircle(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible);return;}
  }
  ctx.save();ctx.beginPath();
- for(let i=0;i<area.contour.length;i++){
-  const p=area.contour[i],x=center.x+(p.x-center.x)*growth,y=center.y+(p.y-center.y)*growth;
+ for(let i=0;i<contour.length;i++){
+  const p=contour[i],x=center.x+(p.x-center.x)*growth,y=center.y+(p.y-center.y)*growth;
   if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
  }
  ctx.closePath();
- paintArea(ctx,center.x,center.y,r*growth,area.color,scale,!area.visible,false);
+ paintArea(ctx,center.x,center.y,extent(area,r,metersPerUnit)*growth,area.color,scale,!area.visible,false);
  ctx.restore();
 }
 // An aura follows the same pose as the token. Never fall back to a
@@ -58,9 +112,9 @@ export function drawSceneAreas(ctx,state,camera,floor,view,labels=[],visuals,gm=
  for(const raw of state?.areas||[]){
   const a=areaAtSource(raw,state,visuals,gm);
   if(!a||a.floorId!==floor)continue;
-  const r=a.radiusMeters/factor,{x,y}=a.center;
-  if(x+r<view.left||x-r>view.right||y+r<view.top||y-r>view.bottom)continue;
-  drawAreaShape(ctx,a,r,camera.scale);
+  const r=a.radiusMeters/factor,bound=extent(a,r,factor),{x,y}=a.center;
+  if(x+bound<view.left||x-bound>view.right||y+bound<view.top||y-bound>view.bottom)continue;
+  drawAreaShape(ctx,a,r,camera.scale,1,factor);
   if(!a.name||r*camera.scale<18||a.reuseContour&&!a.contour?.length)continue;
   const scale=camera.scale;
   let top=y-r,bottom=y+r;
@@ -110,9 +164,9 @@ export class AreaBursts {
  draw(ctx,state,camera,floor,view,now){
   this.entries=this.entries.filter(a=>now-a.started<AREA_BURST_MS);
   const factor=settingsOf(state).calibration?.metersPerUnit;if(!(factor>0))return;
-  for(const a of this.entries){if(a.floorId!==floor)continue;const r=a.radiusMeters/factor,x=a.center.x,y=a.center.y;if(x+r<view.left||x-r>view.right||y+r<view.top||y-r>view.bottom)continue;
+  for(const a of this.entries){if(a.floorId!==floor)continue;const r=a.radiusMeters/factor,bound=extent(a,r,factor),x=a.center.x,y=a.center.y;if(x+bound<view.left||x-bound>view.right||y+bound<view.top||y-bound>view.bottom)continue;
    const age=Math.max(0,now-a.started),growth=Math.min(1,.25+.75*age/100),fade=1-Math.max(0,age-100)/600;
-   ctx.save();ctx.globalAlpha*=fade;drawAreaShape(ctx,a,r,camera.scale,growth);ctx.restore();
+   ctx.save();ctx.globalAlpha*=fade;drawAreaShape(ctx,a,r,camera.scale,growth,factor);ctx.restore();
   }
  }
 }
@@ -134,21 +188,16 @@ export class AreaProjection {
 // Only the already projected scene areas are inspected. No network request.
 export function areasAtPoint(state,floor,x,y,gm,visuals){
  const factor=settingsOf(state).calibration?.metersPerUnit;if(!(factor>0))return [];
- return (state?.areas||[]).map(a=>areaAtSource(a,state,visuals,gm)).filter(a=>a&&a.floorId===floor&&(gm||a.visible)&&Math.hypot(x-a.center.x,y-a.center.y)*factor<=a.radiusMeters+1e-9&&insideAreaContour(a,x,y));
+ return (state?.areas||[]).map(a=>areaAtSource(a,state,visuals,gm)).filter(a=>a&&a.floorId===floor&&(gm||a.visible)&&Math.hypot(x-a.center.x,y-a.center.y)*factor<=extent(a,a.radiusMeters,1)+1e-9&&insideAreaContour(a,x,y));
 }
 
 function insideAreaContour(a,x,y){
  const contour=a.contour;
  if(!contour?.length)return !a.reuseContour;
- let inside=false;
- for(let i=0,j=contour.length-1;i<contour.length;j=i++){
-  const p=contour[j],q=contour[i];
-  if((p.y>y)!==(q.y>y)&&x<(q.x-p.x)*(y-p.y)/(q.y-p.y)+p.x)inside=!inside;
- }
- return inside;
+ return polygonContains(contour,{x,y});
 }
 export function areaInspectionLines(area,gm){
- const lines=[`Радиус: ${area.radiusMeters} м`, `Осталось: ${area.remainingMs<0?'бессрочно':area.remainingMs/1000+' с'}`];
+ const lines=[`${areaSizeLabel(area)}: ${area.radiusMeters} м`, `Осталось: ${area.remainingMs<0?'бессрочно':area.remainingMs/1000+' с'}`];
  if(gm&&area.aura){
   const a=area.aura;
   const triggers=a.triggers||[a.trigger],inside=triggers.includes('inside');
@@ -176,12 +225,12 @@ export function areaInspectionLines(area,gm){
 // Never substitute a full disk when a reused contour has not arrived.
 const cross=(ax,ay,bx,by)=>ax*by-ay*bx;
 function areaHit(area,a,b,scale,enterOnly){
- const {center,contour}=area,r=area.radiusMeters/scale;
+ const {center,contour}=area,r=extent(area,area.radiusMeters/scale,scale);
  if(!(r>0&&r<=1e8)||area.reuseContour&&!contour?.length)return null;
  const dx=b.x-a.x,dy=b.y-a.y,len=dx*dx+dy*dy,px=a.x-center.x,py=a.y-center.y;
  const projection=len?-(px*dx+py*dy)/len:0,t=Math.min(1,Math.max(0,projection));
  if(Math.hypot(px+t*dx,py+t*dy)>r)return null;
- if(Math.hypot(px,py)*scale<=area.radiusMeters+1e-9&&insideAreaContour(area,a.x,a.y))return enterOnly?null:0;
+ if(Math.hypot(px,py)<=r+1e-9/scale&&insideAreaContour(area,a.x,a.y))return enterOnly?null:0;
  if(!len)return null;
  if(!contour?.length){
   const u=px+projection*dx,v=py+projection*dy;

@@ -9,10 +9,11 @@ import (
 	defs "planar/internal/definition"
 )
 
-// A call uses the same disk and obstruction policy as an instant grant.
+// A call uses the same footprint and obstruction policy as an instant grant.
 // Its child owns admission, the roll and all effects on one recipient.
 type areaSelection struct {
 	AreaSpatial
+	areaForm
 	radius                       distancePlan
 	formula, color, nearest      string
 	limit                        *Expression
@@ -33,10 +34,10 @@ type areaRoster struct {
 
 func parseAreaSelection(table map[string]any, choose bool) (*areaSelection, error) {
 	f, ok := table["area"].(map[string]any)
-	if !ok || f["shape"] != "circle" {
-		return nil, fmt.Errorf("area call requires a circle")
+	if !ok {
+		return nil, fmt.Errorf("area call requires a shape")
 	}
-	if err := defs.CheckStepFields(f, "shape radius category ignore_obstacles color nearest ties visible_only"); err != nil {
+	if err := defs.CheckStepFields(f, "shape radius angle_deg width_m category ignore_obstacles color nearest ties visible_only"); err != nil {
 		return nil, err
 	}
 	if err := validateDistanceFormula(f["radius"]); err != nil {
@@ -46,8 +47,12 @@ func parseAreaSelection(table map[string]any, choose bool) (*areaSelection, erro
 	if err != nil {
 		return nil, err
 	}
+	form, err := readAreaForm(f)
+	if err != nil {
+		return nil, err
+	}
 	d := f["radius"].(map[string]any)
-	s := &areaSelection{AreaSpatial: spatial, formula: d["formula"].(string), radius: distancePlan{unit: d["unit"].(string)}, color: defaultAreaColor, limited: table["count"] != nil}
+	s := &areaSelection{AreaSpatial: spatial, areaForm: form, formula: d["formula"].(string), radius: distancePlan{unit: d["unit"].(string)}, color: defaultAreaColor, limited: table["count"] != nil}
 	if raw, ok := f["color"]; ok {
 		s.color, _ = raw.(string)
 		if !validAreaColor(s.color) {
@@ -93,9 +98,9 @@ func (r *actionExecution) selectArea(call *actionCall, req ActionExecutionReques
 	if err != nil {
 		return nil, err
 	}
-	area := AreaEffect{AreaSpatial: s.AreaSpatial, FloorID: tokenFloorID(sc, actor), Center: auraPoint(actor), RadiusMeters: radius}
-	if req.Point != nil {
-		area.Center = req.Point.ScenePoint
+	area := AreaEffect{AreaSpatial: s.AreaSpatial, areaForm: s.areaForm, FloorID: tokenFloorID(sc, actor), RadiusMeters: radius}
+	if err := area.place(auraPoint(actor), req.Point); err != nil {
+		return nil, err
 	}
 	limit := maxAreaRecipients
 	if s.limited {

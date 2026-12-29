@@ -107,6 +107,7 @@ export class MechanicEditor {
   row.append(caption,control);parent.append(row);
   if(type==='color')row.append(button('Сбросить',()=>{draft.set(path,null);this.render();}));
   if(link)row.append(button('Редактировать этот эффект',()=>{const ref=control.value;if(!ref.startsWith('effect.')){this.showError('Выберите эффект');return;}void this.load('effect',ref.slice(7));}));
+  return control;
  }
  group(parent,draft,path,title,build,{always=false,hint=''}={}){
   const section=node('section','','mechanic-section'),head=node('div','','mechanic-section-head');head.append(node('h3',title));section.append(head);parent.append(section);
@@ -158,8 +159,21 @@ export class MechanicEditor {
    'Укажите режим. Пока внутри действует эффект области; для периодического эффекта interval_ms запускает тики отдельно для каждой цели. Вне боя взаимодействия NPC с NPC исключены. При входе и выходе изменение ресурса применяется один раз, а модификатор требует длительности. По умолчанию воздействию мешают преграды обзора, при выборе категории учитываются преграды этой категории.'});
  }
  areaFields(parent,draft,prefix){this.group(parent,draft,prefix,'Площадь воздействия',box=>{
-  this.field(box,draft,`${prefix}.shape`,'Форма',{options:[['','Выберите форму'],['circle','Круг']]});
-  this.field(box,draft,`${prefix}.radius.formula`,'Радиус: формула',{placeholder:'3 или source.blast_radius'});
+  const shape=this.field(box,draft,`${prefix}.shape`,'Форма',{options:[['','Выберите форму'],['circle','Круг'],['cone','Конус'],['line','Линия'],['square','Квадрат']]});
+  this.field(box,draft,`${prefix}.radius.formula`,'Формула размера (радиус, длина или половина стороны)',{placeholder:'3 или source.blast_radius'});
+  const angle=this.field(box,draft,`${prefix}.angle_deg`,'Угол конуса (°)',{type:'number',placeholder:'От 0 до 180, исключая 0'});
+  const width=this.field(box,draft,`${prefix}.width_m`,'Ширина линии (м)',{type:'number',placeholder:'1.524 для 5 футов'});
+  const refreshShape=()=>{
+   angle.parentElement.hidden=shape.value!=='cone';
+   width.parentElement.hidden=shape.value!=='line';
+  };
+  const storeShape=shape.onchange;
+  shape.onchange=()=>{
+   refreshShape();
+   for(const field of [angle,width])if(field.parentElement.hidden&&field.value){field.value='';field.onchange();}
+   storeShape();
+  };
+  refreshShape();
   this.field(box,draft,`${prefix}.radius.unit`,'Единица',{options:[['','Выберите единицу'],['m','м'],['cm','см'],['ft','фут']]});
   this.field(box,draft,`${prefix}.mode`,'Режим',{options:[['','Длительная область (по умолчанию)'],['persistent','Длительная область'],['instant','Однократная область']]});
   this.field(box,draft,`${prefix}.duration`,'Длительность, секунды / выражение',{type:'raw',placeholder:'18 или -1'});

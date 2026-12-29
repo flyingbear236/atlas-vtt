@@ -2078,7 +2078,7 @@ modes.use = {name="Потратить реакцию и пройти", cost={rea
 [action.ward_circle]
 name = "Кислотный круг"
 description = "Авторский приём. Выберите точку до 60 футов. Все, кроме мага, в радиусе 10 футов однократно делают спасбросок Ловкости СЛ 13. Общий урон кислотой 2к6, при успехе половина."
-tags = ["action.cast"]
+tags = ["action.cast", "spell"]
 ui = {tab="actions", section="Атаки", order=31, view="list"}
 target = "select(point)"
 range = {formula="60", unit="ft"}
@@ -2092,7 +2092,7 @@ steps = [
 ]
 
 [action.circle_save]
-name = "Спасбросок от круга"
+name = "Спасбросок от области"
 call_only = true
 target = "select(character)"
 target_when = "target.id != actor.id"
@@ -2100,11 +2100,44 @@ spatial = false
 params = {amount="number", kind="text", dc="number"}
 steps = [
   {id="target", kind="target", next="test"},
-  {id="test", kind="roll", name="Круг · Ловкость", description="Обязательный спасбросок без затрат. Успех вдвое уменьшает урон до применения защиты.", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", tags=["spell"], face=true}, check={role="target", threshold="param.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}, next="impact"},
+  {id="test", kind="roll", name="Ловкость · спасбросок", description="Обязательный спасбросок без затрат. Успех вдвое уменьшает урон до применения защиты.", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="param.dc", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}, next="impact"},
   {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical=false, kind="param.kind", amount="if(result.saved, floor(param.amount / 2), param.amount)"}}], next="apply"},
   {id="apply", kind="apply", message="{target.name} · Ловкость {result.test} против {param.dc}. Урон после защиты {result.impact.damage}.{result.impact.note}", next="done"},
   {id="done", kind="finish"}
 ]
+
+[action.ward_line]
+name = "Кислотная линия"
+description = "Укажите направление от мага. Полоса длиной 30 футов и шириной 1,524 м (5 футов). Общий урон кислотой 2к6, Ловкость СЛ 13 уменьшает его вдвое."
+tags = ["action.cast", "spell"]
+target = "select(point)"
+ui = {tab="actions", section="Атаки", order=32, view="list"}
+modes.use = {name="Кислотная линия", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+steps = [
+  {id="target", kind="target", next="damage"},
+  {id="damage", kind="roll", name="Общий урон кислотой", formula="2d6", next="line"},
+  {id="line", kind="call", name="Кислотная линия", source="none", target="area", area={shape="line", radius={formula="30", unit="ft"}, width_m=1.524, category="magic", color="#b9d18a"}, commit="each", candidates=[{id="save", action="action.circle_save", args={amount="result.damage", kind="'кислотный'", dc=13}}], next="done"},
+  {id="done", kind="finish"}
+]
+
+[effect.ward_rough]
+name = "Неровная поверхность"
+preview_text = "Стоимость движения ×2"
+application = ["area"]
+target = "stat.movement.cost_multiplier"
+formula = "target * 2"
+stack = "unique"
+
+[action.ward_square]
+name = "Квадрат рубежа"
+description = "Выберите центр в пределах 60 футов. Квадрат со стороной 10 футов на минуту удваивает стоимость пройденного внутри участка."
+tags = ["action.cast"]
+target = "select(point)"
+range = {formula="60", unit="ft"}
+spatial_category = "magic"
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Квадрат рубежа", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+area = {shape="square", radius={formula="5", unit="ft"}, category="magic", duration=60, effect="effect.ward_rough", public_preview=true}
 
 [action.ward_push]
 name = "Толчок рубежа"
@@ -2884,13 +2917,13 @@ steps = [
 [preset.ward_mage]
 stat.song_target.base = true
 name = "Маг рубежа"
-description = "В «Атаках» есть кислотный удар и разовый «Кислотный круг». Может толкать и перемещаться насквозь. В «Действиях» доступны обереги и авторский приём «Страх рубежа». Делит урон оберегов, проверяет концентрацию при потере хитов."
+description = "В «Атаках» есть кислотный удар, круг и линия. В «Тактике» — труднопроходимый квадрат, толчок и перенос. Может ставить обереги, разыгрывать «Страх рубежа», делить урон оберегов и проверять концентрацию."
 appearance = { species="human", outfit="none" }
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.hits.base = 24
 stat.speed.base = 30
-actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_circle", "action.ward_dread"]
+actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_circle", "action.ward_line", "action.ward_square", "action.ward_dread"]
 
 [preset.clay_golem]
 name = "Глиняный голем"
@@ -3192,20 +3225,15 @@ ui = {tab="stats", section="Бой", visibility="conditional", visible_when="sta
 
 [action.shadow_breath]
 name = "Теневое дыхание"
-description = "Действие и один заряд дыхания. ГМ определяет цель в конусе 30 футов. Ловкость СЛ 15, 8к6 некротического урона или половина при успехе."
+description = "Действие и один заряд дыхания. Укажите направление конуса на 30 футов. Каждый внутри бросает Ловкость СЛ 15. Некротический урон 8к6 общий, при успехе половина."
 tags = ["action.cast"]
-target = "select(character)"
-target_when = "condition.can_attack"
-range = {formula="30", unit="ft"}
-spatial_category = "magic"
+target = "select(point)"
 ui = {tab="actions", section="Тактика", view="list"}
-modes.use = {name="Выбрать цель", cost={act=1, dragon_breath=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}, {when="stat.dragon_breath.current > 0", message="Дыхание разряжено. Бросьте перезарядку в начале следующего хода."}]}
+modes.use = {name="Теневое дыхание", cost={act=1, dragon_breath=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}, {when="stat.dragon_breath.current > 0", message="Дыхание разряжено. Бросьте перезарядку в начале следующего хода."}]}
 steps = [
-  {id="target", kind="target", next="save"},
-  {id="save", kind="roll", next="damage", name="Теневое дыхание · Ловкость", formula="1d20 + target.stat.trained_dex.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="15", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="damage", kind="roll", next="impact", name="Урон дыхания", formula="8d6"},
-  {id="impact", kind="call", name="Защита", source="none", target="same", commit="one", candidates=[{id="run", action="action.impact", args={critical=false, kind="'некротический'", amount="if(result.saved, floor(result.damage / 2), result.damage)"}}], next="result"},
-  {id="result", kind="apply", next="done", message="{target.name} · Теневое дыхание, потеря хитов {result.impact.damage}.{result.impact.note}"},
+  {id="target", kind="target", next="damage"},
+  {id="damage", kind="roll", next="cone", name="Урон дыхания", formula="8d6"},
+  {id="cone", kind="call", name="Теневое дыхание", source="none", target="area", area={shape="cone", radius={formula="30", unit="ft"}, angle_deg=53.13010235415598, category="magic", color="#e2a36e"}, commit="each", candidates=[{id="save", action="action.circle_save", args={amount="result.damage", kind="'некротический'", dc=15}}], next="done"},
   {id="done", kind="finish"}
 ]
 
@@ -3223,7 +3251,7 @@ outcomes = [
 
 [preset.shadow_dragon]
 name = "Теневой дракон"
-description = "Игровая адаптация для одной выбранной ГМом цели дыхания. Остальных существ в конусе и особые последствия гибели ГМ разыгрывает за столом."
+description = "Теневое дыхание поражает участников конуса. Особые последствия гибели ГМ разыгрывает за столом."
 kind = "monster"
 folder = "D&D 2024/Драконы"
 stat.hits.base = 110

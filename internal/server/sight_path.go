@@ -102,7 +102,8 @@ func (p sightPass) cuts(t auraPath, region *SceneRegion) []float64 {
 	}
 	if auraPoint(s.From) != auraPoint(s.To) {
 		for _, k := range o.keys {
-			cuts = radialPathCuts(cuts, s, k.center.X, k.center.Y, k.radius, 0, 360)
+			a := AreaEffect{Center: k.center, RadiusMeters: k.radiusM, areaForm: k.form, Heading: k.heading}
+			cuts = a.footprintAt(e.key.scale).pathCuts(cuts, s)
 		}
 	}
 	return cuts

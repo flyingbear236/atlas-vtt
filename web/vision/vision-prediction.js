@@ -91,7 +91,7 @@ function edgeInDisk(e,p,r){
  const half=Math.sqrt(remaining/d),lo=Math.max(0,c-half),hi=Math.min(1,c+half);
  return lo<=hi?[e[0]+lo*dx,e[1]+lo*dy,e[0]+hi*dx,e[1]+hi*dy]:null;
 }
-export function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=1,nearRadius=0,shapeOffset=0){
+export function radialContour(p,r,angle,heading,index,requireAllEvents=false,shapeMode=1,nearRadius=0,shapeOffset=0,footprint){
  if(!finitePoint(p)||!(r>0&&angle>0)||!Number.isFinite(heading))return [];
  const shape=visionShape(Math.min(360,angle),shapeMode,nearRadius,shapeOffset),span=shape.span,start=heading*Math.PI/180-span/2,near=[],events=[];
  diskEdges(index,p,r,near);
@@ -110,7 +110,7 @@ export function radialContour(p,r,angle,heading,index,requireAllEvents=false,sha
   if(requireAllEvents&&events.length>MAX_PUBLIC_RAYS*4)return null;
  }
  events.sort((a,b)=>a-b);
- const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),shapeEvents=shape.events(r);
+ const unique=events.filter((a,i)=>i===0||a-events[i-1]>1e-10),shapeEvents=footprint?.corners||shape.events(r);
  const arc=Math.max(2,Math.ceil(ARC_RAYS*span/TAU)),minArc=Math.ceil(arc*.75);
  const required=unique.length+shapeEvents.length+minArc+1;
  const maxRays=requireAllEvents&&required>MAX_RAYS?MAX_PUBLIC_RAYS:MAX_RAYS;
@@ -130,7 +130,7 @@ export function radialContour(p,r,angle,heading,index,requireAllEvents=false,sha
  const full=span>=TAU,out=full?[]:[{x:p.x,y:p.y}];
  for(let i=0;i<angles.length;i++){
   const a=angles[i];if(i&&a-angles[i-1]<=1e-10||full&&a===span)continue;
-  const x=Math.cos(start+a),y=Math.sin(start+a),limit=shape.mode===1?r:shape.limit(Math.abs(a-span/2),r),d=limit>0?rayLength(index,p,x,y,limit):0;out.push({x:p.x+d*x,y:p.y+d*y});
+  const x=Math.cos(start+a),y=Math.sin(start+a),limit=footprint?Math.min(r,footprint.limit(a)):shape.mode===1?r:shape.limit(Math.abs(a-span/2),r),d=limit>0?rayLength(index,p,x,y,limit):0;out.push({x:p.x+d*x,y:p.y+d*y});
  }
  return out;
 }

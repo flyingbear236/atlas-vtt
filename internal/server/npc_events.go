@@ -44,30 +44,11 @@ func npcStaticBoundary(ss *Session, scene *Scene, a AreaEffect, path auraPath) (
 
 func staticAreaCuts(ss *Session, scene *Scene, a AreaEffect, path auraPath) []float64 {
 	from, to := auraPoint(path.From), auraPoint(path.To)
-	radius := a.radiusWorld(scene)
+	radius := a.extentWorld(scene)
 	if !(radius > 0 && radius <= maxAreaWorldRadius) || !circleBounds(a.Center, radius+1e-8).Intersects(segmentBounds(from, to)) {
 		return nil
 	}
-	cuts := radialPathCuts([]float64{0, 1}, path, a.Center.X, a.Center.Y, radius, 0, 360)
-	g := a.geometry(scene, ss.Ruleset.obstaclePlan)
-	if len(g.contour) > 0 {
-		for i, p := range g.contour {
-			q := g.contour[(i+1)%len(g.contour)]
-			e := obstacleEdge{p.X, p.Y, q.X, q.Y}
-			if e.blocks(from, to) {
-				cuts = append(cuts, crossingEdgeFraction(from, to, e))
-			}
-		}
-		bounds := segmentBounds(from, to)
-		bounds.MinX, bounds.MaxX = min(bounds.MinX, a.Center.X), max(bounds.MaxX, a.Center.X)
-		bounds.MinY, bounds.MaxY = min(bounds.MinY, a.Center.Y), max(bounds.MaxY, a.Center.Y)
-		g.index.within(bounds, func(e obstacleEdge) {
-			origin := Token{X: a.Center.X, Y: a.Center.Y}
-			cuts = auraWallCuts(cuts, e, auraPath{origin, origin}, path)
-		})
-	}
-	slices.Sort(cuts)
-	return slices.Compact(cuts)
+	return a.geometry(scene, ss.Ruleset.obstaclePlan).pathCuts(path)
 }
 
 func npcWalkingSpeed(r *npcRoute, token Token, local []EffectGrant) (float64, error) {

@@ -92,25 +92,28 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			response["rangeMeters"] = meters
 			rangeMeters = meters
 		}
-		if plan.areaCall != nil {
-			area := plan.areaCall.area
-			meters, err := area.radius.meters(run.frame)
-			if err != nil {
-				response["error"] = "Не удалось вычислить радиус"
-				return
+		if selector == "select(point)" {
+			var radius *distancePlan
+			var color string
+			var form areaForm
+			if plan.areaCall != nil {
+				area := plan.areaCall.area
+				radius, color, form = &area.radius, area.color, area.areaForm
+			} else {
+				for _, block := range plan.consequenceBlocks() {
+					if block.area != nil {
+						radius, color, form = block.area.radius, block.area.color, block.area.areaForm
+						break
+					}
+				}
 			}
-			response["radiusMeters"], response["areaColor"] = meters, area.color
-		}
-		for _, block := range plan.atomicConsequenceBlocks() {
-			if block.area != nil {
-				meters, err := block.area.radius.meters(run.frame)
-				if err != nil {
-					response["error"] = "Не удалось вычислить радиус"
+			if radius != nil {
+				meters, err := radius.meters(run.frame)
+				if err != nil || !(form.extent(meters)/a.scene.MapTools.Calibration.MetersPerUnit <= maxAreaWorldRadius) {
+					response["error"] = "Не удалось вычислить допустимый размер области"
 					return
 				}
-				response["radiusMeters"] = meters
-				response["areaColor"] = block.area.color
-				break
+				response["radiusMeters"], response["areaColor"], response["areaForm"] = meters, color, form
 			}
 		}
 	}

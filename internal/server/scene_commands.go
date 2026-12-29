@@ -318,7 +318,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			if len(scene.Areas) > 0 && next.Calibration != old.Calibration {
 				for _, a := range scene.Areas {
-					if next.Calibration.MetersPerUnit <= 0 || a.RadiusMeters/next.Calibration.MetersPerUnit > maxAreaWorldRadius {
+					if next.Calibration.MetersPerUnit <= 0 || a.extent(a.RadiusMeters)/next.Calibration.MetersPerUnit > maxAreaWorldRadius {
 						issue = "Сначала удалите области воздействия"
 						break
 					}

@@ -108,10 +108,9 @@ func mergeSpatialEffects(mechanics *rulesetMechanics, base *ActiveEffects, extra
 	return indexActiveEffects(mechanics, grants, timed)
 }
 
-// Use the same contour as the area's membership/rendering. Unclipped disks
-// need only one analytic segment-distance test, including both endpoints.
+// Check the same path intervals as entry events and terrain.
 func areaIntersectsAction(a AreaEffect, scene *Scene, presets *board.CompiledObstaclePresets, from, to geom.ScenePoint) bool {
-	radius := a.radiusWorld(scene)
+	radius := a.extentWorld(scene)
 	if !(radius > 0 && radius <= maxAreaWorldRadius) {
 		return false
 	}
@@ -127,14 +126,16 @@ func areaIntersectsAction(a AreaEffect, scene *Scene, presets *board.CompiledObs
 		return false
 	}
 	g := a.geometry(scene, presets)
-	if len(g.contour) == 0 {
+	if (a.Shape == "" || a.Shape == "circle") && len(g.index.edges) == 0 {
 		return true
 	}
-	if a.containsPoint(scene, from, presets) || a.containsPoint(scene, to, presets) {
+	if g.contains(from) || g.contains(to) {
 		return true
 	}
-	for i, p := range g.contour {
-		if geom.SegmentsIntersect(from, to, p, g.contour[(i+1)%len(g.contour)]) {
+	path := auraPath{Token{X: from.X, Y: from.Y}, Token{X: to.X, Y: to.Y}}
+	cuts := g.pathCuts(path)
+	for i := 1; i < len(cuts); i++ {
+		if g.contains(auraPoint(path.at(cuts[i]))) || g.contains(auraPoint(path.at((cuts[i-1]+cuts[i])/2))) {
 			return true
 		}
 	}
@@ -192,6 +193,15 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 	}
 	if point.FloorID != floor || scene.Floors[floor].ID == "" || !maptools.ValidMapPoint(point.ScenePoint) {
 		return fmt.Errorf("Цель должна быть на этаже исполнителя")
+	}
+	if plan.aimsArea {
+		if point.ScenePoint == from && r.spatialPrevious == nil {
+			return fmt.Errorf("Укажите направление в стороне от токена исполнителя")
+		}
+		// The click supplies a heading, not a destination. The area applies
+		// its own line of effect from the actor to each recipient.
+		r.spatial = actionSpatialContext{scene, actor, point, true}
+		return nil
 	}
 	eventTarget := plan.selector == "select(character)" && r.callContext != nil && req.TargetTokenID == r.callContext.eventTargetTokenID && req.TargetTokenID != ""
 	if scene.ObstacleSettings.FieldOfView && !eventTarget && !r.areaTarget(req.Target) && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {

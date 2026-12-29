@@ -158,7 +158,7 @@ func (e *visionEye) place(ss *Session, scene *Scene, token Token) {
 	// Use the very same opacity snapshot as the rays, including when a
 	// later boundary has already changed the scene's active areas.
 	for _, k := range e.key.opacity.keys {
-		a := AreaEffect{ID: k.id, FloorID: e.key.floorID, Center: k.center, RadiusMeters: k.radius * e.key.scale}
+		a := AreaEffect{ID: k.id, FloorID: e.key.floorID, Center: k.center, RadiusMeters: k.radiusM, areaForm: k.form, Heading: k.heading}
 		a.Category, a.IgnoreObstacles = k.category, k.ignore
 		if a.containsPoint(scene, e.key.center, ss.Ruleset.obstaclePlan) {
 			return
@@ -314,7 +314,10 @@ func areaInVision(scene *Scene, a AreaEffect, v *peerVision, presets *board.Comp
 		return false
 	}
 	shape := a.geometry(scene, presets).contour
-	r := a.radiusWorld(scene)
+	r := a.extentWorld(scene)
+	if len(shape) == 0 && a.Shape != "" {
+		shape = a.footprint(scene).contour(r)
+	}
 	for _, eye := range v.eyes {
 		p := eye.key.center
 		if eye.radius <= 0 || math.Hypot(p.X-a.Center.X, p.Y-a.Center.Y) > r+eye.radius {

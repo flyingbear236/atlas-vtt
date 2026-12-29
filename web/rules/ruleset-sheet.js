@@ -280,12 +280,13 @@ function previewDistance(spec,snapshot,sourceId){
 }
 
 export function localActionTargeting(snapshot,fields,sourceId,selector,scene){
-  const area=fields.area??fields.outcomes?.find(o=>o.area)?.area??fields.steps?.find(step=>step.kind==='call'&&step.area)?.area;
+  const area=fields.steps?.find(step=>step.kind==='call'&&step.area)?.area??fields.area??fields.outcomes?.find(o=>o.area)?.area??fields.steps?.find(step=>step.area)?.area;
   return {spatial:!!fields.movement||selector==='select(point)'||selector==='select(door)'||fields.range!=null||fields.spatial===true||!!fields.spatial_category||!!fields.target_neighbor||!!(scene&&['select(character)','select(object)'].includes(selector)&&(scene.fieldOfViewEnabled||fields.spatial!==false&&scene.spatialActionsEnabled)),
     ...(scene?{policy:fields}:{}),
     ...(fields.movement?{movement:fields.movement}:{}),
     rangeMeters:previewDistance(fields.range,snapshot,sourceId),
     radiusMeters:previewDistance(area?.radius,snapshot,sourceId),
+    ...(area?.shape?{areaForm:{shape:area.shape,angleDeg:area.angle_deg,widthMeters:area.width_m,category:area.category,ignoreObstacles:area.ignore_obstacles}}:{}),
     areaColor:areaColor(area?.color)};
 }
 
@@ -372,10 +373,10 @@ export class ActionTargetPicker {
     this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
     this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
-    if(selector==='select(point)'&&this.radiusMeters){
-      this.title.textContent=targeting.modeName?'Центр круга · '+targeting.modeName:'Центр круга';
-      this.status.textContent='Выберите точку на карте. Радиус '+this.radiusMeters.toLocaleString('ru-RU',{maximumFractionDigits:3})+' м. Esc — отмена.';
-    }
+    this.areaForm=targeting.areaForm||(this.radiusMeters?{}:null);
+    this.banner.className=['cone','line','square'].includes(this.areaForm?.shape)?'character-action-target-prompt area-aim':'character-action-target-prompt';
+    this.request.modeName=targeting.modeName;
+    if(selector==='select(point)'&&this.areaForm)this.areaAimHint();
     if(this.request.areaTargets)this.admissionHint('Выберите ещё не затронутую цель из исходной области.');
     if(targeting.movement&&selector==='select(point)')this.chooseMovementDestination(action);
     else if(targeting.movement)this.admissionHint('Выберите цель.');
@@ -394,6 +395,18 @@ export class ActionTargetPicker {
     if(message.error){
       this.close('rejected');
       this.onError(actionFeedback(message.error));
+      return true;
+    }
+    if(this.selector==='select(point)'){
+      request.admission=null;
+      this.radiusMeters=message.radiusMeters??this.radiusMeters;
+      this.rangeMeters=message.rangeMeters??this.rangeMeters;
+      this.areaColor=message.areaColor?areaColor(message.areaColor):this.areaColor;
+      if(this.areaForm){
+        this.areaForm={...this.areaForm,...message.areaForm};
+        this.areaAimHint();
+      }
+      this.onChange?.();
       return true;
     }
     const pending=request.pending;
@@ -511,7 +524,17 @@ export class ActionTargetPicker {
 
   chooseDoor(door){if(!this.request||this.selector!=='select(door)')return false;if(!door){this.status.textContent='Выберите дверь.';return true;}return this.submit({...this.request.action,target:{doorId:door.id,floorId:door.floorId}});}
 
-  choosePoint(point){if(!this.request||this.selector!=='select(point)')return false;if(this.request.preparation)return this.confirmPreparation(point);return this.submit({...this.request.action,point});}
+  areaAimHint(){
+    const shape=this.areaForm?.shape,mode=this.request.modeName;
+    const title={cone:'Направление конуса',line:'Направление линии',square:'Центр квадрата'}[shape]||'Центр круга';
+    const aim=shape==='cone'||shape==='line',size=shape==='square'?'Половина стороны':aim?'Длина':'Радиус';
+    const meters=this.radiusMeters?.toLocaleString('ru-RU',{maximumFractionDigits:3});
+    const walls=this.areaForm.category&&!this.areaForm.ignoreObstacles?' Преграды учитываются при подтверждении.':'';
+    this.title.textContent=mode?`${title} · ${mode}`:title;
+    this.status.textContent=this.request.admission&&!meters?'Рассчитываем размер области. Esc — отмена.':`${aim?'Наведите от токена, кликните для подтверждения.':'Выберите точку на карте.'}${meters?` ${size} ${meters} м.`:''}${walls} Esc — отмена.`;
+  }
+
+  choosePoint(point){if(!this.request||this.selector!=='select(point)')return false;if(this.request.preparation)return this.confirmPreparation(point);if(this.areaForm&&this.request.admission&&this.radiusMeters==null)return true;return this.submit({...this.request.action,point});}
 
   updatePreparation(point){
     const p=this.request?.preparation;if(!p)return null;
@@ -540,5 +563,5 @@ export class ActionTargetPicker {
     return this.submit({...this.request.action,radius});
   }
 
-  close(reason='cancelled'){const preparationAction=this.request?.preparation?this.request.action:null;if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaColor='';this.maximumButton.hidden=true;this.preparationCard.hidden=true;if(preparationAction)this.preparationCard.replaceChildren();this.banner.hidden=true;if(preparationAction)this.onPreparationChange?.(preparationAction);this.onChange?.();}
+  close(reason='cancelled'){const preparationAction=this.request?.preparation?this.request.action:null;if(this.request&&journal.enabled('debug','action'))diag('debug','action.target_selection_finished',{scene:this.request.sceneId,outcome:reason});this.request=null;this.spatial=false;this.rangeMeters=null;this.radiusMeters=null;this.areaForm=null;this.areaColor='';this.maximumButton.hidden=true;this.preparationCard.hidden=true;if(preparationAction)this.preparationCard.replaceChildren();this.banner.hidden=true;if(preparationAction)this.onPreparationChange?.(preparationAction);this.onChange?.();}
 }

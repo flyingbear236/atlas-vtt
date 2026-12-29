@@ -10,7 +10,7 @@ import {VisionPredictor,headingDistance,polygonContains} from './vision/vision-p
 import {drawVisionCones,updateConeView} from './vision/vision-cones.js';
 import {DEFAULT_VISION_VISUAL,EntityRevealFades} from './vision/vision-polish.js';
 import {MAP_BACKGROUND,VisionControls,VisionMask,VisibleWalls,visionContains,updateVisionView,visionUIChanged,visionAreaUIChanged,visionInitiativeUIChanged} from './vision/vision.js';
-import {spatialTargetStatus,drawSceneAreas,drawAreaCircle,AreaProjection,AreaBursts,areasAtPoint,areaInspectionLines,traceActionGuide,traceMovementGuide,actionDoorAt,drawActionDoors} from './actions/spatial-actions.js';
+import {spatialTargetStatus,drawSceneAreas,drawAreaShape,aimedArea,directionalArea,areaAimContour,AreaProjection,AreaBursts,areasAtPoint,areaInspectionLines,traceActionGuide,traceMovementGuide,actionDoorAt,drawActionDoors} from './actions/spatial-actions.js';
 import {MapToolsRuntime,settingsOf,gridSpec,drawDimensionGuides,MIN_TOKEN_SIZE,MAX_TOKEN_SIZE} from './map/map-tools.js';
 import {bindCampaignSnapshots} from './session/campaign-snapshot.js';
 import {screenHistory} from './session/screen-history.js';
@@ -3274,7 +3274,8 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
   if(targeting.spatial&&(!actorToken||actorToken.floorId!==currentFloorID)){reject('Выберите токен исполнителя на текущем этаже','local_actor_unavailable');return;}
   if((fields.range||fields.movement||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
   const actionPreview=actionPreviewForSource(snapshot,choice.actionId,source);
-  const staged=!!actionPreview?.staged,admission=actionPreview?.targetAdmission?++nextActionAdmission:undefined;
+  const staged=!!actionPreview?.staged,areaNeedsSize=selector==='select(point)'&&targeting.areaForm&&targeting.radiusMeters==null;
+  const admission=actionPreview?.targetAdmission||areaNeedsSize?++nextActionAdmission:undefined;
   targeting.rangeChecked=actionPreview?.targetRangeChecked;
   if(admission&&targeting.spatial&&selector==='select(character)')targeting.onAdmissions=()=>targetRecheck(sceneId,action);
   const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
@@ -5477,6 +5478,10 @@ function actionGuideStatus(hover){
  const verified=hover?.token&&!uncertain&&request.rangeChecked&&actionTargetPicker.acceptsTarget(target?.characterInstanceId,target?.id);
  const status=spatialTargetStatus(source,target,settings,verified?null:actionTargetPicker.rangeMeters,!!pointMovement);
  if(actionTargetPicker.spatial&&(!source||source.floorId!==currentFloorID||target?.floorId&&target.floorId!==currentFloorID))status.allowed=false;
+ if(directionalArea(actionTargetPicker.areaForm)){
+  if(status.meters===0)return {...status,allowed:false,meters:null,label:'Укажите направление в стороне от токена',hits:[]};
+  return {...status,hits:[]};
+ }
  if(rule&&!status.allowed&&status.meters!==null)status.label='Цель вне дальности';
  if(pointMovement){
   if(!status.allowed)return {...status,label:source?'Точка вне дальности':'Цель недоступна',hits:[]};
@@ -5625,7 +5630,15 @@ function drawSpatialGuide(previewConeDrawn){
    if(!aim.allowed&&!aim.blocked&&!aim.uncertain)options.notice={name:'Прицеливание',text:aim.meters===null||actionTargetPicker.request.movement?aim.label:'Цель вне дальности'};
    if(targetHover.token)options.radius=target.size*camera.scale/2+7;
    const factor=settingsOf(state).calibration?.metersPerUnit;
-   if(actionTargetPicker.radiusMeters&&factor>0)drawAreaCircle(ctx,target.x,target.y,actionTargetPicker.radiusMeters/factor,aim.allowed?actionTargetPicker.areaColor:options.color,camera.scale);
+   if(actionTargetPicker.radiusMeters&&factor>0){
+    const area=aimedArea(actionTargetPicker.areaForm,source,target);
+    if(area){
+     area.radiusMeters=actionTargetPicker.radiusMeters;area.color=aim.allowed?actionTargetPicker.areaColor:options.color;area.visible=true;
+     if(isEditorView()&&state.obstacles?.floorId===currentFloorID)area.contour=areaAimContour(area,factor,state.obstacles.geometry,state.obstaclePresets);
+     drawAreaShape(ctx,area,area.radiusMeters/factor,camera.scale,1,factor);
+     if(aim.allowed&&directionalArea(area)){spatialGuide.hide();return;}
+    }
+   }
    spatialGuide.draw(guideModel(guideScreen(aim.movementFrom||source),guideScreen(aim.movementTo||target),aim.hits,null,options),options);return;
   }
  }
@@ -6204,6 +6217,7 @@ canvas.onpointerdown=e=>{
   if(pointMode||object||door){
    const aim=actionGuideStatus({x,y,token,object,door});
    if(aim.blocked){dirty=true;return;}
+   if(pointMode&&directionalArea(actionTargetPicker.areaForm)&&!aim.allowed&&aim.meters===null){toast(aim.label);dirty=true;return;}
    if(pointMode&&actionTargetPicker.request.movement&&!aim.allowed){toast(aim.label);dirty=true;return;}
   }
   if(token&&(actionTargetPicker.request.movement||actionTargetPicker.request.onAdmissions)){

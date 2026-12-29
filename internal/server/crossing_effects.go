@@ -332,7 +332,7 @@ func projectMovementAreas(ss *Session, scene *Scene, floor string, region *Scene
 		if a.FloorID != floor || a.Paused || !board.HasCrossingEvent(a.CrossingEffects, "move") && !ss.terrainArea(a) {
 			continue
 		}
-		r := a.radiusWorld(scene)
+		r := a.extentWorld(scene)
 		if player && region != nil && !circleBounds(a.Center, r).Intersects(geom.AABB{MinX: region.Left, MinY: region.Top, MaxX: region.Right, MaxY: region.Bottom}) {
 			continue
 		}
@@ -340,7 +340,7 @@ func projectMovementAreas(ss *Session, scene *Scene, floor string, region *Scene
 		if !ok {
 			return movementAreaGuide{}
 		}
-		out.Areas = append(out.Areas, movementAreaHint{ID: a.ID, Revision: a.GeometryRevision, Center: a.Center, RadiusMeters: a.RadiusMeters, Clipped: len(v.Contour) > 0 || v.ReuseContour, Exact: ss.terrainArea(a)})
+		out.Areas = append(out.Areas, movementAreaHint{ID: a.ID, Revision: a.GeometryRevision, Center: a.Center, RadiusMeters: a.extent(a.RadiusMeters), Clipped: len(v.Contour) > 0 || v.ReuseContour, Exact: a.Shape != "" || ss.terrainArea(a)})
 	}
 	if player && region != nil && len(out.Areas) != relevant {
 		copy := *region
@@ -388,17 +388,16 @@ func crossingEdgeFraction(from, to geom.ScenePoint, e obstacleEdge) float64 {
 	return max(0, min(1, min(((e[0]-from.X)*dx+(e[1]-from.Y)*dy)/l, ((e[2]-from.X)*dx+(e[3]-from.Y)*dy)/l)))
 }
 func crossingAreaFraction(a AreaEffect, ss *Session, scene *Scene, from, to geom.ScenePoint) float64 {
-	// Use the clipped contour when present; analytic disk entry otherwise.
 	geometry := a.geometry(scene, ss.Ruleset.obstaclePlan)
-	if len(geometry.contour) > 0 {
-		first := 1.0
-		for i, p := range geometry.contour {
-			q := geometry.contour[(i+1)%len(geometry.contour)]
-			if geom.SegmentsIntersect(from, to, p, q) {
-				first = min(first, crossingEdgeFraction(from, to, obstacleEdge{p.X, p.Y, q.X, q.Y}))
+	if (a.Shape != "" && a.Shape != "circle") || len(geometry.index.edges) > 0 {
+		path := auraPath{Token{X: from.X, Y: from.Y}, Token{X: to.X, Y: to.Y}}
+		cuts := geometry.pathCuts(path)
+		for i := 1; i < len(cuts); i++ {
+			if geometry.contains(auraPoint(path.at(cuts[i-1]))) || geometry.contains(auraPoint(path.at((cuts[i-1]+cuts[i])/2))) {
+				return cuts[i-1]
 			}
 		}
-		return first
+		return 1
 	}
 	dx, dy := to.X-from.X, to.Y-from.Y
 	l := dx*dx + dy*dy

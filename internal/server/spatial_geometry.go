@@ -3,7 +3,6 @@ package server
 import (
 	"math"
 	"slices"
-	"sort"
 
 	"planar/internal/board"
 	geom "planar/internal/geometry"
@@ -283,6 +282,10 @@ func boundedRadialContour(origin geom.ScenePoint, r, start, span float64, budget
 }
 
 func shapedRadialContour(origin geom.ScenePoint, r, start, span float64, budget int, shape *vision.Shape, indices ...*obstacleIndex) []geom.ScenePoint {
+	return limitedRadialContour(origin, r, start, span, budget, shape, nil, nil, indices...)
+}
+
+func limitedRadialContour(origin geom.ScenePoint, r, start, span float64, budget int, shape *vision.Shape, boundary func(float64) float64, corners []float64, indices ...*obstacleIndex) []geom.ScenePoint {
 	if r <= 0 || span <= 0 {
 		return nil
 	}
@@ -322,7 +325,7 @@ func shapedRadialContour(origin geom.ScenePoint, r, start, span float64, budget 
 		// Keep symmetric transition pairs within the per-observer budget.
 		shapeEvents = shapeEvents[:min(len(shapeEvents), 2*max(0, (budget-arcSamples-2)/2))]
 	}
-	eventBudget := max(1, budget-arcSamples-1-len(shapeEvents))
+	eventBudget := max(1, budget-arcSamples-1-len(shapeEvents)-len(corners))
 	if len(angles) > eventBudget {
 		step := (len(angles) + eventBudget - 1) / eventBudget
 		for i := 0; i*step < len(angles); i++ {
@@ -331,6 +334,7 @@ func shapedRadialContour(origin geom.ScenePoint, r, start, span float64, budget 
 		angles = angles[:(len(angles)+step-1)/step]
 	}
 	angles = append(angles, shapeEvents...)
+	angles = append(angles, corners...)
 	count := max(2, int(math.Ceil(float64(arcSamples)*span/vision.FullCircle)))
 	for i := 0; i <= count; i++ {
 		angles = append(angles, span*float64(i)/float64(count))
@@ -351,6 +355,9 @@ func shapedRadialContour(origin geom.ScenePoint, r, start, span float64, budget 
 		if shape != nil {
 			d = shape.Limit(math.Abs(angle-span/2), r)
 		}
+		if boundary != nil {
+			d = min(r, boundary(angle))
+		}
 		if d > 0 {
 			for _, ix := range indices {
 				if len(ix.nodes) > 0 {
@@ -365,38 +372,31 @@ func shapedRadialContour(origin geom.ScenePoint, r, start, span float64, budget 
 
 type cachedAreaGeometry struct {
 	floor    *spatialFloorGeometry
-	center   geom.ScenePoint
-	radius   float64
+	shape    areaFootprint
 	category string
 	index    obstacleIndex
 	contour  []geom.ScenePoint
-	angles   []float64
 }
 
 func (g cachedAreaGeometry) contains(point geom.ScenePoint) bool {
-	if len(g.contour) == 0 || point == g.center {
-		return true
-	}
-	angle := wrapAngle(math.Atan2(point.Y-g.center.Y, point.X-g.center.X))
-	after := sort.SearchFloat64s(g.angles, angle)
-	a, b := g.contour[(after+len(g.contour)-1)%len(g.contour)], g.contour[after%len(g.contour)]
-	return obstacleDeterminant(b.X-a.X, b.Y-a.Y, point.X-a.X, point.Y-a.Y) >= 0 && !g.index.blocks(g.center, point)
+	return g.shape.contains(point) && !g.index.blocks(g.shape.center, point)
 }
 
 func (a AreaEffect) geometry(scene *Scene, presets *board.CompiledObstaclePresets) cachedAreaGeometry {
-	r := a.radiusWorld(scene)
+	r := a.extentWorld(scene)
+	geometry := cachedAreaGeometry{shape: a.footprint(scene), category: a.Category}
 	if a.IgnoreObstacles || a.Category == "" || !(r > 0 && r <= maxAreaWorldRadius) {
-		return cachedAreaGeometry{}
+		return geometry
 	}
 	floor := scene.spatialFloor(a.FloorID, presets)
 	if len(floor.categories) == 0 {
-		return cachedAreaGeometry{}
+		return geometry
 	}
 	spatial := scene.spatialGeometry()
-	if cached, ok := spatial.areas[a.ID]; ok && cached.floor == floor && cached.center == a.Center && cached.radius == r && cached.category == a.Category {
+	if cached, ok := spatial.areas[a.ID]; ok && cached.floor == floor && cached.shape == geometry.shape && cached.category == a.Category {
 		return cached
 	}
-	geometry := cachedAreaGeometry{floor: floor, center: a.Center, radius: r, category: a.Category}
+	geometry.floor = floor
 	floor.areas.within(circleBounds(a.Center, r), func(edge obstacleEdge) {
 		if floor.categories[edge][a.Category] {
 			if _, ok := edgeInDisk(edge, a.Center, r); ok {
@@ -406,11 +406,7 @@ func (a AreaEffect) geometry(scene *Scene, presets *board.CompiledObstaclePreset
 	})
 	if len(geometry.index.edges) > 0 {
 		geometry.index.buildTree()
-		geometry.contour = radialContour(a.Center, r, 0, vision.FullCircle, &geometry.index)
-		geometry.angles = make([]float64, len(geometry.contour))
-		for i, p := range geometry.contour {
-			geometry.angles[i] = wrapAngle(math.Atan2(p.Y-a.Center.Y, p.X-a.Center.X))
-		}
+		geometry.contour = geometry.shape.contour(r, &geometry.index)
 	}
 	if len(spatial.areas) >= maxSceneAreas {
 		clear(spatial.areas)
@@ -424,7 +420,9 @@ func (a AreaEffect) geometry(scene *Scene, presets *board.CompiledObstaclePreset
 type opaqueAreaKey struct {
 	id       string
 	center   geom.ScenePoint
-	radius   float64
+	radiusM  float64
+	form     areaForm
+	heading  float64
 	category string
 	ignore   bool
 	visible  bool
@@ -434,6 +432,7 @@ type cachedOpacityGeometry struct {
 	prediction       *visionPredictionGeometry
 	publicPrediction bool
 	floor            *spatialFloorGeometry
+	scale            float64
 	keys             []opaqueAreaKey
 	index            obstacleIndex
 }
@@ -442,16 +441,17 @@ func (scene *Scene) opacityGeometry(floorID string, presets *board.CompiledObsta
 	floor := scene.spatialFloor(floorID, presets)
 	spatial := scene.spatialGeometry()
 	cached := spatial.opacity[floorID]
+	scale := scene.MapTools.Calibration.MetersPerUnit
 	var keys []opaqueAreaKey
 	for _, a := range scene.Areas {
 		if a.FloorID == floorID && a.BlocksVision && !a.Paused {
-			keys = append(keys, opaqueAreaKey{a.ID, a.Center, a.radiusWorld(scene), a.Category, a.IgnoreObstacles, a.Visible})
+			keys = append(keys, opaqueAreaKey{a.ID, a.Center, a.RadiusMeters, a.areaForm, a.Heading, a.Category, a.IgnoreObstacles, a.Visible})
 		}
 	}
-	if cached != nil && cached.floor == floor && slices.Equal(cached.keys, keys) {
+	if cached != nil && cached.floor == floor && cached.scale == scale && slices.Equal(cached.keys, keys) {
 		return cached
 	}
-	next := &cachedOpacityGeometry{floor: floor, keys: keys, publicPrediction: !floor.privateVision}
+	next := &cachedOpacityGeometry{floor: floor, keys: keys, scale: scale, publicPrediction: !floor.privateVision}
 	for _, key := range keys {
 		if !key.visible {
 			next.publicPrediction = false
@@ -465,7 +465,7 @@ func (scene *Scene) opacityGeometry(floorID string, presets *board.CompiledObsta
 		}
 		contour := a.geometry(scene, presets).contour
 		if len(contour) == 0 {
-			contour = radialContour(a.Center, a.radiusWorld(scene), 0, vision.FullCircle)
+			contour = a.footprint(scene).contour(a.extentWorld(scene))
 		}
 		if len(floor.vision.edges)+len(next.index.edges)+len(contour) <= predictionEdgeLimit {
 			smoke = append(smoke, contour)

@@ -13,6 +13,7 @@ import (
 
 type compiledAction struct {
 	areaCall                    *actionCall
+	aimsArea                    bool
 	movementLink                bool
 	linkRelease                 bool
 	impacts                     []impactCall
@@ -559,6 +560,20 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 				return nil, err
 			}
 			plan.outcomes = append(plan.outcomes, b)
+		}
+		var centeredArea bool
+		if plan.areaCall != nil {
+			plan.aimsArea = plan.areaCall.area.aims()
+			centeredArea = !plan.aimsArea
+		}
+		eachItemConsequence(plan, func(block actionConsequences, _ bool) {
+			if block.area != nil {
+				plan.aimsArea = plan.aimsArea || block.area.aims()
+				centeredArea = centeredArea || !block.area.aims()
+			}
+		})
+		if plan.aimsArea && (plan.selector != "select(point)" || plan.movement != nil || centeredArea) {
+			return nil, fmt.Errorf("%s: конус и линия требуют выбора направления отдельным действием", owner)
 		}
 		if plan.reaction != nil && !reactionFrameSupported(plan) {
 			return nil, fmt.Errorf("%s: unsupported reaction action", owner)
