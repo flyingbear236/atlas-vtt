@@ -331,7 +331,11 @@ func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
 	order.Next = &goal
 	scene.NPCOrders[id] = order
 	t := scene.Tokens[id]
-	r.nextPath, _ = scene.searchNPCPath(r.ss, r.floor, order.Goal.Point, goal.Point, scene.npcBoundary(t), nil, r.ss.movementPassages(t.CharacterInstanceID, "move"))
+	passage := r.ss.movementPassages(t.CharacterInstanceID, "move")
+	r.nextPath, _ = scene.searchNPCPath(r.ss, r.floor, order.Goal.Point, goal.Point, scene.npcBoundary(t), nil, passage)
+	if r.step.phase != "move" {
+		r.step.passage = passage
+	}
 	s.refreshNPCNextStep(r, r.step.start)
 	s.changeNPCPlan(r)
 	s.dirty = true
@@ -447,6 +451,11 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		return
 	}
 	key := npcGeometry(ss, scene, t.FloorID)
+	// A later waypoint or a queued leg may rely on a grant even if the
+	// current leg is clear. Rebuild both paths when that grant changes.
+	if !repath && len(oldStep.passage) != 0 && !slices.Equal(oldStep.passage, ss.movementPassages(t.CharacterInstanceID, "move")) {
+		repath = true
+	}
 	if repath || r.geometry != key || r.floor != t.FloorID {
 		r.floor, r.geometry = t.FloorID, key
 		r.destination = order.Goal
@@ -542,6 +551,9 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		s.scheduleNPCDecision(ss, scene, t.ID, at.Add(50*time.Millisecond), "")
 		return
 	}
+	if r.step.phase != "move" && len(r.nextPath) != 0 {
+		r.step.passage = ss.movementPassages(t.CharacterInstanceID, "move")
+	}
 	r.step = r.withEffectDeadline(r.step)
 	r.committed = npcAnchor(t)
 	heap.Push(&s.npcEvents, r)
@@ -583,6 +595,7 @@ func (s *Server) checkpointNPC(r *npcRoute, at time.Time, publish bool, boundary
 	scene := r.scene
 	old := scene.Tokens[r.tokenID]
 	next := scene.tokenAt(r.tokenID, at)
+	next = r.checkpointBeforeWall(r.step, next)
 	if r.step.phase == "wait" || r.step.phase == "turn" {
 		s.markTokenPose(r.ss, scene, r.tokenID)
 	}

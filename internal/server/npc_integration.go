@@ -1027,11 +1027,11 @@ func npcTimingChanged(r *npcRoute, t Token) bool {
 	} else if step.clock {
 		return true
 	}
+	if (step.phase == "move" || len(r.nextPath) != 0) && !slices.Equal(step.passage, r.ss.movementPassages(t.CharacterInstanceID, "move")) {
+		return true
+	}
 	if step.phase != "move" {
 		return false
-	}
-	if !slices.Equal(step.passage, r.ss.movementPassages(t.CharacterInstanceID, "move")) {
-		return true
 	}
 	speed, err := npcWalkingSpeed(r, t, step.local)
 	return err != nil || speed != step.speed

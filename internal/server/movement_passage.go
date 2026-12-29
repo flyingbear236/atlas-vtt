@@ -120,5 +120,10 @@ func (ss *Session) movementPassages(cid, reason string) passageRules {
 }
 
 func (ss *Session) movementLimits(t Token, reason string) tokenMovementLimits {
-	return tokenMovementLimits{presets: ss.Ruleset.obstaclePlan, passage: ss.movementPassages(t.CharacterInstanceID, reason)}
+	limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
+	// A point aura carries its author's character ID for attribution only.
+	if t.ID != "" {
+		limits.passage = ss.movementPassages(t.CharacterInstanceID, reason)
+	}
+	return limits
 }

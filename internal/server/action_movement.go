@@ -249,15 +249,23 @@ func (scene *Scene) ruleMovementPrefix(floor string, from, to geom.ScenePoint, l
 		return to
 	}
 	lo, hi := 0.0, 1.0
+	last := from
 	for range 24 {
 		mid := (lo + hi) / 2
-		if scene.movementAllowed(floor, from, ruleMovementPoint(from, to, mid), limits) {
+		point := ruleMovementPoint(from, to, mid)
+		switch scene.movementIssue(floor, from, point, limits) {
+		case "":
+			last = point
 			lo = mid
-		} else {
+		case movementPlacementIssue:
+			// A passable edge is not a destination, but it does not
+			// bound the traversable prefix of the remaining route.
+			lo = mid
+		default:
 			hi = mid
 		}
 	}
-	return ruleMovementPoint(from, to, lo)
+	return last
 }
 
 func ruleMovementPoint(from, to geom.ScenePoint, fraction float64) geom.ScenePoint {

@@ -5298,7 +5298,10 @@ function resize(){
  // The right dock crops the stage. Only a resize of the whole workspace
  // should move the camera or change the reference point for saved views.
  const frame={w:Math.max(1,$('workspace').getBoundingClientRect().width),h:next.h};
- if(next.w===viewport.w&&next.h===viewport.h&&frame.w===workspaceSize.w&&
+ // On narrow screens the dock overlays the stage. Keep movement notices
+ // inside the visible part without changing the map or the pointer ray.
+ next.cardWidth=Math.min(next.w,frame.w-$('sceneDock').offsetWidth);
+ if(next.w===viewport.w&&next.h===viewport.h&&frame.w===workspaceSize.w&&next.cardWidth===viewport.cardWidth&&
     next.pixelWidth===viewport.pixelWidth&&next.pixelHeight===viewport.pixelHeight)return;
  processMapPan();
  if(sceneCameraInitialized&&(frame.w!==workspaceSize.w||frame.h!==workspaceSize.h)){
@@ -5553,7 +5556,7 @@ function actionGuideStatus(hover){
    const allowed=status.meters>=.001&&canMoveTokenSegment(state,currentFloorID,rule.kind==='place'?target:source,target,{});
    return {...status,allowed,label:allowed?status.label:'Выберите доступную точку',movementFrom:source,movementTo:target,hits:[]};
   }
-  if(rule.kind==='walk')return actionMovementForecast(source,target,status,hasMovementPassage(state,source));
+  if(rule.kind==='walk')return actionMovementForecast(source,target,status,rule.kind);
   const occupied=occupiedMovementPoint(source,target);
   const allowed=status.meters>=.001&&!occupied&&canMoveTokenSegment(state,currentFloorID,target,target,{});
   return {...status,allowed,label:occupied?'Место занято':allowed?status.label:'Выберите доступную точку',hits:[]};
@@ -5566,16 +5569,21 @@ function actionGuideStatus(hover){
   if(gap>0&&factor>0){
    const reach=rule.distance_m/factor;
    const distance=rule.kind==='push'?reach:-Math.min(reach,Math.max(0,gap-(source.size+target.size)/2));
-   return actionMovementForecast(target,{x:target.x+distance*dx/gap,y:target.y+distance*dy/gap},status);
+   return actionMovementForecast(target,{x:target.x+distance*dx/gap,y:target.y+distance*dy/gap},status,rule.kind);
   }
  }
  return {...status,...trace,uncertain};
 }
-function actionMovementForecast(from,to,status,passage=false){
+function actionMovementForecast(from,to,status,kind){
+ const passage=kind==='walk'&&hasMovementPassage(state,from);
  const {point,clipped}=straightTokenMovement(state,currentFloorID,from,to,{ignoreObstacles:passage});
+ // A forced target can have private push/pull grants. A local wall hit
+ // cannot establish its actual endpoint or veto the server's admission.
+ const verifyPassage=passage?tokenPathHitsObstacle(state,currentFloorID,from,point):
+  kind!=='walk'&&clipped&&tokenPathHitsObstacle(state,currentFloorID,from,to);
  const length=spatialTargetStatus(from,point,settingsOf(state)).meters;
  const occupied=occupiedMovementPoint(from,point);
- return {...status,allowed:length>=.001&&!occupied,label:occupied?'Место занято':length<.001?'Нет доступного отрезка':passage&&tokenPathHitsObstacle(state,currentFloorID,from,point)?'Проход определит сервер':status.label,
+ return {...status,allowed:verifyPassage||length>=.001&&!occupied,verifyPassage,label:occupied?'Место занято':length<.001?'Нет доступного отрезка':status.label,
   movementFrom:from,movementTo:point,modified:clipped,hits:[]};
 }
 let movementNotice=null,movementNoticeTimer;
@@ -5625,7 +5633,7 @@ function drawPreparedZones(){
 }
 function drawSpatialGuide(previewConeDrawn){
  const g=drag,status=g?.movementStatus;
- const options={width:viewport.w,height:viewport.h,tokens:guideTokenBounds};
+ const options={width:viewport.w,height:viewport.h,cardWidth:viewport.cardWidth,tokens:guideTokenBounds};
  if(!isEditorView())options.visible=p=>guidePointVisible({x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale});
  if(g?.combat&&(g.moved||g.blockedPreview)&&status&&state?.tokens?.[g.id]&&g.floorId===currentFloorID){
   const from=g.combat.from,a=guideScreen(from),b=guideScreen(g),token=state.tokens[g.id],r=Math.max(8,token.size*camera.scale/2);
@@ -5697,6 +5705,8 @@ function drawSpatialGuide(previewConeDrawn){
     aim.allowed=false;aim.label='Действие недоступно для этого объекта';aim.meters=null;
    }else if(targetHover.token&&!actionTargetPicker.acceptsTarget(target.characterInstanceId,target.id)){
     aim.allowed=false;aim.label='Цель недоступна';aim.meters=null;
+   }else if(aim.verifyPassage){
+    options.notice={name:'Перемещение',text:'Проход определит сервер',uncertain:true};
    }
    options.aim=true;options.startRadius=source.size*camera.scale/2;
    options.color=options.notice?paint.warning:!aim.allowed?paint.bad:aim.modified?paint.warning:paint.ok;

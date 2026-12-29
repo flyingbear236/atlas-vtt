@@ -321,14 +321,6 @@ func (b *effectClockBatch) payManeuverSpan(scene *Scene, from Token, goal float6
 			return m.Fraction, nil
 		}
 		goal = min(actual, math.Nextafter(goal, m.Fraction))
-		if !m.IgnoreObstacles && scene.ObstacleSettings.Collisions &&
-			len(b.ss.movementPassages(from.CharacterInstanceID, m.movementReason())) != 0 &&
-			scene.obstacleIndex(scene.Floors[from.FloorID], b.ss.Ruleset.obstaclePlan).containsPoint(auraPoint(m.Path.at(goal))) {
-			// A budget cut can land exactly on a passable edge. Keep
-			// the last valid checkpoint and its already confirmed debit.
-			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+movementPlacementIssue)
-			return m.Fraction, nil
-		}
 		amount = available
 	}
 	cumulative, err := ceilManeuverCost(amount)
@@ -472,6 +464,11 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		limits := b.ss.movementLimits(from, cause)
 		limits.ignoreObstacles = m.IgnoreObstacles
 		if issue := scene.movementIssue(from.FloorID, auraPoint(from), auraPoint(end), limits); issue != "" {
+			// Reject an impossible first stop before committing action costs.
+			// A resumed maneuver keeps its prior consequences and payments.
+			if m.Version == 0 && len(m.Stops) == 0 {
+				return from, fmt.Errorf("%s", issue)
+			}
 			m.Stopped = true
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+issue)
 			return from, b.validateAuraMove()
@@ -485,11 +482,20 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		}
 		followers, err := b.ss.linkedPaths(scene, from, auraPoint(end), b.clockTime, false, areaID)
 		if err != nil {
+			if m.Version == 0 && len(m.Stops) == 0 {
+				return from, err
+			}
 			m.Stopped = true
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
 			return from, b.validateAuraMove()
 		}
-		start := m.Fraction
+		start, paid, raw := m.Fraction, m.Paid, m.RawCost
+		checkStop := len(limits.passage) != 0 && !limits.ignoreObstacles && scene.ObstacleSettings.Collisions && m.Resource != ""
+		var resources map[string]defs.StatValue
+		if checkStop {
+			// WithResourceCurrent replaces the map on every debit.
+			resources = b.ss.CharacterInstances[m.movementPayer(from)].ResourceCurrent
+		}
 		actual := goal
 		if areaID != "" {
 			m.Fraction = goal
@@ -500,6 +506,18 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 			return from, err
 		}
 		end = m.Path.at(actual)
+		// Check the actual stop after all terrain spans. The budget can
+		// expire exactly between spans, even without a partial span.
+		if actual < goal && actual > start && checkStop && scene.obstacleIndex(scene.Floors[from.FloorID], limits.presets).containsPoint(auraPoint(end)) {
+			if paid != m.Paid {
+				payer := b.ss.CharacterInstances[m.movementPayer(from)]
+				payer.ResourceCurrent = resources
+				b.stage(payer)
+			}
+			m.Fraction, m.Paid, m.RawCost = start, paid, raw
+			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+movementPlacementIssue)
+			return from, b.validateAuraMove()
+		}
 		if actual < goal && len(followers) != 0 {
 			followers, err = b.ss.followerPaths(scene, from, auraPoint(end), b.clockTime, false)
 			if err != nil {

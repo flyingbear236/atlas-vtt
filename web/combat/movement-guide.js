@@ -188,7 +188,7 @@ export class SpatialGuide {
    m.colors.forEach((c,j)=>svg(mark.rings,'circle',{r:6,stroke:c,pathLength:n,'stroke-dasharray':`1 ${n-1}`,'stroke-dashoffset':-j}));
   }
  }
- draw(model,{width,height,aim=false,color,radius=0,startRadius=0,cone='',tokens,exit,visible,paused}){
+ draw(model,{width,height,cardWidth=width,aim=false,color,radius=0,startRadius=0,cone='',tokens,exit,visible,paused}){
   if(this.root.hidden)this.root.hidden=false;
   const {a,b,markers,cards,contact,first,stop,notice}=model;
   const end=stop||b;
@@ -239,7 +239,7 @@ export class SpatialGuide {
   }
   const bounds=tokens?.()||[];
   if(radius)bounds.push(around(b,radius+4));
-  for(const {card,x,y,end} of layoutMovementCards(model,width,height,bounds)){
+  for(const {card,x,y,end} of layoutMovementCards(model,cardWidth,height,bounds)){
    card.slot.placed=true;
    const {node,leader}=card.slot;
    node.style.transform=`translate(${Math.round(x)}px,${Math.round(y)}px)`;node.style.visibility='visible';

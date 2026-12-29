@@ -155,9 +155,16 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 		}
 	}
 	to = path.at(fraction)
-	if len(limits.passage) != 0 && scene.ObstacleSettings.Collisions &&
-		scene.obstacleIndex(scene.Floors[from.FloorID], limits.presets).containsPoint(auraPoint(to)) {
-		return npcRouteStep{}, fmt.Errorf("%s", movementBlockedIssue)
+	if fraction < 1 && len(limits.passage) != 0 && scene.ObstacleSettings.Collisions {
+		// An effect on a crossed edge splits a valid leg. Commit the first
+		// free pose on the new side, so the next leg cannot repeat the hit.
+		index := scene.obstacleIndex(scene.Floors[from.FloorID], limits.presets)
+		// Probe locally. A bisection over the rest of the leg can land
+		// on another wall and skip everything between the two crossings.
+		for delta := 0x1p-52; fraction < 1 && index.containsPoint(auraPoint(to)); delta *= 2 {
+			fraction = min(1, fraction+delta)
+			to = path.at(fraction)
+		}
 	}
 	step := npcRouteStep{path: auraPath{from, to}, start: start, end: start.Add(npcStepDuration(distance*fraction, speed)), phase: "move", speed: speed, local: grants, passage: limits.passage}
 	for _, h := range hits {
@@ -269,6 +276,21 @@ func (r *npcRoute) nextEffectDeadline(step npcRouteStep) time.Time {
 	return deadline
 }
 
+// A clock, save or manual takeover can interrupt a legal crossing exactly
+// on an edge. Leaving an edge is always legal, so never save that pose.
+func (r *npcRoute) checkpointBeforeWall(step npcRouteStep, next Token) Token {
+	if step.phase != "move" || len(step.passage) == 0 || !r.scene.ObstacleSettings.Collisions {
+		return next
+	}
+	presets := r.ss.Ruleset.obstaclePlan
+	if r.scene.obstacleIndex(r.scene.Floors[next.FloorID], presets).containsPoint(auraPoint(next)) {
+		from := auraPoint(step.path.From)
+		p := r.scene.ruleMovementPrefix(next.FloorID, from, auraPoint(next), tokenMovementLimits{presets: presets, passage: step.passage})
+		next.X, next.Y = p.X, p.Y
+	}
+	return next
+}
+
 func (r *npcRoute) withEffectDeadline(step npcRouteStep) npcRouteStep {
 	step.phaseEnd = step.end
 	deadline := r.nextEffectDeadline(step)
@@ -277,7 +299,7 @@ func (r *npcRoute) withEffectDeadline(step npcRouteStep) npcRouteStep {
 	}
 	step.clock = true
 	if deadline.Before(step.end) {
-		step.path.To = step.pose(deadline)
+		step.path.To = r.checkpointBeforeWall(step, step.pose(deadline))
 		step.end = deadline
 		step.hits, step.contacts = nil, nil
 	}
