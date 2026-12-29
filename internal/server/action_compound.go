@@ -186,8 +186,10 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		readRolls = len(previous.Rolls)
 	}
 	if previous != nil && previous.Call != nil && previous.Call.Boundary == nil {
-		if r.audience.session.Ruleset.actionPlans[req.ActionID].objectAnchor {
-			// The object may have moved or been damaged during victim selection.
+		plan := r.audience.session.Ruleset.actionPlans[req.ActionID]
+		if plan.objectAnchor || plan.dropsItem && !previous.LossCommitted {
+			// Recheck the parent before a resumed child can commit damage.
+			// The anchor or the landing layer may have changed during the wait.
 			var err error
 			out, err = r.execute(req, previous, nil, frame)
 			if err != nil {
@@ -235,6 +237,7 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		}
 		input = nil
 	}
+	var pendingLoss *actionCallState
 	for out.progress != nil && out.progress.Call != nil {
 		parent := out.progress
 		if parent.Call.Boundary != nil {
@@ -318,6 +321,10 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 			return out, errActionProgressGone
 		}
 		candidate := step.call.candidates[selected]
+		consumes := childReq.SourceID != "" && r.audience.session.Ruleset.actionPlans[childReq.ActionID].consumesItem
+		if consumes && r.audience.session.itemBusy(childReq.CharacterID, childReq.SourceID, r.rootID) {
+			return out, errItemBusy
+		}
 		childFrame.grantedSource = frame.grantedSource && step.call.source == "same" && childReq.SourceID == parent.Request.SourceID
 		if candidate.inheritedObjects != nil && !childFrame.grantedSource {
 			return out, fmt.Errorf("configured source or target unavailable")
@@ -377,7 +384,12 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 				r.completed = len(r.commits)
 			}
 		}
-		if waiting {
+		if waiting && publishedLoss && call.Done+1 == call.Count && plan.dropsAfter(step) {
+			// The hit is committed. Land the item in this same transaction,
+			// before handing the outstanding loss check to its recipient.
+			pendingLoss = child.progress.Call
+			pendingLoss.Candidate = childReq.ActionID
+		} else if waiting {
 			call.Child = child.progress
 			parent.Status = "waiting"
 			return out, nil
@@ -426,16 +438,42 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		}
 		call.Child, call.Candidate = nil, ""
 		call.Done++
+		// After the last child consumes the wrapper's own item, a bare finish
+		// has no reads or writes. Reopening the missing source would turn a
+		// successful, committed use into a spurious interruption.
+		if consumes && call.Done == call.Count && childReq.SourceID == req.SourceID && child.Plan != nil {
+			last := plan.steps[step.next]
+			if last.kind == "finish" && last.program == nil && len(last.outputs) == 0 && len(last.locals) == 0 &&
+				slices.ContainsFunc(child.Plan.Operations, func(op ActionOperation) bool {
+					return op.Kind == "consume" && op.Instance.CharacterID == req.CharacterID && op.Instance.ItemID == req.SourceID
+				}) {
+				r.limits.Ops++
+				if r.limits.Ops > maxCompoundOps {
+					return out, fmt.Errorf("compound operation limit exceeded")
+				}
+				parent.Call, parent.Step, parent.StepID = nil, step.next, last.id
+				parent.complete(last)
+			}
+		}
 	}
 	if p := out.progress; p != nil && p.Status == "completed" && out.Plan != nil && !p.LossCommitted {
-		if losses := r.lossResponses(p, out.Plan); len(losses) > 0 {
+		if pendingLoss == nil {
+			if losses := r.lossResponses(p, out.Plan); len(losses) > 0 {
+				pendingLoss = &actionCallState{Count: len(losses), Loss: losses, Sum: "0"}
+			}
+		}
+		if pendingLoss != nil {
 			if err := r.checkpoint(req, out, frame, readRolls); err != nil {
 				return out, err
 			}
 			r.completed = len(r.commits)
 			p.LossCommitted = true
 			p.DelegatedShot = p.DelegatedShot || out.projectileAim != nil
-			p.Call = &actionCallState{Count: len(losses), Loss: losses, Sum: "0"}
+			p.Call = pendingLoss
+			if pendingLoss.Child != nil {
+				p.Status = "waiting"
+				return resultForCall(p), nil
+			}
 			return r.advanceLoss(p, frame, nil)
 		}
 	}
@@ -768,6 +806,9 @@ func projectActionCall(a actionAudience, root, current *actionProgress, call *ac
 	for _, candidate := range call.candidates {
 		child := session.Ruleset.actionPlans[candidate.actionID]
 		allowed := func(sourceID string) bool {
+			if sourceID != "" && child.consumesItem && session.itemBusy(actor.ID, sourceID, root.ID) {
+				return false
+			}
 			return child.callOnly || slices.Contains(granted, ActionSource{ActionID: candidate.actionID, SourceID: sourceID})
 		}
 		option := actionCallCandidateView{ID: candidate.id, Name: candidate.name}
@@ -904,7 +945,7 @@ func validateActionCallState(plans map[string]compiledAction, root, frame *actio
 			return validateActionCallState(plans, root, call.Child, depth+1)
 		}
 		if frame.LossCommitted || len(call.Loss) != 0 {
-			if !frame.validLossCall(plan) {
+			if !frame.validLossCall(plan, plans) {
 				return fmt.Errorf("invalid saved loss response")
 			}
 			return validateActionCallState(plans, root, call.Child, depth+1)

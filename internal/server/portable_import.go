@@ -889,6 +889,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			fail(w, http.StatusConflict, "Состояние кампании изменилось: повторите проверку")
 			return
 		}
+		itemErr := ss.validateGroundItems(snapshot.Ruleset)
 		changes, obstacleErr := planPortableObstacles(ss, archive.Obstacles, snapshot.Ruleset)
 		for _, change := range changes {
 			snapshot.Preview.ObstacleScenes = append(snapshot.Preview.ObstacleScenes, archive.Obstacles.Scenes[change.id].Name)
@@ -898,6 +899,13 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			snapshot.Preview.ReplacementImpact = planRulesetImpact(ss, snapshot.Ruleset, snapshot.RemovedCharacters, snapshot.RemovedOverlays, archive.Draft)
 		}
 		s.mu.Unlock()
+		if itemErr != nil {
+			if apply {
+				fail(w, http.StatusConflict, itemErr.Error())
+				return
+			}
+			snapshot.Preview.Errors = append(snapshot.Preview.Errors, portableImportIssue{Message: itemErr.Error()})
+		}
 		if obstacleErr != nil {
 			if apply {
 				fail(w, http.StatusConflict, obstacleErr.Error())
@@ -991,6 +999,10 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 			return
 		}
 		var impact *rulesetReplacementImpact
+		if err := ss.validateGroundItems(next.Ruleset); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
 		obstacleChanges, err := planPortableObstacles(ss, archive.Obstacles, next.Ruleset)
 		if err != nil {
 

@@ -461,6 +461,7 @@
  .table-location{max-width:26vw}
  #sceneTabs .scene-tab{padding-inline:11px}
  #workspace #sceneDock{z-index:26;position:absolute;top:0;right:0;bottom:0;box-shadow:-5px 0 16px var(--shadow-ink);max-width:calc(100% - 20px)}
+ #app:has(#sceneDock[data-panel=sheet]:not([hidden])) ~ .dice-total-overlay.dice-message-only{z-index:34}
 
  .campaign-home-head-actions{justify-content:flex-end}
  .table-header .header-menu[open]{z-index:20}

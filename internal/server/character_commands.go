@@ -416,7 +416,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 		if index < 0 {
 			return fmt.Errorf("inventory item %q not found", command.ItemID)
 		}
-		if session.itemBusy(c.ID, command.ItemID) {
+		if session.itemBusy(c.ID, command.ItemID, "") {
 			return errItemBusy
 		}
 		c = ownCharacterInventory(c, registry)
@@ -503,7 +503,7 @@ func applyCharacterCommand(session *Session, member *Member, sceneID string, com
 			return fmt.Errorf("inventory item %q not found", command.ItemID)
 		}
 		if items[index].Equipped != *command.Equipped {
-			if session.itemBusy(instance.ID, command.ItemID) {
+			if session.itemBusy(instance.ID, command.ItemID, "") {
 				return errItemBusy
 			}
 			instance = ownCharacterInventory(instance, registry)

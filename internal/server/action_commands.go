@@ -387,7 +387,7 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	if err := a.validateSpatialRequest(req); err != nil {
 		return nil, err
 	}
-	if plan.consumesItem && req.SourceID != "" && session.itemBusy(req.CharacterID, req.SourceID) {
+	if plan.consumesItem && req.SourceID != "" && session.itemBusy(req.CharacterID, req.SourceID, "") {
 		return nil, errItemBusy
 	}
 

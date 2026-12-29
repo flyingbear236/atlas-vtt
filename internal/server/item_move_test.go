@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -159,7 +161,13 @@ func TestItemMoveCount(t *testing.T) {
 	rs := r1Import(t, r1Read(t, "testdata/cs2/single-shot.toml")+`
 [object.berry]
 name="Ягода"
-actions=["action.eat"]
+actions=["action.eat", "action.snack"]
+[action.snack]
+name="Перекусить"
+steps=[
+  {id="bite",kind="call",name="Ягода",source="same",target="none",commit="each",candidates=[{id="one",action="action.eat"}],next="done"},
+  {id="done",kind="finish"}
+]
 [action.eat]
 name="Съесть ягоду"
 consume="source"
@@ -193,6 +201,19 @@ equipped=true
 	itemCommand(t, f, "bob", eat, true)
 	if len(ss.CharacterInstances["shooter"].Inventory) != 2 || len(ss.CharacterInstances["target"].Inventory) != 1 || len(sc.Elements) != 0 {
 		t.Fatal("count mismatch")
+	}
+	dndStartCombat(t, f)
+	snack := &ActionExecutionRequest{ActorTokenID: "token-a", CharacterID: "shooter", SourceID: "second", ActionID: "snack"}
+	sc.Preparations = []preparedAction{{Request: *snack, Reserved: map[string]int64{"seconds": 1}}}
+	if _, err := r1Prepare(f, "alice", snack, nil); !errors.Is(err, errItemBusy) {
+		t.Fatal("nested consumption ignored the reservation")
+	}
+	sc.Preparations = nil
+	if p := checkCommand(t, f, "alice", snack, nil); p.Status != "completed" {
+		t.Fatal("unreserved item unavailable")
+	}
+	if _, ok := findInventoryItem(ss.CharacterInstances["shooter"], "second"); ok {
+		t.Fatal("nested consumption kept the berry")
 	}
 }
 
@@ -250,6 +271,13 @@ func TestItemMoveGround(t *testing.T) {
 	if groundItem(sc.Elements[e.ID]) == nil {
 		t.Fatal("ground item missing after reopen")
 	}
+	if ss.sceneRemovalIssue(sc.ID) == "" {
+		t.Error("scene removal would discard the dropped weapon")
+	}
+	withoutGun := r1Import(t, "[stat.hp]\ndefault=10\n")
+	if _, _, err := prepareRulesetInstall(ss, withoutGun); err == nil || !strings.Contains(err.Error(), e.Name) {
+		t.Errorf("replacement would orphan the dropped weapon: %v", err)
+	}
 	itemCommand(t, f, "alice", drop, true)
 	take := Command{TokenID: "victim", CharacterID: "target", ItemMove: "take", Element: SceneElement{ID: e.ID}}
 	itemCommand(t, f, "alice", take, false)
@@ -277,6 +305,9 @@ func TestItemMoveGround(t *testing.T) {
 	n, _ := numericItemField(reg.itemBindings(item), []string{"stock", "loaded"})
 	if n.Integer() != 24 {
 		t.Fatal("reload reset magazine", n)
+	}
+	if why := ss.sceneRemovalIssue(sc.ID); why != "" {
+		t.Fatal("pickup left a scene lock", why)
 	}
 }
 
@@ -437,6 +468,49 @@ func TestWorkingDNDItemThrow(t *testing.T) {
 	if checkCommand(t, f, "alice", nil, cancel).Status != "cancelled" || len(sc.Elements) != 0 {
 		t.Fatal("cancelled throw")
 	}
+	// A paused child must not finish the attack if the parent can no
+	// longer place the item or reach the chosen token.
+	for _, invalid := range []string{"layer", "range"} {
+		f.rng.next, f.rng.values = 0, []int{17, 1}
+		r1Resource(f, "skeleton", "hp", 13)
+		p = checkCommand(t, f, "alice", req, nil)
+		p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
+		if p.Status != "waiting" || f.rng.next != 1 {
+			t.Fatal("missing damage roll")
+		}
+		reply := checkReply(t, checkViewFor(f, p, "alice"), "", "")
+		victim := sc.Tokens["victim"]
+		layers := maps.Clone(sc.Layers)
+		if invalid == "layer" {
+			for key, layer := range sc.Layers {
+				if layer.Kind == layerKindVisual {
+					layer.Visible = false
+					sc.Layers[key] = layer
+				}
+			}
+		} else {
+			next := victim
+			next.X += 100
+			sc.Tokens[next.ID] = next
+		}
+		sc.rebuildRuntime()
+		m, err := r1Prepare(f, "alice", nil, reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.apply(ss)
+		_, kept := findInventoryItem(ss.CharacterInstances["linn"], "dagger_one")
+		hp := ss.CharacterInstances["skeleton"].ResourceCurrent["hp"].Integer()
+		if invalid == "layer" && m.progress.Reason != errItemLanding.Error() {
+			t.Error("missing landing explanation", m.progress.Reason)
+		}
+		if m.progress.Status != "interrupted" || !kept || len(sc.Elements) != 0 || f.rng.next != 1 || hp != 13 {
+			t.Errorf("%s: %s, kept=%v, rolls=%d hp=%d", invalid, m.progress.Status, kept, f.rng.next, hp)
+		}
+		sc.Tokens[victim.ID], sc.Layers = victim, layers
+		sc.rebuildRuntime()
+	}
+	f.rng.next = 0
 	dndStartCombat(t, f)
 	f.rng.values = []int{0}
 	cmd := dndActionCommand(ss, sc, "throw", 1, req)
@@ -471,4 +545,72 @@ func TestWorkingDNDItemThrow(t *testing.T) {
 	if _, ok := findInventoryItem(effectiveCharacterConfig(ss.CharacterInstances["skeleton"], reg), "dagger_one"); ok {
 		t.Fatal("undo duplicated dagger")
 	}
+}
+
+func TestWorkingDNDItemThrowFocus(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	ss := f.session
+	r1Install(t, f, loadWorkingDND(t, f), "linn", "mira")
+	placeConditionToken(f, "token-a", "linn", "alice", 50, 60)
+	placeConditionToken(f, "victim", "mira", "bob", 51, 60)
+	setupConditionMap(f)
+	m, err := r1Prepare(f, "gm", &ActionExecutionRequest{ActionID: "focus.start", CharacterID: "mira", ActorTokenID: "victim"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.apply(ss)
+	dndStartCombat(t, f)
+	ss.CombatSettings.ActionRollMode = "manual"
+	f.rng.values = []int{17, 1, 16}
+	req := r1Request(weaponCase{actor: "linn", action: "throw", item: "dagger", target: "mira"})
+	p := checkCommand(t, f, "alice", req, nil)
+	for range 2 {
+		p = checkCommand(t, f, "alice", nil, checkReply(t, checkViewFor(f, p, "alice"), "", ""))
+	}
+	check := func() {
+		t.Helper()
+		if _, kept := findInventoryItem(ss.CharacterInstances["linn"], "dagger_one"); kept ||
+			len(f.sceneA.Elements) != 1 || ss.CharacterInstances["linn"].ResourceCurrent["act"].Integer() != 0 ||
+			ss.CharacterInstances["mira"].ResourceCurrent["hp"].Integer() != 8 {
+			t.Fatal("damage and throw must commit together")
+		}
+	}
+	check()
+	if p.Status != "waiting" || activeActionProgress(p).Request.ActionID != "hold_focus" || f.rng.next != 2 {
+		t.Fatal("missing concentration check")
+	}
+	f.server.dirty = true
+	if err := f.server.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	live := testServer(t, f.root)
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	live.rollService = f.server.rollService
+	ss = live.sessions[ss.ID]
+	f.server, f.session, f.sceneA = live, ss, ss.Scenes[f.sceneA.ID]
+	p = ss.PendingActions[p.ID]
+	if p == nil {
+		t.Fatal("missing saved check")
+	}
+	for id, layer := range f.sceneA.Layers {
+		if layer.Kind == layerKindVisual {
+			layer.Visible = false
+			f.sceneA.Layers[id] = layer
+		}
+	}
+	f.sceneA.rebuildRuntime()
+	reply := checkReply(t, checkViewFor(f, p, "bob"), "target", "")
+	if _, err := r1Prepare(f, "alice", nil, reply); err == nil {
+		t.Fatal("attacker could answer for Mira")
+	}
+	if p = checkCommand(t, f, "bob", nil, reply); p.Status != "completed" || f.rng.next != 3 {
+		t.Fatal("unresolved concentration", p.Status, p.Reason)
+	}
+	if _, err := r1Prepare(f, "bob", nil, reply); err == nil {
+		t.Fatal("replayed concentration")
+	}
+	check()
 }

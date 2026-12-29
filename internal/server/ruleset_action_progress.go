@@ -576,13 +576,17 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 				}
 				r.result.output = &output
 			}
-			progress.Status = "completed"
-			if step.name != "" && progress.Reason == "" {
-				progress.Reason = step.name
-			}
+			progress.complete(step)
 			return "", nil
 		}
 		progress.Step = next
 	}
 	return "steps", fmt.Errorf("invalid execution step")
+}
+
+func (progress *actionProgress) complete(step actionStep) {
+	progress.Status = "completed"
+	if step.name != "" && progress.Reason == "" {
+		progress.Reason = step.name
+	}
 }

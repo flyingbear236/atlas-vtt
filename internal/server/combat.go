@@ -59,6 +59,7 @@ var (
 var publicBudgetErrors = [...]error{
 	errBudgetWrongTurn, errBudgetNotInCombat, errCombatTokenState, errBudgetInsufficient, errBudgetResourceUnavailable,
 	errActionModeRequired, errActionModeUnknown, errActionModeInapplicable, errActionModeCost, errPlacementPriceChanged,
+	errItemBusy, errItemLanding, errThrowTarget,
 }
 
 func publicBudgetError(err error) error {

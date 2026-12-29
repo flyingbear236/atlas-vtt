@@ -76,6 +76,10 @@ func TestBrowserItemMove(t *testing.T) {
  await click('[data-tab-id="actions"]');await action('amulet_bond','Связи');await pick(350,200);
  await wait(()=>q('.character-action-target-prompt').hidden,'target selected');
  `)
+	run(player, `const result=await inv.wait(()=>inv.q('.dice-total-overlay.dice-message-only:not([hidden])'),'bond result');
+ const dock=inv.q('#sceneDock'),box=result.getBoundingClientRect();
+ if(box.right>dock.getBoundingClientRect().left&&Number(getComputedStyle(result).zIndex)<=Number(getComputedStyle(dock).zIndex))throw Error('bond result behind sheet');`)
+	capture(player, "bond-result")
 	run(gm, `await inv.click('[data-tab-id="effects"]');await inv.wait(()=>inv.q('#characterLayoutContent')?.innerText.includes('Охрана носителя амулета'),'bond');`)
 	capture(gm, "bond")
 	run(player, `await inv.click('[data-tab-id="inventory"]');await inv.click('[data-inventory-id="amulet"] .character-table-pick');

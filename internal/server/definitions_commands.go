@@ -82,6 +82,22 @@ func sessionRegistries(session *Session) DefinitionRegistries {
 	return DefinitionRegistries{Ruleset: session.Ruleset.Registry}
 }
 
+// Detached import candidates do not carry the scene graph. Check the live
+// placements at preview and again under the commit lock.
+func (session *Session) validateGroundItems(ruleset RulesetSnapshot) error {
+	for _, scene := range session.Scenes {
+		for _, e := range scene.Elements {
+			if item := groundItem(e); item != nil {
+				probe := *item
+				if obj := ruleset.Registry.Objects[item.ObjectID]; obj == nil || initializeItemResources(&probe, obj) != nil {
+					return fmt.Errorf("Сначала подберите «%s» на сцене «%s»", e.Name, scene.Name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // prepareDefinitionCharacters validates a prospective registry without changing
 // committed session state.
 func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, campaign CampaignRegistry) (map[string]CharacterInstance, error) {
@@ -105,15 +121,8 @@ func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, camp
 	if err := validateResourceOverlayConfig(session.ResourceOverlays, next); err != nil {
 		return nil, fmt.Errorf("resource overlay config: %w", err)
 	}
-	for _, scene := range session.Scenes {
-		for _, e := range scene.Elements {
-			if item := groundItem(e); item != nil {
-				probe := *item
-				if obj := next.Objects[item.ObjectID]; obj == nil || initializeItemResources(&probe, obj) != nil {
-					return nil, fmt.Errorf("Сначала подберите «%s» на сцене «%s»", e.Name, scene.Name)
-				}
-			}
-		}
+	if err := session.validateGroundItems(ruleset); err != nil {
+		return nil, err
 	}
 	current, err := MergeDefinitionRegistries(sessionRegistries(session))
 	if err != nil {
@@ -883,6 +892,9 @@ func prepareRulesetInstall(session *Session, snapshot RulesetSnapshot) (Session,
 		return next, nil, err
 	}
 	if err = validateCampaignObstacleReferences(session.Scenes, snapshot); err != nil {
+		return next, nil, err
+	}
+	if err = session.validateGroundItems(snapshot); err != nil {
 		return next, nil, err
 	}
 	removeWithoutScenes := len(session.Scenes) == 0 && len(snapshot.Files) == 0 && !rulesetSnapshotHasContent(snapshot)

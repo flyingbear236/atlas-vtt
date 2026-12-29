@@ -80,10 +80,26 @@ func (r *compoundExecution) lossResponses(p *actionProgress, plan *ActionChangeP
 	return result
 }
 
-func (p *actionProgress) validLossCall(a compiledAction) bool {
+func (a *compiledAction) dropsAfter(step actionStep) bool {
+	return a.dropsItem && step.call != nil && step.call.commit == "each" &&
+		step.call.source == "same" && step.call.target == "same" && a.steps[step.next].consequences.drop
+}
+
+func (p *actionProgress) validLossCall(a compiledAction, plans map[string]compiledAction) bool {
 	c := p.Call
 	if !p.LossCommitted || c == nil || len(c.Loss) < 1 || len(c.Loss) > 2 || c.Count != len(c.Loss) || c.Done < 0 || c.Done >= c.Count || c.Child == nil || p.Step < 0 || p.Step >= len(a.steps) || a.steps[p.Step].kind != "finish" {
 		return false
+	}
+	// A terminal drop can inherit the already-started response of the
+	// weapon call. Only accept listeners declared by that candidate.
+	if c.Candidate != "" {
+		if !slices.ContainsFunc(a.steps, func(step actionStep) bool {
+			return a.dropsAfter(step) && a.steps[step.next].next == p.Step &&
+				slices.ContainsFunc(step.call.candidates, func(candidate actionCallCandidate) bool { return candidate.actionID == c.Candidate })
+		}) {
+			return false
+		}
+		a = plans[c.Candidate]
 	}
 	for i, l := range c.Loss {
 		if l.Amount <= 0 || l.Effect == "" || l.Target.Character == "" || i > 0 && c.Loss[0].Target.Character == l.Target.Character ||

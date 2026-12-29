@@ -93,7 +93,7 @@ func progressContextInvalid(session *Session, current *actionProgress, now time.
 			return "Исполнитель недоступен"
 		}
 	}
-	if req.SourceID != "" {
+	if req.SourceID != "" && !(current.LossCommitted && plan.consumesItem) {
 		instance := session.CharacterInstances[req.CharacterID]
 		instance = effectiveCharacterConfig(instance, EffectiveRegistry{Presets: session.Ruleset.Registry.Presets})
 		if item, ok := findInventoryItem(instance, req.SourceID); !ok || !item.Equipped || current.SourceObject != "" && item.ObjectID != current.SourceObject {
@@ -139,7 +139,7 @@ func progressContextInvalid(session *Session, current *actionProgress, now time.
 	if call := current.Call; call != nil && call.Boundary != nil && call.Boundary.stale(session, current, plan) {
 		return "Ресурс цели изменился. Прежняя проверка больше не требуется."
 	}
-	if current.LossCommitted && !current.validLossCall(plan) {
+	if current.LossCommitted && !current.validLossCall(plan, session.Ruleset.actionPlans) {
 		return "Потеря уже учтена. Связанный эффект завершён."
 	}
 	if d := current.Decision; d != nil {

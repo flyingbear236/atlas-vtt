@@ -10,25 +10,26 @@ import (
 
 var errGroundEdit = errors.New("Это предмет из инвентаря. Сначала подберите его через вкладку «Инвентарь»")
 var errItemBusy = errors.New("Сначала завершите действие или отмените резерв предмета")
+var errItemLanding = errors.New("Нельзя положить предмет здесь. Нужен видимый слой на этаже токена")
+var errThrowTarget = errors.New("Для броска нужны предмет и однозначная цель на карте")
 
 func (r *actionExecution) throwDestination(req ActionExecutionRequest) (SceneElement, error) {
 	sc := r.session.Scenes[r.plan.SceneID]
-	invalid := errors.New("Для броска нужны предмет и однозначная цель на карте")
 	if sc == nil || req.Target == nil || r.result.Source == nil {
-		return SceneElement{}, invalid
+		return SceneElement{}, errThrowTarget
 	}
 	token := req.TargetTokenID
 	if token == "" {
 		var buf [1]string
 		ids := r.session.sceneTokensForCharacter(req.Target.CharacterID, sc.ID, buf[:0])
 		if len(ids) != 1 {
-			return SceneElement{}, invalid
+			return SceneElement{}, errThrowTarget
 		}
 		token = ids[0]
 	}
 	t := sc.tokenAt(token, req.at)
 	if t.ID == "" || t.CharacterInstanceID != req.Target.CharacterID || t.Hidden {
-		return SceneElement{}, invalid
+		return SceneElement{}, errThrowTarget
 	}
 	return itemOnGround(sc, t, InventoryItem{ObjectID: r.result.sourceObject}, r.registry)
 }
@@ -58,7 +59,7 @@ func itemOnGround(sc *Scene, t Token, item InventoryItem, reg EffectiveRegistry)
 		}
 	}
 	if t.ID == "" || sc.Floors[floor].Opacity <= 0 || !validTransform(e.Transform) || !sc.ensureRuntime().elementPublic(e) {
-		return SceneElement{}, errors.New("Нельзя положить предмет здесь. Нужен видимый слой на этаже токена")
+		return SceneElement{}, errItemLanding
 	}
 	return e, nil
 }
@@ -117,8 +118,11 @@ func detachItem(c *CharacterInstance, index int, rs RulesetSnapshot, reg Effecti
 	return item
 }
 
-func (ss *Session) itemBusy(cid, item string) bool {
-	for _, p := range ss.PendingActions {
+func (ss *Session) itemBusy(cid, item, ownAction string) bool {
+	for key, p := range ss.PendingActions {
+		if key == ownAction {
+			continue
+		}
 		for p != nil {
 			if p.Help != nil {
 				for _, opt := range p.Help.Options {
@@ -201,7 +205,7 @@ func (m *characterMutation) moveItem(cmd Command, reg EffectiveRegistry) error {
 		if i < 0 {
 			return errors.New("У персонажа уже нет этого предмета")
 		}
-		if ss.itemBusy(from.ID, cmd.ItemID) {
+		if ss.itemBusy(from.ID, cmd.ItemID, "") {
 			return errItemBusy
 		}
 		item = detachItem(&from, i, ss.Ruleset, reg)

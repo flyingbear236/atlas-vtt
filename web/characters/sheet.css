@@ -206,7 +206,7 @@ to{opacity:1;transform:translateY(0)}}
 .character-item-drawer .character-item-drawer-close{font-size:22px;line-height:1;padding:4px 10px;flex:none}
 .character-item-intro{display:flex;align-items:flex-start;gap:13px;margin-bottom:15px}
 .inventory-move:not(:empty){display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:100%;min-width:0}
-.inventory-move select{flex:1 1 128px;min-width:0;max-width:100%;text-overflow:ellipsis}
+.inventory-move select{flex:1 1 100%;min-width:0;max-width:100%;text-overflow:ellipsis}
 .inventory-move small{flex-basis:100%;line-height:1.4;overflow-wrap:anywhere}
 .character-item-square-art{display:flex;flex:0 0 112px;width:112px;aspect-ratio:1;align-items:center;justify-content:center;flex-direction:column;gap:8px;border:1px solid var(--strong-border);border-radius:10px;background:radial-gradient(circle at center,var(--glow),var(--glow));color:var(--text);text-align:center}
 .character-item-square-art .character-table-icon{width:62px;height:62px;border:0;background:transparent}

@@ -123,8 +123,15 @@ func editorLabel(kind string) string {
 }
 
 func (ss *Session) sceneRemovalIssue(id string) string {
-	if sc := ss.Scenes[id]; sc != nil && len(sc.Areas) > 0 {
-		return "Сначала удалите области воздействия"
+	if sc := ss.Scenes[id]; sc != nil {
+		if len(sc.Areas) > 0 {
+			return "Сначала удалите области воздействия"
+		}
+		for _, e := range sc.Elements {
+			if groundItem(e) != nil {
+				return "Сначала подберите предметы на земле через вкладку «Инвентарь»"
+			}
+		}
 	}
 	for _, action := range ss.PendingActions {
 		if action.SceneID == id {
