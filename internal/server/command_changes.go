@@ -92,6 +92,7 @@ func (b *changeBuilder) objectFields(value any) map[string]json.RawMessage {
 // These backups already exist for command rollback. Use the first backup
 // across checkpoints and compare it with the final state exactly once.
 type actionChangeBefore struct {
+	objects      []SceneElement
 	turn         *actionCommit
 	characters   map[string]CharacterInstance
 	areas        map[*Scene][]AreaEffect
@@ -139,6 +140,9 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 	if action.preparationScene != nil {
 		rememberFirst(before.preparations, action.preparationScene, action.previousPreparations)
 	}
+	if old := action.previousObject; old != nil {
+		before.objects = append(before.objects, *old)
+	}
 	for id, c := range action.previous {
 		rememberFirst(before.characters, id, c)
 	}
@@ -160,6 +164,10 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 }
 
 func (before *actionChangeBefore) record(b *changeBuilder, ss *Session) {
+	for _, old := range before.objects {
+		sc := ss.Scenes[b.set.SceneID]
+		b.record(changeKey{SceneID: sc.ID, Entity: "element", ID: old.ID, Component: "interaction"}, old.Interaction, true, sc.Elements[old.ID].Interaction, true)
+	}
 	if turn := before.turn; turn != nil {
 		sc := turn.turnScene
 		b.record(changeKey{SceneID: sc.ID, Entity: "scene", ID: sc.ID, Component: "initiative"}, turn.previousInitiative, true, sc.Initiative, true)
@@ -189,6 +197,15 @@ func (before *actionChangeBefore) record(b *changeBuilder, ss *Session) {
 func (b *changeBuilder) action(ss *Session, action *actionCommit) {
 	before := newActionChangeBefore()
 	before.includeAction(ss, action)
+	if action.plan != nil && action.plan.placement != nil {
+		sc := ss.Scenes[action.plan.SceneID]
+		before.includeClock(action.plan.placement.clock)
+		for _, id := range action.plan.placement.ids {
+			t := sc.Tokens[id]
+			b.record(changeKey{SceneID: sc.ID, Entity: "token", ID: id}, nil, false, t, true)
+			before.characters[t.CharacterInstanceID] = CharacterInstance{}
+		}
+	}
 	if action.turnClock != nil && action.movement == nil && action.turnScene.Maneuver != nil {
 		sc := action.turnScene
 		b.record(changeKey{SceneID: sc.ID, Entity: "scene", ID: sc.ID, Component: "maneuver"}, nil, false, sc.Maneuver, true)

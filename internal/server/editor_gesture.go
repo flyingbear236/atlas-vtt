@@ -73,7 +73,7 @@ type elementEdit struct {
 	Opacity   float64          `json:"opacity,omitempty"`
 }
 
-func editElements(sc *Scene, items []elementEdit, b *changeBuilder) (func(), []string, error) {
+func editElements(ss *Session, sc *Scene, items []elementEdit, b *changeBuilder) (func(), []string, error) {
 	if len(items) == 0 || len(items) > 8192 {
 		return nil, nil, errEditConflict
 	}
@@ -104,6 +104,9 @@ func editElements(sc *Scene, items []elementEdit, b *changeBuilder) (func(), []s
 				return nil, nil, errEditConflict
 			}
 		case "elementDelete":
+			if !ss.validAnchorEdit(sc, item.ID, SceneElement{}) {
+				return nil, nil, errAnchorEdit
+			}
 			files = append(files, v.AssetID)
 			files = append(files, objectMediaIDs(v.Interaction)...)
 		default:

@@ -161,7 +161,7 @@ func (a compiledAction) needsAdmissionList(c CharacterInstance) bool {
 		return true
 	}
 	if len(a.admissionEffects) == 0 {
-		return a.targetWhen != nil
+		return a.targetWhen != nil || len(a.objectFields) > 0
 	}
 	for _, e := range c.TimedEffects {
 		if slices.Contains(a.admissionEffects, e.EffectID) && e.activeAddressed() {

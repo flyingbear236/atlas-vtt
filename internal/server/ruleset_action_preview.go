@@ -224,7 +224,11 @@ func actionModePreviews(action compiledAction, bindings map[string]any, state Ef
 	}
 	quote := func(mode compiledActionMode, inCombat bool) *actionModeQuote {
 		frame := ExpressionFrame{Bindings: bindings}
-		payment, err := action.selectPayment(mode.costs, registry, state, &frame, inCombat, true)
+		costs := mode.costs
+		if action.placement != nil {
+			costs = action.placement.cost
+		}
+		payment, err := action.selectPayment(costs, registry, state, &frame, inCombat, true)
 		view := &actionModeQuote{Costs: payment.costs, CostKnown: payment.costKnown}
 		if err == nil {
 			available := true

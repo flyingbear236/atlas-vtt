@@ -120,7 +120,7 @@ function cueFor(p,requests){
  if(p.stepKind==='help')return p.help?.length?p.help[0].early?'До броска':'Ваше решение':'Ждём ответа';
  if(p.maneuver&&p.stepKind==='roll'&&p.canContinue)return p.stepId==='roll'?'Обязательная проверка':'Ваш бросок';
  if(p.maneuver)return p.canContinue?'Ваше решение':'Ждём ответа';
- if(p.decision)return p.canContinue?'Ваше решение':p.decision.role==='target'?'Ждём решения цели':'Ждём решения исполнителя';
+ if(p.decision)return p.canContinue?'Ваше решение':p.decision.role==='gm'?'Ждём решения ГМа':p.decision.role==='target'?'Ждём решения цели':'Ждём решения исполнителя';
  if(p.stepKind==='check'&&p.characterId&&p.check?.sides.length===1&&requests[0]?.role==='target')return 'Бросок цели';
  if(requests.length||p.canContinue)return p.stepKind==='reroll'?'Ваше решение':'Ваш бросок';
  const actor=p.rolls?.at(-1)?.check?.sides.find(side=>side.role==='actor');
@@ -353,9 +353,10 @@ function content(p,section,add,portrait,card){
  if(p.help?.length)helpChoices(p,section,add);
 }
 
-// Map labels use the approved SVG tag proportions. Their only data sources
-// are visible tokens and the same recipient-filtered sides as the cards.
+// Use only visible tokens and recipient-filtered card data, including the
+// point submitted for a pending placement.
 function mapLabels(p,portraits){
+ if(p.decision?.point)return [{point:p.decision.point,text:'Место появления',color:'#f6f1e7'}];
  const targets=p.help?.find(h=>h.targets?.length>1)?.targets;
  if(targets){
   const marks=targets.map((t,i)=>({id:t.tokenId,text:replyNumber(targets,i),color:'#f6f1e7'})).filter(mark=>mark.text);
@@ -439,11 +440,15 @@ export class RollHUD{
   for(const card of this.cards.values()){
    let previous;
    for(const mark of card.labels){
-    const token=tokens[mark.id],point=visuals.get(mark.id)||token;
+    const token=mark.point||tokens[mark.id],point=mark.point||visuals.get(mark.id)||token;
     if(!token||token.floorId!==floorId||!visible(point))continue;
     const width=Math.min(260,Math.max(mark.text.length*15*.56+23,45));
     const x=point.x;
-    let y=point.y-token.size/2-55;
+    let y=point.y-32;
+    if(mark.point){
+     ctx.beginPath();ctx.arc(x,point.y,6,0,Math.PI*2);
+     ctx.fillStyle=mark.color;ctx.fill();ctx.stroke();
+    }else y=point.y-token.size/2-55;
     if(previous&&Math.abs(previous.x-x)<(previous.width+width)/2&&Math.abs(previous.y-y)<30)y-=32;
     previous={x,y,width};
     ctx.beginPath();ctx.roundRect(x-width/2,y-13.8,width,26.7,7);

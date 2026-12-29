@@ -308,6 +308,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	previousObject                                                                                 *SceneElement
 	turnClock                                                                                      *effectClockBatch
 	turnRevision, turnCharacterRevision                                                            uint64
 	initiativeToken                                                                                string
@@ -445,6 +446,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	if err != nil {
 		if peerUsesPlayerProjection(p) {
+			if errors.Is(err, errPlacementUnavailable) {
+				return nil, errPlacementUnavailable
+			}
 			if reason := publicBudgetError(err); reason != nil {
 				return nil, reason
 			}
@@ -608,6 +612,15 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 		for i, change := range plan.Changes {
 			// A check response can authorize its own payment. The other
 			// writes still have the permissions of the action initiator.
+			if change.Instance.ElementID != "" {
+				if result.Target == nil || *result.Target != change.Instance || !a.seesActionTarget(change.Instance) {
+					return nil, errActionTargetRejected
+				}
+				if _, ok := a.scene.Elements[change.Instance.ElementID].Interaction.Reactions[req.ActionID]; !ok {
+					return nil, errActionTargetRejected
+				}
+				continue
+			}
 			if plan.areaWrites[i] || plan.rollDecisionWrites[i] {
 				continue
 			}
@@ -856,6 +869,14 @@ func (m *actionCommit) apply(session *Session) {
 		}
 	}
 	if m.plan != nil {
+		if next := m.plan.object; next != nil {
+			sc := session.Scenes[m.plan.SceneID]
+			old := sc.Elements[next.ID]
+			m.previousObject = &old
+			sc.Elements[next.ID] = *next
+			sc.Revision++
+			sc.applyElementRuntimeChange(old, true, *next, true)
+		}
 		if len(m.plan.doors) > 0 {
 			m.applyDoors(session)
 		}
@@ -950,6 +971,11 @@ func (m *actionCommit) resolveAutomaticDefense(session *Session, s *Server) erro
 }
 
 func (m *actionCommit) reconcileAreas(session *Session) error {
+	if m.plan != nil && m.plan.placement != nil {
+		if err := m.placeParticipants(session); err != nil {
+			return err
+		}
+	}
 	if m.movement != nil {
 		if err := m.applyMovement(session); err != nil {
 			// Geometry and contacts can include data hidden from the initiator.
@@ -983,6 +1009,15 @@ func (m *actionCommit) reconcileAreas(session *Session) error {
 }
 
 func (m *actionCommit) rollback(session *Session) {
+	if m.plan != nil && m.plan.placement != nil && m.plan.placement.rollback != nil {
+		m.plan.placement.rollback()
+	}
+	if old := m.previousObject; old != nil {
+		sc := session.Scenes[m.plan.SceneID]
+		sc.Elements[old.ID] = *old
+		sc.Revision--
+		sc.runtime = nil
+	}
 	if m.turnClock != nil {
 		m.turnClock.rollback()
 		session.CharacterRevision = m.turnCharacterRevision
@@ -1049,6 +1084,20 @@ func (m *actionCommit) rollback(session *Session) {
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
+	if old := m.previousObject; old != nil {
+		scene := session.Scenes[m.entry.SceneID]
+		s.publishElement(session, scene.ID, *old, true, scene.Elements[old.ID], true, false)
+	}
+	if m.plan != nil && m.plan.placement != nil {
+		for p := range s.peers {
+			if p.session == session.ID && p.sceneID == m.entry.SceneID {
+				p.previewChoicesSent = false
+			}
+		}
+		m.plan.placement.clock.publish(s, time.Now())
+		s.publishEditorSnapshot(session, m.entry.SceneID, true)
+		s.publishBestiaryChanged(session)
+	}
 	if m.turnClock != nil {
 		m.turnClock.publish(s, time.Now())
 	}

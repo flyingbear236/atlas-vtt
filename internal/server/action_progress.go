@@ -21,6 +21,9 @@ var (
 )
 
 func isPublicProgressError(message string) bool {
+	if message == errPlacementUnavailable.Error() {
+		return true
+	}
 	return message == errTurnActionUnavailable.Error() || message == errActionGMOnly.Error() || message == errActionProgressLimit.Error() || message == errActionProgressGone.Error() ||
 		message == errPoolPrice.Error() || message == errBonusPrice.Error() || message == errActionStepStale.Error() ||
 		message == errActionStepChoice.Error() || message == errActionTargetNeeded.Error() || message == errCallSelection.Error()
@@ -41,6 +44,9 @@ func (p *actionProgress) answerDeadline() time.Time {
 }
 
 func actionInterruptionReason(err error, fallback string) string {
+	if errors.Is(err, errPlacementUnavailable) {
+		return errPlacementUnavailable.Error()
+	}
 	if reason := publicBudgetError(err); reason != nil {
 		return reason.Error()
 	}
@@ -139,7 +145,7 @@ func progressContextInvalid(session *Session, current *actionProgress, now time.
 	if d := current.Decision; d != nil {
 		rule := steps[current.Step].choice
 		token := scene.Tokens[d.TokenID]
-		if rule == nil || !current.OffMap && (token.ID == "" || token.CharacterInstanceID != current.checkCharacter(rule.role)) {
+		if rule == nil || !current.OffMap && (token.ID == "" || token.CharacterInstanceID != current.checkCharacter(rule.payer())) {
 			return "Участник недоступен"
 		}
 	}

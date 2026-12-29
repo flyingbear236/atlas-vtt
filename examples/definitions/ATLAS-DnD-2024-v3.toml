@@ -1047,6 +1047,27 @@ priority = 20
 [action.common]
 name = "Общие действия и состояния"
 
+[action.common.break_object]
+name = "Удар по объекту"
+description = "Выберите разрушаемый объект в 5 футах. Игровая адаптация для удара с близкого расстояния. Атака Силой против защиты объекта, урон 1к8 + модификатор Силы. В бою стоит действие."
+ui = {tab="actions", section="Связи", view="list"}
+target = "select(object)"
+target_when = "target.object.hp > 0 AND target.object.ac >= 0"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Удар по объекту", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+steps = [
+  {id="target", kind="target", next="hit"},
+  {id="hit", kind="roll", name="Атака по объекту", formula="keep_die(1d20, stat.edge) + stat.pb + stat.str.modifier", roll_info={kind="attack", face=true}, next="compare"},
+  {id="compare", kind="branch", cases=[{id="hit", name="Попадание", when="result.hit >= target.object.ac", next="damage"}], otherwise={id="miss", name="Промах", next="miss"}},
+  {id="miss", kind="apply", apply={path="actor.stat.edge.base", formula="0"}, message="{actor.name} · Промах по объекту «{target.name}». Атака {result.hit}.", next="done"},
+  {id="damage", kind="roll", name="Урон объекту", formula="1d8 + stat.str.modifier", next="strike"},
+  {id="strike", kind="apply", locals={left={type="number", formula="max(0, target.object.hp - max(0, result.damage))"}, note={type="text", formula="if(local.left > 0, 'Удар выдержан.', 'Объект разрушен.')"}},
+    apply=[{path="target.object.hp", formula="local.left"}, {path="actor.stat.edge.base", formula="0"}],
+    message="{actor.name} · {target.name}. Атака {result.hit}, урон {result.damage}. Прочность {local.left}. {local.note}", next="done"},
+  {id="done", kind="finish"}
+]
+
 [action.common.escape_hold]
 name = "Освободиться из захвата"
 description = "После успешной проверки, согласованной с ГМом, снимите свой захват. Сложность и цену попытки объявляет ГМ."
@@ -2915,16 +2936,32 @@ steps = [
   {id="done", kind="finish"}
 ]
 
+[action.wolf_pair]
+name = "Позвать двух волков"
+description = "Укажите точку в 30 футах. ГМ подтверждает размещение двух самостоятельных Волков на свободных местах рядом с точкой. Управляют владельцы токена мага. В бою маг тратит действие только после согласия ГМа."
+ui = {tab="actions", section="Тактика", view="list"}
+target = "select(point)"
+range = {formula="30", unit="ft"}
+spatial_category = "magic"
+modes.use = {name="Указать место", cost={}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+steps = [
+  {id="target", kind="target", next="confirm"},
+  {id="confirm", kind="choice", name="Разрешить появление двух Волков?", description="В бою маг потратит действие после согласия ГМа. Пока ничего не потрачено.", decision={role="gm", fallback="decline"}, options=[
+    {id="place", name="Разместить двух Волков", description="Управляют владельцы токена мага.", cost={act=1}, place={preset="preset.wolf", count=2, control="actor"}, next="done"},
+    {id="decline", name="Не размещать", next="done"}]},
+  {id="done", kind="finish"}
+]
+
 [preset.ward_mage]
 stat.song_target.base = true
 name = "Маг рубежа"
-description = "В «Атаках» есть кислотный удар, круг и линия. В «Тактике» — труднопроходимый квадрат, толчок и перенос. Может ставить обереги, разыгрывать «Страх рубежа», делить урон оберегов и проверять концентрацию."
+description = "В «Атаках» есть кислотный удар, круг и линия. В «Тактике» — труднопроходимый квадрат, толчок и перенос. Может позвать двух Волков с разрешения ГМа, ставить обереги, разыгрывать «Страх рубежа», делить урон оберегов и проверять концентрацию."
 appearance = { species="human", outfit="none" }
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.hits.base = 24
 stat.speed.base = 30
-actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_circle", "action.ward_line", "action.ward_square", "action.ward_dread"]
+actions = ["action.common", "action.ward_push", "action.ward_step", "action.ward_weave", "action.acid_strike", "action.ward_circle", "action.ward_line", "action.ward_square", "action.ward_dread", "action.wolf_pair"]
 
 [preset.clay_golem]
 name = "Глиняный голем"
@@ -3159,6 +3196,72 @@ stat.hits.base = 84
 stat.speed.base = 15
 actions = ["action.common", "action.cube_contact", "action.cube_engulf"]
 
+[scene_object.tendril]
+name = "Щупальце"
+description = "Якорь одного захвата Верёвочника. Прочность 10, защита 20. Поместите отдельное щупальце рядом с каждой жертвой."
+attributes = {hp=10, ac=20, tether=true}
+hover.text = "Щупальце. Действия → Связи → Удар по объекту."
+reactions."common.break_object".any.text = "При нулевой прочности щупальце отпускает жертву."
+reactions.tether.any.text = "Удержание снимается при разрушении щупальца."
+
+[effect.tethered]
+name = "Захват щупальцем"
+description = "Самостоятельное движение невозможно. Разбейте щупальце или договоритесь с ГМом о проверке для освобождения."
+application = ["action"]
+target = "stat.speed"
+formula = "0"
+movement_link = {follow=true, anchor="hp"}
+
+[action.tether]
+name = "Удерживать щупальцем"
+description = "После подтверждённого попадания выберите свободное щупальце, затем жертву в 50 футах. Бросок атаки и расход действия ведёт ГМ. На каждого удерживаемого нужен отдельный объект."
+ui = {tab="actions", section="Тактика", view="list"}
+target = "select(object)"
+target_when = "target.object.tether AND target.object.hp > 0"
+range = {formula="50",unit="ft"}
+modes.use = {name="Удерживать щупальцем", cost={}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+steps = [
+  {id="target", kind="target", next="victim"},
+  {id="victim", kind="call", name="Выберите жертву щупальца", source="none", target="choose", commit="each", candidates=[{id="hold", action="action.tether_hold"}], next="done"},
+  {id="done", kind="finish"}
+]
+
+[action.tether_hold]
+name = "Выбрать жертву"
+call_only = true
+target = "select(character)"
+target_when = "condition.can_attack AND NOT target.effect.tethered.any"
+range = {formula="50", unit="ft"}
+spatial_category = "melee"
+grant = {effect="effect.tethered", duration=-1}
+message = "{target.name} удерживается щупальцем. Для освобождения разрушьте это щупальце или согласуйте проверку с ГМом. При успехе ГМ нажимает «Отпустить щупальцем»."
+
+[action.release_tether]
+name = "Отпустить щупальцем"
+description = "Выберите свою жертву после успешного освобождения или добровольного отпускания."
+target = "select(character)"
+target_when = "target.effect.tethered.from_actor"
+spatial = false
+off_turn = true
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать жертву", cost={}}
+remove_effect = "effect.tethered"
+message = "{target.name} больше не удерживается щупальцем."
+
+[preset.roper]
+name = "Верёвочник"
+kind = "monster"
+folder = "D&D 2024/Чудовища"
+description = "Игровая адаптация. Для захвата разместите из «Объектов» по щупальцу на жертву. После попадания выберите «Удерживать щупальцем». Добыча следует за чудовищем. Разбить щупальце можно ударом по объекту. Число атак, подтягивание и отрастание определяет ГМ."
+stat.hits.base = 93
+stat.ac_override.base = 20
+stat.str.base = 18
+stat.dex.base = 8
+stat.con.base = 17
+stat.speed.base = 10
+stat.size.base = 3
+actions = ["action.common", "action.abilities", "action.saves", "action.large_bite", "action.tether", "action.release_tether"]
+
 [preset.wolf]
 name = "Волк"
 appearance = { species="wolf", outfit="none" }
@@ -3350,7 +3453,8 @@ modes.use = {name="Теневое дыхание", cost={act=1, dragon_breath=1}
 steps = [
   {id="target", kind="target", next="damage"},
   {id="damage", kind="roll", next="cone", name="Урон дыхания", formula="8d6"},
-  {id="cone", kind="call", name="Теневое дыхание", source="none", target="area", area={shape="cone", radius={formula="30", unit="ft"}, angle_deg=53.13010235415598, category="magic", color="#e2a36e"}, commit="each", candidates=[{id="save", action="action.circle_save", args={amount="result.damage", kind="'некротический'", dc=15}}], next="done"},
+  {id="cone", kind="call", name="Теневое дыхание", source="none", target="area", area={shape="cone", radius={formula="30", unit="ft"}, angle_deg=53.13010235415598, category="magic", color="#e2a36e"}, commit="each", candidates=[{id="save", action="action.circle_save", args={amount="result.damage", kind="'некротический'", dc=15}}], next="remind"},
+  {id="remind", kind="apply", message="ГМ, если дыхание убило гуманоида, проверьте условие превращения. При подтверждении поставьте Тень из бестиария.", next="done"},
   {id="done", kind="finish"}
 ]
 
@@ -3366,9 +3470,38 @@ outcomes = [
   {id="wait", name="Дыхание разряжено", message="{actor.name} · {roll}. Следующая попытка в начале нового хода."}
 ]
 
+[action.shadow_touch]
+name = "Касание тени"
+description = "Игровая адаптация. Некротический урон в 5 футах. Дополнительное ослабление разыгрывает ГМ."
+tags = ["action.melee"]
+ui = {tab="actions", section="Атаки", view="list"}
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
+steps = [
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Касание тени", source="none", target="same", commit="each", candidates=[{id="run", action="action.natural_strike", args={label="'Касание тени'", dice_set="'2d6'", kind="'некротический'", pack=false, knockdown=-1}}], next="done"},
+  {id="done", kind="finish"}
+]
+threat = true
+
+[preset.shadow_spawn]
+name = "Тень"
+description = "Самостоятельная нежить. Игровая адаптация с касанием. Если ГМ подтвердил гибель от теневого дыхания и превращение, поставьте Тень на свободное место и добавьте в инициативу."
+kind = "monster"
+folder = "D&D 2024/Нежить"
+stat.hits.base = 16
+stat.ac_override.base = 12
+stat.str.base = 14
+stat.dex.base = 14
+stat.speed.base = 40
+actions = ["action.common", "action.abilities", "action.saves", "action.shadow_touch"]
+
 [preset.shadow_dragon]
 name = "Теневой дракон"
-description = "Теневое дыхание поражает участников конуса. Особые последствия гибели ГМ разыгрывает за столом."
+description = "Теневое дыхание поражает участников конуса. Если от дыхания погиб гуманоид, ГМ решает, ставить ли из бестиария Тень."
 kind = "monster"
 folder = "D&D 2024/Драконы"
 stat.hits.base = 110
@@ -3397,12 +3530,24 @@ ui = {tab="actions", section="Тактика", view="list"}
 off_turn = true
 remove_effect = "effect.turn_regrowth"
 grant = {effect="effect.turn_regrowth", duration=-1, clock={at="turn_start", of="recipient"}}
-message = "{actor.name} · регенерация включена в этой сцене."
+message = "{actor.name} · регенерация включена в этой сцене. ГМ, при подтверждённом отсечении поставьте из бестиария «Конечность тролля»."
+
+[preset.troll_limb]
+name = "Конечность тролля"
+description = "Самостоятельная отсечённая лапа. Игровая адаптация с одной атакой. Когда отделять и убирать конечность, решает ГМ."
+kind = "monster"
+folder = "D&D 2024/Великаны"
+stat.hits.base = 10
+stat.ac_override.base = 12
+stat.str.base = 12
+stat.speed.base = 10
+stat.size.base = 1
+actions = ["action.common", "action.abilities", "action.saves", "action.claw"]
 
 [preset.troll]
 stat.song_target.base = true
 name = "Тролль"
-description = "Включите регенерацию перед боем. В начале хода возвращает 15 хитов. Кислота или огонь после защиты отменяют ближайшее восстановление. Подавленную регенерацию при нуле хитов и окончательную гибель разбирает ГМ."
+description = "Включите регенерацию перед боем. В начале хода возвращает 15 хитов. Кислота или огонь после защиты отменяют ближайшее восстановление. Подавленную регенерацию при нуле хитов и окончательную гибель разбирает ГМ. При подтверждённом отсечении ГМ может добавить «Конечность тролля» из бестиария."
 kind = "monster"
 folder = "D&D 2024/Великаны"
 stat.hits.base = 94

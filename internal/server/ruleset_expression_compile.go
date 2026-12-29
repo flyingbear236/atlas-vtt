@@ -214,8 +214,8 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				}
 				if raw, exists := fields.Values()["target_when"]; exists {
 					formula, ok := raw.(string)
-					if !ok || formula == "" || selector != "select(character)" {
-						return fmt.Errorf("%s.target_when: expected a formula with select(character)", owner)
+					if !ok || formula == "" || selector != "select(character)" && selector != "select(object)" {
+						return fmt.Errorf("%s.target_when: expected a formula with select(character) or select(object)", owner)
 					}
 					c.sites[owner+".target_when"] = expressionSite{kind: "targetAdmission", owner: owner, field: "target_when", source: formula, selector: selector, expected: exprBool}
 				}
@@ -711,7 +711,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 		if err != nil {
 			return nil, err
 		}
-		if (site.selector == "select(object)" || site.selector == "select(door)") && parts[0] == "target" {
+		if (site.selector == "select(object)" && (len(parts) != 3 || parts[1] != "object") || site.selector == "select(door)") && parts[0] == "target" {
 			return nil, fmt.Errorf("%s: scene object fields are read-only", key)
 		}
 		want, err := c.resolve(site, parts, exprDynamic)

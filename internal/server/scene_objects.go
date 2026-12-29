@@ -571,6 +571,10 @@ func (s *Server) saveSceneObject(w http.ResponseWriter, r *http.Request) {
 		}
 		next.AssetID = req.AssetID
 		next.Interaction = req.Interaction
+		if !ss.validAnchorEdit(scene, old.ID, next) {
+			fail(w, 400, errAnchorEdit.Error())
+			return
+		}
 		oldAssets := make(map[string]raster.Asset, len(ss.Assets))
 		for k, v := range ss.Assets {
 			oldAssets[k] = v

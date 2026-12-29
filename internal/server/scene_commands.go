@@ -1031,6 +1031,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 				}
 				element.Opacity = *props.Opacity
 			}
+			if !session.validAnchorEdit(scene, element.ID, element) {
+				issue = errAnchorEdit.Error()
+				break
+			}
 			if element != old {
 				scene.Elements[element.ID] = element
 				oldElement, nextElement, elementExisted, elementExists = old, element, true, true
@@ -1045,7 +1049,7 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 			batchBuilder = session.editBuilder(scene, peer.member.ID, command, stream, digest, oldRevision)
 			var err error
-			restore, batchFiles, err = editElements(scene, command.EditorElements, batchBuilder)
+			restore, batchFiles, err = editElements(session, scene, command.EditorElements, batchBuilder)
 			if err != nil {
 				if restore != nil {
 					restore()
@@ -1087,6 +1091,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			element, ok := scene.Elements[command.Element.ID]
 			if !ok {
 				issue = "Элемент не найден"
+				break
+			}
+			if !session.validAnchorEdit(scene, element.ID, SceneElement{}) {
+				issue = errAnchorEdit.Error()
 				break
 			}
 			delete(scene.Elements, element.ID)

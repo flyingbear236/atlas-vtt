@@ -96,13 +96,20 @@ func (ss *Session) indexEffectLinks(recipient string) {
 			}
 			ss.followersBySource[source][recipient] = true
 		}
-		if ss.effectLinks[source] == nil {
-			ss.effectLinks[source] = map[string]bool{}
+		ss.indexEffectSource(source, recipient)
+		if link := e.MovementLink; link != nil && link.ElementID != "" {
+			ss.indexEffectSource(anchorKey(link.Scene, link.ElementID), recipient)
 		}
-		if !ss.effectLinks[source][recipient] {
-			ss.effectLinks[source][recipient] = true
-			ss.effectLinkSources[recipient] = append(ss.effectLinkSources[recipient], source)
-		}
+	}
+}
+
+func (ss *Session) indexEffectSource(source, recipient string) {
+	if ss.effectLinks[source] == nil {
+		ss.effectLinks[source] = map[string]bool{}
+	}
+	if !ss.effectLinks[source][recipient] {
+		ss.effectLinks[source][recipient] = true
+		ss.effectLinkSources[recipient] = append(ss.effectLinkSources[recipient], source)
 	}
 }
 
@@ -425,7 +432,7 @@ func (r *actionExecution) spendCheckEffects(check *pendingCheck, winner string) 
 
 func validateEffectParent(e TimedEffect, c CharacterInstance, registry EffectiveRegistry) error {
 	def := registry.Effects[e.EffectID]
-	if a := e.MovementLink; a != nil && (a.Source == a.Recipient || e.Source.CharacterID == e.Recipient || a.AreaID != "" && defs.ValidateID(a.AreaID) != nil ||
+	if a := e.MovementLink; a != nil && (a.ElementID != "" && (defs.ValidateID(a.ElementID) != nil || a.AreaID != "") || a.Source == a.Recipient || e.Source.CharacterID == e.Recipient || a.AreaID != "" && defs.ValidateID(a.AreaID) != nil ||
 		defs.ValidateID(a.Scene) != nil || defs.ValidateID(a.Source) != nil || defs.ValidateID(a.Recipient) != nil) {
 		return fmt.Errorf("invalid movement link on %q", c.ID)
 	}

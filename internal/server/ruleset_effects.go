@@ -614,6 +614,11 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 				return err
 			}
 		}
+		if key := def.movementLink.anchor; key != "" {
+			if err := r.bindObjectAnchor(scene, &address, key); err != nil {
+				return err
+			}
+		}
 		if def.movementLink.follow {
 			if err := r.session.checkFollowerChain(scene, address, r.effectCharacter); err != nil {
 				return err

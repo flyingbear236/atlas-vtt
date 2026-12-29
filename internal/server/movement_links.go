@@ -13,6 +13,7 @@ import (
 )
 
 type movementLinkRule struct {
+	anchor    string
 	direction string
 	maxMeters float64
 	forced    string
@@ -46,6 +47,7 @@ func (r movementLinkRule) summary() string {
 // Keep the two map representatives chosen by the action. A second token for
 // either character must neither inherit the restriction nor become its anchor.
 type movementLinkAddress struct {
+	ElementID string `json:"elementId,omitempty" toml:"element_id,omitempty"`
 	AreaID    string `json:"areaId,omitempty" toml:"area_id,omitempty"`
 	Scene     string `json:"scene"`
 	Source    string `json:"source"`
@@ -57,10 +59,16 @@ func parseMovementLink(raw any) (*movementLinkRule, error) {
 	if !ok {
 		return nil, fmt.Errorf("movement_link must be a table")
 	}
-	if err := defs.CheckStepFields(fields, "direction max_distance_m forced follow capacity"); err != nil {
+	if err := defs.CheckStepFields(fields, "direction max_distance_m forced follow capacity anchor"); err != nil {
 		return nil, err
 	}
 	rule := &movementLinkRule{}
+	if raw, exists := fields["anchor"]; exists {
+		rule.anchor, _ = raw.(string)
+		if defs.ValidateID(rule.anchor) != nil {
+			return nil, fmt.Errorf("movement_link.anchor requires an object attribute")
+		}
+	}
 	if raw, ok := fields["direction"]; ok {
 		rule.direction, _ = raw.(string)
 		if rule.direction != "toward" && rule.direction != "away" {

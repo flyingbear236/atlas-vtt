@@ -130,12 +130,37 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		return
 	}
 	if selector == "select(object)" {
-		// The region is already spatially indexed and bounded by the current subscription.
-		if p.region != nil {
-			for _, e := range a.scene.ensureRuntime().queryElements(*p.region) {
-				if a.seesObject(e.ID) {
-					options = append(options, actionTargetOption{ActionInstanceRef: ActionInstanceRef{ElementID: e.ID}, Name: objectName(e)})
+		region := p.region
+		filter := len(plan.objectFields) > 0 || plan.targetWhen != nil
+		if region != nil && filter && rangeMeters > 0 {
+			actor := a.scene.tokenAt(request.ActorTokenID, a.at)
+			if plan.sharedTargetRange(session, a.scene, tokenFloorID(a.scene, actor)) {
+				region = targetSearchRegion(region, actor, (rangeMeters+actionRangeTolerance)/a.scene.MapTools.Calibration.MetersPerUnit)
+			}
+		}
+		if region != nil {
+			for _, e := range a.scene.ensureRuntime().queryElements(*region) {
+				if !a.seesObject(e.ID) {
+					continue
 				}
+				if len(plan.objectFields) > 0 {
+					if _, ok := e.Interaction.Reactions[request.ActionID]; !ok {
+						continue
+					}
+				}
+				// Do not expose the state of a hidden link in a player's list.
+				if plan.objectAnchor && peerCanReadTrace(p) && len(session.effectLinks[anchorKey(a.scene.ID, e.ID)]) != 0 {
+					continue
+				}
+				ref := ActionInstanceRef{ElementID: e.ID}
+				if filter {
+					req := *request
+					req.at, req.Target = a.at, &ref
+					if run.checkCandidate(a.scene, p.member, plan, req, false) != nil {
+						continue
+					}
+				}
+				options = append(options, actionTargetOption{ActionInstanceRef: ref, Name: objectName(e)})
 			}
 		}
 		response["targets"] = options

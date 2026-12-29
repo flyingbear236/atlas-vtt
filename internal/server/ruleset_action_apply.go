@@ -30,6 +30,8 @@ type ActionChangePlan struct {
 	transitionWrites   map[int]bool
 	linkedTarget       *replyTarget
 	doors              map[ActionInstanceRef]bool
+	object             *SceneElement
+	placement          *actionPlacement
 	movement           *actionMovement
 }
 
@@ -47,11 +49,19 @@ func (r *actionExecution) apply(apply *actionApply) error {
 	if !ok {
 		return fmt.Errorf("no instance at %s", address)
 	}
-	if ref.ElementID != "" || ref.DoorID != "" {
+	if ref.DoorID != "" {
 		return fmt.Errorf("scene object fields are read-only")
 	}
-	draft := r.draft(ref.CharacterID)
-	before, write, err := r.savedField(&draft, ref, path)
+	var draft CharacterInstance
+	var before defs.StatValue
+	var write savedFieldWriter
+	var err error
+	if ref.ElementID != "" {
+		before, write, err = r.objectField(ref.ElementID, path)
+	} else {
+		draft = r.draft(ref.CharacterID)
+		before, write, err = r.savedField(&draft, ref, path)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", address, err)
 	}
@@ -68,7 +78,9 @@ func (r *actionExecution) apply(apply *actionApply) error {
 	if err := write(after); err != nil {
 		return fmt.Errorf("%s: %w", address, err)
 	}
-	r.plan.replacements[ref.CharacterID] = draft
+	if ref.ElementID == "" {
+		r.plan.replacements[ref.CharacterID] = draft
+	}
 	r.plan.Changes = append(r.plan.Changes, ActionChange{Instance: ref, Field: rulesource.Path(path), Before: before, After: after})
 	r.appendTraceStep(ActionTraceStep{Kind: "change", Name: address, Before: traceScalar(before.Interface()), Result: traceScalar(after.Interface())})
 	return nil
@@ -249,6 +261,9 @@ func customSavedField(fields **defs.RulesetFields, path []string) (defs.StatValu
 }
 
 func (r *actionExecution) validatePlan() error {
+	if e := r.plan.object; e != nil {
+		r.releaseBrokenAnchors(*e)
+	}
 	if err := r.reconcileEffectPlan(); err != nil {
 		return err
 	}
@@ -468,8 +483,22 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 		parent.unsafeMovementReply = slices.ContainsFunc(parent.consequenceBlocks(), func(b actionConsequences) bool {
 			return b.area != nil || b.door != ""
 		})
+		if parent.anchor != "" && !parent.callOnly {
+			return 0, fmt.Errorf("action.%s: anchored link requires call_only", id)
+		}
 		height := 1
 		for _, step := range parent.steps {
+			for _, edge := range step.edges {
+				if place := edge.place; place != nil {
+					if _, ok := s.Registry.Presets[place.preset]; !ok || parent.callOnly || parent.reaction != nil || slices.ContainsFunc(step.edges, func(option actionStepEdge) bool { return parent.steps[option.next].kind != "finish" }) {
+						return 0, fmt.Errorf("action.%s: place requires an existing preset, a direct action and a finish step", id)
+					}
+					if parent.placement != nil || len(step.edges) != 2 || len(parent.costs) != 0 || slices.ContainsFunc(parent.modes, func(m compiledActionMode) bool { return len(m.costs) != 0 }) {
+						return 0, fmt.Errorf("action.%s: use one GM confirmation and a free fallback, put the cost on the placement option", id)
+					}
+					parent.placement = &edge
+				}
+			}
 			parent.hasChoice = parent.hasChoice || step.kind == "choice" ||
 				step.check != nil && (step.check.bonus != nil || step.check.retry != nil && !step.check.retry.auto) || step.check.poolChoice()
 			parent.hasStagedRoll = parent.hasStagedRoll || step.kind == "roll"
@@ -491,6 +520,16 @@ func (s *RulesetSnapshot) validateActionCallGraph() error {
 					return 0, err
 				}
 				resolved := plans[candidate.actionID]
+				if resolved.anchor != "" && (parent.selector != "select(object)" || step.call.target != "choose") {
+					return 0, fmt.Errorf("action.%s: anchored link requires an object and a chosen character", id)
+				}
+				if resolved.anchor != "" {
+					parent.objectAnchor = true
+					parent.objectFields = append(parent.objectFields, resolved.anchor)
+				}
+				if resolved.placement != nil {
+					return 0, fmt.Errorf("action.%s: placement requires a direct GM decision", id)
+				}
 				if parent.reaction != nil && parent.reaction.Help != nil && resolved.impactRule() == nil {
 					return 0, fmt.Errorf("action.%s: a reply can only call a fixed impact", id)
 				}

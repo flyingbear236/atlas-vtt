@@ -12,6 +12,10 @@ import (
 )
 
 type compiledAction struct {
+	placement                   *actionStepEdge
+	objectFields                []string
+	anchor                      string
+	objectAnchor                bool
 	areaCall                    *actionCall
 	aimsArea                    bool
 	hasAura                     bool
@@ -600,9 +604,21 @@ func isFollowerEffect(effect *defs.RulesetFields) bool {
 
 func (a *compiledAction) markMovementLink(effects map[string]*defs.RulesetFields) {
 	eachItemConsequence(*a, func(block actionConsequences, _ bool) {
+		if a.selector == "select(object)" {
+			for _, write := range block.apply {
+				if len(write.path) == 3 && write.path[0] == "target" && write.path[1] == "object" && !slices.Contains(a.objectFields, write.path[2]) {
+					a.objectFields = append(a.objectFields, write.path[2])
+				}
+			}
+		}
 		a.linkRelease = a.linkRelease || block.removeLink || a.selector == "select(character)" && isFollowerEffect(effects[block.removeEffect])
 		if block.grant != nil && effects[block.grant.effectID] != nil {
-			a.movementLink = a.movementLink || effects[block.grant.effectID].Values()["movement_link"] != nil
+			if link, ok := effects[block.grant.effectID].Values()["movement_link"].(map[string]any); ok {
+				a.movementLink = true
+				if key, ok := link["anchor"].(string); ok {
+					a.anchor = key
+				}
+			}
 		}
 	})
 }

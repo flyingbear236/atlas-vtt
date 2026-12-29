@@ -186,7 +186,16 @@ func (r *compoundExecution) advance(req ActionExecutionRequest, previous *action
 		readRolls = len(previous.Rolls)
 	}
 	if previous != nil && previous.Call != nil && previous.Call.Boundary == nil {
-		out = resultForCall(previous.copyForTransition())
+		if r.audience.session.Ruleset.actionPlans[req.ActionID].objectAnchor {
+			// The object may have moved or been damaged during victim selection.
+			var err error
+			out, err = r.execute(req, previous, nil, frame)
+			if err != nil {
+				return out, err
+			}
+		} else {
+			out = resultForCall(previous.copyForTransition())
+		}
 		if !frame.child {
 			r.root = out.progress
 		}
@@ -645,6 +654,9 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 			}
 		}
 		if current.plan != nil {
+			if current.plan.placement != nil {
+				plan.placement = current.plan.placement
+			}
 			plan.Changes = append(plan.Changes, current.plan.Changes...)
 			plan.areas = append(plan.areas, current.plan.areas...)
 			if len(current.plan.doors) > 0 {
@@ -663,6 +675,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 			view := *event.plan
 			view.areas = nil
 			view.doors = nil
+			view.placement = nil
 			event.plan = &view
 		}
 		batch = append(batch, &event)
@@ -674,6 +687,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 		view := *final.plan
 		view.areas = nil
 		view.doors = nil
+		view.placement = nil
 		final.plan = &view
 	}
 	batch = append(batch, &final)

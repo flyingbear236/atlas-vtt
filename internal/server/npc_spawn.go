@@ -11,6 +11,7 @@ import (
 )
 
 type npcSpawnRequest struct {
+	placement  *actionPlacement
 	PreviewID  string `json:"previewId,omitempty"`
 	prepared   *brushBatch
 	limits     *tokenMovementLimits
@@ -135,9 +136,14 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 	if err != nil {
 		return nil, err
 	}
-	registry, err := MergeDefinitionRegistries(sessionRegistries(ss))
-	if err != nil {
-		return nil, err
+	var registry EffectiveRegistry
+	if req.placement != nil {
+		registry = req.placement.registry
+	} else {
+		registry, err = MergeDefinitionRegistries(sessionRegistries(ss))
+		if err != nil {
+			return nil, err
+		}
 	}
 	var batch []collectionToken
 	var catalog *appearanceCatalog
@@ -195,6 +201,13 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 		} else {
 			ch = batch[i].character
 			owners = batch[i].owners
+			if p := req.placement; p != nil && p.actorToken != "" {
+				for _, owner := range scene.Tokens[p.actorToken].OwnerIDs {
+					if m := ss.Members[owner]; m != nil && !m.Revoked && !memberIsGM(m) {
+						owners = append(owners, owner)
+					}
+				}
+			}
 		}
 		if err = ValidateCharacterInstance(ch, registry); err == nil && registry.statPlan != nil {
 			_, err = characterStatsForRegistry(ch, registry)
@@ -232,7 +245,11 @@ func (scene *Scene) spawnTokenBatch(ss *Session, c Command, clock *effectClockBa
 			return nil, err
 		}
 	}
-	ss.CharacterRevision++
+	if req.placement != nil {
+		req.placement.ids = ids
+	} else {
+		ss.CharacterRevision++
+	}
 	return rollback, nil
 }
 

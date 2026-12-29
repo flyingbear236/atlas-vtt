@@ -371,10 +371,11 @@ export class ActionTargetPicker {
     if(targeting.areaTargets)this.request.areaTargets=new Map(targeting.areaTargets.map(t=>[t.tokenId,t.characterId]));
     this.request.onAdmissions=targeting.onAdmissions;
     this.title.hidden=false;this.title.textContent=targeting.modeName?`Выберите цель · ${targeting.modeName}`:'Выберите цель';
-    this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
+    this.policy=targeting.policy||{};this.spatial=!!targeting.spatial||selector==='select(point)'||selector==='select(door)';this.required=this.spatial||!!targeting.required||selector==='select(object)'&&!!targeting.admission;this.rangeMeters=targeting.rangeMeters??null;this.radiusMeters=targeting.radiusMeters??null;this.areaColor=areaColor(targeting.areaColor);
     this.status.textContent=selector==='select(point)'?'Выберите точку на карте. Esc — отмена.':this.required?'Выберите цель. Esc — отмена.':selector==='select(object)'?'Кликните по объекту на карте. Пустое место — без цели, Esc — отмена.':'Кликните по персонажу-цели или по карте, если не хотите выбирать цель. Esc — отмена.';
     this.areaForm=targeting.areaForm||(this.radiusMeters?{}:null);
     this.banner.className=['cone','line','square'].includes(this.areaForm?.shape)?'character-action-target-prompt area-aim':'character-action-target-prompt';
+    if(selector==='select(object)'&&targeting.admission)this.banner.className+=' object-aim';
     this.request.modeName=targeting.modeName;
     if(selector==='select(point)'&&this.areaForm)this.areaAimHint();
     if(this.request.areaTargets)this.admissionHint('Выберите ещё не затронутую цель из исходной области.');
@@ -426,7 +427,13 @@ export class ActionTargetPicker {
     request.allowed=new Map();
     request.recheck=request.onAdmissions?.();
     request.effectBlocked=message.effectBlocked;
-    for(const t of message.targets||[])request.allowed.set(t.tokenId||t.characterId,request.recheck?.capture(t.tokenId,t.characterId)??t);
+    for(const t of message.targets||[])request.allowed.set(t.elementId||t.tokenId||t.characterId,request.recheck?.capture(t.tokenId,t.characterId)??t);
+    if(this.selector==='select(object)'){
+      if(pending)return this.choose(pending.targetId);
+      this.admissionHint(request.allowed.size?'Выберите доступный объект на карте.':'В зоне видимости нет подходящих объектов.');
+      this.onChange?.(true);
+      return true;
+    }
     if(pending&&(!tokens||tokens[pending.tokenId]?.characterInstanceId===pending.targetId)){
       this.choose(pending.targetId,pending.tokenId);
       if(this.request!==request)return true;
@@ -467,6 +474,7 @@ export class ActionTargetPicker {
   acceptsTarget(targetId,tokenId=''){
     const request=this.request;
     if(request?.areaTargets)return !!targetId&&request.areaTargets.get(tokenId)===targetId;
+    if(this.selector==='select(object)'&&request?.admission)return !!request.allowed?.has(targetId);
     return !request?.admission||request.allowed?.get(this.spatial?tokenId:targetId)?.characterId===targetId;
   }
 
@@ -483,6 +491,10 @@ export class ActionTargetPicker {
   }
 
   rejected(effect){
+    if(this.selector==='select(object)'){
+      this.admissionHint('Действие недоступно для этого объекта. Проверьте дальность и выберите подходящий объект.');
+      return true;
+    }
     this.admissionHint(effect?'Цель недоступна из-за эффекта на вашем персонаже. Выберите другую.':this.request.recheck||this.request.allowed.size?'Цель недоступна. Выберите другую.':'Доступных целей нет.');
     return true;
   }

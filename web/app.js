@@ -5689,6 +5689,8 @@ function drawSpatialGuide(previewConeDrawn){
    const aim=actionGuideStatus(targetHover);
    if(aim.uncertain&&!aim.blocked){
     options.notice={name:'Прицеливание',text:'Проверим цель при выборе',uncertain:true};
+   }else if(targetHover.object&&aim.allowed&&actionTargetPicker.request.allowed&&!actionTargetPicker.acceptsTarget(targetHover.object.id)){
+    aim.allowed=false;aim.label='Действие недоступно для этого объекта';aim.meters=null;
    }else if(targetHover.token&&!actionTargetPicker.acceptsTarget(target.characterInstanceId,target.id)){
     aim.allowed=false;aim.label='Цель недоступна';aim.meters=null;
    }

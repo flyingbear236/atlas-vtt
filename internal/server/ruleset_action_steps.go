@@ -364,6 +364,7 @@ const (
 )
 
 type actionStepEdge struct {
+	place                            *presetPlacement
 	id, name, description, condition string
 	next                             int
 	when                             *Expression
@@ -448,10 +449,16 @@ func parseStepChoices(raw any, indices map[string]int, index int) ([]actionStepE
 	edges := make([]actionStepEdge, 0, len(tables))
 	seen := map[string]bool{}
 	for _, table := range tables {
-		if err := defs.CheckStepFields(table, "id name description when cost next"); err != nil {
+		if err := defs.CheckStepFields(table, "id name description when cost next place"); err != nil {
 			return nil, err
 		}
 		edge := actionStepEdge{}
+		if raw, ok := table["place"]; ok {
+			edge.place, err = parsePresetPlacement(raw)
+			if err != nil {
+				return nil, err
+			}
+		}
 		edge.id, _ = table["id"].(string)
 		if err := defs.ValidateID(edge.id); err != nil {
 			return nil, fmt.Errorf("choice id: %w", err)

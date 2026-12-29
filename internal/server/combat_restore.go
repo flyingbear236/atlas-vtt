@@ -47,6 +47,7 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 	changed := map[string]bool{}
 	decoded := map[string]bool{}
 	floors := map[string]bool{}
+	var elements, roster bool
 	tokens := len(old.combatHeadings) > 0
 	if tokens {
 		next.Tokens = maps.Clone(old.Tokens)
@@ -61,7 +62,7 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 		switch k.Entity {
 		case "character":
 			ch, ok := characters[k.ID]
-			if !ok || k.Component == "" {
+			if k.Component != "" && !ok {
 				return nil, errEditConflict
 			}
 			if len(changed) == 0 {
@@ -82,7 +83,25 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 				decoded[k.ID] = true
 			}
 			changed[k.ID] = true
+		case "element":
+			if k.Component != "interaction" || x.After == nil {
+				return nil, errEditConflict
+			}
+			if !elements {
+				next.Elements = maps.Clone(old.Elements)
+				elements = true
+			}
+			err = editApply(next.Elements, x)
 		case "token":
+			if k.Component == "" {
+				if !tokens {
+					next.Tokens = maps.Clone(old.Tokens)
+					tokens = true
+				}
+				roster = true
+				err = editApply(next.Tokens, x)
+				break
+			}
 			if k.Component != "pose" || x.After == nil {
 				return nil, errEditConflict
 			}
@@ -187,7 +206,7 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 			return nil, errEditConflict
 		}
 		for id := range changed {
-			if ValidateCharacterInstance(characters[id], registry) != nil {
+			if c, ok := characters[id]; ok && ValidateCharacterInstance(c, registry) != nil {
 				return nil, errEditConflict
 			}
 		}
@@ -200,6 +219,9 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 	previous, rev, dirty := ss.CharacterInstances, ss.CharacterRevision, ss.areaModifiersDirty
 	*sc = next
 	ss.CharacterInstances = characters
+	if roster {
+		rebuildCharacterReferences(ss)
+	}
 	if len(changed) > 0 {
 		ss.CharacterRevision++
 	}
@@ -207,6 +229,9 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 	restore := func() {
 		*sc = old
 		ss.CharacterInstances, ss.CharacterRevision, ss.areaModifiersDirty = previous, rev, dirty
+		if roster {
+			rebuildCharacterReferences(ss)
+		}
 		ss.combatBlockCache = nil
 	}
 	for _, e := range sc.Initiative.Entries {

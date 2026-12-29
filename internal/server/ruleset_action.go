@@ -167,6 +167,9 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	if err := run.checkTargetAdmission(action); err != nil {
 		return run.failure("target", err)
 	}
+	if action.objectAnchor && (progress == nil || progress.Call == nil || progress.Call.Done < progress.Call.Count) && len(session.effectLinks[anchorKey(sceneID, req.Target.ElementID)]) != 0 {
+		return run.failure("target", errActionTargetRejected)
+	}
 	if (action.movementLink || action.linkRelease) && (call == nil || call.aura == nil) {
 		if err := run.checkActionLinks(session.Scenes[sceneID], action, req); err != nil {
 			return run.failure("target", err)
@@ -304,7 +307,7 @@ func (run *actionExecution) finish() (ActionExecutionResult, error) {
 	if err := run.validatePlan(); err != nil {
 		return run.failure("plan", err)
 	}
-	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 || len(run.plan.doors) > 0 || run.plan.movement != nil {
+	if len(run.plan.replacements) > 0 || len(run.plan.areas) > 0 || len(run.plan.areaBursts) > 0 || len(run.plan.doors) > 0 || run.plan.movement != nil || run.plan.object != nil || run.plan.placement != nil {
 		run.result.Plan = &run.plan
 	}
 	run.collectVariables()
@@ -786,6 +789,19 @@ func findInventoryItem(instance CharacterInstance, id string) (InventoryItem, bo
 var errActionTargetRejected = errors.New("Цель недоступна")
 
 func (r *actionExecution) checkTargetAdmission(action compiledAction) error {
+	if len(action.objectFields) > 0 {
+		if r.objectInteraction == nil {
+			return errActionTargetNeeded
+		}
+		if _, ok := r.objectInteraction.Reactions[r.result.ActionID]; !ok {
+			return errActionTargetRejected
+		}
+		for _, key := range action.objectFields {
+			if _, err := tomlStatValue(r.objectInteraction.Attributes[key], defs.StatTypeNumber); err != nil {
+				return errActionTargetRejected
+			}
+		}
+	}
 	if action.targetWhen == nil {
 		return nil
 	}
